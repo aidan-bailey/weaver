@@ -613,10 +613,8 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   the resolved `repository` a start would run in, with `home` true when it is the project's home
   repository), and a start may name an `account`, `model` and `effort`. Weaver stores the model and effort on the
   row (`loom_sessions.model`, `.effort`), since loom's session reports neither; workflow starts
-  set none of the three, so they run on the workspace's settings. Once loom has the session, `WorkItemService.StartProgress`
-  (`api/internal/service/workitem_start_progress.go`) moves a to-do item to the lowest-position
-  in-progress status its workflow allows, through `Update` and as the starter. The move is
-  best-effort: a failure is logged and the session stands.
+  set none of the three, so they run on the workspace's settings. A start, by hand or by a
+  transition, leaves the item's status as it is.
 - Memory sync: at each start the API alone (`LoomWeaverConnector`,
   `api/internal/service/loom_weaver.go`, started from `api/cmd/server/main.go` beside
   the HTTP server) mints the bot a read+write key with no expiry, named `loom memory sync`, and sends it
@@ -650,6 +648,15 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
 - `…/agent-session/diff` (`AgentSessionHandler.Diff`) relays loom's `GET /sessions/{id}/diff` (`{base, files}`)
   unchanged. As with the mockup, a loom 404 becomes `agent_diff_unavailable` and never ends the row; a body
   that isn't valid JSON (cut at the client's 8 MiB cap) becomes `agent_diff_unreadable`.
+- `…/agent-session/land` (`AgentSessionHandler.Land`) relays loom's `POST /sessions/{id}/land` and answers
+  `{base, head, already, notices}` unchanged. The body is optional: `{"head"}` (a full lowercase hex commit
+  hash) names the commit the reviewer saw, and the web sends it only when the diff on screen carried one (loom's
+  diff reports a head from ADEVT-913 on; before that the land is unguarded and the dialog says so), so loom
+  refuses the land if the branch has moved since. The call has its own 45 s `loom.LandTimeout`. A loom 404
+  becomes `agent_land_unavailable` and never ends the row; an answer that never arrived or can't be trusted
+  (the connection dropped or timed out after the request left, any loom 5xx, above all the 503 loom answers once
+  a land has run 30 s while it carries on, or a body that wasn't JSON) becomes `agent_land_unconfirmed`, and a
+  repeat is safe because a landed branch answers `already`. Nothing is stored.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
   verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
   revokes the ended session's key. Every read of loom's session stores its usage block
@@ -658,7 +665,7 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `loom.close` (so a session closed through Weaver keeps the figure from the read that preceded
   its kill). A read with no block keeps the stored figures, and an ended row's figures never
   change (the write is `WHERE ended_at IS NULL`), so they are its final cost. Every relay but
-  the mockup and the diff ends the row at once on a 404.
+  the mockup, the diff and the land ends the row at once on a 404.
 - `GET /{namespace}/projects/{projectKey}/agent-sessions` (`AgentSessionService.ListForProject`)
   returns each item's latest row, as `LatestForItem` picks it, for the List and Board status pill
   (`web/src/components/agent/AgentIndicator.tsx`). It reads only the rows `loom.sync` keeps

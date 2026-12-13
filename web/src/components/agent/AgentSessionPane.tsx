@@ -6,10 +6,10 @@ import { Spinner } from '@/components/ui/Spinner'
 import { useAuth } from '@/contexts/AuthContext'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useAgentArchives, useAgentSession, useLoomSettings } from '@/hooks/useAgentSession'
+import { useAgentCanManage } from '@/hooks/useAgentCanManage'
 import { useDockActions } from '@/hooks/useDock'
-import { useMembers } from '@/hooks/useProjects'
 import { useWorkItem } from '@/hooks/useWorkItems'
-import { agentRoleCanManage, paneNamespace } from '@/utils/agentDock'
+import { paneNamespace } from '@/utils/agentDock'
 import { agentLaunchValueLabel, agentStartableBy, isCloseFailed, isClosing, isLive, loomSessionUrl } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { AgentCost } from './AgentCost'
@@ -47,19 +47,13 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
   const { data: view, isLoading, error } = useAgentSession(projectKey, itemNumber, { enabled: loomEnabled, tabOpen: true, namespace: ns })
   const { data: archives } = useAgentArchives(projectKey, itemNumber, loomEnabled, view?.session?.ended_at, ns)
   const { data: item } = useWorkItem(projectKey, itemNumber, ns)
-  const { data: members } = useMembers(projectKey, ns)
+  const { canManage, roleKnown } = useAgentCanManage(projectKey, ns)
   const [starting, setStarting] = useState(false)
   const [closing, setClosing] = useState(false)
   // The session the earlier sessions were opened for, so a new session (after an end and a Start) opens on its chat.
   const [earlierFor, setEarlierFor] = useState<string | null>(null)
   const showEarlier = view?.session != null && earlierFor === view.session.id
 
-  const globalAdmin = user?.global_role === 'admin'
-  const myRole = members?.find((m) => m.user_id === user?.id)?.role ?? (globalAdmin ? 'owner' : null)
-  const canManage = agentRoleCanManage(myRole, globalAdmin)
-  // Until the members load, the user's role is unknown: the asks and reply box show disabled, so a
-  // member never sees the read-only line flash. The API answers and sends for the same roles.
-  const roleKnown = globalAdmin || members !== undefined
   const isAssignee = agentStartableBy(item?.assignee_id, user?.id)
   const displayId = item?.display_id ?? `${projectKey}-${itemNumber}`
 

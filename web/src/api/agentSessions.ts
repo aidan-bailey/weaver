@@ -1,6 +1,6 @@
 import { isAxiosError } from 'axios'
 import { api, nsPrefix } from './client'
-import type { AnswerBody, Patch, Session, Turn, Turns, TurnsParams } from './loomTypes'
+import type { AnswerBody, Landed, Patch, Session, Turn, Turns, TurnsParams } from './loomTypes'
 import type { AgentEnvOption } from './agentEnvTypes'
 
 interface DataResponse<T> {
@@ -349,6 +349,15 @@ export async function getAgentMockup(projectKey: string, itemNumber: number, nam
 /** The session's change against its base commit, as loom reads it. */
 export async function getAgentDiff(projectKey: string, itemNumber: number, namespace?: string): Promise<Patch> {
   const res = await api.get<DataResponse<Patch>>(`${sessionPath(projectKey, itemNumber, namespace)}/diff`)
+  return res.data.data
+}
+
+/**
+ * Lands the session's change on its base. `head` is the commit the user reviewed in the diff: it is sent when
+ * set, so loom refuses a change that moved since; with none, no body is sent (a loom older than the guard).
+ */
+export async function landAgentSession(projectKey: string, itemNumber: number, head: string | null, namespace?: string): Promise<Landed> {
+  const res = await api.post<DataResponse<Landed>>(`${sessionPath(projectKey, itemNumber, namespace)}/land`, head === null ? undefined : { head })
   return res.data.data
 }
 

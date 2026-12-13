@@ -102,7 +102,24 @@ export interface PatchFile {
 /** A session's change against its base commit (loom docs/specs/web-api.md). */
 export interface Patch {
   base: string
+  /** The session's HEAD the diff was read at; absent from a loom older than the reviewed-head guard. */
+  head?: string
   files: PatchFile[] | null
+}
+
+/** One line of a session's notices: what loom's land (or another action) reported. */
+export interface Notice {
+  text: string
+  error: boolean
+  at: string
+}
+
+/** What a land reports: the base it landed onto, the head it landed, whether it had already landed, and loom's notices. */
+export interface Landed {
+  base: string
+  head: string
+  already: boolean
+  notices: Notice[] | null
 }
 
 export interface MdNode {

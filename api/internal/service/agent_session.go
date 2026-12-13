@@ -110,6 +110,7 @@ type LoomClient interface {
 	Turns(ctx context.Context, id int64, query url.Values) (json.RawMessage, error)
 	Mockup(ctx context.Context, id int64) (json.RawMessage, error)
 	Diff(ctx context.Context, id int64) (json.RawMessage, error)
+	Land(ctx context.Context, id int64, head string) (json.RawMessage, error)
 	Send(ctx context.Context, id int64, body json.RawMessage) error
 	Answer(ctx context.Context, id int64, ask string, body json.RawMessage) error
 	Kill(ctx context.Context, id int64) error
@@ -185,12 +186,6 @@ type AgentWrapUpItems interface {
 // (*repository.ProjectRepository).
 type AgentWrapUpProjects interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*model.Project, error)
-}
-
-// AgentItemProgress moves a started session's work item to in progress
-// (*WorkItemService.StartProgress), returning the status it moved to or "".
-type AgentItemProgress interface {
-	StartProgress(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (string, error)
 }
 
 // AgentOutputHold reports whether a session still has an agent output run to
@@ -284,7 +279,6 @@ type AgentSessionService struct {
 	wrapUpItems       AgentWrapUpItems
 	wrapUpProjects    AgentWrapUpProjects
 	queuedStarts      AgentQueuedStartRepository
-	itemProgress      AgentItemProgress
 	outputHold        AgentOutputHold
 	closeFailures     AgentCloseFailures
 	now               func() time.Time
@@ -305,15 +299,10 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 	}
 }
 
-// SetItemProgress sets what moves a started session's item to in progress.
-// It is a setter, not a dependency, because *WorkItemService is built first
-// and already holds this service; left nil (as in the worker), Start moves
-// nothing.
-func (s *AgentSessionService) SetItemProgress(p AgentItemProgress) { s.itemProgress = p }
-
 // SetOutputHold sets what a close asks before pausing a Ready session: while
 // the session has an agent output run to collect, the pause waits. It is a
-// setter for the reason SetItemProgress is; left nil, a close never waits.
+// setter, not a dependency, because only the worker sets it; left nil, a
+// close never waits.
 func (s *AgentSessionService) SetOutputHold(h AgentOutputHold) { s.outputHold = h }
 
 // AgentCloseFailures hears of a close that failed for good, after the row is
@@ -377,6 +366,17 @@ func errAgentMockupUnavailable() error {
 // errAgentDiffUnavailable is loom answering 404 to the diff read.
 func errAgentDiffUnavailable() error {
 	return model.NewKeyedError(model.ErrNotFound, "agent_diff_unavailable", "loom can't serve this session's diff", nil)
+}
+
+// errAgentLandUnavailable is loom answering 404 to the land.
+func errAgentLandUnavailable() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_land_unavailable", "loom can't land this session", nil)
+}
+
+// errAgentLandUnconfirmed is a land loom may have received and never
+// answered: a repeat is safe, since a landed branch answers already.
+func errAgentLandUnconfirmed() error {
+	return model.NewKeyedError(model.ErrUnavailable, "agent_land_unconfirmed", "loom didn't confirm the land; try again, a repeat is safe", nil)
 }
 
 // errAgentDiffUnreadable is loom's diff arriving cut short or malformed.
@@ -542,9 +542,6 @@ type StartAgentInput struct {
 	// PostOutput says Weaver posts the agent's reply as a comment, so the
 	// prompt tells the agent not to. It applies only with a TransitionPrompt.
 	PostOutput bool
-	// SkipStartProgress leaves a to-do item where it is instead of moving it
-	// to in progress once loom has the session.
-	SkipStartProgress bool
 	// Env names the variables to give the session; it takes effect only with
 	// EnvPicked. Without EnvPicked the session gets the repository's defaults.
 	Env       []string
@@ -562,9 +559,8 @@ type StartAgentInput struct {
 // failure undoes what came before it, on a context its caller's cancellation
 // does not reach, so a start cut short by a deadline leaves nothing behind.
 // Requires project owner/admin/member, and the caller must be the item's
-// assignee, whatever their role. Once loom has the session, a to-do item
-// moves to in progress, best-effort: a failed move is logged and the session
-// stands, unless in.SkipStartProgress is set.
+// assignee, whatever their role. Start leaves the item's status as it is:
+// moving it is the person's call, never the start's.
 // in.TransitionPrompt, when set, is added to the agent's prompt as its task.
 // A create that never connected undoes the start and returns errStartNotSent; a
 // create loom gave no clear answer to returns errStartUnconfirmed and keeps the
@@ -613,12 +609,6 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		return nil, fmt.Errorf("recording the loom session id: %w", err)
 	}
 	row.LoomSessionID = &loomID
-	if s.itemProgress != nil && !in.SkipStartProgress {
-		if _, err := s.itemProgress.StartProgress(ctx, info, projectKey, itemNumber); err != nil {
-			log.Ctx(ctx).Warn().Err(err).Str("work_item_id", plan.item.ID.String()).
-				Msg("moving the work item to in progress after an agent start")
-		}
-	}
 	return row, nil
 }
 
@@ -1376,6 +1366,39 @@ func (s *AgentSessionService) Diff(ctx context.Context, info *model.AuthInfo, pr
 		return nil, errAgentDiffUnavailable()
 	case errors.Is(err, loom.ErrInvalidBody):
 		return nil, errAgentDiffUnreadable()
+	case err != nil:
+		return nil, loomError(err)
+	}
+	return raw, nil
+}
+
+// Land asks loom to land the active session's branch on its base and relays
+// loom's {base, head, already, notices} unchanged. head, when not empty, is the
+// commit the caller reviewed, and loom refuses a land whose branch has moved.
+// Requires owner/admin/member, and a session that is not closing.
+//
+// It never ends the row, and does not use relayError, for Diff's reason: a 404
+// here may be a loom that lacks the land route while the session is live.
+// loom.ErrNotFound is agent_land_unavailable. loom.ErrNotSent is checked before
+// loom.ErrUnreachable because it wraps it: a land that never left is a plain
+// loom_unreachable, while an unreachable or unreadable answer may follow a land
+// loom carried out, and is agent_land_unconfirmed (a repeat answers already).
+func (s *AgentSessionService) Land(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, head string) (json.RawMessage, error) {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	if err != nil {
+		return nil, err
+	}
+	if row.Closing() {
+		return nil, errAgentSessionClosing()
+	}
+	raw, err := s.loom.Land(ctx, *row.LoomSessionID, head)
+	switch {
+	case errors.Is(err, loom.ErrNotFound):
+		return nil, errAgentLandUnavailable()
+	case errors.Is(err, loom.ErrNotSent):
+		return nil, loomError(err)
+	case errors.Is(err, loom.ErrUnreachable), errors.Is(err, loom.ErrInvalidBody):
+		return nil, errAgentLandUnconfirmed()
 	case err != nil:
 		return nil, loomError(err)
 	}

@@ -61,7 +61,8 @@
 // GET on the same path answers {calls: n}, how many pushes the session received. POST /api/v1/sessions/{id}/push is loom's
 // push: the call is counted, `delay_ms` passes, and a stored `status` answers that status with `the push is still running`
 // (as loom's 503 does when its token wait runs out), else a stored `refuse` is 409 with it as the error, else 200 {notices
-// (stored, else null)}.
+// (stored, else null)}; a 200 while the session's diff carries a `head` moves that head to STUB_PUSHED_HEAD, as loom's
+// commit of a dirty worktree moves the branch before it pushes.
 import crypto from 'node:crypto'
 import http from 'node:http'
 
@@ -87,6 +88,8 @@ const QUESTION = {
 const STUB_BASE = '0123456789abcdef0123456789abcdef01234567'
 // The head a land reports when the session's diff carries none (also STUB_HEAD in test/e2e/lib/loom.ts).
 const STUB_HEAD = 'fedcba9876543210fedcba9876543210fedcba98'
+// The head a diff moves to after a successful push (also STUB_PUSHED_HEAD in test/e2e/lib/loom.ts).
+const STUB_PUSHED_HEAD = '1111111111111111111111111111111111111111'
 
 const sessions = new Map()
 const killed = new Map() // sessions POST /kill deleted, kept for GET /__stub/sessions
@@ -304,6 +307,7 @@ async function push(res, s) {
   if (cfg.delay_ms > 0) await new Promise((resolve) => setTimeout(resolve, cfg.delay_ms))
   if (cfg.status) return send(res, cfg.status, { error: 'the push is still running' })
   if (cfg.refuse) return send(res, 409, { error: cfg.refuse })
+  if (s.diff?.head) s.diff.head = STUB_PUSHED_HEAD
   send(res, 200, { notices: cfg.notices })
 }
 

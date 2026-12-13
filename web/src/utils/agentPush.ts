@@ -27,12 +27,17 @@ export function pushOutcome(answer: unknown): PushOutcome {
   return { kind: 'pushed', notices: Array.isArray(notices) ? (notices as Notice[]) : [] }
 }
 
-/** pushWaitsForTurn: loom holds a push until the agent's turn ends, so a working agent's push waits. */
+/**
+ * pushWaitsForTurn: loom accepts a push mid-turn and would commit the work in progress, so Weaver offers Push only
+ * between turns. A turn is still on while the agent works (group `working`) and while a question or permission dialog
+ * is open (status `Prompting`, group `needs_you`): that turn is paused on the owner, not ended. The wait is this UI
+ * gate alone; the API relays a push whenever it is asked.
+ */
 export function pushWaitsForTurn(loom: Session | null): boolean {
-  return loom?.group === 'working'
+  return loom?.group === 'working' || loom?.status === 'Prompting'
 }
 
 /** pushedText is the i18n key and params of the line that confirms a push; a session without a branch name gets the form that names none. */
 export function pushedText(branch: string): { key: 'agentPush.pushed' | 'agentPush.pushedNoBranch'; params: { branch?: string } } {
-  return branch === '' ? { key: 'agentPush.pushedNoBranch', params: {} } : { key: 'agentPush.pushed', params: { branch } }
+  return !branch ? { key: 'agentPush.pushedNoBranch', params: {} } : { key: 'agentPush.pushed', params: { branch } }
 }

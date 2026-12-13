@@ -158,6 +158,9 @@ export async function setStubDiff(
 /** The head a stub land reports when the session's diff carries none. */
 export const STUB_HEAD = 'fedcba9876543210fedcba9876543210fedcba98';
 
+/** The head a stub diff that carries one moves to after a successful push (loom commits a dirty worktree before it pushes). */
+export const STUB_PUSHED_HEAD = '1111111111111111111111111111111111111111';
+
 /**
  * Sets how the stub session's land (loom's POST /sessions/{id}/land) answers: `refuse` makes loom refuse it (409) with
  * that reason, `base` names the branch it lands on (default main), `delay_ms` holds the answer, `notices` are loom's own.

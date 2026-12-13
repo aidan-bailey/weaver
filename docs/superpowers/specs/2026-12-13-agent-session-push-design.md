@@ -95,7 +95,7 @@ Read in loom's `core/github.go` (`pushInst`) and `session/git/worktree_git.go` (
 - **The button** sits beside Land at the right of the Changes tab's summary line.
   - **Shown** when Land is shown (`landOffered`: files, not closing, a user who manages the agent,
     role known).
-  - **Disabled while the agent works**, which is loom's session `group` being `working`. The
+  - **Disabled while the agent works**, which is loom's session `group` being `working` or its status being `Prompting` (a question or permission dialog open mid-turn). The
     disabled button carries a tooltip (the repo's `Tooltip` component, as the side panel's icon
     buttons use, never `title`) saying Push waits for the agent's turn to end.
   - **One action at a time:** while a push or a land of this agent runs, both buttons are disabled.
@@ -113,7 +113,7 @@ Read in loom's `core/github.go` (`pushInst`) and `session/git/worktree_git.go` (
   - **Notices:** loom's notices are drawn as Land draws them.
   - **Failure:** an alert line through `getLocalizedError`. A refusal reads "Loom refused the
     request: …" with loom's words, and an unconfirmed push gives the try-again text above.
-- After a success the session view is invalidated. Nothing is re-read after a failure.
+- After any push settles the diff is re-read, since loom commits before it pushes and a refused or unconfirmed push may still have moved the head; after an answer the session view is invalidated as well.
 - **The state** (running, and the last outcome) is held above the side panel, per agent, for the
   page's life, as Land's is.
   - The per-agent state and in-flight machinery in `useAgentLand` and `web/src/utils/agentLand.ts`

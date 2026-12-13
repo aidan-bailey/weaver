@@ -32,15 +32,19 @@ describe('pushOutcome', () => {
 })
 
 describe('pushWaitsForTurn', () => {
-  const session = (group: Session['group']) => ({ group }) as Session
+  const session = (group: Session['group'], status: Session['status'] = 'Ready') => ({ group, status }) as Session
 
   it('is true while the agent is working', () => {
-    expect(pushWaitsForTurn(session('working'))).toBe(true)
+    expect(pushWaitsForTurn(session('working', 'Running'))).toBe(true)
+  })
+
+  it('is true while a question or permission dialog is open mid-turn', () => {
+    expect(pushWaitsForTurn(session('needs_you', 'Prompting'))).toBe(true)
   })
 
   it('is false for every other group and for no session', () => {
     expect(pushWaitsForTurn(session('your_turn'))).toBe(false)
-    expect(pushWaitsForTurn(session('needs_you'))).toBe(false)
+    expect(pushWaitsForTurn(session('needs_you', 'Ready'))).toBe(false)
     expect(pushWaitsForTurn(session('paused'))).toBe(false)
     expect(pushWaitsForTurn(null)).toBe(false)
   })
@@ -53,5 +57,6 @@ describe('pushedText', () => {
 
   it('has a form without a branch', () => {
     expect(pushedText('')).toEqual({ key: 'agentPush.pushedNoBranch', params: {} })
+    expect(pushedText(undefined as unknown as string)).toEqual({ key: 'agentPush.pushedNoBranch', params: {} })
   })
 })

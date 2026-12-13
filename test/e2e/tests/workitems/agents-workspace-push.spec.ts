@@ -4,6 +4,7 @@ import { test, expect, getAdminToken, type TestProject, type TestUser } from '..
 import * as api from '../../lib/api';
 import {
   STUB_HEAD,
+  STUB_PUSHED_HEAD,
   createLoggedInUser,
   loomSessionId,
   sendAgentReply,
@@ -11,17 +12,28 @@ import {
   setStubPush,
   setUpAgentItem,
   startAgentAndWait,
+  stubLandCalls,
   stubPushCalls,
 } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 const WAITS = "Push waits for the agent's turn to end.";
+const SHORT_PUSHED_HEAD = STUB_PUSHED_HEAD.slice(0, 7);
 
 const panelOf = (page: Page) => page.getByRole('region', { name: 'Agent panel', exact: true });
 const pushButtonOf = (page: Page) => panelOf(page).getByRole('button', { name: 'Push', exact: true });
 const landButtonOf = (page: Page) => panelOf(page).getByRole('button', { name: 'Land', exact: true });
+// While the dialog is open there are two buttons named Land: the confirm one is inside it.
+const confirmLandOf = (page: Page) => page.getByRole('dialog').getByRole('button', { name: 'Land', exact: true });
 // While the dialog is open there are two buttons named Push: the confirm one is inside it.
 const confirmPushOf = (page: Page) => page.getByRole('dialog').getByRole('button', { name: 'Push', exact: true });
+
+/**
+ * The stub starts every session at status Prompting with one question open, a turn paused on the owner, and Push waits
+ * for the turn to end: a reply makes the session Ready, the turn over. The page learns of it on its next poll.
+ */
+const endTheTurn = (request: APIRequestContext, testUser: TestUser, testProject: TestProject, itemNumber: number) =>
+  sendAgentReply(request, testUser.token, testProject.key, itemNumber, 'go on');
 
 /** One of loom's file objects: a modified file with one added line. */
 const oneFile = () => ({
@@ -57,7 +69,8 @@ test.describe('Agents workspace push', () => {
 
   test("a push says it pushed the branch, with loom's notices", async ({ page, request, testUser, testProject }) => {
     test.setTimeout(90_000);
-    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+    await withAgent(request, testUser, testProject, async ({ path, sessionId, itemNumber }) => {
+      await endTheTurn(request, testUser, testProject, itemNumber);
       await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [oneFile()] });
       await setStubPush(request, sessionId, {
         notices: [{ text: 'remote: Create a pull request\n  https://example.test/pr', error: false, at: new Date().toISOString() }],
@@ -65,6 +78,7 @@ test.describe('Agents workspace push', () => {
       await page.goto(path);
       await expect(panelOf(page).getByText('1 file')).toBeVisible({ timeout: 15000 });
 
+      await expect(pushButtonOf(page)).toBeEnabled({ timeout: 20000 });
       await pushButtonOf(page).click();
       const dialog = page.getByRole('dialog');
       await expect(dialog.getByRole('heading', { name: 'Push this branch?', exact: true })).toBeVisible();
@@ -83,12 +97,14 @@ test.describe('Agents workspace push', () => {
   test("loom's refusal shows as loom wrote it", async ({ page, request, testUser, testProject }) => {
     test.setTimeout(90_000);
     const refusal = 'push x: failed to push branch: ! [rejected] (non-fast-forward)';
-    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+    await withAgent(request, testUser, testProject, async ({ path, sessionId, itemNumber }) => {
+      await endTheTurn(request, testUser, testProject, itemNumber);
       await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [oneFile()] });
       await setStubPush(request, sessionId, { refuse: refusal });
       await page.goto(path);
       await expect(panelOf(page).getByText('1 file')).toBeVisible({ timeout: 15000 });
 
+      await expect(pushButtonOf(page)).toBeEnabled({ timeout: 20000 });
       await pushButtonOf(page).click();
       await confirmPushOf(page).click();
 
@@ -100,17 +116,21 @@ test.describe('Agents workspace push', () => {
 
   test('a push loom never confirms says it may still be running', async ({ page, request, testUser, testProject }) => {
     test.setTimeout(90_000);
-    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+    await withAgent(request, testUser, testProject, async ({ path, sessionId, itemNumber }) => {
+      await endTheTurn(request, testUser, testProject, itemNumber);
       await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [oneFile()] });
       await setStubPush(request, sessionId, { status: 503 });
       await page.goto(path);
       await expect(panelOf(page).getByText('1 file')).toBeVisible({ timeout: 15000 });
 
+      await expect(pushButtonOf(page)).toBeEnabled({ timeout: 20000 });
       await pushButtonOf(page).click();
       await confirmPushOf(page).click();
 
-      await expect(page.getByRole('alert')).toContainText("Loom didn't confirm the push. It may still be running: try again in a minute.", { timeout: 15000 });
+      const alert = page.getByRole('alert').filter({ hasText: "didn't confirm the push" });
+      await expect(alert).toContainText("Loom didn't confirm the push. It may still be running: try again in a minute.", { timeout: 15000 });
       await expect(page.getByRole('dialog')).toHaveCount(0);
+      expect(await stubPushCalls(request, sessionId)).toBe(1);
     });
   });
 
@@ -120,6 +140,16 @@ test.describe('Agents workspace push', () => {
       await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [oneFile()] });
       await page.goto(path);
       await expect(panelOf(page).getByText('1 file')).toBeVisible({ timeout: 15000 });
+
+      // A question is open mid-turn (the stub's session starts so, status Prompting): the turn is paused, not ended.
+      await expect(pushButtonOf(page)).toBeDisabled();
+      await pushButtonOf(page).locator('..').hover();
+      await expect(page.getByRole('tooltip')).toContainText(WAITS);
+
+      // Answered: the turn is over and Push is on offer.
+      await endTheTurn(request, testUser, testProject, itemNumber);
+      await expect(pushButtonOf(page)).toBeEnabled({ timeout: 20000 });
+      await page.mouse.move(0, 0);
 
       // Idle: the dialog opens with Push on offer.
       await pushButtonOf(page).click();
@@ -180,15 +210,17 @@ test.describe('Agents workspace push', () => {
 
   test('a running push locks Push and Land, and its outcome outlives the body', async ({ page, request, testUser, testProject }) => {
     test.setTimeout(90_000);
-    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+    await withAgent(request, testUser, testProject, async ({ path, sessionId, itemNumber }) => {
+      await endTheTurn(request, testUser, testProject, itemNumber);
       await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [oneFile()] });
       await setStubPush(request, sessionId, { delay_ms: 5000 });
       await page.goto(path);
       const panel = panelOf(page);
       await expect(panel.getByText('1 file')).toBeVisible({ timeout: 15000 });
 
+      await expect(pushButtonOf(page)).toBeEnabled({ timeout: 20000 });
       await pushButtonOf(page).click();
-      await confirmPushOf(page).click();
+      await confirmPushOf(page).dblclick();
       const dialog = page.getByRole('dialog');
       await expect(dialog).toContainText('Pushing… This can take up to a minute.');
       await expect(confirmPushOf(page)).toBeDisabled();
@@ -208,6 +240,33 @@ test.describe('Agents workspace push', () => {
       await expect(landButtonOf(page)).toBeEnabled();
       await page.waitForTimeout(2000);
       await expect(status).toBeVisible();
+      expect(await stubPushCalls(request, sessionId)).toBe(1);
+    });
+  });
+
+  test('a push moves the branch: the diff is read again and a Land right after it holds the new head', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId, itemNumber }) => {
+      await endTheTurn(request, testUser, testProject, itemNumber);
+      await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [oneFile()] });
+      await page.goto(path);
+      await expect(panelOf(page).getByText('1 file')).toBeVisible({ timeout: 15000 });
+      await expect(pushButtonOf(page)).toBeEnabled({ timeout: 20000 });
+
+      // The stub's push moves the head, as loom's commit of a dirty worktree does.
+      await pushButtonOf(page).click();
+      await confirmPushOf(page).click();
+      await expect(page.getByRole('status').filter({ hasText: `Pushed agent/${sessionId} to origin.` })).toBeVisible({ timeout: 15000 });
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+
+      // The Land dialog names the head of the diff on screen: wait for the re-read one before confirming.
+      await landButtonOf(page).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toContainText(`Only the commit you reviewed, ${SHORT_PUSHED_HEAD}, lands.`, { timeout: 15000 });
+      await confirmLandOf(page).click();
+
+      await expect(page.getByRole('status').filter({ hasText: `Landed on main at ${SHORT_PUSHED_HEAD}.` })).toBeVisible({ timeout: 15000 });
+      expect(await stubLandCalls(request, sessionId)).toEqual([{ head: STUB_PUSHED_HEAD }]);
       expect(await stubPushCalls(request, sessionId)).toBe(1);
     });
   });

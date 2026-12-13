@@ -1331,8 +1331,9 @@ Moves run in one view-level hook, `useGraphItemMove` (`web/src/hooks/useGraphIte
 Start agent dialog (`StartAgentModal`) lives in the view as well, so a pending move, its
 transition-action warnings, its error and an open modal outlive their card. The hook asks the
 start-blocked confirm for a blocked item entering in progress and saves with `updateWorkItem`.
-Assignments run the same way in `useGraphItemAssign` (`web/src/hooks/useGraphItemAssign.ts`): the
-button stays pending until the graph's refetch lands (held no longer than the moves'
+Assignments run the same way in `useGraphItemAssign` (`web/src/hooks/useGraphItemAssign.tsx`): taking
+another member's item first asks "Take over from …?" in a dialog the hook owns, so it outlives the
+card; the button stays pending until the graph's refetch lands (held no longer than the moves'
 `REFETCH_HOLD_MS`), then reads "Assigned to you" for 2 s, and a failure shows the same named banner. A
 node of the All-namespaces page can belong to any namespace, so each card's reads (workflow,
 members, comments, milestones), the confirm's blocker list, the move and its invalidations all carry

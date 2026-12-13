@@ -580,6 +580,7 @@ export function WorkItemGraphView({
         </p>
       )}
       {move.dialog}
+      {assign.dialog}
       {starting && (
         <StartAgentModal
           key={starting.id}

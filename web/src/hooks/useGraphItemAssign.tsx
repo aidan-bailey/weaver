@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type JSX } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
 import { updateWorkItem } from '@/api/workitems'
+import { Button } from '@/components/ui/Button'
+import { Modal } from '@/components/ui/Modal'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { atMost, REFETCH_HOLD_MS, type GraphMoveError } from '@/hooks/useGraphItemMove'
 import { invalidateWorkItemQueries } from '@/hooks/useWorkItems'
@@ -15,12 +18,24 @@ export interface GraphItemAssign {
   /** The last failed assignment's error and item display ID, until dismissed or the next assignment starts. */
   error: GraphMoveError | undefined
   dismissError: () => void
-  /** Assigns the node to `userId`. Resolves when it settles; never rejects. A node already pending is ignored. */
-  assign: (node: GraphNode, userId: string) => Promise<void>
+  /**
+   * Assigns the node to `userId`; with `takeOverFrom` (the current assignee's name) it asks first,
+   * and a Cancel or a dismiss saves nothing. Resolves when it settles or is cancelled; never
+   * rejects. A node already asking or saving is ignored.
+   */
+  assign: (node: GraphNode, userId: string, takeOverFrom?: string) => Promise<void>
+  /** The take-over question; render once. */
+  dialog: JSX.Element | null
 }
 
 /** How long a card says "Assigned to you" after its item is assigned. */
 const ASSIGNED_SHOWN_MS = 2000
+
+/** The take-over question on screen: the item and whom it is taken from. */
+interface TakeOver {
+  displayId: string
+  name: string
+}
 
 interface AssignVars {
   node: GraphNode
@@ -42,12 +57,15 @@ function without(set: ReadonlySet<string>, id: string): ReadonlySet<string> {
  * namespace through `paneNamespace`.
  */
 export function useGraphItemAssign(): GraphItemAssign {
+  const { t } = useTranslation()
   const qc = useQueryClient()
   const { activeNamespace } = useNamespaceContext()
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set())
   const [assigned, setAssigned] = useState<ReadonlySet<string>>(() => new Set())
   const [error, setError] = useState<GraphMoveError | undefined>(undefined)
-  // Mirrors `pending` for the guard in `assign`, which must see a save started this tick.
+  const [question, setQuestion] = useState<TakeOver | null>(null)
+  const answerRef = useRef<((ok: boolean) => void) | null>(null)
+  // The nodes asking or saving, for the guard in `assign`, which must see one started this tick.
   const savingIds = useRef(new Set<string>())
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
 
@@ -55,7 +73,23 @@ export function useGraphItemAssign(): GraphItemAssign {
     const live = timers.current
     return () => {
       for (const timer of live.values()) clearTimeout(timer)
+      // A view that goes away mid-question gets a Cancel.
+      answerRef.current?.(false)
     }
+  }, [])
+
+  const ask = useCallback((q: TakeOver) => {
+    answerRef.current?.(false)
+    setQuestion(q)
+    return new Promise<boolean>((resolve) => {
+      answerRef.current = resolve
+    })
+  }, [])
+
+  const answer = useCallback((ok: boolean) => {
+    answerRef.current?.(ok)
+    answerRef.current = null
+    setQuestion(null)
   }, [])
 
   const nsOf = useCallback(
@@ -88,9 +122,14 @@ export function useGraphItemAssign(): GraphItemAssign {
   }, [])
 
   const assign = useCallback(
-    async (node: GraphNode, userId: string): Promise<void> => {
+    async (node: GraphNode, userId: string, takeOverFrom?: string): Promise<void> => {
       if (savingIds.current.has(node.id)) return
+      // Claimed through the question too, so a second click while it is open is ignored.
       savingIds.current.add(node.id)
+      if (takeOverFrom !== undefined && !(await ask({ displayId: node.displayId, name: takeOverFrom }))) {
+        savingIds.current.delete(node.id)
+        return
+      }
       setError(undefined)
       setPending((prev) => new Set(prev).add(node.id))
       try {
@@ -103,10 +142,24 @@ export function useGraphItemAssign(): GraphItemAssign {
         setPending((prev) => without(prev, node.id))
       }
     },
-    [mutateAsync, showAssigned],
+    [ask, mutateAsync, showAssigned],
   )
 
   const dismissError = useCallback(() => setError(undefined), [])
 
-  return { pending, assigned, error, dismissError, assign }
+  const dialog = question ? (
+    <Modal open onClose={() => answer(false)} title={t('workitems.graph.card.takeOverTitle', { name: question.name })}>
+      <p className="text-sm text-gray-600 dark:text-gray-300" data-testid="graph-take-over-confirm">
+        {t('workitems.graph.card.takeOverBody', { id: question.displayId, name: question.name })}
+      </p>
+      <div className="mt-4 flex justify-end gap-3">
+        <Button variant="secondary" onClick={() => answer(false)}>
+          {t('common.cancel')}
+        </Button>
+        <Button onClick={() => answer(true)}>{t('workitems.graph.card.assignToMe')}</Button>
+      </div>
+    </Modal>
+  ) : null
+
+  return { pending, assigned, error, dismissError, assign, dialog }
 }

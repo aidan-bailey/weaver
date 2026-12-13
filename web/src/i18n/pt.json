@@ -2223,6 +2223,8 @@
   "workitems.graph.card.moving": "Movendo para {{status}}…",
   "workitems.graph.card.assignToMe": "Atribuir a mim",
   "workitems.graph.card.assigned": "Atribuído a você",
+  "workitems.graph.card.takeOverTitle": "Assumir no lugar de {{name}}?",
+  "workitems.graph.card.takeOverBody": "{{id}} está atribuído a {{name}}. Atribuir a você em vez disso?",
   "workitems.graph.card.open": "Abrir item",
   "workitems.graph.card.workflowError": "Não foi possível carregar o fluxo de trabalho deste item.",
   "workitems.graph.card.pin": "Fixar",

@@ -2223,6 +2223,8 @@
   "workitems.graph.card.moving": "Moviendo a {{status}}…",
   "workitems.graph.card.assignToMe": "Asignármelo",
   "workitems.graph.card.assigned": "Asignado a ti",
+  "workitems.graph.card.takeOverTitle": "¿Asumirlo en lugar de {{name}}?",
+  "workitems.graph.card.takeOverBody": "{{id}} está asignado a {{name}}. ¿Asignártelo a ti?",
   "workitems.graph.card.open": "Abrir elemento",
   "workitems.graph.card.workflowError": "No se pudo cargar el flujo de trabajo de este elemento.",
   "workitems.graph.card.pin": "Fijar",

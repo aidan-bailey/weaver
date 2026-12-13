@@ -596,6 +596,63 @@ test.describe('Graph selection card', () => {
     expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).assignee_id ?? null).toBeNull();
   });
 
+  test("Assign to me on another member's item asks first; Cancel and Escape keep them, confirm takes it (ADEVT-922)", async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    const holder = await createLoggedInUser(request, getAdminToken(), `e2e-holder-${randomUUID().slice(0, 8)}@test.local`, 'E2E Holder');
+    try {
+      await api.addMember(request, testUser.token, testProject.key, holder.id, 'member');
+      const held = await api.createWorkItem(request, testUser.token, testProject.key, {
+        title: 'Held by someone', type: 'task', assignee_id: holder.id,
+      });
+      const other = await itemIn(request, testUser, testProject.key, 'Beside it', []);
+      await relate(request, testUser, testProject.key, held, other);
+      const itemPath = `/projects/${testProject.key}/items/${held.item_number}`;
+      const patches: string[] = [];
+      page.on('request', (r) => {
+        if (r.method() === 'PATCH' && new URL(r.url()).pathname.endsWith(itemPath)) patches.push(r.url());
+      });
+      const assigneeOf = async () => (await api.getWorkItem(request, testUser.token, testProject.key, held.item_number)).assignee_id;
+
+      await openGraph(page, testProject.key);
+      await selectNode(page, held.display_id);
+      const card = selectionCard(page);
+      const assign = card.getByRole('button', { name: 'Assign to me', exact: true });
+      const dialog = page.getByRole('dialog');
+
+      // Cancel asks nothing of the API.
+      await assign.click();
+      await expect(dialog.getByRole('heading', { name: 'Take over from E2E Holder?', exact: true })).toBeVisible();
+      await expect(dialog).toContainText(`${held.display_id} is assigned to E2E Holder.`);
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(dialog).toBeHidden();
+      expect(patches).toEqual([]);
+      expect(await assigneeOf()).toBe(holder.id);
+
+      // Escape closes the question and leaves the selection alone.
+      await assign.click();
+      await expect(dialog).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      await expect(card).toHaveAttribute('data-item', held.display_id);
+      expect(patches).toEqual([]);
+
+      // Confirming takes the item.
+      const saved = page.waitForResponse((r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname.endsWith(itemPath));
+      await assign.click();
+      await dialog.getByRole('button', { name: 'Assign to me', exact: true }).click();
+      await saved;
+      await expect(dialog).toBeHidden();
+      await expect(card.getByTestId('work-item-graph-card-assigned')).toHaveText('Assigned to you');
+      expect(await assigneeOf()).toBe(testUser.id);
+    } finally {
+      await api.deactivateUser(request, getAdminToken(), holder.id).catch(() => {});
+    }
+  });
+
   test("the user's own item offers no Assign to me (ADEVT-922)", async ({ request, testUser, testProject, page }) => {
     const mine = await api.createWorkItem(request, testUser.token, testProject.key, {
       title: 'Already mine', type: 'task', assignee_id: testUser.id,

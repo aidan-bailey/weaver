@@ -2223,6 +2223,8 @@
   "workitems.graph.card.moving": "Déplacement vers {{status}}…",
   "workitems.graph.card.assignToMe": "M'assigner",
   "workitems.graph.card.assigned": "Assigné à vous",
+  "workitems.graph.card.takeOverTitle": "Reprendre l'élément de {{name}} ?",
+  "workitems.graph.card.takeOverBody": "{{id}} est assigné à {{name}}. Vous l'assigner à la place ?",
   "workitems.graph.card.open": "Ouvrir l’élément",
   "workitems.graph.card.workflowError": "Le workflow de cet élément n'a pas pu être chargé.",
   "workitems.graph.card.pin": "Épingler",

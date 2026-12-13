@@ -2223,6 +2223,8 @@
   "workitems.graph.card.moving": "Wird nach {{status}} verschoben…",
   "workitems.graph.card.assignToMe": "Mir zuweisen",
   "workitems.graph.card.assigned": "Ihnen zugewiesen",
+  "workitems.graph.card.takeOverTitle": "Von {{name}} übernehmen?",
+  "workitems.graph.card.takeOverBody": "{{id}} ist {{name}} zugewiesen. Stattdessen Ihnen zuweisen?",
   "workitems.graph.card.open": "Element öffnen",
   "workitems.graph.card.workflowError": "Der Workflow dieses Elements konnte nicht geladen werden.",
   "workitems.graph.card.pin": "Anheften",

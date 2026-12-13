@@ -1,0 +1,446 @@
+package handler
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/assistant"
+	"github.com/aidan-bailey/weaver/internal/middleware"
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
+)
+
+// --- fakes ---
+
+// aahRepo is an in-memory service.AssistantAgentRepo. List returns the live
+// rows in the real query's order, lower(name) then id.
+type aahRepo struct {
+	mu   sync.Mutex
+	rows []model.AssistantAgent
+}
+
+func (r *aahRepo) List(context.Context) ([]model.AssistantAgent, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := []model.AssistantAgent{}
+	for _, a := range r.rows {
+		if a.DeletedAt == nil {
+			out = append(out, a)
+		}
+	}
+	slices.SortFunc(out, func(a, b model.AssistantAgent) int {
+		if c := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID.String(), b.ID.String())
+	})
+	return out, nil
+}
+
+func (r *aahRepo) find(match func(a *model.AssistantAgent) bool) (*model.AssistantAgent, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.rows {
+		if a := &r.rows[i]; a.DeletedAt == nil && match(a) {
+			cp := *a
+			return &cp, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+func (r *aahRepo) GetByKey(_ context.Context, key string) (*model.AssistantAgent, error) {
+	return r.find(func(a *model.AssistantAgent) bool { return a.Key == key })
+}
+
+func (r *aahRepo) GetByID(_ context.Context, id uuid.UUID) (*model.AssistantAgent, error) {
+	return r.find(func(a *model.AssistantAgent) bool { return a.ID == id })
+}
+
+func (r *aahRepo) Create(_ context.Context, a *model.AssistantAgent) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, x := range r.rows {
+		if x.DeletedAt == nil && x.Key == a.Key {
+			return model.ErrConflict
+		}
+	}
+	a.ID, a.Builtin = uuid.New(), false
+	r.rows = append(r.rows, *a)
+	return nil
+}
+
+func (r *aahRepo) Update(_ context.Context, a *model.AssistantAgent) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.rows {
+		if r.rows[i].ID == a.ID && r.rows[i].DeletedAt == nil {
+			key, builtin := r.rows[i].Key, r.rows[i].Builtin
+			r.rows[i] = *a
+			r.rows[i].Key, r.rows[i].Builtin = key, builtin
+			return nil
+		}
+	}
+	return model.ErrNotFound
+}
+
+func (r *aahRepo) SoftDelete(_ context.Context, id uuid.UUID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.rows {
+		if r.rows[i].ID == id && r.rows[i].DeletedAt == nil && !r.rows[i].Builtin {
+			now := r.rows[i].UpdatedAt
+			r.rows[i].DeletedAt = &now
+			return nil
+		}
+	}
+	return model.ErrNotFound
+}
+
+// aahChats records which agents' chats were stopped or closed.
+type aahChats struct {
+	mu            sync.Mutex
+	stopped, shut []uuid.UUID
+}
+
+func (c *aahChats) StopAgentChats(_ context.Context, id uuid.UUID) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stopped = append(c.stopped, id)
+	return nil
+}
+
+func (c *aahChats) CloseAgentChats(_ context.Context, id uuid.UUID) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.shut = append(c.shut, id)
+	return nil
+}
+
+// --- harness ---
+
+type aahEnv struct {
+	router chi.Router
+	admin  *model.AuthInfo
+	user   *model.AuthInfo
+	chats  *aahChats
+}
+
+const aahPath = "/admin/" + PathAssistantAgents
+
+// newAahEnv mounts the handler as api/cmd/server/main.go does, over the real
+// service, a repo holding the built-in Assistant and a fake of its chats.
+func newAahEnv(t *testing.T) *aahEnv {
+	t.Helper()
+	repo := &aahRepo{rows: []model.AssistantAgent{{
+		ID: uuid.New(), Key: assistant.AgentKeyAssistant, Name: "Assistant", Description: "The general assistant",
+		Icon: "sparkles", ToolSet: assistant.ToolSetAssistant, UnattendedRule: assistant.UnattendedStandard, Builtin: true,
+	}}}
+	svc := service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: repo})
+	chats := &aahChats{}
+	svc.SetChats(chats)
+	h := NewAssistantAgentHandler(svc)
+
+	r := chi.NewRouter()
+	r.Route("/api/v1", func(r chi.Router) {
+		r.Route("/admin", func(r chi.Router) {
+			r.Use(middleware.RequireAdmin)
+			r.Route("/"+PathAssistantAgents, h.Routes)
+		})
+	})
+	return &aahEnv{
+		router: r, chats: chats,
+		admin: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin},
+		user:  &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser},
+	}
+}
+
+func (e *aahEnv) do(info *model.AuthInfo, method, path, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, "/api/v1"+path, bytes.NewBufferString(body))
+	if info != nil {
+		req = req.WithContext(model.ContextWithAuthInfo(req.Context(), info))
+	}
+	w := httptest.NewRecorder()
+	e.router.ServeHTTP(w, req)
+	return w
+}
+
+// aahBody is a create body with one field overridden (or, with a nil value,
+// removed).
+func aahBody(t *testing.T, over map[string]any) string {
+	t.Helper()
+	m := map[string]any{
+		"key": "explainer", "name": "Explainer", "description": "Explains things", "icon": "search",
+		"instructions": "Explain it simply.", "tool_set": "reader",
+	}
+	for k, v := range over {
+		if v == nil {
+			delete(m, k)
+		} else {
+			m[k] = v
+		}
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func aahDecode(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("bad json %q: %v", w.Body, err)
+	}
+	return resp
+}
+
+// aahData returns the response's "data" object, failing unless the status is want.
+func aahData(t *testing.T, w *httptest.ResponseRecorder, want int) map[string]any {
+	t.Helper()
+	if w.Code != want {
+		t.Fatalf("status %d, want %d: %s", w.Code, want, w.Body)
+	}
+	d, _ := aahDecode(t, w)["data"].(map[string]any)
+	return d
+}
+
+// aahRefusal checks the response is an error with the status, code and key.
+func aahRefusal(t *testing.T, w *httptest.ResponseRecorder, status int, code, key string) {
+	t.Helper()
+	if w.Code != status {
+		t.Fatalf("status %d, want %d: %s", w.Code, status, w.Body)
+	}
+	errObj, _ := aahDecode(t, w)["error"].(map[string]any)
+	if errObj["code"] != code {
+		t.Errorf("code %v, want %s: %s", errObj["code"], code, w.Body)
+	}
+	if key != "" && errObj["error_key"] != key {
+		t.Errorf("error_key %v, want %s: %s", errObj["error_key"], key, w.Body)
+	}
+}
+
+// --- tests ---
+
+func TestAssistantAgentHandler_AdminOnly(t *testing.T) {
+	e := newAahEnv(t)
+	body := aahBody(t, nil)
+	for _, c := range []struct{ method, path, body string }{
+		{"GET", aahPath, ""},
+		{"POST", aahPath, body},
+		{"GET", aahPath + "/options", ""},
+		{"GET", aahPath + "/assistant", ""},
+		{"PATCH", aahPath + "/assistant", `{"name":"X"}`},
+		{"DELETE", aahPath + "/assistant", ""},
+		{"POST", aahPath + "/assistant/reset-instructions", ""},
+	} {
+		if w := e.do(e.user, c.method, c.path, c.body); w.Code != http.StatusForbidden {
+			t.Errorf("%s %s as a user: %d, want 403", c.method, c.path, w.Code)
+		}
+		if w := e.do(nil, c.method, c.path, c.body); w.Code != http.StatusForbidden && w.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s without auth: %d, want 401 or 403", c.method, c.path, w.Code)
+		}
+	}
+	// Nothing was created by the refused POSTs.
+	d := aahDecode(t, e.do(e.admin, "GET", aahPath, ""))["data"].([]any)
+	if len(d) != 1 {
+		t.Errorf("%d agents after refused creates, want only the Assistant", len(d))
+	}
+}
+
+func TestAssistantAgentHandler_CreateReadUpdateDelete(t *testing.T) {
+	e := newAahEnv(t)
+
+	created := aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, nil)), http.StatusCreated)
+	if created["key"] != "explainer" || created["builtin"] != false || created["tool_set"] != "reader" ||
+		created["unattended_rule"] != "off" || created["instructions"] != "Explain it simply." {
+		t.Errorf("created agent %v", created)
+	}
+	if created["instructions_default"] != false {
+		t.Errorf("instructions_default %v, want false", created["instructions_default"])
+	}
+	if _, has := created["default_instructions"]; has {
+		t.Error("a custom agent has default_instructions")
+	}
+	if v, has := created["model"]; !has || v != nil {
+		t.Errorf("model %v (present %v), want null", v, has)
+	}
+	if v, has := created["effort"]; !has || v != nil {
+		t.Errorf("effort %v (present %v), want null", v, has)
+	}
+
+	list := aahDecode(t, e.do(e.admin, "GET", aahPath, ""))["data"].([]any)
+	if len(list) != 2 || list[0].(map[string]any)["key"] != "assistant" || list[1].(map[string]any)["key"] != "explainer" {
+		t.Fatalf("list %v, want the Assistant then explainer", list)
+	}
+	for _, a := range list {
+		for _, f := range []string{"instructions", "default_instructions"} {
+			if _, has := a.(map[string]any)[f]; has {
+				t.Errorf("the list shows %s", f)
+			}
+		}
+	}
+
+	got := aahData(t, e.do(e.admin, "GET", aahPath+"/explainer", ""), http.StatusOK)
+	if got["name"] != "Explainer" || got["instructions"] != "Explain it simply." {
+		t.Errorf("got %v", got)
+	}
+
+	// A key sent on a patch is ignored.
+	patched := aahData(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"name":"Teacher","key":"other","model":"","unattended_rule":"read_only"}`), http.StatusOK)
+	if patched["name"] != "Teacher" || patched["key"] != "explainer" || patched["unattended_rule"] != "read_only" {
+		t.Errorf("patched %v", patched)
+	}
+	if patched["instructions"] != "Explain it simply." {
+		t.Errorf("a patch without instructions changed them: %v", patched["instructions"])
+	}
+
+	if w := e.do(e.admin, "DELETE", aahPath+"/explainer", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", w.Code, w.Body)
+	}
+	if len(e.chats.shut) != 1 {
+		t.Errorf("delete closed the chats of %d agents, want 1", len(e.chats.shut))
+	}
+	aahRefusal(t, e.do(e.admin, "GET", aahPath+"/explainer", ""), http.StatusNotFound, CodeNotFound, "assistant_agent_unknown")
+	aahRefusal(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"name":"X"}`), http.StatusNotFound, CodeNotFound, "assistant_agent_unknown")
+	aahRefusal(t, e.do(e.admin, "DELETE", aahPath+"/explainer", ""), http.StatusNotFound, CodeNotFound, "assistant_agent_unknown")
+}
+
+func TestAssistantAgentHandler_ToolSetChangeStopsChats(t *testing.T) {
+	e := newAahEnv(t)
+	aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, nil)), http.StatusCreated)
+	aahData(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"tool_set":"assistant","model":"opus","effort":"high"}`), http.StatusOK)
+	if len(e.chats.stopped) != 1 {
+		t.Errorf("a tool set change stopped the chats of %d agents, want 1", len(e.chats.stopped))
+	}
+}
+
+func TestAssistantAgentHandler_Refusals(t *testing.T) {
+	e := newAahEnv(t)
+	aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, nil)), http.StatusCreated)
+
+	for name, c := range map[string]struct {
+		body   string
+		status int
+		code   string
+		key    string
+	}{
+		"a bad key":        {aahBody(t, map[string]any{"key": "Bad Key"}), 400, CodeValidationError, "assistant_agent_key_invalid"},
+		"a reserved key":   {aahBody(t, map[string]any{"key": "options"}), 400, CodeValidationError, "assistant_agent_key_invalid"},
+		"a built-in's key": {aahBody(t, map[string]any{"key": "assistant"}), 400, CodeValidationError, "assistant_agent_key_invalid"},
+		"a taken key":      {aahBody(t, nil), 409, CodeConflict, "assistant_agent_key_taken"},
+		"too large": {aahBody(t, map[string]any{"key": "big", "instructions": strings.Repeat("a", assistant.MaxAgentInstructionsBytes+1)}),
+			400, CodeValidationError, "assistant_agent_instructions_too_large"},
+		"a tool set code lacks": {aahBody(t, map[string]any{"key": "full", "tool_set": "full"}), 400, CodeValidationError, "assistant_agent_toolset_invalid"},
+		"no name":               {aahBody(t, map[string]any{"key": "nameless", "name": nil}), 400, CodeValidationError, "assistant_agent_name_invalid"},
+		"a bad icon":            {aahBody(t, map[string]any{"key": "iconic", "icon": "nope"}), 400, CodeValidationError, "assistant_agent_icon_invalid"},
+		"a bad rule":            {aahBody(t, map[string]any{"key": "ruled", "unattended_rule": "always"}), 400, CodeValidationError, "assistant_agent_rule_invalid"},
+		"malformed JSON":        {`{"key":`, 400, CodeValidationError, ""},
+	} {
+		t.Run("create "+name, func(t *testing.T) {
+			aahRefusal(t, e.do(e.admin, "POST", aahPath, c.body), c.status, c.code, c.key)
+		})
+	}
+
+	max := assistant.MaxAgentInstructionsBytes
+	if w := e.do(e.admin, "POST", aahPath, aahBody(t, map[string]any{"key": "exact", "instructions": strings.Repeat("a", max)})); w.Code != http.StatusCreated {
+		t.Errorf("instructions of exactly %d bytes: %d %s", max, w.Code, w.Body)
+	}
+	// 65,536 bytes escaped as \uXXXX are 393,216 bytes of body, and pass the cap.
+	escaped := strings.Repeat(`\u0061`, max)
+	if w := e.do(e.admin, "POST", aahPath, `{"key":"escaped","name":"Escaped","description":"d","icon":"search","tool_set":"reader","instructions":"`+escaped+`"}`); w.Code != http.StatusCreated {
+		t.Errorf("escaped instructions: %d %.200s", w.Code, w.Body.String())
+	}
+	// A body past the cap is refused without being read whole.
+	aahRefusal(t, e.do(e.admin, "POST", aahPath, aahBody(t, map[string]any{"key": "huge", "instructions": strings.Repeat("a", 600<<10)})),
+		http.StatusBadRequest, CodeValidationError, "")
+
+	aahRefusal(t, e.do(e.admin, "PATCH", aahPath+"/assistant", `{"tool_set":"reader"}`), 400, CodeValidationError, "assistant_agent_builtin")
+	aahRefusal(t, e.do(e.admin, "DELETE", aahPath+"/assistant", ""), 400, CodeValidationError, "assistant_agent_builtin")
+	aahRefusal(t, e.do(e.admin, "POST", aahPath+"/explainer/reset-instructions", ""), 400, CodeValidationError, "assistant_agent_not_builtin")
+	aahRefusal(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"name":`), 400, CodeValidationError, "")
+	aahRefusal(t, e.do(e.admin, "POST", aahPath+"/nobody/reset-instructions", ""), 404, CodeNotFound, "assistant_agent_unknown")
+	aahRefusal(t, e.do(e.admin, "GET", aahPath+"/nobody", ""), 404, CodeNotFound, "assistant_agent_unknown")
+}
+
+func TestAssistantAgentHandler_BuiltinReadAndReset(t *testing.T) {
+	e := newAahEnv(t)
+
+	a := aahData(t, e.do(e.admin, "GET", aahPath+"/assistant", ""), http.StatusOK)
+	if a["builtin"] != true || a["instructions_default"] != true || a["tool_set"] != "assistant" || a["unattended_rule"] != "standard" {
+		t.Errorf("assistant %v", a)
+	}
+	def, _ := a["default_instructions"].(string)
+	if def == "" || def != a["instructions"] {
+		t.Errorf("default_instructions %q, instructions %q: want equal and non-empty", def, a["instructions"])
+	}
+
+	a = aahData(t, e.do(e.admin, "PATCH", aahPath+"/assistant", `{"instructions":"Be terse."}`), http.StatusOK)
+	if a["instructions"] != "Be terse." || a["instructions_default"] != false || a["default_instructions"] != def {
+		t.Errorf("edited assistant: instructions %q, default flag %v, default text kept %v", a["instructions"], a["instructions_default"], a["default_instructions"] == def)
+	}
+
+	a = aahData(t, e.do(e.admin, "POST", aahPath+"/assistant/reset-instructions", ""), http.StatusOK)
+	if a["instructions_default"] != true || a["instructions"] != def {
+		t.Errorf("reset assistant: default flag %v, instructions restored %v", a["instructions_default"], a["instructions"] == def)
+	}
+
+	// Patching the default text back stores nothing: the flag reads true.
+	aahData(t, e.do(e.admin, "PATCH", aahPath+"/assistant", `{"instructions":"Be terse."}`), http.StatusOK)
+	b, _ := json.Marshal(map[string]string{"instructions": def})
+	a = aahData(t, e.do(e.admin, "PATCH", aahPath+"/assistant", string(b)), http.StatusOK)
+	if a["instructions_default"] != true {
+		t.Errorf("instructions patched back to the default: flag %v, want true", a["instructions_default"])
+	}
+}
+
+func TestAssistantAgentHandler_Options(t *testing.T) {
+	e := newAahEnv(t)
+	o := aahData(t, e.do(e.admin, "GET", aahPath+"/options", ""), http.StatusOK)
+
+	if o["instructions_max_bytes"] != float64(65536) {
+		t.Errorf("instructions_max_bytes %v", o["instructions_max_bytes"])
+	}
+	sets, _ := o["tool_sets"].([]any)
+	var names []string
+	for _, s := range sets {
+		m := s.(map[string]any)
+		names = append(names, m["name"].(string))
+		tools, _ := m["tools"].([]any)
+		if len(tools) == 0 {
+			t.Errorf("tool set %v has no tools", m["name"])
+		}
+		for _, tl := range tools {
+			tm := tl.(map[string]any)
+			if _, ok := tm["asks"].(bool); !ok || tm["name"] == "" || tm["kind"] == "" {
+				t.Errorf("tool %v lacks name, kind or asks", tm)
+			}
+		}
+	}
+	if !slices.Equal(names, assistant.ToolSetNames()) {
+		t.Errorf("tool sets %v, want %v", names, assistant.ToolSetNames())
+	}
+	for field, want := range map[string][]string{"unattended_rules": assistant.UnattendedRules, "icons": assistant.AgentIcons} {
+		var got []string
+		for _, v := range o[field].([]any) {
+			got = append(got, v.(string))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s %v, want %v", field, got, want)
+		}
+	}
+
+	// "options" is the options route, and never an agent.
+	aahRefusal(t, e.do(e.admin, "PATCH", aahPath+"/options", `{"name":"X"}`), http.StatusNotFound, CodeNotFound, "assistant_agent_unknown")
+}

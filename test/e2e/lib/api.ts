@@ -2625,6 +2625,40 @@ export async function listAssistantSkills(
   return body.data;
 }
 
+export interface AssistantAgentInput {
+  key: string;
+  name: string;
+  description: string;
+  icon: string;
+  instructions: string;
+  tool_set: string;
+  unattended_rule?: string;
+  model?: string;
+  effort?: string;
+}
+
+/** Creates an assistant agent through the admin API (POST /admin/assistant-agents). */
+export async function createAssistantAgent(
+  request: APIRequestContext,
+  token: string,
+  body: AssistantAgentInput,
+): Promise<{ key: string; name: string; icon: string }> {
+  const res = await request.post(`${BASE_URL}/api/v1/admin/assistant-agents`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: body,
+  });
+  if (!res.ok()) throw new Error(`Create assistant agent failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
+/** Deletes the assistant agent `key`, closing its chats; one that is already gone is not an error. */
+export async function deleteAssistantAgent(request: APIRequestContext, token: string, key: string): Promise<void> {
+  const res = await request.delete(`${BASE_URL}/api/v1/admin/assistant-agents/${encodeURIComponent(key)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok() && res.status() !== 404) throw new Error(`Delete assistant agent failed (${res.status()}): ${await res.text()}`);
+}
+
 // --- Labels ---
 
 export interface LabelInputE2E {

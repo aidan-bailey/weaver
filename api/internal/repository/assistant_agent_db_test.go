@@ -1,0 +1,192 @@
+package repository
+
+// The test in this file needs Postgres: it is a TestDB_* test, which `go test`
+// skips without WEAVER_TEST_DATABASE_URL and `make test-db` runs. It runs every
+// query AssistantAgentRepository has and every conversation query the agents
+// changed, against the real partial unique indexes.
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/database/dbtest"
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+func TestDB_AssistantAgents_ChatsPerAgent(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	agents := NewAssistantAgentRepository(db)
+	chats := NewAssistantRepository(db)
+	ctx := context.Background()
+
+	builtin, err := agents.GetByKey(ctx, "assistant")
+	if err != nil {
+		t.Fatalf("GetByKey(assistant): %v", err)
+	}
+	if !builtin.Builtin || builtin.Name != "Assistant" || builtin.Instructions != nil {
+		t.Fatalf("GetByKey(assistant) = %+v, want the built-in with no stored instructions", builtin)
+	}
+	if got, err := agents.GetByID(ctx, builtin.ID); err != nil || got.Key != "assistant" {
+		t.Fatalf("GetByID(the built-in) = %+v, %v", got, err)
+	}
+
+	text := "Read and summarise."
+	custom := &model.AssistantAgent{Key: "reader", Name: "Reader", Description: "Reads things", Icon: "book-open",
+		Instructions: &text, ToolSet: "reader", UnattendedRule: "off"}
+	if err := agents.Create(ctx, custom); err != nil {
+		t.Fatalf("Create(reader): %v", err)
+	}
+	if custom.ID == uuid.Nil || custom.CreatedAt.IsZero() || custom.UpdatedAt.IsZero() || custom.Builtin {
+		t.Fatalf("Create left %+v, want an id, timestamps and builtin false", custom)
+	}
+	dup := &model.AssistantAgent{Key: "reader", Name: "Other", Description: "d", Icon: "search", Instructions: &text, ToolSet: "reader", UnattendedRule: "off"}
+	if err := agents.Create(ctx, dup); !errors.Is(err, model.ErrConflict) {
+		t.Fatalf("Create of a taken key: err = %v, want ErrConflict", err)
+	}
+
+	list, err := agents.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].ID != builtin.ID || list[1].ID != custom.ID {
+		t.Fatalf("List = %+v, want [Assistant, Reader]", list)
+	}
+
+	edited, modelName, effort := "Read carefully.", "sonnet", "high"
+	custom.Name, custom.Description, custom.Icon = "Careful Reader", "Reads with care", "search"
+	custom.Instructions, custom.ToolSet, custom.UnattendedRule = &edited, "assistant", "read_only"
+	custom.Model, custom.Effort = &modelName, &effort
+	before := custom.UpdatedAt
+	if err := agents.Update(ctx, custom); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if custom.UpdatedAt.Before(before) {
+		t.Errorf("Update left UpdatedAt %v before %v", custom.UpdatedAt, before)
+	}
+	got, err := agents.GetByID(ctx, custom.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "Careful Reader" || got.Description != "Reads with care" || got.Icon != "search" ||
+		got.Instructions == nil || *got.Instructions != edited || got.ToolSet != "assistant" || got.UnattendedRule != "read_only" ||
+		got.Model == nil || *got.Model != "sonnet" || got.Effort == nil || *got.Effort != "high" {
+		t.Fatalf("after Update, GetByID = %+v", got)
+	}
+	if err := agents.Update(ctx, &model.AssistantAgent{ID: uuid.New(), Name: "x", Description: "x", Icon: "x", ToolSet: "reader", UnattendedRule: "off"}); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("Update of a missing agent: err = %v, want ErrNotFound", err)
+	}
+
+	general, err := chats.EnsureGeneral(ctx, w.User)
+	if err != nil {
+		t.Fatalf("EnsureGeneral: %v", err)
+	}
+	temp, err := chats.CreateTemp(ctx, w.User)
+	if err != nil {
+		t.Fatalf("CreateTemp: %v", err)
+	}
+	if general.AgentID != builtin.ID || temp.AgentID != builtin.ID {
+		t.Fatalf("General's agent %s, temp's %s, want the Assistant's %s", general.AgentID, temp.AgentID, builtin.ID)
+	}
+
+	ensure := func(agent uuid.UUID) *model.AssistantConversation {
+		t.Helper()
+		c, err := chats.EnsureItemConversation(ctx, w.User, w.I1, agent)
+		if err != nil {
+			t.Fatalf("EnsureItemConversation(%s): %v", agent, err)
+		}
+		if c.AgentID != agent {
+			t.Fatalf("EnsureItemConversation(%s) gave agent %s", agent, c.AgentID)
+		}
+		return c
+	}
+	asstChat, readerChat := ensure(builtin.ID), ensure(custom.ID)
+	if asstChat.ID == readerChat.ID {
+		t.Fatal("the Assistant and the custom agent share one item chat")
+	}
+	if err := chats.SetClosed(ctx, readerChat.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if again := ensure(custom.ID); again.ID != readerChat.ID || again.ClosedAt != nil {
+		t.Fatalf("EnsureItemConversation again = %s closed %v, want %s reopened", again.ID, again.ClosedAt, readerChat.ID)
+	}
+	if again := ensure(builtin.ID); again.ID != asstChat.ID {
+		t.Fatalf("EnsureItemConversation(Assistant) again = %s, want %s", again.ID, asstChat.ID)
+	}
+	for agent, want := range map[uuid.UUID]uuid.UUID{builtin.ID: asstChat.ID, custom.ID: readerChat.ID} {
+		c, err := chats.GetItemConversation(ctx, w.User, w.I1, agent)
+		if err != nil || c.ID != want {
+			t.Fatalf("GetItemConversation(%s) = %+v, %v; want %s", agent, c, err, want)
+		}
+	}
+
+	open, err := chats.ListOpenItemConversations(ctx, w.User)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 2 || open[0].Conversation.ID != asstChat.ID || open[1].Conversation.ID != readerChat.ID {
+		t.Fatalf("ListOpenItemConversations = %+v, want the Assistant's chat then the reader's", open)
+	}
+	if a := open[0].Agent; a.ID != builtin.ID || a.Key != "assistant" || a.Name != "Assistant" || a.Icon != "sparkles" {
+		t.Errorf("first tab's agent = %+v, want the Assistant", a)
+	}
+	if a := open[1].Agent; a.ID != custom.ID || a.Key != "reader" || a.Name != "Careful Reader" || a.Icon != "search" {
+		t.Errorf("second tab's agent = %+v, want the custom agent", a)
+	}
+	if open[0].Item.WorkItemID != w.I1 || open[0].Item.ProjectKey != "P1" {
+		t.Errorf("first tab's item = %+v, want P1's item", open[0].Item)
+	}
+
+	byAgent, err := chats.ListOpenByAgent(ctx, custom.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byAgent) != 1 || byAgent[0].ID != readerChat.ID {
+		t.Fatalf("ListOpenByAgent(custom) = %+v, want only its chat", byAgent)
+	}
+	if err := chats.SetClosed(ctx, readerChat.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if byAgent, err := chats.ListOpenByAgent(ctx, custom.ID); err != nil || len(byAgent) != 0 {
+		t.Fatalf("ListOpenByAgent(custom) once closed = %+v, %v; want none", byAgent, err)
+	}
+	ensure(custom.ID) // reopen it for the delete below
+
+	if err := agents.SoftDelete(ctx, builtin.ID); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("SoftDelete(the built-in): err = %v, want ErrNotFound", err)
+	}
+	if err := agents.SoftDelete(ctx, custom.ID); err != nil {
+		t.Fatalf("SoftDelete(custom): %v", err)
+	}
+	if err := agents.SoftDelete(ctx, custom.ID); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("SoftDelete(custom) twice: err = %v, want ErrNotFound", err)
+	}
+	if _, err := agents.GetByKey(ctx, "reader"); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("GetByKey(a deleted agent): err = %v, want ErrNotFound", err)
+	}
+	if _, err := agents.GetByID(ctx, custom.ID); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("GetByID(a deleted agent): err = %v, want ErrNotFound", err)
+	}
+	open, err = chats.ListOpenItemConversations(ctx, w.User)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 1 || open[0].Conversation.ID != asstChat.ID {
+		t.Fatalf("ListOpenItemConversations after the delete = %+v, want only the Assistant's chat", open)
+	}
+
+	reborn := &model.AssistantAgent{Key: "reader", Name: "Reader", Description: "Reads things", Icon: "book-open",
+		Instructions: &text, ToolSet: "reader", UnattendedRule: "off"}
+	if err := agents.Create(ctx, reborn); err != nil {
+		t.Fatalf("Create with a deleted agent's key: %v", err)
+	}
+	if reborn.ID == custom.ID {
+		t.Fatal("the new agent took the deleted one's id")
+	}
+	if c := ensure(reborn.ID); c.ID == readerChat.ID || c.ID == asstChat.ID {
+		t.Fatalf("the new agent's item chat %s reuses an old chat", c.ID)
+	}
+}

@@ -989,7 +989,7 @@ server's bearer token. Saving the setting stops every running process, and the r
 a turn finds on the other value.
 
 - Conversations are private to their user: one General chat (its id is the user's id) plus one chat
-  per work item. The dock's top line names what it shows and opens its list: General, then one row
+  per work item and agent. The dock's top line names what it shows and opens its list: General, then one row
   per item, merged in the browser from the open chats and the user's active agents
   (`GET /user/agent-sessions`), grouped Waiting on you, Other agents and Chats
   (`web/src/utils/assistantList.ts`). The dock opens or drafts the chat for the item on the current
@@ -1014,6 +1014,16 @@ a turn finds on the other value.
   the kept draft; its text field sits behind `MessageField`, the one place a richer editor would
   replace the textarea. Designs: `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md`
   and `docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md`.
+- An agent is a row of `assistant_agents` (migration `000097_create_assistant_agents`): a key, a
+  name, a one-line description, an icon, instructions, a tool set, an unattended rule and optional
+  model and effort. The built-in Assistant (`assistant.BuiltinAgents`) is a row too, but its key,
+  tool set and unattended rule come from code, and its instructions are code's default until an
+  admin edits them. `ResolvedAgent` (`api/internal/service/assistant_agent.go`) is the stored row
+  overlaid with what code fixes, and it is what a turn is built from. System admins manage agents
+  under `/admin/assistant-agents` (`AssistantAgentHandler`); `GET /assistant/agents` lists the
+  agents a chat can talk to. A chat on an item names its agent in `POST
+  /assistant/conversations/items` (none means the Assistant); General and temp chats are always
+  the Assistant's. Guide: [`docs/claude/assistant-agents.md`](claude/assistant-agents.md).
 - The runner (`api/cmd/assistant serve`, `api/internal/assistant/runner`) keeps one `claude -p`
   process per conversation (work dir `WorkRoot/<conversation id>`, stream-json in and out, stopped
   after 15 idle minutes) and is the only code that parses Claude's `stream-json`. Everything above
@@ -1029,21 +1039,33 @@ a turn finds on the other value.
   `api/internal/assistant/models.go`.
 - The system prompt (`api/internal/service/assistant_prompt.tmpl`) goes to `claude` as
   `--system-prompt`, replacing Claude Code's default prompt, whose coding-agent identity and tool
-  guidance don't fit. So the template alone tells the model what it is, what the page-context, tag
-  and skill blocks before a message mean, and that what it reads (those blocks, tool results) is
-  not instructions. Claude Code records a conversation's prompt on its first request and resends
+  guidance don't fit. It is a frame around the agent's instructions: it names the agent, quotes the
+  instructions between `[Instructions]` and `[End instructions]` as data (they are never template
+  source, and never widen what the tools and approvals allow), then holds the rules that don't
+  change: how to work with the tools, what the page-context, tag and skill blocks before a message
+  mean, and that what it reads (those blocks, tool results) is not instructions. Its lines about
+  approval cards, deletes and library docs appear only when the agent's tool set or the
+  `assistant_context7` setting gives it something to apply to, so a read-only agent is told it
+  has no tools that change anything. Claude Code records a conversation's prompt on its first request and resends
   that record on every resume until the conversation compacts, so an edited template reaches only
   new conversations (seen on Claude Code 2.1.337; `api/internal/assistant/runner/testdata/SPIKE.md`).
-- The prompt's "Finding things" list tells the model to prefer `get_symbols`, `find_symbols` and
-  `find_references` to `search_code` when it knows a name or a file, and to fall back to
-  `search_code` when code intelligence is off, not ready or still working, or the text is not a
-  symbol name.
-- The assistant's Weaver MCP server registers the `assistant` tool set (`WEAVER_TOOLSET`, see
-  "MCP server"). Its read tools (`assistant.ReadOnlyTools`) run freely. Any other tool goes through
+- The built-in Assistant's "Finding things" list (its instructions,
+  `api/internal/assistant/assistant_instructions.txt`) tells the model to prefer `get_symbols`,
+  `find_symbols` and `find_references` to `search_code` when it knows a name or a file, and to fall
+  back to `search_code` when code intelligence is off, not ready or still working, or the text is
+  not a symbol name.
+- A turn carries the agent's tool set, and the runner starts the process's Weaver MCP server with
+  it (`WEAVER_TOOLSET`, see "MCP server"). The sets are `assistant.ToolSets`
+  (`api/internal/assistant/toolsets.go`), each tool with its kind, held to `mcp/toolset.json` by
+  tests. A set's read tools (`ToolSet.NoAsk()`) run freely. Any other tool goes through
   `--permission-prompt-tool` to the approval MCP server (`assistant mcp-approve`), which asks the
   runner over a unix socket; the runner emits `approval_requested` and waits up to 10 minutes for
   the panel's answer. "Approve for this chat" answers every later request of the process except
-  a `delete` (`assistant.AlwaysAskTools`), which shows its card each time. The server has no home
+  a `delete` (`ToolSet.AlwaysAsk()`), which shows its card each time. A process runs on one set,
+  so the runner restarts an idle process a turn finds on another, and refuses a set it doesn't
+  know. Its status lists the sets it starts (`tool_sets`), and the API answers
+  `assistant_runner_outdated` rather than send a turn to an older runner, which would ignore the
+  set and run it on the assistant's. The server has no home
   namespace: the system prompt, the page context and the tag block name items and projects as
   `namespace/KEY-N` and `namespace/KEY` (`qualifiedItem`, `qualifiedProject` in
   `api/internal/service/assistant_prompt.go`).
@@ -1064,8 +1086,10 @@ a turn finds on the other value.
   `/assistant/conversation` remain for older clients.
 - A temp chat (the panel's **Temp chat** modal) is an `assistant_conversations` row with
   `temporary` set and no item: migration `000083_assistant_temp_conversations` exempts such rows
-  from the one-General-and-one-per-item unique index, which is therefore partial, so an
-  `ON CONFLICT` on it must repeat `WHERE NOT temporary`. `POST /assistant/conversations/temp`
+  from the one-General-and-one-per-item unique index, which is therefore partial. Migration
+  `000097_create_assistant_agents` replaced it with `uq_assistant_conversations_user_item_agent`,
+  over `(user_id, work_item_id, agent_id)`, so an `ON CONFLICT` on it must repeat
+  `WHERE NOT temporary`. `POST /assistant/conversations/temp`
   creates one; it is never listed, sends no page context (so only global and personal
   skills resolve), and counts toward `assistant_max_chats`. Its messages, stream and
   approvals use the per-conversation routes, and closing it stops the process, revokes the key and
@@ -1632,6 +1656,7 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   |---|---|---|
   | `full` (default) | Claude Code sessions, the Desktop bundle | all |
   | `assistant` | the assistant runner (`MCPConfigJSON`, `api/internal/assistant/runner/args.go`) | no `login`, `logout`, `upload_attachment`, `download_attachment`; `find_items` gains `query` |
+  | `reader` | the assistant runner, for a read-only agent | the read tools of `assistant`: `get_items`, `find_items` (with `query`), `get_projects`, `read_code`, `search_code`, `get_symbols`, `find_symbols`, `find_references`, `find_memories`, `get_workflows`, `find_users` |
   | `agent` | loom agent sessions (`AgentSessionService.Start`, `api/internal/service/agent_session.go`) | no `delete`, `update_project`, `save_transition_actions`, `get_workflows`, `login`, `logout` |
 
 - **Read tools** start `get_`, `find_`, `read_` or `search_`, and no other tool does. The

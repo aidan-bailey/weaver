@@ -6,6 +6,7 @@ import {
   copyAgentNow,
   getAgentLaunchOptions,
   getAgentDiff,
+  getAgentJobLog,
   getAgentMockup,
   getAgentSession,
   getArchivedChat,
@@ -32,6 +33,7 @@ import {
   sessionsByItem,
 } from '@/utils/agentSession'
 import { agentDiffQueryKey } from '@/utils/agentChanges'
+import { agentJobLogQueryKey, appendLog, logAfter, logInterval, logStopped, readAgain, type HeldLog } from '@/utils/agentJobs'
 import { agentMockupQueryKey } from '@/utils/agentMockup'
 import { needsYouBadge } from '@/utils/needsYou'
 import { mergeTurns, turnsQuery, type HeldTurns, type TurnsLoad } from '@/utils/loomTurns'
@@ -266,6 +268,54 @@ export function useAgentDiff(projectKey: string, itemNumber: number, namespace?:
     refetchOnReconnect: false,
     refetchOnMount: 'always',
   })
+}
+
+/**
+ * One job's log, held and followed: each read asks `after` the held end and appends the page (see `appendLog`), so the
+ * query's data is the whole held log. While `live` it reads every 2 s. A read is at most 64 KiB, so after a full page it
+ * reads again at once, live or not, and after 8 full pages in a row the next read takes the tail in place of the held log
+ * (see `logAfter`); once the job isn't live it drains, reading again at once while each read brings new text. The key
+ * sits outside `projects` and the session view's key, so a send or an answer never re-reads a log; it never retries, and
+ * does not read on focus or reconnect. A mount reads again, after the held end while the log is still cached. Mount it
+ * under a `key` of the job.
+ */
+export function useAgentJobLog(projectKey: string, itemNumber: number, job: number, live: boolean, namespace?: string) {
+  const qc = useQueryClient()
+  const key = agentJobLogQueryKey(projectKey, itemNumber, job, namespace)
+  const query = useQuery<HeldLog>({
+    queryKey: key,
+    queryFn: async () => {
+      const held = qc.getQueryData<HeldLog>(key)
+      return appendLog(held, await getAgentJobLog(projectKey, itemNumber, job, logAfter(held), namespace))
+    },
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchOnMount: 'always',
+    refetchInterval: (q) => logInterval(live, q.state.error),
+  })
+  const { refetch, error, data } = query
+  const stopped = logStopped(error)
+
+  // A job that stops being live is read again at once (its last output), unless the log is stopped.
+  const wasLive = useRef(live)
+  useEffect(() => {
+    const was = wasLive.current
+    wasLive.current = live
+    if (was && !live && !stopped) void refetch()
+  }, [live, stopped, refetch])
+
+  // Catch-up and drain: a read that moves the held end is followed at once by another after a full page (live or not),
+  // and after any such read once the job isn't live; a read that moves nothing (or fails) is the last. This also reads
+  // on to the end of a finished job opened with a stale cached log.
+  const seen = useRef(data)
+  useEffect(() => {
+    const before = seen.current
+    seen.current = data
+    if (readAgain(before, data, live)) void refetch()
+  }, [data, live, refetch])
+
+  return { log: data, error }
 }
 
 export function useSendAgentReply(projectKey: string, itemNumber: number, namespace?: string) {

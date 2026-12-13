@@ -415,10 +415,14 @@ test.describe('Graph selection card', () => {
       await expect(card.getByRole('button', { name: /Starting|Working|Needs you|Your turn/ })).toBeVisible({ timeout: 15000 });
       await expect(card.getByRole('button', { name: 'Start agent', exact: true })).toHaveCount(0);
 
-      // Someone else's item offers the hint instead of the button.
+      // An unassigned item offers Assign to me in place of the hint, and taking it offers Start agent.
       await selectNode(page, unowned.display_id);
-      await expect(card).toContainText('Assign this item to yourself to start an agent.');
+      const assign = card.getByRole('button', { name: 'Assign to me', exact: true });
+      await expect(assign).toBeVisible();
+      await expect(card).not.toContainText('Assign this item to yourself to start an agent.');
       await expect(card.getByRole('button', { name: 'Start agent', exact: true })).toHaveCount(0);
+      await assign.click();
+      await expect(card.getByRole('button', { name: 'Start agent', exact: true })).toBeVisible({ timeout: 10000 });
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }
@@ -536,6 +540,171 @@ test.describe('Graph selection card', () => {
     }
   });
 
+  test('Assign to me takes an unassigned item in one click (ADEVT-922)', async ({ request, testUser, testProject, page }) => {
+    const item = await itemIn(request, testUser, testProject.key, 'Free to take', []);
+    const other = await itemIn(request, testUser, testProject.key, 'Beside it', []);
+    await relate(request, testUser, testProject.key, item, other);
+
+    await openGraph(page, testProject.key);
+    await selectNode(page, item.display_id);
+    const card = selectionCard(page);
+    const assign = card.getByRole('button', { name: 'Assign to me', exact: true });
+
+    // Held at the network, the save keeps the button disabled, so a second click sends nothing.
+    const patch = page.waitForRequest(
+      (r) => r.method() === 'PATCH' && new URL(r.url()).pathname.endsWith(`/projects/${testProject.key}/items/${item.item_number}`),
+    );
+    const held = await holdPatch(page, testProject.key, item.item_number);
+    await assign.click();
+    await held.arrived;
+    await expect(assign).toBeDisabled();
+    expect((await patch).postDataJSON()).toEqual({ assignee_id: testUser.id });
+    held.release((route) => route.continue());
+
+    // Once the graph has refetched the card says so for a moment, then offers nothing more.
+    const assigned = card.getByTestId('work-item-graph-card-assigned');
+    await expect(assigned).toHaveText('Assigned to you');
+    await expect(assigned).toHaveCount(0, { timeout: 5000 });
+    await expect(assign).toHaveCount(0);
+    await card.getByRole('button', { name: 'Details', exact: true }).click();
+    await expect(card.getByTestId('work-item-graph-card-people')).toContainText(testUser.displayName);
+    expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).assignee_id).toBe(testUser.id);
+  });
+
+  test('a failed Assign to me names the item in the banner and leaves it unassigned (ADEVT-922)', async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    const item = await itemIn(request, testUser, testProject.key, 'Refused', []);
+    const other = await itemIn(request, testUser, testProject.key, 'Beside it', []);
+    await relate(request, testUser, testProject.key, item, other);
+
+    await openGraph(page, testProject.key);
+    await selectNode(page, item.display_id);
+    const card = selectionCard(page);
+    const assign = card.getByRole('button', { name: 'Assign to me', exact: true });
+    const held = await holdPatch(page, testProject.key, item.item_number);
+    await assign.click();
+    await held.arrived;
+    held.release((route) => route.fulfill({ status: 500, json: { error: 'boom' } }));
+
+    await expect(page.getByRole('alert').filter({ hasText: `${item.display_id}: ` })).toBeVisible();
+    await expect(assign).toBeEnabled();
+    // The API leaves out an unset assignee.
+    expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).assignee_id ?? null).toBeNull();
+  });
+
+  test("Assign to me on another member's item asks first; Cancel and Escape keep them, confirm takes it (ADEVT-922)", async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    const holder = await createLoggedInUser(request, getAdminToken(), `e2e-holder-${randomUUID().slice(0, 8)}@test.local`, 'E2E Holder');
+    try {
+      await api.addMember(request, testUser.token, testProject.key, holder.id, 'member');
+      const held = await api.createWorkItem(request, testUser.token, testProject.key, {
+        title: 'Held by someone', type: 'task', assignee_id: holder.id,
+      });
+      const other = await itemIn(request, testUser, testProject.key, 'Beside it', []);
+      await relate(request, testUser, testProject.key, held, other);
+      const itemPath = `/projects/${testProject.key}/items/${held.item_number}`;
+      const patches: string[] = [];
+      page.on('request', (r) => {
+        if (r.method() === 'PATCH' && new URL(r.url()).pathname.endsWith(itemPath)) patches.push(r.url());
+      });
+      const assigneeOf = async () => (await api.getWorkItem(request, testUser.token, testProject.key, held.item_number)).assignee_id;
+
+      await openGraph(page, testProject.key);
+      await selectNode(page, held.display_id);
+      const card = selectionCard(page);
+      const assign = card.getByRole('button', { name: 'Assign to me', exact: true });
+      const dialog = page.getByRole('dialog');
+
+      // Cancel asks nothing of the API.
+      await assign.click();
+      await expect(dialog.getByRole('heading', { name: 'Take over from E2E Holder?', exact: true })).toBeVisible();
+      await expect(dialog).toContainText(`${held.display_id} is assigned to E2E Holder.`);
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(dialog).toBeHidden();
+      expect(patches).toEqual([]);
+      expect(await assigneeOf()).toBe(holder.id);
+
+      // Escape closes the question and leaves the selection alone.
+      await assign.click();
+      await expect(dialog).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      await expect(card).toHaveAttribute('data-item', held.display_id);
+      expect(patches).toEqual([]);
+
+      // Confirming takes the item.
+      const saved = page.waitForResponse((r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname.endsWith(itemPath));
+      await assign.click();
+      await dialog.getByRole('button', { name: 'Assign to me', exact: true }).click();
+      await saved;
+      await expect(dialog).toBeHidden();
+      await expect(card.getByTestId('work-item-graph-card-assigned')).toHaveText('Assigned to you');
+      expect(await assigneeOf()).toBe(testUser.id);
+    } finally {
+      await api.deactivateUser(request, getAdminToken(), holder.id).catch(() => {});
+    }
+  });
+
+  test('Assign to me asks first when someone took the item after the graph loaded (ADEVT-922)', async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    const holder = await createLoggedInUser(request, getAdminToken(), `e2e-late-${randomUUID().slice(0, 8)}@test.local`, 'E2E Late Taker');
+    try {
+      await api.addMember(request, testUser.token, testProject.key, holder.id, 'member');
+      const item = await itemIn(request, testUser, testProject.key, 'Taken meanwhile', []);
+      const other = await itemIn(request, testUser, testProject.key, 'Beside it', []);
+      await relate(request, testUser, testProject.key, item, other);
+
+      await openGraph(page, testProject.key);
+      await selectNode(page, item.display_id);
+      const card = selectionCard(page);
+      const assign = card.getByRole('button', { name: 'Assign to me', exact: true });
+      await expect(assign).toBeVisible();
+      // Someone else takes it; the open graph still shows it unassigned.
+      await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { assignee_id: holder.id });
+
+      await assign.click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: 'Take over from E2E Late Taker?', exact: true })).toBeVisible();
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(dialog).toBeHidden();
+      expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).assignee_id).toBe(holder.id);
+    } finally {
+      await api.deactivateUser(request, getAdminToken(), holder.id).catch(() => {});
+    }
+  });
+
+  test("the user's own item offers no Assign to me (ADEVT-922)", async ({ request, testUser, testProject, page }) => {
+    const mine = await api.createWorkItem(request, testUser.token, testProject.key, {
+      title: 'Already mine', type: 'task', assignee_id: testUser.id,
+    });
+    const other = await itemIn(request, testUser, testProject.key, 'Beside it', []);
+    await relate(request, testUser, testProject.key, mine, other);
+
+    const members = page.waitForResponse(
+      (r) => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith(`/projects/${testProject.key}/members`),
+    );
+    await openGraph(page, testProject.key);
+    await members;
+    await selectNode(page, mine.display_id);
+    const card = selectionCard(page);
+    await expect(card).toContainText('Already mine');
+    // The edit actions are drawn, so the absence below is a decision, not a card still loading.
+    await expect(card.getByRole('button', { name: 'Move to', exact: true })).toBeVisible();
+    await expect(card.getByRole('button', { name: 'Assign to me', exact: true })).toHaveCount(0);
+  });
+
   test('a viewer sees no actions', async ({ browser, request, testUser, testProject }) => {
     const item = await itemIn(request, testUser, testProject.key, 'Look only', ['in_progress', 'in_review']);
     await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { description: 'What the viewer reads' });
@@ -561,6 +730,7 @@ test.describe('Graph selection card', () => {
       await expect(card.getByRole('button', { name: 'Mark done', exact: true })).toHaveCount(0);
       await expect(card.getByRole('button', { name: 'Move to', exact: true })).toHaveCount(0);
       await expect(card.getByRole('button', { name: 'Start agent', exact: true })).toHaveCount(0);
+      await expect(card.getByRole('button', { name: 'Assign to me', exact: true })).toHaveCount(0);
       await card.getByRole('button', { name: 'Details', exact: true }).click();
       await expect(card.getByTestId('work-item-graph-card-description')).toContainText('What the viewer reads');
     } finally {

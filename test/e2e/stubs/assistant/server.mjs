@@ -27,12 +27,15 @@
 //     3. add_comments editing an existing comment      (refused: comment edit)
 //     4. add_comments a new comment "Stub run hand-off." (allowed)
 //   A skill block named "stub-run-fail" ends the turn with an error event (turn_failed) instead.
+//   A skill block named "stub-run-hold" holds the turn (a running run) until POST /__stub/release,
+//   then replies "Run done.".
 // The stub never sets the approval fields "auto", "reason" or "reason_params", which the API
 // adds to the approvals of a run's turn.
 // GET /__stub/turns (no auth) returns what Weaver sent, each turn with whether it started
 // a process; POST /__stub/reset forgets it; GET /__stub/live lists the conversations with a
-// running process. /v1/status reports an API key set, so the card's switch can be turned on, and
-// lists the tool sets of api/internal/assistant/toolsets.go; each recorded turn carries its `toolset`.
+// running process; POST /__stub/release ends every held stub-run-hold turn. /v1/status reports an
+// API key set, so the card's switch can be turned on, and lists the tool sets of
+// api/internal/assistant/toolsets.go; each recorded turn carries its `toolset`.
 import http from 'node:http'
 
 const PORT = Number(process.env.PORT || 7431)
@@ -189,6 +192,9 @@ const RUN_COMMENT = 'Stub run hand-off.'
 // A work item's display ID, optionally namespace-qualified, split into the API path's parts.
 const DISPLAY_ID = /^(?:([a-z0-9-]+)\/)?([A-Z][A-Z0-9]*)-(\d+)$/
 
+// The held "stub-run-hold" turns' resolvers, which POST /__stub/release calls.
+let held = []
+
 // runTurn plays the "stub-run" script; it resolves to the reply, or null when the turn was cancelled.
 async function runTurn(c, proc, preamble, alive) {
   const item = preamble.match(ITEM_PAGE)?.[1]
@@ -241,6 +247,14 @@ async function playTurn(c, proc, record) {
   const skill = text.match(/^<skill name="([^"]*)"/)?.[1]
   if (skill === 'stub-run-fail') {
     emit(c, { type: 'error', code: 'turn_failed' })
+    c.inFlight = false
+    emit(c, { type: 'turn_done' })
+    return
+  }
+  if (skill === 'stub-run-hold') {
+    await new Promise((resolve) => held.push(resolve))
+    if (!alive()) return
+    emit(c, { type: 'text_done', text: 'Run done.' })
     c.inFlight = false
     emit(c, { type: 'turn_done' })
     return
@@ -370,6 +384,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && path === '/__stub/turns') return send(res, 200, turns)
     if (req.method === 'GET' && path === '/__stub/live') {
       return send(res, 200, [...convs.entries()].filter(([, c]) => c.proc).map(([id]) => id))
+    }
+    if (req.method === 'POST' && path === '/__stub/release') {
+      const released = held.splice(0)
+      for (const resolve of released) resolve()
+      return send(res, 200, { released: released.length })
     }
     if (req.method === 'POST' && path === '/__stub/reset') {
       turns = []

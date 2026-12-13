@@ -442,6 +442,68 @@ test.describe('AI assistant (admin)', () => {
     expect(turns[1]).toMatchObject({ context7: false, started: true });
   });
 
+  test('the admin changes the live chat limit on the Features card and the next send follows it', async ({ page, request }) => {
+    await freshChat(request);
+    const headers = { Authorization: `Bearer ${specAdmin().token}` };
+    const a = await itemIn(request, 'Limit A');
+    const b = await itemIn(request, 'Limit B', a.key);
+    await openItemChat(request, a.key, a.number);
+    await openItemChat(request, b.key, b.number);
+    const tabs: { id: string; item?: { project_key: string; number: number } }[] = (
+      await (await request.get(`${BASE_URL}/api/v1/assistant/conversations`, { headers })).json()
+    ).data;
+    const chatOf = (n: number) => {
+      const id = tabs.find((t) => t.item?.project_key === a.key && t.item.number === n)?.id;
+      if (!id) throw new Error(`no chat for ${a.key}-${n}`);
+      return id;
+    };
+    const [chatA, chatB] = [chatOf(a.number), chatOf(b.number)];
+    const sendTurn = async (chat: string) => {
+      const res = await request.post(`${BASE_URL}/api/v1/assistant/conversations/${chat}/messages`, { headers, data: { text: 'hello' } });
+      expect(res.status(), await res.text()).toBe(201);
+      await expect
+        .poll(async () => (await (await request.get(`${BASE_URL}/api/v1/assistant/conversations/${chat}`, { headers })).json()).data.turn_in_flight, { timeout: 10000 })
+        .toBe(false);
+    };
+    try {
+      await page.goto('/admin/features');
+      const card = page.getByTestId('assistant-card');
+      const line = card.getByTestId('assistant-limits');
+      await expect(line).toContainText('Live chats per user: 4', { timeout: 10000 });
+      const field = card.getByTestId('assistant-max-chats');
+      const save = card.getByRole('button', { name: 'Save live chats per user', exact: true });
+      await expect(field).toHaveAttribute('placeholder', '4');
+
+      // Out of range: the field says so and Save stays off.
+      await field.fill('17');
+      await expect(card.getByText('Enter a whole number from 1 to 16.', { exact: true })).toBeVisible();
+      await expect(save).toBeDisabled();
+
+      // At 1, B's process takes the only place: A's idle one is stopped, with no restart.
+      await field.fill('1');
+      await save.click();
+      await expect(line).toContainText('Live chats per user: 1');
+      await sendTurn(chatA);
+      await sendTurn(chatB);
+      let live = await stubLive(request);
+      expect(live).toContain(chatB);
+      expect(live).not.toContain(chatA);
+
+      // Cleared: back to the default of 4, and A's next message starts a process beside B's.
+      await field.fill('');
+      await save.click();
+      await expect(line).toContainText('Live chats per user: 4');
+      await sendTurn(chatA);
+      live = await stubLive(request);
+      expect(live).toEqual(expect.arrayContaining([chatA, chatB]));
+      await page.reload();
+      await expect(line).toContainText('Live chats per user: 4', { timeout: 10000 });
+      await expect(field).toHaveValue('');
+    } finally {
+      await api.deleteSystemSetting(request, getAdminToken(), 'assistant_max_chats');
+    }
+  });
+
   test('chat on a work item: the agent gets the page and acts as the admin after approval', async ({ page, request }) => {
     const token = specAdmin().token;
     const seen = await freshChat(request);

@@ -82,7 +82,8 @@ const (
 // --allowedTools lists them.
 var readTools = []Tool{
 	{"get_items", ToolRead}, {"find_items", ToolRead}, {"get_projects", ToolRead},
-	{"read_code", ToolRead}, {"search_code", ToolRead}, {"find_memories", ToolRead},
+	{"read_code", ToolRead}, {"search_code", ToolRead}, {"get_symbols", ToolRead},
+	{"find_symbols", ToolRead}, {"find_references", ToolRead}, {"find_memories", ToolRead},
 	{"get_workflows", ToolRead}, {"find_users", ToolRead},
 }
 

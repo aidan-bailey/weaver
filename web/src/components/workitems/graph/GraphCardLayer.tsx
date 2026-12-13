@@ -9,6 +9,7 @@ import {
   type Ref,
   type RefObject,
 } from 'react'
+import type { GraphItemAssign } from '@/hooks/useGraphItemAssign'
 import type { GraphItemMove } from '@/hooks/useGraphItemMove'
 import type { Point } from '@/utils/memoryGraphModel'
 import type { GraphNode, WorkItemGraph } from '@/utils/workItemGraph'
@@ -46,6 +47,7 @@ export interface GraphCardLayerProps {
   update: (fn: (s: GraphCards) => GraphCards) => void
   agents: ReadonlyMap<string, NodeAgent>
   move: GraphItemMove
+  assign: GraphItemAssign
   hrefFor: (node: GraphNode) => string
   stageRef: RefObject<HTMLDivElement | null>
   onOpen: (node: GraphNode) => void
@@ -102,6 +104,7 @@ export function GraphCardLayer({
   update,
   agents,
   move,
+  assign,
   hrefFor,
   stageRef,
   onOpen,
@@ -439,6 +442,7 @@ export function GraphCardLayer({
             graph={graph}
             href={hrefFor(node)}
             move={move}
+            assign={assign}
             agent={agents.get(node.id)}
             pinned={card.pinned}
             current={card.id === cards.current}

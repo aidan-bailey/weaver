@@ -46,6 +46,13 @@ export async function resetStub(request: APIRequestContext): Promise<void> {
   if (!res.ok()) throw new Error(`Assistant stub reset failed (${res.status()})`);
 }
 
+/** Ends every held "stub-run-hold" turn, so its run finishes; resolves to how many there were. */
+export async function releaseStubRuns(request: APIRequestContext): Promise<number> {
+  const res = await request.post(`${ASSISTANT_STUB_URL}/__stub/release`);
+  if (!res.ok()) throw new Error(`Assistant stub release failed (${res.status()})`);
+  return (await res.json()).released;
+}
+
 /** Turns the assistant panel on or off for the instance. */
 export async function setAssistantEnabled(request: APIRequestContext, adminToken: string, on: boolean): Promise<void> {
   await api.setSystemSetting(request, adminToken, 'assistant_enabled', on);

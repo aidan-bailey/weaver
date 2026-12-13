@@ -270,7 +270,7 @@ func TestUserLine(t *testing.T) {
 // Both sets run their no-approval tools unasked; the reader's are the
 // assistant's read tools, and Context7's two lookups follow either.
 func TestClaudeArgs_ToolSets(t *testing.T) {
-	const reads = "mcp__weaver__get_items,mcp__weaver__find_items,mcp__weaver__get_projects,mcp__weaver__read_code,mcp__weaver__search_code,mcp__weaver__find_memories,mcp__weaver__get_workflows,mcp__weaver__find_users"
+	const reads = "mcp__weaver__get_items,mcp__weaver__find_items,mcp__weaver__get_projects,mcp__weaver__read_code,mcp__weaver__search_code,mcp__weaver__get_symbols,mcp__weaver__find_symbols,mcp__weaver__find_references,mcp__weaver__find_memories,mcp__weaver__get_workflows,mcp__weaver__find_users"
 	const context7 = ",mcp__context7__resolve-library-id,mcp__context7__query-docs"
 	for _, name := range []string{"assistant", "reader"} {
 		t.Run(name, func(t *testing.T) {

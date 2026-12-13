@@ -1,0 +1,13 @@
+{
+ "tool": "find_symbol",
+ "arguments": {
+  "name_path_pattern": "Circle/scale",
+  "relative_path": "",
+  "include_body": true,
+  "substring_matching": false,
+  "depth": 0,
+  "max_answer_chars": 1000000
+ },
+ "isError": false,
+ "text": "[{\"name_path\": \"Circle/scale[0]\", \"kind\": \"Method\", \"relative_path\": \"src/shapes.ts\", \"body_location\": {\"start_line\": 11, \"end_line\": 11}, \"body\": \"scale(by: number): Circle\"}, {\"name_path\": \"Circle/scale[1]\", \"kind\": \"Method\", \"relative_path\": \"src/shapes.ts\", \"body_location\": {\"start_line\": 12, \"end_line\": 12}, \"body\": \"scale(by: string): Circle\"}, {\"name_path\": \"Circle/scale[2]\", \"kind\": \"Method\", \"relative_path\": \"src/shapes.ts\", \"body_location\": {\"start_line\": 13, \"end_line\": 15}, \"body\": \"scale(by: number | string): Circle {\\n    return new Circle(this.radius * Number(by))\\n  }\"}]"
+}

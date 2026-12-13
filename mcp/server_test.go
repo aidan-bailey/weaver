@@ -10,8 +10,10 @@ import (
 
 // maxDefinitionBytes is the most the full set's tool definitions may take,
 // as JSON. Every session that loads the server pays for them in its context
-// before it sends a word; the 76 tools this set replaced took 48,446 bytes.
-const maxDefinitionBytes = 24000
+// before it sends a word. The 76 tools this set replaced took 48,446 bytes,
+// and the target was half of that (24,000). The three symbol tools of
+// ADEVT-644 (get_symbols, find_symbols, find_references) raised it.
+const maxDefinitionBytes = 26500
 
 func env(vars map[string]string) func(string) string {
 	return func(k string) string { return vars[k] }
@@ -133,9 +135,9 @@ func TestToolDefinitions_FitTheSizeTarget(t *testing.T) {
 	}
 }
 
-// reader is the read-only set of Weaver's assistant runner: the eight read
-// tools of the assistant set and nothing else.
-func TestNewServer_ReaderRegistersTheEightReadTools(t *testing.T) {
+// reader is the read-only set of Weaver's assistant runner: the read tools
+// of the assistant set and nothing else.
+func TestNewServer_ReaderRegistersTheReadTools(t *testing.T) {
 	s, err := newServer(env(map[string]string{"WEAVER_TOOLSET": setReader}))
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +147,7 @@ func TestNewServer_ReaderRegistersTheEightReadTools(t *testing.T) {
 		got = append(got, name)
 	}
 	sort.Strings(got)
-	want := []string{"find_items", "find_memories", "find_users", "get_items", "get_projects", "get_workflows", "read_code", "search_code"}
+	want := []string{"find_items", "find_memories", "find_references", "find_symbols", "find_users", "get_items", "get_projects", "get_symbols", "get_workflows", "read_code", "search_code"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("reader tools %v, want %v", got, want)
 	}

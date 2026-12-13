@@ -76,7 +76,9 @@ var (
 
 // AssistantRunDeps are the collaborators of an AssistantRunService. Zero
 // Concurrency, Timeout, Interval and Now default to 2, 30 minutes, 10 seconds
-// and time.Now.
+// and time.Now. Concurrency is the run limit's default
+// (ASSISTANT_RUN_CONCURRENCY): each pass reads assistant_run_concurrency from
+// Settings, which overrides it when set; nil Settings leaves it in force.
 type AssistantRunDeps struct {
 	Runs     AssistantRunStore
 	Chats    AssistantRunChats
@@ -86,6 +88,7 @@ type AssistantRunDeps struct {
 	Users    AssistantUsers
 	Comments OutputCommentPoster
 	Events   TriggerEvents
+	Settings AssistantSettings
 
 	Concurrency int
 	Timeout     time.Duration
@@ -104,8 +107,9 @@ type AssistantRunService struct {
 	users    AssistantUsers
 	comments OutputCommentPoster
 	events   TriggerEvents
+	settings AssistantSettings
 
-	concurrency int
+	concurrency int // the run limit's default
 	timeout     time.Duration
 	interval    time.Duration
 	now         func() time.Time
@@ -117,12 +121,9 @@ type AssistantRunService struct {
 func NewAssistantRunService(d AssistantRunDeps) *AssistantRunService {
 	s := &AssistantRunService{
 		runs: d.Runs, chats: d.Chats, skills: d.Skills, itemRefs: d.ItemRefs,
-		items: d.Items, users: d.Users, comments: d.Comments, events: d.Events,
-		concurrency: d.Concurrency, timeout: d.Timeout, interval: d.Interval, now: d.Now,
+		items: d.Items, users: d.Users, comments: d.Comments, events: d.Events, settings: d.Settings,
+		concurrency: runConcurrencyDefault(d.Concurrency), timeout: d.Timeout, interval: d.Interval, now: d.Now,
 		wake: make(chan struct{}, 1),
-	}
-	if s.concurrency <= 0 {
-		s.concurrency = assistantRunDefaultConcurrency
 	}
 	if s.timeout <= 0 {
 		s.timeout = assistantRunDefaultTimeout
@@ -232,7 +233,10 @@ func (s *AssistantRunService) Run(ctx context.Context) {
 type runChatKey struct{ item, user uuid.UUID }
 
 // Pass is one dispatcher pass: it ends the runs past their timeout, then
-// starts queued runs, oldest first, while fewer than Concurrency run.
+// starts queued runs, oldest first, while fewer than the run limit run. It
+// reads the limit (assistant_run_concurrency) on each pass, so a change needs
+// no restart; a lowered limit stops nothing, and starts no run until the
+// running ones are under it.
 func (s *AssistantRunService) Pass(ctx context.Context) {
 	running, err := s.runs.ListRunning(ctx)
 	if err != nil {
@@ -240,7 +244,8 @@ func (s *AssistantRunService) Pass(ctx context.Context) {
 		return
 	}
 	running = s.endOverdue(ctx, running)
-	if len(running) >= s.concurrency {
+	limit := s.runLimit(ctx)
+	if len(running) >= limit {
 		return
 	}
 	queued, err := s.runs.ListQueued(ctx, assistantRunQueuedBatch)
@@ -254,7 +259,7 @@ func (s *AssistantRunService) Pass(ctx context.Context) {
 	}
 	count := len(running)
 	for i := range queued {
-		if count >= s.concurrency || ctx.Err() != nil {
+		if count >= limit || ctx.Err() != nil {
 			return
 		}
 		r := &queued[i]

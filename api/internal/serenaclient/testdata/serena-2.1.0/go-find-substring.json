@@ -1,0 +1,13 @@
+{
+ "tool": "find_symbol",
+ "arguments": {
+  "name_path_pattern": "Are",
+  "relative_path": "pkg",
+  "include_body": false,
+  "substring_matching": true,
+  "depth": 0,
+  "max_answer_chars": 1000000
+ },
+ "isError": false,
+ "text": "[{\"name_path\": \"Shape/Area\", \"kind\": \"Method\", \"relative_path\": \"pkg/shapes/shapes.go\", \"body_location\": {\"start_line\": 7, \"end_line\": 7}}, {\"name_path\": \"Area[0]\", \"kind\": \"Method\", \"relative_path\": \"pkg/shapes/shapes.go\", \"body_location\": {\"start_line\": 16, \"end_line\": 18}}, {\"name_path\": \"Area[1]\", \"kind\": \"Method\", \"relative_path\": \"pkg/shapes/shapes.go\", \"body_location\": {\"start_line\": 26, \"end_line\": 28}}]"
+}

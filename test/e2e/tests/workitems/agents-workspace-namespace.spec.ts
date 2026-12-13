@@ -1,6 +1,6 @@
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { setUpAgentItem, startAgentAndWait } from '../../lib/loom';
+import { loomSessionId, setStubDiff, setUpAgentItem, startAgentAndWait, stubLandCalls } from '../../lib/loom';
 
 // This spec turns the global namespaces_enabled setting on, so it runs in the namespace project
 // (serial), ahead of namespace-toggle, to avoid racing with other namespace tests.
@@ -53,6 +53,20 @@ test.describe('Agents workspace across namespaces', () => {
       await page.getByRole('textbox', { name: 'Reply', exact: true }).fill('Reply from the workspace.');
       await page.getByRole('button', { name: 'Send', exact: true }).click();
       await sent;
+
+      // And so does a land: the button reads the diff from the agent's namespace and posts the land there.
+      const sessionId = await loomSessionId(request, testUser, key, n, slug);
+      await setStubDiff(request, sessionId, {
+        files: [{ path: 'api/x.go', old_path: '', status: 'M', binary: false, added: 1, removed: 0, omitted: '', hunks: [{ header: '@@ -1 +1,2 @@', lines: [' a', '+b'], cut: null }] }],
+      });
+      const panel = page.getByRole('region', { name: 'Agent panel', exact: true });
+      await expect(panel.getByText('1 file')).toBeVisible({ timeout: 20000 });
+      await panel.getByRole('button', { name: 'Land', exact: true }).click();
+      const landed = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === `${itemPath}/agent-session/land`);
+      await page.getByRole('dialog').getByRole('button', { name: 'Land', exact: true }).click();
+      await landed;
+      await expect(page.getByRole('status').filter({ hasText: /^Landed on main at / })).toBeVisible({ timeout: 15000 });
+      expect(await stubLandCalls(request, sessionId)).toEqual([{ head: null }]);
     } finally {
       await api.deleteProject(request, adminToken, key, slug).catch(() => {});
       await api.deleteNamespaceRepository(request, adminToken, slug, repo.id).catch(() => {});

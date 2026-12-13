@@ -379,7 +379,7 @@ func (s *AgentSessionService) startForTransition(ctx context.Context, info *mode
 	projectKey string, itemNumber int, prompt string, postOutput, allowHome bool, queuedStartID *uuid.UUID) (*SessionDispatch, error) {
 	sentAt := s.now().UTC()
 	row, err := s.Start(ctx, info, projectKey, itemNumber, StartAgentInput{TransitionPrompt: prompt, PostOutput: postOutput, AllowHomeRepo: allowHome,
-		SkipStartProgress: true, QueuedStartID: queuedStartID})
+		QueuedStartID: queuedStartID})
 	if err != nil {
 		return nil, err
 	}

@@ -236,6 +236,9 @@ const SAME_VALUE_ALLOWED = new Set([
   // The dock's switch and pin: "Agent" is the word in German and French too
   'dock.switch.agent',
   'dock.pin.agent',
+
+  // A session's per-model cost line: a model name, a colon and a dollar figure, with no words
+  'agent.cost.detail.model',
 ])
 
 describe('i18n completeness', () => {

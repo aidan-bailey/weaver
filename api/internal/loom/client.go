@@ -18,6 +18,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/rs/zerolog/log"
+
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 const (
@@ -28,6 +32,9 @@ const (
 	// ArchiveTimeout bounds ChatsArchive, which loom answers once the zip is
 	// built and which Weaver then streams through.
 	ArchiveTimeout = 10 * time.Minute
+	// LandTimeout bounds Land. Loom answers a token 503 once a land has run
+	// 30 s and carries on, so this outlasts that answer.
+	LandTimeout = 45 * time.Second
 	// maxBody caps a response read from loom.
 	maxBody = 8 << 20
 )
@@ -136,6 +143,9 @@ type SessionState struct {
 	Since string
 	// LiveJobs counts the session's jobs that are held, queued or running.
 	LiveJobs int
+	// Usage is the session's usage block; nil when loom sent none or an
+	// unreadable one.
+	Usage *model.LoomSessionUsage
 }
 
 // ChatConversation is one conversation transcript of a session's chat index.
@@ -180,6 +190,7 @@ type Client struct {
 	token      string
 	http       *http.Client
 	createHTTP *http.Client
+	landHTTP   *http.Client
 }
 
 // New returns a Client for the listener at baseURL, authenticating with token.
@@ -189,6 +200,7 @@ func New(baseURL, token string) *Client {
 		token:      token,
 		http:       &http.Client{Timeout: DefaultTimeout},
 		createHTTP: &http.Client{Timeout: CreateTimeout},
+		landHTTP:   &http.Client{Timeout: LandTimeout},
 	}
 }
 
@@ -298,9 +310,15 @@ func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, Sessio
 		Jobs []struct {
 			State string `json:"state"`
 		} `json:"jobs"`
+		// Usage stays raw so a malformed block cannot fail the whole decode.
+		Usage json.RawMessage `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, SessionState{}, fmt.Errorf("decoding loom session: %w", err)
+	}
+	usage, err := decodeUsage(s.Usage)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Int64("loom_session", id).Msg("loom sent an unreadable usage block; ignoring it")
 	}
 	live := 0
 	for _, j := range s.Jobs {
@@ -309,7 +327,26 @@ func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, Sessio
 			live++
 		}
 	}
-	return json.RawMessage(data), SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, LiveJobs: live}, nil
+	return json.RawMessage(data), SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, LiveJobs: live, Usage: usage}, nil
+}
+
+// decodeUsage reads a session's usage block. An empty or null block is nil, nil;
+// an unreadable one is nil and the error. A null list reads as an empty one.
+func decodeUsage(raw json.RawMessage) (*model.LoomSessionUsage, error) {
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, nil
+	}
+	var u model.LoomSessionUsage
+	if err := json.Unmarshal(raw, &u); err != nil {
+		return nil, err
+	}
+	if u.Unpriced == nil {
+		u.Unpriced = []string{}
+	}
+	if u.ByModel == nil {
+		u.ByModel = []model.LoomModelUsage{}
+	}
+	return &u, nil
 }
 
 // Turns returns a page of the session's turns unchanged.
@@ -349,6 +386,36 @@ func (c *Client) Diff(ctx context.Context, id int64) (json.RawMessage, error) {
 	}
 	if !json.Valid(data) {
 		return nil, fmt.Errorf("%w: GET %s", ErrInvalidBody, sessionPath(id, diffPath))
+	}
+	return json.RawMessage(data), nil
+}
+
+// Land lands the session's branch on its base and answers as loom does
+// ({base, head, already, notices}), unchanged. A repeat of a land that has
+// run answers already: true. head, the commit the diff on screen carried, is
+// sent only when set, and only to a loom whose diff answered one: loom's body
+// decoder rejects unknown fields. A refusal is a RejectedError (409); a 503,
+// loom's answer once a land has run 30 s while it carries on, is
+// ErrUnreachable, never ErrNotFinished. A body that is not valid JSON is
+// ErrInvalidBody and is never relayed.
+func (c *Client) Land(ctx context.Context, id int64, head string) (json.RawMessage, error) {
+	var body []byte
+	if head != "" {
+		var err error
+		body, err = json.Marshal(struct {
+			Head string `json:"head"`
+		}{head})
+		if err != nil {
+			return nil, fmt.Errorf("encoding the land request: %w", err)
+		}
+	}
+	path := sessionPath(id, "/land")
+	data, err := c.do(ctx, c.landHTTP, http.MethodPost, path, nil, body)
+	if err != nil {
+		return nil, err
+	}
+	if !json.Valid(data) {
+		return nil, fmt.Errorf("%w: POST %s", ErrInvalidBody, path)
 	}
 	return json.RawMessage(data), nil
 }

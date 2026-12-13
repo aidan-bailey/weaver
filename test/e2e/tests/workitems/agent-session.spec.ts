@@ -248,10 +248,11 @@ test.describe('Agent sessions', () => {
     }
   });
 
-  test('starting moves the item to in progress, and only the assignee sees Start agent', async ({ page, request, testUser, testProject }) => {
+  test('starting leaves the item\'s status alone, and only the assignee sees Start agent', async ({ page, request, testUser, testProject }) => {
     const { repo, item } = await setUp(request, testUser, testProject);
     try {
-      expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).not.toBe('in_progress');
+      const before = (await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status;
+      expect(before).not.toBe('in_progress');
       await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
       await page.getByRole('button', { name: 'Start agent', exact: true }).first().click();
       const dialog = page.getByRole('dialog');
@@ -261,11 +262,11 @@ test.describe('Agent sessions', () => {
       await expect(dialog).not.toBeVisible({ timeout: 15000 });
       await dockSaved;
 
-      // The start moved the item, and the page shows it without a reload.
-      expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('in_progress');
+      // Only the person moves statuses: the start, settled once the dialog closes, left the item where it was.
+      expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe(before);
       const sidebar = page.getByRole('complementary', { name: 'Properties' });
       const statusSelect = sidebar.locator('div', { has: page.locator('> label', { hasText: /^Status$/ }) }).first().locator('select');
-      await expect(statusSelect).toHaveValue('in_progress', { timeout: 10000 });
+      await expect(statusSelect).toHaveValue(before);
 
       // An item nobody is assigned to offers a hint instead of Start agent.
       const other = await api.createWorkItem(request, testUser.token, testProject.key, {

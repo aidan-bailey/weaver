@@ -11,7 +11,7 @@ const row = (over: Partial<AgentSession> = {}): AgentSession => ({
   title: '[P-1] t', started_by: 'u1', status: 'Running', session_group: 'working', verdict: null,
   wait_reason: null, synced_at: null, sync_error: null, ended_at: null, created_at: '', updated_at: '',
   close_requested_at: null, close_step: null, close_error: null, close_skip_jobs: false, close_wrap_up_sent_at: null, close_skip_wrap_up: false, archived_at: null,
-  model: null, effort: null,
+  model: null, effort: null, usage: null,
   ...over,
 })
 
@@ -26,7 +26,7 @@ const v = (o: { mockup?: Mockup | null; diff?: { added: number; removed: number 
 })
 const M: Mockup = { screen: 'layout.html', changed: 't1', fresh: true }
 const held = (view: AgentSessionView, itemKey = 'd/A-1'): HeldView => ({ itemKey, view })
-const facts = (over: Partial<PanelFacts> = {}): PanelFacts => ({ loom: loom(), mockup: null, added: 0, removed: 0, ...over })
+const facts = (over: Partial<PanelFacts> = {}): PanelFacts => ({ loom: loom(), mockup: null, added: 0, removed: 0, closing: false, ...over })
 
 describe('holdView', () => {
   it('is null without an item', () => {
@@ -67,24 +67,32 @@ describe('holdView', () => {
     const prev = held(v({ mockup: M, diff: { added: 3, removed: 1 } }))
     const next = holdView(prev, 'd/A-1', v({ ended: true }))
     expect(next).not.toBe(prev)
-    expect(panelFacts(next)).toEqual({ loom: null, mockup: null, added: 0, removed: 0 })
+    expect(panelFacts(next)).toEqual({ loom: null, mockup: null, added: 0, removed: 0, closing: false })
   })
 })
 
 describe('panelFacts', () => {
   it('is empty without a held view', () => {
-    expect(panelFacts(null)).toEqual({ loom: null, mockup: null, added: 0, removed: 0 })
+    expect(panelFacts(null)).toEqual({ loom: null, mockup: null, added: 0, removed: 0, closing: false })
   })
 
   it('reads the mockup and the counts of a live view', () => {
     const view = v({ mockup: M, diff: { added: 3, removed: 1 } })
-    expect(panelFacts(held(view))).toEqual({ loom: view.loom, mockup: M, added: 3, removed: 1 })
+    expect(panelFacts(held(view))).toEqual({ loom: view.loom, mockup: M, added: 3, removed: 1, closing: false })
   })
 
   it('reads zero counts when loom sent no diff', () => {
     const f = panelFacts(held(v()))
     expect(f.loom).not.toBeNull()
     expect([f.added, f.removed]).toEqual([0, 0])
+  })
+
+  it('is closing only for a live session with a close requested', () => {
+    expect(panelFacts(null).closing).toBe(false)
+    expect(panelFacts(held(v({ ended: true }))).closing).toBe(false)
+    expect(panelFacts(held(v())).closing).toBe(false)
+    const closing: AgentSessionView = { ...v(), session: row({ close_requested_at: '2026-12-12T00:00:00Z' }) }
+    expect(panelFacts(held(closing)).closing).toBe(true)
   })
 })
 

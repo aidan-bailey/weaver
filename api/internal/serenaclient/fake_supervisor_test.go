@@ -59,6 +59,9 @@ type fakeSupervisor struct {
 	// block, when non-nil, holds every tool handler until it is closed or the
 	// request ends.
 	block chan struct{}
+	// blockRepos holds the tool handlers of the repositories it names, as block
+	// holds every one's.
+	blockRepos map[uuid.UUID]chan struct{}
 	// noCommit leaves X-Weaver-Commit off proxied responses.
 	noCommit bool
 
@@ -144,8 +147,11 @@ func (f *fakeSupervisor) serve(w http.ResponseWriter, r *http.Request) {
 	if !f.noCommit {
 		w.Header().Set(commitHeader, fakeCommit)
 	}
-	f.mcp.ServeHTTP(w, r)
+	f.mcp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), repoKey{}, id)))
 }
+
+// repoKey carries the repository of a request to the tool handlers.
+type repoKey struct{}
 
 // count tallies initializations and DELETEs per repository.
 func (f *fakeSupervisor) count(id uuid.UUID, r *http.Request) {
@@ -191,9 +197,12 @@ func (f *fakeSupervisor) handleTool(tool string) server.ToolHandlerFunc {
 		f.mu.Lock()
 		f.toolCalls++
 		f.mu.Unlock()
-		if f.block != nil {
+		for _, ch := range []chan struct{}{f.block, f.blockRepos[ctx.Value(repoKey{}).(uuid.UUID)]} {
+			if ch == nil {
+				continue
+			}
 			select {
-			case <-f.block:
+			case <-ch:
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}

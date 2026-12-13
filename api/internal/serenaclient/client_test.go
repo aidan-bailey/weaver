@@ -329,7 +329,7 @@ func TestClient_DeadlineDuringTheCall(t *testing.T) {
 	c := New(Options{URL: f.URL, Token: fakeToken, Deadline: 200 * time.Millisecond})
 
 	_, err := c.Overview(context.Background(), uuid.New(), shapesPath)
-	errorIs(t, err, ErrUnavailable)
+	errorIs(t, err, ErrWarming)
 	isTrue(t, !errors.Is(err, ErrBusy), "the tool call had been sent")
 	equal(t, 1, f.toolCallCount())
 }

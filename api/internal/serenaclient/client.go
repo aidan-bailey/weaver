@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -58,6 +59,9 @@ type Client struct {
 	http      *http.Client
 	deadline  time.Duration
 	holdBound time.Duration
+
+	mu    sync.Mutex
+	slots map[uuid.UUID]*repoSlot // one per repository, kept for the Client's life
 }
 
 // New returns a Client for the supervisor at opts.URL.
@@ -68,6 +72,7 @@ func New(opts Options) *Client {
 		http:      opts.HTTPClient,
 		deadline:  opts.Deadline,
 		holdBound: opts.HoldBound,
+		slots:     map[uuid.UUID]*repoSlot{},
 	}
 	if c.http == nil {
 		c.http = &http.Client{}
@@ -219,29 +224,53 @@ func capBodies(symbols []model.CodeSymbol, limit int) bool {
 	return dropped
 }
 
+// callResult is what a tool call ended in.
+type callResult struct {
+	text, commit string
+	err          error
+}
+
 // call runs one tool in one MCP session of its own and returns the tool's
-// text and the commit the supervisor says the instance holds. It has three
-// separate steps, each classified from what the recorder saw: opening the
-// session, the tool call, and closing the session.
+// text and the commit the supervisor says the instance holds. It takes the
+// repository's slot first, then has separate steps, each classified from what
+// the recorder saw: opening the session, the tool call, and closing the
+// session.
+//
+// The tool call runs on its own goroutine, on a context that outlives the
+// deadline: when the deadline passes first, call returns ErrWarming and the
+// goroutine keeps the slot, and the session open, until Serena answers or the
+// hold bound ends the call. It then frees the slot and closes the session.
 func (c *Client) call(ctx context.Context, repoID uuid.UUID, tool string, args map[string]any) (text, commit string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, c.deadline)
 	defer cancel()
 
-	rec := newRecorder(c.http.Transport, c.token)
+	slot := c.slotFor(repoID)
+	gen, err := slot.acquire(ctx)
+	if err != nil {
+		return "", "", err
+	}
 
-	// Open the session.
+	rec := newRecorder(c.http.Transport, c.token)
 	mc, err := client.NewStreamableHttpClient(
 		c.url+"/repos/"+repoID.String()+"/mcp",
-		transport.WithHTTPBasicClient(&http.Client{Transport: rec}),
+		// A redirect would carry the token to another host: hand it to the
+		// recorder as the status it is.
+		transport.WithHTTPBasicClient(&http.Client{
+			Transport:     rec,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}),
 		transport.WithLogger(nopLogger{}),
 	)
 	if err != nil {
+		slot.release(gen)
 		return "", "", fmt.Errorf("serena client: %w", err)
 	}
-	// Close it: a DELETE the call does not wait for.
-	defer func() { go func() { _ = mc.Close() }() }()
 
+	// Open the session. Start binds nothing to its context here (the
+	// transport only keeps it for a GET stream, which is off).
 	if err := mc.Start(ctx); err != nil {
+		slot.release(gen)
+		go func() { _ = mc.Close() }()
 		return "", "", c.classify(ctx, rec, err, false)
 	}
 	_, err = mc.Initialize(ctx, mcp.InitializeRequest{Params: mcp.InitializeParams{
@@ -249,19 +278,45 @@ func (c *Client) call(ctx context.Context, repoID uuid.UUID, tool string, args m
 		ClientInfo:      mcp.Implementation{Name: "weaver-api", Version: "1"},
 	}})
 	if err != nil || recorded(rec) {
+		slot.release(gen)
+		go func() { _ = mc.Close() }()
 		return "", "", c.classify(ctx, rec, err, false)
 	}
 
-	// The tool call.
+	// The tool call, which the deadline does not end.
+	done := make(chan callResult, 1) // buffered: a caller that gave up never receives
+	go func() {
+		callCtx, cancelCall := context.WithTimeout(context.Background(), c.holdBound)
+		defer cancelCall()
+		done <- c.callTool(callCtx, mc, rec, repoID, tool, args)
+		// Send first: a caller that holds after this release finds the answer.
+		slot.release(gen)
+		_ = mc.Close()
+	}()
+
+	select {
+	case r := <-done:
+		return r.text, r.commit, r.err
+	case <-ctx.Done():
+		if slot.hold(gen) {
+			return "", "", ErrWarming
+		}
+		r := <-done // answered while the deadline passed
+		return r.text, r.commit, r.err
+	}
+}
+
+// callTool asks the session for the tool and reads the answer.
+func (c *Client) callTool(ctx context.Context, mc *client.Client, rec *recorder, repoID uuid.UUID, tool string, args map[string]any) callResult {
 	req := mcp.CallToolRequest{Params: mcp.CallToolParams{Name: tool, Arguments: args}}
 	res, err := mc.CallTool(ctx, req)
 	if err != nil || recorded(rec) {
-		return "", "", c.classify(ctx, rec, err, true)
+		return callResult{err: c.classify(ctx, rec, err, true)}
 	}
 
-	commit, _, _ = rec.snapshot()
+	commit, _, _ := rec.snapshot()
 	if commit == "" {
-		return "", "", fmt.Errorf("%w: the supervisor's answer names no commit", ErrUnavailable)
+		return callResult{err: fmt.Errorf("%w: the supervisor's answer names no commit", ErrUnavailable)}
 	}
 	var parts []string
 	for _, content := range res.Content {
@@ -269,11 +324,23 @@ func (c *Client) call(ctx context.Context, repoID uuid.UUID, tool string, args m
 			parts = append(parts, t.Text)
 		}
 	}
-	text = strings.Join(parts, "\n")
+	text := strings.Join(parts, "\n")
 	if res.IsError {
-		return "", "", classifyToolError(text, repoID)
+		return callResult{err: classifyToolError(text, repoID)}
 	}
-	return text, commit, nil
+	return callResult{text: text, commit: commit}
+}
+
+// slotFor returns the slot of a repository, made on first use.
+func (c *Client) slotFor(repoID uuid.UUID) *repoSlot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s, ok := c.slots[repoID]
+	if !ok {
+		s = newRepoSlot()
+		c.slots[repoID] = s
+	}
+	return s
 }
 
 // recorded reports whether the recorder saw a failure or an oversized answer.

@@ -417,6 +417,18 @@ func main() {
 		Interval: issueCfg.PollInterval,
 		Fn:       issueTask.Run,
 	})
+	// Trim the server log to its retention (the saved setting, else the
+	// SERVER_LOG_* variables), reading it on every run. It is its own task with
+	// its own budget: a log far over a lowered limit takes several runs to
+	// work off and never holds another task back. The scheduler records each run.
+	logTrimmer := service.NewServerLogTrimmer(serverLogRepo,
+		service.NewServerLogRetentionReader(systemSettingRepo, serverLogCfg.Retention(), log.Logger),
+		time.Now, service.ServerLogTrimBudget)
+	scheduler.Add(workers.PeriodicTask{
+		Name:     "serverlog.retention",
+		Interval: service.ServerLogTrimInterval,
+		Fn:       logTrimmer.Trim,
+	})
 	if now, err := issueSettings.Effective(ctx); err != nil {
 		log.Warn().Err(err).Msg("GitHub issue sync scheduled; could not read whether it is on")
 	} else {

@@ -197,6 +197,10 @@ func main() {
 	issueSyncSettings := service.NewIssueSyncSettingsReader(systemSettingRepo, model.IssueSyncSettings{
 		Enabled: issueSyncEnabled, Interval: issueSyncInterval, AnonInterval: issueSyncAnonInterval,
 	}, log.Logger)
+	// The server log's retention: the saved setting, else the SERVER_LOG_*
+	// variables. The worker builds its own reader the same way.
+	serverLogCfg := config.LoadServerLog(os.Getenv)
+	serverLogRetention := service.NewServerLogRetentionReader(systemSettingRepo, serverLogCfg.Retention(), log.Logger)
 	namespaceService := service.NewNamespaceService(namespaceRepo, namespaceMemberRepo, projectRepo, projectMemberRepo, userRepo, systemSettingRepo, userSettingRepo, inviteRepo)
 	projectService.SetSubItemDetacher(workItemService)
 	namespaceService.SetSubItemDetacher(workItemService)
@@ -249,6 +253,7 @@ func main() {
 	systemSettingService.SetBrandChangeHandler(namespaceService.UpdateDefaultNamespaceDisplayName)
 	systemSettingService.SetSignInGuard(authService.CheckSignInKept)
 	systemSettingService.SetIssueSyncReader(issueSyncSettings)
+	systemSettingService.SetServerLogRetentionReader(serverLogRetention)
 
 	// Initialize encryption
 	var encKey []byte
@@ -359,7 +364,6 @@ func main() {
 	// or the connect failed) they go straight to Postgres. Shutdown flushes it
 	// before the NATS connection and the database close (both deferred, so
 	// they run after the shutdown block).
-	serverLogCfg := config.LoadServerLog(os.Getenv)
 	serverLogRepo := repository.NewServerLogRepository(db)
 	serverLogResolver := serverlog.NewResolver(repository.NewServerLogLookupRepository(db), time.Now, log.Logger)
 	serverLogOpts := serverlog.Options{
@@ -378,6 +382,9 @@ func main() {
 	var logQueue interface {
 		Pending(context.Context) (int64, error)
 	}
+	// logWrittenDirectly is true when this process writes the log to Postgres
+	// itself, so no worker consumer is there to trim it and this process does.
+	logWrittenDirectly := true
 	if natsConn != nil {
 		js, err := natsConn.JetStream(nats.PublishAsyncTimeout(10 * time.Second))
 		if err != nil {
@@ -387,11 +394,16 @@ func main() {
 			serverLogOpts.Sink = serverlog.NewNATSSink(js, limits, log.Logger)
 			serverLogOpts.SinkDropReason = serverlog.DropPublishFailed
 			logQueue = serverlog.NewQueue(js)
+			logWrittenDirectly = false
 		}
 	}
 	_ = logQueue // Task 11's read API is its consumer
 	activityLog := serverlog.NewPipeline(serverLogOpts)
 	go activityLog.Run(baseCtx)
+	if logWrittenDirectly {
+		trimmer := service.NewServerLogTrimmer(serverLogRepo, serverLogRetention, time.Now, service.ServerLogTrimBudget)
+		go runServerLogTrim(ctx, trimmer, activityLog, service.ServerLogTrimInterval)
+	}
 
 	// Chats and Storage are set even when loom is off: archives stay readable.
 	agentDeps := service.AgentSessionDeps{
@@ -1284,6 +1296,11 @@ func main() {
 						r.Put("/", systemSettings.SetIssueSync)
 						r.Delete("/", systemSettings.ResetIssueSync)
 					})
+					r.Route("/server_log_retention", func(r chi.Router) {
+						r.Get("/", systemSettings.GetServerLogRetention)
+						r.Put("/", systemSettings.SetServerLogRetention)
+						r.Delete("/", systemSettings.ResetServerLogRetention)
+					})
 					r.Route("/model_provider", func(r chi.Router) {
 						r.Get("/", systemSettings.GetModelProvider)
 						r.Put("/", systemSettings.SetModelProvider)
@@ -1367,6 +1384,42 @@ func main() {
 	}
 
 	log.Info().Msg("server stopped")
+}
+
+// runServerLogTrim trims the server log every interval until ctx ends and
+// records each run as a task entry. It runs only in a process that writes the
+// log to Postgres itself: with NATS the worker's scheduler trims it.
+func runServerLogTrim(ctx context.Context, trimmer *service.ServerLogTrimmer, rec service.ActivityRecorder, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		start := time.Now()
+		err := trimmer.Trim(ctx)
+		if err != nil {
+			log.Error().Err(err).Msg("server log trim failed")
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		e := model.ServerLogEntry{
+			Kind:       model.ServerLogKindTask,
+			Name:       "serverlog.retention",
+			Trigger:    model.ServerLogTriggerSchedule,
+			ActorType:  model.ServerLogActorSystem,
+			DurationMS: time.Since(start).Milliseconds(),
+			Outcome:    model.ServerLogOutcomeOK,
+		}
+		if err != nil {
+			e.Outcome = model.ServerLogOutcomeError
+			e.ErrorKey, _ = model.ErrorKey(err)
+		}
+		rec.Record(ctx, e)
+	}
 }
 
 // initEventPublisher returns the event publisher and the NATS connection. The

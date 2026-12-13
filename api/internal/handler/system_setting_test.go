@@ -897,6 +897,119 @@ func TestIssueSyncSettings_UnauthenticatedIs401(t *testing.T) {
 	}
 }
 
+// --- Server log retention setting ---
+
+const (
+	serverLogRetentionPath       = "/api/v1/admin/settings/server_log_retention"
+	serverLogRetentionDefaultsJS = `{"max_age_days":30,"max_size_mb":1024}`
+)
+
+// serverLogRetentionRouter wires the routes main.go registers, the generic
+// /{key} routes included, so a static path that lost to /{key} would show here.
+func serverLogRetentionRouter(t *testing.T) (http.Handler, *mockSystemSettingRepo) {
+	t.Helper()
+	repo := newMockSystemSettingRepo()
+	svc := service.NewSystemSettingService(repo)
+	svc.SetServerLogRetentionReader(service.NewServerLogRetentionReader(repo,
+		model.ServerLogRetention{MaxAgeDays: 30, MaxSizeMB: 1024}, zerolog.Nop()))
+	enc := testEncryptor(t)
+	h := NewSystemSettingHandler(svc, enc, email.NewSender(enc, repo), testMaxUploadSize)
+
+	r := chi.NewRouter()
+	r.Route("/api/v1/admin/settings", func(r chi.Router) {
+		r.Route("/server_log_retention", func(r chi.Router) {
+			r.Get("/", h.GetServerLogRetention)
+			r.Put("/", h.SetServerLogRetention)
+			r.Delete("/", h.ResetServerLogRetention)
+		})
+		r.Route("/{key}", func(r chi.Router) {
+			r.Get("/", h.Get)
+			r.Put("/", h.Set)
+			r.Delete("/", h.Delete)
+		})
+	})
+	return r, repo
+}
+
+func serveServerLogRetention(r http.Handler, method, body string, ctx context.Context) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, serverLogRetentionPath, strings.NewReader(body)).WithContext(ctx)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func TestServerLogRetention_GetReturnsDefaultsWhenNothingSaved(t *testing.T) {
+	r, _ := serverLogRetentionRouter(t)
+	assertIssueSyncData(t, serveServerLogRetention(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, serverLogRetentionDefaultsJS)
+}
+
+func TestServerLogRetention_PutSavesAndGetReturnsIt(t *testing.T) {
+	r, repo := serverLogRetentionRouter(t)
+	saved := `{"max_age_days":7,"max_size_mb":64}`
+	assertIssueSyncData(t, serveServerLogRetention(r, http.MethodPut, saved, sysAdminCtx()), http.StatusOK, saved)
+	assertIssueSyncData(t, serveServerLogRetention(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, saved)
+	if got := string(repo.settings[model.SettingServerLogRetention].Value); got != saved {
+		t.Errorf("stored %s, want %s", got, saved)
+	}
+}
+
+func TestServerLogRetention_PutRejectsInvalid(t *testing.T) {
+	cases := map[string]string{
+		"age 0":           `{"max_age_days":0,"max_size_mb":1024}`,
+		"age 3651":        `{"max_age_days":3651,"max_size_mb":1024}`,
+		"size 8":          `{"max_age_days":30,"max_size_mb":8}`,
+		"size 1048577":    `{"max_age_days":30,"max_size_mb":1048577}`,
+		"missing age":     `{"max_size_mb":1024}`,
+		"missing size":    `{"max_age_days":30}`,
+		"age as a string": `{"max_age_days":"30","max_size_mb":1024}`,
+		"age fractional":  `{"max_age_days":1.5,"max_size_mb":1024}`,
+		"unknown field":   `{"max_age_days":30,"max_size_mb":1024,"x":1}`,
+		"not an object":   `[]`,
+		"not json":        `nope`,
+		"empty body":      ``,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			r, repo := serverLogRetentionRouter(t)
+			w := serveServerLogRetention(r, http.MethodPut, body, sysAdminCtx())
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), CodeValidationError) {
+				t.Fatalf("status = %d, body %s; want 400 %s", w.Code, w.Body.String(), CodeValidationError)
+			}
+			if len(repo.settings) != 0 {
+				t.Errorf("a rejected value was saved: %v", repo.settings)
+			}
+		})
+	}
+}
+
+func TestServerLogRetention_DeleteReturnsToDefaults(t *testing.T) {
+	r, repo := serverLogRetentionRouter(t)
+	serveServerLogRetention(r, http.MethodPut, `{"max_age_days":7,"max_size_mb":64}`, sysAdminCtx())
+
+	for i := 0; i < 2; i++ { // the second time nothing is saved
+		if w := serveServerLogRetention(r, http.MethodDelete, "", sysAdminCtx()); w.Code != http.StatusNoContent {
+			t.Fatalf("DELETE #%d status = %d: %s", i+1, w.Code, w.Body.String())
+		}
+		if len(repo.settings) != 0 {
+			t.Fatalf("setting still saved: %v", repo.settings)
+		}
+		assertIssueSyncData(t, serveServerLogRetention(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, serverLogRetentionDefaultsJS)
+	}
+}
+
+func TestServerLogRetention_NonAdminForbidden(t *testing.T) {
+	r, repo := serverLogRetentionRouter(t)
+	body := `{"max_age_days":7,"max_size_mb":64}`
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		if w := serveServerLogRetention(r, method, body, sysUserCtx()); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), CodeForbidden) {
+			t.Errorf("%s status = %d, body %s; want 403 %s", method, w.Code, w.Body.String(), CodeForbidden)
+		}
+	}
+	if len(repo.settings) != 0 {
+		t.Errorf("a forbidden request saved %v", repo.settings)
+	}
+}
+
 // assistant_context7 decides whether a claude process can reach Context7, so
 // only a JSON boolean is stored.
 func TestSystemSettingSetHandler_AssistantContext7(t *testing.T) {

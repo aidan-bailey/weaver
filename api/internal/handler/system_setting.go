@@ -475,6 +475,66 @@ func (h *SystemSettingHandler) ResetIssueSync(w http.ResponseWriter, r *http.Req
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// GetServerLogRetention handles GET /api/v1/admin/settings/server_log_retention:
+// the server log's retention in force, saved or from the environment.
+func (h *SystemSettingHandler) GetServerLogRetention(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+
+	retention, err := h.settings.GetServerLogRetention(r.Context(), info)
+	if err != nil {
+		handleSystemSettingError(w, r, err, "failed to get server log retention")
+		return
+	}
+	writeData(w, http.StatusOK, retention)
+}
+
+// SetServerLogRetention handles PUT /api/v1/admin/settings/server_log_retention
+func (h *SystemSettingHandler) SetServerLogRetention(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return
+	}
+	req, err := model.ParseServerLogRetention(body)
+	if err != nil {
+		handleSystemSettingError(w, r, err, "invalid server log retention")
+		return
+	}
+
+	saved, err := h.settings.SetServerLogRetention(r.Context(), info, req)
+	if err != nil {
+		handleSystemSettingError(w, r, err, "failed to save server log retention")
+		return
+	}
+	writeData(w, http.StatusOK, saved)
+}
+
+// ResetServerLogRetention handles DELETE /api/v1/admin/settings/server_log_retention:
+// the environment's values apply again. It answers 204 whether or not anything was saved.
+func (h *SystemSettingHandler) ResetServerLogRetention(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+
+	if err := h.settings.ResetServerLogRetention(r.Context(), info); err != nil {
+		handleSystemSettingError(w, r, err, "failed to reset server log retention")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // validOAuthProviders is the set of allowed OAuth provider names.
 var validOAuthProviders = map[string]bool{
 	model.OAuthProviderDiscord:   true,

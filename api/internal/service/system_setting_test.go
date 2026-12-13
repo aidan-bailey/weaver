@@ -475,3 +475,101 @@ func TestGetModelProvider_DefaultsAndCorruptRow(t *testing.T) {
 		t.Fatalf("corrupt row: cfg=%+v stored=%v err=%v", cfg, stored, err)
 	}
 }
+
+// --- Server log retention setting ---
+
+func newServerLogRetentionSettingService() (*SystemSettingService, *mockSystemSettingRepo) {
+	svc, repo := newTestSystemSettingService()
+	svc.SetServerLogRetentionReader(NewServerLogRetentionReader(repo, serverLogRetentionDefaults, zerolog.Nop()))
+	return svc, repo
+}
+
+func TestSystemSettingServerLogRetention_NonAdminForbiddenAndWritesNothing(t *testing.T) {
+	svc, repo := newServerLogRetentionSettingService()
+	ctx := context.Background()
+	saved := `{"max_age_days":7,"max_size_mb":64}`
+	saveServerLogRetention(repo, saved)
+
+	for name, info := range map[string]*model.AuthInfo{"user": userInfo(), "nil": nil} {
+		if _, err := svc.GetServerLogRetention(ctx, info); !errors.Is(err, model.ErrForbidden) {
+			t.Errorf("%s: GetServerLogRetention error = %v, want ErrForbidden", name, err)
+		}
+		if _, err := svc.SetServerLogRetention(ctx, info, serverLogRetentionDefaults); !errors.Is(err, model.ErrForbidden) {
+			t.Errorf("%s: SetServerLogRetention error = %v, want ErrForbidden", name, err)
+		}
+		if err := svc.ResetServerLogRetention(ctx, info); !errors.Is(err, model.ErrForbidden) {
+			t.Errorf("%s: ResetServerLogRetention error = %v, want ErrForbidden", name, err)
+		}
+	}
+	if got := string(repo.settings[model.SettingServerLogRetention].Value); got != saved {
+		t.Errorf("stored setting = %s, want %s untouched", got, saved)
+	}
+}
+
+func TestSystemSettingServerLogRetention_SetGetReset(t *testing.T) {
+	svc, repo := newServerLogRetentionSettingService()
+	ctx := context.Background()
+
+	got, err := svc.GetServerLogRetention(ctx, adminInfo())
+	if err != nil || got != serverLogRetentionDefaults {
+		t.Fatalf("GetServerLogRetention before saving = %+v, %v; want the defaults", got, err)
+	}
+
+	want := model.ServerLogRetention{MaxAgeDays: 7, MaxSizeMB: 64}
+	if saved, err := svc.SetServerLogRetention(ctx, adminInfo(), want); err != nil || saved != want {
+		t.Fatalf("SetServerLogRetention = %+v, %v; want %+v", saved, err, want)
+	}
+	if raw := string(repo.settings[model.SettingServerLogRetention].Value); raw != `{"max_age_days":7,"max_size_mb":64}` {
+		t.Errorf("stored value = %s", raw)
+	}
+	if got, err := svc.GetServerLogRetention(ctx, adminInfo()); err != nil || got != want {
+		t.Fatalf("GetServerLogRetention after saving = %+v, %v; want %+v", got, err, want)
+	}
+
+	if err := svc.ResetServerLogRetention(ctx, adminInfo()); err != nil {
+		t.Fatalf("ResetServerLogRetention: %v", err)
+	}
+	if _, ok := repo.settings[model.SettingServerLogRetention]; ok {
+		t.Error("ResetServerLogRetention left the setting saved")
+	}
+	if err := svc.ResetServerLogRetention(ctx, adminInfo()); err != nil {
+		t.Fatalf("ResetServerLogRetention with nothing saved: %v", err)
+	}
+	if got, err := svc.GetServerLogRetention(ctx, adminInfo()); err != nil || got != serverLogRetentionDefaults {
+		t.Fatalf("GetServerLogRetention after reset = %+v, %v; want the defaults", got, err)
+	}
+}
+
+func TestSystemSettingServerLogRetention_SetRejectsInvalid(t *testing.T) {
+	for name, v := range map[string]model.ServerLogRetention{
+		"age 0":   {MaxAgeDays: 0, MaxSizeMB: 1024},
+		"size 8":  {MaxAgeDays: 30, MaxSizeMB: 8},
+		"age big": {MaxAgeDays: 3651, MaxSizeMB: 1024},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, repo := newServerLogRetentionSettingService()
+			if _, err := svc.SetServerLogRetention(context.Background(), adminInfo(), v); !errors.Is(err, model.ErrValidation) {
+				t.Fatalf("SetServerLogRetention(%+v) error = %v, want ErrValidation", v, err)
+			}
+			if len(repo.settings) != 0 {
+				t.Errorf("a rejected value was saved: %v", repo.settings)
+			}
+		})
+	}
+}
+
+func TestSystemSettingSet_GenericKeyValidatesServerLogRetention(t *testing.T) {
+	svc, repo := newServerLogRetentionSettingService()
+	for _, raw := range []string{`{"max_age_days":0,"max_size_mb":1024}`, `{"max_age_days":30}`, `"x"`} {
+		_, err := svc.Set(context.Background(), adminInfo(), "server_log_retention", json.RawMessage(raw))
+		if !errors.Is(err, model.ErrValidation) {
+			t.Errorf("Set(%s) error = %v, want ErrValidation", raw, err)
+		}
+	}
+	if len(repo.settings) != 0 {
+		t.Errorf("a rejected value was saved: %v", repo.settings)
+	}
+	if _, err := svc.Set(context.Background(), adminInfo(), "server_log_retention", json.RawMessage(`{"max_age_days":30,"max_size_mb":1024}`)); err != nil {
+		t.Fatalf("Set with a valid value: %v", err)
+	}
+}

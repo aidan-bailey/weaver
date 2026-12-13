@@ -28,6 +28,7 @@ type SystemSettingService struct {
 	onChange      func(ctx context.Context, key string, value json.RawMessage)
 	signInGuard   SignInGuard
 	issueSync     *IssueSyncSettingsReader
+	serverLog     *ServerLogRetentionReader
 }
 
 // SignInGuard vets a change to a setting before it is saved: value is the new
@@ -58,6 +59,11 @@ func (s *SystemSettingService) SetSignInGuard(fn SignInGuard) {
 // SetIssueSyncReader configures the reader GetIssueSync answers from.
 func (s *SystemSettingService) SetIssueSyncReader(r *IssueSyncSettingsReader) {
 	s.issueSync = r
+}
+
+// SetServerLogRetentionReader configures the reader GetServerLogRetention answers from.
+func (s *SystemSettingService) SetServerLogRetentionReader(r *ServerLogRetentionReader) {
+	s.serverLog = r
 }
 
 // SetBrandChangeHandler configures a callback invoked when brand_name is updated.
@@ -127,6 +133,18 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 	// use must never be stored.
 	if key == model.SettingGitHubIssueSync {
 		parsed, err := model.ParseIssueSyncSettings(value)
+		if err == nil {
+			err = parsed.Validate()
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// The trimmer reads the log's retention at run time; a value it cannot use
+	// must never be stored.
+	if key == model.SettingServerLogRetention {
+		parsed, err := model.ParseServerLogRetention(value)
 		if err == nil {
 			err = parsed.Validate()
 		}
@@ -245,6 +263,47 @@ func (s *SystemSettingService) SetIssueSync(ctx context.Context, info *model.Aut
 // Requires admin role.
 func (s *SystemSettingService) ResetIssueSync(ctx context.Context, info *model.AuthInfo) error {
 	if err := s.Delete(ctx, info, model.SettingGitHubIssueSync); err != nil && !errors.Is(err, model.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
+// GetServerLogRetention returns the server log retention in force: the saved
+// one, or the environment's defaults. Requires admin role.
+func (s *SystemSettingService) GetServerLogRetention(ctx context.Context, info *model.AuthInfo) (model.ServerLogRetention, error) {
+	if err := requireAdmin(info); err != nil {
+		return model.ServerLogRetention{}, err
+	}
+	if s.serverLog == nil {
+		return model.ServerLogRetention{}, errors.New("server log retention reader is not configured")
+	}
+	return s.serverLog.Effective(ctx)
+}
+
+// SetServerLogRetention validates and saves the server log retention and
+// returns it. Requires admin role.
+func (s *SystemSettingService) SetServerLogRetention(ctx context.Context, info *model.AuthInfo, v model.ServerLogRetention) (model.ServerLogRetention, error) {
+	if err := requireAdmin(info); err != nil {
+		return model.ServerLogRetention{}, err
+	}
+	if err := v.Validate(); err != nil {
+		return model.ServerLogRetention{}, err
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return model.ServerLogRetention{}, fmt.Errorf("encoding server log retention: %w", err)
+	}
+	if _, err := s.Set(ctx, info, model.SettingServerLogRetention, raw); err != nil {
+		return model.ServerLogRetention{}, err
+	}
+	return v, nil
+}
+
+// ResetServerLogRetention deletes the saved retention, so the environment's
+// defaults apply again. Deleting a retention that is not saved is not an
+// error. Requires admin role.
+func (s *SystemSettingService) ResetServerLogRetention(ctx context.Context, info *model.AuthInfo) error {
+	if err := s.Delete(ctx, info, model.SettingServerLogRetention); err != nil && !errors.Is(err, model.ErrNotFound) {
 		return err
 	}
 	return nil

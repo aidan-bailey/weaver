@@ -785,6 +785,30 @@ func TestAssistantHandler_ListConversations_Attention(t *testing.T) {
 	}
 }
 
+func TestAssistantHandler_ListConversations_AttentionNullWhileSwitchedOff(t *testing.T) {
+	e := newAhtEnvSettings(t, ahtSettings{on: true, waiting: false}, time.Second, nil, nil)
+	item := e.openItem(t, e.admin, 3)
+	_ = e.repo.set(item.ID, func(c *model.AssistantConversation) {
+		c.Attention = &model.AssistantAttention{Verdict: "needs_you", Gist: "choose A or B", At: time.Now().UTC()}
+	})
+
+	w := e.serve("GET", ahtBase+"/conversations", "", e.admin)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list %d %s", w.Code, w.Body)
+	}
+	var resp struct {
+		Data []map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || len(resp.Data) != 2 {
+		t.Fatalf("list %s (%v)", w.Body, err)
+	}
+	for i, tab := range resp.Data {
+		if got := string(tab["attention"]); got != "null" {
+			t.Errorf("tab %d's attention %s with the switch off", i, got)
+		}
+	}
+}
+
 func TestAssistantHandler_OpenItemNotFound(t *testing.T) {
 	e := newAhtEnv(t, true, time.Second)
 	w := e.serve("POST", ahtBase+"/conversations/items/open", itemBody(7), e.admin)

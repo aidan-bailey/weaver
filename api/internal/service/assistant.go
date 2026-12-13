@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/assistant"
@@ -163,6 +164,9 @@ type AssistantDeps struct {
 	Judge         AssistantJudge  // nil: no item chat's turn is judged
 	BaseURL       string
 	Now           func() time.Time
+	// Logger is what background work with no request logs to (a turn's
+	// judgement); nil means log.Logger.
+	Logger *zerolog.Logger
 }
 
 // AssistantService runs the AI assistant panel: it sends turns to the runner,
@@ -184,6 +188,7 @@ type AssistantService struct {
 	skills        AssistantSkills
 	tags          AssistantTags
 	judge         AssistantJudge
+	logger        zerolog.Logger
 	baseURL       string
 	now           func() time.Time
 	retryBase     time.Duration
@@ -246,11 +251,15 @@ func NewAssistantService(d AssistantDeps) *AssistantService {
 	if now == nil {
 		now = time.Now
 	}
+	logger := log.Logger
+	if d.Logger != nil {
+		logger = *d.Logger
+	}
 	bg, stop := context.WithCancel(context.Background())
 	return &AssistantService{
 		repo: d.Repo, runner: d.Runner, settings: d.Settings, keys: d.KeyMinter, revoker: d.KeyRevoker,
 		savedSearches: d.SavedSearches, projects: d.Projects, workflows: d.Workflows, namespaces: d.Namespaces, workItems: d.WorkItems,
-		users: d.Users, skills: d.Skills, tags: d.Tags, judge: d.Judge, baseURL: strings.TrimRight(d.BaseURL, "/"), now: now, retryBase: time.Second,
+		users: d.Users, skills: d.Skills, tags: d.Tags, judge: d.Judge, logger: logger, baseURL: strings.TrimRight(d.BaseURL, "/"), now: now, retryBase: time.Second,
 		hub: newAssistantHub(), bg: bg, stopBg: stop, states: map[uuid.UUID]*assistantState{},
 		convLocks: map[uuid.UUID]*sync.Mutex{}, capLocks: map[uuid.UUID]*sync.Mutex{},
 		views: map[uuid.UUID]*sync.RWMutex{},
@@ -1036,7 +1045,7 @@ type attentionJob struct {
 // token usage, never the prompt, the reply or the gist.
 func (s *AssistantService) judgeTurn(j attentionJob) {
 	defer s.judging.Done()
-	ctx := log.Logger.With().Str("conversation_id", j.conv.String()).Logger().WithContext(s.bg)
+	ctx := s.logger.With().Str("conversation_id", j.conv.String()).Logger().WithContext(s.bg)
 	if !s.waitingOn(ctx) {
 		return
 	}

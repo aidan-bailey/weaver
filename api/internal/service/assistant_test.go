@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/attention"
@@ -739,6 +740,7 @@ func newAsvEnv(t *testing.T) *asvEnv {
 	t.Helper()
 	on := true
 	acme := asvAcmeID
+	quiet := zerolog.Nop()
 	e := &asvEnv{
 		repo: newAsvRepo(), runner: newAsvRunner(), keys: &asvKeys{},
 		saved: asvSaved{}, workflows: asvWorkflows{},
@@ -755,7 +757,7 @@ func newAsvEnv(t *testing.T) *asvEnv {
 		KeyMinter: e.keys, KeyRevoker: e.keys, SavedSearches: e.saved, Projects: e.projects, Workflows: e.workflows,
 		Namespaces: asvNamespaces{"acme": {ID: asvAcmeID, Slug: "acme"}}, WorkItems: e.items, Users: asvUsers{},
 		Skills:  e.skills,
-		BaseURL: "https://weaver.example", Now: func() time.Time { return e.now },
+		BaseURL: "https://weaver.example", Now: func() time.Time { return e.now }, Logger: &quiet,
 	})
 	e.svc.retryBase = time.Millisecond
 	t.Cleanup(e.svc.close)

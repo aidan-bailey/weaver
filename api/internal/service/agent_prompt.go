@@ -26,7 +26,8 @@ const (
 var agentPromptSource string
 
 // agentPromptTemplate is parsed once and only read afterwards.
-var agentPromptTemplate = template.Must(template.New("agent_prompt").Parse(agentPromptSource))
+var agentPromptTemplate = template.Must(template.New("agent_prompt").
+	Funcs(template.FuncMap{"join": strings.Join}).Parse(agentPromptSource))
 
 // agentPromptData is what agent_prompt.tmpl renders.
 type agentPromptData struct {
@@ -54,6 +55,11 @@ type agentPromptData struct {
 	// names the list leaves out. Never values.
 	EnvList string
 	EnvMore int
+	// SymbolRepos names the session's repository and the linked repositories, in
+	// that order and each once, whose code intelligence switch is on; SymbolWorktree
+	// says the session's own repository is one of them.
+	SymbolRepos    []string
+	SymbolWorktree bool
 }
 
 // agentEnvPromptList is the prompt's list of variable names: the first

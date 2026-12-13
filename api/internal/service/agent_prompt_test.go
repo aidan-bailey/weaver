@@ -349,3 +349,70 @@ func TestRenderAgentPrompt_HomeRepo(t *testing.T) {
 		t.Errorf("a linked-repository prompt mentions the home repository:\n%s", got)
 	}
 }
+
+func TestRenderAgentPrompt_FindingCode(t *testing.T) {
+	render := func(t *testing.T, d agentPromptData) string {
+		t.Helper()
+		got, err := renderAgentPrompt(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	// No symbol repositories: no section.
+	if got := render(t, goldenPromptData()); strings.Contains(got, "## Finding code") {
+		t.Errorf("a prompt with no symbol repositories has the section:\n%s", got)
+	}
+
+	// The session's own repository alone.
+	d := goldenPromptData()
+	d.SymbolRepos, d.SymbolWorktree = []string{"acme/weaver"}, true
+	got := render(t, d)
+	for _, want := range []string{
+		"\n\n## Finding code\n\nWeaver's symbol tools answer for acme/weaver; pass that name as repository. ",
+		" For acme/weaver that is not your worktree: read and edit the lines in your worktree, and grep for anything your branch changed. " +
+			"When a tool says code intelligence is off, not ready or still working, grep instead.\n\n## Labels\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("own repository: lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "use search_code instead") {
+		t.Errorf("own repository: the fallback is grep:\n%s", got)
+	}
+
+	// Linked repositories alone, in home-repository mode.
+	d = goldenPromptData()
+	d.RepoName, d.HomeRepo = "acme/home", true
+	d.LinkedRepos = []agentPromptRepo{{Name: "acme/a", DefaultBranch: "main"}, {Name: "acme/b"}}
+	d.SymbolRepos, d.SymbolWorktree = []string{"acme/a", "acme/b"}, false
+	got = render(t, d)
+	for _, want := range []string{
+		"answer for acme/a, acme/b; pass",
+		"use search_code instead.\n\n## Labels\n",
+		"- acme/b\n\n## Finding code\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("linked repositories: lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "your worktree") {
+		t.Errorf("linked repositories alone say nothing of the worktree:\n%s", got)
+	}
+
+	// Both: the home repository and a linked one.
+	d.SymbolRepos, d.SymbolWorktree = []string{"acme/home", "acme/a"}, true
+	got = render(t, d)
+	for _, want := range []string{" For acme/home that is not your worktree", "grep instead."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("both: lacks %q:\n%s", want, got)
+		}
+	}
+
+	// One blank line either side whatever sits next to the section.
+	d.Labels = nil
+	if got = render(t, d); strings.Contains(got, "\n\n\n") || !strings.Contains(got, "grep instead.\n\n## How to work\n") {
+		t.Errorf("no labels: blank lines around the section:\n%s", got)
+	}
+}

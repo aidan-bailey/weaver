@@ -22,6 +22,12 @@ You work in {{.RepoName}}, the project's home repository, because this item is l
 {{- else}}no repository.
 {{- end}}
 {{- end}}
+{{- if .SymbolRepos}}
+
+## Finding code
+
+Weaver's symbol tools answer for {{join .SymbolRepos ", "}}; pass that name as repository. get_symbols outlines a file, find_symbols finds where a function, type or method is defined (body: true adds its source), and find_references lists every use of a symbol, exact, from a language server. Use them before grep when you look for a definition, a file's shape or a symbol's callers; one call takes several files or names. They answer from the default branch as Weaver last mirrored it, at the commit each answer prints.{{if .SymbolWorktree}} For {{.RepoName}} that is not your worktree: read and edit the lines in your worktree, and grep for anything your branch changed.{{end}} When a tool says code intelligence is off, not ready or still working, {{if .SymbolWorktree}}grep{{else}}use search_code{{end}} instead.
+{{- end}}
 {{- if .Labels}}
 
 ## Labels

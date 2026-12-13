@@ -2649,3 +2649,52 @@ func TestAgentAccountUsage_LoomErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentStart_PromptNamesSymbolRepos(t *testing.T) {
+	// The session's own repository, switch on.
+	e := newASEnv(t)
+	e.links.links[0].SourceRepo.CodeIntelligence = true
+	e.start(t)
+	p := e.loom.created[0].Prompt
+	if !strings.Contains(p, "## Finding code") || !strings.Contains(p, "answer for acme/weaver;") ||
+		!strings.Contains(p, "For acme/weaver that is not your worktree") || !strings.Contains(p, "grep instead.") {
+		t.Errorf("switch on: the prompt lacks the section:\n%s", p)
+	}
+
+	// Switch off: no section.
+	e = newASEnv(t)
+	e.start(t)
+	if p := e.loom.created[0].Prompt; strings.Contains(p, "## Finding code") {
+		t.Errorf("switch off: the prompt has the section:\n%s", p)
+	}
+
+	// Home-repository mode, the home repository off and one linked repository on:
+	// the linked one is named and the fallback is search_code.
+	e = newASEnv(t)
+	linked := e.linkRepos(2)
+	e.links.links[1].SourceRepo.CodeIntelligence = true
+	e.home.repo = e.homeRepo(true)
+	if _, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{AllowHomeRepo: true}); err != nil {
+		t.Fatal(err)
+	}
+	p = e.loom.created[0].Prompt
+	if !strings.Contains(p, "answer for "+agentRepoName(&linked[1])+";") || strings.Contains(p, agentRepoName(&linked[0])+";") ||
+		strings.Contains(p, "your worktree") || !strings.Contains(p, "use search_code instead.") {
+		t.Errorf("linked repository on: wrong section:\n%s", p)
+	}
+
+	// Home-repository mode, the home repository on: it leads the list and the linked one follows.
+	e = newASEnv(t)
+	linked = e.linkRepos(2)
+	e.links.links[1].SourceRepo.CodeIntelligence = true
+	home := e.homeRepo(true)
+	home.CodeIntelligence = true
+	e.home.repo = home
+	if _, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{AllowHomeRepo: true}); err != nil {
+		t.Fatal(err)
+	}
+	if want := "answer for acme/home, " + agentRepoName(&linked[1]) + ";"; !strings.Contains(e.loom.created[0].Prompt, want) ||
+		!strings.Contains(e.loom.created[0].Prompt, "For acme/home that is not your worktree") {
+		t.Errorf("home and linked on: lacks %q:\n%s", want, e.loom.created[0].Prompt)
+	}
+}

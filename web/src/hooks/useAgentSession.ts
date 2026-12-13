@@ -6,13 +6,16 @@ import {
   copyAgentNow,
   getAgentLaunchOptions,
   getAgentDiff,
+  getAgentDocument,
   getAgentMockup,
   getAgentSession,
   getArchivedChat,
+  getStoredAgentDocument,
   getAgentTurns,
   getLoomStatus,
   listActiveAgentSessions,
   listAgentArchives,
+  listAgentDocuments,
   listLoomWorkspaces,
   listNeedsYou,
   listMyAgentSessions,
@@ -32,6 +35,7 @@ import {
   sessionsByItem,
 } from '@/utils/agentSession'
 import { agentDiffQueryKey } from '@/utils/agentChanges'
+import { agentDocumentQueryKey, storedDocumentQueryKey, type SessionDocument } from '@/utils/agentDocuments'
 import { agentMockupQueryKey } from '@/utils/agentMockup'
 import { needsYouBadge } from '@/utils/needsYou'
 import { mergeTurns, turnsQuery, type HeldTurns, type TurnsLoad } from '@/utils/loomTurns'
@@ -246,6 +250,56 @@ export function useAgentMockup(projectKey: string, itemNumber: number, opts: { s
     refetchInterval: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
+  })
+}
+
+/**
+ * One of the live session's documents. Its path and change stamp are in the key, so a rewritten document is a new
+ * entry and nothing else reads again: no polling, no refetch on focus or reconnect, no retry. Like the mockup it has
+ * no `enabled` flag; it runs while its component is mounted.
+ */
+export function useAgentDocument(projectKey: string, itemNumber: number, doc: SessionDocument, namespace?: string) {
+  return useQuery({
+    queryKey: agentDocumentQueryKey(projectKey, itemNumber, doc, namespace),
+    queryFn: () => getAgentDocument(projectKey, itemNumber, doc.flowPlan, doc.doc, namespace),
+    staleTime: Infinity,
+    retry: false,
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
+}
+
+/**
+ * The item's stored documents, by session. Polled slowly while `open` and a session of the list is still live, so a
+ * copy taken as the session works shows up; a list of ended sessions never changes, so it is not polled.
+ */
+export function useAgentDocuments(
+  projectKey: string,
+  itemNumber: number,
+  opts: { enabled: boolean; open: boolean; namespace?: string },
+) {
+  return useQuery({
+    queryKey: [...agentSessionQueryKey(projectKey, itemNumber, opts.namespace), 'documents'],
+    queryFn: () => listAgentDocuments(projectKey, itemNumber, opts.namespace),
+    enabled: opts.enabled && !!projectKey && itemNumber > 0,
+    refetchInterval: (query) =>
+      opts.open && (query.state.data ?? []).some((s) => s.session.ended_at === null) ? AGENT_POLL_IDLE_MS : false,
+  })
+}
+
+/** One stored document. A stored copy is only ever replaced, so the key holds its `updated_at` and it is never stale. */
+export function useStoredAgentDocument(
+  projectKey: string,
+  itemNumber: number,
+  doc: { id: string; updated_at: string } | null,
+  namespace?: string,
+) {
+  return useQuery({
+    queryKey: storedDocumentQueryKey(doc?.id ?? '', doc?.updated_at ?? '', namespace),
+    queryFn: () => getStoredAgentDocument(projectKey, itemNumber, doc?.id ?? '', namespace),
+    enabled: doc !== null,
+    staleTime: Infinity,
   })
 }
 

@@ -55,6 +55,8 @@ type asFakeSessions struct {
 	beforeCreate                     func()       // called first in Create, once, to stage a concurrent request
 	heldErr                          error        // returned by LoomSessionIDHeld when set
 	addPendingErr                    error        // returned by AddPendingKey when set
+	setUsageErr                      error        // returned by SetUsage when set
+	usageCalls                       int          // SetUsage calls
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -101,6 +103,16 @@ func (f *asFakeSessions) UpdateState(_ context.Context, id uuid.UUID, st model.L
 }
 func (f *asFakeSessions) SetSyncError(_ context.Context, id uuid.UUID, key string, at time.Time) error {
 	f.rows[id].SyncError, f.rows[id].SyncedAt = &key, &at
+	return nil
+}
+func (f *asFakeSessions) SetUsage(_ context.Context, id uuid.UUID, u *model.LoomSessionUsage) error {
+	f.usageCalls++
+	if f.setUsageErr != nil {
+		return f.setUsageErr
+	}
+	if r := f.rows[id]; r.EndedAt == nil {
+		r.Usage = u
+	}
 	return nil
 }
 func (f *asFakeSessions) End(_ context.Context, id uuid.UUID, at time.Time) error {
@@ -656,6 +668,12 @@ func (f *asFakeLoom) Chats(context.Context, int64) (loom.Chats, error) {
 }
 func (f *asFakeLoom) Mockup(context.Context, int64) (json.RawMessage, error) { return nil, nil }
 func (f *asFakeLoom) Diff(context.Context, int64) (json.RawMessage, error)   { return nil, nil }
+func (f *asFakeLoom) JobLog(context.Context, int64, int64, string) (json.RawMessage, error) {
+	return nil, nil
+}
+func (f *asFakeLoom) Land(context.Context, int64, string) (json.RawMessage, error) {
+	return nil, nil
+}
 func (f *asFakeLoom) ChatTurns(_ context.Context, _ int64, of, agent, before string) (loom.ChatPage, error) {
 	f.calls = append(f.calls, "turns")
 	f.turnsCalls = append(f.turnsCalls, of+"|"+agent+"|"+before)
@@ -767,13 +785,13 @@ type asEnv struct {
 	nsMembers  *asFakeNSMembers
 	links      *asFakeLinks
 	home       *asFakeHome
+	workspaces *asFakeWorkspaces
 	users      *asFakeUsers
 	keys       *asFakeKeys
 	loom       *asFakeLoom
 	chats      *asFakeChats
 	store      *asFakeStorage
 	milestones *asFakeMilestones
-	progress   *asFakeProgress
 	queue      *asFakeQueue
 	ns         *model.Namespace
 	project    *model.Project
@@ -799,16 +817,15 @@ func newASEnv(t *testing.T) *asEnv {
 	e.nsMembers = &asFakeNSMembers{roles: map[[2]uuid.UUID]string{}}
 	e.links = &asFakeLinks{links: []model.WorkItemSourceRepo{{SourceRepo: e.repo, Assigned: true}}}
 	e.home = &asFakeHome{}
+	e.workspaces = &asFakeWorkspaces{ws: "weaver"}
 	e.users = &asFakeUsers{byEmail: map[string]*model.User{e.bot.Email: e.bot}}
 	e.keys = &asFakeKeys{}
 	e.loom = newASFakeLoom()
 	e.chats = &asFakeChats{}
 	e.store = newASFakeStorage()
 	e.milestones = &asFakeMilestones{}
-	e.progress = &asFakeProgress{}
 	e.queue = &asFakeQueue{rows: map[uuid.UUID]*model.AgentQueuedStart{}}
 	e.svc = NewAgentSessionService(e.deps(e.loom))
-	e.svc.SetItemProgress(e.progress)
 	return e
 }
 
@@ -824,6 +841,7 @@ func (e *asEnv) deps(client LoomClient) AgentSessionDeps {
 		Items:             items,
 		RepoLinks:         e.links,
 		HomeRepos:         e.home,
+		Workspaces:        e.workspaces,
 		ProjectNamespaces: &asFakeNSResolver{slug: "acme"},
 		Namespaces:        &asFakeNamespaces{ns: e.ns},
 		NSMembers:         e.nsMembers,
@@ -844,6 +862,26 @@ func (e *asEnv) deps(client LoomClient) AgentSessionDeps {
 		d.Loom = client
 	}
 	return d
+}
+
+// asFakeWorkspaces answers LoomWorkspaceForProjects with ws, recording the
+// project IDs it was asked about.
+type asFakeWorkspaces struct {
+	ws    string
+	err   error
+	ids   []uuid.UUID
+	calls int
+}
+
+func (f *asFakeWorkspaces) LoomWorkspaceForProjects(_ context.Context, ids []uuid.UUID) (string, error) {
+	f.calls++
+	f.ids = ids
+	return f.ws, f.err
+}
+
+// scopeOf is a scope of the env's project, in which the caller holds role.
+func (e *asEnv) scopeOf(role string) *model.ProjectScope {
+	return &model.ProjectScope{Projects: []model.ScopedProject{{ProjectID: e.project.ID, ProjectKey: "PROJ", Role: role}}}
 }
 
 func (e *asEnv) user(role string) *model.AuthInfo {
@@ -990,26 +1028,6 @@ func (f *asFakeQueue) Delete(_ context.Context, id uuid.UUID) error {
 		delete(f.rows, r.WorkItemID)
 	}
 	return nil
-}
-
-// asFakeProgress records each StartProgress call and returns err.
-type asFakeProgress struct {
-	calls []asProgressCall
-	err   error
-}
-
-type asProgressCall struct {
-	userID     uuid.UUID
-	projectKey string
-	itemNumber int
-}
-
-func (f *asFakeProgress) StartProgress(_ context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (string, error) {
-	f.calls = append(f.calls, asProgressCall{info.UserID, projectKey, itemNumber})
-	if f.err != nil {
-		return "", f.err
-	}
-	return "in_progress", nil
 }
 
 func asKey(err error) string {
@@ -1359,7 +1377,7 @@ func TestAgentStart_InstructionsTooLong(t *testing.T) {
 func TestAgentStart_TransitionPrompt(t *testing.T) {
 	e := newASEnv(t)
 	row, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23,
-		StartAgentInput{TransitionPrompt: "  Review the open PR.  ", SkipStartProgress: true})
+		StartAgentInput{TransitionPrompt: "  Review the open PR.  "})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1370,9 +1388,6 @@ func TestAgentStart_TransitionPrompt(t *testing.T) {
 		if !strings.Contains(e.loom.created[0].Prompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, e.loom.created[0].Prompt)
 		}
-	}
-	if len(e.progress.calls) != 0 {
-		t.Fatalf("SkipStartProgress must skip the move to in progress: %+v", e.progress.calls)
 	}
 	if row.LoomSessionID == nil {
 		t.Fatalf("row %+v", row)
@@ -1495,45 +1510,9 @@ func TestAgentStart_RequiresAssignee(t *testing.T) {
 		t.Errorf("system admin, assigned to another: %v", err)
 	}
 
-	if len(e.sessions.rows) != 0 || len(e.keys.minted) != 0 || len(e.loom.created) != 0 || len(e.progress.calls) != 0 {
-		t.Fatalf("a refused start left rows %d keys %d creates %d progress %d",
-			len(e.sessions.rows), len(e.keys.minted), len(e.loom.created), len(e.progress.calls))
-	}
-}
-
-func TestAgentStart_MovesItemToInProgress(t *testing.T) {
-	e := newASEnv(t)
-	info := e.starter(model.ProjectRoleMember)
-	if _, err := e.svc.Start(context.Background(), info, "PROJ", 23, StartAgentInput{}); err != nil {
-		t.Fatal(err)
-	}
-	want := []asProgressCall{{info.UserID, "PROJ", 23}}
-	if len(e.progress.calls) != 1 || e.progress.calls[0] != want[0] {
-		t.Fatalf("progress calls %+v, want %+v", e.progress.calls, want)
-	}
-}
-
-func TestAgentStart_ProgressFailureKeepsSession(t *testing.T) {
-	e := newASEnv(t)
-	e.progress.err = errors.New("boom")
-	row, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
-	if err != nil {
-		t.Fatalf("a failed move must not fail the start: %v", err)
-	}
-	stored := e.sessions.rows[row.ID]
-	if stored == nil || stored.LoomSessionID == nil || *stored.LoomSessionID != 7001 || len(e.keys.revoked) != 0 {
-		t.Fatalf("stored row %+v, revoked %d", stored, len(e.keys.revoked))
-	}
-}
-
-func TestAgentStart_NoProgressOnFailedStart(t *testing.T) {
-	e := newASEnv(t)
-	e.loom.createErr = loom.ErrUnreachable
-	if _, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{}); err == nil {
-		t.Fatal("expected the start to fail")
-	}
-	if len(e.progress.calls) != 0 {
-		t.Fatalf("progress called %d times on a failed start", len(e.progress.calls))
+	if len(e.sessions.rows) != 0 || len(e.keys.minted) != 0 || len(e.loom.created) != 0 {
+		t.Fatalf("a refused start left rows %d keys %d creates %d",
+			len(e.sessions.rows), len(e.keys.minted), len(e.loom.created))
 	}
 }
 
@@ -1822,6 +1801,65 @@ func TestAgentSync(t *testing.T) {
 	}
 	if len(e.keys.revoked) != 2 {
 		t.Errorf("revoked %d keys, want 2 (gone and stale)", len(e.keys.revoked))
+	}
+}
+
+func testUsage(usd float64) *model.LoomSessionUsage {
+	return &model.LoomSessionUsage{Account: "default", USD: usd, USDThinking: 0.25,
+		Unpriced: []string{}, ByModel: []model.LoomModelUsage{}, At: "2026-11-30T12:00:00Z"}
+}
+
+func TestAgentSync_StoresUsage(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Usage: testUsage(1)}
+
+	e.sync(t)
+
+	if !reflect.DeepEqual(row.Usage, testUsage(1)) {
+		t.Fatalf("usage %+v, want %+v", row.Usage, testUsage(1))
+	}
+}
+
+func TestAgentSync_NoUsageKeepsStored(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	row.Usage = testUsage(1)
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Usage: nil}
+
+	e.sync(t)
+
+	if !reflect.DeepEqual(row.Usage, testUsage(1)) || e.sessions.usageCalls != 0 {
+		t.Fatalf("usage %+v after %d SetUsage calls, want the stored figure and none", row.Usage, e.sessions.usageCalls)
+	}
+	if row.Status != "Running" {
+		t.Fatalf("status %q, want Running", row.Status)
+	}
+}
+
+func TestAgentSync_UsageStoreErrorKeepsState(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	e.sessions.setUsageErr = errors.New("db down")
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Prompting", Usage: testUsage(1)}
+
+	e.sync(t) // fails the test on an error
+
+	if row.Status != "Prompting" || row.Usage != nil {
+		t.Fatalf("status %q usage %+v, want Prompting and nil", row.Status, row.Usage)
+	}
+}
+
+func TestAgentSync_GoneKeepsLastUsage(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	row.Usage = testUsage(1)
+	e.loom.sessionErr[closeLoomID] = loom.ErrNotFound
+
+	e.sync(t)
+
+	if row.EndedAt == nil || !reflect.DeepEqual(row.Usage, testUsage(1)) {
+		t.Fatalf("ended %v usage %+v, want an ended row keeping %+v", row.EndedAt, row.Usage, testUsage(1))
 	}
 }
 
@@ -2444,5 +2482,173 @@ func TestEnd_RevokesPendingKeys(t *testing.T) {
 		if !want[k] {
 			t.Errorf("revoked unexpected key %v", k)
 		}
+	}
+}
+
+// --- AccountUsage ---
+
+func accountUsageEnv(t *testing.T) *asEnv {
+	t.Helper()
+	e := newASEnv(t)
+	e.loom.launch = loom.LaunchDefaults{
+		Usage:            []loom.AccountUsage{{Account: "default", Plan: "max", FiveHour: &loom.UsageWindow{Pct: 42}}},
+		UsageStaleAfterS: 240,
+	}
+	return e
+}
+
+func TestAgentAccountUsage_ReturnsLoomUsage(t *testing.T) {
+	e := accountUsageEnv(t)
+	got, err := e.svc.AccountUsage(context.Background(), e.user(model.ProjectRoleMember), e.scopeOf(model.ProjectRoleMember))
+	if err != nil {
+		t.Fatalf("AccountUsage: %v", err)
+	}
+	if !reflect.DeepEqual(got.Accounts, e.loom.launch.Usage) || got.UsageStaleAfterS != 240 {
+		t.Errorf("got %+v, want loom's usage with 240s", got)
+	}
+	if !reflect.DeepEqual(e.loom.launchFor, []string{"weaver"}) {
+		t.Errorf("LaunchDefaults workspaces = %v, want [weaver]", e.loom.launchFor)
+	}
+	if !reflect.DeepEqual(e.workspaces.ids, []uuid.UUID{e.project.ID}) {
+		t.Errorf("workspace lookup ids = %v, want the project", e.workspaces.ids)
+	}
+}
+
+func TestAgentAccountUsage_OnlyWriteRoleProjectsAreAsked(t *testing.T) {
+	e := accountUsageEnv(t)
+	readOnly, writable := uuid.New(), uuid.New()
+	scope := &model.ProjectScope{Projects: []model.ScopedProject{
+		{ProjectID: readOnly, Role: model.ProjectRoleViewer},
+		{ProjectID: writable, Role: model.ProjectRoleAdmin},
+	}}
+	if _, err := e.svc.AccountUsage(context.Background(), e.user(""), scope); err != nil {
+		t.Fatalf("AccountUsage: %v", err)
+	}
+	if !reflect.DeepEqual(e.workspaces.ids, []uuid.UUID{writable}) {
+		t.Errorf("workspace lookup ids = %v, want only the project the caller may start agents in", e.workspaces.ids)
+	}
+}
+
+func TestAgentAccountUsage_ReadRolesForbidden(t *testing.T) {
+	for _, role := range []string{model.ProjectRoleViewer, model.ProjectRoleCustomer, ""} {
+		e := accountUsageEnv(t)
+		_, err := e.svc.AccountUsage(context.Background(), e.user(role), e.scopeOf(role))
+		if !errors.Is(err, model.ErrForbidden) {
+			t.Errorf("role %q: err = %v, want ErrForbidden", role, err)
+		}
+		if len(e.loom.launchFor) != 0 || e.workspaces.calls != 0 {
+			t.Errorf("role %q: loom asked %v, workspaces asked %d times; want neither", role, e.loom.launchFor, e.workspaces.calls)
+		}
+	}
+}
+
+func TestAgentAccountUsage_AdminNonMemberPasses(t *testing.T) {
+	e := accountUsageEnv(t)
+	info := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}
+	got, err := e.svc.AccountUsage(context.Background(), info, e.scopeOf(""))
+	if err != nil {
+		t.Fatalf("AccountUsage: %v", err)
+	}
+	if !reflect.DeepEqual(got.Accounts, e.loom.launch.Usage) {
+		t.Errorf("Accounts = %+v, want loom's usage", got.Accounts)
+	}
+}
+
+func TestAgentAccountUsage_NoLoomRepoForbidden(t *testing.T) {
+	e := accountUsageEnv(t)
+	e.workspaces.ws = ""
+	_, err := e.svc.AccountUsage(context.Background(), e.user(model.ProjectRoleMember), e.scopeOf(model.ProjectRoleMember))
+	if !errors.Is(err, model.ErrForbidden) {
+		t.Errorf("err = %v, want ErrForbidden", err)
+	}
+	if len(e.loom.launchFor) != 0 {
+		t.Errorf("LaunchDefaults called for %v, want no call", e.loom.launchFor)
+	}
+}
+
+func TestAgentAccountUsage_WorkspaceLookupError(t *testing.T) {
+	e := accountUsageEnv(t)
+	e.workspaces.err = errors.New("db down")
+	_, err := e.svc.AccountUsage(context.Background(), e.user(model.ProjectRoleMember), e.scopeOf(model.ProjectRoleMember))
+	if err == nil || errors.Is(err, model.ErrForbidden) {
+		t.Errorf("err = %v, want the lookup failure, not a refusal", err)
+	}
+	if len(e.loom.launchFor) != 0 {
+		t.Errorf("LaunchDefaults called for %v, want no call", e.loom.launchFor)
+	}
+}
+
+func TestAgentAccountUsage_SystemKeyAndNoCallerForbidden(t *testing.T) {
+	e := accountUsageEnv(t)
+	system := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin, KeyType: model.KeyTypeSystem}
+	for name, info := range map[string]*model.AuthInfo{"system key": system, "nil info": nil} {
+		if _, err := e.svc.AccountUsage(context.Background(), info, e.scopeOf(model.ProjectRoleOwner)); !errors.Is(err, model.ErrForbidden) {
+			t.Errorf("%s: err = %v, want ErrForbidden", name, err)
+		}
+	}
+	if _, err := e.svc.AccountUsage(context.Background(), e.user(model.ProjectRoleOwner), nil); !errors.Is(err, model.ErrForbidden) {
+		t.Errorf("nil scope: err = %v, want ErrForbidden", err)
+	}
+	if len(e.loom.launchFor) != 0 || e.workspaces.calls != 0 {
+		t.Errorf("loom asked %v, workspaces %d times; want neither", e.loom.launchFor, e.workspaces.calls)
+	}
+}
+
+func TestAgentAccountUsage_LoomOffEmpty(t *testing.T) {
+	e := accountUsageEnv(t)
+	svc := NewAgentSessionService(e.deps(nil))
+	got, err := svc.AccountUsage(context.Background(), e.user(model.ProjectRoleMember), e.scopeOf(model.ProjectRoleMember))
+	if err != nil {
+		t.Fatalf("AccountUsage: %v", err)
+	}
+	if got.Accounts == nil || len(got.Accounts) != 0 {
+		t.Errorf("Accounts = %#v, want non-nil and empty", got.Accounts)
+	}
+	if e.workspaces.calls != 0 {
+		t.Errorf("workspace lookup ran %d times, want none", e.workspaces.calls)
+	}
+}
+
+func TestAgentAccountUsage_LoomOffStillRefusesReadRoles(t *testing.T) {
+	e := accountUsageEnv(t)
+	svc := NewAgentSessionService(e.deps(nil))
+	_, err := svc.AccountUsage(context.Background(), e.user(model.ProjectRoleViewer), e.scopeOf(model.ProjectRoleViewer))
+	if !errors.Is(err, model.ErrForbidden) {
+		t.Errorf("err = %v, want ErrForbidden, as with loom on", err)
+	}
+	if e.workspaces.calls != 0 {
+		t.Errorf("workspace lookup ran %d times, want none", e.workspaces.calls)
+	}
+}
+
+func TestAgentAccountUsage_NoUsageIsEmptyNotNil(t *testing.T) {
+	e := accountUsageEnv(t)
+	e.loom.launch = loom.LaunchDefaults{}
+	got, err := e.svc.AccountUsage(context.Background(), e.user(model.ProjectRoleMember), e.scopeOf(model.ProjectRoleMember))
+	if err != nil {
+		t.Fatalf("AccountUsage: %v", err)
+	}
+	if got.Accounts == nil || len(got.Accounts) != 0 {
+		t.Errorf("Accounts = %#v, want non-nil and empty", got.Accounts)
+	}
+}
+
+func TestAgentAccountUsage_LoomErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		loomErr error
+		key     string
+	}{
+		{"unreachable", loom.ErrUnreachable, "loom_unreachable"},
+		{"older loom answers 404", loom.ErrNotFound, "loom_launch_defaults_unsupported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := accountUsageEnv(t)
+			e.loom.launchErr = tc.loomErr
+			_, err := e.svc.AccountUsage(context.Background(), e.user(model.ProjectRoleMember), e.scopeOf(model.ProjectRoleMember))
+			if !errors.Is(err, model.ErrUnavailable) || asKey(err) != tc.key {
+				t.Errorf("err = %v (key %q), want ErrUnavailable keyed %q", err, asKey(err), tc.key)
+			}
+		})
 	}
 }

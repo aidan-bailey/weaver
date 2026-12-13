@@ -8,19 +8,21 @@ import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
 import { AgentSidePanel } from '@/components/agent/AgentSidePanel'
 import { Spinner } from '@/components/ui/Spinner'
 import { useDockHalves } from '@/hooks/useDock'
+import { useAgentLand } from '@/hooks/useAgentLand'
 import { useMyAgentSessions } from '@/hooks/useAgentSession'
 import { LG_MEDIA_QUERY, XL_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
 import { useWorkspacePanel } from '@/hooks/useWorkspacePanel'
 import { dockItemOfRow, resolveDockItem, sameDockItem, type DockItem } from '@/utils/agentDock'
+import { jobsButton } from '@/utils/agentPanel'
 import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath } from '@/utils/agentWorkspace'
 
 /**
  * The Agents workspace: the user's agents in a rail, and the selected agent's item header and chat beside it.
  * The URL selects the agent. With none selected, the page keeps the agent it first showed without a selection (the
  * first row's at the time), else none; below lg nothing shows beside the rail until an agent is picked.
- * A live agent's side panel (its Changes and Mockup tabs, `AgentSidePanel`) shows as a third column from xl, widened
+ * A live agent's side panel (its Mockup, Changes and Jobs tabs, `AgentSidePanel`) shows as a third column from xl, widened
  * over the conversation, or behind buttons in the item header. The rules for which are in `utils/agentPanel`.
  */
 export function AgentWorkspacePage() {
@@ -47,6 +49,7 @@ export function AgentWorkspacePage() {
   const isXl = useMediaQuery(XL_MEDIA_QUERY)
   const itemKey = shown ? `${shown.namespace}/${shown.projectKey}-${shown.itemNumber}` : null
   const panel = useWorkspacePanel(itemKey, view, isXl)
+  const agentLand = useAgentLand()
   const [descriptionOpen, setDescriptionOpen] = useState(false)
 
   const heading = <h1 className="sr-only">{t('agentWorkspace.title')}</h1>
@@ -102,7 +105,14 @@ export function AgentWorkspacePage() {
                   onToggleDescription={() => setDescriptionOpen((o) => !o)}
                   panelButtons={
                     panel.form === 'buttons'
-                      ? { mockup: panel.facts.mockup, added: panel.facts.added, removed: panel.facts.removed, onOpen: panel.openFrom }
+                      ? {
+                          mockup: panel.facts.mockup,
+                          added: panel.facts.added,
+                          removed: panel.facts.removed,
+                          jobs: panel.facts.liveJobs,
+                          showJobs: jobsButton(panel.facts),
+                          onOpen: panel.openFrom,
+                        }
                       : undefined
                   }
                 />
@@ -113,7 +123,7 @@ export function AgentWorkspacePage() {
                     projectKey={shown.projectKey}
                     itemNumber={shown.itemNumber}
                     cover={
-                      panel.form === 'widened' && panel.tab ? (
+                      panel.form === 'widened' && panel.tab && itemKey ? (
                         <AgentSidePanel
                           key={itemKey}
                           item={shown}
@@ -125,6 +135,12 @@ export function AgentWorkspacePage() {
                           onToggleWidened={panel.showChat}
                           changesOpen={panel.changesOpen}
                           onChangesOpenChange={panel.setChangesOpen}
+                          jobPick={panel.jobPick}
+                          lastJob={panel.lastJob}
+                          onJobPick={panel.setJobPick}
+                          onJobShown={panel.setLastJob}
+                          land={agentLand.stateOf(itemKey)}
+                          onLand={(head) => agentLand.land(shown, itemKey, head)}
                           className="flex min-h-48 flex-1 flex-col"
                         />
                       ) : undefined
@@ -139,7 +155,7 @@ export function AgentWorkspacePage() {
             )}
           </div>
         )}
-        {chatColumn && shown && panel.form === 'beside' && panel.tab && (
+        {chatColumn && shown && itemKey && panel.form === 'beside' && panel.tab && (
           <AgentSidePanel
             key={itemKey}
             item={shown}
@@ -152,6 +168,12 @@ export function AgentWorkspacePage() {
             onHide={panel.hide}
             changesOpen={panel.changesOpen}
             onChangesOpenChange={panel.setChangesOpen}
+            jobPick={panel.jobPick}
+            lastJob={panel.lastJob}
+            onJobPick={panel.setJobPick}
+            onJobShown={panel.setLastJob}
+            land={agentLand.stateOf(itemKey)}
+            onLand={(head) => agentLand.land(shown, itemKey, head)}
             className="flex min-w-0 flex-1 flex-col border-l pl-4 border-gray-200 dark:border-gray-700"
           />
         )}

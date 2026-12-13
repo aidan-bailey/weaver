@@ -128,6 +128,10 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 	if _, _, err := assistantModelSetting(key, value); err != nil {
 		return nil, err
 	}
+	// The assistant's limits are read live by makeRoom and the dispatcher.
+	if _, _, err := assistantLimitSetting(key, value); err != nil {
+		return nil, err
+	}
 	// The assistant's credential picks which one claude processes bill.
 	if key == model.SettingAssistantAuth {
 		if _, err := assistantAuthSetting(value); err != nil {

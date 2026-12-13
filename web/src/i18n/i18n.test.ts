@@ -25,6 +25,7 @@ const SAME_VALUE_ALLOWED = new Set([
   'memories.author.claude', // the product name
   'memories.actor.claude', // the product name
   'memories.author.curation', // fr: "Curation" is the French word too
+  'agentJobs.label', // de: "Jobs" is the German word too
   'memories.graph.title', // de: "Graph" is the German word too
   'workitems.view.graph', // de: "Graph" is the German word too
   'sidebar.graph', // de: "Graph" is the German word too
@@ -236,6 +237,9 @@ const SAME_VALUE_ALLOWED = new Set([
   // The dock's switch and pin: "Agent" is the word in German and French too
   'dock.switch.agent',
   'dock.pin.agent',
+
+  // A session's per-model cost line: a model name, a colon and a dollar figure, with no words
+  'agent.cost.detail.model',
 ])
 
 describe('i18n completeness', () => {

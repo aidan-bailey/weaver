@@ -83,6 +83,31 @@ func (r *ProjectSourceRepoRepository) UserHasProjectWriteAccess(ctx context.Cont
 	return ok, nil
 }
 
+const loomWorkspaceForProjectsQuery = `SELECT sr.loom_workspace FROM project_source_repositories psr
+	JOIN source_repositories sr ON sr.id = psr.source_repository_id
+	JOIN projects p ON p.id = psr.project_id
+	WHERE psr.project_id = ANY($1::uuid[])
+	  AND sr.deleted_at IS NULL
+	  AND p.deleted_at IS NULL AND p.namespace_id = sr.namespace_id
+	  AND sr.loom_workspace IS NOT NULL AND sr.loom_workspace <> ''
+	ORDER BY lower(sr.name), sr.id
+	LIMIT 1`
+
+// LoomWorkspaceForProjects returns a loom workspace of a non-deleted repository
+// assigned to one of the non-deleted projects (in the project's namespace), the
+// first by name; "" when none has one.
+func (r *ProjectSourceRepoRepository) LoomWorkspaceForProjects(ctx context.Context, projectIDs []uuid.UUID) (string, error) {
+	var workspace string
+	err := r.db.QueryRowContext(ctx, loomWorkspaceForProjectsQuery, pq.Array(projectIDs)).Scan(&workspace)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("finding a loom workspace for projects: %w", err)
+	}
+	return workspace, nil
+}
+
 // ListByProject returns the non-deleted repositories assigned to a project
 // that belong to the project's current namespace, by name.
 func (r *ProjectSourceRepoRepository) ListByProject(ctx context.Context, projectID uuid.UUID) ([]model.SourceRepo, error) {

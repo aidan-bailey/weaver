@@ -1,0 +1,10 @@
+{
+ "tool": "find_referencing_symbols",
+ "arguments": {
+  "name_path": "Circle",
+  "relative_path": "pkg/shapes/shapes.go",
+  "max_answer_chars": 200
+ },
+ "isError": false,
+ "text": "The answer is too long (741 characters). You can adjust your query or raise the max_answer_chars parameter.\nReference counts per file:\n{\"main.go\": 1, \"pkg/shapes/shapes.go\": 2}"
+}

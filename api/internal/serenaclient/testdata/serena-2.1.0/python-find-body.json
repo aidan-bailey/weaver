@@ -1,0 +1,13 @@
+{
+ "tool": "find_symbol",
+ "arguments": {
+  "name_path_pattern": "area",
+  "relative_path": "",
+  "include_body": true,
+  "substring_matching": false,
+  "depth": 0,
+  "max_answer_chars": 1000000
+ },
+ "isError": false,
+ "text": "[{\"name_path\": \"Shape/area\", \"kind\": \"Method\", \"relative_path\": \"pkg/shapes.py\", \"body_location\": {\"start_line\": 10, \"end_line\": 11}, \"body\": \"def area(self) -> float:\\n        raise NotImplementedError\"}, {\"name_path\": \"Circle/area\", \"kind\": \"Method\", \"relative_path\": \"pkg/shapes.py\", \"body_location\": {\"start_line\": 21, \"end_line\": 22}, \"body\": \"def area(self) -> float:\\n        return math.pi * self.radius**2\"}]"
+}

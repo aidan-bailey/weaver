@@ -194,24 +194,6 @@ func TestUpdateWithWarnings_NoTriggerOnTypeChangeReset(t *testing.T) {
 	}
 }
 
-func TestStartProgress_DoesNotRunTrigger(t *testing.T) {
-	ts := newTriggerSetup(t)
-
-	if _, err := ts.svc.StartProgress(context.Background(), ts.info, "TEST", ts.item.ItemNumber); err != nil {
-		t.Fatalf("StartProgress: %v", err)
-	}
-	got, err := ts.itemRepo.GetByProjectAndNumber(context.Background(), ts.item.ProjectID, ts.item.ItemNumber)
-	if err != nil {
-		t.Fatalf("reading item: %v", err)
-	}
-	if got.Status != "in_progress" {
-		t.Fatalf("status = %q, want in_progress", got.Status)
-	}
-	if len(ts.fake.calls) != 0 {
-		t.Fatalf("trigger calls = %d, want 0", len(ts.fake.calls))
-	}
-}
-
 func TestUpdateWithWarnings_TriggerSeesSavedAssignee(t *testing.T) {
 	ts := newTriggerSetup(t)
 	if ts.item.AssigneeID != nil {

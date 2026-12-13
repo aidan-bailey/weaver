@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -883,6 +884,23 @@ func TestAgentAdvanceCloses_GoneEndsTheClose(t *testing.T) {
 	e.advance(t)
 	if row.EndedAt == nil || strVal(row.CloseStep) != "failed" || strVal(row.CloseError) != "agent_session_gone" || len(e.keys.revoked) != 1 {
 		t.Errorf("row: step %s error %s revoked %v", strVal(row.CloseStep), strVal(row.CloseError), e.keys.revoked)
+	}
+}
+
+// The close stores the usage it read before the kill ends the row, which then
+// keeps that figure.
+func TestAgentClose_StoresUsageOnKillingRun(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepKilling)
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Paused", Usage: testUsage(2)}
+
+	e.advance(t)
+
+	if strVal(row.CloseStep) != "closed" || row.EndedAt == nil {
+		t.Fatalf("step %s ended %v, want closed and ended", strVal(row.CloseStep), row.EndedAt)
+	}
+	if !reflect.DeepEqual(row.Usage, testUsage(2)) {
+		t.Fatalf("usage %+v, want %+v stored before the kill ended the row", row.Usage, testUsage(2))
 	}
 }
 

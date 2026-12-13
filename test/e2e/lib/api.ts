@@ -218,6 +218,8 @@ export async function getWorkItem(
   title: string;
   status: string;
   priority?: string;
+  /** Left out when unset. */
+  assignee_id?: string;
   description: string | null;
   blocker_summary: { open: number };
   sub_item_summary?: { total: number; completed: number; blocked: number } | null;

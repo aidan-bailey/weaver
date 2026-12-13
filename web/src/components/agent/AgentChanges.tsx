@@ -1,9 +1,11 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import type { Hunk, PatchFile } from '@/api/loomTypes'
+import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
+import { useAgentCanManage } from '@/hooks/useAgentCanManage'
 import { useAgentDiff } from '@/hooks/useAgentSession'
 import {
   diffReadDue,
@@ -20,8 +22,11 @@ import {
   type LineKind,
 } from '@/utils/agentChanges'
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
+import { landOffered, reviewedHead, type LandState } from '@/utils/agentLand'
 import { getLocalizedError } from '@/utils/apiError'
+import { AgentLandOutcome } from './AgentLandOutcome'
 import { ChangeCounts } from './ChangeCounts'
+import { LandAgentModal } from './LandAgentModal'
 import { BORDER, ERROR_TEXT, MUTED } from './styles'
 
 // MemoryDiffView's add and delete tints; a context line has none, and a "\ No newline" marker is muted.
@@ -102,16 +107,27 @@ export function AgentChanges({
   signal,
   open,
   onOpenChange,
+  closing,
+  land,
+  onLand,
 }: {
   item: DockItem
   signal: DiffSignal
   open: Set<string> | null
   onOpenChange: (open: Set<string>) => void
+  /** The session is being closed: nothing lands then. */
+  closing: boolean
+  land: LandState
+  /** Lands at the reviewed head (null: none sent); settles when the land does. */
+  onLand: (head: string | null) => Promise<void>
 }) {
   const { t } = useTranslation()
   const { activeNamespace } = useNamespaceContext()
   const ns = paneNamespace(item.namespace, activeNamespace?.slug)
   const { data, error, isFetching, refetch } = useAgentDiff(item.projectKey, item.itemNumber, ns)
+  const { canManage, roleKnown } = useAgentCanManage(item.projectKey, ns)
+  // The land being confirmed, with the head of the diff on screen when the button was clicked.
+  const [confirm, setConfirm] = useState<{ head: string | null } | null>(null)
 
   const { status, added, removed } = signal
   const last = useRef<DiffSignal | null>(null)
@@ -129,11 +145,20 @@ export function AgentChanges({
     if (seed) onOpenChange(seed)
   }, [seed, onOpenChange])
 
+  // Whatever the diff query is doing, the last land's outcome shows: it is the page's, not the diff's.
+  const outcome = land.outcome && <AgentLandOutcome outcome={land.outcome} />
+
   if (!data) {
-    if (error && !isFetching) return <p role="alert" className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(error, t, 'agentChanges.loadFailed')}</p>
     return (
-      <div className="flex justify-center py-8">
-        <Spinner />
+      <div className="space-y-2">
+        {outcome}
+        {error && !isFetching ? (
+          <p role="alert" className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(error, t, 'agentChanges.loadFailed')}</p>
+        ) : (
+          <div className="flex justify-center py-8">
+            <Spinner />
+          </div>
+        )}
       </div>
     )
   }
@@ -149,6 +174,7 @@ export function AgentChanges({
 
   return (
     <div className="space-y-2">
+      {outcome}
       {error && (
         <p role="alert" className={`text-sm ${ERROR_TEXT}`}>
           {t('agentChanges.refreshFailed', { reason: getLocalizedError(error, t, 'agentChanges.loadFailed') })}
@@ -162,6 +188,11 @@ export function AgentChanges({
             <span>{t('agentChanges.files', { count: totals.files })}</span>
             <ChangeCounts added={totals.added} removed={totals.removed} className="font-medium" />
             {base && <span>{t('agentChanges.since', { base })}</span>}
+            {landOffered({ files: files.length, closing, canManage, roleKnown }) && (
+              <Button type="button" size="sm" className="ml-auto" disabled={land.running} onClick={() => setConfirm({ head: reviewedHead(data) })}>
+                {t('agentLand.button')}
+              </Button>
+            )}
           </p>
           <ul className="space-y-2">
             {files.map((file) => {
@@ -197,6 +228,14 @@ export function AgentChanges({
             })}
           </ul>
         </>
+      )}
+      {confirm && (
+        <LandAgentModal
+          head={confirm.head}
+          running={land.running}
+          onConfirm={() => void onLand(confirm.head).then(() => setConfirm(null))}
+          onClose={() => setConfirm(null)}
+        />
       )}
     </div>
   )

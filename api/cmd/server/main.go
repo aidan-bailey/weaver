@@ -28,6 +28,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/middleware"
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/repository"
+	"github.com/aidan-bailey/weaver/internal/serenaclient"
 	"github.com/aidan-bailey/weaver/internal/service"
 	"github.com/aidan-bailey/weaver/internal/storage"
 	ghapp "github.com/aidan-bailey/weaver/internal/vcs/github/app"
@@ -311,9 +312,18 @@ func main() {
 	sourceRepoService.SetMirrors(repository.NewRepoMirrorRepository(db))
 	sourceRepoService.SetLabelOps(labelRepo, workItemService)
 
+	// Code intelligence is available only while the Serena service is
+	// configured. Its symbol queries go through serenaclient, one MCP session
+	// per call, from the symbol routes below.
+	serenaCfg, err := config.LoadSerena(os.Getenv)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid serena configuration")
+	}
+
 	// Repository code reads (assistant and MCP) come from the worker's mirrors.
-	// With mirroring off the Reader stays unset: a nil interface, not a typed
-	// nil *Reader, which the service could not tell from a real reader.
+	// With mirroring off the Reader stays unset, and with Serena unconfigured
+	// so does Symbols: a nil interface, not a typed nil *Reader or *Client,
+	// which the service could not tell from a real one.
 	repoCodeDeps := service.RepoCodeDeps{
 		Repos:            sourceRepoRepo,
 		NamespaceMembers: namespaceMemberRepo,
@@ -322,6 +332,9 @@ func main() {
 	}
 	if mirrorCfg := config.LoadMirror(os.Getenv); mirrorCfg.Enabled() {
 		repoCodeDeps.Reader = gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
+	}
+	if serenaCfg != nil {
+		repoCodeDeps.Symbols = serenaclient.New(serenaclient.Options{URL: serenaCfg.URL, Token: serenaCfg.Token})
 	}
 	repoCodeHandler := handler.NewRepoCodeHandler(service.NewRepoCodeService(repoCodeDeps))
 
@@ -356,6 +369,7 @@ func main() {
 		Items:             workItemRepo,
 		RepoLinks:         workItemSourceRepoRepo,
 		HomeRepos:         projectSourceRepoRepo,
+		Workspaces:        projectSourceRepoRepo,
 		ProjectNamespaces: projectRepo,
 		Namespaces:        namespaceRepo,
 		NSMembers:         namespaceMemberRepo,
@@ -399,7 +413,6 @@ func main() {
 	}
 	agentSessionService := service.NewAgentSessionService(agentDeps)
 	workItemService.SetAgentSessions(agentSessionService)
-	agentSessionService.SetItemProgress(workItemService)
 
 	// Transition triggers: after a person's status change, run the exact
 	// transition's agentic actions. AgentUserEmail and ActionTimeout stay at
@@ -485,6 +498,7 @@ func main() {
 		// Set Runner only when configured: a nil *assistant.Client in the
 		// interface would not be nil.
 		assistantDeps.Runner = assistant.NewClient(assistantCfg.URL, assistantCfg.Token)
+		assistantDeps.RunConcurrency = assistantCfg.RunConcurrency
 		log.Info().Str("url", assistantCfg.URL).Msg("AI assistant configured")
 	}
 	assistantSkillService := service.NewAssistantSkillService(service.AssistantSkillDeps{
@@ -533,6 +547,7 @@ func main() {
 			Users:       userRepo,
 			Comments:    workItemService,
 			Events:      workItemEventRepo,
+			Settings:    systemSettingRepo,
 			Concurrency: assistantCfg.RunConcurrency,
 			Timeout:     assistantCfg.RunTimeout,
 		})
@@ -549,6 +564,11 @@ func main() {
 			// Serve or hide findings at once on this replica; the others
 			// follow within the cache's TTL.
 			itemCheckCache.Invalidate()
+		}
+		// A changed run limit applies from the next pass; wake one now, so a
+		// raised limit starts waiting runs at once.
+		if key == model.SettingAssistantRunConcurrency && assistantRuns != nil {
+			assistantRuns.Wake()
 		}
 		if !service.AssistantSettingStopsChats(key, value) {
 			return
@@ -663,13 +683,6 @@ func main() {
 				}
 			}
 		}()
-	}
-
-	// Code intelligence is available only while the Serena service is
-	// configured; the API makes no request to it here.
-	serenaCfg, err := config.LoadSerena(os.Getenv)
-	if err != nil {
-		log.Fatal().Err(err).Msg("invalid serena configuration")
 	}
 
 	// Initialize handlers
@@ -839,6 +852,9 @@ func main() {
 				r.Get("/tree", repoCodeHandler.Tree)
 				r.Get("/file", repoCodeHandler.File)
 				r.Get("/search", repoCodeHandler.Search)
+				r.Get("/symbols", repoCodeHandler.Symbols)
+				r.Get("/symbols/find", repoCodeHandler.FindSymbols)
+				r.Get("/symbols/references", repoCodeHandler.SymbolReferences)
 				r.Route("/"+handler.PathMemories, func(r chi.Router) {
 					r.Get("/", memories.List)
 					r.Get("/file", memories.GetFile)
@@ -914,6 +930,7 @@ func main() {
 
 			// Active agent sessions across every project the caller can see
 			r.Get("/"+handler.PathAgentSessions, globalHandler.AgentSessions)
+			r.Get("/"+handler.PathAgentSessions+"/accounts", globalHandler.AgentAccounts)
 
 			// Projects (namespace-scoped)
 			r.Route("/{namespace}/"+handler.PathProjects, func(r chi.Router) {
@@ -1139,6 +1156,8 @@ func main() {
 									r.Get("/turns", agentSessions.Turns)
 									r.Get("/mockup", agentSessions.Mockup)
 									r.Get("/diff", agentSessions.Diff)
+									r.Get("/jobs/{job}/log", agentSessions.JobLog)
+									r.Post("/land", agentSessions.Land)
 									r.Get("/launch-options", agentSessions.LaunchOptions)
 									r.Post("/send", agentSessions.Send)
 									r.Post("/asks/{ask}/answer", agentSessions.Answer)

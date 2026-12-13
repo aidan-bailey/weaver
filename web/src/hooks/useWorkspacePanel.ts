@@ -35,18 +35,34 @@ export interface WorkspacePanel {
   /** The shown item's open files in the Changes tab: null until its first patch seeds them (see `AgentChanges`). */
   changesOpen: Set<string> | null
   setChangesOpen(open: Set<string>): void
+  /** The job the user picked in the Jobs tab, null for none; kept per item for the page's life. */
+  jobPick: number | null
+  setJobPick(id: number): void
+  /** The job the Jobs tab last showed, null for none; kept per item for the page's life. */
+  lastJob: number | null
+  setLastJob(id: number): void
 }
+
+/** JobSelection is an item's job pick and the job last shown. */
+interface JobSelection {
+  pick: number | null
+  last: number | null
+}
+
+const NO_JOBS: JobSelection = { pick: null, last: null }
 
 /**
  * The side panel's state for the shown item: the held view its rules read, each item's choices (kept for the page's
- * life, across switches between agents) and the item the panel is widened for, and the Changes tab's open files, which outlive its body's mounts (a widen, a tab
- * switch or a hide remounts it) and reset when the shown item changes. The rules are in `utils/agentPanel`;
- * this holds the state and applies them. `view` is the shown item's session view, `xl` whether the side column fits.
+ * life, across switches between agents) and the item the panel is widened for. The Jobs tab's pick and last-shown job
+ * are kept per item like the choices. The Changes tab's open files outlive its body's mounts (a widen, a tab switch or
+ * a hide remounts it) and reset when the shown item changes. The rules are in `utils/agentPanel`; this holds the state
+ * and applies them. `view` is the shown item's session view, `xl` whether the side column fits.
  */
 export function useWorkspacePanel(itemKey: string | null, view: AgentSessionView | null | undefined, xl: boolean): WorkspacePanel {
   const [held, setHeld] = useState<HeldView | null>(null)
   const [choices, setChoices] = useState<Record<string, PanelChoice>>({})
   const [widenedFor, setWidenedFor] = useState<string | null>(null)
+  const [jobSelections, setJobSelections] = useState<Record<string, JobSelection>>({})
   const [openFiles, setOpenFiles] = useState<{ itemKey: string; open: Set<string> } | null>(null)
 
   // The held view of this render. The rules below read it at once, so the render that brings a view shows no stale
@@ -77,6 +93,22 @@ export function useWorkspacePanel(itemKey: string | null, view: AgentSessionView
     [itemKey],
   )
 
+  const jobs = (itemKey && jobSelections[itemKey]) || NO_JOBS
+  // Stable, and a no-op for a value already held: the Jobs tab calls `setLastJob` from an effect.
+  const changeJobs = useCallback(
+    (patch: Partial<JobSelection>) => {
+      if (!itemKey) return
+      setJobSelections((s) => {
+        const current = s[itemKey] ?? NO_JOBS
+        const unchanged = (Object.keys(patch) as (keyof JobSelection)[]).every((k) => current[k] === patch[k])
+        return unchanged ? s : { ...s, [itemKey]: { ...current, ...patch } }
+      })
+    },
+    [itemKey],
+  )
+  const setJobPick = useCallback((id: number) => changeJobs({ pick: id }), [changeJobs])
+  const setLastJob = useCallback((id: number) => changeJobs({ last: id }), [changeJobs])
+
   return {
     facts,
     tabs,
@@ -94,5 +126,9 @@ export function useWorkspacePanel(itemKey: string | null, view: AgentSessionView
     setChangesOpen: (open) => {
       if (itemKey) setOpenFiles({ itemKey, open })
     },
+    jobPick: jobs.pick,
+    setJobPick,
+    lastJob: jobs.last,
+    setLastJob,
   }
 }

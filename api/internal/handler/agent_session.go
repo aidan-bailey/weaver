@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +23,9 @@ import (
 
 // agentRelayMaxBody caps a send or answer body relayed to loom.
 const agentRelayMaxBody = 256 << 10
+
+// landHeadPattern is a full commit hash: SHA-1 or SHA-256, lowercase hex.
+var landHeadPattern = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // AgentSessionHandler serves a work item's loom agent session, the namespace
 // loom workspace list, and the admin loom status.
@@ -59,6 +64,9 @@ type agentSessionResponse struct {
 	CloseWrapUpSentAt  *time.Time `json:"close_wrap_up_sent_at"`
 	CloseSkipWrapUp    bool       `json:"close_skip_wrap_up"`
 	ArchivedAt         *time.Time `json:"archived_at"`
+	// Usage is what the session has used as loom last reported it; null when
+	// loom reported none. The key is always present.
+	Usage *model.LoomSessionUsage `json:"usage"`
 }
 
 func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
@@ -76,6 +84,7 @@ func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
 		SyncError: s.SyncError, EndedAt: utc(s.EndedAt), CreatedAt: s.CreatedAt.UTC(), UpdatedAt: s.UpdatedAt.UTC(),
 		CloseRequestedAt: utc(s.CloseRequestedAt), CloseStep: s.CloseStep, CloseError: s.CloseError,
 		CloseSkipJobs: s.CloseSkipJobs, CloseWrapUpSentAt: utc(s.CloseWrapUpSentAt), CloseSkipWrapUp: s.CloseSkipWrapUp, ArchivedAt: utc(s.ArchivedAt),
+		Usage: s.Usage,
 	}
 }
 
@@ -466,6 +475,85 @@ func (h *AgentSessionHandler) Diff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeData(w, http.StatusOK, raw)
+}
+
+// JobLog handles GET …/agent-session/jobs/{job}/log?after=: a window of one of
+// the session's job logs, as loom answers it. job must be positive and after,
+// when present, a non-negative byte offset; loom is not asked otherwise.
+// Nothing here logs the body.
+func (h *AgentSessionHandler) JobLog(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	job, err := strconv.ParseInt(chi.URLParam(r, "job"), 10, 64)
+	if err != nil || job <= 0 {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid job")
+		return
+	}
+	after := ""
+	if q := r.URL.Query(); q.Has("after") {
+		n, err := strconv.ParseInt(q.Get("after"), 10, 64)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid after")
+			return
+		}
+		after = strconv.FormatInt(n, 10)
+	}
+	raw, err := h.svc.JobLog(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, job, after)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to read agent job log")
+		return
+	}
+	writeData(w, http.StatusOK, raw)
+}
+
+// Land handles POST …/agent-session/land: it lands the session's branch on
+// its base and answers loom's {base, head, already, notices} unchanged. The
+// body is optional; {"head"} names the commit the caller reviewed, and loom
+// refuses the land if the branch has moved since.
+func (h *AgentSessionHandler) Land(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	head, ok := landRequestHead(w, r)
+	if !ok {
+		return
+	}
+	raw, err := h.svc.Land(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, head)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to land agent session")
+		return
+	}
+	writeData(w, http.StatusOK, raw)
+}
+
+// landRequestHead reads a land's optional body and returns its head, "" when
+// there is none. It writes the 400 itself when the body is not a single JSON
+// object with only a head, or its head is not a full lowercase hex commit hash.
+func landRequestHead(w http.ResponseWriter, r *http.Request) (string, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, agentRelayMaxBody))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return "", false
+	}
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 {
+		return "", true
+	}
+	var req struct {
+		Head string `json:"head"`
+	}
+	// Unknown fields are refused: a typo such as "hed" would otherwise land
+	// with no head check at all.
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if body[0] != '{' || dec.Decode(&req) != nil || dec.Decode(&struct{}{}) != io.EOF || (req.Head != "" && !landHeadPattern.MatchString(req.Head)) {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return "", false
+	}
+	return req.Head, true
 }
 
 // Send handles POST …/agent-session/send

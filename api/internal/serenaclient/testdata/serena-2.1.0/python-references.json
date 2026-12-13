@@ -1,0 +1,10 @@
+{
+ "tool": "find_referencing_symbols",
+ "arguments": {
+  "name_path": "total",
+  "relative_path": "pkg/shapes.py",
+  "max_answer_chars": 1000000
+ },
+ "isError": false,
+ "text": "{\"main.py\": {\"File\": [{\"name_path\": \"main\", \"body_location\": {\"start_line\": 0, \"end_line\": 5}, \"content_around_reference\": \"  >   0:from pkg.shapes import Circle, total\\n...   1:\"}, {\"name_path\": \"main\", \"body_location\": {\"start_line\": 0, \"end_line\": 5}, \"content_around_reference\": \"...   2:c = Circle(2)\\n  >   3:print(total([c]), c.area(), c.diameter)\\n...   4:\"}]}}"
+}

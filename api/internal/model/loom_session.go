@@ -77,8 +77,47 @@ type LoomSession struct {
 	ArchiveZipKey     *string // object key of the chats zip; nil when none was stored
 	ArchiveZipBytes   *int64
 	ArchivedAt        *time.Time // when the copy and zip were stored, before the kill
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	// Usage is what the session has used, as loom last reported it; nil for none.
+	Usage     *LoomSessionUsage
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// LoomSessionUsage is what a loom session has used, as loom last reported it
+// (its Session object's usage block). Dollars are at API list prices. It is
+// also the loom_sessions.usage JSONB value and the API's usage field.
+type LoomSessionUsage struct {
+	Account     string           `json:"account"`
+	USD         float64          `json:"usd"`
+	USDThinking float64          `json:"usd_thinking"`
+	Unpriced    []string         `json:"unpriced"`
+	Tokens      LoomTokens       `json:"tokens"`
+	ByModel     []LoomModelUsage `json:"by_model"`
+	Plan        *LoomPlanShare   `json:"plan"`
+	At          string           `json:"at"` // RFC 3339, as loom wrote it
+}
+
+// LoomTokens is a token count by kind.
+type LoomTokens struct {
+	Input      int64 `json:"input"`
+	Output     int64 `json:"output"`
+	CacheRead  int64 `json:"cache_read"`
+	CacheWrite int64 `json:"cache_write"`
+	Thinking   int64 `json:"thinking"` // estimated
+}
+
+// LoomModelUsage is one model's share of a session's usage.
+type LoomModelUsage struct {
+	Model       string   `json:"model"`
+	USD         *float64 `json:"usd"`          // nil: unpriced
+	USDThinking *float64 `json:"usd_thinking"` // nil: unpriced
+	LoomTokens
+}
+
+// LoomPlanShare is loom's estimate of the plan-window points a session used.
+type LoomPlanShare struct {
+	FiveHour *float64 `json:"five_hour"`
+	SevenDay *float64 `json:"seven_day"`
 }
 
 // Closing reports whether a close was requested and has not ended the session.

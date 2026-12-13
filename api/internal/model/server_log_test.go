@@ -52,6 +52,60 @@ func TestServerLogEntry_Normalize_CapsByRunesNotBytes(t *testing.T) {
 	}
 }
 
+func TestServerLogEntry_Normalize_CleansMetadataStrings(t *testing.T) {
+	e := ServerLogEntry{Metadata: map[string]any{
+		"a\x00k": "v\x00\xff",
+		"nested": map[string]any{"s": "x\x00"},
+		"list":   []any{"y\x00", 3},
+	}}
+	e.Normalize()
+	raw, err := json.Marshal(e.Metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `\u0000`) || strings.ContainsRune(string(raw), 0) {
+		t.Errorf("metadata still holds a NUL: %q", raw)
+	}
+	if e.Metadata["ak"] != "v\uFFFD" {
+		t.Errorf("metadata = %#v, want key ak with a cleaned value", e.Metadata)
+	}
+	if got := e.Metadata["nested"].(map[string]any)["s"]; got != "x" {
+		t.Errorf("nested s = %q, want x", got)
+	}
+	list := e.Metadata["list"].([]any)
+	if list[0] != "y" || list[1] != 3 {
+		t.Errorf("list = %#v, want [y 3]", list)
+	}
+	var walk func(v any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case string:
+			if !utf8.ValidString(v) {
+				t.Errorf("invalid UTF-8 string %q", v)
+			}
+		case map[string]any:
+			for k, x := range v {
+				walk(k)
+				walk(x)
+			}
+		case []any:
+			for _, x := range v {
+				walk(x)
+			}
+		}
+	}
+	walk(e.Metadata)
+}
+
+func TestServerLogEntry_Normalize_UncleanableMetadataNulReplaced(t *testing.T) {
+	// A type the cleaner does not walk still must not let a NUL through.
+	e := ServerLogEntry{Metadata: map[string]any{"s": struct{ V string }{"a\x00b"}}}
+	e.Normalize()
+	if e.Metadata["truncated"] != true || len(e.Metadata) != 1 {
+		t.Errorf("metadata = %v, want only truncated", e.Metadata)
+	}
+}
+
 func TestServerLogEntry_Normalize_KeepsSmallMetadata(t *testing.T) {
 	e := ServerLogEntry{Metadata: map[string]any{"k": "v", "n": 3}}
 	e.Normalize()

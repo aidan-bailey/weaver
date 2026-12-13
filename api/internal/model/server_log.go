@@ -94,17 +94,65 @@ func (e *ServerLogEntry) Normalize() {
 	e.Path = cleanServerLogString(e.Path, serverLogPathMax)
 	e.UserAgent = cleanServerLogString(e.UserAgent, serverLogUserAgentMax)
 	if len(e.Metadata) > 0 {
-		if raw, err := json.Marshal(e.Metadata); err != nil || len(raw) > serverLogMetadataMax {
+		e.Metadata = cleanServerLogMetadata(e.Metadata)
+		// A NUL a value of some other type still carries encodes as \u0000,
+		// which Postgres jsonb rejects and which would fail a whole batch.
+		raw, err := json.Marshal(e.Metadata)
+		if err != nil || len(raw) > serverLogMetadataMax || bytes.Contains(raw, []byte(`\u0000`)) {
 			e.Metadata = map[string]any{"truncated": true}
 		}
 	}
 }
 
+// cleanServerLogMetadata returns m with every key and string value, at any
+// depth, made valid UTF-8 without NUL bytes. Values of types other than
+// string, map[string]any, []any, map[string]string and []string pass through.
+func cleanServerLogMetadata(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[scrubServerLogString(k)] = cleanServerLogValue(v)
+	}
+	return out
+}
+
+func cleanServerLogValue(v any) any {
+	switch v := v.(type) {
+	case string:
+		return scrubServerLogString(v)
+	case map[string]any:
+		return cleanServerLogMetadata(v)
+	case []any:
+		out := make([]any, len(v))
+		for i, x := range v {
+			out[i] = cleanServerLogValue(x)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(v))
+		for k, x := range v {
+			out[scrubServerLogString(k)] = scrubServerLogString(x)
+		}
+		return out
+	case []string:
+		out := make([]string, len(v))
+		for i, x := range v {
+			out[i] = scrubServerLogString(x)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// scrubServerLogString makes s valid UTF-8 without NUL bytes.
+func scrubServerLogString(s string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "�"), "\x00", "")
+}
+
 // cleanServerLogString makes s valid UTF-8 without NUL bytes and keeps its
 // first limit runes.
 func cleanServerLogString(s string, limit int) string {
-	s = strings.ToValidUTF8(s, "�")
-	s = strings.ReplaceAll(s, "\x00", "")
+	s = scrubServerLogString(s)
 	if len(s) <= limit { // a rune takes at least one byte
 		return s
 	}

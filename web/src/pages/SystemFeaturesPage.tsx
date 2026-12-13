@@ -1,6 +1,7 @@
+import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { FlaskConical } from 'lucide-react'
-import { usePublicSettings, useSetSystemSetting } from '@/hooks/useSystemSettings'
+import { useModelProvider, usePublicSettings, useSetSystemSetting } from '@/hooks/useSystemSettings'
 import { Toggle } from '@/components/ui/Toggle'
 import { Spinner } from '@/components/ui/Spinner'
 import { AssistantCard } from '@/components/assistant/AssistantCard'
@@ -10,6 +11,7 @@ export function SystemFeaturesPage() {
   const { t } = useTranslation()
   const { data: publicSettings, isLoading } = usePublicSettings()
   const setSetting = useSetSystemSetting()
+  const { data: modelProvider } = useModelProvider()
 
   if (isLoading) {
     return (
@@ -27,6 +29,10 @@ export function SystemFeaturesPage() {
 
   const semanticSearchEnabled = settings.feature_semantic_search === true
   const ollamaAvailable = settings.ollama_available as boolean | undefined
+
+  // The judge needs a saved, readable model provider key; without one the switch can only be turned off.
+  const assistantWaitingEnabled = settings.feature_assistant_waiting === true
+  const providerReady = !!modelProvider && modelProvider.api_key !== '' && !modelProvider.key_unreadable
 
   const namespacesEnabled = settings.namespaces_enabled === true
   const hasCustomNamespaces = (settings.custom_namespace_count as number | undefined) ?? 0
@@ -96,6 +102,33 @@ export function SystemFeaturesPage() {
 
       {/* Item checks: below Semantic Search, which it needs; feature specs find the first two switches by position */}
       <ItemChecksCard />
+
+      {/* Agent chats waiting on you */}
+      <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-6" data-testid="assistant-waiting-card">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">
+              {t('admin.features.assistantWaiting.title')}
+            </h3>
+            <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+              {t('admin.features.assistantWaiting.description')}
+            </p>
+            {!providerReady && (
+              <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">
+                <Link to="/admin/integrations" className="underline hover:no-underline">
+                  {t('admin.features.assistantWaiting.needsProvider')}
+                </Link>
+              </p>
+            )}
+          </div>
+          <Toggle
+            enabled={assistantWaitingEnabled}
+            onChange={(val) => handleToggle('feature_assistant_waiting', val)}
+            disabled={!providerReady && !assistantWaitingEnabled}
+            label={t('admin.features.assistantWaiting.title')}
+          />
+        </div>
+      </div>
 
       {/* Namespaces */}
       <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-6">

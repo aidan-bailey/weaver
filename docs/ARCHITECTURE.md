@@ -1308,6 +1308,35 @@ is on System Settings, Features (`web/src/components/itemChecks/ItemChecksCard.t
 `ITEM_CHECK_DELAY` are read by the worker (`api/internal/config/config.go`), and the E2E stack sets them to 5 s and 1
 s. The item page, the list filter, the MCP tools and the assistant's prompt do not show findings yet (ADEVT-629).
 
+### Agent chats waiting on you
+
+An item chat of the assistant waits on its user when an approval is pending (`awaiting_approval`, which counts
+with no model call and whatever the switch says) or when its last turn's verdict is `needs_you`. The verdict
+comes from a cheap model call through the model provider, behind the `feature_assistant_waiting` system setting
+(a JSON bool, unset is off, listed in `GET /settings/public`). `SystemSettingService.Set` refuses turning it on
+while `modelprovider.LoadConfig` fails, with `feature_assistant_waiting_needs_provider`; a key lost later leaves
+the switch on and each call is skipped.
+
+- **When a turn is judged.** `AssistantService.handle` judges an item chat's turn (never General or a temp chat)
+  when its `turn_done` arrives after at least one `text_done` and no `error` event, the service has a judge
+  (`AssistantDeps.Judge`, `*AttentionJudge` in `api/internal/service/assistant_attention.go`) and the switch is
+  on. A turn the process lost (`processGone`) is never judged. The judgement runs on its own goroutine after the
+  state's lock is released: at most 3 calls at once, 30 s each with the wait for a slot, effort `low`.
+- **What is sent.** The item's display ID and title, who started the turn (`person`, `move` for a run a status
+  move started, `""` for a turn resumed after an API restart) and the turn's last reply (its last 8 KiB). The
+  prompt is the text the person typed (its first 2 KiB), never the expanded request (no skill body, page context
+  or tag blocks); a run's is `attention.MovePrompt` of the move's names and the skill's name. The request, the
+  system prompt and the answer check are `api/internal/attention`.
+- **Storing it.** `assistant_conversations` holds `attention_verdict` (`needs_you`, `done` or `stopped`),
+  `attention_gist` (one line, at most 100 characters), `attention_at` (when the judged turn ended, UTC) and
+  `attention_turn`, a counter. `ClearAttention` drops the verdict and bumps the counter: `send` calls it after
+  claiming a turn and before `SendTurn` and keeps the new value on the chat's state, and New chat and close call
+  it too. `SetAttention` writes only while the row is still at the turn it judged and open, so the answer of a
+  judgement still running when the user sends again matches no row and is dropped.
+- **The list.** `GET /assistant/conversations` gives an item chat's verdict as `attention`
+  (`{"verdict", "gist", "at"}`), or `null` with none, on General and temp chats, and while the switch is off.
+  Turning the switch off clears nothing; a verdict outlives only a chat in which nothing has happened since.
+
 ### Blocking dependencies
 
 `blocks` and `blocked_by` relations are two spellings of one edge, kept apart from the
@@ -1745,6 +1774,7 @@ web, Playwright, a GitHub API stub, `test/e2e/stubs/github/server.mjs` (apps, re
 `setup` (`test/e2e/tests/auth.setup.ts`) → `admin` (`test/e2e/tests/admin/`) →
 `admin-assistant` (`test/e2e/tests/admin/assistant-agentic-workflow.spec.ts`, kept out of `admin` because it and `test/e2e/tests/admin/assistant.spec.ts` both switch the global `assistant_enabled` setting) →
 `admin-assistant-runs` (`test/e2e/tests/admin/assistant-runs.spec.ts`, which switches it too) →
+`admin-assistant-waiting` (`test/e2e/tests/admin/assistant-waiting.spec.ts`, which switches it too and points the model provider at a model stub, `test/e2e/stubs/model/server.mjs`, whose `/__stub/calls` shows what the judge asked) →
 `chromium-setup` (`test/e2e/tests/chromium.setup.ts`) → `chromium` and `namespace` →
 `namespace-toggle` → `cleanup` (`test/e2e/tests/cleanup.teardown.ts`), as
 `test/e2e/playwright.config.ts` declares. Fixtures (`test/e2e/lib/fixtures.ts`) give each test

@@ -2,7 +2,7 @@
 
 **Symptom:** you need a spec's result against the real API and Postgres (a new SQL query, a view, a filter), and `make test-e2e` runs every spec, or a targeted run reports `N did not run` after unrelated `admin` failures.
 
-**Cause:** Go tests stop at the repository interfaces, so no Go test executes SQL; only E2E does. `scripts/e2e-docker.sh` runs the whole suite, and Playwright runs a spec's project dependencies first: `chromium` depends on `chromium-setup`, which depends on all of `admin`, on `admin-assistant` (the one spec `assistant-agentic-workflow`, which runs after `admin`) and on `admin-assistant-runs` (the one spec `assistant-runs`, which runs after `admin-assistant`).
+**Cause:** Go tests stop at the repository interfaces, so no Go test executes SQL; only E2E does. `scripts/e2e-docker.sh` runs the whole suite, and Playwright runs a spec's project dependencies first: `chromium` depends on `chromium-setup`, which depends on all of `admin`, on `admin-assistant` (the one spec `assistant-agentic-workflow`, which runs after `admin`), on `admin-assistant-runs` (the one spec `assistant-runs`, which runs after `admin-assistant`) and on `admin-assistant-waiting` (the one spec `assistant-waiting`, which runs after `admin-assistant-runs`).
 
 **Rule:** prove a new query with a spec under `test/e2e/tests/`, and iterate on it with the procedure below; finish with the full `make test-e2e`.
 
@@ -13,7 +13,7 @@ The E2E compose file publishes no host ports, so a stack under its own project n
 ```bash
 C="docker compose -f docker-compose.e2e.yml -p weaver-e2e-<you>"
 $C build
-$C up -d --wait api web worker mailpit loom-stub assistant-stub github-stub graphiti-stub ollama-stub serena-stub
+$C up -d --wait api web worker mailpit loom-stub assistant-stub github-stub graphiti-stub ollama-stub model-stub serena-stub
 mkdir -p /tmp/e2e-auth-<you> && chmod 777 /tmp/e2e-auth-<you>
 R="$C run --rm --no-deps -v /tmp/e2e-auth-<you>:/e2e/.auth playwright"
 $R --project=setup

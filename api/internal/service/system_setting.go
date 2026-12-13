@@ -30,6 +30,7 @@ type SystemSettingService struct {
 	signInGuard   SignInGuard
 	issueSync     *IssueSyncSettingsReader
 	itemChecks    ItemCheckQueue
+	providerCheck func(ctx context.Context) error
 }
 
 // ItemCheckQueue is what the item checks switch needs from the check queue:
@@ -78,6 +79,13 @@ func (s *SystemSettingService) SetIssueSyncReader(r *IssueSyncSettingsReader) {
 	s.issueSync = r
 }
 
+// SetModelProviderCheck configures the check that a model provider key is saved
+// and readable, which feature_assistant_waiting needs before it can be on. It
+// returns an error (modelprovider.ErrNotConfigured when there is no key) if not.
+func (s *SystemSettingService) SetModelProviderCheck(check func(ctx context.Context) error) {
+	s.providerCheck = check
+}
+
 // SetBrandChangeHandler configures a callback invoked when brand_name is updated.
 func (s *SystemSettingService) SetBrandChangeHandler(fn func(ctx context.Context, name string) error) {
 	s.onBrandChange = fn
@@ -105,6 +113,17 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 			var available bool
 			if err := json.Unmarshal(ollamaSetting.Value, &available); err != nil || !available {
 				return nil, fmt.Errorf("%w: Ollama must be running and have the embedding model loaded before enabling semantic search", model.ErrValidation)
+			}
+		}
+	}
+
+	// The judgement sends chat text to the model provider, so it needs a key.
+	if key == model.SettingFeatureAssistantWaiting {
+		var enabled bool
+		if err := json.Unmarshal(value, &enabled); err == nil && enabled {
+			if s.providerCheck == nil || s.providerCheck(ctx) != nil {
+				return nil, model.NewKeyedError(model.ErrValidation, "feature_assistant_waiting_needs_provider",
+					"Save a model provider key under Integrations before turning this on.", nil)
 			}
 		}
 	}
@@ -547,6 +566,7 @@ func (s *SystemSettingService) GetPublic(ctx context.Context) (map[string]json.R
 		model.SettingFeatureStatsTimeline,
 		model.SettingFeatureSemanticSearch,
 		model.SettingFeatureItemChecks,
+		model.SettingFeatureAssistantWaiting,
 		model.SettingOllamaAvailable,
 		model.SettingNamespacesEnabled,
 	}

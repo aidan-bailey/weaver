@@ -44,6 +44,9 @@ const (
 	// Feature flags
 	SettingFeatureStatsTimeline  = "feature_stats_timeline"
 	SettingFeatureSemanticSearch = "feature_semantic_search"
+	// SettingFeatureAssistantWaiting turns on the model provider's judgement of
+	// agent chats (waiting on you, done, stopped). It needs a provider key.
+	SettingFeatureAssistantWaiting = "feature_assistant_waiting"
 	SettingOllamaAvailable      = "ollama_available"
 	SettingGraphitiAvailable    = "graphiti_available"
 	SettingNamespacesEnabled     = "namespaces_enabled"

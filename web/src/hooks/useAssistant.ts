@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import {
   answerAssistantApproval,
   createItemConversation,
@@ -11,7 +11,15 @@ import {
   sendAssistantMessage,
   streamAssistantEvents,
 } from '@/api/assistant'
-import type { AssistantItemRef, AssistantPageContext, AssistantStoredTag, AssistantTagRef } from '@/api/assistantTypes'
+import type {
+  AssistantItemRef,
+  AssistantPageContext,
+  AssistantStoredTag,
+  AssistantTab,
+  AssistantTagRef,
+} from '@/api/assistantTypes'
+import { AGENT_POLL_IDLE_MS } from '@/utils/agentSession'
+import { waitingChats } from '@/utils/needsYou'
 import { assistantEventChangesData } from '@/utils/assistantRefresh'
 import {
   applyAssistantEvent,
@@ -60,6 +68,32 @@ export function useAssistantTabs(enabled: boolean, panelOpen: boolean, draftShow
     refetchInterval: (q) =>
       panelOpen && (draftShown || q.state.data?.some((t) => t.turn_in_flight || t.awaiting_approval)) ? TABS_POLL_MS : false,
   })
+}
+
+/**
+ * The item chats that wait on the user (approval pending, or a `needs_you` verdict), the longest
+ * waiting first. It shares the chat list's cache entry and polls it at the loom lists' idle rate, so
+ * a closed dock still keeps the Feed current.
+ */
+export function useWaitingChats(enabled: boolean): UseQueryResult<AssistantTab[]> {
+  return useQuery({
+    queryKey: ASSISTANT_TABS_KEY,
+    queryFn: listAssistantTabs,
+    enabled,
+    refetchInterval: AGENT_POLL_IDLE_MS,
+    select: waitingChats,
+  })
+}
+
+/** The number of chats that wait on the user, undefined when none or before the list loads. */
+export function useWaitingChatCount(enabled: boolean): number | undefined {
+  return useQuery({
+    queryKey: ASSISTANT_TABS_KEY,
+    queryFn: listAssistantTabs,
+    enabled,
+    refetchInterval: AGENT_POLL_IDLE_MS,
+    select: (tabs: AssistantTab[]) => waitingChats(tabs).length || undefined,
+  }).data
 }
 
 function pause(ms: number, signal: AbortSignal): Promise<void> {

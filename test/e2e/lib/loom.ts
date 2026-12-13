@@ -178,6 +178,27 @@ export async function stubLandCalls(request: APIRequestContext, id: number): Pro
   return (await res.json()).calls;
 }
 
+/**
+ * Sets how the stub session's push (loom's POST /sessions/{id}/push) answers: `status` makes loom answer that status
+ * (a 503 is loom's token timeout), else `refuse` makes it refuse (409) with that reason; `delay_ms` holds the answer,
+ * `notices` are loom's own.
+ */
+export async function setStubPush(
+  request: APIRequestContext,
+  id: number,
+  push: { refuse?: string; status?: number; delay_ms?: number; notices?: { text: string; error: boolean; at: string }[] },
+): Promise<void> {
+  const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/push`, { data: push });
+  if (!res.ok()) throw new Error(`Stub push set failed (${res.status()}): ${await res.text()}`);
+}
+
+/** How many pushes the stub session received. */
+export async function stubPushCalls(request: APIRequestContext, id: number): Promise<number> {
+  const res = await request.get(`${LOOM_STUB_URL}/__stub/sessions/${id}/push`);
+  if (!res.ok()) throw new Error(`Stub push calls failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).calls;
+}
+
 /** Takes the stub session's patch away. */
 export async function clearStubDiff(request: APIRequestContext, id: number): Promise<void> {
   const res = await request.delete(`${LOOM_STUB_URL}/__stub/sessions/${id}/diff`);

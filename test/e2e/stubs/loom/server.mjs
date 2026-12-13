@@ -57,6 +57,11 @@
 // the call is recorded, `delay_ms` passes, and a stored `refuse` is 409 with it as the error, a `head` unlike the diff's
 // is 409 `land <title>: the branch moved since it was reviewed`, else 200 {base (default "main"), head (the diff's, else
 // STUB_HEAD), already (true from the second success on), notices (stored, else null)}.
+// PUT /__stub/sessions/{id}/push (no auth) with {refuse?, status?, delay_ms?, notices?} sets how the session's push answers;
+// GET on the same path answers {calls: n}, how many pushes the session received. POST /api/v1/sessions/{id}/push is loom's
+// push: the call is counted, `delay_ms` passes, and a stored `status` answers that status with `the push is still running`
+// (as loom's 503 does when its token wait runs out), else a stored `refuse` is 409 with it as the error, else 200 {notices
+// (stored, else null)}.
 import crypto from 'node:crypto'
 import http from 'node:http'
 
@@ -273,6 +278,35 @@ async function land(res, s, body) {
   send(res, 200, { base: cfg.base, head: s.diff?.head || STUB_HEAD, already, notices: cfg.notices })
 }
 
+// stubPush is the stub's own hook: PUT sets how the session's push answers, GET counts the pushes it received.
+async function stubPush(req, res, id) {
+  const s = sessions.get(id)
+  if (!s) return send(res, 404, { error: 'no such session' })
+  if (req.method === 'GET') return send(res, 200, { calls: s.pushCalls ?? 0 })
+  let body
+  try {
+    body = await readBody(req)
+  } catch {
+    return send(res, 400, { error: 'invalid JSON' })
+  }
+  s.push = {
+    refuse: typeof body?.refuse === 'string' ? body.refuse : '',
+    status: Number.isInteger(body?.status) ? body.status : 0,
+    delay_ms: Number.isFinite(body?.delay_ms) ? body.delay_ms : 0,
+    notices: Array.isArray(body?.notices) ? body.notices : null,
+  }
+  send(res, 200, {})
+}
+
+async function push(res, s) {
+  s.pushCalls = (s.pushCalls ?? 0) + 1
+  const cfg = s.push ?? { refuse: '', status: 0, delay_ms: 0, notices: null }
+  if (cfg.delay_ms > 0) await new Promise((resolve) => setTimeout(resolve, cfg.delay_ms))
+  if (cfg.status) return send(res, cfg.status, { error: 'the push is still running' })
+  if (cfg.refuse) return send(res, 409, { error: cfg.refuse })
+  send(res, 200, { notices: cfg.notices })
+}
+
 function mockupPage(res, s) {
   if (s.mockup?.refuse) return send(res, 409, { error: s.mockup.refuse })
   if (!s.mockup) return send(res, 409, { error: "no brainstorm companion is running in this session's worktree" })
@@ -485,6 +519,8 @@ const server = http.createServer(async (req, res) => {
   if (diffHook && (req.method === 'PUT' || req.method === 'DELETE')) return stubDiff(req, res, Number(diffHook[1]))
   const landHook = path.match(/^\/__stub\/sessions\/(\d+)\/land$/)
   if (landHook && (req.method === 'PUT' || req.method === 'GET')) return stubLand(req, res, Number(landHook[1]))
+  const pushHook = path.match(/^\/__stub\/sessions\/(\d+)\/push$/)
+  if (pushHook && (req.method === 'PUT' || req.method === 'GET')) return stubPush(req, res, Number(pushHook[1]))
   if (!path.startsWith('/api/v1/')) return send(res, 404, { error: 'not found' })
   if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: 'unknown integration token' })
 
@@ -510,6 +546,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && rest === '/mockup/page') return mockupPage(res, s)
   if (req.method === 'GET' && rest === '/diff') return diffPage(res, s)
   if (req.method === 'POST' && rest === '/land') return land(res, s, body)
+  if (req.method === 'POST' && rest === '/push') return push(res, s)
   if (req.method === 'GET' && rest === '/turns') return turns(res, s, url.searchParams)
   if (req.method === 'POST' && rest === '/send') return reply(res, s, body)
   const a = rest.match(/^\/asks\/([^/]+)\/answer$/)

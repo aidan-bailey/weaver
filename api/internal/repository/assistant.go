@@ -10,13 +10,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 
+	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // AssistantRepository persists AI assistant conversations and transcripts
 // (assistant_conversations, assistant_messages). Every method is keyed by the
 // conversation id: a user has one General conversation (id = user id), one
-// per work item, and any number of temp chats.
+// per work item and agent, and any number of temp chats. General and temp
+// chats are always the built-in Assistant's.
 type AssistantRepository struct {
 	db *sql.DB
 }
@@ -26,21 +28,24 @@ func NewAssistantRepository(db *sql.DB) *AssistantRepository {
 	return &AssistantRepository{db: db}
 }
 
-const assistantConversationColumns = `id, user_id, work_item_id, claude_session_id, api_key_id, runner_epoch, last_seq, closed_at, last_active_at, created_at, updated_at, temporary`
+const assistantConversationColumns = `id, user_id, work_item_id, agent_id, claude_session_id, api_key_id, runner_epoch, last_seq, closed_at, last_active_at, created_at, updated_at, temporary`
 
 // qualifiedAssistantConversationColumns is assistantConversationColumns for
 // queries that join the conversation to other tables as c.
-const qualifiedAssistantConversationColumns = `c.id, c.user_id, c.work_item_id, c.claude_session_id, c.api_key_id, c.runner_epoch, c.last_seq, c.closed_at, c.last_active_at, c.created_at, c.updated_at, c.temporary`
+const qualifiedAssistantConversationColumns = `c.id, c.user_id, c.work_item_id, c.agent_id, c.claude_session_id, c.api_key_id, c.runner_epoch, c.last_seq, c.closed_at, c.last_active_at, c.created_at, c.updated_at, c.temporary`
 
 // listOpenItemConversationsQuery lists a user's open item conversations (never
-// General, never closed) on undeleted items, oldest first, each with the item's
-// namespace slug, project key, number and title.
+// General, never closed) on undeleted items with undeleted agents, oldest
+// first, each with the item's namespace slug, project key, number and title,
+// then its agent's id, key, name and icon.
 const listOpenItemConversationsQuery = `SELECT ` + qualifiedAssistantConversationColumns + `,
-	wi.id, n.slug, p.key, wi.item_number, wi.title
+	wi.id, n.slug, p.key, wi.item_number, wi.title,
+	a.id, a.key, a.name, a.icon
 	FROM assistant_conversations c
 	JOIN work_items wi ON wi.id = c.work_item_id
 	JOIN projects p ON p.id = wi.project_id
 	JOIN namespaces n ON n.id = p.namespace_id
+	JOIN assistant_agents a ON a.id = c.agent_id AND a.deleted_at IS NULL
 	WHERE c.user_id = $1 AND c.work_item_id IS NOT NULL AND c.closed_at IS NULL
 	  AND wi.deleted_at IS NULL AND p.deleted_at IS NULL
 	ORDER BY c.created_at`
@@ -63,20 +68,45 @@ const getItemRefByWorkItemQuery = `SELECT wi.id, n.slug, p.key, wi.item_number, 
 	JOIN namespaces n ON n.id = p.namespace_id
 	WHERE wi.id = $1 AND wi.deleted_at IS NULL AND p.deleted_at IS NULL`
 
-// ensureItemConversationQuery creates the user's conversation on an item, or
-// reopens the existing one. The no-op DO UPDATE makes RETURNING yield the
-// existing row on conflict. The uniqueness rule is a partial index that exempts
-// temp rows, and Postgres infers a partial index only when the conflict target
-// repeats its predicate: without WHERE NOT temporary the insert fails.
-const ensureItemConversationQuery = `INSERT INTO assistant_conversations (id, user_id, work_item_id)
-	VALUES ($1, $2, $3)
-	ON CONFLICT (user_id, work_item_id) WHERE NOT temporary DO UPDATE SET closed_at = NULL, updated_at = now()
+// ensureItemConversationQuery creates the user's conversation with an agent on
+// an item, or reopens the existing one. The no-op DO UPDATE makes RETURNING
+// yield the existing row on conflict. The uniqueness rule is a partial index
+// that exempts temp rows, and Postgres infers a partial index only when the
+// conflict target repeats its predicate: without WHERE NOT temporary the
+// insert fails.
+const ensureItemConversationQuery = `INSERT INTO assistant_conversations (id, user_id, work_item_id, agent_id)
+	VALUES ($1, $2, $3, $4)
+	ON CONFLICT (user_id, work_item_id, agent_id) WHERE NOT temporary DO UPDATE SET closed_at = NULL, updated_at = now()
 	RETURNING ` + assistantConversationColumns
 
-// createTempConversationQuery creates a temp chat: no item, never a tab.
-const createTempConversationQuery = `INSERT INTO assistant_conversations (id, user_id, work_item_id, temporary)
-	VALUES ($1, $2, NULL, true)
+// builtinAgentID selects the id of the live built-in agent whose key is the
+// parameter param ("$2"). When the row is missing it yields NULL, which
+// agent_id's NOT NULL refuses: a General or temp chat never lands under
+// another agent.
+func builtinAgentID(param string) string {
+	return `(SELECT id FROM assistant_agents WHERE key = ` + param + ` AND builtin AND deleted_at IS NULL)`
+}
+
+// ensureGeneralQuery creates the user's General conversation (id = user id,
+// the built-in Assistant's) if missing; $2 is the Assistant's key.
+var ensureGeneralQuery = `INSERT INTO assistant_conversations (id, user_id, work_item_id, agent_id)
+	VALUES ($1, $1, NULL, ` + builtinAgentID("$2") + `) ON CONFLICT DO NOTHING`
+
+// createTempConversationQuery creates a temp chat, the built-in Assistant's:
+// no item, never a tab. $3 is the Assistant's key.
+var createTempConversationQuery = `INSERT INTO assistant_conversations (id, user_id, work_item_id, temporary, agent_id)
+	VALUES ($1, $2, NULL, true, ` + builtinAgentID("$3") + `)
 	RETURNING ` + assistantConversationColumns
+
+// getItemConversationWhere finds a user's chat with an agent on an item; a
+// temp row never matches.
+const getItemConversationWhere = `user_id = $1 AND work_item_id = $2 AND agent_id = $3 AND NOT temporary`
+
+// listOpenByAgentQuery lists an agent's open chats, every user's, never a
+// temp one.
+const listOpenByAgentQuery = `SELECT ` + assistantConversationColumns + ` FROM assistant_conversations
+	WHERE agent_id = $1 AND closed_at IS NULL AND NOT temporary
+	ORDER BY created_at`
 
 // deleteTempQuery deletes a temp chat (its messages cascade); a General or
 // item conversation never matches.
@@ -101,7 +131,7 @@ func scanAssistantConversation(s interface{ Scan(dest ...any) error }, c *model.
 	var session, epoch sql.NullString
 	var keyID, itemID uuid.NullUUID
 	var closedAt sql.NullTime
-	if err := s.Scan(&c.ID, &c.UserID, &itemID, &session, &keyID, &epoch, &c.LastSeq, &closedAt,
+	if err := s.Scan(&c.ID, &c.UserID, &itemID, &c.AgentID, &session, &keyID, &epoch, &c.LastSeq, &closedAt,
 		&c.LastActiveAt, &c.CreatedAt, &c.UpdatedAt, &c.Temporary); err != nil {
 		return err
 	}
@@ -148,35 +178,35 @@ func (r *AssistantRepository) GetConversation(ctx context.Context, id uuid.UUID)
 	return r.getConversationWhere(ctx, "assistant conversation", `id = $1`, id)
 }
 
-// EnsureGeneral returns the user's General conversation (id = user id),
-// creating it if missing.
+// EnsureGeneral returns the user's General conversation (id = user id, the
+// built-in Assistant's), creating it if missing.
 func (r *AssistantRepository) EnsureGeneral(ctx context.Context, userID uuid.UUID) (*model.AssistantConversation, error) {
 	if err := r.update(ctx, "ensuring general assistant conversation",
-		`INSERT INTO assistant_conversations (id, user_id, work_item_id) VALUES ($1, $1, NULL) ON CONFLICT DO NOTHING`, userID); err != nil {
+		ensureGeneralQuery, userID, assistant.AgentKeyAssistant); err != nil {
 		return nil, err
 	}
 	return r.GetConversation(ctx, userID)
 }
 
-// GetItemConversation returns the user's conversation on the item, open or
-// closed, or model.ErrNotFound.
-func (r *AssistantRepository) GetItemConversation(ctx context.Context, userID, workItemID uuid.UUID) (*model.AssistantConversation, error) {
-	return r.getConversationWhere(ctx, "assistant item conversation", `user_id = $1 AND work_item_id = $2`, userID, workItemID)
+// GetItemConversation returns the user's conversation with the agent on the
+// item, open or closed, or model.ErrNotFound.
+func (r *AssistantRepository) GetItemConversation(ctx context.Context, userID, workItemID, agentID uuid.UUID) (*model.AssistantConversation, error) {
+	return r.getConversationWhere(ctx, "assistant item conversation", getItemConversationWhere, userID, workItemID, agentID)
 }
 
-// EnsureItemConversation returns the user's conversation on the item, creating
-// it if missing and reopening it if closed.
-func (r *AssistantRepository) EnsureItemConversation(ctx context.Context, userID, workItemID uuid.UUID) (*model.AssistantConversation, error) {
+// EnsureItemConversation returns the user's conversation with the agent on the
+// item, creating it if missing and reopening it if closed.
+func (r *AssistantRepository) EnsureItemConversation(ctx context.Context, userID, workItemID, agentID uuid.UUID) (*model.AssistantConversation, error) {
 	var c model.AssistantConversation
 	if err := scanAssistantConversation(r.db.QueryRowContext(ctx, ensureItemConversationQuery,
-		uuid.New(), userID, workItemID), &c); err != nil {
+		uuid.New(), userID, workItemID, agentID), &c); err != nil {
 		return nil, fmt.Errorf("ensuring assistant item conversation: %w", err)
 	}
 	return &c, nil
 }
 
 // ListOpenItemConversations returns the user's open item conversations with
-// their items, oldest first.
+// their items and agents, oldest first. A deleted agent's chats are left out.
 func (r *AssistantRepository) ListOpenItemConversations(ctx context.Context, userID uuid.UUID) ([]model.AssistantItemConversation, error) {
 	rows, err := r.db.QueryContext(ctx, listOpenItemConversationsQuery, userID)
 	if err != nil {
@@ -186,7 +216,7 @@ func (r *AssistantRepository) ListOpenItemConversations(ctx context.Context, use
 	out := []model.AssistantItemConversation{}
 	for rows.Next() {
 		var ic model.AssistantItemConversation
-		if err := scanAssistantConversation(assistantItemScanner{rows: rows, ref: &ic.Item}, &ic.Conversation); err != nil {
+		if err := scanAssistantConversation(assistantItemScanner{rows: rows, ref: &ic.Item, agent: &ic.Agent}, &ic.Conversation); err != nil {
 			return nil, fmt.Errorf("scanning assistant item conversation: %w", err)
 		}
 		out = append(out, ic)
@@ -198,14 +228,16 @@ func (r *AssistantRepository) ListOpenItemConversations(ctx context.Context, use
 }
 
 // assistantItemScanner feeds scanAssistantConversation the conversation's
-// columns and keeps the item columns that follow them.
+// columns and keeps the item and agent columns that follow them.
 type assistantItemScanner struct {
-	rows *sql.Rows
-	ref  *model.AssistantItemRef
+	rows  *sql.Rows
+	ref   *model.AssistantItemRef
+	agent *model.AssistantAgentRef
 }
 
 func (a assistantItemScanner) Scan(dest ...any) error {
-	return a.rows.Scan(append(dest, &a.ref.WorkItemID, &a.ref.Namespace, &a.ref.ProjectKey, &a.ref.Number, &a.ref.Title)...)
+	return a.rows.Scan(append(dest, &a.ref.WorkItemID, &a.ref.Namespace, &a.ref.ProjectKey, &a.ref.Number, &a.ref.Title,
+		&a.agent.ID, &a.agent.Key, &a.agent.Name, &a.agent.Icon)...)
 }
 
 // GetItemRef returns the item a conversation is bound to, or model.ErrNotFound
@@ -314,6 +346,12 @@ func (r *AssistantRepository) ListWithKeys(ctx context.Context) ([]model.Assista
 		`SELECT `+assistantConversationColumns+` FROM assistant_conversations WHERE api_key_id IS NOT NULL`)
 }
 
+// ListOpenByAgent returns the agent's open chats, every user's, never a temp
+// one.
+func (r *AssistantRepository) ListOpenByAgent(ctx context.Context, agentID uuid.UUID) ([]model.AssistantConversation, error) {
+	return r.queryConversations(ctx, "listing an assistant agent's open conversations", listOpenByAgentQuery, agentID)
+}
+
 // queryConversations runs a statement that yields conversation rows; what
 // names it in errors.
 func (r *AssistantRepository) queryConversations(ctx context.Context, what, query string, args ...any) ([]model.AssistantConversation, error) {
@@ -336,10 +374,12 @@ func (r *AssistantRepository) queryConversations(ctx context.Context, what, quer
 	return out, nil
 }
 
-// CreateTemp creates a temp chat for the user (closing its modal deletes it).
+// CreateTemp creates a temp chat for the user, the built-in Assistant's
+// (closing its modal deletes it).
 func (r *AssistantRepository) CreateTemp(ctx context.Context, userID uuid.UUID) (*model.AssistantConversation, error) {
 	var c model.AssistantConversation
-	if err := scanAssistantConversation(r.db.QueryRowContext(ctx, createTempConversationQuery, uuid.New(), userID), &c); err != nil {
+	if err := scanAssistantConversation(r.db.QueryRowContext(ctx, createTempConversationQuery,
+		uuid.New(), userID, assistant.AgentKeyAssistant), &c); err != nil {
 		return nil, fmt.Errorf("creating temp assistant conversation: %w", err)
 	}
 	return &c, nil

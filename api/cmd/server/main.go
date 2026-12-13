@@ -468,6 +468,8 @@ func main() {
 		log.Fatal().Err(err).Msg("invalid assistant configuration")
 	}
 	assistantRepo := repository.NewAssistantRepository(db)
+	assistantAgentRepo := repository.NewAssistantAgentRepository(db)
+	assistantAgents := service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: assistantAgentRepo})
 	assistantDeps := service.AssistantDeps{
 		Repo:          assistantRepo,
 		Settings:      systemSettingRepo,
@@ -479,6 +481,7 @@ func main() {
 		Namespaces:    namespaceRepo,
 		WorkItems:     workItemRepo,
 		Users:         userRepo,
+		Agents:        assistantAgents,
 		BaseURL:       cfg.BaseURL,
 	}
 	if assistantCfg != nil {

@@ -58,11 +58,15 @@ type AssistantRunner interface {
 type AssistantRepo interface {
 	GetConversation(ctx context.Context, id uuid.UUID) (*model.AssistantConversation, error)
 	EnsureGeneral(ctx context.Context, userID uuid.UUID) (*model.AssistantConversation, error)
-	GetItemConversation(ctx context.Context, userID, workItemID uuid.UUID) (*model.AssistantConversation, error)
-	// EnsureItemConversation creates the user's conversation on the item, or
-	// returns (and reopens) the existing one.
-	EnsureItemConversation(ctx context.Context, userID, workItemID uuid.UUID) (*model.AssistantConversation, error)
+	// GetItemConversation returns the user's conversation with the agent on
+	// the item, open or closed.
+	GetItemConversation(ctx context.Context, userID, workItemID, agentID uuid.UUID) (*model.AssistantConversation, error)
+	// EnsureItemConversation creates the user's conversation with the agent
+	// on the item, or returns (and reopens) the existing one.
+	EnsureItemConversation(ctx context.Context, userID, workItemID, agentID uuid.UUID) (*model.AssistantConversation, error)
 	ListOpenItemConversations(ctx context.Context, userID uuid.UUID) ([]model.AssistantItemConversation, error)
+	// ListOpenByAgent returns the agent's open chats, never a temp one.
+	ListOpenByAgent(ctx context.Context, agentID uuid.UUID) ([]model.AssistantConversation, error)
 	// GetItemRef returns model.ErrNotFound for General or a deleted item.
 	GetItemRef(ctx context.Context, conversationID uuid.UUID) (*model.AssistantItemRef, error)
 	ListUserConversationIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
@@ -86,6 +90,14 @@ type AssistantRepo interface {
 	AppendMessage(ctx context.Context, m *model.AssistantMessage) error
 	SetApprovalOutcome(ctx context.Context, conversationID uuid.UUID, approvalID, outcome string) error
 	ListMessages(ctx context.Context, conversationID uuid.UUID, before *uuid.UUID, limit int) ([]model.AssistantMessage, error)
+}
+
+// AssistantAgentResolver resolves stored agents into the agent that runs
+// (*AssistantAgentService).
+type AssistantAgentResolver interface {
+	ResolveByKey(ctx context.Context, key string) (*ResolvedAgent, error)
+	ResolveByID(ctx context.Context, id uuid.UUID) (*ResolvedAgent, error)
+	ListResolved(ctx context.Context) ([]ResolvedAgent, error)
 }
 
 // AssistantSettings reads system settings.
@@ -146,8 +158,11 @@ type AssistantDeps struct {
 	Users         AssistantUsers
 	Skills        AssistantSkills // nil: every slash command is unknown
 	Tags          AssistantTags   // nil: search returns no results, and a message with tags fails assistant_tag_unavailable
-	BaseURL       string
-	Now           func() time.Time
+	// Agents resolves agents; nil (the worker, whose sweep needs none) makes
+	// every path that needs an agent answer assistant_agent_unknown.
+	Agents  AssistantAgentResolver
+	BaseURL string
+	Now     func() time.Time
 }
 
 // AssistantService runs the AI assistant panel: it sends turns to the runner,
@@ -168,6 +183,7 @@ type AssistantService struct {
 	users         AssistantUsers
 	skills        AssistantSkills
 	tags          AssistantTags
+	agents        AssistantAgentResolver
 	baseURL       string
 	now           func() time.Time
 	retryBase     time.Duration
@@ -220,7 +236,7 @@ func NewAssistantService(d AssistantDeps) *AssistantService {
 	return &AssistantService{
 		repo: d.Repo, runner: d.Runner, settings: d.Settings, keys: d.KeyMinter, revoker: d.KeyRevoker,
 		savedSearches: d.SavedSearches, projects: d.Projects, workflows: d.Workflows, namespaces: d.Namespaces, workItems: d.WorkItems,
-		users: d.Users, skills: d.Skills, tags: d.Tags, baseURL: strings.TrimRight(d.BaseURL, "/"), now: now, retryBase: time.Second,
+		users: d.Users, skills: d.Skills, tags: d.Tags, agents: d.Agents, baseURL: strings.TrimRight(d.BaseURL, "/"), now: now, retryBase: time.Second,
 		hub: newAssistantHub(), bg: bg, stopBg: stop, states: map[uuid.UUID]*assistantState{},
 		convLocks: map[uuid.UUID]*sync.Mutex{}, capLocks: map[uuid.UUID]*sync.Mutex{},
 		views: map[uuid.UUID]*sync.RWMutex{},
@@ -1327,6 +1343,15 @@ func (s *AssistantService) ListConversations(ctx context.Context, info *model.Au
 	return out, nil
 }
 
+// agentByKey resolves the live agent with the key. Without a resolver (the
+// worker) every key answers errAssistantAgentUnknown.
+func (s *AssistantService) agentByKey(ctx context.Context, key string) (*ResolvedAgent, error) {
+	if s.agents == nil {
+		return nil, errAssistantAgentUnknown
+	}
+	return s.agents.ResolveByKey(ctx, key)
+}
+
 // OpenItemConversation returns the caller's conversation on the item, reopening
 // it if closed. With create it creates one if missing; without, a missing one
 // answers errAssistantConversationNotFound, as does an unknown or deleted item.
@@ -1338,13 +1363,17 @@ func (s *AssistantService) OpenItemConversation(ctx context.Context, info *model
 	if err != nil {
 		return nil, err
 	}
+	agent, err := s.agentByKey(ctx, assistant.AgentKeyAssistant)
+	if err != nil {
+		return nil, err
+	}
 	var row *model.AssistantConversation
 	if create {
-		if row, err = s.repo.EnsureItemConversation(ctx, info.UserID, item.WorkItemID); err != nil {
+		if row, err = s.repo.EnsureItemConversation(ctx, info.UserID, item.WorkItemID, agent.ID); err != nil {
 			return nil, fmt.Errorf("ensuring assistant item conversation: %w", err)
 		}
 	} else {
-		row, err = s.repo.GetItemConversation(ctx, info.UserID, item.WorkItemID)
+		row, err = s.repo.GetItemConversation(ctx, info.UserID, item.WorkItemID, agent.ID)
 		if errors.Is(err, model.ErrNotFound) {
 			return nil, errAssistantConversationNotFound
 		}

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +26,90 @@ import (
 )
 
 // --- fakes ---
+
+// ahtAssistantAgentID is the built-in Assistant's row id in ahtEnv: General and
+// temp chats carry it, and the harness's agent resolver finds it.
+var ahtAssistantAgentID = uuid.MustParse("0190a0a0-0000-7000-8000-0000000000a1")
+
+// ahtAgentRepo is an in-memory service.AssistantAgentRepo holding live rows,
+// listed by lower(name), then id, as the real query orders them.
+type ahtAgentRepo struct {
+	mu   sync.Mutex
+	rows []model.AssistantAgent
+}
+
+func newAhtAgentRepo() *ahtAgentRepo {
+	return &ahtAgentRepo{rows: []model.AssistantAgent{{ID: ahtAssistantAgentID, Key: "assistant", Name: "Assistant",
+		Description: "The general assistant", Icon: "sparkles", ToolSet: "assistant", UnattendedRule: "standard", Builtin: true}}}
+}
+
+func (r *ahtAgentRepo) List(context.Context) ([]model.AssistantAgent, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := slices.Clone(r.rows)
+	slices.SortFunc(out, func(a, b model.AssistantAgent) int {
+		if c := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID.String(), b.ID.String())
+	})
+	return out, nil
+}
+
+func (r *ahtAgentRepo) find(match func(model.AssistantAgent) bool) (*model.AssistantAgent, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, a := range r.rows {
+		if match(a) {
+			return &a, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+func (r *ahtAgentRepo) GetByKey(_ context.Context, key string) (*model.AssistantAgent, error) {
+	return r.find(func(a model.AssistantAgent) bool { return a.Key == key })
+}
+
+func (r *ahtAgentRepo) GetByID(_ context.Context, id uuid.UUID) (*model.AssistantAgent, error) {
+	return r.find(func(a model.AssistantAgent) bool { return a.ID == id })
+}
+
+func (r *ahtAgentRepo) Create(_ context.Context, a *model.AssistantAgent) error {
+	if _, err := r.GetByKey(context.Background(), a.Key); err == nil {
+		return model.ErrConflict
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a.ID, a.Builtin = uuid.New(), false
+	r.rows = append(r.rows, *a)
+	return nil
+}
+
+func (r *ahtAgentRepo) Update(_ context.Context, a *model.AssistantAgent) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.rows {
+		if r.rows[i].ID == a.ID {
+			a.Key, a.Builtin = r.rows[i].Key, r.rows[i].Builtin
+			r.rows[i] = *a
+			return nil
+		}
+	}
+	return model.ErrNotFound
+}
+
+func (r *ahtAgentRepo) SoftDelete(_ context.Context, id uuid.UUID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.rows {
+		if r.rows[i].ID == id && !r.rows[i].Builtin {
+			r.rows = slices.Delete(r.rows, i, i+1)
+			return nil
+		}
+	}
+	return model.ErrNotFound
+}
 
 type ahtRepo struct {
 	mu    sync.Mutex
@@ -61,17 +146,17 @@ func (r *ahtRepo) GetConversation(_ context.Context, u uuid.UUID) (*model.Assist
 func (r *ahtRepo) EnsureGeneral(ctx context.Context, u uuid.UUID) (*model.AssistantConversation, error) {
 	r.mu.Lock()
 	if _, ok := r.convs[u]; !ok {
-		r.convs[u] = &model.AssistantConversation{ID: u, UserID: u, UpdatedAt: time.Now()}
+		r.convs[u] = &model.AssistantConversation{ID: u, UserID: u, AgentID: ahtAssistantAgentID, UpdatedAt: time.Now()}
 	}
 	r.mu.Unlock()
 	return r.GetConversation(ctx, u)
 }
 
-func (r *ahtRepo) GetItemConversation(_ context.Context, user, item uuid.UUID) (*model.AssistantConversation, error) {
+func (r *ahtRepo) GetItemConversation(_ context.Context, user, item, agent uuid.UUID) (*model.AssistantConversation, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, id := range r.order {
-		if c := r.convs[id]; c.UserID == user && *c.WorkItemID == item {
+		if c := r.convs[id]; c.UserID == user && *c.WorkItemID == item && c.AgentID == agent {
 			cp := *c
 			return &cp, nil
 		}
@@ -79,14 +164,14 @@ func (r *ahtRepo) GetItemConversation(_ context.Context, user, item uuid.UUID) (
 	return nil, model.ErrNotFound
 }
 
-func (r *ahtRepo) EnsureItemConversation(ctx context.Context, user, item uuid.UUID) (*model.AssistantConversation, error) {
-	if c, err := r.GetItemConversation(ctx, user, item); err == nil {
+func (r *ahtRepo) EnsureItemConversation(ctx context.Context, user, item, agent uuid.UUID) (*model.AssistantConversation, error) {
+	if c, err := r.GetItemConversation(ctx, user, item, agent); err == nil {
 		_ = r.SetClosed(ctx, c.ID, false)
 		return r.GetConversation(ctx, c.ID)
 	}
 	r.mu.Lock()
 	id := uuid.New()
-	r.convs[id] = &model.AssistantConversation{ID: id, UserID: user, WorkItemID: &item, LastActiveAt: time.Now(), UpdatedAt: time.Now()}
+	r.convs[id] = &model.AssistantConversation{ID: id, UserID: user, WorkItemID: &item, AgentID: agent, LastActiveAt: time.Now(), UpdatedAt: time.Now()}
 	r.order = append(r.order, id)
 	r.mu.Unlock()
 	return r.GetConversation(ctx, id)
@@ -95,7 +180,7 @@ func (r *ahtRepo) EnsureItemConversation(ctx context.Context, user, item uuid.UU
 func (r *ahtRepo) CreateTemp(ctx context.Context, user uuid.UUID) (*model.AssistantConversation, error) {
 	r.mu.Lock()
 	id := uuid.New()
-	r.convs[id] = &model.AssistantConversation{ID: id, UserID: user, Temporary: true, LastActiveAt: time.Now(), UpdatedAt: time.Now()}
+	r.convs[id] = &model.AssistantConversation{ID: id, UserID: user, AgentID: ahtAssistantAgentID, Temporary: true, LastActiveAt: time.Now(), UpdatedAt: time.Now()}
 	r.mu.Unlock()
 	return r.GetConversation(ctx, id)
 }
@@ -127,7 +212,21 @@ func (r *ahtRepo) ListOpenItemConversations(_ context.Context, user uuid.UUID) (
 	var out []model.AssistantItemConversation
 	for _, id := range r.order {
 		if c := r.convs[id]; c.UserID == user && c.ClosedAt == nil {
-			out = append(out, model.AssistantItemConversation{Conversation: *c, Item: ahtRef(*c.WorkItemID)})
+			out = append(out, model.AssistantItemConversation{Conversation: *c, Item: ahtRef(*c.WorkItemID),
+				Agent: model.AssistantAgentRef{ID: ahtAssistantAgentID, Key: "assistant", Name: "Assistant", Icon: "sparkles"}})
+		}
+	}
+	return out, nil
+}
+
+// ListOpenByAgent returns the agent's open item chats, oldest first.
+func (r *ahtRepo) ListOpenByAgent(_ context.Context, agent uuid.UUID) ([]model.AssistantConversation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []model.AssistantConversation
+	for _, id := range r.order {
+		if c := r.convs[id]; c.AgentID == agent && c.ClosedAt == nil {
+			out = append(out, *c)
 		}
 	}
 	return out, nil
@@ -373,6 +472,7 @@ func newAhtEnvFull(t *testing.T, enabled bool, heartbeat time.Duration, skills s
 	svc := service.NewAssistantService(service.AssistantDeps{
 		Repo: &ahtRepo{convs: map[uuid.UUID]*model.AssistantConversation{}}, Runner: runner,
 		Settings: ahtSettings{on: enabled}, Namespaces: ahtNamespaces{}, Projects: ahtProjects{}, WorkItems: ahtWorkItems{}, Skills: skills, Tags: tags, KeyMinter: ahtKeys{}, KeyRevoker: ahtKeys{}, BaseURL: "https://weaver.example",
+		Agents: service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: newAhtAgentRepo()}),
 	})
 	t.Cleanup(svc.Close)
 	return &ahtEnv{

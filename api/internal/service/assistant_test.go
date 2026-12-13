@@ -21,6 +21,10 @@ import (
 
 // --- fakes ---
 
+// asvAssistantAgentID is the built-in Assistant's row id in asvEnv: General and
+// temp chats carry it, and the harness's agent resolver finds it.
+var asvAssistantAgentID = uuid.MustParse("0190a0a0-0000-7000-8000-0000000000a1")
+
 type asvRepo struct {
 	mu       sync.Mutex
 	convs    map[uuid.UUID]*model.AssistantConversation
@@ -52,25 +56,25 @@ func (r *asvRepo) EnsureGeneral(ctx context.Context, u uuid.UUID) (*model.Assist
 	r.mu.Lock()
 	if _, ok := r.convs[u]; !ok {
 		now := time.Now().UTC()
-		r.convs[u] = &model.AssistantConversation{ID: u, UserID: u, CreatedAt: now, UpdatedAt: now, LastActiveAt: now}
+		r.convs[u] = &model.AssistantConversation{ID: u, UserID: u, AgentID: asvAssistantAgentID, CreatedAt: now, UpdatedAt: now, LastActiveAt: now}
 	}
 	r.mu.Unlock()
 	return r.GetConversation(ctx, u)
 }
 
-func (r *asvRepo) findItemConv(u, wi uuid.UUID) *model.AssistantConversation {
+func (r *asvRepo) findItemConv(u, wi, agent uuid.UUID) *model.AssistantConversation {
 	for _, c := range r.convs {
-		if c.UserID == u && c.WorkItemID != nil && *c.WorkItemID == wi {
+		if c.UserID == u && c.WorkItemID != nil && *c.WorkItemID == wi && c.AgentID == agent && !c.Temporary {
 			return c
 		}
 	}
 	return nil
 }
 
-func (r *asvRepo) GetItemConversation(_ context.Context, u, wi uuid.UUID) (*model.AssistantConversation, error) {
+func (r *asvRepo) GetItemConversation(_ context.Context, u, wi, agent uuid.UUID) (*model.AssistantConversation, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	c := r.findItemConv(u, wi)
+	c := r.findItemConv(u, wi, agent)
 	if c == nil {
 		return nil, model.ErrNotFound
 	}
@@ -78,14 +82,14 @@ func (r *asvRepo) GetItemConversation(_ context.Context, u, wi uuid.UUID) (*mode
 	return &cp, nil
 }
 
-func (r *asvRepo) EnsureItemConversation(_ context.Context, u, wi uuid.UUID) (*model.AssistantConversation, error) {
+func (r *asvRepo) EnsureItemConversation(_ context.Context, u, wi, agent uuid.UUID) (*model.AssistantConversation, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	c := r.findItemConv(u, wi)
+	c := r.findItemConv(u, wi, agent)
 	if c == nil {
 		now := time.Now().UTC()
 		item := wi
-		c = &model.AssistantConversation{ID: uuid.New(), UserID: u, WorkItemID: &item, CreatedAt: now, UpdatedAt: now, LastActiveAt: now}
+		c = &model.AssistantConversation{ID: uuid.New(), UserID: u, WorkItemID: &item, AgentID: agent, CreatedAt: now, UpdatedAt: now, LastActiveAt: now}
 		r.convs[c.ID] = c
 	}
 	c.ClosedAt = nil
@@ -97,7 +101,7 @@ func (r *asvRepo) CreateTemp(_ context.Context, u uuid.UUID) (*model.AssistantCo
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now().UTC()
-	c := &model.AssistantConversation{ID: uuid.New(), UserID: u, Temporary: true, CreatedAt: now, UpdatedAt: now, LastActiveAt: now}
+	c := &model.AssistantConversation{ID: uuid.New(), UserID: u, AgentID: asvAssistantAgentID, Temporary: true, CreatedAt: now, UpdatedAt: now, LastActiveAt: now}
 	r.convs[c.ID] = c
 	cp := *c
 	return &cp, nil
@@ -153,9 +157,27 @@ func (r *asvRepo) ListOpenItemConversations(_ context.Context, u uuid.UUID) ([]m
 		if c.UserID != u || c.WorkItemID == nil || c.ClosedAt != nil || r.deleted[*c.WorkItemID] {
 			continue
 		}
-		out = append(out, model.AssistantItemConversation{Conversation: *c, Item: r.items[*c.WorkItemID]})
+		ic := model.AssistantItemConversation{Conversation: *c, Item: r.items[*c.WorkItemID]}
+		if c.AgentID == asvAssistantAgentID {
+			ic.Agent = model.AssistantAgentRef{ID: asvAssistantAgentID, Key: assistant.AgentKeyAssistant, Name: "Assistant", Icon: "sparkles"}
+		}
+		out = append(out, ic)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Conversation.CreatedAt.Before(out[j].Conversation.CreatedAt) })
+	return out, nil
+}
+
+// ListOpenByAgent returns the agent's open non-temp chats, oldest first.
+func (r *asvRepo) ListOpenByAgent(_ context.Context, agent uuid.UUID) ([]model.AssistantConversation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []model.AssistantConversation
+	for _, c := range r.convs {
+		if c.AgentID == agent && c.ClosedAt == nil && !c.Temporary {
+			out = append(out, *c)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
 }
 
@@ -700,6 +722,7 @@ func newAsvEnv(t *testing.T) *asvEnv {
 		KeyMinter: e.keys, KeyRevoker: e.keys, SavedSearches: e.saved, Projects: e.projects, Workflows: e.workflows,
 		Namespaces: asvNamespaces{"acme": {ID: asvAcmeID, Slug: "acme"}}, WorkItems: e.items, Users: asvUsers{},
 		Skills:  e.skills,
+		Agents:  NewAssistantAgentService(AssistantAgentDeps{Repo: newAagRepo(aagBuiltinAssistant(asvAssistantAgentID))}),
 		BaseURL: "https://weaver.example", Now: func() time.Time { return e.now },
 	})
 	e.svc.retryBase = time.Millisecond
@@ -721,7 +744,7 @@ func (e *asvEnv) workItem(n int) uuid.UUID {
 // runner stream, and returns the conversation's ID.
 func (e *asvEnv) itemConv(t *testing.T, user uuid.UUID, n int) uuid.UUID {
 	t.Helper()
-	c, err := e.repo.EnsureItemConversation(context.Background(), user, e.workItem(n))
+	c, err := e.repo.EnsureItemConversation(context.Background(), user, e.workItem(n), asvAssistantAgentID)
 	if err != nil {
 		t.Fatal(err)
 	}

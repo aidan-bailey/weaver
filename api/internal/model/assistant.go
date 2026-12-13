@@ -18,12 +18,14 @@ const (
 )
 
 // AssistantConversation is one assistant conversation: a user's General one
-// (WorkItemID nil), one bound to a work item, or a temp chat (Temporary,
-// WorkItemID nil), which is never listed and is deleted when closed.
+// (WorkItemID nil), one bound to a work item for each agent, or a temp chat
+// (Temporary, WorkItemID nil), which is never listed and is deleted when
+// closed. General and temp chats are always the built-in Assistant's.
 type AssistantConversation struct {
 	ID              uuid.UUID
 	UserID          uuid.UUID
 	WorkItemID      *uuid.UUID // nil = General or a temp chat
+	AgentID         uuid.UUID  // the agent the chat talks to (assistant_agents.id)
 	ClaudeSessionID *string
 	APIKeyID        *uuid.UUID
 	RunnerEpoch     *string
@@ -60,11 +62,12 @@ func (r AssistantItemRef) DisplayID() string {
 	return fmt.Sprintf("%s-%d", r.ProjectKey, r.Number)
 }
 
-// AssistantItemConversation is an open item conversation with its item, for
-// the tab list.
+// AssistantItemConversation is an open item conversation with its item and
+// its agent, for the tab list.
 type AssistantItemConversation struct {
 	Conversation AssistantConversation
 	Item         AssistantItemRef
+	Agent        AssistantAgentRef
 }
 
 // AssistantItemLookup is how a client names an item (never by UUID).

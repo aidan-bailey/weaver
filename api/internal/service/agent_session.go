@@ -57,6 +57,7 @@ type AgentSessionRepository interface {
 	SetLoomSessionID(ctx context.Context, id uuid.UUID, loomID int64) error
 	UpdateState(ctx context.Context, id uuid.UUID, st model.LoomSessionState, at time.Time) error
 	SetSyncError(ctx context.Context, id uuid.UUID, key string, at time.Time) error
+	SetUsage(ctx context.Context, id uuid.UUID, u *model.LoomSessionUsage) error
 	End(ctx context.Context, id uuid.UUID, at time.Time) error
 	Delete(ctx context.Context, id uuid.UUID) error
 	LatestForItem(ctx context.Context, workItemID uuid.UUID) (*model.LoomSession, error)
@@ -111,6 +112,7 @@ type LoomClient interface {
 	Mockup(ctx context.Context, id int64) (json.RawMessage, error)
 	Diff(ctx context.Context, id int64) (json.RawMessage, error)
 	JobLog(ctx context.Context, id, job int64, after string) (json.RawMessage, error)
+	Land(ctx context.Context, id int64, head string) (json.RawMessage, error)
 	Send(ctx context.Context, id int64, body json.RawMessage) error
 	Answer(ctx context.Context, id int64, ask string, body json.RawMessage) error
 	Kill(ctx context.Context, id int64) error
@@ -141,6 +143,13 @@ type AgentRepoLinks interface {
 // none is set (or it is deleted or outside the project's namespace).
 type AgentHomeRepos interface {
 	HomeRepo(ctx context.Context, projectID uuid.UUID) (*model.SourceRepo, error)
+}
+
+// AgentLoomWorkspaces finds the loom workspace a set of projects can reach
+// (*repository.ProjectSourceRepoRepository): that of a non-deleted repository
+// assigned to one of them, "" when none has one.
+type AgentLoomWorkspaces interface {
+	LoomWorkspaceForProjects(ctx context.Context, projectIDs []uuid.UUID) (string, error)
 }
 
 // AgentNamespaceResolver resolves a project's namespace slug.
@@ -179,12 +188,6 @@ type AgentWrapUpItems interface {
 // (*repository.ProjectRepository).
 type AgentWrapUpProjects interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*model.Project, error)
-}
-
-// AgentItemProgress moves a started session's work item to in progress
-// (*WorkItemService.StartProgress), returning the status it moved to or "".
-type AgentItemProgress interface {
-	StartProgress(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (string, error)
 }
 
 // AgentOutputHold reports whether a session still has an agent output run to
@@ -231,6 +234,7 @@ type AgentSessionDeps struct {
 	Items             AgentWorkItems
 	RepoLinks         AgentRepoLinks
 	HomeRepos         AgentHomeRepos
+	Workspaces        AgentLoomWorkspaces // the server sets it; the worker leaves it nil, and AccountUsage then returns no accounts
 	ProjectNamespaces AgentNamespaceResolver
 	Namespaces        SourceRepoNamespaceLookup
 	NSMembers         SourceRepoNamespaceMembers
@@ -261,6 +265,7 @@ type AgentSessionService struct {
 	items             AgentWorkItems
 	repoLinks         AgentRepoLinks
 	homeRepos         AgentHomeRepos
+	workspaces        AgentLoomWorkspaces
 	projectNamespaces AgentNamespaceResolver
 	namespaces        SourceRepoNamespaceLookup
 	nsMembers         SourceRepoNamespaceMembers
@@ -276,7 +281,6 @@ type AgentSessionService struct {
 	wrapUpItems       AgentWrapUpItems
 	wrapUpProjects    AgentWrapUpProjects
 	queuedStarts      AgentQueuedStartRepository
-	itemProgress      AgentItemProgress
 	outputHold        AgentOutputHold
 	closeFailures     AgentCloseFailures
 	now               func() time.Time
@@ -290,22 +294,17 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 	}
 	return &AgentSessionService{
 		sessions: d.Sessions, chats: d.Chats, storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
-		repoLinks: d.RepoLinks, homeRepos: d.HomeRepos, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
+		repoLinks: d.RepoLinks, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
 		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, now: now,
 	}
 }
 
-// SetItemProgress sets what moves a started session's item to in progress.
-// It is a setter, not a dependency, because *WorkItemService is built first
-// and already holds this service; left nil (as in the worker), Start moves
-// nothing.
-func (s *AgentSessionService) SetItemProgress(p AgentItemProgress) { s.itemProgress = p }
-
 // SetOutputHold sets what a close asks before pausing a Ready session: while
 // the session has an agent output run to collect, the pause waits. It is a
-// setter for the reason SetItemProgress is; left nil, a close never waits.
+// setter, not a dependency, because only the worker sets it; left nil, a
+// close never waits.
 func (s *AgentSessionService) SetOutputHold(h AgentOutputHold) { s.outputHold = h }
 
 // AgentCloseFailures hears of a close that failed for good, after the row is
@@ -369,6 +368,17 @@ func errAgentMockupUnavailable() error {
 // errAgentDiffUnavailable is loom answering 404 to the diff read.
 func errAgentDiffUnavailable() error {
 	return model.NewKeyedError(model.ErrNotFound, "agent_diff_unavailable", "loom can't serve this session's diff", nil)
+}
+
+// errAgentLandUnavailable is loom answering 404 to the land.
+func errAgentLandUnavailable() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_land_unavailable", "loom can't land this session", nil)
+}
+
+// errAgentLandUnconfirmed is a land loom may have received and never
+// answered: a repeat is safe, since a landed branch answers already.
+func errAgentLandUnconfirmed() error {
+	return model.NewKeyedError(model.ErrUnavailable, "agent_land_unconfirmed", "loom didn't confirm the land; try again, a repeat is safe", nil)
 }
 
 // errAgentDiffUnreadable is loom's diff arriving cut short or malformed.
@@ -545,9 +555,6 @@ type StartAgentInput struct {
 	// PostOutput says Weaver posts the agent's reply as a comment, so the
 	// prompt tells the agent not to. It applies only with a TransitionPrompt.
 	PostOutput bool
-	// SkipStartProgress leaves a to-do item where it is instead of moving it
-	// to in progress once loom has the session.
-	SkipStartProgress bool
 	// Env names the variables to give the session; it takes effect only with
 	// EnvPicked. Without EnvPicked the session gets the repository's defaults.
 	Env       []string
@@ -565,9 +572,8 @@ type StartAgentInput struct {
 // failure undoes what came before it, on a context its caller's cancellation
 // does not reach, so a start cut short by a deadline leaves nothing behind.
 // Requires project owner/admin/member, and the caller must be the item's
-// assignee, whatever their role. Once loom has the session, a to-do item
-// moves to in progress, best-effort: a failed move is logged and the session
-// stands, unless in.SkipStartProgress is set.
+// assignee, whatever their role. Start leaves the item's status as it is:
+// moving it is the person's call, never the start's.
 // in.TransitionPrompt, when set, is added to the agent's prompt as its task.
 // A create that never connected undoes the start and returns errStartNotSent; a
 // create loom gave no clear answer to returns errStartUnconfirmed and keeps the
@@ -616,12 +622,6 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		return nil, fmt.Errorf("recording the loom session id: %w", err)
 	}
 	row.LoomSessionID = &loomID
-	if s.itemProgress != nil && !in.SkipStartProgress {
-		if _, err := s.itemProgress.StartProgress(ctx, info, projectKey, itemNumber); err != nil {
-			log.Ctx(ctx).Warn().Err(err).Str("work_item_id", plan.item.ID.String()).
-				Msg("moving the work item to in progress after an agent start")
-		}
-	}
 	return row, nil
 }
 
@@ -825,6 +825,57 @@ func (s *AgentSessionService) LaunchOptions(ctx context.Context, info *model.Aut
 		return nil, loomError(err)
 	}
 	return &AgentLaunchOptions{LaunchDefaults: opts, Env: env, Repo: picked.Repo, HomeRepo: picked.Home}, nil
+}
+
+// AgentAccounts is every loom account's plan usage, for the Agents pages'
+// account bar.
+type AgentAccounts struct {
+	Accounts         []loom.AccountUsage
+	UsageStaleAfterS int
+}
+
+// AccountUsage returns loom's plan usage for every account, read from
+// /launch-defaults with the workspace of a repository in a project of scope
+// where the caller may start agents (a write role, agentWriteRoles, or a
+// system admin). Refuses (ErrForbidden) a missing or system-key caller, and a
+// caller with no such project that has a repository with a loom workspace.
+// A caller with no such project is refused whether or not loom is on; with
+// loom off, one who has it gets no accounts, and nothing is asked.
+func (s *AgentSessionService) AccountUsage(ctx context.Context, info *model.AuthInfo, scope *model.ProjectScope) (AgentAccounts, error) {
+	if info == nil || info.IsSystemKey() || scope == nil {
+		return AgentAccounts{}, model.ErrForbidden
+	}
+	var starters []uuid.UUID
+	for _, p := range scope.Projects {
+		if info.GlobalRole == model.RoleAdmin || hasRole(p.Role, agentWriteRoles) {
+			starters = append(starters, p.ProjectID)
+		}
+	}
+	if len(starters) == 0 {
+		return AgentAccounts{}, model.ErrForbidden
+	}
+	if !s.Enabled() || s.workspaces == nil {
+		return AgentAccounts{Accounts: []loom.AccountUsage{}}, nil
+	}
+	workspace, err := s.workspaces.LoomWorkspaceForProjects(ctx, starters)
+	if err != nil {
+		return AgentAccounts{}, fmt.Errorf("finding a loom workspace for the account usage: %w", err)
+	}
+	if workspace == "" {
+		return AgentAccounts{}, model.ErrForbidden
+	}
+	defaults, err := s.loom.LaunchDefaults(ctx, workspace)
+	if err != nil {
+		if errors.Is(err, loom.ErrNotFound) {
+			return AgentAccounts{}, errLoomLaunchDefaultsUnsupported()
+		}
+		return AgentAccounts{}, loomError(err)
+	}
+	accounts := defaults.Usage
+	if accounts == nil {
+		accounts = []loom.AccountUsage{}
+	}
+	return AgentAccounts{Accounts: accounts, UsageStaleAfterS: defaults.UsageStaleAfterS}, nil
 }
 
 // envOptions lists the variables in reach of a session in repo: none when no
@@ -1360,6 +1411,39 @@ func (s *AgentSessionService) JobLog(ctx context.Context, info *model.AuthInfo, 
 	return raw, nil
 }
 
+// Land asks loom to land the active session's branch on its base and relays
+// loom's {base, head, already, notices} unchanged. head, when not empty, is the
+// commit the caller reviewed, and loom refuses a land whose branch has moved.
+// Requires owner/admin/member, and a session that is not closing.
+//
+// It never ends the row, and does not use relayError, for Diff's reason: a 404
+// here may be a loom that lacks the land route while the session is live.
+// loom.ErrNotFound is agent_land_unavailable. loom.ErrNotSent is checked before
+// loom.ErrUnreachable because it wraps it: a land that never left is a plain
+// loom_unreachable, while an unreachable or unreadable answer may follow a land
+// loom carried out, and is agent_land_unconfirmed (a repeat answers already).
+func (s *AgentSessionService) Land(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, head string) (json.RawMessage, error) {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	if err != nil {
+		return nil, err
+	}
+	if row.Closing() {
+		return nil, errAgentSessionClosing()
+	}
+	raw, err := s.loom.Land(ctx, *row.LoomSessionID, head)
+	switch {
+	case errors.Is(err, loom.ErrNotFound):
+		return nil, errAgentLandUnavailable()
+	case errors.Is(err, loom.ErrNotSent):
+		return nil, loomError(err)
+	case errors.Is(err, loom.ErrUnreachable), errors.Is(err, loom.ErrInvalidBody):
+		return nil, errAgentLandUnconfirmed()
+	case err != nil:
+		return nil, loomError(err)
+	}
+	return raw, nil
+}
+
 // Send relays body ({text}) to the active session. Requires owner/admin/member.
 func (s *AgentSessionService) Send(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, body json.RawMessage) error {
 	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
@@ -1480,6 +1564,21 @@ func (s *AgentSessionService) applyState(ctx context.Context, row *model.LoomSes
 	row.WaitReason = nilIfBlank(st.WaitReason)
 	row.SyncedAt = &at
 	row.SyncError = nil
+	s.storeUsage(ctx, row, st.Usage)
+}
+
+// storeUsage stores the usage block loom reported and mirrors it on row. A nil
+// u (loom sent no block) leaves the stored figures alone, and a failed store is
+// logged and never fails the read: the state is already stored.
+func (s *AgentSessionService) storeUsage(ctx context.Context, row *model.LoomSession, u *model.LoomSessionUsage) {
+	if u == nil {
+		return
+	}
+	if err := s.sessions.SetUsage(ctx, row.ID, u); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("storing loom session usage")
+		return
+	}
+	row.Usage = u
 }
 
 func nilIfBlank(s string) *string {

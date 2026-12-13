@@ -13,3 +13,13 @@
 ## What the gates won't tell you
 
 Lint, typecheck and Vitest all pass, since Vitest has no DOM and doesn't mount components. Only an E2E test that drives the failing request (`missing path on a ref` in `test/e2e/tests/projects/repo-viewer.spec.ts`) catches the loop.
+
+## A failed refetch keeps the last data
+
+**Symptom:** a bar or panel that hides itself on a failed request keeps showing its last figures after one transient 5xx, undimmed and no longer updating, for as long as the page stays open.
+
+**Cause:** in TanStack Query v5 a failed refetch sets `status: 'error'` but keeps `data` and `dataUpdatedAt` from the last success. A component that hides on error by checking `!data` therefore never hides, and a `now` taken from `dataUpdatedAt` freezes with the figures. A function-form `refetchInterval` or `refetchOnWindowFocus` that returns false on `query.state.status === 'error'` stops for every error, transient ones included, so nothing ever asks again.
+
+**Rule:** hide on `isError` as well as on `!data` (keeping the component mounted, per the rule above), and stop polling only on a status that will not change, such as a 403 (`isForbidden`, `web/src/utils/apiError.ts`): `refetchInterval: (query) => (isForbidden(query.state.error) ? false : POLL_MS)`. The function forms receive only the `query`, so read `query.state.error`.
+
+Model: `useAgentAccounts` (`web/src/hooks/useGlobal.ts`) and `AgentAccountBar` (`web/src/components/agent/AgentAccountBar.tsx`).

@@ -48,3 +48,8 @@ export function getErrorKey(err: unknown): string | undefined {
 export function isNotFound(err: unknown): boolean {
   return isAxiosError(err) && err.response?.status === 404
 }
+
+/** Whether err is an API response with status 403. */
+export function isForbidden(err: unknown): boolean {
+  return isAxiosError(err) && err.response?.status === 403
+}

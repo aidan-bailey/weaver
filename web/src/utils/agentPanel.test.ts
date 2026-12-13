@@ -11,7 +11,7 @@ const row = (over: Partial<AgentSession> = {}): AgentSession => ({
   title: '[P-1] t', started_by: 'u1', status: 'Running', session_group: 'working', verdict: null,
   wait_reason: null, synced_at: null, sync_error: null, ended_at: null, created_at: '', updated_at: '',
   close_requested_at: null, close_step: null, close_error: null, close_skip_jobs: false, close_wrap_up_sent_at: null, close_skip_wrap_up: false, archived_at: null,
-  model: null, effort: null,
+  model: null, effort: null, usage: null,
   ...over,
 })
 
@@ -31,9 +31,9 @@ const job = (id: number, state: Job['state'] = 'running'): Job => ({
   cancel_reason: '', waiting: '', parked: false, paused: false, pause_reclaimed: false, forced: false, control: '', control_error: '',
 })
 const facts = (over: Partial<PanelFacts> = {}): PanelFacts => ({
-  loom: loom(), mockup: null, added: 0, removed: 0, jobs: [], liveJobs: 0, focus: undefined, ...over,
+  loom: loom(), mockup: null, added: 0, removed: 0, jobs: [], liveJobs: 0, focus: undefined, closing: false, ...over,
 })
-const NONE = { loom: null, mockup: null, added: 0, removed: 0, jobs: [], liveJobs: 0, focus: undefined }
+const NONE = { loom: null, mockup: null, added: 0, removed: 0, jobs: [], liveJobs: 0, focus: undefined, closing: false }
 
 describe('holdView', () => {
   it('is null without an item', () => {
@@ -85,7 +85,7 @@ describe('panelFacts', () => {
 
   it('reads the mockup and the counts of a live view', () => {
     const view = v({ mockup: M, diff: { added: 3, removed: 1 } })
-    expect(panelFacts(held(view))).toEqual({ loom: view.loom, mockup: M, added: 3, removed: 1, jobs: [], liveJobs: 0, focus: undefined })
+    expect(panelFacts(held(view))).toEqual({ loom: view.loom, mockup: M, added: 3, removed: 1, jobs: [], liveJobs: 0, focus: undefined, closing: false })
   })
 
   it('reads the jobs, the live count and the focus', () => {
@@ -108,6 +108,14 @@ describe('panelFacts', () => {
     const f = panelFacts(held(v()))
     expect(f.loom).not.toBeNull()
     expect([f.added, f.removed]).toEqual([0, 0])
+  })
+
+  it('is closing only for a live session with a close requested', () => {
+    expect(panelFacts(null).closing).toBe(false)
+    expect(panelFacts(held(v({ ended: true }))).closing).toBe(false)
+    expect(panelFacts(held(v())).closing).toBe(false)
+    const closing: AgentSessionView = { ...v(), session: row({ close_requested_at: '2026-12-12T00:00:00Z' }) }
+    expect(panelFacts(held(closing)).closing).toBe(true)
   })
 })
 

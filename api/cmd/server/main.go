@@ -356,6 +356,7 @@ func main() {
 		Items:             workItemRepo,
 		RepoLinks:         workItemSourceRepoRepo,
 		HomeRepos:         projectSourceRepoRepo,
+		Workspaces:        projectSourceRepoRepo,
 		ProjectNamespaces: projectRepo,
 		Namespaces:        namespaceRepo,
 		NSMembers:         namespaceMemberRepo,
@@ -399,7 +400,6 @@ func main() {
 	}
 	agentSessionService := service.NewAgentSessionService(agentDeps)
 	workItemService.SetAgentSessions(agentSessionService)
-	agentSessionService.SetItemProgress(workItemService)
 
 	// Transition triggers: after a person's status change, run the exact
 	// transition's agentic actions. AgentUserEmail and ActionTimeout stay at
@@ -904,6 +904,7 @@ func main() {
 
 			// Active agent sessions across every project the caller can see
 			r.Get("/"+handler.PathAgentSessions, globalHandler.AgentSessions)
+			r.Get("/"+handler.PathAgentSessions+"/accounts", globalHandler.AgentAccounts)
 
 			// Projects (namespace-scoped)
 			r.Route("/{namespace}/"+handler.PathProjects, func(r chi.Router) {
@@ -1125,6 +1126,7 @@ func main() {
 									r.Get("/mockup", agentSessions.Mockup)
 									r.Get("/diff", agentSessions.Diff)
 									r.Get("/jobs/{job}/log", agentSessions.JobLog)
+									r.Post("/land", agentSessions.Land)
 									r.Get("/launch-options", agentSessions.LaunchOptions)
 									r.Post("/send", agentSessions.Send)
 									r.Post("/asks/{ask}/answer", agentSessions.Answer)

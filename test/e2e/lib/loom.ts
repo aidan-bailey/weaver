@@ -111,8 +111,9 @@ export async function loomSessionId(
   testUser: TestUser,
   projectKey: string,
   itemNumber: number,
+  namespace = 'default',
 ): Promise<number> {
-  const res = await request.get(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/agent-session`, {
+  const res = await request.get(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/agent-session`, {
     headers: { Authorization: `Bearer ${testUser.token}` },
   });
   if (!res.ok()) throw new Error(`Agent session read failed (${res.status()}): ${await res.text()}`);
@@ -142,15 +143,39 @@ export const STUB_BASE = '0123456789abcdef0123456789abcdef01234567';
 
 /**
  * Gives the stub's session a worktree patch (loom's GET /sessions/{id}/diff): `files` are loom's file objects, and the
- * session's diff counts are their sums; `refuse` makes loom refuse to serve the patch (409) with that reason.
+ * session's diff counts are their sums; `head` is the commit the patch was read at (a loom that reports none sends no
+ * `head`, and then refuses a land that names one); `refuse` makes loom refuse to serve the patch (409) with that reason.
  */
 export async function setStubDiff(
   request: APIRequestContext,
   id: number,
-  patch: { base?: string; files?: unknown[]; refuse?: string },
+  patch: { base?: string; head?: string; files?: unknown[]; refuse?: string },
 ): Promise<void> {
   const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/diff`, { data: patch });
   if (!res.ok()) throw new Error(`Stub diff set failed (${res.status()}): ${await res.text()}`);
+}
+
+/** The head a stub land reports when the session's diff carries none. */
+export const STUB_HEAD = 'fedcba9876543210fedcba9876543210fedcba98';
+
+/**
+ * Sets how the stub session's land (loom's POST /sessions/{id}/land) answers: `refuse` makes loom refuse it (409) with
+ * that reason, `base` names the branch it lands on (default main), `delay_ms` holds the answer, `notices` are loom's own.
+ */
+export async function setStubLand(
+  request: APIRequestContext,
+  id: number,
+  land: { refuse?: string; base?: string; delay_ms?: number; notices?: { text: string; error: boolean; at: string }[] },
+): Promise<void> {
+  const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/land`, { data: land });
+  if (!res.ok()) throw new Error(`Stub land set failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Every land the stub session received, in order; `head` is what the body named, null for a body with none. */
+export async function stubLandCalls(request: APIRequestContext, id: number): Promise<{ head: string | null }[]> {
+  const res = await request.get(`${LOOM_STUB_URL}/__stub/sessions/${id}/land`);
+  if (!res.ok()) throw new Error(`Stub land calls failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).calls;
 }
 
 /** Takes the stub session's patch away. */

@@ -9,9 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // stub answers each "METHOD /path" with a status and body, and records the
@@ -358,6 +361,78 @@ func TestSession_CountsLiveJobs(t *testing.T) {
 	}
 }
 
+func floatPtr(f float64) *float64 { return &f }
+
+func TestSession_DecodesUsage(t *testing.T) {
+	s, c := newStub(t)
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","usage":{"account":"default","usd":10.4,"usd_thinking":1.4,
+		"unpriced":["x-model"],"tokens":{"input":150000,"output":60000,"cache_read":9700000,"cache_write":450000,"thinking":40000},
+		"by_model":[{"model":"claude-opus-5-5","usd":9.6,"usd_thinking":1.35,"input":120000,"output":48000,"cache_read":9100000,"cache_write":410000,"thinking":38000},
+		{"model":"x-model","usd":null,"usd_thinking":null,"input":1,"output":2,"cache_read":3,"cache_write":4,"thinking":0}],
+		"plan":{"five_hour":31.2,"seven_day":null},"at":"2026-12-10T14:02:00Z"}}`)
+	_, st, err := c.Session(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Status != "Running" {
+		t.Fatalf("status %q", st.Status)
+	}
+	want := &model.LoomSessionUsage{
+		Account:     "default",
+		USD:         10.4,
+		USDThinking: 1.4,
+		Unpriced:    []string{"x-model"},
+		Tokens:      model.LoomTokens{Input: 150000, Output: 60000, CacheRead: 9700000, CacheWrite: 450000, Thinking: 40000},
+		ByModel: []model.LoomModelUsage{
+			{Model: "claude-opus-5-5", USD: floatPtr(9.6), USDThinking: floatPtr(1.35),
+				LoomTokens: model.LoomTokens{Input: 120000, Output: 48000, CacheRead: 9100000, CacheWrite: 410000, Thinking: 38000}},
+			{Model: "x-model", LoomTokens: model.LoomTokens{Input: 1, Output: 2, CacheRead: 3, CacheWrite: 4}},
+		},
+		Plan: &model.LoomPlanShare{FiveHour: floatPtr(31.2)},
+		At:   "2026-12-10T14:02:00Z",
+	}
+	if st.Usage == nil || !reflect.DeepEqual(st.Usage, want) {
+		t.Fatalf("usage %+v, want %+v", st.Usage, want)
+	}
+}
+
+func TestSession_NoUsage(t *testing.T) {
+	for _, body := range []string{`{"id":7,"status":"Running"}`, `{"id":7,"status":"Running","usage":null}`} {
+		s, c := newStub(t)
+		s.on("GET", "/api/v1/sessions/7", 200, body)
+		_, st, err := c.Session(context.Background(), 7)
+		if err != nil || st.Status != "Running" || st.Usage != nil {
+			t.Fatalf("%s: status %q, usage %+v, err %v", body, st.Status, st.Usage, err)
+		}
+	}
+}
+
+func TestSession_MalformedUsageKeepsState(t *testing.T) {
+	for _, usage := range []string{`{"usd":"x"}`, `"x"`} {
+		s, c := newStub(t)
+		s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","usage":`+usage+`}`)
+		_, st, err := c.Session(context.Background(), 7)
+		if err != nil || st.Status != "Running" || st.Usage != nil {
+			t.Fatalf("usage %s: status %q, usage %+v, err %v", usage, st.Status, st.Usage, err)
+		}
+	}
+}
+
+func TestSession_UsageNullSlicesAreEmpty(t *testing.T) {
+	s, c := newStub(t)
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","usage":{"account":"default","usd":1,"usd_thinking":0,"unpriced":null,"tokens":{},"by_model":null,"plan":null,"at":"t"}}`)
+	_, st, err := c.Session(context.Background(), 7)
+	if err != nil || st.Usage == nil {
+		t.Fatalf("usage %+v, err %v", st.Usage, err)
+	}
+	if st.Usage.Unpriced == nil || len(st.Usage.Unpriced) != 0 || st.Usage.ByModel == nil || len(st.Usage.ByModel) != 0 {
+		t.Fatalf("Unpriced %#v and ByModel %#v must be non-nil and empty", st.Usage.Unpriced, st.Usage.ByModel)
+	}
+	if st.Usage.Plan != nil {
+		t.Fatalf("Plan %+v, want nil", st.Usage.Plan)
+	}
+}
+
 func TestChats_DecodesIndex(t *testing.T) {
 	s, c := newStub(t)
 	s.on("GET", "/api/v1/sessions/7/chats", 200, `{"conversations":[{"id":"c1","entrypoint":"cli","current":true,"started":"2026-12-01T10:00:00Z","updated":"2026-12-01T11:00:00Z","bytes":123}],`+
@@ -689,6 +764,112 @@ func TestDiff(t *testing.T) {
 	s.on("GET", "/api/v1/sessions/11/diff", 200, `{"base":"6aebaa2","files":[{"path":"a.go"`)
 	if raw, err := c.Diff(context.Background(), 11); !errors.Is(err, ErrInvalidBody) || raw != nil {
 		t.Fatalf("cut body: %q, %v", raw, err)
+	}
+}
+
+// landRecorder answers every request with a status and body and records the
+// method, path, Content-Type and body of the last one.
+type landRecorder struct {
+	method, path, contentType, body string
+}
+
+func newLandServer(t *testing.T, status int, answer string) (*landRecorder, *Client) {
+	t.Helper()
+	rec := &landRecorder{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		rec.method, rec.path, rec.contentType, rec.body = r.Method, r.URL.Path, r.Header.Get("Content-Type"), string(b)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(answer))
+	}))
+	t.Cleanup(srv.Close)
+	return rec, New(srv.URL, "secret")
+}
+
+func TestLand_PostsTheHeadAndRelaysTheAnswer(t *testing.T) {
+	head := strings.Repeat("ab", 20)
+	answer := `{"base":"main","head":"` + head + `","already":false,"notices":null}`
+	rec, c := newLandServer(t, 200, answer)
+	raw, err := c.Land(context.Background(), 7, head)
+	if err != nil || string(raw) != answer {
+		t.Fatalf("land: %q, %v", raw, err)
+	}
+	if rec.method != "POST" || rec.path != "/api/v1/sessions/7/land" {
+		t.Fatalf("request %s %s", rec.method, rec.path)
+	}
+	if rec.contentType != "application/json" || rec.body != `{"head":"`+head+`"}` {
+		t.Fatalf("content type %q, body %q", rec.contentType, rec.body)
+	}
+}
+
+func TestLand_WithoutAHeadSendsNoBody(t *testing.T) {
+	rec, c := newLandServer(t, 200, `{"base":"main","head":"","already":true,"notices":null}`)
+	if _, err := c.Land(context.Background(), 7, ""); err != nil {
+		t.Fatalf("land: %v", err)
+	}
+	if rec.body != "" || rec.contentType != "" {
+		t.Fatalf("body %q, content type %q", rec.body, rec.contentType)
+	}
+}
+
+func TestLand_MapsLoomsStatuses(t *testing.T) {
+	const refusal = "land x: the worktree has 2 uncommitted files"
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		check  func(t *testing.T, err error)
+	}{
+		{"409 is a refusal", 409, `{"error":"` + refusal + `"}`, func(t *testing.T, err error) {
+			var rej *RejectedError
+			if !errors.As(err, &rej) || rej.Status != 409 || rej.Message != refusal {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"404 is not found", 404, `{"error":"not found"}`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrNotFound) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"503 is unreachable", 503, `{"error":"still landing"}`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotSent) || errors.Is(err, ErrNotFinished) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"500 is unreachable", 500, ``, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotSent) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"401 is unauthorized", 401, ``, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"a cut 200 body is invalid", 200, `{"base":`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrInvalidBody) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, c := newLandServer(t, tc.status, tc.body)
+			raw, err := c.Land(context.Background(), 7, "")
+			if raw != nil {
+				t.Fatalf("relayed %q", raw)
+			}
+			tc.check(t, err)
+		})
+	}
+}
+
+func TestLand_UsesItsOwnTimeout(t *testing.T) {
+	if got := New("http://x", "t").landHTTP.Timeout; got != LandTimeout {
+		t.Fatalf("land timeout %v, want %v", got, LandTimeout)
+	}
+	if LandTimeout <= 30*time.Second {
+		t.Fatalf("LandTimeout %v does not outlast loom's 30 s token 503", LandTimeout)
 	}
 }
 

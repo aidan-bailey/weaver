@@ -9,6 +9,7 @@ import { agentDiffQueryKey, diffSignal } from '@/utils/agentChanges'
 import { agentJobLogQueryKey, shownJob } from '@/utils/agentJobs'
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
 import { agentMockupQueryKey } from '@/utils/agentMockup'
+import type { LandState } from '@/utils/agentLand'
 import type { PanelFacts, PanelTab } from '@/utils/agentPanel'
 import { AgentChanges } from './AgentChanges'
 import { AgentJobs } from './AgentJobs'
@@ -36,6 +37,9 @@ interface AgentSidePanelProps {
   lastJob: number | null
   onJobPick: (id: number) => void
   onJobShown: (id: number) => void
+  /** The item's land state and the action that lands it at the reviewed head (see `useAgentLand`). */
+  land: LandState
+  onLand: (head: string | null) => Promise<void>
   className?: string
 }
 
@@ -58,7 +62,7 @@ function IconButton({ label, onClick, children }: { label: string; onClick: () =
  * mounted: the mockup's frame is never hidden, the diff isn't read while the mockup shows, and each comes back from
  * its query's cache. Mount it under a `key` of the item. The Changes tab's open files are held above it, so they outlive the body's mounts.
  */
-export function AgentSidePanel({ item, facts, tabs, tab, onSelectTab, widened, onToggleWidened, onHide, changesOpen, onChangesOpenChange, jobPick, lastJob, onJobPick, onJobShown, className }: AgentSidePanelProps) {
+export function AgentSidePanel({ item, facts, tabs, tab, onSelectTab, widened, onToggleWidened, onHide, changesOpen, onChangesOpenChange, jobPick, lastJob, onJobPick, onJobShown, land, onLand, className }: AgentSidePanelProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const { activeNamespace } = useNamespaceContext()
@@ -173,7 +177,7 @@ export function AgentSidePanel({ item, facts, tabs, tab, onSelectTab, widened, o
           <AgentMockupBody item={item} mockup={facts.mockup} />
         ) : tab === 'changes' && facts.loom ? (
           <div className="h-full overflow-y-auto overscroll-contain">
-            <AgentChanges item={item} signal={diffSignal(facts.loom)} open={changesOpen} onOpenChange={onChangesOpenChange} />
+            <AgentChanges item={item} signal={diffSignal(facts.loom)} open={changesOpen} onOpenChange={onChangesOpenChange} closing={facts.closing} land={land} onLand={onLand} />
           </div>
         ) : tab === 'jobs' && facts.loom ? (
           <AgentJobs

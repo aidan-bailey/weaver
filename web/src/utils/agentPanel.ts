@@ -1,7 +1,7 @@
 import type { AgentSessionView } from '@/api/agentSessions'
 import type { Job, Mockup, Session } from '@/api/loomTypes'
 import { mockupOf } from '@/utils/agentMockup'
-import { isLive, liveJobCount } from '@/utils/agentSession'
+import { isClosing, isLive, liveJobCount } from '@/utils/agentSession'
 
 /**
  * The state rules of the Agents workspace's side panel (its Mockup, Changes and Jobs tabs). Pure and client-free:
@@ -45,14 +45,16 @@ export interface PanelFacts {
   liveJobs: number
   /** The lowest running job's ID as loom reports it (0 when none); undefined from an older loom. */
   focus: number | undefined
+  /** A close was requested and the session has not ended: nothing more may land. */
+  closing: boolean
 }
 
 /**
  * panelFacts reads the held view: loom's session while the session is live, its mockup, its counts (0 when loom
- * sent no `diff`), and its jobs (none from an older loom).
+ * sent no `diff`), its jobs (none from an older loom), and whether it is closing.
  */
 export function panelFacts(held: HeldView | null): PanelFacts {
-  if (!held) return { loom: null, mockup: null, added: 0, removed: 0, jobs: [], liveJobs: 0, focus: undefined }
+  if (!held) return { loom: null, mockup: null, added: 0, removed: 0, jobs: [], liveJobs: 0, focus: undefined, closing: false }
   const loom = isLive(held.view.session) ? held.view.loom : null
   return {
     loom,
@@ -62,6 +64,7 @@ export function panelFacts(held: HeldView | null): PanelFacts {
     jobs: loom?.jobs ?? [],
     liveJobs: liveJobCount(loom),
     focus: loom?.jobs_focus,
+    closing: isClosing(held.view.session),
   }
 }
 

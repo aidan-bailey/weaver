@@ -1,6 +1,6 @@
 import { isAxiosError } from 'axios'
 import { api, nsPrefix } from './client'
-import type { AnswerBody, JobLog, Patch, Session, Turn, Turns, TurnsParams } from './loomTypes'
+import type { AnswerBody, JobLog, Landed, Patch, Session, Turn, Turns, TurnsParams } from './loomTypes'
 import type { AgentEnvOption } from './agentEnvTypes'
 
 interface DataResponse<T> {
@@ -39,6 +39,39 @@ export interface AgentSession {
   model: string | null
   /** The effort the start asked loom for; null when Weaver sent none. */
   effort: string | null
+  /** What the session has used, as loom last reported it; null when loom reported no figures. */
+  usage: AgentSessionUsage | null
+}
+
+/** Tokens by kind, as loom counts them; `thinking` is estimated. */
+export interface AgentTokenCounts {
+  input: number
+  output: number
+  cache_read: number
+  cache_write: number
+  thinking: number
+}
+
+/** One model's share of a session's usage; `usd` is null when the model has no list price. */
+export interface AgentModelUsage extends AgentTokenCounts {
+  model: string
+  usd: number | null
+  usd_thinking: number | null
+}
+
+/** What a session has used, as loom last reported it. Dollars are at API list prices. */
+export interface AgentSessionUsage {
+  account: string
+  usd: number
+  usd_thinking: number
+  /** The models loom has no list price for. */
+  unpriced: string[]
+  tokens: AgentTokenCounts
+  by_model: AgentModelUsage[]
+  /** The plan shares (0 to 100, may exceed it) this session's usage is estimated to be; null when loom reported none. */
+  plan: { five_hour: number | null; seven_day: number | null } | null
+  /** When loom last reported the figures (RFC 3339). */
+  at: string
 }
 
 export type CloseStep = 'wrapping_up' | 'pausing' | 'waiting_jobs' | 'copying' | 'archiving' | 'killing' | 'closed' | 'failed'
@@ -162,6 +195,12 @@ export interface AgentAccountUsage {
   five_hour: AgentUsageWindow | null
   seven_day: AgentUsageWindow | null
   at: string
+}
+
+/** Every loom account's plan usage, and how long a sample stays fresh. */
+export interface AgentAccounts {
+  accounts: AgentAccountUsage[]
+  usage_stale_after_s: number
 }
 
 /** The repository a hand start would run in; `home` marks the project's home repository. `full_name` is '' when it has none. */
@@ -324,6 +363,15 @@ export async function getAgentJobLog(
   const res = await api.get<DataResponse<JobLog>>(`${sessionPath(projectKey, itemNumber, namespace)}/jobs/${job}/log`, {
     params: after === undefined ? undefined : { after },
   })
+  return res.data.data
+}
+
+/**
+ * Lands the session's change on its base. `head` is the commit the user reviewed in the diff: it is sent when
+ * set, so loom refuses a change that moved since; with none, no body is sent (a loom older than the guard).
+ */
+export async function landAgentSession(projectKey: string, itemNumber: number, head: string | null, namespace?: string): Promise<Landed> {
+  const res = await api.post<DataResponse<Landed>>(`${sessionPath(projectKey, itemNumber, namespace)}/land`, head === null ? undefined : { head })
   return res.data.data
 }
 

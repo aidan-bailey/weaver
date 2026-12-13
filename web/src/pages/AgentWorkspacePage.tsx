@@ -8,6 +8,7 @@ import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
 import { AgentSidePanel } from '@/components/agent/AgentSidePanel'
 import { Spinner } from '@/components/ui/Spinner'
 import { useDockHalves } from '@/hooks/useDock'
+import { useAgentLand } from '@/hooks/useAgentLand'
 import { useMyAgentSessions } from '@/hooks/useAgentSession'
 import { LG_MEDIA_QUERY, XL_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
@@ -48,6 +49,7 @@ export function AgentWorkspacePage() {
   const isXl = useMediaQuery(XL_MEDIA_QUERY)
   const itemKey = shown ? `${shown.namespace}/${shown.projectKey}-${shown.itemNumber}` : null
   const panel = useWorkspacePanel(itemKey, view, isXl)
+  const agentLand = useAgentLand()
   const [descriptionOpen, setDescriptionOpen] = useState(false)
 
   const heading = <h1 className="sr-only">{t('agentWorkspace.title')}</h1>
@@ -121,7 +123,7 @@ export function AgentWorkspacePage() {
                     projectKey={shown.projectKey}
                     itemNumber={shown.itemNumber}
                     cover={
-                      panel.form === 'widened' && panel.tab ? (
+                      panel.form === 'widened' && panel.tab && itemKey ? (
                         <AgentSidePanel
                           key={itemKey}
                           item={shown}
@@ -137,6 +139,8 @@ export function AgentWorkspacePage() {
                           lastJob={panel.lastJob}
                           onJobPick={panel.setJobPick}
                           onJobShown={panel.setLastJob}
+                          land={agentLand.stateOf(itemKey)}
+                          onLand={(head) => agentLand.land(shown, itemKey, head)}
                           className="flex min-h-48 flex-1 flex-col"
                         />
                       ) : undefined
@@ -151,7 +155,7 @@ export function AgentWorkspacePage() {
             )}
           </div>
         )}
-        {chatColumn && shown && panel.form === 'beside' && panel.tab && (
+        {chatColumn && shown && itemKey && panel.form === 'beside' && panel.tab && (
           <AgentSidePanel
             key={itemKey}
             item={shown}
@@ -168,6 +172,8 @@ export function AgentWorkspacePage() {
             lastJob={panel.lastJob}
             onJobPick={panel.setJobPick}
             onJobShown={panel.setLastJob}
+            land={agentLand.stateOf(itemKey)}
+            onLand={(head) => agentLand.land(shown, itemKey, head)}
             className="flex min-w-0 flex-1 flex-col border-l pl-4 border-gray-200 dark:border-gray-700"
           />
         )}

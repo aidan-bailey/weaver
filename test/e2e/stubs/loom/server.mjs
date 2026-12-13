@@ -47,7 +47,16 @@
 // PUT /__stub/sessions/{id}/diff (no auth) with {base?, files?, refuse?} sets the session's worktree patch (base
 // defaults to STUB_BASE, files to none); DELETE clears it. The session then reports diff {added, removed}, summed
 // over the files (zeros with none), and GET /api/v1/sessions/{id}/diff answers {base, files}, or 409 with `refuse`
-// as its error. With nothing stored it answers {base: STUB_BASE, files: []}.
+// as its error. With nothing stored it answers {base: STUB_BASE, files: []}. A `head` in the hook's body (a string) is the
+// commit the patch was read at: the diff then answers {base, head, files}, and without one it carries no `head`, as a loom
+// that does not report it.
+// PUT /__stub/sessions/{id}/land (no auth) with {refuse?, base?, delay_ms?, notices?} sets how the session's land answers;
+// GET on the same path answers {calls: [{head}]}, every land the session received in order (`head` is null for a body
+// with none; a land refused for its body is not recorded). POST /api/v1/sessions/{id}/land is loom's land: a body with a
+// `head` while the diff has none is 400 (`invalid body: unknown field "head"`, as a loom that predates it answers); then
+// the call is recorded, `delay_ms` passes, and a stored `refuse` is 409 with it as the error, a `head` unlike the diff's
+// is 409 `land <title>: the branch moved since it was reviewed`, else 200 {base (default "main"), head (the diff's, else
+// STUB_HEAD), already (true from the second success on), notices (stored, else null)}.
 import crypto from 'node:crypto'
 import http from 'node:http'
 
@@ -71,6 +80,8 @@ const QUESTION = {
 
 // The base commit a session's patch is against when the hook names none (also STUB_BASE in test/e2e/lib/loom.ts).
 const STUB_BASE = '0123456789abcdef0123456789abcdef01234567'
+// The head a land reports when the session's diff carries none (also STUB_HEAD in test/e2e/lib/loom.ts).
+const STUB_HEAD = 'fedcba9876543210fedcba9876543210fedcba98'
 
 const sessions = new Map()
 const killed = new Map() // sessions POST /kill deleted, kept for GET /__stub/sessions
@@ -205,6 +216,7 @@ async function stubDiff(req, res, id) {
   s.diff = {
     base: typeof body?.base === 'string' ? body.base : STUB_BASE,
     files: Array.isArray(body?.files) ? body.files : [],
+    head: typeof body?.head === 'string' ? body.head : '',
     refuse: typeof body?.refuse === 'string' ? body.refuse : '',
   }
   send(res, 200, {})
@@ -212,7 +224,42 @@ async function stubDiff(req, res, id) {
 
 function diffPage(res, s) {
   if (s.diff?.refuse) return send(res, 409, { error: s.diff.refuse })
-  send(res, 200, { base: s.diff?.base ?? STUB_BASE, files: s.diff?.files ?? [] })
+  const page = { base: s.diff?.base ?? STUB_BASE, files: s.diff?.files ?? [] }
+  if (s.diff?.head) page.head = s.diff.head
+  send(res, 200, page)
+}
+
+// stubLand is the stub's own hook: PUT sets how the session's land answers, GET lists the lands it received.
+async function stubLand(req, res, id) {
+  const s = sessions.get(id)
+  if (!s) return send(res, 404, { error: 'no such session' })
+  if (req.method === 'GET') return send(res, 200, { calls: s.landCalls ?? [] })
+  let body
+  try {
+    body = await readBody(req)
+  } catch {
+    return send(res, 400, { error: 'invalid JSON' })
+  }
+  s.land = {
+    refuse: typeof body?.refuse === 'string' ? body.refuse : '',
+    base: typeof body?.base === 'string' ? body.base : 'main',
+    delay_ms: Number.isFinite(body?.delay_ms) ? body.delay_ms : 0,
+    notices: Array.isArray(body?.notices) ? body.notices : null,
+  }
+  send(res, 200, {})
+}
+
+async function land(res, s, body) {
+  const head = typeof body?.head === 'string' ? body.head : null
+  if (head !== null && !s.diff?.head) return send(res, 400, { error: 'invalid body: unknown field "head"' })
+  ;(s.landCalls ??= []).push({ head })
+  const cfg = s.land ?? { refuse: '', base: 'main', delay_ms: 0, notices: null }
+  if (cfg.delay_ms > 0) await new Promise((resolve) => setTimeout(resolve, cfg.delay_ms))
+  if (cfg.refuse) return send(res, 409, { error: cfg.refuse })
+  if (head !== null && head !== s.diff.head) return send(res, 409, { error: `land ${s.title}: the branch moved since it was reviewed` })
+  const already = s.landed === true
+  s.landed = true
+  send(res, 200, { base: cfg.base, head: s.diff?.head || STUB_HEAD, already, notices: cfg.notices })
 }
 
 function mockupPage(res, s) {
@@ -425,6 +472,8 @@ const server = http.createServer(async (req, res) => {
   if (hook && (req.method === 'PUT' || req.method === 'DELETE')) return stubMockup(req, res, Number(hook[1]))
   const diffHook = path.match(/^\/__stub\/sessions\/(\d+)\/diff$/)
   if (diffHook && (req.method === 'PUT' || req.method === 'DELETE')) return stubDiff(req, res, Number(diffHook[1]))
+  const landHook = path.match(/^\/__stub\/sessions\/(\d+)\/land$/)
+  if (landHook && (req.method === 'PUT' || req.method === 'GET')) return stubLand(req, res, Number(landHook[1]))
   if (!path.startsWith('/api/v1/')) return send(res, 404, { error: 'not found' })
   if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: 'unknown integration token' })
 
@@ -449,6 +498,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && rest === '') return send(res, 200, view(s))
   if (req.method === 'GET' && rest === '/mockup/page') return mockupPage(res, s)
   if (req.method === 'GET' && rest === '/diff') return diffPage(res, s)
+  if (req.method === 'POST' && rest === '/land') return land(res, s, body)
   if (req.method === 'GET' && rest === '/turns') return turns(res, s, url.searchParams)
   if (req.method === 'POST' && rest === '/send') return reply(res, s, body)
   const a = rest.match(/^\/asks\/([^/]+)\/answer$/)

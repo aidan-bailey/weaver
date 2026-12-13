@@ -18,6 +18,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/rs/zerolog/log"
+
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 const (
@@ -136,6 +140,9 @@ type SessionState struct {
 	Since string
 	// LiveJobs counts the session's jobs that are held, queued or running.
 	LiveJobs int
+	// Usage is the session's usage block; nil when loom sent none or an
+	// unreadable one.
+	Usage *model.LoomSessionUsage
 }
 
 // ChatConversation is one conversation transcript of a session's chat index.
@@ -298,9 +305,15 @@ func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, Sessio
 		Jobs []struct {
 			State string `json:"state"`
 		} `json:"jobs"`
+		// Usage stays raw so a malformed block cannot fail the whole decode.
+		Usage json.RawMessage `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, SessionState{}, fmt.Errorf("decoding loom session: %w", err)
+	}
+	usage, err := decodeUsage(s.Usage)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Int64("loom_session", id).Msg("loom sent an unreadable usage block; ignoring it")
 	}
 	live := 0
 	for _, j := range s.Jobs {
@@ -309,7 +322,26 @@ func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, Sessio
 			live++
 		}
 	}
-	return json.RawMessage(data), SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, LiveJobs: live}, nil
+	return json.RawMessage(data), SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, LiveJobs: live, Usage: usage}, nil
+}
+
+// decodeUsage reads a session's usage block. An empty or null block is nil, nil;
+// an unreadable one is nil and the error. A null list reads as an empty one.
+func decodeUsage(raw json.RawMessage) (*model.LoomSessionUsage, error) {
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, nil
+	}
+	var u model.LoomSessionUsage
+	if err := json.Unmarshal(raw, &u); err != nil {
+		return nil, err
+	}
+	if u.Unpriced == nil {
+		u.Unpriced = []string{}
+	}
+	if u.ByModel == nil {
+		u.ByModel = []model.LoomModelUsage{}
+	}
+	return &u, nil
 }
 
 // Turns returns a page of the session's turns unchanged.

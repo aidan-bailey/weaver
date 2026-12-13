@@ -9,9 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // stub answers each "METHOD /path" with a status and body, and records the
@@ -355,6 +358,78 @@ func TestSession_CountsLiveJobs(t *testing.T) {
 	_, st, err = c.Session(context.Background(), 7)
 	if err != nil || st.LiveJobs != 0 {
 		t.Fatalf("null jobs: LiveJobs = %d, %v", st.LiveJobs, err)
+	}
+}
+
+func floatPtr(f float64) *float64 { return &f }
+
+func TestSession_DecodesUsage(t *testing.T) {
+	s, c := newStub(t)
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","usage":{"account":"default","usd":10.4,"usd_thinking":1.4,
+		"unpriced":["x-model"],"tokens":{"input":150000,"output":60000,"cache_read":9700000,"cache_write":450000,"thinking":40000},
+		"by_model":[{"model":"claude-opus-5-5","usd":9.6,"usd_thinking":1.35,"input":120000,"output":48000,"cache_read":9100000,"cache_write":410000,"thinking":38000},
+		{"model":"x-model","usd":null,"usd_thinking":null,"input":1,"output":2,"cache_read":3,"cache_write":4,"thinking":0}],
+		"plan":{"five_hour":31.2,"seven_day":null},"at":"2026-12-10T14:02:00Z"}}`)
+	_, st, err := c.Session(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Status != "Running" {
+		t.Fatalf("status %q", st.Status)
+	}
+	want := &model.LoomSessionUsage{
+		Account:     "default",
+		USD:         10.4,
+		USDThinking: 1.4,
+		Unpriced:    []string{"x-model"},
+		Tokens:      model.LoomTokens{Input: 150000, Output: 60000, CacheRead: 9700000, CacheWrite: 450000, Thinking: 40000},
+		ByModel: []model.LoomModelUsage{
+			{Model: "claude-opus-5-5", USD: floatPtr(9.6), USDThinking: floatPtr(1.35),
+				LoomTokens: model.LoomTokens{Input: 120000, Output: 48000, CacheRead: 9100000, CacheWrite: 410000, Thinking: 38000}},
+			{Model: "x-model", LoomTokens: model.LoomTokens{Input: 1, Output: 2, CacheRead: 3, CacheWrite: 4}},
+		},
+		Plan: &model.LoomPlanShare{FiveHour: floatPtr(31.2)},
+		At:   "2026-12-10T14:02:00Z",
+	}
+	if st.Usage == nil || !reflect.DeepEqual(st.Usage, want) {
+		t.Fatalf("usage %+v, want %+v", st.Usage, want)
+	}
+}
+
+func TestSession_NoUsage(t *testing.T) {
+	for _, body := range []string{`{"id":7,"status":"Running"}`, `{"id":7,"status":"Running","usage":null}`} {
+		s, c := newStub(t)
+		s.on("GET", "/api/v1/sessions/7", 200, body)
+		_, st, err := c.Session(context.Background(), 7)
+		if err != nil || st.Status != "Running" || st.Usage != nil {
+			t.Fatalf("%s: status %q, usage %+v, err %v", body, st.Status, st.Usage, err)
+		}
+	}
+}
+
+func TestSession_MalformedUsageKeepsState(t *testing.T) {
+	for _, usage := range []string{`{"usd":"x"}`, `"x"`} {
+		s, c := newStub(t)
+		s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","usage":`+usage+`}`)
+		_, st, err := c.Session(context.Background(), 7)
+		if err != nil || st.Status != "Running" || st.Usage != nil {
+			t.Fatalf("usage %s: status %q, usage %+v, err %v", usage, st.Status, st.Usage, err)
+		}
+	}
+}
+
+func TestSession_UsageNullSlicesAreEmpty(t *testing.T) {
+	s, c := newStub(t)
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","usage":{"account":"default","usd":1,"usd_thinking":0,"unpriced":null,"tokens":{},"by_model":null,"plan":null,"at":"t"}}`)
+	_, st, err := c.Session(context.Background(), 7)
+	if err != nil || st.Usage == nil {
+		t.Fatalf("usage %+v, err %v", st.Usage, err)
+	}
+	if st.Usage.Unpriced == nil || len(st.Usage.Unpriced) != 0 || st.Usage.ByModel == nil || len(st.Usage.ByModel) != 0 {
+		t.Fatalf("Unpriced %#v and ByModel %#v must be non-nil and empty", st.Usage.Unpriced, st.Usage.ByModel)
+	}
+	if st.Usage.Plan != nil {
+		t.Fatalf("Plan %+v, want nil", st.Usage.Plan)
 	}
 }
 

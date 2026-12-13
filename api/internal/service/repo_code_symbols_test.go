@@ -1,12 +1,16 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/serenaclient"
@@ -117,6 +121,31 @@ func TestRepoCodeSymbols_Visibility(t *testing.T) {
 				wantKeyed(t, err, model.ErrNotFound, "")
 				if f.symbols.calls != 0 || f.reader.calls != 0 {
 					t.Errorf("a caller without access reached the mirror (%d) or symbols (%d)", f.reader.calls, f.symbols.calls)
+				}
+			})
+			if !tt.wantErr {
+				continue
+			}
+			// The existence-leak rule: a caller who cannot see the repository is
+			// refused as not found before the service says anything about the
+			// switch or the wiring, so a stranger cannot tell the repository exists.
+			t.Run(method+"/"+tt.name+"/switch off and no symbols", func(t *testing.T) {
+				f := newRCSymbolsFixture()
+				f.members.err = tt.member
+				f.access.ok = tt.access
+				f.repos.err = tt.repoErr
+				if tt.repoErr != nil {
+					f.repos.repo = nil
+				} else {
+					f.repos.repo.CodeIntelligence = false
+				}
+				symbols := f.symbols
+				f.symbols = nil
+				f.build()
+				_, err := call(f, tt.info)
+				wantKeyed(t, err, model.ErrNotFound, "")
+				if symbols.calls != 0 || f.reader.calls != 0 {
+					t.Errorf("a caller without access reached the mirror (%d) or symbols (%d)", f.reader.calls, symbols.calls)
 				}
 			})
 		}
@@ -289,6 +318,33 @@ func TestRepoCodeSymbols_ErrorMapping(t *testing.T) {
 			t.Errorf("message %q lacks %q", err.Error(), want)
 		}
 	})
+}
+
+// A query that ends in ErrUnavailable answers the client with one keyed message
+// whatever went wrong, so the cause (a wrong token, a refused connection, a 502)
+// is logged where an operator can read it, and never reaches the client.
+func TestRepoCodeSymbols_UnavailableLogsTheCause(t *testing.T) {
+	var buf bytes.Buffer
+	ctx := zerolog.New(&buf).WithContext(context.Background())
+	for method, call := range rcSymbolCalls(ctx) {
+		t.Run(method, func(t *testing.T) {
+			buf.Reset()
+			f := newRCSymbolsFixture()
+			f.symbols.err = fmt.Errorf("%w: the supervisor answered 401", serenaclient.ErrUnavailable)
+			_, err := call(f, f.user)
+			wantKeyed(t, err, model.ErrUnavailable, "code_intelligence_unavailable")
+			if strings.Contains(err.Error(), "401") {
+				t.Errorf("the client's message %q carries the cause", err.Error())
+			}
+			var line map[string]any
+			if jerr := json.Unmarshal(buf.Bytes(), &line); jerr != nil {
+				t.Fatalf("log = %q, want one JSON line (%v)", buf.String(), jerr)
+			}
+			if line["level"] != "warn" || !strings.Contains(fmt.Sprint(line["error"]), "the supervisor answered 401") {
+				t.Errorf("log line = %v, want a warning carrying the cause", line)
+			}
+		})
+	}
 }
 
 func TestRepoCodeSymbols_At(t *testing.T) {

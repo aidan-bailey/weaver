@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/serenaclient"
@@ -267,7 +268,7 @@ func (s *RepoCodeService) Symbols(ctx context.Context, info *model.AuthInfo, rep
 	}
 	res, err := s.symbols.Overview(ctx, repoID, path)
 	if err != nil {
-		return nil, nil, mapSymbolsError(fmt.Errorf("reading symbol overview: %w", err), "")
+		return nil, nil, mapSymbolsError(ctx, fmt.Errorf("reading symbol overview: %w", err), "")
 	}
 	at.Commit = res.Commit
 	return at, &res, nil
@@ -283,7 +284,7 @@ func (s *RepoCodeService) FindSymbols(ctx context.Context, info *model.AuthInfo,
 	q.Path = path
 	res, err := s.symbols.Find(ctx, repoID, q)
 	if err != nil {
-		return nil, nil, mapSymbolsError(fmt.Errorf("finding symbols: %w", err), q.Name)
+		return nil, nil, mapSymbolsError(ctx, fmt.Errorf("finding symbols: %w", err), q.Name)
 	}
 	at.Commit = res.Commit
 	return at, &res, nil
@@ -298,7 +299,7 @@ func (s *RepoCodeService) SymbolReferences(ctx context.Context, info *model.Auth
 	}
 	res, err := s.symbols.References(ctx, repoID, name, path)
 	if err != nil {
-		return nil, nil, mapSymbolsError(fmt.Errorf("finding symbol references: %w", err), name)
+		return nil, nil, mapSymbolsError(ctx, fmt.Errorf("finding symbol references: %w", err), name)
 	}
 	at.Commit = res.Commit
 	return at, &res, nil
@@ -345,14 +346,18 @@ func (s *RepoCodeService) symbolsAt(ctx context.Context, info *model.AuthInfo, r
 }
 
 // mapSymbolsError turns a serenaclient error for a query about name ("" for
-// none) into a keyed error. An
-// unrecognised answer passes through for the handler to log as a 500.
-func mapSymbolsError(err error, name string) error {
+// none) into a keyed error. An unrecognised answer passes through for the
+// handler to log as a 500. ErrUnavailable covers a wrong token, a refused
+// connection and a supervisor failure alike, and the client's message must not
+// say which, so the cause is logged here and left out of the keyed error. The
+// token travels only as a request header, which no client error quotes.
+func mapSymbolsError(ctx context.Context, err error, name string) error {
 	var notReady *serenaclient.NotReadyError
 	var ambiguous *serenaclient.AmbiguousError
 	var query *serenaclient.QueryError
 	switch {
 	case errors.Is(err, serenaclient.ErrUnavailable):
+		log.Ctx(ctx).Warn().Err(err).Msg("code intelligence is unavailable")
 		return model.NewKeyedError(model.ErrUnavailable, "code_intelligence_unavailable", "code intelligence is not available", nil)
 	case errors.Is(err, serenaclient.ErrBusy):
 		return model.NewKeyedError(model.ErrUnavailable, "code_intelligence_busy", "code intelligence is busy, try again", nil)

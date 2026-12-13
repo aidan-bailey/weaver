@@ -201,6 +201,13 @@ export interface AssistantItemRef {
   number: number
 }
 
+/** What the judge made of an item chat's last turn; `at` is when it ended (UTC). */
+export interface AssistantTabAttention {
+  verdict: 'needs_you' | 'done' | 'stopped'
+  gist: string
+  at: string
+}
+
 /**
  * One open chat tab (GET /assistant/conversations; api/internal/service/assistant.go AssistantTabView),
  * or the temp chat POST /assistant/conversations/temp returns (kind 'temp', never listed).
@@ -212,4 +219,6 @@ export interface AssistantTab {
   turn_in_flight: boolean
   awaiting_approval: boolean
   last_active_at: string
+  /** The judged verdict of the last turn; null or absent for none, and always for General and temp chats. */
+  attention?: AssistantTabAttention | null
 }

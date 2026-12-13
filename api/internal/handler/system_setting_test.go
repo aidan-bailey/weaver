@@ -18,6 +18,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/crypto"
 	"github.com/aidan-bailey/weaver/internal/email"
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/modelprovider"
 	"github.com/aidan-bailey/weaver/internal/service"
 )
 
@@ -945,6 +946,38 @@ func TestSystemSettingSetHandler_AssistantContext7(t *testing.T) {
 				t.Fatalf("a refused value was stored: %s", stored.Value)
 			}
 		})
+	}
+}
+
+// feature_assistant_waiting sends chat text to the model provider, so the
+// generic admin PUT refuses it until a provider key is saved.
+func TestSystemSettingHandler_Set_AssistantWaitingWithoutProvider(t *testing.T) {
+	repo := newMockSystemSettingRepo()
+	svc := service.NewSystemSettingService(repo)
+	svc.SetModelProviderCheck(func(context.Context) error { return modelprovider.ErrNotConfigured })
+	enc := testEncryptor(t)
+	h := NewSystemSettingHandler(svc, enc, email.NewSender(enc, repo), testMaxUploadSize)
+
+	const key = "feature_assistant_waiting"
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/settings/"+key, bytes.NewBufferString(`{"value":true}`))
+	req = req.WithContext(withChiParam(sysAdminCtx(), "key", key))
+	w := httptest.NewRecorder()
+
+	h.Set(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Error struct {
+			ErrorKey string `json:"error_key"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Error.ErrorKey != "feature_assistant_waiting_needs_provider" {
+		t.Fatalf("error_key %q (%v): %s", resp.Error.ErrorKey, err, w.Body.String())
+	}
+	if _, ok := repo.settings[key]; ok {
+		t.Fatal("a refused value was stored")
 	}
 }
 

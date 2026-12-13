@@ -10,6 +10,7 @@ import {
   formatLogDuration,
   isoToLocalInput,
   localInputToIso,
+  logColumnLayout,
   logItemPath,
   logSummary,
   mergeServerLogParams,
@@ -298,5 +299,42 @@ describe('datetime-local conversion', () => {
     expect(localInputToIso('nonsense')).toBeUndefined()
     expect(isoToLocalInput(undefined)).toBe('')
     expect(isoToLocalInput('nonsense')).toBe('')
+  })
+})
+
+describe('logColumnLayout', () => {
+  const all = ['time', 'kind', 'actor', 'what', 'result', 'took']
+  const columns = (width: number | undefined, rem?: number) => logColumnLayout(width, rem).columns
+
+  it('shows every column when the table is wide enough, and before it is measured', () => {
+    expect(logColumnLayout(undefined)).toEqual({ columns: all, narrowTime: false })
+    expect(columns(948)).toEqual(all)
+    // 41rem fixed + 10rem for What = 51rem = 816px
+    expect(columns(816)).toEqual(all)
+  })
+
+  it('drops Kind first, then Took, then Actor', () => {
+    expect(columns(815)).toEqual(['time', 'actor', 'what', 'result', 'took'])
+    expect(columns(736)).toEqual(['time', 'actor', 'what', 'result', 'took'])
+    expect(columns(735)).toEqual(['time', 'actor', 'what', 'result'])
+    expect(columns(640)).toEqual(['time', 'actor', 'what', 'result'])
+    expect(columns(639)).toEqual(['time', 'what', 'result'])
+    expect(columns(448)).toEqual(['time', 'what', 'result'])
+  })
+
+  it('narrows Time only when Time, What and Result do not fit', () => {
+    expect(logColumnLayout(448).narrowTime).toBe(false)
+    expect(logColumnLayout(447)).toEqual({ columns: ['time', 'what', 'result'], narrowTime: true })
+    expect(logColumnLayout(352).narrowTime).toBe(true)
+  })
+
+  it('always keeps Time, What and Result', () => {
+    expect(columns(200)).toEqual(['time', 'what', 'result'])
+    expect(columns(0)).toEqual(['time', 'what', 'result'])
+  })
+
+  it('reads the rem from the given pixel size', () => {
+    expect(columns(51 * 17.6, 17.6)).toEqual(all)
+    expect(columns(51 * 17.6 - 1, 17.6)).not.toEqual(all)
   })
 })

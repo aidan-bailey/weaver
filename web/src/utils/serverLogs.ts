@@ -242,3 +242,43 @@ export function localInputToIso(value: string): string | undefined {
   const d = new Date(value)
   return Number.isNaN(d.getTime()) ? undefined : d.toISOString()
 }
+
+export type LogColumnKey = 'time' | 'kind' | 'actor' | 'what' | 'result' | 'took'
+
+/** The fixed widths, in rem, of the log table's columns; `ServerLogsView` sets the same widths as classes (w-52, w-20, w-48, w-20, w-24). */
+const LOG_COLUMN_REM = { time: 13, kind: 5, actor: 12, result: 5, took: 6 } as const
+
+/** Time's width in rem when the table is too narrow even for Time, What and Result at full width: the date and the clock wrap onto two lines (class w-28). */
+const LOG_NARROW_TIME_REM = 7
+
+/** The room the flexible What column keeps, in rem. */
+export const LOG_WHAT_MIN_REM = 10
+
+/** What a table that is short of room gives up first. Time, What and Result always stay. */
+const LOG_DROP_ORDER = ['kind', 'took', 'actor'] as const
+
+const LOG_COLUMN_ORDER: readonly LogColumnKey[] = ['time', 'kind', 'actor', 'what', 'result', 'took']
+
+/**
+ * The columns that fit a table `widthPx` wide, in display order, and whether Time must be the narrow one.
+ * `DataTable` is table-fixed, so every fixed width comes out of What: columns are dropped (Kind, then Took,
+ * then Actor) until What keeps its minimum, and then Time narrows. `remPx` is the page's rem in pixels (the
+ * font-size preference scales it). An unknown width (not measured yet) shows everything.
+ */
+export function logColumnLayout(widthPx: number | undefined, remPx = 16): { columns: LogColumnKey[]; narrowTime: boolean } {
+  if (widthPx === undefined) return { columns: [...LOG_COLUMN_ORDER], narrowTime: false }
+  const dropped = new Set<LogColumnKey>()
+  let narrowTime = false
+  const room = () => {
+    const fixed = (Object.keys(LOG_COLUMN_REM) as (keyof typeof LOG_COLUMN_REM)[])
+      .filter((key) => !dropped.has(key))
+      .reduce((sum, key) => sum + (key === 'time' && narrowTime ? LOG_NARROW_TIME_REM : LOG_COLUMN_REM[key]), 0)
+    return widthPx / remPx - fixed
+  }
+  for (const key of LOG_DROP_ORDER) {
+    if (room() >= LOG_WHAT_MIN_REM) break
+    dropped.add(key)
+  }
+  if (room() < LOG_WHAT_MIN_REM) narrowTime = true
+  return { columns: LOG_COLUMN_ORDER.filter((key) => !dropped.has(key)), narrowTime }
+}

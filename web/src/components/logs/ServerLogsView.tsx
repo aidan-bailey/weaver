@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import type { ServerLogEntry, ServerLogFilter, ServerLogScope } from '@/api/serverLogs'
@@ -9,12 +9,13 @@ import { Toggle } from '@/components/ui/Toggle'
 import { ServerLogDetailPanel } from '@/components/logs/ServerLogDetailPanel'
 import { ServerLogFilters } from '@/components/logs/ServerLogFilters'
 import { useDebounce } from '@/hooks/useDebounce'
-import { LG_MEDIA_QUERY, XL_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
-import { useServerLogList } from '@/hooks/useServerLogs'
+import { XL_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
+import { useServerLog, useServerLogList } from '@/hooks/useServerLogs'
 import { getLocalizedError } from '@/utils/apiError'
 import { localTimeFormatter } from '@/utils/localTime'
 import {
   formatLogDuration,
+  logColumnLayout,
   logItemPath,
   logSummary,
   mergeServerLogParams,
@@ -38,8 +39,26 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
   const filter = useMemo(() => serverLogFilterFromParams(params), [params])
   const entryId = params.get(ENTRY_PARAM) ?? undefined
   const [live, setLive] = useState(false)
-  const isLg = useMediaQuery(LG_MEDIA_QUERY)
-  const isXl = useMediaQuery(XL_MEDIA_QUERY)
+  // The entry's panel stands beside the table from xl up and under it below.
+  const panelBeside = useMediaQuery(XL_MEDIA_QUERY)
+  const tableBoxRef = useRef<HTMLDivElement>(null)
+  const panelBoxRef = useRef<HTMLDivElement>(null)
+  // The room the table has, which the columns follow: it depends on the sidebar, the page around the view and the panel.
+  const [tableWidth, setTableWidth] = useState<number | undefined>()
+  // The widths are in rem, which the font-size preference scales: read the page's rem with the width.
+  const [remPx, setRemPx] = useState(16)
+  useLayoutEffect(() => {
+    const box = tableBoxRef.current
+    if (!box) return
+    const measure = (width: number) => {
+      setTableWidth(width)
+      setRemPx(parseFloat(getComputedStyle(document.documentElement).fontSize) || 16)
+    }
+    measure(box.getBoundingClientRect().width)
+    const observer = new ResizeObserver(([entry]) => measure(entry.contentRect.width))
+    observer.observe(box)
+    return () => observer.disconnect()
+  }, [])
 
   // A filter write replaces the owned params, the open entry among them, and keeps the rest (a page's `tab`).
   const updateFilter = useCallback(
@@ -79,6 +98,8 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
   }
 
   function closeEntry() {
+    // Under the table, the panel's removal would leave the page where the panel was, below the list: bring the row back.
+    const row = panelBeside ? null : tableBoxRef.current?.querySelector('tr[data-active="true"]')
     setParams(
       (prev) => {
         const next = new URLSearchParams(prev)
@@ -87,6 +108,7 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
       },
       { replace: true },
     )
+    if (row) requestAnimationFrame(() => row.scrollIntoView({ block: 'nearest' }))
   }
 
   const list = useServerLogList(scope, filter, { live })
@@ -94,12 +116,14 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
   const activeRowIndex = entryId ? entries.findIndex((e) => e.id === entryId) : -1
 
   const formatTime = localTimeFormatter(i18n.language)
-  // `DataTable` is table-fixed, so each width below comes out of the one flexible column, What. The cells keep
-  // 0.75rem of padding a side (`TIGHT`) instead of 1.5rem, which would leave the narrow columns no room, and the
-  // widths sum to 41rem: with the sidebar open at 1280px What keeps about 18rem. The open entry's panel stands
-  // beside the table from lg up and takes 24rem of its room, so then the table keeps only Time, What and Result
-  // (13rem + 5rem) and the panel holds the rest. Kind shows from xl up.
-  const compact = !!entryId && isLg
+  // `DataTable` is table-fixed, so every fixed width comes out of the one flexible column, What. The cells keep
+  // 0.75rem of padding a side (`TIGHT`) instead of 1.5rem, which leaves the narrow columns room. The fixed widths
+  // are Time 13rem, Kind 5rem, Actor 12rem, Result 5rem and Took 6rem (41rem with all five). The table shows
+  // only the columns that leave What 10rem at the width it has (`logColumnLayout`: Kind goes first, then Took,
+  // then Actor), and below that Time narrows to 7rem and wraps onto two lines. The open entry's panel stands
+  // beside the table from xl up and takes 24rem of its room (so the table shows Time, What and Result, plus
+  // Actor where the page around it leaves room), and under the table below that. At 1280px with the sidebar
+  // open What is about 12.9rem with the panel closed and the page at full width (948px at a 17.6px rem).
 
   function actorText(entry: ServerLogEntry): string {
     const byKey = entry.actor_type === 'agent_session' || entry.actor_type === 'assistant'
@@ -111,11 +135,12 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
     return entry.kind === 'api' && entry.status ? String(entry.status) : t(`logs.outcome.${entry.outcome}`)
   }
 
+  const layout = logColumnLayout(tableWidth, remPx)
   const columns: Column<ServerLogEntry>[] = [
     {
       key: 'time',
       header: t('logs.column.time'),
-      className: `w-52 ${TIGHT}`,
+      className: `${layout.narrowTime ? 'w-28' : 'w-52'} ${TIGHT}`,
       render: (e) => <span className="block whitespace-normal">{formatTime(e.time)}</span>,
     },
     {
@@ -163,10 +188,28 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
     },
     { key: 'took', header: t('logs.column.took'), className: `w-24 ${TIGHT}`, render: (e) => formatLogDuration(e.duration_ms) },
   ]
-  const shownColumns = columns.filter((c) => {
-    if (compact) return c.key === 'time' || c.key === 'what' || c.key === 'result'
-    return c.key !== 'kind' || isXl
-  })
+  const shownColumns = columns.filter((c) => (layout.columns as string[]).includes(c.key))
+
+  // Under the table the panel opens out of sight, so bring it into view once per entry, when the list and the entry
+  // have loaded (an address with `entry` opens it before the rows exist, and they push it down; a panel that is
+  // still loading is short, and would leave most of itself below the window). The rows change height as the
+  // columns settle, so a layout change in the first 2 s scrolls to the panel again.
+  // The panel reads the same entry query, so this adds no request; it tells when the panel has its full height.
+  const entryPending = useServerLog(scope, entryId).isPending && !!entryId
+  const scrolled = useRef<{ id: string; at: number } | undefined>(undefined)
+  useEffect(() => {
+    if (!entryId) {
+      scrolled.current = undefined
+      return
+    }
+    if (panelBeside || list.isPending || entryPending) return
+    const now = Date.now()
+    if (scrolled.current?.id === entryId && now - scrolled.current.at > 2000) return
+    if (scrolled.current?.id !== entryId) scrolled.current = { id: entryId, at: now }
+    // A frame later, so it comes after the table's own scroll to the open row (which would otherwise win).
+    const frame = requestAnimationFrame(() => panelBoxRef.current?.firstElementChild?.scrollIntoView({ block: 'start' }))
+    return () => cancelAnimationFrame(frame)
+  }, [entryId, panelBeside, list.isPending, entryPending, tableWidth, layout.narrowTime, layout.columns.length])
 
   function renderBody() {
     if (list.isPending) {
@@ -230,9 +273,14 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
         search={search}
         onSearchChange={setSearch}
       />
-      <div className="flex flex-col gap-4 lg:flex-row">
-        <div className="min-w-0 flex-1">{renderBody()}</div>
-        {entryId && <ServerLogDetailPanel scope={scope} entryId={entryId} onClose={closeEntry} onFilter={updateFilter} />}
+      <div className="flex flex-col gap-4 xl:flex-row">
+        <div ref={tableBoxRef} className="min-w-0 flex-1">
+          {renderBody()}
+        </div>
+        {/* `contents` keeps the panel a direct child of the flex row (it sticks within the row), and gives a ref to scroll it into view. */}
+        <div ref={panelBoxRef} className="contents">
+          {entryId && <ServerLogDetailPanel scope={scope} entryId={entryId} onClose={closeEntry} onFilter={updateFilter} />}
+        </div>
       </div>
     </div>
   )

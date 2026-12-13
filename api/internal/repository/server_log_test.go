@@ -92,6 +92,41 @@ func TestBuildServerLogListQuery_BindsEveryValue(t *testing.T) {
 	}
 }
 
+// The time range is also an ID range, which the primary key serves: without
+// it a sparse list reads every row, since logged_at has no index.
+func TestBuildServerLogListQuery_TimeRangeBoundsTheIDs(t *testing.T) {
+	from := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	to := from.Add(time.Hour)
+	q, args := buildServerLogListQuery(model.ServerLogFilter{From: &from, To: &to})
+	for _, want := range []string{"logged_at >= $", "logged_at <= $", "id >= $", "id < $"} {
+		if !strings.Contains(q, want) {
+			t.Errorf("query lacks %q:\n%s", want, q)
+		}
+	}
+	var gotLow, gotHigh any
+	for _, a := range args {
+		if id, ok := a.(uuid.UUID); ok {
+			if gotLow == nil {
+				gotLow = id
+			} else {
+				gotHigh = id
+			}
+		}
+	}
+	if gotLow != model.ServerLogIDFloor(from.Add(-time.Second)) || gotHigh != model.ServerLogIDFloor(to.Add(time.Second)) {
+		t.Errorf("id bounds = %v, %v; want the floors of from-1s and to+1s", gotLow, gotHigh)
+	}
+
+	q, _ = buildServerLogListQuery(model.ServerLogFilter{From: &from})
+	if !strings.Contains(q, "id >= $") || strings.Contains(q, "id < $") {
+		t.Errorf("from alone should bound the IDs from below only:\n%s", q)
+	}
+	q, _ = buildServerLogListQuery(model.ServerLogFilter{To: &to})
+	if strings.Contains(q, "id >= $") || !strings.Contains(q, "id < $") {
+		t.Errorf("to alone should bound the IDs from above only:\n%s", q)
+	}
+}
+
 func TestBuildServerLogListQuery_NoNamespaceAndLikeEscaping(t *testing.T) {
 	q, _ := buildServerLogListQuery(model.ServerLogFilter{NoNamespace: true})
 	if !strings.Contains(q, "namespace_id IS NULL") || strings.Contains(q, "namespace_id = ") {

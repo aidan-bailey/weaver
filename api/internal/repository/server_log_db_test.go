@@ -28,7 +28,6 @@ func logEntries(n int, end time.Time) []model.ServerLogEntry {
 	out := make([]model.ServerLogEntry, n)
 	for i := range out {
 		out[i] = model.ServerLogEntry{
-			ID:        uuid.Must(uuid.NewV7()),
 			Time:      end.Add(-time.Duration(n-1-i) * time.Minute),
 			Kind:      model.ServerLogKindAPI,
 			Source:    model.ServerLogSourceAPI,
@@ -36,6 +35,9 @@ func logEntries(n int, end time.Time) []model.ServerLogEntry {
 			Outcome:   model.ServerLogOutcomeOK,
 			ActorType: model.ServerLogActorAnonymous,
 		}
+		// An ID is stamped with its entry's time, as Pipeline.Record mints it:
+		// a list's time range narrows by ID.
+		out[i].ID = model.NewServerLogID(out[i].Time)
 	}
 	return out
 }
@@ -535,6 +537,50 @@ func TestDB_ServerLog_ListFilters(t *testing.T) {
 				t.Errorf("got %d entries %v, want entries %v", len(page.Entries), indexesOf(e, page.Entries), c.want)
 			}
 		})
+	}
+}
+
+// A time range that holds nothing returns nothing, whatever the table holds on
+// either side of it; an entry whose ID is a moment older than its Time (the
+// pipeline reads the two apart) is still found.
+func TestDB_ServerLog_ListTimeRange(t *testing.T) {
+	db := dbtest.Migrated(t)
+	r := NewServerLogRepository(db)
+	e := logEntries(6, time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)) // a minute apart, e[5] at 12:00
+	// e[2]'s ID was minted 800 ms before its Time.
+	e[2].ID = model.NewServerLogID(e[2].Time.Add(-800 * time.Millisecond))
+	writeNewestFirst(t, r, e)
+
+	list := func(from, to *time.Time) []int {
+		t.Helper()
+		page, err := r.List(context.Background(), model.ServerLogFilter{From: from, To: to, Limit: 100})
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		return indexesOf(e, page.Entries)
+	}
+	between := func(a, b time.Time) []int { return list(&a, &b) }
+
+	if got := between(e[2].Time.Add(10*time.Second), e[3].Time.Add(-10*time.Second)); len(got) != 0 {
+		t.Errorf("a range between two entries returned %v, want none", got)
+	}
+	if got := between(e[5].Time.Add(time.Hour), e[5].Time.Add(2*time.Hour)); len(got) != 0 {
+		t.Errorf("a range after every entry returned %v, want none", got)
+	}
+	if got := between(e[0].Time.Add(-2*time.Hour), e[0].Time.Add(-time.Hour)); len(got) != 0 {
+		t.Errorf("a range before every entry returned %v, want none", got)
+	}
+	if got := between(e[3].Time, e[1].Time); len(got) != 0 {
+		t.Errorf("a range that ends before it starts returned %v, want none", got)
+	}
+	if got := between(e[2].Time, e[2].Time); len(got) != 1 || got[0] != 2 {
+		t.Errorf("a range of exactly e[2]'s time (its ID is older) returned %v, want [2]", got)
+	}
+	if got := list(&e[1].Time, nil); len(got) != 5 {
+		t.Errorf("from alone returned %v, want entries 5 down to 1", got)
+	}
+	if got := list(nil, &e[4].Time); len(got) != 5 {
+		t.Errorf("to alone returned %v, want entries 4 down to 0", got)
 	}
 }
 

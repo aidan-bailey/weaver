@@ -81,6 +81,54 @@ type ServerLogEntry struct {
 	SizeBytes      int            `json:"size_bytes,omitempty"`
 }
 
+// maxServerLogIDMillis is the largest timestamp a UUIDv7 holds: 48 bits of
+// milliseconds.
+const maxServerLogIDMillis = 1<<48 - 1
+
+// serverLogIDMillis is t as the millisecond count of a UUIDv7, held to the
+// 48 bits it has room for (a time before 1970 reads as 0).
+func serverLogIDMillis(t time.Time) uint64 {
+	ms := t.UnixMilli()
+	if ms < 0 {
+		return 0
+	}
+	return min(uint64(ms), maxServerLogIDMillis)
+}
+
+func stampServerLogID(id uuid.UUID, t time.Time) uuid.UUID {
+	ms := serverLogIDMillis(t)
+	for i := 0; i < 6; i++ {
+		id[i] = byte(ms >> (8 * (5 - i)))
+	}
+	return id
+}
+
+// NewServerLogID returns a UUIDv7 whose timestamp is t, so IDs sort by the
+// time of the entry they name. Pipeline.Record mints an entry's ID from the
+// entry's own Time with it, and the list's time filter narrows by ID bound
+// (ServerLogIDFloor) on the strength of that.
+func NewServerLogID(t time.Time) uuid.UUID {
+	return stampServerLogID(uuid.Must(uuid.NewV7()), t)
+}
+
+// ServerLogIDFloor returns the smallest UUIDv7 stamped t: every ID NewServerLogID
+// makes for a time at or after t is greater than or equal to it.
+func ServerLogIDFloor(t time.Time) uuid.UUID {
+	var id uuid.UUID
+	id[6] = 0x70 // version 7
+	id[8] = 0x80 // RFC 4122 variant
+	return stampServerLogID(id, t)
+}
+
+// ServerLogIDTime is the time a UUIDv7 is stamped with, to the millisecond.
+func ServerLogIDTime(id uuid.UUID) time.Time {
+	var ms int64
+	for i := 0; i < 6; i++ {
+		ms = ms<<8 | int64(id[i])
+	}
+	return time.UnixMilli(ms).UTC()
+}
+
 // Normalize makes the entry safe to store: UTC time, valid UTF-8 with no NUL
 // bytes, every string capped, oversized metadata replaced.
 func (e *ServerLogEntry) Normalize() {

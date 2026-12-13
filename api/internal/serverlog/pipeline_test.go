@@ -123,17 +123,18 @@ func TestPipeline_RecordNeverBlocks(t *testing.T) {
 }
 
 func TestPipeline_FillsIDTimeSourceAndRequestID(t *testing.T) {
+	const reqID = "0197d1b2-3c4d-7e5f-8a6b-7c8d9e0f1a2b"
 	sink := &fakeSink{}
 	zone := time.FixedZone("plus5", 5*3600)
 	now := time.Date(2026, 12, 13, 10, 0, 0, 0, zone)
 	p := NewPipeline(Options{Source: model.ServerLogSourceAPI, Sink: sink,
-		RequestID: func(context.Context) string { return "req-1" },
+		RequestID: func(context.Context) string { return reqID },
 		Now:       func() time.Time { return now }})
 	wait := startPipeline(p)
 
 	presetID := uuid.Must(uuid.NewV7())
 	p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "empty"})
-	p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "preset", ID: presetID, RequestID: "mine"})
+	p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "preset", ID: presetID, RequestID: reqID})
 	shutdown(t, p)
 	wait()
 
@@ -154,14 +155,95 @@ func TestPipeline_FillsIDTimeSourceAndRequestID(t *testing.T) {
 	if filled.Source != "api" {
 		t.Errorf("Source = %q, want api", filled.Source)
 	}
-	if filled.RequestID != "req-1" {
-		t.Errorf("RequestID = %q, want req-1", filled.RequestID)
+	if filled.RequestID != reqID {
+		t.Errorf("RequestID = %q, want %s", filled.RequestID, reqID)
 	}
 	if preset.ID != presetID {
 		t.Errorf("preset ID = %v, want it kept as %v", preset.ID, presetID)
 	}
-	if preset.RequestID != "mine" {
-		t.Errorf("preset RequestID = %q, want it kept as mine", preset.RequestID)
+	if preset.RequestID != reqID {
+		t.Errorf("preset RequestID = %q, want it kept as %s", preset.RequestID, reqID)
+	}
+}
+
+// Whatever a capture site or a client put in the request ID, an entry leaves
+// Record with a UUID in canonical form, or with none.
+func TestPipeline_RequestIDIsAUUIDOrEmpty(t *testing.T) {
+	const canonical = "0197d1b2-3c4d-7e5f-8a6b-7c8d9e0f1a2b"
+	for _, tc := range []struct{ name, in, want string }{
+		{"canonical", canonical, canonical},
+		{"upper case", strings.ToUpper(canonical), canonical},
+		{"braces", "{" + canonical + "}", canonical},
+		{"urn", "urn:uuid:" + canonical, canonical},
+		{"no hyphens", strings.ReplaceAll(canonical, "-", ""), canonical},
+		{"not a uuid", "SECRETRID", ""},
+		{"a token", "Bearer abc.def.ghi", ""},
+		{"uuid and more", canonical + "-extra", ""},
+		{"padded", " " + canonical, ""},
+		{"empty", "", ""},
+	} {
+		for _, via := range []string{"capture site", "request id func"} {
+			t.Run(tc.name+"/"+via, func(t *testing.T) {
+				sink := &fakeSink{}
+				o := Options{Source: "api", Sink: sink}
+				e := model.ServerLogEntry{Kind: "api", Name: "x"}
+				if via == "capture site" {
+					e.RequestID = tc.in
+				} else {
+					o.RequestID = func(context.Context) string { return tc.in }
+				}
+				p := NewPipeline(o)
+				wait := startPipeline(p)
+				p.Record(context.Background(), e)
+				shutdown(t, p)
+				wait()
+				got := sink.snapshot()
+				if len(got) != 1 || len(got[0]) != 1 {
+					t.Fatalf("sink got %v", got)
+				}
+				if got[0][0].RequestID != tc.want {
+					t.Errorf("RequestID = %q, want %q", got[0][0].RequestID, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// The log's list narrows a time range by ID bound, which holds only while an
+// entry's ID and Time are one instant: Record mints the ID from the Time,
+// whether Record took the Time from the clock or the capture site set it.
+func TestPipeline_IDIsStampedWithTheEntryTime(t *testing.T) {
+	const margin = time.Second // the list's slack either side of a bound
+	sink := &fakeSink{}
+	p := NewPipeline(Options{Source: "api", Sink: sink})
+	wait := startPipeline(p)
+	preset := time.Date(2026, 1, 2, 3, 4, 5, 678_000_000, time.UTC)
+	before := time.Now()
+	p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "clock"})
+	p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "preset", Time: preset})
+	shutdown(t, p)
+	wait()
+
+	var got []model.ServerLogEntry
+	for _, b := range sink.snapshot() {
+		got = append(got, b...)
+	}
+	if len(got) != 2 {
+		t.Fatalf("sink got %d entries, want 2", len(got))
+	}
+	for _, e := range got {
+		if e.ID.Version() != 7 {
+			t.Errorf("%s: ID %s is not a v7 UUID", e.Name, e.ID)
+		}
+		if d := e.Time.Sub(model.ServerLogIDTime(e.ID)); d < 0 || d > margin {
+			t.Errorf("%s: Time %s is %v after its ID's timestamp %s, want within %v", e.Name, e.Time, d, model.ServerLogIDTime(e.ID), margin)
+		}
+	}
+	if got[0].Time.Before(before.Add(-margin)) {
+		t.Errorf("clock entry Time %s is not the wall clock (before %s)", got[0].Time, before)
+	}
+	if !got[1].Time.Equal(preset) {
+		t.Errorf("preset Time = %s, want it kept as %s", got[1].Time, preset)
 	}
 }
 

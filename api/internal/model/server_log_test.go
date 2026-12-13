@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -205,5 +206,64 @@ func TestParseServerLogRetention_Rejects(t *testing.T) {
 		if _, err := ParseServerLogRetention(json.RawMessage(raw)); !errors.Is(err, ErrValidation) {
 			t.Errorf("%s: err = %v, want ErrValidation", raw, err)
 		}
+	}
+}
+
+func TestNewServerLogID_IsAV7StampedWithTheTime(t *testing.T) {
+	at := time.Date(2026, 12, 13, 14, 5, 6, 789_000_000, time.FixedZone("x", 7200))
+	id := NewServerLogID(at)
+	if id.Version() != 7 || id.Variant() != uuid.RFC4122 {
+		t.Errorf("id %s: version %d variant %v, want a v7 RFC 4122 UUID", id, id.Version(), id.Variant())
+	}
+	if got := ServerLogIDTime(id); !got.Equal(at.Truncate(time.Millisecond)) {
+		t.Errorf("ServerLogIDTime = %s, want %s", got, at)
+	}
+	// Parses back the way Postgres hands it over.
+	if back, err := uuid.Parse(id.String()); err != nil || back != id {
+		t.Errorf("round trip: %v %v", back, err)
+	}
+}
+
+func TestServerLogIDFloor_OrdersAgainstIDsAtKnownTimes(t *testing.T) {
+	base := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	floor := ServerLogIDFloor(base)
+	if floor.Version() != 7 {
+		t.Errorf("floor %s is version %d", floor, floor.Version())
+	}
+	// An ID stamped at the floor's own millisecond, whatever its random bits,
+	// is not below it; one stamped a millisecond earlier is below it.
+	for i := 0; i < 200; i++ {
+		if id := NewServerLogID(base); bytes.Compare(id[:], floor[:]) < 0 {
+			t.Fatalf("id %s at the floor's time sorts below the floor %s", id, floor)
+		}
+		if id := NewServerLogID(base.Add(-time.Millisecond)); bytes.Compare(id[:], floor[:]) >= 0 {
+			t.Fatalf("id %s a millisecond before the floor's time sorts at or above %s", id, floor)
+		}
+	}
+	// The string form (what Postgres compares) orders the same way.
+	later := ServerLogIDFloor(base.Add(time.Second))
+	if !(floor.String() < later.String()) {
+		t.Errorf("floor at +1s %s does not sort after %s", later, floor)
+	}
+}
+
+func TestServerLogIDFloor_ExtremeTimesDoNotPanic(t *testing.T) {
+	for name, at := range map[string]time.Time{
+		"zero time":   {},
+		"far past":    time.Date(1600, 1, 1, 0, 0, 0, 0, time.UTC),
+		"epoch":       time.Unix(0, 0),
+		"far future":  time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC),
+		"year 300000": time.Date(300000, 1, 1, 0, 0, 0, 0, time.UTC),
+	} {
+		t.Run(name, func(t *testing.T) {
+			floor := ServerLogIDFloor(at)
+			if floor.Version() != 7 {
+				t.Errorf("floor %s is version %d", floor, floor.Version())
+			}
+			_ = NewServerLogID(at)
+		})
+	}
+	if got := ServerLogIDTime(ServerLogIDFloor(time.Time{})); !got.Equal(time.UnixMilli(0)) {
+		t.Errorf("a time before 1970 reads back as %s, want the epoch", got)
 	}
 }

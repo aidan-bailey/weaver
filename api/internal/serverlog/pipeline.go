@@ -96,12 +96,18 @@ func NewPipeline(o Options) *Pipeline {
 
 // Record never blocks. It sets ID, Time, Source and RequestID when empty,
 // normalises the entry and queues it; a full buffer drops it.
+//
+// The ID is a UUIDv7 stamped with the entry's Time, which is what lets the
+// list narrow a time range by ID bound; nothing outside Record sets either.
+// Whatever reaches RequestID, from a capture site or from Options.RequestID
+// (which returns a client's X-Request-ID as sent), leaves as a UUID in
+// canonical form or as nothing: a header is not the log's to keep.
 func (p *Pipeline) Record(ctx context.Context, e model.ServerLogEntry) {
-	if e.ID == uuid.Nil {
-		e.ID = uuid.Must(uuid.NewV7())
-	}
 	if e.Time.IsZero() {
 		e.Time = p.o.Now()
+	}
+	if e.ID == uuid.Nil {
+		e.ID = model.NewServerLogID(e.Time)
 	}
 	if e.Source == "" {
 		e.Source = p.o.Source
@@ -109,6 +115,7 @@ func (p *Pipeline) Record(ctx context.Context, e model.ServerLogEntry) {
 	if e.RequestID == "" && p.o.RequestID != nil {
 		e.RequestID = p.o.RequestID(ctx)
 	}
+	e.RequestID = canonicalRequestID(e.RequestID)
 	e.Normalize()
 
 	queued := false
@@ -125,6 +132,19 @@ func (p *Pipeline) Record(ctx context.Context, e model.ServerLogEntry) {
 	if !queued {
 		p.drop(DropBufferFull, 1)
 	}
+}
+
+// canonicalRequestID returns id as a UUID in its canonical spelling, or "" when
+// it is not one.
+func canonicalRequestID(id string) string {
+	if id == "" {
+		return ""
+	}
+	parsed, err := uuid.Parse(id)
+	if err != nil {
+		return ""
+	}
+	return parsed.String()
 }
 
 // Run batches and writes until Shutdown; start it with go. When ctx ends first

@@ -11,12 +11,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/serverlog"
 )
 
 // fakeRecorder keeps what Logging records, and the context each entry came with.
@@ -175,6 +177,75 @@ func TestLogging_NeverStoresSecrets(t *testing.T) {
 	}
 }
 
+// collectSink is a serverlog.LogSink that keeps each entry it is given.
+type collectSink struct {
+	mu      sync.Mutex
+	entries []model.ServerLogEntry
+}
+
+func (c *collectSink) Write(_ context.Context, entries []model.ServerLogEntry) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = append(c.entries, entries...)
+	return nil
+}
+
+// A client may send any X-Request-ID, and RequestID keeps it for the stderr
+// line and the response header. The entry goes through a real Pipeline, the
+// one that fills the entry's request ID the way the server's does, and must
+// hold none of it; a UUID is kept, so a request's entries stay together.
+func TestLogging_ClientRequestIDIsNotStoredUnlessAUUID(t *testing.T) {
+	for _, tc := range []struct{ header, want string }{
+		{"SECRETRID", ""},
+		{"Bearer SECRETRID", ""},
+		{"0197D1B2-3C4D-7E5F-8A6B-7C8D9E0F1A2B", "0197d1b2-3c4d-7e5f-8a6b-7c8d9e0f1a2b"},
+		{"", "generated"},
+	} {
+		t.Run(tc.header, func(t *testing.T) {
+			sink := &collectSink{}
+			p := serverlog.NewPipeline(serverlog.Options{Source: model.ServerLogSourceAPI, Sink: sink, RequestID: GetRequestID})
+			r := newActivityRouter(p)
+			r.Get("/known", ok200)
+
+			req := httptest.NewRequest(http.MethodGet, "/known", nil)
+			if tc.header != "" {
+				req.Header.Set("X-Request-ID", tc.header)
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			p.Shutdown(ctx)
+
+			sink.mu.Lock()
+			defer sink.mu.Unlock()
+			if len(sink.entries) != 1 {
+				t.Fatalf("sink got %d entries, want 1", len(sink.entries))
+			}
+			raw, err := json.Marshal(sink.entries[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(raw, []byte("SECRETRID")) {
+				t.Errorf("entry contains the client's request ID: %s", raw)
+			}
+			// The header and the stderr line are not the log's concern.
+			if tc.header != "" && w.Header().Get("X-Request-ID") != tc.header {
+				t.Errorf("response X-Request-ID = %q, want the client's %q", w.Header().Get("X-Request-ID"), tc.header)
+			}
+			got := sink.entries[0].RequestID
+			if tc.want == "generated" {
+				if got != w.Header().Get("X-Request-ID") || uuid.Validate(got) != nil {
+					t.Errorf("RequestID = %q, want the generated %q", got, w.Header().Get("X-Request-ID"))
+				}
+			} else if got != tc.want {
+				t.Errorf("RequestID = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestLogging_UnlistedParamIsRedacted(t *testing.T) {
 	rec := &fakeRecorder{}
 	r := newActivityRouter(rec)
@@ -280,6 +351,27 @@ func TestLogging_UnmatchedRoute(t *testing.T) {
 	}
 	if e.Outcome != model.ServerLogOutcomeError {
 		t.Errorf("Outcome = %q", e.Outcome)
+	}
+}
+
+// A method the route does not allow answers 405 with no route pattern, so it
+// is stored like an unmatched request: none of its path, name "unmatched".
+func TestLogging_MethodNotAllowedIsStoredAsUnmatched(t *testing.T) {
+	rec := &fakeRecorder{}
+	r := newActivityRouter(rec)
+	r.Get("/api/v1/{namespace}/things", ok200)
+
+	w := serve(r, http.MethodDelete, "/api/v1/acme/things")
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("status = %d, want 405 from the router", w.Code)
+	}
+
+	e := rec.only(t)
+	if e.Name != "unmatched" || e.Status != http.StatusMethodNotAllowed || e.NamespaceSlug != "" || e.Path != "/…" {
+		t.Errorf("entry = name %q status %d slug %q path %q", e.Name, e.Status, e.NamespaceSlug, e.Path)
+	}
+	if e.Method != "DELETE" || e.Outcome != model.ServerLogOutcomeError {
+		t.Errorf("method/outcome = %q/%q", e.Method, e.Outcome)
 	}
 }
 

@@ -1608,7 +1608,7 @@ Design: [server activity log](superpowers/specs/2026-12-13-server-activity-log-d
   (`api/internal/model/server_log.go`) per row, one typed column per field, `metadata jsonb` and
   `size_bytes`, the length of the entry's JSON. It has no foreign keys, so an entry outlives the user,
   key, namespace, item, session or conversation it names, and it stores their names beside their IDs.
-  `id` is a UUIDv7 minted at capture: the sort order, the page cursor and the dedupe key.
+  `id` is a UUIDv7 stamped with the entry's `time` (`model.NewServerLogID`, minted in `Pipeline.Record`): the sort order, the page cursor and the dedupe key. Because the two agree, the list turns `from` and `to` into bounds on `id` as well (a second of slack either side, `model.ServerLogIDFloor`), so a time-limited list is a range scan of the primary key, where `logged_at` has no index.
   `Normalize` caps every string (path 512, user agent 256, the rest 255) and metadata (4 KiB).
 - **The entry.** `kind` is `api`, `action` or `task`; `source` is the process that captured it
   (`api` or `worker`); `name` is the chi route pattern (or `unmatched`), a dotted action name such as
@@ -1634,7 +1634,10 @@ Design: [server activity log](superpowers/specs/2026-12-13-server-activity-log-d
   credentials, the value of a path parameter not named in `safePathParams`
   (`api/internal/middleware/activity.go`; a value such as an invite code shows as `…`), the whole path
   of a request no route matches (a mistyped URL can hold a token, so it is stored as `/…`), prompts and
-  tool input, and an error's message and its `reason_params`. `/healthz`, `/readyz`, `/metrics` and the
+  tool input, and an error's message and its `reason_params`. A client's `X-Request-ID` header is kept for the stderr line and the response header, but an entry's
+  `request_id` is stored only when it is a UUID (written in canonical form) and is empty otherwise
+  (`Pipeline.Record`, for every entry). A request whose method its route does not allow (405) has no route
+  pattern and is stored like an unmatched one: path `/…`, name `unmatched`. `/healthz`, `/readyz`, `/metrics` and the
   log's own read routes (`skipActivity`) are not recorded, so an open Logs page does not fill the log
   with itself; the server's own health probes (Ollama, Graphiti) are not API calls or actions and are
   not recorded.

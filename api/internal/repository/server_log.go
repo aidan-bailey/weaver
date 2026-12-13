@@ -143,6 +143,10 @@ const (
 // ESCAPE character is a backslash.
 var serverLogLikeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
+// serverLogIDMargin is the slack an ID bound leaves around a time bound for an
+// entry whose ID and Time were read a moment apart.
+const serverLogIDMargin = time.Second
+
 // serverLogPageLimit is the page size a filter's Limit asks for: the default
 // for none, at most the maximum.
 func serverLogPageLimit(limit int) int {
@@ -165,11 +169,20 @@ func buildServerLogListQuery(f model.ServerLogFilter) (string, []any) {
 		args = append(args, v)
 		return "$" + strconv.Itoa(len(args))
 	}
+	// logged_at has no index and the list reads the primary key backwards, so
+	// the time range is also given as an ID range: an entry's ID is stamped
+	// with its Time when Pipeline.Record mints both, a moment apart at most,
+	// and the margin covers that moment. The logged_at predicates make the
+	// range exact.
 	if f.From != nil {
-		where = append(where, "logged_at >= "+arg(f.From.UTC())+"::timestamptz")
+		where = append(where,
+			"id >= "+arg(model.ServerLogIDFloor(f.From.Add(-serverLogIDMargin)))+"::uuid",
+			"logged_at >= "+arg(f.From.UTC())+"::timestamptz")
 	}
 	if f.To != nil {
-		where = append(where, "logged_at <= "+arg(f.To.UTC())+"::timestamptz")
+		where = append(where,
+			"id < "+arg(model.ServerLogIDFloor(f.To.Add(serverLogIDMargin)))+"::uuid",
+			"logged_at <= "+arg(f.To.UTC())+"::timestamptz")
 	}
 	if len(f.Kinds) > 0 {
 		where = append(where, "kind = ANY("+arg(pq.Array(f.Kinds))+"::text[])")

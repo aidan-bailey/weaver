@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/aidan-bailey/weaver/internal/assistant"
 )
 
 // The prompts Weaver gives a model name MCP tools in plain text, and mcp/ is
@@ -194,5 +196,28 @@ func TestNamedTools_WholeWords(t *testing.T) {
 	}
 	if got := namedTools("`get_items`", names); !slices.Equal(got, []string{"get_items"}) {
 		t.Fatalf("namedTools in backticks = %v", got)
+	}
+}
+
+func TestPromptTools_BuiltinInstructionsNameTheirSetsTools(t *testing.T) {
+	ts := loadToolSets(t)
+	for _, b := range assistant.BuiltinAgents {
+		checkPromptTools(t, ts, b.ToolSet, []promptText{{name: b.Key + "'s default instructions", text: b.Instructions, named: true}})
+	}
+}
+
+// The frame, rendered for each set with every optional part on, names only
+// tools that set registers.
+func TestPromptTools_FrameNamesOnlyItsSetsTools(t *testing.T) {
+	ts := loadToolSets(t)
+	for _, set := range assistant.ToolSets {
+		d := assistantPromptData{UserName: "Ada Admin", UserEmail: "ada@example.test", BaseURL: "https://weaver.example", DocLookup: true,
+			Item: &assistantPromptItem{Ref: "acme/ADEVT-92", URL: "https://weaver.example/acme/projects/ADEVT/items/92"}}
+		d.setAgent(promptAgent{Name: "Agent", Set: set})
+		rendered, err := renderAssistantPrompt(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkPromptTools(t, ts, set.Name, []promptText{{name: "the frame for " + set.Name, text: rendered}})
 	}
 }

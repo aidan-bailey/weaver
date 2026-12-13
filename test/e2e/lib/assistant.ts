@@ -19,6 +19,8 @@ export interface StubTurn {
   auth: string;
   /** The assistant_context7 setting sent with the turn: whether a process it starts gets Context7's lookups. */
   context7: boolean;
+  /** The turn's tool set; '' means the assistant set. */
+  toolset: string;
   /** Whether this turn started a process (none was running for the conversation). */
   started: boolean;
   key_email: string;

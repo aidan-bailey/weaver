@@ -487,6 +487,8 @@ func main() {
 		log.Fatal().Err(err).Msg("invalid assistant configuration")
 	}
 	assistantRepo := repository.NewAssistantRepository(db)
+	assistantAgentRepo := repository.NewAssistantAgentRepository(db)
+	assistantAgents := service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: assistantAgentRepo})
 	assistantDeps := service.AssistantDeps{
 		Repo:          assistantRepo,
 		Settings:      systemSettingRepo,
@@ -498,6 +500,7 @@ func main() {
 		Namespaces:    namespaceRepo,
 		WorkItems:     workItemRepo,
 		Users:         userRepo,
+		Agents:        assistantAgents,
 		Judge:         service.NewAttentionJudge(systemSettingRepo, encryptor),
 		BaseURL:       cfg.BaseURL,
 	}
@@ -541,6 +544,8 @@ func main() {
 	})
 	assistantService := service.NewAssistantService(assistantDeps)
 	defer assistantService.Close()
+	assistantAgents.SetChats(assistantService)
+	assistantAgentHandler := handler.NewAssistantAgentHandler(assistantAgents)
 	// Unattended assistant runs (a transition's run_assistant_skill action):
 	// the queue and dispatcher exist only while the assistant is configured.
 	var assistantRuns *service.AssistantRunService
@@ -1165,6 +1170,7 @@ func main() {
 									r.Get("/diff", agentSessions.Diff)
 									r.Get("/jobs/{job}/log", agentSessions.JobLog)
 									r.Post("/land", agentSessions.Land)
+									r.Post("/push", agentSessions.Push)
 									r.Get("/launch-options", agentSessions.LaunchOptions)
 									r.Post("/send", agentSessions.Send)
 									r.Post("/asks/{ask}/answer", agentSessions.Answer)
@@ -1216,6 +1222,7 @@ func main() {
 			r.Route("/admin", func(r chi.Router) {
 				r.Use(middleware.RequireAdmin)
 				r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeGlobal))
+				r.Route("/"+handler.PathAssistantAgents, assistantAgentHandler.Routes)
 				r.Route("/"+handler.PathLabels, labels.ScopeRoutes(model.LabelScopeGlobal))
 				r.Get("/loom", agentSessions.AdminStatus)
 				r.Route("/item-checks", func(r chi.Router) {

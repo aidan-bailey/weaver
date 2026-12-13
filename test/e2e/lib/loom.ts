@@ -158,6 +158,9 @@ export async function setStubDiff(
 /** The head a stub land reports when the session's diff carries none. */
 export const STUB_HEAD = 'fedcba9876543210fedcba9876543210fedcba98';
 
+/** The head a stub diff that carries one moves to after a successful push (loom commits a dirty worktree before it pushes). */
+export const STUB_PUSHED_HEAD = '1111111111111111111111111111111111111111';
+
 /**
  * Sets how the stub session's land (loom's POST /sessions/{id}/land) answers: `refuse` makes loom refuse it (409) with
  * that reason, `base` names the branch it lands on (default main), `delay_ms` holds the answer, `notices` are loom's own.
@@ -175,6 +178,27 @@ export async function setStubLand(
 export async function stubLandCalls(request: APIRequestContext, id: number): Promise<{ head: string | null }[]> {
   const res = await request.get(`${LOOM_STUB_URL}/__stub/sessions/${id}/land`);
   if (!res.ok()) throw new Error(`Stub land calls failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).calls;
+}
+
+/**
+ * Sets how the stub session's push (loom's POST /sessions/{id}/push) answers: `status` makes loom answer that status
+ * (a 503 is loom's token timeout), else `refuse` makes it refuse (409) with that reason; `delay_ms` holds the answer,
+ * `notices` are loom's own.
+ */
+export async function setStubPush(
+  request: APIRequestContext,
+  id: number,
+  push: { refuse?: string; status?: number; delay_ms?: number; notices?: { text: string; error: boolean; at: string }[] },
+): Promise<void> {
+  const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/push`, { data: push });
+  if (!res.ok()) throw new Error(`Stub push set failed (${res.status()}): ${await res.text()}`);
+}
+
+/** How many pushes the stub session received. */
+export async function stubPushCalls(request: APIRequestContext, id: number): Promise<number> {
+  const res = await request.get(`${LOOM_STUB_URL}/__stub/sessions/${id}/push`);
+  if (!res.ok()) throw new Error(`Stub push calls failed (${res.status()}): ${await res.text()}`);
   return (await res.json()).calls;
 }
 

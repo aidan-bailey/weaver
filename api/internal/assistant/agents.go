@@ -1,0 +1,72 @@
+package assistant
+
+import (
+	_ "embed"
+	"slices"
+	"strings"
+)
+
+// The unattended rules: what a run with no user present may do (see
+// unattended.go). A new agent starts at off.
+const (
+	UnattendedOff      = "off"
+	UnattendedReadOnly = "read_only"
+	UnattendedStandard = "standard"
+)
+
+// UnattendedRules are the valid rule names.
+var UnattendedRules = []string{UnattendedOff, UnattendedReadOnly, UnattendedStandard}
+
+// ValidUnattendedRule reports whether name is one of UnattendedRules.
+func ValidUnattendedRule(name string) bool {
+	return slices.Contains(UnattendedRules, name)
+}
+
+// AgentKeyAssistant is the key of the built-in Assistant.
+const AgentKeyAssistant = "assistant"
+
+// MaxAgentInstructionsBytes caps an agent's instructions.
+const MaxAgentInstructionsBytes = 65536
+
+// AgentIcons are the icons an agent can have: lucide names, which the web
+// maps to its icons. "bot" is left out: it marks loom agent sessions.
+var AgentIcons = []string{
+	"sparkles", "pen-tool", "scale", "search", "book-open", "lightbulb",
+	"wrench", "clipboard-list", "message-circle", "compass", "shield-check", "graduation-cap",
+}
+
+// BuiltinAgent is an agent that ships with Weaver. Its key, tool set and
+// unattended rule come from code; the migration that ships it inserts its row
+// with the same name, description and icon; its instructions are stored only
+// when an admin edits them, and Instructions is what applies until then.
+type BuiltinAgent struct {
+	Key, Name, Description, Icon string
+	ToolSet, UnattendedRule      string
+	Instructions                 string
+}
+
+//go:embed assistant_instructions.txt
+var assistantInstructions string
+
+// BuiltinAgents are the agents that ship with Weaver.
+var BuiltinAgents = []BuiltinAgent{
+	{
+		Key:            AgentKeyAssistant,
+		Name:           "Assistant",
+		Description:    "The general assistant",
+		Icon:           "sparkles",
+		ToolSet:        ToolSetAssistant,
+		UnattendedRule: UnattendedStandard,
+		Instructions:   strings.TrimSpace(assistantInstructions),
+	},
+}
+
+// BuiltinAgentByKey returns the built-in agent with the key.
+func BuiltinAgentByKey(key string) (BuiltinAgent, bool) {
+	for _, b := range BuiltinAgents {
+		if b.Key == key {
+			return b, true
+		}
+	}
+	return BuiltinAgent{}, false
+}

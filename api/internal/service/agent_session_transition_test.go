@@ -1306,7 +1306,7 @@ func TestPromptQueued(t *testing.T) {
 			}
 			e.loom.resumeErr, e.loom.sendErr = tc.resumeErr, tc.sendErr
 
-			d, err := e.svc.PromptQueued(context.Background(), row, "the move's prompt")
+			d, err := e.svc.PromptQueued(context.Background(), row, "the move's prompt", uuid.New())
 
 			if k := asKey(err); k != tc.wantErrKey {
 				t.Fatalf("error key %q (%v), want %q", k, err, tc.wantErrKey)
@@ -1339,7 +1339,7 @@ func TestPromptQueued(t *testing.T) {
 func TestPromptQueued_SendsThePromptAsGiven(t *testing.T) {
 	e := newASEnv(t)
 	row := e.seed(t, "Ready")
-	d, err := e.svc.PromptQueued(context.Background(), row, "  the move's prompt\n")
+	d, err := e.svc.PromptQueued(context.Background(), row, "  the move's prompt\n", uuid.New())
 	if err != nil || d == nil {
 		t.Fatalf("%+v, %v", d, err)
 	}
@@ -1355,7 +1355,7 @@ func TestPromptQueued_UnclearSendIsNotRetryable(t *testing.T) {
 	e := newASEnv(t)
 	row := e.seed(t, "Ready")
 	e.loom.sendErr = loom.ErrUnreachable
-	d, err := e.svc.PromptQueued(context.Background(), row, "p")
+	d, err := e.svc.PromptQueued(context.Background(), row, "p", uuid.New())
 	if d != nil || asKey(err) != "loom_unreachable" || isPromptNotSent(err) {
 		t.Fatalf("%+v, %v: want loom_unreachable that is not a not-sent", d, err)
 	}
@@ -1386,7 +1386,7 @@ func TestPromptRow_ClassifiesNotSent(t *testing.T) {
 				e.loom.sessionErr[closeLoomID] = tc.sessionErr
 			}
 			e.loom.sendErr = tc.sendErr
-			_, err := e.svc.promptRow(context.Background(), row, "p")
+			_, err := e.svc.promptRow(context.Background(), e.starter(model.ProjectRoleMember), row, "p")
 			if err == nil {
 				t.Fatal("no error")
 			}
@@ -1408,11 +1408,15 @@ func TestAgentSession_TransitionPromptRecordsTheSendNotItsText(t *testing.T) {
 	}
 	en := act.only(t, "session.prompt")
 	wantSessionEntry(t, en, "session.prompt", model.ServerLogTriggerTransition, model.ServerLogOutcomeOK, "", e.item.ID, &row.ID)
-	wantSystemActor(t, en, row.StartedBy)
+	// The mover (user B) prompted a session user A started: the entry names B.
+	if en.ActorType != model.ServerLogActorUser || en.UserID == nil || *en.UserID == *row.StartedBy {
+		t.Fatalf("actor = %s %v, want the mover, not the starter %v", en.ActorType, en.UserID, *row.StartedBy)
+	}
 	assertEntryHasNoText(t, en, startPrompt)
 
 	e.loom.sendErr = &loom.RejectedError{Status: 400, Message: "SECRET loom text"}
-	if _, err, _ := e.apply(t, model.TransitionActionPromptSession, model.SessionPolicyReuse, startPrompt); asKey(err) != "loom_rejected" {
+	_, err, mover := e.apply(t, model.TransitionActionPromptSession, model.SessionPolicyReuse, startPrompt)
+	if asKey(err) != "loom_rejected" {
 		t.Fatalf("err = %v", err)
 	}
 	got := act.named("session.prompt")
@@ -1420,6 +1424,9 @@ func TestAgentSession_TransitionPromptRecordsTheSendNotItsText(t *testing.T) {
 		t.Fatalf("%d entries, want 2", len(got))
 	}
 	wantSessionEntry(t, got[1], "session.prompt", model.ServerLogTriggerTransition, model.ServerLogOutcomeError, "loom_rejected", e.item.ID, &row.ID)
+	if got[1].ActorType != model.ServerLogActorUser || got[1].UserID == nil || *got[1].UserID != mover.UserID {
+		t.Fatalf("actor = %s %v, want the mover %v", got[1].ActorType, got[1].UserID, mover.UserID)
+	}
 	assertEntryHasNoText(t, got[1], "SECRET loom text")
 }
 
@@ -1461,7 +1468,7 @@ func TestAgentSession_NotReadyQueuedPromptRecordsNothing(t *testing.T) {
 			e.setLoom(tc.status, wrapUpSince)
 			e.loom.sendErr, e.loom.resumeErr = tc.sendErr, tc.resume
 			act := e.logged()
-			d, err := e.svc.PromptQueued(context.Background(), row, "p")
+			d, err := e.svc.PromptQueued(context.Background(), row, "p", uuid.New())
 			if d != nil || err != nil {
 				t.Fatalf("%+v, %v, want (nil, nil)", d, err)
 			}
@@ -1476,16 +1483,17 @@ func TestAgentSession_QueuedPromptRecordsTheSend(t *testing.T) {
 	e := newASEnv(t)
 	row := e.seed(t, "Ready")
 	act := e.logged()
-	if d, err := e.svc.PromptQueued(context.Background(), row, "SECRET prompt"); err != nil || d == nil {
+	requester := uuid.New() // not the session's starter
+	if d, err := e.svc.PromptQueued(context.Background(), row, "SECRET prompt", requester); err != nil || d == nil {
 		t.Fatalf("%+v, %v", d, err)
 	}
 	en := act.only(t, "session.prompt")
 	wantSessionEntry(t, en, "session.prompt", model.ServerLogTriggerQueuedStart, model.ServerLogOutcomeOK, "", e.item.ID, &row.ID)
-	wantSystemActor(t, en, row.StartedBy)
+	wantSystemActor(t, en, &requester)
 	assertEntryHasNoText(t, en, "SECRET prompt")
 
 	e.loom.sendErr = loom.ErrNotSent
-	if _, err := e.svc.PromptQueued(context.Background(), row, "SECRET prompt"); asKey(err) != "loom_unreachable" {
+	if _, err := e.svc.PromptQueued(context.Background(), row, "SECRET prompt", requester); asKey(err) != "loom_unreachable" {
 		t.Fatalf("err = %v", err)
 	}
 	got := act.named("session.prompt")
@@ -1493,6 +1501,7 @@ func TestAgentSession_QueuedPromptRecordsTheSend(t *testing.T) {
 		t.Fatalf("%d entries, want 2", len(got))
 	}
 	wantSessionEntry(t, got[1], "session.prompt", model.ServerLogTriggerQueuedStart, model.ServerLogOutcomeError, "loom_unreachable", e.item.ID, &row.ID)
+	wantSystemActor(t, got[1], &requester)
 }
 
 func TestAgentSession_RecordsTransitionCloseRequest(t *testing.T) {

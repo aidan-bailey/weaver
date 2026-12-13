@@ -54,6 +54,7 @@ type qsStarter struct {
 
 	promptCalls []string
 	promptRows  []model.LoomSession // the session each PromptQueued call got
+	promptBy    []uuid.UUID         // the person each PromptQueued call was on behalf of
 	prompts     []qsPrompt          // PromptQueued's answers in turn, the last repeating; none: (nil, nil)
 
 	sessions *asFakeSessions
@@ -116,7 +117,8 @@ type qsPrompt struct {
 	err error
 }
 
-func (f *qsStarter) PromptQueued(_ context.Context, row *model.LoomSession, prompt string) (*SessionDispatch, error) {
+func (f *qsStarter) PromptQueued(_ context.Context, row *model.LoomSession, prompt string, by uuid.UUID) (*SessionDispatch, error) {
+	f.promptBy = append(f.promptBy, by)
 	f.log = append(f.log, "prompt")
 	f.promptCalls = append(f.promptCalls, prompt)
 	f.promptRows = append(f.promptRows, *row)
@@ -1862,6 +1864,9 @@ func TestQueuedStart_Ready(t *testing.T) {
 				}
 				if got := x.starter.promptCalls[0]; got != x.q.Prompt {
 					t.Errorf("prompt %q, want the stored one", got)
+				}
+				if got := x.starter.promptBy; len(got) != 1 || got[0] != x.mover.ID {
+					t.Errorf("prompted on behalf of %v, want the mover %v", got, x.mover.ID)
 				}
 			}
 		})

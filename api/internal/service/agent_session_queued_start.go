@@ -77,7 +77,7 @@ type QueuedStarter interface {
 	Start(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput) (*model.LoomSession, error)
 	ConfirmStart(ctx context.Context, row *model.LoomSession, create *ConfirmCreate) (adopted bool, err error)
 	DiscardUnconfirmed(ctx context.Context, row *model.LoomSession)
-	PromptQueued(ctx context.Context, row *model.LoomSession, prompt string) (*SessionDispatch, error)
+	PromptQueued(ctx context.Context, row *model.LoomSession, prompt string, by uuid.UUID) (*SessionDispatch, error)
 }
 
 // QueuedStartSessions reads an item's agent sessions (*repository.LoomSessionRepository).
@@ -366,7 +366,7 @@ func (s *QueuedStartService) promptReady(ctx context.Context, q *model.AgentQueu
 	if q.PostOutput {
 		sent += postOutputNote(fmt.Sprintf("%s-%d", projectKey, itemNumber))
 	}
-	d, err := s.d.Starter.PromptQueued(ctx, target, sent)
+	d, err := s.d.Starter.PromptQueued(ctx, target, sent, q.RequestedBy)
 	key, params := model.ErrorKey(err)
 	switch {
 	case err == nil && d != nil:

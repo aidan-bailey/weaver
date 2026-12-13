@@ -2806,7 +2806,9 @@ func TestAgentSession_StartTrigger(t *testing.T) {
 			_, err, _ := e.apply(t, model.TransitionActionStartSession, model.SessionPolicyNew, startPrompt)
 			return err
 		}},
-		{name: "a transition action that may queue its start", queue: true, want: model.ServerLogTriggerQueuedStart, start: func(e *asEnv) error {
+		// The move pre-allocates a queued start's ID for its own attempt: the
+		// attempt is still the move's, and no queued start row exists yet.
+		{name: "a transition action that may queue its start", queue: true, want: model.ServerLogTriggerTransition, start: func(e *asEnv) error {
 			_, err, _ := e.apply(t, model.TransitionActionStartSession, model.SessionPolicyNew, startPrompt)
 			return err
 		}},

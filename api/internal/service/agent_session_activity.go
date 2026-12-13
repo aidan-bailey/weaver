@@ -56,14 +56,25 @@ func (s *AgentSessionService) recordRow(ctx context.Context, name, trigger strin
 	s.record(ctx, withOutcome(sessionEntry(name, trigger, row, by), err))
 }
 
-// startTrigger is what a start was for: a person's request, a transition
-// action's, or a queued start's (any start carrying a queued start's ID).
+// startTrigger is what a start was for. A start the transition engine made on
+// the request that moved the item (fromTransition) is the transition's, even
+// when it pre-allocated a queued start's ID for the case it must be retried;
+// any other start carrying a queued start's ID is the worker's retry of it;
+// the rest are a person's request.
 func startTrigger(in StartAgentInput, fromTransition bool) string {
 	switch {
-	case in.QueuedStartID != nil:
-		return model.ServerLogTriggerQueuedStart
 	case fromTransition:
 		return model.ServerLogTriggerTransition
+	case in.QueuedStartID != nil:
+		return model.ServerLogTriggerQueuedStart
 	}
 	return model.ServerLogTriggerRequest
+}
+
+// userRef is a pointer to a copy of id, or nil for the nil UUID.
+func userRef(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return uuidRef(id)
 }

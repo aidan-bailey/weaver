@@ -653,6 +653,38 @@ test.describe('Graph selection card', () => {
     }
   });
 
+  test('Assign to me asks first when someone took the item after the graph loaded (ADEVT-922)', async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    const holder = await createLoggedInUser(request, getAdminToken(), `e2e-late-${randomUUID().slice(0, 8)}@test.local`, 'E2E Late Taker');
+    try {
+      await api.addMember(request, testUser.token, testProject.key, holder.id, 'member');
+      const item = await itemIn(request, testUser, testProject.key, 'Taken meanwhile', []);
+      const other = await itemIn(request, testUser, testProject.key, 'Beside it', []);
+      await relate(request, testUser, testProject.key, item, other);
+
+      await openGraph(page, testProject.key);
+      await selectNode(page, item.display_id);
+      const card = selectionCard(page);
+      const assign = card.getByRole('button', { name: 'Assign to me', exact: true });
+      await expect(assign).toBeVisible();
+      // Someone else takes it; the open graph still shows it unassigned.
+      await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { assignee_id: holder.id });
+
+      await assign.click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: 'Take over from E2E Late Taker?', exact: true })).toBeVisible();
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(dialog).toBeHidden();
+      expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).assignee_id).toBe(holder.id);
+    } finally {
+      await api.deactivateUser(request, getAdminToken(), holder.id).catch(() => {});
+    }
+  });
+
   test("the user's own item offers no Assign to me (ADEVT-922)", async ({ request, testUser, testProject, page }) => {
     const mine = await api.createWorkItem(request, testUser.token, testProject.key, {
       title: 'Already mine', type: 'task', assignee_id: testUser.id,

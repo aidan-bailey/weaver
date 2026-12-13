@@ -316,9 +316,8 @@ function LoadedCard({
   const canEdit = agentRoleCanManage(myRole, globalAdmin)
   // From the real membership alone: the API refuses a global admin who isn't a member as an assignee.
   const offer = assignToMeAction(node.assigneeId, user?.id, memberRole)
-  // Whom a take-over takes the item from, for its question.
-  const assigneeName =
-    node.assigneeId === null ? undefined : (members?.find((m) => m.user_id === node.assigneeId)?.display_name ?? t('common.unknown'))
+  // Names the item's holder in a take-over's question.
+  const nameOf = (id: string) => members?.find((m) => m.user_id === id)?.display_name ?? t('common.unknown')
 
   const statusLabel = (name: string) =>
     t(`workitems.statuses.${name}`, { defaultValue: statuses.find((s) => s.name === name)?.display_name ?? name })
@@ -362,7 +361,7 @@ function LoadedCard({
                 )}
               </>
             )}
-            <AssignToMeControl node={node} offer={offer} assign={assign} userId={user?.id} assigneeName={assigneeName} />
+            <AssignToMeControl node={node} offer={offer} assign={assign} userId={user?.id} nameOf={nameOf} />
             <AgentButton
               projectKey={node.projectKey}
               itemNumber={node.itemNumber}
@@ -389,23 +388,23 @@ function LoadedCard({
 }
 
 /**
- * Assign to me, or for a moment after it saved, "Assigned to you" in its place. On someone else's
- * item it asks first (the view's dialog). The button stays disabled while its save is pending,
- * which lasts until the graph has the new assignee.
+ * Assign to me, or for a moment after it saved, "Assigned to you" in its place. On an item someone
+ * else holds now (the hook reads it afresh) it asks first, in the view's dialog. The button stays
+ * disabled while its save is pending, which lasts until the graph has the new assignee.
  */
 function AssignToMeControl({
   node,
   offer,
   assign,
   userId,
-  assigneeName,
+  nameOf,
 }: {
   node: GraphNode
   offer: AssignToMe
   assign: GraphItemAssign
   userId: string | undefined
-  /** The current assignee's name, for a take-over's question. */
-  assigneeName: string | undefined
+  /** Names the item's holder in a take-over's question. */
+  nameOf: (assigneeId: string) => string
 }) {
   const { t } = useTranslation()
   if (assign.assigned.has(node.id)) {
@@ -422,9 +421,8 @@ function AssignToMeControl({
   }
   if (offer === 'none' || !userId) return null
   const pending = assign.pending.has(node.id)
-  const takeOverFrom = offer === 'takeOver' ? assigneeName : undefined
   return (
-    <Button size="sm" variant="secondary" disabled={pending} onClick={() => void assign.assign(node, userId, takeOverFrom)}>
+    <Button size="sm" variant="secondary" disabled={pending} onClick={() => void assign.assign(node, userId, nameOf)}>
       {pending && <Spinner size="sm" className="mr-1" />}
       {t('workitems.graph.card.assignToMe')}
     </Button>

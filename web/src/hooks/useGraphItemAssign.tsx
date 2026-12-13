@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { updateWorkItem } from '@/api/workitems'
+import { getWorkItem, updateWorkItem } from '@/api/workitems'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
@@ -19,11 +19,12 @@ export interface GraphItemAssign {
   error: GraphMoveError | undefined
   dismissError: () => void
   /**
-   * Assigns the node to `userId`; with `takeOverFrom` (the current assignee's name) it asks first,
-   * and a Cancel or a dismiss saves nothing. Resolves when it settles or is cancelled; never
-   * rejects. A node already asking or saving is ignored.
+   * Assigns the node to `userId`. It reads who holds the item now first, since the graph's rows can
+   * be stale: someone else's item asks before it is taken (`nameOf` names them), and a Cancel or a
+   * dismiss saves nothing. Resolves when it settles or is cancelled; never rejects. A node already
+   * asking or saving is ignored.
    */
-  assign: (node: GraphNode, userId: string, takeOverFrom?: string) => Promise<void>
+  assign: (node: GraphNode, userId: string, nameOf: (assigneeId: string) => string) => Promise<void>
   /** The take-over question; render once. */
   dialog: JSX.Element | null
 }
@@ -97,13 +98,17 @@ export function useGraphItemAssign(): GraphItemAssign {
     [activeNamespace?.slug],
   )
 
+  // Waited for, as a move's refetch is: the button stays pending until the graph holds the new
+  // assignee, so it never offers itself again in between.
+  const refresh = useCallback(
+    (node: GraphNode) => atMost(invalidateWorkItemQueries(qc, node.projectKey, node.itemNumber, nsOf(node)), REFETCH_HOLD_MS),
+    [qc, nsOf],
+  )
+
   const { mutateAsync } = useMutation({
     mutationFn: ({ node, userId }: AssignVars) =>
       updateWorkItem(node.projectKey, node.itemNumber, { assignee_id: userId }, nsOf(node)),
-    // Returned, as a move's is: the button stays pending until the graph holds the new assignee,
-    // so it never offers itself again in between.
-    onSuccess: (_data, { node }) =>
-      atMost(invalidateWorkItemQueries(qc, node.projectKey, node.itemNumber, nsOf(node)), REFETCH_HOLD_MS),
+    onSuccess: (_data, { node }) => refresh(node),
     onError: (_err, { node }) => {
       void invalidateWorkItemQueries(qc, node.projectKey, node.itemNumber, nsOf(node), { itemOnly: true })
     },
@@ -122,18 +127,27 @@ export function useGraphItemAssign(): GraphItemAssign {
   }, [])
 
   const assign = useCallback(
-    async (node: GraphNode, userId: string, takeOverFrom?: string): Promise<void> => {
+    async (node: GraphNode, userId: string, nameOf: (assigneeId: string) => string): Promise<void> => {
       if (savingIds.current.has(node.id)) return
       // Claimed through the question too, so a second click while it is open is ignored.
       savingIds.current.add(node.id)
-      if (takeOverFrom !== undefined && !(await ask({ displayId: node.displayId, name: takeOverFrom }))) {
-        savingIds.current.delete(node.id)
-        return
-      }
       setError(undefined)
-      setPending((prev) => new Set(prev).add(node.id))
+      const busy = (on: boolean) => setPending((prev) => (on ? new Set(prev).add(node.id) : without(prev, node.id)))
+      busy(true)
       try {
-        await mutateAsync({ node, userId })
+        // Who holds it now, not who held it when the graph loaded, decides whether to ask.
+        const holder = (await getWorkItem(node.projectKey, node.itemNumber, nsOf(node))).assignee_id ?? null
+        if (holder === userId) {
+          // Taken by the user elsewhere meanwhile: nothing to save; the graph catches up.
+          await refresh(node)
+        } else {
+          if (holder !== null) {
+            busy(false)
+            if (!(await ask({ displayId: node.displayId, name: nameOf(holder) }))) return
+            busy(true)
+          }
+          await mutateAsync({ node, userId })
+        }
         showAssigned(node.id)
       } catch (err) {
         setError({ displayId: node.displayId, cause: err })
@@ -142,7 +156,7 @@ export function useGraphItemAssign(): GraphItemAssign {
         setPending((prev) => without(prev, node.id))
       }
     },
-    [ask, mutateAsync, showAssigned],
+    [ask, mutateAsync, nsOf, refresh, showAssigned],
   )
 
   const dismissError = useCallback(() => setError(undefined), [])

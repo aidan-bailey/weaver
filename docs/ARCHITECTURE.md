@@ -162,8 +162,9 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
 
 An optional service runs [Serena](https://github.com/oraios/serena) language servers over checkouts
 of the mirrored repositories, so their memory is spent once per repository however many sessions
-ask (design: `docs/superpowers/specs/2026-12-11-code-intelligence-serena-design.md`). Nothing in
-the API queries it yet.
+ask (design: `docs/superpowers/specs/2026-12-11-code-intelligence-serena-design.md`). The API
+queries it for symbols (the routes below; design:
+`docs/superpowers/specs/2026-12-13-code-intelligence-api-design.md`).
 
 - **The switch.** `source_repositories.code_intelligence` (default false) is set by
   `PATCH /api/v1/namespaces/{slug}/repositories/{repoId}` with a boolean `code_intelligence`, and
@@ -176,6 +177,26 @@ the API queries it yet.
 - **Availability.** `config.LoadSerena` reads `SERENA_URL` and `SERENA_TOKEN`, both or neither.
   `GET /api/v1/settings/public` always carries `code_intelligence_available`, false when they are
   unset.
+- **The symbol routes.** `GET /api/v1/repositories/{repoId}/symbols?path=` (a file's overview),
+  `/symbols/find?name=&path=&body=&substring=` and `/symbols/references?name=&path=` are served by
+  `RepoCodeHandler` and answer from the repository's Serena instance at the mirror's head.
+  `RepoCodeService` checks, in order, visibility (a bare 404), that Serena is configured
+  (`code_intelligence_unavailable`), the repository's switch (`code_intelligence_off`), the mirror,
+  the path against the mirror's head (`path_not_found`, `path_not_a_file`), then makes the call.
+  `api/internal/serenaclient` makes it: one MCP session per call through the supervisor, within a
+  10 s deadline that covers the wait for the repository's single call slot, the session and the
+  tool call. A call still running at the deadline answers `code_intelligence_warming` and keeps
+  the slot until Serena answers, for at most 245 s (the hold), so a cold instance is not hit
+  twice. The answers are capped: the overview at 1,000 entries, find at 100 symbols and 256 KiB
+  of bodies, references at 200, and a response is read up to 4 MiB; `truncated` says that
+  something was left out. The error keys are `code_intelligence_unavailable`, `_busy` (503,
+  `Retry-After: 10`), `_warming` (503, 30), `_off`, `_not_ready` (409, 30, `params.state`),
+  `_unsupported`, and `path_not_a_file`, `symbol_not_found`, `symbol_ambiguous`
+  (`params.candidates`), `symbol_file_unsupported`, `symbol_answer_too_large`,
+  `symbol_query_failed` and `invalid_symbol_name`, each in all nine locale files. A Serena version
+  bump re-records the parser's fixtures (`docs/claude/checking-the-serena-service.md`). The MCP
+  server's `get_symbols`, `find_symbols` and `find_references` call these routes (see "MCP
+  server").
 - **The list.** At the start of every run (before the prune), `MirrorTask.writeList` writes
   `<MIRROR_DIR>/code-intelligence.json` with the wanted repositories whose switch is on
   (`ListCodeIntelligence`): `{"version": 1, "repositories": [{"id", "name"}]}`, sorted by id, `name`
@@ -615,6 +636,12 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   row (`loom_sessions.model`, `.effort`), since loom's session reports neither; workflow starts
   set none of the three, so they run on the workspace's settings. A start, by hand or by a
   transition, leaves the item's status as it is.
+- The prompt gains a "Finding code" section when the session's repository or a linked one has code
+  intelligence on (`agentSymbolRepos`, `api/internal/service/agent_session.go`). It names those
+  repositories and tells the agent to use the symbol tools before grep; for the session's own
+  repository it adds that the tools read the default branch, not the worktree. The section's
+  fallback is `grep` when the session's own repository is among those named, `search_code`
+  otherwise.
 - Memory sync: at each start the API alone (`LoomWeaverConnector`,
   `api/internal/service/loom_weaver.go`, started from `api/cmd/server/main.go` beside
   the HTTP server) mints the bot a read+write key with no expiry, named `loom memory sync`, and sends it
@@ -643,9 +670,9 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `agent_mockup_unavailable` and never ends the row, and the web draws the HTML only from a string, in a sandboxed
   frame under a content policy (`web/src/utils/agentMockup.ts`; `docs/claude/session-written-html.md`). The Agents
   workspace's third column is a side panel (`AgentSidePanel`, `web/src/components/agent/AgentSidePanel.tsx`) with
-  Changes, Mockup, Design and Plan tabs (Mockup, Design and Plan show only while the session has one), which widens
-  over the turn list and sits behind header buttons below the `xl` breakpoint; its rules live in
-  `web/src/utils/agentPanel.ts`.
+  Mockup, Design, Plan, Changes and Jobs tabs (Mockup, Design and Plan show only while the session has one; Design and
+  Plan are its flows' documents), which widens over the turn list and sits behind header buttons below the `xl`
+  breakpoint; its rules live in `web/src/utils/agentPanel.ts`.
 - `…/agent-session/diff` (`AgentSessionHandler.Diff`) relays loom's `GET /sessions/{id}/diff` (`{base, files}`)
   unchanged. As with the mockup, a loom 404 becomes `agent_diff_unavailable` and never ends the row; a body
   that isn't valid JSON (cut at the client's 8 MiB cap) becomes `agent_diff_unreadable`.
@@ -666,6 +693,11 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   (the connection dropped or timed out after the request left, any loom 5xx, above all the 503 loom answers once
   a land has run 30 s while it carries on, or a body that wasn't JSON) becomes `agent_land_unconfirmed`, and a
   repeat is safe because a landed branch answers `already`. Nothing is stored.
+- `…/agent-session/jobs/{job}/log` (`AgentSessionHandler.JobLog`) relays loom's
+  `GET /sessions/{id}/jobs/{job}/log` (`{text, start, end, cut, reset}`, from `after` or the tail) unchanged.
+  A loom 404 is `agent_job_log_unavailable` and never ends the row; a 409 (the job isn't the session's, or
+  left the queue) is `agent_job_log_gone`. A `job` that isn't a positive int64, or an `after` that isn't a
+  non-negative one, is a 400 and loom isn't called.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
   verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
   revokes the ended session's key. Every read of loom's session stores its usage block
@@ -674,7 +706,7 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `loom.close` (so a session closed through Weaver keeps the figure from the read that preceded
   its kill). A read with no block keeps the stored figures, and an ended row's figures never
   change (the write is `WHERE ended_at IS NULL`), so they are its final cost. Every relay but
-  the mockup, the diff, the document and the land ends the row at once on a 404.
+  the mockup, the diff, the document, the land and the job log ends the row at once on a 404.
 - `GET /{namespace}/projects/{projectKey}/agent-sessions` (`AgentSessionService.ListForProject`)
   returns each item's latest row, as `LatestForItem` picks it, for the List and Board status pill
   (`web/src/components/agent/AgentIndicator.tsx`). It reads only the rows `loom.sync` keeps
@@ -897,8 +929,10 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s for the session the dock's agent view or the workspace shows, and for the
   shown item's session on the assistant view while that item has an active agent (the pin reads it), 30 s
-  otherwise (the item header's badge, the dock's list, the Feed's list). The conversation components in
-  `web/src/components/agent/` are ported from loom's web app.
+  otherwise (the item header's badge, the dock's list, the Feed's list). The Jobs tab's log reads every
+  2 s while the shown job is live, reads again at once after a full 64 KiB page (jumping to the tail
+  after 8 full pages in a row), and once the job ends reads until a read brings nothing. The
+  conversation components in `web/src/components/agent/` are ported from loom's web app.
 
 #### Agent environment variables
 
@@ -1026,6 +1060,10 @@ a turn finds on the other value.
   not instructions. Claude Code records a conversation's prompt on its first request and resends
   that record on every resume until the conversation compacts, so an edited template reaches only
   new conversations (seen on Claude Code 2.1.337; `api/internal/assistant/runner/testdata/SPIKE.md`).
+- The prompt's "Finding things" list tells the model to prefer `get_symbols`, `find_symbols` and
+  `find_references` to `search_code` when it knows a name or a file, and to fall back to
+  `search_code` when code intelligence is off, not ready or still working, or the text is not a
+  symbol name.
 - The assistant's Weaver MCP server registers the `assistant` tool set (`WEAVER_TOOLSET`, see
   "MCP server"). Its read tools (`assistant.ReadOnlyTools`) run freely. Any other tool goes through
   `--permission-prompt-tool` to the approval MCP server (`assistant mcp-approve`), which asks the
@@ -1040,9 +1078,12 @@ a turn finds on the other value.
   `assistant_messages` and progress in `assistant_conversations`, and fans events to the
   browser's SSE stream through a hub. The worker's `assistant.sweep` (60 s) revokes the keys of
   processes the runner no longer has.
-- The API caps a user at 4 live chats (`assistantMaxChatsPerUser`); a Send that would start a
-  fifth process stops the user's least recently active idle chat first, and answers
-  `assistant_too_many_chats` when it can't stop enough idle chats. Closing a chat
+- The API caps a user's live chats at the `assistant_max_chats` system setting (1 to 16, default
+  4 when unset; the Features page's Assistant card sets it), which `makeRoom` reads on each Send
+  that needs a process. Such a Send at the cap stops the user's least recently active idle chats
+  first, and answers `assistant_too_many_chats` (naming the cap as `max`) when it can't stop enough
+  of them. A lowered cap stops no busy chat: chats over it go as they go idle and another needs a
+  process. Closing a chat
   (`POST /assistant/conversations/{conversationId}/close`) stops its process and revokes its key
   but keeps the transcript; sending to a closed chat reopens it, and General cannot be closed.
   The per-conversation routes are under `/assistant/conversations`; the General routes under
@@ -1052,7 +1093,7 @@ a turn finds on the other value.
   from the one-General-and-one-per-item unique index, which is therefore partial, so an
   `ON CONFLICT` on it must repeat `WHERE NOT temporary`. `POST /assistant/conversations/temp`
   creates one; it is never listed, sends no page context (so only global and personal
-  skills resolve), and counts toward `assistantMaxChatsPerUser`. Its messages, stream and
+  skills resolve), and counts toward `assistant_max_chats`. Its messages, stream and
   approvals use the per-conversation routes, and closing it stops the process, revokes the key and
   deletes the row and its transcript. The worker's `assistant.sweep` deletes a temp chat idle for
   over an hour with no live process, which a browser closed with the modal open leaves behind.
@@ -1112,9 +1153,12 @@ a turn finds on the other value.
   - `AssistantRunService` (`api/internal/service/assistant_run.go`) is the dispatcher, a goroutine the
     API starts at boot, in the API because the code that stores a chat's transcript runs there. A
     pass runs every 10 s and at once when an enqueue or a run's end wakes it. It first ends runs
-    past `ASSISTANT_RUN_TIMEOUT` (default 30m), then starts queued runs, oldest first, while fewer
-    than `ASSISTANT_RUN_CONCURRENCY` (default 2, across all users) are `running`; both are read by
-    `config.LoadAssistant`. A queued run has no age limit.
+    past `ASSISTANT_RUN_TIMEOUT` (default 30m, read by `config.LoadAssistant`), then starts queued
+    runs, oldest first, while fewer than the run limit (across all users) are `running`. The limit
+    is the `assistant_run_concurrency` system setting (1 to 16, on the Features page's Assistant
+    card), read on each pass; unset, it is `ASSISTANT_RUN_CONCURRENCY`, else 2. Saving the setting
+    wakes a pass. A lowered limit ends no run: no new one starts until the running ones are under
+    it. A queued run has no age limit.
   - The start checks decide each queued run. The mover gone, inactive or no longer an admin fails it
     (`transition_action_needs_admin`), as does the assistant switched off (`assistant_unavailable`) or
     a skill that no longer resolves (`assistant_skill_unknown`). An item that is deleted, or no
@@ -1175,6 +1219,19 @@ a turn finds on the other value.
   key, so the assistant sees only the repositories that user can see, the code at the mirror's
   last sync. A code search asks the API for context lines (`context=0..5`, which adds
   `context_before` and `context_after` to each match), so a match rarely needs a second read.
+- `get_symbols`, `find_symbols` and `find_references` (`mcp/tool_get_symbols.go`,
+  `mcp/tool_find_symbols.go`, `mcp/tool_find_references.go`; shared code in `mcp/symbols.go`) call the
+  symbol routes of "Code intelligence" (`/repositories/{repoId}/symbols`, `/symbols/find` and
+  `/symbols/references`) with the user's key. The API serves one call per repository at a time, so
+  a repository's targets (paths, names or symbols) are asked one after another, and
+  `find_symbols` asks its repositories in parallel. A call takes at most 20 targets
+  (`maxSymbolTargets`); for `find_symbols` a target is a name and a repository, so names times
+  repositories. A refusal about the target (no such path, symbol not found, ambiguous)
+  fails that target alone; any other refusal, such as code intelligence off, not ready or
+  warming, stops that repository and the result says so once, naming the targets left unanswered;
+  the advice to use `search_code` or retry goes only with the warming, busy and not-ready refusals.
+  `find_symbols` with `project` asks only the project's repositories whose code intelligence
+  switch is on. Each answer prints the commit it was read at.
 - `find_items` with `query` (`mcp/tool_find_items.go`) calls `/api/v1/search` (see "Semantic
   search") with the user's key. It returns the semantic hits, then the keyword hits they missed,
   or, when semantic search is off or failing, the keyword hits labelled as such. Only the

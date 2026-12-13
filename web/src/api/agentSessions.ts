@@ -1,6 +1,6 @@
 import { isAxiosError } from 'axios'
 import { api, nsPrefix } from './client'
-import type { AnswerBody, Landed, MdNode, Patch, Session, Turn, Turns, TurnsParams } from './loomTypes'
+import type { AnswerBody, JobLog, Landed, MdNode, Patch, Session, Turn, Turns, TurnsParams } from './loomTypes'
 import type { DocumentKind } from '@/utils/agentDocuments'
 import type { AgentEnvOption } from './agentEnvTypes'
 
@@ -406,6 +406,20 @@ export async function getStoredAgentDocument(
 /** The session's change against its base commit, as loom reads it. */
 export async function getAgentDiff(projectKey: string, itemNumber: number, namespace?: string): Promise<Patch> {
   const res = await api.get<DataResponse<Patch>>(`${sessionPath(projectKey, itemNumber, namespace)}/diff`)
+  return res.data.data
+}
+
+/** One page of a session job's log, after the byte offset `after` (the tail when it is undefined); loom's `JobLog`. */
+export async function getAgentJobLog(
+  projectKey: string,
+  itemNumber: number,
+  job: number,
+  after: string | undefined,
+  namespace?: string,
+): Promise<JobLog> {
+  const res = await api.get<DataResponse<JobLog>>(`${sessionPath(projectKey, itemNumber, namespace)}/jobs/${job}/log`, {
+    params: after === undefined ? undefined : { after },
+  })
   return res.data.data
 }
 

@@ -906,3 +906,45 @@ func TestLand_UsesItsOwnTimeout(t *testing.T) {
 		t.Fatalf("LandTimeout %v does not outlast loom's 30 s token 503", LandTimeout)
 	}
 }
+
+func TestJobLog(t *testing.T) {
+	s, c := newStub(t)
+	body := `{"text":"ok\n","start":0,"end":3,"cut":false,"reset":false}`
+	s.on("GET", "/api/v1/sessions/7/jobs/216/log", 200, body)
+	raw, err := c.JobLog(context.Background(), 7, 216, "")
+	if err != nil || string(raw) != body {
+		t.Fatalf("log: %q, %v", raw, err)
+	}
+	if _, ok := s.lastQuery["after"]; ok {
+		t.Fatalf("no after expected, got %v", s.lastQuery)
+	}
+	if _, err := c.JobLog(context.Background(), 7, 216, "3"); err != nil {
+		t.Fatalf("log after: %v", err)
+	}
+	if s.lastQuery.Get("after") != "3" || s.lastAuth != "Bearer secret" {
+		t.Fatalf("query %v auth %q", s.lastQuery, s.lastAuth)
+	}
+
+	s.on("GET", "/api/v1/sessions/8/jobs/216/log", 409, `{"error":"job 216 is not in the queue"}`)
+	var rej *RejectedError
+	if _, err := c.JobLog(context.Background(), 8, 216, ""); !errors.As(err, &rej) || rej.Status != 409 || rej.Message != "job 216 is not in the queue" {
+		t.Fatalf("409: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/9/jobs/216/log", 400, `{"error":"bad after"}`)
+	rej = nil
+	if _, err := c.JobLog(context.Background(), 9, 216, "x"); !errors.As(err, &rej) || rej.Status != 400 {
+		t.Fatalf("400: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/10/jobs/216/log", 404, `{"error":"not found"}`)
+	if _, err := c.JobLog(context.Background(), 10, 216, ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("404: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/11/jobs/216/log", 401, ``)
+	if _, err := c.JobLog(context.Background(), 11, 216, ""); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("401: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/12/jobs/216/log", 504, ``)
+	if _, err := c.JobLog(context.Background(), 12, 216, ""); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("504: %v", err)
+	}
+}

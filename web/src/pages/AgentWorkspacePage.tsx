@@ -16,14 +16,15 @@ import { usePublicSettings } from '@/hooks/useSystemSettings'
 import { useWorkspacePanel } from '@/hooks/useWorkspacePanel'
 import { documentsOfKind } from '@/utils/agentDocuments'
 import { dockItemOfRow, resolveDockItem, sameDockItem, type DockItem } from '@/utils/agentDock'
+import { jobsButton } from '@/utils/agentPanel'
 import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath } from '@/utils/agentWorkspace'
 
 /**
  * The Agents workspace: the user's agents in a rail, and the selected agent's item header and chat beside it.
  * The URL selects the agent. With none selected, the page keeps the agent it first showed without a selection (the
  * first row's at the time), else none; below lg nothing shows beside the rail until an agent is picked.
- * A live agent's side panel (its Changes, Mockup, Design and Plan tabs, `AgentSidePanel`) shows as a third column
- * from xl, widened over the conversation, or behind buttons in the item header. The rules for which are in
+ * A live agent's side panel (its Mockup, Design, Plan, Changes and Jobs tabs, `AgentSidePanel`) shows as a third
+ * column from xl, widened over the conversation, or behind buttons in the item header. The rules for which are in
  * `utils/agentPanel`.
  */
 export function AgentWorkspacePage() {
@@ -112,6 +113,8 @@ export function AgentWorkspacePage() {
                           plan: documentsOfKind(panel.facts.documents, 'plan').length > 0,
                           added: panel.facts.added,
                           removed: panel.facts.removed,
+                          jobs: panel.facts.liveJobs,
+                          showJobs: jobsButton(panel.facts),
                           onOpen: panel.openFrom,
                         }
                       : undefined
@@ -136,6 +139,10 @@ export function AgentWorkspacePage() {
                           onToggleWidened={panel.showChat}
                           changesOpen={panel.changesOpen}
                           onChangesOpenChange={panel.setChangesOpen}
+                          jobPick={panel.jobPick}
+                          lastJob={panel.lastJob}
+                          onJobPick={panel.setJobPick}
+                          onJobShown={panel.setLastJob}
                           land={agentLand.stateOf(itemKey)}
                           onLand={(head) => agentLand.land(shown, itemKey, head)}
                           className="flex min-h-48 flex-1 flex-col"
@@ -165,6 +172,10 @@ export function AgentWorkspacePage() {
             onHide={panel.hide}
             changesOpen={panel.changesOpen}
             onChangesOpenChange={panel.setChangesOpen}
+            jobPick={panel.jobPick}
+            lastJob={panel.lastJob}
+            onJobPick={panel.setJobPick}
+            onJobShown={panel.setLastJob}
             land={agentLand.stateOf(itemKey)}
             onLand={(head) => agentLand.land(shown, itemKey, head)}
             className="flex min-w-0 flex-1 flex-col border-l pl-4 border-gray-200 dark:border-gray-700"

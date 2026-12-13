@@ -25,6 +25,7 @@ const SAME_VALUE_ALLOWED = new Set([
   'memories.author.claude', // the product name
   'memories.actor.claude', // the product name
   'memories.author.curation', // fr: "Curation" is the French word too
+  'agentJobs.label', // de: "Jobs" is the German word too
   'memories.graph.title', // de: "Graph" is the German word too
   'workitems.view.graph', // de: "Graph" is the German word too
   'sidebar.graph', // de: "Graph" is the German word too

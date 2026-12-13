@@ -222,6 +222,50 @@ export async function clearStubDiff(request: APIRequestContext, id: number): Pro
   if (!res.ok()) throw new Error(`Stub diff clear failed (${res.status()}): ${await res.text()}`);
 }
 
+/** A job the stub is given: any of loom's Job fields, the id required; the rest take loom's defaults (queued, empty). */
+export interface StubJobIn {
+  id: number;
+  state?: string;
+  description?: string;
+  command?: string;
+  agent?: string;
+  submitted?: string;
+  started?: string;
+  ended?: string;
+  exit?: { code: number; signal?: string } | null;
+  failure?: string;
+  cancel_reason?: string;
+  waiting?: string;
+  paused?: boolean;
+  forced?: boolean;
+}
+
+/**
+ * Gives the stub's session loom jobs (replacing its jobs): `focus` is the session's jobs_focus, `logs` maps a job id to
+ * its log text (merged into the logs held), `refuse` lists jobs whose log loom refuses (409), and `missing` makes the
+ * log route answer 404, as a loom older than it does.
+ */
+export async function setStubJobs(
+  request: APIRequestContext,
+  id: number,
+  hook: { jobs: StubJobIn[]; focus?: number; logs?: Record<number, string>; refuse?: number[]; missing?: boolean },
+): Promise<void> {
+  const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/jobs`, { data: hook });
+  if (!res.ok()) throw new Error(`Stub jobs set failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Appends text to a job's log in the stub. */
+export async function appendStubJobLog(request: APIRequestContext, id: number, job: number, text: string): Promise<void> {
+  const res = await request.post(`${LOOM_STUB_URL}/__stub/sessions/${id}/jobs/${job}/log`, { data: { text } });
+  if (!res.ok()) throw new Error(`Stub job log append failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Takes the stub session's jobs and logs away. */
+export async function clearStubJobs(request: APIRequestContext, id: number): Promise<void> {
+  const res = await request.delete(`${LOOM_STUB_URL}/__stub/sessions/${id}/jobs`);
+  if (!res.ok()) throw new Error(`Stub jobs clear failed (${res.status()}): ${await res.text()}`);
+}
+
 /** Replies to the item's agent session as the user does (POST .../agent-session/send). */
 export async function sendAgentReply(
   request: APIRequestContext,

@@ -18,6 +18,7 @@ import { LabelFilter, LabelFilterSummary } from '@/components/labels/LabelFilter
 import { labelFilterCount, rememberedLabelMode, setLabelLists, showLabelFilterSummary } from '@/utils/labelFilter'
 import type { LabelFilterLists } from '@/utils/labelFilter'
 import { useAuth } from '@/contexts/AuthContext'
+import { statusText } from '@/utils/workflowStatus'
 
 interface WorkItemFiltersProps {
   filter: WorkItemFilter
@@ -103,7 +104,7 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
     const closed = ss.filter((s) => closedCategories.has(s.category)).sort(byPos)
     return [...open, ...closed].map((s) => ({
       value: s.name,
-      label: t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name }),
+      label: statusText(t, s.name, s.display_name),
       group: closedCategories.has(s.category) ? t('workitems.filters.statusGroupClosed') : t('workitems.filters.statusGroupOpen'),
     }))
   }

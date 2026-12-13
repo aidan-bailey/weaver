@@ -60,6 +60,46 @@ export interface Mockup {
   fresh: boolean
 }
 
+/** A job's state; loom may send one this build doesn't know. */
+export type JobState = 'held' | 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'lost' | (string & {})
+
+/** How a job's process ended: its exit code, and the signal that killed it. */
+export interface Exit {
+  code: number
+  signal?: string
+}
+
+/** Loom's Job object, as it lists in a Session (loom docs/specs/web-api.md). Its text fields are free text. */
+export interface Job {
+  id: number
+  state: JobState
+  description: string
+  command: string
+  agent: string
+  submitted: string
+  started: string
+  ended: string
+  exit: Exit | null
+  failure: string
+  cancel_reason: string
+  waiting: string
+  parked: boolean
+  paused: boolean
+  pause_reclaimed: boolean
+  forced: boolean
+  control: string
+  control_error: string
+}
+
+/** One page of a job's log, by byte offset: `start` and `end` are loom's, never a string length. */
+export interface JobLog {
+  text: string
+  start: number
+  end: number
+  cut: boolean
+  reset: boolean
+}
+
 /** Loom's Session object, as GET /sessions/{id} sends it (the fields Weaver reads). */
 export interface Session {
   id: number
@@ -73,7 +113,11 @@ export interface Session {
   remote_url: string
   asks: Ask[] | null
   /** The session's loom jobs, null when loom sent none. */
-  jobs: { id: number; state: string }[] | null
+  jobs: Job[] | null
+  /** The Jobs button's label as loom words it; absent from an older loom. */
+  jobs_label?: string
+  /** The lowest running job's ID, 0 when none; absent from an older loom. */
+  jobs_focus?: number
   verdict?: StopVerdict
   gist?: string
   mockup?: Mockup | null

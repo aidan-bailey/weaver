@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import type { AgentSession, AgentSessionView } from '@/api/agentSessions'
-import type { FlowSummary, Mockup, Session } from '@/api/loomTypes'
+import type { FlowSummary, Job, Mockup, Session } from '@/api/loomTypes'
 import {
-  NO_CHOICE, afterMockupAppeared, holdView, keepWidened, mockupAppeared, mockupWent, panelFacts, panelForm, panelOpen, panelTabs, selectedTab,
+  NO_CHOICE, afterMockupAppeared, holdView, jobsButton, keepWidened, mockupAppeared, mockupWent, panelFacts, panelForm, panelOpen, panelTabs, selectedTab,
   type HeldView, type PanelFacts,
 } from './agentPanel'
 
@@ -37,7 +37,14 @@ const v = (
 })
 const M: Mockup = { screen: 'layout.html', changed: 't1', fresh: true }
 const held = (view: AgentSessionView, itemKey = 'd/A-1'): HeldView => ({ itemKey, view })
-const facts = (over: Partial<PanelFacts> = {}): PanelFacts => ({ loom: loom(), mockup: null, added: 0, removed: 0, closing: false, documents: [], ...over })
+const job = (id: number, state: Job['state'] = 'running'): Job => ({
+  id, state, description: '', command: 'make test', agent: '', submitted: '', started: '', ended: '', exit: null, failure: '',
+  cancel_reason: '', waiting: '', parked: false, paused: false, pause_reclaimed: false, forced: false, control: '', control_error: '',
+})
+const facts = (over: Partial<PanelFacts> = {}): PanelFacts => ({
+  loom: loom(), mockup: null, added: 0, removed: 0, jobs: [], liveJobs: 0, focus: undefined, closing: false, documents: [], ...over,
+})
+const NONE = { loom: null, mockup: null, added: 0, removed: 0, jobs: [], liveJobs: 0, focus: undefined, closing: false, documents: [] }
 
 describe('holdView', () => {
   it('is null without an item', () => {
@@ -78,18 +85,34 @@ describe('holdView', () => {
     const prev = held(v({ mockup: M, diff: { added: 3, removed: 1 } }))
     const next = holdView(prev, 'd/A-1', v({ ended: true }))
     expect(next).not.toBe(prev)
-    expect(panelFacts(next)).toEqual({ loom: null, mockup: null, added: 0, removed: 0, closing: false, documents: [] })
+    expect(panelFacts(next)).toEqual(NONE)
   })
 })
 
 describe('panelFacts', () => {
   it('is empty without a held view', () => {
-    expect(panelFacts(null)).toEqual({ loom: null, mockup: null, added: 0, removed: 0, closing: false, documents: [] })
+    expect(panelFacts(null)).toEqual(NONE)
   })
 
   it('reads the mockup and the counts of a live view', () => {
     const view = v({ mockup: M, diff: { added: 3, removed: 1 } })
-    expect(panelFacts(held(view))).toEqual({ loom: view.loom, mockup: M, added: 3, removed: 1, closing: false, documents: [] })
+    expect(panelFacts(held(view))).toEqual({ loom: view.loom, mockup: M, added: 3, removed: 1, jobs: [], liveJobs: 0, focus: undefined, closing: false, documents: [] })
+  })
+
+  it('reads the jobs, the live count and the focus', () => {
+    const jobs = [job(1), job(2), job(3, 'done')]
+    const view: AgentSessionView = { session: row(), loom: loom({ jobs, jobs_focus: 2 }) }
+    const f = panelFacts(held(view))
+    expect(f.jobs).toEqual(jobs)
+    expect(f.liveJobs).toBe(2)
+    expect(f.focus).toBe(2)
+  })
+
+  it('reads no jobs from an older loom', () => {
+    const f = panelFacts(held(v()))
+    expect(f.jobs).toEqual([])
+    expect(f.liveJobs).toBe(0)
+    expect(f.focus).toBeUndefined()
   })
 
   it('reads zero counts when loom sent no diff', () => {
@@ -139,11 +162,11 @@ describe('panelTabs', () => {
   it('is empty without loom', () => {
     expect(panelTabs(facts({ loom: null }))).toEqual([])
   })
-  it('has Mockup and Changes while there is a mockup', () => {
-    expect(panelTabs(facts({ mockup: M }))).toEqual(['mockup', 'changes'])
+  it('has Mockup, Changes and Jobs while there is a mockup', () => {
+    expect(panelTabs(facts({ mockup: M }))).toEqual(['mockup', 'changes', 'jobs'])
   })
-  it('has Changes alone otherwise', () => {
-    expect(panelTabs(facts())).toEqual(['changes'])
+  it('has Changes and Jobs otherwise', () => {
+    expect(panelTabs(facts())).toEqual(['changes', 'jobs'])
   })
 })
 
@@ -159,19 +182,19 @@ describe('panel documents', () => {
   it('has no documents once the session has ended', () => {
     expect(panelFacts(held(v({ flows: [DESIGN], ended: true }))).documents).toEqual([])
   })
-  it('orders the tabs mockup, design, plan, changes', () => {
-    expect(panelTabs(panelFacts(held(v({ mockup: M, flows: [PLANNED] }))))).toEqual(['mockup', 'design', 'plan', 'changes'])
-    expect(panelTabs(panelFacts(held(v({ flows: [DESIGN] }))))).toEqual(['design', 'changes'])
-    expect(panelTabs(panelFacts(held(v())))).toEqual(['changes'])
+  it('orders the tabs mockup, design, plan, changes, jobs', () => {
+    expect(panelTabs(panelFacts(held(v({ mockup: M, flows: [PLANNED] }))))).toEqual(['mockup', 'design', 'plan', 'changes', 'jobs'])
+    expect(panelTabs(panelFacts(held(v({ flows: [DESIGN] }))))).toEqual(['design', 'changes', 'jobs'])
+    expect(panelTabs(panelFacts(held(v())))).toEqual(['changes', 'jobs'])
   })
   it('never selects a document tab that was not picked', () => {
-    expect(selectedTab(['design', 'plan', 'changes'], null)).toBe('changes')
-    expect(selectedTab(['mockup', 'design', 'changes'], null)).toBe('mockup')
+    expect(selectedTab(['design', 'plan', 'changes', 'jobs'], null)).toBe('changes')
+    expect(selectedTab(['mockup', 'design', 'changes', 'jobs'], null)).toBe('mockup')
   })
   it('keeps a picked document tab while it is there and falls back when it goes', () => {
-    expect(selectedTab(['design', 'changes'], 'design')).toBe('design')
-    expect(selectedTab(['changes'], 'design')).toBe('changes')
-    expect(selectedTab(['mockup', 'changes'], 'plan')).toBe('mockup')
+    expect(selectedTab(['design', 'changes', 'jobs'], 'design')).toBe('design')
+    expect(selectedTab(['changes', 'jobs'], 'design')).toBe('changes')
+    expect(selectedTab(['mockup', 'changes', 'jobs'], 'plan')).toBe('mockup')
   })
   it('does not open the panel for a document alone', () => {
     expect(panelOpen(NO_CHOICE, facts({ documents: [{ kind: 'design', path: SPEC, title: '', updated: 't1', flowPlan: SPEC, doc: 'spec' }] }))).toBe(false)
@@ -186,6 +209,12 @@ describe('selectedTab', () => {
   it('is the pick while it is among the tabs', () => {
     expect(selectedTab(['mockup', 'changes'], 'changes')).toBe('changes')
     expect(selectedTab(['mockup', 'changes'], 'mockup')).toBe('mockup')
+  })
+  it('is Jobs only when picked, never with no pick', () => {
+    expect(selectedTab(['changes', 'jobs'], null)).toBe('changes')
+    expect(selectedTab(['mockup', 'changes', 'jobs'], null)).toBe('mockup')
+    expect(selectedTab(['changes', 'jobs'], 'jobs')).toBe('jobs')
+    expect(selectedTab(['mockup', 'changes', 'jobs'], 'jobs')).toBe('jobs')
   })
   it('falls back to Changes when the picked Mockup has gone', () => {
     expect(selectedTab(['changes'], 'mockup')).toBe('changes')
@@ -205,11 +234,40 @@ describe('panelOpen', () => {
   it('with no choice, is closed at zero with no mockup', () => {
     expect(panelOpen(NO_CHOICE, facts())).toBe(false)
   })
+  it('with no choice, stays closed for running jobs alone', () => {
+    expect(panelOpen(NO_CHOICE, facts({ jobs: [job(1), job(2)], liveJobs: 2, focus: 1 }))).toBe(false)
+  })
   it('stays closed when hidden, whatever changes', () => {
     expect(panelOpen({ open: 'hidden', pick: null }, facts({ added: 5, removed: 1, mockup: M }))).toBe(false)
   })
   it('stays open when opened, at zero too', () => {
     expect(panelOpen({ open: 'opened', pick: null }, facts())).toBe(true)
+  })
+})
+
+describe('mockupAppeared with jobs', () => {
+  const withJobs = (jobs: Job[], o: { mockup?: Mockup | null } = {}): HeldView =>
+    held({ session: row(), loom: loom({ jobs, mockup: o.mockup ?? null }) })
+  it('is not an appearance when a job starts', () => {
+    expect(mockupAppeared(withJobs([]), withJobs([job(1)]))).toBe(false)
+  })
+  it('is an appearance of a mockup whatever the jobs do', () => {
+    expect(mockupAppeared(withJobs([job(1)]), withJobs([job(1, 'done')], { mockup: M }))).toBe(true)
+  })
+  it('afterMockupAppeared clears a pick of Jobs like any other', () => {
+    expect(afterMockupAppeared({ open: 'opened', pick: 'jobs' })).toEqual({ open: 'opened', pick: null })
+  })
+})
+
+describe('jobsButton', () => {
+  it('is false with no jobs', () => {
+    expect(jobsButton(facts({ jobs: [] }))).toBe(false)
+  })
+  it('is false for an older loom whose jobs are null', () => {
+    expect(jobsButton(panelFacts(held(v())))).toBe(false)
+  })
+  it('is true with one finished job', () => {
+    expect(jobsButton(facts({ jobs: [job(1, 'done')] }))).toBe(true)
   })
 })
 

@@ -72,6 +72,67 @@ type RepoSearch struct {
 	SyncedAt  *string           `json:"synced_at"`
 }
 
+// RepoSymbol is a symbol of the language server's answer: a file's outline
+// entry, or a find result (which carries its Path). Members are Children.
+type RepoSymbol struct {
+	Name      string       `json:"name"`
+	NamePath  string       `json:"name_path"`
+	Kind      string       `json:"kind"`
+	Path      string       `json:"path,omitempty"`
+	StartLine int          `json:"start_line"`
+	EndLine   int          `json:"end_line"`
+	Body      *string      `json:"body,omitempty"`
+	Children  []RepoSymbol `json:"children,omitempty"`
+}
+
+// RepoSymbols is a file's outline.
+type RepoSymbols struct {
+	Ref       string       `json:"ref"`
+	Commit    string       `json:"commit"`
+	SyncedAt  *string      `json:"synced_at"`
+	Path      string       `json:"path"`
+	Symbols   []RepoSymbol `json:"symbols"`
+	Truncated bool         `json:"truncated"`
+}
+
+// RepoSymbolMatches is where a name is defined: the symbols that match it,
+// each with its Path.
+type RepoSymbolMatches struct {
+	Ref       string       `json:"ref"`
+	Commit    string       `json:"commit"`
+	SyncedAt  *string      `json:"synced_at"`
+	Symbols   []RepoSymbol `json:"symbols"`
+	Truncated bool         `json:"truncated"`
+}
+
+// RepoEnclosingSymbol is the symbol that contains a reference.
+type RepoEnclosingSymbol struct {
+	NamePath  string `json:"name_path"`
+	Kind      string `json:"kind"`
+	StartLine int    `json:"start_line"`
+	EndLine   int    `json:"end_line"`
+}
+
+// RepoReference is one use of a symbol, with the lines around it. Symbol is
+// nil for a use outside any symbol.
+type RepoReference struct {
+	Path          string               `json:"path"`
+	Line          int                  `json:"line"`
+	Text          string               `json:"text"`
+	ContextBefore []string             `json:"context_before"`
+	ContextAfter  []string             `json:"context_after"`
+	Symbol        *RepoEnclosingSymbol `json:"symbol,omitempty"`
+}
+
+// RepoReferences is every use of a symbol.
+type RepoReferences struct {
+	Ref        string          `json:"ref"`
+	Commit     string          `json:"commit"`
+	SyncedAt   *string         `json:"synced_at"`
+	References []RepoReference `json:"references"`
+	Truncated  bool            `json:"truncated"`
+}
+
 // repoGet calls a repository-scoped code route and decodes the response's
 // data object into out.
 func (c *Client) repoGet(repoID, route string, q url.Values, out any) error {
@@ -150,6 +211,50 @@ func (c *Client) RepoSearch(repoID, query, ref, path string, regex, ignoreCase b
 	}
 	var out RepoSearch
 	if err := c.repoGet(repoID, "search", q, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RepoSymbols outlines the file at path on the repository's default branch.
+func (c *Client) RepoSymbols(repoID, path string) (*RepoSymbols, error) {
+	q := url.Values{}
+	q.Set("path", path)
+	var out RepoSymbols
+	if err := c.repoGet(repoID, "symbols", q, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RepoFindSymbols finds the symbols called name (a name or a name path) on the
+// repository's default branch, under path when given, with their source when
+// body is set, and those whose name contains it when substring is set.
+func (c *Client) RepoFindSymbols(repoID, name, path string, body, substring bool) (*RepoSymbolMatches, error) {
+	q := url.Values{}
+	q.Set("name", name)
+	setIfNotEmpty(q, "path", path)
+	if body {
+		q.Set("body", "true")
+	}
+	if substring {
+		q.Set("substring", "true")
+	}
+	var out RepoSymbolMatches
+	if err := c.repoGet(repoID, "symbols/find", q, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RepoSymbolReferences lists the uses of the symbol called name (a name path)
+// defined in the file path, on the repository's default branch.
+func (c *Client) RepoSymbolReferences(repoID, name, path string) (*RepoReferences, error) {
+	q := url.Values{}
+	q.Set("name", name)
+	q.Set("path", path)
+	var out RepoReferences
+	if err := c.repoGet(repoID, "symbols/references", q, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

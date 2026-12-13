@@ -7,6 +7,7 @@ import {
   fadeColor,
   GAP_PX,
   HALO_PX,
+  nodeFaded,
   nodePaint,
   nodeSize,
   priorityMark,
@@ -200,5 +201,16 @@ describe('fadeColor', () => {
   it('mixes toward the background', () => {
     expect(fadeColor({ ...colors, background: '#ffffff' }, '#000000')).toBe('#8c8c8c')
     expect(fadeColor(colors, colors.background)).toBe(colors.background)
+  })
+})
+
+describe('nodeFaded', () => {
+  it('marks stand-ins, done and cancelled', () => {
+    expect(nodeFaded(node({ standIn: true }))).toBe(true)
+    expect(nodeFaded(node({ category: 'done' }))).toBe(true)
+    expect(nodeFaded(node({ category: 'cancelled' }))).toBe(true)
+    expect(nodeFaded(node({ category: 'todo' }))).toBe(false)
+    expect(nodeFaded(node({ category: 'in_progress' }))).toBe(false)
+    expect(nodeFaded(node({ category: '' }))).toBe(false)
   })
 })

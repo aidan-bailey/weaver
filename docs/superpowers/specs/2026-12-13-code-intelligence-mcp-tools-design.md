@@ -293,20 +293,26 @@ Function Total · pkg/shapes/shapes.go:32-38
 # acme/weaver
 
 ## Total (pkg/shapes/shapes.go) · main (0123456) · Mirror last synced: 2026-12-13T13:20:00Z
-2 references in 1 file. Reference lines read N:text and context lines N-text.
+3 references in 2 files. Reference lines read N:text and context lines N-text.
 
 ### main.go
-in Function main (10-14):
+11, 12 in Function main (10-14)
 10-	c := shapes.Circle{Radius: 2}
-11:	fmt.Println(shapes.Total(c, &shapes.Square{Side: 3}))
-12-	fmt.Println(c.Area())
+11:	fmt.Println(shapes.Total(c))
+12:	fmt.Println(shapes.Total(c, c))
+13-	fmt.Println(c.Area())
+
+### pkg/shapes/shapes_test.go
+3 at the top level
+3:	_ = Total
 ```
 
-- Each reference prints its line and text, its context lines, and its enclosing symbol's kind,
-  name path and range once per run of references that share it. A reference outside any symbol
-  prints under `at the top level:`.
-- A line that two references share (a context line of one, the reference of another) prints
-  once, and the reference mark wins, as `searchCodeGroup` does.
+- Per file, an index comes first: one line per enclosing symbol, with the lines of its
+  references and its kind, name path and range. References outside any symbol are listed
+  `at the top level`. The index sits above the lines so that the lines can be merged per file.
+- Then the file's lines, merged by number: a line that two references share (a context line of
+  one, the reference of another) prints once, and the reference mark wins, as
+  `searchCodeGroup` does.
 - No references prints `No references.` An answer the API cut prints that it holds the first
   200.
 - When room runs out: context lines are dropped first, then files are left out and named.

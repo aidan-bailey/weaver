@@ -559,6 +559,8 @@
   "workitems.graph.card.markDone": "Mark done",
   "workitems.graph.card.moveTo": "Move to",
   "workitems.graph.card.moving": "Moving to {{status}}…",
+  "workitems.graph.card.assignToMe": "Assign to me",
+  "workitems.graph.card.assigned": "Assigned to you",
   "workitems.graph.card.open": "Open item",
   "workitems.graph.card.workflowError": "This item's workflow didn't load.",
   "workitems.graph.card.pin": "Pin",

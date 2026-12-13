@@ -2221,6 +2221,8 @@
   "workitems.graph.card.markDone": "완료로 표시",
   "workitems.graph.card.moveTo": "이동",
   "workitems.graph.card.moving": "{{status}}(으)로 이동 중…",
+  "workitems.graph.card.assignToMe": "나에게 할당",
+  "workitems.graph.card.assigned": "나에게 할당됨",
   "workitems.graph.card.open": "항목 열기",
   "workitems.graph.card.workflowError": "이 항목의 워크플로를 불러오지 못했습니다.",
   "workitems.graph.card.pin": "고정",

@@ -2221,6 +2221,8 @@
   "workitems.graph.card.markDone": "完了にする",
   "workitems.graph.card.moveTo": "移動先",
   "workitems.graph.card.moving": "{{status}} に移動中…",
+  "workitems.graph.card.assignToMe": "自分に割り当て",
+  "workitems.graph.card.assigned": "あなたに割り当てました",
   "workitems.graph.card.open": "アイテムを開く",
   "workitems.graph.card.workflowError": "このアイテムのワークフローを読み込めませんでした。",
   "workitems.graph.card.pin": "ピン留め",

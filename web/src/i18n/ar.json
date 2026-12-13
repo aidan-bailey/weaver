@@ -2221,6 +2221,8 @@
   "workitems.graph.card.markDone": "وضع علامة كمكتمل",
   "workitems.graph.card.moveTo": "نقل إلى",
   "workitems.graph.card.moving": "جارٍ النقل إلى {{status}}…",
+  "workitems.graph.card.assignToMe": "عيّنه لي",
+  "workitems.graph.card.assigned": "عُيّن لك",
   "workitems.graph.card.open": "فتح العنصر",
   "workitems.graph.card.workflowError": "تعذّر تحميل سير عمل هذا العنصر.",
   "workitems.graph.card.pin": "تثبيت",

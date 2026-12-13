@@ -2221,6 +2221,8 @@
   "workitems.graph.card.markDone": "Marcar como hecho",
   "workitems.graph.card.moveTo": "Mover a",
   "workitems.graph.card.moving": "Moviendo a {{status}}…",
+  "workitems.graph.card.assignToMe": "Asignármelo",
+  "workitems.graph.card.assigned": "Asignado a ti",
   "workitems.graph.card.open": "Abrir elemento",
   "workitems.graph.card.workflowError": "No se pudo cargar el flujo de trabajo de este elemento.",
   "workitems.graph.card.pin": "Fijar",

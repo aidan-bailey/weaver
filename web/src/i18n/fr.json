@@ -2221,6 +2221,8 @@
   "workitems.graph.card.markDone": "Marquer comme terminé",
   "workitems.graph.card.moveTo": "Déplacer vers",
   "workitems.graph.card.moving": "Déplacement vers {{status}}…",
+  "workitems.graph.card.assignToMe": "M'assigner",
+  "workitems.graph.card.assigned": "Assigné à vous",
   "workitems.graph.card.open": "Ouvrir l’élément",
   "workitems.graph.card.workflowError": "Le workflow de cet élément n'a pas pu être chargé.",
   "workitems.graph.card.pin": "Épingler",

@@ -2221,6 +2221,8 @@
   "workitems.graph.card.markDone": "Als erledigt markieren",
   "workitems.graph.card.moveTo": "Verschieben nach",
   "workitems.graph.card.moving": "Wird nach {{status}} verschoben…",
+  "workitems.graph.card.assignToMe": "Mir zuweisen",
+  "workitems.graph.card.assigned": "Ihnen zugewiesen",
   "workitems.graph.card.open": "Element öffnen",
   "workitems.graph.card.workflowError": "Der Workflow dieses Elements konnte nicht geladen werden.",
   "workitems.graph.card.pin": "Anheften",

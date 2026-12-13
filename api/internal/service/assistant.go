@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -478,6 +479,28 @@ func (s *AssistantService) gate(ctx context.Context, info *model.AuthInfo) error
 	return nil
 }
 
+// errAssistantRunnerOutdated refuses a turn that would start a process on a
+// tool set the runner doesn't list: an older runner ignores the turn's
+// toolset and would run it on the assistant set.
+func errAssistantRunnerOutdated(set string) error {
+	return model.NewKeyedError(model.ErrConflict, "assistant_runner_outdated",
+		"the assistant runner is too old for this agent's tool set; update the assistant container",
+		map[string]string{"tool_set": set})
+}
+
+// runnerKnows checks that the runner starts processes on the tool set, from
+// its status, read afresh each time: the runner may be replaced at any moment.
+func (s *AssistantService) runnerKnows(ctx context.Context, set string) error {
+	st, err := s.runner.Status(ctx)
+	if err != nil {
+		return runnerError("reading the assistant runner's status", err)
+	}
+	if !slices.Contains(st.ToolSets, set) {
+		return errAssistantRunnerOutdated(set)
+	}
+	return nil
+}
+
 // runnerError maps a runner client error to the service's keyed errors.
 func runnerError(op string, err error) error {
 	switch {
@@ -487,6 +510,8 @@ func runnerError(op string, err error) error {
 		return errAssistantApprovalGone
 	case errors.Is(err, assistant.ErrAPIKeyMissing):
 		return errAssistantAPIKeyMissing
+	case errors.Is(err, assistant.ErrUnknownToolSet):
+		return errAssistantToolSetUnknown
 	case errors.Is(err, assistant.ErrRunnerUnreachable), errors.Is(err, assistant.ErrRunnerUnauthorized):
 		log.Warn().Err(err).Str("op", op).Msg("assistant runner unreachable")
 		return errAssistantUnreachable
@@ -809,6 +834,12 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 	if err != nil {
 		return nil, fmt.Errorf("loading assistant conversation: %w", err)
 	}
+	// The chat's agent first: a deleted agent's chat, closed when it was
+	// deleted, is never reopened, keyed or stored to.
+	agent, err := s.agentByID(ctx, row.AgentID)
+	if err != nil {
+		return nil, err
+	}
 	// A message typed into a closed chat (a stale tab, or a Close that ran
 	// while this Send waited for the lock) reopens it, so a closed chat never
 	// has a live process.
@@ -834,7 +865,19 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 			needKey = true
 		}
 	}
+	// Only a turn that starts a process can meet an older runner, which would
+	// run it on the assistant set. Checked before making room, so no idle
+	// chat is stopped for a turn that is refused.
+	knows := func() error {
+		if agent.Set.Name == assistant.ToolSetAssistant {
+			return nil
+		}
+		return s.runnerKnows(ctx, agent.Set.Name)
+	}
 	if needKey {
+		if err := knows(); err != nil {
+			return nil, err
+		}
 		// This turn starts a process. Hold the user's cap lock until the
 		// runner lists it, so two sends cannot both pass the check.
 		capLock := s.capLock(user)
@@ -845,7 +888,7 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 		}
 	}
 
-	req := assistant.TurnRequest{ResumeSessionID: deref(row.ClaudeSessionID)}
+	req := assistant.TurnRequest{ResumeSessionID: deref(row.ClaudeSessionID), ToolSet: agent.Set.Name}
 	if c.item != nil {
 		pc = &model.AssistantPageContext{Namespace: c.item.Namespace, ProjectKey: c.item.ProjectKey,
 			Page: "item", ItemNumber: c.item.Number}
@@ -856,17 +899,14 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 	}
 	req.Text = joinTurn(block, s.preambleFor(ctx, info, pc), tagBlock, request)
 	req.Context7 = s.context7Setting(ctx)
-	agent, err := builtinPromptAgent(assistant.AgentKeyAssistant)
-	if err != nil {
-		return nil, fmt.Errorf("assistant prompt: %w", err)
-	}
-	if req.SystemPrompt, err = s.systemPrompt(ctx, info, c.item, req.Context7, agent); err != nil {
+	if req.SystemPrompt, err = s.systemPrompt(ctx, info, c.item, req.Context7, agent.promptAgent()); err != nil {
 		return nil, err
 	}
 	if c.temp {
 		req.Model, req.Effort = s.tempModelSettings(ctx)
 	} else {
-		req.Model, req.Effort = s.modelSettings(ctx)
+		modelName, effort := s.modelSettings(ctx)
+		req.Model, req.Effort = cmp.Or(deref(agent.Model), modelName), cmp.Or(deref(agent.Effort), effort)
 	}
 	if req.Auth, err = s.authSetting(ctx); err != nil {
 		return nil, err
@@ -888,6 +928,10 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 	}
 	acc, err := s.runner.SendTurn(ctx, id, req)
 	if errors.Is(err, assistant.ErrKeyRequired) && minted == nil {
+		// The retry starts a process too.
+		if err := knows(); err != nil {
+			return nil, err
+		}
 		s.revoke(ctx, id, row.APIKeyID)
 		if err := mint(); err != nil {
 			return nil, err
@@ -1284,12 +1328,15 @@ type AssistantTabItem struct {
 // AssistantTabView is one conversation in the panel's tab list (or, with
 // Kind "temp", the temp chat the create route returns, which is never listed).
 type AssistantTabView struct {
-	ID               uuid.UUID         `json:"id"`
-	Kind             string            `json:"kind"` // "general" | "item" | "temp"
-	Item             *AssistantTabItem `json:"item,omitempty"`
-	TurnInFlight     bool              `json:"turn_in_flight"`
-	AwaitingApproval bool              `json:"awaiting_approval"`
-	LastActiveAt     time.Time         `json:"last_active_at"`
+	ID   uuid.UUID         `json:"id"`
+	Kind string            `json:"kind"` // "general" | "item" | "temp"
+	Item *AssistantTabItem `json:"item,omitempty"`
+	// Agent is the agent the chat talks to; General and temp chats are the
+	// Assistant's.
+	Agent            model.AssistantAgentRef `json:"agent"`
+	TurnInFlight     bool                    `json:"turn_in_flight"`
+	AwaitingApproval bool                    `json:"awaiting_approval"`
+	LastActiveAt     time.Time               `json:"last_active_at"`
 }
 
 func tabItem(ref model.AssistantItemRef) *AssistantTabItem {
@@ -1297,9 +1344,10 @@ func tabItem(ref model.AssistantItemRef) *AssistantTabItem {
 		DisplayID: ref.DisplayID(), Title: ref.Title}
 }
 
-// tabView describes conv; row is nil for a General conversation not created yet.
-func (s *AssistantService) tabView(conv uuid.UUID, row *model.AssistantConversation, item *AssistantTabItem) AssistantTabView {
-	v := AssistantTabView{ID: conv, Kind: assistantKindGeneral, Item: item}
+// tabView describes conv, with its agent; row is nil for a General
+// conversation not created yet.
+func (s *AssistantService) tabView(conv uuid.UUID, row *model.AssistantConversation, item *AssistantTabItem, agent model.AssistantAgentRef) AssistantTabView {
+	v := AssistantTabView{ID: conv, Kind: assistantKindGeneral, Item: item, Agent: agent}
 	switch {
 	case item != nil:
 		v.Kind = assistantKindItem
@@ -1318,9 +1366,14 @@ func (s *AssistantService) tabView(conv uuid.UUID, row *model.AssistantConversat
 }
 
 // ListConversations returns the caller's tabs: General first, then their open
-// item conversations on undeleted items, oldest first.
+// item conversations on undeleted items with undeleted agents, oldest first,
+// one per agent on an item.
 func (s *AssistantService) ListConversations(ctx context.Context, info *model.AuthInfo) ([]AssistantTabView, error) {
 	if err := s.gate(ctx, info); err != nil {
+		return nil, err
+	}
+	general, err := s.agentByKey(ctx, assistant.AgentKeyAssistant)
+	if err != nil {
 		return nil, err
 	}
 	row, err := s.repo.GetConversation(ctx, info.UserID)
@@ -1335,10 +1388,10 @@ func (s *AssistantService) ListConversations(ctx context.Context, info *model.Au
 		return nil, fmt.Errorf("listing assistant item conversations: %w", err)
 	}
 	out := make([]AssistantTabView, 0, len(items)+1)
-	out = append(out, s.tabView(info.UserID, row, nil))
+	out = append(out, s.tabView(info.UserID, row, nil, general.Ref()))
 	for i := range items {
 		ic := &items[i]
-		out = append(out, s.tabView(ic.Conversation.ID, &ic.Conversation, tabItem(ic.Item)))
+		out = append(out, s.tabView(ic.Conversation.ID, &ic.Conversation, tabItem(ic.Item), ic.Agent))
 	}
 	return out, nil
 }
@@ -1352,9 +1405,48 @@ func (s *AssistantService) agentByKey(ctx context.Context, key string) (*Resolve
 	return s.agents.ResolveByKey(ctx, key)
 }
 
-// OpenItemConversation returns the caller's conversation on the item, reopening
-// it if closed. With create it creates one if missing; without, a missing one
-// answers errAssistantConversationNotFound, as does an unknown or deleted item.
+// agentByID resolves the live agent with the id, answering as agentByKey.
+func (s *AssistantService) agentByID(ctx context.Context, id uuid.UUID) (*ResolvedAgent, error) {
+	if s.agents == nil {
+		return nil, errAssistantAgentUnknown
+	}
+	return s.agents.ResolveByID(ctx, id)
+}
+
+// AssistantAgentSummary is an agent as the panel's picker lists it.
+type AssistantAgentSummary struct {
+	Key         string `json:"key"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Icon        string `json:"icon"`
+	Builtin     bool   `json:"builtin"`
+}
+
+// ListAgents lists the agents a chat can talk to: the Assistant first, then
+// the rest by name.
+func (s *AssistantService) ListAgents(ctx context.Context, info *model.AuthInfo) ([]AssistantAgentSummary, error) {
+	if err := s.gate(ctx, info); err != nil {
+		return nil, err
+	}
+	out := []AssistantAgentSummary{}
+	if s.agents == nil {
+		return out, nil
+	}
+	agents, err := s.agents.ListResolved(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range agents {
+		out = append(out, AssistantAgentSummary{Key: a.Key, Name: a.Name, Description: a.Description, Icon: a.Icon, Builtin: a.Builtin})
+	}
+	return out, nil
+}
+
+// OpenItemConversation returns the caller's conversation with ref's agent (the
+// Assistant when ref names none) on the item, reopening it if closed. With
+// create it creates one if missing; without, a missing one answers
+// errAssistantConversationNotFound, as does an unknown or deleted item. An
+// unknown or deleted agent answers errAssistantAgentUnknown.
 func (s *AssistantService) OpenItemConversation(ctx context.Context, info *model.AuthInfo, ref model.AssistantItemLookup, create bool) (*AssistantTabView, error) {
 	if err := s.gate(ctx, info); err != nil {
 		return nil, err
@@ -1363,7 +1455,7 @@ func (s *AssistantService) OpenItemConversation(ctx context.Context, info *model
 	if err != nil {
 		return nil, err
 	}
-	agent, err := s.agentByKey(ctx, assistant.AgentKeyAssistant)
+	agent, err := s.agentByKey(ctx, cmp.Or(ref.Agent, assistant.AgentKeyAssistant))
 	if err != nil {
 		return nil, err
 	}
@@ -1387,7 +1479,7 @@ func (s *AssistantService) OpenItemConversation(ctx context.Context, info *model
 			row.ClosedAt = nil
 		}
 	}
-	v := s.tabView(row.ID, row, tabItem(*item))
+	v := s.tabView(row.ID, row, tabItem(*item), agent.Ref())
 	return &v, nil
 }
 
@@ -1398,11 +1490,15 @@ func (s *AssistantService) CreateTempConversation(ctx context.Context, info *mod
 	if err := s.gate(ctx, info); err != nil {
 		return nil, err
 	}
+	agent, err := s.agentByKey(ctx, assistant.AgentKeyAssistant)
+	if err != nil {
+		return nil, err
+	}
 	row, err := s.repo.CreateTemp(ctx, info.UserID)
 	if err != nil {
 		return nil, fmt.Errorf("creating temp assistant conversation: %w", err)
 	}
-	v := s.tabView(row.ID, row, nil)
+	v := s.tabView(row.ID, row, nil, agent.Ref())
 	return &v, nil
 }
 

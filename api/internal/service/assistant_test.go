@@ -34,6 +34,8 @@ type asvRepo struct {
 	progress []int64
 	resets   []uuid.UUID
 	closes   []string // "<id> true|false", one per SetClosed
+	// agents are the agents ListOpenItemConversations joins; nil joins none.
+	agents *aagRepo
 }
 
 func newAsvRepo() *asvRepo {
@@ -149,22 +151,33 @@ func (r *asvRepo) DeleteStaleTemp(_ context.Context, idleBefore time.Time, keep 
 	return out, nil
 }
 
-func (r *asvRepo) ListOpenItemConversations(_ context.Context, u uuid.UUID) ([]model.AssistantItemConversation, error) {
+// ListOpenItemConversations lists the user's open chats on undeleted items,
+// oldest first, each with its own agent's ref, leaving out a chat whose agent
+// is deleted, as the real query's join on live agents does.
+func (r *asvRepo) ListOpenItemConversations(ctx context.Context, u uuid.UUID) ([]model.AssistantItemConversation, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	out := []model.AssistantItemConversation{}
 	for _, c := range r.convs {
 		if c.UserID != u || c.WorkItemID == nil || c.ClosedAt != nil || r.deleted[*c.WorkItemID] {
 			continue
 		}
-		ic := model.AssistantItemConversation{Conversation: *c, Item: r.items[*c.WorkItemID]}
-		if c.AgentID == asvAssistantAgentID {
-			ic.Agent = model.AssistantAgentRef{ID: asvAssistantAgentID, Key: assistant.AgentKeyAssistant, Name: "Assistant", Icon: "sparkles"}
-		}
-		out = append(out, ic)
+		out = append(out, model.AssistantItemConversation{Conversation: *c, Item: r.items[*c.WorkItemID]})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Conversation.CreatedAt.Before(out[j].Conversation.CreatedAt) })
-	return out, nil
+	r.mu.Unlock()
+	live := out[:0]
+	for _, ic := range out {
+		if r.agents == nil {
+			continue
+		}
+		a, err := r.agents.GetByID(ctx, ic.Conversation.AgentID)
+		if err != nil {
+			continue
+		}
+		ic.Agent = model.AssistantAgentRef{ID: a.ID, Key: a.Key, Name: a.Name, Icon: a.Icon}
+		live = append(live, ic)
+	}
+	sort.Slice(live, func(i, j int) bool { return live[i].Conversation.CreatedAt.Before(live[j].Conversation.CreatedAt) })
+	return live, nil
 }
 
 // ListOpenByAgent returns the agent's open non-temp chats, oldest first.
@@ -352,7 +365,8 @@ type asvRunner struct {
 	streamErr error
 	after     int64 // TurnAccepted.After for the next turns
 	statusErr error
-	apiKeySet bool // what Status reports as APIKeySet
+	toolSets  []string // what Status reports as ToolSets
+	apiKeySet bool     // what Status reports as APIKeySet
 	// context7KeySet is what Status reports as Context7KeySet.
 	context7KeySet bool
 }
@@ -369,7 +383,7 @@ func (r *asvRunner) Status(context.Context) (assistant.Status, error) {
 		return assistant.Status{}, r.statusErr
 	}
 	return assistant.Status{SignedIn: true, Version: "2.1.334", Model: "opus", Effort: "medium", APIKeySet: r.apiKeySet,
-		Context7KeySet: r.context7KeySet}, nil
+		Context7KeySet: r.context7KeySet, ToolSets: r.toolSets}, nil
 }
 
 func (r *asvRunner) Live(context.Context) (assistant.LiveList, error) {
@@ -693,6 +707,7 @@ type asvEnv struct {
 	workflows asvWorkflows
 	items     *asvWorkItems
 	skills    *asvSkills
+	agents    *aagRepo // the agents the service resolves and the repo's tab list joins
 	admin     *model.AuthInfo
 	now       time.Time
 }
@@ -708,7 +723,7 @@ func newAsvEnv(t *testing.T) *asvEnv {
 	on := true
 	acme := asvAcmeID
 	e := &asvEnv{
-		repo: newAsvRepo(), runner: newAsvRunner(), keys: &asvKeys{},
+		repo: newAsvRepo(), runner: newAsvRunner(), keys: &asvKeys{}, agents: newAagRepo(aagBuiltinAssistant(asvAssistantAgentID)),
 		saved: asvSaved{}, workflows: asvWorkflows{},
 		projects: asvProjects{"TF": {ID: asvProjectID, Key: "TF"},
 			"ADEVT": {ID: asvItemProject, Key: "ADEVT", NamespaceID: &acme}},
@@ -718,12 +733,13 @@ func newAsvEnv(t *testing.T) *asvEnv {
 		now:      time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC),
 		settings: asvSettings{enabled: &on, values: map[string]json.RawMessage{}, errs: map[string]error{}},
 	}
+	e.repo.agents = e.agents
 	e.svc = NewAssistantService(AssistantDeps{
 		Repo: e.repo, Runner: e.runner, Settings: e.settings,
 		KeyMinter: e.keys, KeyRevoker: e.keys, SavedSearches: e.saved, Projects: e.projects, Workflows: e.workflows,
 		Namespaces: asvNamespaces{"acme": {ID: asvAcmeID, Slug: "acme"}}, WorkItems: e.items, Users: asvUsers{},
 		Skills:  e.skills,
-		Agents:  NewAssistantAgentService(AssistantAgentDeps{Repo: newAagRepo(aagBuiltinAssistant(asvAssistantAgentID))}),
+		Agents:  NewAssistantAgentService(AssistantAgentDeps{Repo: e.agents}),
 		BaseURL: "https://weaver.example", Now: func() time.Time { return e.now },
 	})
 	e.svc.retryBase = time.Millisecond
@@ -3242,5 +3258,113 @@ func TestCloseAgentChats_OtherStopErrorReturned(t *testing.T) {
 	}
 	if e.repo.conv(conv).ClosedAt != nil {
 		t.Fatal("chat closed despite the error")
+	}
+}
+
+// readerChat adds a custom agent on the reader set and returns the admin's
+// chat with it on a new item ADEVT-n.
+func (e *asvEnv) readerChat(t *testing.T, n int) uuid.UUID {
+	t.Helper()
+	text := "Explain items."
+	a := model.AssistantAgent{Key: "explainer", Name: "Explainer", Description: "Answers questions", Icon: "search",
+		ToolSet: assistant.ToolSetReader, UnattendedRule: assistant.UnattendedOff, Instructions: &text}
+	if err := e.agents.Create(context.Background(), &a); err != nil {
+		t.Fatal(err)
+	}
+	c, err := e.repo.EnsureItemConversation(context.Background(), e.admin.UserID, e.workItem(n), a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.ID
+}
+
+// The ErrKeyRequired retry starts a process too, so an older runner refuses
+// it before a key is minted for it.
+func TestAssistantSend_KeyRequiredRetryChecksTheRunner(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	conv := e.readerChat(t, 7)
+	old := e.liveIdle(conv, e.now)
+	e.runner.sendErrs = []error{assistant.ErrKeyRequired}
+	_, err := e.svc.Send(ctx, e.admin, conv, "hi", nil)
+	if errKey(err) != "assistant_runner_outdated" {
+		t.Fatalf("err = %v, want assistant_runner_outdated", err)
+	}
+	if turns := e.runner.turnsCopy(); len(turns) != 1 || turns[0].WeaverAPIKey != "" || turns[0].ToolSet != assistant.ToolSetReader {
+		t.Fatalf("turns %+v, want the one keyless reader turn", turns)
+	}
+	if n := len(e.keys.minted); n != 0 {
+		t.Fatalf("%d keys minted", n)
+	}
+	if e.keys.wasRevoked(old) {
+		t.Fatal("the chat's key was revoked for a turn that was refused")
+	}
+
+	e.runner.mu.Lock()
+	e.runner.toolSets = []string{assistant.ToolSetAssistant, assistant.ToolSetReader}
+	e.runner.sendErrs = []error{assistant.ErrKeyRequired}
+	e.runner.mu.Unlock()
+	if _, err := e.svc.Send(ctx, e.admin, conv, "hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	if turns := e.runner.turnsCopy(); len(turns) != 3 || turns[2].WeaverAPIKey == "" {
+		t.Fatalf("turns %+v, want the retry keyed", turns)
+	}
+}
+
+// A runner whose status can't be read starts nothing for another tool set.
+func TestAssistantSend_RunnerStatusErrorRefusesAnotherToolSet(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.readerChat(t, 7)
+	e.runner.statusErr = assistant.ErrRunnerUnreachable
+	_, err := e.svc.Send(context.Background(), e.admin, conv, "hi", nil)
+	if errKey(err) != "assistant_runner_unreachable" {
+		t.Fatalf("err = %v, want assistant_runner_unreachable", err)
+	}
+	if n := len(e.runner.turnsCopy()); n != 0 {
+		t.Fatalf("%d turns sent", n)
+	}
+	if n := len(e.keys.minted); n != 0 {
+		t.Fatalf("%d keys minted", n)
+	}
+}
+
+// An agent's model and effort override the settings for its chats; a temp
+// chat keeps the temp settings.
+func TestAssistantSend_AgentModelOverridesTheSettings(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	e.settings.values[model.SettingAssistantModel] = json.RawMessage(`"opus"`)
+	e.settings.values[model.SettingAssistantEffort] = json.RawMessage(`"low"`)
+	e.runner.toolSets = []string{assistant.ToolSetAssistant, assistant.ToolSetReader}
+	conv := e.readerChat(t, 7)
+	modelName := "sonnet"
+	a, err := e.agents.GetByKey(ctx, "explainer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Model = &modelName
+	if err := e.agents.Update(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Send(ctx, e.admin, conv, "hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	temp, err := e.svc.CreateTempConversation(ctx, e.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Send(ctx, e.admin, temp.ID, "hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	turns := e.runner.turnsCopy()
+	if len(turns) != 2 {
+		t.Fatalf("turns %+v", turns)
+	}
+	if turns[0].Model != "sonnet" || turns[0].Effort != "low" {
+		t.Errorf("agent chat: model %q effort %q, want sonnet (the agent's) and low (the setting)", turns[0].Model, turns[0].Effort)
+	}
+	if turns[1].Model != assistantTempDefaultModel || turns[1].Effort != assistantTempDefaultEffort || turns[1].ToolSet != assistant.ToolSetAssistant {
+		t.Errorf("temp chat: %+v", turns[1])
 	}
 }

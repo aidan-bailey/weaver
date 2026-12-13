@@ -283,6 +283,21 @@ func TestAssistant_NoAgentResolver(t *testing.T) {
 	if _, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, uuid.New()); errKey(err) != "assistant_agent_unknown" {
 		t.Errorf("EnsureRunChat: err = %v, want assistant_agent_unknown", err)
 	}
+	for name, call := range map[string]func() error{
+		"send": func() error { _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "hi", nil); return err },
+		"list": func() error { _, err := e.svc.ListConversations(ctx, e.admin); return err },
+		"temp": func() error { _, err := e.svc.CreateTempConversation(ctx, e.admin); return err },
+	} {
+		if err := call(); errKey(err) != "assistant_agent_unknown" {
+			t.Errorf("%s: err = %v, want assistant_agent_unknown", name, err)
+		}
+	}
+	if n := len(e.runner.turnsCopy()); n != 0 {
+		t.Errorf("%d turns sent", n)
+	}
+	if got, err := e.svc.ListAgents(ctx, e.admin); err != nil || got == nil || len(got) != 0 {
+		t.Errorf("ListAgents = %v, %v, want an empty list", got, err)
+	}
 }
 
 // --- managing agents ---

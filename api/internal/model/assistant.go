@@ -70,11 +70,14 @@ type AssistantItemConversation struct {
 	Agent        AssistantAgentRef
 }
 
-// AssistantItemLookup is how a client names an item (never by UUID).
+// AssistantItemLookup is how a client names an item (never by UUID), and
+// which agent's chat on it it wants: Agent is the agent's key, "" for the
+// built-in Assistant.
 type AssistantItemLookup struct {
 	Namespace  string `json:"namespace"`
 	ProjectKey string `json:"project_key"`
 	ItemNumber int    `json:"item_number"`
+	Agent      string `json:"agent,omitempty"`
 }
 
 // AssistantMessage is one transcript entry. Content by role: user and

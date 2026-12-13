@@ -705,7 +705,7 @@ func main() {
 
 	// Global middleware
 	r.Use(middleware.RequestID)
-	r.Use(middleware.Logging(log.Logger))
+	r.Use(middleware.Logging(log.Logger, nil, cfg.TrustedProxies))
 	r.Use(middleware.Recovery)
 	r.Use(middleware.CORS(cfg.BaseURL))
 	r.Use(middleware.SecurityHeaders)

@@ -75,6 +75,17 @@ type process struct {
 	auth string
 	// context7 is whether the process started with Context7's server.
 	context7 bool
+	// toolSet is the Weaver tool set the process started with (normToolSet of
+	// the turn's); its approvals follow it.
+	toolSet assistant.ToolSet
+}
+
+// normToolSet is a turn's tool set name, the assistant set when it names none.
+func normToolSet(name string) string {
+	if name == "" {
+		return assistant.ToolSetAssistant
+	}
+	return name
 }
 
 // normAuth is a turn's credential, the subscription when it names none.
@@ -161,9 +172,14 @@ func (m *Manager) startTurn(c *conversation) {
 }
 
 // Send delivers one user turn, starting the conversation's process when none
-// runs, or when the running one is on the other credential or Context7 value.
+// runs, or when the running one is on the other credential, Context7 value or
+// tool set. A tool set the runner does not know is assistant.ErrUnknownToolSet.
 func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest) (int64, error) {
-	if err := m.retireStale(ctx, conv, req); err != nil {
+	set, ok := assistant.ToolSetByName(normToolSet(req.ToolSet))
+	if !ok {
+		return 0, assistant.ErrUnknownToolSet
+	}
+	if err := m.retireStale(ctx, conv, req, set); err != nil {
 		return 0, err
 	}
 	m.mu.Lock()
@@ -176,7 +192,7 @@ func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRe
 		if req.WeaverAPIKey == "" {
 			return 0, ErrKeyRequired
 		}
-		p, err := m.start(ctx, c, req)
+		p, err := m.start(ctx, c, req, set)
 		if err != nil {
 			return 0, err
 		}
@@ -198,18 +214,18 @@ func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRe
 }
 
 // retireStale stops conv's idle process when the turn asks for the other
-// credential or the other Context7 value, so the turn starts a new process on
-// what it names, resuming the session: a process never serves a turn on a
-// credential, or with a Context7 server, it wasn't asked for, whatever became
-// of the API's stop on a settings change. Without a Weaver key to start one
-// with it is ErrKeyRequired, which the API answers by minting a key and
-// sending again; a switch to key mode with no key leaves the process running
-// and refuses the turn.
-func (m *Manager) retireStale(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest) error {
+// credential, the other Context7 value or the other tool set, so the turn
+// starts a new process on what it names, resuming the session: a process never
+// serves a turn on a credential, with a Context7 server or with a tool set it
+// wasn't asked for, whatever became of the API's stop on a settings change.
+// Without a Weaver key to start one with it is ErrKeyRequired, which the API
+// answers by minting a key and sending again; a switch to key mode with no key
+// leaves the process running and refuses the turn.
+func (m *Manager) retireStale(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest, set assistant.ToolSet) error {
 	want := normAuth(req.Auth)
 	m.mu.Lock()
 	c := m.convs[conv]
-	if c == nil || c.proc == nil || c.inFlight || (c.proc.auth == want && c.proc.context7 == req.Context7) {
+	if c == nil || c.proc == nil || c.inFlight || (c.proc.auth == want && c.proc.context7 == req.Context7 && c.proc.toolSet.Name == set.Name) {
 		m.mu.Unlock()
 		return nil
 	}
@@ -225,7 +241,7 @@ func (m *Manager) retireStale(ctx context.Context, conv uuid.UUID, req assistant
 }
 
 // start launches claude for c. Caller holds m.mu.
-func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRequest) (*process, error) {
+func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRequest, set assistant.ToolSet) (*process, error) {
 	env, err := ProcessEnv(os.Environ(), req.Auth, m.cfg.APIKey)
 	if err != nil {
 		return nil, fmt.Errorf("building claude's environment: %w", err)
@@ -241,7 +257,7 @@ func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRe
 		WeaverMCPPath: m.cfg.WeaverMCPPath, WeaverURL: m.cfg.WeaverURL, WeaverAPIKey: req.WeaverAPIKey,
 		WeaverConfigDir: weaverDir, SelfPath: m.cfg.SelfPath,
 		ApprovalSocket: m.cfg.ApprovalSocket, ConversationID: c.conv,
-		Context7: req.Context7, Context7Key: m.cfg.Context7Key,
+		Context7: req.Context7, Context7Key: m.cfg.Context7Key, ToolSet: set.Name,
 	})
 	if err != nil {
 		return nil, err
@@ -256,7 +272,7 @@ func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRe
 	cmd := exec.Command(m.cfg.ClaudePath, ClaudeArgs(ProcessSpec{
 		MCPConfigPath: cfgPath, SystemPrompt: req.SystemPrompt, ResumeSessionID: req.ResumeSessionID,
 		Model: cmp.Or(req.Model, m.cfg.Model), Effort: cmp.Or(req.Effort, m.cfg.Effort),
-		Context7: req.Context7,
+		Context7: req.Context7, ToolSet: set,
 	})...)
 	cmd.Dir = dir
 	cmd.Env = env
@@ -274,7 +290,7 @@ func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRe
 		_ = os.Remove(cfgPath)
 		return nil, fmt.Errorf("starting claude: %w", err)
 	}
-	p := &process{cmd: cmd, stdin: stdin, cfgPath: cfgPath, done: make(chan struct{}), auth: normAuth(req.Auth), context7: req.Context7}
+	p := &process{cmd: cmd, stdin: stdin, cfgPath: cfgPath, done: make(chan struct{}), auth: normAuth(req.Auth), context7: req.Context7, toolSet: set}
 	go m.read(c, p, stdout)
 	return p, nil
 }
@@ -440,8 +456,7 @@ func (m *Manager) RequestApproval(ctx context.Context, conv uuid.UUID, tool stri
 	}
 	short := shortTool(tool)
 	// "Approve for this chat" never covers a tool that destroys content.
-	set, _ := assistant.ToolSetByName(assistant.ToolSetAssistant)
-	if c.approveAll && !slices.Contains(set.AlwaysAsk(), short) {
+	if c.approveAll && !slices.Contains(c.proc.toolSet.AlwaysAsk(), short) {
 		m.mu.Unlock()
 		return true, ""
 	}

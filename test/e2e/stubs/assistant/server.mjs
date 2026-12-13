@@ -31,7 +31,8 @@
 // adds to the approvals of a run's turn.
 // GET /__stub/turns (no auth) returns what Weaver sent, each turn with whether it started
 // a process; POST /__stub/reset forgets it; GET /__stub/live lists the conversations with a
-// running process. /v1/status reports an API key set, so the card's switch can be turned on.
+// running process. /v1/status reports an API key set, so the card's switch can be turned on, and
+// lists the tool sets of api/internal/assistant/toolsets.go; each recorded turn carries its `toolset`.
 import http from 'node:http'
 
 const PORT = Number(process.env.PORT || 7431)
@@ -306,6 +307,7 @@ async function turn(res, id, body) {
     effort: body.effort ?? '',
     auth: body.auth ?? '',
     context7: body.context7 === true,
+    toolset: body.toolset ?? '',
     started,
     key_email: '',
   }
@@ -384,6 +386,7 @@ const server = http.createServer(async (req, res) => {
         effort: process.env.ASSISTANT_EFFORT || 'medium',
         api_key_set: true,
         context7_key_set: true,
+        tool_sets: ['assistant', 'reader'],
       })
     }
     if (req.method === 'GET' && path === '/v1/conversations') {

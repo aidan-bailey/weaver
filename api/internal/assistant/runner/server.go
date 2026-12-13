@@ -80,6 +80,7 @@ func (s *runnerServer) getStatus(w http.ResponseWriter, r *http.Request) {
 	st.Model, st.Effort = s.m.cfg.Model, s.m.cfg.Effort
 	st.APIKeySet = s.m.cfg.APIKey != ""
 	st.Context7KeySet = s.m.cfg.Context7Key != ""
+	st.ToolSets = assistant.ToolSetNames()
 	writeJSON(w, http.StatusOK, st)
 }
 
@@ -118,6 +119,8 @@ func (s *runnerServer) turn(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, "key_required")
 	case errors.Is(err, ErrAPIKeyMissing):
 		writeJSONError(w, http.StatusConflict, "api_key_missing")
+	case errors.Is(err, assistant.ErrUnknownToolSet):
+		writeJSONError(w, http.StatusBadRequest, "unknown_toolset")
 	case err != nil:
 		log.Ctx(r.Context()).Error().Err(err).Msg("starting an assistant turn")
 		writeJSONError(w, http.StatusInternalServerError, "internal")

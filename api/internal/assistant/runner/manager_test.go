@@ -305,7 +305,7 @@ func TestManager_TextTurn(t *testing.T) {
 	}
 	wantArgs := ClaudeArgs(ProcessSpec{
 		MCPConfigPath: filepath.Join(h.cfg.WorkRoot, h.conv.String(), ".assistant", "mcp.json"), SystemPrompt: "prompt",
-		Model: "opus", Effort: "medium",
+		Model: "opus", Effort: "medium", ToolSet: toolSet(t, "assistant"),
 	})
 	if !slices.Equal(st[0].Args, wantArgs) {
 		t.Fatalf("argv\n got %q\nwant %q", st[0].Args, wantArgs)
@@ -339,7 +339,7 @@ func TestManager_RequestModelSettingsOverrideConfig(t *testing.T) {
 			}
 			wantArgs := ClaudeArgs(ProcessSpec{
 				MCPConfigPath: filepath.Join(h.cfg.WorkRoot, h.conv.String(), ".assistant", "mcp.json"), SystemPrompt: "prompt",
-				Model: tc.wantModel, Effort: tc.wantEffort,
+				Model: tc.wantModel, Effort: tc.wantEffort, ToolSet: toolSet(t, "assistant"),
 			})
 			if !slices.Equal(st[0].Args, wantArgs) {
 				t.Fatalf("argv\n got %q\nwant %q", st[0].Args, wantArgs)
@@ -981,7 +981,7 @@ func TestManager_Context7ReachesConfigAndArgs(t *testing.T) {
 	if len(st) != 1 {
 		t.Fatalf("want one process start, got %d", len(st))
 	}
-	wantArgs := ClaudeArgs(ProcessSpec{MCPConfigPath: cfgPath, SystemPrompt: "prompt", Model: "opus", Effort: "medium", Context7: true})
+	wantArgs := ClaudeArgs(ProcessSpec{MCPConfigPath: cfgPath, SystemPrompt: "prompt", Model: "opus", Effort: "medium", Context7: true, ToolSet: toolSet(t, "assistant")})
 	if !slices.Equal(st[0].Args, wantArgs) {
 		t.Fatalf("argv\n got %q\nwant %q", st[0].Args, wantArgs)
 	}
@@ -1073,5 +1073,118 @@ func TestManager_TurnOffContext7RestartsProcess(t *testing.T) {
 	}
 	if a[len(a)-2] != "--resume" || a[len(a)-1] != "fake-session" {
 		t.Fatalf("second start argv %q", a)
+	}
+}
+
+// weaverToolSet is the WEAVER_TOOLSET of the mcp.json the conversation's
+// current process started with.
+func (h *harness) weaverToolSet(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(h.cfg.WorkRoot, h.conv.String(), ".assistant", "mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		MCPServers map[string]struct {
+			Env map[string]string `json:"env"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	return cfg.MCPServers["weaver"].Env["WEAVER_TOOLSET"]
+}
+
+// "full" is a set of mcp/toolset.json that the runner must never start.
+func TestManager_UnknownToolSetFailsTheTurn(t *testing.T) {
+	h := newHarness(t, nil)
+	_, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "hi", SystemPrompt: "prompt", WeaverAPIKey: "wvk_1", ToolSet: "full"})
+	if !errors.Is(err, assistant.ErrUnknownToolSet) {
+		t.Fatalf("err %v, want ErrUnknownToolSet", err)
+	}
+	if st := h.starts(t); len(st) != 0 {
+		t.Fatalf("process starts %d, want 0", len(st))
+	}
+}
+
+func TestManager_EmptyToolSetIsAssistant(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := context.Background()
+	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "one", SystemPrompt: "prompt", WeaverAPIKey: "wvk_1"}); err != nil {
+		t.Fatal(err)
+	}
+	r := h.record(t, 0)
+	r.waitFor(t, assistant.EventTurnDone, 1)
+	if got := h.weaverToolSet(t); got != "assistant" {
+		t.Fatalf("WEAVER_TOOLSET %q, want assistant", got)
+	}
+	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "two", ToolSet: "assistant"}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 2)
+	if st := h.starts(t); len(st) != 1 {
+		t.Fatalf("process starts %d, want 1", len(st))
+	}
+}
+
+// A process keeps the tool set it started with: a turn on the other one
+// restarts it, resuming the session, and the first process's approve-all does
+// not carry over.
+func TestManager_TurnOnOtherToolSetRestartsProcess(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := context.Background()
+	r, req := startWrite(t, h)
+	if err := h.m.Answer(ctx, h.conv, req.ApprovalID, assistant.ApprovalAnswer{Allow: true, ForChat: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 1)
+
+	_, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "two", ToolSet: "reader"})
+	if !errors.Is(err, ErrKeyRequired) {
+		t.Fatalf("turn on the reader set, no Weaver key: %v, want ErrKeyRequired", err)
+	}
+	if st := h.starts(t); len(st) != 1 {
+		t.Fatalf("process starts %d, want 1", len(st))
+	}
+
+	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{
+		Text: "two", SystemPrompt: "prompt", WeaverAPIKey: "wvk_2", ResumeSessionID: "fake-session", ToolSet: "reader",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 2)
+	st := h.starts(t)
+	if len(st) != 2 {
+		t.Fatalf("process starts %d, want 2", len(st))
+	}
+	a := st[1].Args
+	if a[len(a)-2] != "--resume" || a[len(a)-1] != "fake-session" {
+		t.Fatalf("second start argv %q", a)
+	}
+	if got, want := argAfter(a, "--allowedTools"), prefixed(toolSet(t, "reader").NoAsk()); got != want {
+		t.Fatalf("second start --allowedTools %q, want %q", got, want)
+	}
+	if got := h.weaverToolSet(t); got != "reader" {
+		t.Fatalf("WEAVER_TOOLSET %q, want reader", got)
+	}
+
+	// The same set again goes to the running process.
+	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "three", ToolSet: "reader"}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 3)
+	if st := h.starts(t); len(st) != 2 {
+		t.Fatalf("process starts %d, want 2", len(st))
+	}
+
+	// Back to the assistant set: a third process, which asks again.
+	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{
+		Text: "write it", SystemPrompt: "prompt", WeaverAPIKey: "wvk_3", ResumeSessionID: "fake-session", ToolSet: "assistant",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventApprovalRequested, 2)
+	if st := h.starts(t); len(st) != 3 {
+		t.Fatalf("process starts %d, want 3", len(st))
 	}
 }

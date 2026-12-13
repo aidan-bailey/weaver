@@ -87,6 +87,10 @@ type TurnRequest struct {
 	// Context7 gives a process this turn starts Context7's doc lookups (the
 	// assistant_context7 setting). A running process keeps what it started with.
 	Context7 bool `json:"context7,omitempty"`
+	// ToolSet names the Weaver tool set (ToolSetByName) a process this turn
+	// starts runs with; empty means ToolSetAssistant. A running process keeps
+	// its set: a turn on another one restarts it, resuming the session.
+	ToolSet string `json:"toolset,omitempty"`
 }
 
 // TurnAccepted is the runner's answer to a turn: the epoch its event
@@ -121,6 +125,9 @@ type Status struct {
 	APIKeySet bool `json:"api_key_set"`
 	// Context7KeySet says the runner has a Context7 key; not that it works.
 	Context7KeySet bool `json:"context7_key_set"`
+	// ToolSets names the tool sets the runner starts a process with. A runner
+	// that lists none is older than tool sets and runs the assistant set only.
+	ToolSets []string `json:"tool_sets,omitempty"`
 }
 
 // LiveConversation is one conversation with a running claude process.

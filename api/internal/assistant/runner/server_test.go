@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -356,5 +357,30 @@ func TestServer_StatusReportsContext7KeySet(t *testing.T) {
 		if key != "" && strings.Contains(string(b), key) {
 			t.Fatalf("the status carries the key: %s", b)
 		}
+	}
+}
+
+// "full" is a set of mcp/toolset.json the runner never starts: the turn route
+// refuses any name it has no set for, before a process starts.
+func TestServer_TurnRejectsUnknownToolSet(t *testing.T) {
+	h, srv := newServerHarness(t, time.Second, 0)
+	resp := do(t, srv, "POST", "/v1/conversations/"+h.conv.String()+"/turns", testToken,
+		`{"text":"hi","weaver_api_key":"k","toolset":"full"}`)
+	if resp.StatusCode != http.StatusBadRequest || errorBody(t, resp) != "unknown_toolset" {
+		t.Fatalf("%d, want 400 unknown_toolset", resp.StatusCode)
+	}
+	if st := h.starts(t); len(st) != 0 {
+		t.Fatalf("a refused turn started claude: %v", st)
+	}
+}
+
+func TestServer_StatusListsToolSets(t *testing.T) {
+	_, srv := newServerHarness(t, time.Second, 0)
+	var st assistant.Status
+	if err := json.NewDecoder(do(t, srv, "GET", "/v1/status", testToken, "").Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"assistant", "reader"}; !slices.Equal(st.ToolSets, want) {
+		t.Fatalf("tool_sets %v, want %v", st.ToolSets, want)
 	}
 }

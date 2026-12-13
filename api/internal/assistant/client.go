@@ -33,6 +33,8 @@ var (
 	// ErrAPIKeyMissing is a turn that would start a process in key mode on a
 	// runner with no API key.
 	ErrAPIKeyMissing = errors.New("the assistant is set to use an API key but the runner has none")
+	// ErrUnknownToolSet is a turn naming a tool set the runner does not run.
+	ErrUnknownToolSet = errors.New("the assistant runner does not know that tool set")
 	// ErrNoConversation is a conversation the runner has nothing for.
 	ErrNoConversation = errors.New("the runner has no such conversation")
 	// ErrApprovalGone is an answer to an approval that is no longer pending.
@@ -100,6 +102,8 @@ func statusError(resp *http.Response) error {
 		return ErrKeyRequired
 	case "api_key_missing":
 		return ErrAPIKeyMissing
+	case "unknown_toolset":
+		return ErrUnknownToolSet
 	case "no_conversation":
 		return ErrNoConversation
 	case "approval_gone":

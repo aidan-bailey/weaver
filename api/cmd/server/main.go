@@ -1141,6 +1141,7 @@ func main() {
 									r.Get("/turns", agentSessions.Turns)
 									r.Get("/mockup", agentSessions.Mockup)
 									r.Get("/diff", agentSessions.Diff)
+									r.Get("/jobs/{job}/log", agentSessions.JobLog)
 									r.Post("/land", agentSessions.Land)
 									r.Post("/push", agentSessions.Push)
 									r.Get("/launch-options", agentSessions.LaunchOptions)

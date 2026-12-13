@@ -662,7 +662,7 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `agent_mockup_unavailable` and never ends the row, and the web draws the HTML only from a string, in a sandboxed
   frame under a content policy (`web/src/utils/agentMockup.ts`; `docs/claude/session-written-html.md`). The Agents
   workspace's third column is a side panel (`AgentSidePanel`, `web/src/components/agent/AgentSidePanel.tsx`) with
-  Changes and Mockup tabs, which widens over the turn list and sits behind header buttons below the `xl` breakpoint;
+  Changes, Mockup and Jobs tabs, which widens over the turn list and sits behind header buttons below the `xl` breakpoint;
   its rules live in `web/src/utils/agentPanel.ts`.
 - `…/agent-session/diff` (`AgentSessionHandler.Diff`) relays loom's `GET /sessions/{id}/diff` (`{base, files}`)
   unchanged. As with the mockup, a loom 404 becomes `agent_diff_unavailable` and never ends the row; a body
@@ -684,6 +684,11 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   all the 503 loom answers once a push has run 30 s while it carries on, or a body that wasn't JSON) becomes
   `agent_push_unconfirmed`, since the push may still be running. Nothing is stored. The wait for the agent's turn is
   the web's gate alone; the API relays a push whenever it is asked.
+- `…/agent-session/jobs/{job}/log` (`AgentSessionHandler.JobLog`) relays loom's
+  `GET /sessions/{id}/jobs/{job}/log` (`{text, start, end, cut, reset}`, from `after` or the tail) unchanged.
+  A loom 404 is `agent_job_log_unavailable` and never ends the row; a 409 (the job isn't the session's, or
+  left the queue) is `agent_job_log_gone`. A `job` that isn't a positive int64, or an `after` that isn't a
+  non-negative one, is a 400 and loom isn't called.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
   verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
   revokes the ended session's key. Every read of loom's session stores its usage block
@@ -692,7 +697,7 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `loom.close` (so a session closed through Weaver keeps the figure from the read that preceded
   its kill). A read with no block keeps the stored figures, and an ended row's figures never
   change (the write is `WHERE ended_at IS NULL`), so they are its final cost. Every relay but
-  the mockup, the diff, the land and the push ends the row at once on a 404.
+  the mockup, the diff, the land, the push and the job log ends the row at once on a 404.
 - `GET /{namespace}/projects/{projectKey}/agent-sessions` (`AgentSessionService.ListForProject`)
   returns each item's latest row, as `LatestForItem` picks it, for the List and Board status pill
   (`web/src/components/agent/AgentIndicator.tsx`). It reads only the rows `loom.sync` keeps
@@ -890,8 +895,10 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s for the session the dock's agent view or the workspace shows, and for the
   shown item's session on the assistant view while that item has an active agent (the pin reads it), 30 s
-  otherwise (the item header's badge, the dock's list, the Feed's list). The conversation components in
-  `web/src/components/agent/` are ported from loom's web app.
+  otherwise (the item header's badge, the dock's list, the Feed's list). The Jobs tab's log reads every
+  2 s while the shown job is live, reads again at once after a full 64 KiB page (jumping to the tail
+  after 8 full pages in a row), and once the job ends reads until a read brings nothing. The
+  conversation components in `web/src/components/agent/` are ported from loom's web app.
 
 #### Agent environment variables
 

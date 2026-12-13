@@ -304,25 +304,30 @@ func (k ashKeys) CreateAPIKey(_ context.Context, uid uuid.UUID, name string, per
 func (ashKeys) DeleteByID(context.Context, uuid.UUID) error { return nil }
 
 type ashLoom struct {
-	sessionRaw string
-	sessionErr error
-	answerErr  error
-	sent       string
-	turnsQuery url.Values
-	turnsErr   error
-	mockupRaw  string
-	mockupErr  error
-	diffRaw    string
-	diffErr    error
-	landRaw    string
-	landErr    error
-	landHeads  []string
-	pushCalls  int
-	pushErr    error
-	pushRaw    string
-	launch     loom.LaunchDefaults
-	launchErr  error
-	created    []loom.CreateRequest
+	sessionRaw  string
+	sessionErr  error
+	answerErr   error
+	sent        string
+	turnsQuery  url.Values
+	turnsErr    error
+	mockupRaw   string
+	mockupErr   error
+	diffRaw     string
+	diffErr     error
+	jobLogRaw   string
+	jobLogErr   error
+	jobLogJob   int64
+	jobLogAfter string
+	jobLogCalls int
+	landRaw     string
+	landErr     error
+	landHeads   []string
+	pushCalls   int
+	pushErr     error
+	pushRaw     string
+	launch      loom.LaunchDefaults
+	launchErr   error
+	created     []loom.CreateRequest
 }
 
 func (f *ashLoom) Workspaces(context.Context) ([]loom.Workspace, error) {
@@ -359,6 +364,14 @@ func (f *ashLoom) Diff(context.Context, int64) (json.RawMessage, error) {
 		return nil, f.diffErr
 	}
 	return json.RawMessage(f.diffRaw), nil
+}
+func (f *ashLoom) JobLog(_ context.Context, _ int64, job int64, after string) (json.RawMessage, error) {
+	f.jobLogJob, f.jobLogAfter = job, after
+	f.jobLogCalls++
+	if f.jobLogErr != nil {
+		return nil, f.jobLogErr
+	}
+	return json.RawMessage(f.jobLogRaw), nil
 }
 func (f *ashLoom) Land(_ context.Context, _ int64, head string) (json.RawMessage, error) {
 	f.landHeads = append(f.landHeads, head)
@@ -511,8 +524,8 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 		r.Get("/turns", e.h.Turns)
 		r.Get("/mockup", e.h.Mockup)
 		r.Get("/diff", e.h.Diff)
+		r.Get("/jobs/{job}/log", e.h.JobLog)
 		r.Post("/land", e.h.Land)
-		r.Post("/push", e.h.Push)
 		r.Get("/launch-options", e.h.LaunchOptions)
 		r.Post("/send", e.h.Send)
 		r.Post("/asks/{ask}/answer", e.h.Answer)
@@ -2288,6 +2301,141 @@ func TestAgentSessionHandler_Land_ClosingSessionRefused(t *testing.T) {
 	}
 	if len(e.loom.landHeads) != 0 {
 		t.Fatalf("a refused land reached loom: %q", e.loom.landHeads)
+	}
+}
+
+// --- job log ---
+
+const ashJobLog = `{"text":"ok\n","start":12,"end":15,"cut":false,"reset":false}`
+
+func TestAgentSessionHandler_JobLog(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+
+	w := e.serve(http.MethodGet, ashBase+"/jobs/216/log", "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_session_not_found" {
+		t.Fatalf("log before start: %d %s", w.Code, w.Body.String())
+	}
+
+	e.startAgent(t)
+	e.loom.jobLogRaw = ashJobLog
+	w = e.serve(http.MethodGet, ashBase+"/jobs/216/log?after=12&x=1", "", viewer)
+	var page struct {
+		Text string `json:"text"`
+		End  int64  `json:"end"`
+	}
+	srData(t, w, &page)
+	if w.Code != http.StatusOK || page.Text != "ok\n" || page.End != 15 {
+		t.Fatalf("log: %d %s", w.Code, w.Body.String())
+	}
+	if e.loom.jobLogJob != 216 || e.loom.jobLogAfter != "12" {
+		t.Fatalf("loom was asked for job %d after %q", e.loom.jobLogJob, e.loom.jobLogAfter)
+	}
+
+	w = e.serve(http.MethodGet, ashBase+"/jobs/216/log", "", viewer)
+	if w.Code != http.StatusOK || e.loom.jobLogAfter != "" {
+		t.Fatalf("log without after: %d %s, after %q", w.Code, w.Body.String(), e.loom.jobLogAfter)
+	}
+
+	// A user with no project role is refused as the turns route refuses them.
+	stranger := e.user("")
+	turns := e.serve(http.MethodGet, ashBase+"/turns", "", stranger)
+	w = e.serve(http.MethodGet, ashBase+"/jobs/216/log", "", stranger)
+	if w.Code == http.StatusOK || w.Code != turns.Code {
+		t.Fatalf("stranger: log %d, turns %d", w.Code, turns.Code)
+	}
+}
+
+func TestAgentSessionHandler_JobLog_InvalidParams(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	e.startAgent(t)
+	e.loom.jobLogRaw = ashJobLog
+	for _, path := range []string{
+		"/jobs/0/log", "/jobs/-1/log", "/jobs/x/log", "/jobs/99999999999999999999/log",
+		"/jobs/216/log?after=-1", "/jobs/216/log?after=x", "/jobs/216/log?after=",
+	} {
+		t.Run(path, func(t *testing.T) {
+			w := e.serve(http.MethodGet, ashBase+path, "", viewer)
+			var resp struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode error: %v (%s)", err, w.Body.String())
+			}
+			if w.Code != http.StatusBadRequest || resp.Error.Code != CodeValidationError {
+				t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+			}
+			if e.loom.jobLogCalls != 0 {
+				t.Fatalf("loom was called %d times", e.loom.jobLogCalls)
+			}
+		})
+	}
+}
+
+func TestAgentSessionHandler_JobLog_LoomErrors(t *testing.T) {
+	bad := &loom.RejectedError{Status: 400, Message: "bad after"}
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantKey    string
+	}{
+		{"gone", &loom.RejectedError{Status: 409, Message: "job 216 is not in the queue"}, http.StatusConflict, "agent_job_log_gone"},
+		{"rejected", bad, http.StatusBadRequest, "loom_rejected"},
+		{"unreachable", loom.ErrUnreachable, http.StatusServiceUnavailable, "loom_unreachable"},
+		{"unauthorized", loom.ErrUnauthorized, 0, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASHEnv(t, true)
+			viewer := e.user(model.ProjectRoleViewer)
+			e.startAgent(t)
+			if tc.wantStatus == 0 {
+				e.loom.turnsErr = tc.err
+				turns := e.serve(http.MethodGet, ashBase+"/turns", "", viewer)
+				e.loom.turnsErr = nil
+				tc.wantStatus, tc.wantKey = turns.Code, ashErrorKey(t, turns)
+				if tc.wantKey != "loom_unauthorized" {
+					t.Fatalf("turns for ErrUnauthorized: %d %s", turns.Code, turns.Body.String())
+				}
+			}
+			e.loom.jobLogErr = tc.err
+			w := e.serve(http.MethodGet, ashBase+"/jobs/216/log", "", viewer)
+			if w.Code != tc.wantStatus || ashErrorKey(t, w) != tc.wantKey {
+				t.Fatalf("log: %d %s, want %d %s", w.Code, w.Body.String(), tc.wantStatus, tc.wantKey)
+			}
+			if tc.err == bad && !strings.Contains(w.Body.String(), bad.Message) {
+				t.Fatalf("body lacks loom's reason: %s", w.Body.String())
+			}
+		})
+	}
+}
+
+// A loom without the job log route answers 404 for a session that is live, so
+// the read must not end the row the way the turns route does.
+func TestAgentSessionHandler_JobLog_Loom404LeavesTheSessionLive(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	e.startAgent(t)
+	e.loom.jobLogErr = loom.ErrNotFound
+
+	w := e.serve(http.MethodGet, ashBase+"/jobs/216/log", "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_job_log_unavailable" {
+		t.Fatalf("log: %d %s", w.Code, w.Body.String())
+	}
+	if row := e.onlyRow(t); row.EndedAt != nil {
+		t.Fatalf("the row was ended at %v", row.EndedAt)
+	}
+	w = e.serve(http.MethodGet, ashBase+"/", "", viewer)
+	var view struct {
+		Session map[string]any `json:"session"`
+	}
+	srData(t, w, &view)
+	if w.Code != http.StatusOK || view.Session["ended_at"] != nil {
+		t.Fatalf("get after: %d %s", w.Code, w.Body.String())
 	}
 }
 

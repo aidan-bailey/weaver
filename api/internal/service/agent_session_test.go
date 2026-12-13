@@ -668,6 +668,9 @@ func (f *asFakeLoom) Chats(context.Context, int64) (loom.Chats, error) {
 }
 func (f *asFakeLoom) Mockup(context.Context, int64) (json.RawMessage, error) { return nil, nil }
 func (f *asFakeLoom) Diff(context.Context, int64) (json.RawMessage, error)   { return nil, nil }
+func (f *asFakeLoom) JobLog(context.Context, int64, int64, string) (json.RawMessage, error) {
+	return nil, nil
+}
 func (f *asFakeLoom) Land(context.Context, int64, string) (json.RawMessage, error) {
 	return nil, nil
 }

@@ -19,8 +19,12 @@ import (
 )
 
 // logEntries returns n minimal entries with UUIDv7 IDs created in order, so
-// the first is the oldest, logged one minute apart ending at end.
+// the first is the oldest, logged one minute apart ending at end. The times
+// are cut to the microsecond, the precision of a Postgres timestamp, which
+// rounds (not truncates) a finer time: a test that wrote nanoseconds and
+// compared with a truncated read-back failed whenever they were 500 or more.
 func logEntries(n int, end time.Time) []model.ServerLogEntry {
+	end = end.Truncate(time.Microsecond)
 	out := make([]model.ServerLogEntry, n)
 	for i := range out {
 		out[i] = model.ServerLogEntry{
@@ -624,7 +628,7 @@ func TestDB_ServerLog_GetAndNotFound(t *testing.T) {
 	}
 	if got.ID != e[0].ID || got.Status != 418 || got.NamespaceID == nil || *got.NamespaceID != nsID ||
 		got.NamespaceSlug != "acme" || got.UserID == nil || *got.UserID != userID || got.Metadata["from"] != "todo" ||
-		got.SizeBytes <= 0 || !got.Time.Equal(e[0].Time.Truncate(time.Microsecond)) || got.Time.Location() != time.UTC {
+		got.SizeBytes <= 0 || !got.Time.Equal(e[0].Time) || got.Time.Location() != time.UTC {
 		t.Errorf("Get = %+v", got)
 	}
 	if _, err := r.Get(ctx, uuid.New()); !errors.Is(err, model.ErrNotFound) {

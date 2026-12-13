@@ -691,3 +691,109 @@ func TestDiff(t *testing.T) {
 		t.Fatalf("cut body: %q, %v", raw, err)
 	}
 }
+
+// landRecorder answers every request with a status and body and records the
+// method, path, Content-Type and body of the last one.
+type landRecorder struct {
+	method, path, contentType, body string
+}
+
+func newLandServer(t *testing.T, status int, answer string) (*landRecorder, *Client) {
+	t.Helper()
+	rec := &landRecorder{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		rec.method, rec.path, rec.contentType, rec.body = r.Method, r.URL.Path, r.Header.Get("Content-Type"), string(b)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(answer))
+	}))
+	t.Cleanup(srv.Close)
+	return rec, New(srv.URL, "secret")
+}
+
+func TestLand_PostsTheHeadAndRelaysTheAnswer(t *testing.T) {
+	head := strings.Repeat("ab", 20)
+	answer := `{"base":"main","head":"` + head + `","already":false,"notices":null}`
+	rec, c := newLandServer(t, 200, answer)
+	raw, err := c.Land(context.Background(), 7, head)
+	if err != nil || string(raw) != answer {
+		t.Fatalf("land: %q, %v", raw, err)
+	}
+	if rec.method != "POST" || rec.path != "/api/v1/sessions/7/land" {
+		t.Fatalf("request %s %s", rec.method, rec.path)
+	}
+	if rec.contentType != "application/json" || rec.body != `{"head":"`+head+`"}` {
+		t.Fatalf("content type %q, body %q", rec.contentType, rec.body)
+	}
+}
+
+func TestLand_WithoutAHeadSendsNoBody(t *testing.T) {
+	rec, c := newLandServer(t, 200, `{"base":"main","head":"","already":true,"notices":null}`)
+	if _, err := c.Land(context.Background(), 7, ""); err != nil {
+		t.Fatalf("land: %v", err)
+	}
+	if rec.body != "" || rec.contentType != "" {
+		t.Fatalf("body %q, content type %q", rec.body, rec.contentType)
+	}
+}
+
+func TestLand_MapsLoomsStatuses(t *testing.T) {
+	const refusal = "land x: the worktree has 2 uncommitted files"
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		check  func(t *testing.T, err error)
+	}{
+		{"409 is a refusal", 409, `{"error":"` + refusal + `"}`, func(t *testing.T, err error) {
+			var rej *RejectedError
+			if !errors.As(err, &rej) || rej.Status != 409 || rej.Message != refusal {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"404 is not found", 404, `{"error":"not found"}`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrNotFound) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"503 is unreachable", 503, `{"error":"still landing"}`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotSent) || errors.Is(err, ErrNotFinished) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"500 is unreachable", 500, ``, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotSent) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"401 is unauthorized", 401, ``, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"a cut 200 body is invalid", 200, `{"base":`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrInvalidBody) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, c := newLandServer(t, tc.status, tc.body)
+			raw, err := c.Land(context.Background(), 7, "")
+			if raw != nil {
+				t.Fatalf("relayed %q", raw)
+			}
+			tc.check(t, err)
+		})
+	}
+}
+
+func TestLand_UsesItsOwnTimeout(t *testing.T) {
+	if got := New("http://x", "t").landHTTP.Timeout; got != LandTimeout {
+		t.Fatalf("land timeout %v, want %v", got, LandTimeout)
+	}
+	if LandTimeout <= 30*time.Second {
+		t.Fatalf("LandTimeout %v does not outlast loom's 30 s token 503", LandTimeout)
+	}
+}

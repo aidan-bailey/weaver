@@ -48,6 +48,17 @@
 // defaults to STUB_BASE, files to none); DELETE clears it. The session then reports diff {added, removed}, summed
 // over the files (zeros with none), and GET /api/v1/sessions/{id}/diff answers {base, files}, or 409 with `refuse`
 // as its error. With nothing stored it answers {base: STUB_BASE, files: []}.
+// PUT /__stub/sessions/{id}/jobs (no auth) with {jobs, focus?, logs?, refuse?, missing?} sets the session's loom jobs:
+// each job is filled with loom's defaults for the fields it leaves out (state queued, empty strings, exit null, falses,
+// control ''), `focus` (default 0) is the session's jobs_focus, `logs` maps a job id to its log text (merged into the
+// logs held, so a log the body does not name stays), `refuse` lists job ids whose log loom answers 409 for, and
+// `missing` makes the log route answer 404, as a loom older than it does. DELETE clears the jobs and every log.
+// POST /__stub/sessions/{id}/jobs/{job}/log (no auth) with {text} appends text to that job's log.
+// The session then reports jobs ([] with none), jobs_label '' and jobs_focus, and GET
+// /api/v1/sessions/{id}/jobs/{job}/log?after= answers by byte offset over the log's UTF-8 bytes, a page of 64 KiB at
+// most: no `after` is the last page (cut when earlier bytes are left out), an `after` past the end is the last page with
+// reset, else the bytes from `after`. 409 `job N is not in the queue` for a refused or unlisted job, 400 for an `after`
+// that is not digits.
 import crypto from 'node:crypto'
 import http from 'node:http'
 
@@ -71,6 +82,9 @@ const QUESTION = {
 
 // The base commit a session's patch is against when the hook names none (also STUB_BASE in test/e2e/lib/loom.ts).
 const STUB_BASE = '0123456789abcdef0123456789abcdef01234567'
+
+// One page of a job's log, in bytes (loom's own page is the same order of size).
+const STUB_LOG_PAGE = 65536
 
 const sessions = new Map()
 const killed = new Map() // sessions POST /kill deleted, kept for GET /__stub/sessions
@@ -155,7 +169,7 @@ function view(s) {
     id: s.id, workspace: 1, title: s.title, branch: s.branch, group: s.group, label: s.title, status: s.status,
     since: s.since, wait: { reason: s.group === 'needs_you' ? 'Claude asked a question' : '', detail: '' },
     last_message: s.lastMessage, ahead: 0, behind: 0, parity_known: true, pr: null, account: '', agents: null,
-    remote_url: '', asks: s.asks, claude: true, mockup: s.mockup ? { screen: s.mockup.screen, changed: s.mockup.changed, fresh: true } : null, jobs: null, jobs_label: '', jobs_focus: 0,
+    remote_url: '', asks: s.asks, claude: true, mockup: s.mockup ? { screen: s.mockup.screen, changed: s.mockup.changed, fresh: true } : null, jobs: s.jobs?.list ?? [], jobs_label: '', jobs_focus: s.jobs?.focus ?? 0,
     verdict: s.verdict, flows: null, diff,
   }
 }
@@ -208,6 +222,88 @@ async function stubDiff(req, res, id) {
     refuse: typeof body?.refuse === 'string' ? body.refuse : '',
   }
   send(res, 200, {})
+}
+
+// jobDefaults are loom's Job fields; a job a test sets keeps what it names.
+const JOB_DEFAULTS = {
+  state: 'queued', description: '', command: '', agent: '', submitted: '', started: '', ended: '', exit: null,
+  failure: '', cancel_reason: '', waiting: '', parked: false, paused: false, pause_reclaimed: false, forced: false,
+  control: '', control_error: '',
+}
+
+// stubJobs is the stub's own hook: PUT sets the session's jobs, DELETE clears them and their logs.
+async function stubJobs(req, res, id) {
+  const s = sessions.get(id)
+  if (!s) return send(res, 404, { error: 'no such session' })
+  if (req.method === 'DELETE') {
+    s.jobs = null
+    return send(res, 200, {})
+  }
+  let body
+  try {
+    body = await readBody(req)
+  } catch {
+    return send(res, 400, { error: 'invalid JSON' })
+  }
+  if (!Array.isArray(body?.jobs) || body.jobs.some((j) => !Number.isInteger(j?.id))) {
+    return send(res, 400, { error: 'jobs, each with an id, are required' })
+  }
+  const logs = s.jobs?.logs ?? new Map()
+  for (const [job, text] of Object.entries(body.logs ?? {})) logs.set(Number(job), String(text))
+  s.jobs = {
+    list: body.jobs.map((j) => ({ ...JOB_DEFAULTS, ...j })),
+    focus: Number.isInteger(body.focus) ? body.focus : 0,
+    refuse: Array.isArray(body.refuse) ? body.refuse : [],
+    missing: body.missing === true,
+    logs,
+  }
+  send(res, 200, {})
+}
+
+// stubJobLog appends text to a job's log.
+async function stubJobLog(req, res, id, job) {
+  const s = sessions.get(id)
+  if (!s) return send(res, 404, { error: 'no such session' })
+  let body
+  try {
+    body = await readBody(req)
+  } catch {
+    return send(res, 400, { error: 'invalid JSON' })
+  }
+  if (typeof body?.text !== 'string') return send(res, 400, { error: 'text is required' })
+  s.jobs ??= { list: [], focus: 0, refuse: [], missing: false, logs: new Map() }
+  s.jobs.logs.set(job, (s.jobs.logs.get(job) ?? '') + body.text)
+  send(res, 200, {})
+}
+
+// jobLog answers GET /sessions/{id}/jobs/{job}/log?after= by byte offset, as loom does.
+function jobLog(res, s, job, query) {
+  const jobs = s.jobs
+  if (jobs?.missing) return send(res, 404, { error: 'not found' })
+  if (!jobs || jobs.refuse.includes(job) || !jobs.list.some((j) => j.id === job)) {
+    return send(res, 409, { error: `job ${job} is not in the queue` })
+  }
+  const afterRaw = query.get('after')
+  if (afterRaw !== null && !/^\d+$/.test(afterRaw)) return send(res, 400, { error: 'after must be a byte offset' })
+  const bytes = Buffer.from(jobs.logs.get(job) ?? '', 'utf8')
+  const len = bytes.length
+  const tail = () => Math.max(0, len - STUB_LOG_PAGE)
+  let start
+  let end = len
+  let cut = false
+  let reset = false
+  if (afterRaw === null) {
+    start = tail()
+    cut = start > 0
+  } else if (Number(afterRaw) > len) {
+    start = tail()
+    cut = start > 0
+    reset = true
+  } else {
+    start = Number(afterRaw)
+    end = Math.min(len, start + STUB_LOG_PAGE)
+  }
+  send(res, 200, { text: bytes.subarray(start, end).toString('utf8'), start, end, cut, reset })
 }
 
 function diffPage(res, s) {
@@ -425,6 +521,10 @@ const server = http.createServer(async (req, res) => {
   if (hook && (req.method === 'PUT' || req.method === 'DELETE')) return stubMockup(req, res, Number(hook[1]))
   const diffHook = path.match(/^\/__stub\/sessions\/(\d+)\/diff$/)
   if (diffHook && (req.method === 'PUT' || req.method === 'DELETE')) return stubDiff(req, res, Number(diffHook[1]))
+  const jobsHook = path.match(/^\/__stub\/sessions\/(\d+)\/jobs$/)
+  if (jobsHook && (req.method === 'PUT' || req.method === 'DELETE')) return stubJobs(req, res, Number(jobsHook[1]))
+  const jobLogHook = path.match(/^\/__stub\/sessions\/(\d+)\/jobs\/(\d+)\/log$/)
+  if (jobLogHook && req.method === 'POST') return stubJobLog(req, res, Number(jobLogHook[1]), Number(jobLogHook[2]))
   if (!path.startsWith('/api/v1/')) return send(res, 404, { error: 'not found' })
   if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: 'unknown integration token' })
 
@@ -449,6 +549,8 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && rest === '') return send(res, 200, view(s))
   if (req.method === 'GET' && rest === '/mockup/page') return mockupPage(res, s)
   if (req.method === 'GET' && rest === '/diff') return diffPage(res, s)
+  const jl = rest.match(/^\/jobs\/(\d+)\/log$/)
+  if (req.method === 'GET' && jl) return jobLog(res, s, Number(jl[1]), url.searchParams)
   if (req.method === 'GET' && rest === '/turns') return turns(res, s, url.searchParams)
   if (req.method === 'POST' && rest === '/send') return reply(res, s, body)
   const a = rest.match(/^\/asks\/([^/]+)\/answer$/)

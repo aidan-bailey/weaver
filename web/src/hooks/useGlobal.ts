@@ -1,7 +1,8 @@
 import { useEffect, useMemo } from 'react'
-import { useInfiniteQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import type { AgentSession } from '@/api/agentSessions'
 import {
+  getAgentAccounts,
   listGlobalAgentSessions,
   listGlobalItems,
   listGlobalMilestones,
@@ -55,6 +56,17 @@ export function useGlobalAgentSessions(scope: GlobalScope, enabled: boolean) {
     getNextPageParam: (last) => (last.meta.has_more ? last.meta.cursor : undefined),
     enabled,
     refetchInterval: AGENT_POLL_IDLE_MS,
+  })
+}
+
+/** Each loom account's plan usage for the scope, polled like the sessions. A 403 (a caller who cannot start agents) is not retried. */
+export function useAgentAccounts(scope: GlobalScope, enabled: boolean) {
+  return useQuery({
+    queryKey: ['global', 'agent-accounts', scope],
+    queryFn: () => getAgentAccounts(scope),
+    enabled,
+    refetchInterval: AGENT_POLL_IDLE_MS,
+    retry: false,
   })
 }
 

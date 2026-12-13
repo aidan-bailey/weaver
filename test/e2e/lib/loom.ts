@@ -138,6 +138,44 @@ export async function clearStubMockup(request: APIRequestContext, id: number): P
   if (!res.ok()) throw new Error(`Stub mockup clear failed (${res.status()}): ${await res.text()}`);
 }
 
+/** One document of a stub flow: loom's markdown tree (`null` blocks is a document with no text). */
+export interface StubFlowDoc {
+  blocks: unknown[] | null;
+  cut?: boolean;
+}
+
+/** A flow of the stub session; `stage` defaults to "design" when `plan` equals `spec`, else "draft". */
+export interface StubFlow {
+  plan: string;
+  spec?: string;
+  title?: string;
+  stage?: string;
+  unreadable?: string;
+  docs?: { spec?: StubFlowDoc; plan?: StubFlowDoc };
+}
+
+/** Sets the stub session's flows, each stamped changed now, so a second call is a change the worker copies again. */
+export async function setStubFlows(request: APIRequestContext, id: number, flows: StubFlow[]): Promise<void> {
+  const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/flows`, { data: { flows } });
+  if (!res.ok()) throw new Error(`Stub flows set failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Takes the stub session's flows away. */
+export async function clearStubFlows(request: APIRequestContext, id: number): Promise<void> {
+  const res = await request.delete(`${LOOM_STUB_URL}/__stub/sessions/${id}/flows`);
+  if (!res.ok()) throw new Error(`Stub flows clear failed (${res.status()}): ${await res.text()}`);
+}
+
+/** A document of one heading and one paragraph, as loom's tree. */
+export function stubDoc(heading: string, text: string): StubFlowDoc {
+  return {
+    blocks: [
+      { t: 'h', level: 2, c: [{ t: 'text', v: heading }] },
+      { t: 'p', c: [{ t: 'text', v: text }] },
+    ],
+  };
+}
+
 /** The base commit the stub's patch is against when a test names none. */
 export const STUB_BASE = '0123456789abcdef0123456789abcdef01234567';
 

@@ -44,6 +44,14 @@
 // companion screen, changed now; DELETE clears it. The session then reports mockup {screen, changed, fresh:
 // true} (null with none), and GET /api/v1/sessions/{id}/mockup/page answers {screen, changed, html}, or 409 with
 // `refuse` as its reason, or 409 with loom's own text when no companion runs.
+// PUT /__stub/sessions/{id}/flows (no auth) with {flows: [{plan, spec?, title?, stage?, unreadable?, docs?: {spec?, plan?}}]}
+// sets the session's flows, each stamped `updated` now (so a second PUT is a change the worker re-copies); DELETE clears
+// them. The session then reports flows as loom's summaries (`plan`; `spec` and `title` default ""; `stage` defaults to
+// "design" when `plan` equals `spec`, else "draft"; `unreadable` defaults ""; the other fields blank, zero, null or false),
+// null with none. `docs.spec` and `docs.plan` are {blocks, cut?}: GET /api/v1/sessions/{id}/flow/doc?plan=&doc=spec|plan
+// answers {path, blocks, cut} (path is the flow's spec for doc=spec, its plan for doc=plan), 400 for a missing `plan` or
+// `doc`, 409 `no flow <plan> in the session's worktree` for an unknown plan, and 409 `the flow <plan> has no <doc>` when
+// the flow's docs lack it.
 // PUT /__stub/sessions/{id}/diff (no auth) with {base?, files?, refuse?} sets the session's worktree patch (base
 // defaults to STUB_BASE, files to none); DELETE clears it. The session then reports diff {added, removed}, summed
 // over the files (zeros with none), and GET /api/v1/sessions/{id}/diff answers {base, files}, or 409 with `refuse`
@@ -178,7 +186,7 @@ function view(s) {
     since: s.since, wait: { reason: s.group === 'needs_you' ? 'Claude asked a question' : '', detail: '' },
     last_message: s.lastMessage, ahead: 0, behind: 0, parity_known: true, pr: null, account: '', agents: null,
     remote_url: '', asks: s.asks, claude: true, mockup: s.mockup ? { screen: s.mockup.screen, changed: s.mockup.changed, fresh: true } : null, jobs: null, jobs_label: '', jobs_focus: 0,
-    verdict: s.verdict, flows: null, diff, usage: usage(s),
+    verdict: s.verdict, flows: flowSummaries(s), diff, usage: usage(s),
   }
 }
 
@@ -208,6 +216,57 @@ async function stubMockup(req, res, id) {
   }
   s.mockup = { screen: body.screen, html: body.html, refuse: typeof body.refuse === 'string' ? body.refuse : '', changed: now() }
   send(res, 200, {})
+}
+
+// flowSummaries are the session's flows as loom's FlowSummary objects, null with none.
+function flowSummaries(s) {
+  if (!s.flows) return null
+  return s.flows.map((f) => ({
+    plan: f.plan, spec: f.spec, title: f.title, part: '', stage: f.stage, status: '', kind: '', run: '', done: 0, total: 0,
+    drafted: 0, asks: '', phase: '', updated: f.updated, unreadable: f.unreadable, spent: null, replying: false, pipeline: null,
+  }))
+}
+
+// stubFlows is the stub's own hook: PUT sets the session's flows, DELETE clears them.
+async function stubFlows(req, res, id) {
+  const s = sessions.get(id)
+  if (!s) return send(res, 404, { error: 'no such session' })
+  if (req.method === 'DELETE') {
+    s.flows = null
+    return send(res, 200, {})
+  }
+  let body
+  try {
+    body = await readBody(req)
+  } catch {
+    return send(res, 400, { error: 'invalid JSON' })
+  }
+  if (!Array.isArray(body?.flows) || body.flows.some((f) => typeof f?.plan !== 'string' || f.plan === '')) {
+    return send(res, 400, { error: 'flows, each with a plan, are required' })
+  }
+  const updated = now()
+  s.flows = body.flows.map((f) => {
+    const spec = typeof f.spec === 'string' ? f.spec : ''
+    return {
+      plan: f.plan, spec, title: typeof f.title === 'string' ? f.title : '',
+      stage: typeof f.stage === 'string' ? f.stage : f.plan === spec ? 'design' : 'draft',
+      unreadable: typeof f.unreadable === 'string' ? f.unreadable : '', updated, docs: f.docs ?? {},
+    }
+  })
+  send(res, 200, {})
+}
+
+// flowDoc answers GET /flow/doc?plan=&doc=: one document of the flow, in loom's {path, blocks, cut} shape.
+function flowDoc(res, s, query) {
+  const plan = query.get('plan')
+  const doc = query.get('doc')
+  if (!plan || !doc) return send(res, 400, { error: 'plan and doc are required' })
+  const flow = (s.flows ?? []).find((f) => f.plan === plan)
+  if (!flow) return send(res, 409, { error: `no flow ${plan} in the session's worktree` })
+  if (doc !== 'spec' && doc !== 'plan') return send(res, 400, { error: 'doc must be spec or plan' })
+  const d = flow.docs[doc]
+  if (!d) return send(res, 409, { error: `the flow ${plan} has no ${doc}` })
+  send(res, 200, { path: doc === 'spec' ? flow.spec : flow.plan, blocks: d.blocks ?? null, cut: d.cut === true })
 }
 
 // stubDiff is the stub's own hook: PUT sets the session's patch, DELETE clears it.
@@ -481,6 +540,8 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && path === '/__stub/weaver') return send(res, 200, weaver)
   const hook = path.match(/^\/__stub\/sessions\/(\d+)\/mockup$/)
   if (hook && (req.method === 'PUT' || req.method === 'DELETE')) return stubMockup(req, res, Number(hook[1]))
+  const flowsHook = path.match(/^\/__stub\/sessions\/(\d+)\/flows$/)
+  if (flowsHook && (req.method === 'PUT' || req.method === 'DELETE')) return stubFlows(req, res, Number(flowsHook[1]))
   const diffHook = path.match(/^\/__stub\/sessions\/(\d+)\/diff$/)
   if (diffHook && (req.method === 'PUT' || req.method === 'DELETE')) return stubDiff(req, res, Number(diffHook[1]))
   const landHook = path.match(/^\/__stub\/sessions\/(\d+)\/land$/)
@@ -508,6 +569,7 @@ const server = http.createServer(async (req, res) => {
   const rest = m[2] ?? ''
   if (req.method === 'GET' && rest === '') return send(res, 200, view(s))
   if (req.method === 'GET' && rest === '/mockup/page') return mockupPage(res, s)
+  if (req.method === 'GET' && rest === '/flow/doc') return flowDoc(res, s, url.searchParams)
   if (req.method === 'GET' && rest === '/diff') return diffPage(res, s)
   if (req.method === 'POST' && rest === '/land') return land(res, s, body)
   if (req.method === 'GET' && rest === '/turns') return turns(res, s, url.searchParams)

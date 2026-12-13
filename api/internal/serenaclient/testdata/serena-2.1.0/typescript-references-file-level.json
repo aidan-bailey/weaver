@@ -1,0 +1,10 @@
+{
+ "tool": "find_referencing_symbols",
+ "arguments": {
+  "name_path": "total",
+  "relative_path": "src/shapes.ts",
+  "max_answer_chars": 1000000
+ },
+ "isError": false,
+ "text": "{\"src/main.ts\": {\"File\": [{\"name_path\": \"main\", \"body_location\": {\"start_line\": 0, \"end_line\": 5}, \"content_around_reference\": \"  >   0:import { Circle, total } from './shapes'\\n...   1:\"}, {\"name_path\": \"main\", \"body_location\": {\"start_line\": 0, \"end_line\": 5}, \"content_around_reference\": \"...   2:const c = new Circle(2)\\n  >   3:console.log(total([c]), c.area(), c.scale(2))\\n...   4:\"}]}}"
+}

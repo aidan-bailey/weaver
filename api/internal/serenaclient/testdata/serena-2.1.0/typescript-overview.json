@@ -1,0 +1,13 @@
+{
+ "tool": "find_symbol",
+ "arguments": {
+  "name_path_pattern": "/",
+  "substring_matching": true,
+  "relative_path": "src/shapes.ts",
+  "depth": 1,
+  "include_body": false,
+  "max_answer_chars": 1000000
+ },
+ "isError": false,
+ "text": "[{\"name_path\": \"Circle\", \"kind\": \"Class\", \"relative_path\": \"src/shapes.ts\", \"body_location\": {\"start_line\": 4, \"end_line\": 16}, \"children\": {\"Constructor\": [{\"name\": \"constructor\", \"body_location\": {\"start_line\": 5, \"end_line\": 5}}], \"Method\": [{\"name\": \"area\", \"body_location\": {\"start_line\": 7, \"end_line\": 9}}, {\"name\": \"scale\", \"body_location\": {\"start_line\": 11, \"end_line\": 11}}, {\"name\": \"scale\", \"body_location\": {\"start_line\": 12, \"end_line\": 12}}, {\"name\": \"scale\", \"body_location\": {\"start_line\": 13, \"end_line\": 15}}], \"Property\": [{\"name\": \"radius\", \"body_location\": {\"start_line\": 5, \"end_line\": 5}}]}}, {\"name_path\": \"Geometry\", \"kind\": \"Module\", \"relative_path\": \"src/shapes.ts\", \"body_location\": {\"start_line\": 26, \"end_line\": 30}, \"children\": {\"Function\": [{\"name\": \"origin\", \"body_location\": {\"start_line\": 27, \"end_line\": 29}}]}}, {\"name_path\": \"Shape\", \"kind\": \"Interface\", \"relative_path\": \"src/shapes.ts\", \"body_location\": {\"start_line\": 0, \"end_line\": 2}, \"children\": {\"Method\": [{\"name\": \"area\", \"body_location\": {\"start_line\": 1, \"end_line\": 1}}]}}, {\"name_path\": \"total\", \"kind\": \"Constant\", \"relative_path\": \"src/shapes.ts\", \"body_location\": {\"start_line\": 18, \"end_line\": 19}, \"children\": {\"Function\": [{\"name\": \"shapes.reduce() callback\", \"body_location\": {\"start_line\": 19, \"end_line\": 19}}]}}, {\"name_path\": \"Unit\", \"kind\": \"Enum\", \"relative_path\": \"src/shapes.ts\", \"body_location\": {\"start_line\": 21, \"end_line\": 24}, \"children\": {\"Constant\": [{\"name\": \"Foot\", \"body_location\": {\"start_line\": 23, \"end_line\": 23}}, {\"name\": \"Metre\", \"body_location\": {\"start_line\": 22, \"end_line\": 22}}]}}]"
+}

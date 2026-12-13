@@ -1,0 +1,10 @@
+{
+ "tool": "find_referencing_symbols",
+ "arguments": {
+  "name_path": "Circle",
+  "relative_path": "pkg/shapes/shapes.go",
+  "max_answer_chars": 1000000
+ },
+ "isError": false,
+ "text": "{\"main.go\": {\"Function\": [{\"name_path\": \"main\", \"body_location\": {\"start_line\": 8, \"end_line\": 12}, \"content_around_reference\": \"...   8:func main() {\\n  >   9:\\tc := shapes.Circle{Radius: 2}\\n...  10:\\tfmt.Println(shapes.Total(c, &shapes.Square{Side: 3}))\"}]}, \"pkg/shapes/shapes.go\": {\"Method\": [{\"name_path\": \"Area[0]\", \"body_location\": {\"start_line\": 16, \"end_line\": 18}, \"content_around_reference\": \"...  15:// Area returns the circle's area.\\n  >  16:func (c Circle) Area() float64 {\\n...  17:\\treturn math.Pi * c.Radius * c.Radius\"}], \"Variable\": [{\"name_path\": \"DefaultCircle\", \"body_location\": {\"start_line\": 41, \"end_line\": 41}, \"content_around_reference\": \"...  40:\\n  >  41:var DefaultCircle = Circle{Radius: Unit}\\n...  42:\"}]}}"
+}

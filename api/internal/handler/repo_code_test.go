@@ -36,6 +36,12 @@ type fakeRepoCode struct {
 	file     *model.CodeFile
 	search   *model.CodeSearchResult
 	err      error
+
+	symbolName string
+	symbolQ    model.CodeSymbolQuery
+	overview   *model.CodeSymbolOverview
+	matches    *model.CodeSymbolMatches
+	references *model.CodeSymbolReferences
 }
 
 func (f *fakeRepoCode) Branches(_ context.Context, info *model.AuthInfo, id uuid.UUID) (*service.RepoCodeBranches, error) {
@@ -62,6 +68,24 @@ func (f *fakeRepoCode) Search(_ context.Context, info *model.AuthInfo, id uuid.U
 	return f.at, f.search, f.err
 }
 
+func (f *fakeRepoCode) Symbols(_ context.Context, info *model.AuthInfo, id uuid.UUID, path string) (*service.RepoCodeAt, *model.CodeSymbolOverview, error) {
+	f.calls++
+	f.info, f.repo, f.path = info, id, path
+	return f.at, f.overview, f.err
+}
+
+func (f *fakeRepoCode) FindSymbols(_ context.Context, info *model.AuthInfo, id uuid.UUID, q model.CodeSymbolQuery) (*service.RepoCodeAt, *model.CodeSymbolMatches, error) {
+	f.calls++
+	f.info, f.repo, f.symbolQ = info, id, q
+	return f.at, f.matches, f.err
+}
+
+func (f *fakeRepoCode) SymbolReferences(_ context.Context, info *model.AuthInfo, id uuid.UUID, name, path string) (*service.RepoCodeAt, *model.CodeSymbolReferences, error) {
+	f.calls++
+	f.info, f.repo, f.symbolName, f.path = info, id, name, path
+	return f.at, f.references, f.err
+}
+
 func repoCodeAt() *service.RepoCodeAt {
 	synced := time.Date(2026, 12, 3, 9, 30, 0, 0, time.FixedZone("x", 2*3600))
 	return &service.RepoCodeAt{Ref: "main", Commit: "abc123", SyncedAt: &synced}
@@ -85,6 +109,9 @@ func serveRepoCode(f *fakeRepoCode, info *model.AuthInfo, target string) *httpte
 		r.Get("/tree", h.Tree)
 		r.Get("/file", h.File)
 		r.Get("/search", h.Search)
+		r.Get("/symbols", h.Symbols)
+		r.Get("/symbols/find", h.FindSymbols)
+		r.Get("/symbols/references", h.SymbolReferences)
 	})
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))

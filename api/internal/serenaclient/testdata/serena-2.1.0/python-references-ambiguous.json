@@ -1,0 +1,10 @@
+{
+ "tool": "find_referencing_symbols",
+ "arguments": {
+  "name_path": "area",
+  "relative_path": "pkg/shapes.py",
+  "max_answer_chars": 1000000
+ },
+ "isError": true,
+ "text": "Error executing tool find_referencing_symbols: ValueError: Found multiple 2 symbols matching 'area'. They are: \n[\n  {\n    \"name_path\": \"Shape/area\",\n    \"kind\": \"Method\",\n    \"relative_path\": \"pkg/shapes.py\"\n  },\n  {\n    \"name_path\": \"Circle/area\",\n    \"kind\": \"Method\",\n    \"relative_path\": \"pkg/shapes.py\"\n  }\n]"
+}

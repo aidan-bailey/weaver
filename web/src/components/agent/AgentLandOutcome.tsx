@@ -4,7 +4,8 @@ import { Check } from 'lucide-react'
 import { shortBase } from '@/utils/agentChanges'
 import { getLocalizedError } from '@/utils/apiError'
 import type { LandOutcome } from '@/utils/agentLand'
-import { ERROR_TEXT, MUTED } from './styles'
+import { AgentNotices } from './AgentNotices'
+import { ERROR_TEXT } from './styles'
 
 /** How the last land ended: a status line (with loom's notices) for a landed or already-landed branch, an alert for a failure. Notice text is a React text child. */
 export function AgentLandOutcome({ outcome }: { outcome: LandOutcome }): ReactElement {
@@ -19,9 +20,7 @@ export function AgentLandOutcome({ outcome }: { outcome: LandOutcome }): ReactEl
         <Check className="mt-0.5 h-4 w-4 shrink-0 text-green-600 dark:text-green-400" aria-hidden />
         <span className="min-w-0 break-words">{t(outcome.kind === 'landed' ? 'agentLand.landed' : 'agentLand.already', params)}</span>
       </p>
-      {outcome.notices.map((notice, i) => (
-        <p key={i} className={`whitespace-pre-wrap break-words text-xs ${notice.error ? ERROR_TEXT : MUTED}`}>{notice.text}</p>
-      ))}
+      <AgentNotices notices={outcome.notices} />
     </div>
   )
 }

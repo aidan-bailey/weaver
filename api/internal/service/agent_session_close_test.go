@@ -1250,3 +1250,69 @@ func TestAgentSession_GoneRecordsTheCloseStepItEndedIn(t *testing.T) {
 		}
 	}
 }
+
+// --- the documents' last copy ---
+
+// closingWithDesign puts a session in the copying step with one design flow.
+func (e *asEnv) closingWithDesign(t *testing.T) *model.LoomSession {
+	t.Helper()
+	row := e.closingRow(t, model.LoomCloseStepCopying)
+	e.loom.raw[closeLoomID] = flowsRaw(flowJSON(docSpec, docSpec, "A", "design", stamp1))
+	e.loom.archive, e.loom.archiveSize = []byte("ZIP"), 3
+	return row
+}
+
+func TestAgentClose_CopyTakesALastCopyOfTheDocuments(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingWithDesign(t)
+	body := `{"text":"# Design"}`
+	e.loom.docs[docSpec+"|spec"] = body
+	e.advance(t)
+	key := documentKey(row.ID, model.LoomDocumentDesign, docSpec)
+	if len(e.docs.rows) != 1 || e.docs.rows[0].StorageKey != key || string(e.store.objs[key]) != body {
+		t.Errorf("document: rows %+v, object %q", e.docs.rows, e.store.objs[key])
+	}
+	if strVal(row.CloseStep) == model.LoomCloseStepCopying || row.CloseError != nil {
+		t.Errorf("close stuck: step %s error %s", strVal(row.CloseStep), strVal(row.CloseError))
+	}
+}
+
+// Loom's 409 covers states that pass, so the close asks for a document the
+// worker's run was refused, whatever the service remembers.
+func TestAgentClose_ReadsADocumentTheWorkerRememberedAsRefused(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingWithDesign(t)
+	e.loom.docErrs[docSpec+"|spec"] = &loom.RejectedError{Status: 409, Message: "the session is Loading"}
+	e.svc.copyDocuments(context.Background(), row, json.RawMessage(e.loom.raw[closeLoomID]), e.now.Add(time.Hour), false)
+	if len(e.loom.docCalls) != 1 || len(e.docs.rows) != 0 {
+		t.Fatalf("the worker's run: calls %v, rows %d", e.loom.docCalls, len(e.docs.rows))
+	}
+	delete(e.loom.docErrs, docSpec+"|spec")
+	body := `{"text":"# Design"}`
+	e.loom.docs[docSpec+"|spec"] = body
+	e.advance(t)
+	key := documentKey(row.ID, model.LoomDocumentDesign, docSpec)
+	if len(e.docs.rows) != 1 || string(e.store.objs[key]) != body {
+		t.Errorf("the close skipped the remembered document: rows %+v, object %q", e.docs.rows, e.store.objs[key])
+	}
+}
+
+func TestAgentClose_ADocumentRefusalNeverHoldsTheClose(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingWithDesign(t)
+	e.loom.docErrs[docSpec+"|spec"] = &loom.RejectedError{Status: 409, Message: "the session is Recoverable"}
+	e.advance(t)
+	if len(e.docs.rows) != 0 || row.CloseError != nil || strVal(row.CloseStep) == model.LoomCloseStepCopying {
+		t.Errorf("rows %d, error %s, step %s", len(e.docs.rows), strVal(row.CloseError), strVal(row.CloseStep))
+	}
+}
+
+func TestAgentClose_AnUnreachableDocumentReadNeverHoldsTheClose(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingWithDesign(t)
+	e.loom.docErrs[docSpec+"|spec"] = loom.ErrUnreachable
+	e.advance(t)
+	if len(e.docs.rows) != 0 || row.CloseError != nil || strVal(row.CloseStep) == model.LoomCloseStepCopying {
+		t.Errorf("rows %d, error %s, step %s", len(e.docs.rows), strVal(row.CloseError), strVal(row.CloseStep))
+	}
+}

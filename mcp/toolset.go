@@ -33,9 +33,16 @@ const (
 	setFull      = "full"      // Claude Code sessions and the Desktop bundle
 	setAssistant = "assistant" // Weaver's in-app assistant
 	setAgent     = "agent"     // loom agent sessions Weaver starts
+	setReader    = "reader"    // read-only agents of Weaver's assistant runner
 )
 
-var toolSets = []string{setFull, setAssistant, setAgent}
+var toolSets = []string{setFull, setAssistant, setAgent, setReader}
+
+// runnerSets are the sets Weaver's assistant runner starts
+// (api/internal/assistant/toolsets.go). find_items gets its query parameter in
+// them. TestToolSets_AreTheMCPRunnerSets in the API module reads this line, so
+// it stays one line in exactly this form.
+var runnerSets = []string{setAssistant, setReader}
 
 // readPrefixes are the name prefixes of read tools; no other tool may use one.
 var readPrefixes = []string{"get_", "find_", "read_", "search_"}
@@ -48,7 +55,7 @@ type toolSpec struct {
 }
 
 // toolImpl is a tool's definition and handler. define takes the tool set
-// because one parameter (find_items' query) exists in the assistant set only.
+// because one parameter (find_items' query) exists in the runner sets only.
 type toolImpl struct {
 	define func(set string) mcp.Tool
 	handle server.ToolHandlerFunc

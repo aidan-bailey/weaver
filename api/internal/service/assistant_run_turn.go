@@ -110,10 +110,15 @@ func (s *AssistantService) runChatStopped(conv uuid.UUID, r *assistantRunMark) {
 	s.runTurnEnded(conv, r, "")
 }
 
-// EnsureRunChat returns the ID of the user's conversation on the work item,
-// creating it, or reopening it so it shows in the user's tabs.
+// EnsureRunChat returns the ID of the user's conversation with the Assistant
+// on the work item, creating it, or reopening it so it shows in the user's
+// tabs.
 func (s *AssistantService) EnsureRunChat(ctx context.Context, user, workItemID uuid.UUID) (uuid.UUID, error) {
-	row, err := s.repo.EnsureItemConversation(ctx, user, workItemID)
+	agent, err := s.agentByKey(ctx, assistant.AgentKeyAssistant)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	row, err := s.repo.EnsureItemConversation(ctx, user, workItemID, agent.ID)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("ensuring the run's assistant item conversation: %w", err)
 	}

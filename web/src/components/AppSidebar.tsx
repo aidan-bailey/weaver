@@ -9,10 +9,13 @@ import { useScope } from '@/hooks/useScope'
 import { ScopeSwitcher } from '@/components/ScopeSwitcher'
 import { useInboxCount } from '@/hooks/useInbox'
 import { useLoomSettings, useNeedsYouCount } from '@/hooks/useAgentSession'
+import { useWaitingChatCount } from '@/hooks/useAssistant'
+import { useDockHalves } from '@/hooks/useDock'
 import { SM_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
 import { usePageScrollLock } from '@/hooks/usePageScrollLock'
 import { useRevealActiveNavRow } from '@/hooks/useRevealActiveNavRow'
 import { placeSidebarTooltip, SIDEBAR_COLUMN_CLASS, SIDEBAR_SCROLL_CLASS, SIDEBAR_TOOLTIP_CLASS } from '@/components/ui/sidebarFrame'
+import { sumBadge } from '@/utils/needsYou'
 import { isScopeSwitch } from '@/utils/scope'
 import { isCustomerOnly as isCustomerOnlyUser, scopedNavItems, userNavItems } from '@/utils/sidebarNav'
 import type { ScopedNavItem, SidebarNavItem } from '@/utils/sidebarNav'
@@ -80,6 +83,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
   const location = useLocation()
   const { data: inboxCount } = useInboxCount()
   const needsYouCount = useNeedsYouCount()
+  const waitingChatCount = useWaitingChatCount(useDockHalves().assistant)
   const { user } = useAuth()
 
   // Hide inbox/watchlist/feed when user is a customer in ALL their projects
@@ -111,7 +115,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
     if (item.to === '/user/inbox') {
       return { ...item, badge: inboxCount && inboxCount > 0 ? inboxCount : undefined }
     }
-    if (item.to === '/user/feed') return { ...item, badge: needsYouCount }
+    if (item.to === '/user/feed') return { ...item, badge: sumBadge(needsYouCount, waitingChatCount) }
     return item
   })
 

@@ -46,7 +46,8 @@ func seedKeyedSession(t *testing.T, db *sql.DB, itemID uuid.UUID, apiKey *uuid.U
 func seedConversation(t *testing.T, db *sql.DB, userID uuid.UUID, itemID *uuid.UUID, apiKey uuid.UUID) uuid.UUID {
 	t.Helper()
 	id := uuid.New()
-	if _, err := db.Exec(`INSERT INTO assistant_conversations (id, user_id, work_item_id, api_key_id) VALUES ($1, $2, $3, $4)`,
+	if _, err := db.Exec(`INSERT INTO assistant_conversations (id, user_id, work_item_id, api_key_id, agent_id)
+		VALUES ($1, $2, $3, $4, (SELECT id FROM assistant_agents WHERE key = 'assistant' AND builtin))`,
 		id, userID, itemID, apiKey); err != nil {
 		t.Fatalf("seeding assistant conversation: %v", err)
 	}

@@ -68,7 +68,8 @@ func TestDB_AssistantRun_QueuedDedupeAndRequeueConflict(t *testing.T) {
 	}
 
 	conv := uuid.New()
-	if _, err := db.Exec(`INSERT INTO assistant_conversations (id, user_id, work_item_id) VALUES ($1, $2, $3)`,
+	if _, err := db.Exec(`INSERT INTO assistant_conversations (id, user_id, work_item_id, agent_id)
+		VALUES ($1, $2, $3, (SELECT id FROM assistant_agents WHERE key = 'assistant' AND builtin))`,
 		conv, w.User, w.I1); err != nil {
 		t.Fatalf("seeding the chat: %v", err)
 	}

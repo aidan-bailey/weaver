@@ -1,0 +1,10 @@
+{
+ "tool": "find_referencing_symbols",
+ "arguments": {
+  "name_path": "Circle/area",
+  "relative_path": "src/shapes.ts",
+  "max_answer_chars": 1000000
+ },
+ "isError": false,
+ "text": "{\"src/shapes.ts\": {\"Interface\": [{\"name_path\": \"Shape\", \"body_location\": {\"start_line\": 0, \"end_line\": 2}, \"content_around_reference\": \"...   0:export interface Shape {\\n  >   1:  area(): number\\n...   2:}\"}], \"Constant\": [{\"name_path\": \"total\", \"body_location\": {\"start_line\": 18, \"end_line\": 19}, \"content_around_reference\": \"...  18:export const total = (shapes: Shape[]): number =>\\n  >  19:  shapes.reduce((sum, s) => sum + s.area(), 0)\\n...  20:\"}]}, \"src/main.ts\": {\"File\": [{\"name_path\": \"main\", \"body_location\": {\"start_line\": 0, \"end_line\": 5}, \"content_around_reference\": \"...   2:const c = new Circle(2)\\n  >   3:console.log(total([c]), c.area(), c.scale(2))\\n...   4:\"}]}}"
+}

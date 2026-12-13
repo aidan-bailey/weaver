@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -291,7 +292,7 @@ func TestFindItems_QuerySearchesByMeaningInTheResolvedProject(t *testing.T) {
 	}
 }
 
-func TestFindItemsTool_QueryOnlyInTheAssistantSet(t *testing.T) {
+func TestFindItemsTool_QueryOnlyInRunnerSets(t *testing.T) {
 	for _, set := range toolSets {
 		tool := findItemsTool(set)
 		if !json.Valid(tool.RawInputSchema) {
@@ -305,7 +306,7 @@ func TestFindItemsTool_QueryOnlyInTheAssistantSet(t *testing.T) {
 		}
 		_, hasQuery := schema.Properties["query"]
 		_, hasKinds := schema.Properties["kinds"]
-		if want := set == setAssistant; hasQuery != want || hasKinds != want {
+		if want := slices.Contains(runnerSets, set); hasQuery != want || hasKinds != want {
 			t.Errorf("%s: query %v, kinds %v; want both %v", set, hasQuery, hasKinds, want)
 		}
 		if _, ok := schema.Properties["inbox"]; !ok {

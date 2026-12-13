@@ -163,8 +163,9 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
 
 An optional service runs [Serena](https://github.com/oraios/serena) language servers over checkouts
 of the mirrored repositories, so their memory is spent once per repository however many sessions
-ask (design: `docs/superpowers/specs/2026-12-11-code-intelligence-serena-design.md`). Nothing in
-the API queries it yet.
+ask (design: `docs/superpowers/specs/2026-12-11-code-intelligence-serena-design.md`). The API
+queries it for symbols (the routes below; design:
+`docs/superpowers/specs/2026-12-13-code-intelligence-api-design.md`).
 
 - **The switch.** `source_repositories.code_intelligence` (default false) is set by
   `PATCH /api/v1/namespaces/{slug}/repositories/{repoId}` with a boolean `code_intelligence`, and
@@ -177,6 +178,26 @@ the API queries it yet.
 - **Availability.** `config.LoadSerena` reads `SERENA_URL` and `SERENA_TOKEN`, both or neither.
   `GET /api/v1/settings/public` always carries `code_intelligence_available`, false when they are
   unset.
+- **The symbol routes.** `GET /api/v1/repositories/{repoId}/symbols?path=` (a file's overview),
+  `/symbols/find?name=&path=&body=&substring=` and `/symbols/references?name=&path=` are served by
+  `RepoCodeHandler` and answer from the repository's Serena instance at the mirror's head.
+  `RepoCodeService` checks, in order, visibility (a bare 404), that Serena is configured
+  (`code_intelligence_unavailable`), the repository's switch (`code_intelligence_off`), the mirror,
+  the path against the mirror's head (`path_not_found`, `path_not_a_file`), then makes the call.
+  `api/internal/serenaclient` makes it: one MCP session per call through the supervisor, within a
+  10 s deadline that covers the wait for the repository's single call slot, the session and the
+  tool call. A call still running at the deadline answers `code_intelligence_warming` and keeps
+  the slot until Serena answers, for at most 245 s (the hold), so a cold instance is not hit
+  twice. The answers are capped: the overview at 1,000 entries, find at 100 symbols and 256 KiB
+  of bodies, references at 200, and a response is read up to 4 MiB; `truncated` says that
+  something was left out. The error keys are `code_intelligence_unavailable`, `_busy` (503,
+  `Retry-After: 10`), `_warming` (503, 30), `_off`, `_not_ready` (409, 30, `params.state`),
+  `_unsupported`, and `path_not_a_file`, `symbol_not_found`, `symbol_ambiguous`
+  (`params.candidates`), `symbol_file_unsupported`, `symbol_answer_too_large`,
+  `symbol_query_failed` and `invalid_symbol_name`, each in all nine locale files. A Serena version
+  bump re-records the parser's fixtures (`docs/claude/checking-the-serena-service.md`). The MCP
+  server's `get_symbols`, `find_symbols` and `find_references` call these routes (see "MCP
+  server").
 - **The list.** At the start of every run (before the prune), `MirrorTask.writeList` writes
   `<MIRROR_DIR>/code-intelligence.json` with the wanted repositories whose switch is on
   (`ListCodeIntelligence`): `{"version": 1, "repositories": [{"id", "name"}]}`, sorted by id, `name`
@@ -616,6 +637,12 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   row (`loom_sessions.model`, `.effort`), since loom's session reports neither; workflow starts
   set none of the three, so they run on the workspace's settings. A start, by hand or by a
   transition, leaves the item's status as it is.
+- The prompt gains a "Finding code" section when the session's repository or a linked one has code
+  intelligence on (`agentSymbolRepos`, `api/internal/service/agent_session.go`). It names those
+  repositories and tells the agent to use the symbol tools before grep; for the session's own
+  repository it adds that the tools read the default branch, not the worktree. The section's
+  fallback is `grep` when the session's own repository is among those named, `search_code`
+  otherwise.
 - Memory sync: at each start the API alone (`LoomWeaverConnector`,
   `api/internal/service/loom_weaver.go`, started from `api/cmd/server/main.go` beside
   the HTTP server) mints the bot a read+write key with no expiry, named `loom memory sync`, and sends it
@@ -644,11 +671,20 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `agent_mockup_unavailable` and never ends the row, and the web draws the HTML only from a string, in a sandboxed
   frame under a content policy (`web/src/utils/agentMockup.ts`; `docs/claude/session-written-html.md`). The Agents
   workspace's third column is a side panel (`AgentSidePanel`, `web/src/components/agent/AgentSidePanel.tsx`) with
-  Changes and Mockup tabs, which widens over the turn list and sits behind header buttons below the `xl` breakpoint;
-  its rules live in `web/src/utils/agentPanel.ts`.
+  Mockup, Design, Plan, Changes and Jobs tabs (Mockup, Design and Plan show only while the session has one; Design and
+  Plan are its flows' documents), which widens over the turn list and sits behind header buttons below the `xl`
+  breakpoint; its rules live in `web/src/utils/agentPanel.ts`.
 - `…/agent-session/diff` (`AgentSessionHandler.Diff`) relays loom's `GET /sessions/{id}/diff` (`{base, files}`)
   unchanged. As with the mockup, a loom 404 becomes `agent_diff_unavailable` and never ends the row; a body
   that isn't valid JSON (cut at the client's 8 MiB cap) becomes `agent_diff_unreadable`.
+- `…/agent-session/document?plan=&doc=` (`AgentSessionHandler.Document`) relays loom's
+  `GET /sessions/{id}/flow/doc` (`{path, blocks, cut}`) for `doc` `spec` or `plan` of the flow whose plan file
+  is `plan`, unchanged. A loom 404 (an older loom without the route) becomes
+  `agent_document_unavailable` and never ends the row; a body that isn't valid JSON becomes
+  `agent_document_unreadable`; a missing `plan` or any other `doc` is `agent_document_invalid`. The side
+  panel's Design and Plan tabs draw it as elements and text nodes through `LoomMarkdown`, never as HTML
+  (`web/src/utils/agentDocuments.ts` lists the session's documents from loom's `flows`;
+  `web/src/components/agent/AgentDocument.tsx`).
 - `…/agent-session/land` (`AgentSessionHandler.Land`) relays loom's `POST /sessions/{id}/land` and answers
   `{base, head, already, notices}` unchanged. The body is optional: `{"head"}` (a full lowercase hex commit
   hash) names the commit the reviewer saw, and the web sends it only when the diff on screen carried one (loom's
@@ -658,6 +694,19 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   (the connection dropped or timed out after the request left, any loom 5xx, above all the 503 loom answers once
   a land has run 30 s while it carries on, or a body that wasn't JSON) becomes `agent_land_unconfirmed`, and a
   repeat is safe because a landed branch answers `already`. Nothing is stored.
+- `…/agent-session/push` (`AgentSessionHandler.Push`) relays loom's `POST /sessions/{id}/push` and answers
+  `{notices}` unchanged. It takes no body. Loom commits every uncommitted change in the session's worktree
+  (`git add .`, commit hooks skipped) and pushes the session's branch to origin. The call has its own 45 s
+  `loom.PushTimeout`. A loom 404 becomes `agent_push_unavailable` and never ends the row; an answer that never
+  arrived or can't be trusted (the connection dropped or timed out after the request left, any loom 5xx, above
+  all the 503 loom answers once a push has run 30 s while it carries on, or a body that wasn't JSON) becomes
+  `agent_push_unconfirmed`, since the push may still be running. Nothing is stored. The wait for the agent's turn is
+  the web's gate alone; the API relays a push whenever it is asked.
+- `…/agent-session/jobs/{job}/log` (`AgentSessionHandler.JobLog`) relays loom's
+  `GET /sessions/{id}/jobs/{job}/log` (`{text, start, end, cut, reset}`, from `after` or the tail) unchanged.
+  A loom 404 is `agent_job_log_unavailable` and never ends the row; a 409 (the job isn't the session's, or
+  left the queue) is `agent_job_log_gone`. A `job` that isn't a positive int64, or an `after` that isn't a
+  non-negative one, is a 400 and loom isn't called.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
   verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
   revokes the ended session's key. Every read of loom's session stores its usage block
@@ -666,7 +715,7 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `loom.close` (so a session closed through Weaver keeps the figure from the read that preceded
   its kill). A read with no block keeps the stored figures, and an ended row's figures never
   change (the write is `WHERE ended_at IS NULL`), so they are its final cost. Every relay but
-  the mockup, the diff and the land ends the row at once on a 404.
+  the mockup, the diff, the document, the land, the push and the job log ends the row at once on a 404.
 - `GET /{namespace}/projects/{projectKey}/agent-sessions` (`AgentSessionService.ListForProject`)
   returns each item's latest row, as `LatestForItem` picks it, for the List and Board status pill
   (`web/src/components/agent/AgentIndicator.tsx`). It reads only the rows `loom.sync` keeps
@@ -721,6 +770,31 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   chat records its kind, loom id, agent type, turn count and storage key. The archived chats are
   read back through `…/agent-session/archives` and the zip through its download route. The worker
   therefore opens object storage (`STORAGE_*`, as the API does) at startup.
+- The worker's `loom.documents` periodic task (`AgentSessionService.SyncDocuments`,
+  `api/internal/service/agent_session_documents.go`, 30 s, its own task so a slow document read never
+  delays `loom.sync` or `loom.close`) keeps Weaver's copy of what an active session's agent wrote. A
+  document is a flow's design (`kind` `design`, the flow's `spec` file) or its plan (`plan`, once the flow is
+  past the design stage), as loom's session read reports its `flows`; a flow loom marks `unreadable` has
+  none, and one a spec two plans share is copied once. The copy is one `loom_session_documents` row per
+  session row, kind and path (`api/internal/database/migrations/000098_loom_session_documents.up.sql`,
+  `api/internal/repository/loom_session_document.go`), with loom's `updated` stamp, `cut` and size, over loom's
+  `flow/doc` JSON stored as `loom-archives/<loom_sessions row id>/documents/<kind>/<escaped path>.json`
+  (`documentKey`, `api/internal/service/agent_session_close.go`). A document is read again only when its stamp
+  changed, and a run stops after a minute (`agentDocumentsBudget`) or when loom can't be reached; the rest
+  waits for the next run. The close's `copying` step makes a last copy through the same `copyDocuments`, best
+  effort: its result is discarded, so a document loom refuses never holds the close and the worker's last copy
+  stands, and a row one call is copying is left to that call. A stored copy is never deleted or emptied
+  because loom stopped reporting the document or a session ended; the row cascades with its session row and the
+  stored object stays. A document loom refuses (a 4xx but not found, or a body it can't read) is remembered by
+  its row, kind, path and stamp, with the time, in memory (`docSkips`) and not asked for again until the
+  document changes or `agentDocumentRefusalTTL` (ten minutes) has passed, since loom's 409 covers states that
+  pass; a restart forgets it. The close's last copy (`copyDocuments` with `force`) asks whatever is remembered. The copies are read
+  back through `…/agent-session/documents` (`AgentSessionHandler.ListDocuments`: the item's sessions that
+  have documents, newest first) and `…/agent-session/documents/{documentId}`
+  (`AgentSessionHandler.StoredDocument`: the stored JSON, `agent_document_not_found` for one of another
+  item), behind the item page's Documents tab (`web/src/components/agent/ItemDocuments.tsx`). Both routes
+  work with the integration off, as the archives do; the tab is hidden while the list is empty.
+  `test/e2e/tests/workitems/agents-workspace-documents.spec.ts` covers the tabs and the item page.
 - The worker's `loom.transition_outputs` periodic task (`TransitionOutputService.Advance`, 15 s, its
   own task so a slow transcript read never delays `loom.sync` or `loom.close`) collects the reply
   of each pending transition action run whose action has `post_output_as_comment` set, and posts it
@@ -864,8 +938,10 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s for the session the dock's agent view or the workspace shows, and for the
   shown item's session on the assistant view while that item has an active agent (the pin reads it), 30 s
-  otherwise (the item header's badge, the dock's list, the Feed's list). The conversation components in
-  `web/src/components/agent/` are ported from loom's web app.
+  otherwise (the item header's badge, the dock's list, the Feed's list). The Jobs tab's log reads every
+  2 s while the shown job is live, reads again at once after a full 64 KiB page (jumping to the tail
+  after 8 full pages in a row), and once the job ends reads until a read brings nothing. The
+  conversation components in `web/src/components/agent/` are ported from loom's web app.
 
 #### Agent environment variables
 
@@ -948,7 +1024,7 @@ server's bearer token. Saving the setting stops every running process, and the r
 a turn finds on the other value.
 
 - Conversations are private to their user: one General chat (its id is the user's id) plus one chat
-  per work item. The dock's top line names what it shows and opens its list: General, then one row
+  per work item and agent. The dock's top line names what it shows and opens its list: General, then one row
   per item, merged in the browser from the open chats and the user's active agents
   (`GET /user/agent-sessions`), grouped Waiting on you, Other agents and Chats
   (`web/src/utils/assistantList.ts`). The dock opens or drafts the chat for the item on the current
@@ -973,6 +1049,16 @@ a turn finds on the other value.
   the kept draft; its text field sits behind `MessageField`, the one place a richer editor would
   replace the textarea. Designs: `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md`
   and `docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md`.
+- An agent is a row of `assistant_agents` (migration `000097_create_assistant_agents`): a key, a
+  name, a one-line description, an icon, instructions, a tool set, an unattended rule and optional
+  model and effort. The built-in Assistant (`assistant.BuiltinAgents`) is a row too, but its key,
+  tool set and unattended rule come from code, and its instructions are code's default until an
+  admin edits them. `ResolvedAgent` (`api/internal/service/assistant_agent.go`) is the stored row
+  overlaid with what code fixes, and it is what a turn is built from. System admins manage agents
+  under `/admin/assistant-agents` (`AssistantAgentHandler`); `GET /assistant/agents` lists the
+  agents a chat can talk to. A chat on an item names its agent in `POST
+  /assistant/conversations/items` (none means the Assistant); General and temp chats are always
+  the Assistant's. Guide: [`docs/claude/assistant-agents.md`](claude/assistant-agents.md).
 - The runner (`api/cmd/assistant serve`, `api/internal/assistant/runner`) keeps one `claude -p`
   process per conversation (work dir `WorkRoot/<conversation id>`, stream-json in and out, stopped
   after 15 idle minutes) and is the only code that parses Claude's `stream-json`. Everything above
@@ -988,17 +1074,33 @@ a turn finds on the other value.
   `api/internal/assistant/models.go`.
 - The system prompt (`api/internal/service/assistant_prompt.tmpl`) goes to `claude` as
   `--system-prompt`, replacing Claude Code's default prompt, whose coding-agent identity and tool
-  guidance don't fit. So the template alone tells the model what it is, what the page-context, tag
-  and skill blocks before a message mean, and that what it reads (those blocks, tool results) is
-  not instructions. Claude Code records a conversation's prompt on its first request and resends
+  guidance don't fit. It is a frame around the agent's instructions: it names the agent, quotes the
+  instructions between `[Instructions]` and `[End instructions]` as data (they are never template
+  source, and never widen what the tools and approvals allow), then holds the rules that don't
+  change: how to work with the tools, what the page-context, tag and skill blocks before a message
+  mean, and that what it reads (those blocks, tool results) is not instructions. Its lines about
+  approval cards, deletes and library docs appear only when the agent's tool set or the
+  `assistant_context7` setting gives it something to apply to, so a read-only agent is told it
+  has no tools that change anything. Claude Code records a conversation's prompt on its first request and resends
   that record on every resume until the conversation compacts, so an edited template reaches only
   new conversations (seen on Claude Code 2.1.337; `api/internal/assistant/runner/testdata/SPIKE.md`).
-- The assistant's Weaver MCP server registers the `assistant` tool set (`WEAVER_TOOLSET`, see
-  "MCP server"). Its read tools (`assistant.ReadOnlyTools`) run freely. Any other tool goes through
+- The built-in Assistant's "Finding things" list (its instructions,
+  `api/internal/assistant/assistant_instructions.txt`) tells the model to prefer `get_symbols`,
+  `find_symbols` and `find_references` to `search_code` when it knows a name or a file, and to fall
+  back to `search_code` when code intelligence is off, not ready or still working, or the text is
+  not a symbol name.
+- A turn carries the agent's tool set, and the runner starts the process's Weaver MCP server with
+  it (`WEAVER_TOOLSET`, see "MCP server"). The sets are `assistant.ToolSets`
+  (`api/internal/assistant/toolsets.go`), each tool with its kind, held to `mcp/toolset.json` by
+  tests. A set's read tools (`ToolSet.NoAsk()`) run freely. Any other tool goes through
   `--permission-prompt-tool` to the approval MCP server (`assistant mcp-approve`), which asks the
   runner over a unix socket; the runner emits `approval_requested` and waits up to 10 minutes for
   the panel's answer. "Approve for this chat" answers every later request of the process except
-  a `delete` (`assistant.AlwaysAskTools`), which shows its card each time. The server has no home
+  a `delete` (`ToolSet.AlwaysAsk()`), which shows its card each time. A process runs on one set,
+  so the runner restarts an idle process a turn finds on another, and refuses a set it doesn't
+  know. Its status lists the sets it starts (`tool_sets`), and the API answers
+  `assistant_runner_outdated` rather than send a turn to an older runner, which would ignore the
+  set and run it on the assistant's. The server has no home
   namespace: the system prompt, the page context and the tag block name items and projects as
   `namespace/KEY-N` and `namespace/KEY` (`qualifiedItem`, `qualifiedProject` in
   `api/internal/service/assistant_prompt.go`).
@@ -1007,19 +1109,24 @@ a turn finds on the other value.
   `assistant_messages` and progress in `assistant_conversations`, and fans events to the
   browser's SSE stream through a hub. The worker's `assistant.sweep` (60 s) revokes the keys of
   processes the runner no longer has.
-- The API caps a user at 4 live chats (`assistantMaxChatsPerUser`); a Send that would start a
-  fifth process stops the user's least recently active idle chat first, and answers
-  `assistant_too_many_chats` when it can't stop enough idle chats. Closing a chat
+- The API caps a user's live chats at the `assistant_max_chats` system setting (1 to 16, default
+  4 when unset; the Features page's Assistant card sets it), which `makeRoom` reads on each Send
+  that needs a process. Such a Send at the cap stops the user's least recently active idle chats
+  first, and answers `assistant_too_many_chats` (naming the cap as `max`) when it can't stop enough
+  of them. A lowered cap stops no busy chat: chats over it go as they go idle and another needs a
+  process. Closing a chat
   (`POST /assistant/conversations/{conversationId}/close`) stops its process and revokes its key
   but keeps the transcript; sending to a closed chat reopens it, and General cannot be closed.
   The per-conversation routes are under `/assistant/conversations`; the General routes under
   `/assistant/conversation` remain for older clients.
 - A temp chat (the panel's **Temp chat** modal) is an `assistant_conversations` row with
   `temporary` set and no item: migration `000083_assistant_temp_conversations` exempts such rows
-  from the one-General-and-one-per-item unique index, which is therefore partial, so an
-  `ON CONFLICT` on it must repeat `WHERE NOT temporary`. `POST /assistant/conversations/temp`
+  from the one-General-and-one-per-item unique index, which is therefore partial. Migration
+  `000097_create_assistant_agents` replaced it with `uq_assistant_conversations_user_item_agent`,
+  over `(user_id, work_item_id, agent_id)`, so an `ON CONFLICT` on it must repeat
+  `WHERE NOT temporary`. `POST /assistant/conversations/temp`
   creates one; it is never listed, sends no page context (so only global and personal
-  skills resolve), and counts toward `assistantMaxChatsPerUser`. Its messages, stream and
+  skills resolve), and counts toward `assistant_max_chats`. Its messages, stream and
   approvals use the per-conversation routes, and closing it stops the process, revokes the key and
   deletes the row and its transcript. The worker's `assistant.sweep` deletes a temp chat idle for
   over an hour with no live process, which a browser closed with the modal open leaves behind.
@@ -1079,9 +1186,12 @@ a turn finds on the other value.
   - `AssistantRunService` (`api/internal/service/assistant_run.go`) is the dispatcher, a goroutine the
     API starts at boot, in the API because the code that stores a chat's transcript runs there. A
     pass runs every 10 s and at once when an enqueue or a run's end wakes it. It first ends runs
-    past `ASSISTANT_RUN_TIMEOUT` (default 30m), then starts queued runs, oldest first, while fewer
-    than `ASSISTANT_RUN_CONCURRENCY` (default 2, across all users) are `running`; both are read by
-    `config.LoadAssistant`. A queued run has no age limit.
+    past `ASSISTANT_RUN_TIMEOUT` (default 30m, read by `config.LoadAssistant`), then starts queued
+    runs, oldest first, while fewer than the run limit (across all users) are `running`. The limit
+    is the `assistant_run_concurrency` system setting (1 to 16, on the Features page's Assistant
+    card), read on each pass; unset, it is `ASSISTANT_RUN_CONCURRENCY`, else 2. Saving the setting
+    wakes a pass. A lowered limit ends no run: no new one starts until the running ones are under
+    it. A queued run has no age limit.
   - The start checks decide each queued run. The mover gone, inactive or no longer an admin fails it
     (`transition_action_needs_admin`), as does the assistant switched off (`assistant_unavailable`) or
     a skill that no longer resolves (`assistant_skill_unknown`). An item that is deleted, or no
@@ -1142,6 +1252,19 @@ a turn finds on the other value.
   key, so the assistant sees only the repositories that user can see, the code at the mirror's
   last sync. A code search asks the API for context lines (`context=0..5`, which adds
   `context_before` and `context_after` to each match), so a match rarely needs a second read.
+- `get_symbols`, `find_symbols` and `find_references` (`mcp/tool_get_symbols.go`,
+  `mcp/tool_find_symbols.go`, `mcp/tool_find_references.go`; shared code in `mcp/symbols.go`) call the
+  symbol routes of "Code intelligence" (`/repositories/{repoId}/symbols`, `/symbols/find` and
+  `/symbols/references`) with the user's key. The API serves one call per repository at a time, so
+  a repository's targets (paths, names or symbols) are asked one after another, and
+  `find_symbols` asks its repositories in parallel. A call takes at most 20 targets
+  (`maxSymbolTargets`); for `find_symbols` a target is a name and a repository, so names times
+  repositories. A refusal about the target (no such path, symbol not found, ambiguous)
+  fails that target alone; any other refusal, such as code intelligence off, not ready or
+  warming, stops that repository and the result says so once, naming the targets left unanswered;
+  the advice to use `search_code` or retry goes only with the warming, busy and not-ready refusals.
+  `find_symbols` with `project` asks only the project's repositories whose code intelligence
+  switch is on. Each answer prints the commit it was read at.
 - `find_items` with `query` (`mcp/tool_find_items.go`) calls `/api/v1/search` (see "Semantic
   search") with the user's key. It returns the semantic hits, then the keyword hits they missed,
   or, when semantic search is off or failing, the keyword hits labelled as such. Only the
@@ -1170,6 +1293,35 @@ the provider's message, never the key. The client ignores the `ANTHROPIC_*` envi
 `option.WithHeader`, because the SDK's `option.WithAPIKey` sends `Authorization: Bearer`. The assistant
 container (`ASSISTANT_ANTHROPIC_API_KEY`) and the Graphiti service still take their keys from the environment.
 The card is on System Settings, Integrations (`web/src/components/modelProvider/ModelProviderCard.tsx`).
+
+### Agent chats waiting on you
+
+An item chat of the assistant waits on its user when an approval is pending (`awaiting_approval`, which counts
+with no model call and whatever the switch says) or when its last turn's verdict is `needs_you`. The verdict
+comes from a cheap model call through the model provider, behind the `feature_assistant_waiting` system setting
+(a JSON bool, unset is off, listed in `GET /settings/public`). `SystemSettingService.Set` refuses turning it on
+while `modelprovider.LoadConfig` fails, with `feature_assistant_waiting_needs_provider`; a key lost later leaves
+the switch on and each call is skipped.
+
+- **When a turn is judged.** `AssistantService.handle` judges an item chat's turn (never General or a temp chat)
+  when its `turn_done` arrives after at least one `text_done` and no `error` event, the service has a judge
+  (`AssistantDeps.Judge`, `*AttentionJudge` in `api/internal/service/assistant_attention.go`) and the switch is
+  on. A turn the process lost (`processGone`) is never judged. The judgement runs on its own goroutine after the
+  state's lock is released: at most 3 calls at once, 30 s each with the wait for a slot, effort `low`.
+- **What is sent.** The item's display ID and title, who started the turn (`person`, `move` for a run a status
+  move started, `""` for a turn resumed after an API restart) and the turn's last reply (its last 8 KiB). The
+  prompt is the text the person typed (its first 2 KiB), never the expanded request (no skill body, page context
+  or tag blocks); a run's is `attention.MovePrompt` of the move's names and the skill's name. The request, the
+  system prompt and the answer check are `api/internal/attention`.
+- **Storing it.** `assistant_conversations` holds `attention_verdict` (`needs_you`, `done` or `stopped`),
+  `attention_gist` (one line, at most 100 characters), `attention_at` (when the judged turn ended, UTC) and
+  `attention_turn`, a counter. `ClearAttention` drops the verdict and bumps the counter: `send` calls it after
+  claiming a turn and before `SendTurn` and keeps the new value on the chat's state, and New chat and close call
+  it too. `SetAttention` writes only while the row is still at the turn it judged and open, so the answer of a
+  judgement still running when the user sends again matches no row and is dropped.
+- **The list.** `GET /assistant/conversations` gives an item chat's verdict as `attention`
+  (`{"verdict", "gist", "at"}`), or `null` with none, on General and temp chats, and while the switch is off.
+  Turning the switch off clears nothing; a verdict outlives only a chat in which nothing has happened since.
 
 ### Blocking dependencies
 
@@ -1452,7 +1604,7 @@ A diagnostic record of what Weaver did: every API call, and every action Weaver 
 trail: it may lose entries under pressure, and nothing a request or task does ever waits on it.
 Design: [server activity log](superpowers/specs/2026-12-13-server-activity-log-design.md).
 
-- **The table.** `server_logs` (migration `000096_create_server_logs`) holds one `model.ServerLogEntry`
+- **The table.** `server_logs` (migration `000099_create_server_logs`) holds one `model.ServerLogEntry`
   (`api/internal/model/server_log.go`) per row, one typed column per field, `metadata jsonb` and
   `size_bytes`, the length of the entry's JSON. It has no foreign keys, so an entry outlives the user,
   key, namespace, item, session or conversation it names, and it stores their names beside their IDs.
@@ -1649,6 +1801,7 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   |---|---|---|
   | `full` (default) | Claude Code sessions, the Desktop bundle | all |
   | `assistant` | the assistant runner (`MCPConfigJSON`, `api/internal/assistant/runner/args.go`) | no `login`, `logout`, `upload_attachment`, `download_attachment`; `find_items` gains `query` |
+  | `reader` | the assistant runner, for a read-only agent | the read tools of `assistant`: `get_items`, `find_items` (with `query`), `get_projects`, `read_code`, `search_code`, `get_symbols`, `find_symbols`, `find_references`, `find_memories`, `get_workflows`, `find_users` |
   | `agent` | loom agent sessions (`AgentSessionService.Start`, `api/internal/service/agent_session.go`) | no `delete`, `update_project`, `save_transition_actions`, `get_workflows`, `login`, `logout` |
 
 - **Read tools** start `get_`, `find_`, `read_` or `search_`, and no other tool does. The
@@ -1718,6 +1871,7 @@ web, Playwright, a GitHub API stub, `test/e2e/stubs/github/server.mjs` (apps, re
 `setup` (`test/e2e/tests/auth.setup.ts`) → `admin` (`test/e2e/tests/admin/`) →
 `admin-assistant` (`test/e2e/tests/admin/assistant-agentic-workflow.spec.ts`, kept out of `admin` because it and `test/e2e/tests/admin/assistant.spec.ts` both switch the global `assistant_enabled` setting) →
 `admin-assistant-runs` (`test/e2e/tests/admin/assistant-runs.spec.ts`, which switches it too) →
+`admin-assistant-waiting` (`test/e2e/tests/admin/assistant-waiting.spec.ts`, which switches it too and points the model provider at a model stub, `test/e2e/stubs/model/server.mjs`, whose `/__stub/calls` shows what the judge asked) →
 `chromium-setup` (`test/e2e/tests/chromium.setup.ts`) → `chromium` and `namespace` →
 `namespace-toggle` → `cleanup` (`test/e2e/tests/cleanup.teardown.ts`), as
 `test/e2e/playwright.config.ts` declares. Fixtures (`test/e2e/lib/fixtures.ts`) give each test

@@ -59,6 +59,7 @@ var safePathParams = map[string]bool{
 	"searchId": true, "overrideId": true, "inboxItemId": true, "categoryId": true, "versionId": true,
 	"targetId": true, "revId": true, "relationId": true, "number": true, "name": true,
 	"childId": true, "chatId": true, "ask": true, "status": true, "accountId": true, "logId": true,
+	"documentId": true, "job": true,
 }
 
 // loggedPath returns the path an entry keeps. With a matched route it is the

@@ -1,0 +1,293 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/mark3labs/mcp-go/mcp"
+)
+
+// find_references: every use of symbols of one repository, from the language
+// server on the mirror's default branch, grouped by file in grep style.
+
+func findReferencesTool(string) mcp.Tool {
+	return rawTool("find_references",
+		"List every use of symbols of one repository, exact, from a language server on the default branch: each reference's path, line and the symbol it is in.",
+		`{"type":"object","required":["repository","symbols"],"properties":{
+"repository":{"type":"string","description":"Repository name, full name (owner/name) or UUID"},
+"symbols":{"type":"array","items":{"type":"object","required":["name","path"],"properties":{
+"name":{"type":"string","description":"Name path, as get_symbols and find_symbols print it"},
+"path":{"type":"string","description":"The file that defines it"}}},"description":"Symbols to list the uses of"}}}`)
+}
+
+type findReferencesSymbol struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+type findReferencesArgs struct {
+	Repository string                 `json:"repository"`
+	Symbols    []findReferencesSymbol `json:"symbols"`
+}
+
+// label is how a symbol is named in headings and notes.
+func (s findReferencesSymbol) label() string {
+	return s.Name + " (" + s.Path + ")"
+}
+
+// findReferencesFile is what one symbol's references print for a file: the
+// index of the symbols that hold them and every line, each once.
+type findReferencesFile struct {
+	lines  searchCodeFile
+	groups []*findReferencesGroup
+	byKey  map[string]*findReferencesGroup
+}
+
+// findReferencesGroup is the references one enclosing symbol holds in a file;
+// enclosing is nil for those outside any symbol.
+type findReferencesGroup struct {
+	enclosing *RepoEnclosingSymbol
+	lines     []int
+}
+
+func handleFindReferences(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	var args findReferencesArgs
+	if err := request.BindArguments(&args); err != nil {
+		return mcp.NewToolResultError("invalid arguments: " + err.Error()), nil
+	}
+	args.Repository = strings.TrimSpace(args.Repository)
+	if args.Repository == "" {
+		return mcp.NewToolResultError("repository is required: a name, full name (owner/name) or UUID"), nil
+	}
+	var symbols []findReferencesSymbol
+	seen := map[findReferencesSymbol]bool{}
+	for _, raw := range args.Symbols {
+		s := findReferencesSymbol{Name: strings.TrimSpace(raw.Name), Path: cleanSymbolPath(raw.Path)}
+		if s.Name == "" {
+			return mcp.NewToolResultError("a symbol has no name; give each as {name, path}, the name path get_symbols or find_symbols prints"), nil
+		}
+		if s.Path == "" {
+			return mcp.NewToolResultError(fmt.Sprintf("symbol %q has no path; give the file that defines it", s.Name)), nil
+		}
+		if !seen[s] {
+			seen[s] = true
+			symbols = append(symbols, s)
+		}
+	}
+	if err := checkSymbolTargets(len(symbols), "symbols"); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	c, err := apiClient()
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	repo, err := resolveRepository(c, args.Repository)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	answers, stop := runSymbolTargets(len(symbols), func(i int) (*RepoReferences, error) {
+		return c.RepoSymbolReferences(repo.ID, symbols[i].Name, symbols[i].Path)
+	})
+
+	var out output
+	out.add("# " + repo.Label + "\n\n")
+	succeeded := 0
+	exhausted := false
+	var notReached []int // indexes of symbols the room did not reach
+	var stopped, fileNotes []string
+	contextDropped := 0
+	for i, s := range symbols {
+		a := answers[i]
+		if !a.asked || (stop != nil && a.err != nil && !symbolTargetFailure(a.err)) {
+			stopped = append(stopped, s.label())
+			continue
+		}
+		if exhausted {
+			notReached = append(notReached, i)
+			continue
+		}
+		if a.err != nil {
+			if !out.add(fmt.Sprintf("## %s\n\nFAILED: %s\n\n", s.label(), oneLine(a.err.Error()))) {
+				exhausted = true
+				notReached = append(notReached, i)
+			}
+			continue
+		}
+		started, cut, dropped, note := findReferencesBlock(&out, s, a.res)
+		if !started {
+			exhausted = true
+			notReached = append(notReached, i)
+			continue
+		}
+		succeeded++
+		contextDropped += dropped
+		if note != "" {
+			fileNotes = append(fileNotes, note)
+		}
+		if cut {
+			exhausted = true
+		}
+	}
+	// The way to the rest goes first, so a full trailer cannot crowd it out.
+	if len(notReached) > 0 {
+		rest := make([]findReferencesSymbol, len(notReached))
+		labels := make([]string, len(notReached))
+		for k, i := range notReached {
+			rest[k] = symbols[i]
+			labels[k] = symbols[i].label()
+		}
+		call, _ := json.Marshal(findReferencesArgs{Repository: args.Repository, Symbols: rest})
+		if len(call) <= 1200 {
+			out.left("the call that returns the rest: find_references " + string(call))
+		} else {
+			out.left("symbols not reached: " + capList(labels, 1200))
+			out.left("call find_references again with the symbols not reached, in the order named above")
+		}
+	}
+	if stop != nil {
+		if note := symbolStopNote(stop, stopped); !out.add(note) {
+			out.left(symbolStopLeft("", stop, stopped))
+		}
+	}
+	if contextDropped > 0 {
+		noun := fmt.Sprintf("%d files", contextDropped)
+		if contextDropped == 1 {
+			noun = "1 file"
+		}
+		out.left("the context of " + noun + ", to fit (their reference lines are shown)")
+	}
+	if len(fileNotes) > 0 {
+		out.left("to see the files not shown: read_code a file named below, or search_code the name with path")
+	}
+	for _, n := range fileNotes {
+		out.left(n)
+	}
+	if succeeded == 0 {
+		return mcp.NewToolResultError(out.text()), nil
+	}
+	return out.result(), nil
+}
+
+// findReferencesBlock adds one symbol's references. started is false when
+// there was no room for even its heading. cut is true when files were left
+// out, which the note names; dropped counts the files printed without their
+// context.
+func findReferencesBlock(o *output, s findReferencesSymbol, res *RepoReferences) (started, cut bool, dropped int, note string) {
+	head := fmt.Sprintf("## %s · %s (%s) · %s\n", s.label(), res.Ref, shortCommit(res.Commit), syncedLine(res.SyncedAt))
+	if len(res.References) == 0 {
+		return o.add(head + "No references.\n\n"), false, 0, ""
+	}
+	files := findReferencesMerge(res.References)
+	count := fmt.Sprintf("%s in %s. Reference lines read N:text and context lines N-text.\n",
+		searchCodeCount(len(res.References), "reference", "references"), searchCodeCount(len(files), "file", "files"))
+	if res.Truncated {
+		count += "The API cut this list: it holds the first 200 references.\n"
+	}
+	if !o.add(head + count + "\n") {
+		return false, false, 0, ""
+	}
+	// Context goes first, and for the whole symbol: files are left out only
+	// when even their reference lines do not fit.
+	withContext := make([]string, len(files))
+	bare := make([]string, len(files))
+	var allWith, allBare strings.Builder
+	for i, f := range files {
+		withContext[i] = findReferencesFormat(f, true)
+		bare[i] = findReferencesFormat(f, false)
+		allWith.WriteString(withContext[i])
+		allBare.WriteString(bare[i])
+	}
+	if o.add(allWith.String()) {
+		return true, false, 0, ""
+	}
+	if o.add(allBare.String()) {
+		return true, false, len(files), ""
+	}
+	for fi := range files {
+		if o.add(bare[fi]) {
+			dropped++
+			continue
+		}
+		rest := files[fi:]
+		names := make([]string, 0, 8)
+		for _, x := range rest[:min(8, len(rest))] {
+			names = append(names, x.lines.path)
+		}
+		more := ""
+		if len(rest) > len(names) {
+			more = fmt.Sprintf(" and %d more", len(rest)-len(names))
+		}
+		note = oneLine(fmt.Sprintf("%s: %d files with references not shown: %s%s", s.label(), len(rest), strings.Join(names, ", "), more))
+		return true, true, dropped, note
+	}
+	return true, false, dropped, ""
+}
+
+// findReferencesMerge merges one symbol's references into files, in the order
+// they first appear: a line that several references or contexts share is kept
+// once, and a reference wins over context.
+func findReferencesMerge(refs []RepoReference) []*findReferencesFile {
+	var files []*findReferencesFile
+	byPath := map[string]*findReferencesFile{}
+	for _, r := range refs {
+		f := byPath[r.Path]
+		if f == nil {
+			f = &findReferencesFile{
+				lines: searchCodeFile{path: r.Path, lines: map[int]searchCodeLine{}},
+				byKey: map[string]*findReferencesGroup{},
+			}
+			byPath[r.Path] = f
+			files = append(files, f)
+		}
+		f.lines.lines[r.Line] = searchCodeLine{text: r.Text, match: true}
+		for k, text := range r.ContextBefore {
+			f.lines.addContext(r.Line-len(r.ContextBefore)+k, text)
+		}
+		for k, text := range r.ContextAfter {
+			f.lines.addContext(r.Line+1+k, text)
+		}
+		key := ""
+		if r.Symbol != nil {
+			key = fmt.Sprintf("%s\x00%s\x00%d\x00%d", r.Symbol.Kind, r.Symbol.NamePath, r.Symbol.StartLine, r.Symbol.EndLine)
+		}
+		g := f.byKey[key]
+		if g == nil {
+			g = &findReferencesGroup{enclosing: r.Symbol}
+			f.byKey[key] = g
+			f.groups = append(f.groups, g)
+		}
+		dup := false
+		for _, n := range g.lines {
+			dup = dup || n == r.Line
+		}
+		if !dup {
+			g.lines = append(g.lines, r.Line)
+		}
+	}
+	return files
+}
+
+// findReferencesFormat prints a file: its heading, the index of the symbols
+// that hold its references, then its lines as search_code prints them.
+func findReferencesFormat(f *findReferencesFile, withContext bool) string {
+	head, body, _ := strings.Cut(searchCodeFormat(&f.lines, withContext), "\n")
+	var sb strings.Builder
+	sb.WriteString(head + "\n")
+	for _, g := range f.groups {
+		nums := make([]string, len(g.lines))
+		for i, n := range g.lines {
+			nums[i] = fmt.Sprint(n)
+		}
+		sb.WriteString(strings.Join(nums, ", "))
+		if g.enclosing == nil {
+			sb.WriteString(" at the top level\n")
+		} else {
+			fmt.Fprintf(&sb, " in %s %s (%s)\n", g.enclosing.Kind, g.enclosing.NamePath, symbolRange(g.enclosing.StartLine, g.enclosing.EndLine))
+		}
+	}
+	sb.WriteString(body)
+	return sb.String()
+}

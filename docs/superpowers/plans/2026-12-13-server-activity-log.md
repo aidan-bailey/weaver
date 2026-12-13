@@ -45,7 +45,7 @@
 |---|---|
 | `api/internal/model/server_log.go` | `ServerLogEntry`, its constants, `Normalize`, the filter, page and stats types, the retention setting |
 | `api/internal/config/server_log.go` | `LoadServerLog`: the three env vars |
-| `api/internal/database/migrations/000096_create_server_logs.{up,down}.sql` | The table and its indexes |
+| `api/internal/database/migrations/000099_create_server_logs.{up,down}.sql` | The table and its indexes |
 | `api/internal/repository/server_log.go` | Batch write, list, get, stats, trim deletes |
 | `api/internal/repository/server_log_lookup.go` | The resolver's five batched lookups |
 | `api/internal/serverlog/sink.go` | `LogSink` |
@@ -232,7 +232,7 @@ Metadata is "oversized" when its JSON encoding exceeds 4096 bytes; it is then re
 ### Task 2: The table and the write path
 
 **Files:**
-- Create: `api/internal/database/migrations/000096_create_server_logs.up.sql`, `…down.sql` (run `make migrate-new name=create_server_logs`; if the number it gives is not 000096, use what it gives everywhere)
+- Create: `api/internal/database/migrations/000099_create_server_logs.up.sql`, `…down.sql` (run `make migrate-new name=create_server_logs`; if the number it gives is not 000099, use what it gives everywhere)
 - Create: `api/internal/repository/server_log.go`, `server_log_test.go`, `server_log_db_test.go`
 
 **Interfaces:**
@@ -258,7 +258,7 @@ func (r *ServerLogRepository) DeleteOldest(ctx context.Context, limit int) (dele
 ```
 
 - [ ] **Step 1: Write the migration.** Table `server_logs`: `id UUID PRIMARY KEY`, `logged_at TIMESTAMPTZ NOT NULL`, `kind TEXT NOT NULL CHECK (kind IN ('api','action','task'))`, `source TEXT NOT NULL`, `name TEXT NOT NULL`, `trigger TEXT NOT NULL DEFAULT ''`, `outcome TEXT NOT NULL`, `error_key`, `request_id`, `method`, `path`, `remote_addr`, `user_agent`, `actor_type`, `user_email`, `key_type`, `key_name`, `namespace_slug`, `item_display_id` (all `TEXT NOT NULL DEFAULT ''`), `duration_ms BIGINT NOT NULL DEFAULT 0`, `status INTEGER NOT NULL DEFAULT 0`, `attempt INTEGER NOT NULL DEFAULT 0`, `user_id`, `key_id`, `namespace_id`, `project_id`, `work_item_id`, `session_id`, `conversation_id` (all nullable `UUID`, **no foreign keys**), `metadata JSONB`, `size_bytes INTEGER NOT NULL`. Lead with a `--` comment saying the table has no foreign keys so an entry outlives what it names. Indexes: `(namespace_id, id)`; `(request_id) WHERE request_id <> ''`; `(item_display_id, id) WHERE item_display_id <> ''`; `(session_id, id) WHERE session_id IS NOT NULL`; `(conversation_id, id) WHERE conversation_id IS NOT NULL`; `(key_id, id) WHERE key_id IS NOT NULL`. Down: `DROP TABLE server_logs;`. The entry's `time` is the column `logged_at`.
-- [ ] **Step 2: Check the migration applies.** Run: `scripts/pg-scratch.sh`. Expected: `migrations applied: 96`.
+- [ ] **Step 2: Check the migration applies.** Run: `scripts/pg-scratch.sh`. Expected: `migrations applied: 99`.
 - [ ] **Step 3: Write the failing DB tests** in `server_log_db_test.go` (header comment as in `agent_queued_start_db_test.go`; `db := dbtest.Migrated(t)`):
 
 ```go

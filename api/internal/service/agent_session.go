@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -41,6 +42,14 @@ const (
 	// agentCloseBudget is how long one loom.close run spends advancing closes
 	// before it leaves the rest, and the chats still to copy, to the next run.
 	agentCloseBudget = 2 * time.Minute
+	// agentDocumentsBudget is how long one loom.documents run spends copying
+	// before it leaves the rest to the next run.
+	agentDocumentsBudget = time.Minute
+	// agentDocumentRefusalTTL is how long a document loom refused to give stays
+	// unasked at the stamp it was refused at. Loom's 409 covers states that
+	// pass (a Loading or Recoverable session, one being deleted), so a refusal
+	// is asked again after this even though the document did not change.
+	agentDocumentRefusalTTL = 10 * time.Minute
 )
 
 var (
@@ -95,6 +104,15 @@ type AgentChatRepository interface {
 	Get(ctx context.Context, rowID, chatID uuid.UUID) (*model.LoomSessionChat, error)
 }
 
+// AgentDocumentRepository persists the documents copied from a session
+// (*repository.LoomSessionDocumentRepository).
+type AgentDocumentRepository interface {
+	Upsert(ctx context.Context, d *model.LoomSessionDocument) error
+	ListBySession(ctx context.Context, rowID uuid.UUID) ([]model.LoomSessionDocument, error)
+	ListForItem(ctx context.Context, workItemID uuid.UUID) ([]model.LoomSessionDocument, error)
+	GetForItem(ctx context.Context, documentID, workItemID uuid.UUID) (*model.LoomSessionDocument, error)
+}
+
 // AgentArchiveStorage holds the copied chats (storage.Storage).
 type AgentArchiveStorage interface {
 	Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) (*storage.ObjectInfo, error)
@@ -110,7 +128,10 @@ type LoomClient interface {
 	Turns(ctx context.Context, id int64, query url.Values) (json.RawMessage, error)
 	Mockup(ctx context.Context, id int64) (json.RawMessage, error)
 	Diff(ctx context.Context, id int64) (json.RawMessage, error)
+	FlowDoc(ctx context.Context, id int64, plan, doc string) (json.RawMessage, error)
+	JobLog(ctx context.Context, id, job int64, after string) (json.RawMessage, error)
 	Land(ctx context.Context, id int64, head string) (json.RawMessage, error)
+	Push(ctx context.Context, id int64) (json.RawMessage, error)
 	Send(ctx context.Context, id int64, body json.RawMessage) error
 	Answer(ctx context.Context, id int64, ask string, body json.RawMessage) error
 	Kill(ctx context.Context, id int64) error
@@ -225,6 +246,7 @@ type AgentLaunchOptions struct {
 type AgentSessionDeps struct {
 	Sessions          AgentSessionRepository
 	Chats             AgentChatRepository
+	Documents         AgentDocumentRepository // optional: unset, a session's documents are not copied
 	Storage           AgentArchiveStorage
 	Loom              LoomClient
 	Projects          SourceRepoProjectLookup
@@ -257,6 +279,9 @@ type AgentSessionDeps struct {
 type AgentSessionService struct {
 	sessions          AgentSessionRepository
 	chats             AgentChatRepository
+	documents         AgentDocumentRepository
+	docSkips          *docSkips
+	docInflight       *docInflight
 	storage           AgentArchiveStorage
 	loom              LoomClient
 	projects          SourceRepoProjectLookup
@@ -293,7 +318,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 		now = time.Now
 	}
 	return &AgentSessionService{
-		sessions: d.Sessions, chats: d.Chats, storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
+		sessions: d.Sessions, chats: d.Chats, documents: d.Documents, docSkips: newDocSkips(), docInflight: newDocInflight(), storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
 		repoLinks: d.RepoLinks, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
@@ -381,9 +406,47 @@ func errAgentLandUnconfirmed() error {
 	return model.NewKeyedError(model.ErrUnavailable, "agent_land_unconfirmed", "loom didn't confirm the land; try again, a repeat is safe", nil)
 }
 
+// errAgentPushUnavailable is loom answering 404 to the push.
+func errAgentPushUnavailable() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_push_unavailable", "loom can't push this session", nil)
+}
+
+// errAgentPushUnconfirmed is a push loom may have received and never
+// answered, and may still be running.
+func errAgentPushUnconfirmed() error {
+	return model.NewKeyedError(model.ErrUnavailable, "agent_push_unconfirmed", "loom didn't confirm the push; it may still be running, try again in a minute", nil)
+}
+
 // errAgentDiffUnreadable is loom's diff arriving cut short or malformed.
 func errAgentDiffUnreadable() error {
 	return model.NewKeyedError(model.ErrUnavailable, "agent_diff_unreadable", "loom's diff is too large to read", nil)
+}
+
+// errAgentDocumentUnavailable is loom answering 404 to the flow-document read.
+func errAgentDocumentUnavailable() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_document_unavailable", "loom can't serve this session's documents", nil)
+}
+
+// errAgentDocumentUnreadable is loom's document arriving cut short or malformed.
+func errAgentDocumentUnreadable() error {
+	return model.NewKeyedError(model.ErrUnavailable, "agent_document_unreadable", "loom's document is too large to read", nil)
+}
+
+// errAgentDocumentInvalid is a document query naming no plan, or a doc that
+// is neither the design (spec) nor the plan.
+func errAgentDocumentInvalid() error {
+	return model.NewKeyedError(model.ErrValidation, "agent_document_invalid", "plan is required and doc must be spec or plan", nil)
+}
+
+// errAgentJobLogUnavailable is loom answering 404 to the job log read.
+func errAgentJobLogUnavailable() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_job_log_unavailable", "loom can't serve this session's job logs", nil)
+}
+
+// errAgentJobLogGone is loom answering 409 to the job log read: the job isn't
+// the session's, or has left the queue.
+func errAgentJobLogGone() error {
+	return model.NewKeyedError(model.ErrConflict, "agent_job_log_gone", "loom no longer holds this job's log", nil)
 }
 
 func errAgentSessionActive() error {
@@ -737,6 +800,7 @@ func (s *AgentSessionService) planStartFor(ctx context.Context, info *model.Auth
 		}
 		data.LinkedRepos = append(data.LinkedRepos, l)
 	}
+	data.SymbolRepos, data.SymbolWorktree = agentSymbolRepos(repo, picked.Linked)
 	data.EnvList, data.EnvMore = agentEnvPromptList(envNames)
 	if repo.DefaultBranch != nil {
 		data.DefaultBranch = *repo.DefaultBranch
@@ -987,6 +1051,28 @@ func (s *AgentSessionService) pickRepo(ctx context.Context, project *model.Proje
 		out.Linked = append(out.Linked, links[i].SourceRepo)
 	}
 	return out, nil
+}
+
+// agentSymbolRepos names the session's repository and then the linked ones whose
+// code intelligence switch is on, each once, and says whether the session's own
+// repository is among them. The worktree holds only the session's repository, so
+// the linked ones are read through Weaver alone.
+func agentSymbolRepos(repo *model.SourceRepo, linked []model.SourceRepo) (names []string, worktree bool) {
+	seen := map[string]bool{}
+	add := func(r *model.SourceRepo) bool {
+		name := agentRepoName(r)
+		if !r.CodeIntelligence || seen[name] {
+			return false
+		}
+		seen[name] = true
+		names = append(names, name)
+		return true
+	}
+	worktree = add(repo)
+	for i := range linked {
+		add(&linked[i])
+	}
+	return names, worktree
 }
 
 // agentUser returns the bot user, which must exist, be active and be an
@@ -1409,6 +1495,32 @@ func (s *AgentSessionService) Diff(ctx context.Context, info *model.AuthInfo, pr
 	return raw, nil
 }
 
+// JobLog relays a window of one of the active session's job logs, loom's JSON
+// unchanged. Requires owner/admin/member/viewer.
+//
+// It never ends the row, and does not use relayError, for Diff's reason: a 404
+// here may be a loom that lacks the job log route while the session is live.
+// loom.ErrNotFound is agent_job_log_unavailable; a 409 (the job isn't the
+// session's, or left the queue) is agent_job_log_gone; a session that is really
+// gone is ended by the session read the page polls.
+func (s *AgentSessionService) JobLog(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, job int64, after string) (json.RawMessage, error) {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentReadRoles)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := s.loom.JobLog(ctx, *row.LoomSessionID, job, after)
+	var rej *loom.RejectedError
+	switch {
+	case errors.Is(err, loom.ErrNotFound):
+		return nil, errAgentJobLogUnavailable()
+	case errors.As(err, &rej) && rej.Status == http.StatusConflict:
+		return nil, errAgentJobLogGone()
+	case err != nil:
+		return nil, loomError(err)
+	}
+	return raw, nil
+}
+
 // Land asks loom to land the active session's branch on its base and relays
 // loom's {base, head, already, notices} unchanged. head, when not empty, is the
 // commit the caller reviewed, and loom refuses a land whose branch has moved.
@@ -1436,6 +1548,38 @@ func (s *AgentSessionService) Land(ctx context.Context, info *model.AuthInfo, pr
 		return nil, loomError(err)
 	case errors.Is(err, loom.ErrUnreachable), errors.Is(err, loom.ErrInvalidBody):
 		return nil, errAgentLandUnconfirmed()
+	case err != nil:
+		return nil, loomError(err)
+	}
+	return raw, nil
+}
+
+// Push asks loom to commit the active session's uncommitted changes and push
+// its branch to origin, and relays loom's {notices} unchanged. Requires
+// owner/admin/member, and a session that is not closing.
+//
+// It never ends the row, and does not use relayError, for Diff's reason: a 404
+// here may be a loom that lacks the push route while the session is live.
+// loom.ErrNotFound is agent_push_unavailable. loom.ErrNotSent is checked before
+// loom.ErrUnreachable because it wraps it: a push that never left is a plain
+// loom_unreachable, while an unreachable or unreadable answer may follow a push
+// loom is still carrying out, and is agent_push_unconfirmed.
+func (s *AgentSessionService) Push(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (json.RawMessage, error) {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	if err != nil {
+		return nil, err
+	}
+	if row.Closing() {
+		return nil, errAgentSessionClosing()
+	}
+	raw, err := s.loom.Push(ctx, *row.LoomSessionID)
+	switch {
+	case errors.Is(err, loom.ErrNotFound):
+		return nil, errAgentPushUnavailable()
+	case errors.Is(err, loom.ErrNotSent):
+		return nil, loomError(err)
+	case errors.Is(err, loom.ErrUnreachable), errors.Is(err, loom.ErrInvalidBody):
+		return nil, errAgentPushUnconfirmed()
 	case err != nil:
 		return nil, loomError(err)
 	}

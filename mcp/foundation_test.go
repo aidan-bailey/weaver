@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -234,7 +235,7 @@ func TestToolSpecs_Consistent(t *testing.T) {
 			t.Errorf("%s: kind %q does not match its name prefix (read tools, and only they, start with %v)", s.Name, s.Kind, readPrefixes)
 		}
 		for _, set := range s.Sets {
-			if set != setFull && set != setAssistant && set != setAgent {
+			if !slices.Contains(toolSets, set) {
 				t.Errorf("%s: unknown tool set %q", s.Name, set)
 			}
 		}
@@ -248,6 +249,9 @@ func TestResolveToolSet(t *testing.T) {
 	}
 	if set, err := resolveToolSet(env("agent")); err != nil || set != setAgent {
 		t.Errorf("agent: %q %v", set, err)
+	}
+	if set, err := resolveToolSet(env("reader")); err != nil || set != setReader {
+		t.Errorf("reader: %q %v", set, err)
 	}
 	if _, err := resolveToolSet(env("everything")); err == nil {
 		t.Error("an unknown tool set must be refused")

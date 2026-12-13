@@ -1,0 +1,13 @@
+{
+ "tool": "find_symbol",
+ "arguments": {
+  "name_path_pattern": "/",
+  "substring_matching": true,
+  "relative_path": "pkg/__init__.py",
+  "depth": 1,
+  "include_body": false,
+  "max_answer_chars": 1000000
+ },
+ "isError": false,
+ "text": "[]"
+}

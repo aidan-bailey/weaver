@@ -44,6 +44,7 @@ func (h *AssistantHandler) Routes(r chi.Router) {
 	r.Get("/conversation/stream", h.Stream)
 	r.Get("/skills", h.Skills)
 	r.Get("/tags", h.Tags)
+	r.Get("/agents", h.Agents)
 	r.Post("/conversation/approvals/{approvalId}", h.Answer)
 
 	// The General routes above are the pre-tabs API; the routes below take any
@@ -133,6 +134,17 @@ func (h *AssistantHandler) Tags(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeData(w, http.StatusOK, res)
+}
+
+// Agents handles GET /api/v1/assistant/agents: the agents a chat can talk to,
+// the Assistant first, then the rest by name.
+func (h *AssistantHandler) Agents(w http.ResponseWriter, r *http.Request) {
+	agents, err := h.svc.ListAgents(r.Context(), model.AuthInfoFromContext(r.Context()))
+	if err != nil {
+		handleAssistantError(w, r, err, "assistant agents")
+		return
+	}
+	writeData(w, http.StatusOK, agents)
 }
 
 // conversationID parses the {conversationId} URL parameter, writing a 400 on
@@ -372,13 +384,14 @@ func (h *AssistantHandler) ListConversations(w http.ResponseWriter, r *http.Requ
 }
 
 // OpenItem handles POST /api/v1/assistant/conversations/items/open: the
-// caller's existing conversation on an item, reopened if closed.
+// caller's existing conversation on an item with the agent the body names
+// (the Assistant without one), reopened if closed.
 func (h *AssistantHandler) OpenItem(w http.ResponseWriter, r *http.Request) {
 	h.openItem(w, r, false)
 }
 
 // CreateItem handles POST /api/v1/assistant/conversations/items: the caller's
-// conversation on an item, created if missing.
+// conversation on an item with the agent the body names, created if missing.
 func (h *AssistantHandler) CreateItem(w http.ResponseWriter, r *http.Request) {
 	h.openItem(w, r, true)
 }

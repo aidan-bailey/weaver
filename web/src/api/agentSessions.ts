@@ -1,6 +1,7 @@
 import { isAxiosError } from 'axios'
 import { api, nsPrefix } from './client'
-import type { AnswerBody, Landed, Patch, Session, Turn, Turns, TurnsParams } from './loomTypes'
+import type { AnswerBody, JobLog, Landed, MdNode, Patch, Pushed, Session, Turn, Turns, TurnsParams } from './loomTypes'
+import type { DocumentKind } from '@/utils/agentDocuments'
 import type { AgentEnvOption } from './agentEnvTypes'
 
 interface DataResponse<T> {
@@ -346,9 +347,79 @@ export async function getAgentMockup(projectKey: string, itemNumber: number, nam
   return res.data.data
 }
 
+/** A document as loom serves it and Weaver stores it. */
+export interface LoomDocument {
+  path: string
+  blocks: (MdNode | null)[] | null
+  cut: boolean
+}
+
+/** One stored copy of a session document, as the item's document list names it. */
+export interface StoredDocument {
+  id: string
+  kind: DocumentKind
+  path: string
+  title: string
+  loom_updated_at: string | null
+  updated_at: string
+  cut: boolean
+  bytes: number
+}
+
+/** One session of the item and the documents Weaver stored for it. */
+export interface AgentSessionDocuments {
+  session: { id: string; title: string; created_at: string; ended_at: string | null }
+  documents: StoredDocument[]
+}
+
+/** One of the live session's documents, read through its flow's plan: `doc` is `spec` for the design, `plan` for the plan. */
+export async function getAgentDocument(
+  projectKey: string,
+  itemNumber: number,
+  flowPlan: string,
+  doc: 'spec' | 'plan',
+  namespace?: string,
+): Promise<LoomDocument> {
+  const res = await api.get<DataResponse<LoomDocument>>(`${sessionPath(projectKey, itemNumber, namespace)}/document`, {
+    params: { plan: flowPlan, doc },
+  })
+  return res.data.data
+}
+
+/** The item's sessions with the documents Weaver stored for each, newest session first. */
+export async function listAgentDocuments(projectKey: string, itemNumber: number, namespace?: string): Promise<AgentSessionDocuments[]> {
+  const res = await api.get<DataResponse<AgentSessionDocuments[]>>(`${sessionPath(projectKey, itemNumber, namespace)}/documents`)
+  return res.data.data ?? []
+}
+
+/** One stored document; the API sends it bare, with no data envelope. */
+export async function getStoredAgentDocument(
+  projectKey: string,
+  itemNumber: number,
+  documentId: string,
+  namespace?: string,
+): Promise<LoomDocument> {
+  const res = await api.get<LoomDocument>(`${sessionPath(projectKey, itemNumber, namespace)}/documents/${encodeURIComponent(documentId)}`)
+  return res.data
+}
+
 /** The session's change against its base commit, as loom reads it. */
 export async function getAgentDiff(projectKey: string, itemNumber: number, namespace?: string): Promise<Patch> {
   const res = await api.get<DataResponse<Patch>>(`${sessionPath(projectKey, itemNumber, namespace)}/diff`)
+  return res.data.data
+}
+
+/** One page of a session job's log, after the byte offset `after` (the tail when it is undefined); loom's `JobLog`. */
+export async function getAgentJobLog(
+  projectKey: string,
+  itemNumber: number,
+  job: number,
+  after: string | undefined,
+  namespace?: string,
+): Promise<JobLog> {
+  const res = await api.get<DataResponse<JobLog>>(`${sessionPath(projectKey, itemNumber, namespace)}/jobs/${job}/log`, {
+    params: after === undefined ? undefined : { after },
+  })
   return res.data.data
 }
 
@@ -358,6 +429,15 @@ export async function getAgentDiff(projectKey: string, itemNumber: number, names
  */
 export async function landAgentSession(projectKey: string, itemNumber: number, head: string | null, namespace?: string): Promise<Landed> {
   const res = await api.post<DataResponse<Landed>>(`${sessionPath(projectKey, itemNumber, namespace)}/land`, head === null ? undefined : { head })
+  return res.data.data
+}
+
+/**
+ * Pushes the session's branch to origin. Loom first commits what is uncommitted in the session's worktree; no body
+ * is sent.
+ */
+export async function pushAgentSession(projectKey: string, itemNumber: number, namespace?: string): Promise<Pushed> {
+  const res = await api.post<DataResponse<Pushed>>(`${sessionPath(projectKey, itemNumber, namespace)}/push`)
   return res.data.data
 }
 

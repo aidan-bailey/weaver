@@ -29,6 +29,7 @@ type SystemSettingService struct {
 	signInGuard   SignInGuard
 	issueSync     *IssueSyncSettingsReader
 	serverLog     *ServerLogRetentionReader
+	providerCheck func(ctx context.Context) error
 }
 
 // SignInGuard vets a change to a setting before it is saved: value is the new
@@ -66,6 +67,13 @@ func (s *SystemSettingService) SetServerLogRetentionReader(r *ServerLogRetention
 	s.serverLog = r
 }
 
+// SetModelProviderCheck configures the check that a model provider key is saved
+// and readable, which feature_assistant_waiting needs before it can be on. It
+// returns an error (modelprovider.ErrNotConfigured when there is no key) if not.
+func (s *SystemSettingService) SetModelProviderCheck(check func(ctx context.Context) error) {
+	s.providerCheck = check
+}
+
 // SetBrandChangeHandler configures a callback invoked when brand_name is updated.
 func (s *SystemSettingService) SetBrandChangeHandler(fn func(ctx context.Context, name string) error) {
 	s.onBrandChange = fn
@@ -97,6 +105,17 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 		}
 	}
 
+	// The judgement sends chat text to the model provider, so it needs a key.
+	if key == model.SettingFeatureAssistantWaiting {
+		var enabled bool
+		if err := json.Unmarshal(value, &enabled); err == nil && enabled {
+			if s.providerCheck == nil || s.providerCheck(ctx) != nil {
+				return nil, model.NewKeyedError(model.ErrValidation, "feature_assistant_waiting_needs_provider",
+					"Save a model provider key under Integrations before turning this on.", nil)
+			}
+		}
+	}
+
 	// Prevent enabling an OAuth provider that has no configuration
 	if configKey := model.OAuthEnabledToConfigKey(key); configKey != "" {
 		var enabled bool
@@ -114,6 +133,10 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 
 	// The assistant's model and effort become argv on the runner.
 	if _, _, err := assistantModelSetting(key, value); err != nil {
+		return nil, err
+	}
+	// The assistant's limits are read live by makeRoom and the dispatcher.
+	if _, _, err := assistantLimitSetting(key, value); err != nil {
 		return nil, err
 	}
 	// The assistant's credential picks which one claude processes bill.
@@ -397,6 +420,7 @@ func (s *SystemSettingService) GetPublic(ctx context.Context) (map[string]json.R
 		model.SettingOAuthProviderOrder,
 		model.SettingFeatureStatsTimeline,
 		model.SettingFeatureSemanticSearch,
+		model.SettingFeatureAssistantWaiting,
 		model.SettingOllamaAvailable,
 		model.SettingNamespacesEnabled,
 	}

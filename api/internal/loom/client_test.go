@@ -739,6 +739,40 @@ func TestClient_Resume(t *testing.T) {
 	}
 }
 
+func TestFlowDoc(t *testing.T) {
+	s, c := newStub(t)
+	ctx := context.Background()
+	body := `{"path":"docs/superpowers/specs/a b-design.md","blocks":[{"t":"p"}],"cut":false}`
+	s.on("GET", "/api/v1/sessions/7/flow/doc", 200, body)
+	raw, err := c.FlowDoc(ctx, 7, "docs/superpowers/specs/a b-design.md", "spec")
+	if err != nil || string(raw) != body {
+		t.Fatalf("flow doc: %q, %v", raw, err)
+	}
+	if got := s.lastQuery.Get("plan"); got != "docs/superpowers/specs/a b-design.md" {
+		t.Fatalf("plan sent as %q", got)
+	}
+	if got := s.lastQuery.Get("doc"); got != "spec" {
+		t.Fatalf("doc sent as %q", got)
+	}
+	s.on("GET", "/api/v1/sessions/8/flow/doc", 409, `{"error":"no flow p.md in /w"}`)
+	var rej *RejectedError
+	if _, err := c.FlowDoc(ctx, 8, "p.md", "plan"); !errors.As(err, &rej) || rej.Status != 409 || rej.Message != "no flow p.md in /w" {
+		t.Fatalf("409: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/9/flow/doc", 404, `{"error":"x"}`)
+	if _, err := c.FlowDoc(ctx, 9, "p.md", "plan"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("404: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/10/flow/doc", 504, ``)
+	if _, err := c.FlowDoc(ctx, 10, "p.md", "plan"); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("504: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/11/flow/doc", 200, `{"path":"p.md","blocks":[{"t":"p"`)
+	if raw, err := c.FlowDoc(ctx, 11, "p.md", "plan"); !errors.Is(err, ErrInvalidBody) || raw != nil {
+		t.Fatalf("cut body: %q, %v", raw, err)
+	}
+}
+
 func TestDiff(t *testing.T) {
 	s, c := newStub(t)
 	patch := `{"base":"6aebaa2","files":[{"path":"a.go","old_path":"","status":"M","binary":false,"added":1,"removed":0,"hunks":[{"header":"@@ -1 +1,2 @@","lines":[" a","+b"],"cut":null}],"omitted":""}]}`
@@ -820,6 +854,12 @@ func TestLand_MapsLoomsStatuses(t *testing.T) {
 		body   string
 		check  func(t *testing.T, err error)
 	}{
+		{"400 is a rejection", 400, `{"error":"invalid body"}`, func(t *testing.T, err error) {
+			var rej *RejectedError
+			if !errors.As(err, &rej) || rej.Status != 400 || rej.Message != "invalid body" {
+				t.Fatalf("got %v", err)
+			}
+		}},
 		{"409 is a refusal", 409, `{"error":"` + refusal + `"}`, func(t *testing.T, err error) {
 			var rej *RejectedError
 			if !errors.As(err, &rej) || rej.Status != 409 || rej.Message != refusal {
@@ -870,5 +910,123 @@ func TestLand_UsesItsOwnTimeout(t *testing.T) {
 	}
 	if LandTimeout <= 30*time.Second {
 		t.Fatalf("LandTimeout %v does not outlast loom's 30 s token 503", LandTimeout)
+	}
+}
+
+func TestPush_PostsNoBodyAndRelaysTheAnswer(t *testing.T) {
+	answer := `{"notices":[{"text":"pushed","error":false,"at":"2026-12-13T00:00:00Z"}]}`
+	rec, c := newLandServer(t, 200, answer)
+	raw, err := c.Push(context.Background(), 7)
+	if err != nil || string(raw) != answer {
+		t.Fatalf("push: %q, %v", raw, err)
+	}
+	if rec.method != "POST" || rec.path != "/api/v1/sessions/7/push" {
+		t.Fatalf("request %s %s", rec.method, rec.path)
+	}
+	if rec.body != "" || rec.contentType != "" {
+		t.Fatalf("body %q, content type %q", rec.body, rec.contentType)
+	}
+}
+
+func TestPush_MapsLoomsStatuses(t *testing.T) {
+	const refusal = "push x: failed to push branch: rejected"
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		check  func(t *testing.T, err error)
+	}{
+		{"409 is a refusal", 409, `{"error":"` + refusal + `"}`, func(t *testing.T, err error) {
+			var rej *RejectedError
+			if !errors.As(err, &rej) || rej.Status != 409 || rej.Message != refusal {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"404 is not found", 404, `{"error":"not found"}`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrNotFound) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"503 is unreachable", 503, `{"error":"still pushing"}`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotSent) || errors.Is(err, ErrNotFinished) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"500 is unreachable", 500, ``, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotSent) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"401 is unauthorized", 401, ``, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"a cut 200 body is invalid", 200, `{"notices":`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrInvalidBody) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, c := newLandServer(t, tc.status, tc.body)
+			raw, err := c.Push(context.Background(), 7)
+			if raw != nil {
+				t.Fatalf("relayed %q", raw)
+			}
+			tc.check(t, err)
+		})
+	}
+}
+
+func TestPush_UsesItsOwnTimeout(t *testing.T) {
+	if got := New("http://x", "t").pushHTTP.Timeout; got != PushTimeout {
+		t.Fatalf("push timeout %v, want %v", got, PushTimeout)
+	}
+	if PushTimeout <= 30*time.Second {
+		t.Fatalf("PushTimeout %v does not outlast loom's 30 s token 503", PushTimeout)
+	}
+}
+
+func TestJobLog(t *testing.T) {
+	s, c := newStub(t)
+	body := `{"text":"ok\n","start":0,"end":3,"cut":false,"reset":false}`
+	s.on("GET", "/api/v1/sessions/7/jobs/216/log", 200, body)
+	raw, err := c.JobLog(context.Background(), 7, 216, "")
+	if err != nil || string(raw) != body {
+		t.Fatalf("log: %q, %v", raw, err)
+	}
+	if _, ok := s.lastQuery["after"]; ok {
+		t.Fatalf("no after expected, got %v", s.lastQuery)
+	}
+	if _, err := c.JobLog(context.Background(), 7, 216, "3"); err != nil {
+		t.Fatalf("log after: %v", err)
+	}
+	if s.lastQuery.Get("after") != "3" || s.lastAuth != "Bearer secret" {
+		t.Fatalf("query %v auth %q", s.lastQuery, s.lastAuth)
+	}
+
+	s.on("GET", "/api/v1/sessions/8/jobs/216/log", 409, `{"error":"job 216 is not in the queue"}`)
+	var rej *RejectedError
+	if _, err := c.JobLog(context.Background(), 8, 216, ""); !errors.As(err, &rej) || rej.Status != 409 || rej.Message != "job 216 is not in the queue" {
+		t.Fatalf("409: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/9/jobs/216/log", 400, `{"error":"bad after"}`)
+	rej = nil
+	if _, err := c.JobLog(context.Background(), 9, 216, "x"); !errors.As(err, &rej) || rej.Status != 400 {
+		t.Fatalf("400: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/10/jobs/216/log", 404, `{"error":"not found"}`)
+	if _, err := c.JobLog(context.Background(), 10, 216, ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("404: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/11/jobs/216/log", 401, ``)
+	if _, err := c.JobLog(context.Background(), 11, 216, ""); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("401: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/12/jobs/216/log", 504, ``)
+	if _, err := c.JobLog(context.Background(), 12, 216, ""); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("504: %v", err)
 	}
 }

@@ -855,7 +855,7 @@ func TestRunRetryable(t *testing.T) {
 		want bool
 	}{
 		{errAssistantTurnInFlight, true},
-		{errAssistantTooManyChats, true},
+		{errAssistantTooManyChats(4), true},
 		{errAssistantUnreachable, true},
 		{errAssistantUnavailable, false},
 		{errAssistantSkillUnknown("x"), false},

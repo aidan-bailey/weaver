@@ -1,0 +1,13 @@
+{
+ "tool": "find_symbol",
+ "arguments": {
+  "name_path_pattern": "Nope",
+  "relative_path": "",
+  "include_body": false,
+  "substring_matching": false,
+  "depth": 0,
+  "max_answer_chars": 1000000
+ },
+ "isError": false,
+ "text": "[]"
+}

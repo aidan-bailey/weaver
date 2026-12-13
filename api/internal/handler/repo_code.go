@@ -21,6 +21,9 @@ type RepoCodeServicer interface {
 	Tree(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, ref, path string, recursive bool) (*service.RepoCodeAt, *model.CodeTree, error)
 	File(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, ref, path string, rng model.CodeFileRange) (*service.RepoCodeAt, *model.CodeFile, error)
 	Search(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, ref, query string, opts model.CodeSearchOptions) (*service.RepoCodeAt, *model.CodeSearchResult, error)
+	Symbols(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, path string) (*service.RepoCodeAt, *model.CodeSymbolOverview, error)
+	FindSymbols(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, q model.CodeSymbolQuery) (*service.RepoCodeAt, *model.CodeSymbolMatches, error)
+	SymbolReferences(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, name, path string) (*service.RepoCodeAt, *model.CodeSymbolReferences, error)
 }
 
 // RepoCodeHandler serves code read from a repository's mirror under
@@ -93,6 +96,72 @@ type repoCodeSearchResponse struct {
 	SyncedAt  *string             `json:"synced_at"`
 }
 
+type repoCodeSymbolJSON struct {
+	Name      string  `json:"name"`
+	NamePath  string  `json:"name_path"`
+	Kind      string  `json:"kind"`
+	Path      string  `json:"path,omitempty"` // find results only
+	StartLine int     `json:"start_line"`
+	EndLine   int     `json:"end_line"`
+	Body      *string `json:"body,omitempty"`
+	// Omitted when empty; a member never carries a path.
+	Children []repoCodeSymbolJSON `json:"children,omitempty"`
+}
+
+// repoCodeEnclosingJSON is the symbol that contains a reference.
+type repoCodeEnclosingJSON struct {
+	NamePath  string `json:"name_path"`
+	Kind      string `json:"kind"`
+	StartLine int    `json:"start_line"`
+	EndLine   int    `json:"end_line"`
+}
+
+type repoCodeReferenceJSON struct {
+	Path          string                 `json:"path"`
+	Line          int                    `json:"line"`
+	Text          string                 `json:"text"`
+	ContextBefore []string               `json:"context_before"`
+	ContextAfter  []string               `json:"context_after"`
+	Symbol        *repoCodeEnclosingJSON `json:"symbol,omitempty"`
+}
+
+type repoCodeSymbolsResponse struct {
+	Ref       string               `json:"ref"`
+	Commit    string               `json:"commit"`
+	SyncedAt  *string              `json:"synced_at"`
+	Path      string               `json:"path"`
+	Symbols   []repoCodeSymbolJSON `json:"symbols"`
+	Truncated bool                 `json:"truncated"`
+}
+
+type repoCodeFindResponse struct {
+	Ref       string               `json:"ref"`
+	Commit    string               `json:"commit"`
+	SyncedAt  *string              `json:"synced_at"`
+	Symbols   []repoCodeSymbolJSON `json:"symbols"`
+	Truncated bool                 `json:"truncated"`
+}
+
+type repoCodeReferencesResponse struct {
+	Ref        string                  `json:"ref"`
+	Commit     string                  `json:"commit"`
+	SyncedAt   *string                 `json:"synced_at"`
+	References []repoCodeReferenceJSON `json:"references"`
+	Truncated  bool                    `json:"truncated"`
+}
+
+// repoCodeRetryAfter is the Retry-After, in seconds, that goes with an error
+// key: how long before a caller should ask again. "" is none.
+func repoCodeRetryAfter(key string) string {
+	switch key {
+	case "code_intelligence_busy":
+		return "10"
+	case "code_intelligence_warming", "code_intelligence_not_ready":
+		return "30"
+	}
+	return ""
+}
+
 // repoCodeTime formats a sync time as RFC 3339 UTC; nil stays null.
 func repoCodeTime(t *time.Time) *string {
 	if t == nil {
@@ -111,7 +180,14 @@ func repoCodeFlag(r *http.Request, name string) bool {
 
 // handleRepoCodeError maps a service error to its status: not found 404,
 // validation 400, conflict 409, unavailable 503, anything else a logged 500.
+//
+// A 503 or 409 whose key says to come back later carries Retry-After.
 func handleRepoCodeError(w http.ResponseWriter, r *http.Request, err error, logMsg string) {
+	if key, _ := model.ErrorKey(err); key != "" {
+		if secs := repoCodeRetryAfter(key); secs != "" {
+			w.Header().Set("Retry-After", secs)
+		}
+	}
 	switch {
 	case errors.Is(err, model.ErrNotFound):
 		if key, _ := model.ErrorKey(err); key != "" {
@@ -295,4 +371,141 @@ func (h *RepoCodeHandler) Search(w http.ResponseWriter, r *http.Request) {
 		Ref: at.Ref, Commit: at.Commit,
 		Matches: matches, Truncated: res.Truncated, SyncedAt: repoCodeTime(at.SyncedAt),
 	})
+}
+
+// maxSymbolNameBytes is the longest symbol name the symbol routes take.
+const maxSymbolNameBytes = 512
+
+// repoCodeSymbolName reads the name query parameter of a symbol route. It has
+// already answered 400 invalid_symbol_name, and returns false, when the name
+// is empty, over maxSymbolNameBytes or holds a character below U+0020.
+func repoCodeSymbolName(w http.ResponseWriter, r *http.Request) (string, bool) {
+	name := r.URL.Query().Get("name")
+	valid := name != "" && len(name) <= maxSymbolNameBytes
+	for i := 0; valid && i < len(name); i++ {
+		valid = name[i] >= 0x20
+	}
+	if !valid {
+		writeErrorKeyed(w, http.StatusBadRequest, CodeValidationError, "invalid_symbol_name",
+			"name is required, at most 512 bytes, and without control characters", nil)
+		return "", false
+	}
+	return name, true
+}
+
+// repoCodeSymbolPath reads the path query parameter of a symbol route that
+// needs one. It has already answered 400 invalid_path, and returns false, when
+// the path is absent.
+func repoCodeSymbolPath(w http.ResponseWriter, r *http.Request) (string, bool) {
+	path := r.URL.Query().Get("path")
+	if path == "" {
+		writeErrorKeyed(w, http.StatusBadRequest, CodeValidationError, "invalid_path", "path is required", nil)
+		return "", false
+	}
+	return path, true
+}
+
+// Symbols handles GET /api/v1/repositories/{repoId}/symbols?path=.
+func (h *RepoCodeHandler) Symbols(w http.ResponseWriter, r *http.Request) {
+	info, id, ok := h.begin(w, r)
+	if !ok {
+		return
+	}
+	path, ok := repoCodeSymbolPath(w, r)
+	if !ok {
+		return
+	}
+	at, res, err := h.svc.Symbols(r.Context(), info, id, path)
+	if err != nil {
+		handleRepoCodeError(w, r, err, "repository symbols")
+		return
+	}
+	writeData(w, http.StatusOK, repoCodeSymbolsResponse{
+		Ref: at.Ref, Commit: at.Commit, SyncedAt: repoCodeTime(at.SyncedAt),
+		Path: res.Path, Symbols: repoCodeSymbolsJSON(res.Symbols, false), Truncated: res.Truncated,
+	})
+}
+
+// FindSymbols handles GET /api/v1/repositories/{repoId}/symbols/find?name=&path=&body=&substring=.
+func (h *RepoCodeHandler) FindSymbols(w http.ResponseWriter, r *http.Request) {
+	info, id, ok := h.begin(w, r)
+	if !ok {
+		return
+	}
+	name, ok := repoCodeSymbolName(w, r)
+	if !ok {
+		return
+	}
+	at, res, err := h.svc.FindSymbols(r.Context(), info, id, model.CodeSymbolQuery{
+		Name:      name,
+		Path:      r.URL.Query().Get("path"),
+		Body:      repoCodeFlag(r, "body"),
+		Substring: repoCodeFlag(r, "substring"),
+	})
+	if err != nil {
+		handleRepoCodeError(w, r, err, "repository symbol search")
+		return
+	}
+	writeData(w, http.StatusOK, repoCodeFindResponse{
+		Ref: at.Ref, Commit: at.Commit, SyncedAt: repoCodeTime(at.SyncedAt),
+		Symbols: repoCodeSymbolsJSON(res.Symbols, true), Truncated: res.Truncated,
+	})
+}
+
+// SymbolReferences handles GET /api/v1/repositories/{repoId}/symbols/references?name=&path=.
+func (h *RepoCodeHandler) SymbolReferences(w http.ResponseWriter, r *http.Request) {
+	info, id, ok := h.begin(w, r)
+	if !ok {
+		return
+	}
+	// The path is checked first, as a caller who sends neither learns of it first.
+	path, ok := repoCodeSymbolPath(w, r)
+	if !ok {
+		return
+	}
+	name, ok := repoCodeSymbolName(w, r)
+	if !ok {
+		return
+	}
+	at, res, err := h.svc.SymbolReferences(r.Context(), info, id, name, path)
+	if err != nil {
+		handleRepoCodeError(w, r, err, "repository symbol references")
+		return
+	}
+	refs := make([]repoCodeReferenceJSON, 0, len(res.References))
+	for _, ref := range res.References {
+		rj := repoCodeReferenceJSON{
+			Path: ref.Path, Line: ref.Line, Text: ref.Text,
+			// Non-nil, so a reference at a file's edge still shows its [] side.
+			ContextBefore: append([]string{}, ref.Before...),
+			ContextAfter:  append([]string{}, ref.After...),
+		}
+		if s := ref.Symbol; s != nil {
+			rj.Symbol = &repoCodeEnclosingJSON{NamePath: s.NamePath, Kind: s.Kind, StartLine: s.StartLine, EndLine: s.EndLine}
+		}
+		refs = append(refs, rj)
+	}
+	writeData(w, http.StatusOK, repoCodeReferencesResponse{
+		Ref: at.Ref, Commit: at.Commit, SyncedAt: repoCodeTime(at.SyncedAt),
+		References: refs, Truncated: res.Truncated,
+	})
+}
+
+// repoCodeSymbolsJSON shapes symbols for the response: the file path only on
+// the top level and only when withPath, "children" only when there are some,
+// and [] rather than null for none.
+func repoCodeSymbolsJSON(symbols []model.CodeSymbol, withPath bool) []repoCodeSymbolJSON {
+	out := make([]repoCodeSymbolJSON, 0, len(symbols))
+	for _, s := range symbols {
+		sj := repoCodeSymbolJSON{
+			Name: s.Name, NamePath: s.NamePath, Kind: s.Kind,
+			StartLine: s.StartLine, EndLine: s.EndLine, Body: s.Body,
+			Children: repoCodeSymbolsJSON(s.Children, false),
+		}
+		if withPath {
+			sj.Path = s.Path
+		}
+		out = append(out, sj)
+	}
+	return out
 }

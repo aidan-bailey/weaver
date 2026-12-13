@@ -372,6 +372,22 @@ export function DockProvider({ children }: { children: ReactNode }) {
     [commit, chatIdFor, setOpen],
   )
 
+  // A link to an item's chat (?tab=assistant): the assistant view, as a Chats row's pick shows it,
+  // with the dock open. The lookup, when the chat is not in the list yet, reopens a closed chat or
+  // answers with a draft; it never creates one.
+  const showChat = useCallback(
+    (item: DockItem) => {
+      if (!halvesRef.current.assistant) return
+      const ref = refOfDockItem(item)
+      const step = onPick(stateRef.current, ref, chatIdFor(ref), { ask: true, override: 'assistant' })
+      commit(step.state)
+      setListOpenLocal(false)
+      setOpen(true)
+      if (step.lookup) lookUp(step.lookup).catch(() => {})
+    },
+    [commit, chatIdFor, lookUp, setOpen],
+  )
+
   const setListOpen = useCallback((v: boolean) => setListOpenLocal(v), [])
   const toggleList = useCallback(() => {
     if (!openRef.current) setOpen(true)
@@ -455,11 +471,11 @@ export function DockProvider({ children }: { children: ReactNode }) {
   // One value per context, so a poll that changes the lists re-renders only their readers.
   const actions = useMemo<DockActions>(
     () => ({
-      setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showItem, setListOpen, toggleList, pickGeneral, pickRow, closeChat,
+      setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showChat, showItem, setListOpen, toggleList, pickGeneral, pickRow, closeChat,
       adoptDraft, setExtras, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded,
     }),
     [
-      setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showItem, setListOpen, toggleList, pickGeneral, pickRow, closeChat,
+      setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showChat, showItem, setListOpen, toggleList, pickGeneral, pickRow, closeChat,
       adoptDraft, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded,
     ],
   )

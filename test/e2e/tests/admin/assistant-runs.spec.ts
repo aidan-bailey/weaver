@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { createAssistantAdmin, resetDock, setAssistantEnabled, stubTurns } from '../../lib/assistant';
+import { createAssistantAdmin, releaseStubRuns, resetDock, setAssistantEnabled, stubTurns } from '../../lib/assistant';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -95,7 +95,7 @@ test.describe('AI assistant: transition action runs a skill', () => {
     const suffix = randomUUID().slice(0, 8);
     admin = await createAssistantAdmin(request, getAdminToken(), `e2e-asst-run-${suffix}@test.local`, `Assistant Run ${suffix}`);
     await setAssistantEnabled(request, getAdminToken(), true);
-    for (const name of ['stub-run', 'stub-run-fail']) {
+    for (const name of ['stub-run', 'stub-run-fail', 'stub-run-hold']) {
       const skill = await api.createAssistantSkill(request, getAdminToken(), '/admin/assistant-skills', {
         name,
         description: `Stub skill ${name}`,
@@ -127,6 +127,8 @@ test.describe('AI assistant: transition action runs a skill', () => {
   });
 
   test.afterAll(async ({ request }) => {
+    await releaseStubRuns(request).catch(() => 0);
+    await api.deleteSystemSetting(request, getAdminToken(), 'assistant_run_concurrency');
     await setAssistantEnabled(request, getAdminToken(), false);
     for (const id of skillIds) await api.deleteAssistantSkill(request, getAdminToken(), id).catch(() => {});
     if (project) await api.deleteProject(request, specAdmin().token, project.key).catch(() => {});
@@ -189,5 +191,56 @@ test.describe('AI assistant: transition action runs a skill', () => {
     await expect(
       page.getByText('action 1 (Run assistant skill) failed on Backlog → Triaged: The assistant run failed (turn_failed)'),
     ).toBeVisible({ timeout: 15000 });
+  });
+
+  test('the admin changes the run limit on the Features card and the dispatcher follows it without a restart', async ({ page, request }) => {
+    test.setTimeout(180_000);
+    const first = await setUpMove(request, 'stub-run-hold');
+    const second = await api.createWorkItem(request, specAdmin().token, proj().key, {
+      title: 'Run stub-run-hold too',
+      type: 'task',
+      assignee_id: specAdmin().id,
+    });
+    // The held turns of this test's items: each is a run the dispatcher started and that is still running.
+    const items = [first.item_number, second.item_number].map((n) => new RegExp(`/${proj().key}-${n}(?!\\d)`));
+    const heldRuns = async () =>
+      (await stubTurns(request)).filter((t) => t.text.startsWith('<skill name="stub-run-hold"') && items.some((re) => re.test(t.text))).length;
+    try {
+      await page.goto('/admin/features');
+      const card = page.getByTestId('assistant-card');
+      const line = card.getByTestId('assistant-limits');
+      const field = card.getByTestId('assistant-run-concurrency');
+      const save = card.getByRole('button', { name: 'Save unattended runs at once', exact: true });
+      await expect(field).toHaveAttribute('placeholder', '2', { timeout: 10000 });
+      await field.fill('1');
+      await save.click();
+      await expect(line).toContainText('unattended runs at once: 1');
+
+      // At 1, one run starts and the other waits for it.
+      for (const n of [first.item_number, second.item_number]) {
+        await api.updateWorkItem(request, specAdmin().token, proj().key, n, { status: 'open' });
+      }
+      await expect.poll(heldRuns, { timeout: 60_000 }).toBe(1);
+      // More than one dispatcher pass (every 10 seconds) goes by with the second run still waiting.
+      await page.waitForTimeout(12_000);
+      expect(await heldRuns()).toBe(1);
+
+      // Raised to 2, the next pass (woken by the save) starts the waiting run: no restart.
+      await field.fill('2');
+      await save.click();
+      await expect(line).toContainText('unattended runs at once: 2');
+      await expect.poll(heldRuns, { timeout: 30_000 }).toBe(2);
+      expect(await releaseStubRuns(request)).toBe(2);
+
+      // Cleared: back to the default (ASSISTANT_RUN_CONCURRENCY, unset in the E2E stack, so 2).
+      await field.fill('');
+      await save.click();
+      await page.reload();
+      await expect(line).toContainText('unattended runs at once: 2', { timeout: 10000 });
+      await expect(field).toHaveValue('');
+    } finally {
+      await releaseStubRuns(request).catch(() => 0);
+      await api.deleteSystemSetting(request, getAdminToken(), 'assistant_run_concurrency');
+    }
   });
 });

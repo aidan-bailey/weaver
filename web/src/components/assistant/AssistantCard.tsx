@@ -24,6 +24,7 @@ import {
   type EffortDefaultLabel,
 } from '@/utils/assistantModel'
 import { ASSISTANT_API_KEY_VAR, apiKeyToggleEnabled, authNotice, selectedAuth } from '@/utils/assistantAuth'
+import { ASSISTANT_LIMIT_MAX, ASSISTANT_LIMIT_MIN, effectiveLimit, limitSave } from '@/utils/assistantLimits'
 
 const SIGN_IN_COMMAND = 'docker compose exec assistant claude auth login'
 
@@ -205,6 +206,140 @@ function AssistantAuthSetting({ st }: { st: AssistantStatusView }): ReactElement
   )
 }
 
+/** One limit on the card: live chats per user, or unattended runs at once. */
+interface LimitConfig {
+  field: 'max_chats_setting' | 'run_concurrency_setting'
+  defaultField: 'max_chats_default' | 'run_concurrency_default'
+  key: 'assistant_max_chats' | 'assistant_run_concurrency'
+  /** The control's id and test id. */
+  id: 'assistant-max-chats' | 'assistant-run-concurrency'
+  label: string
+  /** The Save button's accessible name, which tells it from the card's other Save buttons. */
+  saveLabel: string
+}
+
+/**
+ * One of the assistant's limits. Save stores a whole number from 1 to 16; an
+ * empty field deletes the setting, which returns the limit to its default
+ * (the placeholder). The API reads the limit live, so a change needs no
+ * restart, and lowering it stops nothing that is running.
+ */
+function AssistantLimitSetting({ st, cfg }: { st: AssistantStatusView; cfg: LimitConfig }): ReactElement {
+  const { t } = useTranslation()
+  const qc = useQueryClient()
+  const setSetting = useSetSystemSetting()
+  const deleteSetting = useDeleteSystemSetting()
+  const [draft, setDraft] = useState<string | null>(null)
+  const [saved, setSaved] = useState(false)
+  const [saveError, setSaveError] = useState<unknown>(null)
+  const pending = setSetting.isPending || deleteSetting.isPending
+  const stored = st[cfg.field]
+  const text = draft ?? (stored === undefined ? '' : String(stored))
+  const pendingSave = limitSave(text, stored)
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (pendingSave.kind !== 'set' && pendingSave.kind !== 'delete') return
+    const value = pendingSave.kind === 'set' ? pendingSave.value : undefined
+    // The status cache is updated up front so the field doesn't flash back
+    // to the old value while it refetches.
+    qc.setQueryData<AssistantStatusView>(STATUS_KEY, (old) => old && { ...old, [cfg.field]: value })
+    const callbacks = {
+      onSuccess: () => {
+        setSaveError(null)
+        setDraft(null)
+        setSaved(true)
+        setTimeout(() => setSaved(false), 2000)
+      },
+      onError: (err: unknown) => setSaveError(err),
+      onSettled: () => qc.invalidateQueries({ queryKey: STATUS_KEY }),
+    }
+    if (value === undefined) {
+      // A 404 means the setting is already unset, which is what clearing asked for.
+      deleteSetting.mutate(cfg.key, { ...callbacks, onError: (err) => (isNotFound(err) ? callbacks.onSuccess() : setSaveError(err)) })
+    } else {
+      setSetting.mutate({ key: cfg.key, value }, callbacks)
+    }
+  }
+
+  const fallback = st[cfg.defaultField]
+  return (
+    <form className="space-y-1" onSubmit={submit}>
+      <div className="flex items-end gap-2">
+        <div className="w-56">
+          <Input
+            id={cfg.id}
+            data-testid={cfg.id}
+            label={cfg.label}
+            inputMode="numeric"
+            placeholder={fallback === undefined ? undefined : String(fallback)}
+            value={text}
+            disabled={pending}
+            onChange={(e) => setDraft(e.target.value)}
+            error={pendingSave.kind === 'invalid' ? t('assistant.limitInvalid', { min: ASSISTANT_LIMIT_MIN, max: ASSISTANT_LIMIT_MAX }) : undefined}
+          />
+        </div>
+        <Button
+          type="submit"
+          variant="secondary"
+          aria-label={cfg.saveLabel}
+          disabled={pending || (pendingSave.kind !== 'set' && pendingSave.kind !== 'delete')}
+        >
+          {t('common.save')}
+        </Button>
+        {saved && <Check className="mb-2.5 h-4 w-4 text-green-500" />}
+      </div>
+      {saveError != null && (
+        <p className="text-xs text-red-600 dark:text-red-400" data-testid={`${cfg.id}-error`}>
+          {getLocalizedError(saveError, t, 'assistant.settingSaveFailed')}
+        </p>
+      )}
+    </form>
+  )
+}
+
+/** The live chat and unattended run limits, which every agent shares. */
+function AssistantLimitSettings({ st }: { st: AssistantStatusView }): ReactElement {
+  const { t } = useTranslation()
+  const chats = effectiveLimit(st.max_chats_setting, st.max_chats_default)
+  const runs = effectiveLimit(st.run_concurrency_setting, st.run_concurrency_default)
+  return (
+    <div className="space-y-2 pt-2">
+      <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300">{t('assistant.limits')}</h4>
+      {chats !== undefined && runs !== undefined && (
+        <p className="text-xs text-gray-500 dark:text-gray-400" data-testid="assistant-limits">
+          {t('assistant.limitsLine', { chats, runs })}
+        </p>
+      )}
+      <div className="flex flex-wrap items-start gap-4">
+        <AssistantLimitSetting
+          st={st}
+          cfg={{
+            field: 'max_chats_setting',
+            defaultField: 'max_chats_default',
+            key: 'assistant_max_chats',
+            id: 'assistant-max-chats',
+            label: t('assistant.maxChatsLabel'),
+            saveLabel: t('assistant.maxChatsSave'),
+          }}
+        />
+        <AssistantLimitSetting
+          st={st}
+          cfg={{
+            field: 'run_concurrency_setting',
+            defaultField: 'run_concurrency_default',
+            key: 'assistant_run_concurrency',
+            id: 'assistant-run-concurrency',
+            label: t('assistant.runConcurrencyLabel'),
+            saveLabel: t('assistant.runConcurrencySave'),
+          }}
+        />
+      </div>
+      <p className="text-xs text-gray-500 dark:text-gray-400">{t('assistant.limitsHint', { min: ASSISTANT_LIMIT_MIN, max: ASSISTANT_LIMIT_MAX })}</p>
+    </div>
+  )
+}
+
 /** The variable the assistant container reads the optional Context7 key from. */
 const CONTEXT7_KEY_VAR = 'ASSISTANT_CONTEXT7_API_KEY'
 
@@ -263,7 +398,8 @@ function AssistantContext7Setting({ st }: { st: AssistantStatusView }): ReactEle
 /**
  * System Settings → Features: switch the AI assistant on, see its runner,
  * Claude Code login and API key, switch chats between the subscription and the
- * key, and set the effort and model new chats and temp chats start with. The
+ * key, set the effort and model new chats and temp chats start with, and the
+ * live chat and unattended run limits. The
  * toggle stays disabled until ASSISTANT_URL is set, like Semantic Search
  * without Ollama.
  */
@@ -349,6 +485,7 @@ export function AssistantCard(): ReactElement {
               <AssistantContext7Setting st={st} />
               <AssistantModelSettings st={st} cfg={mainSettings} />
               <AssistantModelSettings st={st} cfg={tempSettings} />
+              <AssistantLimitSettings st={st} />
             </>
           )}
         </div>

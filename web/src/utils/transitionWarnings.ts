@@ -1,9 +1,10 @@
 // Formatting for the transition-trigger engine's output: the warnings a status
 // change returns when one of the transition's actions fails, and the
 // transition_action_run / transition_action_failed item events. Pure: imports
-// types only, so Vitest can load it without the API client.
+// types and pure helpers only, so Vitest can load it without the API client.
 import type { WorkItemWarning } from './dependencies'
 import type { FormatTime } from './localTime'
+import { statusText } from './workflowStatus'
 
 export type TranslateFn = (key: string, params?: Record<string, unknown>) => string
 
@@ -36,11 +37,11 @@ function reasonText(reason: unknown, reasonParams: Record<string, unknown> | und
   return text === key ? t(FALLBACK_REASON) : text
 }
 
-/** A status's label: the translation of a built-in status, else the server's display name, else the status key. */
+/** A status's label from the server's key and display name; see `statusText`. */
 function statusLabel(key: unknown, displayName: unknown, t: TranslateFn): string {
-  const fallback = String(displayName || key || '')
-  if (!key) return fallback
-  return t(`workitems.statuses.${String(key)}`, { defaultValue: fallback })
+  const name = key ? String(key) : ''
+  const display = displayName ? String(displayName) : ''
+  return name ? statusText(t, name, display) : display
 }
 
 /** One sentence for a failed transition action, prefixed with `displayId: ` when given. */

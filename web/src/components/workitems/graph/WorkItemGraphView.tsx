@@ -34,6 +34,7 @@ import type { GraphData, GraphItem } from '@/utils/workItemGraphData'
 import { agentInk, fadeColor, priorityMark, workItemGraphColors, type WorkItemGraphColors } from '@/utils/workItemGraphPaint'
 import { GraphCardLayer, type GraphCardLayerHandle } from './GraphCardLayer'
 import { BlockedChip } from './GraphSelectionCard'
+import { statusText } from '@/utils/workflowStatus'
 
 const WorkItemGraphCanvas = lazy(() => import('./WorkItemGraphCanvas'))
 
@@ -301,7 +302,7 @@ function NodeTooltip({ hover, graph, agent }: { hover: Hover; graph: WorkItemGra
   const { t } = useTranslation()
   const { node, point } = hover
   const links = useMemo(() => nodeLinks(graph, node.id), [graph, node.id])
-  const status = t(`workitems.statuses.${node.status}`, { defaultValue: node.status })
+  const status = statusText(t, node.status)
   // PriorityBadge's label, as text: the tooltip takes no pointer, so the badge's own tooltip can't show.
   const priority = node.priority ? t(`workitems.priorities.${node.priority}`, { defaultValue: node.priority }) : null
   return (

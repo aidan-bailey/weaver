@@ -30,6 +30,7 @@ import { listInboxItems, type InboxItem } from '@/api/inbox'
 import { middleClickProps, openInNewWindow } from '@/utils/middleClick'
 import { formatRelativeTime } from '@/utils/duration'
 import WatchlistPage from '@/pages/WatchlistPage'
+import { statusText } from '@/utils/workflowStatus'
 
 const categoryColors = {
   todo: 'gray',
@@ -41,9 +42,8 @@ const categoryColors = {
 function InboxStatusBadge({ status, category }: { status: string; category: string }) {
   const { t } = useTranslation()
   const color = categoryColors[category as keyof typeof categoryColors] ?? 'gray'
-  const key = `workitems.statuses.${status}`
-  const translated = t(key)
-  return <Badge color={color}>{translated === key ? status : translated}</Badge>
+  // The inbox API sends no display name, so a status shows its translation, else its key.
+  return <Badge color={color}>{statusText(t, status)}</Badge>
 }
 
 // --- Table Row ---

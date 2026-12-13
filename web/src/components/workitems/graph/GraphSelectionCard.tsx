@@ -23,6 +23,7 @@ import type { GraphNode, WorkItemGraph } from '@/utils/workItemGraph'
 import { cardMoves, markDoneMove, type CardMove } from '@/utils/workItemGraphActions'
 import type { NodeAgent } from '@/utils/workItemGraphAgents'
 import { GraphCardDetails } from './GraphCardDetails'
+import { statusLabel as workflowStatusLabel } from '@/utils/workflowStatus'
 
 /** The red Blocked chip of a node's tooltip and its selection card. */
 export function BlockedChip() {
@@ -307,8 +308,7 @@ function LoadedCard({
   const myRole = members?.find((m) => m.user_id === user?.id)?.role ?? (globalAdmin ? 'owner' : null)
   const canEdit = agentRoleCanManage(myRole, globalAdmin)
 
-  const statusLabel = (name: string) =>
-    t(`workitems.statuses.${name}`, { defaultValue: statuses.find((s) => s.name === name)?.display_name ?? name })
+  const statusLabel = (name: string) => workflowStatusLabel(t, name, statuses)
   // No moves until the item type's workflow is known: the default workflow's may be refused.
   const moves = ready ? cardMoves(node, statuses, transitionsMap) : []
   const done = markDoneMove(moves)

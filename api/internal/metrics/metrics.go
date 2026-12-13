@@ -13,8 +13,15 @@ var Registry *prometheus.Registry
 
 // HTTP metrics
 var (
-	HTTPRequestsTotal *prometheus.CounterVec
+	HTTPRequestsTotal   *prometheus.CounterVec
 	HTTPRequestDuration *prometheus.HistogramVec
+)
+
+// Server activity log metrics
+var (
+	// ServerLogDroppedTotal counts log entries dropped before they were stored,
+	// by reason (a fixed set: buffer_full, publish_failed, write_failed).
+	ServerLogDroppedTotal *prometheus.CounterVec
 )
 
 func init() {
@@ -46,6 +53,17 @@ func init() {
 
 	Registry.MustRegister(HTTPRequestsTotal)
 	Registry.MustRegister(HTTPRequestDuration)
+
+	// Server activity log metrics
+	ServerLogDroppedTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "server_log_dropped_total",
+			Help:      "Total number of server activity log entries dropped before they were stored.",
+		},
+		[]string{"reason"},
+	)
+	Registry.MustRegister(ServerLogDroppedTotal)
 }
 
 // RegisterCollector registers an additional collector with the application registry.

@@ -96,8 +96,8 @@ Read in loom's `core/github.go` (`pushInst`) and `session/git/worktree_git.go` (
   - **Shown** when Land is shown (`landOffered`: files, not closing, a user who manages the agent,
     role known).
   - **Disabled while the agent works**, which is loom's session `group` being `working`. The
-    disabled button carries a tooltip (the repo's `group/<name>` pattern, never `title`) saying Push
-    waits for the agent's turn to end.
+    disabled button carries a tooltip (the repo's `Tooltip` component, as the side panel's icon
+    buttons use, never `title`) saying Push waits for the agent's turn to end.
   - **One action at a time:** while a push or a land of this agent runs, both buttons are disabled.
 - **The confirm dialog** (`Modal`, Cancel and Push) says what loom does: it commits every
   uncommitted change in the session's worktree, skipping commit hooks, then pushes the session's

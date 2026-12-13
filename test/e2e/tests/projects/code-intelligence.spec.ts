@@ -138,16 +138,25 @@ test.describe('Code intelligence', () => {
   });
 
   test('a slow query holds the repository', async ({ request, testUser, testProject }) => {
-    // The first call is held 15 s by the stub, past the API's 10 s deadline; the repository stays held until it ends.
-    test.setTimeout(60_000);
+    // The first call is held 15 s by the stub, past the API's 10 s deadline, and the repository stays held until
+    // it ends. Worst case: 30 s mirror wait + ~10 s first call + 30 s final poll, so 90 s.
+    test.setTimeout(90_000);
     await withSymbolRepo(request, testUser.token, testProject.key, async ({ id, commit }) => {
       await setSerenaRepo(request, id, { state: 'ready', commit, delay_ms: 15_000 });
       const route = 'symbols/find?name=Total';
-      for (const attempt of ['first', 'second']) {
-        const res = await codeGet(request, testUser.token, id, route);
-        expect(res.status(), attempt).toBe(503);
-        expect((await res.json()).error.error_key, attempt).toBe('code_intelligence_warming');
-      }
+
+      const first = await codeGet(request, testUser.token, id, route);
+      expect(first.status(), 'first').toBe(503);
+      expect((await first.json()).error.error_key, 'first').toBe('code_intelligence_warming');
+
+      // A second call that ran fresh would be held by the stub too and end 503 warming at its own 10 s deadline, so
+      // the key proves nothing: only the time does. The held repository answers at once.
+      const started = Date.now();
+      const second = await codeGet(request, testUser.token, id, route);
+      const took = Date.now() - started;
+      expect(second.status(), 'second').toBe(503);
+      expect((await second.json()).error.error_key, 'second').toBe('code_intelligence_warming');
+      expect(took, 'the held repository answers at once, not after the 10 s deadline').toBeLessThan(3_000);
 
       // delay_ms holds every tool call, so a later call would be held too.
       await setSerenaRepo(request, id, { state: 'ready', commit, delay_ms: 0 });

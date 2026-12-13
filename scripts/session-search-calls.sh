@@ -6,7 +6,8 @@
 # Prints a tab-separated table (session, search, read, symbol; "-" for a session with no edit),
 # then the median of each column over the sessions with an edit and "counted N, no edit M".
 # -v also prints each counted call to stderr: its class and the first 80 characters of its
-# command (or its tool name). Needs jq. Reads transcripts and writes nothing.
+# command (or its tool name). A line that is not JSON is skipped, and a transcript that cannot be
+# read skips its session with a note on stderr. Needs jq. Reads transcripts and writes nothing.
 set -euo pipefail
 
 verbose=0
@@ -32,9 +33,10 @@ JQ_PROGRAM='
     | gsub("(echo|printf)[ \\t]+(\"[^\"]*\"|\u0027[^\u0027]*\u0027)"; "")
     | gsub("(?<![|])\\|[ \\t]*[A-Za-z0-9_.-]+"; "|")
     | gsub("cat[ \\t]*(>|<<)"; "");
-  select(.type == "assistant" and .timestamp != null)
+  fromjson? | objects
+  | select(.type == "assistant" and .timestamp != null)
   | .timestamp as $t
-  | .message.content[]?
+  | (.message? | objects | .content? | arrays | .[] | objects)
   | select(.type == "tool_use")
   | .name as $n
   | (if $n == "Bash" and ((.input.command? | type) == "string") then .input.command else "" end) as $c
@@ -53,6 +55,7 @@ noedit=0
 printf 'session\tsearch\tread\tsymbol\n'
 for f in "$@"; do
   dir="${f%.jsonl}"
+  name="$(basename "$f" .jsonl)"
   files=("$f")
   if [ -d "$dir/subagents" ]; then
     for sub in "$dir"/subagents/*.jsonl; do
@@ -60,7 +63,21 @@ for f in "$@"; do
     done
   fi
   # The ISO timestamps sort as text; the stable sort keeps a message's own order on a tie.
-  calls="$(jq -r "$JQ_PROGRAM" -- "${files[@]}" | LC_ALL=C sort -s -t "$(printf '\t')" -k1,1)"
+  # Each file is read on its own, line by line, so a line that is not JSON (a live session's
+  # half-written last one) is skipped, and an unreadable file skips its session with a note;
+  # neither ends the run. (jq -R joins one file's unterminated last line to the next file's first.)
+  calls=""
+  skip=0
+  for part in "${files[@]}"; do
+    if ! got="$(jq -rR "$JQ_PROGRAM" -- "$part")"; then
+      echo "skipping $name: cannot read $part" >&2
+      skip=1
+      break
+    fi
+    [ -n "$got" ] && calls+="$got"$'\n'
+  done
+  [ "$skip" = 1 ] && continue
+  calls="$(printf '%s' "$calls" | LC_ALL=C sort -s -t "$(printf '\t')" -k1,1)"
   # The counts before the first edit (the whole input is read, so the pipe never breaks), then "edit" if the session has one.
   tally="$(printf '%s\n' "$calls" | awk -F'\t' -v v="$verbose" '
     found { next }
@@ -69,7 +86,6 @@ for f in "$@"; do
     END { if (found && v) for (i = 1; i <= k; i++) print line[i] > "/dev/stderr"
           printf "%d %d %d %s\n", n["search"], n["read"], n["symbol"], found ? "edit" : "none" }')"
   read -r s r y edit <<<"$tally"
-  name="$(basename "$f" .jsonl)"
   if [ "$edit" != "edit" ]; then
     printf '%s\t-\t-\t-\n' "$name"
     noedit=$((noedit + 1))

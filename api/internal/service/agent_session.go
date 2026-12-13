@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -110,6 +111,7 @@ type LoomClient interface {
 	Turns(ctx context.Context, id int64, query url.Values) (json.RawMessage, error)
 	Mockup(ctx context.Context, id int64) (json.RawMessage, error)
 	Diff(ctx context.Context, id int64) (json.RawMessage, error)
+	JobLog(ctx context.Context, id, job int64, after string) (json.RawMessage, error)
 	Land(ctx context.Context, id int64, head string) (json.RawMessage, error)
 	Send(ctx context.Context, id int64, body json.RawMessage) error
 	Answer(ctx context.Context, id int64, ask string, body json.RawMessage) error
@@ -382,6 +384,17 @@ func errAgentLandUnconfirmed() error {
 // errAgentDiffUnreadable is loom's diff arriving cut short or malformed.
 func errAgentDiffUnreadable() error {
 	return model.NewKeyedError(model.ErrUnavailable, "agent_diff_unreadable", "loom's diff is too large to read", nil)
+}
+
+// errAgentJobLogUnavailable is loom answering 404 to the job log read.
+func errAgentJobLogUnavailable() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_job_log_unavailable", "loom can't serve this session's job logs", nil)
+}
+
+// errAgentJobLogGone is loom answering 409 to the job log read: the job isn't
+// the session's, or has left the queue.
+func errAgentJobLogGone() error {
+	return model.NewKeyedError(model.ErrConflict, "agent_job_log_gone", "loom no longer holds this job's log", nil)
 }
 
 func errAgentSessionActive() error {
@@ -1366,6 +1379,32 @@ func (s *AgentSessionService) Diff(ctx context.Context, info *model.AuthInfo, pr
 		return nil, errAgentDiffUnavailable()
 	case errors.Is(err, loom.ErrInvalidBody):
 		return nil, errAgentDiffUnreadable()
+	case err != nil:
+		return nil, loomError(err)
+	}
+	return raw, nil
+}
+
+// JobLog relays a window of one of the active session's job logs, loom's JSON
+// unchanged. Requires owner/admin/member/viewer.
+//
+// It never ends the row, and does not use relayError, for Diff's reason: a 404
+// here may be a loom that lacks the job log route while the session is live.
+// loom.ErrNotFound is agent_job_log_unavailable; a 409 (the job isn't the
+// session's, or left the queue) is agent_job_log_gone; a session that is really
+// gone is ended by the session read the page polls.
+func (s *AgentSessionService) JobLog(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, job int64, after string) (json.RawMessage, error) {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentReadRoles)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := s.loom.JobLog(ctx, *row.LoomSessionID, job, after)
+	var rej *loom.RejectedError
+	switch {
+	case errors.Is(err, loom.ErrNotFound):
+		return nil, errAgentJobLogUnavailable()
+	case errors.As(err, &rej) && rej.Status == http.StatusConflict:
+		return nil, errAgentJobLogGone()
 	case err != nil:
 		return nil, loomError(err)
 	}

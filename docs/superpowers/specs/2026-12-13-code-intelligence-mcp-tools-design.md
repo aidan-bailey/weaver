@@ -342,10 +342,10 @@ Function Total · pkg/shapes/shapes.go:32-38
 
 > ## Finding code
 >
-> Weaver's symbol tools answer for {{names}}; pass that name as repository. get_symbols
-> outlines a file, find_symbols finds where a function, type or method is defined (body: true
-> adds its source), and find_references lists every use of a symbol, exact, from a language
-> server. Use them before grep when you look for a definition, a file's shape or a symbol's
+> Weaver's symbol tools answer for {{names}}; pass a name as repository, or in repositories for
+> find_symbols. get_symbols outlines a file, find_symbols finds where a function, type or method
+> is defined (body: true adds its source), and find_references lists every use of a symbol,
+> exact, from a language server. Use them before grep when you look for a definition, a file's shape or a symbol's
 > callers; one call takes several files or names. They answer from the default branch as
 > Weaver last mirrored it, at the commit each answer prints.{{if .SymbolWorktree}} For
 > {{.RepoName}} that is not your worktree: read and edit the lines in your worktree, and grep

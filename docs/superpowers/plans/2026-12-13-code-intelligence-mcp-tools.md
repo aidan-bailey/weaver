@@ -395,7 +395,7 @@ SymbolWorktree bool
 ```
 ## Finding code
 
-Weaver's symbol tools answer for <names>; pass that name as repository. get_symbols outlines a file, find_symbols finds where a function, type or method is defined (body: true adds its source), and find_references lists every use of a symbol, exact, from a language server. Use them before grep when you look for a definition, a file's shape or a symbol's callers; one call takes several files or names. They answer from the default branch as Weaver last mirrored it, at the commit each answer prints.<if SymbolWorktree> For <RepoName> that is not your worktree: read and edit the lines in your worktree, and grep for anything your branch changed.</if> When a tool says code intelligence is off, not ready or still working, <grep | use search_code> instead.
+Weaver's symbol tools answer for <names>; pass a name as repository, or in repositories for find_symbols. get_symbols outlines a file, find_symbols finds where a function, type or method is defined (body: true adds its source), and find_references lists every use of a symbol, exact, from a language server. Use them before grep when you look for a definition, a file's shape or a symbol's callers; one call takes several files or names. They answer from the default branch as Weaver last mirrored it, at the commit each answer prints.<if SymbolWorktree> For <RepoName> that is not your worktree: read and edit the lines in your worktree, and grep for anything your branch changed.</if> When a tool says code intelligence is off, not ready or still working, <grep | use search_code> instead.
 ```
 
   The last sentence ends `grep instead.` when `SymbolWorktree`, else `use search_code instead.` The section has one blank line either side in every combination with the Repositories and Labels sections, as `TestRenderAgentPrompt_HomeRepo` checks for its own.
@@ -407,10 +407,10 @@ Weaver's symbol tools answer for <names>; pass that name as repository. get_symb
 func TestRenderAgentPrompt_FindingCode(t *testing.T)
 // 1. goldenPromptData() unchanged: no "## Finding code".
 // 2. SymbolRepos ["acme/weaver"], SymbolWorktree true: contains
-//    "\n\n## Finding code\n\nWeaver's symbol tools answer for acme/weaver; pass that name as repository. " and
+//    "\n\n## Finding code\n\nWeaver's symbol tools answer for acme/weaver; pass a name as repository, or in repositories for find_symbols. " and
 //    " For acme/weaver that is not your worktree: read and edit the lines in your worktree, and grep for anything your branch changed. When a tool says code intelligence is off, not ready or still working, grep instead.\n\n## Labels\n".
 // 3. HomeRepo true, RepoName "acme/home", LinkedRepos a and b, SymbolRepos ["acme/a", "acme/b"], SymbolWorktree false:
-//    contains "answer for acme/a, acme/b; pass", lacks "your worktree", contains "use search_code instead.\n\n## Labels\n",
+//    contains "answer for acme/a, acme/b; pass a name as repository, or in repositories for find_symbols.", lacks "your worktree", contains "use search_code instead.\n\n## Labels\n",
 //    and the section follows the Repositories list ("- acme/b\n\n## Finding code\n").
 // 4. As 3 with SymbolRepos ["acme/home", "acme/a"], SymbolWorktree true: contains " For acme/home that is not your worktree" and "grep instead.".
 // 5. Labels nil with the section: the prompt has no "\n\n\n".

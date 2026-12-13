@@ -370,7 +370,7 @@ func TestRenderAgentPrompt_FindingCode(t *testing.T) {
 	d.SymbolRepos, d.SymbolWorktree = []string{"acme/weaver"}, true
 	got := render(t, d)
 	for _, want := range []string{
-		"\n\n## Finding code\n\nWeaver's symbol tools answer for acme/weaver; pass that name as repository. ",
+		"\n\n## Finding code\n\nWeaver's symbol tools answer for acme/weaver; pass a name as repository, or in repositories for find_symbols. ",
 		" For acme/weaver that is not your worktree: read and edit the lines in your worktree, and grep for anything your branch changed. " +
 			"When a tool says code intelligence is off, not ready or still working, grep instead.\n\n## Labels\n",
 	} {

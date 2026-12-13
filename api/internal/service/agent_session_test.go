@@ -2656,7 +2656,7 @@ func TestAgentStart_PromptNamesSymbolRepos(t *testing.T) {
 	e.links.links[0].SourceRepo.CodeIntelligence = true
 	e.start(t)
 	p := e.loom.created[0].Prompt
-	if !strings.Contains(p, "## Finding code") || !strings.Contains(p, "answer for acme/weaver;") ||
+	if !strings.Contains(p, "## Finding code") || !strings.Contains(p, "answer for acme/weaver; pass a name as repository, or in repositories for find_symbols.") ||
 		!strings.Contains(p, "For acme/weaver that is not your worktree") || !strings.Contains(p, "grep instead.") {
 		t.Errorf("switch on: the prompt lacks the section:\n%s", p)
 	}

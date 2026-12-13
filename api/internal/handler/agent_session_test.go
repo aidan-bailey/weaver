@@ -1135,6 +1135,56 @@ func TestAgentSessionHandler_ListActive(t *testing.T) {
 	}
 }
 
+func TestAgentSessionHandler_ListActive_Usage(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.starter(model.ProjectRoleMember)
+	viewer := e.user(model.ProjectRoleViewer)
+	const listPath = "/acme/projects/PROJ/" + PathAgentSessions + "/active"
+	if w := e.serve(http.MethodPost, ashBase+"/", `{}`, member); w.Code != http.StatusCreated {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
+	if len(e.sessions.rows) != 1 {
+		t.Fatalf("rows = %d, want the one started session", len(e.sessions.rows))
+	}
+	fiveHour := 31.2
+	for _, row := range e.sessions.rows {
+		row.Usage = &model.LoomSessionUsage{Account: "default", USD: 10.4, USDThinking: 1.4, Plan: &model.LoomPlanShare{FiveHour: &fiveHour}}
+	}
+
+	w := e.serve(http.MethodGet, listPath, "", viewer)
+	var rows []struct {
+		Usage struct {
+			Account     string  `json:"account"`
+			USD         float64 `json:"usd"`
+			USDThinking float64 `json:"usd_thinking"`
+			Plan        struct {
+				FiveHour float64 `json:"five_hour"`
+			} `json:"plan"`
+		} `json:"usage"`
+	}
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || len(rows) != 1 {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	if u := rows[0].Usage; u.Account != "default" || u.USD != 10.4 || u.USDThinking != 1.4 || u.Plan.FiveHour != 31.2 {
+		t.Fatalf("usage: %s", w.Body.String())
+	}
+
+	// A session with no figures still carries the key, as null.
+	for _, row := range e.sessions.rows {
+		row.Usage = nil
+	}
+	w = e.serve(http.MethodGet, listPath, "", viewer)
+	var plain []map[string]any
+	srData(t, w, &plain)
+	if w.Code != http.StatusOK || len(plain) != 1 {
+		t.Fatalf("list without usage: %d %s", w.Code, w.Body.String())
+	}
+	if v, ok := plain[0]["usage"]; !ok || v != nil {
+		t.Fatalf("no figures: want usage present and null, got %v (present %v)", v, ok)
+	}
+}
+
 func TestAgentSessionHandler_ListNeedsYou(t *testing.T) {
 	const path = "/user/agent-sessions/needs-you"
 	e := newASHEnv(t, true)
@@ -1507,6 +1557,30 @@ func TestAgentSessionHandler_ListArchives(t *testing.T) {
 	}
 	if w = e.serve(http.MethodGet, ashBase+"/archives", "", e.user("")); w.Code != http.StatusNotFound {
 		t.Fatalf("non-member: %d", w.Code)
+	}
+}
+
+func TestAgentSessionHandler_ListArchives_Usage(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	row, _ := e.seedArchive("[PROJ-23] Fix login", nil)
+	row.Usage = &model.LoomSessionUsage{Account: "work", USD: 3.25}
+
+	w := e.serve(http.MethodGet, ashBase+"/archives", "", viewer)
+	var list []struct {
+		Session struct {
+			Usage *struct {
+				Account string  `json:"account"`
+				USD     float64 `json:"usd"`
+			} `json:"usage"`
+		} `json:"session"`
+	}
+	srData(t, w, &list)
+	if w.Code != http.StatusOK || len(list) != 1 {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	if u := list[0].Session.Usage; u == nil || u.Account != "work" || u.USD != 3.25 {
+		t.Fatalf("archive usage: %s", w.Body.String())
 	}
 }
 

@@ -861,6 +861,36 @@ func (e *globalTestEnv) addActiveSession(p model.ScopedProject, number int) *mod
 	return &e.sessions.acrossRows[len(e.sessions.acrossRows)-1]
 }
 
+func TestGlobalAgentSessions_Usage(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	a := e.addActiveSession(e.adevt, 23)
+	a.Usage = &model.LoomSessionUsage{Account: "default", USD: 4.5}
+	e.addActiveSession(e.tf, 7)
+
+	w := e.getAgentSessions(t, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	body := decodeGlobalItems(t, w)
+	if len(body.Data) != 2 {
+		t.Fatalf("data = %d rows, want 2", len(body.Data))
+	}
+	for _, row := range body.Data {
+		usage, ok := row["usage"]
+		if !ok {
+			t.Fatalf("row %v has no usage key", row)
+		}
+		if row["id"] == a.ID.String() {
+			u, _ := usage.(map[string]any)
+			if u["usd"] != 4.5 || u["account"] != "default" {
+				t.Errorf("usage = %v, want usd 4.5 on account default", usage)
+			}
+		} else if usage != nil {
+			t.Errorf("usage = %v, want null for a session with no figures", usage)
+		}
+	}
+}
+
 func TestGlobalAgentSessions_LabelsAndDisplayID(t *testing.T) {
 	e := newGlobalTestEnv(t)
 	repo := "acme/weaver"

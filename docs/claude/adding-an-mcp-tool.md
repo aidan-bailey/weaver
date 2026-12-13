@@ -52,3 +52,11 @@ Traps:
 No test runs the server against a real API: the handler tests use a fake, and the E2E stub stands in for the server. After a change to what a tool sends or decodes, drive the built binary over stdio (the MCP initialize request, then one call per tool) against a running API with `WEAVER_URL` and `WEAVER_API_KEY` set, and read the results: a blank where a value belongs is a field the API names differently.
 
 No test runs a real model against the tools either: whether a description leads the model to one call instead of five shows only in `assistant_messages` afterwards. The design ([MCP tool set redesign](../superpowers/specs/2026-12-09-mcp-tool-set-redesign-design.md), "Measuring") has the SQL that counts tool calls per user message.
+
+For a coding agent's session, `scripts/session-search-calls.sh [-v] <session.jsonl>…` counts from Claude Code's transcripts (`~/.claude/projects/`, needs `jq`; the session's subagents under `<session id>/subagents/` are counted with it) the calls before the session's first `Edit`, `Write` or `NotebookEdit`: *symbol* (`get_symbols`, `find_symbols`, `find_references`), *search* (`Grep`, `Glob`, `search_code`, a `Bash` command running `rg`, `grep`, `find` or `fd`) and *read* (`Read`, `read_code`, a `Bash` command running `cat`, `sed`, `head`, `tail` or `less`), each call once, as the first class that matches. A word after a pipe, in an `echo` or heredoc, or in `cat >` is not a call; `-v` prints each counted call to stderr. It prints one row per session, the median of each column over the sessions with an edit, and `counted N, no edit M`. The sessions of the baseline are those of the loom worktrees of items:
+
+```
+find ~/.claude/projects -maxdepth 2 -name '*.jsonl' -path '*weaver--loom-worktrees-*-adevt-[0-9]*' -newermt 2026-11-29 ! -newermt 2026-12-14
+```
+
+Baseline, taken 2026-12-13 before the symbol tools shipped, over 115 transcripts: median search 15, read 6, symbol 0 per session; counted 105, no edit 10. A designed session's first edit is often its design document, so read these as the calls before the session first writes anything. The "after" figure is the same command over sessions started once the host's `weaver-mcp` is rebuilt and the repository's switch is on; before that the sessions have no symbol tools to call.

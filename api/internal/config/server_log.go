@@ -19,6 +19,16 @@ func (c ServerLog) Retention() model.ServerLogRetention {
 	return model.ServerLogRetention{MaxAgeDays: c.MaxAgeDays, MaxSizeMB: c.MaxSizeMB}
 }
 
+// maxQueueMB bounds QueueMaxMB where it becomes bytes, so a huge setting
+// cannot overflow int64 (1,048,576 MB is 1 TiB).
+const maxQueueMB = 1 << 20
+
+// QueueMaxBytes is QueueMaxMB in bytes, with QueueMaxMB clamped to
+// maxQueueMB so the shift cannot overflow.
+func (c ServerLog) QueueMaxBytes() int64 {
+	return int64(min(c.QueueMaxMB, maxQueueMB)) << 20
+}
+
 // LoadServerLog reads the SERVER_LOG_* variables. A value that is not a
 // positive integer, or that is outside the range an administrator may set
 // (age and size), keeps its default.

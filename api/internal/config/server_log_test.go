@@ -53,3 +53,20 @@ func TestLoadServerLog_InvalidKeepsDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestServerLog_QueueMaxBytes(t *testing.T) {
+	const clampBytes = int64(1048576) << 20
+	for name, tc := range map[string]struct {
+		mb   int
+		want int64
+	}{
+		"default":         {256, 268435456},
+		"at the clamp":    {1048576, clampBytes},
+		"above the clamp": {1048577, clampBytes},
+		"the largest int": {int(^uint(0) >> 1), clampBytes},
+	} {
+		if got := (ServerLog{QueueMaxMB: tc.mb}).QueueMaxBytes(); got != tc.want {
+			t.Errorf("%s: QueueMaxBytes() = %d, want %d", name, got, tc.want)
+		}
+	}
+}

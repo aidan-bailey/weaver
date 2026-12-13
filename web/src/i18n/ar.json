@@ -3023,5 +3023,18 @@
   "logs.detail.field.item": "العنصر",
   "logs.detail.field.session": "معرّف الجلسة",
   "logs.detail.field.conversation": "معرّف المحادثة",
-  "logs.detail.field.size": "الحجم"
+  "logs.detail.field.size": "الحجم",
+  "logs.retention.title": "الاحتفاظ",
+  "logs.retention.days": "مدة الاحتفاظ بالإدخالات (أيام)",
+  "logs.retention.mb": "الحد الأقصى للاحتفاظ (ميغابايت)",
+  "logs.retention.now": "الآن: {{size}} في {{count}} إدخال",
+  "logs.retention.oldest": "أقدم إدخال: {{time}}",
+  "logs.retention.pending": "{{count}} بانتظار الكتابة",
+  "logs.retention.save": "حفظ",
+  "logs.retention.reset": "إعادة التعيين إلى الافتراضي",
+  "logs.retention.saved": "تم الحفظ",
+  "logs.retention.saveError": "تعذر حفظ إعدادات الاحتفاظ.",
+  "logs.retention.daysRange": "أدخل عددًا صحيحًا من الأيام بين 1 و3650.",
+  "logs.retention.mbRange": "أدخل عددًا صحيحًا من الميغابايت بين 16 و1,048,576.",
+  "namespaces.tab.logs": "السجلات"
 }

@@ -3023,5 +3023,18 @@
   "logs.detail.field.item": "条目",
   "logs.detail.field.session": "会话 ID",
   "logs.detail.field.conversation": "对话 ID",
-  "logs.detail.field.size": "大小"
+  "logs.detail.field.size": "大小",
+  "logs.retention.title": "保留",
+  "logs.retention.days": "条目保留天数（天）",
+  "logs.retention.mb": "最大保留容量（MB）",
+  "logs.retention.now": "当前：{{count}} 条记录，共 {{size}}",
+  "logs.retention.oldest": "最早的条目：{{time}}",
+  "logs.retention.pending": "{{count}} 条等待写入",
+  "logs.retention.save": "保存",
+  "logs.retention.reset": "恢复默认值",
+  "logs.retention.saved": "已保存",
+  "logs.retention.saveError": "无法保存保留设置。",
+  "logs.retention.daysRange": "请输入 1 到 3650 之间的整数天数。",
+  "logs.retention.mbRange": "请输入 16 到 1,048,576 之间的整数兆字节数。",
+  "namespaces.tab.logs": "日志"
 }

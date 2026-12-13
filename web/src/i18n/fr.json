@@ -3023,5 +3023,18 @@
   "logs.detail.field.item": "Élément",
   "logs.detail.field.session": "ID de session",
   "logs.detail.field.conversation": "ID de conversation",
-  "logs.detail.field.size": "Taille"
+  "logs.detail.field.size": "Taille",
+  "logs.retention.title": "Conservation",
+  "logs.retention.days": "Conserver les entrées pendant (jours)",
+  "logs.retention.mb": "Conserver au maximum (Mo)",
+  "logs.retention.now": "Actuellement : {{size}} pour {{count}} entrées",
+  "logs.retention.oldest": "Entrée la plus ancienne : {{time}}",
+  "logs.retention.pending": "{{count}} en attente d'écriture",
+  "logs.retention.save": "Enregistrer",
+  "logs.retention.reset": "Rétablir les valeurs par défaut",
+  "logs.retention.saved": "Enregistré",
+  "logs.retention.saveError": "Impossible d'enregistrer les paramètres de conservation.",
+  "logs.retention.daysRange": "Saisissez un nombre entier de jours entre 1 et 3650.",
+  "logs.retention.mbRange": "Saisissez un nombre entier de mégaoctets entre 16 et 1 048 576.",
+  "namespaces.tab.logs": "Journaux"
 }

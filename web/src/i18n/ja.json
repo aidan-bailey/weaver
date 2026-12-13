@@ -3023,5 +3023,18 @@
   "logs.detail.field.item": "アイテム",
   "logs.detail.field.session": "セッション ID",
   "logs.detail.field.conversation": "会話 ID",
-  "logs.detail.field.size": "サイズ"
+  "logs.detail.field.size": "サイズ",
+  "logs.retention.title": "保持期間",
+  "logs.retention.days": "エントリの保持日数（日）",
+  "logs.retention.mb": "保持する最大サイズ（MB）",
+  "logs.retention.now": "現在：{{count}} 件のエントリで {{size}}",
+  "logs.retention.oldest": "最も古いエントリ：{{time}}",
+  "logs.retention.pending": "書き込み待ち：{{count}} 件",
+  "logs.retention.save": "保存",
+  "logs.retention.reset": "既定値に戻す",
+  "logs.retention.saved": "保存しました",
+  "logs.retention.saveError": "保持設定を保存できませんでした。",
+  "logs.retention.daysRange": "1 から 3650 までの整数で日数を入力してください。",
+  "logs.retention.mbRange": "16 から 1,048,576 までの整数でメガバイト数を入力してください。",
+  "namespaces.tab.logs": "ログ"
 }

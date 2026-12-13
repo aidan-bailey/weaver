@@ -3023,5 +3023,18 @@
   "logs.detail.field.item": "Element",
   "logs.detail.field.session": "Sitzungs-ID",
   "logs.detail.field.conversation": "Konversations-ID",
-  "logs.detail.field.size": "Größe"
+  "logs.detail.field.size": "Größe",
+  "logs.retention.title": "Aufbewahrung",
+  "logs.retention.days": "Einträge aufbewahren (Tage)",
+  "logs.retention.mb": "Höchstens aufbewahren (MB)",
+  "logs.retention.now": "Aktuell: {{size}} in {{count}} Einträgen",
+  "logs.retention.oldest": "Ältester Eintrag: {{time}}",
+  "logs.retention.pending": "{{count}} warten auf das Schreiben",
+  "logs.retention.save": "Speichern",
+  "logs.retention.reset": "Auf Standard zurücksetzen",
+  "logs.retention.saved": "Gespeichert",
+  "logs.retention.saveError": "Die Aufbewahrungseinstellungen konnten nicht gespeichert werden.",
+  "logs.retention.daysRange": "Geben Sie eine ganze Zahl von 1 bis 3650 Tagen ein.",
+  "logs.retention.mbRange": "Geben Sie eine ganze Zahl von 16 bis 1.048.576 Megabyte ein.",
+  "namespaces.tab.logs": "Protokolle"
 }

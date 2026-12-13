@@ -3023,5 +3023,18 @@
   "logs.detail.field.item": "Item",
   "logs.detail.field.session": "ID da sessão",
   "logs.detail.field.conversation": "ID da conversa",
-  "logs.detail.field.size": "Tamanho"
+  "logs.detail.field.size": "Tamanho",
+  "logs.retention.title": "Retenção",
+  "logs.retention.days": "Manter entradas por (dias)",
+  "logs.retention.mb": "Manter no máximo (MB)",
+  "logs.retention.now": "Agora: {{size}} em {{count}} entradas",
+  "logs.retention.oldest": "Entrada mais antiga: {{time}}",
+  "logs.retention.pending": "{{count}} aguardando gravação",
+  "logs.retention.save": "Salvar",
+  "logs.retention.reset": "Restaurar padrões",
+  "logs.retention.saved": "Salvo",
+  "logs.retention.saveError": "Não foi possível salvar as configurações de retenção.",
+  "logs.retention.daysRange": "Informe um número inteiro de dias de 1 a 3650.",
+  "logs.retention.mbRange": "Informe um número inteiro de megabytes de 16 a 1.048.576.",
+  "namespaces.tab.logs": "Registros"
 }

@@ -3023,5 +3023,18 @@
   "logs.detail.field.item": "항목",
   "logs.detail.field.session": "세션 ID",
   "logs.detail.field.conversation": "대화 ID",
-  "logs.detail.field.size": "크기"
+  "logs.detail.field.size": "크기",
+  "logs.retention.title": "보존",
+  "logs.retention.days": "항목 보관 기간(일)",
+  "logs.retention.mb": "최대 보관 용량(MB)",
+  "logs.retention.now": "현재: 항목 {{count}}개, {{size}}",
+  "logs.retention.oldest": "가장 오래된 항목: {{time}}",
+  "logs.retention.pending": "기록 대기 중 {{count}}개",
+  "logs.retention.save": "저장",
+  "logs.retention.reset": "기본값으로 재설정",
+  "logs.retention.saved": "저장됨",
+  "logs.retention.saveError": "보존 설정을 저장하지 못했습니다.",
+  "logs.retention.daysRange": "1에서 3650 사이의 정수로 일수를 입력하세요.",
+  "logs.retention.mbRange": "16에서 1,048,576 사이의 정수로 메가바이트를 입력하세요.",
+  "namespaces.tab.logs": "로그"
 }

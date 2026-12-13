@@ -29,6 +29,7 @@ import { Tabs } from '@/components/ui/Tabs'
 import { getLocalizedError } from '@/utils/apiError'
 import { RepositoryCatalog } from '@/components/repositories/RepositoryCatalog'
 import { AssistantSkillsManager } from '@/components/assistantSkills/AssistantSkillsManager'
+import { ServerLogsView } from '@/components/logs/ServerLogsView'
 import { LabelManagerSwitch } from '@/components/labels/LabelManagerSwitch'
 import { AgentEnvOwnerSwitch } from '@/components/agentEnv/AgentEnvOwnerSwitch'
 import { useLoomSettings } from '@/hooks/useAgentSession'
@@ -235,6 +236,7 @@ export function NamespaceSettingsPage() {
     ...(canManage ? [{ key: 'labels', label: t('labels.tab') }] : []),
     ...(canManage && loomEnabled ? [{ key: 'agentEnv', label: t('agentEnv.tab') }] : []),
     ...(canManage ? [{ key: 'assistantSkills', label: t('assistantSkills.tab') }] : []),
+    ...(canManage ? [{ key: 'logs', label: t('namespaces.tab.logs') }] : []),
   ]
   const effectiveTab = tabs.some((tb) => tb.key === activeTab) ? activeTab : 'general'
   function switchTab(tab: string) {
@@ -523,6 +525,9 @@ export function NamespaceSettingsPage() {
           {effectiveTab === 'assistantSkills' && (
             <AssistantSkillsManager scopeRef={{ scope: 'namespace', namespace: slug ?? '' }} canManage={canManage} />
           )}
+
+          {/* ───── Logs tab ───── */}
+          {effectiveTab === 'logs' && <ServerLogsView scope={{ kind: 'namespace', slug: slug ?? '' }} />}
 
           {/* ───── Modals ───── */}
 

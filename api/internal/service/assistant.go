@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,9 +32,6 @@ const (
 	assistantSweepGrace = 2 * time.Minute
 	assistantMaxRetry   = 30 * time.Second
 	assistantPageLimit  = 200
-	// assistantMaxChatsPerUser is how many live claude processes one user may
-	// hold; errAssistantTooManyChats names it in its params.
-	assistantMaxChatsPerUser = 4
 	// assistantTempIdle is how long a temp chat with no live process may sit
 	// untouched before the sweep deletes it (its browser closed without
 	// closing the modal).
@@ -163,7 +159,10 @@ type AssistantDeps struct {
 	Tags          AssistantTags   // nil: search returns no results, and a message with tags fails assistant_tag_unavailable
 	Judge         AssistantJudge  // nil: no item chat's turn is judged
 	BaseURL       string
-	Now           func() time.Time
+	// RunConcurrency is ASSISTANT_RUN_CONCURRENCY, the run limit's default
+	// that Status reports; zero means 2.
+	RunConcurrency int
+	Now            func() time.Time
 	// Logger is what background work with no request logs to (a turn's
 	// judgement); nil means log.Logger.
 	Logger *zerolog.Logger
@@ -190,6 +189,7 @@ type AssistantService struct {
 	judge         AssistantJudge
 	logger        zerolog.Logger
 	baseURL       string
+	runDefault    int
 	now           func() time.Time
 	retryBase     time.Duration
 
@@ -259,7 +259,7 @@ func NewAssistantService(d AssistantDeps) *AssistantService {
 	return &AssistantService{
 		repo: d.Repo, runner: d.Runner, settings: d.Settings, keys: d.KeyMinter, revoker: d.KeyRevoker,
 		savedSearches: d.SavedSearches, projects: d.Projects, workflows: d.Workflows, namespaces: d.Namespaces, workItems: d.WorkItems,
-		users: d.Users, skills: d.Skills, tags: d.Tags, judge: d.Judge, logger: logger, baseURL: strings.TrimRight(d.BaseURL, "/"), now: now, retryBase: time.Second,
+		users: d.Users, skills: d.Skills, tags: d.Tags, judge: d.Judge, logger: logger, baseURL: strings.TrimRight(d.BaseURL, "/"), runDefault: runConcurrencyDefault(d.RunConcurrency), now: now, retryBase: time.Second,
 		hub: newAssistantHub(), bg: bg, stopBg: stop, states: map[uuid.UUID]*assistantState{},
 		convLocks: map[uuid.UUID]*sync.Mutex{}, capLocks: map[uuid.UUID]*sync.Mutex{},
 		views: map[uuid.UUID]*sync.RWMutex{},
@@ -496,8 +496,6 @@ var (
 		"the assistant runner is unreachable", nil)
 	errAssistantConversationNotFound = model.NewKeyedError(model.ErrNotFound, "assistant_conversation_not_found",
 		"no such assistant conversation", nil)
-	errAssistantTooManyChats = model.NewKeyedError(model.ErrConflict, "assistant_too_many_chats",
-		"close or finish another assistant chat first", map[string]string{"max": strconv.Itoa(assistantMaxChatsPerUser)})
 	errAssistantGeneralNotClosable = model.NewKeyedError(model.ErrValidation, "assistant_general_not_closable",
 		"the general assistant chat cannot be closed", nil)
 	errAssistantAPIKeyMissing = model.NewKeyedError(model.ErrConflict, "assistant_api_key_missing",
@@ -563,6 +561,14 @@ type AssistantStatusView struct {
 	Context7Setting bool `json:"context7_setting"`
 	// Context7KeySet says the runner has a Context7 key (not that it works).
 	Context7KeySet bool `json:"context7_key_set"`
+	// MaxChatsSetting and RunConcurrencySetting are the admin's
+	// assistant_max_chats and assistant_run_concurrency, zero when unset or
+	// unusable; MaxChatsDefault and RunConcurrencyDefault are what applies
+	// then (4, and ASSISTANT_RUN_CONCURRENCY or 2).
+	MaxChatsSetting       int `json:"max_chats_setting,omitempty"`
+	MaxChatsDefault       int `json:"max_chats_default"`
+	RunConcurrencySetting int `json:"run_concurrency_setting,omitempty"`
+	RunConcurrencyDefault int `json:"run_concurrency_default"`
 	// WebURL is Weaver's configured BASE_URL, which the assistant's links use;
 	// the panel opens links on it in the app, on whatever origin it runs.
 	WebURL string `json:"web_url,omitempty"`
@@ -587,6 +593,13 @@ func (s *AssistantService) Status(ctx context.Context, info *model.AuthInfo) (As
 		v.AuthSetting = auth
 	}
 	v.Context7Setting = s.context7Setting(ctx)
+	v.MaxChatsDefault, v.RunConcurrencyDefault = model.DefaultAssistantMaxChats, s.runDefault
+	if n, set := assistantLimit(ctx, s.settings, model.SettingAssistantMaxChats, 0); set {
+		v.MaxChatsSetting = n
+	}
+	if n, set := assistantLimit(ctx, s.settings, model.SettingAssistantRunConcurrency, 0); set {
+		v.RunConcurrencySetting = n
+	}
 	st, err := s.runner.Status(ctx)
 	if err != nil {
 		v.Error = err.Error()
@@ -1170,10 +1183,12 @@ func (s *AssistantService) SkillsInEffect(ctx context.Context, info *model.AuthI
 	return s.skills.InEffect(ctx, info, namespace, projectKey)
 }
 
-// makeRoom keeps the user under assistantMaxChatsPerUser live processes before
-// conv starts one, stopping the least recently active idle chats. It answers
-// errAssistantTooManyChats when every live chat is busy. Call it holding the
-// user's cap lock.
+// makeRoom keeps the user under the chat limit (assistant_max_chats, read
+// here on each call) before conv starts a process, stopping the least
+// recently active idle chats. It answers errAssistantTooManyChats when too
+// few of them are idle. A lowered limit stops nothing busy: chats over it go
+// only as they go idle and another needs a process. Call it holding the user's
+// cap lock.
 func (s *AssistantService) makeRoom(ctx context.Context, user, conv uuid.UUID) error {
 	live, err := s.runner.Live(ctx)
 	if err != nil {
@@ -1210,7 +1225,8 @@ func (s *AssistantService) makeRoom(ctx context.Context, user, conv uuid.UUID) e
 		}
 		idle = append(idle, candidate{id: lc.ConversationID, lastActive: row.LastActiveAt})
 	}
-	excess := count - (assistantMaxChatsPerUser - 1)
+	maxChats := s.maxChats(ctx)
+	excess := count - (maxChats - 1)
 	if excess <= 0 {
 		return nil
 	}
@@ -1224,7 +1240,7 @@ func (s *AssistantService) makeRoom(ctx context.Context, user, conv uuid.UUID) e
 		}
 	}
 	if excess > 0 {
-		return errAssistantTooManyChats
+		return errAssistantTooManyChats(maxChats)
 	}
 	return nil
 }

@@ -13,7 +13,7 @@ The E2E compose file publishes no host ports, so a stack under its own project n
 ```bash
 C="docker compose -f docker-compose.e2e.yml -p weaver-e2e-<you>"
 $C build
-$C up -d --wait api web worker mailpit loom-stub assistant-stub github-stub graphiti-stub ollama-stub model-stub
+$C up -d --wait api web worker mailpit loom-stub assistant-stub github-stub graphiti-stub ollama-stub model-stub serena-stub
 mkdir -p /tmp/e2e-auth-<you> && chmod 777 /tmp/e2e-auth-<you>
 R="$C run --rm --no-deps -v /tmp/e2e-auth-<you>:/e2e/.auth playwright"
 $R --project=setup
@@ -47,7 +47,7 @@ Run it through `loom job run`; the build takes a few minutes, each spec run seco
 - **A serial spec (`test.describe.configure({ mode: 'serial' })`, as `test/e2e/tests/admin/assistant.spec.ts` is) skips every test after its first failure, reported as `N did not run`.** To watch several of its tests fail against a patched build, run each with its own `-g`.
 - **Playwright strips a spec's types without checking them,** so a property its helper's return type lacks runs as `undefined` and fails as a locator that matches nothing. The E2E package has no TypeScript of its own: typecheck with `web/node_modules/.bin/tsc --noEmit -p test/e2e` and read only the files you changed, since the tree has type errors elsewhere. That run needs the E2E package's own dependencies (`cd test/e2e && npm ci --ignore-scripts`): without them it stops at `TS2688: Cannot find type definition file for 'node'` and checks nothing. Delete the `node_modules` that install made before `$C build playwright`, because `test/e2e/Dockerfile` runs `COPY . .` with no `.dockerignore`.
 - **A spec that fails before it reaches your change may fail on `main` too.** Read its `test-results/<test>/error-context.md` page snapshot for the state the page was really in, then run the same `--repeat-each=3 --retries=0` against the base commit: export it with `git archive <base> | tar -x -C <dir>` and run this procedure there under another project name.
-- **The pages label a built-in status (`backlog`, `open`, …) from their own translations, whatever display name the workflow gives it.** A workflow whose `open` is named "Triaged" shows "Open" in the item page's status select and the Activity tab, while text the API renders from the workflow (the assistant run's badge) shows "Triaged": select and assert by the translated label on the page. A status name with no translation (`workitems.statuses.<name>` in `web/src/i18n/en.json`) shows its display name.
+- **The pages label a status by its workflow's display name, and translate it only while that name is the default.** `statusText` (`web/src/utils/workflowStatus.ts`) translates `workitems.statuses.<name>` when the display name is empty, the key itself, or the English label in `web/src/i18n/en.json` (what the seeded workflows store), and shows any other display name as written. A workflow whose `open` is named "Triaged" shows "Triaged" in the item page's status select, on the board and in the Activity tab, so select and assert by the workflow's name. Surfaces whose API sends no display name (Inbox, Global Items, portal tickets, the graph tooltip) show the translation of the key, else the key.
 
 ## What the gates won't tell you
 

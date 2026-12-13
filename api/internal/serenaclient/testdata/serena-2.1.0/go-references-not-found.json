@@ -1,0 +1,10 @@
+{
+ "tool": "find_referencing_symbols",
+ "arguments": {
+  "name_path": "Nope",
+  "relative_path": "pkg/shapes/shapes.go",
+  "max_answer_chars": 1000000
+ },
+ "isError": true,
+ "text": "Error executing tool find_referencing_symbols: ValueError: No symbol matching 'Nope' found"
+}

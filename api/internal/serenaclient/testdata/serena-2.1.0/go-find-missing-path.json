@@ -1,0 +1,13 @@
+{
+ "tool": "find_symbol",
+ "arguments": {
+  "name_path_pattern": "Total",
+  "relative_path": "nope.go",
+  "include_body": false,
+  "substring_matching": false,
+  "depth": 0,
+  "max_answer_chars": 1000000
+ },
+ "isError": true,
+ "text": "Error executing tool find_symbol: FileNotFoundError: File or directory not found: /tmp/serena-check-643/repo/nope.go"
+}

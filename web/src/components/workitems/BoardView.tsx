@@ -24,6 +24,7 @@ import { hasIncompleteSubItems, remainingSubItems } from '@/utils/subItems'
 import { localTimeFormatter } from '@/utils/localTime'
 import { formatTransitionWarning, transitionActionWarnings } from '@/utils/transitionWarnings'
 import { statusBoardColumns } from '@/utils/workItemBoard'
+import { statusText } from '@/utils/workflowStatus'
 
 interface BoardViewProps {
   projectKey: string
@@ -54,7 +55,7 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
   }, [items, pending])
 
   const columns = useMemo(
-    () => statusBoardColumns(statuses, (s) => t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })),
+    () => statusBoardColumns(statuses, (s) => statusText(t, s.name, s.display_name)),
     [statuses, t],
   )
 
@@ -104,7 +105,7 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
           const ws = statuses.find((s) => s.name === toStatus)
           return {
             key: toStatus,
-            label: t(`workitems.statuses.${toStatus}`, { defaultValue: ws?.display_name ?? toStatus }),
+            label: statusText(t, toStatus, ws?.display_name),
             disabledReason: isDone(toStatus) && incompleteCount > 0 ? t('subItems.incompleteHint', { count: incompleteCount }) : undefined,
           }
         })

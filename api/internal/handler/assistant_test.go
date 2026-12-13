@@ -483,6 +483,18 @@ func TestAssistantHandler_Status(t *testing.T) {
 	if !resp.Data.Configured || resp.Data.Enabled || !resp.Data.SignedIn {
 		t.Fatalf("%+v", resp.Data)
 	}
+	// The Features card reads the limits' defaults by these names; an unset
+	// setting is left out.
+	var raw struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &raw)
+	if string(raw.Data["max_chats_default"]) != "4" || string(raw.Data["run_concurrency_default"]) != "2" {
+		t.Fatalf("limit defaults: %s", w.Body)
+	}
+	if _, ok := raw.Data["max_chats_setting"]; ok {
+		t.Fatalf("unset max_chats_setting was sent: %s", w.Body)
+	}
 }
 
 func TestAssistantHandler_Unavailable(t *testing.T) {

@@ -19,6 +19,7 @@ import { MultiSelect } from '@/components/ui/MultiSelect'
 import { LabelPicker } from '@/components/labels/LabelPicker'
 import type { ItemLabel, Label, LabelInput } from '@/api/labelTypes'
 import { dropUnlinkedRepositoryLabels, sameLabelIds } from '@/utils/labels'
+import { statusLabel, statusText } from '@/utils/workflowStatus'
 
 const TYPES = ['task', 'ticket', 'bug', 'feedback', 'epic']
 const PRIORITIES = ['low', 'medium', 'high', 'critical']
@@ -441,7 +442,7 @@ export function WorkItemForm({
       ) : (
         openStatuses.map((s) => (
           <option key={s.name} value={s.name}>
-            {t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })}
+            {statusText(t, s.name, s.display_name)}
           </option>
         ))
       )}
@@ -450,7 +451,7 @@ export function WorkItemForm({
 
   const editStatusField = mode === 'edit' && statuses && allowedTransitions && (
     <Select label={t('workitems.form.status')} value={status} onChange={(e) => setStatus(e.target.value)} disabled={locked}>
-      <option value={initialValues.status}>{t(`workitems.statuses.${initialValues.status}`, { defaultValue: statuses.find((s) => s.name === initialValues.status)?.display_name ?? initialValues.status })}</option>
+      <option value={initialValues.status}>{statusLabel(t, initialValues.status ?? '', statuses)}</option>
       {allowedTransitions
         .filter((tr) => tr !== initialValues.status)
         .sort((a, b) => {
@@ -460,7 +461,7 @@ export function WorkItemForm({
         })
         .map((tr) => {
           const ws = statuses.find((s) => s.name === tr)
-          return <option key={tr} value={tr}>{t(`workitems.statuses.${tr}`, { defaultValue: ws?.display_name ?? tr })}</option>
+          return <option key={tr} value={tr}>{statusText(t, tr, ws?.display_name)}</option>
         })}
     </Select>
   )

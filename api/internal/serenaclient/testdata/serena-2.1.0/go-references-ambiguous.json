@@ -1,0 +1,10 @@
+{
+ "tool": "find_referencing_symbols",
+ "arguments": {
+  "name_path": "Area",
+  "relative_path": "pkg/shapes/shapes.go",
+  "max_answer_chars": 1000000
+ },
+ "isError": true,
+ "text": "Error executing tool find_referencing_symbols: ValueError: Found multiple 3 symbols matching 'Area'. They are: \n[\n  {\n    \"name_path\": \"Shape/Area\",\n    \"kind\": \"Method\",\n    \"relative_path\": \"pkg/shapes/shapes.go\"\n  },\n  {\n    \"name_path\": \"Area[0]\",\n    \"kind\": \"Method\",\n    \"relative_path\": \"pkg/shapes/shapes.go\"\n  },\n  {\n    \"name_path\": \"Area[1]\",\n    \"kind\": \"Method\",\n    \"relative_path\": \"pkg/shapes/shapes.go\"\n  }\n]"
+}

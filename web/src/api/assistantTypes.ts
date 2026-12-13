@@ -156,6 +156,14 @@ export interface AssistantStatusView {
   context7_setting?: boolean
   /** Whether the runner has a Context7 key (ASSISTANT_CONTEXT7_API_KEY); says nothing about whether it works. */
   context7_key_set?: boolean
+  /** The admin's assistant_max_chats setting: live chats per user; absent when unset. */
+  max_chats_setting?: number
+  /** The live chat limit when assistant_max_chats is unset (4). */
+  max_chats_default?: number
+  /** The admin's assistant_run_concurrency setting: unattended runs at once, across all users; absent when unset. */
+  run_concurrency_setting?: number
+  /** The run limit when assistant_run_concurrency is unset: ASSISTANT_RUN_CONCURRENCY, else 2. */
+  run_concurrency_default?: number
   /** Weaver's configured BASE_URL, which the assistant's links are built from. */
   web_url?: string
 }

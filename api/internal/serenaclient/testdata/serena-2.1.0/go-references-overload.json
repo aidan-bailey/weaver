@@ -1,0 +1,10 @@
+{
+ "tool": "find_referencing_symbols",
+ "arguments": {
+  "name_path": "Area[0]",
+  "relative_path": "pkg/shapes/shapes.go",
+  "max_answer_chars": 1000000
+ },
+ "isError": false,
+ "text": "{\"main.go\": {\"Function\": [{\"name_path\": \"main\", \"body_location\": {\"start_line\": 8, \"end_line\": 12}, \"content_around_reference\": \"...  10:\\tfmt.Println(shapes.Total(c, &shapes.Square{Side: 3}))\\n  >  11:\\tfmt.Println(c.Area())\\n...  12:}\"}]}, \"pkg/shapes/shapes.go\": {\"Function\": [{\"name_path\": \"Total\", \"body_location\": {\"start_line\": 31, \"end_line\": 37}, \"content_around_reference\": \"...  33:\\tfor _, s := range shapes {\\n  >  34:\\t\\tsum += s.Area()\\n...  35:\\t}\"}]}}"
+}

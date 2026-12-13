@@ -69,6 +69,24 @@ const (
 	// SettingAssistantContext7 (a JSON bool; unset means off) gives new
 	// assistant processes Context7's library docs lookups, run without asking.
 	SettingAssistantContext7 = "assistant_context7"
+	// SettingAssistantMaxChats (a JSON integer, AssistantLimitMin to
+	// AssistantLimitMax) is how many live claude processes one user may hold;
+	// unset means DefaultAssistantMaxChats. Read on each send that needs a
+	// process.
+	SettingAssistantMaxChats = "assistant_max_chats"
+	// SettingAssistantRunConcurrency (a JSON integer, AssistantLimitMin to
+	// AssistantLimitMax) is how many unattended runs go at once, across all
+	// users; unset means ASSISTANT_RUN_CONCURRENCY, else 2. Read on each
+	// dispatcher pass.
+	SettingAssistantRunConcurrency = "assistant_run_concurrency"
+)
+
+// The range of assistant_max_chats and assistant_run_concurrency, and the
+// chat limit's default.
+const (
+	AssistantLimitMin        = 1
+	AssistantLimitMax        = 16
+	DefaultAssistantMaxChats = 4
 )
 
 // SMTPEncryption constants for the Encryption field of SMTPConfig.

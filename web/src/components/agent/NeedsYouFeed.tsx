@@ -102,7 +102,7 @@ export function WaitingChatFeedEntry({ tab }: { tab: AssistantTab }): ReactEleme
   const path = itemChatPath(item.namespace, item.project_key, item.number)
   // A pending approval is what the user can act on now, so it shows over a verdict's gist and carries no time.
   const verdict = !tab.awaiting_approval && tab.attention?.verdict === 'needs_you' && !tab.turn_in_flight ? tab.attention : null
-  const reason = verdict?.gist || t('feed.chat.approval')
+  const reason = verdict ? verdict.gist || t('feed.chat.waiting') : t('feed.chat.approval')
 
   return (
     <article
@@ -153,14 +153,14 @@ export function NeedsYouFeed(): ReactElement | null {
   const { enabled } = useLoomSettings()
   const { assistant } = useDockHalves()
   const { data: rows, isLoading, error } = useNeedsYou()
-  const { data: chats } = useWaitingChats(assistant)
+  const { data: chats, isLoading: chatsLoading, error: chatsError } = useWaitingChats(assistant)
   if (!enabled && !assistant) return null
 
   const sessionRows = enabled ? (rows ?? []) : []
   const chatRows = assistant ? (chats ?? []) : []
   const total = sessionRows.length + chatRows.length
-  const sessionsLoading = enabled && isLoading
-  const sessionsError = enabled ? error : null
+  const loading = (enabled && isLoading) || (assistant && chatsLoading)
+  const listError = (enabled ? error : null) || (assistant ? chatsError : null)
 
   return (
     <section aria-labelledby="needs-you-heading" className="flex flex-col gap-3">
@@ -172,14 +172,14 @@ export function NeedsYouFeed(): ReactElement | null {
           <span className="text-sm text-gray-500 dark:text-gray-400">{total.toLocaleString(i18n.language)}</span>
         )}
       </div>
-      {sessionsLoading && total === 0 ? (
+      {loading && total === 0 ? (
         <div className="flex items-center justify-center py-8">
           <Spinner />
         </div>
       ) : total > 0 ? (
         <>
-          {sessionsError && (
-            <p className="text-xs text-red-600 dark:text-red-400">{getLocalizedError(sessionsError, t, 'feed.needsYou.failed')}</p>
+          {listError && (
+            <p className="text-xs text-red-600 dark:text-red-400">{getLocalizedError(listError, t, 'feed.needsYou.failed')}</p>
           )}
           {sessionRows.map((row) => (
             <NeedsYouFeedEntry key={row.id} row={row} />
@@ -188,8 +188,8 @@ export function NeedsYouFeed(): ReactElement | null {
             <WaitingChatFeedEntry key={tab.id} tab={tab} />
           ))}
         </>
-      ) : sessionsError ? (
-        <p className="text-sm text-red-600 dark:text-red-400">{getLocalizedError(sessionsError, t, 'feed.needsYou.failed')}</p>
+      ) : listError ? (
+        <p className="text-sm text-red-600 dark:text-red-400">{getLocalizedError(listError, t, 'feed.needsYou.failed')}</p>
       ) : (
         <p className="text-sm text-gray-500 dark:text-gray-400">{t('feed.needsYou.empty')}</p>
       )}

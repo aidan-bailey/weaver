@@ -39,7 +39,7 @@ type AssistantConversation struct {
 
 // AssistantAttention is the stored verdict of the background judgement of an
 // item chat's last turn: needs_you, done or stopped, with a one-line gist and
-// when it was judged (UTC).
+// when the judged turn ended (UTC).
 type AssistantAttention struct {
 	Verdict string
 	Gist    string

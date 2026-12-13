@@ -2565,6 +2565,7 @@
   "feed.needsYou.openSession": "打开会话",
   "feed.chat.assistant": "助手",
   "feed.chat.approval": "等待您的批准",
+  "feed.chat.waiting": "等待您的回复",
   "feed.chat.openChat": "打开聊天",
   "feed.needsYou.failed": "无法加载等待你的代理。",
   "memories.title": "记忆",

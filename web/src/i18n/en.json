@@ -2670,6 +2670,7 @@
   "feed.needsYou.openSession": "Open session",
   "feed.chat.assistant": "Assistant",
   "feed.chat.approval": "Waiting for your approval",
+  "feed.chat.waiting": "Waiting on your reply",
   "feed.chat.openChat": "Open chat",
   "feed.needsYou.failed": "Couldn't load the agents waiting on you.",
   "memories.title": "Memories",

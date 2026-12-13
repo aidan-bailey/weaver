@@ -2565,6 +2565,7 @@
   "feed.needsYou.openSession": "فتح الجلسة",
   "feed.chat.assistant": "المساعد",
   "feed.chat.approval": "في انتظار موافقتك",
+  "feed.chat.waiting": "في انتظار ردك",
   "feed.chat.openChat": "فتح المحادثة",
   "feed.needsYou.failed": "تعذّر تحميل الوكلاء الذين ينتظرونك.",
   "memories.title": "الذكريات",

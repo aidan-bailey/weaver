@@ -2565,6 +2565,7 @@
   "feed.needsYou.openSession": "Abrir sessão",
   "feed.chat.assistant": "Assistente",
   "feed.chat.approval": "Aguardando sua aprovação",
+  "feed.chat.waiting": "Aguardando sua resposta",
   "feed.chat.openChat": "Abrir chat",
   "feed.needsYou.failed": "Não foi possível carregar os agentes que aguardam você.",
   "memories.title": "Memórias",

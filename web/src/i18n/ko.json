@@ -2565,6 +2565,7 @@
   "feed.needsYou.openSession": "세션 열기",
   "feed.chat.assistant": "어시스턴트",
   "feed.chat.approval": "승인 대기 중",
+  "feed.chat.waiting": "답변 대기 중",
   "feed.chat.openChat": "채팅 열기",
   "feed.needsYou.failed": "당신을 기다리는 에이전트를 불러오지 못했습니다.",
   "memories.title": "메모리",

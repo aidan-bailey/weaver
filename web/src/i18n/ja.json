@@ -2565,6 +2565,7 @@
   "feed.needsYou.openSession": "セッションを開く",
   "feed.chat.assistant": "アシスタント",
   "feed.chat.approval": "承認待ち",
+  "feed.chat.waiting": "返信待ち",
   "feed.chat.openChat": "チャットを開く",
   "feed.needsYou.failed": "あなたを待っているエージェントを読み込めませんでした。",
   "memories.title": "メモリ",

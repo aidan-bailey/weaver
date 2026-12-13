@@ -201,10 +201,6 @@ export interface AssistantItemRef {
   number: number
 }
 
-/**
- * One open chat tab (GET /assistant/conversations; api/internal/service/assistant.go AssistantTabView),
- * or the temp chat POST /assistant/conversations/temp returns (kind 'temp', never listed).
- */
 /** What the judge made of an item chat's last turn; `at` is when it ended (UTC). */
 export interface AssistantTabAttention {
   verdict: 'needs_you' | 'done' | 'stopped'
@@ -212,6 +208,10 @@ export interface AssistantTabAttention {
   at: string
 }
 
+/**
+ * One open chat tab (GET /assistant/conversations; api/internal/service/assistant.go AssistantTabView),
+ * or the temp chat POST /assistant/conversations/temp returns (kind 'temp', never listed).
+ */
 export interface AssistantTab {
   id: string
   kind: 'general' | 'item' | 'temp'

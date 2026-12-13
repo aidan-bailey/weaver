@@ -594,6 +594,7 @@ func main() {
 	workItemService.SetEmbedCache(embedCache)
 	itemCheckCache := service.NewFeatureFlagCache(model.SettingFeatureItemChecks, 60*time.Second, systemSettingRepo)
 	workItemService.SetItemCheckCache(itemCheckCache)
+	workItemService.SetItemFindings(repository.NewItemCheckRepository(db))
 	labelService.SetEmbedCache(embedCache)
 	sourceRepoService.SetEmbedCache(embedCache)
 	projectService.SetEmbedCache(embedCache)
@@ -1088,6 +1089,11 @@ func main() {
 									r.Get("/", items.ListRelations)
 									r.Post("/", items.CreateRelation)
 									r.Delete("/{relationId}", items.DeleteRelation)
+								})
+								r.Route("/"+handler.PathFindings, func(r chi.Router) {
+									r.Get("/", items.ListFindings)
+									r.Post("/{findingId}/dismiss", items.DismissFinding)
+									r.Post("/{findingId}/restore", items.RestoreFinding)
 								})
 								r.Get("/"+handler.PathBlockers, items.ListBlockers)
 								r.Route("/"+handler.PathSubItems, func(r chi.Router) {

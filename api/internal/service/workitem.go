@@ -277,6 +277,8 @@ type WorkItemService struct {
 
 	// itemCheckCache gates the item_check.mark events of relation and parent changes.
 	itemCheckCache *FeatureFlagCache
+	// findings reads and changes the findings item checks store.
+	findings ItemFindingStore
 }
 
 // WorkItemServiceOption configures a WorkItemService at construction time.

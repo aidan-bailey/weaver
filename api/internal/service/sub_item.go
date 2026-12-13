@@ -528,7 +528,7 @@ func (s *WorkItemService) recordParentRemovedEvents(
 	})
 }
 
-// enrichWorkItemsWithHierarchy populates SubItemSummary, BlockerSummary and Parent on items in three batched
+// enrichWorkItemsWithHierarchy populates SubItemSummary, BlockerSummary, OpenFindingsCount and Parent on items in batched
 // repository queries, redacting Parent and ParentID whenever the caller lacks read access
 // to the parent's project.
 func (s *WorkItemService) enrichWorkItemsWithHierarchy(ctx context.Context, info *model.AuthInfo, items []model.WorkItem) {
@@ -559,6 +559,8 @@ func (s *WorkItemService) enrichWorkItemsWithHierarchy(ctx context.Context, info
 			items[i].BlockerSummary = blockerSummaries[items[i].ID]
 		}
 	}
+
+	s.fillOpenFindingsCounts(ctx, items)
 
 	parentSummaries, err := s.items.GetParentSummaries(ctx, itemIDs)
 	if err != nil {

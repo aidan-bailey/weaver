@@ -239,6 +239,55 @@ func toAgentArchiveResponse(a *service.AgentArchive) agentArchiveResponse {
 	return out
 }
 
+// agentDocumentSessionResponse is the part of a session the Documents tab
+// names its documents by.
+type agentDocumentSessionResponse struct {
+	ID        uuid.UUID  `json:"id"`
+	Title     string     `json:"title"`
+	CreatedAt time.Time  `json:"created_at"`
+	EndedAt   *time.Time `json:"ended_at"`
+}
+
+// agentStoredDocumentResponse is one stored document, without its body.
+type agentStoredDocumentResponse struct {
+	ID            uuid.UUID  `json:"id"`
+	Kind          string     `json:"kind"`
+	Path          string     `json:"path"`
+	Title         string     `json:"title"`
+	LoomUpdatedAt *time.Time `json:"loom_updated_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	Cut           bool       `json:"cut"`
+	Bytes         int64      `json:"bytes"`
+}
+
+type agentSessionDocumentsResponse struct {
+	Session   agentDocumentSessionResponse  `json:"session"`
+	Documents []agentStoredDocumentResponse `json:"documents"`
+}
+
+func toAgentSessionDocumentsResponse(a *service.AgentSessionDocuments) agentSessionDocumentsResponse {
+	utc := func(t *time.Time) *time.Time {
+		if t == nil {
+			return nil
+		}
+		u := t.UTC()
+		return &u
+	}
+	out := agentSessionDocumentsResponse{
+		Session: agentDocumentSessionResponse{
+			ID: a.Session.ID, Title: a.Session.Title, CreatedAt: a.Session.CreatedAt.UTC(), EndedAt: utc(a.Session.EndedAt),
+		},
+		Documents: make([]agentStoredDocumentResponse, 0, len(a.Documents)),
+	}
+	for _, d := range a.Documents {
+		out.Documents = append(out.Documents, agentStoredDocumentResponse{
+			ID: d.ID, Kind: d.Kind, Path: d.Path, Title: d.Title, LoomUpdatedAt: utc(d.LoomUpdatedAt),
+			UpdatedAt: d.UpdatedAt.UTC(), Cut: d.Cut, Bytes: d.Bytes,
+		})
+	}
+	return out
+}
+
 type startAgentSessionRequest struct {
 	SourceRepositoryID *string `json:"source_repository_id"`
 	Instructions       string  `json:"instructions"`
@@ -665,6 +714,49 @@ func (h *AgentSessionHandler) ArchivedChat(w http.ResponseWriter, r *http.Reques
 	w.WriteHeader(http.StatusOK)
 	if _, err := io.Copy(w, rc); err != nil {
 		log.Ctx(r.Context()).Warn().Err(err).Msg("streaming archived agent chat")
+	}
+}
+
+// ListDocuments handles GET …/agent-session/documents: the item's sessions
+// with the documents Weaver has stored.
+func (h *AgentSessionHandler) ListDocuments(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	sessions, err := h.svc.ListDocuments(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to list agent session documents")
+		return
+	}
+	out := make([]agentSessionDocumentsResponse, 0, len(sessions))
+	for i := range sessions {
+		out = append(out, toAgentSessionDocumentsResponse(&sessions[i]))
+	}
+	writeData(w, http.StatusOK, out)
+}
+
+// StoredDocument handles GET …/agent-session/documents/{documentId}: the
+// stored document as loom gave it, without the data envelope.
+func (h *AgentSessionHandler) StoredDocument(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	documentID, ok := parseUUIDParam(w, r, "documentId", "invalid document ID")
+	if !ok {
+		return
+	}
+	rc, err := h.svc.StoredDocument(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, documentID)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to read stored agent document")
+		return
+	}
+	defer rc.Close()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.Copy(w, rc); err != nil {
+		log.Ctx(r.Context()).Warn().Err(err).Msg("streaming stored agent document")
 	}
 }
 

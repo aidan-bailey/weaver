@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -285,4 +286,68 @@ func (s *AgentSessionService) SyncDocuments(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// AgentSessionDocuments is one of an item's sessions with the documents Weaver
+// keeps of it.
+type AgentSessionDocuments struct {
+	Session   model.LoomSession
+	Documents []model.LoomSessionDocument
+}
+
+// errAgentDocumentNotFound is a stored document the item's sessions don't own.
+func errAgentDocumentNotFound() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_document_not_found", "no such stored document", nil)
+}
+
+// ListDocuments returns the item's sessions that have stored documents,
+// newest session first, each with its documents (design before plan). It works
+// whether or not the integration is enabled: stored documents outlive the
+// setting.
+func (s *AgentSessionService) ListDocuments(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) ([]AgentSessionDocuments, error) {
+	_, item, err := s.itemFor(ctx, info, projectKey, itemNumber, agentReadRoles)
+	if err != nil {
+		return nil, err
+	}
+	out := []AgentSessionDocuments{}
+	if s.documents == nil {
+		return out, nil
+	}
+	docs, err := s.documents.ListForItem(ctx, item.ID)
+	if err != nil {
+		return nil, fmt.Errorf("listing stored session documents: %w", err)
+	}
+	for _, d := range docs {
+		if n := len(out); n > 0 && out[n-1].Session.ID == d.LoomSessionRowID {
+			out[n-1].Documents = append(out[n-1].Documents, d)
+			continue
+		}
+		row, err := s.sessions.GetForItem(ctx, d.LoomSessionRowID, item.ID)
+		if err != nil {
+			return nil, fmt.Errorf("resolving the session of a stored document: %w", err)
+		}
+		out = append(out, AgentSessionDocuments{Session: *row, Documents: []model.LoomSessionDocument{d}})
+	}
+	return out, nil
+}
+
+// StoredDocument opens Weaver's copy of one document of the item's sessions,
+// loom's JSON as it was stored. The caller closes the reader.
+func (s *AgentSessionService) StoredDocument(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, documentID uuid.UUID) (io.ReadCloser, error) {
+	_, item, err := s.itemFor(ctx, info, projectKey, itemNumber, agentReadRoles)
+	if err != nil {
+		return nil, err
+	}
+	if s.documents == nil {
+		return nil, errAgentDocumentNotFound()
+	}
+	doc, err := s.documents.GetForItem(ctx, documentID, item.ID)
+	if errors.Is(err, model.ErrNotFound) {
+		return nil, errAgentDocumentNotFound()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("resolving stored document: %w", err)
+	}
+	rc, _, err := s.openArchiveObject(ctx, doc.StorageKey)
+	return rc, err
 }

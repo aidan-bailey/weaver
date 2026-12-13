@@ -165,6 +165,7 @@
   "errors.transition_action_no_session": "This item has no active agent session to prompt.",
   "errors.transition_action_session_active": "This item already has an active agent session. Close it before starting a new one.",
   "errors.agent_archive_not_found": "That archived chat doesn't exist.",
+  "errors.agent_document_not_found": "That stored document doesn't exist.",
   "errors.agent_repo_not_linked": "Pick a repository linked to this item.",
   "errors.agent_multiple_repos": "An agent works in one repository, and this item is linked to {{count}}. Split it into one work item per repository.",
   "errors.agent_not_assignee": "Only the item's assignee can start an agent. Assign it to yourself first.",

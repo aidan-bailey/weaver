@@ -1137,6 +1137,8 @@ func main() {
 									r.Get("/archives", agentSessions.ListArchives)
 									r.Get("/archives/{sessionId}/chats/{chatId}", agentSessions.ArchivedChat)
 									r.Get("/archives/{sessionId}/zip", agentSessions.ArchiveZip)
+									r.Get("/documents", agentSessions.ListDocuments)
+									r.Get("/documents/{documentId}", agentSessions.StoredDocument)
 								})
 								r.Post("/watch", items.ToggleWatch)
 								r.Get("/"+handler.PathEvents, items.ListEvents)

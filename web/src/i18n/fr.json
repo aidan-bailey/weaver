@@ -620,6 +620,7 @@
   "errors.transition_action_no_session": "Cet élément n'a aucune session d'agent active à laquelle envoyer un prompt.",
   "errors.transition_action_session_active": "Cet élément a déjà une session d'agent active. Fermez-la avant d'en démarrer une nouvelle.",
   "errors.agent_archive_not_found": "Cette discussion archivée n'existe pas.",
+  "errors.agent_document_not_found": "Ce document enregistré n'existe pas.",
   "errors.agent_repo_not_linked": "Choisissez un dépôt lié à cet élément.",
   "errors.agent_multiple_repos": "Un agent travaille dans un seul dépôt, et cet élément est lié à {{count}}. Divisez-le en un élément de travail par dépôt.",
   "errors.agent_not_assignee": "Seule la personne assignée à l'élément peut démarrer un agent. Assignez-le-vous d'abord.",

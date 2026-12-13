@@ -620,6 +620,7 @@
   "errors.transition_action_no_session": "此事项没有可接收提示的活动代理会话。",
   "errors.transition_action_session_active": "此事项已有一个活动的代理会话，请先关闭它，再启动新会话。",
   "errors.agent_archive_not_found": "该归档聊天不存在。",
+  "errors.agent_document_not_found": "该已存储文档不存在。",
   "errors.agent_repo_not_linked": "请选择与此事项关联的仓库。",
   "errors.agent_multiple_repos": "代理只在一个仓库中工作，而此事项关联了 {{count}} 个仓库。请将其拆分为每个仓库一个工作事项。",
   "errors.agent_not_assignee": "只有该事项的负责人才能启动代理。请先将其分配给自己。",

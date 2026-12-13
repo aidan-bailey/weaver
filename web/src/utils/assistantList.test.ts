@@ -144,6 +144,28 @@ describe('listModel: groups and order', () => {
     ])
   })
 
+  it('puts a waiting chat in Waiting on you, after the agents\' waiting rows and a non-waiting agent\'s row', () => {
+    const at = '2026-12-13T10:00:00Z'
+    const agents = [agent('s1', ref(1), 'needs_you', 'needs_you'), agent('s2', ref(2), 'working')]
+    const tabs = [
+      general(),
+      chat('c3', ref(3), { attention: { verdict: 'needs_you', gist: 'g', at } }),
+      chat('c2', ref(2), { awaiting_approval: true }),
+      chat('c4', ref(4)),
+    ]
+    expect(shape(listModel(tabs, agents, st(), NONE, LISTED))).toEqual([
+      ['waiting', ['PROJ-1', 'PROJ-2', 'PROJ-3']],
+      ['chats', ['PROJ-4']],
+    ])
+  })
+
+  it('keeps a chat in Chats when the open transcript says its turn is in flight', () => {
+    const at = '2026-12-13T10:00:00Z'
+    const tabs = [general(), chat('c3', ref(3), { attention: { verdict: 'needs_you', gist: 'g', at } })]
+    const live = { id: 'c3', turnInFlight: true, awaitingApproval: false }
+    expect(shape(listModel(tabs, [], st(), NONE, { ...LISTED, live }))).toEqual([['chats', ['PROJ-3']]])
+  })
+
   it("moves an ended agent's item to Chats when it has a chat, and drops it when it has none", () => {
     const ended = { ended_at: '2026-12-09T10:00:00Z' }
     const agents = [agent('s1', ref(1), 'needs_you', 'needs_you', ended), agent('s2', ref(2), 'working', null, ended)]
@@ -214,7 +236,11 @@ describe('listModel: markers', () => {
     ]
     const m = listModel(tabs, [], st(), new Set(['a', 'b', 'c']), LISTED)
     expect(m.general?.marker).toBe('busy')
-    expect(m.groups[0].rows.map((r) => r.marker)).toEqual(['approval', 'busy', 'unread', null])
+    // The approval chat waits on the user, so it leads the Waiting group; the rest are Chats.
+    expect(m.groups.map((g) => [g.group, g.rows.map((r) => r.marker)])).toEqual([
+      ['waiting', ['approval']],
+      ['chats', ['busy', 'unread', null]],
+    ])
   })
 
   it('lets the open transcript override the list for its own chat only', () => {

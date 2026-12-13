@@ -78,15 +78,15 @@ async function setUpMove(request: APIRequestContext, skillName: string) {
 }
 
 /**
- * Moves the item to the `open` status on its page, through the status control. The page labels the built-in
- * statuses from its own translations ("Open"), while the run's badge shows the workflow's display name ("Triaged").
+ * Moves the item to the `open` status on its page, through the status control. The workflow names `open`
+ * "Triaged", and the page shows that name rather than the translation of `open` ("Open").
  */
 async function moveToOpen(page: Page, itemNumber: number): Promise<void> {
   await page.goto(`/d/projects/${proj().key}/items/${itemNumber}`);
   const sidebar = page.getByRole('complementary', { name: 'Properties' });
   const statusSelect = sidebar.locator('div', { has: page.locator('> label', { hasText: /^Status$/ }) }).first().locator('select');
   await expect(statusSelect).toHaveValue('backlog', { timeout: 15000 });
-  await statusSelect.selectOption({ label: 'Open' });
+  await statusSelect.selectOption({ label: 'Triaged' });
   await expect(statusSelect).toHaveValue('open', { timeout: 15000 });
 }
 
@@ -187,7 +187,7 @@ test.describe('AI assistant: transition action runs a skill', () => {
     await page.reload();
     await page.getByRole('button', { name: 'Activity', exact: true }).click();
     await expect(
-      page.getByText('action 1 (Run assistant skill) failed on Backlog → Open: The assistant run failed (turn_failed)'),
+      page.getByText('action 1 (Run assistant skill) failed on Backlog → Triaged: The assistant run failed (turn_failed)'),
     ).toBeVisible({ timeout: 15000 });
   });
 });

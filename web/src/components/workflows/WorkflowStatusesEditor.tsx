@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import type { WorkflowStatus } from '@/api/workflows'
-import { CATEGORY_COLORS } from '@/utils/workflowStatus'
+import { CATEGORY_COLORS, statusText } from '@/utils/workflowStatus'
 import {
   STATUS_CATEGORIES,
   addStatus,
@@ -92,7 +92,7 @@ export function WorkflowStatusesEditor({
               }`}
             >
               {isSelected && <span className="text-indigo-500">&#10003;</span>}
-              {t(`workitems.statuses.${status.name}`, { defaultValue: status.display_name })}
+              {statusText(t, status.name, status.display_name)}
               <span className="text-[10px] opacity-60">({status.category})</span>
             </button>
           )

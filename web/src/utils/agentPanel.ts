@@ -1,7 +1,7 @@
 import type { AgentSessionView } from '@/api/agentSessions'
 import type { Mockup, Session } from '@/api/loomTypes'
 import { mockupOf } from '@/utils/agentMockup'
-import { isLive } from '@/utils/agentSession'
+import { isClosing, isLive } from '@/utils/agentSession'
 
 /**
  * The state rules of the Agents workspace's side panel (its Mockup and Changes tabs). Pure and client-free:
@@ -39,13 +39,24 @@ export interface PanelFacts {
   mockup: Mockup | null
   added: number
   removed: number
+  /** A close was requested and the session has not ended: nothing more may land. */
+  closing: boolean
 }
 
-/** panelFacts reads the held view: loom's session while the session is live, its mockup, and its counts (0 when loom sent no `diff`). */
+/**
+ * panelFacts reads the held view: loom's session while the session is live, its mockup, its counts (0 when
+ * loom sent no `diff`), and whether it is closing.
+ */
 export function panelFacts(held: HeldView | null): PanelFacts {
-  if (!held) return { loom: null, mockup: null, added: 0, removed: 0 }
+  if (!held) return { loom: null, mockup: null, added: 0, removed: 0, closing: false }
   const loom = isLive(held.view.session) ? held.view.loom : null
-  return { loom, mockup: mockupOf(held.view), added: loom?.diff?.added ?? 0, removed: loom?.diff?.removed ?? 0 }
+  return {
+    loom,
+    mockup: mockupOf(held.view),
+    added: loom?.diff?.added ?? 0,
+    removed: loom?.diff?.removed ?? 0,
+    closing: isClosing(held.view.session),
+  }
 }
 
 /**

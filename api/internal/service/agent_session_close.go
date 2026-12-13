@@ -169,6 +169,9 @@ func (s *AgentSessionService) AdvanceCloses(ctx context.Context) error {
 		raw, st, err := s.loom.Session(ctx, *row.LoomSessionID)
 		switch {
 		case err == nil:
+			// Stored before advanceClose, which may end the row, after which
+			// its figures no longer change.
+			s.storeUsage(ctx, row, st.Usage)
 		case errors.Is(err, loom.ErrNotFound):
 			if gerr := s.closeGone(ctx, row); gerr != nil {
 				log.Ctx(ctx).Error().Err(gerr).Str("loom_session_row", row.ID.String()).Msg("ending a gone closing agent session")

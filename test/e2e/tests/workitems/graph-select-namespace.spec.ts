@@ -108,6 +108,15 @@ test.describe('Graph selection card — an item of another namespace', () => {
       expect(await layoutCount(page)).toBe(1);
       expect(await selectedNode(page)).toBe(blocker.display_id);
 
+      // Assign to me on the (unassigned) blocked item saves in the item's namespace.
+      await selectNode(page, blocked.display_id);
+      const assignPatch = page.waitForRequest((r) => r.method() === 'PATCH' && pathOf(r) === `${own}/items/${blocked.item_number}`);
+      await card.getByRole('button', { name: 'Assign to me', exact: true }).click();
+      await assignPatch;
+      await expect
+        .poll(async () => (await api.getWorkItem(request, testUser.token, key, blocked.item_number, slug)).assignee_id)
+        .toBe(testUser.id);
+
       // Nothing about the project went to the default namespace.
       expect(projectPaths.length).toBeGreaterThan(0);
       expect(projectPaths.filter((p) => !p.split(' ')[1].startsWith(`${own}/`))).toEqual([]);

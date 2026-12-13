@@ -33,7 +33,6 @@ import {
 } from '@/utils/agentSession'
 import { agentDiffQueryKey } from '@/utils/agentChanges'
 import { agentMockupQueryKey } from '@/utils/agentMockup'
-import { namespacedKey } from '@/utils/namespacedKey'
 import { needsYouBadge } from '@/utils/needsYou'
 import { mergeTurns, turnsQuery, type HeldTurns, type TurnsLoad } from '@/utils/loomTurns'
 
@@ -152,20 +151,14 @@ export function useAgentLaunchOptions(projectKey: string, itemNumber: number, re
 }
 
 export function useStartAgentSession(projectKey: string, itemNumber: number, namespace?: string) {
-  const qc = useQueryClient()
   const invalidate = useInvalidateAgentSession(projectKey, itemNumber, namespace)
   return useMutation({
     mutationFn: (input: StartAgentInput) => startAgentSession(projectKey, itemNumber, input, namespace),
-    // A start moves the item to in progress, so its views refresh too.
-    onSettled: () =>
-      Promise.all([
-        invalidate(),
-        qc.invalidateQueries({ queryKey: namespacedKey(['projects', projectKey, 'items'], namespace) }),
-      ]),
+    onSettled: invalidate,
   })
 }
 
-/** Invalidates what a close request changes: the session view, the project's rows, the Feed and the Agents dock. */
+/** Invalidates what a start or a close request changes: the session view, the project's rows, the Feed and the Agents dock. */
 function useInvalidateAgentSession(projectKey: string, itemNumber: number, namespace?: string) {
   const qc = useQueryClient()
   return () =>

@@ -32,10 +32,10 @@ export interface GraphItemMove {
 }
 
 /** The longest a saved move stays pending while the graph refetches. */
-const REFETCH_HOLD_MS = 10_000
+export const REFETCH_HOLD_MS = 10_000
 
 /** Resolves when `promise` settles or after `ms`, whichever comes first. */
-function atMost(promise: Promise<void>, ms: number): Promise<void> {
+export function atMost(promise: Promise<void>, ms: number): Promise<void> {
   return Promise.race([promise, new Promise<void>((resolve) => setTimeout(resolve, ms))])
 }
 

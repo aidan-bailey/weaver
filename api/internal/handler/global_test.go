@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/service"
 )
@@ -92,6 +93,7 @@ func newGlobalTestEnv(t *testing.T) *globalTestEnv {
 	r.Get("/api/v1/milestones", h.Milestones)
 	r.Get("/api/v1/repositories", h.Repositories)
 	r.Get("/api/v1/agent-sessions", h.AgentSessions)
+	r.Get("/api/v1/agent-sessions/accounts", h.AgentAccounts)
 
 	return &globalTestEnv{
 		router:       r,
@@ -861,6 +863,36 @@ func (e *globalTestEnv) addActiveSession(p model.ScopedProject, number int) *mod
 	return &e.sessions.acrossRows[len(e.sessions.acrossRows)-1]
 }
 
+func TestGlobalAgentSessions_Usage(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	a := e.addActiveSession(e.adevt, 23)
+	a.Usage = &model.LoomSessionUsage{Account: "default", USD: 4.5}
+	e.addActiveSession(e.tf, 7)
+
+	w := e.getAgentSessions(t, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	body := decodeGlobalItems(t, w)
+	if len(body.Data) != 2 {
+		t.Fatalf("data = %d rows, want 2", len(body.Data))
+	}
+	for _, row := range body.Data {
+		usage, ok := row["usage"]
+		if !ok {
+			t.Fatalf("row %v has no usage key", row)
+		}
+		if row["id"] == a.ID.String() {
+			u, _ := usage.(map[string]any)
+			if u["usd"] != 4.5 || u["account"] != "default" {
+				t.Errorf("usage = %v, want usd 4.5 on account default", usage)
+			}
+		} else if usage != nil {
+			t.Errorf("usage = %v, want null for a session with no figures", usage)
+		}
+	}
+}
+
 func TestGlobalAgentSessions_LabelsAndDisplayID(t *testing.T) {
 	e := newGlobalTestEnv(t)
 	repo := "acme/weaver"
@@ -1131,5 +1163,119 @@ func TestGlobalItems_InvalidInclude400(t *testing.T) {
 	}
 	if got := decodeGlobalItems(t, w).Error.Message; got != "invalid include parameter: use relations" {
 		t.Errorf("message = %q", got)
+	}
+}
+
+// --- Agent account usage ---
+
+// ghWorkspaces answers every lookup with ws and records the project IDs asked.
+type ghWorkspaces struct {
+	ws  string
+	ids []uuid.UUID
+}
+
+func (f *ghWorkspaces) LoomWorkspaceForProjects(_ context.Context, ids []uuid.UUID) (string, error) {
+	f.ids = ids
+	return f.ws, nil
+}
+
+// withAccountUsage rebuilds the env's agent service over a loom reporting one
+// account's usage, and a workspace lookup returning "weaver".
+func (e *globalTestEnv) withAccountUsage() *ghWorkspaces {
+	ws := &ghWorkspaces{ws: "weaver"}
+	e.handler.agents = service.NewAgentSessionService(service.AgentSessionDeps{
+		Sessions: e.sessions,
+		Loom: &ashLoom{launch: loom.LaunchDefaults{
+			Usage:            []loom.AccountUsage{{Account: "default", Plan: "max", FiveHour: &loom.UsageWindow{Pct: 42}}},
+			UsageStaleAfterS: 240,
+		}},
+		Workspaces: ws,
+	})
+	return ws
+}
+
+func (e *globalTestEnv) getAgentAccounts(t *testing.T, query string) *httptest.ResponseRecorder {
+	t.Helper()
+	return e.getPath(t, "/api/v1/agent-sessions/accounts", query, true)
+}
+
+func TestGlobalAgentAccounts_ReturnsUsage(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	ws := e.withAccountUsage()
+
+	w := e.getAgentAccounts(t, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Data struct {
+			Accounts []struct {
+				Account  string `json:"account"`
+				Plan     string `json:"plan"`
+				FiveHour struct {
+					Pct float64 `json:"pct"`
+				} `json:"five_hour"`
+			} `json:"accounts"`
+			UsageStaleAfterS int `json:"usage_stale_after_s"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decoding %q: %v", w.Body.String(), err)
+	}
+	if len(body.Data.Accounts) != 1 || body.Data.Accounts[0].Account != "default" || body.Data.Accounts[0].FiveHour.Pct != 42 {
+		t.Errorf("accounts = %+v, want the default account at 42%%", body.Data.Accounts)
+	}
+	if body.Data.UsageStaleAfterS != 240 {
+		t.Errorf("usage_stale_after_s = %d, want 240", body.Data.UsageStaleAfterS)
+	}
+	if len(ws.ids) != 2 {
+		t.Errorf("workspace lookup ids = %v, want both projects", ws.ids)
+	}
+}
+
+func TestGlobalAgentAccounts_ProjectNarrows(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	ws := e.withAccountUsage()
+
+	w := e.getAgentAccounts(t, "?project=TF")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	if len(ws.ids) != 1 || ws.ids[0] != e.tf.ProjectID {
+		t.Errorf("workspace lookup ids = %v, want only TF (%s)", ws.ids, e.tf.ProjectID)
+	}
+}
+
+func TestGlobalAgentAccounts_NoWriteRole403(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	ws := e.withAccountUsage()
+	for i := range e.scope.scopeRows {
+		e.scope.scopeRows[i].Role = model.ProjectRoleViewer
+	}
+
+	w := e.getAgentAccounts(t, "")
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403, body %s", w.Code, w.Body.String())
+	}
+	if ws.ids != nil {
+		t.Errorf("workspace lookup ran for ids %v, want no lookup", ws.ids)
+	}
+}
+
+func TestGlobalAgentAccounts_NoLoomWorkspace403(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.withAccountUsage().ws = ""
+
+	if w := e.getAgentAccounts(t, ""); w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403, body %s", w.Code, w.Body.String())
+	}
+}
+
+func TestGlobalAgentAccounts_Unauthenticated401(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.withAccountUsage()
+
+	if w := e.getPath(t, "/api/v1/agent-sessions/accounts", "", false); w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401, body %s", w.Code, w.Body.String())
 	}
 }

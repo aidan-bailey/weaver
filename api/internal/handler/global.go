@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/service"
 )
@@ -435,4 +436,36 @@ func (h *GlobalHandler) AgentSessions(w http.ResponseWriter, r *http.Request) {
 			"has_more": hasMore,
 		},
 	})
+}
+
+// agentAccountsResponse is loom's plan usage for every account.
+type agentAccountsResponse struct {
+	Accounts         []loom.AccountUsage `json:"accounts"`
+	UsageStaleAfterS int                 `json:"usage_stale_after_s"`
+}
+
+// AgentAccounts handles GET /api/v1/agent-sessions/accounts: every loom
+// account's plan usage, for the Agents pages' account bar. Only a caller with a
+// write role in a scoped project that has a repository with a loom workspace
+// may read it (403 otherwise); the list is empty when the loom integration is
+// off.
+func (h *GlobalHandler) AgentAccounts(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+
+	scope, err := h.projects.ResolveScope(r.Context(), info, parseScopeQuery(r.URL.Query()))
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to resolve project scope")
+		return
+	}
+
+	usage, err := h.agents.AccountUsage(r.Context(), info, scope)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to read loom account usage")
+		return
+	}
+	writeData(w, http.StatusOK, agentAccountsResponse{Accounts: usage.Accounts, UsageStaleAfterS: usage.UsageStaleAfterS})
 }

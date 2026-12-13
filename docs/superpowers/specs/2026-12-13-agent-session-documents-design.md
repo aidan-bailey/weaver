@@ -115,7 +115,7 @@ running loom (see Testing, by hand).
 - **The item page** (`web/src/pages/WorkItemDetailPage.tsx`) has tabs Comments, Activity,
   Relations, Repositories, Attachments, Time and Watchers, and no agent area; a closed session's
   chats show only in the dock's agent view (`AgentArchives`).
-- `web/CLAUDE.md`'s rules apply: every string in all ten locale files, no native `title`
+- `web/CLAUDE.md`'s rules apply: every string in every locale file (nine), no native `title`
   tooltips, every request and query key through `paneNamespace`, pure modules only under Vitest.
   Check each `CLAUDE.md`'s headroom (`cd tools && go run ./claudemd -root .. -v`) before adding a
   rule; context goes in `docs/claude/`.
@@ -179,8 +179,8 @@ table test over the same cases (see Testing).
   gains the method.
 - `AgentSessionService.Document(ctx, info, projectKey, itemNumber, plan, doc)`: the active row
   through `s.active(…, agentReadRoles)` (a viewer may read, as with `Turns`), then the client
-  call. `doc` other than `spec` or `plan`, or an empty `plan`, is a validation error (400) before
-  loom is called.
+  call. `doc` other than `spec` or `plan`, or an empty `plan`, is the keyed validation error
+  `agent_document_invalid` (400), and loom is not called.
 - **It never calls `relayError`.** `loom.ErrNotFound` is the keyed error
   `agent_document_unavailable` (`model.ErrNotFound`) and the row is left alone;
   `loom.ErrInvalidBody` is `agent_document_unreadable`; every other error goes through
@@ -202,7 +202,7 @@ table test over the same cases (see Testing).
 | `path` | the document's path from the worktree's top level |
 | `title` | the flow's title, may be empty |
 | `flow_plan` | the `plan` value the document was read with |
-| `loom_updated_at` | the flow's `updated` when the copy was taken |
+| `loom_updated_at` | the flow's `updated` when the copy was taken; compared to the microsecond, which is what the column keeps |
 | `cut` | loom's `cut` |
 | `bytes` | the stored body's size |
 | `storage_key` | the object's key |
@@ -221,7 +221,9 @@ documents (Terms), and for each one whose stored row is missing or has a differe
 refusal, an unreachable loom, an invalid body, a storage or database error) is logged at debug or
 warn with the row id, kind and path, never the text, and the routine goes on to the next; nothing
 is recorded in the database. It never deletes a row: a document loom no longer reports keeps its
-last copy. It returns nothing the caller must act on.
+last copy. It reports only whether loom could be reached: on an unreachable or unauthorized loom
+it stops at once and says so, so the worker's run stops too instead of timing out once per
+document. The close ignores the report.
 
 **A read that can't succeed is not repeated every run.** A failure that will repeat for the same
 state of the document (loom's 409 refusal, a body that isn't valid JSON, which is what one past
@@ -232,7 +234,8 @@ next run tries again.
 
 **Without archive storage** (`s.storage` or the documents repository nil, the case
 `AdvanceCloses` refuses), `SyncDocuments` and the close's copy do nothing. The list route answers
-from the table as it is, and a body that can't be opened is `agent_document_not_found`.
+from the table as it is (`[]` without the repository), and a body that can't be opened is a
+server error.
 
 **The worker task** `loom.documents` (30 s, registered beside `loom.close` in
 `api/cmd/worker/main.go`, its own task for `loom.close`'s reason):
@@ -265,7 +268,9 @@ the route) leaves the worker's last copy as the kept one.
   item with none answers `[]`.
 - `GET …/agent-session/documents/{documentId}` (`AgentSessionHandler.StoredDocument`): the stored
   body, streamed from storage as `ArchivedChat` streams a chat. A document that isn't one of this
-  item's sessions' is `agent_document_not_found` (404), as is a row whose object is missing.
+  item's sessions' is `agent_document_not_found` (404). A row whose object is missing from
+  storage is a server error, as it is for an archived chat: the storage layer doesn't tell a
+  missing object from a failed read.
 - Both need `agentReadRoles` on the item and work whether or not the loom integration is enabled,
   as the archives do: stored documents outlive the setting.
 
@@ -334,6 +339,9 @@ docs/…/2026-12-13-agent-session-documents-design.md · 2m
 - The strip's reload button, on a document tab, refetches that document's query; its label is
   the document's ("Reload document").
 - Widen and hide work as for the other tabs; nothing in `panelForm` or `keepWidened` changes.
+- Below `xl`, where the panel sits behind the header's buttons (`AgentItemHeader`'s
+  `panelButtons`), a Design button and a Plan button join Mockup and Changes, each shown while
+  its document exists and opening the panel on that tab.
 
 ### The web: the item page
 
@@ -359,8 +367,12 @@ the generic line.
 
 ### Strings
 
-New keys in all ten locale files, under `agentDocuments.*`: the two tab names, the Documents tab,
-the reload label, the cut notice, the live note, the pickers' labels and the error lines.
+New keys in every locale file (nine): under `agentDocuments.*`, the two tab names, the reload
+label, the cut notice, the live note, the pickers' labels and the load-failed line;
+`tabs.documents` for the item page's tab; and `errors.<key>` for each new API error key
+(`agent_document_unavailable`, `agent_document_unreadable`, `agent_document_invalid`,
+`agent_document_not_found`). A word that is the same in English and another language ("Design",
+"Plan", "Documents") joins `SAME_VALUE_ALLOWED` in `web/src/i18n/i18n.test.ts` with its reason.
 
 ### Docs
 
@@ -413,6 +425,8 @@ the reload label, the cut notice, the live note, the pickers' labels and the err
 
 - **Tabs named Design and Plan**, between Mockup and Changes, each present only while loom
   reports that document.
+- **Below `xl`, Design and Plan get header buttons** beside Mockup and Changes, so a document is
+  one click away in a narrow window too.
 - **A document never takes the tab or opens the panel.** You pick the tab when the agent asks for
   a review.
 - **The stored copy follows the agent's turns, not its keystrokes**: loom refreshes `flows` when

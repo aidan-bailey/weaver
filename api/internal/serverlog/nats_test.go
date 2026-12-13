@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,6 +95,12 @@ func (s *recordingSink) Write(_ context.Context, entries []model.ServerLogEntry)
 	}
 	s.written = append(s.written, entries...)
 	return nil
+}
+
+func (s *recordingSink) callCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
 }
 
 func (s *recordingSink) ids() []uuid.UUID {
@@ -380,8 +387,8 @@ func TestConsumer_RedeliveryWritesOnce(t *testing.T) {
 		}
 		delete(want, id)
 	}
-	if got.calls <= 4 {
-		t.Errorf("sink saw %d Writes, want more than the 4 refused", got.calls)
+	if n := got.callCount(); n <= 4 {
+		t.Errorf("sink saw %d Writes, want more than the 4 refused", n)
 	}
 }
 
@@ -426,6 +433,132 @@ func TestConsumer_PoisonEntryDoesNotBlockBatch(t *testing.T) {
 			t.Errorf("sink holds %s, which is not one of the 4 good entries (or twice)", id)
 		}
 		delete(want, id)
+	}
+}
+
+// outageOptions make a consumer retry fast: MaxDeliver 2 is what the old
+// delivery-count rule would have dropped an entry at after two refusals.
+func outageOptions(drops *dropLog) ConsumerOptions {
+	return ConsumerOptions{
+		MaxWait:    100 * time.Millisecond,
+		MaxDeliver: 2,
+		RetryDelay: 20 * time.Millisecond,
+		outageWait: 20 * time.Millisecond,
+		OnDrop:     drops.onDrop,
+	}
+}
+
+// downSink refuses every Write while down is set.
+func downSink(down *atomic.Bool) *recordingSink {
+	return &recordingSink{refuse: func(int, []model.ServerLogEntry) bool { return down.Load() }}
+}
+
+func TestConsumer_OutageDropsNothing(t *testing.T) {
+	_, url := startTestNATS(t)
+	js := newTestJS(t, url)
+	entries := natsEntries(3)
+	if err := NewNATSSink(js, testLimits, zerolog.Nop()).Write(context.Background(), entries); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	var down atomic.Bool
+	down.Store(true)
+	got := downSink(&down)
+	drops := &dropLog{}
+	startConsumer(t, js, got, outageOptions(drops))
+
+	// Each pass makes 4 Writes (the batch, then each entry): 5 passes are
+	// well over MaxDeliver deliveries of every entry.
+	eventually(t, "the consumer to meet the outage in many passes", func() bool { return got.callCount() >= 20 })
+	down.Store(false)
+
+	eventually(t, "every entry to be written once the sink recovers", func() bool { return len(got.ids()) >= 3 })
+	eventually(t, "the stream to drain", pendingIs(NewQueue(js), 0))
+	if d := drops.snapshot(); len(d) != 0 {
+		t.Errorf("drops = %v, want none: an outage is not poison", d)
+	}
+	want := idSet(entries)
+	ids := got.ids()
+	if len(ids) != 3 {
+		t.Fatalf("sink holds %d entries, want 3", len(ids))
+	}
+	for _, id := range ids {
+		if !want[id] {
+			t.Errorf("unexpected or repeated ID %s", id)
+		}
+		delete(want, id)
+	}
+}
+
+func TestConsumer_OutageBatchOfOneIsNotPoison(t *testing.T) {
+	_, url := startTestNATS(t)
+	js := newTestJS(t, url)
+	entries := natsEntries(1)
+	if err := NewNATSSink(js, testLimits, zerolog.Nop()).Write(context.Background(), entries); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	var down atomic.Bool
+	down.Store(true)
+	got := downSink(&down)
+	drops := &dropLog{}
+	startConsumer(t, js, got, outageOptions(drops))
+
+	eventually(t, "the consumer to meet the outage in several passes", func() bool { return got.callCount() >= 5 })
+	down.Store(false)
+
+	eventually(t, "the entry to be written", func() bool { return len(got.ids()) == 1 })
+	eventually(t, "the stream to drain", pendingIs(NewQueue(js), 0))
+	if got.ids()[0] != entries[0].ID {
+		t.Errorf("sink got %s, want %s", got.ids()[0], entries[0].ID)
+	}
+	if d := drops.snapshot(); len(d) != 0 {
+		t.Errorf("drops = %v, want none", d)
+	}
+}
+
+func TestConsumer_SuspectWrittenLaterLeavesTheSuspects(t *testing.T) {
+	_, url := startTestNATS(t)
+	js := newTestJS(t, url)
+	entries := natsEntries(3)
+	if err := NewNATSSink(js, testLimits, zerolog.Nop()).Write(context.Background(), entries); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	// The middle entry is refused until released: it fails alone in a pass
+	// where the others are written, so it becomes a suspect with one failure.
+	var release atomic.Bool
+	got := &recordingSink{refuse: func(_ int, batch []model.ServerLogEntry) bool {
+		for _, e := range batch {
+			if e.ID == entries[1].ID && !release.Load() {
+				return true
+			}
+		}
+		return false
+	}}
+	drops := &dropLog{}
+	o := outageOptions(drops)
+	o.MaxDeliver = 3
+	c := NewConsumer(js, got, testLimits, o)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); c.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	eventually(t, "the refused entry to become a suspect", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.suspects[entries[1].ID] >= 1
+	})
+	release.Store(true)
+	eventually(t, "the suspect to be written", func() bool { return len(got.ids()) == 3 })
+	eventually(t, "the suspect to leave the map", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return len(c.suspects) == 0
+	})
+	if d := drops.snapshot(); len(d) != 0 {
+		t.Errorf("drops = %v, want none", d)
 	}
 }
 

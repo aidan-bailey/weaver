@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog"
 
@@ -32,6 +33,8 @@ const (
 	maxRetryDelay          = 30 * time.Second
 	// fetchRetryWait is how long Run waits after a failed subscribe or fetch.
 	fetchRetryWait = 2 * time.Second
+	// maxSuspects caps the consumer's memory of entries that failed as poison.
+	maxSuspects = 10000
 	// setupTimeout bounds creating the stream and the consumer.
 	setupTimeout = 10 * time.Second
 )
@@ -175,23 +178,44 @@ func (s *NATSSink) failed(err error) error {
 
 // ConsumerOptions tune a Consumer; the zero value of each field is its default.
 type ConsumerOptions struct {
-	BatchSize  int           // default 500
-	MaxWait    time.Duration // default 1s: how long a fetch waits for messages
-	MaxDeliver int           // default 5: deliveries before an entry that will not write is dropped
+	BatchSize int           // default 500
+	MaxWait   time.Duration // default 1s: how long a fetch waits for messages
+	// MaxDeliver is how many poison failures an entry may have before it is
+	// terminated and counted as dropped; default 5. A failure is poison only
+	// when the entry failed alone in a pass that wrote others, or it was
+	// already a suspect. A pass in which nothing could be written is an
+	// outage: it drops nothing, whatever the number of deliveries.
+	MaxDeliver int
 	// RetryDelay is how long a refused entry waits before it is delivered
 	// again, doubling with each delivery up to 30 s. Default 1s.
 	RetryDelay time.Duration
 	OnDrop     func(reason string, n int)
 	Logger     zerolog.Logger
+
+	outageWait time.Duration // tests only: how long a pass that wrote nothing waits; default fetchRetryWait
 }
 
 // Consumer reads the log stream and writes what it reads to a LogSink. It is
 // the only writer to Postgres when NATS is configured.
+//
+// The stream exists so entries wait out an outage of the sink, so a refusal
+// is not a reason to drop anything. A pass in which the sink refused the batch
+// and then every entry on its own is an outage: the consumer negatively
+// acknowledges every message with a delay, counts nothing as dropped and waits
+// before it fetches again. An entry is dropped only on evidence that it is the
+// problem: it failed alone in a pass where another entry was written, or it
+// is a suspect (it failed that way before) and fails again. The consumer keeps
+// its suspects in memory, so a restart forgives them. The server never stops
+// delivering a message (the consumer has no delivery cap); the stream's age
+// limit removes what nobody could write.
 type Consumer struct {
 	js     nats.JetStreamContext
 	sink   LogSink
 	limits StreamLimits
 	o      ConsumerOptions
+
+	mu       sync.Mutex        // guards suspects
+	suspects map[uuid.UUID]int // entry ID -> poison failures, capped at maxSuspects
 }
 
 func NewConsumer(js nats.JetStreamContext, sink LogSink, l StreamLimits, o ConsumerOptions) *Consumer {
@@ -207,7 +231,7 @@ func NewConsumer(js nats.JetStreamContext, sink LogSink, l StreamLimits, o Consu
 	if o.RetryDelay <= 0 {
 		o.RetryDelay = defaultRetryDelay
 	}
-	return &Consumer{js: js, sink: sink, limits: l, o: o}
+	return &Consumer{js: js, sink: sink, limits: l, o: o, suspects: map[uuid.UUID]int{}}
 }
 
 // Run fetches batches and writes them until ctx ends. It is not a workers.Task.
@@ -251,7 +275,13 @@ func (c *Consumer) Run(ctx context.Context) {
 			c.retryLater(ctx, err)
 			continue
 		}
-		c.process(ctx, msgs)
+		if c.process(ctx, msgs) {
+			wait := c.o.outageWait
+			if wait <= 0 {
+				wait = fetchRetryWait
+			}
+			sleepCtx(ctx, wait)
+		}
 	}
 }
 
@@ -263,9 +293,6 @@ func (c *Consumer) subscribe(ctx context.Context) (*nats.Subscription, context.C
 	if err := ensureStream(setupCtx, c.js, c.limits); err != nil {
 		return nil, nil, err
 	}
-	// The server delivers one more time than the consumer acts on, so a
-	// message whose last delivery was cut short by a crash is delivered once
-	// more and dropped by process rather than left in the stream for good.
 	maxAckPending := 2 * c.o.BatchSize
 	if maxAckPending < 1000 {
 		maxAckPending = 1000
@@ -274,7 +301,7 @@ func (c *Consumer) subscribe(ctx context.Context) (*nats.Subscription, context.C
 		Durable:       ConsumerName,
 		FilterSubject: Subject,
 		AckPolicy:     nats.AckExplicitPolicy,
-		MaxDeliver:    c.o.MaxDeliver + 1,
+		MaxDeliver:    -1, // an outage may redeliver a good entry many times
 		MaxAckPending: maxAckPending,
 	}, nats.Context(setupCtx)); err != nil {
 		return nil, nil, fmt.Errorf("creating consumer %s: %w", ConsumerName, err)
@@ -305,7 +332,12 @@ func isFetchTimeout(err error) bool {
 // retryLater logs err and waits fetchRetryWait or until ctx ends.
 func (c *Consumer) retryLater(ctx context.Context, err error) {
 	c.o.Logger.Warn().Err(err).Dur("wait", fetchRetryWait).Msg("server log consumer failed, retrying")
-	t := time.NewTimer(fetchRetryWait)
+	sleepCtx(ctx, fetchRetryWait)
+}
+
+// sleepCtx waits d or until ctx ends.
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-t.C:
@@ -337,18 +369,16 @@ func (c *Consumer) terminate(m *nats.Msg, why string, err error) {
 	c.drop(DropWriteFailed, 1)
 }
 
-// process writes one fetched batch. A batch the sink refuses is retried entry
-// by entry, so one entry that will not write does not hold up the rest.
-// Messages are acknowledged after the write returns; a write that happens
-// twice is harmless because the store ignores an ID it already holds.
-func (c *Consumer) process(ctx context.Context, msgs []*nats.Msg) {
+// process writes one fetched batch and reports whether the pass was an outage
+// (nothing could be written), so the caller waits before it fetches again. A
+// batch the sink refuses is retried entry by entry, so one entry that will not
+// write does not hold up the rest. Messages are acknowledged after the write
+// returns; a write that happens twice is harmless because the store ignores an
+// ID it already holds.
+func (c *Consumer) process(ctx context.Context, msgs []*nats.Msg) (outage bool) {
 	entries := make([]model.ServerLogEntry, 0, len(msgs))
 	live := make([]*nats.Msg, 0, len(msgs))
 	for _, m := range msgs {
-		if delivered(m) > c.o.MaxDeliver {
-			c.terminate(m, "server log entry delivered too often, dropping it", errors.New("delivery limit reached"))
-			continue
-		}
 		var e model.ServerLogEntry
 		if err := json.Unmarshal(m.Data, &e); err != nil {
 			c.terminate(m, "server log message does not decode, dropping it", err)
@@ -358,65 +388,104 @@ func (c *Consumer) process(ctx context.Context, msgs []*nats.Msg) {
 		live = append(live, m)
 	}
 	if len(live) == 0 {
-		return
+		return false
 	}
 
 	err := c.sink.Write(ctx, entries)
 	if err == nil {
-		c.ackAll(live)
-		return
+		for i, m := range live {
+			c.written(m, entries[i].ID)
+		}
+		return false
 	}
 	if ctx.Err() != nil {
-		return // shutting down: the messages come back after their ack wait
+		return false // shutting down: the messages come back after their ack wait
 	}
+
+	var failed []int
+	written := 0
 	if len(live) == 1 {
-		c.refused(live[0], err)
-		return
-	}
-	c.o.Logger.Warn().Err(err).Int("entries", len(live)).Msg("server log batch refused, writing its entries one by one")
-	for i, m := range live {
-		one := entries[i : i+1]
-		if err := c.sink.Write(ctx, one); err != nil {
-			if ctx.Err() != nil {
-				return
+		failed = append(failed, 0)
+	} else {
+		c.o.Logger.Warn().Err(err).Int("entries", len(live)).Msg("server log batch refused, writing its entries one by one")
+		for i, m := range live {
+			if err := c.sink.Write(ctx, entries[i:i+1]); err != nil {
+				if ctx.Err() != nil {
+					return false
+				}
+				failed = append(failed, i)
+				continue
 			}
-			c.refused(m, err)
+			c.written(m, entries[i].ID)
+			written++
+		}
+	}
+
+	for _, i := range failed {
+		id := entries[i].ID
+		if written > 0 || c.isSuspect(id) {
+			c.poisonFailure(live[i], id, err)
 			continue
 		}
-		c.ack(m)
+		c.nak(live[i])
+		outage = true
 	}
+	if outage {
+		c.o.Logger.Warn().Err(err).Int("entries", len(failed)).Msg("server log sink refused every entry, waiting for it to recover")
+	}
+	return outage
 }
 
-func (c *Consumer) ackAll(msgs []*nats.Msg) {
-	for _, m := range msgs {
-		c.ack(m)
-	}
-}
-
-func (c *Consumer) ack(m *nats.Msg) {
+// written acknowledges m, whose entry the sink holds now, and clears any
+// suspicion against it.
+func (c *Consumer) written(m *nats.Msg, id uuid.UUID) {
 	if err := m.Ack(); err != nil {
 		// The message is delivered again and written again, which is harmless.
 		c.o.Logger.Warn().Err(err).Msg("acknowledging a server log message")
 	}
+	c.mu.Lock()
+	delete(c.suspects, id)
+	c.mu.Unlock()
 }
 
-// refused handles an entry the sink would not write: delivered again after a
-// delay, or dropped once it has had its MaxDeliver deliveries.
-func (c *Consumer) refused(m *nats.Msg, err error) {
-	n := delivered(m)
+func (c *Consumer) isSuspect(id uuid.UUID) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.suspects[id] > 0
+}
+
+// poisonFailure records that the sink refused the entry on evidence that the
+// entry is the cause, and terminates it once that has happened MaxDeliver times.
+func (c *Consumer) poisonFailure(m *nats.Msg, id uuid.UUID, err error) {
+	c.mu.Lock()
+	if _, known := c.suspects[id]; !known && len(c.suspects) >= maxSuspects {
+		c.suspects = make(map[uuid.UUID]int) // a flood of poison: forget rather than grow
+	}
+	c.suspects[id]++
+	n := c.suspects[id]
+	if n >= c.o.MaxDeliver {
+		delete(c.suspects, id)
+	}
+	c.mu.Unlock()
 	if n >= c.o.MaxDeliver {
 		c.terminate(m, "server log entry cannot be written, dropping it", err)
 		return
 	}
+	c.nak(m)
+}
+
+// nak has the server deliver m again after RetryDelay, doubled once for each
+// delivery so far and capped.
+func (c *Consumer) nak(m *nats.Msg) {
 	delay := c.o.RetryDelay
-	for i := 1; i < n && delay < maxRetryDelay; i++ {
+	for i := 1; i < delivered(m) && delay < maxRetryDelay; i++ {
 		delay *= 2
 	}
 	if delay > maxRetryDelay {
 		delay = maxRetryDelay
 	}
-	if nakErr := m.NakWithDelay(delay); nakErr != nil {
-		c.o.Logger.Warn().Err(nakErr).Msg("negatively acknowledging a server log message")
+	if err := m.NakWithDelay(delay); err != nil {
+		c.o.Logger.Warn().Err(err).Msg("negatively acknowledging a server log message")
 	}
 }
 

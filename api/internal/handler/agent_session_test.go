@@ -2056,9 +2056,9 @@ func TestAgentSessionHandler_Land(t *testing.T) {
 		t.Fatalf("heads sent to loom: %q", got)
 	}
 
-	// No head: an empty body, an empty object and an empty head all land
+	// No head: an empty body, an empty object, an empty and a null head all land
 	// whatever the branch holds.
-	for _, body := range []string{"", "{}", `{"head":""}`} {
+	for _, body := range []string{"", "{}", `{"head":""}`, `{"head":null}`} {
 		before := len(e.loom.landHeads)
 		w = e.serve(http.MethodPost, ashBase+"/land", body, member)
 		if w.Code != http.StatusOK {
@@ -2102,6 +2102,10 @@ func TestAgentSessionHandler_Land_BadBody(t *testing.T) {
 		`[]`,
 		`"x"`,
 		`{"head":`,
+		`{"hed":"` + ashHead + `"}`,
+		`{"head":"` + ashHead + `","x":1}`,
+		`{"head":"` + ashHead + `"}{}`,
+		`{"head":"` + ashHead + `"} x`,
 	}
 	for _, body := range bodies {
 		t.Run(body, func(t *testing.T) {

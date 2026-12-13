@@ -652,11 +652,13 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   that isn't valid JSON (cut at the client's 8 MiB cap) becomes `agent_diff_unreadable`.
 - `…/agent-session/land` (`AgentSessionHandler.Land`) relays loom's `POST /sessions/{id}/land` and answers
   `{base, head, already, notices}` unchanged. The body is optional: `{"head"}` (a full lowercase hex commit
-  hash) names the commit the reviewer saw, and the web sends it only when the diff on screen carried one, so loom
+  hash) names the commit the reviewer saw, and the web sends it only when the diff on screen carried one (loom's
+  diff reports a head from ADEVT-913 on; before that the land is unguarded and the dialog says so), so loom
   refuses the land if the branch has moved since. The call has its own 45 s `loom.LandTimeout`. A loom 404
-  becomes `agent_land_unavailable` and never ends the row; an answer that never arrived (the connection dropped
-  or timed out after the request left, or the body wasn't JSON) becomes `agent_land_unconfirmed`, and a repeat
-  is safe because a landed branch answers `already`. Nothing is stored.
+  becomes `agent_land_unavailable` and never ends the row; an answer that never arrived or can't be trusted
+  (the connection dropped or timed out after the request left, any loom 5xx, above all the 503 loom answers once
+  a land has run 30 s while it carries on, or a body that wasn't JSON) becomes `agent_land_unconfirmed`, and a
+  repeat is safe because a landed branch answers `already`. Nothing is stored.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
   verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
   revokes the ended session's key. Every relay but the mockup, the diff and the land ends the row at once on a 404.

@@ -2862,7 +2862,7 @@
   "agentLand.running": "Landing… This can take up to a minute.",
   "agentLand.landed": "Landed on {{base}} at {{head}}. Nothing was pushed.",
   "agentLand.already": "Already on {{base}} ({{head}}).",
-  "agentLand.failed": "Couldn't land the branch.",
+  "agentLand.failed": "Loom didn't confirm the land. Try again: a repeat is safe.",
   "agentWorkspace.title": "Agent workspace",
   "agentWorkspace.openItem": "Open item",
   "agentWorkspace.backToList": "Back to your agents",

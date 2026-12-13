@@ -2757,7 +2757,7 @@
   "agentLand.running": "Wird übernommen… Das kann bis zu einer Minute dauern.",
   "agentLand.landed": "In {{base}} übernommen bei {{head}}. Es wurde nichts gepusht.",
   "agentLand.already": "Bereits in {{base}} ({{head}}).",
-  "agentLand.failed": "Der Branch konnte nicht übernommen werden.",
+  "agentLand.failed": "Loom hat die Übernahme nicht bestätigt. Versuche es erneut: Eine Wiederholung ist sicher.",
   "agentWorkspace.title": "Agenten-Arbeitsbereich",
   "agentWorkspace.openItem": "Element öffnen",
   "agentWorkspace.backToList": "Zurück zu Ihren Agenten",

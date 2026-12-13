@@ -31,9 +31,16 @@ export function reviewedHead(patch: Patch | null | undefined): string | null {
   return head !== undefined && HEAD.test(head) ? head : null
 }
 
-/** landOutcome reads loom's answer: `already` when the change had landed before, else `landed`. */
-export function landOutcome(landed: Landed): LandOutcome {
-  return { kind: landed.already ? 'already' : 'landed', base: landed.base, head: landed.head, notices: landed.notices ?? [] }
+/**
+ * landOutcome reads loom's answer: `already` when the change had landed before, else `landed`. An answer that is
+ * not an object with a string `base` and `head` (a 200 loom should never send) is a failure, not a throw: the
+ * outcome line draws `base` and `head`, so a malformed one must never reach it.
+ */
+export function landOutcome(landed: unknown): LandOutcome {
+  if (typeof landed !== 'object' || landed === null) return { kind: 'failed', error: new Error('loom sent an unreadable land answer') }
+  const { base, head, already, notices } = landed as Partial<Landed>
+  if (typeof base !== 'string' || typeof head !== 'string') return { kind: 'failed', error: new Error('loom sent an unreadable land answer') }
+  return { kind: already ? 'already' : 'landed', base, head, notices: Array.isArray(notices) ? notices : [] }
 }
 
 /** landStarted marks an agent's land as running and clears its last outcome; an agent already running returns `states` itself. */

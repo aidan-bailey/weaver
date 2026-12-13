@@ -78,11 +78,14 @@ test.describe('Agents workspace land', () => {
       await expect(status).toContainText(`Landed on main at ${SHORT_HEAD}. Nothing was pushed.`);
       await expect(status).toContainText('post-merge: rebuilt');
       await expect(status).toContainText('the index');
+      // The dialog closes with the outcome, not behind it with Land enabled again.
+      await expect(page.getByRole('dialog')).toHaveCount(0);
       expect(await stubLandCalls(request, sessionId)).toEqual([{ head: STUB_HEAD }]);
 
       await landButtonOf(page).click();
       await confirmButtonOf(page).click();
       await expect(page.getByRole('status').filter({ hasText: `Already on main (${SHORT_HEAD}).` })).toBeVisible({ timeout: 15000 });
+      await expect(page.getByRole('dialog')).toHaveCount(0);
       expect(await stubLandCalls(request, sessionId)).toEqual([{ head: STUB_HEAD }, { head: STUB_HEAD }]);
     });
   });
@@ -162,7 +165,7 @@ test.describe('Agents workspace land', () => {
     test.setTimeout(90_000);
     await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
       await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [oneFile()] });
-      await setStubLand(request, sessionId, { delay_ms: 1500 });
+      await setStubLand(request, sessionId, { delay_ms: 5000 });
       await page.goto(path);
       const panel = panelOf(page);
       await expect(panel.getByText('1 file')).toBeVisible({ timeout: 15000 });
@@ -182,7 +185,7 @@ test.describe('Agents workspace land', () => {
       await panel.getByRole('button', { name: 'Widen the panel', exact: true }).click();
       await expect(panel.getByRole('button', { name: 'Show chat', exact: true })).toBeVisible();
       const status = page.getByRole('status').filter({ hasText: `Landed on main at ${SHORT_HEAD}.` });
-      await expect(status).toBeVisible({ timeout: 15000 });
+      await expect(status).toBeVisible({ timeout: 20000 });
       await expect(landButtonOf(page)).toBeEnabled();
       await page.waitForTimeout(2000);
       await expect(status).toBeVisible();

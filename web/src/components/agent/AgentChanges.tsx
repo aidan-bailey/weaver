@@ -145,11 +145,20 @@ export function AgentChanges({
     if (seed) onOpenChange(seed)
   }, [seed, onOpenChange])
 
+  // Whatever the diff query is doing, the last land's outcome shows: it is the page's, not the diff's.
+  const outcome = land.outcome && <AgentLandOutcome outcome={land.outcome} />
+
   if (!data) {
-    if (error && !isFetching) return <p role="alert" className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(error, t, 'agentChanges.loadFailed')}</p>
     return (
-      <div className="flex justify-center py-8">
-        <Spinner />
+      <div className="space-y-2">
+        {outcome}
+        {error && !isFetching ? (
+          <p role="alert" className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(error, t, 'agentChanges.loadFailed')}</p>
+        ) : (
+          <div className="flex justify-center py-8">
+            <Spinner />
+          </div>
+        )}
       </div>
     )
   }
@@ -165,7 +174,7 @@ export function AgentChanges({
 
   return (
     <div className="space-y-2">
-      {land.outcome && <AgentLandOutcome outcome={land.outcome} />}
+      {outcome}
       {error && (
         <p role="alert" className={`text-sm ${ERROR_TEXT}`}>
           {t('agentChanges.refreshFailed', { reason: getLocalizedError(error, t, 'agentChanges.loadFailed') })}

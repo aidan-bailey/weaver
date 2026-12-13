@@ -44,6 +44,27 @@ describe('landOutcome', () => {
   })
 })
 
+describe('landOutcome with a malformed answer', () => {
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['a string', 'ok'],
+    ['an array', []],
+    ['an empty object', {}],
+    ['a missing head', { base: 'b1', already: false, notices: null }],
+    ['a missing base', { head: 'h1', already: false, notices: null }],
+    ['a non-string head', { base: 'b1', head: 5, already: false, notices: null }],
+  ])('is a failure for %s', (_name, answer) => {
+    const outcome = landOutcome(answer)
+    expect(outcome.kind).toBe('failed')
+    expect(outcome.kind === 'failed' && outcome.error).toBeInstanceOf(Error)
+  })
+
+  it('reads a valid answer whose notices are missing as an empty list', () => {
+    expect(landOutcome({ base: 'b1', head: 'h1', already: true })).toEqual({ kind: 'already', base: 'b1', head: 'h1', notices: [] })
+  })
+})
+
 describe('land states', () => {
   const out: LandOutcome = { kind: 'landed', base: 'b', head: 'h', notices: [] }
   const failed: LandOutcome = { kind: 'failed', error: new Error('x') }

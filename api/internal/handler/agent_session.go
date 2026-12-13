@@ -495,8 +495,8 @@ func (h *AgentSessionHandler) Land(w http.ResponseWriter, r *http.Request) {
 }
 
 // landRequestHead reads a land's optional body and returns its head, "" when
-// there is none. It writes the 400 itself when the body is not a JSON object
-// or its head is not a full lowercase hex commit hash.
+// there is none. It writes the 400 itself when the body is not a single JSON
+// object with only a head, or its head is not a full lowercase hex commit hash.
 func landRequestHead(w http.ResponseWriter, r *http.Request) (string, bool) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, agentRelayMaxBody))
 	if err != nil {
@@ -510,7 +510,11 @@ func landRequestHead(w http.ResponseWriter, r *http.Request) (string, bool) {
 	var req struct {
 		Head string `json:"head"`
 	}
-	if body[0] != '{' || json.Unmarshal(body, &req) != nil || (req.Head != "" && !landHeadPattern.MatchString(req.Head)) {
+	// Unknown fields are refused: a typo such as "hed" would otherwise land
+	// with no head check at all.
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if body[0] != '{' || dec.Decode(&req) != nil || dec.Decode(&struct{}{}) != io.EOF || (req.Head != "" && !landHeadPattern.MatchString(req.Head)) {
 		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
 		return "", false
 	}

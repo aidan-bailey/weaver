@@ -2757,7 +2757,7 @@
   "agentLand.running": "Integrando… Isso pode levar até um minuto.",
   "agentLand.landed": "Integrado em {{base}} em {{head}}. Nada foi enviado com push.",
   "agentLand.already": "Já está em {{base}} ({{head}}).",
-  "agentLand.failed": "Não foi possível integrar o branch.",
+  "agentLand.failed": "O loom não confirmou a integração. Tente novamente: repetir é seguro.",
   "agentWorkspace.title": "Espaço de agentes",
   "agentWorkspace.openItem": "Abrir o item",
   "agentWorkspace.backToList": "Voltar aos seus agentes",

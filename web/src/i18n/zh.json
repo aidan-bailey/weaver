@@ -2757,7 +2757,7 @@
   "agentLand.running": "正在合入…最长可能需要一分钟。",
   "agentLand.landed": "已合入 {{base}},位于 {{head}}。未推送任何内容。",
   "agentLand.already": "{{base}} 中已包含({{head}})。",
-  "agentLand.failed": "无法合入该分支。",
+  "agentLand.failed": "loom 未确认合入。请重试：重复操作是安全的。",
   "agentWorkspace.title": "代理工作区",
   "agentWorkspace.openItem": "打开工作项",
   "agentWorkspace.backToList": "返回你的代理",

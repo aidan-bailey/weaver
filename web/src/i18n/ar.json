@@ -2757,7 +2757,7 @@
   "agentLand.running": "جارٍ الدمج… قد يستغرق ذلك حتى دقيقة.",
   "agentLand.landed": "تم الدمج في {{base}} عند {{head}}. لم يتم دفع أي شيء.",
   "agentLand.already": "موجود بالفعل في {{base}} ({{head}}).",
-  "agentLand.failed": "تعذّر دمج الفرع.",
+  "agentLand.failed": "لم يؤكد loom عملية الدمج. حاول مرة أخرى: التكرار آمن.",
   "agentWorkspace.title": "مساحة عمل الوكلاء",
   "agentWorkspace.openItem": "فتح العنصر",
   "agentWorkspace.backToList": "العودة إلى وكلائك",

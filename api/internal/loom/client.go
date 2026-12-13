@@ -35,6 +35,9 @@ const (
 	// LandTimeout bounds Land. Loom answers a token 503 once a land has run
 	// 30 s and carries on, so this outlasts that answer.
 	LandTimeout = 45 * time.Second
+	// PushTimeout bounds Push. Loom answers a token 503 once a push has run
+	// 30 s and carries on, so this outlasts that answer.
+	PushTimeout = 45 * time.Second
 	// maxBody caps a response read from loom.
 	maxBody = 8 << 20
 )
@@ -191,6 +194,7 @@ type Client struct {
 	http       *http.Client
 	createHTTP *http.Client
 	landHTTP   *http.Client
+	pushHTTP   *http.Client
 }
 
 // New returns a Client for the listener at baseURL, authenticating with token.
@@ -201,6 +205,7 @@ func New(baseURL, token string) *Client {
 		http:       &http.Client{Timeout: DefaultTimeout},
 		createHTTP: &http.Client{Timeout: CreateTimeout},
 		landHTTP:   &http.Client{Timeout: LandTimeout},
+		pushHTTP:   &http.Client{Timeout: PushTimeout},
 	}
 }
 
@@ -411,6 +416,24 @@ func (c *Client) Land(ctx context.Context, id int64, head string) (json.RawMessa
 	}
 	path := sessionPath(id, "/land")
 	data, err := c.do(ctx, c.landHTTP, http.MethodPost, path, nil, body)
+	if err != nil {
+		return nil, err
+	}
+	if !json.Valid(data) {
+		return nil, fmt.Errorf("%w: POST %s", ErrInvalidBody, path)
+	}
+	return json.RawMessage(data), nil
+}
+
+// Push has loom commit every uncommitted change in the session's worktree
+// (git add ., commit hooks skipped) and push the session's branch to origin,
+// and answers as loom does ({notices}), unchanged. It sends no body. A refusal
+// is a RejectedError (409); a 503, loom's answer once a push has run 30 s while
+// it carries on, is ErrUnreachable, never ErrNotFinished. A body that is not
+// valid JSON is ErrInvalidBody and is never relayed.
+func (c *Client) Push(ctx context.Context, id int64) (json.RawMessage, error) {
+	path := sessionPath(id, "/push")
+	data, err := c.do(ctx, c.pushHTTP, http.MethodPost, path, nil, nil)
 	if err != nil {
 		return nil, err
 	}

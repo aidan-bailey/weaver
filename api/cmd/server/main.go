@@ -1126,6 +1126,7 @@ func main() {
 									r.Get("/mockup", agentSessions.Mockup)
 									r.Get("/diff", agentSessions.Diff)
 									r.Post("/land", agentSessions.Land)
+									r.Post("/push", agentSessions.Push)
 									r.Get("/launch-options", agentSessions.LaunchOptions)
 									r.Post("/send", agentSessions.Send)
 									r.Post("/asks/{ask}/answer", agentSessions.Answer)

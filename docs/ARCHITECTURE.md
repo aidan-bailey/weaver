@@ -657,6 +657,13 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   (the connection dropped or timed out after the request left, any loom 5xx, above all the 503 loom answers once
   a land has run 30 s while it carries on, or a body that wasn't JSON) becomes `agent_land_unconfirmed`, and a
   repeat is safe because a landed branch answers `already`. Nothing is stored.
+- `…/agent-session/push` (`AgentSessionHandler.Push`) relays loom's `POST /sessions/{id}/push` and answers
+  `{notices}` unchanged. It takes no body. Loom commits every uncommitted change in the session's worktree
+  (`git add .`, commit hooks skipped) and pushes the session's branch to origin. The call has its own 45 s
+  `loom.PushTimeout`. A loom 404 becomes `agent_push_unavailable` and never ends the row; an answer that never
+  arrived or can't be trusted (the connection dropped or timed out after the request left, any loom 5xx, above
+  all the 503 loom answers once a push has run 30 s while it carries on, or a body that wasn't JSON) becomes
+  `agent_push_unconfirmed`, since the push may still be running. Nothing is stored.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
   verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
   revokes the ended session's key. Every read of loom's session stores its usage block

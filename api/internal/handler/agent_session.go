@@ -498,6 +498,22 @@ func (h *AgentSessionHandler) Land(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, raw)
 }
 
+// Push handles POST …/agent-session/push: loom commits every uncommitted change
+// in the session's worktree and pushes its branch to origin, and the answer is
+// loom's {notices} unchanged. It takes no body.
+func (h *AgentSessionHandler) Push(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	raw, err := h.svc.Push(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to push agent session")
+		return
+	}
+	writeData(w, http.StatusOK, raw)
+}
+
 // landRequestHead reads a land's optional body and returns its head, "" when
 // there is none. It writes the 400 itself when the body is not a single JSON
 // object with only a head, or its head is not a full lowercase hex commit hash.

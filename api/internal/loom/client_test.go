@@ -872,3 +872,79 @@ func TestLand_UsesItsOwnTimeout(t *testing.T) {
 		t.Fatalf("LandTimeout %v does not outlast loom's 30 s token 503", LandTimeout)
 	}
 }
+
+func TestPush_PostsNoBodyAndRelaysTheAnswer(t *testing.T) {
+	answer := `{"notices":[{"text":"pushed","error":false,"at":"2026-12-13T00:00:00Z"}]}`
+	rec, c := newLandServer(t, 200, answer)
+	raw, err := c.Push(context.Background(), 7)
+	if err != nil || string(raw) != answer {
+		t.Fatalf("push: %q, %v", raw, err)
+	}
+	if rec.method != "POST" || rec.path != "/api/v1/sessions/7/push" {
+		t.Fatalf("request %s %s", rec.method, rec.path)
+	}
+	if rec.body != "" || rec.contentType != "" {
+		t.Fatalf("body %q, content type %q", rec.body, rec.contentType)
+	}
+}
+
+func TestPush_MapsLoomsStatuses(t *testing.T) {
+	const refusal = "push x: failed to push branch: rejected"
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		check  func(t *testing.T, err error)
+	}{
+		{"409 is a refusal", 409, `{"error":"` + refusal + `"}`, func(t *testing.T, err error) {
+			var rej *RejectedError
+			if !errors.As(err, &rej) || rej.Status != 409 || rej.Message != refusal {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"404 is not found", 404, `{"error":"not found"}`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrNotFound) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"503 is unreachable", 503, `{"error":"still pushing"}`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotSent) || errors.Is(err, ErrNotFinished) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"500 is unreachable", 500, ``, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotSent) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"401 is unauthorized", 401, ``, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"a cut 200 body is invalid", 200, `{"notices":`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrInvalidBody) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, c := newLandServer(t, tc.status, tc.body)
+			raw, err := c.Push(context.Background(), 7)
+			if raw != nil {
+				t.Fatalf("relayed %q", raw)
+			}
+			tc.check(t, err)
+		})
+	}
+}
+
+func TestPush_UsesItsOwnTimeout(t *testing.T) {
+	if got := New("http://x", "t").pushHTTP.Timeout; got != PushTimeout {
+		t.Fatalf("push timeout %v, want %v", got, PushTimeout)
+	}
+	if PushTimeout <= 30*time.Second {
+		t.Fatalf("PushTimeout %v does not outlast loom's 30 s token 503", PushTimeout)
+	}
+}

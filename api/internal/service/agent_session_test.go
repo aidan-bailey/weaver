@@ -671,6 +671,7 @@ func (f *asFakeLoom) Diff(context.Context, int64) (json.RawMessage, error)   { r
 func (f *asFakeLoom) Land(context.Context, int64, string) (json.RawMessage, error) {
 	return nil, nil
 }
+func (f *asFakeLoom) Push(context.Context, int64) (json.RawMessage, error) { return nil, nil }
 func (f *asFakeLoom) ChatTurns(_ context.Context, _ int64, of, agent, before string) (loom.ChatPage, error) {
 	f.calls = append(f.calls, "turns")
 	f.turnsCalls = append(f.turnsCalls, of+"|"+agent+"|"+before)

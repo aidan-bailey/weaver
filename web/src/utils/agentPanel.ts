@@ -1,15 +1,15 @@
 import type { AgentSessionView } from '@/api/agentSessions'
-import type { Mockup, Session } from '@/api/loomTypes'
+import type { Job, Mockup, Session } from '@/api/loomTypes'
 import { mockupOf } from '@/utils/agentMockup'
-import { isLive } from '@/utils/agentSession'
+import { isLive, liveJobCount } from '@/utils/agentSession'
 
 /**
- * The state rules of the Agents workspace's side panel (its Mockup and Changes tabs). Pure and client-free:
+ * The state rules of the Agents workspace's side panel (its Mockup, Changes and Jobs tabs). Pure and client-free:
  * the hook that holds the state applies these.
  */
 
 /** PanelTab is one tab of the side panel. */
-export type PanelTab = 'mockup' | 'changes'
+export type PanelTab = 'mockup' | 'changes' | 'jobs'
 
 /** HeldView is the last view of the shown item that the panel's rules read, with the item it belongs to. */
 export interface HeldView {
@@ -39,13 +39,30 @@ export interface PanelFacts {
   mockup: Mockup | null
   added: number
   removed: number
+  /** The session's jobs, `[]` for none or from an older loom (whose `jobs` is null). */
+  jobs: Job[]
+  /** How many of the jobs are still held, queued or running. */
+  liveJobs: number
+  /** The lowest running job's ID as loom reports it (0 when none); undefined from an older loom. */
+  focus: number | undefined
 }
 
-/** panelFacts reads the held view: loom's session while the session is live, its mockup, and its counts (0 when loom sent no `diff`). */
+/**
+ * panelFacts reads the held view: loom's session while the session is live, its mockup, its counts (0 when loom
+ * sent no `diff`), and its jobs (none from an older loom).
+ */
 export function panelFacts(held: HeldView | null): PanelFacts {
-  if (!held) return { loom: null, mockup: null, added: 0, removed: 0 }
+  if (!held) return { loom: null, mockup: null, added: 0, removed: 0, jobs: [], liveJobs: 0, focus: undefined }
   const loom = isLive(held.view.session) ? held.view.loom : null
-  return { loom, mockup: mockupOf(held.view), added: loom?.diff?.added ?? 0, removed: loom?.diff?.removed ?? 0 }
+  return {
+    loom,
+    mockup: mockupOf(held.view),
+    added: loom?.diff?.added ?? 0,
+    removed: loom?.diff?.removed ?? 0,
+    jobs: loom?.jobs ?? [],
+    liveJobs: liveJobCount(loom),
+    focus: loom?.jobs_focus,
+  }
 }
 
 /**
@@ -67,10 +84,15 @@ export function mockupWent(prev: HeldView | null, next: HeldView | null): boolea
   return panelFacts(prev).mockup !== null && panelFacts(next).mockup === null
 }
 
-/** panelTabs: a live session whose view has carried `loom` has a Changes tab, and a Mockup tab while it has a mockup; else none. */
+/** panelTabs: a live session whose view has carried `loom` has Changes and Jobs tabs, and a Mockup tab first while it has a mockup; else none. */
 export function panelTabs(facts: PanelFacts): PanelTab[] {
   if (!facts.loom) return []
-  return facts.mockup ? ['mockup', 'changes'] : ['changes']
+  return facts.mockup ? ['mockup', 'changes', 'jobs'] : ['changes', 'jobs']
+}
+
+/** jobsButton: the header's Jobs button shows while the session has any job, finished ones included (an older loom has none). */
+export function jobsButton(facts: PanelFacts): boolean {
+  return facts.jobs.length > 0
 }
 
 /** PanelChoice is what the user chose for an item: whether the panel is opened or hidden (null: no choice), and the tab picked (null: none). */
@@ -82,7 +104,7 @@ export interface PanelChoice {
 /** NO_CHOICE is an item the user has not touched. */
 export const NO_CHOICE: PanelChoice = { open: null, pick: null }
 
-/** selectedTab is the tab that shows: the pick while it is among the tabs; else Mockup when there is one, else Changes. */
+/** selectedTab is the tab that shows: the pick while it is among the tabs; else Mockup when there is one, else Changes. No pick ever selects Jobs, so jobs pull no attention. */
 export function selectedTab(tabs: PanelTab[], pick: PanelTab | null): PanelTab | null {
   if (tabs.length === 0) return null
   if (pick !== null && tabs.includes(pick)) return pick
@@ -96,7 +118,7 @@ export function selectedTab(tabs: PanelTab[], pick: PanelTab | null): PanelTab |
 export function panelOpen(choice: PanelChoice, facts: PanelFacts): boolean {
   if (choice.open === 'hidden') return false
   if (choice.open === 'opened') return true
-  return facts.mockup !== null || facts.added > 0 || facts.removed > 0
+  return facts.mockup !== null || facts.added > 0 || facts.removed > 0 // jobs never open the panel
 }
 
 /** afterMockupAppeared: a mockup that appears takes the tab by clearing the pick, and clears hidden back to no choice so the panel opens. */

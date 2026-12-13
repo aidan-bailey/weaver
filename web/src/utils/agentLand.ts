@@ -1,4 +1,5 @@
 import type { Landed, Notice, Patch } from '@/api/loomTypes'
+import { IDLE_ACTION, type ActionState } from './agentAction'
 
 /**
  * The rules of the Agents workspace's Land action. Pure and client-free (types only from `@/api/*`): the
@@ -11,13 +12,10 @@ export type LandOutcome =
   | { kind: 'failed'; error: unknown }
 
 /** LandState is one agent's land: whether a request is in flight, and how the last one ended (null: none yet). */
-export interface LandState {
-  running: boolean
-  outcome: LandOutcome | null
-}
+export type LandState = ActionState<LandOutcome>
 
 /** NO_LAND is an agent that has not landed anything. */
-export const NO_LAND: LandState = Object.freeze({ running: false, outcome: null })
+export const NO_LAND: LandState = IDLE_ACTION
 
 const HEAD = /^([0-9a-f]{40}|[0-9a-f]{64})$/
 
@@ -41,17 +39,6 @@ export function landOutcome(landed: unknown): LandOutcome {
   const { base, head, already, notices } = landed as Partial<Landed>
   if (typeof base !== 'string' || typeof head !== 'string') return { kind: 'failed', error: new Error('loom sent an unreadable land answer') }
   return { kind: already ? 'already' : 'landed', base, head, notices: Array.isArray(notices) ? notices : [] }
-}
-
-/** landStarted marks an agent's land as running and clears its last outcome; an agent already running returns `states` itself. */
-export function landStarted(states: Record<string, LandState>, itemKey: string): Record<string, LandState> {
-  if (states[itemKey]?.running) return states
-  return { ...states, [itemKey]: { running: true, outcome: null } }
-}
-
-/** landSettled ends an agent's land with its outcome and leaves every other agent's state as it was. */
-export function landSettled(states: Record<string, LandState>, itemKey: string, outcome: LandOutcome): Record<string, LandState> {
-  return { ...states, [itemKey]: { running: false, outcome } }
 }
 
 /** landOffered: the Land button shows for a change with files, no close under way, and a user who manages the agent (role known). */

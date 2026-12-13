@@ -26,7 +26,7 @@ func TestServerLogDeleteOlderThanQuery_Shape(t *testing.T) {
 }
 
 func TestServerLogDeleteOldestQuery_Shape(t *testing.T) {
-	for _, want := range []string{"ORDER BY id LIMIT $1", "RETURNING size_bytes"} {
+	for _, want := range []string{"ORDER BY id LIMIT $1", "before < $2", "RETURNING size_bytes"} {
 		if !strings.Contains(serverLogDeleteOldestQuery, want) {
 			t.Errorf("serverLogDeleteOldestQuery lacks %q", want)
 		}

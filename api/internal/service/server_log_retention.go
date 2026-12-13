@@ -59,8 +59,10 @@ type ServerLogTrimStore interface {
 	// DeleteOlderThan looks only at the oldest limit entries and deletes those
 	// logged before cutoff.
 	DeleteOlderThan(ctx context.Context, cutoff time.Time, limit int) (int, error)
-	// DeleteOldest deletes the oldest limit entries and returns their size.
-	DeleteOldest(ctx context.Context, limit int) (int, int64, error)
+	// DeleteOldest deletes the oldest entries, at most limit, stopping with
+	// the one whose removal brings the freed size to minBytes. It returns how
+	// many it deleted and their size.
+	DeleteOldest(ctx context.Context, limit int, minBytes int64) (int, int64, error)
 }
 
 const (
@@ -122,9 +124,11 @@ func (t *ServerLogTrimmer) Trim(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("measuring the server log: %w", err)
 	}
+	// Each batch frees only the excess, so a log a little over its limit loses
+	// a few entries, not a batch of them.
 	maxBytes := int64(limits.MaxSizeMB) << 20
 	for total > maxBytes && !over() {
-		n, freed, err := t.store.DeleteOldest(ctx, serverLogTrimBatch)
+		n, freed, err := t.store.DeleteOldest(ctx, serverLogTrimBatch, total-maxBytes)
 		if err != nil {
 			return fmt.Errorf("trimming server log by size: %w", err)
 		}

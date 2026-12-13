@@ -88,6 +88,7 @@ type fakeTrimStore struct {
 
 	totalCalls, olderCalls, oldestCalls int
 	limits                              []int
+	lastMinBytes                        int64
 	err                                 error
 }
 
@@ -129,16 +130,21 @@ func (s *fakeTrimStore) DeleteOlderThan(_ context.Context, cutoff time.Time, lim
 	return deleted, nil
 }
 
-func (s *fakeTrimStore) DeleteOldest(_ context.Context, limit int) (int, int64, error) {
+// DeleteOldest follows the repository's rule: at most limit rows, stopping with
+// the row whose removal brings the freed size to minBytes. It records the
+// largest minBytes asked for in lastMinBytes.
+func (s *fakeTrimStore) DeleteOldest(_ context.Context, limit int, minBytes int64) (int, int64, error) {
 	s.oldestCalls++
 	s.limits = append(s.limits, limit)
+	s.lastMinBytes = minBytes
 	if s.err != nil {
 		return 0, 0, s.err
 	}
-	n := min(limit, len(s.rows))
+	n := 0
 	var freed int64
-	for _, r := range s.rows[:n] {
-		freed += r.size
+	for n < len(s.rows) && n < limit && freed < minBytes {
+		freed += s.rows[n].size
+		n++
 	}
 	s.rows = s.rows[n:]
 	s.clock.t = s.clock.t.Add(s.step)
@@ -206,37 +212,43 @@ func recentRows(n int, size int64) []fakeLogRow {
 	return rows
 }
 
-// 20,000 rows of 1,048 bytes are about 20 MB; one batch of 5,000 takes them
-// to about 15 MB, under a 16 MB limit.
-const smallRowSize = 1048
-
 func TestServerLogTrimmer_DeletesOldestPastSize(t *testing.T) {
-	rows := recentRows(20000, smallRowSize)
-	oldestKept := rows[serverLogTrimBatch].loggedAt
+	rows := recentRows(20, mb)
+	oldestKept := rows[4].loggedAt
 	tr, store, _ := newTrimmerFixture(rows, `{"max_age_days":30,"max_size_mb":16}`)
 	if err := tr.Trim(context.Background()); err != nil {
 		t.Fatalf("Trim: %v", err)
 	}
-	if len(store.rows) != 15000 || !store.rows[0].loggedAt.Equal(oldestKept) {
-		t.Fatalf("rows left = %d, first at %v; want the 5000 oldest gone", len(store.rows), store.rows[0].loggedAt)
+	if len(store.rows) != 16 || !store.rows[0].loggedAt.Equal(oldestKept) {
+		t.Fatalf("rows left = %d, first at %v; want the 4 oldest gone and 16 left", len(store.rows), store.rows[0].loggedAt)
 	}
-	if store.total() > 16*mb {
-		t.Errorf("store is %d bytes, over the limit", store.total())
+	if store.lastMinBytes != 4*mb {
+		t.Errorf("DeleteOldest asked to free %d bytes, want the excess, %d", store.lastMinBytes, 4*mb)
 	}
-	if store.oldestCalls != 1 {
-		t.Errorf("DeleteOldest calls = %d, want 1: a store under its limit is left alone", store.oldestCalls)
+}
+
+func TestServerLogTrimmer_SlightlyOverTheLimitDeletesOnlyTheExcess(t *testing.T) {
+	const rowSize = 4096
+	rows := recentRows(16*1024*1024/rowSize+3, rowSize) // 3 rows (12 KB) over 16 MB
+	tr, store, _ := newTrimmerFixture(rows, `{"max_age_days":30,"max_size_mb":16}`)
+	want := len(rows) - 3
+	if err := tr.Trim(context.Background()); err != nil {
+		t.Fatalf("Trim: %v", err)
+	}
+	if len(store.rows) != want || store.total() != 16*mb {
+		t.Fatalf("rows left = %d (%d bytes), want %d (exactly 16 MB): only the excess goes", len(store.rows), store.total(), want)
 	}
 }
 
 func TestServerLogTrimmer_AgeThenSize(t *testing.T) {
-	rows := append([]fakeLogRow{{daysAgo(40), smallRowSize}, {daysAgo(35), smallRowSize}}, recentRows(20000, smallRowSize)...)
+	rows := append([]fakeLogRow{{daysAgo(40), mb}, {daysAgo(35), mb}}, recentRows(20, mb)...)
 	tr, store, _ := newTrimmerFixture(rows, `{"max_age_days":30,"max_size_mb":16}`)
 	if err := tr.Trim(context.Background()); err != nil {
 		t.Fatalf("Trim: %v", err)
 	}
-	// The two old rows leave by age; the 20 MB left shed their oldest 5000 by size.
-	if len(store.rows) != 15000 || store.total() > 16*mb {
-		t.Fatalf("rows left = %d (%d bytes), want 15000 and under the limit", len(store.rows), store.total())
+	// The two old rows leave by age; the 20 MB left shed their 4 oldest by size.
+	if len(store.rows) != 16 || store.total() != 16*mb {
+		t.Fatalf("rows left = %d (%d bytes), want 16 rows of 1 MB", len(store.rows), store.total())
 	}
 	for _, r := range store.rows {
 		if r.loggedAt.Before(daysAgo(30)) {
@@ -249,19 +261,19 @@ func TestServerLogTrimmer_AgeThenSize(t *testing.T) {
 }
 
 func TestServerLogTrimmer_ReadsSettingEveryRun(t *testing.T) {
-	tr, store, repo := newTrimmerFixture(recentRows(20000, smallRowSize), `{"max_age_days":30,"max_size_mb":1024}`)
+	tr, store, repo := newTrimmerFixture(recentRows(20, mb), `{"max_age_days":30,"max_size_mb":1024}`)
 	if err := tr.Trim(context.Background()); err != nil {
 		t.Fatalf("first Trim: %v", err)
 	}
-	if len(store.rows) != 20000 {
-		t.Fatalf("rows left after the first run = %d, want 20000 (under the limit)", len(store.rows))
+	if len(store.rows) != 20 {
+		t.Fatalf("rows left after the first run = %d, want 20 (under the limit)", len(store.rows))
 	}
 	saveServerLogRetention(repo, `{"max_age_days":30,"max_size_mb":16}`)
 	if err := tr.Trim(context.Background()); err != nil {
 		t.Fatalf("second Trim: %v", err)
 	}
-	if len(store.rows) != 15000 {
-		t.Fatalf("rows left after the second run = %d, want 15000", len(store.rows))
+	if len(store.rows) != 16 {
+		t.Fatalf("rows left after the second run = %d, want 16", len(store.rows))
 	}
 }
 

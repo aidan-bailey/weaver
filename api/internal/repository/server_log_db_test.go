@@ -262,41 +262,64 @@ func TestDB_ServerLog_DeleteOlderThan(t *testing.T) {
 	}
 }
 
-// 10 entries: limit 3 deletes the 3 smallest IDs and returns their summed
-// size_bytes.
+// 10 entries of growing size: asked to free a number of bytes that falls
+// inside the third-oldest, exactly the 3 oldest go and their summed size is
+// freed; 0 deletes nothing; limit caps the rows even when minBytes asks for more.
 func TestDB_ServerLog_DeleteOldest(t *testing.T) {
 	db := dbtest.Migrated(t)
 	r := NewServerLogRepository(db)
 	ctx := context.Background()
 
 	entries := logEntries(10, time.Now().UTC())
-	var wantFreed int64
+	sizes := make([]int64, len(entries))
 	for i := range entries {
 		entries[i].Path = "/p/" + strings.Repeat("x", i+1) // sizes differ per entry
 		raw, err := json.Marshal(entries[i])
 		if err != nil {
 			t.Fatal(err)
 		}
-		if i < 3 {
-			wantFreed += int64(len(raw))
-		}
+		sizes[i] = int64(len(raw))
 	}
 	if err := r.Write(ctx, entries); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
+	oldestLeft := func() uuid.UUID {
+		var id uuid.UUID
+		if err := db.QueryRow(`SELECT id FROM server_logs ORDER BY id LIMIT 1`).Scan(&id); err != nil {
+			t.Fatalf("oldest left: %v", err)
+		}
+		return id
+	}
 
-	deleted, freed, err := r.DeleteOldest(ctx, 3)
+	for _, minBytes := range []int64{0, -5} {
+		deleted, freed, err := r.DeleteOldest(ctx, 100, minBytes)
+		if err != nil || deleted != 0 || freed != 0 || countServerLogs(t, db) != 10 {
+			t.Fatalf("minBytes %d: deleted %d, freed %d, err %v, left %d; want nothing deleted", minBytes, deleted, freed, err, countServerLogs(t, db))
+		}
+	}
+
+	// Inside the third entry: the first two do not cover it, the third does.
+	inside := sizes[0] + sizes[1] + sizes[2]/2
+	deleted, freed, err := r.DeleteOldest(ctx, 100, inside)
 	if err != nil {
 		t.Fatalf("DeleteOldest: %v", err)
 	}
-	if deleted != 3 || freed != wantFreed {
-		t.Errorf("deleted, freed = %d, %d, want 3, %d", deleted, freed, wantFreed)
+	if deleted != 3 || freed != sizes[0]+sizes[1]+sizes[2] {
+		t.Errorf("deleted, freed = %d, %d, want 3, %d", deleted, freed, sizes[0]+sizes[1]+sizes[2])
 	}
-	if n := countServerLogs(t, db); n != 7 {
-		t.Errorf("rows left = %d, want 7", n)
+	if n := countServerLogs(t, db); n != 7 || oldestLeft() != entries[3].ID {
+		t.Errorf("rows left = %d, oldest %s; want 7, starting at entry 3", n, oldestLeft())
 	}
-	var oldest uuid.UUID
-	if err := db.QueryRow(`SELECT id FROM server_logs ORDER BY id LIMIT 1`).Scan(&oldest); err != nil || oldest != entries[3].ID {
-		t.Errorf("oldest left = %s (%v), want %s", oldest, err, entries[3].ID)
+
+	// Exactly the fourth entry's size: it alone covers it, the fifth stays.
+	deleted, freed, err = r.DeleteOldest(ctx, 100, sizes[3])
+	if err != nil || deleted != 1 || freed != sizes[3] || oldestLeft() != entries[4].ID {
+		t.Errorf("exact size: deleted %d, freed %d, err %v; want 1, %d", deleted, freed, err, sizes[3])
+	}
+
+	// limit caps the rows although far more bytes are asked for.
+	deleted, freed, err = r.DeleteOldest(ctx, 2, 1<<40)
+	if err != nil || deleted != 2 || freed != sizes[4]+sizes[5] || countServerLogs(t, db) != 4 {
+		t.Errorf("limit 2: deleted %d, freed %d, err %v, left %d; want 2, %d, 4", deleted, freed, err, countServerLogs(t, db), sizes[4]+sizes[5])
 	}
 }

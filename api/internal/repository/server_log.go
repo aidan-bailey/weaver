@@ -97,14 +97,25 @@ func (r *ServerLogRepository) DeleteOlderThan(ctx context.Context, cutoff time.T
 	return int(n), nil
 }
 
+// serverLogDeleteOldestQuery looks at the oldest $1 entries and deletes those
+// whose removal is still needed to free $2 bytes: each entry's "before" is the
+// size of the entries ahead of it, so the one that brings the total to $2 is
+// the last to go and none after it is touched. A $2 of zero or less deletes
+// nothing.
 const serverLogDeleteOldestQuery = `
-WITH gone AS (
-	DELETE FROM server_logs WHERE id IN (SELECT id FROM server_logs ORDER BY id LIMIT $1) RETURNING size_bytes
+WITH oldest AS (
+	SELECT id, sum(size_bytes) OVER (ORDER BY id) - size_bytes AS before
+	FROM (SELECT id, size_bytes FROM server_logs ORDER BY id LIMIT $1::int) o
+), gone AS (
+	DELETE FROM server_logs WHERE id IN (SELECT id FROM oldest WHERE before < $2::bigint) RETURNING size_bytes
 ) SELECT count(*), COALESCE(sum(size_bytes), 0)::bigint FROM gone`
 
-// DeleteOldest deletes the oldest limit entries and returns their size.
-func (r *ServerLogRepository) DeleteOldest(ctx context.Context, limit int) (deleted int, freedBytes int64, err error) {
-	if err := r.db.QueryRowContext(ctx, serverLogDeleteOldestQuery, limit).Scan(&deleted, &freedBytes); err != nil {
+// DeleteOldest deletes the oldest entries, at most limit of them, stopping
+// with the entry whose removal brings the freed size to minBytes or more, and
+// returns how many it deleted and their size. A minBytes of zero or less
+// deletes nothing.
+func (r *ServerLogRepository) DeleteOldest(ctx context.Context, limit int, minBytes int64) (deleted int, freedBytes int64, err error) {
+	if err := r.db.QueryRowContext(ctx, serverLogDeleteOldestQuery, limit, minBytes).Scan(&deleted, &freedBytes); err != nil {
 		return 0, 0, fmt.Errorf("deleting the oldest server log entries: %w", err)
 	}
 	return deleted, freedBytes, nil

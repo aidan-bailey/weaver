@@ -11,6 +11,8 @@ const PLAN = 'docs/superpowers/plans/2026-12-13-e2e.md';
 const columnOf = (page: Page) => page.getByRole('region', { name: 'Agent panel', exact: true });
 const isSessionGet = (r: { method(): string; url(): string }, itemNumber: number) =>
   r.method() === 'GET' && new URL(r.url()).pathname.endsWith(`/items/${itemNumber}/agent-session`);
+const isDocumentsGet = (r: { method(): string; url(): string }, itemNumber: number) =>
+  r.method() === 'GET' && new URL(r.url()).pathname.endsWith(`/items/${itemNumber}/agent-session/documents`);
 
 /** An item with a started agent, its loom session and the page's URL; `fn` runs, then the repository goes. */
 async function withAgent(
@@ -78,7 +80,7 @@ test.describe('Agents workspace documents', () => {
       await expect(column.getByRole('tab', { name: 'Plan', exact: true })).toHaveCount(0);
 
       await design.click();
-      await expect(column.getByRole('heading', { name: 'The e2e design' })).toBeVisible({ timeout: 15000 });
+      await expect(column.getByRole('heading', { name: 'The e2e design', exact: true })).toBeVisible({ timeout: 15000 });
       await expect(column.getByText('Design text one.')).toBeVisible();
       await expect(column.getByText('2026-12-13-e2e-design.md', { exact: true })).toBeVisible();
       await expect(page.getByRole('textbox', { name: 'Reply', exact: true })).toBeVisible();
@@ -166,7 +168,7 @@ test.describe('Item page documents', () => {
       await page.goto(itemPath);
       await page.getByRole('button', { name: 'Documents', exact: true }).click({ timeout: 15000 });
       const documents = page.getByRole('region', { name: 'Documents', exact: true });
-      await expect(documents.getByRole('heading', { name: 'The e2e design' })).toBeVisible({ timeout: 15000 });
+      await expect(documents.getByRole('heading', { name: 'The e2e design', exact: true })).toBeVisible({ timeout: 15000 });
       await expect(documents.getByText("live: the copy is refreshed as the agent's turns end")).toBeVisible();
       await documents.getByRole('button', { name: 'Plan', exact: true }).click();
       await expect(documents.getByText('Plan text one.')).toBeVisible({ timeout: 15000 });
@@ -184,14 +186,29 @@ test.describe('Item page documents', () => {
           },
           { timeout: 180_000, intervals: [3000] },
         )
-        .not.toBeNull();
+        .toEqual(expect.any(String));
 
       await page.reload();
       await page.getByRole('button', { name: 'Documents', exact: true }).click({ timeout: 15000 });
-      await expect(documents.getByRole('heading', { name: 'The e2e design' })).toBeVisible({ timeout: 15000 });
+      await expect(documents.getByRole('heading', { name: 'The e2e design', exact: true })).toBeVisible({ timeout: 15000 });
       await expect(documents.getByText("live: the copy is refreshed as the agent's turns end")).toHaveCount(0);
       await documents.getByRole('button', { name: 'Plan', exact: true }).click();
       await expect(documents.getByText('Plan text one.')).toBeVisible({ timeout: 15000 });
     });
+  });
+
+  test('a documents link on an item without documents falls back to comments', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(60_000);
+    const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'No session here', type: 'task' });
+    await api.addComment(request, testUser.token, testProject.key, item.item_number, 'A comment the fallback shows');
+
+    // Armed before the goto: the missing tab is only the answer once the list has come back empty.
+    const listed = page.waitForResponse((r) => isDocumentsGet(r.request(), item.item_number));
+    await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}?tab=documents`);
+    expect((await listed).status()).toBe(200);
+
+    await expect(page.getByText('A comment the fallback shows')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('button', { name: 'Documents', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Documents', exact: true })).toHaveCount(0);
   });
 });

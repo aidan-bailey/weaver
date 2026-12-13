@@ -96,9 +96,10 @@ type AssistantRepo interface {
 	SetAttention(ctx context.Context, id uuid.UUID, turn int64, a model.AssistantAttention) (bool, error)
 }
 
-// AssistantJudge judges one finished turn (*AttentionJudge). nil in AssistantDeps.Judge: no turn is judged.
+// AssistantJudge judges one finished turn (*AttentionJudge), returning the
+// tokens it spent, an error included. nil in AssistantDeps.Judge: no turn is judged.
 type AssistantJudge interface {
-	Judge(ctx context.Context, t attention.Turn) (attention.Answer, error)
+	Judge(ctx context.Context, t attention.Turn) (attention.Answer, modelprovider.Usage, error)
 }
 
 // AssistantSettings reads system settings.
@@ -1031,8 +1032,8 @@ type attentionJob struct {
 // judgeTurn judges a finished item chat turn and stores the verdict for the
 // turn it ran under. It runs on its own goroutine, after the state's lock is
 // released, so a turn's end never waits on the model provider. Its log lines
-// carry the conversation, the verdict or error kind and the duration, never
-// the prompt, the reply or the gist.
+// carry the conversation, the verdict or error kind, the duration and the
+// token usage, never the prompt, the reply or the gist.
 func (s *AssistantService) judgeTurn(j attentionJob) {
 	defer s.judging.Done()
 	ctx := log.Logger.With().Str("conversation_id", j.conv.String()).Logger().WithContext(s.bg)
@@ -1048,7 +1049,7 @@ func (s *AssistantService) judgeTurn(j attentionJob) {
 		return
 	}
 	start := time.Now()
-	ans, err := s.judge.Judge(ctx, attention.Turn{ItemDisplayID: ref.DisplayID(), ItemTitle: ref.Title,
+	ans, usage, err := s.judge.Judge(ctx, attention.Turn{ItemDisplayID: ref.DisplayID(), ItemTitle: ref.Title,
 		From: j.from, Prompt: j.prompt, Reply: j.reply})
 	took := time.Since(start)
 	var perr *modelprovider.Error
@@ -1056,11 +1057,13 @@ func (s *AssistantService) judgeTurn(j attentionJob) {
 	case errors.Is(err, modelprovider.ErrNotConfigured), errors.Is(err, modelprovider.ErrKeyUnreadable):
 		log.Ctx(ctx).Debug().Err(err).Msg("no usable model provider key; assistant chat turn not judged")
 		return
-	case errors.As(err, &perr):
-		log.Ctx(ctx).Warn().Err(err).Str("kind", string(perr.Kind)).Dur("duration", took).Msg("judging an assistant chat turn")
-		return
 	case err != nil:
-		log.Ctx(ctx).Warn().Err(err).Dur("duration", took).Msg("judging an assistant chat turn")
+		ev := log.Ctx(ctx).Warn().Err(err).Dur("duration", took).
+			Int64("input_tokens", usage.InputTokens).Int64("output_tokens", usage.OutputTokens)
+		if errors.As(err, &perr) {
+			ev = ev.Str("kind", string(perr.Kind))
+		}
+		ev.Msg("judging an assistant chat turn")
 		return
 	}
 	landed, err := s.repo.SetAttention(ctx, j.conv, j.turn, model.AssistantAttention{Verdict: ans.Verdict, Gist: ans.Gist, At: j.at})
@@ -1069,6 +1072,7 @@ func (s *AssistantService) judgeTurn(j attentionJob) {
 		return
 	}
 	log.Ctx(ctx).Info().Str("verdict", ans.Verdict).Dur("duration", took).Bool("stored", landed).
+		Int64("input_tokens", usage.InputTokens).Int64("output_tokens", usage.OutputTokens).
 		Msg("judged an assistant chat turn")
 }
 

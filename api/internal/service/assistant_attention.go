@@ -53,8 +53,9 @@ func NewAttentionJudge(settings modelprovider.SettingsReader, dec modelprovider.
 
 // Judge waits for one of attentionSlots and makes the call, the wait included,
 // within the timeout. A model whose API refuses the effort parameter is asked
-// again without it, and remembered.
-func (j *AttentionJudge) Judge(ctx context.Context, t attention.Turn) (attention.Answer, error) {
+// again without it, and remembered. The usage is what the calls made spent,
+// summed over a retry, and is returned with an error too.
+func (j *AttentionJudge) Judge(ctx context.Context, t attention.Turn) (attention.Answer, modelprovider.Usage, error) {
 	ctx, cancel := context.WithTimeout(ctx, j.timeout)
 	defer cancel()
 
@@ -62,16 +63,16 @@ func (j *AttentionJudge) Judge(ctx context.Context, t attention.Turn) (attention
 	case j.slots <- struct{}{}:
 		defer func() { <-j.slots }()
 	case <-ctx.Done():
-		return attention.Answer{}, fmt.Errorf("waiting to judge a chat turn: %w", ctx.Err())
+		return attention.Answer{}, modelprovider.Usage{}, fmt.Errorf("waiting to judge a chat turn: %w", ctx.Err())
 	}
 
 	cfg, err := modelprovider.LoadConfig(ctx, j.settings, j.dec)
 	if err != nil {
-		return attention.Answer{}, fmt.Errorf("loading the model provider: %w", err)
+		return attention.Answer{}, modelprovider.Usage{}, fmt.Errorf("loading the model provider: %w", err)
 	}
 	user, err := json.Marshal(attention.NewRequest(t))
 	if err != nil {
-		return attention.Answer{}, fmt.Errorf("encoding the turn: %w", err)
+		return attention.Answer{}, modelprovider.Usage{}, fmt.Errorf("encoding the turn: %w", err)
 	}
 	req := modelprovider.Request{
 		System:    attention.SystemPrompt,
@@ -85,24 +86,27 @@ func (j *AttentionJudge) Judge(ctx context.Context, t attention.Turn) (attention
 	if sendEffort {
 		req.Effort = attentionEffort
 	}
-	raw, _, err := client.JSON(ctx, req)
+	raw, usage, err := client.JSON(ctx, req)
 	var perr *modelprovider.Error
 	if err != nil && sendEffort && errors.As(err, &perr) && perr.Kind == modelprovider.KindBadRequest {
 		req.Effort = ""
-		raw, _, err = client.JSON(ctx, req)
+		var retry modelprovider.Usage
+		raw, retry, err = client.JSON(ctx, req)
+		usage.InputTokens += retry.InputTokens
+		usage.OutputTokens += retry.OutputTokens
 		if err == nil {
 			j.markRefusesEffort(cfg.Model)
 			log.Ctx(ctx).Info().Str("model", cfg.Model).Msg("model provider refused the effort parameter; judging without it")
 		}
 	}
 	if err != nil {
-		return attention.Answer{}, fmt.Errorf("judging a chat turn: %w", err)
+		return attention.Answer{}, usage, fmt.Errorf("judging a chat turn: %w", err)
 	}
 	ans, err := attention.ParseAnswer(raw)
 	if err != nil {
-		return attention.Answer{}, fmt.Errorf("judging a chat turn: %w", err)
+		return attention.Answer{}, usage, fmt.Errorf("judging a chat turn: %w", err)
 	}
-	return ans, nil
+	return ans, usage, nil
 }
 
 func (j *AttentionJudge) refusesEffort(model string) bool {

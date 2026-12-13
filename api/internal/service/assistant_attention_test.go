@@ -41,7 +41,7 @@ func attentionSettingsFor(baseURL string) attentionSettings {
 
 func attentionMessage(text string) string {
 	t, _ := json.Marshal(text)
-	return `{"id":"msg_1","type":"message","role":"assistant","model":"` + attentionModel + `","content":[{"type":"text","text":` + string(t) + `}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}`
+	return `{"id":"msg_1","type":"message","role":"assistant","model":"` + attentionModel + `","content":[{"type":"text","text":` + string(t) + `}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":12,"output_tokens":3}}`
 }
 
 // attentionServer records each request body and answers through h.
@@ -90,12 +90,15 @@ var attentionTurn = attention.Turn{ItemDisplayID: "ADEVT-1", ItemTitle: "A task"
 
 func TestAttentionJudge_ReturnsTheAnswer(t *testing.T) {
 	s, j := newAttentionServer(t, attentionReply("needs_you", "choose A or B"))
-	got, err := j.Judge(context.Background(), attentionTurn)
+	got, usage, err := j.Judge(context.Background(), attentionTurn)
 	if err != nil {
 		t.Fatalf("Judge: %v", err)
 	}
 	if got != (attention.Answer{Verdict: "needs_you", Gist: "choose A or B"}) {
 		t.Errorf("answer = %+v", got)
+	}
+	if usage != (modelprovider.Usage{InputTokens: 12, OutputTokens: 3}) {
+		t.Errorf("usage = %+v, want the response's 12 in, 3 out", usage)
 	}
 	reqs := s.requests()
 	if len(reqs) != 1 {
@@ -129,7 +132,7 @@ func TestAttentionJudge_NotConfigured(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
 	defer srv.Close()
 	j := NewAttentionJudge(attentionSettings{}, attentionDecryptor{}, option.WithBaseURL(srv.URL))
-	_, err := j.Judge(context.Background(), attentionTurn)
+	_, _, err := j.Judge(context.Background(), attentionTurn)
 	if !errors.Is(err, modelprovider.ErrNotConfigured) {
 		t.Fatalf("err = %v, want ErrNotConfigured", err)
 	}
@@ -140,7 +143,7 @@ func TestAttentionJudge_NotConfigured(t *testing.T) {
 
 func TestAttentionJudge_BadAnswerIsAnError(t *testing.T) {
 	_, j := newAttentionServer(t, attentionReply("waiting", "x"))
-	if _, err := j.Judge(context.Background(), attentionTurn); err == nil {
+	if _, _, err := j.Judge(context.Background(), attentionTurn); err == nil {
 		t.Fatal("want an error for an unknown verdict")
 	}
 }
@@ -157,18 +160,21 @@ func rejectEffort(w http.ResponseWriter, body map[string]any) {
 
 func TestAttentionJudge_RetriesWithoutEffortOnBadRequest(t *testing.T) {
 	s, j := newAttentionServer(t, rejectEffort)
-	got, err := j.Judge(context.Background(), attentionTurn)
+	got, usage, err := j.Judge(context.Background(), attentionTurn)
 	if err != nil {
 		t.Fatalf("Judge: %v", err)
 	}
 	if got.Verdict != "done" {
 		t.Errorf("answer = %+v", got)
 	}
+	if usage != (modelprovider.Usage{InputTokens: 12, OutputTokens: 3}) {
+		t.Errorf("usage = %+v, want the retry's", usage)
+	}
 	reqs := s.requests()
 	if len(reqs) != 2 || !hasEffort(reqs[0]) || hasEffort(reqs[1]) {
 		t.Fatalf("requests = %v, want one with effort then one without", reqs)
 	}
-	if _, err := j.Judge(context.Background(), attentionTurn); err != nil {
+	if _, _, err := j.Judge(context.Background(), attentionTurn); err != nil {
 		t.Fatalf("second Judge: %v", err)
 	}
 	reqs = s.requests()
@@ -183,7 +189,7 @@ func TestAttentionJudge_NoRetryWhenNoEffortWasSent(t *testing.T) {
 		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"too large"}}`)
 	})
 	j.noEffort[attentionModel] = true
-	_, err := j.Judge(context.Background(), attentionTurn)
+	_, _, err := j.Judge(context.Background(), attentionTurn)
 	var perr *modelprovider.Error
 	if !errors.As(err, &perr) || perr.Kind != modelprovider.KindBadRequest {
 		t.Fatalf("err = %v, want a bad request error", err)
@@ -198,7 +204,7 @@ func TestAttentionJudge_NoRetryOnOtherKinds(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"authentication_error","message":"bad key"}}`)
 	})
-	if _, err := j.Judge(context.Background(), attentionTurn); err == nil {
+	if _, _, err := j.Judge(context.Background(), attentionTurn); err == nil {
 		t.Fatal("want an error")
 	}
 	if n := len(s.requests()); n != 1 {
@@ -230,7 +236,7 @@ func TestAttentionJudge_AtMostThreeAtOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := j.Judge(context.Background(), attentionTurn)
+			_, _, err := j.Judge(context.Background(), attentionTurn)
 			errs <- err
 		}()
 	}
@@ -263,7 +269,7 @@ func TestAttentionJudge_TimesOut(t *testing.T) {
 	t.Cleanup(func() { close(block) })
 	j.timeout = 50 * time.Millisecond
 	start := time.Now()
-	_, err := j.Judge(context.Background(), attentionTurn)
+	_, _, err := j.Judge(context.Background(), attentionTurn)
 	if err == nil {
 		t.Fatal("want a timeout error")
 	}
@@ -282,7 +288,7 @@ func TestAttentionJudge_SlotWaitCountsAgainstTheTimeout(t *testing.T) {
 	}
 	j.timeout = 50 * time.Millisecond
 	start := time.Now()
-	_, err := j.Judge(context.Background(), attentionTurn)
+	_, _, err := j.Judge(context.Background(), attentionTurn)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want the deadline", err)
 	}

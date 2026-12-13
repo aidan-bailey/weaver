@@ -3121,7 +3121,7 @@ type asvJudge struct {
 	started chan struct{}
 }
 
-func (j *asvJudge) Judge(ctx context.Context, t attention.Turn) (attention.Answer, error) {
+func (j *asvJudge) Judge(ctx context.Context, t attention.Turn) (attention.Answer, modelprovider.Usage, error) {
 	j.mu.Lock()
 	j.turns = append(j.turns, t)
 	release, ans, err := j.release, j.answer, j.err
@@ -3134,10 +3134,10 @@ func (j *asvJudge) Judge(ctx context.Context, t attention.Turn) (attention.Answe
 		select {
 		case <-release:
 		case <-ctx.Done():
-			return attention.Answer{}, ctx.Err()
+			return attention.Answer{}, modelprovider.Usage{}, ctx.Err()
 		}
 	}
-	return ans, err
+	return ans, modelprovider.Usage{InputTokens: 120, OutputTokens: 30}, err
 }
 
 func (j *asvJudge) turnsCopy() []attention.Turn {

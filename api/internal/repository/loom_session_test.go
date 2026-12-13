@@ -1,9 +1,12 @@
 package repository
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 // latestForProjectQuery runs only against Postgres, which no Go test here
@@ -325,5 +328,27 @@ func TestSetUsageQuery_Shape(t *testing.T) {
 		if !strings.Contains(setUsageQuery, want) {
 			t.Errorf("setUsageQuery lacks %q", want)
 		}
+	}
+}
+
+// A nil usage must not reach the database (a nil db would panic if it ran a query).
+func TestSetUsage_NilDoesNothing(t *testing.T) {
+	if err := (&LoomSessionRepository{}).SetUsage(context.Background(), uuid.New(), nil); err != nil {
+		t.Fatalf("SetUsage(nil) = %v, want nil", err)
+	}
+}
+
+func TestDecodeUsage(t *testing.T) {
+	for _, raw := range [][]byte{nil, []byte("null"), []byte(" null\n")} {
+		if u, err := decodeUsage(raw); err != nil || u != nil {
+			t.Errorf("decodeUsage(%q) = %v, %v; want nil, nil", raw, u, err)
+		}
+	}
+	u, err := decodeUsage([]byte(`{"account":"work","usd":1.5}`))
+	if err != nil || u == nil || u.Account != "work" || u.USD != 1.5 {
+		t.Errorf("decodeUsage(object) = %+v, %v", u, err)
+	}
+	if _, err := decodeUsage([]byte(`{`)); err == nil {
+		t.Error("decodeUsage(bad JSON) returned no error")
 	}
 }

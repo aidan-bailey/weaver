@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -34,6 +35,19 @@ const loomSessionColumns = `id, work_item_id, source_repository_id, loom_workspa
 
 type loomSessionScanner interface {
 	Scan(dest ...any) error
+}
+
+// decodeUsage reads a stored usage column: nil for SQL NULL and for a JSON null (which an
+// older SetUsage(nil) wrote), so a session with no figures never reads back as a zero cost.
+func decodeUsage(raw []byte) (*model.LoomSessionUsage, error) {
+	if raw == nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, nil
+	}
+	u := &model.LoomSessionUsage{}
+	if err := json.Unmarshal(raw, u); err != nil {
+		return nil, fmt.Errorf("decoding loom session usage: %w", err)
+	}
+	return u, nil
 }
 
 func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
@@ -100,12 +114,11 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	if zipBytes.Valid {
 		r.ArchiveZipBytes = &zipBytes.Int64
 	}
-	if usage != nil {
-		r.Usage = &model.LoomSessionUsage{}
-		if err := json.Unmarshal(usage, r.Usage); err != nil {
-			return fmt.Errorf("decoding loom session usage: %w", err)
-		}
+	u, err := decodeUsage(usage)
+	if err != nil {
+		return err
 	}
+	r.Usage = u
 	if archived.Valid {
 		t := archived.Time.UTC()
 		r.ArchivedAt = &t
@@ -168,8 +181,12 @@ const setUsageQuery = `UPDATE loom_sessions SET usage = $2::jsonb, updated_at = 
 	WHERE id = $1 AND ended_at IS NULL`
 
 // SetUsage stores what loom last reported the session as having used. An ended
-// row is left alone.
+// row is left alone, and a nil u does nothing (it would store a JSON null, which
+// reads back as no figures at all).
 func (r *LoomSessionRepository) SetUsage(ctx context.Context, id uuid.UUID, u *model.LoomSessionUsage) error {
+	if u == nil {
+		return nil
+	}
 	b, err := json.Marshal(u)
 	if err != nil {
 		return fmt.Errorf("encoding loom session usage: %w", err)

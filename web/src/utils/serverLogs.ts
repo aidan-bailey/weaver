@@ -1,0 +1,216 @@
+import type {
+  ServerLogActorType,
+  ServerLogEntry,
+  ServerLogFilter,
+  ServerLogKind,
+  ServerLogOutcome,
+  ServerLogRange,
+  ServerLogScope,
+  ServerLogStatusClass,
+} from '@/api/serverLogs'
+
+// Pure helpers for the server log pages. Types only come from the api module, so a test loads no axios.
+
+/** The server's retention bounds (api/internal/service). */
+export const RETENTION_DAYS_MIN = 1
+export const RETENTION_DAYS_MAX = 3650
+export const RETENTION_MB_MIN = 16
+export const RETENTION_MB_MAX = 1048576
+
+const KINDS: readonly ServerLogKind[] = ['api', 'action', 'task']
+const ACTORS: readonly ServerLogActorType[] = ['user', 'api_key', 'system_key', 'agent_session', 'assistant', 'system', 'anonymous']
+const STATUS_CLASSES: readonly ServerLogStatusClass[] = ['2xx', '3xx', '4xx', '5xx']
+const OUTCOMES: readonly ServerLogOutcome[] = ['ok', 'error']
+const RANGE_MS: Record<ServerLogRange, number> = {
+  '15m': 15 * 60_000,
+  '1h': 60 * 60_000,
+  '24h': 24 * 60 * 60_000,
+  '7d': 7 * 24 * 60 * 60_000,
+}
+
+/** The API rejects a `q` longer than this, in characters. */
+const QUERY_MAX = 200
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const RFC3339_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i
+const METHOD_RE = /^[A-Za-z]{1,10}$/
+
+/** URL params this module owns; a caller keeps every other param (e.g. tab). `entry` is the open detail's ID: the view reads and writes it, and it is not part of the filter. */
+export const SERVER_LOG_PARAM_KEYS: readonly string[] = [
+  'range', 'from', 'to', 'kind', 'actor', 'status', 'method', 'outcome', 'q', 'request', 'item', 'session', 'user', 'key', 'ns', 'entry',
+]
+
+function isOneOf<T extends string>(allowed: readonly T[], v: string): v is T {
+  return (allowed as readonly string[]).includes(v)
+}
+
+/** The known values of a comma-separated list, without repeats; undefined when none is known. */
+function listParam<T extends string>(raw: string | null, allowed: readonly T[]): T[] | undefined {
+  if (!raw) return undefined
+  const out: T[] = []
+  for (const part of raw.split(',')) {
+    const v = part.trim()
+    if (isOneOf(allowed, v) && !out.includes(v)) out.push(v)
+  }
+  return out.length ? out : undefined
+}
+
+function textParam(raw: string | null): string | undefined {
+  const v = raw?.trim()
+  return v || undefined
+}
+
+function uuidParam(raw: string | null): string | undefined {
+  const v = raw?.trim()
+  return v && UUID_RE.test(v) ? v : undefined
+}
+
+function timeParam(raw: string | null): string | undefined {
+  const v = raw?.trim()
+  return v && RFC3339_RE.test(v) && !Number.isNaN(Date.parse(v)) ? v : undefined
+}
+
+/** Reads the filter from the URL. A value the API would refuse is dropped, and `range` wins over `from` and `to`. */
+export function serverLogFilterFromParams(params: URLSearchParams): ServerLogFilter {
+  const filter: ServerLogFilter = {}
+  const rangeRaw = params.get('range')
+  if (rangeRaw && Object.hasOwn(RANGE_MS, rangeRaw)) {
+    filter.range = rangeRaw as ServerLogRange
+  } else {
+    const from = timeParam(params.get('from'))
+    const to = timeParam(params.get('to'))
+    if (from) filter.from = from
+    if (to) filter.to = to
+  }
+  const kind = listParam(params.get('kind'), KINDS)
+  if (kind) filter.kind = kind
+  const actor = listParam(params.get('actor'), ACTORS)
+  if (actor) filter.actor = actor
+  const status = listParam(params.get('status'), STATUS_CLASSES)
+  if (status) filter.status = status
+  const method = params.get('method')?.trim()
+  if (method && METHOD_RE.test(method)) filter.method = method.toUpperCase()
+  const outcome = params.get('outcome')
+  if (outcome && isOneOf(OUTCOMES, outcome)) filter.outcome = outcome
+  const q = textParam(params.get('q'))
+  if (q) filter.q = Array.from(q).slice(0, QUERY_MAX).join('')
+  const request = textParam(params.get('request'))
+  if (request) filter.request = request
+  const item = textParam(params.get('item'))
+  if (item) filter.item = item
+  const session = uuidParam(params.get('session'))
+  if (session) filter.session = session
+  const user = uuidParam(params.get('user'))
+  if (user) filter.user = user
+  const key = uuidParam(params.get('key'))
+  if (key) filter.key = key
+  const ns = textParam(params.get('ns'))
+  if (ns) filter.namespace = ns
+  return filter
+}
+
+/** Writes the filter's non-empty values; a range replaces `from` and `to`. Never writes a default. */
+export function serverLogFilterToParams(filter: ServerLogFilter): URLSearchParams {
+  const params = new URLSearchParams()
+  if (filter.range) {
+    params.set('range', filter.range)
+  } else {
+    if (filter.from) params.set('from', filter.from)
+    if (filter.to) params.set('to', filter.to)
+  }
+  if (filter.kind?.length) params.set('kind', filter.kind.join(','))
+  if (filter.actor?.length) params.set('actor', filter.actor.join(','))
+  if (filter.status?.length) params.set('status', filter.status.join(','))
+  if (filter.method) params.set('method', filter.method)
+  if (filter.outcome) params.set('outcome', filter.outcome)
+  if (filter.q) params.set('q', filter.q)
+  if (filter.request) params.set('request', filter.request)
+  if (filter.item) params.set('item', filter.item)
+  if (filter.session) params.set('session', filter.session)
+  if (filter.user) params.set('user', filter.user)
+  if (filter.key) params.set('key', filter.key)
+  if (filter.namespace) params.set('ns', filter.namespace)
+  return params
+}
+
+/** Writes filter into a copy of current, replacing only the owned keys (so the open entry is cleared with the filter). */
+export function mergeServerLogParams(current: URLSearchParams, filter: ServerLogFilter): URLSearchParams {
+  const next = new URLSearchParams(current)
+  for (const key of SERVER_LOG_PARAM_KEYS) next.delete(key)
+  for (const [key, value] of serverLogFilterToParams(filter)) next.append(key, value)
+  return next
+}
+
+/** The API's query params: a range becomes `from` relative to `now`; the namespace is dropped for a namespace scope. */
+export function serverLogApiParams(filter: ServerLogFilter, scope: ServerLogScope, now: Date): Record<string, string> {
+  const params: Record<string, string> = {}
+  if (filter.range) {
+    params.from = new Date(now.getTime() - RANGE_MS[filter.range]).toISOString()
+  } else {
+    if (filter.from) params.from = filter.from
+    if (filter.to) params.to = filter.to
+  }
+  if (filter.kind?.length) params.kind = filter.kind.join(',')
+  if (filter.actor?.length) params.actor_type = filter.actor.join(',')
+  if (filter.status?.length) params.status_class = filter.status.join(',')
+  if (filter.method) params.method = filter.method
+  if (filter.outcome) params.outcome = filter.outcome
+  if (filter.q) params.q = filter.q
+  if (filter.request) params.request_id = filter.request
+  if (filter.item) params.item = filter.item
+  if (filter.session) params.session_id = filter.session
+  if (filter.user) params.user = filter.user
+  if (filter.key) params.key_id = filter.key
+  if (filter.namespace && scope.kind === 'system') params.namespace = filter.namespace
+  return params
+}
+
+function parseBoundedInt(text: string, min: number, max: number): number | null {
+  const v = text.trim()
+  if (!/^\d+$/.test(v)) return null
+  const n = Number(v)
+  return n >= min && n <= max ? n : null
+}
+
+/** A plain base-10 whole number of days within the server's bounds, else null. Surrounding whitespace is ignored. */
+export function parseRetentionDays(text: string): number | null {
+  return parseBoundedInt(text, RETENTION_DAYS_MIN, RETENTION_DAYS_MAX)
+}
+
+/** A plain base-10 whole number of megabytes within the server's bounds, else null. Surrounding whitespace is ignored. */
+export function parseRetentionMB(text: string): number | null {
+  return parseBoundedInt(text, RETENTION_MB_MIN, RETENTION_MB_MAX)
+}
+
+/** "38 ms", "1.2 s", "2 m 05 s". */
+export function formatLogDuration(ms: number): string {
+  const v = Number.isFinite(ms) && ms > 0 ? ms : 0
+  if (Math.round(v) < 1000) return `${Math.round(v)} ms`
+  if (v < 59_950) return `${(v / 1000).toFixed(1)} s`
+  const total = Math.round(v / 1000)
+  return `${Math.floor(total / 60)} m ${String(total % 60).padStart(2, '0')} s`
+}
+
+const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const
+
+/** "900 KB", "412 MB", "1.3 GB": binary units, one decimal below 100. */
+export function formatLogBytes(bytes: number): string {
+  let value = Number.isFinite(bytes) && bytes > 0 ? bytes : 0
+  let unit = 0
+  while (value >= 1024 && unit < BYTE_UNITS.length - 1) {
+    value /= 1024
+    unit++
+  }
+  const text = (v: number, u: number) => (u === 0 || v >= 100 ? String(Math.round(v)) : v.toFixed(1).replace(/\.0$/, ''))
+  // 1048575 B is 1023.999 KB, which rounds to "1024 KB": show it in the next unit instead.
+  if (unit < BYTE_UNITS.length - 1 && Number(text(value, unit)) >= 1024) {
+    value /= 1024
+    unit++
+  }
+  return `${text(value, unit)} ${BYTE_UNITS[unit]}`
+}
+
+/** What the "What" column shows: method and route for an API request, else the name. */
+export function logSummary(entry: ServerLogEntry): string {
+  if (entry.kind === 'api' && entry.method) return `${entry.method} ${entry.name}`
+  return entry.name
+}

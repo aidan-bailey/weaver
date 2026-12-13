@@ -1,0 +1,262 @@
+import { describe, it, expect } from 'vitest'
+import type { ServerLogEntry, ServerLogFilter } from '@/api/serverLogs'
+import {
+  RETENTION_DAYS_MAX,
+  RETENTION_DAYS_MIN,
+  RETENTION_MB_MAX,
+  RETENTION_MB_MIN,
+  SERVER_LOG_PARAM_KEYS,
+  formatLogBytes,
+  formatLogDuration,
+  logSummary,
+  mergeServerLogParams,
+  parseRetentionDays,
+  parseRetentionMB,
+  serverLogApiParams,
+  serverLogFilterFromParams,
+  serverLogFilterToParams,
+} from './serverLogs'
+
+const UUID_A = '0193f1a2-7b3c-7d4e-8f50-123456789abc'
+const UUID_B = '0193f1a2-7b3c-7d4e-8f50-123456789abd'
+const UUID_C = '0193f1a2-7b3c-7d4e-8f50-123456789abe'
+
+const fullRangeFilter: ServerLogFilter = {
+  range: '24h',
+  kind: ['api', 'task'],
+  actor: ['user', 'agent_session'],
+  status: ['4xx', '5xx'],
+  method: 'PATCH',
+  outcome: 'error',
+  q: 'items',
+  request: 'req-123',
+  item: 'PROJ-23',
+  session: UUID_A,
+  user: UUID_B,
+  key: UUID_C,
+  namespace: 'acme',
+}
+
+describe('serverLogFilterFromParams', () => {
+  it('reads every key', () => {
+    const params = new URLSearchParams({
+      range: '24h',
+      kind: 'api,task',
+      actor: 'user,agent_session',
+      status: '4xx,5xx',
+      method: 'PATCH',
+      outcome: 'error',
+      q: 'items',
+      request: 'req-123',
+      item: 'PROJ-23',
+      session: UUID_A,
+      user: UUID_B,
+      key: UUID_C,
+      ns: 'acme',
+    })
+    expect(serverLogFilterFromParams(params)).toEqual(fullRangeFilter)
+  })
+
+  it('reads an absolute from and to when there is no range', () => {
+    const params = new URLSearchParams({ from: '2026-12-13T10:00:00Z', to: '2026-12-13T11:00:00.000Z' })
+    expect(serverLogFilterFromParams(params)).toEqual({ from: '2026-12-13T10:00:00Z', to: '2026-12-13T11:00:00.000Z' })
+  })
+
+  it('drops unknown values', () => {
+    expect(serverLogFilterFromParams(new URLSearchParams('kind=api,bogus'))).toEqual({ kind: ['api'] })
+    expect(serverLogFilterFromParams(new URLSearchParams('kind=bogus'))).toEqual({})
+    expect(serverLogFilterFromParams(new URLSearchParams('actor=user,nobody'))).toEqual({ actor: ['user'] })
+    expect(serverLogFilterFromParams(new URLSearchParams('status=9xx')).status).toBeUndefined()
+    expect(serverLogFilterFromParams(new URLSearchParams('outcome=maybe')).outcome).toBeUndefined()
+    expect(serverLogFilterFromParams(new URLSearchParams('range=1y')).range).toBeUndefined()
+    expect(serverLogFilterFromParams(new URLSearchParams('session=not-a-uuid')).session).toBeUndefined()
+    expect(serverLogFilterFromParams(new URLSearchParams('user=not-a-uuid')).user).toBeUndefined()
+    expect(serverLogFilterFromParams(new URLSearchParams('key=not-a-uuid')).key).toBeUndefined()
+    const bad = serverLogFilterFromParams(new URLSearchParams('from=yesterday&to=tomorrow'))
+    expect(bad.from).toBeUndefined()
+    expect(bad.to).toBeUndefined()
+  })
+
+  it('prefers range over from and to', () => {
+    const params = new URLSearchParams({ range: '1h', from: '2026-12-13T10:00:00Z', to: '2026-12-13T11:00:00Z' })
+    expect(serverLogFilterFromParams(params)).toEqual({ range: '1h' })
+  })
+
+  it('keeps from and to when the range is unknown', () => {
+    const params = new URLSearchParams({ range: '1y', from: '2026-12-13T10:00:00Z' })
+    expect(serverLogFilterFromParams(params)).toEqual({ from: '2026-12-13T10:00:00Z' })
+  })
+
+  it('ignores params it does not own', () => {
+    const filter = serverLogFilterFromParams(new URLSearchParams('tab=logs&kind=api&page=3'))
+    expect(filter).toEqual({ kind: ['api'] })
+  })
+
+  it('does not put the open entry in the filter', () => {
+    expect(serverLogFilterFromParams(new URLSearchParams(`entry=${UUID_A}`))).toEqual({})
+    expect(SERVER_LOG_PARAM_KEYS).toContain('entry')
+  })
+})
+
+describe('serverLogFilterToParams', () => {
+  it('round-trips', () => {
+    expect(serverLogFilterFromParams(serverLogFilterToParams(fullRangeFilter))).toEqual(fullRangeFilter)
+    const absolute: ServerLogFilter = { ...fullRangeFilter, range: undefined, from: '2026-12-13T10:00:00Z', to: '2026-12-13T11:00:00Z' }
+    expect(serverLogFilterFromParams(serverLogFilterToParams(absolute))).toEqual(absolute)
+  })
+
+  it('writes lists comma-separated under the URL names', () => {
+    const params = serverLogFilterToParams({ kind: ['api', 'task'], namespace: 'none', session: UUID_A })
+    expect(params.get('kind')).toBe('api,task')
+    expect(params.get('ns')).toBe('none')
+    expect(params.get('session')).toBe(UUID_A)
+  })
+
+  it('omits empty values', () => {
+    expect(serverLogFilterToParams({}).toString()).toBe('')
+    expect(serverLogFilterToParams({ kind: [], q: '', method: '', range: undefined }).toString()).toBe('')
+  })
+
+  it('writes a range and drops from and to', () => {
+    const params = serverLogFilterToParams({ range: '7d', from: '2026-12-13T10:00:00Z', to: '2026-12-13T11:00:00Z' })
+    expect(params.toString()).toBe('range=7d')
+  })
+})
+
+describe('mergeServerLogParams', () => {
+  it('keeps tab and replaces only its own keys', () => {
+    const current = new URLSearchParams('tab=logs&kind=api&entry=x')
+    expect(mergeServerLogParams(current, { outcome: 'error' }).toString()).toBe('tab=logs&outcome=error')
+  })
+
+  it('does not change the params it was given', () => {
+    const current = new URLSearchParams('tab=logs&kind=api')
+    mergeServerLogParams(current, {})
+    expect(current.toString()).toBe('tab=logs&kind=api')
+  })
+})
+
+describe('serverLogApiParams', () => {
+  const now = new Date('2026-12-13T14:00:00Z')
+  const system = { kind: 'system' } as const
+
+  it('turns a range into from and to', () => {
+    const params = serverLogApiParams({ range: '1h' }, system, now)
+    expect(params.from).toBe('2026-12-13T13:00:00.000Z')
+    expect(params).not.toHaveProperty('to')
+    expect(serverLogApiParams({ range: '15m' }, system, now).from).toBe('2026-12-13T13:45:00.000Z')
+    expect(serverLogApiParams({ range: '24h' }, system, now).from).toBe('2026-12-12T14:00:00.000Z')
+    expect(serverLogApiParams({ range: '7d' }, system, now).from).toBe('2026-12-06T14:00:00.000Z')
+  })
+
+  it('passes an absolute from and to through', () => {
+    const params = serverLogApiParams({ from: '2026-12-13T10:00:00Z', to: '2026-12-13T11:00:00Z' }, system, now)
+    expect(params).toEqual({ from: '2026-12-13T10:00:00Z', to: '2026-12-13T11:00:00Z' })
+  })
+
+  it('renames keys for the API', () => {
+    const params = serverLogApiParams(fullRangeFilter, system, now)
+    expect(params).toEqual({
+      from: '2026-12-12T14:00:00.000Z',
+      kind: 'api,task',
+      actor_type: 'user,agent_session',
+      status_class: '4xx,5xx',
+      method: 'PATCH',
+      outcome: 'error',
+      q: 'items',
+      request_id: 'req-123',
+      item: 'PROJ-23',
+      session_id: UUID_A,
+      user: UUID_B,
+      key_id: UUID_C,
+      namespace: 'acme',
+    })
+  })
+
+  it('drops the namespace for a namespace scope', () => {
+    const params = serverLogApiParams({ namespace: 'acme', kind: ['api'] }, { kind: 'namespace', slug: 'acme' }, now)
+    expect(params).toEqual({ kind: 'api' })
+  })
+
+  it('is empty for an empty filter', () => {
+    expect(serverLogApiParams({}, system, now)).toEqual({})
+  })
+})
+
+describe('parseRetentionDays / parseRetentionMB', () => {
+  it.each(['', ' ', '0', '3651', '2.5', '-1', 'abc'])('refuses days %j', (text) => {
+    expect(parseRetentionDays(text)).toBeNull()
+  })
+  it.each(['15', '1048577', '1e3'])('refuses MB %j', (text) => {
+    expect(parseRetentionMB(text)).toBeNull()
+  })
+  it.each(['+5', '1e3', '0x10', '１０'])('refuses days that are not plain digits %j', (text) => {
+    expect(parseRetentionDays(text)).toBeNull()
+  })
+  it('accepts the bounds', () => {
+    expect(parseRetentionDays('1')).toBe(1)
+    expect(parseRetentionDays('3650')).toBe(3650)
+    expect(parseRetentionMB('16')).toBe(16)
+    expect(parseRetentionMB('1048576')).toBe(1048576)
+  })
+  it('accepts a number with surrounding whitespace', () => {
+    expect(parseRetentionDays(' 30 ')).toBe(30)
+    expect(parseRetentionMB('\t1024\n')).toBe(1024)
+  })
+  it('holds the server bounds', () => {
+    expect([RETENTION_DAYS_MIN, RETENTION_DAYS_MAX, RETENTION_MB_MIN, RETENTION_MB_MAX]).toEqual([1, 3650, 16, 1048576])
+  })
+})
+
+describe('formatLogDuration', () => {
+  it('formats milliseconds, seconds and minutes', () => {
+    expect(formatLogDuration(38)).toBe('38 ms')
+    expect(formatLogDuration(1200)).toBe('1.2 s')
+    expect(formatLogDuration(125000)).toBe('2 m 05 s')
+  })
+  it('rolls over at the unit boundaries', () => {
+    expect(formatLogDuration(0)).toBe('0 ms')
+    expect(formatLogDuration(999)).toBe('999 ms')
+    expect(formatLogDuration(1000)).toBe('1.0 s')
+    expect(formatLogDuration(59990)).toBe('1 m 00 s')
+    expect(formatLogDuration(60000)).toBe('1 m 00 s')
+  })
+})
+
+describe('formatLogBytes', () => {
+  it('formats with a binary unit', () => {
+    expect(formatLogBytes(921600)).toBe('900 KB')
+    expect(formatLogBytes(432013312)).toBe('412 MB')
+    expect(formatLogBytes(1395864371)).toBe('1.3 GB')
+  })
+  it('handles the small and the boundary cases', () => {
+    expect(formatLogBytes(0)).toBe('0 B')
+    expect(formatLogBytes(1023)).toBe('1023 B')
+    expect(formatLogBytes(1024)).toBe('1 KB')
+    expect(formatLogBytes(1048575)).toBe('1 MB')
+  })
+})
+
+describe('logSummary', () => {
+  const base: ServerLogEntry = {
+    id: UUID_A,
+    time: '2026-12-13T14:00:00Z',
+    kind: 'api',
+    source: 'api',
+    name: '/api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}',
+    method: 'PATCH',
+    outcome: 'ok',
+    duration_ms: 12,
+    actor_type: 'user',
+  }
+  it('shows method and route for an API request', () => {
+    expect(logSummary(base)).toBe('PATCH /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}')
+  })
+  it('shows the route alone when an API entry has no method', () => {
+    expect(logSummary({ ...base, method: undefined })).toBe('/api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}')
+  })
+  it('shows the name for a task or an action', () => {
+    expect(logSummary({ ...base, kind: 'task', source: 'worker', name: 'loom.close', method: undefined })).toBe('loom.close')
+    expect(logSummary({ ...base, kind: 'action', name: 'transition.start_session', method: undefined })).toBe('transition.start_session')
+  })
+})

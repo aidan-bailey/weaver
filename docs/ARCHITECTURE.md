@@ -1315,8 +1315,11 @@ view and a `spread` of at least `CARDS_ENTER_SPREAD` (the median distance from a
 nearest neighbour, in units of the small card's box `ZOOM_CARD`, 224 by 64 px), and stay down to
 1.25x and `CARDS_LEAVE_SPREAD`, so a node at a threshold doesn't flicker. A node is in view within
 half a card of the canvas's edge (`inView`). More than `CARDS_CAP` nodes in view never show cards,
-showing or not; a resize frame keeps the answer unless the cap is passed, and a frame with nothing
-in view keeps it too. The canvas runs the rule on every camera frame, turns Sigma's `renderLabels`
+showing or not. Only a camera frame judges the zoom and the spread again: every other frame (a
+resize, a selection change, a merge, a visibility change) is held (`hold`) and keeps the answer unless
+the cap is passed, because the dock opening beside the canvas shrinks the drawing, and the spread with
+it, at the same zoom. A camera frame with nothing in view keeps the answer too while the zoom clears
+its threshold. The canvas runs the rule on every frame it reports, turns Sigma's `renderLabels`
 off while cards show, and reports the nodes in view through its `onCards` prop (sorted node IDs,
 empty while dots show). `GraphCardLayer` takes them as `zoomed` and draws a `GraphZoomCard`
 (`web/src/components/workitems/graph/GraphZoomCard.tsx`, a link with the item's ID, title and

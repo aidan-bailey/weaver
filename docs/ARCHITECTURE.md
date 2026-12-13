@@ -28,6 +28,7 @@ api/internal/
   service/      — Business logic, RBAC authorization
   storage/      — Storage interface + S3 implementation (MinIO client; the stack runs Silo)
   workers/      — NATS JetStream dispatcher, scheduler and task handlers for cmd/worker
+  serverlog/    — Server activity log: the capture pipeline, its sinks, the resolver, the NATS stream and the worker's consumer
   i18n/         — Server-side translations (email subjects and bodies)
 ```
 
@@ -1443,6 +1444,115 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   Both tools and the `TransitionActionApproval` card carry `run_assistant_skill` and `skill_name`
   (`mcp/workflow_actions.go`); the seeded `/agentic-workflow` skill does not describe the new type, but
   `get_workflows` lists every type's rules from the server.
+
+### Server activity log
+
+A diagnostic record of what Weaver did: every API call, and every action Weaver takes on its own
+(transition actions, agent session steps, assistant runs, worker task runs). It is not an audit
+trail: it may lose entries under pressure, and nothing a request or task does ever waits on it.
+Design: [server activity log](superpowers/specs/2026-12-13-server-activity-log-design.md).
+
+- **The table.** `server_logs` (migration `000096_create_server_logs`) holds one `model.ServerLogEntry`
+  (`api/internal/model/server_log.go`) per row, one typed column per field, `metadata jsonb` and
+  `size_bytes`, the length of the entry's JSON. It has no foreign keys, so an entry outlives the user,
+  key, namespace, item, session or conversation it names, and it stores their names beside their IDs.
+  `id` is a UUIDv7 minted at capture: the sort order, the page cursor and the dedupe key.
+  `Normalize` caps every string (path 512, user agent 256, the rest 255) and metadata (4 KiB).
+- **The entry.** `kind` is `api`, `action` or `task`; `source` is the process that captured it
+  (`api` or `worker`); `name` is the chi route pattern (or `unmatched`), a dotted action name such as
+  `transition.start_session` or `session.close.copying`, or a task's name; `trigger` is `request`,
+  `transition`, `queued_start`, `schedule`, `event` or `startup`; `outcome` is `ok` or `error` (an API
+  call is `ok` below status 400), with `error_key` the stable key of the error and never its message;
+  `actor_type` is `user`, `api_key`, `system_key`, `agent_session`, `assistant`, `system` or
+  `anonymous`. The rest are the caller, the namespace, the project, item and its display ID, the
+  session or conversation, `request_id`, and for an API call the method, path, status, client address
+  and user agent.
+- **What is captured, by function.** An API call: `middleware.Logging` records it after the handler
+  returns, so a stream is one entry when it ends. A NATS task delivery: `Dispatcher.record` (event
+  trigger, with the attempt, and the `project_id` and `work_item_id` the payload carries at its top
+  level, nothing else of it). A periodic task run: `Scheduler.execute` (schedule trigger, no namespace,
+  since every task scans all namespaces). An action: the services call `recordActivity`
+  (`api/internal/service/server_log_recorder.go`) through an optional `Log ActivityRecorder` field of
+  their `Deps`: `createTransitionActionEvent` (one entry per transition action outcome, carrying the
+  request ID of the `PATCH` that ran it), the agent session steps (start, prompt, answer, close request,
+  each close step, close finished or failed, gone, abandoned, ended with its item), the queued start
+  service, `TransitionOutputService.Advance`, and the assistant run's events (started, requeued,
+  finished, call refused). With no recorder set a service records nothing.
+- **What is left out.** Request and response bodies, every header but `User-Agent`, query strings,
+  credentials, the value of a path parameter not named in `safePathParams`
+  (`api/internal/middleware/activity.go`; a value such as an invite code shows as `…`), prompts and
+  tool input, and an error's message and its `reason_params`. `/healthz`, `/readyz`, `/metrics` and the
+  log's own read routes (`skipActivity`) are not recorded, so an open Logs page does not fill the log
+  with itself; the server's own health probes (Ollama, Graphiti) are not API calls or actions and are
+  not recorded.
+- **How an entry gets its namespace.** The capture site passes only the IDs it holds and
+  `serverlog.Resolver` (`api/internal/serverlog/resolver.go`) looks up the rest, in the capturing
+  process and off the request path, in batches with short caches. In order: the `{namespace}` or
+  `{slug}` of the matched route (every route that uses `{slug}` names a namespace); else the work item's
+  namespace, from the item of the agent session or assistant conversation behind the caller's key, or
+  of the entry's own item; else the project's namespace; else none. A person's call to a route that
+  names no namespace has none whatever IDs its path carries. A URL slug that names no namespace gives
+  none, and the entry is never filed under a guess, whatever its item says. A request that was refused
+  (401, 403, 404) keeps the URL's namespace, so that namespace's admins see who tried. `NamespaceSlug`
+  and `NamespaceID` are set together or both empty, and a lookup that fails or times out leaves them
+  empty. The resolver also fills the session or conversation behind a key (actor `agent_session` or
+  `assistant`), the item's display ID and the user's email.
+- **The pipeline.** `Pipeline.Record` is a send on a buffered channel, or a counted drop when it is
+  full; one goroutine batches, runs the resolver and hands the batch to a `LogSink`
+  (`api/internal/serverlog/sink.go`) with three attempts. The sink is chosen at start by whether a NATS
+  connection exists, not by whether NATS answers at that moment. With one, `NATSSink` publishes each
+  entry to the JetStream stream `WEAVER_LOGS` (subject `weaverlog.entries`, outside `weaver.>` because
+  the `WEAVER` stream owns that prefix; file storage, work-queue retention, capped by
+  `SERVER_LOG_QUEUE_MAX_MB` and 24 hours, oldest discarded), where the entries wait for the worker.
+  Only when `NATS_URL` is empty, or connecting or opening JetStream failed at start, does the API
+  server write straight to Postgres through `ServerLogRepository.Write`. Both `main`s flush the
+  pipeline at shutdown, before the NATS connection and the database close.
+- **The worker's consumer.** `serverlog.Consumer` (`api/internal/serverlog/nats.go`) is a pull consumer,
+  durable `server-logs`, run by its own goroutine in `api/cmd/worker/main.go`, never a `workers.Task`:
+  it inserts each fetched batch in one statement (`ON CONFLICT (id) DO NOTHING`, so a redelivery is
+  harmless) and acknowledges after the commit. When Postgres refuses a batch it writes the entries
+  one by one: an entry that fails while a later one in the same pass is written is poison, and is
+  terminated and counted as a drop after repeated failures; any other refusal (a timeout, an outage)
+  sends the entries back with a growing delay and drops nothing, so the stream holds them until
+  Postgres recovers.
+- **Drops.** Three reasons, the fixed values of `serverlog.DropBufferFull`, `DropPublishFailed` and
+  `DropWriteFailed`: the buffer was full, the NATS publish failed after its attempts, the Postgres
+  write failed (or the consumer terminated a poison entry). The API server counts them in the
+  Prometheus counter `weaver_server_log_dropped_total{reason}` (`api/internal/metrics/metrics.go`). The
+  worker serves no `/metrics`: `serverlog.DropReporter` logs one stderr warning a minute and records a
+  `task` entry named `serverlog.dropped` carrying the counts.
+- **Retention.** The system setting `server_log_retention` (`max_age_days` 1 to 3650, `max_size_mb`
+  16 to 1,048,576), read and written through `GET`, `PUT` and `DELETE`
+  `/api/v1/admin/settings/server_log_retention`, overrides the environment's defaults,
+  `SERVER_LOG_MAX_AGE_DAYS=30` and `SERVER_LOG_MAX_SIZE_MB=1024` (`api/internal/config/server_log.go`);
+  a saved value that does not validate reads as the defaults. `ServerLogTrimmer`
+  (`api/internal/service/server_log_retention.go`) reads the setting on every run, deletes entries older
+  than the age in batches of 5000, then, while `SUM(size_bytes)` is over the limit, deletes the oldest;
+  a size batch frees only the excess. A run stops at its 20 s budget and the next carries on. The
+  worker runs it as the periodic task `serverlog.retention` every five minutes. Only an API server that
+  writes to Postgres itself runs its own five-minute ticker (`runServerLogTrim`), recording each run as
+  a `task` entry.
+- **The read API.** `ServerLogService` (`api/internal/service/server_log.go`) owns who may read what.
+  `GET /api/v1/admin/logs`, `/admin/logs/{logId}` and `/admin/logs/stats` are for system admins.
+  `GET /api/v1/namespaces/{slug}/logs` and `/logs/{logId}` are for that namespace's owners and admins
+  and system admins: a member without the role gets 403, and an entry of another namespace, or with
+  none, is 404. List parameters (`api/internal/handler/server_log.go`): `from` and `to` (RFC 3339),
+  `kind`, `actor_type` and `status_class` (comma-separated), `user`, `key_id`, `session_id`, `method`,
+  `q` (in `name` or `path`), `request_id`, `item` (a display ID), `outcome`, `cursor` and `limit`
+  (default 50, at most 200); an unknown value is 400. The system list also takes `namespace`, a slug or
+  `none` for entries without one. The response is `{data, meta: {has_more, cursor}}`, newest first,
+  and only the detail endpoint carries `metadata`. Stats is a full-table aggregate (`total_bytes`,
+  `entries`, `oldest_at`, and `pending`, the entries waiting in the stream, absent without NATS).
+- **The pages.** System Settings → Logs at `/admin/logs` (`web/src/pages/SystemLogsPage.tsx`) is the
+  retention card (`web/src/components/logs/LogRetentionCard.tsx`) over the table; the Logs tab of
+  `web/src/pages/NamespaceSettingsPage.tsx`, for those who can manage the namespace, is the table
+  alone. Both draw `ServerLogsView` (`web/src/components/logs/ServerLogsView.tsx`): filters kept in the
+  URL (`web/src/utils/serverLogs.ts`), load more, a detail panel and an auto-refresh toggle that
+  refetches the newest page every five seconds. The stats are read when the retention card loads
+  and after a save or reset, never on a timer.
+- **Known limits.** A key refused for its scope or method is recorded as an anonymous caller. A
+  namespace whose slug is `none` cannot be picked on the system endpoint's `namespace` filter (it is
+  reachable through its own namespace endpoint).
 
 ### Labels
 

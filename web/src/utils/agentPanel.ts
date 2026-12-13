@@ -1,15 +1,16 @@
 import type { AgentSessionView } from '@/api/agentSessions'
 import type { Mockup, Session } from '@/api/loomTypes'
+import { documentsOfKind, sessionDocuments, type DocumentKind, type SessionDocument } from '@/utils/agentDocuments'
 import { mockupOf } from '@/utils/agentMockup'
 import { isClosing, isLive } from '@/utils/agentSession'
 
 /**
- * The state rules of the Agents workspace's side panel (its Mockup and Changes tabs). Pure and client-free:
+ * The state rules of the Agents workspace's side panel (its Mockup, Design, Plan and Changes tabs). Pure and client-free:
  * the hook that holds the state applies these.
  */
 
 /** PanelTab is one tab of the side panel. */
-export type PanelTab = 'mockup' | 'changes'
+export type PanelTab = 'mockup' | DocumentKind | 'changes'
 
 /** HeldView is the last view of the shown item that the panel's rules read, with the item it belongs to. */
 export interface HeldView {
@@ -41,14 +42,16 @@ export interface PanelFacts {
   removed: number
   /** A close was requested and the session has not ended: nothing more may land. */
   closing: boolean
+  /** The documents of the live session's flows; [] when the session has ended or nothing has been held. */
+  documents: SessionDocument[]
 }
 
 /**
  * panelFacts reads the held view: loom's session while the session is live, its mockup, its counts (0 when
- * loom sent no `diff`), and whether it is closing.
+ * loom sent no `diff`), whether it is closing, and its flows' documents.
  */
 export function panelFacts(held: HeldView | null): PanelFacts {
-  if (!held) return { loom: null, mockup: null, added: 0, removed: 0, closing: false }
+  if (!held) return { loom: null, mockup: null, added: 0, removed: 0, closing: false, documents: [] }
   const loom = isLive(held.view.session) ? held.view.loom : null
   return {
     loom,
@@ -56,6 +59,7 @@ export function panelFacts(held: HeldView | null): PanelFacts {
     added: loom?.diff?.added ?? 0,
     removed: loom?.diff?.removed ?? 0,
     closing: isClosing(held.view.session),
+    documents: sessionDocuments(loom),
   }
 }
 
@@ -78,10 +82,20 @@ export function mockupWent(prev: HeldView | null, next: HeldView | null): boolea
   return panelFacts(prev).mockup !== null && panelFacts(next).mockup === null
 }
 
-/** panelTabs: a live session whose view has carried `loom` has a Changes tab, and a Mockup tab while it has a mockup; else none. */
+/**
+ * panelTabs: a live session whose view has carried `loom` has a Changes tab, a Mockup tab while it has a mockup,
+ * and a Design and a Plan tab while it has a document of that kind, in the order mockup, design, plan, changes;
+ * else none.
+ */
 export function panelTabs(facts: PanelFacts): PanelTab[] {
   if (!facts.loom) return []
-  return facts.mockup ? ['mockup', 'changes'] : ['changes']
+  const tabs: PanelTab[] = []
+  if (facts.mockup) tabs.push('mockup')
+  for (const kind of ['design', 'plan'] as const) {
+    if (documentsOfKind(facts.documents, kind).length > 0) tabs.push(kind)
+  }
+  tabs.push('changes')
+  return tabs
 }
 
 /** PanelChoice is what the user chose for an item: whether the panel is opened or hidden (null: no choice), and the tab picked (null: none). */
@@ -93,7 +107,7 @@ export interface PanelChoice {
 /** NO_CHOICE is an item the user has not touched. */
 export const NO_CHOICE: PanelChoice = { open: null, pick: null }
 
-/** selectedTab is the tab that shows: the pick while it is among the tabs; else Mockup when there is one, else Changes. */
+/** selectedTab is the tab that shows: the pick while it is among the tabs; else Mockup when there is one, else Changes (never a document tab that was not picked). */
 export function selectedTab(tabs: PanelTab[], pick: PanelTab | null): PanelTab | null {
   if (tabs.length === 0) return null
   if (pick !== null && tabs.includes(pick)) return pick

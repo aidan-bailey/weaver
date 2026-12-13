@@ -1,0 +1,95 @@
+import { useState, type ReactElement } from 'react'
+import { useTranslation } from 'react-i18next'
+import type { MdNode } from '@/api/loomTypes'
+import { Select } from '@/components/ui/Select'
+import { Spinner } from '@/components/ui/Spinner'
+import { Tooltip } from '@/components/ui/Tooltip'
+import { useNamespaceContext } from '@/contexts/NamespaceContext'
+import { useAgentDocument } from '@/hooks/useAgentSession'
+import { fileName, type SessionDocument } from '@/utils/agentDocuments'
+import { paneNamespace, type DockItem } from '@/utils/agentDock'
+import { getLocalizedError } from '@/utils/apiError'
+import { formatRelativeTime } from '@/utils/duration'
+import { LoomMarkdown } from './LoomMarkdown'
+import { BORDER, ERROR_TEXT, MUTED } from './styles'
+
+interface AgentDocumentViewProps {
+  path: string
+  updated: string | null
+  /** The text was cut to fit; a muted line says so. */
+  cut: boolean
+  /** `null` or `undefined` (a document with no text) draws an empty document. */
+  blocks: (MdNode | null)[] | null | undefined
+}
+
+/**
+ * A document's facts line (its file name, the full path in a tooltip, and when it was updated) over its text,
+ * drawn through `LoomMarkdown` as elements and text nodes. Used by the side panel and the item page.
+ */
+export function AgentDocumentView({ path, updated, cut, blocks }: AgentDocumentViewProps): ReactElement {
+  const { t } = useTranslation()
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className={`mb-2 flex items-center gap-2 border-b pb-2 text-sm ${BORDER}`}>
+        <Tooltip content={path} className="min-w-0">
+          <span className={`block truncate ${MUTED}`}>{fileName(path)}</span>
+        </Tooltip>
+        {updated && <span className={`shrink-0 text-xs ${MUTED}`}>{t('agentDocuments.updated', { when: formatRelativeTime(updated) })}</span>}
+      </div>
+      {cut && <p className={`mb-2 text-xs ${MUTED}`}>{t('agentDocuments.cut')}</p>}
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain text-sm text-gray-800 dark:text-gray-200">
+        <LoomMarkdown variant="document" blocks={blocks ?? []} />
+      </div>
+    </div>
+  )
+}
+
+interface AgentDocumentBodyProps {
+  item: DockItem
+  /** The tab's documents, newest first; at least one. */
+  documents: SessionDocument[]
+}
+
+/**
+ * The Design or Plan tab's body: a picker while the tab has several documents, then the picked document read
+ * from loom. Mount it only while its tab shows, under a `key` of the tab: its query has no `enabled` flag, so a
+ * mounted one reads the document. It stays mounted through an error and changes what it draws instead.
+ */
+export function AgentDocumentBody({ item, documents }: AgentDocumentBodyProps): ReactElement {
+  const { t } = useTranslation()
+  const { activeNamespace } = useNamespaceContext()
+  const ns = paneNamespace(item.namespace, activeNamespace?.slug)
+  const [picked, setPicked] = useState<string | null>(null)
+  // A pick no longer among the documents falls back to the first.
+  const doc = documents.find((d) => d.path === picked) ?? documents[0]
+  const { data, error, isFetching } = useAgentDocument(item.projectKey, item.itemNumber, doc, ns)
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {documents.length > 1 && (
+        <div className="mb-2">
+          <Select aria-label={t('agentDocuments.pick')} value={doc.path} onChange={(e) => setPicked(e.target.value)}>
+            {documents.map((d) => (
+              <option key={d.path} value={d.path}>
+                {fileName(d.path)}
+              </option>
+            ))}
+          </Select>
+        </div>
+      )}
+      <div className="min-h-0 flex-1">
+        {isFetching && (!data || error) ? (
+          <div className="flex justify-center py-8">
+            <Spinner />
+          </div>
+        ) : error ? (
+          <p role="alert" className={`text-sm ${ERROR_TEXT}`}>
+            {getLocalizedError(error, t, 'agentDocuments.loadFailed')}
+          </p>
+        ) : data ? (
+          <AgentDocumentView path={data.path} updated={doc.updated} cut={data.cut} blocks={data.blocks} />
+        ) : null}
+      </div>
+    </div>
+  )
+}

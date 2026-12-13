@@ -14,6 +14,7 @@ import { LG_MEDIA_QUERY, XL_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQ
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
 import { useWorkspacePanel } from '@/hooks/useWorkspacePanel'
+import { documentsOfKind } from '@/utils/agentDocuments'
 import { dockItemOfRow, resolveDockItem, sameDockItem, type DockItem } from '@/utils/agentDock'
 import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath } from '@/utils/agentWorkspace'
 
@@ -104,7 +105,14 @@ export function AgentWorkspacePage() {
                   onToggleDescription={() => setDescriptionOpen((o) => !o)}
                   panelButtons={
                     panel.form === 'buttons'
-                      ? { mockup: panel.facts.mockup, added: panel.facts.added, removed: panel.facts.removed, onOpen: panel.openFrom }
+                      ? {
+                          mockup: panel.facts.mockup,
+                          design: documentsOfKind(panel.facts.documents, 'design').length > 0,
+                          plan: documentsOfKind(panel.facts.documents, 'plan').length > 0,
+                          added: panel.facts.added,
+                          removed: panel.facts.removed,
+                          onOpen: panel.openFrom,
+                        }
                       : undefined
                   }
                 />

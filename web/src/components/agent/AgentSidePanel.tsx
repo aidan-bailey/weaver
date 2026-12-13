@@ -7,10 +7,12 @@ import { Tooltip } from '@/components/ui/Tooltip'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { agentDiffQueryKey, diffSignal } from '@/utils/agentChanges'
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
+import { agentDocumentKindKey, documentsOfKind } from '@/utils/agentDocuments'
 import { agentMockupQueryKey } from '@/utils/agentMockup'
 import type { LandState } from '@/utils/agentLand'
 import type { PanelFacts, PanelTab } from '@/utils/agentPanel'
 import { AgentChanges } from './AgentChanges'
+import { AgentDocumentBody } from './AgentDocument'
 import { AgentMockupBody } from './AgentMockup'
 import { ChangeCounts } from './ChangeCounts'
 import { BORDER } from './styles'
@@ -50,7 +52,7 @@ function IconButton({ label, onClick, children }: { label: string; onClick: () =
 }
 
 /**
- * The Agents workspace's side panel: a strip of tabs (Mockup while the session has one, and Changes), then reload,
+ * The Agents workspace's side panel: a strip of tabs (Mockup while the session has one, Design and Plan while it has a document of that kind, and Changes), then reload,
  * widen (or "Show chat") and, beside the chat, hide, over the selected tab's body. Only the selected tab's body is
  * mounted: the mockup's frame is never hidden, the diff isn't read while the mockup shows, and each comes back from
  * its query's cache. Mount it under a `key` of the item. The Changes tab's open files are held above it, so they outlive the body's mounts.
@@ -66,6 +68,11 @@ export function AgentSidePanel({ item, facts, tabs, tab, onSelectTab, widened, o
   const tabRefs = useRef<Partial<Record<PanelTab, HTMLButtonElement | null>>>({})
 
   const reload = () => {
+    if (tab === 'design' || tab === 'plan') {
+      // The kind's key is a prefix, so it reloads whichever document the body shows.
+      void queryClient.refetchQueries({ queryKey: agentDocumentKindKey(item.projectKey, item.itemNumber, tab, ns), type: 'active' })
+      return
+    }
     const queryKey =
       tab === 'mockup'
         ? facts.mockup && agentMockupQueryKey(item.projectKey, item.itemNumber, facts.mockup.screen, facts.mockup.changed, ns)
@@ -83,7 +90,7 @@ export function AgentSidePanel({ item, facts, tabs, tab, onSelectTab, widened, o
   }
 
   const showCounts = facts.added > 0 || facts.removed > 0
-  const reloadLabel = t(tab === 'mockup' ? 'agentMockup.reload' : 'agentChanges.reload')
+  const reloadLabel = t(tab === 'mockup' ? 'agentMockup.reload' : tab === 'changes' ? 'agentChanges.reload' : 'agentDocuments.reload')
 
   return (
     <section aria-label={t('agentPanel.label')} className={className}>
@@ -121,6 +128,8 @@ export function AgentSidePanel({ item, facts, tabs, tab, onSelectTab, widened, o
                       </>
                     )}
                   </>
+                ) : name === 'design' || name === 'plan' ? (
+                  t(name === 'design' ? 'agentDocuments.design' : 'agentDocuments.plan')
                 ) : (
                   <>
                     {t('agentChanges.label')}
@@ -153,6 +162,8 @@ export function AgentSidePanel({ item, facts, tabs, tab, onSelectTab, widened, o
       <div role="tabpanel" id={panelId} aria-labelledby={tabId(tab)} className="min-h-0 flex-1">
         {tab === 'mockup' && facts.mockup ? (
           <AgentMockupBody item={item} mockup={facts.mockup} />
+        ) : (tab === 'design' || tab === 'plan') && documentsOfKind(facts.documents, tab).length > 0 ? (
+          <AgentDocumentBody key={tab} item={item} documents={documentsOfKind(facts.documents, tab)} />
         ) : tab === 'changes' && facts.loom ? (
           <div className="h-full overflow-y-auto overscroll-contain">
             <AgentChanges item={item} signal={diffSignal(facts.loom)} open={changesOpen} onOpenChange={onChangesOpenChange} closing={facts.closing} land={land} onLand={onLand} />

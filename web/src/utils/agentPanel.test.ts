@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { AgentSession, AgentSessionView } from '@/api/agentSessions'
-import type { Mockup, Session } from '@/api/loomTypes'
+import type { FlowSummary, Mockup, Session } from '@/api/loomTypes'
 import {
   NO_CHOICE, afterMockupAppeared, holdView, keepWidened, mockupAppeared, mockupWent, panelFacts, panelForm, panelOpen, panelTabs, selectedTab,
   type HeldView, type PanelFacts,
@@ -20,13 +20,24 @@ const loom = (over: Partial<Session> = {}): Session => ({
   wait: { reason: '', detail: '' }, last_message: '', remote_url: '', asks: null, jobs: null, ...over,
 })
 
-const v = (o: { mockup?: Mockup | null; diff?: { added: number; removed: number }; ended?: boolean; noLoom?: boolean } = {}): AgentSessionView => ({
+const SPEC = 'docs/superpowers/specs/a-design.md'
+const PLAN = 'docs/superpowers/plans/a.md'
+
+const flow = (over: Partial<FlowSummary>): FlowSummary => ({
+  plan: '', spec: '', title: '', part: '', stage: '', status: '', kind: '', run: '', done: 0, total: 0,
+  drafted: 0, asks: '', phase: '', updated: '', unreadable: '', spent: null, replying: false, pipeline: null,
+  ...over,
+})
+
+const v = (
+  o: { mockup?: Mockup | null; diff?: { added: number; removed: number }; flows?: FlowSummary[] | null; ended?: boolean; noLoom?: boolean } = {},
+): AgentSessionView => ({
   session: row({ ended_at: o.ended ? '2026-12-12T00:00:00Z' : null }),
-  loom: o.noLoom || o.ended ? null : loom({ mockup: o.mockup ?? null, diff: o.diff }),
+  loom: o.noLoom || o.ended ? null : loom({ mockup: o.mockup ?? null, diff: o.diff, flows: o.flows }),
 })
 const M: Mockup = { screen: 'layout.html', changed: 't1', fresh: true }
 const held = (view: AgentSessionView, itemKey = 'd/A-1'): HeldView => ({ itemKey, view })
-const facts = (over: Partial<PanelFacts> = {}): PanelFacts => ({ loom: loom(), mockup: null, added: 0, removed: 0, closing: false, ...over })
+const facts = (over: Partial<PanelFacts> = {}): PanelFacts => ({ loom: loom(), mockup: null, added: 0, removed: 0, closing: false, documents: [], ...over })
 
 describe('holdView', () => {
   it('is null without an item', () => {
@@ -67,18 +78,18 @@ describe('holdView', () => {
     const prev = held(v({ mockup: M, diff: { added: 3, removed: 1 } }))
     const next = holdView(prev, 'd/A-1', v({ ended: true }))
     expect(next).not.toBe(prev)
-    expect(panelFacts(next)).toEqual({ loom: null, mockup: null, added: 0, removed: 0, closing: false })
+    expect(panelFacts(next)).toEqual({ loom: null, mockup: null, added: 0, removed: 0, closing: false, documents: [] })
   })
 })
 
 describe('panelFacts', () => {
   it('is empty without a held view', () => {
-    expect(panelFacts(null)).toEqual({ loom: null, mockup: null, added: 0, removed: 0, closing: false })
+    expect(panelFacts(null)).toEqual({ loom: null, mockup: null, added: 0, removed: 0, closing: false, documents: [] })
   })
 
   it('reads the mockup and the counts of a live view', () => {
     const view = v({ mockup: M, diff: { added: 3, removed: 1 } })
-    expect(panelFacts(held(view))).toEqual({ loom: view.loom, mockup: M, added: 3, removed: 1, closing: false })
+    expect(panelFacts(held(view))).toEqual({ loom: view.loom, mockup: M, added: 3, removed: 1, closing: false, documents: [] })
   })
 
   it('reads zero counts when loom sent no diff', () => {
@@ -133,6 +144,37 @@ describe('panelTabs', () => {
   })
   it('has Changes alone otherwise', () => {
     expect(panelTabs(facts())).toEqual(['changes'])
+  })
+})
+
+const DESIGN = flow({ plan: SPEC, spec: SPEC, stage: 'design', updated: 't1' })
+const PLANNED = flow({ plan: PLAN, spec: SPEC, stage: 'draft', updated: 't2' })
+
+describe('panel documents', () => {
+  it('reads the documents of a live view', () => {
+    expect(panelFacts(held(v({ flows: [DESIGN] }))).documents).toEqual([
+      { kind: 'design', path: SPEC, title: '', updated: 't1', flowPlan: SPEC, doc: 'spec' },
+    ])
+  })
+  it('has no documents once the session has ended', () => {
+    expect(panelFacts(held(v({ flows: [DESIGN], ended: true }))).documents).toEqual([])
+  })
+  it('orders the tabs mockup, design, plan, changes', () => {
+    expect(panelTabs(panelFacts(held(v({ mockup: M, flows: [PLANNED] }))))).toEqual(['mockup', 'design', 'plan', 'changes'])
+    expect(panelTabs(panelFacts(held(v({ flows: [DESIGN] }))))).toEqual(['design', 'changes'])
+    expect(panelTabs(panelFacts(held(v())))).toEqual(['changes'])
+  })
+  it('never selects a document tab that was not picked', () => {
+    expect(selectedTab(['design', 'plan', 'changes'], null)).toBe('changes')
+    expect(selectedTab(['mockup', 'design', 'changes'], null)).toBe('mockup')
+  })
+  it('keeps a picked document tab while it is there and falls back when it goes', () => {
+    expect(selectedTab(['design', 'changes'], 'design')).toBe('design')
+    expect(selectedTab(['changes'], 'design')).toBe('changes')
+    expect(selectedTab(['mockup', 'changes'], 'plan')).toBe('mockup')
+  })
+  it('does not open the panel for a document alone', () => {
+    expect(panelOpen(NO_CHOICE, facts({ documents: [{ kind: 'design', path: SPEC, title: '', updated: 't1', flowPlan: SPEC, doc: 'spec' }] }))).toBe(false)
   })
 })
 

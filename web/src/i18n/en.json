@@ -740,6 +740,7 @@
   "tabs.activity": "Activity",
   "tabs.relations": "Relations",
   "tabs.repositories": "Repositories",
+  "tabs.documents": "Documents",
   "tabs.attachments": "Attachments",
   "tabs.time": "Time",
 
@@ -2884,6 +2885,10 @@
   "agentDocuments.pick": "Document",
   "agentDocuments.updated": "updated {{when}}",
   "agentDocuments.loadFailed": "Couldn't load the document.",
+  "agentDocuments.session": "Session",
+  "agentDocuments.sessionOption": "{{title}} · {{date}}",
+  "agentDocuments.live": "live: the copy is refreshed as the agent's turns end",
+  "agentDocuments.kind": "Document kind",
   "agentLand.button": "Land",
   "agentLand.title": "Land this branch?",
   "agentLand.body": "This fast-forwards the local base branch to the session's branch, in the repository on loom's machine. Nothing is pushed.",

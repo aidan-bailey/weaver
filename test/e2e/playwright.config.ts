@@ -34,7 +34,7 @@ export default defineConfig({
       // first so other tests that depend on that state don't race.
       name: 'admin',
       testMatch: /tests\/admin\//,
-      testIgnore: /assistant-agentic-workflow|assistant-runs|item-checks/,
+      testIgnore: /assistant-agentic-workflow|assistant-runs|tests\/admin\/item-checks\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
     },
@@ -59,7 +59,7 @@ export default defineConfig({
       // The Item checks card turns semantic search on, which semantic-search.spec.ts
       // (admin project) expects off, so it runs after the whole assistant chain.
       name: 'admin-item-checks',
-      testMatch: /item-checks/,
+      testMatch: /tests\/admin\/item-checks\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['admin-assistant-runs'],
     },

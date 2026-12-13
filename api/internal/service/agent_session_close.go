@@ -372,6 +372,10 @@ func (s *AgentSessionService) closeCopying(ctx context.Context, r *closeRun) boo
 			return false
 		}
 	}
+	// A last copy of the session's documents. Best effort, so its result is
+	// discarded: a refused or unreachable document must never hold the close,
+	// and the worker's last copy stands.
+	s.copyDocuments(ctx, r.row, r.raw, r.deadline)
 	return s.moveTo(ctx, r.row, model.LoomCloseStepArchiving)
 }
 

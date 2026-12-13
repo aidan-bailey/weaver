@@ -139,14 +139,49 @@ func (d *docSkips) keep(active map[uuid.UUID]bool) {
 	}
 }
 
+// docInflight is the set of session rows being copied. The worker task and a
+// close reach copyDocuments for the same row on different goroutines, and an
+// interleaving of their puts and upserts could leave an older body stored
+// under a newer stamp, which later runs would never correct.
+type docInflight struct {
+	mu   sync.Mutex
+	rows map[uuid.UUID]bool
+}
+
+func newDocInflight() *docInflight { return &docInflight{rows: map[uuid.UUID]bool{}} }
+
+// acquire marks the row and reports true, or reports false when it is already
+// marked. It never waits.
+func (d *docInflight) acquire(rowID uuid.UUID) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.rows[rowID] {
+		return false
+	}
+	d.rows[rowID] = true
+	return true
+}
+
+func (d *docInflight) release(rowID uuid.UUID) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.rows, rowID)
+}
+
 // copyDocuments copies the session's changed documents into storage, one row
 // each, until deadline. A document loom stops reporting keeps its stored copy.
 // It reports false only when loom could not be reached, which ends the run.
-// It never writes the session's row.
+// It never writes the session's row. A row another call is copying is left to
+// that call: this one returns true at once, never waiting, so a close's best
+// effort copy cannot be delayed by the worker's.
 func (s *AgentSessionService) copyDocuments(ctx context.Context, row *model.LoomSession, raw json.RawMessage, deadline time.Time) bool {
 	if s.documents == nil || s.storage == nil || row.LoomSessionID == nil {
 		return true
 	}
+	if !s.docInflight.acquire(row.ID) {
+		return true
+	}
+	defer s.docInflight.release(row.ID)
 	docs := sessionDocuments(raw)
 	if len(docs) == 0 {
 		return true

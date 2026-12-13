@@ -1048,3 +1048,49 @@ func TestAgentClose_PausingNoHoldOnLookupError(t *testing.T) {
 		t.Errorf("calls: %v", e.loom.calls)
 	}
 }
+
+// --- the documents' last copy ---
+
+// closingWithDesign puts a session in the copying step with one design flow.
+func (e *asEnv) closingWithDesign(t *testing.T) *model.LoomSession {
+	t.Helper()
+	row := e.closingRow(t, model.LoomCloseStepCopying)
+	e.loom.raw[closeLoomID] = flowsRaw(flowJSON(docSpec, docSpec, "A", "design", stamp1))
+	e.loom.archive, e.loom.archiveSize = []byte("ZIP"), 3
+	return row
+}
+
+func TestAgentClose_CopyTakesALastCopyOfTheDocuments(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingWithDesign(t)
+	body := `{"text":"# Design"}`
+	e.loom.docs[docSpec+"|spec"] = body
+	e.advance(t)
+	key := documentKey(row.ID, model.LoomDocumentDesign, docSpec)
+	if len(e.docs.rows) != 1 || e.docs.rows[0].StorageKey != key || string(e.store.objs[key]) != body {
+		t.Errorf("document: rows %+v, object %q", e.docs.rows, e.store.objs[key])
+	}
+	if strVal(row.CloseStep) == model.LoomCloseStepCopying || row.CloseError != nil {
+		t.Errorf("close stuck: step %s error %s", strVal(row.CloseStep), strVal(row.CloseError))
+	}
+}
+
+func TestAgentClose_ADocumentRefusalNeverHoldsTheClose(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingWithDesign(t)
+	e.loom.docErrs[docSpec+"|spec"] = &loom.RejectedError{Status: 409, Message: "the session is Recoverable"}
+	e.advance(t)
+	if len(e.docs.rows) != 0 || row.CloseError != nil || strVal(row.CloseStep) == model.LoomCloseStepCopying {
+		t.Errorf("rows %d, error %s, step %s", len(e.docs.rows), strVal(row.CloseError), strVal(row.CloseStep))
+	}
+}
+
+func TestAgentClose_AnUnreachableDocumentReadNeverHoldsTheClose(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingWithDesign(t)
+	e.loom.docErrs[docSpec+"|spec"] = loom.ErrUnreachable
+	e.advance(t)
+	if len(e.docs.rows) != 0 || row.CloseError != nil || strVal(row.CloseStep) == model.LoomCloseStepCopying {
+		t.Errorf("rows %d, error %s, step %s", len(e.docs.rows), strVal(row.CloseError), strVal(row.CloseStep))
+	}
+}

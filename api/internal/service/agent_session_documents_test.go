@@ -567,3 +567,50 @@ func TestSyncDocuments_OffWithoutLoomOrStorage(t *testing.T) {
 		t.Errorf("sessionCalls = %d, docCalls = %v", e.loom.sessionCalls, e.loom.docCalls)
 	}
 }
+
+func TestCopyDocuments_ARowBeingCopiedIsSkippedByASecondCaller(t *testing.T) {
+	e, row, deadline := docEnv(t)
+	other := e.seedRow(i64(2), e.now)
+	e.loom.docs[docSpec+"|spec"] = `{"text":"# Design"}`
+	ctx := context.Background()
+
+	var nested, nestedOther bool
+	var reads int
+	armed := true
+	e.loom.onFlowDoc = func() {
+		if !armed {
+			return
+		}
+		armed = false
+		before := len(e.loom.docCalls)
+		nested = e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline)
+		reads = len(e.loom.docCalls) - before
+		nestedOther = e.svc.copyDocuments(ctx, other, designFlows(stamp1), deadline)
+	}
+	if !e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline) {
+		t.Fatal("the outer call reported loom unreachable")
+	}
+	if !nested || reads != 0 {
+		t.Errorf("nested call for the same row: result %v, loom reads %d; want true and none", nested, reads)
+	}
+	if !nestedOther {
+		t.Error("nested call for another row reported loom unreachable")
+	}
+	// Reads: the other row's one, then the outer call's one.
+	if len(e.loom.docCalls) != 2 {
+		t.Errorf("docCalls = %v, want the outer call's read and the other row's", e.loom.docCalls)
+	}
+	if len(e.docs.rows) != 2 {
+		t.Errorf("rows = %d, want one per row", len(e.docs.rows))
+	}
+
+	// The mark is released: a later call for the first row copies the changed document.
+	e.loom.docs[docSpec+"|spec"] = `{"text":"# Design 2"}`
+	before := len(e.loom.docCalls)
+	if !e.svc.copyDocuments(ctx, row, designFlows(stamp2), deadline) {
+		t.Fatal("later call reported loom unreachable")
+	}
+	if got := len(e.loom.docCalls) - before; got != 1 {
+		t.Errorf("later call read %d documents, want 1", got)
+	}
+}

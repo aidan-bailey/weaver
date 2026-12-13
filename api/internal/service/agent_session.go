@@ -272,6 +272,7 @@ type AgentSessionService struct {
 	chats             AgentChatRepository
 	documents         AgentDocumentRepository
 	docSkips          *docSkips
+	docInflight       *docInflight
 	storage           AgentArchiveStorage
 	loom              LoomClient
 	projects          SourceRepoProjectLookup
@@ -307,7 +308,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 		now = time.Now
 	}
 	return &AgentSessionService{
-		sessions: d.Sessions, chats: d.Chats, documents: d.Documents, docSkips: newDocSkips(), storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
+		sessions: d.Sessions, chats: d.Chats, documents: d.Documents, docSkips: newDocSkips(), docInflight: newDocInflight(), storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
 		repoLinks: d.RepoLinks, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,

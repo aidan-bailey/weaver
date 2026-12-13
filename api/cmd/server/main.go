@@ -350,6 +350,7 @@ func main() {
 	agentDeps := service.AgentSessionDeps{
 		Sessions:          repository.NewLoomSessionRepository(db),
 		Chats:             repository.NewLoomSessionChatRepository(db),
+		Documents:         repository.NewLoomSessionDocumentRepository(db),
 		Storage:           store,
 		Projects:          projectRepo,
 		Members:           projectMemberRepo,

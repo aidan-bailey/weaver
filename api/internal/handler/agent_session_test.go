@@ -511,6 +511,7 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 		r.Get("/turns", e.h.Turns)
 		r.Get("/mockup", e.h.Mockup)
 		r.Get("/diff", e.h.Diff)
+		r.Get("/document", e.h.Document)
 		r.Post("/land", e.h.Land)
 		r.Get("/launch-options", e.h.LaunchOptions)
 		r.Post("/send", e.h.Send)
@@ -2112,6 +2113,118 @@ func TestAgentSessionHandler_Diff_Loom404LeavesTheSessionLive(t *testing.T) {
 	srData(t, w, &view)
 	if w.Code != http.StatusOK || view.Session["ended_at"] != nil {
 		t.Fatalf("get after: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// --- documents ---
+
+const ashDocURL = ashBase + "/document?plan=docs%2Fsuperpowers%2Fspecs%2Fa-design.md&doc=spec"
+
+func TestAgentSessionHandler_Document_RelaysLoomsJSON(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	e.startAgent(t)
+	e.loom.docRaw = `{"path":"docs/superpowers/specs/a-design.md","blocks":[],"cut":false}`
+	w := e.serve(http.MethodGet, ashDocURL, "", viewer)
+	var got map[string]any
+	srData(t, w, &got)
+	if w.Code != http.StatusOK || got["path"] != "docs/superpowers/specs/a-design.md" {
+		t.Fatalf("document: %d %s", w.Code, w.Body.String())
+	}
+	if len(e.loom.docArgs) != 1 || e.loom.docArgs[0] != "docs/superpowers/specs/a-design.md|spec" {
+		t.Fatalf("loom was asked for %v", e.loom.docArgs)
+	}
+}
+
+func TestAgentSessionHandler_Document_BadQueryIs400AndLoomIsNotCalled(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	e.startAgent(t)
+	for _, q := range []string{"?plan=p.md&doc=record", "?plan=&doc=spec", "?doc=plan", "?plan=p.md"} {
+		w := e.serve(http.MethodGet, ashBase+"/document"+q, "", viewer)
+		if w.Code != http.StatusBadRequest || ashErrorKey(t, w) != "agent_document_invalid" {
+			t.Fatalf("%s: %d %s", q, w.Code, w.Body.String())
+		}
+	}
+	if len(e.loom.docArgs) != 0 {
+		t.Fatalf("loom was called: %v", e.loom.docArgs)
+	}
+}
+
+func TestAgentSessionHandler_Document_LoomErrors(t *testing.T) {
+	rejected := &loom.RejectedError{Status: 409, Message: "no flow"}
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantKey    string
+	}{
+		{"rejected", rejected, http.StatusConflict, "loom_rejected"},
+		{"unreadable", fmt.Errorf("%w: GET /sessions/1/flow/doc", loom.ErrInvalidBody), http.StatusServiceUnavailable, "agent_document_unreadable"},
+		{"unreachable", loom.ErrUnreachable, 0, ""},
+		{"unauthorized", loom.ErrUnauthorized, 0, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASHEnv(t, true)
+			viewer := e.user(model.ProjectRoleViewer)
+			e.startAgent(t)
+			if tc.wantStatus == 0 {
+				// The status and key the turns route answers for the same error.
+				e.loom.turnsErr = tc.err
+				turns := e.serve(http.MethodGet, ashBase+"/turns", "", viewer)
+				e.loom.turnsErr = nil
+				tc.wantStatus, tc.wantKey = turns.Code, ashErrorKey(t, turns)
+				if tc.wantKey != "loom_unreachable" && tc.wantKey != "loom_unauthorized" {
+					t.Fatalf("turns for %v: %d %s", tc.err, turns.Code, turns.Body.String())
+				}
+			}
+			e.loom.docErr = tc.err
+			w := e.serve(http.MethodGet, ashDocURL, "", viewer)
+			if w.Code != tc.wantStatus || ashErrorKey(t, w) != tc.wantKey {
+				t.Fatalf("document: %d %s, want %d %s", w.Code, w.Body.String(), tc.wantStatus, tc.wantKey)
+			}
+			if tc.err == rejected && !strings.Contains(w.Body.String(), rejected.Message) {
+				t.Fatalf("body lacks loom's reason: %s", w.Body.String())
+			}
+		})
+	}
+}
+
+// A loom without the flow-document route answers 404 for a session that is
+// live, so the read must not end the row the way the turns route does.
+func TestAgentSessionHandler_Document_Loom404LeavesTheSessionLive(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	e.startAgent(t)
+	e.loom.docErr = loom.ErrNotFound
+
+	w := e.serve(http.MethodGet, ashDocURL, "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_document_unavailable" {
+		t.Fatalf("document: %d %s", w.Code, w.Body.String())
+	}
+	if row := e.onlyRow(t); row.EndedAt != nil {
+		t.Fatalf("the row was ended at %v", row.EndedAt)
+	}
+	w = e.serve(http.MethodGet, ashBase+"/", "", viewer)
+	var view struct {
+		Session map[string]any `json:"session"`
+	}
+	srData(t, w, &view)
+	if w.Code != http.StatusOK || view.Session["ended_at"] != nil {
+		t.Fatalf("get after: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_Document_NonMemberIs404(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.startAgent(t)
+	w := e.serve(http.MethodGet, ashDocURL, "", e.user(""))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("stranger: %d %s", w.Code, w.Body.String())
+	}
+	if len(e.loom.docArgs) != 0 {
+		t.Fatalf("loom was called: %v", e.loom.docArgs)
 	}
 }
 

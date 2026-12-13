@@ -477,6 +477,23 @@ func (h *AgentSessionHandler) Diff(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, raw)
 }
 
+// Document handles GET …/agent-session/document?plan=&doc=: one document of the
+// session's flow (its design or its plan), as loom answers it. Nothing here
+// logs the body.
+func (h *AgentSessionHandler) Document(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	raw, err := h.svc.Document(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, q.Get("plan"), q.Get("doc"))
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to read agent session document")
+		return
+	}
+	writeData(w, http.StatusOK, raw)
+}
+
 // Land handles POST …/agent-session/land: it lands the session's branch on
 // its base and answers loom's {base, head, already, notices} unchanged. The
 // body is optional; {"head"} names the commit the caller reviewed, and loom

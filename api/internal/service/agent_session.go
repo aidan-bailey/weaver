@@ -385,6 +385,22 @@ func errAgentDiffUnreadable() error {
 	return model.NewKeyedError(model.ErrUnavailable, "agent_diff_unreadable", "loom's diff is too large to read", nil)
 }
 
+// errAgentDocumentUnavailable is loom answering 404 to the flow-document read.
+func errAgentDocumentUnavailable() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_document_unavailable", "loom can't serve this session's documents", nil)
+}
+
+// errAgentDocumentUnreadable is loom's document arriving cut short or malformed.
+func errAgentDocumentUnreadable() error {
+	return model.NewKeyedError(model.ErrUnavailable, "agent_document_unreadable", "loom's document is too large to read", nil)
+}
+
+// errAgentDocumentInvalid is a document query naming no plan, or a doc that
+// is neither the design (spec) nor the plan.
+func errAgentDocumentInvalid() error {
+	return model.NewKeyedError(model.ErrValidation, "agent_document_invalid", "plan is required and doc must be spec or plan", nil)
+}
+
 func errAgentSessionActive() error {
 	return model.NewKeyedError(model.ErrConflict, "agent_session_active", "this work item already has an active agent session", nil)
 }

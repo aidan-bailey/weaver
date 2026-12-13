@@ -3,6 +3,7 @@ package serverlog
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -517,16 +518,30 @@ func TestConsumer_OutageBatchOfOneIsNotPoison(t *testing.T) {
 	}
 }
 
-func TestConsumer_SuspectWrittenLaterLeavesTheSuspects(t *testing.T) {
-	_, url := startTestNATS(t)
-	js := newTestJS(t, url)
-	entries := natsEntries(3)
-	if err := NewNATSSink(js, testLimits, zerolog.Nop()).Write(context.Background(), entries); err != nil {
-		t.Fatalf("Write: %v", err)
+// passMsgs wraps entries as the messages a fetch returns, for tests that drive
+// Consumer.process directly. Such a message has no reply subject, so its Ack,
+// Nak and Term fail (and are logged); process's decisions do not depend on them.
+func passMsgs(t *testing.T, entries ...model.ServerLogEntry) []*nats.Msg {
+	t.Helper()
+	msgs := make([]*nats.Msg, len(entries))
+	for i, e := range entries {
+		body, err := json.Marshal(e)
+		if err != nil {
+			t.Fatalf("encoding entry: %v", err)
+		}
+		msgs[i] = &nats.Msg{Subject: Subject, Data: body}
 	}
+	return msgs
+}
 
-	// The middle entry is refused until released: it fails alone in a pass
-	// where the others are written, so it becomes a suspect with one failure.
+func (c *Consumer) suspectCount(id uuid.UUID) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.suspects[id]
+}
+
+func TestConsumer_SuspectWrittenLaterLeavesTheSuspects(t *testing.T) {
+	entries := natsEntries(3)
 	var release atomic.Bool
 	got := &recordingSink{refuse: func(_ int, batch []model.ServerLogEntry) bool {
 		for _, e := range batch {
@@ -539,26 +554,281 @@ func TestConsumer_SuspectWrittenLaterLeavesTheSuspects(t *testing.T) {
 	drops := &dropLog{}
 	o := outageOptions(drops)
 	o.MaxDeliver = 3
-	c := NewConsumer(js, got, testLimits, o)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { defer close(done); c.Run(ctx) }()
-	t.Cleanup(func() { cancel(); <-done })
+	c := NewConsumer(nil, got, testLimits, o)
 
-	eventually(t, "the refused entry to become a suspect", func() bool {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return c.suspects[entries[1].ID] >= 1
-	})
+	// The middle entry fails alone while the one after it is written.
+	if outage := c.process(context.Background(), passMsgs(t, entries...)); outage {
+		t.Error("a pass that wrote entries was reported as an outage")
+	}
+	if n := c.suspectCount(entries[1].ID); n != 1 {
+		t.Fatalf("suspect count = %d, want 1", n)
+	}
+	if n := len(got.ids()); n != 2 {
+		t.Fatalf("sink holds %d entries after pass 1, want the 2 good ones", n)
+	}
+
 	release.Store(true)
-	eventually(t, "the suspect to be written", func() bool { return len(got.ids()) == 3 })
-	eventually(t, "the suspect to leave the map", func() bool {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return len(c.suspects) == 0
-	})
+	c.process(context.Background(), passMsgs(t, entries[1]))
+	if n := c.suspectCount(entries[1].ID); n != 0 {
+		t.Errorf("suspect count after it was written = %d, want 0", n)
+	}
+	if n := len(got.ids()); n != 3 {
+		t.Errorf("sink holds %d entries, want 3", n)
+	}
 	if d := drops.snapshot(); len(d) != 0 {
 		t.Errorf("drops = %v, want none", d)
+	}
+}
+
+func TestConsumer_SuspectInOutagePassIsNotCounted(t *testing.T) {
+	poison := natsEntry("poison")
+	fresh := natsEntries(2)
+	var down atomic.Bool
+	got := &recordingSink{refuse: func(_ int, batch []model.ServerLogEntry) bool {
+		if down.Load() {
+			return true
+		}
+		for _, e := range batch {
+			if e.Name == "poison" {
+				return true
+			}
+		}
+		return false
+	}}
+	drops := &dropLog{}
+	o := outageOptions(drops)
+	o.MaxDeliver = 3
+	c := NewConsumer(nil, got, testLimits, o)
+	ctx := context.Background()
+
+	// Pass 1: the poison entry fails alone and a later entry is written.
+	good := natsEntry("good")
+	c.process(ctx, passMsgs(t, poison, good))
+	if n := c.suspectCount(poison.ID); n != 1 {
+		t.Fatalf("suspect count after pass 1 = %d, want 1", n)
+	}
+
+	// Pass 2: an outage; the suspect is redelivered beside fresh entries.
+	down.Store(true)
+	if outage := c.process(ctx, passMsgs(t, poison, fresh[0], fresh[1])); !outage {
+		t.Error("a pass that wrote nothing beside fresh entries was not reported as an outage")
+	}
+	if n := c.suspectCount(poison.ID); n != 1 {
+		t.Errorf("suspect count after the outage pass = %d, want it unchanged at 1", n)
+	}
+	for _, e := range fresh {
+		if n := c.suspectCount(e.ID); n != 0 {
+			t.Errorf("a fresh entry became a suspect (%d) in an outage pass", n)
+		}
+	}
+	if d := drops.snapshot(); len(d) != 0 {
+		t.Fatalf("drops = %v after an outage pass, want none", d)
+	}
+
+	// The sink recovers: the fresh entries are written and, written after the
+	// suspect, are the evidence its second failure needs.
+	down.Store(false)
+	c.process(ctx, passMsgs(t, poison, fresh[0], fresh[1]))
+	if n := c.suspectCount(poison.ID); n != 2 {
+		t.Errorf("suspect count after recovery = %d, want 2", n)
+	}
+	if n := len(got.ids()); n != 3 { // good, fresh[0], fresh[1]
+		t.Errorf("sink holds %d entries, want 3", n)
+	}
+	if d := drops.snapshot(); len(d) != 0 {
+		t.Errorf("drops = %v, want none before the third poison failure", d)
+	}
+	// Alone, still failing: the third failure earns the drop.
+	c.process(ctx, passMsgs(t, poison))
+	if d := drops.snapshot(); len(d) != 1 || d[0] != DropWriteFailed+":1" {
+		t.Errorf("drops = %v, want [%s:1]", d, DropWriteFailed)
+	}
+}
+
+func TestConsumer_OutageStartingMidPassDropsNothing(t *testing.T) {
+	_, url := startTestNATS(t)
+	js := newTestJS(t, url)
+	entries := natsEntries(5)
+	if err := NewNATSSink(js, testLimits, zerolog.Nop()).Write(context.Background(), entries); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	// The batch is refused and the first two singles are written; then the
+	// sink goes away until the test brings it back.
+	var recovered atomic.Bool
+	got := &recordingSink{refuse: func(call int, _ []model.ServerLogEntry) bool {
+		switch call {
+		case 1:
+			return true
+		case 2, 3:
+			return false
+		}
+		return !recovered.Load()
+	}}
+	drops := &dropLog{}
+	startConsumer(t, js, got, outageOptions(drops))
+
+	// Every later pass is 1 batch of 3 and 3 singles: five passes is far more
+	// than MaxDeliver (2) deliveries of each of the 3 entries.
+	eventually(t, "the consumer to meet the outage in many passes", func() bool { return got.callCount() >= 3+5*4 })
+	recovered.Store(true)
+
+	eventually(t, "every entry to be written", func() bool { return len(got.ids()) >= 5 })
+	eventually(t, "the stream to drain", pendingIs(NewQueue(js), 0))
+	if d := drops.snapshot(); len(d) != 0 {
+		t.Errorf("drops = %v, want none: the outage began partway through a pass", d)
+	}
+	want := idSet(entries)
+	ids := got.ids()
+	if len(ids) != 5 {
+		t.Fatalf("sink holds %d entries, want 5", len(ids))
+	}
+	for _, id := range ids {
+		if !want[id] {
+			t.Errorf("unexpected or repeated ID %s", id)
+		}
+		delete(want, id)
+	}
+}
+
+// hangSink records the IDs of every Write. While hang is set, a Write for
+// which hangs returns true blocks until its context ends; otherwise it
+// returns an error when refuse says so.
+type hangSink struct {
+	mu      sync.Mutex
+	calls   [][]uuid.UUID
+	written []uuid.UUID
+	hang    atomic.Bool
+	hangs   func(n int) bool // does a write of n entries hang
+}
+
+func (s *hangSink) Write(ctx context.Context, entries []model.ServerLogEntry) error {
+	ids := make([]uuid.UUID, len(entries))
+	for i, e := range entries {
+		ids[i] = e.ID
+	}
+	s.mu.Lock()
+	s.calls = append(s.calls, ids)
+	s.mu.Unlock()
+	if s.hang.Load() {
+		if s.hangs(len(entries)) {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return errors.New("sink refused the write")
+	}
+	s.mu.Lock()
+	s.written = append(s.written, ids...)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *hangSink) snapshot() (calls [][]uuid.UUID, written []uuid.UUID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([][]uuid.UUID(nil), s.calls...), append([]uuid.UUID(nil), s.written...)
+}
+
+// checkNoSecondSingle fails the test when a pass went on after the write that
+// hung: a call for a lone entry of the batch before it, followed by a call
+// for another lone entry of that same batch.
+func checkNoSecondSingle(t *testing.T, calls [][]uuid.UUID, singlesAllowed int) {
+	t.Helper()
+	for i, batch := range calls {
+		if len(batch) < 2 {
+			continue
+		}
+		in := make(map[uuid.UUID]bool, len(batch))
+		for _, id := range batch {
+			in[id] = true
+		}
+		singles := 0
+		for _, next := range calls[i+1:] {
+			if len(next) != 1 || !in[next[0]] {
+				break
+			}
+			singles++
+		}
+		if singles > singlesAllowed {
+			t.Errorf("after a hung write of %d entries the pass went on with %d single writes, want at most %d", len(batch), singles, singlesAllowed)
+			return
+		}
+	}
+}
+
+// hungOptions time writes out after 50 ms. The outage wait outlasts the nak
+// delays of the first few deliveries, so a pass's messages come back together
+// in one fetch, as one batch, rather than trickling in a few at a time.
+func hungOptions(drops *dropLog) ConsumerOptions {
+	o := outageOptions(drops)
+	o.WriteTimeout = 50 * time.Millisecond
+	o.outageWait = 300 * time.Millisecond
+	return o
+}
+
+func TestConsumer_HungSinkEndsThePass(t *testing.T) {
+	_, url := startTestNATS(t)
+	js := newTestJS(t, url)
+	entries := natsEntries(5)
+	if err := NewNATSSink(js, testLimits, zerolog.Nop()).Write(context.Background(), entries); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	// Every write hangs: a timed-out batch skips the singles.
+	sink := &hangSink{hangs: func(int) bool { return true }}
+	sink.hang.Store(true)
+	drops := &dropLog{}
+	startConsumer(t, js, sink, hungOptions(drops))
+
+	eventually(t, "the consumer to meet the hung sink in several passes", func() bool {
+		calls, _ := sink.snapshot()
+		return len(calls) >= 4
+	})
+	hungCalls, _ := sink.snapshot()
+	sink.hang.Store(false)
+	eventually(t, "every entry to be written", func() bool { _, w := sink.snapshot(); return len(w) >= 5 })
+	eventually(t, "the stream to drain", pendingIs(NewQueue(js), 0))
+
+	_, written := sink.snapshot()
+	checkNoSecondSingle(t, hungCalls, 0)
+	if len(written) != 5 {
+		t.Errorf("sink holds %d entries, want 5", len(written))
+	}
+	if d := drops.snapshot(); len(d) != 0 {
+		t.Errorf("drops = %v, want none: a timed-out write is an outage", d)
+	}
+}
+
+func TestConsumer_HungSingleEndsThePass(t *testing.T) {
+	_, url := startTestNATS(t)
+	js := newTestJS(t, url)
+	entries := natsEntries(5)
+	if err := NewNATSSink(js, testLimits, zerolog.Nop()).Write(context.Background(), entries); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	// A batch is refused at once and the first single then hangs.
+	sink := &hangSink{hangs: func(n int) bool { return n == 1 }}
+	sink.hang.Store(true)
+	drops := &dropLog{}
+	startConsumer(t, js, sink, hungOptions(drops))
+
+	eventually(t, "the consumer to meet the hung sink in several passes", func() bool {
+		calls, _ := sink.snapshot()
+		return len(calls) >= 6
+	})
+	hungCalls, _ := sink.snapshot()
+	sink.hang.Store(false)
+	eventually(t, "every entry to be written", func() bool { _, w := sink.snapshot(); return len(w) >= 5 })
+	eventually(t, "the stream to drain", pendingIs(NewQueue(js), 0))
+
+	_, written := sink.snapshot()
+	checkNoSecondSingle(t, hungCalls, 1)
+	if len(written) != 5 {
+		t.Errorf("sink holds %d entries, want 5", len(written))
+	}
+	if d := drops.snapshot(); len(d) != 0 {
+		t.Errorf("drops = %v, want none: a timed-out write is an outage", d)
 	}
 }
 

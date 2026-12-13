@@ -26,11 +26,12 @@ const (
 )
 
 const (
-	defaultConsumerBatch   = 500
-	defaultConsumerMaxWait = time.Second
-	defaultMaxDeliver      = 5
-	defaultRetryDelay      = time.Second
-	maxRetryDelay          = 30 * time.Second
+	defaultConsumerBatch        = 500
+	defaultConsumerMaxWait      = time.Second
+	defaultMaxDeliver           = 5
+	defaultRetryDelay           = time.Second
+	defaultConsumerWriteTimeout = 10 * time.Second
+	maxRetryDelay               = 30 * time.Second
 	// fetchRetryWait is how long Run waits after a failed subscribe or fetch.
 	fetchRetryWait = 2 * time.Second
 	// maxSuspects caps the consumer's memory of entries that failed as poison.
@@ -181,16 +182,21 @@ type ConsumerOptions struct {
 	BatchSize int           // default 500
 	MaxWait   time.Duration // default 1s: how long a fetch waits for messages
 	// MaxDeliver is how many poison failures an entry may have before it is
-	// terminated and counted as dropped; default 5. A failure is poison only
-	// when the entry failed alone in a pass that wrote others, or it was
-	// already a suspect. A pass in which nothing could be written is an
-	// outage: it drops nothing, whatever the number of deliveries.
+	// terminated and counted as dropped; default 5. It is not a cap on
+	// deliveries: the server delivers a message until it is acknowledged,
+	// terminated or aged out, however many times an outage sends it back. See
+	// Consumer for what counts as a poison failure.
 	MaxDeliver int
 	// RetryDelay is how long a refused entry waits before it is delivered
 	// again, doubling with each delivery up to 30 s. Default 1s.
 	RetryDelay time.Duration
 	OnDrop     func(reason string, n int)
 	Logger     zerolog.Logger
+
+	// WriteTimeout bounds each Write to the sink, the batch and each entry on
+	// its own; default 10s. A write that ends because it ran out of time is an
+	// outage signal, never evidence of poison, and ends the pass.
+	WriteTimeout time.Duration
 
 	outageWait time.Duration // tests only: how long a pass that wrote nothing waits; default fetchRetryWait
 }
@@ -199,15 +205,27 @@ type ConsumerOptions struct {
 // the only writer to Postgres when NATS is configured.
 //
 // The stream exists so entries wait out an outage of the sink, so a refusal
-// is not a reason to drop anything. A pass in which the sink refused the batch
-// and then every entry on its own is an outage: the consumer negatively
-// acknowledges every message with a delay, counts nothing as dropped and waits
-// before it fetches again. An entry is dropped only on evidence that it is the
-// problem: it failed alone in a pass where another entry was written, or it
-// is a suspect (it failed that way before) and fails again. The consumer keeps
-// its suspects in memory, so a restart forgives them. The server never stops
-// delivering a message (the consumer has no delivery cap); the stream's age
-// limit removes what nobody could write.
+// is not a reason to drop anything. When the sink refuses a batch the consumer
+// writes its entries one at a time, in order, and an entry that fails alone
+// has evidence of being poison only when
+//   - an entry later in the same pass was written (a tail that fails at the
+//     start of an outage is not evidence), or
+//   - it is already a suspect (it had such a failure before) and the pass
+//     either wrote something or failed nothing but suspects, so a suspect
+//     redelivered alone is counted, and one caught in an outage pass beside
+//     fresh entries is not.
+//
+// An entry with evidence has its poison count raised, becoming a suspect on
+// the first; at ConsumerOptions.MaxDeliver it is terminated and counted as
+// DropWriteFailed. Every other refused entry is negatively acknowledged with a
+// delay and nothing is counted, and a pass that wrote nothing and holds such an
+// entry (an outage) waits before it fetches again. Each write has its own
+// timeout (WriteTimeout), and one that runs out is an outage signal, never
+// poison: a batch that times out skips the single writes, and a single that
+// times out ends the pass, leaving it and the entries after it unattempted.
+// Suspects are kept in memory, so a restart forgives them. A poison entry that
+// only ever arrives alone, never beside an entry that is written, is never
+// suspected: it stays in the stream until the stream's age limit removes it.
 type Consumer struct {
 	js     nats.JetStreamContext
 	sink   LogSink
@@ -227,6 +245,9 @@ func NewConsumer(js nats.JetStreamContext, sink LogSink, l StreamLimits, o Consu
 	}
 	if o.MaxDeliver <= 0 {
 		o.MaxDeliver = defaultMaxDeliver
+	}
+	if o.WriteTimeout <= 0 {
+		o.WriteTimeout = defaultConsumerWriteTimeout
 	}
 	if o.RetryDelay <= 0 {
 		o.RetryDelay = defaultRetryDelay
@@ -370,11 +391,10 @@ func (c *Consumer) terminate(m *nats.Msg, why string, err error) {
 }
 
 // process writes one fetched batch and reports whether the pass was an outage
-// (nothing could be written), so the caller waits before it fetches again. A
-// batch the sink refuses is retried entry by entry, so one entry that will not
-// write does not hold up the rest. Messages are acknowledged after the write
-// returns; a write that happens twice is harmless because the store ignores an
-// ID it already holds.
+// (it wrote nothing and left an entry without evidence against it), so the
+// caller waits before it fetches again. The rule for what is poison is on
+// Consumer. Messages are acknowledged after the write returns; a write that
+// happens twice is harmless because the store ignores an ID it already holds.
 func (c *Consumer) process(ctx context.Context, msgs []*nats.Msg) (outage bool) {
 	entries := make([]model.ServerLogEntry, 0, len(msgs))
 	live := make([]*nats.Msg, 0, len(msgs))
@@ -391,7 +411,7 @@ func (c *Consumer) process(ctx context.Context, msgs []*nats.Msg) (outage bool) 
 		return false
 	}
 
-	err := c.sink.Write(ctx, entries)
+	timedOut, err := c.write(ctx, entries)
 	if err == nil {
 		for i, m := range live {
 			c.written(m, entries[i].ID)
@@ -401,29 +421,57 @@ func (c *Consumer) process(ctx context.Context, msgs []*nats.Msg) (outage bool) 
 	if ctx.Err() != nil {
 		return false // shutting down: the messages come back after their ack wait
 	}
+	if timedOut {
+		c.o.Logger.Warn().Err(err).Int("entries", len(live)).Msg("server log sink timed out, waiting for it to recover")
+		for _, m := range live {
+			c.nak(m)
+		}
+		return true
+	}
 
-	var failed []int
-	written := 0
+	const (
+		unattempted = iota // not written, and no verdict on it: it waits
+		wrote
+		failedAlone
+	)
+	status := make([]int, len(live))
 	if len(live) == 1 {
-		failed = append(failed, 0)
+		status[0] = failedAlone
 	} else {
 		c.o.Logger.Warn().Err(err).Int("entries", len(live)).Msg("server log batch refused, writing its entries one by one")
 		for i, m := range live {
-			if err := c.sink.Write(ctx, entries[i:i+1]); err != nil {
-				if ctx.Err() != nil {
-					return false
-				}
-				failed = append(failed, i)
+			timedOut, err := c.write(ctx, entries[i:i+1])
+			if err == nil {
+				c.written(m, entries[i].ID)
+				status[i] = wrote
 				continue
 			}
-			c.written(m, entries[i].ID)
-			written++
+			if ctx.Err() != nil {
+				return false
+			}
+			if timedOut {
+				break // this entry and the ones after it wait
+			}
+			status[i] = failedAlone
 		}
 	}
 
-	for _, i := range failed {
+	lastWritten, anyWritten, onlySuspects := -1, false, true
+	for i, st := range status {
+		if st == wrote {
+			lastWritten, anyWritten = i, true
+		} else if !c.isSuspect(entries[i].ID) {
+			onlySuspects = false
+		}
+	}
+	for i, st := range status {
+		if st == wrote {
+			continue
+		}
 		id := entries[i].ID
-		if written > 0 || c.isSuspect(id) {
+		poison := st == failedAlone &&
+			(lastWritten > i || (c.isSuspect(id) && (anyWritten || onlySuspects)))
+		if poison {
 			c.poisonFailure(live[i], id, err)
 			continue
 		}
@@ -431,9 +479,19 @@ func (c *Consumer) process(ctx context.Context, msgs []*nats.Msg) (outage bool) 
 		outage = true
 	}
 	if outage {
-		c.o.Logger.Warn().Err(err).Int("entries", len(failed)).Msg("server log sink refused every entry, waiting for it to recover")
+		c.o.Logger.Warn().Err(err).Msg("server log sink is refusing entries, waiting for it to recover")
 	}
 	return outage
+}
+
+// write calls the sink with the consumer's write timeout. timedOut is true
+// when it failed because that timeout ran out, which the consumer reads as an
+// outage; the run ctx ending is not a timeout.
+func (c *Consumer) write(ctx context.Context, entries []model.ServerLogEntry) (timedOut bool, err error) {
+	wctx, cancel := context.WithTimeout(ctx, c.o.WriteTimeout)
+	defer cancel()
+	err = c.sink.Write(wctx, entries)
+	return err != nil && ctx.Err() == nil && wctx.Err() != nil, err
 }
 
 // written acknowledges m, whose entry the sink holds now, and clears any

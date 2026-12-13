@@ -49,7 +49,9 @@ per-agent unattended rule, and limits.
 - Opening the assistant to users who aren't system admins.
 - A version history for an agent's instructions.
 - "Waiting on you" and Inbox entries for an agent's chat. An agent that asks something shows the
-  unread dot only. This is raised as its own item under ADEVT-744.
+  unread dot only. This is its own item, ADEVT-921, under ADEVT-744.
+- Giving the Assistant the attachment tools of ADEVT-876. That item leaves the choice to this
+  spec: the `assistant` tool set stays as it is, and the tools go to the sets that need them.
 - Limits per agent, and a run slot reserved per agent.
 - A General or temp chat for any agent but the Assistant.
 - Moving a chat from one agent to another.
@@ -557,16 +559,18 @@ Assistant card, beside the model and effort.
 
 ## Delivery
 
-Six build items under ADEVT-873.
+Six build items under ADEVT-874, which became an epic for them (itself under ADEVT-873).
 
-| # | Item | Needs |
-|---|---|---|
-| 1 | Agents in the API, the runner and the MCP tool sets | nothing |
-| 2 | The dock | 1 |
-| 3 | The admin page | 1 |
-| 4 | "via <agent>" | 1 |
-| 5 | `run_agent` and the rules | 1 and 2 |
-| 6 | Limits as settings | nothing |
+| # | Item | Work item | Needs |
+|---|---|---|---|
+| 1 | Agents in the API, the runner and the MCP tool sets | ADEVT-915 | nothing |
+| 2 | The dock | ADEVT-916 | 1 |
+| 3 | The admin page | ADEVT-917 | 1 |
+| 4 | "via <agent>" | ADEVT-918 | 1 |
+| 5 | `run_agent` and the rules | ADEVT-919 | 1 and 2 |
+| 6 | Limits as settings | ADEVT-920 | nothing |
+
+The plan for the epic is `docs/superpowers/plans/2026-12-13-assistant-agents-groundwork.md`.
 
 1. **Agents in the API, the runner and the MCP tool sets.** The table and the built-in Assistant,
    the frame and instructions, the tool-set table with `reader`, the runner's tool set per process,
@@ -655,7 +659,8 @@ Six build items under ADEVT-873.
 16. **A run is judged by the rule its agent had when it started**, recorded on the run.
 17. **The limits' range is 1 to 16**, and `ASSISTANT_RUN_TIMEOUT` stays an environment variable.
 18. **An old runner is never sent a tool set it doesn't list.**
-19. **"Waiting on you" for an agent's chat is left out**, to be raised under ADEVT-744.
+19. **"Waiting on you" for an agent's chat is left out** (ADEVT-921), and the Assistant doesn't
+    get ADEVT-876's attachment tools.
 20. **Build order:** the dock lands before `run_agent`.
 
 ## Left to the builder

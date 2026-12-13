@@ -145,7 +145,9 @@ test.describe('Agents workspace jobs', () => {
       await expect(log).toContainText('✓ agentPanel.test.ts', { timeout: 5000 });
 
       // A character's bytes are read once: the second append continues at loom's byte end, not a string length.
+      // The first read ends mid-line, and the next one carries on from its end.
       await appendStubJobLog(request, sessionId, 9, '✓ do');
+      await expect(log).toContainText('✓ do', { timeout: 5000 });
       await appendStubJobLog(request, sessionId, 9, 'ne\n');
       await expect(log).toContainText('✓ done', { timeout: 5000 });
       const text = (await log.textContent()) ?? '';
@@ -348,16 +350,31 @@ test.describe('Agents workspace jobs', () => {
       expect(sizes.boxScroll).toBeGreaterThan(sizes.boxClient);
       expect(sizes.pageScroll).toBeLessThanOrEqual(sizes.inner + 1);
 
-      // The reader sits at the bottom, so appended output is followed.
-      const atBottom = () =>
+      // The reader sits at the bottom, so a burst of output well over 40 px tall is followed to the new bottom.
+      const gapBelow = () =>
         page.evaluate(() => {
           const box = document.querySelector('section[aria-label="Agent panel"] pre')!.parentElement as HTMLElement;
           return box.scrollHeight - box.scrollTop - box.clientHeight;
         });
-      expect(await atBottom()).toBeLessThanOrEqual(40);
-      await appendStubJobLog(request, sessionId, 9, 'appended at the end\n');
-      await expect(log).toContainText('appended at the end', { timeout: 10000 });
-      await expect.poll(atBottom, { timeout: 5000 }).toBeLessThanOrEqual(40);
+      const scrollTop = () =>
+        page.evaluate(() => (document.querySelector('section[aria-label="Agent panel"] pre')!.parentElement as HTMLElement).scrollTop);
+      await expect.poll(gapBelow, { timeout: 5000 }).toBeLessThanOrEqual(40);
+      const burst = (tag: string) => Array.from({ length: 8 }, (_, i) => `${tag} ${i + 1}\n`).join('');
+      await appendStubJobLog(request, sessionId, 9, burst('followed'));
+      await expect(log).toContainText('followed 8', { timeout: 10000 });
+      await expect.poll(gapBelow, { timeout: 5000 }).toBeLessThanOrEqual(40);
+      expect(await scrollTop()).toBeGreaterThan(0);
+
+      // A reader who scrolled up more than 40 px is left where they are.
+      await page.evaluate(() => {
+        (document.querySelector('section[aria-label="Agent panel"] pre')!.parentElement as HTMLElement).scrollTop = 0;
+      });
+      await expect.poll(scrollTop).toBe(0);
+      await page.waitForTimeout(200); // the scroll event, which ends the following, is async
+      await appendStubJobLog(request, sessionId, 9, burst('left alone'));
+      await expect(log).toContainText('left alone 8', { timeout: 10000 });
+      expect(await scrollTop()).toBe(0);
+      expect(await gapBelow()).toBeGreaterThan(40);
     });
   });
 });

@@ -224,7 +224,7 @@ async function stubDiff(req, res, id) {
   send(res, 200, {})
 }
 
-// jobDefaults are loom's Job fields; a job a test sets keeps what it names.
+// JOB_DEFAULTS are loom's Job fields; a job a test sets keeps what it names.
 const JOB_DEFAULTS = {
   state: 'queued', description: '', command: '', agent: '', submitted: '', started: '', ended: '', exit: null,
   failure: '', cancel_reason: '', waiting: '', parked: false, paused: false, pause_reclaimed: false, forced: false,

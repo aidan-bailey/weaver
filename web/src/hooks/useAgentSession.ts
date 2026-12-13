@@ -279,8 +279,8 @@ export function useAgentDiff(projectKey: string, itemNumber: number, namespace?:
 
 /**
  * One job's log, held and followed: each read asks `after` the held end and appends the page (see `appendLog`), so the
- * query's data is the whole held log. While `live` it reads every 2 s; when `live` turns false for the same job it
- * drains, reading again at once while each read brings new text, because a read is at most 64 KiB. The key sits outside
+ * query's data is the whole held log. While `live` it reads every 2 s; once the job isn't live it drains, reading again
+ * at once while each read brings new text, because a read is at most 64 KiB. The key sits outside
  * `projects` and the session view's key, so a send or an answer never re-reads a log; it never retries, and does not
  * read on focus or reconnect. A mount reads again, after the held end while the log is still cached. Mount it under a
  * `key` of the job; `reload` reads again (after a `stopped` read, too).
@@ -300,47 +300,27 @@ export function useAgentJobLog(projectKey: string, itemNumber: number, job: numb
     refetchOnMount: 'always',
     refetchInterval: (q) => logInterval(live, q.state.error),
   })
-  const { refetch, error, dataUpdatedAt } = query
+  const { refetch, error, data } = query
   const stopped = logStopped(error)
 
-  // Drain: a job that stops being live is read again until a read brings nothing new.
-  const draining = useRef(false)
-  const wasLive = useRef({ job, live })
-  const before = useRef<HeldLog | undefined>(undefined)
+  // A job that stops being live is read again at once (its last output), unless the log is stopped.
+  const wasLive = useRef(live)
   useEffect(() => {
-    const prev = wasLive.current
-    wasLive.current = { job, live }
-    if (prev.job !== job) {
-      draining.current = false
-      return
-    }
-    if (prev.live && !live && !stopped) {
-      draining.current = true
-      before.current = qc.getQueryData<HeldLog>(key)
-      void refetch()
-    }
-    // `key` and `stopped` are read at the moment `live` falls; neither starts a drain.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [job, live])
-  useEffect(() => {
-    if (!draining.current) return
-    const now = qc.getQueryData<HeldLog>(key)
-    if (drainAgain(before.current, now)) {
-      before.current = now
-      void refetch()
-    } else {
-      draining.current = false
-    }
-    // Runs when a read lands; `refetch` and `key` are not triggers.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dataUpdatedAt])
+    const was = wasLive.current
+    wasLive.current = live
+    if (was && !live && !stopped) void refetch()
+  }, [live, stopped, refetch])
 
-  // A failed read ends the drain; the held log stays as it is.
+  // Drain: while the job isn't live, each read that moves the held end is followed by another, and the first that
+  // moves nothing (or fails) is the last. This also reads on to the end of a finished job opened with a stale cached log.
+  const seen = useRef(data)
   useEffect(() => {
-    if (error) draining.current = false
-  }, [error])
+    const before = seen.current
+    seen.current = data
+    if (!live && drainAgain(before, data)) void refetch()
+  }, [data, live, refetch])
 
-  return { log: query.data, error, stopped, reload: () => void refetch() }
+  return { log: data, error, stopped, reload: () => void refetch() }
 }
 
 export function useSendAgentReply(projectKey: string, itemNumber: number, namespace?: string) {

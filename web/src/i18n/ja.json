@@ -598,6 +598,8 @@
   "errors.agent_session_gone": "loom にこのエージェントセッションはもうありません。",
   "errors.agent_mockup_unavailable": "loom はこのセッションのモックアップを提供できません。",
   "errors.agent_diff_unavailable": "loom はこのセッションの変更を提供できません。",
+  "errors.agent_land_unavailable": "loom はこのセッションをランドできません。",
+  "errors.agent_land_unconfirmed": "loom からランドの確認が取れませんでした。もう一度お試しください。繰り返しても安全です。",
   "errors.agent_diff_unreadable": "このセッションの変更は大きすぎて、Weaver が読み取れません。",
   "errors.agent_session_active": "このアイテムには既にアクティブなエージェントセッションがあります。",
   "errors.agent_session_ask_closed": "その質問はもう受け付けていません: {{message}}",

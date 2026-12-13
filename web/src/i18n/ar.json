@@ -598,6 +598,8 @@
   "errors.agent_session_gone": "لم تعد جلسة الوكيل هذه موجودة في loom.",
   "errors.agent_mockup_unavailable": "لا يستطيع loom تقديم النموذج الأولي لهذه الجلسة.",
   "errors.agent_diff_unavailable": "لا يستطيع loom تقديم تغييرات هذه الجلسة.",
+  "errors.agent_land_unavailable": "لا يستطيع loom دمج هذه الجلسة.",
+  "errors.agent_land_unconfirmed": "لم يؤكد loom عملية الدمج. حاول مرة أخرى: التكرار آمن.",
   "errors.agent_diff_unreadable": "تغييرات هذه الجلسة أكبر من أن يقرأها Weaver.",
   "errors.agent_session_active": "لهذا العنصر جلسة وكيل نشطة بالفعل.",
   "errors.agent_session_ask_closed": "لم يعد هذا السؤال مفتوحًا: {{message}}",

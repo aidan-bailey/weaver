@@ -109,6 +109,7 @@ type LoomClient interface {
 	Turns(ctx context.Context, id int64, query url.Values) (json.RawMessage, error)
 	Mockup(ctx context.Context, id int64) (json.RawMessage, error)
 	Diff(ctx context.Context, id int64) (json.RawMessage, error)
+	Land(ctx context.Context, id int64, head string) (json.RawMessage, error)
 	Send(ctx context.Context, id int64, body json.RawMessage) error
 	Answer(ctx context.Context, id int64, ask string, body json.RawMessage) error
 	Kill(ctx context.Context, id int64) error
@@ -367,6 +368,17 @@ func errAgentMockupUnavailable() error {
 // errAgentDiffUnavailable is loom answering 404 to the diff read.
 func errAgentDiffUnavailable() error {
 	return model.NewKeyedError(model.ErrNotFound, "agent_diff_unavailable", "loom can't serve this session's diff", nil)
+}
+
+// errAgentLandUnavailable is loom answering 404 to the land.
+func errAgentLandUnavailable() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_land_unavailable", "loom can't land this session", nil)
+}
+
+// errAgentLandUnconfirmed is a land loom may have received and never
+// answered: a repeat is safe, since a landed branch answers already.
+func errAgentLandUnconfirmed() error {
+	return model.NewKeyedError(model.ErrUnavailable, "agent_land_unconfirmed", "loom didn't confirm the land; try again, a repeat is safe", nil)
 }
 
 // errAgentDiffUnreadable is loom's diff arriving cut short or malformed.
@@ -1315,6 +1327,39 @@ func (s *AgentSessionService) Diff(ctx context.Context, info *model.AuthInfo, pr
 		return nil, errAgentDiffUnavailable()
 	case errors.Is(err, loom.ErrInvalidBody):
 		return nil, errAgentDiffUnreadable()
+	case err != nil:
+		return nil, loomError(err)
+	}
+	return raw, nil
+}
+
+// Land asks loom to land the active session's branch on its base and relays
+// loom's {base, head, already, notices} unchanged. head, when not empty, is the
+// commit the caller reviewed, and loom refuses a land whose branch has moved.
+// Requires owner/admin/member, and a session that is not closing.
+//
+// It never ends the row, and does not use relayError, for Diff's reason: a 404
+// here may be a loom that lacks the land route while the session is live.
+// loom.ErrNotFound is agent_land_unavailable. loom.ErrNotSent is checked before
+// loom.ErrUnreachable because it wraps it: a land that never left is a plain
+// loom_unreachable, while an unreachable or unreadable answer may follow a land
+// loom carried out, and is agent_land_unconfirmed (a repeat answers already).
+func (s *AgentSessionService) Land(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, head string) (json.RawMessage, error) {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	if err != nil {
+		return nil, err
+	}
+	if row.Closing() {
+		return nil, errAgentSessionClosing()
+	}
+	raw, err := s.loom.Land(ctx, *row.LoomSessionID, head)
+	switch {
+	case errors.Is(err, loom.ErrNotFound):
+		return nil, errAgentLandUnavailable()
+	case errors.Is(err, loom.ErrNotSent):
+		return nil, loomError(err)
+	case errors.Is(err, loom.ErrUnreachable), errors.Is(err, loom.ErrInvalidBody):
+		return nil, errAgentLandUnconfirmed()
 	case err != nil:
 		return nil, loomError(err)
 	}

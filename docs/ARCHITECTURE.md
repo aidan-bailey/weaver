@@ -650,9 +650,16 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
 - `…/agent-session/diff` (`AgentSessionHandler.Diff`) relays loom's `GET /sessions/{id}/diff` (`{base, files}`)
   unchanged. As with the mockup, a loom 404 becomes `agent_diff_unavailable` and never ends the row; a body
   that isn't valid JSON (cut at the client's 8 MiB cap) becomes `agent_diff_unreadable`.
+- `…/agent-session/land` (`AgentSessionHandler.Land`) relays loom's `POST /sessions/{id}/land` and answers
+  `{base, head, already, notices}` unchanged. The body is optional: `{"head"}` (a full lowercase hex commit
+  hash) names the commit the reviewer saw, and the web sends it only when the diff on screen carried one, so loom
+  refuses the land if the branch has moved since. The call has its own 45 s `loom.LandTimeout`. A loom 404
+  becomes `agent_land_unavailable` and never ends the row; an answer that never arrived (the connection dropped
+  or timed out after the request left, or the body wasn't JSON) becomes `agent_land_unconfirmed`, and a repeat
+  is safe because a landed branch answers `already`. Nothing is stored.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
   verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
-  revokes the ended session's key. Every relay but the mockup and the diff ends the row at once on a 404.
+  revokes the ended session's key. Every relay but the mockup, the diff and the land ends the row at once on a 404.
 - `GET /{namespace}/projects/{projectKey}/agent-sessions` (`AgentSessionService.ListForProject`)
   returns each item's latest row, as `LatestForItem` picks it, for the List and Board status pill
   (`web/src/components/agent/AgentIndicator.tsx`). It reads only the rows `loom.sync` keeps

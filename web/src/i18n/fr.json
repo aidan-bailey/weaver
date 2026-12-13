@@ -598,6 +598,8 @@
   "errors.agent_session_gone": "Loom n'a plus cette session d'agent.",
   "errors.agent_mockup_unavailable": "Loom ne peut pas fournir la maquette de cette session.",
   "errors.agent_diff_unavailable": "Loom ne peut pas fournir les modifications de cette session.",
+  "errors.agent_land_unavailable": "Loom ne peut pas intégrer cette session.",
+  "errors.agent_land_unconfirmed": "Loom n'a pas confirmé l'intégration. Réessayez : une répétition est sans risque.",
   "errors.agent_diff_unreadable": "Les modifications de cette session sont trop volumineuses pour que Weaver les lise.",
   "errors.agent_session_active": "Cet élément a déjà une session d'agent active.",
   "errors.agent_session_ask_closed": "Cette question n'est plus ouverte : {{message}}",

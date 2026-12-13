@@ -2741,3 +2741,75 @@ export async function setAgentEnvDefaults(
   });
   if (!res.ok()) throw new Error(`Set agent env defaults failed (${res.status()}): ${await res.text()}`);
 }
+
+// --- Server activity log ---
+
+export interface ServerLogPageResponse {
+  data: any[];
+  meta: { cursor: string; has_more: boolean };
+}
+
+/** One page of the system log (`GET /admin/logs`); `params` are the API's query names (`q`, `request_id`, `method`, ...). */
+export async function listServerLogs(
+  request: APIRequestContext,
+  adminToken: string,
+  params: Record<string, string> = {},
+): Promise<ServerLogPageResponse> {
+  const res = await request.get(`${BASE_URL}/api/v1/admin/logs`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+    params,
+  });
+  if (!res.ok()) throw new Error(`List server logs failed (${res.status()}): ${await res.text()}`);
+  return res.json();
+}
+
+/** One page of a namespace's log (`GET /namespaces/{slug}/logs`); a plain member gets a 403. */
+export async function listNamespaceServerLogs(
+  request: APIRequestContext,
+  token: string,
+  slug: string,
+  params: Record<string, string> = {},
+): Promise<ServerLogPageResponse> {
+  const res = await request.get(`${BASE_URL}/api/v1/namespaces/${slug}/logs`, {
+    headers: { Authorization: `Bearer ${token}` },
+    params,
+  });
+  if (!res.ok()) throw new Error(`List namespace server logs failed (${res.status()}): ${await res.text()}`);
+  return res.json();
+}
+
+/** The retention in effect: the saved values, else the defaults (30 days, 1024 MB). */
+export async function getServerLogRetention(
+  request: APIRequestContext,
+  adminToken: string,
+): Promise<{ max_age_days: number; max_size_mb: number }> {
+  const res = await request.get(`${BASE_URL}/api/v1/admin/settings/server_log_retention`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  if (!res.ok()) throw new Error(`Get server log retention failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
+}
+
+export async function setServerLogRetention(
+  request: APIRequestContext,
+  adminToken: string,
+  v: { max_age_days: number; max_size_mb: number },
+): Promise<void> {
+  const res = await request.put(`${BASE_URL}/api/v1/admin/settings/server_log_retention`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+    data: v,
+  });
+  if (!res.ok()) throw new Error(`Set server log retention failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Back to the defaults. */
+export async function deleteServerLogRetention(
+  request: APIRequestContext,
+  adminToken: string,
+): Promise<void> {
+  const res = await request.delete(`${BASE_URL}/api/v1/admin/settings/server_log_retention`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  if (!res.ok()) throw new Error(`Delete server log retention failed (${res.status()}): ${await res.text()}`);
+}

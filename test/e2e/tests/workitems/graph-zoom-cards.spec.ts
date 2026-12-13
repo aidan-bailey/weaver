@@ -47,14 +47,20 @@ async function centreOn(page: Page, ids: string[]) {
   const points = await Promise.all(ids.map((id) => nodePagePoint(page, id)));
   const dx = centre.x - points.reduce((sum, p) => sum + p.x, 0) / points.length;
   const dy = centre.y - points.reduce((sum, p) => sum + p.y, 0) / points.length;
-  if (Math.hypot(dx, dy) < 5) return centre;
+  if (Math.hypot(dx, dy) >= 5) await panBy(page, dx, dy);
+  return centre;
+}
+
+/** Pans the canvas by a drag from its centre, which moves everything drawn by `(dx, dy)`. */
+async function panBy(page: Page, dx: number, dy: number) {
+  const box = (await canvas(page).boundingBox())!;
+  const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   await page.mouse.move(centre.x, centre.y);
   await page.mouse.down();
   await page.mouse.move(centre.x + dx, centre.y + dy, { steps: 10 });
   await page.waitForTimeout(300);
   await page.mouse.up();
   await waitReady(page);
-  return centre;
 }
 
 /**
@@ -251,10 +257,20 @@ test.describe('Graph cards by zoom', () => {
     await zoomIntoCards(page, a.display_id);
     const scrollY = () => page.evaluate(() => window.scrollY);
     const startY = await scrollY();
+    // Whether each wheel turn over a card had its default prevented, as the window sees it: this page
+    // has nothing to scroll at this size, so the scroll position alone can't tell.
+    await page.evaluate(() => {
+      const w = window as unknown as { cardWheels: boolean[] };
+      w.cardWheels = [];
+      window.addEventListener('wheel', (e) => {
+        if (e.target instanceof Element && e.target.closest('[data-testid="work-item-graph-zoom-card"]')) w.cardWheels.push(e.defaultPrevented);
+      });
+    });
 
     // The wheel over a card zooms the canvas as over the canvas itself, and never scrolls the page.
     let seen = await cardIds(page);
-    for (let i = 0; i < 4 && seen.length > 0; i++) {
+    let turns = 0;
+    for (; turns < 4 && seen.length > 0; turns++) {
       const { x, y } = await zoomCardCentre(page, a.display_id);
       await page.mouse.move(x, y);
       await page.mouse.wheel(0, 100);
@@ -264,6 +280,8 @@ test.describe('Graph cards by zoom', () => {
     }
     expect(seen, 'the wheel over a card never zoomed out of the cards').toEqual([]);
     expect(await scrollY()).toBe(startY);
+    const prevented = await page.evaluate(() => (window as unknown as { cardWheels: boolean[] }).cardWheels);
+    expect(prevented, 'a wheel turn over a card kept its default (a page scroll)').toEqual(Array(turns).fill(true));
 
     // A press on a card that moves pans the canvas, and its release selects nothing.
     await zoomIntoCards(page, a.display_id);
@@ -307,30 +325,61 @@ test.describe('Graph cards by zoom', () => {
     let { x, y } = await zoomCardCentre(page, m.display_id);
     await page.mouse.dblclick(x, y);
     await expect(page).toHaveURL(itemUrl);
+    await page.waitForTimeout(2000);
     expect(patches).toEqual([]);
 
     // Open: nothing moves, so the second click, a moment after the first (as a hand's is), lands on the
-    // full card standing in place of the small one, and stops there.
+    // full card standing in place of the small one. M sits near the canvas's right edge, so that card is
+    // clamped inside the stage and its Pin lies under the small card: the second click stops before it.
     await api.setPreference(request, testUser.token, 'dock_open', true);
     await page.goto(`/d/projects/${key}/graph`);
     await waitReady(page);
     await expect(page.getByTestId('dock')).toBeVisible();
     await zoomIntoCardsOf(page, [m.display_id]);
+    const box = (await canvas(page).boundingBox())!;
+    await panBy(page, box.x + box.width - 60 - (await nodePagePoint(page, m.display_id)).x, 0);
+    const small = (await zoomCard(page, m.display_id).boundingBox())!;
+
+    // Where the full card's Pin lands: one click shows it, and Escape brings the small card back.
+    ({ x, y } = await nodePagePoint(page, m.display_id));
+    await page.mouse.click(x, y);
+    const pin = selectionCard(page).locator('[data-card-control]').first();
+    await expect(pin).toBeVisible();
+    const pinBox = (await pin.boundingBox())!;
+    const at = { x: pinBox.x + pinBox.width / 2, y: pinBox.y + pinBox.height / 2 };
+    const inside = (r: { x: number; y: number; width: number; height: number }) =>
+      at.x > r.x && at.x < r.x + r.width && at.y > r.y && at.y < r.y + r.height;
+    expect(inside(small) && inside(box), `the full card's Pin (${at.x}, ${at.y}) is not on the small card`).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(selectionCard(page)).toHaveCount(0);
+    await expect(zoomCard(page, m.display_id)).toBeVisible();
+    await page.waitForTimeout(DOUBLE_CLICK_WINDOW_MS);
+
+    // Each click's target, as the document's capture sees it first, and whether it went on past the
+    // layer: a click stopped there never reaches its target or bubbles back to the document.
     await page.evaluate(() => {
-      const w = window as unknown as { lastClickOnCard?: boolean };
+      const w = window as unknown as { clicks: { control: boolean; bubbled: boolean }[] };
+      w.clicks = [];
       document.addEventListener(
         'click',
-        (e) => (w.lastClickOnCard = e.target instanceof Element && e.target.closest('[data-testid="work-item-graph-card"]') !== null),
+        (e) => w.clicks.push({ control: e.target instanceof Element && e.target.closest('[data-card-control], button') !== null, bubbled: false }),
         true,
       );
+      document.addEventListener('click', () => {
+        w.clicks[w.clicks.length - 1].bubbled = true;
+      });
     });
     patches.length = 0;
-    ({ x, y } = await zoomCardCentre(page, m.display_id));
-    await page.mouse.click(x, y);
+    await page.mouse.click(at.x, at.y);
     await page.waitForTimeout(100);
-    await page.mouse.click(x, y);
+    await page.mouse.click(at.x, at.y);
     await expect(page).toHaveURL(itemUrl);
-    expect(await page.evaluate(() => (window as unknown as { lastClickOnCard?: boolean }).lastClickOnCard)).toBe(true);
+    const clicks = await page.evaluate(() => (window as unknown as { clicks: { control: boolean; bubbled: boolean }[] }).clicks);
+    expect(clicks, 'the second click was not on a control of the full card, or reached it').toEqual([
+      { control: false, bubbled: true },
+      { control: true, bubbled: false },
+    ]);
+    await page.waitForTimeout(2000);
     expect(patches).toEqual([]);
   });
 

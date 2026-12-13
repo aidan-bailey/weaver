@@ -205,3 +205,19 @@ func TestPromptTools_BuiltinInstructionsNameTheirSetsTools(t *testing.T) {
 		checkPromptTools(t, ts, b.ToolSet, []promptText{{name: b.Key + "'s default instructions", text: b.Instructions, named: true}})
 	}
 }
+
+// The frame, rendered for each set with every optional part on, names only
+// tools that set registers.
+func TestPromptTools_FrameNamesOnlyItsSetsTools(t *testing.T) {
+	ts := loadToolSets(t)
+	for _, set := range assistant.ToolSets {
+		d := assistantPromptData{UserName: "Ada Admin", UserEmail: "ada@example.test", BaseURL: "https://weaver.example", DocLookup: true,
+			Item: &assistantPromptItem{Ref: "acme/ADEVT-92", URL: "https://weaver.example/acme/projects/ADEVT/items/92"}}
+		d.setAgent(promptAgent{Name: "Agent", Set: set})
+		rendered, err := renderAssistantPrompt(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkPromptTools(t, ts, set.Name, []promptText{{name: "the frame for " + set.Name, text: rendered}})
+	}
+}

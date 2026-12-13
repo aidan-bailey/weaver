@@ -840,7 +840,11 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 	}
 	req.Text = joinTurn(block, s.preambleFor(ctx, info, pc), tagBlock, request)
 	req.Context7 = s.context7Setting(ctx)
-	if req.SystemPrompt, err = s.systemPrompt(ctx, info, c.item, req.Context7); err != nil {
+	agent, err := builtinPromptAgent(assistant.AgentKeyAssistant)
+	if err != nil {
+		return nil, fmt.Errorf("assistant prompt: %w", err)
+	}
+	if req.SystemPrompt, err = s.systemPrompt(ctx, info, c.item, req.Context7, agent); err != nil {
 		return nil, err
 	}
 	if c.temp {
@@ -1097,10 +1101,12 @@ func (s *AssistantService) stopIdle(ctx context.Context, conv uuid.UUID) bool {
 	return true
 }
 
-// systemPrompt renders the prompt a new process starts with; docLookup adds
-// the Library docs rules, matching the turn's Context7 value.
-func (s *AssistantService) systemPrompt(ctx context.Context, info *model.AuthInfo, item *model.AssistantItemRef, docLookup bool) (string, error) {
+// systemPrompt renders the prompt a new process starts with, the frame around
+// agent's instructions; docLookup adds the Library docs rules, matching the
+// turn's Context7 value.
+func (s *AssistantService) systemPrompt(ctx context.Context, info *model.AuthInfo, item *model.AssistantItemRef, docLookup bool, agent promptAgent) (string, error) {
 	d := assistantPromptData{UserEmail: info.Email, BaseURL: s.baseURL, DocLookup: docLookup}
+	d.setAgent(agent)
 	if s.users != nil {
 		if u, err := s.users.GetByID(ctx, info.UserID); err == nil {
 			d.UserName, d.UserEmail = u.DisplayName, u.Email

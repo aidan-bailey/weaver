@@ -1,9 +1,16 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -37,4 +44,210 @@ func (s *AgentSessionService) Document(ctx context.Context, info *model.AuthInfo
 		return nil, loomError(err)
 	}
 	return raw, nil
+}
+
+// sessionDocument is one document loom reports for a session.
+type sessionDocument struct{ Kind, Path, Title, FlowPlan, Doc, Updated string }
+
+// sessionDocuments works out the documents a session's JSON reports, in
+// loom's order: per readable flow its design (the spec file), then its plan
+// once the flow is past the design stage. A document already reported by an
+// earlier flow (a spec two plans share) is skipped. JSON that has no flows
+// array reports none.
+func sessionDocuments(raw json.RawMessage) []sessionDocument {
+	var body struct {
+		Flows []struct {
+			Plan       string `json:"plan"`
+			Spec       string `json:"spec"`
+			Title      string `json:"title"`
+			Stage      string `json:"stage"`
+			Updated    string `json:"updated"`
+			Unreadable string `json:"unreadable"`
+		} `json:"flows"`
+	}
+	if json.Unmarshal(raw, &body) != nil {
+		return nil
+	}
+	var out []sessionDocument
+	seen := map[[2]string]bool{}
+	add := func(d sessionDocument) {
+		k := [2]string{d.Kind, d.Path}
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, d)
+	}
+	for _, f := range body.Flows {
+		if f.Unreadable != "" {
+			continue
+		}
+		if f.Spec != "" {
+			add(sessionDocument{Kind: model.LoomDocumentDesign, Path: f.Spec, Title: f.Title, FlowPlan: f.Plan, Doc: "spec", Updated: f.Updated})
+		}
+		if f.Stage != "design" && f.Plan != "" {
+			add(sessionDocument{Kind: model.LoomDocumentPlan, Path: f.Plan, Title: f.Title, FlowPlan: f.Plan, Doc: "plan", Updated: f.Updated})
+		}
+	}
+	return out
+}
+
+// docSkips remembers the documents loom refused to give (a 4xx other than
+// not-found, or a body it could not read), by the stamp they were refused at,
+// so a run does not ask again until the document changes. The worker task and
+// a close run on different goroutines, so it has its own lock.
+type docSkips struct {
+	mu   sync.Mutex
+	seen map[docSkipKey]string
+}
+
+type docSkipKey struct {
+	row        uuid.UUID
+	kind, path string
+}
+
+func newDocSkips() *docSkips { return &docSkips{seen: map[docSkipKey]string{}} }
+
+// skip reports whether the document was refused at this stamp.
+func (d *docSkips) skip(rowID uuid.UUID, kind, path, updated string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	at, ok := d.seen[docSkipKey{rowID, kind, path}]
+	return ok && at == updated
+}
+
+func (d *docSkips) remember(rowID uuid.UUID, kind, path, updated string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.seen[docSkipKey{rowID, kind, path}] = updated
+}
+
+func (d *docSkips) forget(rowID uuid.UUID, kind, path string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.seen, docSkipKey{rowID, kind, path})
+}
+
+// keep drops what is remembered for rows outside active.
+func (d *docSkips) keep(active map[uuid.UUID]bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for k := range d.seen {
+		if !active[k.row] {
+			delete(d.seen, k)
+		}
+	}
+}
+
+// copyDocuments copies the session's changed documents into storage, one row
+// each, until deadline. A document loom stops reporting keeps its stored copy.
+// It reports false only when loom could not be reached, which ends the run.
+// It never writes the session's row.
+func (s *AgentSessionService) copyDocuments(ctx context.Context, row *model.LoomSession, raw json.RawMessage, deadline time.Time) bool {
+	if s.documents == nil || s.storage == nil || row.LoomSessionID == nil {
+		return true
+	}
+	docs := sessionDocuments(raw)
+	if len(docs) == 0 {
+		return true
+	}
+	stored, err := s.documents.ListBySession(ctx, row.ID)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("loom_session_row", row.ID.String()).Msg("listing the stored session documents")
+		return true
+	}
+	for _, d := range docs {
+		if !s.now().Before(deadline) {
+			return true
+		}
+		lg := log.Ctx(ctx).With().Str("loom_session_row", row.ID.String()).Str("kind", d.Kind).Str("path", d.Path).Logger()
+		var have *model.LoomSessionDocument
+		for i := range stored {
+			if stored[i].Kind == d.Kind && stored[i].Path == d.Path {
+				have = &stored[i]
+				break
+			}
+		}
+		at := parseLoomTime(d.Updated)
+		if have != nil && (at == nil || (have.LoomUpdatedAt != nil && have.LoomUpdatedAt.Truncate(time.Microsecond).Equal(at.Truncate(time.Microsecond)))) {
+			continue
+		}
+		if s.docSkips.skip(row.ID, d.Kind, d.Path, d.Updated) {
+			continue
+		}
+		body, err := s.loom.FlowDoc(ctx, *row.LoomSessionID, d.FlowPlan, d.Doc)
+		switch {
+		case errors.Is(err, loom.ErrUnreachable), errors.Is(err, loom.ErrUnauthorized):
+			lg.Warn().Err(err).Msg("copying session documents stopped: loom could not be read")
+			return false
+		case err != nil:
+			var rejected *loom.RejectedError
+			if errors.As(err, &rejected) || errors.Is(err, loom.ErrInvalidBody) {
+				s.docSkips.remember(row.ID, d.Kind, d.Path, d.Updated)
+			}
+			lg.Debug().Err(err).Msg("loom gave no document")
+			continue
+		}
+		var meta struct {
+			Cut bool `json:"cut"`
+		}
+		_ = json.Unmarshal(body, &meta) // a body without the flag is not cut
+		key := documentKey(row.ID, d.Kind, d.Path)
+		if _, err := s.storage.Put(ctx, key, bytes.NewReader(body), int64(len(body)), "application/json"); err != nil {
+			lg.Warn().Err(err).Msg("storing a session document")
+			continue
+		}
+		doc := &model.LoomSessionDocument{
+			LoomSessionRowID: row.ID, Kind: d.Kind, Path: d.Path, Title: d.Title, FlowPlan: d.FlowPlan,
+			LoomUpdatedAt: at, Cut: meta.Cut, Bytes: int64(len(body)), StorageKey: key,
+		}
+		if err := s.documents.Upsert(ctx, doc); err != nil {
+			lg.Warn().Err(err).Msg("recording a stored session document")
+			continue
+		}
+		s.docSkips.forget(row.ID, d.Kind, d.Path)
+	}
+	return true
+}
+
+// SyncDocuments copies the documents of every active session from loom (the
+// worker's loom.documents task), until agentDocumentsBudget has elapsed; what
+// is left waits for the next run. A session loom no longer has is left to
+// Sync to end. When loom cannot be read the run stops. It writes nothing to
+// the session rows.
+func (s *AgentSessionService) SyncDocuments(ctx context.Context) error {
+	if !s.Enabled() || s.documents == nil || s.storage == nil {
+		return nil
+	}
+	rows, err := s.sessions.ListActive(ctx)
+	if err != nil {
+		return fmt.Errorf("listing active agent sessions: %w", err)
+	}
+	active := make(map[uuid.UUID]bool, len(rows))
+	for i := range rows {
+		active[rows[i].ID] = true
+	}
+	s.docSkips.keep(active)
+	deadline := s.now().Add(agentDocumentsBudget)
+	for i := range rows {
+		row := &rows[i]
+		if row.LoomSessionID == nil {
+			continue
+		}
+		if !s.now().Before(deadline) {
+			return nil
+		}
+		raw, _, err := s.loom.Session(ctx, *row.LoomSessionID)
+		switch {
+		case errors.Is(err, loom.ErrNotFound):
+			continue // ending the row is Sync's
+		case err != nil:
+			log.Ctx(ctx).Warn().Err(err).Msg("copying session documents stopped: loom could not be read")
+			return nil
+		}
+		if !s.copyDocuments(ctx, row, raw, deadline) {
+			return nil
+		}
+	}
+	return nil
 }

@@ -49,6 +49,11 @@ func conversationKey(rowID uuid.UUID, conv string) string {
 	return archiveKey(rowID, "conversations/"+url.PathEscape(conv)+".json")
 }
 
+// documentKey is the object key of a session's copied document.
+func documentKey(rowID uuid.UUID, kind, path string) string {
+	return archiveKey(rowID, "documents/"+kind+"/"+url.PathEscape(path)+".json")
+}
+
 func agentChatKey(rowID uuid.UUID, conv, agent string) string {
 	return archiveKey(rowID, "agents/"+url.PathEscape(conv)+"/"+url.PathEscape(agent)+".json")
 }

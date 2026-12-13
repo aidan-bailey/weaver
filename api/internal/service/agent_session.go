@@ -41,6 +41,9 @@ const (
 	// agentCloseBudget is how long one loom.close run spends advancing closes
 	// before it leaves the rest, and the chats still to copy, to the next run.
 	agentCloseBudget = 2 * time.Minute
+	// agentDocumentsBudget is how long one loom.documents run spends copying
+	// before it leaves the rest to the next run.
+	agentDocumentsBudget = time.Minute
 )
 
 var (
@@ -93,6 +96,15 @@ type AgentChatRepository interface {
 	Upsert(ctx context.Context, c *model.LoomSessionChat) error
 	ListBySession(ctx context.Context, rowID uuid.UUID) ([]model.LoomSessionChat, error)
 	Get(ctx context.Context, rowID, chatID uuid.UUID) (*model.LoomSessionChat, error)
+}
+
+// AgentDocumentRepository persists the documents copied from a session
+// (*repository.LoomSessionDocumentRepository).
+type AgentDocumentRepository interface {
+	Upsert(ctx context.Context, d *model.LoomSessionDocument) error
+	ListBySession(ctx context.Context, rowID uuid.UUID) ([]model.LoomSessionDocument, error)
+	ListForItem(ctx context.Context, workItemID uuid.UUID) ([]model.LoomSessionDocument, error)
+	GetForItem(ctx context.Context, documentID, workItemID uuid.UUID) (*model.LoomSessionDocument, error)
 }
 
 // AgentArchiveStorage holds the copied chats (storage.Storage).
@@ -226,6 +238,7 @@ type AgentLaunchOptions struct {
 type AgentSessionDeps struct {
 	Sessions          AgentSessionRepository
 	Chats             AgentChatRepository
+	Documents         AgentDocumentRepository // optional: unset, a session's documents are not copied
 	Storage           AgentArchiveStorage
 	Loom              LoomClient
 	Projects          SourceRepoProjectLookup
@@ -257,6 +270,8 @@ type AgentSessionDeps struct {
 type AgentSessionService struct {
 	sessions          AgentSessionRepository
 	chats             AgentChatRepository
+	documents         AgentDocumentRepository
+	docSkips          *docSkips
 	storage           AgentArchiveStorage
 	loom              LoomClient
 	projects          SourceRepoProjectLookup
@@ -292,7 +307,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 		now = time.Now
 	}
 	return &AgentSessionService{
-		sessions: d.Sessions, chats: d.Chats, storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
+		sessions: d.Sessions, chats: d.Chats, documents: d.Documents, docSkips: newDocSkips(), storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
 		repoLinks: d.RepoLinks, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,

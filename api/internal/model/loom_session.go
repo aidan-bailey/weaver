@@ -146,6 +146,28 @@ type LoomSessionChat struct {
 	CreatedAt        time.Time
 }
 
+// The kinds of document a session writes.
+const (
+	LoomDocumentDesign = "design"
+	LoomDocumentPlan   = "plan"
+)
+
+// LoomSessionDocument is Weaver's copy of one document a session wrote.
+type LoomSessionDocument struct {
+	ID               uuid.UUID
+	LoomSessionRowID uuid.UUID
+	Kind             string     // LoomDocumentDesign or LoomDocumentPlan
+	Path             string     // from the worktree's top level
+	Title            string     // the flow's title, may be empty
+	FlowPlan         string     // the plan value the document was read with
+	LoomUpdatedAt    *time.Time // the flow's updated when the copy was taken
+	Cut              bool
+	Bytes            int64
+	StorageKey       string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
 // LoomSessionState is the part of loom's session record Weaver stores.
 // Empty strings mean loom sent no value.
 type LoomSessionState struct {

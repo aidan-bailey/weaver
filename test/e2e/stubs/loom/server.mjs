@@ -147,6 +147,17 @@ function addTurn(s, text, claudeSays) {
   s.nextTurn += 100
 }
 
+// usage is the session's usage block (loom's Session.usage). It grows with each reply, so a test can watch it change.
+function usage(s) {
+  const n = s.replies.length
+  const tokens = { input: 1200 + 300 * n, output: 800 + 200 * n, cache_read: 50000, cache_write: 4000, thinking: 600 }
+  return {
+    account: 'default', usd: 1 + 0.5 * n, usd_thinking: 0.25, unpriced: [], tokens,
+    by_model: [{ model: 'claude-opus-5-5', usd: 1 + 0.5 * n, usd_thinking: 0.25, ...tokens }],
+    plan: { five_hour: 3 + n, seven_day: 0.4 }, at: now(),
+  }
+}
+
 // view is the Session object loom's GET /sessions/{id} sends (the fields Weaver reads, and a few more).
 function view(s) {
   const files = s.diff?.files ?? []
@@ -156,7 +167,7 @@ function view(s) {
     since: s.since, wait: { reason: s.group === 'needs_you' ? 'Claude asked a question' : '', detail: '' },
     last_message: s.lastMessage, ahead: 0, behind: 0, parity_known: true, pr: null, account: '', agents: null,
     remote_url: '', asks: s.asks, claude: true, mockup: s.mockup ? { screen: s.mockup.screen, changed: s.mockup.changed, fresh: true } : null, jobs: null, jobs_label: '', jobs_focus: 0,
-    verdict: s.verdict, flows: null, diff,
+    verdict: s.verdict, flows: null, diff, usage: usage(s),
   }
 }
 

@@ -1,0 +1,13 @@
+{
+ "tool": "find_symbol",
+ "arguments": {
+  "name_path_pattern": "/",
+  "substring_matching": true,
+  "relative_path": "pkg/shapes/shapes.go",
+  "depth": 1,
+  "include_body": false,
+  "max_answer_chars": 1000000
+ },
+ "isError": false,
+ "text": "[{\"name_path\": \"Shape\", \"kind\": \"Interface\", \"relative_path\": \"pkg/shapes/shapes.go\", \"body_location\": {\"start_line\": 6, \"end_line\": 8}, \"children\": {\"Method\": [{\"name\": \"Area\", \"body_location\": {\"start_line\": 7, \"end_line\": 7}}]}}, {\"name_path\": \"Circle\", \"kind\": \"Struct\", \"relative_path\": \"pkg/shapes/shapes.go\", \"body_location\": {\"start_line\": 11, \"end_line\": 13}, \"children\": {\"Field\": [{\"name\": \"Radius\", \"body_location\": {\"start_line\": 12, \"end_line\": 12}}]}}, {\"name_path\": \"Area[0]\", \"kind\": \"Method\", \"relative_path\": \"pkg/shapes/shapes.go\", \"body_location\": {\"start_line\": 16, \"end_line\": 18}}, {\"name_path\": \"Square\", \"kind\": \"Struct\", \"relative_path\": \"pkg/shapes/shapes.go\", \"body_location\": {\"start_line\": 21, \"end_line\": 23}, \"children\": {\"Field\": [{\"name\": \"Side\", \"body_location\": {\"start_line\": 22, \"end_line\": 22}}]}}, {\"name_path\": \"Area[1]\", \"kind\": \"Method\", \"relative_path\": \"pkg/shapes/shapes.go\", \"body_location\": {\"start_line\": 26, \"end_line\": 28}}, {\"name_path\": \"Total\", \"kind\": \"Function\", \"relative_path\": \"pkg/shapes/shapes.go\", \"body_location\": {\"start_line\": 31, \"end_line\": 37}}, {\"name_path\": \"Unit\", \"kind\": \"Constant\", \"relative_path\": \"pkg/shapes/shapes.go\", \"body_location\": {\"start_line\": 39, \"end_line\": 39}}, {\"name_path\": \"DefaultCircle\", \"kind\": \"Variable\", \"relative_path\": \"pkg/shapes/shapes.go\", \"body_location\": {\"start_line\": 41, \"end_line\": 41}}]"
+}

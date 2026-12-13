@@ -1,0 +1,13 @@
+{
+ "tool": "find_symbol",
+ "arguments": {
+  "name_path_pattern": "Total",
+  "relative_path": "",
+  "include_body": true,
+  "substring_matching": false,
+  "depth": 0,
+  "max_answer_chars": 1000000
+ },
+ "isError": false,
+ "text": "[{\"name_path\": \"Total\", \"kind\": \"Function\", \"relative_path\": \"pkg/shapes/shapes.go\", \"body_location\": {\"start_line\": 31, \"end_line\": 37}, \"body\": \"func Total(shapes ...Shape) float64 {\\n\\tsum := 0.0\\n\\tfor _, s := range shapes {\\n\\t\\tsum += s.Area()\\n\\t}\\n\\treturn sum\\n}\"}]"
+}

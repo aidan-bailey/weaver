@@ -25,6 +25,7 @@ import { remainingSubItems } from '@/utils/subItems'
 import { needsStartConfirm, statusCategory } from '@/utils/dependencies'
 import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
 import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarningsBanner'
+import { statusText } from '@/utils/workflowStatus'
 
 interface DetailSidebarProps {
   item: WorkItem
@@ -299,7 +300,7 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
               value={ws.name}
               disabled={!pendingStatusEdit && ws.category === 'done' && ws.name !== item.status && incompleteCount > 0}
             >
-              {t(`workitems.statuses.${ws.name}`, { defaultValue: ws.display_name ?? ws.name })}
+              {statusText(t, ws.name, ws.display_name)}
             </option>
           ))}
         </Select>

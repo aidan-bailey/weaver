@@ -94,3 +94,58 @@ type CodeSearchResult struct {
 	Matches   []CodeMatch
 	Truncated bool
 }
+
+// CodeSymbol is a symbol a language server found. Lines are 1-based and
+// inclusive.
+type CodeSymbol struct {
+	Name      string // the symbol's own name, without an overload index
+	NamePath  string // Serena's name path, e.g. "Circle/scale[1]"
+	Kind      string // the LSP kind name Serena gives ("Function", "Method", ...)
+	Path      string // repository-relative file; "" for a member (it shares its parent's)
+	StartLine int
+	EndLine   int
+	Body      *string      // nil unless asked for
+	Children  []CodeSymbol // members; nil when none
+}
+
+// CodeSymbolQuery is a symbol search. Path is "" (the whole repository), a file
+// or a directory. Body asks for each symbol's source; Substring matches the
+// name anywhere in a symbol's name rather than exactly.
+type CodeSymbolQuery struct {
+	Name, Path      string
+	Body, Substring bool
+}
+
+// CodeSymbolOverview is the top-level symbols of one file. Path is the file
+// asked about.
+type CodeSymbolOverview struct {
+	Commit    string
+	Path      string
+	Symbols   []CodeSymbol
+	Truncated bool
+}
+
+// CodeSymbolMatches is the symbols a search found.
+type CodeSymbolMatches struct {
+	Commit    string
+	Symbols   []CodeSymbol
+	Truncated bool
+}
+
+// CodeSymbolReference is one place that refers to a symbol. Before and After
+// are the snippet's context lines and are never nil. Symbol is the enclosing
+// symbol (it has no Path and no Children), nil outside any.
+type CodeSymbolReference struct {
+	Path          string
+	Line          int
+	Text          string
+	Before, After []string
+	Symbol        *CodeSymbol
+}
+
+// CodeSymbolReferences is the references to a symbol.
+type CodeSymbolReferences struct {
+	Commit     string
+	References []CodeSymbolReference
+	Truncated  bool
+}

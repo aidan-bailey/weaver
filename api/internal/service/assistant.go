@@ -1447,12 +1447,14 @@ func (s *AssistantService) CloseConversation(ctx context.Context, info *model.Au
 	if err != nil {
 		return err
 	}
-	return s.closeConv(ctx, c)
+	return s.closeConv(ctx, c, false)
 }
 
 // closeConv closes the conversation c as CloseConversation does, with no
-// runner to stop when the assistant is unconfigured.
-func (s *AssistantService) closeConv(ctx context.Context, c *assistantConv) error {
+// runner to stop when the assistant is unconfigured. With tolerateUnreachable,
+// an unreachable runner is logged and the chat closes anyway: its key is
+// revoked, so a process the runner still holds can do nothing more.
+func (s *AssistantService) closeConv(ctx context.Context, c *assistantConv, tolerateUnreachable bool) error {
 	lock := s.convLock(c.id)
 	lock.Lock()
 	defer lock.Unlock()
@@ -1473,7 +1475,13 @@ func (s *AssistantService) closeConv(ctx context.Context, c *assistantConv) erro
 	view.Unlock()
 
 	if s.runner != nil {
-		if err := s.runner.Stop(ctx, c.id); err != nil && !errors.Is(err, assistant.ErrNoConversation) {
+		err := s.runner.Stop(ctx, c.id)
+		switch {
+		case err == nil, errors.Is(err, assistant.ErrNoConversation):
+		case tolerateUnreachable && errors.Is(err, assistant.ErrRunnerUnreachable):
+			log.Ctx(ctx).Warn().Err(err).Str("conversation_id", c.id.String()).
+				Msg("assistant runner unreachable; closing the conversation anyway")
+		default:
 			return runnerError("stopping assistant", err)
 		}
 	}
@@ -1593,7 +1601,8 @@ func (s *AssistantService) StopAgentChats(ctx context.Context, agentID uuid.UUID
 }
 
 // CloseAgentChats closes each open chat of the agent as CloseConversation
-// closes one, for a deleted agent.
+// closes one, for a deleted agent. An unreachable runner doesn't keep a chat
+// open: the agent is already gone, and nothing could close the chat later.
 func (s *AssistantService) CloseAgentChats(ctx context.Context, agentID uuid.UUID) error {
 	rows, err := s.repo.ListOpenByAgent(ctx, agentID)
 	if err != nil {
@@ -1603,7 +1612,7 @@ func (s *AssistantService) CloseAgentChats(ctx context.Context, agentID uuid.UUI
 	for i := range rows {
 		row := &rows[i]
 		c := &assistantConv{id: row.ID, user: row.UserID, row: row, temp: row.Temporary}
-		if err := s.closeConv(ctx, c); err != nil {
+		if err := s.closeConv(ctx, c, true); err != nil {
 			errs = append(errs, fmt.Errorf("closing assistant conversation %s: %w", row.ID, err))
 		}
 	}

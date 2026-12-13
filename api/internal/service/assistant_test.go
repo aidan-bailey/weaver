@@ -344,6 +344,7 @@ type asvRunner struct {
 	answers   []asvAnswer // every Answer call, in order
 	stops     int
 	stopped   []uuid.UUID
+	stopErr   error           // returned by every Stop when set
 	onStop    func(uuid.UUID) // called after Stop records the call, outside mu
 	afters    []int64
 	stream    chan assistant.Event               // events of conversations with no stream of their own
@@ -465,12 +466,12 @@ func (r *asvRunner) Stop(_ context.Context, id uuid.UUID) error {
 	r.stops++
 	r.stopped = append(r.stopped, id)
 	delete(r.live, id)
-	onStop := r.onStop
+	onStop, err := r.onStop, r.stopErr
 	r.mu.Unlock()
 	if onStop != nil {
 		onStop(id)
 	}
-	return nil
+	return err
 }
 
 func (r *asvRunner) Events(ctx context.Context, id uuid.UUID, after int64, fn func(assistant.Event) error) error {
@@ -3184,5 +3185,62 @@ func TestCloseAgentChats_NoRunner(t *testing.T) {
 	}
 	if e.repo.conv(conv).ClosedAt == nil || !e.keys.wasRevoked(key) {
 		t.Fatal("chat not closed and revoked")
+	}
+}
+
+// A deleted agent's chats close even when the runner can't be reached, since
+// nothing could close them later; a user's own close still reports it.
+func TestCloseAgentChats_RunnerUnreachableStillCloses(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	agentA := uuid.New()
+	conv, key := e.agentChat(t, e.admin.UserID, agentA, 1)
+	ap, _ := json.Marshal(map[string]any{"approval_id": "ap-1", "tool": "get_items"})
+	_ = e.repo.AppendMessage(ctx, &model.AssistantMessage{ConversationID: conv, Role: model.AssistantRoleApproval, Content: ap})
+	e.svc.mu.Lock()
+	e.svc.state(conv).pending = []assistant.Event{{ApprovalID: "ap-1"}}
+	e.svc.mu.Unlock()
+	e.runner.mu.Lock()
+	e.runner.stopErr = fmt.Errorf("%w: status 502", assistant.ErrRunnerUnreachable)
+	e.runner.mu.Unlock()
+
+	// A user closing their own chat still gets the error, and the chat stays open.
+	mine := e.itemConv(t, e.admin.UserID, 2)
+	mineKey := e.liveIdle(mine, e.now)
+	if err := e.svc.CloseConversation(ctx, e.admin, mine); errKey(err) != "assistant_runner_unreachable" {
+		t.Fatalf("CloseConversation: err = %v, want assistant_runner_unreachable", err)
+	}
+	if e.repo.conv(mine).ClosedAt != nil || e.keys.wasRevoked(mineKey) {
+		t.Fatal("CloseConversation closed the chat despite the error")
+	}
+
+	if err := e.svc.CloseAgentChats(ctx, agentA); err != nil {
+		t.Fatalf("CloseAgentChats: err = %v, want nil", err)
+	}
+	row := e.repo.conv(conv)
+	if row.ClosedAt == nil || row.APIKeyID != nil || !e.keys.wasRevoked(key) {
+		t.Fatalf("row after close %+v, revoked %v", row, e.keys.wasRevoked(key))
+	}
+	if !slices.Contains(e.repo.closes, conv.String()+" true") {
+		t.Fatalf("closes %v", e.repo.closes)
+	}
+	if got := content(t, e.repo.messages()[0])["outcome"]; got != assistant.OutcomeCancelled {
+		t.Fatalf("approval outcome %v, want cancelled", got)
+	}
+}
+
+// Any other Stop error leaves that chat open and is returned.
+func TestCloseAgentChats_OtherStopErrorReturned(t *testing.T) {
+	e := newAsvEnv(t)
+	agentA := uuid.New()
+	conv, _ := e.agentChat(t, e.admin.UserID, agentA, 1)
+	e.runner.mu.Lock()
+	e.runner.stopErr = errors.New("boom")
+	e.runner.mu.Unlock()
+	if err := e.svc.CloseAgentChats(context.Background(), agentA); err == nil || !strings.Contains(err.Error(), conv.String()) {
+		t.Fatalf("err = %v, want the stop error naming the chat", err)
+	}
+	if e.repo.conv(conv).ClosedAt != nil {
+		t.Fatal("chat closed despite the error")
 	}
 }

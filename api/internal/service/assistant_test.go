@@ -3075,3 +3075,114 @@ func TestAssistant_StatusReportsContext7(t *testing.T) {
 		t.Fatalf("unreachable: %+v %v", st, err)
 	}
 }
+
+// agentChat creates user's open chat of agent on a new item ADEVT-n, live in
+// the runner with a stored key, and returns its id and key.
+func (e *asvEnv) agentChat(t *testing.T, user, agent uuid.UUID, n int) (uuid.UUID, uuid.UUID) {
+	t.Helper()
+	c, err := e.repo.EnsureItemConversation(context.Background(), user, e.workItem(n), agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.ID, e.liveIdle(c.ID, e.now)
+}
+
+func (e *asvEnv) hasState(conv uuid.UUID) bool {
+	e.svc.mu.Lock()
+	defer e.svc.mu.Unlock()
+	return e.svc.states[conv] != nil
+}
+
+func TestStopAgentChats_StopsOnlyThatAgentsChats(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	agentA := uuid.New()
+	u := e.admin.UserID
+	a1, k1 := e.agentChat(t, u, agentA, 1)
+	a2, k2 := e.agentChat(t, uuid.New(), agentA, 2)
+	keyless, _ := e.agentChat(t, u, agentA, 3)
+	_ = e.repo.with(keyless, func(c *model.AssistantConversation) { c.APIKeyID = nil })
+	other, kOther := e.agentChat(t, u, asvAssistantAgentID, 4)
+	e.svc.mu.Lock()
+	e.svc.state(a1).turnInFlight = true
+	e.svc.state(other).turnInFlight = true
+	e.svc.mu.Unlock()
+
+	if err := e.svc.StopAgentChats(ctx, agentA); err != nil {
+		t.Fatal(err)
+	}
+	stopped := e.runner.stoppedCopy()
+	slices.SortFunc(stopped, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	want := []uuid.UUID{a1, a2}
+	slices.SortFunc(want, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	if !slices.Equal(stopped, want) {
+		t.Fatalf("stopped %v, want A's keyed chats %v", stopped, want)
+	}
+	for _, c := range []struct {
+		id, key uuid.UUID
+	}{{a1, k1}, {a2, k2}} {
+		row := e.repo.conv(c.id)
+		if !e.keys.wasRevoked(c.key) || row.APIKeyID != nil || row.ClosedAt != nil {
+			t.Errorf("chat %s: revoked %v, row %+v; want revoked and still open", c.id, e.keys.wasRevoked(c.key), row)
+		}
+	}
+	if e.hasState(a1) {
+		t.Error("A's live state kept")
+	}
+	if e.keys.wasRevoked(kOther) || e.repo.conv(other).APIKeyID == nil || !e.hasState(other) {
+		t.Error("the Assistant's chat was touched")
+	}
+	if len(e.repo.closes) != 0 {
+		t.Fatalf("closes %v, want none", e.repo.closes)
+	}
+}
+
+func TestCloseAgentChats_ClosesAndRevokes(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	agentA := uuid.New()
+	conv, key := e.agentChat(t, e.admin.UserID, agentA, 1)
+	other, kOther := e.agentChat(t, e.admin.UserID, asvAssistantAgentID, 2)
+	ap, _ := json.Marshal(map[string]any{"approval_id": "ap-1", "tool": "get_items"})
+	_ = e.repo.AppendMessage(ctx, &model.AssistantMessage{ConversationID: conv, Role: model.AssistantRoleApproval, Content: ap})
+	e.svc.mu.Lock()
+	e.svc.state(conv).pending = []assistant.Event{{ApprovalID: "ap-1"}}
+	e.svc.mu.Unlock()
+
+	if err := e.svc.CloseAgentChats(ctx, agentA); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.runner.stoppedCopy(); !slices.Equal(got, []uuid.UUID{conv}) {
+		t.Fatalf("stopped %v, want [%s]", got, conv)
+	}
+	row := e.repo.conv(conv)
+	if row.ClosedAt == nil || row.APIKeyID != nil || !e.keys.wasRevoked(key) {
+		t.Fatalf("row after close %+v, revoked %v", row, e.keys.wasRevoked(key))
+	}
+	if !slices.Equal(e.repo.closes, []string{conv.String() + " true"}) {
+		t.Fatalf("closes %v", e.repo.closes)
+	}
+	if got := content(t, e.repo.messages()[0])["outcome"]; got != assistant.OutcomeCancelled {
+		t.Fatalf("approval outcome %v, want cancelled", got)
+	}
+	if e.hasState(conv) {
+		t.Error("live state kept")
+	}
+	if e.repo.conv(other).ClosedAt != nil || e.keys.wasRevoked(kOther) {
+		t.Error("the Assistant's chat was touched")
+	}
+}
+
+// Without a runner (the assistant unconfigured) the chats still close.
+func TestCloseAgentChats_NoRunner(t *testing.T) {
+	e := newAsvEnv(t)
+	agentA := uuid.New()
+	conv, key := e.agentChat(t, e.admin.UserID, agentA, 1)
+	e.svc.runner = nil
+	if err := e.svc.CloseAgentChats(context.Background(), agentA); err != nil {
+		t.Fatal(err)
+	}
+	if e.repo.conv(conv).ClosedAt == nil || !e.keys.wasRevoked(key) {
+		t.Fatal("chat not closed and revoked")
+	}
+}

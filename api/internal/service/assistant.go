@@ -1447,6 +1447,12 @@ func (s *AssistantService) CloseConversation(ctx context.Context, info *model.Au
 	if err != nil {
 		return err
 	}
+	return s.closeConv(ctx, c)
+}
+
+// closeConv closes the conversation c as CloseConversation does, with no
+// runner to stop when the assistant is unconfigured.
+func (s *AssistantService) closeConv(ctx context.Context, c *assistantConv) error {
 	lock := s.convLock(c.id)
 	lock.Lock()
 	defer lock.Unlock()
@@ -1466,8 +1472,10 @@ func (s *AssistantService) CloseConversation(ctx context.Context, info *model.Au
 	s.dropState(c.id)
 	view.Unlock()
 
-	if err := s.runner.Stop(ctx, c.id); err != nil && !errors.Is(err, assistant.ErrNoConversation) {
-		return runnerError("stopping assistant", err)
+	if s.runner != nil {
+		if err := s.runner.Stop(ctx, c.id); err != nil && !errors.Is(err, assistant.ErrNoConversation) {
+			return runnerError("stopping assistant", err)
+		}
 	}
 	if c.temp {
 		s.revokeStored(ctx, c.id)
@@ -1541,14 +1549,63 @@ func (s *AssistantService) StopAll(ctx context.Context) error {
 	}
 	var errs []error
 	for _, c := range rows {
-		if s.runner != nil {
-			if err := s.runner.Stop(ctx, c.ID); err != nil &&
-				!errors.Is(err, assistant.ErrRunnerUnreachable) && !errors.Is(err, assistant.ErrNoConversation) {
-				errs = append(errs, fmt.Errorf("stopping assistant conversation %s: %w", c.ID, err))
-			}
+		if err := s.stopKeyed(ctx, c); err != nil {
+			errs = append(errs, err)
 		}
-		s.dropState(c.ID)
-		s.revoke(ctx, c.ID, c.APIKeyID)
+	}
+	return errors.Join(errs...)
+}
+
+// stopKeyed stops the conversation's process, forgets its live state and
+// revokes the key the row holds. The chat stays open. An unreachable runner
+// or a process already gone is no error.
+func (s *AssistantService) stopKeyed(ctx context.Context, c model.AssistantConversation) error {
+	var err error
+	if s.runner != nil {
+		if e := s.runner.Stop(ctx, c.ID); e != nil &&
+			!errors.Is(e, assistant.ErrRunnerUnreachable) && !errors.Is(e, assistant.ErrNoConversation) {
+			err = fmt.Errorf("stopping assistant conversation %s: %w", c.ID, e)
+		}
+	}
+	s.dropState(c.ID)
+	s.revoke(ctx, c.ID, c.APIKeyID)
+	return err
+}
+
+// StopAgentChats stops the process of each open chat of the agent that holds
+// a key and revokes the key, for an agent whose tool set changed: the next
+// turn starts a process on the new set. The chats stay open.
+func (s *AssistantService) StopAgentChats(ctx context.Context, agentID uuid.UUID) error {
+	rows, err := s.repo.ListOpenByAgent(ctx, agentID)
+	if err != nil {
+		return fmt.Errorf("listing the assistant agent's chats: %w", err)
+	}
+	var errs []error
+	for _, c := range rows {
+		if c.APIKeyID == nil {
+			continue
+		}
+		if err := s.stopKeyed(ctx, c); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// CloseAgentChats closes each open chat of the agent as CloseConversation
+// closes one, for a deleted agent.
+func (s *AssistantService) CloseAgentChats(ctx context.Context, agentID uuid.UUID) error {
+	rows, err := s.repo.ListOpenByAgent(ctx, agentID)
+	if err != nil {
+		return fmt.Errorf("listing the assistant agent's chats: %w", err)
+	}
+	var errs []error
+	for i := range rows {
+		row := &rows[i]
+		c := &assistantConv{id: row.ID, user: row.UserID, row: row, temp: row.Temporary}
+		if err := s.closeConv(ctx, c); err != nil {
+			errs = append(errs, fmt.Errorf("closing assistant conversation %s: %w", row.ID, err))
+		}
 	}
 	return errors.Join(errs...)
 }

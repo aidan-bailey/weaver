@@ -146,7 +146,7 @@ func (r *ahtRepo) GetConversation(_ context.Context, u uuid.UUID) (*model.Assist
 func (r *ahtRepo) EnsureGeneral(ctx context.Context, u uuid.UUID) (*model.AssistantConversation, error) {
 	r.mu.Lock()
 	if _, ok := r.convs[u]; !ok {
-		r.convs[u] = &model.AssistantConversation{ID: u, UserID: u, AgentID: ahtAssistantAgentID, UpdatedAt: time.Now()}
+		r.convs[u] = &model.AssistantConversation{ID: u, UserID: u, AgentID: ahtAssistantAgentID, CreatedAt: time.Now(), UpdatedAt: time.Now()}
 	}
 	r.mu.Unlock()
 	return r.GetConversation(ctx, u)
@@ -171,7 +171,7 @@ func (r *ahtRepo) EnsureItemConversation(ctx context.Context, user, item, agent 
 	}
 	r.mu.Lock()
 	id := uuid.New()
-	r.convs[id] = &model.AssistantConversation{ID: id, UserID: user, WorkItemID: &item, AgentID: agent, LastActiveAt: time.Now(), UpdatedAt: time.Now()}
+	r.convs[id] = &model.AssistantConversation{ID: id, UserID: user, WorkItemID: &item, AgentID: agent, CreatedAt: time.Now(), LastActiveAt: time.Now(), UpdatedAt: time.Now()}
 	r.order = append(r.order, id)
 	r.mu.Unlock()
 	return r.GetConversation(ctx, id)
@@ -180,7 +180,7 @@ func (r *ahtRepo) EnsureItemConversation(ctx context.Context, user, item, agent 
 func (r *ahtRepo) CreateTemp(ctx context.Context, user uuid.UUID) (*model.AssistantConversation, error) {
 	r.mu.Lock()
 	id := uuid.New()
-	r.convs[id] = &model.AssistantConversation{ID: id, UserID: user, AgentID: ahtAssistantAgentID, Temporary: true, LastActiveAt: time.Now(), UpdatedAt: time.Now()}
+	r.convs[id] = &model.AssistantConversation{ID: id, UserID: user, AgentID: ahtAssistantAgentID, Temporary: true, CreatedAt: time.Now(), LastActiveAt: time.Now(), UpdatedAt: time.Now()}
 	r.mu.Unlock()
 	return r.GetConversation(ctx, id)
 }
@@ -219,16 +219,23 @@ func (r *ahtRepo) ListOpenItemConversations(_ context.Context, user uuid.UUID) (
 	return out, nil
 }
 
-// ListOpenByAgent returns the agent's open item chats, oldest first.
+// ListOpenByAgent returns the agent's open non-temp chats, General included,
+// oldest first, as the real query does.
 func (r *ahtRepo) ListOpenByAgent(_ context.Context, agent uuid.UUID) ([]model.AssistantConversation, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []model.AssistantConversation
-	for _, id := range r.order {
-		if c := r.convs[id]; c.AgentID == agent && c.ClosedAt == nil {
+	for _, c := range r.convs {
+		if c.AgentID == agent && c.ClosedAt == nil && !c.Temporary {
 			out = append(out, *c)
 		}
 	}
+	slices.SortFunc(out, func(a, b model.AssistantConversation) int {
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID.String(), b.ID.String())
+	})
 	return out, nil
 }
 

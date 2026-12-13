@@ -19,6 +19,7 @@ type mockItemCheckMarker struct {
 	itemChanged    []uuid.UUID
 	commentChanged []uuid.UUID
 	markDue        [][]uuid.UUID
+	rebuilt        int
 	err            error
 
 	indexer           *mockIndexer
@@ -50,8 +51,13 @@ func (m *mockItemCheckMarker) MarkDue(_ context.Context, ids []uuid.UUID) error 
 	return m.err
 }
 
+func (m *mockItemCheckMarker) EmbeddingsRebuilt(context.Context) error {
+	m.rebuilt++
+	return m.err
+}
+
 func (m *mockItemCheckMarker) calls() int {
-	return len(m.itemChanged) + len(m.commentChanged) + len(m.markDue)
+	return len(m.itemChanged) + len(m.commentChanged) + len(m.markDue) + m.rebuilt
 }
 
 func TestItemCheckMarkTask_NameMatchesSubject(t *testing.T) {

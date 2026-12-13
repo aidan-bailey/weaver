@@ -133,12 +133,17 @@ type EmbedBackfillTask struct {
 	indexer  embedIndexer
 	settings featureFlagChecker
 	logger   zerolog.Logger
+	marker   itemCheckMarker // nil: no item checks
 }
 
 // NewEmbedBackfillTask creates a new EmbedBackfillTask.
 func NewEmbedBackfillTask(indexer embedIndexer, settings featureFlagChecker, logger zerolog.Logger) *EmbedBackfillTask {
 	return &EmbedBackfillTask{indexer: indexer, settings: settings, logger: logger}
 }
+
+// SetItemChecks makes the task tell m when the backfill has finished, so every
+// open item is queued for a check against the rebuilt embeddings.
+func (t *EmbedBackfillTask) SetItemChecks(m itemCheckMarker) { t.marker = m }
 
 // Name returns the task name used as the NATS subject suffix.
 func (t *EmbedBackfillTask) Name() string { return "embed.backfill" }
@@ -158,5 +163,10 @@ func (t *EmbedBackfillTask) Execute(ctx context.Context, _ []byte) error {
 	}
 
 	t.logger.Info().Int64("total_indexed", total).Msg("embedding backfill completed")
+	// Backfilling and marking are both safe to repeat, so a marker error
+	// redelivers the whole task.
+	if t.marker != nil {
+		return t.marker.EmbeddingsRebuilt(ctx)
+	}
 	return nil
 }

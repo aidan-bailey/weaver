@@ -1176,7 +1176,8 @@ An item becomes due after `embed.index` or `embed.delete` for it or one of its c
 current), and after an `item_check.mark` event, which the work item and sub-item services publish when a relation or a
 parent changes (`publishItemCheckMark` in `api/internal/service/item_check_publish.go`, best effort: an item write
 never waits on it). After `embed.index` or `embed.delete` an open item, its nearest open items and the open items it
-shares a finding with are marked; `item_check.mark` marks exactly the items it names. `ItemCheckRepository.MarkDue`
+shares a finding with are marked; `item_check.mark` marks exactly the items it names; the embedding backfill, which
+sends no `embed.index` events, marks every open item when it finishes (`EmbeddingsRebuilt`). `ItemCheckRepository.MarkDue`
 makes the row due `ITEM_CHECK_DELAY` (2 minutes) after the latest change, and never later than 10 minutes after the
 first change not yet handled. Every mark bumps `seq` and resets the backoff; a finished check clears `due_at` only
 while `seq` is the one it claimed, so a change made during a check stays queued.

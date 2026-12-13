@@ -67,6 +67,7 @@ type ItemCheckStore interface {
 	StopReporting(ctx context.Context, itemID uuid.UUID) error
 	ForgetItem(ctx context.Context, itemID uuid.UUID) error
 	FindingPartners(ctx context.Context, itemID uuid.UUID) ([]uuid.UUID, error)
+	MarkAllOpenDue(ctx context.Context, now time.Time) (int64, error)
 }
 
 // ItemCheckModel is the one call the check makes (*modelprovider.Client).
@@ -196,6 +197,21 @@ func (s *ItemCheckService) MarkDue(ctx context.Context, itemIDs []uuid.UUID) err
 		return nil
 	}
 	return s.markDue(ctx, itemIDs)
+}
+
+// EmbeddingsRebuilt queues every open item for a check, once the embedding
+// backfill has finished: a check that ran while it was still running searched
+// a partial or stale neighbour set. It does nothing while item checks are off.
+// The unchanged-input skip keeps the checks that follow cheap, and a repeat is
+// harmless.
+func (s *ItemCheckService) EmbeddingsRebuilt(ctx context.Context) error {
+	if !itemChecksEnabled(ctx, s.settings) {
+		return nil
+	}
+	if _, err := s.store.MarkAllOpenDue(ctx, s.now()); err != nil {
+		return fmt.Errorf("marking every open item due after the embedding backfill: %w", err)
+	}
+	return nil
 }
 
 // ItemChanged queues the checks an item's change calls for, once the item was

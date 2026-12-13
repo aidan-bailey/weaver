@@ -250,6 +250,7 @@ func main() {
 	dispatcher.Register(workers.NewItemCheckMarkTask(itemChecks, log.Logger))
 
 	embedBackfill := workers.NewEmbedBackfillTask(indexerService, systemSettingRepo, log.Logger)
+	embedBackfill.SetItemChecks(itemChecks)
 	dispatcher.Register(embedBackfill)
 
 	// Source repository metadata sync

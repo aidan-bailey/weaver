@@ -16,6 +16,7 @@ type itemCheckMarker interface {
 	ItemChanged(ctx context.Context, itemID uuid.UUID) error
 	CommentChanged(ctx context.Context, commentID uuid.UUID) error
 	MarkDue(ctx context.Context, itemIDs []uuid.UUID) error
+	EmbeddingsRebuilt(ctx context.Context) error
 }
 
 // markItemChecks tells the marker an indexed or deleted entity changed, when

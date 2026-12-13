@@ -49,11 +49,13 @@ type fakeItemCheckStore struct {
 	comments   map[uuid.UUID]uuid.UUID
 	partners   map[uuid.UUID][]uuid.UUID
 
-	applyErr  error
-	onClaim   func(limit int)
-	claimLims []int
+	applyErr   error
+	markAllErr error
+	onClaim    func(limit int)
+	claimLims  []int
 
 	marks         []icMarkCall
+	markAll       []time.Time
 	released      []uuid.UUID
 	deferred      []icDeferCall
 	retries       []icRetryCall
@@ -195,6 +197,14 @@ func (f *fakeItemCheckStore) ForgetItem(_ context.Context, id uuid.UUID) error {
 	f.forgotten = append(f.forgotten, id)
 	f.calls = append(f.calls, "ForgetItem")
 	return nil
+}
+
+func (f *fakeItemCheckStore) MarkAllOpenDue(_ context.Context, now time.Time) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.markAll = append(f.markAll, now)
+	f.calls = append(f.calls, "MarkAllOpenDue")
+	return 3, f.markAllErr
 }
 
 func (f *fakeItemCheckStore) FindingPartners(_ context.Context, id uuid.UUID) ([]uuid.UUID, error) {
@@ -946,6 +956,40 @@ func TestItemCheck_CommentChanged(t *testing.T) {
 	if err := h.svc.CommentChanged(context.Background(), comment); err != nil || len(h.store.marks) != 0 {
 		t.Fatalf("switched off: err %v, marks %v", err, h.store.marks)
 	}
+}
+
+func TestItemCheck_EmbeddingsRebuilt(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("switch off: no store call", func(t *testing.T) {
+		h := newICHarness(t)
+		h.switchOff()
+		if err := h.svc.EmbeddingsRebuilt(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(h.store.calls) != 0 || len(h.store.markAll) != 0 {
+			t.Fatalf("store calls %v, MarkAllOpenDue %v; want none", h.store.calls, h.store.markAll)
+		}
+	})
+
+	t.Run("switch on: one MarkAllOpenDue with now", func(t *testing.T) {
+		h := newICHarness(t)
+		if err := h.svc.EmbeddingsRebuilt(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(h.store.markAll) != 1 || !h.store.markAll[0].Equal(icNow) {
+			t.Fatalf("MarkAllOpenDue calls = %v, want one at %v", h.store.markAll, icNow)
+		}
+	})
+
+	t.Run("a store error is returned", func(t *testing.T) {
+		h := newICHarness(t)
+		boom := errors.New("db down")
+		h.store.markAllErr = boom
+		if err := h.svc.EmbeddingsRebuilt(ctx); !errors.Is(err, boom) {
+			t.Fatalf("EmbeddingsRebuilt = %v, want the store's error", err)
+		}
+	})
 }
 
 func TestItemCheck_MarkDue(t *testing.T) {

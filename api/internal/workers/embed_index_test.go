@@ -3,6 +3,7 @@ package workers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -169,4 +170,67 @@ func TestEmbedBackfillTask_Success(t *testing.T) {
 	if indexer.backfillCalls != 1 {
 		t.Fatalf("expected 1 backfill call, got %d", indexer.backfillCalls)
 	}
+}
+
+func TestEmbedBackfillTask_MarksItemChecks(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("once after a successful backfill", func(t *testing.T) {
+		indexer := &mockIndexer{}
+		marker := &mockItemCheckMarker{}
+		task := NewEmbedBackfillTask(indexer, enabledSettings(), zerolog.Nop())
+		task.SetItemChecks(marker)
+		if err := task.Execute(ctx, nil); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if marker.rebuilt != 1 || marker.calls() != 1 {
+			t.Fatalf("EmbeddingsRebuilt calls = %d (all calls %d), want 1", marker.rebuilt, marker.calls())
+		}
+	})
+
+	t.Run("not after a failed backfill", func(t *testing.T) {
+		indexer := &mockIndexer{backfillErr: errors.New("embedder down")}
+		marker := &mockItemCheckMarker{}
+		task := NewEmbedBackfillTask(indexer, enabledSettings(), zerolog.Nop())
+		task.SetItemChecks(marker)
+		if err := task.Execute(ctx, nil); err == nil {
+			t.Fatal("want the backfill's error")
+		}
+		if marker.calls() != 0 {
+			t.Fatalf("marker called %d times after a failed backfill, want 0", marker.calls())
+		}
+	})
+
+	t.Run("not when semantic search is off", func(t *testing.T) {
+		marker := &mockItemCheckMarker{}
+		task := NewEmbedBackfillTask(&mockIndexer{}, disabledSettings(), zerolog.Nop())
+		task.SetItemChecks(marker)
+		if err := task.Execute(ctx, nil); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if marker.calls() != 0 {
+			t.Fatalf("marker called %d times with the feature off, want 0", marker.calls())
+		}
+	})
+
+	t.Run("not at all with no marker set", func(t *testing.T) {
+		indexer := &mockIndexer{}
+		task := NewEmbedBackfillTask(indexer, enabledSettings(), zerolog.Nop())
+		if err := task.Execute(ctx, nil); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if indexer.backfillCalls != 1 {
+			t.Fatalf("backfill calls = %d, want 1", indexer.backfillCalls)
+		}
+	})
+
+	t.Run("a marker error is returned", func(t *testing.T) {
+		boom := errors.New("store down")
+		marker := &mockItemCheckMarker{err: boom}
+		task := NewEmbedBackfillTask(&mockIndexer{}, enabledSettings(), zerolog.Nop())
+		task.SetItemChecks(marker)
+		if err := task.Execute(ctx, nil); !errors.Is(err, boom) {
+			t.Fatalf("Execute = %v, want the marker's error", err)
+		}
+	})
 }

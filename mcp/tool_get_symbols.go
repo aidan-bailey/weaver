@@ -95,23 +95,20 @@ func handleGetSymbols(_ context.Context, request mcp.CallToolRequest) (*mcp.Call
 			exhausted = true
 		}
 	}
-	if stop != nil {
-		if note := symbolStopNote(stop, stopped); !out.add(note) {
-			out.left(strings.TrimSpace(note))
-		}
-	}
+	// The way to the rest goes first, so a full trailer cannot crowd it out;
+	// the paths are named only when the call is too long to print.
 	if len(notReached) > 0 {
-		shown, more := notReached, ""
-		if len(shown) > 30 {
-			more = fmt.Sprintf(" and %d more", len(shown)-30)
-			shown = shown[:30]
-		}
-		out.left("paths not reached: " + strings.Join(shown, ", ") + more)
 		call, _ := json.Marshal(getSymbolsArgs{Repository: args.Repository, Paths: notReached})
 		if len(call) <= 1200 {
 			out.left("the call that reads the rest: get_symbols " + string(call))
 		} else {
-			out.left("call get_symbols again with the paths named above")
+			out.left("paths not reached: " + capList(notReached, 1200))
+			out.left("call get_symbols again with the paths not reached, in the order named above")
+		}
+	}
+	if stop != nil {
+		if note := symbolStopNote(stop, stopped); !out.add(note) {
+			out.left(symbolStopLeft("", stop, stopped))
 		}
 	}
 	if succeeded == 0 {

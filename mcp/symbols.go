@@ -25,10 +25,13 @@ func checkSymbolTargets(n int, what string) error {
 	return nil
 }
 
-var apiErrorKeyPattern = regexp.MustCompile(`error_key ([A-Za-z0-9_]+)`)
+// apiErrorKeyPattern is the suffix formatAPIError writes after a keyed
+// error's message, "(HTTP 409, error_key symbol_ambiguous, ...)". It is
+// anchored to that suffix, so a message that mentions "error_key" is not read.
+var apiErrorKeyPattern = regexp.MustCompile(`\(HTTP \d+, error_key ([A-Za-z0-9_]+)`)
 
 // apiErrorKey returns the key of an error formatAPIError wrote
-// ("error_key <key>"), "" when it has none.
+// ("(HTTP <status>, error_key <key>"), "" when it has none.
 func apiErrorKey(err error) string {
 	if err == nil {
 		return ""
@@ -83,16 +86,77 @@ func runSymbolTargets[T any](n int, fn func(i int) (T, error)) (answers []symbol
 	return answers, nil
 }
 
+// symbolRoutesMissing reports whether err says the server has no symbol
+// routes. The API's own errors are JSON and read "<message> (HTTP 404...)";
+// doRequest formats a body that is not JSON as "HTTP <status>: <body>", which
+// is what a server older than the routes answers for them.
+func symbolRoutesMissing(err error) bool {
+	return err != nil && strings.HasPrefix(err.Error(), "HTTP 404:")
+}
+
+// symbolStopHead says why a repository stopped. The error's own text is
+// printed whole (through oneLine), except for a server without the routes.
+func symbolStopHead(stop error) string {
+	if symbolRoutesMissing(stop) {
+		return "This Weaver server has no symbol routes (it is older than the symbol tools). Use search_code."
+	}
+	return "Code intelligence stopped answering for this repository: " + oneLine(stop.Error())
+}
+
+// symbolStopAdvice is what to do after a stop that is worth retrying.
+func symbolStopAdvice(stop error) string {
+	switch apiErrorKey(stop) {
+	case "code_intelligence_warming", "code_intelligence_busy", "code_intelligence_not_ready":
+		return "Use search_code now, or retry in a minute."
+	}
+	return ""
+}
+
 // symbolStopNote is the text printed once under a repository that stopped.
 // unanswered names the target that met the refusal and those left unsent.
 func symbolStopNote(stop error, unanswered []string) string {
-	note := "Code intelligence stopped answering for this repository: " + oneLine(stop.Error()) +
-		"\nNot answered: " + strings.Join(unanswered, ", ") + "."
-	switch apiErrorKey(stop) {
-	case "code_intelligence_warming", "code_intelligence_busy", "code_intelligence_not_ready":
-		note += " Use search_code now, or retry in a minute."
+	note := symbolStopHead(stop) + "\nNot answered: " + strings.Join(unanswered, ", ") + "."
+	if advice := symbolStopAdvice(stop); advice != "" {
+		note += " " + advice
 	}
 	return note + "\n\n"
+}
+
+// capList joins items with ", ", ending the list with " and N more" when it
+// would pass limit bytes. The first item is always kept.
+func capList(items []string, limit int) string {
+	var sb strings.Builder
+	for i, it := range items {
+		it = strings.Join(strings.Fields(it), " ")
+		if i > 0 && sb.Len()+len(", ")+len(it) > limit {
+			fmt.Fprintf(&sb, " and %d more", len(items)-i)
+			break
+		}
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		sb.WriteString(it)
+	}
+	return sb.String()
+}
+
+// symbolStopLeft is a stop's note for the trailer of a result that had no
+// room for it: one line, the error and the advice first and the targets that
+// were not answered last, so a cut cannot lose the way out. label, when not
+// empty, names the repository the stop is about.
+func symbolStopLeft(label string, stop error, unanswered []string) string {
+	line := symbolStopHead(stop)
+	if !strings.HasSuffix(line, ".") {
+		line += "."
+	}
+	if advice := symbolStopAdvice(stop); advice != "" {
+		line += " " + advice
+	}
+	line += " Not answered: " + capList(unanswered, 600) + "."
+	if label != "" {
+		line = label + ": " + line
+	}
+	return line
 }
 
 // symbolRange is "24-41", or "173" when start == end.

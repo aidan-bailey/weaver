@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -49,6 +50,25 @@ type findSymbolsRun struct {
 	answered int  // names that got an answer, in any repository
 	dropped  int  // bodies left out to fit
 	cut      bool // something was left out to fit
+	// notes are the trailer's lines about what was left out, per name or
+	// repository; restNames and restRepos are what a call would ask again.
+	notes     []string
+	restNames map[string]bool
+	restRepos map[string]bool
+}
+
+func (r *findSymbolsRun) leaveName(n string) {
+	if r.restNames == nil {
+		r.restNames = map[string]bool{}
+	}
+	r.restNames[n] = true
+}
+
+func (r *findSymbolsRun) leaveRepo(label string) {
+	if r.restRepos == nil {
+		r.restRepos = map[string]bool{}
+	}
+	r.restRepos[label] = true
 }
 
 func handleFindSymbols(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -71,7 +91,7 @@ func handleFindSymbols(_ context.Context, request mcp.CallToolRequest) (*mcp.Cal
 	if err := checkSymbolTargets(len(names), "names"); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	path := strings.TrimSpace(args.Path)
+	path := cleanSymbolPath(args.Path)
 	project := strings.TrimSpace(args.Project)
 	switch {
 	case len(args.Repositories) > 0 && project != "":
@@ -79,7 +99,16 @@ func handleFindSymbols(_ context.Context, request mcp.CallToolRequest) (*mcp.Cal
 	case len(args.Repositories) == 0 && project == "":
 		return mcp.NewToolResultError("give repositories (names, full names or UUIDs) or a project whose repositories to ask"), nil
 	case len(args.Repositories) > 0:
-		if err := checkSymbolTargets(len(names)*len(args.Repositories), "name and repository pairs"); err != nil {
+		// Distinct as given: a repository named twice is asked once.
+		distinct := map[string]bool{}
+		for _, ref := range args.Repositories {
+			ref = strings.TrimSpace(ref)
+			if ref == "" {
+				return mcp.NewToolResultError("a repository is blank; give each as a name, full name (owner/name) or UUID"), nil
+			}
+			distinct[ref] = true
+		}
+		if err := checkSymbolTargets(len(names)*len(distinct), "name and repository pairs"); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 	}
@@ -145,9 +174,17 @@ func handleFindSymbols(_ context.Context, request mcp.CallToolRequest) (*mcp.Cal
 	if len(off) > 0 {
 		out.add("Code intelligence is off for: " + strings.Join(off, ", ") + ".\n\n")
 	}
+	plans := make([]findSymbolsPlan, len(repos))
 	var run findSymbolsRun
 	for i, r := range repos {
-		findSymbolsBlock(&out, &run, r.label, names, results[i], args.Body)
+		plans[i] = planFindSymbols(r.label, names, results[i], args.Body)
+		run.answered += plans[i].answered
+	}
+	findSymbolsPrint(&out, &run, plans)
+
+	// The way to the rest goes first, so a full trailer cannot crowd it out.
+	if call := findSymbolsRestCall(args, names, repos, &run); call != "" {
+		out.left("the call that returns the rest: find_symbols " + call)
 	}
 	if run.dropped > 0 {
 		noun := "bodies of " + fmt.Sprint(run.dropped) + " symbols"
@@ -158,6 +195,9 @@ func handleFindSymbols(_ context.Context, request mcp.CallToolRequest) (*mcp.Cal
 	}
 	if run.cut || run.dropped > 0 {
 		out.left("to see more: narrow with path, ask for fewer names, or read a range shown with read_code")
+	}
+	for _, n := range run.notes {
+		out.left(n)
 	}
 	if run.answered == 0 {
 		return mcp.NewToolResultError(out.text()), nil
@@ -173,9 +213,67 @@ func findSymbolsCount(n int) string {
 	return fmt.Sprintf("%d symbols", n)
 }
 
-// findSymbolsBlock adds one repository: its heading and one summary line per
-// name, the note of a stop, then a section for each name that has symbols.
-func findSymbolsBlock(out *output, run *findSymbolsRun, label string, names []string, r findSymbolsResult, askedBody bool) {
+// findSymbolsCall is the call that returns what a result left out. Its
+// fields follow the tool's own, and path, body and substring are as given.
+type findSymbolsCall struct {
+	Names        []string `json:"names"`
+	Repositories []string `json:"repositories"`
+	Path         string   `json:"path,omitempty"`
+	Body         bool     `json:"body,omitempty"`
+	Substring    bool     `json:"substring,omitempty"`
+}
+
+// findSymbolsRestCall renders the call for the names left out, over the
+// repositories they were left out of, or "" when nothing was left out or the
+// call is over 1,200 bytes.
+func findSymbolsRestCall(args findSymbolsArgs, names []string, repos []findSymbolsRepo, run *findSymbolsRun) string {
+	call := findSymbolsCall{Path: cleanSymbolPath(args.Path), Body: args.Body, Substring: args.Substring}
+	for _, n := range names {
+		if run.restNames[n] {
+			call.Names = append(call.Names, n)
+		}
+	}
+	for _, r := range repos {
+		if run.restRepos[r.label] {
+			call.Repositories = append(call.Repositories, r.label)
+		}
+	}
+	if len(call.Names) == 0 {
+		return ""
+	}
+	raw, _ := json.Marshal(call)
+	if len(raw) > 1200 {
+		return ""
+	}
+	return string(raw)
+}
+
+// findSymbolsSection is one name's symbols in a repository, printed with
+// their bodies and without; bodies counts those that have one. With none, the
+// two texts are the same.
+type findSymbolsSection struct {
+	name, withBody, bare string
+	symbols, bodies      int
+}
+
+// findSymbolsPlan is what a repository prints, built before any of it is
+// added, so the room can be shared out between repositories.
+type findSymbolsPlan struct {
+	label    string
+	head     string // the heading and a line per name
+	stop     error  // why the repository stopped, if it did
+	stopNote string // the stop's note under the heading
+	unsent   []string
+	// answers lists each name answered, for the note of a heading that did not fit.
+	answers  []string
+	answered int
+	sections []findSymbolsSection
+}
+
+// planFindSymbols builds one repository's heading, the note of a stop, and a
+// section for each name that has symbols.
+func planFindSymbols(label string, names []string, r findSymbolsResult, askedBody bool) findSymbolsPlan {
+	p := findSymbolsPlan{label: label, stop: r.stop}
 	// A name is unanswered when it was never sent or met the stop.
 	unanswered := func(a symbolAnswer[*RepoSymbolMatches]) bool {
 		return !a.asked || (r.stop != nil && a.err != nil && !symbolTargetFailure(a.err))
@@ -193,37 +291,31 @@ func findSymbolsBlock(out *output, run *findSymbolsRun, label string, names []st
 		fmt.Fprintf(&head, " · %s (%s) · %s", first.Ref, shortCommit(first.Commit), syncedLine(first.SyncedAt))
 	}
 	head.WriteString("\n")
-	var left []string
-	total := 0
 	for i, a := range r.answers {
 		switch {
 		case unanswered(a):
-			left = append(left, names[i])
+			p.unsent = append(p.unsent, names[i])
 		case a.err != nil:
 			fmt.Fprintf(&head, "- %q: FAILED: %s\n", names[i], oneLine(a.err.Error()))
+			p.answers = append(p.answers, fmt.Sprintf("%q (failed)", names[i]))
 		case len(a.res.Symbols) == 0:
-			run.answered++
+			p.answered++
 			fmt.Fprintf(&head, "- %q: no symbols\n", names[i])
+			p.answers = append(p.answers, fmt.Sprintf("%q (no symbols)", names[i]))
 		default:
-			run.answered++
-			total += len(a.res.Symbols)
+			p.answered++
 			fmt.Fprintf(&head, "- %q: %s", names[i], findSymbolsCount(len(a.res.Symbols)))
 			if a.res.Truncated {
 				head.WriteString("; the API cut the list at 100: narrow with path or give a fuller name path")
 			}
 			head.WriteString("\n")
+			p.answers = append(p.answers, fmt.Sprintf("%q (%s)", names[i], findSymbolsCount(len(a.res.Symbols))))
 		}
 	}
 	head.WriteString("\n")
-	if !out.add(head.String()) {
-		run.cut = true
-		out.left(fmt.Sprintf("%s: its results (%s) not shown", label, findSymbolsCount(total)))
-		return
-	}
+	p.head = head.String()
 	if r.stop != nil {
-		if note := symbolStopNote(r.stop, left); !out.add(note) {
-			out.left(label + ": " + strings.TrimSpace(note))
-		}
+		p.stopNote = symbolStopNote(r.stop, p.unsent)
 	}
 	for i, a := range r.answers {
 		if unanswered(a) || a.err != nil || len(a.res.Symbols) == 0 {
@@ -233,21 +325,106 @@ func findSymbolsBlock(out *output, run *findSymbolsRun, label string, names []st
 		if first != nil && a.res.Commit != first.Commit {
 			title += fmt.Sprintf(" · %s (%s)", a.res.Ref, shortCommit(a.res.Commit))
 		}
-		withBody, bare, bodies := findSymbolsSection(title, a.res, askedBody)
-		switch {
-		case out.add(withBody):
-		case bodies > 0 && out.add(bare):
-			run.dropped += bodies
-		default:
+		sec := findSymbolsSection{name: names[i], symbols: len(a.res.Symbols)}
+		sec.withBody, sec.bare, sec.bodies = findSymbolsText(title, a.res, askedBody)
+		p.sections = append(p.sections, sec)
+	}
+	return p
+}
+
+// findSymbolsReserve says, for each section of each plan, how many bytes the
+// bare form of everything after it needs: the sections, headings and stop
+// notes that will still fit when every body is dropped. A section keeps its
+// bodies only while that much room remains behind it.
+func findSymbolsReserve(room int, plans []findSymbolsPlan) [][]int {
+	type fitted struct {
+		head, stop int
+		sections   []int
+	}
+	fit := make([]fitted, len(plans))
+	for i, p := range plans {
+		fit[i].sections = make([]int, len(p.sections))
+		if len(p.head) > room {
+			continue
+		}
+		room -= len(p.head)
+		fit[i].head = len(p.head)
+		if p.stop != nil && len(p.stopNote) <= room {
+			room -= len(p.stopNote)
+			fit[i].stop = len(p.stopNote)
+		}
+		for j, sec := range p.sections {
+			if len(sec.bare) <= room {
+				room -= len(sec.bare)
+				fit[i].sections[j] = len(sec.bare)
+			}
+		}
+	}
+	reserve := make([][]int, len(plans))
+	after := 0
+	for i := len(plans) - 1; i >= 0; i-- {
+		reserve[i] = make([]int, len(plans[i].sections))
+		for j := len(plans[i].sections) - 1; j >= 0; j-- {
+			reserve[i][j] = after
+			after += fit[i].sections[j]
+		}
+		after += fit[i].head + fit[i].stop
+	}
+	return reserve
+}
+
+// findSymbolsPrint adds the plans' repositories in order, leaving out
+// bodies before anything else, and whole names only when even their bare
+// symbol lines do not fit. What it leaves out is recorded in run.
+func findSymbolsPrint(out *output, run *findSymbolsRun, plans []findSymbolsPlan) {
+	reserve := findSymbolsReserve(out.room(), plans)
+	for i, p := range plans {
+		if !out.add(p.head) {
 			run.cut = true
-			out.left(fmt.Sprintf("%s: %q (%s) not shown", label, names[i], findSymbolsCount(len(a.res.Symbols))))
+			run.leaveRepo(p.label)
+			if len(p.answers) > 0 {
+				run.notes = append(run.notes, p.label+": heading and answers not shown: "+capList(p.answers, 600))
+			}
+			if p.stop != nil {
+				run.notes = append(run.notes, symbolStopLeft(p.label, p.stop, p.unsent))
+			}
+			for _, n := range p.unsent {
+				run.leaveName(n)
+			}
+			for _, sec := range p.sections {
+				run.leaveName(sec.name)
+			}
+			continue
+		}
+		if p.stop != nil {
+			for _, n := range p.unsent {
+				run.leaveName(n)
+			}
+			if len(p.unsent) > 0 {
+				run.leaveRepo(p.label)
+			}
+			if !out.add(p.stopNote) {
+				run.notes = append(run.notes, symbolStopLeft(p.label, p.stop, p.unsent))
+			}
+		}
+		for j, sec := range p.sections {
+			switch {
+			case sec.bodies > 0 && len(sec.withBody) <= out.room()-reserve[i][j] && out.add(sec.withBody):
+			case out.add(sec.bare):
+				run.dropped += sec.bodies
+			default:
+				run.cut = true
+				run.leaveName(sec.name)
+				run.leaveRepo(p.label)
+				run.notes = append(run.notes, fmt.Sprintf("%s: %q (%s) not shown", p.label, sec.name, findSymbolsCount(sec.symbols)))
+			}
 		}
 	}
 }
 
-// findSymbolsSection prints one name's symbols, with their bodies and without
+// findSymbolsText prints one name's symbols, with their bodies and without
 // them, and counts the bodies it holds. With none, the two are the same.
-func findSymbolsSection(title string, res *RepoSymbolMatches, askedBody bool) (withBody, bare string, bodies int) {
+func findSymbolsText(title string, res *RepoSymbolMatches, askedBody bool) (withBody, bare string, bodies int) {
 	var full, short strings.Builder
 	full.WriteString(title + "\n")
 	short.WriteString(title + "\n")

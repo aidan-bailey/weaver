@@ -131,11 +131,6 @@ func handleFindReferences(_ context.Context, request mcp.CallToolRequest) (*mcp.
 			exhausted = true
 		}
 	}
-	if stop != nil {
-		if note := symbolStopNote(stop, stopped); !out.add(note) {
-			out.left(oneLine(note))
-		}
-	}
 	// The way to the rest goes first, so a full trailer cannot crowd it out.
 	if len(notReached) > 0 {
 		rest := make([]findReferencesSymbol, len(notReached))
@@ -148,8 +143,13 @@ func handleFindReferences(_ context.Context, request mcp.CallToolRequest) (*mcp.
 		if len(call) <= 1200 {
 			out.left("the call that returns the rest: find_references " + string(call))
 		} else {
-			out.left("symbols not reached: " + oneLine(strings.Join(labels, ", ")))
-			out.left("call find_references again with the symbols named above")
+			out.left("symbols not reached: " + capList(labels, 1200))
+			out.left("call find_references again with the symbols not reached, in the order named above")
+		}
+	}
+	if stop != nil {
+		if note := symbolStopNote(stop, stopped); !out.add(note) {
+			out.left(symbolStopLeft("", stop, stopped))
 		}
 	}
 	if contextDropped > 0 {
@@ -159,11 +159,11 @@ func handleFindReferences(_ context.Context, request mcp.CallToolRequest) (*mcp.
 		}
 		out.left("the context of " + noun + ", to fit (their reference lines are shown)")
 	}
+	if len(fileNotes) > 0 {
+		out.left("to see the files not shown: read_code a file named below, or search_code the name with path")
+	}
 	for _, n := range fileNotes {
 		out.left(n)
-	}
-	if len(fileNotes) > 0 {
-		out.left("to see the files not shown: read_code a file named above, or search_code the name with path")
 	}
 	if succeeded == 0 {
 		return mcp.NewToolResultError(out.text()), nil
@@ -189,11 +189,25 @@ func findReferencesBlock(o *output, s findReferencesSymbol, res *RepoReferences)
 	if !o.add(head + count + "\n") {
 		return false, false, 0, ""
 	}
-	for fi, f := range files {
-		if o.add(findReferencesFormat(f, true)) {
-			continue
-		}
-		if o.add(findReferencesFormat(f, false)) {
+	// Context goes first, and for the whole symbol: files are left out only
+	// when even their reference lines do not fit.
+	withContext := make([]string, len(files))
+	bare := make([]string, len(files))
+	var allWith, allBare strings.Builder
+	for i, f := range files {
+		withContext[i] = findReferencesFormat(f, true)
+		bare[i] = findReferencesFormat(f, false)
+		allWith.WriteString(withContext[i])
+		allBare.WriteString(bare[i])
+	}
+	if o.add(allWith.String()) {
+		return true, false, 0, ""
+	}
+	if o.add(allBare.String()) {
+		return true, false, len(files), ""
+	}
+	for fi := range files {
+		if o.add(bare[fi]) {
 			dropped++
 			continue
 		}

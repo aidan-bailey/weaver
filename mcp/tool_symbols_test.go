@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/mark3labs/mcp-go/mcp"
 )
 
 // serveSymbols answers the weaver repository's symbols route from byPath, the
@@ -224,7 +227,7 @@ func TestGetSymbols_ManyFilesStayUnderTheLimit(t *testing.T) {
 		t.Errorf("result is %d bytes, over the %d limit", len(text), maxResultChars)
 	}
 	for _, want := range []string{
-		"symbols shown", "find_symbols", "paths not reached: ", "pkg/file19.go",
+		"symbols shown", "find_symbols", "pkg/file19.go",
 		`the call that reads the rest: get_symbols {"repository":"weaver","paths":[`,
 	} {
 		if !strings.Contains(text, want) {
@@ -233,6 +236,42 @@ func TestGetSymbols_ManyFilesStayUnderTheLimit(t *testing.T) {
 	}
 	if strings.Contains(text, "## pkg/file19.go") {
 		t.Errorf("a file that was not reached is printed")
+	}
+	if strings.Contains(text, "paths not reached: ") {
+		t.Errorf("the paths are named only when the call is too long to print:\n%s", text[max(0, len(text)-1500):])
+	}
+}
+
+func TestGetSymbols_TheCallToTheRestSurvivesLongPaths(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	byPath := map[string]any{}
+	var paths []string
+	for f := 0; f < 20; f++ {
+		path := fmt.Sprintf("internal/some/deeply/nested/package/dir%02d/file%02d.go", f, f)
+		paths = append(paths, path)
+		symbols := make([]map[string]any, 400)
+		for i := range symbols {
+			name := fmt.Sprintf("SymbolWithAVeryLongDescriptiveNameNumber%03dInFile%02d", i, f)
+			symbols[i] = symbolJSON("Function", name, name, i*10+1, i*10+9)
+		}
+		byPath[path] = symbolsAnswer(path, symbols...)
+	}
+	serveSymbols(api, codeRepoWeaverID, byPath)
+	text, isErr := runTool(t, handleGetSymbols, map[string]any{"repository": "weaver", "paths": paths})
+	if isErr {
+		t.Fatalf("error result: %.300s", text)
+	}
+	trailer := text[strings.LastIndex(text, "\n---\n"):]
+	if strings.Contains(trailer, "(more was left out)") {
+		t.Errorf("the trailer overflowed:\n%s", trailer)
+	}
+	want := "the call that reads the rest: get_symbols {"
+	if !strings.Contains(trailer, want) || !strings.Contains(trailer, `"internal/some/deeply/nested/package/dir19/file19.go"]}`) {
+		t.Errorf("the trailer lacks the call, ending with the last path:\n%s", trailer)
+	}
+	if strings.Contains(trailer, "paths not reached: ") {
+		t.Errorf("a call that is printed needs no list of paths:\n%s", trailer)
 	}
 }
 
@@ -359,8 +398,8 @@ func TestFindSymbols_BodyPathAndSubstringAreSent(t *testing.T) {
 		t.Fatalf("made %d find requests, want 1", len(sent))
 	}
 	q, _ := url.ParseQuery(sent[0].Query)
-	if q.Get("body") != "true" || q.Get("substring") != "true" || q.Get("path") != "pkg/" || q.Get("name") != "Total" {
-		t.Errorf("query %q lacks body=true, substring=true, path=pkg/, name=Total", sent[0].Query)
+	if q.Get("body") != "true" || q.Get("substring") != "true" || q.Get("path") != "pkg" || q.Get("name") != "Total" {
+		t.Errorf("query %q lacks body=true, substring=true, path=pkg, name=Total", sent[0].Query)
 	}
 	want := "Function Total · pkg/shapes.go:32-34\n    32\tfunc Total() {\n    33\t\treturn 1\n    34\t}\n"
 	if !strings.Contains(text, want) {
@@ -625,12 +664,28 @@ func TestFindSymbols_AWholeNameThatDoesNotFitIsLeftOutAndNamed(t *testing.T) {
 		"Many": findAnswer(symbols...),
 		"Few":  findAnswer(foundSymbol("Function", "Few", "f.go", 1, 2, nil)),
 	})
-	text, isErr := runTool(t, handleFindSymbols, map[string]any{"names": []string{"Many", "Few"}, "repositories": []string{"weaver"}})
+	text, isErr := runTool(t, handleFindSymbols, map[string]any{
+		"names": []string{"Many", "Few"}, "repositories": []string{"weaver"}, "path": "/pkg/some/", "substring": true,
+	})
 	if isErr {
 		t.Fatalf("error result: %.300s", text)
 	}
 	if len(text) > maxResultChars {
 		t.Errorf("result is %d bytes, over the %d limit", len(text), maxResultChars)
+	}
+	// The call that returns the rest comes first, then the advice, then the notes.
+	trailer := text[strings.LastIndex(text, "\n---\n"):]
+	last := -1
+	for _, want := range []string{
+		`- the call that returns the rest: find_symbols {"names":["Many"],"repositories":["acme/weaver"],"path":"pkg/some","substring":true}` + "\n",
+		"- to see more: narrow with path",
+		`- acme/weaver: "Many" (1000 symbols) not shown`,
+	} {
+		at := strings.Index(trailer, want)
+		if at < 0 || at < last {
+			t.Errorf("trailer lacks %q, or has it out of order:\n%s", want, trailer)
+		}
+		last = at
 	}
 	for _, want := range []string{`- "Many": 1000 symbols`, "### \"Few\"", `acme/weaver: "Many" (1000 symbols) not shown`, "to see more: narrow with path"} {
 		if !strings.Contains(text, want) {
@@ -936,23 +991,32 @@ func TestFindReferences_ContextIsDroppedBeforeFiles(t *testing.T) {
 	if len(text) > maxResultChars {
 		t.Errorf("result is %d bytes, over the %d limit", len(text), maxResultChars)
 	}
-	if !strings.Contains(text, "the context of ") && !strings.Contains(text, "files with references not shown: ") {
-		t.Errorf("the trailer must say what was left out:\n%s", text[max(0, len(text)-1500):])
+	// Without context all 60 files fit, so none may be left out for it.
+	if !strings.Contains(text, "the context of 60 files, to fit") {
+		t.Errorf("the trailer must say the context of every file was left out:\n%s", text[max(0, len(text)-1500):])
+	}
+	if strings.Contains(text, "files with references not shown") {
+		t.Errorf("a file was left out although all fit without context:\n%s", text[max(0, len(text)-1500):])
 	}
 	// Every file shown keeps every reference line it has.
-	shown := 0
+	shown := map[string]bool{}
 	for _, r := range refs {
 		path := r["path"].(string)
 		line := fmt.Sprintf("%d:%s\n", r["line"], r["text"])
 		if strings.Contains(text, "### "+path+"\n") || strings.Contains(text, "### "+path+" (context left out to fit)\n") {
-			shown++
+			shown[path] = true
 			if !strings.Contains(text, line) {
 				t.Fatalf("a shown file lacks its reference line %q", line)
 			}
 		}
 	}
-	if shown == 0 {
-		t.Errorf("no file is shown")
+	if len(shown) != 60 {
+		t.Errorf("%d of 60 files are shown", len(shown))
+	}
+	for _, r := range refs {
+		if line := fmt.Sprintf("%d:%s\n", r["line"], r["text"]); !strings.Contains(text, line) {
+			t.Fatalf("a reference line is missing: %q", line)
+		}
 	}
 }
 
@@ -1002,6 +1066,7 @@ func TestFindReferences_FilesAndSymbolsThatDoNotFitAreNamed(t *testing.T) {
 	trailer := text[strings.LastIndex(text, "\n---\n"):]
 	order := []string{
 		"the call that returns the rest: find_references {\"repository\":\"weaver\",\"symbols\":[{\"name\":\"S02\"",
+		"- to see the files not shown: read_code a file named below, or search_code the name with path\n",
 		"S01 (a.go): ", " files with references not shown: pkg/f",
 	}
 	last := -1
@@ -1018,4 +1083,258 @@ func TestFindReferences_FilesAndSymbolsThatDoNotFitAreNamed(t *testing.T) {
 	if strings.Contains(text, "## S19 (a.go)") {
 		t.Errorf("a symbol that was not reached is printed")
 	}
+}
+
+// fillTo calibrates a result to the byte: it returns the pad that leaves left
+// bytes of room once a call has printed its text with no trailer. run(pad)
+// must print a text that grows by exactly pad, with no trailer when pad is 0.
+func fillTo(t *testing.T, left int, run func(pad int) string) int {
+	t.Helper()
+	pad := maxResultChars - trailerReserve - left - len(run(0))
+	if pad < 0 {
+		t.Fatalf("the unpadded result is already over the room")
+	}
+	return pad
+}
+
+func TestGetSymbols_AStopWithNoRoomGoesToTheTrailerAsOneLine(t *testing.T) {
+	run := func(pad int, paths ...string) string {
+		api := newFakeAPI(t)
+		serveCodeRepos(api)
+		api.on(codeRoute(codeRepoWeaverID, "symbols"), func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("path") == "a.go" {
+				name := "A" + strings.Repeat("x", pad)
+				writeAPIData(w, symbolsAnswer("a.go", symbolJSON("Function", name, name, 1, 3)), nil)
+				return
+			}
+			writeKeyedError(w, http.StatusServiceUnavailable, "code_intelligence_warming", "code intelligence is warming up")
+		})
+		text, _ := runTool(t, handleGetSymbols, map[string]any{"repository": "weaver", "paths": paths})
+		return text
+	}
+	pad := fillTo(t, 5, func(pad int) string { return run(pad, "a.go") })
+	text := run(pad, "a.go", "b.go", "c.go")
+	trailer := text[strings.LastIndex(text, "\n---\n"):]
+	want := "- Code intelligence stopped answering for this repository: code intelligence is warming up " +
+		"(HTTP 503, error_key code_intelligence_warming). Use search_code now, or retry in a minute. Not answered: b.go, c.go.\n"
+	if !strings.Contains(trailer+"\n", want) {
+		t.Errorf("trailer lacks the stop on one line:\n%s", trailer)
+	}
+}
+
+func TestFindReferences_AStopWithNoRoomGoesToTheTrailerAsOneLine(t *testing.T) {
+	run := func(pad int, symbols ...map[string]any) string {
+		api := newFakeAPI(t)
+		serveCodeRepos(api)
+		api.on(codeRoute(codeRepoWeaverID, "symbols/references"), func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("name") == "S0" {
+				writeAPIData(w, referencesAnswer(referenceJSON("x.go", 1, "X"+strings.Repeat("x", pad), nil, nil, nil)), nil)
+				return
+			}
+			writeKeyedError(w, http.StatusServiceUnavailable, "code_intelligence_busy", "code intelligence is busy")
+		})
+		text, _ := runTool(t, handleFindReferences, map[string]any{"repository": "weaver", "symbols": symbols})
+		return text
+	}
+	var symbols []map[string]any
+	for i := 0; i < 15; i++ {
+		symbols = append(symbols, map[string]any{"name": fmt.Sprintf("S%d", i), "path": fmt.Sprintf("pkg/some/dir/file%02d.go", i)})
+	}
+	pad := fillTo(t, 5, func(pad int) string { return run(pad, symbols[0]) })
+	text := run(pad, symbols...)
+	trailer := text[strings.LastIndex(text, "\n---\n"):]
+	wantHead := "- Code intelligence stopped answering for this repository: code intelligence is busy " +
+		"(HTTP 503, error_key code_intelligence_busy). Use search_code now, or retry in a minute. Not answered: S1 (pkg/some/dir/file01.go), "
+	if !strings.Contains(trailer, wantHead) {
+		t.Errorf("trailer lacks the stop with its advice before the list:\n%s", trailer)
+	}
+	for _, want := range []string{"S14 (pkg/some/dir/file14.go)."} {
+		if !strings.Contains(trailer, want) {
+			t.Errorf("the 14 symbols not answered must all be named; trailer lacks %q:\n%s", want, trailer)
+		}
+	}
+}
+
+func TestFindSymbols_BodiesAreAllDroppedBeforeAnyNameIsLeftOut(t *testing.T) {
+	bodies := func(prefix string, n, size int) []map[string]any {
+		var symbols []map[string]any
+		for i := 0; i < n; i++ {
+			symbols = append(symbols, foundSymbol("Function", fmt.Sprintf("%s%d", prefix, i), "pkg/a.go", 1, 9, strPtr(strings.Repeat("x", size))))
+		}
+		return symbols
+	}
+	t.Run("a later name", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveCodeRepos(api)
+		// A's bodies fill the room but for a few bytes, too few for B's lines.
+		serveFindSymbols(api, codeRepoWeaverID, map[string]any{
+			"A": findAnswer(bodies("A", 10, 3745)...), "B": findAnswer(bodies("B", 5, 400)...),
+		})
+		text, isErr := runTool(t, handleFindSymbols, map[string]any{
+			"names": []string{"A", "B"}, "repositories": []string{"weaver"}, "body": true,
+		})
+		if isErr {
+			t.Fatalf("error result: %.300s", text)
+		}
+		if len(text) > maxResultChars {
+			t.Errorf("result is %d bytes, over the %d limit", len(text), maxResultChars)
+		}
+		for _, n := range []string{"A", "B"} {
+			for i := 0; i < map[string]int{"A": 10, "B": 5}[n]; i++ {
+				if want := fmt.Sprintf("Function %s%d · pkg/a.go:1-9", n, i); !strings.Contains(text, want) {
+					t.Errorf("result lacks the symbol line %q", want)
+				}
+			}
+		}
+		if strings.Contains(text, "not shown") || strings.Contains(text, "the call that returns the rest") {
+			t.Errorf("a name was left out although every symbol line fits:\n%s", text[max(0, len(text)-800):])
+		}
+		if !strings.Contains(text, "the bodies of ") {
+			t.Errorf("the trailer must say bodies were left out:\n%s", text[max(0, len(text)-800):])
+		}
+	})
+	t.Run("a later repository", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveCodeRepos(api)
+		serveFindSymbols(api, codeRepoWeaverID, map[string]any{"A": findAnswer(bodies("W", 10, 3745)...)})
+		serveFindSymbols(api, codeRepoLoomID, map[string]any{"A": findAnswer(bodies("L", 5, 400)...)})
+		text, isErr := runTool(t, handleFindSymbols, map[string]any{
+			"names": []string{"A"}, "repositories": []string{"weaver", "loom"}, "body": true,
+		})
+		if isErr {
+			t.Fatalf("error result: %.300s", text)
+		}
+		if len(text) > maxResultChars {
+			t.Errorf("result is %d bytes, over the %d limit", len(text), maxResultChars)
+		}
+		for _, want := range []string{"## acme/loom", "Function L0 · pkg/a.go:1-9", "Function L4 · pkg/a.go:1-9", "Function W9 · pkg/a.go:1-9"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("result lacks %q:\n%s", want, text[max(0, len(text)-800):])
+			}
+		}
+		if strings.Contains(text, "not shown") {
+			t.Errorf("a repository was left out although every symbol line fits:\n%s", text[max(0, len(text)-800):])
+		}
+	})
+}
+
+func TestFindSymbols_ARepositoryWhoseHeadingDoesNotFitIsAccountedFor(t *testing.T) {
+	run := func(pad int, loom func(w http.ResponseWriter, r *http.Request), repos ...string) (string, bool) {
+		api := newFakeAPI(t)
+		serveCodeRepos(api)
+		name := "F" + strings.Repeat("x", pad)
+		serveFindSymbols(api, codeRepoWeaverID, map[string]any{"Fill": findAnswer(foundSymbol("Function", name, "f.go", 1, 2, nil))})
+		api.on(codeRoute(codeRepoLoomID, "symbols/find"), loom)
+		return runTool(t, handleFindSymbols, map[string]any{"names": []string{"Fill"}, "repositories": repos})
+	}
+	pad := fillTo(t, 5, func(pad int) string {
+		text, _ := run(pad, nil, "weaver")
+		return text
+	})
+	t.Run("one that refused", func(t *testing.T) {
+		text, isErr := run(pad, func(w http.ResponseWriter, _ *http.Request) {
+			writeKeyedError(w, http.StatusServiceUnavailable, "code_intelligence_warming", "code intelligence is warming up")
+		}, "weaver", "loom")
+		if isErr {
+			t.Fatalf("weaver answered, so the result is not an error: %.300s", text)
+		}
+		trailer := text[strings.LastIndex(text, "\n---\n"):]
+		for _, want := range []string{
+			`- the call that returns the rest: find_symbols {"names":["Fill"],"repositories":["acme/loom"]}` + "\n",
+			"- acme/loom: Code intelligence stopped answering for this repository: code intelligence is warming up " +
+				"(HTTP 503, error_key code_intelligence_warming). Use search_code now, or retry in a minute. Not answered: Fill.",
+		} {
+			if !strings.Contains(trailer, want) {
+				t.Errorf("trailer lacks %q:\n%s", want, trailer)
+			}
+		}
+		if strings.Contains(trailer, "(0 symbols)") {
+			t.Errorf("a repository that refused has no results to report:\n%s", trailer)
+		}
+	})
+	t.Run("one that answered", func(t *testing.T) {
+		text, _ := run(pad, func(w http.ResponseWriter, _ *http.Request) {
+			writeAPIData(w, findAnswer(foundSymbol("Function", "Fill", "l.go", 1, 2, nil)), nil)
+		}, "weaver", "loom")
+		trailer := text[strings.LastIndex(text, "\n---\n"):]
+		for _, want := range []string{
+			`- the call that returns the rest: find_symbols {"names":["Fill"],"repositories":["acme/loom"]}` + "\n",
+			`- acme/loom: heading and answers not shown: "Fill" (1 symbol)`,
+		} {
+			if !strings.Contains(trailer, want) {
+				t.Errorf("trailer lacks %q:\n%s", want, trailer)
+			}
+		}
+	})
+}
+
+func TestSymbolTools_AServerWithoutTheRoutesSaysSo(t *testing.T) {
+	const note = "This Weaver server has no symbol routes (it is older than the symbol tools). Use search_code."
+	notFound := func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }
+	cases := []struct {
+		name    string
+		route   string
+		handler func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error)
+		args    map[string]any
+		want    string
+	}{
+		{"get_symbols", "symbols", handleGetSymbols,
+			map[string]any{"repository": "weaver", "paths": []string{"a.go", "b.go"}}, "Not answered: a.go, b.go."},
+		{"find_symbols", "symbols/find", handleFindSymbols,
+			map[string]any{"names": []string{"A", "B"}, "repositories": []string{"weaver"}}, "Not answered: A, B."},
+		{"find_references", "symbols/references", handleFindReferences,
+			map[string]any{"repository": "weaver", "symbols": []map[string]any{{"name": "A", "path": "a.go"}, {"name": "B", "path": "b.go"}}},
+			"Not answered: A (a.go), B (b.go)."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			serveCodeRepos(api)
+			api.on(codeRoute(codeRepoWeaverID, tc.route), notFound)
+			text, isErr := runTool(t, tc.handler, tc.args)
+			if !isErr {
+				t.Errorf("nothing answered, so the result is an error: %s", text)
+			}
+			for _, want := range []string{note, tc.want} {
+				if !strings.Contains(text, want) {
+					t.Errorf("result lacks %q:\n%s", want, text)
+				}
+			}
+			if strings.Contains(text, "HTTP 404") || strings.Contains(text, "stopped answering") {
+				t.Errorf("the raw 404 is not for the model:\n%s", text)
+			}
+			if n := len(api.sent(codeRoute(codeRepoWeaverID, tc.route))); n != 1 {
+				t.Errorf("made %d requests, want 1: the rest are not sent", n)
+			}
+		})
+	}
+}
+
+func TestFindSymbols_PairsAreCountedOverDistinctRepositories(t *testing.T) {
+	names := make([]string, 11)
+	for i := range names {
+		names[i] = fmt.Sprintf("N%d", i)
+	}
+	t.Run("a repository named twice is 11 pairs", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveCodeRepos(api)
+		serveFindSymbols(api, codeRepoWeaverID, map[string]any{})
+		text, isErr := runTool(t, handleFindSymbols, map[string]any{"names": names, "repositories": []string{"weaver", " weaver "}})
+		if isErr {
+			t.Fatalf("11 pairs are under the limit: %s", text)
+		}
+		if n := len(api.sent(codeRoute(codeRepoWeaverID, "symbols/find"))); n != 11 {
+			t.Errorf("made %d requests, want 11", n)
+		}
+	})
+	t.Run("a blank repository is refused before any request", func(t *testing.T) {
+		api := newFakeAPI(t)
+		text, isErr := runTool(t, handleFindSymbols, map[string]any{"names": []string{"A"}, "repositories": []string{"weaver", "  "}})
+		if !isErr || !strings.Contains(text, "a repository is blank") {
+			t.Errorf("want the blank repository refused, got (%v): %s", isErr, text)
+		}
+		if reqs := api.requests(); len(reqs) != 0 {
+			t.Errorf("made requests before refusing: %v", reqs)
+		}
+	})
 }

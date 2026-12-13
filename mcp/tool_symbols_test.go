@@ -694,3 +694,328 @@ func TestFindSymbols_ABodyTheAPILeftOutSaysSo(t *testing.T) {
 		t.Errorf("a symbol with its body is not marked:\n%s", text)
 	}
 }
+
+// serveReferences answers the symbols/references route of a repository from
+// byName, the response (a referencesAnswer) for each name asked, keyed on the
+// request's name. A name not in it answers an empty list.
+func serveReferences(api *fakeAPI, repoID string, byName map[string]any) {
+	api.on(codeRoute(repoID, "symbols/references"), func(w http.ResponseWriter, r *http.Request) {
+		answer, ok := byName[r.URL.Query().Get("name")]
+		if !ok {
+			answer = referencesAnswer()
+		}
+		writeAPIData(w, answer, nil)
+	})
+}
+
+// referencesAnswer is repoCodeReferencesResponse (api/internal/handler/repo_code.go).
+func referencesAnswer(refs ...map[string]any) map[string]any {
+	if refs == nil {
+		refs = []map[string]any{}
+	}
+	return map[string]any{
+		"ref": "main", "commit": codeCommit, "synced_at": codeSynced,
+		"references": refs, "truncated": false,
+	}
+}
+
+// referenceJSON is repoCodeReferenceJSON; enclosing is repoCodeEnclosingJSON,
+// omitted for a reference outside any symbol.
+func referenceJSON(path string, line int, text string, before, after []string, enclosing map[string]any) map[string]any {
+	if before == nil {
+		before = []string{}
+	}
+	if after == nil {
+		after = []string{}
+	}
+	r := map[string]any{"path": path, "line": line, "text": text, "context_before": before, "context_after": after}
+	if enclosing != nil {
+		r["symbol"] = enclosing
+	}
+	return r
+}
+
+func enclosingJSON(kind, namePath string, start, end int) map[string]any {
+	return map[string]any{"name_path": namePath, "kind": kind, "start_line": start, "end_line": end}
+}
+
+// referenceQueriesAsked is the decoded name and path of each references
+// request to a repository, in order, as "name|path".
+func referenceQueriesAsked(t *testing.T, api *fakeAPI, repoID string) []string {
+	t.Helper()
+	var out []string
+	for _, c := range api.sent(codeRoute(repoID, "symbols/references")) {
+		q, err := url.ParseQuery(c.Query)
+		if err != nil {
+			t.Fatalf("query %q: %v", c.Query, err)
+		}
+		out = append(out, q.Get("name")+"|"+q.Get("path"))
+	}
+	return out
+}
+
+func TestFindReferences_GroupsByFileAndPrintsASharedLineOnce(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	fn := enclosingJSON("Function", "main", 10, 14)
+	serveReferences(api, codeRepoWeaverID, map[string]any{
+		"Total": referencesAnswer(
+			referenceJSON("main.go", 11, "\tfmt.Println(shapes.Total(c))",
+				[]string{"\tc := shapes.Circle{Radius: 2}"}, []string{"\tfmt.Println(shapes.Total(c, c))"}, fn),
+			referenceJSON("main.go", 12, "\tfmt.Println(shapes.Total(c, c))",
+				[]string{"\tfmt.Println(shapes.Total(c))"}, []string{"\tfmt.Println(c.Area())"}, fn),
+			referenceJSON("pkg/shapes/shapes_test.go", 3, "\t_ = Total", nil, nil, nil)),
+	})
+	text, isErr := runTool(t, handleFindReferences, map[string]any{
+		"repository": "weaver",
+		"symbols":    []map[string]any{{"name": "Total", "path": "pkg/shapes/shapes.go"}},
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	want := "# acme/weaver\n\n" +
+		"## Total (pkg/shapes/shapes.go) · main (0123456) · Mirror last synced: " + codeSynced + "\n" +
+		"3 references in 2 files. Reference lines read N:text and context lines N-text.\n\n" +
+		"### main.go\n" +
+		"11, 12 in Function main (10-14)\n" +
+		"10-\tc := shapes.Circle{Radius: 2}\n" +
+		"11:\tfmt.Println(shapes.Total(c))\n" +
+		"12:\tfmt.Println(shapes.Total(c, c))\n" +
+		"13-\tfmt.Println(c.Area())\n\n" +
+		"### pkg/shapes/shapes_test.go\n" +
+		"3 at the top level\n" +
+		"3:\t_ = Total\n\n"
+	if text != want {
+		t.Errorf("result:\n%s\nwant:\n%s", text, want)
+	}
+	if strings.Contains(text, "\n12-") || strings.Count(text, "\n12:") != 1 {
+		t.Errorf("line 12 must print once, as a reference:\n%s", text)
+	}
+	if got := referenceQueriesAsked(t, api, codeRepoWeaverID); strings.Join(got, ",") != "Total|pkg/shapes/shapes.go" {
+		t.Errorf("asked %q, want one request for Total in pkg/shapes/shapes.go", got)
+	}
+}
+
+func TestFindReferences_SeveralSymbolsInOrderOneAtATime(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	serveReferences(api, codeRepoWeaverID, map[string]any{
+		"Total":       referencesAnswer(referenceJSON("a.go", 5, "Total()", nil, nil, nil)),
+		"Circle/Area": referencesAnswer(referenceJSON("b.go", 7, "c.Area()", nil, nil, enclosingJSON("Method", "Circle/Perimeter", 6, 9))),
+	})
+	text, isErr := runTool(t, handleFindReferences, map[string]any{
+		"repository": "weaver",
+		"symbols": []map[string]any{
+			{"name": "Total", "path": "/pkg/shapes/shapes.go"},
+			{"name": "Circle/Area", "path": "pkg/shapes/shapes.go"},
+			{"name": "Total", "path": "pkg/shapes/shapes.go"},
+		},
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if got := referenceQueriesAsked(t, api, codeRepoWeaverID); strings.Join(got, ",") != "Total|pkg/shapes/shapes.go,Circle/Area|pkg/shapes/shapes.go" {
+		t.Errorf("asked %q, want Total then Circle/Area, the repeat once and the slash trimmed", got)
+	}
+	first := strings.Index(text, "## Total (pkg/shapes/shapes.go)")
+	second := strings.Index(text, "## Circle/Area (pkg/shapes/shapes.go)")
+	if first < 0 || second < first {
+		t.Errorf("want the two symbols in the order given:\n%s", text)
+	}
+	if !strings.Contains(text, "7 in Method Circle/Perimeter (6-9)") {
+		t.Errorf("result lacks the enclosing symbol:\n%s", text)
+	}
+}
+
+func TestFindReferences_OneFailureDoesNotStopTheRest(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	api.on(codeRoute(codeRepoWeaverID, "symbols/references"), func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("name") == "Nope" {
+			writeKeyedError(w, http.StatusNotFound, "symbol_not_found", "no symbol Nope in a.go")
+			return
+		}
+		writeAPIData(w, referencesAnswer(referenceJSON("b.go", 2, "Real()", nil, nil, nil)), nil)
+	})
+	text, isErr := runTool(t, handleFindReferences, map[string]any{
+		"repository": "weaver",
+		"symbols":    []map[string]any{{"name": "Nope", "path": "a.go"}, {"name": "Real", "path": "r.go"}},
+	})
+	if isErr {
+		t.Fatalf("a failed symbol with a good one is not an error result: %s", text)
+	}
+	for _, want := range []string{"## Nope (a.go)\n\nFAILED: ", "error_key symbol_not_found", "## Real (r.go) · main", "2:Real()"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestFindReferences_ARepositoryRefusalStopsIt(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	api.on(codeRoute(codeRepoWeaverID, "symbols/references"), func(w http.ResponseWriter, _ *http.Request) {
+		writeKeyedError(w, http.StatusServiceUnavailable, "code_intelligence_busy", "code intelligence is busy")
+	})
+	text, isErr := runTool(t, handleFindReferences, map[string]any{
+		"repository": "weaver",
+		"symbols": []map[string]any{
+			{"name": "A", "path": "a.go"}, {"name": "B", "path": "b.go"}, {"name": "C", "path": "c.go"},
+		},
+	})
+	if !isErr {
+		t.Errorf("no symbol answered, so the result is an error: %s", text)
+	}
+	if n := len(api.sent(codeRoute(codeRepoWeaverID, "symbols/references"))); n != 1 {
+		t.Errorf("made %d requests, want 1: the rest are not sent", n)
+	}
+	for _, want := range []string{
+		"Code intelligence stopped answering for this repository: ", "error_key code_intelligence_busy",
+		"Not answered: A (a.go), B (b.go), C (c.go). Use search_code now, or retry in a minute.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestFindReferences_RefusesBadBatchesBeforeAnyRequest(t *testing.T) {
+	twentyOne := make([]map[string]any, 21)
+	for i := range twentyOne {
+		twentyOne[i] = map[string]any{"name": fmt.Sprintf("S%d", i), "path": "a.go"}
+	}
+	one := []map[string]any{{"name": "A", "path": "a.go"}}
+	cases := []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"no repository", map[string]any{"symbols": one}, "repository is required"},
+		{"no symbols", map[string]any{"repository": "weaver"}, "symbols"},
+		{"a symbol without a name", map[string]any{"repository": "weaver", "symbols": []map[string]any{{"path": "a.go"}}}, "no name"},
+		{"a symbol without a path", map[string]any{"repository": "weaver", "symbols": []map[string]any{{"name": "A", "path": "/"}}}, "no path"},
+		{"21 symbols", map[string]any{"repository": "weaver", "symbols": twentyOne}, "at most 20"},
+		{"symbols as a string", map[string]any{"repository": "weaver", "symbols": "A"}, "invalid arguments"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			text, isErr := runTool(t, handleFindReferences, tc.args)
+			if !isErr {
+				t.Errorf("want an error result, got: %s", text)
+			}
+			if !strings.Contains(text, tc.want) {
+				t.Errorf("error lacks %q: %s", tc.want, text)
+			}
+			if reqs := api.requests(); len(reqs) != 0 {
+				t.Errorf("made requests before refusing: %v", reqs)
+			}
+		})
+	}
+}
+
+func TestFindReferences_ContextIsDroppedBeforeFiles(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	long := strings.Repeat("context line of some length ", 12)
+	var refs []map[string]any
+	for i := 0; i < 200; i++ {
+		path := fmt.Sprintf("pkg/dir%02d/file.go", i%60)
+		line := 20 + i*10
+		text := fmt.Sprintf("\tuse(Symbol, %d)", i)
+		refs = append(refs, referenceJSON(path, line, text,
+			[]string{long, long}, []string{long, long}, enclosingJSON("Function", "f", 1, 5000)))
+	}
+	serveReferences(api, codeRepoWeaverID, map[string]any{"Symbol": referencesAnswer(refs...)})
+	text, isErr := runTool(t, handleFindReferences, map[string]any{
+		"repository": "weaver", "symbols": []map[string]any{{"name": "Symbol", "path": "a.go"}},
+	})
+	if isErr {
+		t.Fatalf("error result: %.300s", text)
+	}
+	if len(text) > maxResultChars {
+		t.Errorf("result is %d bytes, over the %d limit", len(text), maxResultChars)
+	}
+	if !strings.Contains(text, "the context of ") && !strings.Contains(text, "files with references not shown: ") {
+		t.Errorf("the trailer must say what was left out:\n%s", text[max(0, len(text)-1500):])
+	}
+	// Every file shown keeps every reference line it has.
+	shown := 0
+	for _, r := range refs {
+		path := r["path"].(string)
+		line := fmt.Sprintf("%d:%s\n", r["line"], r["text"])
+		if strings.Contains(text, "### "+path+"\n") || strings.Contains(text, "### "+path+" (context left out to fit)\n") {
+			shown++
+			if !strings.Contains(text, line) {
+				t.Fatalf("a shown file lacks its reference line %q", line)
+			}
+		}
+	}
+	if shown == 0 {
+		t.Errorf("no file is shown")
+	}
+}
+
+func TestFindReferences_NoneAndTruncated(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	cut := referencesAnswer(referenceJSON("a.go", 1, "X()", nil, nil, nil))
+	cut["truncated"] = true
+	serveReferences(api, codeRepoWeaverID, map[string]any{"Many": cut})
+	text, isErr := runTool(t, handleFindReferences, map[string]any{
+		"repository": "weaver",
+		"symbols":    []map[string]any{{"name": "None", "path": "a.go"}, {"name": "Many", "path": "a.go"}},
+	})
+	if isErr {
+		t.Fatalf("no references is not an error: %s", text)
+	}
+	for _, want := range []string{"## None (a.go) · main (0123456)", "\nNo references.\n\n", "The API cut this list: it holds the first 200 references.\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestFindReferences_FilesAndSymbolsThatDoNotFitAreNamed(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	wide := strings.Repeat("w", 1000)
+	byName := map[string]any{}
+	var symbols []map[string]any
+	for s := 0; s < 20; s++ {
+		name := fmt.Sprintf("S%02d", s)
+		symbols = append(symbols, map[string]any{"name": name, "path": "a.go"})
+		var refs []map[string]any
+		for i := 0; i < 30; i++ { // 15 files with two long reference lines each
+			refs = append(refs, referenceJSON(fmt.Sprintf("pkg/f%02d.go", i/2), 10+i, wide, nil, nil, nil))
+		}
+		byName[name] = referencesAnswer(refs...)
+	}
+	serveReferences(api, codeRepoWeaverID, byName)
+	text, isErr := runTool(t, handleFindReferences, map[string]any{"repository": "weaver", "symbols": symbols})
+	if isErr {
+		t.Fatalf("error result: %.300s", text)
+	}
+	if len(text) > maxResultChars {
+		t.Errorf("result is %d bytes, over the %d limit", len(text), maxResultChars)
+	}
+	trailer := text[strings.LastIndex(text, "\n---\n"):]
+	order := []string{
+		"the call that returns the rest: find_references {\"repository\":\"weaver\",\"symbols\":[{\"name\":\"S02\"",
+		"S01 (a.go): ", " files with references not shown: pkg/f",
+	}
+	last := -1
+	for _, want := range order {
+		at := strings.Index(trailer, want)
+		if at < 0 {
+			t.Fatalf("trailer lacks %q:\n%s", want, trailer)
+		}
+		if at < last {
+			t.Errorf("the call to the rest must come before the notes about files:\n%s", trailer)
+		}
+		last = at
+	}
+	if strings.Contains(text, "## S19 (a.go)") {
+		t.Errorf("a symbol that was not reached is printed")
+	}
+}

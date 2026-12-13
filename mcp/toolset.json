@@ -7,6 +7,7 @@
     {"name": "search_code", "kind": "read", "sets": ["full", "assistant", "agent"]},
     {"name": "get_symbols", "kind": "read", "sets": ["full", "assistant", "agent"]},
     {"name": "find_symbols", "kind": "read", "sets": ["full", "assistant", "agent"]},
+    {"name": "find_references", "kind": "read", "sets": ["full", "assistant", "agent"]},
     {"name": "find_memories", "kind": "read", "sets": ["full", "assistant", "agent"]},
     {"name": "get_workflows", "kind": "read", "sets": ["full", "assistant"]},
     {"name": "find_users", "kind": "read", "sets": ["full", "assistant", "agent"]},

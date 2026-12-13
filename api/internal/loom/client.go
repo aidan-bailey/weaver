@@ -395,6 +395,27 @@ func (c *Client) Diff(ctx context.Context, id int64) (json.RawMessage, error) {
 	return json.RawMessage(data), nil
 }
 
+// flowDocPath is a session's flow document (its design document or plan).
+// The path is loom's to name; a different one is changed here alone.
+const flowDocPath = "/flow/doc"
+
+// FlowDoc returns the flow document of the session's plan file as loom
+// answers it ({path, blocks, cut}), unchanged. plan is the plan's path in the
+// session's worktree and doc names which document of the flow to read. A body
+// that is not valid JSON, which is what one cut at maxBody is, is
+// ErrInvalidBody and is never relayed.
+func (c *Client) FlowDoc(ctx context.Context, id int64, plan, doc string) (json.RawMessage, error) {
+	query := url.Values{"plan": {plan}, "doc": {doc}}
+	data, err := c.do(ctx, c.http, http.MethodGet, sessionPath(id, flowDocPath), query, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !json.Valid(data) {
+		return nil, fmt.Errorf("%w: GET %s", ErrInvalidBody, sessionPath(id, flowDocPath))
+	}
+	return json.RawMessage(data), nil
+}
+
 // JobLog returns a window of one of the session's job logs as loom answers it
 // ({text, start, end, cut, reset}), unchanged. after, when not empty, is the
 // byte offset a previous read ended at; empty asks for the tail. A job that is

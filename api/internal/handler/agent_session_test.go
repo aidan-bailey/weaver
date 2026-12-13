@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -196,6 +197,81 @@ func (f *ashChats) Get(_ context.Context, rowID, chatID uuid.UUID) (*model.LoomS
 	return nil, model.ErrNotFound
 }
 
+// ashDocuments is the stored-document repository fake. It answers in the
+// real queries' order: the item's sessions newest first, then design before
+// plan, newest flow stamp first (none last), then path.
+type ashDocuments struct {
+	rows     []model.LoomSessionDocument
+	sessions *ashSessions
+	listErr  error // what ListForItem answers instead of the rows
+}
+
+func (f *ashDocuments) Upsert(_ context.Context, d *model.LoomSessionDocument) error {
+	for i := range f.rows {
+		if f.rows[i].LoomSessionRowID == d.LoomSessionRowID && f.rows[i].Kind == d.Kind && f.rows[i].Path == d.Path {
+			d.ID = f.rows[i].ID
+			f.rows[i] = *d
+			return nil
+		}
+	}
+	if d.ID == uuid.Nil {
+		d.ID = uuid.New()
+	}
+	f.rows = append(f.rows, *d)
+	return nil
+}
+
+func (f *ashDocuments) ListBySession(_ context.Context, rowID uuid.UUID) ([]model.LoomSessionDocument, error) {
+	var out []model.LoomSessionDocument
+	for _, d := range f.rows {
+		if d.LoomSessionRowID == rowID {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+func (f *ashDocuments) ListForItem(_ context.Context, itemID uuid.UUID) ([]model.LoomSessionDocument, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	var out []model.LoomSessionDocument
+	for _, d := range f.rows {
+		if s := f.sessions.rows[d.LoomSessionRowID]; s != nil && s.WorkItemID == itemID {
+			out = append(out, d)
+		}
+	}
+	created := func(d model.LoomSessionDocument) time.Time { return f.sessions.rows[d.LoomSessionRowID].CreatedAt }
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if !created(a).Equal(created(b)) {
+			return created(a).After(created(b))
+		}
+		if a.Kind != b.Kind {
+			return a.Kind < b.Kind
+		}
+		switch {
+		case a.LoomUpdatedAt == nil && b.LoomUpdatedAt != nil:
+			return false
+		case a.LoomUpdatedAt != nil && b.LoomUpdatedAt == nil:
+			return true
+		case a.LoomUpdatedAt != nil && !a.LoomUpdatedAt.Equal(*b.LoomUpdatedAt):
+			return a.LoomUpdatedAt.After(*b.LoomUpdatedAt)
+		}
+		return a.Path < b.Path
+	})
+	return out, nil
+}
+
+func (f *ashDocuments) GetForItem(_ context.Context, id, itemID uuid.UUID) (*model.LoomSessionDocument, error) {
+	for _, d := range f.rows {
+		if s := f.sessions.rows[d.LoomSessionRowID]; d.ID == id && s != nil && s.WorkItemID == itemID {
+			return &d, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
 // ashStorage is the archive object store fake.
 type ashStorage struct{ objects map[string][]byte }
 
@@ -314,6 +390,9 @@ type ashLoom struct {
 	mockupErr   error
 	diffRaw     string
 	diffErr     error
+	docRaw      string
+	docErr      error
+	docArgs     []string // plan + "|" + doc per FlowDoc call
 	jobLogRaw   string
 	jobLogErr   error
 	jobLogJob   int64
@@ -364,6 +443,13 @@ func (f *ashLoom) Diff(context.Context, int64) (json.RawMessage, error) {
 		return nil, f.diffErr
 	}
 	return json.RawMessage(f.diffRaw), nil
+}
+func (f *ashLoom) FlowDoc(_ context.Context, _ int64, plan, doc string) (json.RawMessage, error) {
+	f.docArgs = append(f.docArgs, plan+"|"+doc)
+	if f.docErr != nil {
+		return nil, f.docErr
+	}
+	return json.RawMessage(f.docRaw), nil
 }
 func (f *ashLoom) JobLog(_ context.Context, _ int64, job int64, after string) (json.RawMessage, error) {
 	f.jobLogJob, f.jobLogAfter = job, after
@@ -419,6 +505,7 @@ type ashEnv struct {
 	// sessions is the fake the service reads rows from.
 	sessions *ashSessions
 	chats    *ashChats
+	docs     *ashDocuments
 	store    *ashStorage
 	item     *model.WorkItem
 	// envStore holds the agent environment variables the service reads;
@@ -430,6 +517,9 @@ type ashEnv struct {
 	minted    int // API keys minted
 	// queued is the queued starts the service reads, by work item.
 	queued *ashQueuedStarts
+	// deps are the dependencies the handler's service was built from, for a
+	// test that rebuilds it without one.
+	deps service.AgentSessionDeps
 }
 
 // ashQueuedStarts is the one method of the queued-start repository that the
@@ -466,6 +556,7 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 	e.links, e.home = &ashLinks{links}, &ashHome{}
 	e.sessions = &ashSessions{rows: map[uuid.UUID]*model.LoomSession{}}
 	e.chats = &ashChats{rows: map[uuid.UUID][]model.LoomSessionChat{}}
+	e.docs = &ashDocuments{sessions: e.sessions}
 	e.store = &ashStorage{objects: map[string][]byte{}}
 	e.item = item
 	e.queued = &ashQueuedStarts{rows: map[uuid.UUID]*model.AgentQueuedStart{}}
@@ -476,7 +567,7 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 	}
 	e.cipher = cipher
 	deps := service.AgentSessionDeps{
-		Sessions: e.sessions, Chats: e.chats, Storage: e.store, Projects: ashProjects{project},
+		Sessions: e.sessions, Chats: e.chats, Documents: e.docs, Storage: e.store, Projects: ashProjects{project},
 		Members: e.members, Items: ashItems{item}, RepoLinks: e.links, HomeRepos: e.home,
 		ProjectNamespaces: ashNS{}, Namespaces: ashNamespaces{ns}, NSMembers: e.nsRoles, Users: ashUsers{bot},
 		KeyMinter: ashKeys{minted: &e.minted}, KeyRevoker: ashKeys{}, AgentUserEmail: bot.Email,
@@ -487,6 +578,7 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 	if withLoom {
 		deps.Loom = e.loom
 	}
+	e.deps = deps
 	e.h = NewAgentSessionHandler(service.NewAgentSessionService(deps))
 	return e
 }
@@ -524,6 +616,7 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 		r.Get("/turns", e.h.Turns)
 		r.Get("/mockup", e.h.Mockup)
 		r.Get("/diff", e.h.Diff)
+		r.Get("/document", e.h.Document)
 		r.Get("/jobs/{job}/log", e.h.JobLog)
 		r.Post("/land", e.h.Land)
 		r.Post("/push", e.h.Push)
@@ -536,6 +629,8 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 		r.Get("/archives", e.h.ListArchives)
 		r.Get("/archives/{sessionId}/chats/{chatId}", e.h.ArchivedChat)
 		r.Get("/archives/{sessionId}/zip", e.h.ArchiveZip)
+		r.Get("/documents", e.h.ListDocuments)
+		r.Get("/documents/{documentId}", e.h.StoredDocument)
 	})
 	r.Get("/{namespace}/projects/{projectKey}/"+PathAgentSessions, e.h.ListProject)
 	r.Get("/{namespace}/projects/{projectKey}/"+PathAgentSessions+"/active", e.h.ListActive)
@@ -1425,6 +1520,21 @@ func (e *ashEnv) seedArchive(title string, zip []byte) (*model.LoomSession, mode
 	return row, chat
 }
 
+// seedDocument stores a document of the session, with its object, and returns
+// the row.
+func (e *ashEnv) seedDocument(row *model.LoomSession, kind, path, body string) model.LoomSessionDocument {
+	updated := time.Date(2026, 12, 5, 9, 30, 0, 0, time.UTC)
+	id := uuid.New()
+	doc := model.LoomSessionDocument{
+		ID: id, LoomSessionRowID: row.ID, Kind: kind, Path: path, Title: "Title of " + path,
+		FlowPlan: "docs/plans/p.md", LoomUpdatedAt: &updated, Bytes: int64(len(body)),
+		StorageKey: "loom-documents/" + row.ID.String() + "/" + id.String(), CreatedAt: updated, UpdatedAt: updated,
+	}
+	e.store.objects[doc.StorageKey] = []byte(body)
+	e.docs.rows = append(e.docs.rows, doc)
+	return doc
+}
+
 func TestAgentSessionHandler_Close(t *testing.T) {
 	e := newASHEnv(t, true)
 	member := e.startAgent(t)
@@ -2130,6 +2240,134 @@ func TestAgentSessionHandler_Diff_Loom404LeavesTheSessionLive(t *testing.T) {
 	}
 }
 
+// --- documents ---
+
+const ashDocURL = ashBase + "/document?plan=docs%2Fsuperpowers%2Fspecs%2Fa-design.md&doc=spec"
+
+func TestAgentSessionHandler_Document_RelaysLoomsJSON(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	e.startAgent(t)
+	e.loom.docRaw = `{"path":"docs/superpowers/specs/a-design.md","blocks":[],"cut":false}`
+	w := e.serve(http.MethodGet, ashDocURL, "", viewer)
+	var got map[string]any
+	srData(t, w, &got)
+	if w.Code != http.StatusOK || got["path"] != "docs/superpowers/specs/a-design.md" {
+		t.Fatalf("document: %d %s", w.Code, w.Body.String())
+	}
+	if len(e.loom.docArgs) != 1 || e.loom.docArgs[0] != "docs/superpowers/specs/a-design.md|spec" {
+		t.Fatalf("loom was asked for %v", e.loom.docArgs)
+	}
+}
+
+func TestAgentSessionHandler_Document_BadQueryIs400AndLoomIsNotCalled(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	e.startAgent(t)
+	for _, q := range []string{"?plan=p.md&doc=record", "?plan=&doc=spec", "?doc=plan", "?plan=p.md"} {
+		w := e.serve(http.MethodGet, ashBase+"/document"+q, "", viewer)
+		if w.Code != http.StatusBadRequest || ashErrorKey(t, w) != "agent_document_invalid" {
+			t.Fatalf("%s: %d %s", q, w.Code, w.Body.String())
+		}
+	}
+	if len(e.loom.docArgs) != 0 {
+		t.Fatalf("loom was called: %v", e.loom.docArgs)
+	}
+}
+
+func TestAgentSessionHandler_Document_LoomErrors(t *testing.T) {
+	rejected := &loom.RejectedError{Status: 409, Message: "no flow"}
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantKey    string
+	}{
+		{"rejected", rejected, http.StatusConflict, "loom_rejected"},
+		{"unreadable", fmt.Errorf("%w: GET /sessions/1/flow/doc", loom.ErrInvalidBody), http.StatusServiceUnavailable, "agent_document_unreadable"},
+		{"unreachable", loom.ErrUnreachable, 0, ""},
+		{"unauthorized", loom.ErrUnauthorized, 0, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASHEnv(t, true)
+			viewer := e.user(model.ProjectRoleViewer)
+			e.startAgent(t)
+			if tc.wantStatus == 0 {
+				// The status and key the turns route answers for the same error.
+				e.loom.turnsErr = tc.err
+				turns := e.serve(http.MethodGet, ashBase+"/turns", "", viewer)
+				e.loom.turnsErr = nil
+				tc.wantStatus, tc.wantKey = turns.Code, ashErrorKey(t, turns)
+				if tc.wantKey != "loom_unreachable" && tc.wantKey != "loom_unauthorized" {
+					t.Fatalf("turns for %v: %d %s", tc.err, turns.Code, turns.Body.String())
+				}
+			}
+			e.loom.docErr = tc.err
+			w := e.serve(http.MethodGet, ashDocURL, "", viewer)
+			if w.Code != tc.wantStatus || ashErrorKey(t, w) != tc.wantKey {
+				t.Fatalf("document: %d %s, want %d %s", w.Code, w.Body.String(), tc.wantStatus, tc.wantKey)
+			}
+			if tc.err == rejected && !strings.Contains(w.Body.String(), rejected.Message) {
+				t.Fatalf("body lacks loom's reason: %s", w.Body.String())
+			}
+		})
+	}
+}
+
+// A loom without the flow-document route answers 404 for a session that is
+// live, so the read must not end the row the way the turns route does.
+func TestAgentSessionHandler_Document_Loom404LeavesTheSessionLive(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	e.startAgent(t)
+	e.loom.docErr = loom.ErrNotFound
+
+	w := e.serve(http.MethodGet, ashDocURL, "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_document_unavailable" {
+		t.Fatalf("document: %d %s", w.Code, w.Body.String())
+	}
+	if row := e.onlyRow(t); row.EndedAt != nil {
+		t.Fatalf("the row was ended at %v", row.EndedAt)
+	}
+	w = e.serve(http.MethodGet, ashBase+"/", "", viewer)
+	var view struct {
+		Session map[string]any `json:"session"`
+	}
+	srData(t, w, &view)
+	if w.Code != http.StatusOK || view.Session["ended_at"] != nil {
+		t.Fatalf("get after: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_Document_NonMemberIs404(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.startAgent(t)
+	w := e.serve(http.MethodGet, ashDocURL, "", e.user(""))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("stranger: %d %s", w.Code, w.Body.String())
+	}
+	if len(e.loom.docArgs) != 0 {
+		t.Fatalf("loom was called: %v", e.loom.docArgs)
+	}
+}
+
+// A caller with no access learns nothing of the query's shape: a bad query
+// from a non-member is a 404, not the 400 a member gets.
+func TestAgentSessionHandler_Document_NonMemberWithABadQueryIs404(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.startAgent(t)
+	for _, q := range []string{"", "?plan=a.md", "?doc=spec", "?plan=a.md&doc=nope"} {
+		w := e.serve(http.MethodGet, ashBase+"/document"+q, "", e.user(""))
+		if w.Code != http.StatusNotFound {
+			t.Errorf("non-member with query %q: %d %s, want 404", q, w.Code, w.Body.String())
+		}
+	}
+	if len(e.loom.docArgs) != 0 {
+		t.Fatalf("loom was called: %v", e.loom.docArgs)
+	}
+}
+
 // --- land ---
 
 const ashLanded = `{"base":"main","head":"0123456789abcdef0123456789abcdef01234567","already":false,"notices":null}`
@@ -2302,6 +2540,247 @@ func TestAgentSessionHandler_Land_ClosingSessionRefused(t *testing.T) {
 	}
 	if len(e.loom.landHeads) != 0 {
 		t.Fatalf("a refused land reached loom: %q", e.loom.landHeads)
+	}
+}
+
+// --- stored documents ---
+
+type ashStoredDoc struct {
+	ID            string  `json:"id"`
+	Kind          string  `json:"kind"`
+	Path          string  `json:"path"`
+	Title         string  `json:"title"`
+	LoomUpdatedAt *string `json:"loom_updated_at"`
+	UpdatedAt     string  `json:"updated_at"`
+	Cut           bool    `json:"cut"`
+	Bytes         int64   `json:"bytes"`
+}
+
+func TestAgentSessionHandler_ListDocuments(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+
+	w := e.serve(http.MethodGet, ashBase+"/documents", "", viewer)
+	var empty []any
+	srData(t, w, &empty)
+	if w.Code != http.StatusOK || empty == nil || len(empty) != 0 {
+		t.Fatalf("no documents: %d %s", w.Code, w.Body.String())
+	}
+
+	older, _ := e.seedArchive("[PROJ-23] Older", nil)
+	older.CreatedAt = time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	live := &model.LoomSession{
+		ID: uuid.New(), WorkItemID: e.item.ID, Title: "[PROJ-23] Live", Status: "Running",
+		CreatedAt: time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC),
+	}
+	e.sessions.rows[live.ID] = live
+	bare := &model.LoomSession{ID: uuid.New(), WorkItemID: e.item.ID, Title: "No documents", CreatedAt: time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)}
+	e.sessions.rows[bare.ID] = bare
+	other := &model.LoomSession{ID: uuid.New(), WorkItemID: uuid.New(), Title: "Another item", CreatedAt: time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)}
+	e.sessions.rows[other.ID] = other
+
+	// Seeded out of order: the answer is ordered by the session, then the kind.
+	e.seedDocument(older, model.LoomDocumentPlan, "docs/old-plan.md", "{}")
+	e.seedDocument(other, model.LoomDocumentDesign, "docs/other.md", "{}")
+	livePlan := e.seedDocument(live, model.LoomDocumentPlan, "docs/live-plan.md", "{}")
+	liveDesign := e.seedDocument(live, model.LoomDocumentDesign, "docs/live-design.md", "{}")
+	e.docs.rows[3].Cut, e.docs.rows[3].Bytes = true, 123
+	e.seedDocument(older, model.LoomDocumentDesign, "docs/old-design.md", "{}")
+
+	w = e.serve(http.MethodGet, ashBase+"/documents", "", viewer)
+	var list []struct {
+		Session   map[string]any `json:"session"`
+		Documents []ashStoredDoc `json:"documents"`
+	}
+	srData(t, w, &list)
+	if w.Code != http.StatusOK || len(list) != 2 {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	if list[0].Session["id"] != live.ID.String() || list[1].Session["id"] != older.ID.String() {
+		t.Fatalf("sessions not newest first: %s", w.Body.String())
+	}
+	if len(list[0].Documents) != 2 || list[0].Documents[0].ID != liveDesign.ID.String() || list[0].Documents[1].ID != livePlan.ID.String() {
+		t.Fatalf("live documents not design then plan: %s", w.Body.String())
+	}
+	if len(list[1].Documents) != 2 || list[1].Documents[0].Kind != model.LoomDocumentDesign || list[1].Documents[1].Kind != model.LoomDocumentPlan {
+		t.Fatalf("older documents not design then plan: %s", w.Body.String())
+	}
+	d := list[0].Documents[0]
+	if d.Kind != "design" || d.Path != "docs/live-design.md" || d.Title != "Title of docs/live-design.md" ||
+		d.LoomUpdatedAt == nil || *d.LoomUpdatedAt != "2026-12-05T09:30:00Z" || d.UpdatedAt != "2026-12-05T09:30:00Z" ||
+		!d.Cut || d.Bytes != 123 {
+		t.Fatalf("document fields: %+v", d)
+	}
+
+	// Exactly the documented fields, and a live session has a null ended_at.
+	var raw []map[string]json.RawMessage
+	srData(t, w, &raw)
+	keys := func(m map[string]json.RawMessage) []string {
+		var out []string
+		for k := range m {
+			out = append(out, k)
+		}
+		sort.Strings(out)
+		return out
+	}
+	var sess map[string]json.RawMessage
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw[0]["session"], &sess); err != nil {
+		t.Fatal(err)
+	}
+	var docs []map[string]json.RawMessage
+	if err := json.Unmarshal(raw[0]["documents"], &docs); err != nil {
+		t.Fatal(err)
+	}
+	doc = docs[0]
+	if got := strings.Join(keys(raw[0]), ","); got != "documents,session" {
+		t.Fatalf("entry fields: %s", got)
+	}
+	if got := strings.Join(keys(sess), ","); got != "created_at,ended_at,id,title" {
+		t.Fatalf("session fields: %s", got)
+	}
+	if string(sess["ended_at"]) != "null" {
+		t.Fatalf("live session ended_at: %s", sess["ended_at"])
+	}
+	if got := strings.Join(keys(doc), ","); got != "bytes,cut,id,kind,loom_updated_at,path,title,updated_at" {
+		t.Fatalf("document json fields: %s", got)
+	}
+}
+
+func TestAgentSessionHandler_ListDocuments_WorksWithTheIntegrationOff(t *testing.T) {
+	e := newASHEnv(t, false)
+	viewer := e.user(model.ProjectRoleViewer)
+	row, _ := e.seedArchive("[PROJ-23] Fix login", nil)
+	doc := e.seedDocument(row, model.LoomDocumentDesign, "docs/design.md", "{}")
+
+	w := e.serve(http.MethodGet, ashBase+"/documents", "", viewer)
+	var list []struct {
+		Documents []ashStoredDoc `json:"documents"`
+	}
+	srData(t, w, &list)
+	if w.Code != http.StatusOK || len(list) != 1 || len(list[0].Documents) != 1 || list[0].Documents[0].ID != doc.ID.String() {
+		t.Fatalf("integration off: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_ListDocuments_NonMemberIs404(t *testing.T) {
+	e := newASHEnv(t, true)
+	if w := e.serve(http.MethodGet, ashBase+"/documents", "", e.user("")); w.Code != http.StatusNotFound {
+		t.Fatalf("non-member: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_StoredDocument(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	row, _ := e.seedArchive("[PROJ-23] Fix login", nil)
+	body := `{"content":"# Design\n","cut":false}`
+	doc := e.seedDocument(row, model.LoomDocumentDesign, "docs/design.md", body)
+
+	w := e.serve(http.MethodGet, ashBase+"/documents/"+doc.ID.String(), "", viewer)
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" || w.Body.String() != body {
+		t.Fatalf("stored document: %d %q %s", w.Code, w.Header().Get("Content-Type"), w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_StoredDocument_WorksWithTheIntegrationOff(t *testing.T) {
+	e := newASHEnv(t, false)
+	viewer := e.user(model.ProjectRoleViewer)
+	row, _ := e.seedArchive("[PROJ-23] Fix login", nil)
+	body := `{"content":"# Design\n","cut":false}`
+	doc := e.seedDocument(row, model.LoomDocumentDesign, "docs/design.md", body)
+
+	w := e.serve(http.MethodGet, ashBase+"/documents/"+doc.ID.String(), "", viewer)
+	if w.Code != http.StatusOK || w.Body.String() != body {
+		t.Fatalf("integration off: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// The customer role has no read access to an item's agent sessions, whatever
+// is stored: both read routes answer as the session's own read does.
+func TestAgentSessionHandler_Documents_CustomerIsForbidden(t *testing.T) {
+	e := newASHEnv(t, true)
+	row, _ := e.seedArchive("[PROJ-23] Fix login", nil)
+	doc := e.seedDocument(row, model.LoomDocumentDesign, "docs/design.md", "{}")
+	customer := e.user(model.ProjectRoleCustomer)
+	for _, target := range []string{ashBase + "/documents", ashBase + "/documents/" + doc.ID.String()} {
+		w := e.serve(http.MethodGet, target, "", customer)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("customer GET %s: %d %s, want 403", target, w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "design.md") {
+			t.Errorf("customer GET %s leaked a document: %s", target, w.Body.String())
+		}
+	}
+}
+
+func TestAgentSessionHandler_ListDocuments_RepositoryErrorIs500(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.docs.listErr = errors.New("database down")
+	w := e.serve(http.MethodGet, ashBase+"/documents", "", e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("list error: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "database down") {
+		t.Errorf("the internal error reached the client: %s", w.Body.String())
+	}
+}
+
+// A service without a stored-document repository lists nothing and finds no
+// stored document.
+func TestAgentSessionHandler_Documents_WithoutARepository(t *testing.T) {
+	e := newASHEnv(t, true)
+	deps := e.deps
+	deps.Documents = nil
+	e.h = NewAgentSessionHandler(service.NewAgentSessionService(deps))
+	viewer := e.user(model.ProjectRoleViewer)
+
+	w := e.serve(http.MethodGet, ashBase+"/documents", "", viewer)
+	var list []json.RawMessage
+	srData(t, w, &list)
+	if w.Code != http.StatusOK || list == nil || len(list) != 0 {
+		t.Fatalf("list: %d %s, want an empty array", w.Code, w.Body.String())
+	}
+	w = e.serve(http.MethodGet, ashBase+"/documents/"+uuid.NewString(), "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_document_not_found" {
+		t.Fatalf("stored document: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_StoredDocument_OtherItem404(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	row, _ := e.seedArchive("[PROJ-23] Fix login", nil)
+	doc := e.seedDocument(row, model.LoomDocumentDesign, "docs/design.md", "{}")
+	row.WorkItemID = uuid.New() // another item's session
+
+	w := e.serve(http.MethodGet, ashBase+"/documents/"+doc.ID.String(), "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_document_not_found" {
+		t.Fatalf("other item: %d %s", w.Code, w.Body.String())
+	}
+	w = e.serve(http.MethodGet, ashBase+"/documents/"+uuid.NewString(), "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_document_not_found" {
+		t.Fatalf("unknown document: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_StoredDocument_BadUUID400(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	if w := e.serve(http.MethodGet, ashBase+"/documents/nope", "", viewer); w.Code != http.StatusBadRequest {
+		t.Fatalf("bad uuid: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_StoredDocument_MissingObjectIsServerError(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	row, _ := e.seedArchive("[PROJ-23] Fix login", nil)
+	doc := e.seedDocument(row, model.LoomDocumentDesign, "docs/design.md", "{}")
+	delete(e.store.objects, doc.StorageKey)
+
+	if w := e.serve(http.MethodGet, ashBase+"/documents/"+doc.ID.String(), "", viewer); w.Code != http.StatusInternalServerError {
+		t.Fatalf("missing object: %d %s", w.Code, w.Body.String())
 	}
 }
 

@@ -123,6 +123,30 @@ export interface Session {
   mockup?: Mockup | null
   /** The size of the session's change against its base; absent from an older loom. */
   diff?: { added: number; removed: number }
+  /** The session's flows (its design and plan documents); absent from an older loom. */
+  flows?: FlowSummary[] | null
+}
+
+/** One of a session's flows, from loom's flowSummaryJSON (internal/web/flow.go). */
+export interface FlowSummary {
+  plan: string
+  spec: string
+  title: string
+  part: string
+  stage: string
+  status: string
+  kind: string
+  run: string
+  done: number
+  total: number
+  drafted: number
+  asks: string
+  phase: string
+  updated: string
+  unreadable: string
+  spent: number | null
+  replying: boolean
+  pipeline: { id: string; state: string } | null
 }
 
 /** One hunk of a file's diff. `lines` and `cut` are null when loom sent none. */

@@ -215,7 +215,7 @@ is: put the object, then upsert the row (the order `copyChat` uses), so a failur
 leaves the old row pointing at the new body, which is harmless.
 
 **One routine does the copying**, used by the worker task and by the close:
-`copyDocuments(ctx, row, raw)` takes the session's row and loom's session JSON, works out the
+`copyDocuments(ctx, row, raw, deadline, force)` takes the session's row and loom's session JSON, works out the
 documents (Terms), and for each one whose stored row is missing or has a different
 `loom_updated_at`, reads it with `FlowDoc` and stores it. Per document, a failure (loom's
 refusal, an unreachable loom, an invalid body, a storage or database error) is logged at debug or
@@ -227,10 +227,15 @@ document. The close ignores the report.
 
 **A read that can't succeed is not repeated every run.** A failure that will repeat for the same
 state of the document (loom's 409 refusal, a body that isn't valid JSON, which is what one past
-`maxBody` is) is remembered in the service's memory by (row, kind, path, `updated`), and that
-document is skipped until loom reports a different `updated` or the worker restarts. A failure
-that may pass (an unreachable loom, a 404, a storage or database error) is not remembered, so the
-next run tries again.
+`maxBody` is) is remembered in the service's memory by (row, kind, path, `updated`), with the time
+of the refusal, and that document is skipped until loom reports a different `updated`, ten minutes
+(`agentDocumentRefusalTTL`) have passed since the refusal, or the worker restarts; then it is asked
+again. Loom's 409 covers states that pass (a `Loading` or `Recoverable` session, one being
+deleted), so a refusal must not outlive them: a document edited just before a loom restart would
+otherwise never be copied. The close's last copy never consults the memory (`copyDocuments` takes
+`force`, which the close sets): it asks for every changed document, and a refusal it meets is
+remembered all the same. A failure that may pass (an unreachable loom, a 404, a storage or
+database error) is not remembered, so the next run tries again.
 
 **Without archive storage** (`s.storage` or the documents repository nil, the case
 `AdvanceCloses` refuses), `SyncDocuments` and the close's copy do nothing. The list route answers
@@ -400,8 +405,9 @@ label, the cut notice, the live note, the pickers' labels and the load-failed li
 - **Service** (`api/internal/service`): the documents-of-a-session rule as a table (design stage,
   plan with spec, plan without spec, shared spec across flows, `unreadable`, `flows: null`);
   `copyDocuments` stores a new document, replaces a changed one, skips an unchanged one, keeps a
-  vanished one, carries on past a refused one, skips that one until its `updated` changes, and
-  retries next run one that failed on an unreachable loom; `SyncDocuments` skips rows
+  vanished one, carries on past a refused one, skips that one until its `updated` changes or ten
+  minutes pass (and not on the close's forced copy), and retries next run one that failed on an
+  unreachable loom; `SyncDocuments` skips rows
   without a loom id and stops on an unreachable loom; `closeCopying` moves to `archiving` whether
   the document copy worked or not.
 - **Repository** (`api/internal/database`): upsert on the unique key, list by session, get by id
@@ -435,9 +441,10 @@ label, the cut notice, the live note, the pickers' labels and the load-failed li
 - **Stored copies are never deleted while the session's row exists**, including a document the
   agent deleted or renamed: the item then shows the old path's last copy beside the new one.
 - **Flows that loom reports as unreadable are skipped**, silently.
-- **A document loom refuses, or one too large to relay, is not retried until it changes** (kept
-  in the worker's memory, not the database), so one bad document can't cost a large read from
-  loom every 30 s.
+- **A document loom refuses, or one too large to relay, is not retried until it changes or ten
+  minutes pass** (kept in the worker's memory, not the database), so one bad document can't cost a
+  large read from loom every 30 s. The close's last copy asks whatever is remembered, since loom's
+  409 covers states that pass.
 - **The Documents tab sits between Repositories and Attachments** and is absent on an item with
   no stored documents.
 - **Stored documents outlive the loom setting**, as archived chats do.

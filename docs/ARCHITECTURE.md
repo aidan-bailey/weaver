@@ -643,8 +643,9 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `agent_mockup_unavailable` and never ends the row, and the web draws the HTML only from a string, in a sandboxed
   frame under a content policy (`web/src/utils/agentMockup.ts`; `docs/claude/session-written-html.md`). The Agents
   workspace's third column is a side panel (`AgentSidePanel`, `web/src/components/agent/AgentSidePanel.tsx`) with
-  Changes, Mockup, Design and Plan tabs, which widens over the turn list and sits behind header buttons below the `xl` breakpoint;
-  its rules live in `web/src/utils/agentPanel.ts`.
+  Changes, Mockup, Design and Plan tabs (Mockup, Design and Plan show only while the session has one), which widens
+  over the turn list and sits behind header buttons below the `xl` breakpoint; its rules live in
+  `web/src/utils/agentPanel.ts`.
 - `…/agent-session/diff` (`AgentSessionHandler.Diff`) relays loom's `GET /sessions/{id}/diff` (`{base, files}`)
   unchanged. As with the mockup, a loom 404 becomes `agent_diff_unavailable` and never ends the row; a body
   that isn't valid JSON (cut at the client's 8 MiB cap) becomes `agent_diff_unreadable`.
@@ -742,9 +743,11 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   waits for the next run. The close's `copying` step makes a last copy through the same `copyDocuments`, best
   effort: its result is discarded, so a document loom refuses never holds the close and the worker's last copy
   stands, and a row one call is copying is left to that call. A stored copy is never deleted or emptied
-  because loom stopped reporting the document or a session ended; the row goes with its session row. A
-  document loom refuses (a 4xx but not found, or a body it can't read) is remembered by its stamp in memory
-  (`docSkips`) and not asked for again until the document changes; a restart forgets it. The copies are read
+  because loom stopped reporting the document or a session ended; the row cascades with its session row and the
+  stored object stays. A document loom refuses (a 4xx but not found, or a body it can't read) is remembered by
+  its row, kind, path and stamp, with the time, in memory (`docSkips`) and not asked for again until the
+  document changes or `agentDocumentRefusalTTL` (ten minutes) has passed, since loom's 409 covers states that
+  pass; a restart forgets it. The close's last copy (`copyDocuments` with `force`) asks whatever is remembered. The copies are read
   back through `…/agent-session/documents` (`AgentSessionHandler.ListDocuments`: the item's sessions that
   have documents, newest first) and `…/agent-session/documents/{documentId}`
   (`AgentSessionHandler.StoredDocument`: the stored JSON, `agent_document_not_found` for one of another

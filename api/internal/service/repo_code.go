@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/serenaclient"
 	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
 )
 
@@ -44,14 +47,23 @@ type RepoCodeReader interface {
 	Search(ctx context.Context, repoID uuid.UUID, commit, query string, opts model.CodeSearchOptions) (model.CodeSearchResult, error)
 }
 
+// RepoCodeSymbols answers symbol queries from a repository's code intelligence
+// instance (serenaclient.Client). It does not check who may ask.
+type RepoCodeSymbols interface {
+	Overview(ctx context.Context, repoID uuid.UUID, path string) (model.CodeSymbolOverview, error)
+	Find(ctx context.Context, repoID uuid.UUID, q model.CodeSymbolQuery) (model.CodeSymbolMatches, error)
+	References(ctx context.Context, repoID uuid.UUID, name, path string) (model.CodeSymbolReferences, error)
+}
+
 // RepoCodeDeps are the collaborators of RepoCodeService. A nil Reader means
-// mirroring is off.
+// mirroring is off; a nil Symbols means code intelligence is not configured.
 type RepoCodeDeps struct {
 	Repos            RepoCodeRepos
 	NamespaceMembers RepoCodeNamespaceMembers
 	ProjectAccess    RepoCodeProjectAccess
 	Mirrors          RepoCodeMirrors
 	Reader           RepoCodeReader
+	Symbols          RepoCodeSymbols
 }
 
 // RepoCodeService lets a caller read code in a repository's mirror. It
@@ -63,6 +75,7 @@ type RepoCodeService struct {
 	access  RepoCodeProjectAccess
 	mirrors RepoCodeMirrors
 	reader  RepoCodeReader
+	symbols RepoCodeSymbols
 }
 
 // NewRepoCodeService creates a RepoCodeService.
@@ -73,6 +86,7 @@ func NewRepoCodeService(d RepoCodeDeps) *RepoCodeService {
 		access:  d.ProjectAccess,
 		mirrors: d.Mirrors,
 		reader:  d.Reader,
+		symbols: d.Symbols,
 	}
 }
 
@@ -188,6 +202,12 @@ func (s *RepoCodeService) ready(ctx context.Context, info *model.AuthInfo, repoI
 	if _, err := s.visibleRepo(ctx, info, repoID); err != nil {
 		return nil, err
 	}
+	return s.mirrorReady(ctx, repoID)
+}
+
+// mirrorReady checks that the mirror can be read and returns when it last
+// synced. The caller has already checked access.
+func (s *RepoCodeService) mirrorReady(ctx context.Context, repoID uuid.UUID) (*time.Time, error) {
 	if s.reader == nil {
 		return nil, model.NewKeyedError(model.ErrUnavailable, "mirror_unavailable", "repository mirroring is not available", nil)
 	}
@@ -234,6 +254,139 @@ func mapRepoCodeError(err error) error {
 	case errors.Is(err, gitmirror.ErrMirrorMissing):
 		// The mirror vanished after the readiness check.
 		return errMirrorNotReady()
+	}
+	return err
+}
+
+// Symbols lists the top-level symbols of the file at path, at the mirror's
+// head.
+func (s *RepoCodeService) Symbols(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, path string) (*RepoCodeAt, *model.CodeSymbolOverview, error) {
+	at, path, err := s.symbolsAt(ctx, info, repoID, path, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	res, err := s.symbols.Overview(ctx, repoID, path)
+	if err != nil {
+		return nil, nil, mapSymbolsError(fmt.Errorf("reading symbol overview: %w", err), "")
+	}
+	at.Commit = res.Commit
+	return at, &res, nil
+}
+
+// FindSymbols searches for symbols by name, in q.Path (a file, a directory or
+// "" for the whole repository), at the mirror's head.
+func (s *RepoCodeService) FindSymbols(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, q model.CodeSymbolQuery) (*RepoCodeAt, *model.CodeSymbolMatches, error) {
+	at, path, err := s.symbolsAt(ctx, info, repoID, q.Path, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	q.Path = path
+	res, err := s.symbols.Find(ctx, repoID, q)
+	if err != nil {
+		return nil, nil, mapSymbolsError(fmt.Errorf("finding symbols: %w", err), q.Name)
+	}
+	at.Commit = res.Commit
+	return at, &res, nil
+}
+
+// SymbolReferences lists where the symbol name, declared in the file at path, is
+// referred to, at the mirror's head.
+func (s *RepoCodeService) SymbolReferences(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, name, path string) (*RepoCodeAt, *model.CodeSymbolReferences, error) {
+	at, path, err := s.symbolsAt(ctx, info, repoID, path, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	res, err := s.symbols.References(ctx, repoID, name, path)
+	if err != nil {
+		return nil, nil, mapSymbolsError(fmt.Errorf("finding symbol references: %w", err), name)
+	}
+	at.Commit = res.Commit
+	return at, &res, nil
+}
+
+// symbolsAt runs the checks every symbol route shares, in order: access,
+// whether code intelligence is configured and switched on for the repository,
+// the mirror, then the path. It returns what the mirror serves (Commit is the
+// mirror's head, which the caller replaces with the commit the answer was read
+// at) and the cleaned path to pass on. A path that must be a file is checked to
+// be one; otherwise "" is the whole repository and any other path need only
+// exist.
+func (s *RepoCodeService) symbolsAt(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, path string, mustBeFile bool) (*RepoCodeAt, string, error) {
+	repo, err := s.visibleRepo(ctx, info, repoID)
+	if err != nil {
+		return nil, "", err
+	}
+	if s.symbols == nil {
+		return nil, "", model.NewKeyedError(model.ErrUnavailable, "code_intelligence_unavailable", "code intelligence is not available", nil)
+	}
+	if !repo.CodeIntelligence {
+		return nil, "", model.NewKeyedError(model.ErrConflict, "code_intelligence_off", "code intelligence is off for this repository", nil)
+	}
+	syncedAt, err := s.mirrorReady(ctx, repoID)
+	if err != nil {
+		return nil, "", err
+	}
+	head, err := s.reader.Resolve(ctx, repoID, "")
+	if err != nil {
+		return nil, "", mapRepoCodeError(fmt.Errorf("resolving ref: %w", err))
+	}
+	at := &RepoCodeAt{Ref: head.Name, Commit: head.Commit, SyncedAt: syncedAt}
+	if path == "" && !mustBeFile {
+		return at, "", nil
+	}
+	tree, err := s.reader.Tree(ctx, repoID, head.Commit, path, false)
+	if err != nil {
+		return nil, "", mapRepoCodeError(fmt.Errorf("reading mirror tree: %w", err))
+	}
+	if mustBeFile && !(len(tree.Entries) == 1 && tree.Entries[0].Path == tree.Path && tree.Entries[0].Type == model.CodeEntryFile) {
+		return nil, "", model.NewKeyedError(model.ErrValidation, "path_not_a_file", "path is not a file", nil)
+	}
+	return at, tree.Path, nil
+}
+
+// mapSymbolsError turns a serenaclient error for a query about name ("" for
+// none) into a keyed error. An
+// unrecognised answer passes through for the handler to log as a 500.
+func mapSymbolsError(err error, name string) error {
+	var notReady *serenaclient.NotReadyError
+	var ambiguous *serenaclient.AmbiguousError
+	var query *serenaclient.QueryError
+	switch {
+	case errors.Is(err, serenaclient.ErrUnavailable):
+		return model.NewKeyedError(model.ErrUnavailable, "code_intelligence_unavailable", "code intelligence is not available", nil)
+	case errors.Is(err, serenaclient.ErrBusy):
+		return model.NewKeyedError(model.ErrUnavailable, "code_intelligence_busy", "code intelligence is busy, try again", nil)
+	case errors.Is(err, serenaclient.ErrWarming):
+		return model.NewKeyedError(model.ErrUnavailable, "code_intelligence_warming",
+			"code intelligence is still working on an earlier query for this repository (the first one after an update reads the whole repository); try again in a minute, or use search_code", nil)
+	case errors.As(err, &notReady):
+		return model.NewKeyedError(model.ErrConflict, "code_intelligence_not_ready",
+			"code intelligence for this repository is not ready yet ("+notReady.State+")", map[string]string{"state": notReady.State})
+	case errors.Is(err, serenaclient.ErrNotReady):
+		return model.NewKeyedError(model.ErrConflict, "code_intelligence_not_ready", "code intelligence for this repository is not ready yet", nil)
+	case errors.Is(err, serenaclient.ErrUnsupported):
+		return model.NewKeyedError(model.ErrConflict, "code_intelligence_unsupported", "no supported language in this repository", nil)
+	case errors.Is(err, serenaclient.ErrPathNotFound):
+		return model.NewKeyedError(model.ErrNotFound, "path_not_found", "path not found in this ref", nil)
+	case errors.Is(err, serenaclient.ErrSymbolNotFound):
+		return model.NewKeyedError(model.ErrNotFound, "symbol_not_found", "symbol not found", nil)
+	case errors.As(err, &ambiguous):
+		list := strings.Join(ambiguous.Candidates, ", ")
+		what := strconv.Itoa(len(ambiguous.Candidates)) + " symbols match"
+		if name != "" {
+			what += " " + name
+		}
+		return model.NewKeyedError(model.ErrConflict, "symbol_ambiguous",
+			what+": "+list+"; ask again with one of these name paths",
+			map[string]string{"candidates": list})
+	case errors.Is(err, serenaclient.ErrAmbiguous):
+		return model.NewKeyedError(model.ErrConflict, "symbol_ambiguous", "several symbols match; ask again with a name path", nil)
+	case errors.Is(err, serenaclient.ErrFileUnsupported):
+		return model.NewKeyedError(model.ErrValidation, "symbol_file_unsupported", "no language server reads this file", nil)
+	case errors.Is(err, serenaclient.ErrTooLarge):
+		return model.NewKeyedError(model.ErrValidation, "symbol_answer_too_large", "the answer is too large; narrow it with a path, or leave out bodies", nil)
+	case errors.As(err, &query):
+		return model.NewKeyedError(model.ErrValidation, "symbol_query_failed", query.Text, nil)
 	}
 	return err
 }

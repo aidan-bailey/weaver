@@ -66,6 +66,10 @@ type rcReader struct {
 	err      error // returned by every read
 	resolveE error
 
+	tree      model.CodeTree // returned by Tree
+	treePath  string         // the path Tree was last asked for
+	treeCalls int
+
 	resolveRef                      string
 	treeCommit, fileCommit, srchCom string
 	calls                           int
@@ -84,10 +88,12 @@ func (f *rcReader) Resolve(_ context.Context, _ uuid.UUID, ref string) (model.Co
 	return f.resolved, f.resolveE
 }
 
-func (f *rcReader) Tree(_ context.Context, _ uuid.UUID, commit, _ string, _ bool) (model.CodeTree, error) {
+func (f *rcReader) Tree(_ context.Context, _ uuid.UUID, commit, path string, _ bool) (model.CodeTree, error) {
 	f.calls++
+	f.treeCalls++
 	f.treeCommit = commit
-	return model.CodeTree{}, f.err
+	f.treePath = path
+	return f.tree, f.err
 }
 
 func (f *rcReader) File(_ context.Context, _ uuid.UUID, commit, _ string, _ model.CodeFileRange) (model.CodeFile, error) {
@@ -111,6 +117,7 @@ type rcFixture struct {
 	access  *rcProjectAccess
 	mirrors *rcMirrors
 	reader  *rcReader
+	symbols *rcSymbols
 	repoID  uuid.UUID
 	synced  time.Time
 	user    *model.AuthInfo
@@ -132,6 +139,7 @@ func newRCFixture() *rcFixture {
 		truncated:     true,
 		resolved:      model.CodeRef{Name: "main", Commit: "0123456789abcdef0123456789abcdef01234567"},
 	}
+	f.symbols = &rcSymbols{}
 	f.user = &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
 	f.build()
 	return f
@@ -141,6 +149,9 @@ func (f *rcFixture) build() {
 	d := RepoCodeDeps{Repos: f.repos, NamespaceMembers: f.members, ProjectAccess: f.access, Mirrors: f.mirrors}
 	if f.reader != nil {
 		d.Reader = f.reader
+	}
+	if f.symbols != nil {
+		d.Symbols = f.symbols
 	}
 	f.svc = NewRepoCodeService(d)
 }

@@ -485,6 +485,7 @@ func main() {
 		// Set Runner only when configured: a nil *assistant.Client in the
 		// interface would not be nil.
 		assistantDeps.Runner = assistant.NewClient(assistantCfg.URL, assistantCfg.Token)
+		assistantDeps.RunConcurrency = assistantCfg.RunConcurrency
 		log.Info().Str("url", assistantCfg.URL).Msg("AI assistant configured")
 	}
 	assistantSkillService := service.NewAssistantSkillService(service.AssistantSkillDeps{
@@ -533,6 +534,7 @@ func main() {
 			Users:       userRepo,
 			Comments:    workItemService,
 			Events:      workItemEventRepo,
+			Settings:    systemSettingRepo,
 			Concurrency: assistantCfg.RunConcurrency,
 			Timeout:     assistantCfg.RunTimeout,
 		})
@@ -540,6 +542,11 @@ func main() {
 		transitionTrigger.SetAssistantRuns(assistantRuns)
 	}
 	systemSettingService.SetOnChange(func(ctx context.Context, key string, value json.RawMessage) {
+		// A changed run limit applies from the next pass; wake one now, so a
+		// raised limit starts waiting runs at once.
+		if key == model.SettingAssistantRunConcurrency && assistantRuns != nil {
+			assistantRuns.Wake()
+		}
 		if !service.AssistantSettingStopsChats(key, value) {
 			return
 		}

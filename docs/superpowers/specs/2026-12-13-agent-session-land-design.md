@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 item: ADEVT-687
 ---
 
@@ -73,10 +73,9 @@ The owner picked **B** on 2026-12-13.
 - **C. A Weaver-side check** (re-read the diff and compare just before landing). Dropped: it is
   racy, and loom truncates large diffs.
 
-### The loom contract (a new loom item, not built here)
+### The loom contract (ADEVT-913, not built here)
 
-The item is filed when this design is approved, and its ID is written here. The field names below
-are the contract: the E2E stub mirrors them.
+The field names below are the contract: the E2E stub mirrors them.
 
 - `GET /sessions/{id}/diff` gains `head`: the full SHA of the session branch's tip when the diff
   was read.

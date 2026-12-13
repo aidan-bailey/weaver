@@ -11,6 +11,12 @@ import (
 	"github.com/aidan-bailey/weaver/internal/assistant"
 )
 
+// assistantNoAsk is the assistant set's no-approval list.
+func assistantNoAsk() []string {
+	set, _ := assistant.ToolSetByName(assistant.ToolSetAssistant)
+	return set.NoAsk()
+}
+
 func prefixed(names []string) string {
 	out := make([]string, len(names))
 	for i, n := range names {
@@ -24,7 +30,7 @@ func TestClaudeArgs_Fresh(t *testing.T) {
 	want := []string{
 		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--include-partial-messages", "--tools", "", "--strict-mcp-config", "--mcp-config", "/w/mcp.json",
-		"--allowedTools", prefixed(assistant.ReadOnlyTools),
+		"--allowedTools", prefixed(assistantNoAsk()),
 		"--permission-prompt-tool", "mcp__assistant__approve",
 		"--system-prompt", "be helpful",
 	}
@@ -139,7 +145,7 @@ func TestMCPConfigJSON(t *testing.T) {
 // with it off nothing names Context7.
 func TestClaudeArgs_Context7(t *testing.T) {
 	on := ClaudeArgs(ProcessSpec{MCPConfigPath: "/w/mcp.json", Context7: true})
-	want := prefixed(assistant.ReadOnlyTools) + ",mcp__context7__resolve-library-id,mcp__context7__query-docs"
+	want := prefixed(assistantNoAsk()) + ",mcp__context7__resolve-library-id,mcp__context7__query-docs"
 	if got := argValue(on, "--allowedTools"); got != want {
 		t.Fatalf("--allowedTools\n got %q\nwant %q", got, want)
 	}

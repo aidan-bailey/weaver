@@ -13,7 +13,7 @@
 3. **Register it** in `toolImpls` (`mcp/main.go`).
 4. **Test it** at the handler with `newFakeAPI` and `runTool` (`mcp/testkit_test.go`): the requests it sends, a refusal before any request, a failure that does not stop the rest, a result that stays under the limit.
 5. **Run `make test-mcp`.** `TestToolDefinitions_FitTheSizeTarget` fails when the definitions pass `maxDefinitionBytes`: shorten descriptions, the new one first.
-6. **The assistant's lists** (`api/internal/assistant/types.go`): a read tool of the `assistant` set goes in `ReadOnlyTools`, a delete tool in `AlwaysAskTools`. A tool that takes a list of targets goes in `toolTargets` (`api/internal/assistant/runner/summary.go`), so its summary counts them and a batch too large to show is denied.
+6. **The runner's tool sets** (`api/internal/assistant/toolsets.go`): a tool of a runner set (`assistant`, `reader`) goes in that set's entry of `ToolSets` with its kind; the no-ask and always-ask lists follow from the kinds (`ToolSet.NoAsk()`, `ToolSet.AlwaysAsk()`). A tool that takes a list of targets goes in `toolTargets` (`api/internal/assistant/runner/summary.go`), so its summary counts them and a batch too large to show is denied.
 7. **The approval card** (`web/src/utils/approvalBatch.ts`): a write or delete tool of the `assistant` set needs an entry in `BATCH_TOOLS` and a parser in `PARSERS` that turns its input into rows, unless it has a card of its own as `save_transition_actions` does. `web/src/utils/assistantToolset.test.ts` fails until it has one.
 8. **The prompts**: name the tool where a model should learn of it (`api/internal/service/assistant_prompt.tmpl` for the assistant; `api/internal/service/agent_prompt.tmpl`, `api/internal/service/agent_wrapup.tmpl` and `api/internal/service/transition_prompt.go` for agents). A prompt may name only tools of its own set.
 9. **The docs**: `docs/ARCHITECTURE.md` ("MCP server" and the feature's own section), `README.md` if the count changes, `RELEASE_NOTES.md`.
@@ -43,7 +43,7 @@ A `claude` process reads its `mcp.json`, argv and environment once, at start, so
 
 Traps:
 
-- **"Approve for this chat" covers an outside server's later tools.** `ClaudeArgs` allows the tools by name, so a new one asks, until the user approves for the chat: `RequestApproval` exempts only `AlwaysAskTools`.
+- **"Approve for this chat" covers an outside server's later tools.** `ClaudeArgs` allows the tools by name, so a new one asks, until the user approves for the chat: `RequestApproval` exempts only `ToolSet.AlwaysAsk()`.
 - **The assistant can't read a large result.** It runs with `--tools ""`, so it has no Read tool, and Claude Code saves an MCP result over 50,000 characters (or over MAX_MCP_OUTPUT_TOKENS, default 25,000 tokens) to a file. That is the only cap on an outside tool that takes no size limit.
 - **An HTTP entry needs `"type": "http"`.** Claude Code reads an entry without a type as stdio and skips it.
 

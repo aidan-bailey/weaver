@@ -135,18 +135,3 @@ type LiveList struct {
 	Epoch         string             `json:"epoch"`
 	Conversations []LiveConversation `json:"conversations"`
 }
-
-// ReadOnlyTools are the Weaver MCP tools (short names) that run without
-// approval: the read tools of mcp/toolset.json's assistant set. Every other
-// Weaver tool asks the user first. The assistant's server registers that set
-// alone (WEAVER_TOOLSET=assistant), so the tools it must never have, which
-// handle credentials or the runner's own files, do not exist for it.
-var ReadOnlyTools = []string{
-	"get_items", "find_items", "get_projects", "read_code", "search_code", "find_memories",
-	"get_workflows", "find_users",
-}
-
-// AlwaysAskTools are the Weaver MCP tools (short names) that ask the user
-// every time, even after "approve for this chat": what they destroy cannot be
-// put back.
-var AlwaysAskTools = []string{"delete"}

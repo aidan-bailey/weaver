@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/aidan-bailey/weaver/internal/assistant"
 )
 
 func TestSummarize(t *testing.T) {
@@ -88,10 +90,10 @@ func TestTargetCount(t *testing.T) {
 // Every list of toolTargets belongs to a tool the assistant has, so a renamed
 // tool cannot leave its batches counted as one target.
 func TestToolTargets_NameAssistantTools(t *testing.T) {
-	set := loadToolSet(t, "assistant")
+	set, _ := assistant.ToolSetByName(assistant.ToolSetAssistant)
 	for tool := range toolTargets {
-		if _, ok := set[tool]; !ok {
-			t.Errorf("toolTargets lists %s, which is not in the assistant set of mcp/toolset.json", tool)
+		if !set.Has(tool) {
+			t.Errorf("toolTargets lists %s, which is not in the assistant set (assistant.ToolSets, held to mcp/toolset.json)", tool)
 		}
 	}
 }

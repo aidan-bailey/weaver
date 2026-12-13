@@ -440,7 +440,8 @@ func (m *Manager) RequestApproval(ctx context.Context, conv uuid.UUID, tool stri
 	}
 	short := shortTool(tool)
 	// "Approve for this chat" never covers a tool that destroys content.
-	if c.approveAll && !slices.Contains(assistant.AlwaysAskTools, short) {
+	set, _ := assistant.ToolSetByName(assistant.ToolSetAssistant)
+	if c.approveAll && !slices.Contains(set.AlwaysAsk(), short) {
 		m.mu.Unlock()
 		return true, ""
 	}

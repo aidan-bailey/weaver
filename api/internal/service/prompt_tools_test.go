@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/aidan-bailey/weaver/internal/assistant"
 )
 
 // The prompts Weaver gives a model name MCP tools in plain text, and mcp/ is
@@ -194,5 +196,12 @@ func TestNamedTools_WholeWords(t *testing.T) {
 	}
 	if got := namedTools("`get_items`", names); !slices.Equal(got, []string{"get_items"}) {
 		t.Fatalf("namedTools in backticks = %v", got)
+	}
+}
+
+func TestPromptTools_BuiltinInstructionsNameTheirSetsTools(t *testing.T) {
+	ts := loadToolSets(t)
+	for _, b := range assistant.BuiltinAgents {
+		checkPromptTools(t, ts, b.ToolSet, []promptText{{name: b.Key + "'s default instructions", text: b.Instructions, named: true}})
 	}
 }

@@ -88,7 +88,8 @@ func serverTools(server string, names []string) []string {
 // allowedTools is the --allowedTools value: the Weaver read tools, plus
 // Context7's lookup tools when the switch is on.
 func allowedTools(context7 bool) string {
-	tools := serverTools(weaverServer, assistant.ReadOnlyTools)
+	set, _ := assistant.ToolSetByName(assistant.ToolSetAssistant)
+	tools := serverTools(weaverServer, set.NoAsk())
 	if context7 {
 		tools = append(tools, serverTools(context7Server, context7Tools)...)
 	}

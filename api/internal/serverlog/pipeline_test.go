@@ -432,3 +432,57 @@ func TestPipeline_NormalizesEntries(t *testing.T) {
 		t.Errorf("Path has %d runes, want 512", got)
 	}
 }
+
+func TestPipeline_ShutdownDeadlineBoundsTheDrain(t *testing.T) {
+	// A sink that hangs until its context ends. Run's context is Background and
+	// the write timeout is long, so only Shutdown's deadline can stop a write.
+	var calls atomic.Int32
+	var mu sync.Mutex
+	var writeCtxs []context.Context
+	sink := sinkFunc(func(ctx context.Context, _ []model.ServerLogEntry) error {
+		calls.Add(1)
+		mu.Lock()
+		writeCtxs = append(writeCtxs, ctx)
+		mu.Unlock()
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	var dropped atomic.Int64
+	p := NewPipeline(Options{Source: "api", Sink: sink, BatchSize: 2, FlushInterval: time.Hour,
+		WriteAttempts: 1, WriteTimeout: time.Minute,
+		OnDrop: func(_ string, n int) { dropped.Add(int64(n)) }})
+	for i := 0; i < 6; i++ {
+		p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "x"})
+	}
+	ran := make(chan struct{})
+	go func() { p.Run(context.Background()); close(ran) }()
+
+	deadline := time.Now().Add(waitFor)
+	for calls.Load() < 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("the sink was never written to")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	p.Shutdown(ctx)
+
+	select {
+	case <-ran:
+	case <-time.After(waitFor):
+		t.Fatal("Run kept writing after Shutdown's context ended")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("Write called %d times, want 1: no write may start once the deadline passed", got)
+	}
+	mu.Lock()
+	first := writeCtxs[0]
+	mu.Unlock()
+	if first.Err() == nil {
+		t.Error("the in-flight write's context is not done after Shutdown's context ended")
+	}
+	if got := dropped.Load(); got != 6 {
+		t.Errorf("dropped = %d, want all 6 (none were written)", got)
+	}
+}

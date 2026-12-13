@@ -51,6 +51,11 @@ type Pipeline struct {
 	closed  bool
 	stopCtx context.Context // Shutdown's context; set before ch is closed
 
+	// abort ends when the context that closed intake does: from then on no
+	// write starts and the one in flight is cancelled.
+	abort       context.Context
+	cancelAbort context.CancelFunc
+
 	started atomic.Bool   // set by whichever of Run and Shutdown drives the loop
 	done    chan struct{} // closed when the loop has returned
 }
@@ -78,11 +83,14 @@ func NewPipeline(o Options) *Pipeline {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	abort, cancelAbort := context.WithCancel(context.Background())
 	return &Pipeline{
-		o:        o,
-		retryGap: defaultRetryGap,
-		ch:       make(chan model.ServerLogEntry, o.BufferSize),
-		done:     make(chan struct{}),
+		abort:       abort,
+		cancelAbort: cancelAbort,
+		o:           o,
+		retryGap:    defaultRetryGap,
+		ch:          make(chan model.ServerLogEntry, o.BufferSize),
+		done:        make(chan struct{}),
 	}
 }
 
@@ -153,6 +161,7 @@ func (p *Pipeline) stopIntake(ctx context.Context) {
 	}
 	p.closed = true
 	p.stopCtx = ctx
+	context.AfterFunc(ctx, p.cancelAbort)
 	close(p.ch)
 }
 
@@ -179,6 +188,11 @@ func (p *Pipeline) loop(ctx context.Context) {
 		}
 		if len(batch) == 0 {
 			return
+		}
+		// Once intake is closed every write, not only the last, runs under
+		// the context that closed it.
+		if c := p.stopContext(); c != nil {
+			writeCtx = c
 		}
 		p.write(writeCtx, batch)
 		batch = batch[:0]
@@ -216,27 +230,29 @@ func (p *Pipeline) loop(ctx context.Context) {
 }
 
 // write resolves a batch and hands it to the sink, retrying a failure, and
-// counts the batch as dropped when every attempt fails.
+// counts the batch as dropped when every attempt fails or the deadline that
+// closed intake has passed.
 func (p *Pipeline) write(ctx context.Context, batch []model.ServerLogEntry) {
-	if p.o.Resolver != nil {
-		rctx, cancel := context.WithTimeout(ctx, resolveTimeout)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(p.abort, cancel)()
+
+	if p.o.Resolver != nil && ctx.Err() == nil {
+		rctx, rcancel := context.WithTimeout(ctx, resolveTimeout)
 		p.o.Resolver.Resolve(rctx, batch)
-		cancel()
+		rcancel()
 	}
 
-	var err error
-	for attempt := 1; attempt <= p.o.WriteAttempts; attempt++ {
-		wctx, cancel := context.WithTimeout(ctx, p.o.WriteTimeout)
+	err := ctx.Err()
+	for attempt := 1; attempt <= p.o.WriteAttempts && ctx.Err() == nil; attempt++ {
+		wctx, wcancel := context.WithTimeout(ctx, p.o.WriteTimeout)
 		err = p.o.Sink.Write(wctx, batch)
-		cancel()
+		wcancel()
 		if err == nil {
 			return
 		}
 		p.o.Logger.Warn().Err(err).Int("attempt", attempt).Int("entries", len(batch)).Msg("server log: writing batch failed")
-		if attempt == p.o.WriteAttempts {
-			break
-		}
-		if !pause(ctx, p.retryGap) {
+		if attempt == p.o.WriteAttempts || !pause(ctx, p.retryGap) {
 			break
 		}
 	}

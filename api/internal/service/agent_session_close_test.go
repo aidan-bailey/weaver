@@ -887,8 +887,8 @@ func TestAgentAdvanceCloses_GoneEndsTheClose(t *testing.T) {
 	}
 }
 
-// Sync only refreshes: a closing row stays where it is, and loom is not asked
-// to pause or copy anything.
+// The close stores the usage it read before the kill ends the row, which then
+// keeps that figure.
 func TestAgentClose_StoresUsageOnKillingRun(t *testing.T) {
 	e := newASEnv(t)
 	row := e.closingRow(t, model.LoomCloseStepKilling)
@@ -904,6 +904,8 @@ func TestAgentClose_StoresUsageOnKillingRun(t *testing.T) {
 	}
 }
 
+// Sync only refreshes: a closing row stays where it is, and loom is not asked
+// to pause or copy anything.
 func TestAgentSync_DoesNotAdvanceCloses(t *testing.T) {
 	e := newASEnv(t)
 	row := e.closingRow(t, model.LoomCloseStepPausing)

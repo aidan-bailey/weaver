@@ -39,3 +39,19 @@ export function markDoneMove(moves: CardMove[]): CardMove | null {
 export function moveNeedsStartConfirm(node: Pick<GraphNode, 'blocked' | 'category'>, to: CardMove): boolean {
   return node.blocked && to.category === 'in_progress' && node.category !== 'in_progress'
 }
+
+/** What the card's Assign to me offers: nothing, a one-click assign, or a take-over that asks first. */
+export type AssignToMe = 'none' | 'assign' | 'takeOver'
+
+/** The project roles the API accepts as an assignee (it refuses viewers, customers and non-members). */
+const ASSIGNABLE_ROLES = new Set(['owner', 'admin', 'member'])
+
+/**
+ * What Assign to me offers on an item. `role` is the user's real project role from the members
+ * list: undefined while it loads, and for a global admin who isn't a member, whom the API refuses
+ * as an assignee.
+ */
+export function assignToMeAction(assigneeId: string | null, userId: string | undefined, role: string | undefined): AssignToMe {
+  if (!userId || !role || !ASSIGNABLE_ROLES.has(role) || assigneeId === userId) return 'none'
+  return assigneeId === null ? 'assign' : 'takeOver'
+}

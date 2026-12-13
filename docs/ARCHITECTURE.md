@@ -670,7 +670,7 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `agent_mockup_unavailable` and never ends the row, and the web draws the HTML only from a string, in a sandboxed
   frame under a content policy (`web/src/utils/agentMockup.ts`; `docs/claude/session-written-html.md`). The Agents
   workspace's third column is a side panel (`AgentSidePanel`, `web/src/components/agent/AgentSidePanel.tsx`) with
-  Changes and Mockup tabs, which widens over the turn list and sits behind header buttons below the `xl` breakpoint;
+  Changes, Mockup and Jobs tabs, which widens over the turn list and sits behind header buttons below the `xl` breakpoint;
   its rules live in `web/src/utils/agentPanel.ts`.
 - `…/agent-session/diff` (`AgentSessionHandler.Diff`) relays loom's `GET /sessions/{id}/diff` (`{base, files}`)
   unchanged. As with the mockup, a loom 404 becomes `agent_diff_unavailable` and never ends the row; a body
@@ -684,6 +684,11 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   (the connection dropped or timed out after the request left, any loom 5xx, above all the 503 loom answers once
   a land has run 30 s while it carries on, or a body that wasn't JSON) becomes `agent_land_unconfirmed`, and a
   repeat is safe because a landed branch answers `already`. Nothing is stored.
+- `…/agent-session/jobs/{job}/log` (`AgentSessionHandler.JobLog`) relays loom's
+  `GET /sessions/{id}/jobs/{job}/log` (`{text, start, end, cut, reset}`, from `after` or the tail) unchanged.
+  A loom 404 is `agent_job_log_unavailable` and never ends the row; a 409 (the job isn't the session's, or
+  left the queue) is `agent_job_log_gone`. A `job` that isn't a positive int64, or an `after` that isn't a
+  non-negative one, is a 400 and loom isn't called.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
   verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
   revokes the ended session's key. Every read of loom's session stores its usage block
@@ -692,7 +697,7 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `loom.close` (so a session closed through Weaver keeps the figure from the read that preceded
   its kill). A read with no block keeps the stored figures, and an ended row's figures never
   change (the write is `WHERE ended_at IS NULL`), so they are its final cost. Every relay but
-  the mockup, the diff and the land ends the row at once on a 404.
+  the mockup, the diff, the land and the job log ends the row at once on a 404.
 - `GET /{namespace}/projects/{projectKey}/agent-sessions` (`AgentSessionService.ListForProject`)
   returns each item's latest row, as `LatestForItem` picks it, for the List and Board status pill
   (`web/src/components/agent/AgentIndicator.tsx`). It reads only the rows `loom.sync` keeps
@@ -890,8 +895,10 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s for the session the dock's agent view or the workspace shows, and for the
   shown item's session on the assistant view while that item has an active agent (the pin reads it), 30 s
-  otherwise (the item header's badge, the dock's list, the Feed's list). The conversation components in
-  `web/src/components/agent/` are ported from loom's web app.
+  otherwise (the item header's badge, the dock's list, the Feed's list). The Jobs tab's log reads every
+  2 s while the shown job is live, reads again at once after a full 64 KiB page (jumping to the tail
+  after 8 full pages in a row), and once the job ends reads until a read brings nothing. The
+  conversation components in `web/src/components/agent/` are ported from loom's web app.
 
 #### Agent environment variables
 
@@ -1037,9 +1044,12 @@ a turn finds on the other value.
   `assistant_messages` and progress in `assistant_conversations`, and fans events to the
   browser's SSE stream through a hub. The worker's `assistant.sweep` (60 s) revokes the keys of
   processes the runner no longer has.
-- The API caps a user at 4 live chats (`assistantMaxChatsPerUser`); a Send that would start a
-  fifth process stops the user's least recently active idle chat first, and answers
-  `assistant_too_many_chats` when it can't stop enough idle chats. Closing a chat
+- The API caps a user's live chats at the `assistant_max_chats` system setting (1 to 16, default
+  4 when unset; the Features page's Assistant card sets it), which `makeRoom` reads on each Send
+  that needs a process. Such a Send at the cap stops the user's least recently active idle chats
+  first, and answers `assistant_too_many_chats` (naming the cap as `max`) when it can't stop enough
+  of them. A lowered cap stops no busy chat: chats over it go as they go idle and another needs a
+  process. Closing a chat
   (`POST /assistant/conversations/{conversationId}/close`) stops its process and revokes its key
   but keeps the transcript; sending to a closed chat reopens it, and General cannot be closed.
   The per-conversation routes are under `/assistant/conversations`; the General routes under
@@ -1049,7 +1059,7 @@ a turn finds on the other value.
   from the one-General-and-one-per-item unique index, which is therefore partial, so an
   `ON CONFLICT` on it must repeat `WHERE NOT temporary`. `POST /assistant/conversations/temp`
   creates one; it is never listed, sends no page context (so only global and personal
-  skills resolve), and counts toward `assistantMaxChatsPerUser`. Its messages, stream and
+  skills resolve), and counts toward `assistant_max_chats`. Its messages, stream and
   approvals use the per-conversation routes, and closing it stops the process, revokes the key and
   deletes the row and its transcript. The worker's `assistant.sweep` deletes a temp chat idle for
   over an hour with no live process, which a browser closed with the modal open leaves behind.
@@ -1109,9 +1119,12 @@ a turn finds on the other value.
   - `AssistantRunService` (`api/internal/service/assistant_run.go`) is the dispatcher, a goroutine the
     API starts at boot, in the API because the code that stores a chat's transcript runs there. A
     pass runs every 10 s and at once when an enqueue or a run's end wakes it. It first ends runs
-    past `ASSISTANT_RUN_TIMEOUT` (default 30m), then starts queued runs, oldest first, while fewer
-    than `ASSISTANT_RUN_CONCURRENCY` (default 2, across all users) are `running`; both are read by
-    `config.LoadAssistant`. A queued run has no age limit.
+    past `ASSISTANT_RUN_TIMEOUT` (default 30m, read by `config.LoadAssistant`), then starts queued
+    runs, oldest first, while fewer than the run limit (across all users) are `running`. The limit
+    is the `assistant_run_concurrency` system setting (1 to 16, on the Features page's Assistant
+    card), read on each pass; unset, it is `ASSISTANT_RUN_CONCURRENCY`, else 2. Saving the setting
+    wakes a pass. A lowered limit ends no run: no new one starts until the running ones are under
+    it. A queued run has no age limit.
   - The start checks decide each queued run. The mover gone, inactive or no longer an admin fails it
     (`transition_action_needs_admin`), as does the assistant switched off (`assistant_unavailable`) or
     a skill that no longer resolves (`assistant_skill_unknown`). An item that is deleted, or no

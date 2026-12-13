@@ -59,13 +59,17 @@ export function useGlobalAgentSessions(scope: GlobalScope, enabled: boolean) {
   })
 }
 
-/** Each loom account's plan usage for the scope, polled like the sessions. A 403 (a caller who cannot start agents) is not retried. */
+/**
+ * Each loom account's plan usage for the scope, polled like the sessions. A refused caller (a 403: one who
+ * cannot start agents) is not asked again, by retry, poll or window focus, until a reload.
+ */
 export function useAgentAccounts(scope: GlobalScope, enabled: boolean) {
   return useQuery({
     queryKey: ['global', 'agent-accounts', scope],
     queryFn: () => getAgentAccounts(scope),
     enabled,
-    refetchInterval: AGENT_POLL_IDLE_MS,
+    refetchInterval: (query) => (query.state.status === 'error' ? false : AGENT_POLL_IDLE_MS),
+    refetchOnWindowFocus: (query) => query.state.status !== 'error',
     retry: false,
   })
 }

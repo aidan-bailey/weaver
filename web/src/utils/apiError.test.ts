@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { AxiosError, type AxiosResponse } from 'axios'
-import { getErrorKey, isNotFound } from './apiError'
+import { getErrorKey, isForbidden, isNotFound } from './apiError'
 
 function apiError(data: unknown, status = 409): AxiosError {
   return new AxiosError('failed', 'ERR_BAD_REQUEST', undefined, undefined, { data, status } as AxiosResponse)
@@ -24,5 +24,17 @@ describe('isNotFound', () => {
     expect(isNotFound(apiError({ error: { code: 'CONFLICT' } }))).toBe(false)
     expect(isNotFound(new Error('plain'))).toBe(false)
     expect(isNotFound(null)).toBe(false)
+  })
+})
+
+describe('isForbidden', () => {
+  it('is true for an API 403', () => {
+    expect(isForbidden(apiError({ error: { code: 'FORBIDDEN' } }, 403))).toBe(true)
+  })
+  it('is false for other statuses and non-API errors', () => {
+    expect(isForbidden(apiError({ error: { code: 'UNAVAILABLE' } }, 503))).toBe(false)
+    expect(isForbidden(apiError({ error: { code: 'NOT_FOUND' } }, 404))).toBe(false)
+    expect(isForbidden(new Error('plain'))).toBe(false)
+    expect(isForbidden(null)).toBe(false)
   })
 })

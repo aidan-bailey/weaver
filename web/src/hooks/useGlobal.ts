@@ -12,6 +12,7 @@ import {
 } from '@/api/global'
 import { useLoomSettings } from '@/hooks/useAgentSession'
 import { AGENT_POLL_IDLE_MS, sessionsByItem } from '@/utils/agentSession'
+import { isForbidden } from '@/utils/apiError'
 
 // Every query key starts with 'global', so one invalidation reaches all four views.
 // Each hook pages by cursor: read `data.pages`, and call `fetchNextPage` while `hasNextPage`.
@@ -61,15 +62,16 @@ export function useGlobalAgentSessions(scope: GlobalScope, enabled: boolean) {
 
 /**
  * Each loom account's plan usage for the scope, polled like the sessions. A refused caller (a 403: one who
- * cannot start agents) is not asked again, by retry, poll or window focus, until a reload.
+ * cannot start agents) is not asked again, by retry, poll or window focus, until a reload. Any other error
+ * hides the bar (it keeps the last data, so the reader checks `isError`) until the next poll succeeds.
  */
 export function useAgentAccounts(scope: GlobalScope, enabled: boolean) {
   return useQuery({
     queryKey: ['global', 'agent-accounts', scope],
     queryFn: () => getAgentAccounts(scope),
     enabled,
-    refetchInterval: (query) => (query.state.status === 'error' ? false : AGENT_POLL_IDLE_MS),
-    refetchOnWindowFocus: (query) => query.state.status !== 'error',
+    refetchInterval: (query) => (isForbidden(query.state.error) ? false : AGENT_POLL_IDLE_MS),
+    refetchOnWindowFocus: (query) => !isForbidden(query.state.error),
     retry: false,
   })
 }

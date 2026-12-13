@@ -162,8 +162,9 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
 
 An optional service runs [Serena](https://github.com/oraios/serena) language servers over checkouts
 of the mirrored repositories, so their memory is spent once per repository however many sessions
-ask (design: `docs/superpowers/specs/2026-12-11-code-intelligence-serena-design.md`). Nothing in
-the API queries it yet.
+ask (design: `docs/superpowers/specs/2026-12-11-code-intelligence-serena-design.md`). The API
+queries it for symbols (the routes below; design:
+`docs/superpowers/specs/2026-12-13-code-intelligence-api-design.md`).
 
 - **The switch.** `source_repositories.code_intelligence` (default false) is set by
   `PATCH /api/v1/namespaces/{slug}/repositories/{repoId}` with a boolean `code_intelligence`, and
@@ -176,6 +177,24 @@ the API queries it yet.
 - **Availability.** `config.LoadSerena` reads `SERENA_URL` and `SERENA_TOKEN`, both or neither.
   `GET /api/v1/settings/public` always carries `code_intelligence_available`, false when they are
   unset.
+- **The symbol routes.** `GET /api/v1/repositories/{repoId}/symbols?path=` (a file's overview),
+  `/symbols/find?name=&path=&body=&substring=` and `/symbols/references?name=&path=` are served by
+  `RepoCodeHandler` and answer from the repository's Serena instance at the mirror's head.
+  `RepoCodeService` checks, in order, visibility (a bare 404), that Serena is configured
+  (`code_intelligence_unavailable`), the repository's switch (`code_intelligence_off`), the mirror,
+  the path against the mirror's head (`path_not_found`, `path_not_a_file`), then makes the call.
+  `api/internal/serenaclient` makes it: one MCP session per call through the supervisor, within a
+  10 s deadline that covers the wait for the repository's single call slot, the session and the
+  tool call. A call still running at the deadline answers `code_intelligence_warming` and keeps
+  the slot until Serena answers, for at most 245 s (the hold), so a cold instance is not hit
+  twice. The answers are capped: the overview at 1,000 entries, find at 100 symbols and 256 KiB
+  of bodies, references at 200, and a response is read up to 4 MiB; `truncated` says that
+  something was left out. The error keys are `code_intelligence_unavailable`, `_busy` (503,
+  `Retry-After: 10`), `_warming` (503, 30), `_off`, `_not_ready` (409, 30, `params.state`),
+  `_unsupported`, and `path_not_a_file`, `symbol_not_found`, `symbol_ambiguous`
+  (`params.candidates`), `symbol_file_unsupported`, `symbol_answer_too_large`,
+  `symbol_query_failed` and `invalid_symbol_name`, each in all nine locale files. A Serena version
+  bump re-records the parser's fixtures (`docs/claude/checking-the-serena-service.md`).
 - **The list.** At the start of every run (before the prune), `MirrorTask.writeList` writes
   `<MIRROR_DIR>/code-intelligence.json` with the wanted repositories whose switch is on
   (`ListCodeIntelligence`): `{"version": 1, "repositories": [{"id", "name"}]}`, sorted by id, `name`
@@ -1013,9 +1032,12 @@ a turn finds on the other value.
   `assistant_messages` and progress in `assistant_conversations`, and fans events to the
   browser's SSE stream through a hub. The worker's `assistant.sweep` (60 s) revokes the keys of
   processes the runner no longer has.
-- The API caps a user at 4 live chats (`assistantMaxChatsPerUser`); a Send that would start a
-  fifth process stops the user's least recently active idle chat first, and answers
-  `assistant_too_many_chats` when it can't stop enough idle chats. Closing a chat
+- The API caps a user's live chats at the `assistant_max_chats` system setting (1 to 16, default
+  4 when unset; the Features page's Assistant card sets it), which `makeRoom` reads on each Send
+  that needs a process. Such a Send at the cap stops the user's least recently active idle chats
+  first, and answers `assistant_too_many_chats` (naming the cap as `max`) when it can't stop enough
+  of them. A lowered cap stops no busy chat: chats over it go as they go idle and another needs a
+  process. Closing a chat
   (`POST /assistant/conversations/{conversationId}/close`) stops its process and revokes its key
   but keeps the transcript; sending to a closed chat reopens it, and General cannot be closed.
   The per-conversation routes are under `/assistant/conversations`; the General routes under
@@ -1025,7 +1047,7 @@ a turn finds on the other value.
   from the one-General-and-one-per-item unique index, which is therefore partial, so an
   `ON CONFLICT` on it must repeat `WHERE NOT temporary`. `POST /assistant/conversations/temp`
   creates one; it is never listed, sends no page context (so only global and personal
-  skills resolve), and counts toward `assistantMaxChatsPerUser`. Its messages, stream and
+  skills resolve), and counts toward `assistant_max_chats`. Its messages, stream and
   approvals use the per-conversation routes, and closing it stops the process, revokes the key and
   deletes the row and its transcript. The worker's `assistant.sweep` deletes a temp chat idle for
   over an hour with no live process, which a browser closed with the modal open leaves behind.
@@ -1085,9 +1107,12 @@ a turn finds on the other value.
   - `AssistantRunService` (`api/internal/service/assistant_run.go`) is the dispatcher, a goroutine the
     API starts at boot, in the API because the code that stores a chat's transcript runs there. A
     pass runs every 10 s and at once when an enqueue or a run's end wakes it. It first ends runs
-    past `ASSISTANT_RUN_TIMEOUT` (default 30m), then starts queued runs, oldest first, while fewer
-    than `ASSISTANT_RUN_CONCURRENCY` (default 2, across all users) are `running`; both are read by
-    `config.LoadAssistant`. A queued run has no age limit.
+    past `ASSISTANT_RUN_TIMEOUT` (default 30m, read by `config.LoadAssistant`), then starts queued
+    runs, oldest first, while fewer than the run limit (across all users) are `running`. The limit
+    is the `assistant_run_concurrency` system setting (1 to 16, on the Features page's Assistant
+    card), read on each pass; unset, it is `ASSISTANT_RUN_CONCURRENCY`, else 2. Saving the setting
+    wakes a pass. A lowered limit ends no run: no new one starts until the running ones are under
+    it. A queued run has no age limit.
   - The start checks decide each queued run. The mover gone, inactive or no longer an admin fails it
     (`transition_action_needs_admin`), as does the assistant switched off (`assistant_unavailable`) or
     a skill that no longer resolves (`assistant_skill_unknown`). An item that is deleted, or no

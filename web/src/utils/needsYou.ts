@@ -1,4 +1,5 @@
 import type { AgentSessionView, NeedsYouSession } from '@/api/agentSessions'
+import type { AssistantTab } from '@/api/assistantTypes'
 import type { Session } from '@/api/loomTypes'
 import { toUrlSegment } from '@/utils/namespaceUrl'
 
@@ -54,4 +55,38 @@ export function itemAgentTabPath(namespaceSlug: string, projectKey: string, item
 /** needsYouBadge is the sidebar count: the number of rows, undefined when there are none. */
 export function needsYouBadge(rows: unknown[] | undefined): number | undefined {
   return rows && rows.length > 0 ? rows.length : undefined
+}
+
+/** chatWaitsOnYou: an item chat's approval is pending, or its last turn asked something of the user. */
+export function chatWaitsOnYou(tab: AssistantTab): boolean {
+  return tab.kind === 'item' && (tab.awaiting_approval || (!tab.turn_in_flight && tab.attention?.verdict === 'needs_you'))
+}
+
+/** A waiting chat whose judge said `needs_you`; its time orders the Feed. */
+function verdictWait(tab: AssistantTab): boolean {
+  return !tab.turn_in_flight && tab.attention?.verdict === 'needs_you'
+}
+
+/**
+ * waitingChats keeps the item chats that wait on the user: those with a verdict first, the longest
+ * waiting (oldest `attention.at`) first, then those that only await an approval, in list order.
+ */
+export function waitingChats(tabs: AssistantTab[] | undefined): AssistantTab[] {
+  const waiting = (tabs ?? []).filter(chatWaitsOnYou)
+  const byVerdict = waiting
+    .filter((t) => t.kind === 'item' && verdictWait(t))
+    .sort((a, b) => Date.parse(a.attention!.at) - Date.parse(b.attention!.at))
+  const approvalOnly = waiting.filter((t) => !verdictWait(t))
+  return [...byVerdict, ...approvalOnly]
+}
+
+/** sumBadge adds badge counts: undefined when none of them is above zero. */
+export function sumBadge(...counts: (number | undefined)[]): number | undefined {
+  const sum = counts.reduce<number>((n, c) => n + (c ?? 0), 0)
+  return sum > 0 ? sum : undefined
+}
+
+/** itemChatPath is the work item page with `?tab=assistant`, which opens the dock on the item's chat. */
+export function itemChatPath(namespaceSlug: string, projectKey: string, itemNumber: number): string {
+  return `/${toUrlSegment(namespaceSlug)}/projects/${projectKey}/items/${itemNumber}?tab=assistant`
 }

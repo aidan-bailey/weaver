@@ -35,6 +35,17 @@ type AssistantConversation struct {
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 	Temporary       bool
+	Attention       *AssistantAttention // nil: no stored verdict
+	AttentionTurn   int64               // bumped by every ClearAttention; 0 before the first
+}
+
+// AssistantAttention is the stored verdict of the background judgement of an
+// item chat's last turn: needs_you, done or stopped, with a one-line gist and
+// when the judged turn ended (UTC).
+type AssistantAttention struct {
+	Verdict string
+	Gist    string
+	At      time.Time
 }
 
 // AssistantRunRef ties a run's user message to the run and the move that

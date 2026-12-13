@@ -1006,7 +1006,7 @@ a turn finds on the other value.
   the kept draft; its text field sits behind `MessageField`, the one place a richer editor would
   replace the textarea. Designs: `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md`
   and `docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md`.
-- An agent is a row of `assistant_agents` (migration `000096_create_assistant_agents`): a key, a
+- An agent is a row of `assistant_agents` (migration `000097_create_assistant_agents`): a key, a
   name, a one-line description, an icon, instructions, a tool set, an unattended rule and optional
   model and effort. The built-in Assistant (`assistant.BuiltinAgents`) is a row too, but its key,
   tool set and unattended rule come from code, and its instructions are code's default until an
@@ -1079,7 +1079,7 @@ a turn finds on the other value.
 - A temp chat (the panel's **Temp chat** modal) is an `assistant_conversations` row with
   `temporary` set and no item: migration `000083_assistant_temp_conversations` exempts such rows
   from the one-General-and-one-per-item unique index, which is therefore partial. Migration
-  `000096_create_assistant_agents` replaced it with `uq_assistant_conversations_user_item_agent`,
+  `000097_create_assistant_agents` replaced it with `uq_assistant_conversations_user_item_agent`,
   over `(user_id, work_item_id, agent_id)`, so an `ON CONFLICT` on it must repeat
   `WHERE NOT temporary`. `POST /assistant/conversations/temp`
   creates one; it is never listed, sends no page context (so only global and personal
@@ -1250,6 +1250,35 @@ the provider's message, never the key. The client ignores the `ANTHROPIC_*` envi
 `option.WithHeader`, because the SDK's `option.WithAPIKey` sends `Authorization: Bearer`. The assistant
 container (`ASSISTANT_ANTHROPIC_API_KEY`) and the Graphiti service still take their keys from the environment.
 The card is on System Settings, Integrations (`web/src/components/modelProvider/ModelProviderCard.tsx`).
+
+### Agent chats waiting on you
+
+An item chat of the assistant waits on its user when an approval is pending (`awaiting_approval`, which counts
+with no model call and whatever the switch says) or when its last turn's verdict is `needs_you`. The verdict
+comes from a cheap model call through the model provider, behind the `feature_assistant_waiting` system setting
+(a JSON bool, unset is off, listed in `GET /settings/public`). `SystemSettingService.Set` refuses turning it on
+while `modelprovider.LoadConfig` fails, with `feature_assistant_waiting_needs_provider`; a key lost later leaves
+the switch on and each call is skipped.
+
+- **When a turn is judged.** `AssistantService.handle` judges an item chat's turn (never General or a temp chat)
+  when its `turn_done` arrives after at least one `text_done` and no `error` event, the service has a judge
+  (`AssistantDeps.Judge`, `*AttentionJudge` in `api/internal/service/assistant_attention.go`) and the switch is
+  on. A turn the process lost (`processGone`) is never judged. The judgement runs on its own goroutine after the
+  state's lock is released: at most 3 calls at once, 30 s each with the wait for a slot, effort `low`.
+- **What is sent.** The item's display ID and title, who started the turn (`person`, `move` for a run a status
+  move started, `""` for a turn resumed after an API restart) and the turn's last reply (its last 8 KiB). The
+  prompt is the text the person typed (its first 2 KiB), never the expanded request (no skill body, page context
+  or tag blocks); a run's is `attention.MovePrompt` of the move's names and the skill's name. The request, the
+  system prompt and the answer check are `api/internal/attention`.
+- **Storing it.** `assistant_conversations` holds `attention_verdict` (`needs_you`, `done` or `stopped`),
+  `attention_gist` (one line, at most 100 characters), `attention_at` (when the judged turn ended, UTC) and
+  `attention_turn`, a counter. `ClearAttention` drops the verdict and bumps the counter: `send` calls it after
+  claiming a turn and before `SendTurn` and keeps the new value on the chat's state, and New chat and close call
+  it too. `SetAttention` writes only while the row is still at the turn it judged and open, so the answer of a
+  judgement still running when the user sends again matches no row and is dropped.
+- **The list.** `GET /assistant/conversations` gives an item chat's verdict as `attention`
+  (`{"verdict", "gist", "at"}`), or `null` with none, on General and temp chats, and while the switch is off.
+  Turning the switch off clears nothing; a verdict outlives only a chat in which nothing has happened since.
 
 ### Blocking dependencies
 
@@ -1689,6 +1718,7 @@ web, Playwright, a GitHub API stub, `test/e2e/stubs/github/server.mjs` (apps, re
 `setup` (`test/e2e/tests/auth.setup.ts`) → `admin` (`test/e2e/tests/admin/`) →
 `admin-assistant` (`test/e2e/tests/admin/assistant-agentic-workflow.spec.ts`, kept out of `admin` because it and `test/e2e/tests/admin/assistant.spec.ts` both switch the global `assistant_enabled` setting) →
 `admin-assistant-runs` (`test/e2e/tests/admin/assistant-runs.spec.ts`, which switches it too) →
+`admin-assistant-waiting` (`test/e2e/tests/admin/assistant-waiting.spec.ts`, which switches it too and points the model provider at a model stub, `test/e2e/stubs/model/server.mjs`, whose `/__stub/calls` shows what the judge asked) →
 `chromium-setup` (`test/e2e/tests/chromium.setup.ts`) → `chromium` and `namespace` →
 `namespace-toggle` → `cleanup` (`test/e2e/tests/cleanup.teardown.ts`), as
 `test/e2e/playwright.config.ts` declares. Fixtures (`test/e2e/lib/fixtures.ts`) give each test

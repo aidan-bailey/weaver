@@ -15,7 +15,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 )
 
-// TestDB_AssistantAgentsMigration pins 000096: the built-in Assistant's row
+// TestDB_AssistantAgentsMigration pins 000097: the built-in Assistant's row
 // matches code, every existing chat becomes the Assistant's, a user holds one
 // chat per item and agent, and the down migration keeps only the Assistant's
 // chats so the old one-per-item index can come back.
@@ -23,8 +23,8 @@ func TestDB_AssistantAgentsMigration(t *testing.T) {
 	ctx := context.Background()
 	db := dbtest.Open(t)
 
-	if err := database.MigrateTo(ctx, db, 95); err != nil {
-		t.Fatalf("migrating to 95: %v", err)
+	if err := database.MigrateTo(ctx, db, 96); err != nil {
+		t.Fatalf("migrating to 96: %v", err)
 	}
 
 	scan := func(query string, args ...any) string {
@@ -52,8 +52,8 @@ func TestDB_AssistantAgentsMigration(t *testing.T) {
 	itemChat := scan(`INSERT INTO assistant_conversations (id, user_id, work_item_id) VALUES (gen_random_uuid(), $1, $2) RETURNING id`, user, item)
 	temp := scan(`INSERT INTO assistant_conversations (id, user_id, work_item_id, temporary) VALUES (gen_random_uuid(), $1, NULL, true) RETURNING id`, user)
 
-	if err := database.MigrateTo(ctx, db, 96); err != nil {
-		t.Fatalf("migrating to 96: %v", err)
+	if err := database.MigrateTo(ctx, db, 97); err != nil {
+		t.Fatalf("migrating to 97: %v", err)
 	}
 
 	b, ok := assistant.BuiltinAgentByKey(assistant.AgentKeyAssistant)
@@ -87,8 +87,8 @@ func TestDB_AssistantAgentsMigration(t *testing.T) {
 	customChat := scan(`INSERT INTO assistant_conversations (id, user_id, work_item_id, agent_id) VALUES (gen_random_uuid(), $1, $2, $3) RETURNING id`,
 		user, item, custom)
 
-	if err := database.MigrateTo(ctx, db, 95); err != nil {
-		t.Fatalf("migrating back to 95: %v", err)
+	if err := database.MigrateTo(ctx, db, 96); err != nil {
+		t.Fatalf("migrating back to 96: %v", err)
 	}
 	if n := scan(`SELECT count(*) FROM assistant_conversations WHERE id = $1`, customChat); n != "0" {
 		t.Errorf("the custom agent's chat survived the down migration")
@@ -99,7 +99,7 @@ func TestDB_AssistantAgentsMigration(t *testing.T) {
 	wantUniqueViolation("a second item chat for the same user and item after the down migration",
 		`INSERT INTO assistant_conversations (id, user_id, work_item_id) VALUES (gen_random_uuid(), $1, $2)`, user, item)
 
-	if err := database.MigrateTo(ctx, db, 96); err != nil {
-		t.Fatalf("migrating to 96 again: %v", err)
+	if err := database.MigrateTo(ctx, db, 97); err != nil {
+		t.Fatalf("migrating to 97 again: %v", err)
 	}
 }

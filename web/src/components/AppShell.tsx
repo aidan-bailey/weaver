@@ -27,6 +27,7 @@ import { AppSidebar } from '@/components/AppSidebar'
 import { DockProvider } from '@/contexts/DockContext'
 import { useDockActions, useDockFrame, useDockHalves } from '@/hooks/useDock'
 import { useNeedsYouCount } from '@/hooks/useAgentSession'
+import { useWaitingChatCount } from '@/hooks/useAssistant'
 import { Dock } from '@/components/dock/Dock'
 
 export function AppShell() {
@@ -164,6 +165,7 @@ function AppShellContent() {
   const assistantPressed = dockFrame.open && dockFrame.view === 'assistant'
   const agentPressed = dockFrame.open && dockFrame.view === 'agent'
   const needsYouCount = useNeedsYouCount()
+  const waitingChatCount = useWaitingChatCount(dockHalves.assistant)
   useKeyboardShortcut({ key: '.', ctrlKey: true, allowInInput: true }, dockActions.toggleAssistant, dockHalves.assistant)
   useKeyboardShortcut({ key: ';', ctrlKey: true, allowInInput: true }, dockActions.toggleAgents, dockHalves.agents)
   useKeyboardShortcut({ key: '/', ctrlKey: true, allowInInput: true }, dockActions.toggleList, dockHalves.assistant || dockHalves.agents)
@@ -262,12 +264,20 @@ function AppShellContent() {
               {dockHalves.assistant && (
                 <button
                   onClick={dockActions.toggleAssistant}
-                  className={`p-2 rounded-md ${assistantPressed ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-300' : 'text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800'}`}
+                  className={`relative p-2 rounded-md ${assistantPressed ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-300' : 'text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800'}`}
                   aria-label={t('assistant.open')}
                   aria-pressed={assistantPressed}
                   data-testid="assistant-toggle"
                 >
                   <Sparkles className="h-5 w-5" />
+                  {waitingChatCount !== undefined && waitingChatCount > 0 && (
+                    <span
+                      data-testid="assistant-waiting-count"
+                      className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-bold text-white"
+                    >
+                      {waitingChatCount > 99 ? '99+' : waitingChatCount}
+                    </span>
+                  )}
                 </button>
               )}
               <button

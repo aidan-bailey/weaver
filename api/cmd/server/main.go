@@ -27,6 +27,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/metrics"
 	"github.com/aidan-bailey/weaver/internal/middleware"
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/modelprovider"
 	"github.com/aidan-bailey/weaver/internal/repository"
 	"github.com/aidan-bailey/weaver/internal/serenaclient"
 	"github.com/aidan-bailey/weaver/internal/service"
@@ -269,6 +270,11 @@ func main() {
 		log.Fatal().Err(err).Msg("failed to create encryptor")
 	}
 
+	systemSettingService.SetModelProviderCheck(func(ctx context.Context) error {
+		_, err := modelprovider.LoadConfig(ctx, systemSettingRepo, encryptor)
+		return err
+	})
+
 	sourceRepoService := service.NewSourceRepoService(service.SourceRepoDeps{
 		Repos:       sourceRepoRepo,
 		Assignments: projectSourceRepoRepo,
@@ -495,6 +501,7 @@ func main() {
 		WorkItems:     workItemRepo,
 		Users:         userRepo,
 		Agents:        assistantAgents,
+		Judge:         service.NewAttentionJudge(systemSettingRepo, encryptor),
 		BaseURL:       cfg.BaseURL,
 	}
 	if assistantCfg != nil {

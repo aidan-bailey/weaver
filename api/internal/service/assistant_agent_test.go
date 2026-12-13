@@ -26,7 +26,7 @@ func newAagRepo(rows ...model.AssistantAgent) *aagRepo {
 	return &aagRepo{rows: rows}
 }
 
-// aagBuiltinAssistant is the built-in Assistant's row as migration 000096
+// aagBuiltinAssistant is the built-in Assistant's row as migration 000097
 // inserts it, with the given id.
 func aagBuiltinAssistant(id uuid.UUID) model.AssistantAgent {
 	return model.AssistantAgent{ID: id, Key: assistant.AgentKeyAssistant, Name: "Assistant", Description: "The general assistant",

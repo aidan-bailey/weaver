@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -343,6 +344,25 @@ func (r *ahtRepo) AppendMessage(_ context.Context, m *model.AssistantMessage) er
 
 func (r *ahtRepo) SetApprovalOutcome(context.Context, uuid.UUID, string, string) error { return nil }
 
+func (r *ahtRepo) ClearAttention(_ context.Context, id uuid.UUID) (int64, error) {
+	var turn int64
+	err := r.set(id, func(c *model.AssistantConversation) {
+		c.AttentionTurn++
+		c.Attention, turn = nil, c.AttentionTurn
+	})
+	return turn, err
+}
+
+func (r *ahtRepo) SetAttention(_ context.Context, id uuid.UUID, turn int64, a model.AssistantAttention) (bool, error) {
+	landed := false
+	err := r.set(id, func(c *model.AssistantConversation) {
+		if c.AttentionTurn == turn && c.ClosedAt == nil {
+			c.Attention, landed = &a, true
+		}
+	})
+	return landed, err
+}
+
 func (r *ahtRepo) ListMessages(_ context.Context, conv uuid.UUID, before *uuid.UUID, limit int) ([]model.AssistantMessage, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -469,14 +489,22 @@ func (k *ahtKeys) mintCount() int {
 	return k.minted
 }
 
-type ahtSettings struct{ on bool }
+// ahtSettings answers assistant_enabled from on and
+// feature_assistant_waiting from waiting.
+type ahtSettings struct{ on, waiting bool }
 
 func (s ahtSettings) Get(_ context.Context, key string) (*model.SystemSetting, error) {
-	if key != model.SettingAssistantEnabled {
+	var v bool
+	switch key {
+	case model.SettingAssistantEnabled:
+		v = s.on
+	case model.SettingFeatureAssistantWaiting:
+		v = s.waiting
+	default:
 		return nil, model.ErrNotFound
 	}
-	v, _ := json.Marshal(s.on)
-	return &model.SystemSetting{Key: key, Value: v}, nil
+	b, _ := json.Marshal(v)
+	return &model.SystemSetting{Key: key, Value: b}, nil
 }
 
 type ahtNamespaces struct{}
@@ -538,6 +566,11 @@ func newAhtEnvWithTags(t *testing.T, tags service.AssistantTags) *ahtEnv {
 
 func newAhtEnvFull(t *testing.T, enabled bool, heartbeat time.Duration, skills service.AssistantSkills, tags service.AssistantTags) *ahtEnv {
 	t.Helper()
+	return newAhtEnvSettings(t, ahtSettings{on: enabled}, heartbeat, skills, tags)
+}
+
+func newAhtEnvSettings(t *testing.T, settings ahtSettings, heartbeat time.Duration, skills service.AssistantSkills, tags service.AssistantTags) *ahtEnv {
+	t.Helper()
 	runner := &ahtRunner{stream: make(chan assistant.Event, 16), streams: map[uuid.UUID]chan assistant.Event{},
 		status: assistant.Status{SignedIn: true, Version: "2.1.334", ToolSets: []string{"assistant", "reader"}}}
 	agents := newAhtAgentRepo()
@@ -545,7 +578,7 @@ func newAhtEnvFull(t *testing.T, enabled bool, heartbeat time.Duration, skills s
 	keys := &ahtKeys{}
 	svc := service.NewAssistantService(service.AssistantDeps{
 		Repo: repo, Runner: runner,
-		Settings: ahtSettings{on: enabled}, Namespaces: ahtNamespaces{}, Projects: ahtProjects{}, WorkItems: ahtWorkItems{}, Skills: skills, Tags: tags, KeyMinter: keys, KeyRevoker: keys, BaseURL: "https://weaver.example",
+		Settings: settings, Namespaces: ahtNamespaces{}, Projects: ahtProjects{}, WorkItems: ahtWorkItems{}, Skills: skills, Tags: tags, KeyMinter: keys, KeyRevoker: keys, BaseURL: "https://weaver.example",
 		Agents: service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: agents}),
 	})
 	t.Cleanup(svc.Close)
@@ -921,6 +954,61 @@ func TestAssistantHandler_ListConversations(t *testing.T) {
 	tabs := e.tabs(t, e.admin)
 	if len(tabs) != 1 || tabs[0].Kind != "general" || tabs[0].ID != e.admin.UserID {
 		t.Fatalf("%+v", tabs)
+	}
+}
+
+func TestAssistantHandler_ListConversations_Attention(t *testing.T) {
+	e := newAhtEnvSettings(t, ahtSettings{on: true, waiting: true}, time.Second, nil, nil)
+	item := e.openItem(t, e.admin, 3)
+	at := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	_ = e.repo.set(item.ID, func(c *model.AssistantConversation) {
+		c.Attention = &model.AssistantAttention{Verdict: "needs_you", Gist: "choose A or B", At: at}
+	})
+
+	w := e.serve("GET", ahtBase+"/conversations", "", e.admin)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list %d %s", w.Code, w.Body)
+	}
+	var resp struct {
+		Data []map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || len(resp.Data) != 2 {
+		t.Fatalf("list %s (%v)", w.Body, err)
+	}
+	if got := string(resp.Data[0]["attention"]); got != "null" {
+		t.Errorf("general's attention %s", got)
+	}
+	var a map[string]string
+	if err := json.Unmarshal(resp.Data[1]["attention"], &a); err != nil {
+		t.Fatalf("item's attention %s: %v", resp.Data[1]["attention"], err)
+	}
+	want := map[string]string{"verdict": "needs_you", "gist": "choose A or B", "at": "2026-12-13T10:00:00Z"}
+	if !reflect.DeepEqual(a, want) {
+		t.Fatalf("item's attention %v, want %v", a, want)
+	}
+}
+
+func TestAssistantHandler_ListConversations_AttentionNullWhileSwitchedOff(t *testing.T) {
+	e := newAhtEnvSettings(t, ahtSettings{on: true, waiting: false}, time.Second, nil, nil)
+	item := e.openItem(t, e.admin, 3)
+	_ = e.repo.set(item.ID, func(c *model.AssistantConversation) {
+		c.Attention = &model.AssistantAttention{Verdict: "needs_you", Gist: "choose A or B", At: time.Now().UTC()}
+	})
+
+	w := e.serve("GET", ahtBase+"/conversations", "", e.admin)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list %d %s", w.Code, w.Body)
+	}
+	var resp struct {
+		Data []map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || len(resp.Data) != 2 {
+		t.Fatalf("list %s (%v)", w.Body, err)
+	}
+	for i, tab := range resp.Data {
+		if got := string(tab["attention"]); got != "null" {
+			t.Errorf("tab %d's attention %s with the switch off", i, got)
+		}
 	}
 }
 

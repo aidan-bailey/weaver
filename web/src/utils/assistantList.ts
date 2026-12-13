@@ -2,7 +2,7 @@ import type { MyAgentSession } from '@/api/agentSessions'
 import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
 import { agentBadge, type AgentBadge } from '@/utils/agentSession'
 import { itemKey, shownRef, type TabState } from '@/utils/assistantTabs'
-import { isWaitingOnUser } from '@/utils/needsYou'
+import { chatWaitsOnYou, isWaitingOnUser } from '@/utils/needsYou'
 
 // The dock's list of chats and agents, pure so Vitest can run it
 // without a DOM (design: docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md,
@@ -75,9 +75,10 @@ export interface ListOptions {
 /**
  * listModel merges the open chats (GET /assistant/conversations) and the user's active agents
  * (GET /user/agent-sessions) into one row per item, keyed by namespace slug, project key and number.
- * Rows whose agent waits on the user (isWaitingOnUser) come first, then the other agents, then chats
- * with no agent. Each group keeps its list's order: the agents list's inside the agent groups, the
- * chat list's inside Chats. An ended agent counts as none. `opts.live` overrides the busy flags of
+ * Rows whose agent waits on the user (isWaitingOnUser) or whose chat waits (chatWaitsOnYou) come
+ * first, the agents' rows then the chats', then the other agents, then the other chats with no agent.
+ * Each group keeps its list's order: the agents list's, then the chat list's inside Waiting; the agents
+ * list's inside Agents; the chat list's inside Chats. An ended agent counts as none. `opts.live` overrides the busy flags of
  * the chat whose transcript is open.
  */
 export function listModel(
@@ -119,14 +120,15 @@ export function listModel(
       badge: agentBadge(a),
       active: key === shown,
     }
-    ;(isWaitingOnUser(a) ? waiting : others).push(row)
+    ;(isWaitingOnUser(a) || (tab !== undefined && chatWaitsOnYou(tab)) ? waiting : others).push(row)
   }
 
   const chatRows: ListRow[] = []
+  const waitingChatRows: ListRow[] = []
   for (const [key, tab] of chats) {
     if (withAgent.has(key) || !tab.item) continue
     const { display_id, title, namespace, project_key, number } = tab.item
-    chatRows.push({
+    ;(chatWaitsOnYou(tab) ? waitingChatRows : chatRows).push({
       key,
       item: { namespace, project_key, number },
       displayId: display_id,
@@ -139,10 +141,11 @@ export function listModel(
     })
   }
 
+  const waitingRows = [...waiting, ...waitingChatRows]
   const generalTab = tabs.find((t) => t.kind === 'general')
   const groups = (
     [
-      { group: 'waiting', rows: waiting },
+      { group: 'waiting', rows: waitingRows },
       { group: 'agents', rows: others },
       { group: 'chats', rows: chatRows },
     ] as const

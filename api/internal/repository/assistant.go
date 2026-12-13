@@ -28,11 +28,11 @@ func NewAssistantRepository(db *sql.DB) *AssistantRepository {
 	return &AssistantRepository{db: db}
 }
 
-const assistantConversationColumns = `id, user_id, work_item_id, agent_id, claude_session_id, api_key_id, runner_epoch, last_seq, closed_at, last_active_at, created_at, updated_at, temporary`
+const assistantConversationColumns = `id, user_id, work_item_id, agent_id, claude_session_id, api_key_id, runner_epoch, last_seq, closed_at, last_active_at, created_at, updated_at, temporary, attention_verdict, attention_gist, attention_at, attention_turn`
 
 // qualifiedAssistantConversationColumns is assistantConversationColumns for
 // queries that join the conversation to other tables as c.
-const qualifiedAssistantConversationColumns = `c.id, c.user_id, c.work_item_id, c.agent_id, c.claude_session_id, c.api_key_id, c.runner_epoch, c.last_seq, c.closed_at, c.last_active_at, c.created_at, c.updated_at, c.temporary`
+const qualifiedAssistantConversationColumns = `c.id, c.user_id, c.work_item_id, c.agent_id, c.claude_session_id, c.api_key_id, c.runner_epoch, c.last_seq, c.closed_at, c.last_active_at, c.created_at, c.updated_at, c.temporary, c.attention_verdict, c.attention_gist, c.attention_at, c.attention_turn`
 
 // listOpenItemConversationsQuery lists a user's open item conversations (never
 // General, never closed) on undeleted items with undeleted agents, oldest
@@ -130,10 +130,16 @@ const listMessagesQuery = `SELECT id, conversation_id, user_id, role, content, c
 func scanAssistantConversation(s interface{ Scan(dest ...any) error }, c *model.AssistantConversation) error {
 	var session, epoch sql.NullString
 	var keyID, itemID uuid.NullUUID
-	var closedAt sql.NullTime
+	var closedAt, attentionAt sql.NullTime
+	var verdict, gist sql.NullString
 	if err := s.Scan(&c.ID, &c.UserID, &itemID, &c.AgentID, &session, &keyID, &epoch, &c.LastSeq, &closedAt,
-		&c.LastActiveAt, &c.CreatedAt, &c.UpdatedAt, &c.Temporary); err != nil {
+		&c.LastActiveAt, &c.CreatedAt, &c.UpdatedAt, &c.Temporary,
+		&verdict, &gist, &attentionAt, &c.AttentionTurn); err != nil {
 		return err
+	}
+	c.Attention = nil
+	if verdict.Valid {
+		c.Attention = &model.AssistantAttention{Verdict: verdict.String, Gist: gist.String, At: attentionAt.Time.UTC()}
 	}
 	c.ClaudeSessionID = sourceRepoNullString(session)
 	c.RunnerEpoch = sourceRepoNullString(epoch)
@@ -305,6 +311,49 @@ func (r *AssistantRepository) SetClosed(ctx context.Context, id uuid.UUID, close
 	return r.update(ctx, "setting assistant conversation closed",
 		`UPDATE assistant_conversations
 		 SET closed_at = CASE WHEN $2 THEN now() ELSE NULL END, updated_at = now() WHERE id = $1`, id, closed)
+}
+
+// clearAttentionQuery drops the stored verdict and starts the next turn: the
+// bumped counter makes a judgement still in flight for the old turn stale.
+const clearAttentionQuery = `UPDATE assistant_conversations
+	SET attention_verdict = NULL, attention_gist = NULL, attention_at = NULL,
+	    attention_turn = attention_turn + 1
+	WHERE id = $1
+	RETURNING attention_turn`
+
+// setAttentionQuery stores a verdict only while the turn it judged is still
+// the current one and the chat is open.
+const setAttentionQuery = `UPDATE assistant_conversations
+	SET attention_verdict = $3, attention_gist = $4, attention_at = $5
+	WHERE id = $1 AND attention_turn = $2 AND closed_at IS NULL`
+
+// ClearAttention drops the conversation's stored verdict and returns the new
+// turn number, which a judgement of that turn passes back to SetAttention.
+// model.ErrNotFound when there is no such conversation.
+func (r *AssistantRepository) ClearAttention(ctx context.Context, id uuid.UUID) (int64, error) {
+	var turn int64
+	err := r.db.QueryRowContext(ctx, clearAttentionQuery, id).Scan(&turn)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("assistant conversation: %w", model.ErrNotFound)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("clearing assistant attention: %w", err)
+	}
+	return turn, nil
+}
+
+// SetAttention stores a's verdict for turn and reports whether it landed: false
+// when the user has replied since (the turn moved on) or the chat is closed.
+func (r *AssistantRepository) SetAttention(ctx context.Context, id uuid.UUID, turn int64, a model.AssistantAttention) (bool, error) {
+	res, err := r.db.ExecContext(ctx, setAttentionQuery, id, turn, a.Verdict, a.Gist, a.At.UTC())
+	if err != nil {
+		return false, fmt.Errorf("setting assistant attention: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("setting assistant attention: %w", err)
+	}
+	return n == 1, nil
 }
 
 // Touch marks the conversation as just used.

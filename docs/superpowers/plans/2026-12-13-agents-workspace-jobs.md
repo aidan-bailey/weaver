@@ -226,7 +226,7 @@ git commit -m "[ADEVT-569] API: relay a session's job log; a loom 404 never ends
       - with no held log a page becomes `{text, end, cut}`;
       - a page appends to the held text, taking the page's `end` and keeping the held `cut`;
       - a page with `reset` replaces the held log, taking the page's `cut`;
-      - with `max = 10`, appending `"aaaa\nbbbb\n"` to `"cccc\ndddd\n"` keeps `"aaaa\nbbbb\n"` and sets `cut: true`, trimmed at a line break;
+      - with `max = 12`, appending `"aaaa\nbbbb\n"` to `"cccc\ndddd\n"` keeps `"aaaa\nbbbb\n"` and sets `cut: true`, trimmed at the first line break at or after `length − max` (loom's rule: with `max = 10` the same input keeps only `"bbbb\n"`);
       - a text past `max` with no line break is cut at `max` characters from the end.
     - **`logAfter`:** `undefined` with no held log; `'1234'` for `end: 1234`.
     - **`logStopped`:**
@@ -245,7 +245,7 @@ git commit -m "[ADEVT-569] API: relay a session's job log; a loom 404 never ends
       - focus `undefined` (an older loom) and last null → 9;
       - an unlisted focus → last, or the first;
       - no jobs → null.
-    - **`atFollowEdge`:** `(960, 0, 1000)` is false, `(0, 960, 1000)` is true, `(0, 959, 1000)` is false, and `(0, 1000, 1000)` is true.
+    - **`atFollowEdge`:** `(900, 50, 1000)` is false, `(0, 960, 1000)` is true, `(0, 959, 1000)` is false, and `(0, 1000, 1000)` is true.
     - **`agentJobLogQueryKey('P', 3, 216)`** doesn't start with `agentSessionQueryKey('P', 3)`'s first element, and its first element is `'agent-job-log'`. With a namespace it matches `namespacedKey`'s widening.
 
 - [ ] **Step 4: Run them to see them fail**

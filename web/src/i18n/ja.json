@@ -550,6 +550,7 @@
   "errors.model_provider_key_invalid": "API キーにスペースや改行を含めることはできません。キーだけを貼り付けてください。",
   "errors.model_provider_key_required": "API キーを入力してください。",
   "errors.model_provider_generic_write": "モデルプロバイダーは、専用の設定カードで保存・削除します。",
+  "errors.feature_assistant_waiting_needs_provider": "オンにする前に、連携でモデルプロバイダーのキーを保存してください。",
   "errors.assistant_context7_invalid": "ライブラリドキュメントのスイッチはオンかオフにしてください。",
   "errors.assistant_api_key_missing": "アシスタントは API キーを使うよう設定されていますが、アシスタントのコンテナーにキーがありません。ASSISTANT_ANTHROPIC_API_KEY を設定するか、サブスクリプションに戻してください。",
   "errors.assistant_skill_unknown": "不明なスキル {{name}}",

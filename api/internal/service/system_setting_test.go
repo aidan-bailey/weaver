@@ -11,6 +11,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/modelprovider"
 )
 
 // --- Mock repository ---
@@ -473,5 +474,66 @@ func TestGetModelProvider_DefaultsAndCorruptRow(t *testing.T) {
 	cfg, stored, err = svc.GetModelProvider(ctx, adminInfo())
 	if err != nil || !stored || cfg.APIKey != "" || cfg.Model != model.DefaultModelProviderModel {
 		t.Fatalf("corrupt row: cfg=%+v stored=%v err=%v", cfg, stored, err)
+	}
+}
+
+// feature_assistant_waiting sends chat text to the model provider, so it
+// cannot be switched on before a provider key is saved.
+func TestSystemSettingService_Set_AssistantWaitingNeedsProvider(t *testing.T) {
+	ctx := context.Background()
+	refused := func(t *testing.T, svc *SystemSettingService, repo *mockSystemSettingRepo) {
+		t.Helper()
+		_, err := svc.Set(ctx, adminInfo(), model.SettingFeatureAssistantWaiting, json.RawMessage(`true`))
+		var keyed *model.KeyedError
+		if !errors.Is(err, model.ErrValidation) || !errors.As(err, &keyed) || keyed.Key != "feature_assistant_waiting_needs_provider" {
+			t.Fatalf("err = %v, want keyed feature_assistant_waiting_needs_provider", err)
+		}
+		if _, ok := repo.settings[model.SettingFeatureAssistantWaiting]; ok {
+			t.Fatal("a refused value was stored")
+		}
+	}
+
+	t.Run("no check set", func(t *testing.T) {
+		svc, repo := newTestSystemSettingService()
+		refused(t, svc, repo)
+	})
+	t.Run("provider not configured", func(t *testing.T) {
+		svc, repo := newTestSystemSettingService()
+		svc.SetModelProviderCheck(func(context.Context) error { return modelprovider.ErrNotConfigured })
+		refused(t, svc, repo)
+	})
+	t.Run("provider configured", func(t *testing.T) {
+		svc, repo := newTestSystemSettingService()
+		svc.SetModelProviderCheck(func(context.Context) error { return nil })
+		if _, err := svc.Set(ctx, adminInfo(), model.SettingFeatureAssistantWaiting, json.RawMessage(`true`)); err != nil {
+			t.Fatalf("Set: %v", err)
+		}
+		if got := string(repo.settings[model.SettingFeatureAssistantWaiting].Value); got != "true" {
+			t.Fatalf("stored %s, want true", got)
+		}
+	})
+	t.Run("off is stored whatever the check says", func(t *testing.T) {
+		svc, repo := newTestSystemSettingService()
+		svc.SetModelProviderCheck(func(context.Context) error { return modelprovider.ErrNotConfigured })
+		if _, err := svc.Set(ctx, adminInfo(), model.SettingFeatureAssistantWaiting, json.RawMessage(`false`)); err != nil {
+			t.Fatalf("Set: %v", err)
+		}
+		if got := string(repo.settings[model.SettingFeatureAssistantWaiting].Value); got != "false" {
+			t.Fatalf("stored %s, want false", got)
+		}
+	})
+}
+
+func TestSystemSettingService_GetPublic_IncludesAssistantWaiting(t *testing.T) {
+	svc, repo := newTestSystemSettingService()
+	repo.settings[model.SettingFeatureAssistantWaiting] = &model.SystemSetting{
+		Key: model.SettingFeatureAssistantWaiting, Value: json.RawMessage(`true`),
+	}
+	got, err := svc.GetPublic(context.Background())
+	if err != nil {
+		t.Fatalf("GetPublic: %v", err)
+	}
+	if string(got[model.SettingFeatureAssistantWaiting]) != "true" {
+		t.Fatalf("public settings = %v, want feature_assistant_waiting true", got)
 	}
 }

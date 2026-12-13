@@ -550,6 +550,7 @@
   "errors.model_provider_key_invalid": "A chave de API não pode conter espaços nem quebras de linha. Cole a chave sozinha.",
   "errors.model_provider_key_required": "Informe a chave de API.",
   "errors.model_provider_generic_write": "O provedor de modelos é salvo e removido pelo seu próprio cartão de configurações.",
+  "errors.feature_assistant_waiting_needs_provider": "Salve uma chave do provedor de modelos em Integrações antes de ativar isto.",
   "errors.assistant_context7_invalid": "O interruptor de documentação de bibliotecas deve estar ligado ou desligado.",
   "errors.assistant_api_key_missing": "O assistente está configurado para usar uma chave de API, mas o contêiner do assistente não tem nenhuma. Defina ASSISTANT_ANTHROPIC_API_KEY ou volte para a assinatura.",
   "errors.assistant_skill_unknown": "Habilidade desconhecida {{name}}",

@@ -550,6 +550,7 @@
   "errors.model_provider_key_invalid": "لا يمكن أن يحتوي مفتاح API على مسافات أو فواصل أسطر. الصق المفتاح وحده.",
   "errors.model_provider_key_required": "أدخل مفتاح API.",
   "errors.model_provider_generic_write": "يُحفظ مزوّد النموذج ويُزال من خلال بطاقة الإعدادات الخاصة به.",
+  "errors.feature_assistant_waiting_needs_provider": "احفظ مفتاح مزوّد النموذج ضمن التكاملات قبل تشغيل هذا الخيار.",
   "errors.assistant_context7_invalid": "يجب أن يكون مفتاح وثائق المكتبات مفعّلًا أو معطّلًا.",
   "errors.assistant_api_key_missing": "تم ضبط المساعد لاستخدام مفتاح API، لكن حاوية المساعد لا تحتوي على أي مفتاح. عيّن ASSISTANT_ANTHROPIC_API_KEY أو عُد إلى الاشتراك.",
   "errors.assistant_skill_unknown": "مهارة غير معروفة {{name}}",

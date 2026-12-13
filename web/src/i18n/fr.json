@@ -550,6 +550,7 @@
   "errors.model_provider_key_invalid": "La clé API ne peut pas contenir d'espaces ni de sauts de ligne. Collez la clé seule.",
   "errors.model_provider_key_required": "Saisissez la clé API.",
   "errors.model_provider_generic_write": "Le fournisseur de modèle s'enregistre et se supprime depuis sa propre carte de paramètres.",
+  "errors.feature_assistant_waiting_needs_provider": "Enregistrez une clé du fournisseur de modèle dans Intégrations avant d'activer cette option.",
   "errors.assistant_context7_invalid": "L'interrupteur de documentation des bibliothèques doit être activé ou désactivé.",
   "errors.assistant_api_key_missing": "L'assistant est configuré pour utiliser une clé API, mais le conteneur de l'assistant n'en a aucune. Définissez ASSISTANT_ANTHROPIC_API_KEY ou revenez à l'abonnement.",
   "errors.assistant_skill_unknown": "Compétence inconnue {{name}}",

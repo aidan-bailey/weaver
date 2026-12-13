@@ -95,6 +95,7 @@
   "errors.model_provider_key_invalid": "The API key can't contain spaces or line breaks. Paste the key on its own.",
   "errors.model_provider_key_required": "Enter the API key.",
   "errors.model_provider_generic_write": "The model provider is saved and removed through its own settings card.",
+  "errors.feature_assistant_waiting_needs_provider": "Save a model provider key under Integrations before turning this on.",
   "errors.assistant_context7_invalid": "The library docs switch must be on or off.",
   "errors.assistant_api_key_missing": "The assistant is set to use an API key, but the assistant container has none. Set ASSISTANT_ANTHROPIC_API_KEY, or switch back to the subscription.",
   "errors.assistant_skill_unknown": "Unknown skill {{name}}",

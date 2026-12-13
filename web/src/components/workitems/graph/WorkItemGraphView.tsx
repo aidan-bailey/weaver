@@ -278,6 +278,8 @@ function Legend({ colors, showAgents }: { colors: WorkItemGraphColors; showAgent
 }
 
 const NO_AGENTS: ReadonlyMap<string, NodeAgent> = new Map()
+/** No node drawn as a card: the dots show. */
+const NO_ZOOMED: readonly string[] = []
 
 const LINK_SECTIONS = ['parent', 'subItems', 'blockedBy', 'blocks', 'relatesTo', 'duplicates', 'duplicatedBy', 'causedBy', 'causes'] as const
 
@@ -389,6 +391,8 @@ export function WorkItemGraphView({
   const [hover, setHover] = useState<Hover | null>(null)
   // The open cards and the current item. Synced to each load and to what is drawn below, at render.
   const [cards, setCards] = useState<GraphCards>(NO_CARDS)
+  // The node IDs the canvas draws as cards (zoomed in), sorted; it reports only a change of set.
+  const [zoomed, setZoomed] = useState<readonly string[]>(NO_ZOOMED)
   const stageRef = useRef<HTMLDivElement>(null)
   // The card layer, which the canvas's frames and Shift-clicks reach without a render.
   const layerRef = useRef<GraphCardLayerHandle>(null)
@@ -518,6 +522,7 @@ export function WorkItemGraphView({
               onPinToggle={(node) => layerRef.current?.shiftToggle(node)}
               // Every camera frame: style and attribute writes only, never a render.
               onFrame={(locate) => layerRef.current?.place(locate)}
+              onCards={setZoomed}
             />
             <Legend colors={colors} showAgents={loomEnabled} />
           </Suspense>
@@ -526,6 +531,7 @@ export function WorkItemGraphView({
           ref={layerRef}
           graph={graph}
           cards={shown}
+          zoomed={zoomed}
           update={setCards}
           agents={agents}
           move={move}

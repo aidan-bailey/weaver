@@ -43,6 +43,8 @@ export interface GraphCardLayerProps {
   graph: WorkItemGraph
   /** Already synced by the view. */
   cards: GraphCards
+  /** The node IDs the canvas draws as cards (zoomed in): the ring hides while the current item is one. */
+  zoomed: readonly string[]
   update: (fn: (s: GraphCards) => GraphCards) => void
   agents: ReadonlyMap<string, NodeAgent>
   move: GraphItemMove
@@ -99,6 +101,7 @@ export function GraphCardLayer({
   ref,
   graph,
   cards,
+  zoomed,
   update,
   agents,
   move,
@@ -124,6 +127,8 @@ export function GraphCardLayer({
   // The canvas's last frame, and the cards as last committed: `place` runs between renders.
   const locateRef = useRef<NodeLocator | null>(null)
   const cardsRef = useRef(cards)
+  // The zoomed set as last committed.
+  const zoomedRef = useRef<ReadonlySet<string>>(new Set())
   const observerRef = useRef<ResizeObserver | null>(null)
   const dragRef = useRef<Drag | null>(null)
   // A drag just ended: the click that follows its release is not a click on the card.
@@ -158,9 +163,10 @@ export function GraphCardLayer({
       }
     }
 
+    // While the current item has a card in place of its dot, the card shows the selection.
     const ring = ringRef.current
     if (ring) {
-      if (at) {
+      if (at && current && !zoomedRef.current.has(current.id)) {
         const d = 2 * (at.radius + RING_GAP_PX)
         ring.style.width = `${d}px`
         ring.style.height = `${d}px`
@@ -259,6 +265,12 @@ export function GraphCardLayer({
       if (!active || active === document.body) stageRef.current?.focus({ preventScroll: true })
     }
   }, [cards, layout, stageRef])
+
+  // A new zoomed set: the ring shows or hides at once, not at the next frame.
+  useLayoutEffect(() => {
+    zoomedRef.current = new Set(zoomed)
+    place(locateRef.current)
+  }, [zoomed, place])
 
   useImperativeHandle(
     ref,

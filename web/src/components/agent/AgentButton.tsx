@@ -18,6 +18,11 @@ interface AgentButtonProps {
   canStart: boolean
   /** The user is the item's assignee, which starting a session also needs. */
   isAssignee: boolean
+  /**
+   * Shows the "assign this item to yourself" text when the user isn't the assignee (default true);
+   * a caller that offers its own Assign to me turns it off.
+   */
+  assignHint?: boolean
   /** Opens the item's agent in the Agents dock. */
   onOpen: () => void
   /**
@@ -28,7 +33,7 @@ interface AgentButtonProps {
 }
 
 /** The header's agent control: Start agent, or a live session's status badge. */
-export function AgentButton({ projectKey, itemNumber, displayId, namespace, canStart, isAssignee, onOpen, onStart }: AgentButtonProps): ReactElement | null {
+export function AgentButton({ projectKey, itemNumber, displayId, namespace, canStart, isAssignee, assignHint = true, onOpen, onStart }: AgentButtonProps): ReactElement | null {
   const { t } = useTranslation()
   const { enabled } = useLoomSettings()
   const { data: view } = useAgentSession(projectKey, itemNumber, { enabled, tabOpen: false, namespace })
@@ -45,7 +50,7 @@ export function AgentButton({ projectKey, itemNumber, displayId, namespace, canS
     )
   }
   if (!canStart) return null
-  if (!isAssignee) return <span className="text-xs text-gray-500 dark:text-gray-400">{t('agent.assignToStart')}</span>
+  if (!isAssignee) return assignHint ? <span className="text-xs text-gray-500 dark:text-gray-400">{t('agent.assignToStart')}</span> : null
   return (
     <>
       <Button size="sm" variant="secondary" onClick={onStart ?? (() => setStarting(true))}>

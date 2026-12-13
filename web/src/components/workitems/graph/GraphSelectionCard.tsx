@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Ban, Bot, ChevronDown, Pin, X } from 'lucide-react'
+import { Ban, Bot, Check, ChevronDown, Pin, X } from 'lucide-react'
 import { AgentButton } from '@/components/agent/AgentButton'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
@@ -12,6 +12,7 @@ import { Tooltip } from '@/components/ui/Tooltip'
 import { useAuth } from '@/contexts/AuthContext'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useDockActions } from '@/hooks/useDock'
+import type { GraphItemAssign } from '@/hooks/useGraphItemAssign'
 import type { GraphItemMove } from '@/hooks/useGraphItemMove'
 import type { WorkflowStatus } from '@/api/workflows'
 import { useMembers } from '@/hooks/useProjects'
@@ -20,7 +21,7 @@ import { agentRoleCanManage, paneNamespace } from '@/utils/agentDock'
 import { agentStateLines } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import type { GraphNode, WorkItemGraph } from '@/utils/workItemGraph'
-import { cardMoves, markDoneMove, type CardMove } from '@/utils/workItemGraphActions'
+import { assignToMeAction, cardMoves, markDoneMove, type AssignToMe, type CardMove } from '@/utils/workItemGraphActions'
 import type { NodeAgent } from '@/utils/workItemGraphAgents'
 import { GraphCardDetails } from './GraphCardDetails'
 
@@ -43,6 +44,8 @@ export interface GraphSelectionCardProps {
   /** The item page's address. */
   href: string
   move: GraphItemMove
+  /** The view's Assign to me saves, which outlive the card. */
+  assign: GraphItemAssign
   /** The node's agent session, its badge and mark; none for an item without a session, or with loom off. */
   agent?: NodeAgent
   /** Open item's plain click: the view's way to open the item (a double-click on the node takes it too). */
@@ -68,8 +71,8 @@ export interface GraphSelectionCardProps {
 
 /**
  * A card for one item: a header with its identity, type, status and priority, Pin and Close, its
- * title, its state and agent, an actions row (Mark done, a Move to menu, the agent's control, Open
- * item and the Details toggle), and Details below it while open (`GraphCardDetails`). A stand-in
+ * title, its state and agent, an actions row (Mark done, a Move to menu, Assign to me, the agent's
+ * control, Open item and the Details toggle), and Details below it while open (`GraphCardDetails`). A stand-in
  * shows its identity and Open item only, has no Details, and makes no request.
  * `GraphCardLayer` positions it with a `transform` (beside its dot, or where it was pinned), and caps
  * its height at the canvas's (`--card-max-h`): past that it scrolls. Pin and Close carry
@@ -82,6 +85,7 @@ export function GraphSelectionCard({
   graph,
   href,
   move,
+  assign,
   agent,
   onOpen,
   onStartAgent,
@@ -126,6 +130,7 @@ export function GraphSelectionCard({
           node={current}
           href={href}
           move={move}
+          assign={assign}
           agent={agent}
           onOpen={onOpen}
           onStartAgent={onStartAgent}
@@ -274,6 +279,7 @@ function LoadedCard({
   node,
   href,
   move,
+  assign,
   agent,
   onOpen,
   onStartAgent,
@@ -285,6 +291,7 @@ function LoadedCard({
   node: GraphNode
   href: string
   move: GraphItemMove
+  assign: GraphItemAssign
   agent?: NodeAgent
   onOpen: () => void
   onStartAgent: () => void
@@ -304,8 +311,13 @@ function LoadedCard({
 
   // As the agent pane computes it: until the members load, only a global admin may act.
   const globalAdmin = user?.global_role === 'admin'
-  const myRole = members?.find((m) => m.user_id === user?.id)?.role ?? (globalAdmin ? 'owner' : null)
+  const memberRole = members?.find((m) => m.user_id === user?.id)?.role
+  const myRole = memberRole ?? (globalAdmin ? 'owner' : null)
   const canEdit = agentRoleCanManage(myRole, globalAdmin)
+  // From the real membership alone: the API refuses a global admin who isn't a member as an assignee.
+  const offer = assignToMeAction(node.assigneeId, user?.id, memberRole)
+  // Names the item's holder in a take-over's question.
+  const nameOf = (id: string) => members?.find((m) => m.user_id === id)?.display_name ?? t('common.unknown')
 
   const statusLabel = (name: string) =>
     t(`workitems.statuses.${name}`, { defaultValue: statuses.find((s) => s.name === name)?.display_name ?? name })
@@ -349,6 +361,7 @@ function LoadedCard({
                 )}
               </>
             )}
+            <AssignToMeControl node={node} offer={offer} assign={assign} userId={user?.id} nameOf={nameOf} />
             <AgentButton
               projectKey={node.projectKey}
               itemNumber={node.itemNumber}
@@ -356,6 +369,7 @@ function LoadedCard({
               namespace={ns}
               canStart={canEdit}
               isAssignee={node.assigneeId !== null && node.assigneeId === user?.id}
+              assignHint={offer === 'none'}
               onOpen={() => showAgent({ namespace: node.namespaceSlug, projectKey: node.projectKey, itemNumber: node.itemNumber })}
               onStart={onStartAgent}
             />
@@ -370,6 +384,48 @@ function LoadedCard({
       </div>
       {details && <GraphCardDetails node={node} agent={agent} ns={ns} />}
     </>
+  )
+}
+
+/**
+ * Assign to me, or for a moment after it saved, "Assigned to you" in its place. On an item someone
+ * else holds now (the hook reads it afresh) it asks first, in the view's dialog. The button stays
+ * disabled while its save is pending, which lasts until the graph has the new assignee.
+ */
+function AssignToMeControl({
+  node,
+  offer,
+  assign,
+  userId,
+  nameOf,
+}: {
+  node: GraphNode
+  offer: AssignToMe
+  assign: GraphItemAssign
+  userId: string | undefined
+  /** Names the item's holder in a take-over's question. */
+  nameOf: (assigneeId: string) => string
+}) {
+  const { t } = useTranslation()
+  if (assign.assigned.has(node.id)) {
+    return (
+      <span
+        role="status"
+        data-testid="work-item-graph-card-assigned"
+        className="inline-flex items-center gap-1 self-center text-xs text-green-700 dark:text-green-400"
+      >
+        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+        {t('workitems.graph.card.assigned')}
+      </span>
+    )
+  }
+  if (offer === 'none' || !userId) return null
+  const pending = assign.pending.has(node.id)
+  return (
+    <Button size="sm" variant="secondary" disabled={pending} onClick={() => void assign.assign(node, userId, nameOf)}>
+      {pending && <Spinner size="sm" className="mr-1" />}
+      {t('workitems.graph.card.assignToMe')}
+    </Button>
   )
 }
 

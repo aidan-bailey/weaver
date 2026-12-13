@@ -1330,7 +1330,9 @@ sized by its `w-80` class and named by its ID and title) shows its type, status 
 **Pin** or **Unpin**, **Open item** (through the view's `onOpen`, so the Items page saves its list filter first (ADEVT-694)),
 **Mark done**, a **Move to** menu of its type's workflow transitions (`cardMoves` in
 `web/src/utils/workItemGraphActions.ts`, with the Board's sub-item guard; a failed workflow load
-shows its error with Retry) and the agent control (`AgentButton`); a stand-in shows its identity and
+shows its error with Retry), **Assign to me** (offered by `assignToMeAction` only to a real owner,
+admin or member of the project, since the API refuses any other assignee, and shown in place of
+`AgentButton`'s assign hint) and the agent control (`AgentButton`); a stand-in shows its identity and
 the link only. A **Details** toggle opens `GraphCardDetails`
 (`web/src/components/workitems/graph/GraphCardDetails.tsx`), whose data comes from three places:
 the graph rows (`GraphNode.detail` copies the row's description, repositories, people, dates and
@@ -1346,7 +1348,11 @@ only once it succeeds. Times show relative and local (`relativeTime`, `localDate
 Moves run in one view-level hook, `useGraphItemMove` (`web/src/hooks/useGraphItemMove.ts`), and the
 Start agent dialog (`StartAgentModal`) lives in the view as well, so a pending move, its
 transition-action warnings, its error and an open modal outlive their card. The hook asks the
-start-blocked confirm for a blocked item entering in progress and saves with `updateWorkItem`. A
+start-blocked confirm for a blocked item entering in progress and saves with `updateWorkItem`.
+Assignments run the same way in `useGraphItemAssign` (`web/src/hooks/useGraphItemAssign.tsx`): it reads
+the item's current assignee first, since the graph's rows can be stale, and taking another member's
+item asks "Take over from …?" in a dialog the hook owns, so it outlives the card; the button stays pending until the graph's refetch lands (held no longer than the moves'
+`REFETCH_HOLD_MS`), then reads "Assigned to you" for 2 s, and a failure shows the same named banner. A
 node of the All-namespaces page can belong to any namespace, so each card's reads (workflow,
 members, comments, milestones), the confirm's blocker list, the move and its invalidations all carry
 the node's namespace (`paneNamespace`). Selecting a node also shows the item in the Assistant and

@@ -100,6 +100,11 @@ describe('formatTransitionWarning', () => {
     expect(msg).toContain('Moved from QA Hold to Erledigt,')
   })
 
+  it("keeps a workflow's own display name on a built-in status key", () => {
+    const msg = formatTransitionWarning(failed({ from: 'in_progress', from_name: 'Implement', to: 'done', to_name: 'Done' }), t, fmt)
+    expect(msg).toContain('Moved from Implement to Erledigt,')
+  })
+
   it('unknown reason falls back', () => {
     const msg = formatTransitionWarning(
       failed({ reason: 'transition_action_brand_new', action_number: '2' }),

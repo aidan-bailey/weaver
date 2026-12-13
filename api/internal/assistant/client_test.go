@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,11 +40,14 @@ func TestClient_Status(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/status" {
 			t.Errorf("%s %s", r.Method, r.URL.Path)
 		}
-		_, _ = io.WriteString(w, `{"signed_in":true,"version":"2.1.334"}`)
+		_, _ = io.WriteString(w, `{"signed_in":true,"version":"2.1.334","tool_sets":["assistant","reader"]}`)
 	})
 	st, err := c.Status(context.Background())
 	if err != nil || !st.SignedIn || st.Version != "2.1.334" {
 		t.Fatalf("%+v %v", st, err)
+	}
+	if want := []string{"assistant", "reader"}; !slices.Equal(st.ToolSets, want) {
+		t.Fatalf("tool_sets %v, want %v", st.ToolSets, want)
 	}
 }
 
@@ -64,9 +68,24 @@ func TestClient_SendTurn(t *testing.T) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/conversations/"+u.String()+"/turns" {
 			t.Errorf("%s %s", r.Method, r.URL.Path)
 		}
+		body, _ := io.ReadAll(r.Body)
+		var raw map[string]json.RawMessage
 		var req TurnRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		_ = json.Unmarshal(body, &raw)
+		_ = json.Unmarshal(body, &req)
 		switch req.Text {
+		case "toolset":
+			if string(raw["toolset"]) != `"reader"` {
+				t.Errorf("toolset %s, want \"reader\"", raw["toolset"])
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = io.WriteString(w, `{"epoch":"e2","after":1}`)
+		case "default toolset":
+			if _, ok := raw["toolset"]; ok {
+				t.Errorf("an empty tool set is sent as %s", raw["toolset"])
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = io.WriteString(w, `{"epoch":"e2","after":1}`)
 		case "busy":
 			jsonError(w, http.StatusConflict, "turn_in_flight")
 		case "nokey":
@@ -79,6 +98,11 @@ func TestClient_SendTurn(t *testing.T) {
 	acc, err := c.SendTurn(context.Background(), u, TurnRequest{Text: "hi", WeaverAPIKey: "k"})
 	if err != nil || acc.Epoch != "e2" || acc.After != 41 {
 		t.Fatalf("%+v %v", acc, err)
+	}
+	for _, req := range []TurnRequest{{Text: "toolset", ToolSet: "reader"}, {Text: "default toolset"}} {
+		if _, err := c.SendTurn(context.Background(), u, req); err != nil {
+			t.Fatalf("%q: %v", req.Text, err)
+		}
 	}
 	if _, err := c.SendTurn(context.Background(), u, TurnRequest{Text: "busy"}); !errors.Is(err, ErrTurnInFlight) {
 		t.Fatalf("busy: %v", err)
@@ -124,6 +148,8 @@ func TestClient_ErrorMapping(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/status":
 			w.WriteHeader(http.StatusBadGateway)
+		case "/v1/conversations/" + u.String() + "/turns":
+			jsonError(w, http.StatusBadRequest, "unknown_toolset")
 		default:
 			jsonError(w, http.StatusNotFound, "no_conversation")
 		}
@@ -133,6 +159,9 @@ func TestClient_ErrorMapping(t *testing.T) {
 	}
 	if err := c.Events(context.Background(), u, 0, func(Event) error { return nil }); !errors.Is(err, ErrNoConversation) {
 		t.Fatalf("404: %v", err)
+	}
+	if _, err := c.SendTurn(context.Background(), u, TurnRequest{Text: "x", ToolSet: "full"}); !errors.Is(err, ErrUnknownToolSet) {
+		t.Fatalf("400 unknown_toolset: %v", err)
 	}
 	bad := NewClient(c.baseURL, "wrong")
 	if _, err := bad.Status(context.Background()); !errors.Is(err, ErrRunnerUnauthorized) {

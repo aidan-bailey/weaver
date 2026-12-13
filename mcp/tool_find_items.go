@@ -50,7 +50,7 @@ func findItemsTool(set string) mcp.Tool {
 "limit":{"type":"integer","description":"Default 50, at most 100"},
 "cursor":{"type":"string","description":"From the previous result; repeat its filters"},
 "detail":{"type":"string","enum":["brief","full"],"description":"full adds descriptions"}`
-	if set == setAssistant {
+	if slices.Contains(runnerSets, set) {
 		description += " With query, searches by meaning instead."
 		props += `,
 "query":{"type":"string","description":"Search by meaning, at most 200 bytes; combines only with project, namespace, kinds and limit (default 10)"},

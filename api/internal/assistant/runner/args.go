@@ -8,6 +8,7 @@ package runner
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -42,6 +43,9 @@ type ProcessSpec struct {
 	Model, Effort string
 	// Context7 lets the process call Context7's lookup tools without asking.
 	Context7 bool
+	// ToolSet is the Weaver tool set the process runs with; its NoAsk tools
+	// are the --allowedTools.
+	ToolSet assistant.ToolSet
 }
 
 // The model and effort the runner uses when ASSISTANT_MODEL and
@@ -85,10 +89,10 @@ func serverTools(server string, names []string) []string {
 	return out
 }
 
-// allowedTools is the --allowedTools value: the Weaver read tools, plus
-// Context7's lookup tools when the switch is on.
-func allowedTools(context7 bool) string {
-	tools := serverTools(weaverServer, assistant.ReadOnlyTools)
+// allowedTools is the --allowedTools value: the set's tools that run without
+// asking, plus Context7's lookup tools when the switch is on.
+func allowedTools(set assistant.ToolSet, context7 bool) string {
+	tools := serverTools(weaverServer, set.NoAsk())
 	if context7 {
 		tools = append(tools, serverTools(context7Server, context7Tools)...)
 	}
@@ -100,7 +104,7 @@ func ClaudeArgs(s ProcessSpec) []string {
 	args := []string{
 		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--include-partial-messages", "--tools", "", "--strict-mcp-config", "--mcp-config", s.MCPConfigPath,
-		"--allowedTools", allowedTools(s.Context7),
+		"--allowedTools", allowedTools(s.ToolSet, s.Context7),
 		"--permission-prompt-tool", approvalTool,
 		"--system-prompt", s.SystemPrompt,
 	}
@@ -125,6 +129,8 @@ type MCPConfigSpec struct {
 	// when set (without one Context7 applies its anonymous rate limit).
 	Context7    bool
 	Context7Key string
+	// ToolSet is the name of the Weaver tool set the server runs (WEAVER_TOOLSET).
+	ToolSet string
 }
 
 // mcpServer is one --mcp-config entry: a stdio server (Command, Args, Env) or,
@@ -139,19 +145,24 @@ type mcpServer struct {
 }
 
 // MCPConfigJSON renders the --mcp-config file: Weaver's MCP server with the
-// user's key and the assistant's tool set, the runner's own approval server,
+// user's key and the turn's tool set, the runner's own approval server,
 // and Context7's server only while the assistant_context7 switch is on. The
 // Weaver server gets no home namespace: the prompt and the context blocks give
 // the assistant namespace-qualified references.
 func MCPConfigJSON(s MCPConfigSpec) ([]byte, error) {
+	// mcp/toolset.go reads an empty WEAVER_TOOLSET as its full set, with the
+	// credential and local-file tools: never hand it a name the API's table lacks.
+	if !slices.Contains(assistant.ToolSetNames(), s.ToolSet) {
+		return nil, fmt.Errorf("mcp config for tool set %q: %w", s.ToolSet, assistant.ErrUnknownToolSet)
+	}
 	cfg := map[string]map[string]mcpServer{"mcpServers": {
 		weaverServer: {Command: s.WeaverMCPPath, Env: map[string]string{
 			"WEAVER_URL":        s.WeaverURL,
 			"WEAVER_API_KEY":    s.WeaverAPIKey,
 			"WEAVER_CONFIG_DIR": s.WeaverConfigDir,
-			// The assistant's tools of mcp/toolset.json: no credential or
-			// local-file tools, and find_items with search by meaning.
-			"WEAVER_TOOLSET": "assistant",
+			// The turn's set of api/internal/assistant/toolsets.go, which
+			// mcp/toolset.json registers: no credential or local-file tools.
+			"WEAVER_TOOLSET": s.ToolSet,
 		}},
 		approvalServer: {Command: s.SelfPath, Args: []string{"mcp-approve"}, Env: map[string]string{
 			"ASSISTANT_APPROVAL_SOCKET": s.ApprovalSocket,

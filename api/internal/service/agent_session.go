@@ -131,6 +131,7 @@ type LoomClient interface {
 	FlowDoc(ctx context.Context, id int64, plan, doc string) (json.RawMessage, error)
 	JobLog(ctx context.Context, id, job int64, after string) (json.RawMessage, error)
 	Land(ctx context.Context, id int64, head string) (json.RawMessage, error)
+	Push(ctx context.Context, id int64) (json.RawMessage, error)
 	Send(ctx context.Context, id int64, body json.RawMessage) error
 	Answer(ctx context.Context, id int64, ask string, body json.RawMessage) error
 	Kill(ctx context.Context, id int64) error
@@ -401,6 +402,17 @@ func errAgentLandUnavailable() error {
 // answered: a repeat is safe, since a landed branch answers already.
 func errAgentLandUnconfirmed() error {
 	return model.NewKeyedError(model.ErrUnavailable, "agent_land_unconfirmed", "loom didn't confirm the land; try again, a repeat is safe", nil)
+}
+
+// errAgentPushUnavailable is loom answering 404 to the push.
+func errAgentPushUnavailable() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_push_unavailable", "loom can't push this session", nil)
+}
+
+// errAgentPushUnconfirmed is a push loom may have received and never
+// answered, and may still be running.
+func errAgentPushUnconfirmed() error {
+	return model.NewKeyedError(model.ErrUnavailable, "agent_push_unconfirmed", "loom didn't confirm the push; it may still be running, try again in a minute", nil)
 }
 
 // errAgentDiffUnreadable is loom's diff arriving cut short or malformed.
@@ -1499,6 +1511,38 @@ func (s *AgentSessionService) Land(ctx context.Context, info *model.AuthInfo, pr
 		return nil, loomError(err)
 	case errors.Is(err, loom.ErrUnreachable), errors.Is(err, loom.ErrInvalidBody):
 		return nil, errAgentLandUnconfirmed()
+	case err != nil:
+		return nil, loomError(err)
+	}
+	return raw, nil
+}
+
+// Push asks loom to commit the active session's uncommitted changes and push
+// its branch to origin, and relays loom's {notices} unchanged. Requires
+// owner/admin/member, and a session that is not closing.
+//
+// It never ends the row, and does not use relayError, for Diff's reason: a 404
+// here may be a loom that lacks the push route while the session is live.
+// loom.ErrNotFound is agent_push_unavailable. loom.ErrNotSent is checked before
+// loom.ErrUnreachable because it wraps it: a push that never left is a plain
+// loom_unreachable, while an unreachable or unreadable answer may follow a push
+// loom is still carrying out, and is agent_push_unconfirmed.
+func (s *AgentSessionService) Push(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (json.RawMessage, error) {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	if err != nil {
+		return nil, err
+	}
+	if row.Closing() {
+		return nil, errAgentSessionClosing()
+	}
+	raw, err := s.loom.Push(ctx, *row.LoomSessionID)
+	switch {
+	case errors.Is(err, loom.ErrNotFound):
+		return nil, errAgentPushUnavailable()
+	case errors.Is(err, loom.ErrNotSent):
+		return nil, loomError(err)
+	case errors.Is(err, loom.ErrUnreachable), errors.Is(err, loom.ErrInvalidBody):
+		return nil, errAgentPushUnconfirmed()
 	case err != nil:
 		return nil, loomError(err)
 	}

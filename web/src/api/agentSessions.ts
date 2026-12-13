@@ -1,6 +1,6 @@
 import { isAxiosError } from 'axios'
 import { api, nsPrefix } from './client'
-import type { AnswerBody, JobLog, Landed, MdNode, Patch, Session, Turn, Turns, TurnsParams } from './loomTypes'
+import type { AnswerBody, JobLog, Landed, MdNode, Patch, Pushed, Session, Turn, Turns, TurnsParams } from './loomTypes'
 import type { DocumentKind } from '@/utils/agentDocuments'
 import type { AgentEnvOption } from './agentEnvTypes'
 
@@ -429,6 +429,15 @@ export async function getAgentJobLog(
  */
 export async function landAgentSession(projectKey: string, itemNumber: number, head: string | null, namespace?: string): Promise<Landed> {
   const res = await api.post<DataResponse<Landed>>(`${sessionPath(projectKey, itemNumber, namespace)}/land`, head === null ? undefined : { head })
+  return res.data.data
+}
+
+/**
+ * Pushes the session's branch to origin. Loom first commits what is uncommitted in the session's worktree; no body
+ * is sent.
+ */
+export async function pushAgentSession(projectKey: string, itemNumber: number, namespace?: string): Promise<Pushed> {
+  const res = await api.post<DataResponse<Pushed>>(`${sessionPath(projectKey, itemNumber, namespace)}/push`)
   return res.data.data
 }
 

@@ -303,7 +303,10 @@ func (r *ItemCheckRepository) Claim(ctx context.Context, now, until time.Time, l
 func (r *ItemCheckRepository) Release(ctx context.Context, itemID uuid.UUID) error
 // Defer releases the lease and holds the row back until next, spending no attempt.
 func (r *ItemCheckRepository) Defer(ctx context.Context, itemID uuid.UUID, next time.Time) error
-func (r *ItemCheckRepository) Retry(ctx context.Context, itemID uuid.UUID, attempts int, next time.Time, lastErr string) error
+// Retry records a failed attempt and its backoff. When seq has moved since the
+// claim (a mark landed mid-check), attempts and next_attempt_at stay as the
+// mark left them, so the changed item is tried again at once.
+func (r *ItemCheckRepository) Retry(ctx context.Context, itemID uuid.UUID, seq int64, attempts int, next time.Time, lastErr string) error
 // GiveUp records the last failure and clears due_at when seq is unchanged.
 func (r *ItemCheckRepository) GiveUp(ctx context.Context, itemID uuid.UUID, seq int64, attempts int, lastErr string) error
 func (r *ItemCheckRepository) CountWaiting(ctx context.Context) (int, error)
@@ -324,7 +327,7 @@ Query rules the tests pin:
 - **Mark** (`itemCheckMarkDueQuery`): `INSERT … SELECT c.work_item_id … FROM work_item_categories c WHERE c.work_item_id = ANY($n) AND c.category IN ('todo', 'in_progress') ON CONFLICT (work_item_id) DO UPDATE SET seq = item_check_queue.seq + 1, first_change_at = COALESCE(item_check_queue.first_change_at, EXCLUDED.first_change_at), due_at = LEAST(EXCLUDED.due_at, COALESCE(item_check_queue.first_change_at, EXCLUDED.first_change_at) + make_interval(secs => $n)), attempts = 0, next_attempt_at = NULL`. A new row starts at `seq = 1`.
 - **Claim** (`itemCheckClaimQuery`): one statement, `UPDATE … SET leased_until = $2 WHERE work_item_id IN (SELECT … WHERE due_at <= $1 AND (leased_until IS NULL OR leased_until < $1) AND (next_attempt_at IS NULL OR next_attempt_at <= $1) ORDER BY due_at, work_item_id LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING work_item_id, seq, attempts, COALESCE(input_hash, '')`. Return the claims sorted by work item ID in Go (RETURNING has no order).
 - **CountWaiting**: rows with `due_at IS NOT NULL` whose item is open (join `work_item_categories`).
-- **Nearest**: reads the subject's row from `embeddings` (`entity_type = 'work_item'`) first; orders by `e.embedding <=> <the subject's vector>`, then `e.entity_id`; filters `e.entity_type = 'work_item'`, `e.project_id` = the subject embedding's `project_id`, `e.entity_id <> $1`, and joins `work_items wi ON wi.id = e.entity_id AND wi.deleted_at IS NULL`; `openOnly` adds the `work_item_categories` join with `category IN ('todo', 'in_progress')`. No similarity floor.
+- **Nearest**: exact within the project: the project's rows are selected in a `MATERIALIZED` CTE and then sorted, because an hnsw index scan filters `project_id` after the fact and can return fewer than five. It reads the subject's row from `embeddings` (`entity_type = 'work_item'`) first; orders by `e.embedding <=> <the subject's vector>`, then `e.entity_id`; filters `e.entity_type = 'work_item'`, `e.project_id` = the subject embedding's `project_id`, `e.entity_id <> $1`, and joins `work_items wi ON wi.id = e.entity_id AND wi.deleted_at IS NULL`; `openOnly` adds the `work_item_categories` join with `category IN ('todo', 'in_progress')`. No similarity floor.
 - **CheckItems**: three statements keyed by `ANY($1)`: the items (joined to `projects p` with `p.deleted_at IS NULL`, `work_item_categories` for the category, a `LEFT JOIN` to the parent item and its project with the parent's `deleted_at IS NULL` in the `ON` clause, `COALESCE(wi.description, '')`); the relations touching them (`work_item_relations`, both ends not deleted, each end's display ID as `key || '-' || item_number`, ordered `created_at, id`), attached to each loaded item they touch; the comments (`deleted_at IS NULL`, any visibility, author `COALESCE(u.display_name, 'Customer')`, ordered `created_at, id`).
 
 - [ ] **Step 1: Write the failing shape tests** (`item_check_test.go`), each with `requireShape`:
@@ -589,7 +592,7 @@ type ItemCheckStore interface {
 	Claim(ctx context.Context, now, until time.Time, limit int) ([]model.ItemCheckClaim, error)
 	Release(ctx context.Context, itemID uuid.UUID) error
 	Defer(ctx context.Context, itemID uuid.UUID, next time.Time) error
-	Retry(ctx context.Context, itemID uuid.UUID, attempts int, next time.Time, lastErr string) error
+	Retry(ctx context.Context, itemID uuid.UUID, seq int64, attempts int, next time.Time, lastErr string) error
 	GiveUp(ctx context.Context, itemID uuid.UUID, seq int64, attempts int, lastErr string) error
 	ItemState(ctx context.Context, itemID uuid.UUID) (string, error)
 	CommentItem(ctx context.Context, commentID uuid.UUID) (uuid.UUID, error)
@@ -647,7 +650,7 @@ Behaviour:
 5. Outcomes of the call:
    - success: after the apply, clear the pause if one is set; a probing tick goes back to 4 at once.
    - an `*modelprovider.Error` with `ProviderLevel()`, or the call's own deadline passing while the tick's `ctx` is live: `Release` the row, write the pause (`Reason: string(Kind)` or `unavailable`, the error's `Message`, `Since` kept from an existing pause, `RetryAt: now + 2m`), let the checks already running finish, and end the tick. No attempt is spent.
-   - any other `*modelprovider.Error`, and an answer `parseItemCheckFindings` rejects: `attempts = claim.Attempts + 1`; `retryDelay(attempts)` gives the wait and `Retry`, or `GiveUp` once it says to.
+   - any other `*modelprovider.Error`, and an answer `parseItemCheckFindings` rejects: `attempts = claim.Attempts + 1`; `retryDelay(attempts)` gives the wait and `Retry` (with the claim's `seq`), or `GiveUp` once it says to.
    - the tick's `ctx` ended: `Release` with `context.WithoutCancel(ctx)`.
    - a store error: log it, `Defer` the row by 1 minute, and return the first such error from `Advance` after the tick.
 

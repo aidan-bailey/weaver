@@ -675,6 +675,8 @@ type SourceRepo struct {
 	Archived      *bool   `json:"archived"`
 	SyncStatus    string  `json:"sync_status"`
 	Assigned      *bool   `json:"assigned,omitempty"` // set on a work item's links only
+	// CodeIntelligence is the repository's switch for the symbol tools.
+	CodeIntelligence bool `json:"code_intelligence"`
 }
 
 func (c *Client) ListProjectRepos(projectKey string) ([]SourceRepo, error) {

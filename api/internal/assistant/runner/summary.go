@@ -33,6 +33,7 @@ var toolTargets = map[string][]targetList{
 	"read_code":               {{key: "paths", one: "path", many: "paths"}},
 	"search_code":             {{key: "queries", one: "query", many: "queries"}},
 	"get_symbols":             {{key: "paths", one: "path", many: "paths"}},
+	"find_symbols":            {{key: "names", one: "name", many: "names"}},
 	"create_items":            {{key: "items", one: "item", many: "items"}},
 	"update_items":            {{key: "updates", one: "item", many: "items", inner: "items"}},
 	"add_comments":            {{key: "comments", one: "comment", many: "comments"}, {key: "edits", one: "edit", many: "edits"}},

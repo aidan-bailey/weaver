@@ -590,7 +590,7 @@ func TestSearchCode_ProjectErrors(t *testing.T) {
 
 func TestCodeAndMemoryTools_DefinitionsAreValidAndShort(t *testing.T) {
 	for name, define := range map[string]func(string) mcp.Tool{
-		"read_code": readCodeTool, "search_code": searchCodeTool, "get_symbols": getSymbolsTool, "find_memories": findMemoriesTool,
+		"read_code": readCodeTool, "search_code": searchCodeTool, "get_symbols": getSymbolsTool, "find_symbols": findSymbolsTool, "find_memories": findMemoriesTool,
 	} {
 		tool := define(setFull)
 		raw, err := json.Marshal(tool)

@@ -12,7 +12,7 @@ describe('assistantEventChangesData', () => {
   })
 
   it('is false for read tools', () => {
-    for (const tool of ['get_items', 'find_items', 'get_projects', 'read_code', 'search_code', 'get_symbols', 'find_memories', 'get_workflows', 'find_users']) {
+    for (const tool of ['get_items', 'find_items', 'get_projects', 'read_code', 'search_code', 'get_symbols', 'find_symbols', 'find_memories', 'get_workflows', 'find_users']) {
       expect(assistantEventChangesData(ev({ tool }))).toBe(false)
     }
   })

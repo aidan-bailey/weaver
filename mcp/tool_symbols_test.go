@@ -250,3 +250,447 @@ func TestGetSymbols_ATruncatedAnswerSaysSo(t *testing.T) {
 		t.Errorf("a cut answer must say it holds the first 1,000 symbols:\n%s", text)
 	}
 }
+
+// serveFindSymbols answers the symbols/find route of a repository from
+// byName, the response (a findAnswer) for each name asked, keyed on the
+// request's name. A name not in it answers an empty symbols list.
+func serveFindSymbols(api *fakeAPI, repoID string, byName map[string]any) {
+	api.on(codeRoute(repoID, "symbols/find"), func(w http.ResponseWriter, r *http.Request) {
+		answer, ok := byName[r.URL.Query().Get("name")]
+		if !ok {
+			answer = findAnswer()
+		}
+		writeAPIData(w, answer, nil)
+	})
+}
+
+// findAnswer is repoCodeFindResponse (api/internal/handler/repo_code.go).
+func findAnswer(symbols ...map[string]any) map[string]any {
+	if symbols == nil {
+		symbols = []map[string]any{}
+	}
+	return map[string]any{
+		"ref": "main", "commit": codeCommit, "synced_at": codeSynced,
+		"symbols": symbols, "truncated": false,
+	}
+}
+
+// foundSymbol is a find result, repoCodeSymbolJSON with its path.
+func foundSymbol(kind, namePath, path string, start, end int, body *string) map[string]any {
+	s := symbolJSON(kind, namePath[strings.LastIndex(namePath, "/")+1:], namePath, start, end)
+	s["path"] = path
+	if body != nil {
+		s["body"] = *body
+	}
+	return s
+}
+
+func strPtr(s string) *string { return &s }
+
+// findNamesAsked is the decoded name of each find request to a repository,
+// in order.
+func findNamesAsked(t *testing.T, api *fakeAPI, repoID string) []string {
+	t.Helper()
+	var out []string
+	for _, c := range api.sent(codeRoute(repoID, "symbols/find")) {
+		q, err := url.ParseQuery(c.Query)
+		if err != nil {
+			t.Fatalf("query %q: %v", c.Query, err)
+		}
+		out = append(out, q.Get("name"))
+	}
+	return out
+}
+
+func TestFindSymbols_TwoNamesOverTwoRepositories(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	serveFindSymbols(api, codeRepoWeaverID, map[string]any{
+		"Total": findAnswer(foundSymbol("Function", "Total", "pkg/shapes/shapes.go", 32, 38, nil)),
+	})
+	serveFindSymbols(api, codeRepoLoomID, map[string]any{
+		"Circle/Area": findAnswer(foundSymbol("Method", "Circle/Area", "shapes.go", 9, 11, nil)),
+	})
+	text, isErr := runTool(t, handleFindSymbols, map[string]any{
+		"names": []string{"Total", "Circle/Area"}, "repositories": []string{"weaver", "loom"},
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	for _, id := range []string{codeRepoWeaverID, codeRepoLoomID} {
+		if got := findNamesAsked(t, api, id); strings.Join(got, "|") != "Total|Circle/Area" {
+			t.Errorf("repository %s was asked %q, want Total then Circle/Area", id, got)
+		}
+	}
+	for _, c := range api.sent("GET /api/v1/repositories/c0de") {
+		if strings.Contains(c.Query, "body") || strings.Contains(c.Query, "substring") || strings.Contains(c.Query, "path=") {
+			t.Errorf("an unset parameter was sent: %s", c.Query)
+		}
+	}
+	for _, want := range []string{
+		"## acme/weaver · main (0123456) · Mirror last synced: " + codeSynced + "\n",
+		"- \"Total\": 1 symbol\n",
+		"- \"Circle/Area\": no symbols\n",
+		"### \"Total\"\nFunction Total · pkg/shapes/shapes.go:32-38\n",
+		"## acme/loom · main (0123456)",
+		"- \"Total\": no symbols\n",
+		"### \"Circle/Area\"\nMethod Circle/Area · shapes.go:9-11\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestFindSymbols_BodyPathAndSubstringAreSent(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	serveFindSymbols(api, codeRepoWeaverID, map[string]any{
+		"Total": findAnswer(foundSymbol("Function", "Total", "pkg/shapes.go", 32, 34, strPtr("func Total() {\n\treturn 1\n}"))),
+	})
+	text, isErr := runTool(t, handleFindSymbols, map[string]any{
+		"names": []string{"Total"}, "repositories": []string{"weaver"}, "body": true, "substring": true, "path": "pkg/",
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	sent := api.sent(codeRoute(codeRepoWeaverID, "symbols/find"))
+	if len(sent) != 1 {
+		t.Fatalf("made %d find requests, want 1", len(sent))
+	}
+	q, _ := url.ParseQuery(sent[0].Query)
+	if q.Get("body") != "true" || q.Get("substring") != "true" || q.Get("path") != "pkg/" || q.Get("name") != "Total" {
+		t.Errorf("query %q lacks body=true, substring=true, path=pkg/, name=Total", sent[0].Query)
+	}
+	want := "Function Total · pkg/shapes.go:32-34\n    32\tfunc Total() {\n    33\t\treturn 1\n    34\t}\n"
+	if !strings.Contains(text, want) {
+		t.Errorf("result lacks %q:\n%s", want, text)
+	}
+}
+
+func TestFindSymbols_ProjectAsksOnlySwitchedOnRepositories(t *testing.T) {
+	serveProject := func(api *fakeAPI, weaverOn, loomOn bool) {
+		api.projects("acme/TF")
+		api.data("GET /api/v1/acme/projects/TF/repositories", []map[string]any{
+			{"id": codeRepoWeaverID, "name": "weaver", "full_name": "acme/weaver", "code_intelligence": weaverOn},
+			{"id": codeRepoLoomID, "name": "loom", "full_name": "acme/loom", "code_intelligence": loomOn},
+		})
+	}
+	t.Run("one on", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveProject(api, true, false)
+		serveFindSymbols(api, codeRepoWeaverID, map[string]any{
+			"Total": findAnswer(foundSymbol("Function", "Total", "a.go", 1, 2, nil)),
+		})
+		text, isErr := runTool(t, handleFindSymbols, map[string]any{"names": []string{"Total"}, "project": "acme/TF"})
+		if isErr {
+			t.Fatalf("error result: %s", text)
+		}
+		if n := len(api.sent(codeRoute(codeRepoWeaverID, "symbols/find"))); n != 1 {
+			t.Errorf("made %d find requests to weaver, want 1", n)
+		}
+		if n := len(api.sent(codeRoute(codeRepoLoomID, "symbols/find"))); n != 0 {
+			t.Errorf("made %d find requests to loom, whose switch is off", n)
+		}
+		off := "Code intelligence is off for: acme/loom.\n\n## acme/weaver"
+		if !strings.Contains(text, off) {
+			t.Errorf("result lacks %q:\n%s", off, text)
+		}
+	})
+	t.Run("none on", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveProject(api, false, false)
+		text, isErr := runTool(t, handleFindSymbols, map[string]any{"names": []string{"Total"}, "project": "acme/TF"})
+		if !isErr {
+			t.Errorf("want an error result: %s", text)
+		}
+		if !strings.Contains(text, "has no repository with code intelligence on; use search_code") {
+			t.Errorf("error lacks the advice: %s", text)
+		}
+		if n := len(api.sent("GET /api/v1/repositories/")); n != 0 {
+			t.Errorf("made %d symbol requests", n)
+		}
+	})
+	t.Run("too many pairs once the repositories are known", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveProject(api, true, true)
+		names := make([]string, 11)
+		for i := range names {
+			names[i] = fmt.Sprintf("N%d", i)
+		}
+		text, isErr := runTool(t, handleFindSymbols, map[string]any{"names": names, "project": "acme/TF"})
+		if !isErr || !strings.Contains(text, "at most 20") {
+			t.Errorf("want the pair limit as an error, got (%v): %s", isErr, text)
+		}
+		if n := len(api.sent("GET /api/v1/repositories/")); n != 0 {
+			t.Errorf("made %d symbol requests before refusing", n)
+		}
+	})
+}
+
+func TestFindSymbols_OneFailureDoesNotStopTheRest(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	api.on(codeRoute(codeRepoWeaverID, "symbols/find"), func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("name") == "Area" {
+			writeKeyedError(w, http.StatusConflict, "symbol_ambiguous", "More than one symbol matches that name: Area[0], Area[1].")
+			return
+		}
+		writeAPIData(w, findAnswer(foundSymbol("Function", "Total", "a.go", 1, 2, nil)), nil)
+	})
+	text, isErr := runTool(t, handleFindSymbols, map[string]any{"names": []string{"Area", "Total"}, "repositories": []string{"weaver"}})
+	if isErr {
+		t.Fatalf("a failed name with a good one is not an error result: %s", text)
+	}
+	for _, want := range []string{
+		"- \"Area\": FAILED: More than one symbol matches that name: Area[0], Area[1]. (HTTP 409, error_key symbol_ambiguous",
+		"### \"Total\"\nFunction Total · a.go:1-2\n",
+		"## acme/weaver · main (0123456)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+	if n := len(api.sent(codeRoute(codeRepoWeaverID, "symbols/find"))); n != 2 {
+		t.Errorf("made %d find requests, want 2", n)
+	}
+}
+
+func TestFindSymbols_EveryNameFailingIsAnError(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	api.on(codeRoute(codeRepoWeaverID, "symbols/find"), func(w http.ResponseWriter, _ *http.Request) {
+		writeKeyedError(w, http.StatusNotFound, "symbol_not_found", "no such symbol")
+	})
+	text, isErr := runTool(t, handleFindSymbols, map[string]any{"names": []string{"A"}, "repositories": []string{"weaver"}})
+	if !isErr || !strings.Contains(text, "## acme/weaver\n- \"A\": FAILED: ") {
+		t.Errorf("want an error result with the failure and a bare heading, got (%v): %s", isErr, text)
+	}
+}
+
+func TestFindSymbols_ARepositoryRefusalStopsOnlyThatRepository(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	api.on(codeRoute(codeRepoWeaverID, "symbols/find"), func(w http.ResponseWriter, _ *http.Request) {
+		writeKeyedError(w, http.StatusServiceUnavailable, "code_intelligence_warming", "code intelligence is warming up")
+	})
+	serveFindSymbols(api, codeRepoLoomID, map[string]any{
+		"A": findAnswer(foundSymbol("Function", "A", "a.go", 1, 3, nil)),
+		"B": findAnswer(foundSymbol("Function", "B", "b.go", 4, 6, nil)),
+	})
+	text, isErr := runTool(t, handleFindSymbols, map[string]any{"names": []string{"A", "B"}, "repositories": []string{"weaver", "loom"}})
+	if isErr {
+		t.Fatalf("loom answered, so the result is not an error: %s", text)
+	}
+	if n := len(api.sent(codeRoute(codeRepoWeaverID, "symbols/find"))); n != 1 {
+		t.Errorf("made %d requests to weaver, want 1", n)
+	}
+	if n := len(api.sent(codeRoute(codeRepoLoomID, "symbols/find"))); n != 2 {
+		t.Errorf("made %d requests to loom, want 2", n)
+	}
+	for _, want := range []string{
+		"## acme/weaver\n\nCode intelligence stopped answering for this repository: ", "error_key code_intelligence_warming",
+		"Not answered: A, B. Use search_code now, or retry in a minute.",
+		"## acme/loom · main (0123456)", "Function A · a.go:1-3", "Function B · b.go:4-6",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestFindSymbols_AnUnresolvedRepositoryIsNamedAndTheRestRun(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	serveFindSymbols(api, codeRepoWeaverID, map[string]any{"A": findAnswer(foundSymbol("Function", "A", "a.go", 1, 3, nil))})
+	text, isErr := runTool(t, handleFindSymbols, map[string]any{"names": []string{"A", "A"}, "repositories": []string{"nope", "weaver", "acme/weaver"}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if !strings.HasPrefix(text, "FAILED nope: ") {
+		t.Errorf("the unresolved name must come first:\n%s", text)
+	}
+	if got := findNamesAsked(t, api, codeRepoWeaverID); len(got) != 1 {
+		t.Errorf("weaver was asked %q: a repeated repository and a repeated name are asked once", got)
+	}
+}
+
+func TestFindSymbols_RefusesBadBatchesBeforeAnyRequest(t *testing.T) {
+	names := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("N%d", i)
+		}
+		return out
+	}
+	cases := []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"no names", map[string]any{"repositories": []string{"weaver"}}, "names"},
+		{"a blank name", map[string]any{"names": []string{"A", " "}, "repositories": []string{"weaver"}}, "blank"},
+		{"repositories and project", map[string]any{"names": []string{"A"}, "repositories": []string{"weaver"}, "project": "TF"}, "not both"},
+		{"neither", map[string]any{"names": []string{"A"}}, "give repositories"},
+		{"7 names over 3 repositories", map[string]any{"names": names(7), "repositories": []string{"weaver", "loom", "other"}}, "at most 20"},
+		{"names as a string", map[string]any{"names": "A", "repositories": []string{"weaver"}}, "invalid arguments"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			text, isErr := runTool(t, handleFindSymbols, tc.args)
+			if !isErr {
+				t.Errorf("want an error result, got: %s", text)
+			}
+			if !strings.Contains(text, tc.want) {
+				t.Errorf("error lacks %q: %s", tc.want, text)
+			}
+			if reqs := api.requests(); len(reqs) != 0 {
+				t.Errorf("made requests before refusing: %v", reqs)
+			}
+		})
+	}
+}
+
+func TestFindSymbols_BodiesAreDroppedBeforeSymbols(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	byName := map[string]any{}
+	for _, n := range []string{"One", "Two", "Three"} {
+		var symbols []map[string]any
+		for i := 0; i < 10; i++ {
+			body := strings.Repeat("x", 3000)
+			symbols = append(symbols, foundSymbol("Function", fmt.Sprintf("%s%d", n, i), "pkg/f.go", i*10+1, i*10+9, &body))
+		}
+		byName[n] = findAnswer(symbols...)
+	}
+	serveFindSymbols(api, codeRepoWeaverID, byName)
+	text, isErr := runTool(t, handleFindSymbols, map[string]any{
+		"names": []string{"One", "Two", "Three"}, "repositories": []string{"weaver"}, "body": true,
+	})
+	if isErr {
+		t.Fatalf("error result: %.300s", text)
+	}
+	if len(text) > maxResultChars {
+		t.Errorf("result is %d bytes, over the %d limit", len(text), maxResultChars)
+	}
+	// 30 bodies of 3,000 bytes do not fit; 30 symbol lines do.
+	for _, n := range []string{"One", "Two", "Three"} {
+		for i := 0; i < 10; i++ {
+			want := fmt.Sprintf("Function %s%d · pkg/f.go:%d-%d", n, i, i*10+1, i*10+9)
+			if !strings.Contains(text, want) {
+				t.Errorf("result lacks the symbol line %q", want)
+			}
+		}
+	}
+	for _, want := range []string{"the bodies of ", "read_code", "to see more: narrow with path"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("trailer lacks %q (tail: %s)", want, text[max(0, len(text)-600):])
+		}
+	}
+}
+
+func TestFindSymbols_ABodyLargerThanTheRoom(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	serveFindSymbols(api, codeRepoWeaverID, map[string]any{
+		"Big": findAnswer(foundSymbol("Function", "Big", "big.go", 1, 900, strPtr(strings.Repeat("y", 60000)))),
+	})
+	text, isErr := runTool(t, handleFindSymbols, map[string]any{"names": []string{"Big"}, "repositories": []string{"weaver"}, "body": true})
+	if isErr {
+		t.Fatalf("error result: %.300s", text)
+	}
+	if len(text) > maxResultChars {
+		t.Errorf("result is %d bytes, over the %d limit", len(text), maxResultChars)
+	}
+	if !strings.Contains(text, "Function Big · big.go:1-900") {
+		t.Errorf("the symbol line is missing:\n%.500s", text)
+	}
+	if strings.Contains(text, "yyyy") {
+		t.Errorf("the body that does not fit was printed")
+	}
+	if !strings.Contains(text, "the body of 1 symbol, to fit: read the ranges shown with read_code") {
+		t.Errorf("the trailer must send the reader to read_code:\n%s", text[max(0, len(text)-500):])
+	}
+}
+
+func TestFindSymbols_AWholeNameThatDoesNotFitIsLeftOutAndNamed(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	var symbols []map[string]any
+	for i := 0; i < 1000; i++ { // the API cuts a find at 100; the fake need not
+		symbols = append(symbols, foundSymbol("Function", fmt.Sprintf("ASymbolWithAVeryLongDescriptiveNameNumber%03d", i), "pkg/some/deep/dir/file.go", i*10+1, i*10+9, nil))
+	}
+	serveFindSymbols(api, codeRepoWeaverID, map[string]any{
+		"Many": findAnswer(symbols...),
+		"Few":  findAnswer(foundSymbol("Function", "Few", "f.go", 1, 2, nil)),
+	})
+	text, isErr := runTool(t, handleFindSymbols, map[string]any{"names": []string{"Many", "Few"}, "repositories": []string{"weaver"}})
+	if isErr {
+		t.Fatalf("error result: %.300s", text)
+	}
+	if len(text) > maxResultChars {
+		t.Errorf("result is %d bytes, over the %d limit", len(text), maxResultChars)
+	}
+	for _, want := range []string{`- "Many": 1000 symbols`, "### \"Few\"", `acme/weaver: "Many" (1000 symbols) not shown`, "to see more: narrow with path"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q (tail: %s)", want, text[max(0, len(text)-500):])
+		}
+	}
+	if strings.Contains(text, "### \"Many\"") {
+		t.Errorf("a name that does not fit was printed")
+	}
+}
+
+func TestFindSymbols_ACommitThatMovesMidCall(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	moved := findAnswer(foundSymbol("Function", "B", "b.go", 1, 2, nil))
+	moved["commit"] = "fedcba9876543210fedcba9876543210fedcba98"
+	serveFindSymbols(api, codeRepoWeaverID, map[string]any{
+		"A": findAnswer(foundSymbol("Function", "A", "a.go", 1, 2, nil)),
+		"B": moved,
+	})
+	text, isErr := runTool(t, handleFindSymbols, map[string]any{"names": []string{"A", "B"}, "repositories": []string{"weaver"}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	for _, want := range []string{"## acme/weaver · main (0123456)", "### \"A\"\n", "### \"B\" · main (fedcba9)\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestFindSymbols_ATruncatedAnswerSaysSo(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	cut := findAnswer(foundSymbol("Function", "A", "a.go", 1, 2, nil))
+	cut["truncated"] = true
+	serveFindSymbols(api, codeRepoWeaverID, map[string]any{"A": cut})
+	text, isErr := runTool(t, handleFindSymbols, map[string]any{"names": []string{"A"}, "repositories": []string{"weaver"}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	want := "- \"A\": 1 symbol; the API cut the list at 100: narrow with path or give a fuller name path\n"
+	if !strings.Contains(text, want) {
+		t.Errorf("result lacks %q:\n%s", want, text)
+	}
+}
+
+func TestFindSymbols_ABodyTheAPILeftOutSaysSo(t *testing.T) {
+	api := newFakeAPI(t)
+	serveCodeRepos(api)
+	cut := findAnswer(
+		foundSymbol("Function", "A", "a.go", 1, 2, strPtr("func A() {}")),
+		foundSymbol("Function", "B", "b.go", 5, 9, nil))
+	cut["truncated"] = true
+	serveFindSymbols(api, codeRepoWeaverID, map[string]any{"A": cut})
+	text, _ := runTool(t, handleFindSymbols, map[string]any{"names": []string{"A"}, "repositories": []string{"weaver"}, "body": true})
+	if want := "Function B · b.go:5-9 (body left out by the API: read_code this range)\n"; !strings.Contains(text, want) {
+		t.Errorf("result lacks %q:\n%s", want, text)
+	}
+	if strings.Contains(text, "Function A · a.go:1-2 (body left") {
+		t.Errorf("a symbol with its body is not marked:\n%s", text)
+	}
+}

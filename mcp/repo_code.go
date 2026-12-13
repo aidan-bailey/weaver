@@ -95,6 +95,16 @@ type RepoSymbols struct {
 	Truncated bool         `json:"truncated"`
 }
 
+// RepoSymbolMatches is where a name is defined: the symbols that match it,
+// each with its Path.
+type RepoSymbolMatches struct {
+	Ref       string       `json:"ref"`
+	Commit    string       `json:"commit"`
+	SyncedAt  *string      `json:"synced_at"`
+	Symbols   []RepoSymbol `json:"symbols"`
+	Truncated bool         `json:"truncated"`
+}
+
 // repoGet calls a repository-scoped code route and decodes the response's
 // data object into out.
 func (c *Client) repoGet(repoID, route string, q url.Values, out any) error {
@@ -184,6 +194,26 @@ func (c *Client) RepoSymbols(repoID, path string) (*RepoSymbols, error) {
 	q.Set("path", path)
 	var out RepoSymbols
 	if err := c.repoGet(repoID, "symbols", q, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RepoFindSymbols finds the symbols called name (a name or a name path) on the
+// repository's default branch, under path when given, with their source when
+// body is set, and those whose name contains it when substring is set.
+func (c *Client) RepoFindSymbols(repoID, name, path string, body, substring bool) (*RepoSymbolMatches, error) {
+	q := url.Values{}
+	q.Set("name", name)
+	setIfNotEmpty(q, "path", path)
+	if body {
+		q.Set("body", "true")
+	}
+	if substring {
+		q.Set("substring", "true")
+	}
+	var out RepoSymbolMatches
+	if err := c.repoGet(repoID, "symbols/find", q, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

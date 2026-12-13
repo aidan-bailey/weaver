@@ -1443,3 +1443,22 @@ func TestAssistantRun_FailureAlsoRecordsTransitionEntry(t *testing.T) {
 		t.Fatalf("actor = %+v", tr)
 	}
 }
+
+func TestAssistantRun_FailureEntriesNeverCarryParams(t *testing.T) {
+	act := &fakeActivity{}
+	e := newRunSvcEnv(t, 2, withRunLog(act))
+	r := e.runningRun()
+	e.svc.noteFailure(context.Background(), &r, "assistant_skill_unknown", map[string]string{"name": "/SECRET skill text"}, true)
+	tr := act.only(t, "transition.run_assistant_skill")
+	if tr.ErrorKey != "assistant_skill_unknown" {
+		t.Fatalf("entry = %+v", tr)
+	}
+	assertEntryHasNoText(t, tr, "SECRET skill text")
+	if params, _ := e.events.events[0].Metadata["reason_params"].(map[string]string); params["name"] != "/SECRET skill text" {
+		t.Fatalf("the item event lost its params: %+v", e.events.events[0].Metadata)
+	}
+
+	// A refusal's params stay out as well.
+	e.svc.RunCallRefused(context.Background(), r.ID, model.AssistantRunRefusal{Tool: "t", Reason: "r", Params: map[string]string{"x": "SECRET refusal text"}})
+	assertEntryHasNoText(t, act.only(t, "assistant_run.call_refused"), "SECRET refusal text")
+}

@@ -2244,7 +2244,33 @@ func TestQueuedStart_FailRecordsError(t *testing.T) {
 	if e.WorkItemID == nil || *e.WorkItemID != x.item.ID {
 		t.Fatalf("WorkItemID = %v", e.WorkItemID)
 	}
-	if e.Metadata["reason_params"] == nil {
-		t.Fatalf("metadata = %+v, want the reason params", e.Metadata)
+	if _, has := e.Metadata["reason_params"]; has {
+		t.Fatalf("metadata = %+v: an entry never carries an error's params", e.Metadata)
+	}
+	// The item's own event keeps them.
+	evs := x.events.events[x.item.ID]
+	if len(evs) != 1 || evs[0].Metadata["reason_params"] == nil {
+		t.Fatalf("events = %+v, want the params kept on the item event", evs)
+	}
+}
+
+func TestQueuedStart_LoomRejectionTextNeverReachesTheLog(t *testing.T) {
+	x := newQSTest(t)
+	act := &fakeActivity{}
+	x.log = act
+	x.starter.err = errLoomRejected(400, "SECRET loom text")
+	x.advance()
+
+	e := act.only(t, "transition.start_session")
+	if e.ErrorKey != "loom_rejected" || e.Outcome != model.ServerLogOutcomeError {
+		t.Fatalf("entry = %+v", e)
+	}
+	assertEntryHasNoText(t, e, "SECRET loom text")
+	evs := x.events.events[x.item.ID]
+	if len(evs) != 1 {
+		t.Fatalf("events = %+v", evs)
+	}
+	if params, _ := evs[0].Metadata["reason_params"].(map[string]string); params["message"] != "SECRET loom text" {
+		t.Fatalf("the item event lost its params: %+v", evs[0].Metadata)
 	}
 }

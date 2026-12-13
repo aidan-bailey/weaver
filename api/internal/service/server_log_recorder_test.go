@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 
@@ -107,5 +109,21 @@ func TestActorFromInfo(t *testing.T) {
 	e = actorFromInfo(base, &model.AuthInfo{KeyType: model.KeyTypeSystem, KeyID: kid, KeyName: "bot"})
 	if e.ActorType != model.ServerLogActorSystemKey || e.UserID != nil || e.KeyID == nil || e.KeyName != "bot" {
 		t.Fatalf("system key: %+v", e)
+	}
+}
+
+// assertEntryHasNoText fails when e, as stored, holds secret anywhere or has a
+// reason_params key: an entry never carries an error's params.
+func assertEntryHasNoText(t *testing.T, e model.ServerLogEntry, secret string) {
+	t.Helper()
+	raw, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), secret) {
+		t.Fatalf("entry holds %q: %s", secret, raw)
+	}
+	if strings.Contains(string(raw), "reason_params") {
+		t.Fatalf("entry has reason_params: %s", raw)
 	}
 }

@@ -1087,3 +1087,27 @@ func TestTransitionTrigger_EntryCarriesRequestContext(t *testing.T) {
 		t.Fatalf("ctx value = %v, want req-1", got)
 	}
 }
+
+func TestTransitionTrigger_LoomRejectionTextNeverReachesTheLog(t *testing.T) {
+	tt := newTriggerTest()
+	act := &fakeActivity{}
+	tt.rebuild(func(d *TransitionTriggerDeps) { d.Log = act })
+	tt.setActions(trigAction(model.TransitionActionStartSession, model.SessionPolicyNew))
+	tt.sessions.fn = func(context.Context, model.TransitionAction, string) (*SessionDispatch, error) {
+		return nil, errLoomRejected(400, "SECRET loom text")
+	}
+	wantReason(t, tt.run(context.Background()), "loom_rejected")
+
+	e := act.only(t, "transition.start_session")
+	if e.ErrorKey != "loom_rejected" || e.Outcome != model.ServerLogOutcomeError {
+		t.Fatalf("entry = %+v", e)
+	}
+	assertEntryHasNoText(t, e, "SECRET loom text")
+	evs := tt.itemEvents()
+	if len(evs) != 1 {
+		t.Fatalf("events = %+v", evs)
+	}
+	if params, _ := evs[0].Metadata["reason_params"].(map[string]string); params["message"] != "SECRET loom text" {
+		t.Fatalf("the item event lost its params: %+v", evs[0].Metadata)
+	}
+}

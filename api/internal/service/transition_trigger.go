@@ -449,7 +449,8 @@ func createTransitionActionEvent(ctx context.Context, events TriggerEvents, rec 
 // transitionActionEntry is the server log entry of one transition action
 // outcome, built from what createTransitionActionEvent already holds. It keeps
 // identifiers, names from fixed sets and error keys only: no prompt, no
-// rendered text, no error message.
+// rendered text, no error message and never extra's reason_params, which can
+// hold an error's text (loom's rejection message).
 func transitionActionEntry(info *model.AuthInfo, eventType string, ev transitionActionEvent, extra map[string]interface{}) model.ServerLogEntry {
 	trigger := ev.Trigger
 	if trigger == "" {
@@ -466,9 +467,6 @@ func transitionActionEntry(info *model.AuthInfo, eventType string, ev transition
 		if v, ok := extra[k].(string); ok && v != "" {
 			md[k] = v
 		}
-	}
-	if v, ok := extra["reason_params"].(map[string]string); ok && len(v) > 0 {
-		md["reason_params"] = v
 	}
 	if reason, ok := extra["reason"].(string); ok {
 		e.ErrorKey = reason

@@ -644,12 +644,13 @@ func (s *AssistantRunService) recordFailureEvent(ctx context.Context, info *mode
 	if err := s.events.Create(ctx, ev); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: recording the failure event")
 	}
-	s.recordFailureEntry(ctx, info, r, key, params)
+	s.recordFailureEntry(ctx, info, r, key)
 }
 
 // recordFailureEntry records the failed run_assistant_skill action in the
 // server log, as createTransitionActionEvent does for the other action types.
-func (s *AssistantRunService) recordFailureEntry(ctx context.Context, info *model.AuthInfo, r *model.AssistantRun, key string, params map[string]string) {
+// It takes no params: an error's params can hold its text, which an entry never carries.
+func (s *AssistantRunService) recordFailureEntry(ctx context.Context, info *model.AuthInfo, r *model.AssistantRun, key string) {
 	e := actorFromInfo(actionEntry("transition."+model.TransitionActionRunAssistantSkill, model.ServerLogTriggerTransition), info)
 	itemID := r.WorkItemID
 	e.WorkItemID = &itemID
@@ -657,9 +658,6 @@ func (s *AssistantRunService) recordFailureEntry(ctx context.Context, info *mode
 	e.Metadata = map[string]any{
 		"from": r.FromStatus, "to": r.ToStatus, "action_number": r.ActionNumber,
 		"run_id": r.ID.String(),
-	}
-	if len(params) > 0 {
-		e.Metadata["reason_params"] = params
 	}
 	recordActivity(ctx, s.log, e)
 }

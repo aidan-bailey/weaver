@@ -9,7 +9,10 @@ import (
 )
 
 // LogSink is where capture hands entries. Postgres and NATS implement it; a
-// later destination is one more implementation.
+// later destination is one more implementation. The pipeline reuses the
+// batch's backing array once Write returns, so a sink must not keep entries,
+// or pointers into it, past its return: it encodes or copies what it needs
+// before it returns.
 type LogSink interface {
 	Write(ctx context.Context, entries []model.ServerLogEntry) error
 }

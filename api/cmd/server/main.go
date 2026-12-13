@@ -524,6 +524,7 @@ func main() {
 	assistantService := service.NewAssistantService(assistantDeps)
 	defer assistantService.Close()
 	assistantAgents.SetChats(assistantService)
+	assistantAgentHandler := handler.NewAssistantAgentHandler(assistantAgents)
 	// Unattended assistant runs (a transition's run_assistant_skill action):
 	// the queue and dispatcher exist only while the assistant is configured.
 	var assistantRuns *service.AssistantRunService
@@ -1181,6 +1182,7 @@ func main() {
 			r.Route("/admin", func(r chi.Router) {
 				r.Use(middleware.RequireAdmin)
 				r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeGlobal))
+				r.Route("/"+handler.PathAssistantAgents, assistantAgentHandler.Routes)
 				r.Route("/"+handler.PathLabels, labels.ScopeRoutes(model.LabelScopeGlobal))
 				r.Get("/loom", agentSessions.AdminStatus)
 				r.Post("/repositories/{repoId}/"+handler.PathMemories+"/rebuild", memories.RebuildFacts)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -888,6 +889,21 @@ func TestAgentAdvanceCloses_GoneEndsTheClose(t *testing.T) {
 
 // Sync only refreshes: a closing row stays where it is, and loom is not asked
 // to pause or copy anything.
+func TestAgentClose_StoresUsageOnKillingRun(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepKilling)
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Paused", Usage: testUsage(2)}
+
+	e.advance(t)
+
+	if strVal(row.CloseStep) != "closed" || row.EndedAt == nil {
+		t.Fatalf("step %s ended %v, want closed and ended", strVal(row.CloseStep), row.EndedAt)
+	}
+	if !reflect.DeepEqual(row.Usage, testUsage(2)) {
+		t.Fatalf("usage %+v, want %+v stored before the kill ended the row", row.Usage, testUsage(2))
+	}
+}
+
 func TestAgentSync_DoesNotAdvanceCloses(t *testing.T) {
 	e := newASEnv(t)
 	row := e.closingRow(t, model.LoomCloseStepPausing)

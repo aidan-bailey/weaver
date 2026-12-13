@@ -651,8 +651,11 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   unchanged. As with the mockup, a loom 404 becomes `agent_diff_unavailable` and never ends the row; a body
   that isn't valid JSON (cut at the client's 8 MiB cap) becomes `agent_diff_unreadable`.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
-  verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
-  revokes the ended session's key. Every relay but the mockup and the diff ends the row at once on a 404.
+  verdict and usage block (`loom_sessions.usage`: cost at API list prices, tokens and the plan
+  share; a read without a block keeps the stored figures), ends a session loom no longer has,
+  gives up a start that never got loom's ID, and revokes the ended session's key. `loom.close`
+  stores the usage on each read too, so a session closed through Weaver keeps the figure from
+  the read that preceded its kill. Every relay but the mockup and the diff ends the row at once on a 404.
 - `GET /{namespace}/projects/{projectKey}/agent-sessions` (`AgentSessionService.ListForProject`)
   returns each item's latest row, as `LatestForItem` picks it, for the List and Board status pill
   (`web/src/components/agent/AgentIndicator.tsx`). It reads only the rows `loom.sync` keeps

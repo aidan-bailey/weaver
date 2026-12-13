@@ -65,6 +65,12 @@ func (f *ashSessions) UpdateState(_ context.Context, id uuid.UUID, st model.Loom
 	return nil
 }
 func (f *ashSessions) SetSyncError(context.Context, uuid.UUID, string, time.Time) error { return nil }
+func (f *ashSessions) SetUsage(_ context.Context, id uuid.UUID, u *model.LoomSessionUsage) error {
+	if r := f.rows[id]; r.EndedAt == nil {
+		r.Usage = u
+	}
+	return nil
+}
 func (f *ashSessions) End(_ context.Context, id uuid.UUID, at time.Time) error {
 	f.rows[id].EndedAt = &at
 	return nil

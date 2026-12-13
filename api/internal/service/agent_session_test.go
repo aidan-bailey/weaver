@@ -55,6 +55,8 @@ type asFakeSessions struct {
 	beforeCreate                     func()       // called first in Create, once, to stage a concurrent request
 	heldErr                          error        // returned by LoomSessionIDHeld when set
 	addPendingErr                    error        // returned by AddPendingKey when set
+	setUsageErr                      error        // returned by SetUsage when set
+	usageCalls                       int          // SetUsage calls
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -101,6 +103,16 @@ func (f *asFakeSessions) UpdateState(_ context.Context, id uuid.UUID, st model.L
 }
 func (f *asFakeSessions) SetSyncError(_ context.Context, id uuid.UUID, key string, at time.Time) error {
 	f.rows[id].SyncError, f.rows[id].SyncedAt = &key, &at
+	return nil
+}
+func (f *asFakeSessions) SetUsage(_ context.Context, id uuid.UUID, u *model.LoomSessionUsage) error {
+	f.usageCalls++
+	if f.setUsageErr != nil {
+		return f.setUsageErr
+	}
+	if r := f.rows[id]; r.EndedAt == nil {
+		r.Usage = u
+	}
 	return nil
 }
 func (f *asFakeSessions) End(_ context.Context, id uuid.UUID, at time.Time) error {
@@ -1822,6 +1834,65 @@ func TestAgentSync(t *testing.T) {
 	}
 	if len(e.keys.revoked) != 2 {
 		t.Errorf("revoked %d keys, want 2 (gone and stale)", len(e.keys.revoked))
+	}
+}
+
+func testUsage(usd float64) *model.LoomSessionUsage {
+	return &model.LoomSessionUsage{Account: "default", USD: usd, USDThinking: 0.25,
+		Unpriced: []string{}, ByModel: []model.LoomModelUsage{}, At: "2026-11-30T12:00:00Z"}
+}
+
+func TestAgentSync_StoresUsage(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Usage: testUsage(1)}
+
+	e.sync(t)
+
+	if !reflect.DeepEqual(row.Usage, testUsage(1)) {
+		t.Fatalf("usage %+v, want %+v", row.Usage, testUsage(1))
+	}
+}
+
+func TestAgentSync_NoUsageKeepsStored(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	row.Usage = testUsage(1)
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Usage: nil}
+
+	e.sync(t)
+
+	if !reflect.DeepEqual(row.Usage, testUsage(1)) || e.sessions.usageCalls != 0 {
+		t.Fatalf("usage %+v after %d SetUsage calls, want the stored figure and none", row.Usage, e.sessions.usageCalls)
+	}
+	if row.Status != "Running" {
+		t.Fatalf("status %q, want Running", row.Status)
+	}
+}
+
+func TestAgentSync_UsageStoreErrorKeepsState(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	e.sessions.setUsageErr = errors.New("db down")
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Prompting", Usage: testUsage(1)}
+
+	e.sync(t) // fails the test on an error
+
+	if row.Status != "Prompting" || row.Usage != nil {
+		t.Fatalf("status %q usage %+v, want Prompting and nil", row.Status, row.Usage)
+	}
+}
+
+func TestAgentSync_GoneKeepsLastUsage(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	row.Usage = testUsage(1)
+	e.loom.sessionErr[closeLoomID] = loom.ErrNotFound
+
+	e.sync(t)
+
+	if row.EndedAt == nil || !reflect.DeepEqual(row.Usage, testUsage(1)) {
+		t.Fatalf("ended %v usage %+v, want an ended row keeping %+v", row.EndedAt, row.Usage, testUsage(1))
 	}
 }
 

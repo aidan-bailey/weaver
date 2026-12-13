@@ -56,6 +56,7 @@ type AgentSessionRepository interface {
 	SetLoomSessionID(ctx context.Context, id uuid.UUID, loomID int64) error
 	UpdateState(ctx context.Context, id uuid.UUID, st model.LoomSessionState, at time.Time) error
 	SetSyncError(ctx context.Context, id uuid.UUID, key string, at time.Time) error
+	SetUsage(ctx context.Context, id uuid.UUID, u *model.LoomSessionUsage) error
 	End(ctx context.Context, id uuid.UUID, at time.Time) error
 	Delete(ctx context.Context, id uuid.UUID) error
 	LatestForItem(ctx context.Context, workItemID uuid.UUID) (*model.LoomSession, error)
@@ -1441,6 +1442,21 @@ func (s *AgentSessionService) applyState(ctx context.Context, row *model.LoomSes
 	row.WaitReason = nilIfBlank(st.WaitReason)
 	row.SyncedAt = &at
 	row.SyncError = nil
+	s.storeUsage(ctx, row, st.Usage)
+}
+
+// storeUsage stores the usage block loom reported and mirrors it on row. A nil
+// u (loom sent no block) leaves the stored figures alone, and a failed store is
+// logged and never fails the read: the state is already stored.
+func (s *AgentSessionService) storeUsage(ctx context.Context, row *model.LoomSession, u *model.LoomSessionUsage) {
+	if u == nil {
+		return
+	}
+	if err := s.sessions.SetUsage(ctx, row.ID, u); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("storing loom session usage")
+		return
+	}
+	row.Usage = u
 }
 
 func nilIfBlank(s string) *string {

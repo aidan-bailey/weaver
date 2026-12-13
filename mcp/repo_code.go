@@ -72,6 +72,29 @@ type RepoSearch struct {
 	SyncedAt  *string           `json:"synced_at"`
 }
 
+// RepoSymbol is a symbol of the language server's answer: a file's outline
+// entry, or a find result (which carries its Path). Members are Children.
+type RepoSymbol struct {
+	Name      string       `json:"name"`
+	NamePath  string       `json:"name_path"`
+	Kind      string       `json:"kind"`
+	Path      string       `json:"path,omitempty"`
+	StartLine int          `json:"start_line"`
+	EndLine   int          `json:"end_line"`
+	Body      *string      `json:"body,omitempty"`
+	Children  []RepoSymbol `json:"children,omitempty"`
+}
+
+// RepoSymbols is a file's outline.
+type RepoSymbols struct {
+	Ref       string       `json:"ref"`
+	Commit    string       `json:"commit"`
+	SyncedAt  *string      `json:"synced_at"`
+	Path      string       `json:"path"`
+	Symbols   []RepoSymbol `json:"symbols"`
+	Truncated bool         `json:"truncated"`
+}
+
 // repoGet calls a repository-scoped code route and decodes the response's
 // data object into out.
 func (c *Client) repoGet(repoID, route string, q url.Values, out any) error {
@@ -150,6 +173,17 @@ func (c *Client) RepoSearch(repoID, query, ref, path string, regex, ignoreCase b
 	}
 	var out RepoSearch
 	if err := c.repoGet(repoID, "search", q, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RepoSymbols outlines the file at path on the repository's default branch.
+func (c *Client) RepoSymbols(repoID, path string) (*RepoSymbols, error) {
+	q := url.Values{}
+	q.Set("path", path)
+	var out RepoSymbols
+	if err := c.repoGet(repoID, "symbols", q, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

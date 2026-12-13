@@ -18,6 +18,7 @@ func TestSummarize(t *testing.T) {
 		{"delete", `{"kind":"project","targets":[{"project":"acme/TF"}]}`, "delete project acme/TF"},
 		{"read_code", `{"repository":"weaver","paths":[{"path":"api/main.go"}]}`, "read_code weaver: path → api/main.go"},
 		{"search_code", `{"project":"TF","queries":["func main"]}`, "search_code TF: query → func main"},
+		{"get_symbols", `{"repository":"weaver","paths":["a.go"]}`, "get_symbols weaver: path → a.go"},
 		{"update_project", `{"project":"TF","members":[{"user":"ann@x.io","role":"admin"}]}`, "update_project TF: role → admin, user → ann@x.io"},
 		// Several targets: how many, and the fields set, without values.
 		{"update_items", `{"updates":[{"items":["TF-1","TF-2"],"parent":"TF-9"},{"items":["TF-3"],"parent":"TF-9"}]}`, "update_items: 3 items, parent"},

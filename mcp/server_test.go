@@ -10,8 +10,10 @@ import (
 
 // maxDefinitionBytes is the most the full set's tool definitions may take,
 // as JSON. Every session that loads the server pays for them in its context
-// before it sends a word; the 76 tools this set replaced took 48,446 bytes.
-const maxDefinitionBytes = 24000
+// before it sends a word. The 76 tools this set replaced took 48,446 bytes,
+// and the target was half of that (24,000). The three symbol tools of
+// ADEVT-644 (get_symbols, find_symbols, find_references) raised it.
+const maxDefinitionBytes = 26500
 
 func env(vars map[string]string) func(string) string {
 	return func(k string) string { return vars[k] }

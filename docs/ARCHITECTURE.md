@@ -684,6 +684,14 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   (the connection dropped or timed out after the request left, any loom 5xx, above all the 503 loom answers once
   a land has run 30 s while it carries on, or a body that wasn't JSON) becomes `agent_land_unconfirmed`, and a
   repeat is safe because a landed branch answers `already`. Nothing is stored.
+- `…/agent-session/push` (`AgentSessionHandler.Push`) relays loom's `POST /sessions/{id}/push` and answers
+  `{notices}` unchanged. It takes no body. Loom commits every uncommitted change in the session's worktree
+  (`git add .`, commit hooks skipped) and pushes the session's branch to origin. The call has its own 45 s
+  `loom.PushTimeout`. A loom 404 becomes `agent_push_unavailable` and never ends the row; an answer that never
+  arrived or can't be trusted (the connection dropped or timed out after the request left, any loom 5xx, above
+  all the 503 loom answers once a push has run 30 s while it carries on, or a body that wasn't JSON) becomes
+  `agent_push_unconfirmed`, since the push may still be running. Nothing is stored. The wait for the agent's turn is
+  the web's gate alone; the API relays a push whenever it is asked.
 - `…/agent-session/jobs/{job}/log` (`AgentSessionHandler.JobLog`) relays loom's
   `GET /sessions/{id}/jobs/{job}/log` (`{text, start, end, cut, reset}`, from `after` or the tail) unchanged.
   A loom 404 is `agent_job_log_unavailable` and never ends the row; a 409 (the job isn't the session's, or
@@ -697,7 +705,7 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `loom.close` (so a session closed through Weaver keeps the figure from the read that preceded
   its kill). A read with no block keeps the stored figures, and an ended row's figures never
   change (the write is `WHERE ended_at IS NULL`), so they are its final cost. Every relay but
-  the mockup, the diff, the land and the job log ends the row at once on a 404.
+  the mockup, the diff, the land, the push and the job log ends the row at once on a 404.
 - `GET /{namespace}/projects/{projectKey}/agent-sessions` (`AgentSessionService.ListForProject`)
   returns each item's latest row, as `LatestForItem` picks it, for the List and Board status pill
   (`web/src/components/agent/AgentIndicator.tsx`). It reads only the rows `loom.sync` keeps

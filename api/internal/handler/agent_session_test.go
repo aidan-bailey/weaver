@@ -526,6 +526,7 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 		r.Get("/diff", e.h.Diff)
 		r.Get("/jobs/{job}/log", e.h.JobLog)
 		r.Post("/land", e.h.Land)
+		r.Post("/push", e.h.Push)
 		r.Get("/launch-options", e.h.LaunchOptions)
 		r.Post("/send", e.h.Send)
 		r.Post("/asks/{ask}/answer", e.h.Answer)

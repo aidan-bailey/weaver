@@ -1520,6 +1520,7 @@
   "agents.column.started": "بدأ",
   "agents.column.cost": "التكلفة",
   "agents.accounts.label": "استخدام الخطة",
+  "agents.accounts.at": "حتى {{when}}",
   "agent.statusTooltip": "فتح جلسة الوكيل",
   "agent.indicator.label": "الوكيل: {{status}}",
   "agent.indicator.waiting": "في الانتظار: {{reason}}",

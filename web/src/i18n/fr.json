@@ -1520,6 +1520,7 @@
   "agents.column.started": "Démarré",
   "agents.column.cost": "Coût",
   "agents.accounts.label": "Utilisation du forfait",
+  "agents.accounts.at": "À jour au {{when}}",
   "agent.statusTooltip": "Ouvrir la session d'agent",
   "agent.indicator.label": "Agent : {{status}}",
   "agent.indicator.waiting": "En attente : {{reason}}",

@@ -1520,6 +1520,7 @@
   "agents.column.started": "Iniciado",
   "agents.column.cost": "Custo",
   "agents.accounts.label": "Uso do plano",
+  "agents.accounts.at": "Em {{when}}",
   "agent.statusTooltip": "Abrir a sessão do agente",
   "agent.indicator.label": "Agente: {{status}}",
   "agent.indicator.waiting": "Aguardando: {{reason}}",

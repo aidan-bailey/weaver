@@ -1520,6 +1520,7 @@
   "agents.column.started": "開始",
   "agents.column.cost": "コスト",
   "agents.accounts.label": "プランの使用量",
+  "agents.accounts.at": "{{when}} 時点",
   "agent.statusTooltip": "エージェントセッションを開く",
   "agent.indicator.label": "エージェント: {{status}}",
   "agent.indicator.waiting": "待機中: {{reason}}",

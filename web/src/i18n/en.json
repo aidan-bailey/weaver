@@ -1040,6 +1040,7 @@
   "agents.column.started": "Started",
   "agents.column.cost": "Cost",
   "agents.accounts.label": "Plan usage",
+  "agents.accounts.at": "As of {{when}}",
   "agent.statusTooltip": "Open the agent session",
   "agent.indicator.label": "Agent: {{status}}",
   "agent.indicator.waiting": "Waiting: {{reason}}",

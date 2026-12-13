@@ -1520,6 +1520,7 @@
   "agents.column.started": "Gestartet",
   "agents.column.cost": "Kosten",
   "agents.accounts.label": "Plan-Nutzung",
+  "agents.accounts.at": "Stand: {{when}}",
   "agent.statusTooltip": "Agentensitzung öffnen",
   "agent.indicator.label": "Agent: {{status}}",
   "agent.indicator.waiting": "Wartet: {{reason}}",

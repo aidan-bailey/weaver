@@ -1520,6 +1520,7 @@
   "agents.column.started": "시작",
   "agents.column.cost": "비용",
   "agents.accounts.label": "요금제 사용량",
+  "agents.accounts.at": "{{when}} 기준",
   "agent.statusTooltip": "에이전트 세션 열기",
   "agent.indicator.label": "에이전트: {{status}}",
   "agent.indicator.waiting": "대기 중: {{reason}}",

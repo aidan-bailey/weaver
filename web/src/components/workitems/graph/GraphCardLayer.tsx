@@ -9,6 +9,7 @@ import {
   type Ref,
   type RefObject,
 } from 'react'
+import type { WorkflowStatus } from '@/api/workflows'
 import type { GraphItemMove } from '@/hooks/useGraphItemMove'
 import type { Point } from '@/utils/memoryGraphModel'
 import type { GraphNode, WorkItemGraph } from '@/utils/workItemGraph'
@@ -26,13 +27,16 @@ import {
   toggleShiftCard,
   unpinCard,
   type GraphCards,
+  type NodeAt,
   type NodeLocator,
   type Size,
 } from '@/utils/workItemGraphCards'
+import { inPlacePosition } from '@/utils/workItemGraphZoom'
 import { GraphSelectionCard } from './GraphSelectionCard'
+import { GraphZoomCard } from './GraphZoomCard'
 
 export interface GraphCardLayerHandle {
-  /** The canvas's frame: moves the current card, the ring and the tie lines. */
+  /** The canvas's frame: moves the small cards, the current card, the ring and the tie lines. */
   place(locate: NodeLocator | null): void
   /** A Shift-click on a dot: `toggleShiftCard` at the place a card would hang beside it. */
   shiftToggle(node: GraphNode): void
@@ -43,8 +47,17 @@ export interface GraphCardLayerProps {
   graph: WorkItemGraph
   /** Already synced by the view. */
   cards: GraphCards
-  /** The node IDs the canvas draws as cards (zoomed in): the ring hides while the current item is one. */
+  /**
+   * The node IDs the canvas draws as cards (zoomed in), each a small card on its node; the current
+   * item's unpinned card stands in place of its own, and the ring hides.
+   */
   zoomed: readonly string[]
+  /** The project's statuses, for the small cards' badges; none at the All level. */
+  statuses?: WorkflowStatus[]
+  /** The small cards' agent mark colour. */
+  markInk: string
+  /** A click on a small card: its item becomes current, as a click on its dot makes it. */
+  onSelect: (node: GraphNode) => void
   update: (fn: (s: GraphCards) => GraphCards) => void
   agents: ReadonlyMap<string, NodeAgent>
   move: GraphItemMove
@@ -86,10 +99,23 @@ function cardOf(els: ReadonlyMap<string, HTMLElement>, target: EventTarget | nul
 
 const translate = (p: Point) => `translate(${p.x}px, ${p.y}px)`
 
+/** Centres a small card on its node, or hides it while the node isn't drawn. */
+function placeZoomCard(el: HTMLElement, at: NodeAt | null) {
+  if (!at) {
+    el.style.visibility = 'hidden'
+    return
+  }
+  el.style.transform = `${translate(at.point)} translate(-50%, -50%)`
+  el.style.visibility = ''
+}
+
 /**
  * The open cards over the canvas: the current item's unpinned card hanging beside its dot, pinned
  * cards where they were put, the ring around the current dot, and a tie line from each pinned card to
  * its dot. It sits in the stage beside the canvas's container, so Sigma never sees a press on a card.
+ * While the canvas is zoomed in (`zoomed`), each node in view has a small card centred on it
+ * (`GraphZoomCard`), and the current item's unpinned card stands in place of its small card instead of
+ * hanging beside it; the small cards and that card share one stack, under the pinned cards.
  *
  * Cards render in item-ID order, so raising one never moves its element (a press stays on its target);
  * the order of `cards` sets their `zIndex`. Positions are written straight to styles: the canvas's frame
@@ -102,6 +128,9 @@ export function GraphCardLayer({
   graph,
   cards,
   zoomed,
+  statuses,
+  markInk,
+  onSelect,
   update,
   agents,
   move,
@@ -117,6 +146,8 @@ export function GraphCardLayer({
   const ringRef = useRef<HTMLDivElement>(null)
   const cardEls = useRef(new Map<string, HTMLDivElement>())
   const lineEls = useRef(new Map<string, SVGLineElement>())
+  // The small cards on their nodes, by item ID.
+  const zoomEls = useRef(new Map<string, HTMLAnchorElement>())
   // Measured by the observer only: the stage's size and each card's, by item ID.
   const stageSize = useRef<Size>({ w: 0, h: 0 })
   const sizes = useRef(new Map<string, Size>())
@@ -139,8 +170,12 @@ export function GraphCardLayer({
   // render would detach and attach the element again.
   const cardRefs = useRef(new Map<string, (el: HTMLDivElement | null) => (() => void) | undefined>())
   const lineRefs = useRef(new Map<string, (el: SVGLineElement | null) => (() => void) | undefined>())
+  const zoomRefs = useRef(new Map<string, (el: HTMLAnchorElement | null) => (() => void) | undefined>())
 
-  /** Moves the current unpinned card, the ring and the tie lines to the frame. Style and attribute writes only. */
+  /**
+   * Moves the small cards, the current unpinned card (onto its node while it has a small card's place,
+   * else beside its dot), the ring and the tie lines to the frame. Style and attribute writes only.
+   */
   const place = useCallback((locate: NodeLocator | null) => {
     locateRef.current = locate
     const s = cardsRef.current
@@ -148,12 +183,14 @@ export function GraphCardLayer({
     const current = s.current === null ? null : s.cards.find((c) => c.id === s.current)
     const at = current ? (locate?.(current.id) ?? null) : null
 
+    for (const [id, el] of zoomEls.current) placeZoomCard(el, locate?.(id) ?? null)
+
     if (current && !current.pinned) {
       const el = cardEls.current.get(current.id)
       const size = sizes.current.get(current.id)
       if (el) {
         if (at && size) {
-          const p = hangPosition(at, size, stage)
+          const p = zoomedRef.current.has(current.id) ? inPlacePosition(at.point, size, stage) : hangPosition(at, size, stage)
           drawnAt.current.set(current.id, p)
           el.style.transform = translate(p)
           el.style.visibility = ''
@@ -196,6 +233,21 @@ export function GraphCardLayer({
       line.setAttribute('y2', String(end.y))
       line.style.display = ''
     }
+  }, [])
+
+  /**
+   * Stacks the full cards in their order above the small cards (`z-[1]` to `z-[3]`), except the current
+   * unpinned card while it stands in place of its small card: it shares their stack, at the selected
+   * card's level, under a hovered small card.
+   */
+  const stack = useCallback(() => {
+    const s = cardsRef.current
+    s.cards.forEach((card, i) => {
+      const el = cardEls.current.get(card.id)
+      if (!el) return
+      const inPlace = !card.pinned && card.id === s.current && zoomedRef.current.has(card.id)
+      el.style.zIndex = String(inPlace ? 2 : 10 + i)
+    })
   }, [])
 
   /** Writes every pinned card's transform, kept inside the stage, then places the rest. */
@@ -253,10 +305,7 @@ export function GraphCardLayer({
     // The ref callbacks of items whose card (or line) has gone; their elements were detached in this commit.
     for (const id of cardRefs.current.keys()) if (!cards.cards.some((c) => c.id === id)) cardRefs.current.delete(id)
     for (const id of lineRefs.current.keys()) if (!cards.cards.some((c) => c.id === id && c.pinned)) lineRefs.current.delete(id)
-    cards.cards.forEach((card, i) => {
-      const el = cardEls.current.get(card.id)
-      if (el) el.style.zIndex = String(i + 1)
-    })
+    stack()
     layout()
     const focused = focusedRef.current
     if (focused !== null && !cards.cards.some((c) => c.id === focused)) {
@@ -264,13 +313,17 @@ export function GraphCardLayer({
       const active = document.activeElement
       if (!active || active === document.body) stageRef.current?.focus({ preventScroll: true })
     }
-  }, [cards, layout, stageRef])
+  }, [cards, layout, stack, stageRef])
 
-  // A new zoomed set: the ring shows or hides at once, not at the next frame.
+  // A new zoomed set: the ring shows or hides, and the current card moves onto its node or off it, at
+  // once, not at the next frame.
   useLayoutEffect(() => {
     zoomedRef.current = new Set(zoomed)
+    // The ref callbacks of small cards whose node left the set; their elements were detached in this commit.
+    for (const id of zoomRefs.current.keys()) if (!zoomedRef.current.has(id)) zoomRefs.current.delete(id)
+    stack()
     place(locateRef.current)
-  }, [zoomed, place])
+  }, [zoomed, place, stack])
 
   useImperativeHandle(
     ref,
@@ -322,6 +375,30 @@ export function GraphCardLayer({
       lineRefs.current.set(id, fn)
     }
     return fn
+  }
+
+  /** Holds a small card while it is mounted, and centres it on its node from the last frame at once. */
+  const zoomRef = (id: string) => {
+    let fn = zoomRefs.current.get(id)
+    if (!fn) {
+      fn = (el) => {
+        if (!el) return
+        zoomEls.current.set(id, el)
+        placeZoomCard(el, locateRef.current?.(id) ?? null)
+        return () => {
+          zoomEls.current.delete(id)
+        }
+      }
+      zoomRefs.current.set(id, fn)
+    }
+    return fn
+  }
+
+  /** A small card's click: a Ctrl or Cmd click is the browser's (a new tab); otherwise its item becomes current. */
+  const onZoomClick = (node: GraphNode) => (e: MouseEvent<HTMLAnchorElement>) => {
+    if (e.ctrlKey || e.metaKey) return
+    e.preventDefault()
+    onSelect(node)
   }
 
   // A press anywhere on a card brings it to the front.
@@ -430,6 +507,12 @@ export function GraphCardLayer({
 
   const shown = [...cards.cards].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   const pinned = shown.filter((c) => c.pinned)
+  // The current item's unpinned card stands in place of its small card.
+  const inPlace = cards.cards.find((c) => c.id === cards.current && !c.pinned)?.id ?? null
+  const small = zoomed.flatMap((id) => {
+    const node = id === inPlace ? undefined : graph.nodes.get(id)
+    return node ? [node] : []
+  })
 
   return (
     <div
@@ -440,6 +523,19 @@ export function GraphCardLayer({
       onFocus={onFocus}
       onBlur={onBlur}
     >
+      {small.map((node) => (
+        <GraphZoomCard
+          key={node.id}
+          ref={zoomRef(node.id)}
+          node={node}
+          agent={agents.get(node.id)}
+          statuses={statuses}
+          href={hrefFor(node)}
+          current={node.id === cards.current}
+          markInk={markInk}
+          onClick={onZoomClick(node)}
+        />
+      ))}
       {shown.map((card) => {
         const node = graph.nodes.get(card.id)
         if (!node) return null

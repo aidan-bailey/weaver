@@ -234,6 +234,11 @@ export function graphCard(page: Page, displayId: string) {
   return page.locator(`[data-testid="work-item-graph-card"][data-item="${displayId}"]`);
 }
 
+/** The small card on a node while cards show (zoomed in), by display ID. */
+export function zoomCard(page: Page, displayId: string) {
+  return page.locator(`[data-testid="work-item-graph-zoom-card"][data-item="${displayId}"]`);
+}
+
 /** The box that holds the canvas and its cards, and takes the focus back from a card that closes. */
 export function stage(page: Page) {
   return page.getByTestId('work-item-graph-stage');

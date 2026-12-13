@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import type { AgentSession } from '@/api/agentSessions'
+import type { WorkflowStatus } from '@/api/workflows'
 import type { TFunction } from 'i18next'
 import { X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -64,6 +65,8 @@ export interface WorkItemGraphViewProps {
    * and let the canvas fill it, instead of the canvas's 60% of the window. Below `lg` nothing changes.
    */
   fill?: boolean
+  /** The project's statuses, which name and colour the small cards' badges; without them a badge reads the node's name and category. */
+  statuses?: WorkflowStatus[]
 }
 
 /** The root of a page whose graph fills the window from `lg` up; the view must be a direct child. */
@@ -367,6 +370,7 @@ export function WorkItemGraphView({
   onOpen,
   hrefFor,
   fill = false,
+  statuses,
 }: WorkItemGraphViewProps) {
   const { t, i18n } = useTranslation()
   const move = useGraphItemMove()
@@ -532,6 +536,9 @@ export function WorkItemGraphView({
           graph={graph}
           cards={shown}
           zoomed={zoomed}
+          statuses={statuses}
+          markInk={colors.label}
+          onSelect={select}
           update={setCards}
           agents={agents}
           move={move}

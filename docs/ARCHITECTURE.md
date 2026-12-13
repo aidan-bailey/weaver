@@ -639,8 +639,9 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
 - The prompt gains a "Finding code" section when the session's repository or a linked one has code
   intelligence on (`agentSymbolRepos`, `api/internal/service/agent_session.go`). It names those
   repositories and tells the agent to use the symbol tools before grep; for the session's own
-  repository it adds that the tools read the default branch, not the worktree, and the section
-  falls back to `grep` there, to `search_code` for a linked repository.
+  repository it adds that the tools read the default branch, not the worktree. The section's
+  fallback is `grep` when the session's own repository is among those named, `search_code`
+  otherwise.
 - Memory sync: at each start the API alone (`LoomWeaverConnector`,
   `api/internal/service/loom_weaver.go`, started from `api/cmd/server/main.go` beside
   the HTTP server) mints the bot a read+write key with no expiry, named `loom memory sync`, and sends it
@@ -1177,9 +1178,11 @@ a turn finds on the other value.
   `/symbols/references`) with the user's key. The API serves one call per repository at a time, so
   a repository's targets (paths, names or symbols) are asked one after another, and
   `find_symbols` asks its repositories in parallel. A call takes at most 20 targets
-  (`maxSymbolTargets`). A refusal about the target (no such path, symbol not found, ambiguous)
+  (`maxSymbolTargets`); for `find_symbols` a target is a name and a repository, so names times
+  repositories. A refusal about the target (no such path, symbol not found, ambiguous)
   fails that target alone; any other refusal, such as code intelligence off, not ready or
-  warming, stops that repository and the result says so once, naming the targets left unanswered.
+  warming, stops that repository and the result says so once, naming the targets left unanswered;
+  the advice to use `search_code` or retry goes only with the warming, busy and not-ready refusals.
   `find_symbols` with `project` asks only the project's repositories whose code intelligence
   switch is on. Each answer prints the commit it was read at.
 - `find_items` with `query` (`mcp/tool_find_items.go`) calls `/api/v1/search` (see "Semantic

@@ -358,6 +358,8 @@ func TestParse_BadAnswers(t *testing.T) {
 		text  string
 	}{
 		"not json":                     {symErr, "hello"},
+		"symbols then text":            {symErr, "[] hello"},
+		"references then text":         {refErr, "{} hello"},
 		"object for symbols":           {symErr, "{}"},
 		"no body_location":             {symErr, sym("")},
 		"null start_line":              {symErr, sym(`, "body_location": {"start_line": null, "end_line": 2}`)},

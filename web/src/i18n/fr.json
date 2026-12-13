@@ -1488,7 +1488,7 @@
   "agent.cost.detail.plan7d": "≈ {{share}} de la semaine (estimation)",
   "agent.cost.detail.account": "Compte : {{account}}",
   "agent.cost.detail.tokens": "Tokens : entrée {{input}} · sortie {{output}} · cache lu {{cacheRead}} · cache écrit {{cacheWrite}} · réflexion ~{{thinking}} (estimation)",
-  "agent.cost.detail.model": "{{model}}: {{usd}}",
+  "agent.cost.detail.model": "{{model}} : {{usd}}",
   "agent.cost.detail.modelUnpriced": "{{model}} : sans tarif",
   "agent.cost.detail.at": "À jour au {{when}}",
   "agent.accountNoUsage": "aucune utilisation",

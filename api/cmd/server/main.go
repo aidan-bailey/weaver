@@ -377,11 +377,9 @@ func main() {
 		},
 		Logger: log.Logger,
 	}
-	// logQueue is read by Task 11's API for the stream's backlog; it stays a
+	// logQueue is read by the log's stats for the stream's backlog; it stays a
 	// nil interface when there is no NATS.
-	var logQueue interface {
-		Pending(context.Context) (int64, error)
-	}
+	var logQueue service.ServerLogQueue
 	// logWrittenDirectly is true when this process writes the log to Postgres
 	// itself, so no worker consumer is there to trim it and this process does.
 	logWrittenDirectly := true
@@ -397,7 +395,6 @@ func main() {
 			logWrittenDirectly = false
 		}
 	}
-	_ = logQueue // Task 11's read API is its consumer
 	activityLog := serverlog.NewPipeline(serverLogOpts)
 	go activityLog.Run(baseCtx)
 	if logWrittenDirectly {
@@ -754,6 +751,12 @@ func main() {
 	namespaces := handler.NewNamespaceHandler(namespaceService, cfg.BaseURL)
 	sourceRepos := handler.NewSourceRepoHandler(sourceRepoService)
 	githubIssues := handler.NewGitHubIssueHandler(githubIssueService)
+	serverLogs := handler.NewServerLogHandler(service.NewServerLogService(service.ServerLogDeps{
+		Store:      serverLogRepo,
+		Namespaces: namespaceRepo,
+		NSMembers:  namespaceMemberRepo,
+		Queue:      logQueue,
+	}))
 	githubApp := handler.NewGitHubAppHandler(githubAppService)
 	invites := handler.NewInviteHandler(projectService, namespaceService)
 	portal := handler.NewPortalHandler(workItemService, queueService, authService, cfg.MaxUploadSize)
@@ -917,6 +920,10 @@ func main() {
 					r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeNamespace))
 					r.Route("/"+handler.PathLabels, labels.ScopeRoutes(model.LabelScopeNamespace))
 					r.Route("/"+handler.PathAgentEnv, agentEnv.ScopeRoutes(model.AgentEnvScopeNamespace))
+					r.Route("/"+handler.PathLogs, func(r chi.Router) {
+						r.Get("/", serverLogs.ListNamespace)
+						r.Get("/{logId}", serverLogs.GetNamespace)
+					})
 					r.Route("/members", func(r chi.Router) {
 						r.Get("/", namespaces.ListMembers)
 						r.Post("/", namespaces.AddMember)
@@ -1239,6 +1246,11 @@ func main() {
 				r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeGlobal))
 				r.Route("/"+handler.PathLabels, labels.ScopeRoutes(model.LabelScopeGlobal))
 				r.Get("/loom", agentSessions.AdminStatus)
+				r.Route("/"+handler.PathLogs, func(r chi.Router) {
+					r.Get("/", serverLogs.ListSystem)
+					r.Get("/stats", serverLogs.Stats)
+					r.Get("/{logId}", serverLogs.GetSystem)
+				})
 				r.Post("/repositories/{repoId}/"+handler.PathMemories+"/rebuild", memories.RebuildFacts)
 				r.Route("/api-keys", func(r chi.Router) {
 					r.Get("/", auth.ListSystemAPIKeys)

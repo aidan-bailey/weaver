@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -321,5 +322,343 @@ func TestDB_ServerLog_DeleteOldest(t *testing.T) {
 	deleted, freed, err = r.DeleteOldest(ctx, 2, 1<<40)
 	if err != nil || deleted != 2 || freed != sizes[4]+sizes[5] || countServerLogs(t, db) != 4 {
 		t.Errorf("limit 2: deleted %d, freed %d, err %v, left %d; want 2, %d, 4", deleted, freed, err, countServerLogs(t, db), sizes[4]+sizes[5])
+	}
+}
+
+// writeNewestFirst writes entries in reverse, so insertion order is the
+// opposite of ID order and a list that happened to follow it would fail.
+func writeNewestFirst(t *testing.T, r *ServerLogRepository, entries []model.ServerLogEntry) {
+	t.Helper()
+	rev := make([]model.ServerLogEntry, len(entries))
+	for i, e := range entries {
+		rev[len(entries)-1-i] = e
+	}
+	for _, e := range rev {
+		if err := r.Write(context.Background(), []model.ServerLogEntry{e}); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+	}
+}
+
+func entryIDs(entries []model.ServerLogEntry) []uuid.UUID {
+	out := make([]uuid.UUID, len(entries))
+	for i, e := range entries {
+		out[i] = e.ID
+	}
+	return out
+}
+
+func sameIDs(got []model.ServerLogEntry, want ...uuid.UUID) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i].ID != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// Entries are written oldest last: the list is still newest ID first.
+func TestDB_ServerLog_ListOrdersByID(t *testing.T) {
+	db := dbtest.Migrated(t)
+	r := NewServerLogRepository(db)
+	entries := logEntries(4, time.Now().UTC())
+	writeNewestFirst(t, r, entries)
+
+	page, err := r.List(context.Background(), model.ServerLogFilter{})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if !sameIDs(page.Entries, entries[3].ID, entries[2].ID, entries[1].ID, entries[0].ID) || page.HasMore {
+		t.Errorf("ids = %v, has_more = %v; want the 4 newest first, no more", entryIDs(page.Entries), page.HasMore)
+	}
+}
+
+// 5 entries, limit 2: pages of 2, 2, 1; no entry twice.
+func TestDB_ServerLog_ListCursorPages(t *testing.T) {
+	db := dbtest.Migrated(t)
+	r := NewServerLogRepository(db)
+	entries := logEntries(5, time.Now().UTC())
+	if err := r.Write(context.Background(), entries); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	var cursor *uuid.UUID
+	var seen []uuid.UUID
+	wantLens, wantMore := []int{2, 2, 1}, []bool{true, true, false}
+	for i := range wantLens {
+		page, err := r.List(context.Background(), model.ServerLogFilter{Limit: 2, Cursor: cursor})
+		if err != nil {
+			t.Fatalf("page %d: %v", i+1, err)
+		}
+		if len(page.Entries) != wantLens[i] || page.HasMore != wantMore[i] {
+			t.Fatalf("page %d: %d entries, has_more %v; want %d, %v", i+1, len(page.Entries), page.HasMore, wantLens[i], wantMore[i])
+		}
+		seen = append(seen, entryIDs(page.Entries)...)
+		last := page.Entries[len(page.Entries)-1].ID
+		cursor = &last
+	}
+	for i, id := range seen {
+		if want := entries[len(entries)-1-i].ID; id != want {
+			t.Errorf("entry %d of the paged walk = %s, want %s", i, id, want)
+		}
+	}
+}
+
+// A limit of zero is the default and one above the maximum is the maximum.
+func TestDB_ServerLog_ListLimitBounds(t *testing.T) {
+	db := dbtest.Migrated(t)
+	r := NewServerLogRepository(db)
+	n := model.MaxServerLogPageLimit + 5
+	if err := r.Write(context.Background(), logEntries(n, time.Now().UTC())); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	for _, c := range []struct{ limit, want int }{
+		{0, model.DefaultServerLogPageLimit}, {-3, model.DefaultServerLogPageLimit},
+		{7, 7}, {model.MaxServerLogPageLimit * 10, model.MaxServerLogPageLimit},
+	} {
+		page, err := r.List(context.Background(), model.ServerLogFilter{Limit: c.limit})
+		if err != nil || len(page.Entries) != c.want || !page.HasMore {
+			t.Errorf("limit %d: %d entries (err %v, has_more %v), want %d and more", c.limit, len(page.Entries), err, page.HasMore, c.want)
+		}
+	}
+}
+
+// A list leaves Metadata nil; Get returns it.
+func TestDB_ServerLog_ListOmitsMetadata(t *testing.T) {
+	db := dbtest.Migrated(t)
+	r := NewServerLogRepository(db)
+	entries := logEntries(1, time.Now().UTC())
+	entries[0].Metadata = map[string]any{"from": "todo"}
+	if err := r.Write(context.Background(), entries); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	page, err := r.List(context.Background(), model.ServerLogFilter{})
+	if err != nil || len(page.Entries) != 1 {
+		t.Fatalf("List: %v, %d entries", err, len(page.Entries))
+	}
+	if page.Entries[0].Metadata != nil {
+		t.Errorf("list metadata = %v, want nil", page.Entries[0].Metadata)
+	}
+}
+
+// One case per filter field, each selecting a known subset of 12 seeded
+// entries. Entry i is older than entry i+1; a list is newest first.
+func TestDB_ServerLog_ListFilters(t *testing.T) {
+	db := dbtest.Migrated(t)
+	r := NewServerLogRepository(db)
+	end := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	e := logEntries(12, end)
+	u1, u2, k1, s1, s2 := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	set := func(i int, f func(*model.ServerLogEntry)) { f(&e[i]) }
+
+	set(0, func(x *model.ServerLogEntry) { x.Kind, x.Status, x.Method, x.UserID = "api", 200, "GET", &u1 })
+	set(1, func(x *model.ServerLogEntry) { x.Kind, x.Status, x.Method, x.UserID = "api", 201, "POST", &u1 })
+	set(2, func(x *model.ServerLogEntry) { x.Kind, x.Status, x.Method, x.UserID = "api", 301, "GET", &u2 })
+	set(3, func(x *model.ServerLogEntry) { x.Kind, x.Status, x.Method, x.UserID = "api", 404, "GET", &u2 })
+	set(4, func(x *model.ServerLogEntry) {
+		x.Kind, x.Status, x.Method, x.Outcome = "api", 500, "DELETE", model.ServerLogOutcomeError
+	})
+	set(5, func(x *model.ServerLogEntry) {
+		x.Kind, x.Name, x.Source, x.ActorType, x.Outcome = "action", "start_session", "worker", "agent_session", model.ServerLogOutcomeError
+		x.SessionID = &s1
+	})
+	set(6, func(x *model.ServerLogEntry) {
+		x.Kind, x.Name, x.ActorType, x.ConversationID = "action", "send_message", "assistant", &s1
+	})
+	set(7, func(x *model.ServerLogEntry) {
+		x.Kind, x.Name, x.Source, x.ActorType, x.SessionID = "task", "retention", "worker", "system", &s2
+	})
+	set(8, func(x *model.ServerLogEntry) {
+		x.ActorType, x.KeyID, x.KeyType, x.Path = "api_key", &k1, "user", "/api/v1/items"
+	})
+	set(9, func(x *model.ServerLogEntry) { x.RequestID, x.Path = "req-9", "/api/v1/things/100%" })
+	set(10, func(x *model.ServerLogEntry) { x.ItemDisplayID, x.Path = "ACME-7", "/api/v1/things/1000" })
+	set(11, func(x *model.ServerLogEntry) { x.Name, x.Path = "GET /Search_Me", "/api/v1/a_b\\c" })
+	writeNewestFirst(t, r, e)
+
+	ids := func(idx ...int) []uuid.UUID { // newest first, whatever order idx is given in
+		var out []uuid.UUID
+		for i := len(e) - 1; i >= 0; i-- {
+			for _, j := range idx {
+				if i == j {
+					out = append(out, e[i].ID)
+				}
+			}
+		}
+		return out
+	}
+	at := func(i int) *time.Time { return &e[i].Time }
+
+	cases := []struct {
+		name string
+		f    model.ServerLogFilter
+		want []int
+	}{
+		{"from", model.ServerLogFilter{From: at(9)}, []int{9, 10, 11}},
+		{"to", model.ServerLogFilter{To: at(1)}, []int{0, 1}},
+		{"from and to", model.ServerLogFilter{From: at(3), To: at(5)}, []int{3, 4, 5}},
+		{"kind", model.ServerLogFilter{Kinds: []string{"action"}}, []int{5, 6}},
+		{"kinds", model.ServerLogFilter{Kinds: []string{"action", "task"}}, []int{5, 6, 7}},
+		{"actor type", model.ServerLogFilter{ActorTypes: []string{"agent_session", "system"}}, []int{5, 7}},
+		{"user", model.ServerLogFilter{UserID: &u2}, []int{2, 3}},
+		{"key", model.ServerLogFilter{KeyID: &k1}, []int{8}},
+		{"method", model.ServerLogFilter{Method: "GET"}, []int{0, 2, 3}},
+		{"status class 2xx", model.ServerLogFilter{StatusClasses: []int{2}}, []int{0, 1}},
+		{"status class 4xx and 5xx", model.ServerLogFilter{StatusClasses: []int{4, 5}}, []int{3, 4}},
+		{"request id", model.ServerLogFilter{RequestID: "req-9"}, []int{9}},
+		{"item", model.ServerLogFilter{Item: "ACME-7"}, []int{10}},
+		{"session matches the session", model.ServerLogFilter{SessionID: &s1}, []int{5, 6}},
+		{"session matches the conversation", model.ServerLogFilter{SessionID: &s2}, []int{7}},
+		{"outcome error", model.ServerLogFilter{Outcome: "error"}, []int{4, 5}},
+		{"q on name, case-insensitive", model.ServerLogFilter{Q: "start_SESSION"}, []int{5}},
+		{"q on path", model.ServerLogFilter{Q: "/things/1000"}, []int{10}},
+		{"q underscore is literal", model.ServerLogFilter{Q: "search_me"}, []int{11}},
+		{"q backslash is literal", model.ServerLogFilter{Q: `a_b\c`}, []int{11}},
+		{"kind and outcome", model.ServerLogFilter{Kinds: []string{"api"}, Outcome: "error"}, []int{4}},
+		{"filters that match nothing together", model.ServerLogFilter{Kinds: []string{"task"}, Method: "GET"}, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			c.f.Limit = 100
+			page, err := r.List(context.Background(), c.f)
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if !sameIDs(page.Entries, ids(c.want...)...) {
+				t.Errorf("got %d entries %v, want entries %v", len(page.Entries), indexesOf(e, page.Entries), c.want)
+			}
+		})
+	}
+}
+
+// indexesOf names the seeded entries a result holds, for failure messages.
+func indexesOf(seeded, got []model.ServerLogEntry) []int {
+	var out []int
+	for _, g := range got {
+		for i, s := range seeded {
+			if s.ID == g.ID {
+				out = append(out, i)
+			}
+		}
+	}
+	return out
+}
+
+// NamespaceID A returns only A's; NoNamespace only the entries with none; both
+// at once match nothing.
+func TestDB_ServerLog_ListNamespaceAndNone(t *testing.T) {
+	db := dbtest.Migrated(t)
+	r := NewServerLogRepository(db)
+	a, b := uuid.New(), uuid.New()
+	e := logEntries(5, time.Now().UTC())
+	e[0].NamespaceID, e[0].NamespaceSlug = &a, "acme"
+	e[1].NamespaceID, e[1].NamespaceSlug = &b, "acme" // a reused slug: the ID decides
+	e[2].NamespaceID, e[2].NamespaceSlug = &a, "renamed"
+	if err := r.Write(context.Background(), e); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	list := func(f model.ServerLogFilter) []model.ServerLogEntry {
+		page, err := r.List(context.Background(), f)
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		return page.Entries
+	}
+	if got := list(model.ServerLogFilter{NamespaceID: &a}); !sameIDs(got, e[2].ID, e[0].ID) {
+		t.Errorf("namespace A: %v, want entries 2 and 0", indexesOf(e, got))
+	}
+	if got := list(model.ServerLogFilter{NoNamespace: true}); !sameIDs(got, e[4].ID, e[3].ID) {
+		t.Errorf("no namespace: %v, want entries 4 and 3", indexesOf(e, got))
+	}
+	if got := list(model.ServerLogFilter{NamespaceID: &a, NoNamespace: true}); len(got) != 0 {
+		t.Errorf("both: %v, want nothing", indexesOf(e, got))
+	}
+}
+
+// q "100%" matches only the path holding "100%", not every path.
+func TestDB_ServerLog_ListQEscapesWildcards(t *testing.T) {
+	db := dbtest.Migrated(t)
+	r := NewServerLogRepository(db)
+	e := logEntries(3, time.Now().UTC())
+	e[0].Path = "/api/v1/things/100%"
+	e[1].Path = "/api/v1/things/1000"
+	e[2].Path = "/api/v1/things/x"
+	if err := r.Write(context.Background(), e); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	for _, c := range []struct {
+		q    string
+		want []uuid.UUID
+	}{
+		{"100%", []uuid.UUID{e[0].ID}},
+		{"%", []uuid.UUID{e[0].ID}},
+		{"things/1_00", nil},
+	} {
+		page, err := r.List(context.Background(), model.ServerLogFilter{Q: c.q})
+		if err != nil || !sameIDs(page.Entries, c.want...) {
+			t.Errorf("q %q: %d entries (err %v), want %d", c.q, len(page.Entries), err, len(c.want))
+		}
+	}
+}
+
+// Get returns the metadata; an unknown ID is model.ErrNotFound.
+func TestDB_ServerLog_GetAndNotFound(t *testing.T) {
+	db := dbtest.Migrated(t)
+	r := NewServerLogRepository(db)
+	ctx := context.Background()
+	e := logEntries(1, time.Now().UTC())
+	nsID, userID := uuid.New(), uuid.New()
+	e[0].NamespaceID, e[0].NamespaceSlug, e[0].UserID = &nsID, "acme", &userID
+	e[0].Status, e[0].Metadata = 418, map[string]any{"from": "todo"}
+	if err := r.Write(ctx, e); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	got, err := r.Get(ctx, e[0].ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.ID != e[0].ID || got.Status != 418 || got.NamespaceID == nil || *got.NamespaceID != nsID ||
+		got.NamespaceSlug != "acme" || got.UserID == nil || *got.UserID != userID || got.Metadata["from"] != "todo" ||
+		got.SizeBytes <= 0 || !got.Time.Equal(e[0].Time.Truncate(time.Microsecond)) || got.Time.Location() != time.UTC {
+		t.Errorf("Get = %+v", got)
+	}
+	if _, err := r.Get(ctx, uuid.New()); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("Get of an unknown ID: %v, want model.ErrNotFound", err)
+	}
+}
+
+// Total bytes, count and oldest time; an empty table gives zeros and no time.
+func TestDB_ServerLog_Stats(t *testing.T) {
+	db := dbtest.Migrated(t)
+	r := NewServerLogRepository(db)
+	ctx := context.Background()
+
+	empty, err := r.Stats(ctx)
+	if err != nil {
+		t.Fatalf("Stats of an empty table: %v", err)
+	}
+	if empty.TotalBytes != 0 || empty.Entries != 0 || empty.OldestAt != nil || empty.Pending != nil {
+		t.Errorf("empty Stats = %+v, want zeros and nils", empty)
+	}
+
+	e := logEntries(3, time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC))
+	if err := r.Write(ctx, e); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	total, err := r.TotalBytes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Stats(ctx)
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if got.TotalBytes != total || got.Entries != 3 || got.OldestAt == nil || !got.OldestAt.Equal(e[0].Time) || got.Pending != nil {
+		t.Errorf("Stats = %+v, want %d bytes, 3 entries, oldest %s, no pending", got, total, e[0].Time)
 	}
 }

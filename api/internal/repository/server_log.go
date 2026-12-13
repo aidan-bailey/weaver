@@ -4,8 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/lib/pq"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -119,4 +125,203 @@ func (r *ServerLogRepository) DeleteOldest(ctx context.Context, limit int, minBy
 		return 0, 0, fmt.Errorf("deleting the oldest server log entries: %w", err)
 	}
 	return deleted, freedBytes, nil
+}
+
+// serverLogColumns are the columns of an entry. A list selects NULL for
+// metadata, which it does not return, so a page does not carry every row's
+// payload.
+const (
+	serverLogColumns = `id, logged_at, kind, source, name, trigger, outcome, error_key, duration_ms, request_id,
+	method, path, status, remote_addr, user_agent, attempt, actor_type, user_id, user_email, key_type, key_id,
+	key_name, namespace_id, namespace_slug, project_id, work_item_id, item_display_id, session_id,
+	conversation_id, `
+	serverLogListColumns = serverLogColumns + `NULL::jsonb AS metadata, size_bytes`
+	serverLogGetQuery    = `SELECT ` + serverLogColumns + `metadata, size_bytes FROM server_logs WHERE id = $1::uuid`
+)
+
+// serverLogLikeEscaper makes a string literal inside an ILIKE pattern whose
+// ESCAPE character is a backslash.
+var serverLogLikeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// serverLogPageLimit is the page size a filter's Limit asks for: the default
+// for none, at most the maximum.
+func serverLogPageLimit(limit int) int {
+	if limit < 1 {
+		return model.DefaultServerLogPageLimit
+	}
+	return min(limit, model.MaxServerLogPageLimit)
+}
+
+// buildServerLogListQuery builds the listing's statement from the filter. The
+// text holds only fixed fragments and numbered placeholders; every value
+// from the filter is returned as an argument. It asks for one row more than
+// the limit so the caller can tell whether another page follows.
+func buildServerLogListQuery(f model.ServerLogFilter) (string, []any) {
+	var (
+		where []string
+		args  []any
+	)
+	arg := func(v any) string {
+		args = append(args, v)
+		return "$" + strconv.Itoa(len(args))
+	}
+	if f.From != nil {
+		where = append(where, "logged_at >= "+arg(f.From.UTC())+"::timestamptz")
+	}
+	if f.To != nil {
+		where = append(where, "logged_at <= "+arg(f.To.UTC())+"::timestamptz")
+	}
+	if len(f.Kinds) > 0 {
+		where = append(where, "kind = ANY("+arg(pq.Array(f.Kinds))+"::text[])")
+	}
+	if len(f.ActorTypes) > 0 {
+		where = append(where, "actor_type = ANY("+arg(pq.Array(f.ActorTypes))+"::text[])")
+	}
+	if f.UserID != nil {
+		where = append(where, "user_id = "+arg(*f.UserID)+"::uuid")
+	}
+	if f.KeyID != nil {
+		where = append(where, "key_id = "+arg(*f.KeyID)+"::uuid")
+	}
+	if f.Method != "" {
+		where = append(where, "method = "+arg(f.Method)+"::text")
+	}
+	if len(f.StatusClasses) > 0 {
+		classes := make([]int64, len(f.StatusClasses))
+		for i, c := range f.StatusClasses {
+			classes[i] = int64(c)
+		}
+		where = append(where, "status / 100 = ANY("+arg(pq.Array(classes))+"::int[])")
+	}
+	if f.Q != "" {
+		p := arg("%" + serverLogLikeEscaper.Replace(f.Q) + "%")
+		where = append(where, `(name ILIKE `+p+`::text ESCAPE '\' OR path ILIKE `+p+`::text ESCAPE '\')`)
+	}
+	if f.RequestID != "" {
+		where = append(where, "request_id = "+arg(f.RequestID)+"::text")
+	}
+	if f.Item != "" {
+		where = append(where, "item_display_id = "+arg(f.Item)+"::text")
+	}
+	if f.SessionID != nil {
+		p := arg(*f.SessionID)
+		where = append(where, "(session_id = "+p+"::uuid OR conversation_id = "+p+"::uuid)")
+	}
+	if f.Outcome != "" {
+		where = append(where, "outcome = "+arg(f.Outcome)+"::text")
+	}
+	if f.NamespaceID != nil {
+		where = append(where, "namespace_id = "+arg(*f.NamespaceID)+"::uuid")
+	}
+	if f.NoNamespace {
+		where = append(where, "namespace_id IS NULL")
+	}
+	if f.Cursor != nil {
+		where = append(where, "id < "+arg(*f.Cursor)+"::uuid")
+	}
+	var b strings.Builder
+	b.WriteString("SELECT " + serverLogListColumns + " FROM server_logs")
+	if len(where) > 0 {
+		b.WriteString(" WHERE " + strings.Join(where, " AND "))
+	}
+	b.WriteString(" ORDER BY id DESC LIMIT " + arg(serverLogPageLimit(f.Limit)+1) + "::int")
+	return b.String(), args
+}
+
+// rowScanner is what both *sql.Row and *sql.Rows offer.
+type rowScanner interface{ Scan(dest ...any) error }
+
+func scanServerLog(row rowScanner) (model.ServerLogEntry, error) {
+	var (
+		e                                                                 model.ServerLogEntry
+		userID, keyID, nsID, projectID, itemID, sessionID, conversationID uuid.NullUUID
+		metadata                                                          []byte
+	)
+	err := row.Scan(&e.ID, &e.Time, &e.Kind, &e.Source, &e.Name, &e.Trigger, &e.Outcome, &e.ErrorKey, &e.DurationMS,
+		&e.RequestID, &e.Method, &e.Path, &e.Status, &e.RemoteAddr, &e.UserAgent, &e.Attempt, &e.ActorType, &userID,
+		&e.UserEmail, &e.KeyType, &keyID, &e.KeyName, &nsID, &e.NamespaceSlug, &projectID, &itemID, &e.ItemDisplayID,
+		&sessionID, &conversationID, &metadata, &e.SizeBytes)
+	if err != nil {
+		return model.ServerLogEntry{}, err
+	}
+	e.Time = e.Time.UTC()
+	for _, c := range []struct {
+		from uuid.NullUUID
+		to   **uuid.UUID
+	}{
+		{userID, &e.UserID}, {keyID, &e.KeyID}, {nsID, &e.NamespaceID}, {projectID, &e.ProjectID},
+		{itemID, &e.WorkItemID}, {sessionID, &e.SessionID}, {conversationID, &e.ConversationID},
+	} {
+		if c.from.Valid {
+			id := c.from.UUID
+			*c.to = &id
+		}
+	}
+	if len(metadata) > 0 {
+		if err := json.Unmarshal(metadata, &e.Metadata); err != nil {
+			return model.ServerLogEntry{}, fmt.Errorf("decoding metadata of entry %s: %w", e.ID, err)
+		}
+	}
+	return e, nil
+}
+
+// List returns one page of entries, newest ID first. Its entries carry no
+// Metadata; Get returns it.
+func (r *ServerLogRepository) List(ctx context.Context, f model.ServerLogFilter) (*model.ServerLogPage, error) {
+	query, args := buildServerLogListQuery(f)
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing server log entries: %w", err)
+	}
+	defer rows.Close()
+
+	limit := serverLogPageLimit(f.Limit)
+	page := &model.ServerLogPage{Entries: []model.ServerLogEntry{}}
+	for rows.Next() {
+		e, err := scanServerLog(rows)
+		if err != nil {
+			return nil, fmt.Errorf("reading a server log entry: %w", err)
+		}
+		if len(page.Entries) == limit {
+			page.HasMore = true
+			break
+		}
+		page.Entries = append(page.Entries, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing server log entries: %w", err)
+	}
+	return page, nil
+}
+
+// Get returns one entry with its metadata, or model.ErrNotFound.
+func (r *ServerLogRepository) Get(ctx context.Context, id uuid.UUID) (*model.ServerLogEntry, error) {
+	e, err := scanServerLog(r.db.QueryRowContext(ctx, serverLogGetQuery, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, model.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("getting server log entry %s: %w", id, err)
+	}
+	return &e, nil
+}
+
+const serverLogStatsQuery = `
+SELECT COALESCE(sum(size_bytes), 0)::bigint, count(*), min(logged_at) FROM server_logs`
+
+// Stats returns what the log holds. It leaves Pending nil: the queue is not
+// the table's to know.
+func (r *ServerLogRepository) Stats(ctx context.Context) (model.ServerLogStats, error) {
+	var (
+		s      model.ServerLogStats
+		oldest sql.NullTime
+	)
+	if err := r.db.QueryRowContext(ctx, serverLogStatsQuery).Scan(&s.TotalBytes, &s.Entries, &oldest); err != nil {
+		return model.ServerLogStats{}, fmt.Errorf("reading server log stats: %w", err)
+	}
+	if oldest.Valid {
+		t := oldest.Time.UTC()
+		s.OldestAt = &t
+	}
+	return s, nil
 }

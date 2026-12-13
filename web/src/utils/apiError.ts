@@ -49,6 +49,12 @@ export function isNotFound(err: unknown): boolean {
   return isAxiosError(err) && err.response?.status === 404
 }
 
+/** Whether err is an API response with a 4xx status: the answer won't change on a retry. */
+export function isClientError(err: unknown): boolean {
+  const status = isAxiosError(err) ? err.response?.status : undefined
+  return status !== undefined && status >= 400 && status < 500
+}
+
 /** Whether err is an API response with status 403. */
 export function isForbidden(err: unknown): boolean {
   return isAxiosError(err) && err.response?.status === 403

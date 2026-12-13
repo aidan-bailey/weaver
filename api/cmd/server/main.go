@@ -369,6 +369,7 @@ func main() {
 	agentDeps := service.AgentSessionDeps{
 		Sessions:          repository.NewLoomSessionRepository(db),
 		Chats:             repository.NewLoomSessionChatRepository(db),
+		Documents:         repository.NewLoomSessionDocumentRepository(db),
 		Storage:           store,
 		Projects:          projectRepo,
 		Members:           projectMemberRepo,
@@ -1168,6 +1169,7 @@ func main() {
 									r.Get("/turns", agentSessions.Turns)
 									r.Get("/mockup", agentSessions.Mockup)
 									r.Get("/diff", agentSessions.Diff)
+									r.Get("/document", agentSessions.Document)
 									r.Get("/jobs/{job}/log", agentSessions.JobLog)
 									r.Post("/land", agentSessions.Land)
 									r.Post("/push", agentSessions.Push)
@@ -1180,6 +1182,8 @@ func main() {
 									r.Get("/archives", agentSessions.ListArchives)
 									r.Get("/archives/{sessionId}/chats/{chatId}", agentSessions.ArchivedChat)
 									r.Get("/archives/{sessionId}/zip", agentSessions.ArchiveZip)
+									r.Get("/documents", agentSessions.ListDocuments)
+									r.Get("/documents/{documentId}", agentSessions.StoredDocument)
 								})
 								r.Post("/watch", items.ToggleWatch)
 								r.Get("/"+handler.PathEvents, items.ListEvents)

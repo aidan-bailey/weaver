@@ -52,6 +52,8 @@ import { InboxButton } from '@/components/workitems/InboxButton'
 import { WatchButton } from '@/components/workitems/WatchButton'
 import { WatcherList } from '@/components/workitems/WatcherList'
 import { AgentButton } from '@/components/agent/AgentButton'
+import { ItemDocuments } from '@/components/agent/ItemDocuments'
+import { useAgentDocuments } from '@/hooks/useAgentSession'
 import { agentStartableBy } from '@/utils/agentSession'
 import { useDockActions, useDockHalves } from '@/hooks/useDock'
 import { dockItemFromPath } from '@/utils/agentDock'
@@ -62,7 +64,7 @@ import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { trackStickyHeaderHeight } from '@/utils/stickyHeader'
 
-type Tab = 'comments' | 'activity' | 'relations' | 'repositories' | 'attachments' | 'time' | 'watchers'
+type Tab = 'comments' | 'activity' | 'relations' | 'repositories' | 'documents' | 'attachments' | 'time' | 'watchers'
 
 export function WorkItemDetailPage() {
   const { t, i18n } = useTranslation()
@@ -196,10 +198,21 @@ export function WorkItemDetailPage() {
   // ?tab=assistant is the Feed's Open chat link: it opens the dock on the item's chat.
   const openChatFromLink = useRef(searchParams.get('tab') === 'assistant')
   const [activeTab, setActiveTab] = useState<Tab>(
-    initialTab && ['comments', 'activity', 'relations', 'repositories', 'attachments', 'time', 'watchers'].includes(initialTab)
+    initialTab && ['comments', 'activity', 'relations', 'repositories', 'documents', 'attachments', 'time', 'watchers'].includes(initialTab)
       ? initialTab
       : 'comments'
   )
+  // The item's stored session documents, whether or not the loom integration is on: a closed session's copies remain.
+  const { data: documentSessions, isSuccess: documentsLoaded, isError: documentsFailed } = useAgentDocuments(projectKey ?? '', itemNumber, {
+    enabled: !!projectKey && itemNumber > 0,
+    open: activeTab === 'documents',
+  })
+  const sessions = documentSessions ?? []
+  // A list that loaded empty or failed to load hides the Documents tab, so a link to it falls back to the comments.
+  const noDocuments = (documentsLoaded || documentsFailed) && sessions.length === 0
+  useEffect(() => {
+    if (noDocuments && activeTab === 'documents') setActiveTab('comments')
+  }, [noDocuments, activeTab])
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
   const [commentDraft, setCommentDraft] = useState('')
   const [editingTitle, setEditingTitle] = useState(false)
@@ -399,6 +412,7 @@ export function WorkItemDetailPage() {
     { key: 'time', label: t('tabs.time') },
     { key: 'relations', label: t('tabs.relations') },
     { key: 'repositories', label: t('tabs.repositories') },
+    ...(sessions.length > 0 ? [{ key: 'documents' as const, label: t('tabs.documents') }] : []),
     { key: 'attachments', label: t('tabs.attachments') },
     { key: 'watchers', label: t('watchers.watchersTab') },
   ]
@@ -770,6 +784,7 @@ export function WorkItemDetailPage() {
               {activeTab === 'activity' && <ActivityTimeline projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} onAttachmentClick={(id) => { setActiveTab('attachments'); setHighlightedAttachmentId(id) }} onCommentClick={(id) => { setActiveTab('comments'); setHighlightedCommentId(id) }} />}
               {activeTab === 'relations' && <RelationList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
               {activeTab === 'repositories' && <RepositoryList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
+              {activeTab === 'documents' && <ItemDocuments projectKey={projectKey ?? ''} itemNumber={itemNumber} sessions={sessions} />}
               {activeTab === 'attachments' && <AttachmentList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} highlightedAttachmentId={highlightedAttachmentId} onHighlightClear={() => setHighlightedAttachmentId(null)} onPreview={(a) => setPreviewTarget({ kind: 'attachment', attachment: a, projectKey: projectKey ?? '', itemNumber })} readOnly={readOnly} />}
               {activeTab === 'time' && <TimeEntryList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} readOnly={readOnly} />}
               {activeTab === 'watchers' && <WatcherList projectKey={projectKey ?? ''} itemNumber={itemNumber} members={members ?? []} currentUserRole={currentUserRole} />}

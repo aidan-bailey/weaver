@@ -24,10 +24,20 @@ interface AgentItemHeaderProps {
   onToggleDescription: () => void
   /**
    * While the side panel isn't on screen and the session is live: buttons that open it on a tab. "Mockup" shows while
-   * `mockup` is non-null, with a dot and "new" in its accessible name while it is fresh; "Changes" always, with the
-   * counts when they are above 0; "Jobs" while `showJobs`, with the live count `jobs` when it is above 0.
+   * `mockup` is non-null, with a dot and "new" in its accessible name while it is fresh; "Design" and "Plan" while
+   * `design` and `plan` are true; "Changes" always, with the counts when they are above 0; "Jobs" while `showJobs`,
+   * with the live count `jobs` when it is above 0. The order is Mockup, Design, Plan, Changes, Jobs.
    */
-  panelButtons?: { mockup: Mockup | null; added: number; removed: number; jobs: number; showJobs: boolean; onOpen: (tab: PanelTab) => void }
+  panelButtons?: {
+    mockup: Mockup | null
+    design: boolean
+    plan: boolean
+    added: number
+    removed: number
+    jobs: number
+    showJobs: boolean
+    onOpen: (tab: PanelTab) => void
+  }
 }
 
 const PANEL_BUTTON = `relative shrink-0 rounded-md border px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700 ${BORDER}`
@@ -58,6 +68,16 @@ export function AgentItemHeader({ item, rowTitle, descriptionOpen, onToggleDescr
                     <span className="sr-only"> {t('agentMockup.fresh')}</span>
                   </>
                 )}
+              </button>
+            )}
+            {panelButtons.design && (
+              <button type="button" onClick={() => panelButtons.onOpen('design')} className={PANEL_BUTTON}>
+                {t('agentDocuments.design')}
+              </button>
+            )}
+            {panelButtons.plan && (
+              <button type="button" onClick={() => panelButtons.onOpen('plan')} className={PANEL_BUTTON}>
+                {t('agentDocuments.plan')}
               </button>
             )}
             <button type="button" onClick={() => panelButtons.onOpen('changes')} className={PANEL_BUTTON}>

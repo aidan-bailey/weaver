@@ -77,6 +77,12 @@ const SAME_VALUE_ALLOWED = new Set([
   'assistantSkills.form.description', // fr: "Description" is the word there too
   'assistantSkills.form.body', // fr: "Instructions" is the word there too
   'assistantSkills.form.bodyCounter', // es, pt: "bytes" is the word there too
+  'agentDocuments.design', // de, pt: "Design" is the word there too
+  'agentDocuments.plan', // de, es, fr: "Plan" is the word there too
+  'agentDocuments.pick', // fr: "Document" is the French word too
+  'tabs.documents', // fr: "Documents" is the French word too
+  'agentDocuments.session', // fr: "Session" is the French word too
+  'agentDocuments.sessionOption', // "{{title}} · {{date}}": format only, the words are the session's own
 
   // Placeholder examples (emails, domains, format strings)
   'repositories.urlPlaceholder',

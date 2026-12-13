@@ -15,6 +15,7 @@ import { LG_MEDIA_QUERY, XL_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQ
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
 import { useWorkspacePanel } from '@/hooks/useWorkspacePanel'
+import { documentsOfKind } from '@/utils/agentDocuments'
 import { dockItemOfRow, resolveDockItem, sameDockItem, type DockItem } from '@/utils/agentDock'
 import { jobsButton } from '@/utils/agentPanel'
 import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath } from '@/utils/agentWorkspace'
@@ -23,8 +24,9 @@ import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath } from '
  * The Agents workspace: the user's agents in a rail, and the selected agent's item header and chat beside it.
  * The URL selects the agent. With none selected, the page keeps the agent it first showed without a selection (the
  * first row's at the time), else none; below lg nothing shows beside the rail until an agent is picked.
- * A live agent's side panel (its Mockup, Changes and Jobs tabs, `AgentSidePanel`) shows as a third column from xl, widened
- * over the conversation, or behind buttons in the item header. The rules for which are in `utils/agentPanel`.
+ * A live agent's side panel (its Mockup, Design, Plan, Changes and Jobs tabs, `AgentSidePanel`) shows as a third
+ * column from xl, widened over the conversation, or behind buttons in the item header. The rules for which are in
+ * `utils/agentPanel`.
  */
 export function AgentWorkspacePage() {
   const { t } = useTranslation()
@@ -109,6 +111,8 @@ export function AgentWorkspacePage() {
                     panel.form === 'buttons'
                       ? {
                           mockup: panel.facts.mockup,
+                          design: documentsOfKind(panel.facts.documents, 'design').length > 0,
+                          plan: documentsOfKind(panel.facts.documents, 'plan').length > 0,
                           added: panel.facts.added,
                           removed: panel.facts.removed,
                           jobs: panel.facts.liveJobs,

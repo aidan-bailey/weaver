@@ -586,6 +586,12 @@ type asFakeLoom struct {
 	findCalls [][2]string // workspace, title per FindSessions call
 	resumeErr error
 	resumed   []int64
+
+	// flow documents, keyed and logged as plan + "|" + doc
+	docs      map[string]string
+	docErrs   map[string]error
+	docCalls  []string
+	onFlowDoc func() // called at the top of FlowDoc
 }
 
 func (f *asFakeLoom) FindSessions(_ context.Context, workspace, title string) ([]loom.FoundSession, error) {
@@ -608,7 +614,7 @@ func (f *asFakeLoom) called(name string) int {
 }
 
 func newASFakeLoom() *asFakeLoom {
-	return &asFakeLoom{createID: 7001, raw: map[int64]string{}, states: map[int64]loom.SessionState{}, sessionErr: map[int64]error{}}
+	return &asFakeLoom{createID: 7001, raw: map[int64]string{}, states: map[int64]loom.SessionState{}, sessionErr: map[int64]error{}, docs: map[string]string{}, docErrs: map[string]error{}}
 }
 func (f *asFakeLoom) Workspaces(context.Context) ([]loom.Workspace, error) {
 	return f.workspaces, f.workspacesErr
@@ -668,6 +674,20 @@ func (f *asFakeLoom) Chats(context.Context, int64) (loom.Chats, error) {
 }
 func (f *asFakeLoom) Mockup(context.Context, int64) (json.RawMessage, error) { return nil, nil }
 func (f *asFakeLoom) Diff(context.Context, int64) (json.RawMessage, error)   { return nil, nil }
+func (f *asFakeLoom) FlowDoc(_ context.Context, _ int64, plan, doc string) (json.RawMessage, error) {
+	if f.onFlowDoc != nil {
+		f.onFlowDoc()
+	}
+	key := plan + "|" + doc
+	f.docCalls = append(f.docCalls, key)
+	if err := f.docErrs[key]; err != nil {
+		return nil, err
+	}
+	if raw, ok := f.docs[key]; ok {
+		return json.RawMessage(raw), nil
+	}
+	return nil, &loom.RejectedError{Status: 409, Message: "no flow"}
+}
 func (f *asFakeLoom) JobLog(context.Context, int64, int64, string) (json.RawMessage, error) {
 	return nil, nil
 }
@@ -742,6 +762,77 @@ func (f *asFakeChats) Get(_ context.Context, rowID, chatID uuid.UUID) (*model.Lo
 	return nil, model.ErrNotFound
 }
 
+// asFakeDocuments is the documents repository, in the real queries' order.
+type asFakeDocuments struct {
+	rows      []model.LoomSessionDocument
+	upsertErr error
+	listErr   error
+}
+
+func (f *asFakeDocuments) Upsert(_ context.Context, d *model.LoomSessionDocument) error {
+	if f.upsertErr != nil {
+		return f.upsertErr
+	}
+	for i, r := range f.rows {
+		if r.LoomSessionRowID == d.LoomSessionRowID && r.Kind == d.Kind && r.Path == d.Path {
+			d.ID, d.CreatedAt = r.ID, r.CreatedAt
+			f.rows[i] = *d
+			return nil
+		}
+	}
+	d.ID = uuid.New()
+	f.rows = append(f.rows, *d)
+	return nil
+}
+
+func (f *asFakeDocuments) ListBySession(_ context.Context, rowID uuid.UUID) ([]model.LoomSessionDocument, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	var out []model.LoomSessionDocument
+	for _, r := range f.rows {
+		if r.LoomSessionRowID == rowID {
+			out = append(out, r)
+		}
+	}
+	sortDocuments(out)
+	return out, nil
+}
+
+// ListForItem is not used by the copy routine; the fake keeps no sessions.
+func (f *asFakeDocuments) ListForItem(context.Context, uuid.UUID) ([]model.LoomSessionDocument, error) {
+	return nil, nil
+}
+
+func (f *asFakeDocuments) GetForItem(_ context.Context, documentID, _ uuid.UUID) (*model.LoomSessionDocument, error) {
+	for _, r := range f.rows {
+		if r.ID == documentID {
+			return &r, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+// sortDocuments orders as the repository does: kind, most recently updated
+// first (unknown last), path.
+func sortDocuments(docs []model.LoomSessionDocument) {
+	sort.SliceStable(docs, func(i, j int) bool {
+		a, b := docs[i], docs[j]
+		if a.Kind != b.Kind {
+			return a.Kind < b.Kind
+		}
+		switch {
+		case a.LoomUpdatedAt == nil && b.LoomUpdatedAt != nil:
+			return false
+		case a.LoomUpdatedAt != nil && b.LoomUpdatedAt == nil:
+			return true
+		case a.LoomUpdatedAt != nil && !a.LoomUpdatedAt.Equal(*b.LoomUpdatedAt):
+			return a.LoomUpdatedAt.After(*b.LoomUpdatedAt)
+		}
+		return a.Path < b.Path
+	})
+}
+
 type asFakeStorage struct {
 	objs   map[string][]byte
 	types  map[string]string
@@ -791,6 +882,7 @@ type asEnv struct {
 	keys       *asFakeKeys
 	loom       *asFakeLoom
 	chats      *asFakeChats
+	docs       *asFakeDocuments
 	store      *asFakeStorage
 	milestones *asFakeMilestones
 	queue      *asFakeQueue
@@ -823,6 +915,7 @@ func newASEnv(t *testing.T) *asEnv {
 	e.keys = &asFakeKeys{}
 	e.loom = newASFakeLoom()
 	e.chats = &asFakeChats{}
+	e.docs = &asFakeDocuments{}
 	e.store = newASFakeStorage()
 	e.milestones = &asFakeMilestones{}
 	e.queue = &asFakeQueue{rows: map[uuid.UUID]*model.AgentQueuedStart{}}
@@ -836,6 +929,7 @@ func (e *asEnv) deps(client LoomClient) AgentSessionDeps {
 	d := AgentSessionDeps{
 		Sessions:          e.sessions,
 		Chats:             e.chats,
+		Documents:         e.docs,
 		Storage:           e.store,
 		Projects:          projects,
 		Members:           e.members,

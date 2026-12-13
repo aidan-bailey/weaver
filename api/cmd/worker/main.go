@@ -457,6 +457,7 @@ func main() {
 		agentSessions := service.NewAgentSessionService(service.AgentSessionDeps{
 			Sessions:          loomSessions,
 			Chats:             repository.NewLoomSessionChatRepository(db),
+			Documents:         repository.NewLoomSessionDocumentRepository(db),
 			Storage:           archiveStore,
 			Loom:              loomClient,
 			Projects:          projectRepo,
@@ -491,6 +492,12 @@ func main() {
 			Name:     "loom.close",
 			Interval: 30 * time.Second,
 			Fn:       agentSessions.AdvanceCloses,
+		})
+		// Its own task, so a slow document read never delays loom.sync or loom.close.
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "loom.documents",
+			Interval: 30 * time.Second,
+			Fn:       agentSessions.SyncDocuments,
 		})
 
 		// An agent's reply to a transition action's prompt is posted as a

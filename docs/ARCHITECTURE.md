@@ -671,11 +671,20 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `agent_mockup_unavailable` and never ends the row, and the web draws the HTML only from a string, in a sandboxed
   frame under a content policy (`web/src/utils/agentMockup.ts`; `docs/claude/session-written-html.md`). The Agents
   workspace's third column is a side panel (`AgentSidePanel`, `web/src/components/agent/AgentSidePanel.tsx`) with
-  Changes, Mockup and Jobs tabs, which widens over the turn list and sits behind header buttons below the `xl` breakpoint;
-  its rules live in `web/src/utils/agentPanel.ts`.
+  Mockup, Design, Plan, Changes and Jobs tabs (Mockup, Design and Plan show only while the session has one; Design and
+  Plan are its flows' documents), which widens over the turn list and sits behind header buttons below the `xl`
+  breakpoint; its rules live in `web/src/utils/agentPanel.ts`.
 - `…/agent-session/diff` (`AgentSessionHandler.Diff`) relays loom's `GET /sessions/{id}/diff` (`{base, files}`)
   unchanged. As with the mockup, a loom 404 becomes `agent_diff_unavailable` and never ends the row; a body
   that isn't valid JSON (cut at the client's 8 MiB cap) becomes `agent_diff_unreadable`.
+- `…/agent-session/document?plan=&doc=` (`AgentSessionHandler.Document`) relays loom's
+  `GET /sessions/{id}/flow/doc` (`{path, blocks, cut}`) for `doc` `spec` or `plan` of the flow whose plan file
+  is `plan`, unchanged. A loom 404 (an older loom without the route) becomes
+  `agent_document_unavailable` and never ends the row; a body that isn't valid JSON becomes
+  `agent_document_unreadable`; a missing `plan` or any other `doc` is `agent_document_invalid`. The side
+  panel's Design and Plan tabs draw it as elements and text nodes through `LoomMarkdown`, never as HTML
+  (`web/src/utils/agentDocuments.ts` lists the session's documents from loom's `flows`;
+  `web/src/components/agent/AgentDocument.tsx`).
 - `…/agent-session/land` (`AgentSessionHandler.Land`) relays loom's `POST /sessions/{id}/land` and answers
   `{base, head, already, notices}` unchanged. The body is optional: `{"head"}` (a full lowercase hex commit
   hash) names the commit the reviewer saw, and the web sends it only when the diff on screen carried one (loom's
@@ -706,7 +715,7 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `loom.close` (so a session closed through Weaver keeps the figure from the read that preceded
   its kill). A read with no block keeps the stored figures, and an ended row's figures never
   change (the write is `WHERE ended_at IS NULL`), so they are its final cost. Every relay but
-  the mockup, the diff, the land, the push and the job log ends the row at once on a 404.
+  the mockup, the diff, the document, the land, the push and the job log ends the row at once on a 404.
 - `GET /{namespace}/projects/{projectKey}/agent-sessions` (`AgentSessionService.ListForProject`)
   returns each item's latest row, as `LatestForItem` picks it, for the List and Board status pill
   (`web/src/components/agent/AgentIndicator.tsx`). It reads only the rows `loom.sync` keeps
@@ -761,6 +770,31 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   chat records its kind, loom id, agent type, turn count and storage key. The archived chats are
   read back through `…/agent-session/archives` and the zip through its download route. The worker
   therefore opens object storage (`STORAGE_*`, as the API does) at startup.
+- The worker's `loom.documents` periodic task (`AgentSessionService.SyncDocuments`,
+  `api/internal/service/agent_session_documents.go`, 30 s, its own task so a slow document read never
+  delays `loom.sync` or `loom.close`) keeps Weaver's copy of what an active session's agent wrote. A
+  document is a flow's design (`kind` `design`, the flow's `spec` file) or its plan (`plan`, once the flow is
+  past the design stage), as loom's session read reports its `flows`; a flow loom marks `unreadable` has
+  none, and one a spec two plans share is copied once. The copy is one `loom_session_documents` row per
+  session row, kind and path (`api/internal/database/migrations/000098_loom_session_documents.up.sql`,
+  `api/internal/repository/loom_session_document.go`), with loom's `updated` stamp, `cut` and size, over loom's
+  `flow/doc` JSON stored as `loom-archives/<loom_sessions row id>/documents/<kind>/<escaped path>.json`
+  (`documentKey`, `api/internal/service/agent_session_close.go`). A document is read again only when its stamp
+  changed, and a run stops after a minute (`agentDocumentsBudget`) or when loom can't be reached; the rest
+  waits for the next run. The close's `copying` step makes a last copy through the same `copyDocuments`, best
+  effort: its result is discarded, so a document loom refuses never holds the close and the worker's last copy
+  stands, and a row one call is copying is left to that call. A stored copy is never deleted or emptied
+  because loom stopped reporting the document or a session ended; the row cascades with its session row and the
+  stored object stays. A document loom refuses (a 4xx but not found, or a body it can't read) is remembered by
+  its row, kind, path and stamp, with the time, in memory (`docSkips`) and not asked for again until the
+  document changes or `agentDocumentRefusalTTL` (ten minutes) has passed, since loom's 409 covers states that
+  pass; a restart forgets it. The close's last copy (`copyDocuments` with `force`) asks whatever is remembered. The copies are read
+  back through `…/agent-session/documents` (`AgentSessionHandler.ListDocuments`: the item's sessions that
+  have documents, newest first) and `…/agent-session/documents/{documentId}`
+  (`AgentSessionHandler.StoredDocument`: the stored JSON, `agent_document_not_found` for one of another
+  item), behind the item page's Documents tab (`web/src/components/agent/ItemDocuments.tsx`). Both routes
+  work with the integration off, as the archives do; the tab is hidden while the list is empty.
+  `test/e2e/tests/workitems/agents-workspace-documents.spec.ts` covers the tabs and the item page.
 - The worker's `loom.transition_outputs` periodic task (`TransitionOutputService.Advance`, 15 s, its
   own task so a slow transcript read never delays `loom.sync` or `loom.close`) collects the reply
   of each pending transition action run whose action has `post_output_as_comment` set, and posts it

@@ -42,6 +42,14 @@ const (
 	// agentCloseBudget is how long one loom.close run spends advancing closes
 	// before it leaves the rest, and the chats still to copy, to the next run.
 	agentCloseBudget = 2 * time.Minute
+	// agentDocumentsBudget is how long one loom.documents run spends copying
+	// before it leaves the rest to the next run.
+	agentDocumentsBudget = time.Minute
+	// agentDocumentRefusalTTL is how long a document loom refused to give stays
+	// unasked at the stamp it was refused at. Loom's 409 covers states that
+	// pass (a Loading or Recoverable session, one being deleted), so a refusal
+	// is asked again after this even though the document did not change.
+	agentDocumentRefusalTTL = 10 * time.Minute
 )
 
 var (
@@ -96,6 +104,15 @@ type AgentChatRepository interface {
 	Get(ctx context.Context, rowID, chatID uuid.UUID) (*model.LoomSessionChat, error)
 }
 
+// AgentDocumentRepository persists the documents copied from a session
+// (*repository.LoomSessionDocumentRepository).
+type AgentDocumentRepository interface {
+	Upsert(ctx context.Context, d *model.LoomSessionDocument) error
+	ListBySession(ctx context.Context, rowID uuid.UUID) ([]model.LoomSessionDocument, error)
+	ListForItem(ctx context.Context, workItemID uuid.UUID) ([]model.LoomSessionDocument, error)
+	GetForItem(ctx context.Context, documentID, workItemID uuid.UUID) (*model.LoomSessionDocument, error)
+}
+
 // AgentArchiveStorage holds the copied chats (storage.Storage).
 type AgentArchiveStorage interface {
 	Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) (*storage.ObjectInfo, error)
@@ -111,6 +128,7 @@ type LoomClient interface {
 	Turns(ctx context.Context, id int64, query url.Values) (json.RawMessage, error)
 	Mockup(ctx context.Context, id int64) (json.RawMessage, error)
 	Diff(ctx context.Context, id int64) (json.RawMessage, error)
+	FlowDoc(ctx context.Context, id int64, plan, doc string) (json.RawMessage, error)
 	JobLog(ctx context.Context, id, job int64, after string) (json.RawMessage, error)
 	Land(ctx context.Context, id int64, head string) (json.RawMessage, error)
 	Push(ctx context.Context, id int64) (json.RawMessage, error)
@@ -228,6 +246,7 @@ type AgentLaunchOptions struct {
 type AgentSessionDeps struct {
 	Sessions          AgentSessionRepository
 	Chats             AgentChatRepository
+	Documents         AgentDocumentRepository // optional: unset, a session's documents are not copied
 	Storage           AgentArchiveStorage
 	Loom              LoomClient
 	Projects          SourceRepoProjectLookup
@@ -259,6 +278,9 @@ type AgentSessionDeps struct {
 type AgentSessionService struct {
 	sessions          AgentSessionRepository
 	chats             AgentChatRepository
+	documents         AgentDocumentRepository
+	docSkips          *docSkips
+	docInflight       *docInflight
 	storage           AgentArchiveStorage
 	loom              LoomClient
 	projects          SourceRepoProjectLookup
@@ -294,7 +316,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 		now = time.Now
 	}
 	return &AgentSessionService{
-		sessions: d.Sessions, chats: d.Chats, storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
+		sessions: d.Sessions, chats: d.Chats, documents: d.Documents, docSkips: newDocSkips(), docInflight: newDocInflight(), storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
 		repoLinks: d.RepoLinks, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
@@ -396,6 +418,22 @@ func errAgentPushUnconfirmed() error {
 // errAgentDiffUnreadable is loom's diff arriving cut short or malformed.
 func errAgentDiffUnreadable() error {
 	return model.NewKeyedError(model.ErrUnavailable, "agent_diff_unreadable", "loom's diff is too large to read", nil)
+}
+
+// errAgentDocumentUnavailable is loom answering 404 to the flow-document read.
+func errAgentDocumentUnavailable() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_document_unavailable", "loom can't serve this session's documents", nil)
+}
+
+// errAgentDocumentUnreadable is loom's document arriving cut short or malformed.
+func errAgentDocumentUnreadable() error {
+	return model.NewKeyedError(model.ErrUnavailable, "agent_document_unreadable", "loom's document is too large to read", nil)
+}
+
+// errAgentDocumentInvalid is a document query naming no plan, or a doc that
+// is neither the design (spec) nor the plan.
+func errAgentDocumentInvalid() error {
+	return model.NewKeyedError(model.ErrValidation, "agent_document_invalid", "plan is required and doc must be spec or plan", nil)
 }
 
 // errAgentJobLogUnavailable is loom answering 404 to the job log read.

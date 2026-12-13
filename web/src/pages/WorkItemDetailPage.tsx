@@ -177,7 +177,7 @@ export function WorkItemDetailPage() {
   const canEdit = user?.global_role === 'admin' || (currentUserRole != null && currentUserRole !== 'viewer')
   const readOnly = !canEdit
   const dockHalves = useDockHalves()
-  const { showAgent } = useDockActions()
+  const { showAgent, showChat } = useDockActions()
   const location = useLocation()
   // The item's agent view in the dock: the page's item, read from the URL as the dock reads it.
   const showItemAgent = useCallback(() => showAgent(dockItemFromPath(location.pathname)), [showAgent, location.pathname])
@@ -193,6 +193,8 @@ export function WorkItemDetailPage() {
   const initialHighlight = searchParams.get('highlight')
   // ?tab=agent predates the dock: the Agents pages and the Feed link here with it, and it opens the item's agent view.
   const openDockFromLink = useRef(searchParams.get('tab') === 'agent')
+  // ?tab=assistant is the Feed's Open chat link: it opens the dock on the item's chat.
+  const openChatFromLink = useRef(searchParams.get('tab') === 'assistant')
   const [activeTab, setActiveTab] = useState<Tab>(
     initialTab && ['comments', 'activity', 'relations', 'repositories', 'attachments', 'time', 'watchers'].includes(initialTab)
       ? initialTab
@@ -237,6 +239,15 @@ export function WorkItemDetailPage() {
     openDockFromLink.current = false
     showItemAgent()
   }, [dockHalves.agents, showItemAgent])
+
+  // Opens the item's chat once, the first time the dock has the assistant.
+  useEffect(() => {
+    if (!openChatFromLink.current || !dockHalves.assistant) return
+    const dockItem = dockItemFromPath(location.pathname)
+    if (!dockItem) return
+    openChatFromLink.current = false
+    showChat(dockItem)
+  }, [dockHalves.assistant, showChat, location.pathname])
 
   const { confirmed: titleConfirmed, showConfirm: showTitleConfirm } = useConfirmFeedback()
   const { confirmed: descConfirmed, showConfirm: showDescConfirm } = useConfirmFeedback()

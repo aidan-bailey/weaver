@@ -241,6 +241,7 @@ const SAME_VALUE_ALLOWED = new Set([
   'agent.cost.detail.model',
 
   // The server log: the word is the same in English and the language named
+  'logs.kind.api', // "API" is the same word in every language
   'logs.filter.status', // de, pt: "Status" is the word there too
   'logs.detail.field.status', // de, pt: "Status" is the word there too
   'logs.filter.namespace', // pt: the loanword "Namespace"

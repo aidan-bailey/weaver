@@ -9,7 +9,7 @@ import { Toggle } from '@/components/ui/Toggle'
 import { ServerLogDetailPanel } from '@/components/logs/ServerLogDetailPanel'
 import { ServerLogFilters } from '@/components/logs/ServerLogFilters'
 import { useDebounce } from '@/hooks/useDebounce'
-import { LG_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
+import { LG_MEDIA_QUERY, XL_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
 import { useServerLogList } from '@/hooks/useServerLogs'
 import { getLocalizedError } from '@/utils/apiError'
 import { localTimeFormatter } from '@/utils/localTime'
@@ -22,6 +22,8 @@ import {
 } from '@/utils/serverLogs'
 
 const ENTRY_PARAM = 'entry'
+/** Halves a cell's padding from sm up (the class is on the header cell, the cell and the column alike). */
+const TIGHT = 'sm:px-3!'
 
 interface ServerLogsViewProps {
   scope: ServerLogScope
@@ -37,6 +39,7 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
   const entryId = params.get(ENTRY_PARAM) ?? undefined
   const [live, setLive] = useState(false)
   const isLg = useMediaQuery(LG_MEDIA_QUERY)
+  const isXl = useMediaQuery(XL_MEDIA_QUERY)
 
   // A filter write replaces the owned params, the open entry among them, and keeps the rest (a page's `tab`).
   const updateFilter = useCallback(
@@ -91,9 +94,11 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
   const activeRowIndex = entryId ? entries.findIndex((e) => e.id === entryId) : -1
 
   const formatTime = localTimeFormatter(i18n.language)
-  // The open entry's panel stands beside the table from lg up and takes 24rem of its room, so the table keeps
-  // only the columns it needs to tell the rows apart; the panel holds the rest. The fixed widths of the full
-  // set sum to 39rem, of the compact set to 16rem.
+  // `DataTable` is table-fixed, so each width below comes out of the one flexible column, What. The cells keep
+  // 0.75rem of padding a side (`TIGHT`) instead of 1.5rem, which would leave the narrow columns no room, and the
+  // widths sum to 41rem: with the sidebar open at 1280px What keeps about 18rem. The open entry's panel stands
+  // beside the table from lg up and takes 24rem of its room, so then the table keeps only Time, What and Result
+  // (13rem + 5rem) and the panel holds the rest. Kind shows from xl up.
   const compact = !!entryId && isLg
 
   function actorText(entry: ServerLogEntry): string {
@@ -107,23 +112,28 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
   }
 
   const columns: Column<ServerLogEntry>[] = [
-    { key: 'time', header: t('logs.column.time'), className: 'w-40', render: (e) => formatTime(e.time) },
+    {
+      key: 'time',
+      header: t('logs.column.time'),
+      className: `w-52 ${TIGHT}`,
+      render: (e) => <span className="block whitespace-normal">{formatTime(e.time)}</span>,
+    },
     {
       key: 'kind',
       header: t('logs.column.kind'),
-      className: 'w-20',
-      hiddenBelow: 'xl',
-      render: (e) => t(`logs.kind.${e.kind}`),
+      className: `w-20 ${TIGHT}`,
+      render: (e) => <span className="block truncate">{t(`logs.kind.${e.kind}`)}</span>,
     },
     {
       key: 'actor',
       header: t('logs.column.actor'),
-      className: 'w-48',
+      className: `w-48 ${TIGHT}`,
       render: (e) => <span className="block truncate">{actorText(e)}</span>,
     },
     {
       key: 'what',
       header: t('logs.column.what'),
+      className: TIGHT,
       render: (e) => {
         const itemLink = logItemPath(e)
         return (
@@ -148,12 +158,15 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
     {
       key: 'result',
       header: t('logs.column.result'),
-      className: 'w-24',
+      className: `w-20 ${TIGHT}`,
       render: (e) => <span className={e.outcome === 'error' ? 'text-red-600 dark:text-red-400' : ''}>{resultText(e)}</span>,
     },
-    { key: 'took', header: t('logs.column.took'), className: 'w-24', render: (e) => formatLogDuration(e.duration_ms) },
+    { key: 'took', header: t('logs.column.took'), className: `w-24 ${TIGHT}`, render: (e) => formatLogDuration(e.duration_ms) },
   ]
-  const shownColumns = compact ? columns.filter((c) => c.key === 'time' || c.key === 'what' || c.key === 'result') : columns
+  const shownColumns = columns.filter((c) => {
+    if (compact) return c.key === 'time' || c.key === 'what' || c.key === 'result'
+    return c.key !== 'kind' || isXl
+  })
 
   function renderBody() {
     if (list.isPending) {

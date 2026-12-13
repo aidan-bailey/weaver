@@ -26,6 +26,21 @@ const ENTRY_PARAM = 'entry'
 /** Halves a cell's padding from sm up (the class is on the header cell, the cell and the column alike). */
 const TIGHT = 'sm:px-3!'
 
+/**
+ * Scrolls `el` to the top of the window and then below the page's pinned title row. The window's scroll padding
+ * covers only the top bar, so `scrollIntoView` alone leaves the element's top under a `sticky-page-header`, whose
+ * height differs from page to page: measure it once the page has scrolled and it is stuck.
+ */
+function scrollBelowStickyHeader(el: Element) {
+  el.scrollIntoView({ block: 'start' })
+  let stuckBottom = 0
+  for (const header of document.querySelectorAll('.sticky-page-header')) {
+    if (getComputedStyle(header).position === 'sticky') stuckBottom = Math.max(stuckBottom, header.getBoundingClientRect().bottom)
+  }
+  const hidden = stuckBottom + 8 - el.getBoundingClientRect().top
+  if (hidden > 0) window.scrollBy(0, -hidden)
+}
+
 interface ServerLogsViewProps {
   scope: ServerLogScope
   /** The system page narrows by namespace; a namespace's own page is already narrowed. */
@@ -207,7 +222,10 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
     if (scrolled.current?.id === entryId && now - scrolled.current.at > 2000) return
     if (scrolled.current?.id !== entryId) scrolled.current = { id: entryId, at: now }
     // A frame later, so it comes after the table's own scroll to the open row (which would otherwise win).
-    const frame = requestAnimationFrame(() => panelBoxRef.current?.firstElementChild?.scrollIntoView({ block: 'start' }))
+    const frame = requestAnimationFrame(() => {
+      const panel = panelBoxRef.current?.firstElementChild
+      if (panel) scrollBelowStickyHeader(panel)
+    })
     return () => cancelAnimationFrame(frame)
   }, [entryId, panelBeside, list.isPending, entryPending, tableWidth, layout.narrowTime, layout.columns.length])
 

@@ -149,7 +149,7 @@ export function ServerLogDetailPanel({ scope, entryId, onClose, onFilter }: Serv
   return (
     <aside
       aria-label={t('logs.detail.title')}
-      className="scroll-mt-24 w-full max-h-(--app-fill-h) overflow-y-auto overscroll-contain rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-900 xl:sticky-below-header xl:w-96 xl:shrink-0"
+      className="w-full max-h-(--app-fill-h) overflow-y-auto overscroll-contain rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-900 xl:sticky-below-header xl:w-96 xl:shrink-0"
     >
       <div className="mb-3 flex items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">{t('logs.detail.title')}</h3>

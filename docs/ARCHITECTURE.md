@@ -1162,7 +1162,7 @@ sees the title, description and comments, internal ones included, of the subject
 kinds are `duplicate`, `overlap`, `conflict`, `stale` and `self_stale`, with confidence `high` or `medium`: the
 model's `low` answers are dropped. The switch is the `feature_item_checks` system setting, off when absent.
 
-Migration `000095_item_checks` adds two tables. `item_check_queue` has one row per touched item: `due_at`,
+Migration `000096_item_checks` adds two tables. `item_check_queue` has one row per touched item: `due_at`,
 `first_change_at`, `seq`, the lease (`leased_until`), the backoff (`attempts`, `next_attempt_at`, `last_error`), and
 the `input_hash` and `checked_at` of the last check. `item_findings` is unique on `(kind, item_a_id, item_b_id)`. A
 both-ways kind (`duplicate`, `overlap`, `conflict`) stores its two items in UUID order, so either side's report lands

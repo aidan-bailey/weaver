@@ -1,3 +1,3 @@
--- Reverses 000095_item_checks.up.sql: the findings first, then the queue.
+-- Reverses 000096_item_checks.up.sql: the findings first, then the queue.
 DROP TABLE IF EXISTS item_findings;
 DROP TABLE IF EXISTS item_check_queue;

@@ -11,6 +11,8 @@ import {
   type StubJobIn,
 } from '../../lib/loom';
 
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+
 // Every stub agent's first turn reads the same.
 const FIRST_TURN = 'I read the item and have a question before I start.';
 
@@ -207,6 +209,36 @@ test.describe('Agents workspace jobs', () => {
     });
   });
 
+  test('a burst of many pages is caught up at once, jumping to the tail', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubJobs(request, sessionId, { jobs: [JOB_9()], focus: 9, logs: { 9: '> vitest run\n' } });
+      const reads = collectLogReads(page);
+      await page.goto(path);
+      await headerJobsButton(page).click();
+      const panel = panelOf(page);
+      const log = panel.locator('pre');
+      await expect(log).toContainText('> vitest run', { timeout: 15000 });
+      await expect(panel.getByText('Earlier output not shown.', { exact: true })).toHaveCount(0);
+
+      // About 600 KiB in one append: over 9 of loom's 64 KiB pages, so a read per 2 s poll would take 20 s.
+      const lines = Array.from({ length: 30_000 }, (_, i) => `burst line ${String(i + 1).padStart(6, '0')} ..\n`).join('');
+      const burst = lines + 'CATCHUP-TAIL\n';
+      expect(Buffer.byteLength(burst)).toBeGreaterThan(9 * 65536);
+      reads.length = 0;
+      await appendStubJobLog(request, sessionId, 9, burst);
+
+      // Within a few seconds: one wait for the poll, then the catch-up reads back to back.
+      await expect(log).toContainText('CATCHUP-TAIL', { timeout: 8000 });
+      await expect(panel.getByText('Earlier output not shown.', { exact: true })).toBeVisible();
+      // The tail replaced the held log: the burst's first line is gone, and the tail read had no `after`.
+      await expect(log).not.toContainText('burst line 000001 ');
+      expect(reads.some((r) => r === '9/log')).toBe(true);
+      // A bounded number of reads: 8 full pages, the tail, the read after it, and a poll or two around them.
+      expect(reads.length).toBeLessThanOrEqual(12);
+    });
+  });
+
   test('a job loom refuses says its log is gone, with no error styling', async ({ page, request, testUser, testProject }) => {
     test.setTimeout(90_000);
     await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
@@ -234,8 +266,13 @@ test.describe('Agents workspace jobs', () => {
       await page.waitForResponse((r) => isSessionGet(r.request(), itemNumber), { timeout: 15000 });
       await expect(page.getByText(FIRST_TURN)).toBeVisible();
       await expect(rowOf(page, `${testProject.key}-${itemNumber}`)).toBeVisible();
-      // The row is not ended: the API still reads the loom session.
+      // The row is not ended: the API still reads the loom session, and has no end for it (an ended row keeps its id).
       expect(await loomSessionId(request, testUser, testProject.key, itemNumber)).toBe(sessionId);
+      const row = await request.get(`${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${itemNumber}/agent-session`, {
+        headers: { Authorization: `Bearer ${testUser.token}` },
+      });
+      expect(row.ok()).toBe(true);
+      expect((await row.json()).data.session.ended_at).toBeNull();
     });
   });
 
@@ -304,8 +341,11 @@ test.describe('Agents workspace jobs', () => {
       await expect(jobRow(page, /make lint/)).toHaveAttribute('aria-current', 'true');
       await expect(panel.locator('pre')).toHaveText('ok\n', { timeout: 15000 });
 
+      // Agent B has no jobs: its session's read decides the empty list, so the absence is checked after it.
+      const readB = page.waitForResponse((r) => isSessionGet(r.request(), b.item_number), { timeout: 15000 });
       await rowOf(page, `${key}-${b.item_number}`).click();
       await expect(page).toHaveURL(new RegExp(`/user/agents/d/${key}-${b.item_number}$`));
+      await readB;
       await expect(jobListOf(page)).toHaveCount(0);
 
       await rowOf(page, idA).click();

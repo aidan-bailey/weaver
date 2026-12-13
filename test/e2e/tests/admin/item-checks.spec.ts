@@ -189,17 +189,13 @@ test.describe('Item checks card', () => {
     const adminToken = getAdminToken();
 
     // A check reaches the model only once both items are indexed and due. The embedding backfill
-    // may not have reached an item when the switch went on, so ask for every item again between
-    // reads: the ones it had not reached are tried again.
+    // that turning semantic search on started marks every open item due when it finishes, so the
+    // first check is made against indexed neighbours and the pause arrives without asking again.
     await expect
-      .poll(
-        async () => {
-          const status = await api.getItemChecksStatus(request, adminToken);
-          if (status.paused?.reason !== 'unavailable') await api.recheckItemChecks(request, adminToken);
-          return status.paused?.reason ?? null;
-        },
-        { timeout: 200_000, intervals: [3_000] },
-      )
+      .poll(async () => (await api.getItemChecksStatus(request, adminToken)).paused?.reason ?? null, {
+        timeout: 200_000,
+        intervals: [3_000],
+      })
       .toBe('unavailable');
 
     const card = await gotoFeatures(page);

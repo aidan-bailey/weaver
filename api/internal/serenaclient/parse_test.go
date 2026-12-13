@@ -17,7 +17,7 @@ import (
 // fixture reads one recorded answer from testdata/serena-2.1.0.
 func fixture(t *testing.T, name string) (text string, isError bool) {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "serena-2.1.0", name+".json"))
+	raw, err := os.ReadFile(filepath.Join(fixtureDir, name+".json"))
 	noErr(t, err)
 	var f struct {
 		Text    string `json:"text"`
@@ -319,6 +319,27 @@ func TestParseReferences_SortedByPathThenLine(t *testing.T) {
 		order = append(order, [2]any{r.Path, r.Line})
 	}
 	equal(t, [][2]any{{"src/main.ts", 4}, {"src/shapes.ts", 2}, {"src/shapes.ts", 20}}, order)
+}
+
+func TestParseReferences_SameLineOrderedBySymbol(t *testing.T) {
+	// Three references on one line, in three kinds' lists (a JSON object, so Go
+	// reads them in map order): the order must not depend on that.
+	const snippet = "  >   3: x := f(g())"
+	text := `{"a.go": {
+		"Method":   [{"name_path": "b/c", "body_location": {"start_line": 0, "end_line": 4}, "content_around_reference": "` + snippet + `"}],
+		"Function": [{"name_path": "a", "body_location": {"start_line": 0, "end_line": 4}, "content_around_reference": "` + snippet + `"}],
+		"File":     [{"content_around_reference": "` + snippet + `"}]
+	}}`
+	for range 30 {
+		got, err := parseReferences(text)
+		noErr(t, err)
+		length(t, got, 3)
+		var order []string
+		for _, r := range got {
+			order = append(order, symbolNamePath(r.Symbol))
+		}
+		equal(t, []string{"", "a", "b/c"}, order)
+	}
 }
 
 func TestParseReferences_SnippetText(t *testing.T) {

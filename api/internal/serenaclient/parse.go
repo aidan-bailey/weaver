@@ -238,9 +238,21 @@ func parseReferences(text string) ([]model.CodeSymbolReference, error) {
 		if out[i].Path != out[j].Path {
 			return out[i].Path < out[j].Path
 		}
-		return out[i].Line < out[j].Line
+		if out[i].Line != out[j].Line {
+			return out[i].Line < out[j].Line
+		}
+		return symbolNamePath(out[i].Symbol) < symbolNamePath(out[j].Symbol)
 	})
 	return out, nil
+}
+
+// symbolNamePath is the name path of a reference's enclosing symbol, "" for none,
+// so a reference outside any symbol sorts first among those on its line.
+func symbolNamePath(s *model.CodeSymbol) string {
+	if s == nil {
+		return ""
+	}
+	return s.NamePath
 }
 
 func buildReference(path, kind string, r rawReference) (model.CodeSymbolReference, error) {

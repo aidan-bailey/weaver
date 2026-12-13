@@ -62,6 +62,10 @@ type Client struct {
 
 	mu    sync.Mutex
 	slots map[uuid.UUID]*repoSlot // one per repository, kept for the Client's life
+
+	// afterInitialize, when set (by tests), runs once a session is open and
+	// before the tool call is sent, so a test can let the deadline pass there.
+	afterInitialize func()
 }
 
 // New returns a Client for the supervisor at opts.URL.
@@ -283,6 +287,17 @@ func (c *Client) call(ctx context.Context, repoID uuid.UUID, tool string, args m
 		return "", "", c.classify(ctx, rec, err, false)
 	}
 
+	if c.afterInitialize != nil {
+		c.afterInitialize()
+	}
+	if ctx.Err() != nil {
+		// The deadline passed before the tool call was sent: nobody waits for
+		// it, so send nothing and free what this call holds.
+		slot.release(gen)
+		go func() { _ = mc.Close() }()
+		return "", "", fmt.Errorf("%w: %w", ErrBusy, ctx.Err())
+	}
+
 	// The tool call, which the deadline does not end.
 	done := make(chan callResult, 1) // buffered: a caller that gave up never receives
 	go func() {
@@ -298,6 +313,13 @@ func (c *Client) call(ctx context.Context, repoID uuid.UUID, tool string, args m
 	case r := <-done:
 		return r.text, r.commit, r.err
 	case <-ctx.Done():
+		// The answer may have come in as the deadline fired, and select picks
+		// at random when both are ready.
+		select {
+		case r := <-done:
+			return r.text, r.commit, r.err
+		default:
+		}
 		if slot.hold(gen) {
 			return "", "", ErrWarming
 		}

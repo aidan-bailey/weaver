@@ -322,6 +322,25 @@ func TestClient_DeadlineBeforeTheCall(t *testing.T) {
 	equal(t, 0, f.toolCallCount())
 }
 
+func TestClient_DeadlineAfterTheSessionOpens(t *testing.T) {
+	f := newFakeSupervisor(t)
+	c := New(Options{URL: f.URL, Token: fakeToken, Deadline: 100 * time.Millisecond})
+	// The deadline passes between the session opening and the tool call.
+	c.afterInitialize = func() { time.Sleep(300 * time.Millisecond) }
+	id := uuid.New()
+
+	_, err := c.Overview(context.Background(), id, shapesPath)
+	errorIs(t, err, ErrBusy)
+	isTrue(t, !errors.Is(err, ErrWarming), "no tool call was sent, so none is held")
+	time.Sleep(100 * time.Millisecond)
+	equal(t, 0, f.toolCallCount())
+
+	// The slot is free: the next call is not turned away as warming.
+	c.afterInitialize = nil
+	_, err = c.Overview(context.Background(), id, shapesPath)
+	noErr(t, err)
+}
+
 func TestClient_DeadlineDuringTheCall(t *testing.T) {
 	f := newFakeSupervisor(t)
 	f.block = make(chan struct{})

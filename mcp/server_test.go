@@ -132,3 +132,29 @@ func TestToolDefinitions_FitTheSizeTarget(t *testing.T) {
 		}
 	}
 }
+
+// reader is the read-only set of Weaver's assistant runner: the eight read
+// tools of the assistant set and nothing else.
+func TestNewServer_ReaderRegistersTheEightReadTools(t *testing.T) {
+	s, err := newServer(env(map[string]string{"WEAVER_TOOLSET": setReader}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for name := range s.ListTools() {
+		got = append(got, name)
+	}
+	sort.Strings(got)
+	want := []string{"find_items", "find_memories", "find_users", "get_items", "get_projects", "get_workflows", "read_code", "search_code"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("reader tools %v, want %v", got, want)
+	}
+}
+
+func TestRunnerSets_AreToolSets(t *testing.T) {
+	for _, set := range runnerSets {
+		if !slices.Contains(toolSets, set) {
+			t.Errorf("runnerSets names %q, which toolSets does not know", set)
+		}
+	}
+}

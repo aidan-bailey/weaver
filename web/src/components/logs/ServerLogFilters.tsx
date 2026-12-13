@@ -121,7 +121,7 @@ export function ServerLogFilters({ filter, onChange, showNamespaceFilter, search
               type="datetime-local"
               aria-label={t('logs.filter.to')}
               value={isoToLocalInput(filter.to)}
-              onChange={(e) => onChange({ to: localInputToIso(e.target.value) })}
+              onChange={(e) => onChange({ to: localInputToIso(e.target.value, true) })}
               className="w-52"
             />
           </>

@@ -236,11 +236,17 @@ export function isoToLocalInput(iso: string | undefined): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`
 }
 
-/** The UTC ISO string of a `datetime-local` value, read as the user's local time; undefined when it is empty or not a time. */
-export function localInputToIso(value: string): string | undefined {
+/**
+ * The UTC ISO string of a `datetime-local` value, read as the user's local time; undefined when it is empty or not a time.
+ * With `endOfMinute` (a "To" bound), a minute-precise value stands for its whole minute, through :59.999, so "to 14:05" keeps 14:05:30;
+ * `isoToLocalInput` still shows that minute. A value that carries seconds is taken exactly.
+ */
+export function localInputToIso(value: string, endOfMinute = false): string | undefined {
   if (!value) return undefined
   const d = new Date(value)
-  return Number.isNaN(d.getTime()) ? undefined : d.toISOString()
+  if (Number.isNaN(d.getTime())) return undefined
+  if (endOfMinute && /T\d{2}:\d{2}$/.test(value)) d.setTime(d.getTime() + 59_999)
+  return d.toISOString()
 }
 
 export type LogColumnKey = 'time' | 'kind' | 'actor' | 'what' | 'result' | 'took'

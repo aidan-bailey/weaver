@@ -1710,7 +1710,7 @@ Design: [server activity log](superpowers/specs/2026-12-13-server-activity-log-d
   alone. Both draw `ServerLogsView` (`web/src/components/logs/ServerLogsView.tsx`): filters kept in the
   URL (`web/src/utils/serverLogs.ts`), load more, a detail panel and an auto-refresh toggle that
   refetches the newest page every five seconds. The stats are read when the retention card loads
-  and after a save or reset, never on a timer.
+  and after a save or reset, never on a timer or on window focus.
 - **Known limits.** A key refused for its scope or method is recorded as an anonymous caller. A
   namespace whose slug is `none` cannot be picked on the system endpoint's `namespace` filter (it is
   reachable through its own namespace endpoint).

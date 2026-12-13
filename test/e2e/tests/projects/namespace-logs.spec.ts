@@ -83,7 +83,7 @@ test.describe('Namespace Settings → Logs', () => {
     await expect(page.getByRole('button', { name: 'General', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Logs', exact: true })).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Server log', exact: true })).toHaveCount(0);
-    await expect(page.getByLabel('Display name', { exact: false })).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Display name', exact: true })).toBeVisible();
 
     await expect(api.listNamespaceServerLogs(request, testUser.token, slugB)).rejects.toThrow(/\(403\)/);
   });

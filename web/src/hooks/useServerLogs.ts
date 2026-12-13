@@ -49,11 +49,12 @@ export function useServerLog(scope: ServerLogScope, id: string | undefined) {
   })
 }
 
-/** The stats endpoint aggregates the whole table, so this never polls: it refetches when invalidated (a retention save or reset) and on the query client's mount and focus rules. */
+/** The stats endpoint aggregates the whole table, so this never polls and never refetches on window focus: it is read on mount and refetched when invalidated (a retention save or reset). */
 export function useServerLogStats() {
   return useQuery({
     queryKey: serverLogKeys.stats,
     queryFn: getServerLogStats,
+    refetchOnWindowFocus: false,
   })
 }
 

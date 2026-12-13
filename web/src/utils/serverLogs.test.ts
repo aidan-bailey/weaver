@@ -294,8 +294,36 @@ describe('datetime-local conversion', () => {
     expect(isoToLocalInput(new Date(2026, 11, 13, 10, 30).toISOString())).toBe('2026-12-13T10:30')
   })
 
+  it('makes a chosen "to" cover its whole minute, and leaves "from" at the start of it', () => {
+    const start = new Date(2026, 11, 13, 14, 5).getTime()
+    expect(localInputToIso('2026-12-13T14:05')).toBe(new Date(start).toISOString())
+    expect(localInputToIso('2026-12-13T14:05', true)).toBe(new Date(start + 59_999).toISOString())
+    // The input still shows the minute it was given, so reading the URL back changes nothing on screen.
+    expect(isoToLocalInput(localInputToIso('2026-12-13T14:05', true))).toBe('2026-12-13T14:05')
+    expect(isoToLocalInput(localInputToIso('2026-12-13T14:05'))).toBe('2026-12-13T14:05')
+  })
+
+  it('keeps the seconds of a value that has them, "to" included', () => {
+    const at = new Date(2026, 11, 13, 14, 5, 30).toISOString()
+    expect(localInputToIso('2026-12-13T14:05:30', true)).toBe(at)
+    expect(localInputToIso('2026-12-13T14:05:30')).toBe(at)
+  })
+
+  it('does not alter a "to" that is already in the URL, with seconds or not', () => {
+    for (const to of ['2026-12-13T14:05:42.000Z', '2026-12-13T14:05:00.000Z', '2026-12-13T14:05:59.999Z']) {
+      const params = new URLSearchParams({ to })
+      const filter = serverLogFilterFromParams(params)
+      expect(filter.to).toBe(to)
+      // Loading the page shows the minute and re-serialises the filter without touching the time.
+      expect(serverLogFilterToParams(filter).get('to')).toBe(to)
+      expect(isoToLocalInput(filter.to)).not.toBe('')
+    }
+  })
+
   it('gives nothing for an empty or invalid value', () => {
     expect(localInputToIso('')).toBeUndefined()
+    expect(localInputToIso('', true)).toBeUndefined()
+    expect(localInputToIso('nonsense', true)).toBeUndefined()
     expect(localInputToIso('nonsense')).toBeUndefined()
     expect(isoToLocalInput(undefined)).toBe('')
     expect(isoToLocalInput('nonsense')).toBe('')

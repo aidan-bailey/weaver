@@ -645,14 +645,19 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `agent_mockup_unavailable` and never ends the row, and the web draws the HTML only from a string, in a sandboxed
   frame under a content policy (`web/src/utils/agentMockup.ts`; `docs/claude/session-written-html.md`). The Agents
   workspace's third column is a side panel (`AgentSidePanel`, `web/src/components/agent/AgentSidePanel.tsx`) with
-  Changes and Mockup tabs, which widens over the turn list and sits behind header buttons below the `xl` breakpoint;
+  Changes, Mockup and Jobs tabs, which widens over the turn list and sits behind header buttons below the `xl` breakpoint;
   its rules live in `web/src/utils/agentPanel.ts`.
 - `…/agent-session/diff` (`AgentSessionHandler.Diff`) relays loom's `GET /sessions/{id}/diff` (`{base, files}`)
   unchanged. As with the mockup, a loom 404 becomes `agent_diff_unavailable` and never ends the row; a body
   that isn't valid JSON (cut at the client's 8 MiB cap) becomes `agent_diff_unreadable`.
+- `…/agent-session/jobs/{job}/log` (`AgentSessionHandler.JobLog`) relays loom's
+  `GET /sessions/{id}/jobs/{job}/log` (`{text, start, end, cut, reset}`, from `after` or the tail) unchanged.
+  A loom 404 is `agent_job_log_unavailable` and never ends the row; a 409 (the job isn't the session's, or
+  left the queue) is `agent_job_log_gone`. A `job` that isn't a positive int64, or an `after` that isn't a
+  non-negative one, is a 400 and loom isn't called.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
   verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
-  revokes the ended session's key. Every relay but the mockup and the diff ends the row at once on a 404.
+  revokes the ended session's key. Every relay but the mockup, the diff and the job log ends the row at once on a 404.
 - `GET /{namespace}/projects/{projectKey}/agent-sessions` (`AgentSessionService.ListForProject`)
   returns each item's latest row, as `LatestForItem` picks it, for the List and Board status pill
   (`web/src/components/agent/AgentIndicator.tsx`). It reads only the rows `loom.sync` keeps

@@ -468,6 +468,37 @@ func (h *AgentSessionHandler) Diff(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, raw)
 }
 
+// JobLog handles GET …/agent-session/jobs/{job}/log?after=: a window of one of
+// the session's job logs, as loom answers it. job must be positive and after,
+// when present, a non-negative byte offset; loom is not asked otherwise.
+// Nothing here logs the body.
+func (h *AgentSessionHandler) JobLog(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	job, err := strconv.ParseInt(chi.URLParam(r, "job"), 10, 64)
+	if err != nil || job <= 0 {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid job")
+		return
+	}
+	after := ""
+	if q := r.URL.Query(); q.Has("after") {
+		n, err := strconv.ParseInt(q.Get("after"), 10, 64)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid after")
+			return
+		}
+		after = strconv.FormatInt(n, 10)
+	}
+	raw, err := h.svc.JobLog(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, job, after)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to read agent job log")
+		return
+	}
+	writeData(w, http.StatusOK, raw)
+}
+
 // Send handles POST …/agent-session/send
 func (h *AgentSessionHandler) Send(w http.ResponseWriter, r *http.Request) {
 	info, itemNumber, ok := agentRequest(w, r)

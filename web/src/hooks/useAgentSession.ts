@@ -35,7 +35,8 @@ import {
   sessionsByItem,
 } from '@/utils/agentSession'
 import { agentDiffQueryKey } from '@/utils/agentChanges'
-import { agentDocumentQueryKey, storedDocumentQueryKey, type SessionDocument } from '@/utils/agentDocuments'
+import { agentDocumentQueryKey, sameDocumentKey, storedDocumentQueryKey, type SessionDocument } from '@/utils/agentDocuments'
+import { isClientError } from '@/utils/apiError'
 import { agentMockupQueryKey } from '@/utils/agentMockup'
 import { needsYouBadge } from '@/utils/needsYou'
 import { mergeTurns, turnsQuery, type HeldTurns, type TurnsLoad } from '@/utils/loomTurns'
@@ -256,12 +257,15 @@ export function useAgentMockup(projectKey: string, itemNumber: number, opts: { s
 /**
  * One of the live session's documents. Its path and change stamp are in the key, so a rewritten document is a new
  * entry and nothing else reads again: no polling, no refetch on focus or reconnect, no retry. Like the mockup it has
- * no `enabled` flag; it runs while its component is mounted.
+ * no `enabled` flag; it runs while its component is mounted. A rewrite keeps the previous copy of the same
+ * document (same kind and path) on screen while the new one loads, and never another document's.
  */
 export function useAgentDocument(projectKey: string, itemNumber: number, doc: SessionDocument, namespace?: string) {
+  const key = agentDocumentQueryKey(projectKey, itemNumber, doc, namespace)
   return useQuery({
-    queryKey: agentDocumentQueryKey(projectKey, itemNumber, doc, namespace),
+    queryKey: key,
     queryFn: () => getAgentDocument(projectKey, itemNumber, doc.flowPlan, doc.doc, namespace),
+    placeholderData: (prev, prevQuery) => (sameDocumentKey(prevQuery?.queryKey, key) ? prev : undefined),
     staleTime: Infinity,
     retry: false,
     refetchInterval: false,
@@ -288,17 +292,24 @@ export function useAgentDocuments(
   })
 }
 
-/** One stored document. A stored copy is only ever replaced, so the key holds its `updated_at` and it is never stale. */
+/**
+ * One stored document. A stored copy is only ever replaced, so the key holds its `updated_at` and it is never stale;
+ * a replaced copy keeps the previous one of the same document on screen while it loads. A 4xx (a 404
+ * `agent_document_not_found`) is final and is not retried.
+ */
 export function useStoredAgentDocument(
   projectKey: string,
   itemNumber: number,
   doc: { id: string; updated_at: string } | null,
   namespace?: string,
 ) {
+  const key = storedDocumentQueryKey(doc?.id ?? '', doc?.updated_at ?? '', namespace)
   return useQuery({
-    queryKey: storedDocumentQueryKey(doc?.id ?? '', doc?.updated_at ?? '', namespace),
+    queryKey: key,
     queryFn: () => getStoredAgentDocument(projectKey, itemNumber, doc?.id ?? '', namespace),
     enabled: doc !== null,
+    placeholderData: (prev, prevQuery) => (sameDocumentKey(prevQuery?.queryKey, key) ? prev : undefined),
+    retry: (count, err) => !isClientError(err) && count < 3,
     staleTime: Infinity,
   })
 }

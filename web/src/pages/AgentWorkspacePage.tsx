@@ -22,8 +22,9 @@ import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath } from '
  * The Agents workspace: the user's agents in a rail, and the selected agent's item header and chat beside it.
  * The URL selects the agent. With none selected, the page keeps the agent it first showed without a selection (the
  * first row's at the time), else none; below lg nothing shows beside the rail until an agent is picked.
- * A live agent's side panel (its Changes and Mockup tabs, `AgentSidePanel`) shows as a third column from xl, widened
- * over the conversation, or behind buttons in the item header. The rules for which are in `utils/agentPanel`.
+ * A live agent's side panel (its Changes, Mockup, Design and Plan tabs, `AgentSidePanel`) shows as a third column
+ * from xl, widened over the conversation, or behind buttons in the item header. The rules for which are in
+ * `utils/agentPanel`.
  */
 export function AgentWorkspacePage() {
   const { t } = useTranslation()

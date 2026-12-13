@@ -201,13 +201,13 @@ export function WorkItemDetailPage() {
       : 'comments'
   )
   // The item's stored session documents, whether or not the loom integration is on: a closed session's copies remain.
-  const { data: documentSessions, isSuccess: documentsLoaded } = useAgentDocuments(projectKey ?? '', itemNumber, {
+  const { data: documentSessions, isSuccess: documentsLoaded, isError: documentsFailed } = useAgentDocuments(projectKey ?? '', itemNumber, {
     enabled: !!projectKey && itemNumber > 0,
     open: activeTab === 'documents',
   })
   const sessions = documentSessions ?? []
-  // A loaded, empty list hides the Documents tab, so a link to it falls back to the comments.
-  const noDocuments = documentsLoaded && sessions.length === 0
+  // A list that loaded empty or failed to load hides the Documents tab, so a link to it falls back to the comments.
+  const noDocuments = (documentsLoaded || documentsFailed) && sessions.length === 0
   useEffect(() => {
     if (noDocuments && activeTab === 'documents') setActiveTab('comments')
   }, [noDocuments, activeTab])

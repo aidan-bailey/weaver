@@ -4,7 +4,7 @@ import type { AgentSessionDocuments } from '@/api/agentSessions'
 import { Select } from '@/components/ui/Select'
 import { Spinner } from '@/components/ui/Spinner'
 import { useStoredAgentDocument } from '@/hooks/useAgentSession'
-import { fileName, type DocumentKind } from '@/utils/agentDocuments'
+import { documentLabel, type DocumentKind } from '@/utils/agentDocuments'
 import { getLocalizedError } from '@/utils/apiError'
 import { AgentDocumentView } from './AgentDocument'
 import { ERROR_TEXT, MUTED } from './styles'
@@ -22,7 +22,8 @@ interface ItemDocumentsProps {
  * The item page's Documents tab: the stored copies of a session's design and plan, which are what remains once the
  * session closes. Every pick (session, kind, file) that no longer exists after a refetch falls back to the first of
  * its list, so nothing here resets state in an effect. The component stays mounted through a load error and changes
- * what it draws instead.
+ * what it draws instead. A body already loaded wins over an error: a failed refetch keeps the document on screen,
+ * and the alert shows only while there is none.
  */
 export function ItemDocuments({ projectKey, itemNumber, sessions }: ItemDocumentsProps): ReactElement | null {
   const { t, i18n } = useTranslation()
@@ -86,14 +87,16 @@ export function ItemDocuments({ projectKey, itemNumber, sessions }: ItemDocument
         <Select aria-label={t('agentDocuments.pick')} value={chosen.id} onChange={(e) => setPickedDoc(e.target.value)}>
           {ofKind.map((d) => (
             <option key={d.id} value={d.id}>
-              {fileName(d.path)}
+              {documentLabel(d.path, ofKind.map((o) => o.path))}
             </option>
           ))}
         </Select>
       )}
 
       {chosen &&
-        (isFetching && (!data || error) ? (
+        (data ? (
+          <AgentDocumentView path={data.path} updated={chosen.loom_updated_at} cut={data.cut} blocks={data.blocks} />
+        ) : isFetching ? (
           <div className="flex justify-center py-8">
             <Spinner />
           </div>
@@ -101,8 +104,6 @@ export function ItemDocuments({ projectKey, itemNumber, sessions }: ItemDocument
           <p role="alert" className={`text-sm ${ERROR_TEXT}`}>
             {getLocalizedError(error, t, 'agentDocuments.loadFailed')}
           </p>
-        ) : data ? (
-          <AgentDocumentView path={data.path} updated={chosen.loom_updated_at} cut={data.cut} blocks={data.blocks} />
         ) : null)}
     </section>
   )

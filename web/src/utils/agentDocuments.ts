@@ -80,3 +80,22 @@ export function storedDocumentQueryKey(documentId: string, updatedAt: string, na
 export function fileName(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1)
 }
+
+/**
+ * The option text of a document in a picker: its file name, or its full path when another of the paths shares that
+ * file name, so two documents of a kind never read alike. `paths` are the picker's paths, this one included.
+ */
+export function documentLabel(path: string, paths: readonly string[]): string {
+  const name = fileName(path)
+  return paths.filter((p) => fileName(p) === name).length > 1 ? path : name
+}
+
+/**
+ * Whether two document query keys (`agentDocumentQueryKey`'s or `storedDocumentQueryKey`'s) are for the same
+ * document, whatever its change stamp, which is the key's last element. A query's `placeholderData` uses it to keep
+ * the previous copy of a document on screen while its newer copy loads, and never another document's text.
+ */
+export function sameDocumentKey(prev: readonly unknown[] | undefined, next: readonly unknown[]): boolean {
+  if (!prev || prev.length !== next.length || next.length === 0) return false
+  return prev.slice(0, -1).every((part, i) => part === next[i])
+}

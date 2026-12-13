@@ -4,8 +4,10 @@ import { agentSessionQueryKey } from './agentSession'
 import {
   agentDocumentKindKey,
   agentDocumentQueryKey,
+  documentLabel,
   documentsOfKind,
   fileName,
+  sameDocumentKey,
   sessionDocuments,
   storedDocumentQueryKey,
   type SessionDocument,
@@ -93,6 +95,19 @@ describe('sessionDocuments', () => {
     const flows = [null, 7, flow({ plan: PLAN, stage: 'draft' })] as unknown as FlowSummary[]
     expect(sessionDocuments(loom(flows)).map((d) => d.path)).toEqual([PLAN])
   })
+
+  it('skips a bad entry between two good ones and reads both good ones', () => {
+    const other = 'docs/superpowers/plans/b.md'
+    const flows = [
+      flow({ plan: PLAN, stage: 'run' }),
+      null,
+      'soon',
+      ['x'],
+      { plan: 5, spec: 7, stage: 3, title: {}, updated: [] },
+      flow({ plan: other, stage: 'run' }),
+    ] as unknown as FlowSummary[]
+    expect(sessionDocuments(loom(flows)).map((d) => d.path)).toEqual([PLAN, other])
+  })
 })
 
 describe('documentsOfKind', () => {
@@ -159,5 +174,51 @@ describe('fileName', () => {
   it('is the last segment', () => {
     expect(fileName('docs/superpowers/specs/a-design.md')).toBe('a-design.md')
     expect(fileName('a.md')).toBe('a.md')
+  })
+})
+
+describe('documentLabel', () => {
+  it('is the file name while no other path shares it', () => {
+    const paths = ['docs/a/one.md', 'docs/b/two.md']
+    expect(documentLabel('docs/a/one.md', paths)).toBe('one.md')
+    expect(documentLabel('docs/b/two.md', paths)).toBe('two.md')
+    expect(documentLabel('one.md', ['one.md'])).toBe('one.md')
+  })
+
+  it('is the full path for each of the paths that share a file name', () => {
+    const paths = ['docs/a/plan.md', 'docs/b/plan.md', 'docs/c/other.md']
+    expect(documentLabel('docs/a/plan.md', paths)).toBe('docs/a/plan.md')
+    expect(documentLabel('docs/b/plan.md', paths)).toBe('docs/b/plan.md')
+    expect(documentLabel('docs/c/other.md', paths)).toBe('other.md')
+  })
+})
+
+describe('sameDocumentKey', () => {
+  const doc = { kind: 'design', path: 'a.md', title: '', updated: 't1', flowPlan: 'p', doc: 'spec' } as const
+
+  it('is true for the same live document at another stamp', () => {
+    const prev = agentDocumentQueryKey('ADEVT', 690, doc, 'acme')
+    expect(sameDocumentKey(prev, agentDocumentQueryKey('ADEVT', 690, { ...doc, updated: 't2' }, 'acme'))).toBe(true)
+  })
+
+  it('is false for another path, kind, item, project or namespace of live documents', () => {
+    const prev = agentDocumentQueryKey('ADEVT', 690, doc, 'acme')
+    expect(sameDocumentKey(prev, agentDocumentQueryKey('ADEVT', 690, { ...doc, path: 'b.md', updated: 't2' }, 'acme'))).toBe(false)
+    expect(sameDocumentKey(prev, agentDocumentQueryKey('ADEVT', 690, { ...doc, kind: 'plan', updated: 't2' }, 'acme'))).toBe(false)
+    expect(sameDocumentKey(prev, agentDocumentQueryKey('ADEVT', 691, { ...doc, updated: 't2' }, 'acme'))).toBe(false)
+    expect(sameDocumentKey(prev, agentDocumentQueryKey('OTHER', 690, { ...doc, updated: 't2' }, 'acme'))).toBe(false)
+    expect(sameDocumentKey(prev, agentDocumentQueryKey('ADEVT', 690, { ...doc, updated: 't2' }, 'beta'))).toBe(false)
+  })
+
+  it('is true for the same stored document at another updated_at and false for another document', () => {
+    expect(sameDocumentKey(storedDocumentQueryKey('d1', 'u1'), storedDocumentQueryKey('d1', 'u2'))).toBe(true)
+    expect(sameDocumentKey(storedDocumentQueryKey('d1', 'u1'), storedDocumentQueryKey('d2', 'u2'))).toBe(false)
+    expect(sameDocumentKey(storedDocumentQueryKey('d1', 'u1', 'acme'), storedDocumentQueryKey('d1', 'u2'))).toBe(false)
+  })
+
+  it('is false without a previous key, and for keys of another shape', () => {
+    expect(sameDocumentKey(undefined, storedDocumentQueryKey('d1', 'u1'))).toBe(false)
+    expect(sameDocumentKey([], [])).toBe(false)
+    expect(sameDocumentKey(storedDocumentQueryKey('d1', 'u1'), agentDocumentQueryKey('ADEVT', 690, doc))).toBe(false)
   })
 })

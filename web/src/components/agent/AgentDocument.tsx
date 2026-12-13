@@ -6,7 +6,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useAgentDocument } from '@/hooks/useAgentSession'
-import { fileName, type SessionDocument } from '@/utils/agentDocuments'
+import { documentLabel, fileName, type SessionDocument } from '@/utils/agentDocuments'
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
 import { getLocalizedError } from '@/utils/apiError'
 import { formatRelativeTime } from '@/utils/duration'
@@ -71,14 +71,16 @@ export function AgentDocumentBody({ item, documents }: AgentDocumentBodyProps): 
           <Select aria-label={t('agentDocuments.pick')} value={doc.path} onChange={(e) => setPicked(e.target.value)}>
             {documents.map((d) => (
               <option key={d.path} value={d.path}>
-                {fileName(d.path)}
+                {documentLabel(d.path, documents.map((o) => o.path))}
               </option>
             ))}
           </Select>
         </div>
       )}
       <div className="min-h-0 flex-1">
-        {isFetching && (!data || error) ? (
+        {data ? (
+          <AgentDocumentView path={data.path} updated={doc.updated} cut={data.cut} blocks={data.blocks} />
+        ) : isFetching ? (
           <div className="flex justify-center py-8">
             <Spinner />
           </div>
@@ -86,8 +88,6 @@ export function AgentDocumentBody({ item, documents }: AgentDocumentBodyProps): 
           <p role="alert" className={`text-sm ${ERROR_TEXT}`}>
             {getLocalizedError(error, t, 'agentDocuments.loadFailed')}
           </p>
-        ) : data ? (
-          <AgentDocumentView path={data.path} updated={doc.updated} cut={data.cut} blocks={data.blocks} />
         ) : null}
       </div>
     </div>

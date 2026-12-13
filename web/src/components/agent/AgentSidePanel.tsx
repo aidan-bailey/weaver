@@ -52,10 +52,11 @@ function IconButton({ label, onClick, children }: { label: string; onClick: () =
 }
 
 /**
- * The Agents workspace's side panel: a strip of tabs (Mockup while the session has one, Design and Plan while it has a document of that kind, and Changes), then reload,
- * widen (or "Show chat") and, beside the chat, hide, over the selected tab's body. Only the selected tab's body is
- * mounted: the mockup's frame is never hidden, the diff isn't read while the mockup shows, and each comes back from
- * its query's cache. Mount it under a `key` of the item. The Changes tab's open files are held above it, so they outlive the body's mounts.
+ * The Agents workspace's side panel: a strip of tabs (Mockup while the session has one, Design and Plan while it
+ * has a document of that kind, and Changes), then reload, widen (or "Show chat") and, beside the chat, hide, over
+ * the selected tab's body. Only the selected tab's body is mounted: the mockup's frame is never hidden, the diff
+ * isn't read while the mockup shows, and each comes back from its query's cache. Mount it under a `key` of the
+ * item. The Changes tab's open files are held above it, so they outlive the body's mounts.
  */
 export function AgentSidePanel({ item, facts, tabs, tab, onSelectTab, widened, onToggleWidened, onHide, changesOpen, onChangesOpenChange, land, onLand, className }: AgentSidePanelProps) {
   const { t } = useTranslation()

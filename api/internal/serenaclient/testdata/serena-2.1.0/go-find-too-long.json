@@ -1,0 +1,13 @@
+{
+ "tool": "find_symbol",
+ "arguments": {
+  "name_path_pattern": "/",
+  "substring_matching": true,
+  "relative_path": "pkg/shapes/shapes.go",
+  "depth": 1,
+  "include_body": false,
+  "max_answer_chars": 300
+ },
+ "isError": false,
+ "text": "The answer is too long (1397 characters). You can adjust your query or raise the max_answer_chars parameter.\nShortened result:\n{\"pkg/shapes/shapes.go\": [\"Shape\", \"Circle\", \"Area[0]\", \"Square\", \"Area[1]\", \"Total\", \"Unit\", \"DefaultCircle\"]}"
+}

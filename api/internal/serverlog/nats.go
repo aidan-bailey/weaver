@@ -104,6 +104,7 @@ func ensureStream(ctx context.Context, js nats.JetStreamContext, l StreamLimits)
 // registered on the context forever.
 type NATSSink struct {
 	js     nats.JetStreamContext
+	nc     *nats.Conn // when set, Write refuses while it is not connected
 	limits StreamLimits
 	logger zerolog.Logger
 
@@ -115,6 +116,16 @@ func NewNATSSink(js nats.JetStreamContext, l StreamLimits, logger zerolog.Logger
 	return &NATSSink{js: js, limits: l, logger: logger}
 }
 
+// WithConnection gives the sink the connection its JetStream context was made
+// from. While that connection is down, Write refuses at once and publishes
+// nothing: the connection would hold each publish in its reconnect buffer,
+// which the event publisher shares, and a log that retries through an outage
+// could fill it and make the event publisher's own publishes fail.
+func (s *NATSSink) WithConnection(nc *nats.Conn) *NATSSink {
+	s.nc = nc
+	return s
+}
+
 // Write publishes one message per entry and waits for the acks until ctx ends.
 // It ensures the stream on first use and again after a failure. It encodes
 // every entry before it returns and keeps neither entries nor their backing
@@ -122,6 +133,9 @@ func NewNATSSink(js nats.JetStreamContext, l StreamLimits, logger zerolog.Logger
 func (s *NATSSink) Write(ctx context.Context, entries []model.ServerLogEntry) error {
 	if len(entries) == 0 {
 		return nil
+	}
+	if s.nc != nil && !s.nc.IsConnected() {
+		return s.failed(errors.New("publishing server log entries: not connected to NATS"))
 	}
 	if err := s.ensure(ctx); err != nil {
 		return err

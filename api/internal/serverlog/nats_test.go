@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -323,6 +324,109 @@ func TestNATSSink_WriteFailsWhenServerIsDown(t *testing.T) {
 	}
 	if took := time.Since(start); took > 3*time.Second {
 		t.Errorf("Write took %s with a 1s context", took)
+	}
+}
+
+// restartTestNATS starts a server on the port and store of one that was shut
+// down, so a client that is reconnecting finds it.
+func restartTestNATS(t *testing.T, port int, storeDir string) *server.Server {
+	t.Helper()
+	srv, err := server.NewServer(&server.Options{
+		Host: "127.0.0.1", Port: port, JetStream: true, StoreDir: storeDir, NoLog: true,
+	})
+	if err != nil {
+		t.Fatalf("restarting nats server: %v", err)
+	}
+	srv.Start()
+	if !srv.ReadyForConnections(5 * time.Second) {
+		t.Fatal("restarted nats server not ready")
+	}
+	t.Cleanup(srv.Shutdown)
+	return srv
+}
+
+// With NATS down the connection holds what is published in its reconnect
+// buffer, which the event publisher shares: a log entry must not take that
+// room, so Write refuses at once while the connection is down, publishing
+// nothing, and the pipeline's retries and drop count handle it. When NATS is
+// back the same sink writes again, with no restart.
+func TestNATSSink_WriteRefusesWithoutPublishingWhileDisconnected(t *testing.T) {
+	storeDir := t.TempDir()
+	srv, err := server.NewServer(&server.Options{Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: storeDir, NoLog: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Start()
+	if !srv.ReadyForConnections(5 * time.Second) {
+		t.Fatal("nats server not ready")
+	}
+	t.Cleanup(srv.Shutdown)
+
+	port := srv.Addr().(*net.TCPAddr).Port
+	nc, err := nats.Connect(srv.ClientURL(), nats.MaxReconnects(-1), nats.ReconnectWait(50*time.Millisecond))
+	if err != nil {
+		t.Fatalf("connecting to nats: %v", err)
+	}
+	t.Cleanup(nc.Close)
+	js, err := nc.JetStream(nats.PublishAsyncTimeout(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := NewNATSSink(js, testLimits, zerolog.Nop()).WithConnection(nc)
+
+	if err := sink.Write(context.Background(), natsEntries(1)); err != nil {
+		t.Fatalf("Write while connected: %v", err)
+	}
+	srv.Shutdown()
+	srv.WaitForShutdown()
+	eventually(t, "the connection to notice NATS is gone", func() bool { return !nc.IsConnected() })
+
+	// A pipeline in front of the sink: two attempts, then counted as dropped.
+	var dropped atomic.Int64
+	p := NewPipeline(Options{Source: "api", Sink: sink, SinkDropReason: DropPublishFailed, WriteAttempts: 2,
+		OnDrop: func(reason string, n int) {
+			if reason == DropPublishFailed {
+				dropped.Add(int64(n))
+			}
+		}})
+	p.retryGap = 10 * time.Millisecond
+	wait := startPipeline(p)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	err = sink.Write(ctx, natsEntries(50))
+	if err == nil || !strings.Contains(err.Error(), "not connected") {
+		t.Fatalf("Write while disconnected = %v, want a not connected error", err)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("Write took %s while disconnected, want it to refuse at once", took)
+	}
+	if n, err := nc.Buffered(); err != nil || n != 0 {
+		t.Errorf("reconnect buffer holds %d bytes (err %v), want the log to have put none", n, err)
+	}
+
+	p.Record(context.Background(), natsEntry("while down"))
+	eventually(t, "the entry to be counted as dropped", func() bool { return dropped.Load() == 1 })
+	if n, _ := nc.Buffered(); n != 0 {
+		t.Errorf("after the pipeline's retries the reconnect buffer holds %d bytes, want 0", n)
+	}
+
+	restartTestNATS(t, port, storeDir)
+	eventually(t, "the connection to reconnect", nc.IsConnected)
+	p.Record(context.Background(), natsEntry("after restart"))
+	shutdown(t, p)
+	wait()
+	if dropped.Load() != 1 {
+		t.Errorf("dropped = %d, want only the entry recorded while NATS was down", dropped.Load())
+	}
+	info, err := js.StreamInfo(StreamName)
+	if err != nil {
+		t.Fatalf("StreamInfo: %v", err)
+	}
+	// The first entry, written while connected, and the one after the restart.
+	if info.State.Msgs != 2 {
+		t.Errorf("stream holds %d messages, want 2", info.State.Msgs)
 	}
 }
 

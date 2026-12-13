@@ -151,7 +151,7 @@ func main() {
 	}, log.Logger)
 	activityLog = serverlog.NewPipeline(serverlog.Options{
 		Source:         model.ServerLogSourceWorker,
-		Sink:           serverlog.NewNATSSink(js, logLimits, log.Logger),
+		Sink:           serverlog.NewNATSSink(js, logLimits, log.Logger).WithConnection(nc),
 		SinkDropReason: serverlog.DropPublishFailed,
 		Resolver:       serverLogResolver,
 		OnDrop:         drops.OnDrop,

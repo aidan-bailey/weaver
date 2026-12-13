@@ -1660,14 +1660,19 @@ Design: [server activity log](superpowers/specs/2026-12-13-server-activity-log-d
   entry to the JetStream stream `WEAVER_LOGS` (subject `weaverlog.entries`, outside `weaver.>` because
   the `WEAVER` stream owns that prefix; file storage, work-queue retention, capped by
   `SERVER_LOG_QUEUE_MAX_MB` and 24 hours, oldest discarded), where the entries wait for the worker.
+  At the size cap the oldest waiting entries are discarded and nothing counts them. While the NATS
+  connection is down `NATSSink.Write` fails at once and publishes nothing, so the log never fills the
+  connection's reconnect buffer, which the event publisher shares; the pipeline retries the batch and
+  counts it as `publish_failed` when it gives up, and entries flow again when the connection returns.
   Only when `NATS_URL` is empty, or connecting or opening JetStream failed at start, does the API
   server write straight to Postgres through `ServerLogRepository.Write`. Both `main`s flush the
   pipeline at shutdown, before the NATS connection and the database close.
 - **The worker's consumer.** `serverlog.Consumer` (`api/internal/serverlog/nats.go`) is a pull consumer,
   durable `server-logs`, run by its own goroutine in `api/cmd/worker/main.go`, never a `workers.Task`:
   it inserts each fetched batch in one statement (`ON CONFLICT (id) DO NOTHING`, so a redelivery is
-  harmless) and acknowledges after the commit. When Postgres refuses a batch it writes the entries
-  one by one: an entry that fails while a later one in the same pass is written is poison, and is
+  harmless) and acknowledges after the commit. It trusts what is on the log subject, including each
+  entry's `namespace_id`, so the NATS server must stay internal, as it already must for events. When
+  Postgres refuses a batch it writes the entries one by one: an entry that fails while a later one in the same pass is written is poison, and is
   terminated and counted as a drop after repeated failures; any other refusal (a timeout, an outage)
   sends the entries back with a growing delay and drops nothing, so the stream holds them until
   Postgres recovers.

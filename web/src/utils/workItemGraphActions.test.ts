@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cardMoves, markDoneMove, moveNeedsStartConfirm } from './workItemGraphActions'
+import { assignToMeAction, cardMoves, markDoneMove, moveNeedsStartConfirm } from './workItemGraphActions'
 
 const statuses = [
   { name: 'open', category: 'todo' },
@@ -50,5 +50,24 @@ describe('moveNeedsStartConfirm', () => {
     expect(moveNeedsStartConfirm({ blocked: false, category: 'todo' }, start)).toBe(false)
     expect(moveNeedsStartConfirm({ blocked: true, category: 'in_progress' }, start)).toBe(false)
     expect(moveNeedsStartConfirm({ blocked: true, category: 'todo' }, { ...start, status: 'done', category: 'done' })).toBe(false)
+  })
+})
+
+describe('assignToMeAction', () => {
+  it('offers nothing without a role that may be assigned', () => {
+    for (const role of [undefined, 'viewer', 'customer']) expect(assignToMeAction(null, 'me', role)).toBe('none')
+  })
+
+  it('offers nothing without a user, or on their own item', () => {
+    expect(assignToMeAction(null, undefined, 'member')).toBe('none')
+    expect(assignToMeAction('me', 'me', 'member')).toBe('none')
+  })
+
+  it('assigns an unassigned item at once, for an owner, an admin or a member', () => {
+    for (const role of ['owner', 'admin', 'member']) expect(assignToMeAction(null, 'me', role)).toBe('assign')
+  })
+
+  it("takes over someone else's item", () => {
+    expect(assignToMeAction('sam', 'me', 'member')).toBe('takeOver')
   })
 })

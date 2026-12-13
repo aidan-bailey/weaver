@@ -144,6 +144,35 @@ func TestClient_JSON_OmitsEmptySystem(t *testing.T) {
 	}
 }
 
+func TestClient_JSON_SendsEffort(t *testing.T) {
+	s, c := serve(t, answer(200, okMessage(`{}`, "end_turn")))
+	req := validRequest()
+	req.Effort = "low"
+	if _, _, err := c.JSON(context.Background(), req); err != nil {
+		t.Fatalf("JSON: %v", err)
+	}
+	oc := s.requests()[0].Body["output_config"].(map[string]any)
+	if oc["effort"] != "low" {
+		t.Errorf("output_config.effort = %v, want low", oc["effort"])
+	}
+	if _, has := oc["format"]; !has {
+		t.Error("output_config.format is missing beside the effort")
+	}
+}
+
+func TestClient_JSON_OmitsEmptyEffort(t *testing.T) {
+	s, c := serve(t, answer(200, okMessage(`{}`, "end_turn")))
+	req := validRequest()
+	req.Effort = ""
+	if _, _, err := c.JSON(context.Background(), req); err != nil {
+		t.Fatalf("JSON: %v", err)
+	}
+	oc := s.requests()[0].Body["output_config"].(map[string]any)
+	if _, has := oc["effort"]; has {
+		t.Errorf("output_config carries an effort for an empty Effort: %v", oc["effort"])
+	}
+}
+
 func TestClient_IgnoresEnvironment(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "sk-env")
 	t.Setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")

@@ -3,12 +3,16 @@ import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import type { NeedsYouSession } from '@/api/agentSessions'
+import type { AssistantTab } from '@/api/assistantTypes'
 import { Spinner } from '@/components/ui/Spinner'
 import { NEEDS_YOU_KEY, useAgentSession, useLoomSettings, useNeedsYou } from '@/hooks/useAgentSession'
+import { useWaitingChats } from '@/hooks/useAssistant'
+import { useDockHalves } from '@/hooks/useDock'
+import { useNamespaces } from '@/hooks/useNamespaces'
 import { getLocalizedError } from '@/utils/apiError'
 import { formatDuration } from '@/utils/duration'
 import { AGENT_POLL_OPEN_MS } from '@/utils/agentSession'
-import { itemAgentTabPath, stillWaiting } from '@/utils/needsYou'
+import { itemAgentTabPath, itemChatPath, stillWaiting } from '@/utils/needsYou'
 import { AgentStatusBadge } from './AgentStatusBadge'
 import { NeedsYouAnswer } from './NeedsYouAnswer'
 
@@ -87,37 +91,105 @@ export function NeedsYouFeedEntry({ row }: { row: NeedsYouSession }): ReactEleme
   )
 }
 
-/** NeedsYouFeed lists the agent sessions waiting on the user across their projects; nothing while loom is off. */
+/** WaitingChatFeedEntry is one item chat waiting on the user: why it waits and the way into the chat. */
+export function WaitingChatFeedEntry({ tab }: { tab: AssistantTab }): ReactElement | null {
+  const { t, i18n } = useTranslation()
+  const { data: namespaces } = useNamespaces()
+  const item = tab.item
+  if (!item) return null
+
+  const namespaceName = namespaces?.find((n) => n.slug === item.namespace)?.display_name ?? item.namespace
+  const path = itemChatPath(item.namespace, item.project_key, item.number)
+  // A pending approval is what the user can act on now, so it shows over a verdict's gist and carries no time.
+  const verdict = !tab.awaiting_approval && tab.attention?.verdict === 'needs_you' && !tab.turn_in_flight ? tab.attention : null
+  const reason = verdict?.gist || t('feed.chat.approval')
+
+  return (
+    <article
+      data-testid="waiting-chat-entry"
+      className="flex flex-col gap-3 rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-900"
+    >
+      <div className="flex flex-col gap-1">
+        <div className={MUTED_TEXT}>
+          {namespaceName} · {item.project_key}
+        </div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <Link
+            to={path}
+            className="min-w-0 text-sm font-medium text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
+          >
+            {item.display_id} {item.title}
+          </Link>
+          <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300">
+            ✦ {t('feed.chat.assistant')}
+          </span>
+        </div>
+        <p className="text-sm text-gray-700 dark:text-gray-300">{reason}</p>
+        {verdict && (
+          <div className={MUTED_TEXT}>
+            <span className="relative group/waiting cursor-default">
+              {t('feed.needsYou.waiting', { when: waitedFor(verdict.at) })}
+              <span className="pointer-events-none absolute left-0 top-full mt-1 z-10 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/waiting:opacity-100 transition-opacity">
+                {new Date(verdict.at).toLocaleString(i18n.language)}
+              </span>
+            </span>
+          </div>
+        )}
+      </div>
+
+      <Link to={path} className="text-sm text-indigo-600 hover:underline dark:text-indigo-400">
+        {t('feed.chat.openChat')}
+      </Link>
+    </article>
+  )
+}
+
+/**
+ * NeedsYouFeed lists what waits on the user: the agent sessions loom reports (while loom is on), then
+ * the item chats that wait (with the assistant half). Nothing when the user has neither.
+ */
 export function NeedsYouFeed(): ReactElement | null {
   const { t, i18n } = useTranslation()
   const { enabled } = useLoomSettings()
+  const { assistant } = useDockHalves()
   const { data: rows, isLoading, error } = useNeedsYou()
-  if (!enabled) return null
+  const { data: chats } = useWaitingChats(assistant)
+  if (!enabled && !assistant) return null
+
+  const sessionRows = enabled ? (rows ?? []) : []
+  const chatRows = assistant ? (chats ?? []) : []
+  const total = sessionRows.length + chatRows.length
+  const sessionsLoading = enabled && isLoading
+  const sessionsError = enabled ? error : null
+
   return (
     <section aria-labelledby="needs-you-heading" className="flex flex-col gap-3">
       <div className="sticky-page-header [--page-header-gap:0.5rem] flex items-baseline gap-2">
         <h2 id="needs-you-heading" className="text-lg font-semibold text-gray-900 dark:text-gray-100">
           {t('feed.needsYou.title')}
         </h2>
-        {rows && rows.length > 0 && (
-          <span className="text-sm text-gray-500 dark:text-gray-400">{rows.length.toLocaleString(i18n.language)}</span>
+        {total > 0 && (
+          <span className="text-sm text-gray-500 dark:text-gray-400">{total.toLocaleString(i18n.language)}</span>
         )}
       </div>
-      {isLoading ? (
+      {sessionsLoading && total === 0 ? (
         <div className="flex items-center justify-center py-8">
           <Spinner />
         </div>
-      ) : rows && rows.length > 0 ? (
+      ) : total > 0 ? (
         <>
-          {error && (
-            <p className="text-xs text-red-600 dark:text-red-400">{getLocalizedError(error, t, 'feed.needsYou.failed')}</p>
+          {sessionsError && (
+            <p className="text-xs text-red-600 dark:text-red-400">{getLocalizedError(sessionsError, t, 'feed.needsYou.failed')}</p>
           )}
-          {rows.map((row) => (
+          {sessionRows.map((row) => (
             <NeedsYouFeedEntry key={row.id} row={row} />
           ))}
+          {chatRows.map((tab) => (
+            <WaitingChatFeedEntry key={tab.id} tab={tab} />
+          ))}
         </>
-      ) : error ? (
-        <p className="text-sm text-red-600 dark:text-red-400">{getLocalizedError(error, t, 'feed.needsYou.failed')}</p>
+      ) : sessionsError ? (
+        <p className="text-sm text-red-600 dark:text-red-400">{getLocalizedError(sessionsError, t, 'feed.needsYou.failed')}</p>
       ) : (
         <p className="text-sm text-gray-500 dark:text-gray-400">{t('feed.needsYou.empty')}</p>
       )}

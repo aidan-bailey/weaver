@@ -15,6 +15,7 @@
 - Every commit message starts with `[ADEVT-940]`. No `Co-Authored-By` trailer.
 - Stage by path (`git add <paths>`), never `git add -A`, `git add .` or `git commit -a`.
 - Edit only under this worktree's root; never the main checkout.
+- A task may change files outside its **Files** list when a signature it changes breaks them: fix the callers and the other tests' assertions the compiler or the suite names, and say so in the report.
 - Run heavy commands (anything that compiles or tests) through loom, in the foreground, with the toolchain from `nix develop -c` (mise isn't installed here): `loom job run --mem 3 -d "<what>" -- nix develop -c sh -c 'cd api && go test ./internal/<pkg>/... -race -run <Name>'`. Whole suites: `loom job run --mem 4 -d "make test" -- nix develop -c env GOFLAGS=-p=2 make test`. The plan's `Run:` lines give the inner command only.
 - Layering stays `handler → service → repository`. An interface is declared in the package that consumes it. Dependencies arrive through constructors or `Deps` structs, or a `Set…` setter where the type already uses one. No package-level state.
 - **Nothing on a request path or inside a task may wait on the log.** `Record` is a non-blocking channel send. No capture site queries the database to build an entry: it passes the IDs it already holds, and the resolver looks up the rest.
@@ -34,7 +35,7 @@
 2. **One entry Postgres will not take, inside a batch of good ones.** Expected: the good ones are written, the bad one is dropped and counted, and the consumer does not loop on the batch forever. Test: Task 5 (`TestConsumer_PoisonEntryDoesNotBlockBatch`).
 3. **Entries that arrive late or twice** (worker lag, redelivery, two processes). Expected: a redelivered entry is stored once, and the list orders by the capture-time ID, so a late write appears at its own time, not on top. Tests: Task 2 (`TestDB_ServerLog_WriteTwiceStoresOnce`), Task 11 (`TestDB_ServerLog_ListOrdersByID`).
 4. **A namespace renamed or deleted after its entries were written.** Expected: the namespace endpoint filters by namespace ID, so a rename loses nothing; a deleted namespace's entries stay visible to system admins only. Test: Task 11 (`TestServerLogService_ListNamespace_FiltersByIDNotStoredSlug`).
-5. **The size limit lowered far below the current size.** Expected: each run deletes bounded batches, stops at its time budget, and carries on next run, never one giant delete. Test: Task 10 (`TestServerLogTrimmer_StopsAtBudgetAndResumes`).
+5. **The size limit lowered far below the current size.** Expected: each run deletes bounded batches, stops at its time budget, and carries on next run, never one giant delete. Test: Task 10b (`TestServerLogTrimmer_StopsAtBudgetAndResumes`).
 
 ---
 
@@ -506,8 +507,11 @@ func NewConsumer(js nats.JetStreamContext, sink LogSink, l StreamLimits, o Consu
 // Run fetches batches and writes them until ctx ends. It is not a workers.Task.
 func (c *Consumer) Run(ctx context.Context)
 
+// Queue reports on the log stream.
+type Queue struct{ /* unexported */ }
+func NewQueue(js nats.JetStreamContext) *Queue
 // Pending is the number of entries waiting in the stream.
-func Pending(js nats.JetStreamContext) (int64, error)
+func (q *Queue) Pending(ctx context.Context) (int64, error)
 ```
 
 **Decisions:**
@@ -521,7 +525,7 @@ func Pending(js nats.JetStreamContext) (int64, error)
 - [ ] **Step 1: Write the failing tests** in `nats_test.go`. Copy `startTestNATS` from `api/internal/workers/dispatcher_test.go:15` into this package (it is unexported there).
 
 ```go
-func TestNATSSink_WriteThenConsumerWritesToSink(t *testing.T)   // 20 entries through NATSSink; a Consumer with a fake sink receives the same 20 IDs; Pending returns 0 afterwards
+func TestNATSSink_WriteThenConsumerWritesToSink(t *testing.T)   // 20 entries through NATSSink; a Consumer with a fake sink receives the same 20 IDs; Queue.Pending returns 0 afterwards
 func TestNATSSink_EnsuresStreamOnFirstWrite(t *testing.T)       // no EnsureStream call beforehand; Write succeeds and js.StreamInfo(StreamName) exists
 func TestNATSSink_WriteFailsWhenServerIsDown(t *testing.T)      // srv.Shutdown(); Write with a 1 s ctx returns an error
 func TestEnsureStream_DoesNotOverlapWeaverStream(t *testing.T)  // create the WEAVER stream on weaver.> as dispatcher.go does, then EnsureStream: no error
@@ -532,10 +536,10 @@ func TestConsumer_PoisonEntryDoesNotBlockBatch(t *testing.T) {
 	// want: the sink holds the 4 good IDs; OnDrop(DropWriteFailed, 1) fired once; Pending == 0
 }
 func TestConsumer_UndecodableMessageIsTerminated(t *testing.T)  // js.Publish(Subject, []byte("{")): OnDrop once, Pending 0, the next good entry still arrives
-func TestPending_CountsUnconsumedEntries(t *testing.T)          // 7 entries, no consumer: 7
+func TestQueue_PendingCountsUnconsumedEntries(t *testing.T)     // 7 entries, no consumer: 7
 ```
 
-- [ ] **Step 2: Run to see them fail.** `cd api && go test ./internal/serverlog/ -run 'NATS|Consumer|Pending|EnsureStream' -race`.
+- [ ] **Step 2: Run to see them fail.** `cd api && go test ./internal/serverlog/ -run 'NATS|Consumer|Queue|EnsureStream' -race`.
 - [ ] **Step 3: Implement `nats.go`.**
 - [ ] **Step 4: Run.** Same command. Expected: PASS, with no goroutine left running after each test (stop the consumer by cancelling its ctx and wait for `Run` to return).
 - [ ] **Step 5: Commit:** `[ADEVT-940] Server log: NATS sink, log stream and consumer`.
@@ -674,7 +678,7 @@ func TestDropReporter_ReportsOnceThenResets(t *testing.T)  // OnDrop("buffer_ful
 
 **Interfaces:**
 - Consumes: everything from Tasks 2–7, `config.LoadServerLog`.
-- Produces: a variable `activityLog *serverlog.Pipeline` in each `main`, which Tasks 9, 10 and 12 pass to services, and in the server `logQueue` (a value with `Pending(ctx) (int64, error)`, or nil without NATS), which Task 11 passes to the read service.
+- Produces: a variable `activityLog *serverlog.Pipeline` in each `main`, which Tasks 9, 10 and 12 pass to services, and in the server `var logQueue service.ServerLogQueue` (Task 11 declares the interface; until then declare it as `interface{ Pending(context.Context) (int64, error) }`), assigned `serverlog.NewQueue(js)` only when NATS is connected. Declare it as the interface type and leave it unassigned otherwise, so "no NATS" is a nil interface and not a typed nil pointer.
 
 **Server (`api/cmd/server/main.go`):**
 - [ ] **Step 1:** Change `initEventPublisher` to `func initEventPublisher(natsURL string) (service.EventPublisher, *nats.Conn, func())`, returning the connection (nil when it returns `NoopPublisher`). Move its call above the first service construction that will take the recorder (`agentDeps`, about `:380`); leave the `SetPublisher` calls where they are.
@@ -683,7 +687,7 @@ func TestDropReporter_ReportsOnceThenResets(t *testing.T)  // OnDrop("buffer_ful
 - [ ] **Step 4:** In the shutdown block, after `srv.Shutdown(shutdownCtx)` succeeds, call `activityLog.Shutdown(shutdownCtx)`.
 
 **Worker (`api/cmd/worker/main.go`):**
-- [ ] **Step 5:** After the NATS connection: `js, err := nc.JetStream()` (fatal on error, as the dispatcher's own failure is), the same config, repository, resolver and limits; `drops := serverlog.NewDropReporter(nil-safe record func, log.Logger)`; the pipeline with `Source: model.ServerLogSourceWorker`, the NATS sink, `SinkDropReason: serverlog.DropPublishFailed`, `OnDrop: drops.OnDrop`; `go activityLog.Run(baseCtx)`; `go drops.Run(ctx, time.Minute)`. The reporter records through `activityLog.Record`, so construct the reporter with a closure that reads the pipeline variable once it is set.
+- [ ] **Step 5:** After the NATS connection: `js, err := nc.JetStream()` (fatal on error, as the dispatcher's own failure is), the same config, repository, resolver and limits; `var activityLog *serverlog.Pipeline`; `drops := serverlog.NewDropReporter(func(ctx context.Context, e model.ServerLogEntry) { activityLog.Record(ctx, e) }, log.Logger)`; then the pipeline, assigned to `activityLog`, with `Source: model.ServerLogSourceWorker`, the NATS sink, `SinkDropReason: serverlog.DropPublishFailed`, `OnDrop: drops.OnDrop`; `go activityLog.Run(baseCtx)`; `go drops.Run(ctx, time.Minute)`, started after `activityLog` is assigned.
 - [ ] **Step 6:** Start the consumer: `logConsumer := serverlog.NewConsumer(js, serverLogRepo, limits, serverlog.ConsumerOptions{OnDrop: drops.OnDrop, Logger: log.Logger})`, `consumerCtx, stopConsumer := context.WithCancel(baseCtx)`, `go logConsumer.Run(consumerCtx)`. **Do not register it with the dispatcher.**
 - [ ] **Step 7:** `dispatcher.SetRecorder(activityLog)` before `dispatcher.Start`, and `scheduler.SetRecorder(activityLog)` before `scheduler.Start`.
 - [ ] **Step 8:** In the shutdown block, after `issueTask.Shutdown()`: `activityLog.Shutdown(shutdownCtx)`, then `stopConsumer()`.
@@ -840,8 +844,11 @@ func TestTransitionOutput_RecordsPostedAndFailed(t *testing.T)
 ```
 
   Cover every row. A test may assert several rows when one flow passes through them.
-- [ ] **Step 2: Run to see them fail,** **implement,** **wire both mains,** and **run the whole package:** `cd api && go test ./internal/service/ -race && go build ./...`. Expected: PASS.
-- [ ] **Step 3: Commit:** `[ADEVT-940] Server log: record agent session lifecycle, queued starts and transition outputs`.
+- [ ] **Step 2: Run to see them fail.** `cd api && go test ./internal/service/ -run 'AgentSession_|QueuedStart_EveryEnd|TransitionOutput_Records' -race`.
+- [ ] **Step 3: Implement** the `Deps` fields, `start(...)` and the record calls.
+- [ ] **Step 4: Wire** `Log: activityLog` into both mains' `AgentSessionDeps` and `TransitionOutputDeps`.
+- [ ] **Step 5: Run the whole package.** `cd api && go test ./internal/service/ -race && go build ./...`. Expected: PASS, including every existing test.
+- [ ] **Step 6: Commit:** `[ADEVT-940] Server log: record agent session lifecycle, queued starts and transition outputs`.
 
 #### 10b: Retention
 
@@ -1033,7 +1040,7 @@ func TestServerLogService_Stats_AddsPending(t *testing.T)                // a qu
 ```
 
 - [ ] **Step 4: Implement the service.**
-- [ ] **Step 5: Write the failing handler tests** in `handler/server_log_test.go`, with a chi router that mounts the five routes as `main` does, a fake `ServerLogServicer` built over the real `ServerLogService` and fake stores (so the access rules are exercised through HTTP), and auth contexts like `sysAdminCtx()` and `sysUserCtx()` (`system_setting_test.go:95`):
+- [ ] **Step 5: Write the failing handler tests** in `handler/server_log_test.go`, with a chi router that mounts the five routes as `main` does, the real `ServerLogService` over a fake store and fake namespace repositories (so the access rules are exercised through HTTP), and auth contexts like `sysAdminCtx()` and `sysUserCtx()` (`system_setting_test.go:95`):
 
 ```go
 func TestServerLogHandler_AdminList_NonAdminForbidden(t *testing.T)        // GET /api/v1/admin/logs as a plain user: 403, body has CodeForbidden
@@ -1178,8 +1185,8 @@ describe('parseRetentionDays / parseRetentionMB', () => {
   it('accepts the bounds', …)                      // '1', '3650', '16', '1048576'
 })
 describe('formatLogDuration', …)                    // 38 → '38 ms', 1200 → '1.2 s', 125000 → '2 m 05 s'
-describe('formatLogBytes', …)                       // 943718 → '900 KB' (rounded), 432013312 → '412 MB', 1395864371 → '1.3 GB'
-describe('logSummary', …)                           // api → 'PATCH /api/v1/{namespace}/…'; task → 'loom.close'; a task with attempt 2 → 'notification.assignment (try 2)' is built by the view, not here
+describe('formatLogBytes', …)                       // 921600 → '900 KB', 432013312 → '412 MB', 1395864371 → '1.3 GB'
+describe('logSummary', …)                           // api → 'PATCH /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}'; task → 'loom.close'; action → 'transition.start_session'
 ```
 
 - [ ] **Step 2: Run to see them fail.** `cd web && npx vitest run src/utils/serverLogs.test.ts`. Expected: FAIL, module not found.
@@ -1215,7 +1222,7 @@ export default function SystemLogsPage(): JSX.Element   // match how its sibling
 - **Columns** (`DataTable` is `table-fixed`; "What" is the one flexible column; the others' widths sum to 39rem; check at 1280 px with the sidebar open per `docs/claude/datatable-column-widths.md`): Time `w-40` (`localTimeFormatter(i18n.language)`), Kind `w-20` (`hiddenBelow: 'xl'`), Actor `w-48`, What (flexible: `logSummary`, plus ` (try N)` when `attempt > 1`, plus the item's display ID as a link to `itemPath(...)` when the entry has `namespace_slug`, `item_display_id`; stop the click's propagation on the link), Result `w-24` (the status for `api`, else the translated outcome; red text for an error), Took `w-24` (`formatLogDuration`).
 - **Actor cell:** `user_email` when there is one; else `key_name`; else the translated actor type. An `agent_session` or `assistant` entry shows `key_name` (it already reads `loom ADEVT-940`).
 - **Row click** opens the detail; the open row is `activeRowIndex`.
-- **Detail panel:** an `<aside aria-label={t('logs.detail.title')}>` to the right of the table from `lg` up (`lg:w-96 lg:shrink-0`), below it on narrower screens; pinned and capped with `max-h-(--app-fill-h) overflow-y-auto overscroll-contain` like `WorkItemDetailPage.tsx:774`. It loads the entry with `useServerLog` (for the metadata), lists every non-empty field as a definition list, shows the metadata as formatted JSON in a `<pre>`, has a close button, and makes `request_id`, `item_display_id`, the session or conversation ID, the user and the key clickable: each calls `onFilter` with that one filter. A 404 for the entry (trimmed since the list loaded) shows `logs.detail.gone`.
+- **Detail panel:** an `<aside aria-label={t('logs.detail.title')}>` to the right of the table from `lg` up (`lg:w-96 lg:shrink-0`), below it on narrower screens; pinned and capped with `max-h-(--app-fill-h) overflow-y-auto overscroll-contain` like `WorkItemDetailPage.tsx:774`. It loads the entry with `useServerLog` (for the metadata), lists every non-empty field as a definition list, shows the metadata as formatted JSON in a `<pre>`, links `item_display_id` to the item with `itemPath(...)` when the entry has a namespace slug, has a close button, and makes `request_id`, `item_display_id`, the session or conversation ID, the user and the key clickable: each calls `onFilter` with that one filter. A 404 for the entry (trimmed since the list loaded) shows `logs.detail.gone`.
 - **States:** loading shows a centred `Spinner`; an error shows a `role="alert"` paragraph through `getLocalizedError` and keeps the query mounted; no rows shows `logs.empty`.
 - **`SystemLogsPage`:** a heading, a slot where Task 14 mounts the retention card, then `<ServerLogsView scope={{ kind: 'system' }} showNamespaceFilter />`.
 - **Navigation:** in `systemSettingsNavItems` add `{ to: `${base}/logs`, label: t('admin.sidebar.logs'), icon: ScrollText, end: false }` **as the last entry**; add `{ to: 'logs', label: t('admin.sidebar.logs'), icon: ScrollText }` last in `SystemSettingsPage.tsx`'s `navItems`; add `<Route path="logs" element={<SystemLogsPage />} />` in the `/admin` block of `App.tsx`. The command palette picks the entry up through `navigationCatalog.ts:146-149`; update `navigationCatalog.test.ts`'s expected label list by appending `'admin.sidebar.logs'`.

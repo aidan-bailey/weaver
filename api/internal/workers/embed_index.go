@@ -40,12 +40,17 @@ type EmbedIndexTask struct {
 	indexer  embedIndexer
 	settings featureFlagChecker
 	logger   zerolog.Logger
+	marker   itemCheckMarker // nil: no item checks
 }
 
 // NewEmbedIndexTask creates a new EmbedIndexTask.
 func NewEmbedIndexTask(indexer embedIndexer, settings featureFlagChecker, logger zerolog.Logger) *EmbedIndexTask {
 	return &EmbedIndexTask{indexer: indexer, settings: settings, logger: logger}
 }
+
+// SetItemChecks makes the task tell m about each work item and comment it
+// indexes, so their item checks are queued once the embedding is current.
+func (t *EmbedIndexTask) SetItemChecks(m itemCheckMarker) { t.marker = m }
 
 // Name returns the task name used as the NATS subject suffix.
 func (t *EmbedIndexTask) Name() string { return "embed.index" }
@@ -65,6 +70,10 @@ func (t *EmbedIndexTask) Execute(ctx context.Context, payload []byte) error {
 	if err := t.indexer.IndexEntity(ctx, evt.EntityType, evt.EntityID, evt.ProjectID); err != nil {
 		return err // Retryable error
 	}
+	// Indexing and marking are both safe to repeat, so a marker error redelivers.
+	if err := markItemChecks(ctx, t.marker, evt.EntityType, evt.EntityID); err != nil {
+		return err
+	}
 
 	t.logger.Debug().
 		Str("entity_type", evt.EntityType).
@@ -78,12 +87,17 @@ type EmbedDeleteTask struct {
 	indexer  embedIndexer
 	settings featureFlagChecker
 	logger   zerolog.Logger
+	marker   itemCheckMarker // nil: no item checks
 }
 
 // NewEmbedDeleteTask creates a new EmbedDeleteTask.
 func NewEmbedDeleteTask(indexer embedIndexer, settings featureFlagChecker, logger zerolog.Logger) *EmbedDeleteTask {
 	return &EmbedDeleteTask{indexer: indexer, settings: settings, logger: logger}
 }
+
+// SetItemChecks makes the task tell m about each work item and comment whose
+// embedding it deletes, so the checks that named them are queued again.
+func (t *EmbedDeleteTask) SetItemChecks(m itemCheckMarker) { t.marker = m }
 
 // Name returns the task name used as the NATS subject suffix.
 func (t *EmbedDeleteTask) Name() string { return "embed.delete" }
@@ -101,6 +115,9 @@ func (t *EmbedDeleteTask) Execute(ctx context.Context, payload []byte) error {
 	}
 
 	if err := t.indexer.DeleteEmbedding(ctx, evt.EntityType, evt.EntityID); err != nil {
+		return err
+	}
+	if err := markItemChecks(ctx, t.marker, evt.EntityType, evt.EntityID); err != nil {
 		return err
 	}
 

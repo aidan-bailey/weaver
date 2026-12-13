@@ -290,6 +290,7 @@ func (s *WorkItemService) UnlinkSubItem(ctx context.Context, info *model.AuthInf
 		parent.ID, workItemDisplayID(parent, parentProject), parent.Title,
 		child.ID, workItemDisplayID(child, childProject), child.Title,
 	)
+	publishItemCheckMark(ctx, s.publisher, s.itemCheckCache, child.ID, parent.ID)
 	return nil
 }
 
@@ -301,13 +302,16 @@ func (s *WorkItemService) DetachCrossProjectSubItems(ctx context.Context, info *
 		return fmt.Errorf("detaching cross-project sub-item links: %w", err)
 	}
 
+	markIDs := make([]uuid.UUID, 0, 2*len(links))
 	for _, link := range links {
 		s.recordParentRemovedEvents(
 			ctx, info,
 			link.ParentID, link.ParentDisplayID, link.ParentTitle,
 			link.ChildID, link.ChildDisplayID, link.ChildTitle,
 		)
+		markIDs = append(markIDs, link.ChildID, link.ParentID)
 	}
+	publishItemCheckMark(ctx, s.publisher, s.itemCheckCache, markIDs...)
 	return nil
 }
 
@@ -333,6 +337,11 @@ func (s *WorkItemService) validateAndAttachParent(
 	}
 
 	s.recordParentAttachmentEvents(ctx, info, parentProject, parent, childProject, child, oldParent, oldParentProject)
+	markIDs := []uuid.UUID{child.ID, parent.ID}
+	if oldParent != nil {
+		markIDs = append(markIDs, oldParent.ID)
+	}
+	publishItemCheckMark(ctx, s.publisher, s.itemCheckCache, markIDs...)
 	return nil
 }
 

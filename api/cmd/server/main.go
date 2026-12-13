@@ -592,6 +592,8 @@ func main() {
 	// Set up embed feature flag cache (shared across services, 60s TTL)
 	embedCache := service.NewFeatureFlagCache(model.SettingFeatureSemanticSearch, 60*time.Second, systemSettingRepo)
 	workItemService.SetEmbedCache(embedCache)
+	itemCheckCache := service.NewFeatureFlagCache(model.SettingFeatureItemChecks, 60*time.Second, systemSettingRepo)
+	workItemService.SetItemCheckCache(itemCheckCache)
 	labelService.SetEmbedCache(embedCache)
 	sourceRepoService.SetEmbedCache(embedCache)
 	projectService.SetEmbedCache(embedCache)

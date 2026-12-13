@@ -850,8 +850,10 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s for the session the dock's agent view or the workspace shows, and for the
   shown item's session on the assistant view while that item has an active agent (the pin reads it), 30 s
-  otherwise (the item header's badge, the dock's list, the Feed's list). The conversation components in
-  `web/src/components/agent/` are ported from loom's web app.
+  otherwise (the item header's badge, the dock's list, the Feed's list). The Jobs tab's log reads every
+  2 s while the shown job is live, reads again at once after a full 64 KiB page (jumping to the tail
+  after 8 full pages in a row), and once the job ends reads until a read brings nothing. The
+  conversation components in `web/src/components/agent/` are ported from loom's web app.
 
 #### Agent environment variables
 

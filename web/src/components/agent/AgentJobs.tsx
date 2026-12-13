@@ -5,7 +5,7 @@ import type { Job } from '@/api/loomTypes'
 import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useAgentJobLog } from '@/hooks/useAgentSession'
-import { atFollowEdge, isLiveJob, jobGlyph, jobLine, jobStateText, jobTitle, jobTone, shownJob } from '@/utils/agentJobs'
+import { atFollowEdge, clockTickMs, isLiveJob, jobGlyph, jobLine, jobStateText, jobTitle, jobTone, shownJob } from '@/utils/agentJobs'
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
 import { BORDER, ERROR_TEXT, MUTED } from './styles'
@@ -87,9 +87,9 @@ interface AgentJobsProps {
 
 /**
  * The Jobs tab's body: the session's jobs in a list, the facts of the shown job and its followed log. The job that
- * shows is the pick, else loom's focus, else the one shown last, else the first (see `shownJob`). While a job runs the
- * tab redraws its clock every second, a display tick that makes no request. Loom's text (descriptions, commands,
- * failures, the log) is drawn as React text only, never as HTML or Markdown.
+ * shows is the pick, else loom's focus, else the one shown last, else the first (see `shownJob`). The tab redraws its
+ * times every second while a job runs and every 5 s otherwise (see `clockTickMs`), a display tick that makes no
+ * request. Loom's text (descriptions, commands, failures, the log) is drawn as React text only, never as HTML or Markdown.
  */
 export function AgentJobs({ item, jobs, focus, pick, last, onPick, onShown }: AgentJobsProps): ReactElement {
   const { t, i18n } = useTranslation()
@@ -97,10 +97,9 @@ export function AgentJobs({ item, jobs, focus, pick, last, onPick, onShown }: Ag
   const running = jobs.some((j) => j.state === 'running')
   useEffect(() => {
     setNow(Date.now())
-    if (!running) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
+    const timer = setInterval(() => setNow(Date.now()), clockTickMs(running))
     return () => clearInterval(timer)
-  }, [jobs, running])
+  }, [running])
 
   const shownId = shownJob(jobs, pick, focus, last)
   useEffect(() => {

@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next'
 import type { AgentAccountUsage, AgentChat, AgentLaunchOptions, AgentLaunchRepo, AgentQueuedStart, AgentSession, AgentSessionView, AgentUsageWindow } from '@/api/agentSessions'
 import type { WorkItemRepo } from '@/api/repositories'
 import type { Session } from '@/api/loomTypes'
+import { isLiveJob } from '@/utils/agentJobs'
 import { getErrorKey } from '@/utils/apiError'
 import { namespacedKey } from '@/utils/namespacedKey'
 
@@ -77,7 +78,7 @@ export function closeStepKey(session: AgentSession, loomStatus?: Session['status
 
 /** liveJobCount is the number of loom jobs of the session still held, queued or running. */
 export function liveJobCount(loom: Session | null | undefined): number {
-  return (loom?.jobs ?? []).filter((j) => j.state === 'held' || j.state === 'queued' || j.state === 'running').length
+  return (loom?.jobs ?? []).filter(isLiveJob).length
 }
 
 export interface ArchiveChatGroup {

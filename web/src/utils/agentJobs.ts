@@ -127,11 +127,15 @@ export function jobTitle(job: Job): { text: string; mono: boolean } {
   return job.description !== '' ? { text: job.description, mono: false } : { text: job.command, mono: true }
 }
 
-/** The log held for a job: its text, loom's byte offset to read on from, and whether its oldest text was dropped. */
+/**
+ * The log held for a job: its text, loom's byte offset to read on from, whether its oldest text was dropped, and how many
+ * full pages in a row the reads have brought (a job whose output outruns the poll).
+ */
 export interface HeldLog {
   text: string
   end: number
   cut: boolean
+  fullPages: number
 }
 
 /** The most text held per job (loom's MAX_LOG_CHARS), in characters. */
@@ -140,15 +144,41 @@ export const MAX_LOG_CHARS = 524288
 /** How often a live job's log is read, in ms. */
 export const LOG_POLL_MS = 2000
 
+/** The most bytes one read of a job's log brings (loom's jobLogLimit); a page this long may have more behind it. */
+export const LOG_PAGE_BYTES = 65536
+
 /**
- * appendLog adds a log page to the log held: a reset page, or no log yet, replaces it; the text is then trimmed to `max`
- * characters at the next line break, and marked cut. `end` is always the page's, loom's byte offset, never a string length.
+ * How many full pages in a row are read on from the held end before the next read jumps to the tail: everything older
+ * than about this much would be trimmed by MAX_LOG_CHARS anyway, so a burst is caught up in about this many reads plus one.
+ */
+export const MAX_CATCHUP_PAGES = 8
+
+/** isFullPage says whether a page is as long as a read can bring, so more may be waiting behind it. */
+function isFullPage(page: JobLog): boolean {
+  return page.end - page.start >= LOG_PAGE_BYTES
+}
+
+/** jumpsToTail says whether the next read skips to the tail, after MAX_CATCHUP_PAGES full pages in a row. */
+function jumpsToTail(held: HeldLog): boolean {
+  return held.fullPages >= MAX_CATCHUP_PAGES
+}
+
+/**
+ * appendLog adds a log page to the log held. A reset page, no log yet, or the tail page read after MAX_CATCHUP_PAGES full
+ * pages (marked cut) replaces it; any other page is appended. The text is then trimmed to `max` characters at the next line
+ * break, and marked cut. `end` is always the page's, loom's byte offset, never a string length. `fullPages` counts the full
+ * pages in a row, afresh from a replacing page and back to 0 at a page that isn't full.
  */
 export function appendLog(held: HeldLog | undefined, page: JobLog, max: number = MAX_LOG_CHARS): HeldLog {
-  let next: HeldLog =
-    held === undefined || page.reset
-      ? { text: page.text, end: page.end, cut: page.cut }
-      : { text: held.text + page.text, end: page.end, cut: held.cut }
+  const full = isFullPage(page) ? 1 : 0
+  let next: HeldLog
+  if (held === undefined || page.reset) {
+    next = { text: page.text, end: page.end, cut: page.cut, fullPages: full }
+  } else if (jumpsToTail(held)) {
+    next = { text: page.text, end: page.end, cut: true, fullPages: full }
+  } else {
+    next = { text: held.text + page.text, end: page.end, cut: held.cut, fullPages: full === 1 ? held.fullPages + 1 : 0 }
+  }
   if (next.text.length > max) {
     const from = next.text.length - max
     const newline = next.text.indexOf('\n', from)
@@ -157,9 +187,12 @@ export function appendLog(held: HeldLog | undefined, page: JobLog, max: number =
   return next
 }
 
-/** logAfter is the `after` of the next read: the held end, undefined (the tail) with no log held. */
+/**
+ * logAfter is the `after` of the next read: the held end, or undefined (the tail) with no log held or once the reads have
+ * brought MAX_CATCHUP_PAGES full pages in a row. It is undefined exactly when appendLog replaces the held log by the page.
+ */
 export function logAfter(held: HeldLog | undefined): string | undefined {
-  return held === undefined ? undefined : String(held.end)
+  return held === undefined || jumpsToTail(held) ? undefined : String(held.end)
 }
 
 /** logStopped says whether a failed read is one that ends the following: loom no longer holds the log, or can't serve logs. */
@@ -174,11 +207,18 @@ export function logInterval(live: boolean, error: unknown): number | false {
 }
 
 /**
- * drainAgain says whether to read once more after a job stopped being live: a read is at most 64 KiB, so while each read
- * moves the end there may be more, and the first that moves nothing is the last.
+ * readAgain says whether to read the log again at once, after the held log went from `before` to `after`. Only a read that
+ * moved the end counts. After a full page there may be more, so a job live or not reads again (catch-up); a job no longer
+ * live also reads again after any read that moved the end (drain), so the first read that moves nothing is the last.
  */
-export function drainAgain(before: HeldLog | undefined, after: HeldLog | undefined): boolean {
-  return after !== undefined && (before === undefined || after.end !== before.end)
+export function readAgain(before: HeldLog | undefined, after: HeldLog | undefined, live: boolean): boolean {
+  if (after === undefined || (before !== undefined && after.end === before.end)) return false
+  return after.fullPages > 0 || !live
+}
+
+/** clockTickMs is how often the Jobs tab redraws its times: every second while a listed job runs, else every 5 s. */
+export function clockTickMs(running: boolean): number {
+  return running ? 1000 : 5000
 }
 
 /**

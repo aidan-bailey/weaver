@@ -8,7 +8,7 @@ import {
   agentJobLogQueryKey,
   appendLog,
   atFollowEdge,
-  drainAgain,
+  clockTickMs,
   elapsed,
   isLiveJob,
   jobEnd,
@@ -20,9 +20,12 @@ import {
   logAfter,
   logInterval,
   logStopped,
+  readAgain,
   shownJob,
   stateWord,
   type HeldLog,
+  LOG_PAGE_BYTES,
+  MAX_CATCHUP_PAGES,
 } from './agentJobs'
 
 const dict = en as Record<string, string>
@@ -161,45 +164,88 @@ describe('jobTitle', () => {
 
 describe('appendLog', () => {
   const page = (over: Partial<JobLog>): JobLog => ({ text: '', start: 0, end: 0, cut: false, reset: false, ...over })
+  const held = (over: Partial<HeldLog>): HeldLog => ({ text: '', end: 0, cut: false, fullPages: 0, ...over })
 
   it('turns a first page into the held log', () => {
-    expect(appendLog(undefined, page({ text: 'abc', end: 3, cut: true }))).toEqual({ text: 'abc', end: 3, cut: true })
+    expect(appendLog(undefined, page({ text: 'abc', end: 3, cut: true }))).toEqual({ text: 'abc', end: 3, cut: true, fullPages: 0 })
   })
   it('appends a page, taking its end and keeping the held cut', () => {
-    expect(appendLog({ text: 'abc', end: 3, cut: true }, page({ text: 'def', end: 6, cut: false }))).toEqual({
-      text: 'abcdef', end: 6, cut: true,
+    expect(appendLog(held({ text: 'abc', end: 3, cut: true }), page({ text: 'def', start: 3, end: 6, cut: false }))).toEqual({
+      text: 'abcdef', end: 6, cut: true, fullPages: 0,
     })
   })
   it('replaces the held log by a reset page, taking its cut', () => {
-    expect(appendLog({ text: 'abc', end: 3, cut: true }, page({ text: 'xyz', end: 9, cut: false, reset: true }))).toEqual({
-      text: 'xyz', end: 9, cut: false,
+    expect(appendLog(held({ text: 'abc', end: 3, cut: true }), page({ text: 'xyz', end: 9, cut: false, reset: true }))).toEqual({
+      text: 'xyz', end: 9, cut: false, fullPages: 0,
     })
   })
   it('trims at the first line break at or after length - max, and marks the log cut', () => {
-    expect(appendLog({ text: 'cccc\ndddd\n', end: 10, cut: false }, page({ text: 'aaaa\nbbbb\n', end: 20 }), 12)).toEqual({
-      text: 'aaaa\nbbbb\n', end: 20, cut: true,
+    expect(appendLog(held({ text: 'cccc\ndddd\n', end: 10 }), page({ text: 'aaaa\nbbbb\n', start: 10, end: 20 }), 12)).toEqual({
+      text: 'aaaa\nbbbb\n', end: 20, cut: true, fullPages: 0,
     })
-    expect(appendLog({ text: 'cccc\ndddd\n', end: 10, cut: false }, page({ text: 'aaaa\nbbbb\n', end: 20 }), 10).text).toBe('bbbb\n')
+    expect(appendLog(held({ text: 'cccc\ndddd\n', end: 10 }), page({ text: 'aaaa\nbbbb\n', start: 10, end: 20 }), 10).text).toBe('bbbb\n')
   })
   it('cuts a text with no line break max characters from the end', () => {
-    const held = appendLog({ text: 'abcdefgh', end: 8, cut: false }, page({ text: 'ijkl', end: 12 }), 5)
-    expect(held).toEqual({ text: 'hijkl', end: 12, cut: true })
+    const next = appendLog(held({ text: 'abcdefgh', end: 8 }), page({ text: 'ijkl', start: 8, end: 12 }), 5)
+    expect(next).toEqual({ text: 'hijkl', end: 12, cut: true, fullPages: 0 })
   })
   it('leaves a log within the limit alone', () => {
-    expect(appendLog({ text: 'ab', end: 2, cut: false }, page({ text: 'c', end: 3 }), 3)).toEqual({ text: 'abc', end: 3, cut: false })
+    expect(appendLog(held({ text: 'ab', end: 2 }), page({ text: 'c', start: 2, end: 3 }), 3)).toEqual({ text: 'abc', end: 3, cut: false, fullPages: 0 })
   })
   it('keeps a multi-byte character once, since the end is the page offset and never a length', () => {
     const first = appendLog(undefined, page({ text: 'ok ✓', end: 6 }))
     const next = appendLog(first, page({ text: '\nmore', start: 6, end: 11 }))
-    expect(next).toEqual({ text: 'ok ✓\nmore', end: 11, cut: false })
+    expect(next).toEqual({ text: 'ok ✓\nmore', end: 11, cut: false, fullPages: 0 })
     expect(logAfter(next)).toBe('11')
+  })
+
+  describe('full pages', () => {
+    const full = (start: number, over: Partial<JobLog> = {}): JobLog => page({ text: 'x', start, end: start + LOG_PAGE_BYTES, ...over })
+
+    it('counts the full pages taken in a row', () => {
+      const one = appendLog(held({ end: 100 }), full(100))
+      expect(one.fullPages).toBe(1)
+      expect(appendLog(one, full(one.end)).fullPages).toBe(2)
+    })
+    it('is full at exactly LOG_PAGE_BYTES bytes, and not a byte short of it', () => {
+      expect(appendLog(held({}), page({ start: 0, end: LOG_PAGE_BYTES })).fullPages).toBe(1)
+      expect(appendLog(held({}), page({ start: 0, end: LOG_PAGE_BYTES - 1 })).fullPages).toBe(0)
+    })
+    it('resets the count at a page that is not full', () => {
+      expect(appendLog(held({ end: 100, fullPages: 3 }), page({ text: 'y', start: 100, end: 101 })).fullPages).toBe(0)
+    })
+    it('starts the count afresh at a reset page or a first page', () => {
+      expect(appendLog(held({ end: 100, fullPages: 3 }), full(500, { reset: true })).fullPages).toBe(1)
+      expect(appendLog(held({ end: 100, fullPages: 3 }), page({ text: 'y', start: 0, end: 5, reset: true })).fullPages).toBe(0)
+      expect(appendLog(undefined, full(0)).fullPages).toBe(1)
+    })
+    it('replaces the held log by the tail page read after MAX_CATCHUP_PAGES full pages, marking it cut', () => {
+      const behind = held({ text: 'old\n', end: 1000, fullPages: MAX_CATCHUP_PAGES })
+      expect(appendLog(behind, page({ text: 'tail', start: 5000, end: 5004 }))).toEqual({ text: 'tail', end: 5004, cut: true, fullPages: 0 })
+      expect(appendLog(behind, full(9000)).fullPages).toBe(1)
+    })
+    it('still appends after one page fewer than MAX_CATCHUP_PAGES', () => {
+      const behind = held({ text: 'old\n', end: 1000, fullPages: MAX_CATCHUP_PAGES - 1 })
+      expect(appendLog(behind, page({ text: 'more', start: 1000, end: 1004 })).text).toBe('old\nmore')
+    })
   })
 })
 
 describe('logAfter', () => {
   it('is the held end as a string, undefined with no log', () => {
     expect(logAfter(undefined)).toBeUndefined()
-    expect(logAfter({ text: 'x', end: 1234, cut: false })).toBe('1234')
+    expect(logAfter({ text: 'x', end: 1234, cut: false, fullPages: 0 })).toBe('1234')
+  })
+  it('reads on from the held end until MAX_CATCHUP_PAGES full pages in a row, then asks for the tail', () => {
+    expect(logAfter({ text: 'x', end: 1234, cut: false, fullPages: MAX_CATCHUP_PAGES - 1 })).toBe('1234')
+    expect(logAfter({ text: 'x', end: 1234, cut: false, fullPages: MAX_CATCHUP_PAGES })).toBeUndefined()
+  })
+  it('never appends the page a tail read brings: whenever the read has no after, the page replaces the log', () => {
+    for (let fullPages = 0; fullPages <= MAX_CATCHUP_PAGES + 1; fullPages++) {
+      const before: HeldLog = { text: 'old', end: 3, cut: false, fullPages }
+      const next = appendLog(before, { text: 'new', start: 100, end: 103, cut: false, reset: false })
+      expect(next.text).toBe(logAfter(before) === undefined ? 'new' : 'oldnew')
+    }
   })
 })
 
@@ -226,16 +272,35 @@ describe('logInterval', () => {
   })
 })
 
-describe('drainAgain', () => {
-  const at = (end: number): HeldLog => ({ text: '', end, cut: false })
-  it('reads again while a read moved the end', () => {
-    expect(drainAgain(at(10), at(20))).toBe(true)
-    expect(drainAgain(undefined, at(20))).toBe(true)
+describe('readAgain', () => {
+  const at = (end: number, fullPages = 0): HeldLog => ({ text: '', end, cut: false, fullPages })
+  it('drains an ended job while a read moves the end', () => {
+    expect(readAgain(at(10), at(20), false)).toBe(true)
+    expect(readAgain(undefined, at(20), false)).toBe(true)
   })
-  it('stops at a read that brought nothing', () => {
-    expect(drainAgain(at(10), at(10))).toBe(false)
-    expect(drainAgain(at(10), undefined)).toBe(false)
-    expect(drainAgain(undefined, undefined)).toBe(false)
+  it('stops draining at a read that brought nothing, or with no log', () => {
+    expect(readAgain(at(10), at(10), false)).toBe(false)
+    expect(readAgain(at(10), undefined, false)).toBe(false)
+    expect(readAgain(undefined, undefined, false)).toBe(false)
+  })
+  it('catches up at once after a full page, live or not', () => {
+    expect(readAgain(at(10), at(10 + LOG_PAGE_BYTES, 1), true)).toBe(true)
+    expect(readAgain(undefined, at(LOG_PAGE_BYTES, 1), true)).toBe(true)
+    expect(readAgain(at(10), at(10 + LOG_PAGE_BYTES, 1), false)).toBe(true)
+  })
+  it('leaves a live job to its poll after a page that was not full', () => {
+    expect(readAgain(at(10), at(20), true)).toBe(false)
+  })
+  it('does not read again when nothing new landed, whatever the count', () => {
+    expect(readAgain(at(10, 3), at(10, 3), true)).toBe(false)
+    expect(readAgain(at(10, 3), undefined, true)).toBe(false)
+  })
+})
+
+describe('clockTickMs', () => {
+  it('ticks every second while a job runs, every 5 s otherwise', () => {
+    expect(clockTickMs(true)).toBe(1000)
+    expect(clockTickMs(false)).toBe(5000)
   })
 })
 

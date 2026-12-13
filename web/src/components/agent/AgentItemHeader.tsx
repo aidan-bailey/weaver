@@ -25,9 +25,9 @@ interface AgentItemHeaderProps {
   /**
    * While the side panel isn't on screen and the session is live: buttons that open it on a tab. "Mockup" shows while
    * `mockup` is non-null, with a dot and "new" in its accessible name while it is fresh; "Changes" always, with the
-   * counts when they are above 0.
+   * counts when they are above 0; "Jobs" while `showJobs`, with the live count `jobs` when it is above 0.
    */
-  panelButtons?: { mockup: Mockup | null; added: number; removed: number; onOpen: (tab: PanelTab) => void }
+  panelButtons?: { mockup: Mockup | null; added: number; removed: number; jobs: number; showJobs: boolean; onOpen: (tab: PanelTab) => void }
 }
 
 const PANEL_BUTTON = `relative shrink-0 rounded-md border px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700 ${BORDER}`
@@ -65,6 +65,17 @@ export function AgentItemHeader({ item, rowTitle, descriptionOpen, onToggleDescr
               {(panelButtons.added > 0 || panelButtons.removed > 0) && ' '}
               <ChangeCounts added={panelButtons.added} removed={panelButtons.removed} />
             </button>
+            {panelButtons.showJobs && (
+              <button type="button" onClick={() => panelButtons.onOpen('jobs')} className={PANEL_BUTTON}>
+                {t('agentJobs.label')}
+                {panelButtons.jobs > 0 && (
+                  <>
+                    <span aria-hidden> {panelButtons.jobs}</span>
+                    <span className="sr-only"> {t('agentJobs.live', { count: panelButtons.jobs })}</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
         )}
         <Link

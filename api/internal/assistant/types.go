@@ -142,7 +142,7 @@ type LiveList struct {
 // alone (WEAVER_TOOLSET=assistant), so the tools it must never have, which
 // handle credentials or the runner's own files, do not exist for it.
 var ReadOnlyTools = []string{
-	"get_items", "find_items", "get_projects", "read_code", "search_code", "find_memories",
+	"get_items", "find_items", "get_projects", "read_code", "search_code", "get_symbols", "find_symbols", "find_references", "find_memories",
 	"get_workflows", "find_users",
 }
 

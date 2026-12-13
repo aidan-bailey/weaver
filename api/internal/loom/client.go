@@ -390,6 +390,22 @@ func (c *Client) Diff(ctx context.Context, id int64) (json.RawMessage, error) {
 	return json.RawMessage(data), nil
 }
 
+// JobLog returns a window of one of the session's job logs as loom answers it
+// ({text, start, end, cut, reset}), unchanged. after, when not empty, is the
+// byte offset a previous read ended at; empty asks for the tail. A job that is
+// not the session's, or has left the queue, is a 409 *RejectedError.
+func (c *Client) JobLog(ctx context.Context, id, job int64, after string) (json.RawMessage, error) {
+	var query url.Values
+	if after != "" {
+		query = url.Values{"after": {after}}
+	}
+	data, err := c.do(ctx, c.http, http.MethodGet, sessionPath(id, "/jobs/"+strconv.FormatInt(job, 10)+"/log"), query, nil)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(data), nil
+}
+
 // Land lands the session's branch on its base and answers as loom does
 // ({base, head, already, notices}), unchanged. A repeat of a land that has
 // run answers already: true. head, the commit the diff on screen carried, is

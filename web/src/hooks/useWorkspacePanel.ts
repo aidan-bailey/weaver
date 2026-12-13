@@ -53,9 +53,10 @@ const NO_JOBS: JobSelection = { pick: null, last: null }
 
 /**
  * The side panel's state for the shown item: the held view its rules read, each item's choices (kept for the page's
- * life, across switches between agents) and the item the panel is widened for, and the Jobs tab's pick and last-shown job (kept per item like the choices), and the Changes tab's open files, which outlive its body's mounts (a widen, a tab
- * switch or a hide remounts it) and reset when the shown item changes. The rules are in `utils/agentPanel`;
- * this holds the state and applies them. `view` is the shown item's session view, `xl` whether the side column fits.
+ * life, across switches between agents) and the item the panel is widened for. The Jobs tab's pick and last-shown job
+ * are kept per item like the choices. The Changes tab's open files outlive its body's mounts (a widen, a tab switch or
+ * a hide remounts it) and reset when the shown item changes. The rules are in `utils/agentPanel`; this holds the state
+ * and applies them. `view` is the shown item's session view, `xl` whether the side column fits.
  */
 export function useWorkspacePanel(itemKey: string | null, view: AgentSessionView | null | undefined, xl: boolean): WorkspacePanel {
   const [held, setHeld] = useState<HeldView | null>(null)
@@ -93,10 +94,20 @@ export function useWorkspacePanel(itemKey: string | null, view: AgentSessionView
   )
 
   const jobs = (itemKey && jobSelections[itemKey]) || NO_JOBS
-  const changeJobs = (patch: Partial<JobSelection>) => {
-    if (!itemKey) return
-    setJobSelections((s) => ({ ...s, [itemKey]: { ...(s[itemKey] ?? NO_JOBS), ...patch } }))
-  }
+  // Stable, and a no-op for a value already held: the Jobs tab calls `setLastJob` from an effect.
+  const changeJobs = useCallback(
+    (patch: Partial<JobSelection>) => {
+      if (!itemKey) return
+      setJobSelections((s) => {
+        const current = s[itemKey] ?? NO_JOBS
+        const unchanged = (Object.keys(patch) as (keyof JobSelection)[]).every((k) => current[k] === patch[k])
+        return unchanged ? s : { ...s, [itemKey]: { ...current, ...patch } }
+      })
+    },
+    [itemKey],
+  )
+  const setJobPick = useCallback((id: number) => changeJobs({ pick: id }), [changeJobs])
+  const setLastJob = useCallback((id: number) => changeJobs({ last: id }), [changeJobs])
 
   return {
     facts,
@@ -116,8 +127,8 @@ export function useWorkspacePanel(itemKey: string | null, view: AgentSessionView
       if (itemKey) setOpenFiles({ itemKey, open })
     },
     jobPick: jobs.pick,
-    setJobPick: (id) => changeJobs({ pick: id }),
+    setJobPick,
     lastJob: jobs.last,
-    setLastJob: (id) => changeJobs({ last: id }),
+    setLastJob,
   }
 }

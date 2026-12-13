@@ -599,6 +599,8 @@
   "errors.agent_mockup_unavailable": "loom 无法提供此会话的原型。",
   "errors.agent_diff_unavailable": "loom 无法提供此会话的更改。",
   "errors.agent_diff_unreadable": "此会话的更改过大，Weaver 无法读取。",
+  "errors.agent_job_log_unavailable": "loom 无法提供此会话的作业日志。",
+  "errors.agent_job_log_gone": "此作业的日志已不可用。",
   "errors.agent_session_active": "此事项已有一个活动的代理会话。",
   "errors.agent_session_ask_closed": "该问题已不再开放：{{message}}",
   "errors.agent_session_closing": "此代理会话正在关闭。",
@@ -2931,5 +2933,17 @@
   "agentJobs.elapsed.seconds": "{{s}} 秒",
   "agentJobs.elapsed.minutes": "{{m}} 分 {{s}} 秒",
   "agentJobs.elapsed.hours": "{{h}} 小时 {{m}} 分",
-  "agentJobs.submittedBy": "由子代理 {{agent}} 提交"
+  "agentJobs.submittedBy": "由子代理 {{agent}} 提交",
+  "agentJobs.label": "作业",
+  "agentJobs.live_one": "{{count}} 个正在运行或等待",
+  "agentJobs.live_other": "{{count}} 个正在运行或等待",
+  "agentJobs.reload": "重新加载日志",
+  "agentJobs.listLabel": "会话的作业",
+  "agentJobs.none": "没有作业。",
+  "agentJobs.log.cut": "未显示更早的输出。",
+  "agentJobs.log.emptyLive": "暂无输出。",
+  "agentJobs.log.empty": "没有输出。",
+  "agentJobs.log.gone": "此作业的日志已不可用。",
+  "agentJobs.loadFailed": "无法加载日志。",
+  "agentJobs.refreshFailed": "无法刷新日志：{{reason}}"
 }

@@ -6,6 +6,7 @@ import {
   copyAgentNow,
   getAgentLaunchOptions,
   getAgentDiff,
+  getAgentJobLog,
   getAgentMockup,
   getAgentSession,
   getArchivedChat,
@@ -32,6 +33,7 @@ import {
   sessionsByItem,
 } from '@/utils/agentSession'
 import { agentDiffQueryKey } from '@/utils/agentChanges'
+import { agentJobLogQueryKey, appendLog, drainAgain, logAfter, logInterval, logStopped, type HeldLog } from '@/utils/agentJobs'
 import { agentMockupQueryKey } from '@/utils/agentMockup'
 import { namespacedKey } from '@/utils/namespacedKey'
 import { needsYouBadge } from '@/utils/needsYou'
@@ -273,6 +275,72 @@ export function useAgentDiff(projectKey: string, itemNumber: number, namespace?:
     refetchOnReconnect: false,
     refetchOnMount: 'always',
   })
+}
+
+/**
+ * One job's log, held and followed: each read asks `after` the held end and appends the page (see `appendLog`), so the
+ * query's data is the whole held log. While `live` it reads every 2 s; when `live` turns false for the same job it
+ * drains, reading again at once while each read brings new text, because a read is at most 64 KiB. The key sits outside
+ * `projects` and the session view's key, so a send or an answer never re-reads a log; it never retries, and does not
+ * read on focus or reconnect. A mount reads again, after the held end while the log is still cached. Mount it under a
+ * `key` of the job; `reload` reads again (after a `stopped` read, too).
+ */
+export function useAgentJobLog(projectKey: string, itemNumber: number, job: number, live: boolean, namespace?: string) {
+  const qc = useQueryClient()
+  const key = agentJobLogQueryKey(projectKey, itemNumber, job, namespace)
+  const query = useQuery<HeldLog>({
+    queryKey: key,
+    queryFn: async () => {
+      const held = qc.getQueryData<HeldLog>(key)
+      return appendLog(held, await getAgentJobLog(projectKey, itemNumber, job, logAfter(held), namespace))
+    },
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchOnMount: 'always',
+    refetchInterval: (q) => logInterval(live, q.state.error),
+  })
+  const { refetch, error, dataUpdatedAt } = query
+  const stopped = logStopped(error)
+
+  // Drain: a job that stops being live is read again until a read brings nothing new.
+  const draining = useRef(false)
+  const wasLive = useRef({ job, live })
+  const before = useRef<HeldLog | undefined>(undefined)
+  useEffect(() => {
+    const prev = wasLive.current
+    wasLive.current = { job, live }
+    if (prev.job !== job) {
+      draining.current = false
+      return
+    }
+    if (prev.live && !live && !stopped) {
+      draining.current = true
+      before.current = qc.getQueryData<HeldLog>(key)
+      void refetch()
+    }
+    // `key` and `stopped` are read at the moment `live` falls; neither starts a drain.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [job, live])
+  useEffect(() => {
+    if (!draining.current) return
+    const now = qc.getQueryData<HeldLog>(key)
+    if (drainAgain(before.current, now)) {
+      before.current = now
+      void refetch()
+    } else {
+      draining.current = false
+    }
+    // Runs when a read lands; `refetch` and `key` are not triggers.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dataUpdatedAt])
+
+  // A failed read ends the drain; the held log stays as it is.
+  useEffect(() => {
+    if (error) draining.current = false
+  }, [error])
+
+  return { log: query.data, error, stopped, reload: () => void refetch() }
 }
 
 export function useSendAgentReply(projectKey: string, itemNumber: number, namespace?: string) {

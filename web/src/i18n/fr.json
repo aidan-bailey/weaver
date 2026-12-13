@@ -599,6 +599,8 @@
   "errors.agent_mockup_unavailable": "Loom ne peut pas fournir la maquette de cette session.",
   "errors.agent_diff_unavailable": "Loom ne peut pas fournir les modifications de cette session.",
   "errors.agent_diff_unreadable": "Les modifications de cette session sont trop volumineuses pour que Weaver les lise.",
+  "errors.agent_job_log_unavailable": "Loom ne peut pas fournir les journaux de tâches de cette session.",
+  "errors.agent_job_log_gone": "Le journal de cette tâche n'est plus disponible.",
   "errors.agent_session_active": "Cet élément a déjà une session d'agent active.",
   "errors.agent_session_ask_closed": "Cette question n'est plus ouverte : {{message}}",
   "errors.agent_session_closing": "Cette session d'agent est en cours de fermeture.",
@@ -2931,5 +2933,17 @@
   "agentJobs.elapsed.seconds": "{{s}} s",
   "agentJobs.elapsed.minutes": "{{m}} min {{s}} s",
   "agentJobs.elapsed.hours": "{{h}} h {{m}} min",
-  "agentJobs.submittedBy": "soumis par le sous-agent {{agent}}"
+  "agentJobs.submittedBy": "soumis par le sous-agent {{agent}}",
+  "agentJobs.label": "Tâches",
+  "agentJobs.live_one": "{{count}} en cours ou en attente",
+  "agentJobs.live_other": "{{count}} en cours ou en attente",
+  "agentJobs.reload": "Recharger le journal",
+  "agentJobs.listLabel": "Les tâches de la session",
+  "agentJobs.none": "Aucune tâche.",
+  "agentJobs.log.cut": "La sortie précédente n'est pas affichée.",
+  "agentJobs.log.emptyLive": "Pas encore de sortie.",
+  "agentJobs.log.empty": "Aucune sortie.",
+  "agentJobs.log.gone": "Le journal de cette tâche n'est plus disponible.",
+  "agentJobs.loadFailed": "Impossible de charger le journal.",
+  "agentJobs.refreshFailed": "Impossible d'actualiser le journal : {{reason}}"
 }

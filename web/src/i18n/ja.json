@@ -599,6 +599,8 @@
   "errors.agent_mockup_unavailable": "loom はこのセッションのモックアップを提供できません。",
   "errors.agent_diff_unavailable": "loom はこのセッションの変更を提供できません。",
   "errors.agent_diff_unreadable": "このセッションの変更は大きすぎて、Weaver が読み取れません。",
+  "errors.agent_job_log_unavailable": "loom はこのセッションのジョブログを提供できません。",
+  "errors.agent_job_log_gone": "このジョブのログは利用できなくなりました。",
   "errors.agent_session_active": "このアイテムには既にアクティブなエージェントセッションがあります。",
   "errors.agent_session_ask_closed": "その質問はもう受け付けていません: {{message}}",
   "errors.agent_session_closing": "このエージェントセッションは閉じている途中です。",
@@ -2931,5 +2933,17 @@
   "agentJobs.elapsed.seconds": "{{s}}秒",
   "agentJobs.elapsed.minutes": "{{m}}分{{s}}秒",
   "agentJobs.elapsed.hours": "{{h}}時間{{m}}分",
-  "agentJobs.submittedBy": "サブエージェント {{agent}} が送信"
+  "agentJobs.submittedBy": "サブエージェント {{agent}} が送信",
+  "agentJobs.label": "ジョブ",
+  "agentJobs.live_one": "実行中または待機中 {{count}} 件",
+  "agentJobs.live_other": "実行中または待機中 {{count}} 件",
+  "agentJobs.reload": "ログを再読み込み",
+  "agentJobs.listLabel": "セッションのジョブ",
+  "agentJobs.none": "ジョブはありません。",
+  "agentJobs.log.cut": "それ以前の出力は表示されていません。",
+  "agentJobs.log.emptyLive": "まだ出力はありません。",
+  "agentJobs.log.empty": "出力はありません。",
+  "agentJobs.log.gone": "このジョブのログは利用できなくなりました。",
+  "agentJobs.loadFailed": "ログを読み込めませんでした。",
+  "agentJobs.refreshFailed": "ログを更新できませんでした: {{reason}}"
 }

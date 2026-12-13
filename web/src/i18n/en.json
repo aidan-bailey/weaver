@@ -144,6 +144,8 @@
   "errors.agent_mockup_unavailable": "Loom can't serve this session's mockup.",
   "errors.agent_diff_unavailable": "Loom can't serve this session's changes.",
   "errors.agent_diff_unreadable": "This session's changes are too large for Weaver to read.",
+  "errors.agent_job_log_unavailable": "Loom can't serve this session's job logs.",
+  "errors.agent_job_log_gone": "This job's log is no longer available.",
   "errors.agent_session_active": "This item already has an active agent session.",
   "errors.agent_session_ask_closed": "That question is no longer open: {{message}}",
   "errors.agent_session_closing": "This agent session is being closed.",
@@ -3036,5 +3038,17 @@
   "agentJobs.elapsed.seconds": "{{s}}s",
   "agentJobs.elapsed.minutes": "{{m}}m {{s}}s",
   "agentJobs.elapsed.hours": "{{h}}h {{m}}m",
-  "agentJobs.submittedBy": "submitted by subagent {{agent}}"
+  "agentJobs.submittedBy": "submitted by subagent {{agent}}",
+  "agentJobs.label": "Jobs",
+  "agentJobs.live_one": "{{count}} running or waiting",
+  "agentJobs.live_other": "{{count}} running or waiting",
+  "agentJobs.reload": "Reload the log",
+  "agentJobs.listLabel": "The session's jobs",
+  "agentJobs.none": "No jobs.",
+  "agentJobs.log.cut": "Earlier output not shown.",
+  "agentJobs.log.emptyLive": "No output yet.",
+  "agentJobs.log.empty": "No output.",
+  "agentJobs.log.gone": "This job's log is no longer available.",
+  "agentJobs.loadFailed": "Couldn't load the log.",
+  "agentJobs.refreshFailed": "Couldn't refresh the log: {{reason}}"
 }

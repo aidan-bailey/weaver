@@ -470,6 +470,7 @@ func main() {
 		Recorder: transitionOutputs,
 		Events:   workItemEventRepo,
 		Statuses: workflowRepo,
+		Log:      activityLog,
 	}
 	if loomCfg != nil {
 		triggerDeps.AgentUserEmail = loomCfg.AgentUser
@@ -580,6 +581,7 @@ func main() {
 			Users:       userRepo,
 			Comments:    workItemService,
 			Events:      workItemEventRepo,
+			Log:         activityLog,
 			Concurrency: assistantCfg.RunConcurrency,
 			Timeout:     assistantCfg.RunTimeout,
 		})

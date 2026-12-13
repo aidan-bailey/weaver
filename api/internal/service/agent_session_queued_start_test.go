@@ -191,6 +191,7 @@ type qsTest struct {
 	old      *model.LoomSession
 	q        *model.AgentQueuedStart
 	started  *model.LoomSession // what the starter returns
+	log      ActivityRecorder   // the service's Log; nil unless a test sets it
 }
 
 func newQSTest(t *testing.T) *qsTest {
@@ -250,7 +251,7 @@ func (x *qsTest) addOwn(at time.Time) *model.LoomSession {
 func (x *qsTest) service() *QueuedStartService {
 	return NewQueuedStartService(QueuedStartDeps{
 		Queue: x.queueDep, Sessions: x.sessions, Starter: x.starter, Items: x.items, Projects: x.projects,
-		Users: x.users, Recorder: x.recorder, Events: x.events, Now: func() time.Time { return x.now },
+		Users: x.users, Recorder: x.recorder, Events: x.events, Log: x.log, Now: func() time.Time { return x.now },
 	})
 }
 
@@ -2205,5 +2206,45 @@ func TestQueuedStart_SweepRespectsTheBudget(t *testing.T) {
 				t.Errorf("%d discards, want none", len(x.starter.discards))
 			}
 		})
+	}
+}
+
+func TestQueuedStart_CompleteRecordsQueuedStartTrigger(t *testing.T) {
+	x := newQSTest(t)
+	act := &fakeActivity{}
+	x.log = act
+	x.advance()
+
+	e := act.only(t, "transition.start_session")
+	if e.Trigger != model.ServerLogTriggerQueuedStart || e.Outcome != model.ServerLogOutcomeOK || e.ErrorKey != "" {
+		t.Fatalf("entry = %+v", e)
+	}
+	if e.WorkItemID == nil || *e.WorkItemID != x.item.ID || e.SessionID == nil || *e.SessionID != x.started.ID {
+		t.Fatalf("item %v session %v, want %v and %v", e.WorkItemID, e.SessionID, x.item.ID, x.started.ID)
+	}
+	if e.UserID == nil || *e.UserID != x.mover.ID || e.ActorType != model.ServerLogActorUser {
+		t.Fatalf("actor = %+v", e)
+	}
+	if e.Metadata["outcome"] != DispatchStarted || e.Metadata["action_number"] != 2 || e.Metadata["from"] != "triage" || e.Metadata["to"] != "design" {
+		t.Fatalf("metadata = %+v", e.Metadata)
+	}
+}
+
+func TestQueuedStart_FailRecordsError(t *testing.T) {
+	x := newQSTest(t)
+	act := &fakeActivity{}
+	x.log = act
+	x.starter.err = model.NewKeyedError(model.ErrConflict, "agent_repo_not_linked", "no repo", map[string]string{"item": "PROJ-1"})
+	x.advance()
+
+	e := act.only(t, "transition.start_session")
+	if e.Trigger != model.ServerLogTriggerQueuedStart || e.Outcome != model.ServerLogOutcomeError || e.ErrorKey != "agent_repo_not_linked" {
+		t.Fatalf("entry = %+v", e)
+	}
+	if e.WorkItemID == nil || *e.WorkItemID != x.item.ID {
+		t.Fatalf("WorkItemID = %v", e.WorkItemID)
+	}
+	if e.Metadata["reason_params"] == nil {
+		t.Fatalf("metadata = %+v, want the reason params", e.Metadata)
 	}
 }

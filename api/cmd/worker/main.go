@@ -549,6 +549,7 @@ func main() {
 			Users:    userRepo,
 			Recorder: transitionOutputs,
 			Events:   repository.NewWorkItemEventRepository(db),
+			Log:      activityLog,
 		})
 		scheduler.Add(workers.PeriodicTask{
 			Name:     "loom.queued_starts",

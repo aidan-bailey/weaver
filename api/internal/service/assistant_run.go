@@ -86,6 +86,7 @@ type AssistantRunDeps struct {
 	Users    AssistantUsers
 	Comments OutputCommentPoster
 	Events   TriggerEvents
+	Log      ActivityRecorder // optional: gets one server log entry per run event
 
 	Concurrency int
 	Timeout     time.Duration
@@ -104,6 +105,7 @@ type AssistantRunService struct {
 	users    AssistantUsers
 	comments OutputCommentPoster
 	events   TriggerEvents
+	log      ActivityRecorder
 
 	concurrency int
 	timeout     time.Duration
@@ -117,7 +119,7 @@ type AssistantRunService struct {
 func NewAssistantRunService(d AssistantRunDeps) *AssistantRunService {
 	s := &AssistantRunService{
 		runs: d.Runs, chats: d.Chats, skills: d.Skills, itemRefs: d.ItemRefs,
-		items: d.Items, users: d.Users, comments: d.Comments, events: d.Events,
+		items: d.Items, users: d.Users, comments: d.Comments, events: d.Events, log: d.Log,
 		concurrency: d.Concurrency, timeout: d.Timeout, interval: d.Interval, now: d.Now,
 		wake: make(chan struct{}, 1),
 	}
@@ -307,6 +309,7 @@ func (s *AssistantRunService) endOverdue(ctx context.Context, running []model.As
 		if !changed {
 			continue // the turn ended meanwhile
 		}
+		s.recordRunEnded(ctx, r, r.ConversationID, model.AssistantRunFailed, assistantRunTimedOut, nil)
 		s.noteFailure(ctx, r, assistantRunTimedOut, nil, true)
 		if r.ConversationID != nil {
 			if err := s.chats.StopRun(ctx, *r.ConversationID); err != nil {
@@ -381,6 +384,9 @@ func (s *AssistantRunService) startQueued(ctx context.Context, r *model.Assistan
 		From: r.FromStatus, To: r.ToStatus, FromName: r.FromName, ToName: r.ToName,
 	})
 	if err == nil {
+		e := s.runEntry("assistant_run.started", r)
+		e.ConversationID = &conv
+		recordActivity(ctx, s.log, e)
 		return runStarted
 	}
 	if runRetryable(err) {
@@ -406,6 +412,7 @@ func (s *AssistantRunService) requeue(ctx context.Context, r *model.AssistantRun
 	err := s.runs.Requeue(ctx, r.ID)
 	switch {
 	case err == nil:
+		recordActivity(ctx, s.log, s.runEntry("assistant_run.requeued", r))
 	case errors.Is(err, model.ErrConflict):
 		s.endRunning(ctx, r, model.AssistantRunCancelled, assistantRunSuperseded, nil, false)
 	default:
@@ -423,6 +430,9 @@ func (s *AssistantRunService) endQueued(ctx context.Context, r *model.AssistantR
 		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: ending a queued run")
 		return
 	}
+	if changed {
+		s.recordRunEnded(ctx, r, r.ConversationID, state, reason, params)
+	}
 	if changed && note {
 		s.noteFailure(ctx, r, reason, params, false)
 	}
@@ -435,6 +445,9 @@ func (s *AssistantRunService) endRunning(ctx context.Context, r *model.Assistant
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: ending a running run")
 		return
+	}
+	if changed {
+		s.recordRunEnded(ctx, r, r.ConversationID, state, reason, params)
 	}
 	if changed && state == model.AssistantRunFailed {
 		s.noteFailure(ctx, r, reason, params, started)
@@ -465,9 +478,15 @@ func (s *AssistantRunService) RunTurnEnded(ctx context.Context, runID, conv uuid
 		run, err := s.runs.GetByID(ctx, runID)
 		if err != nil {
 			log.Ctx(ctx).Error().Err(err).Str("run", runID.String()).Msg("assistant runs: loading a failed run to note it")
+			s.recordTurnEnded(ctx, nil, runID, conv, state, reason, params)
 		} else {
+			s.recordTurnEnded(ctx, run, runID, conv, state, reason, params)
 			s.noteFailure(ctx, run, reason, params, true)
 		}
+	} else {
+		// A finished turn has only its run and chat IDs in hand; the log does
+		// not load the run for more.
+		s.recordTurnEnded(ctx, nil, runID, conv, state, reason, params)
 	}
 	s.Wake()
 }
@@ -478,6 +497,12 @@ func (s *AssistantRunService) RunCallRefused(ctx context.Context, runID uuid.UUI
 	if err := s.runs.AddRefusal(ctx, runID, r); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("run", runID.String()).Msg("assistant runs: recording a refused call")
 	}
+	// The call was refused whether or not the refusal was stored. The entry
+	// holds the tool's name and the refusal's reason, never the call's input.
+	e := actionEntry("assistant_run.call_refused", "")
+	e.Outcome, e.ErrorKey = model.ServerLogOutcomeError, r.Reason
+	e.Metadata = map[string]any{"run_id": runID.String(), "tool": r.Tool}
+	recordActivity(ctx, s.log, e)
 }
 
 // Recover settles the runs a restart found running: a run whose turn the
@@ -612,6 +637,92 @@ func (s *AssistantRunService) recordFailureEvent(ctx context.Context, info *mode
 	if err := s.events.Create(ctx, ev); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: recording the failure event")
 	}
+	s.recordFailureEntry(ctx, info, r, key, params)
+}
+
+// recordFailureEntry records the failed run_assistant_skill action in the
+// server log, as createTransitionActionEvent does for the other action types.
+func (s *AssistantRunService) recordFailureEntry(ctx context.Context, info *model.AuthInfo, r *model.AssistantRun, key string, params map[string]string) {
+	e := actorFromInfo(actionEntry("transition."+model.TransitionActionRunAssistantSkill, model.ServerLogTriggerTransition), info)
+	itemID := r.WorkItemID
+	e.WorkItemID = &itemID
+	e.Outcome, e.ErrorKey = model.ServerLogOutcomeError, key
+	e.Metadata = map[string]any{
+		"from": r.FromStatus, "to": r.ToStatus, "action_number": r.ActionNumber,
+		"run_id": r.ID.String(),
+	}
+	if len(params) > 0 {
+		e.Metadata["reason_params"] = params
+	}
+	recordActivity(ctx, s.log, e)
+}
+
+// runEntry starts an entry about run r: its item, its mover and its ids. The
+// mover is the user the run acts for, not the actor: the server does the work.
+func (s *AssistantRunService) runEntry(name string, r *model.AssistantRun) model.ServerLogEntry {
+	e := actionEntry(name, "")
+	itemID, userID := r.WorkItemID, r.UserID
+	e.WorkItemID, e.UserID = &itemID, &userID
+	e.Metadata = map[string]any{"run_id": r.ID.String(), "skill": r.SkillName}
+	return e
+}
+
+// runResult is the result a finished run's entry carries: timeout and
+// interrupted by their reason, otherwise the run's end state.
+func runResult(state, reason string) string {
+	switch reason {
+	case assistantRunTimedOut:
+		return "timeout"
+	case assistantRunInterrupted:
+		return "interrupted"
+	}
+	return state
+}
+
+// finishedEntry fills in what every assistant_run.finished entry carries after
+// its run's identity: the outcome, the result and, for a failed turn, its code.
+func finishedEntry(e model.ServerLogEntry, state, reason string, params map[string]string) model.ServerLogEntry {
+	if reason == "" && state == model.AssistantRunDone {
+		e.Outcome = model.ServerLogOutcomeOK
+	} else {
+		e.Outcome, e.ErrorKey = model.ServerLogOutcomeError, reason
+	}
+	if code := params["code"]; reason == assistantRunTurnFailed && code != "" {
+		e.Metadata["code"] = code
+	}
+	e.Metadata["result"] = runResult(state, reason)
+	if reason == assistantRunInterrupted {
+		e.Trigger = model.ServerLogTriggerStartup
+	}
+	return e
+}
+
+// recordRunEnded records the end of run r that this service ended, in conv.
+func (s *AssistantRunService) recordRunEnded(ctx context.Context, r *model.AssistantRun, conv *uuid.UUID, state, reason string, params map[string]string) {
+	if s.log == nil {
+		return
+	}
+	e := finishedEntry(s.runEntry("assistant_run.finished", r), state, reason, params)
+	e.ConversationID = conv
+	recordActivity(ctx, s.log, e)
+}
+
+// recordTurnEnded records the end of a run whose turn ended. run is nil when it
+// was not loaded, and then the entry has the run and chat IDs only.
+func (s *AssistantRunService) recordTurnEnded(ctx context.Context, run *model.AssistantRun, runID, conv uuid.UUID, state, reason string, params map[string]string) {
+	if s.log == nil {
+		return
+	}
+	var e model.ServerLogEntry
+	if run != nil {
+		e = s.runEntry("assistant_run.finished", run)
+	} else {
+		e = actionEntry("assistant_run.finished", "")
+		e.Metadata = map[string]any{"run_id": runID.String()}
+	}
+	e = finishedEntry(e, state, reason, params)
+	e.ConversationID = &conv
+	recordActivity(ctx, s.log, e)
 }
 
 // runRetryable reports whether a StartRun error means the chat or the runner

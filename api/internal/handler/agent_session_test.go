@@ -314,6 +314,9 @@ type ashLoom struct {
 	mockupErr  error
 	diffRaw    string
 	diffErr    error
+	docRaw     string
+	docErr     error
+	docArgs    []string // plan + "|" + doc per FlowDoc call
 	landRaw    string
 	landErr    error
 	landHeads  []string
@@ -356,6 +359,13 @@ func (f *ashLoom) Diff(context.Context, int64) (json.RawMessage, error) {
 		return nil, f.diffErr
 	}
 	return json.RawMessage(f.diffRaw), nil
+}
+func (f *ashLoom) FlowDoc(_ context.Context, _ int64, plan, doc string) (json.RawMessage, error) {
+	f.docArgs = append(f.docArgs, plan+"|"+doc)
+	if f.docErr != nil {
+		return nil, f.docErr
+	}
+	return json.RawMessage(f.docRaw), nil
 }
 func (f *ashLoom) Land(_ context.Context, _ int64, head string) (json.RawMessage, error) {
 	f.landHeads = append(f.landHeads, head)

@@ -586,6 +586,11 @@ type asFakeLoom struct {
 	findCalls [][2]string // workspace, title per FindSessions call
 	resumeErr error
 	resumed   []int64
+
+	// flow documents, keyed and logged as plan + "|" + doc
+	docs     map[string]string
+	docErrs  map[string]error
+	docCalls []string
 }
 
 func (f *asFakeLoom) FindSessions(_ context.Context, workspace, title string) ([]loom.FoundSession, error) {
@@ -608,7 +613,7 @@ func (f *asFakeLoom) called(name string) int {
 }
 
 func newASFakeLoom() *asFakeLoom {
-	return &asFakeLoom{createID: 7001, raw: map[int64]string{}, states: map[int64]loom.SessionState{}, sessionErr: map[int64]error{}}
+	return &asFakeLoom{createID: 7001, raw: map[int64]string{}, states: map[int64]loom.SessionState{}, sessionErr: map[int64]error{}, docs: map[string]string{}, docErrs: map[string]error{}}
 }
 func (f *asFakeLoom) Workspaces(context.Context) ([]loom.Workspace, error) {
 	return f.workspaces, f.workspacesErr
@@ -668,6 +673,17 @@ func (f *asFakeLoom) Chats(context.Context, int64) (loom.Chats, error) {
 }
 func (f *asFakeLoom) Mockup(context.Context, int64) (json.RawMessage, error) { return nil, nil }
 func (f *asFakeLoom) Diff(context.Context, int64) (json.RawMessage, error)   { return nil, nil }
+func (f *asFakeLoom) FlowDoc(_ context.Context, _ int64, plan, doc string) (json.RawMessage, error) {
+	key := plan + "|" + doc
+	f.docCalls = append(f.docCalls, key)
+	if err := f.docErrs[key]; err != nil {
+		return nil, err
+	}
+	if raw, ok := f.docs[key]; ok {
+		return json.RawMessage(raw), nil
+	}
+	return nil, &loom.RejectedError{Status: 409, Message: "no flow"}
+}
 func (f *asFakeLoom) Land(context.Context, int64, string) (json.RawMessage, error) {
 	return nil, nil
 }

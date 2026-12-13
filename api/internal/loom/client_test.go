@@ -739,6 +739,40 @@ func TestClient_Resume(t *testing.T) {
 	}
 }
 
+func TestFlowDoc(t *testing.T) {
+	s, c := newStub(t)
+	ctx := context.Background()
+	body := `{"path":"docs/superpowers/specs/a b-design.md","blocks":[{"t":"p"}],"cut":false}`
+	s.on("GET", "/api/v1/sessions/7/flow/doc", 200, body)
+	raw, err := c.FlowDoc(ctx, 7, "docs/superpowers/specs/a b-design.md", "spec")
+	if err != nil || string(raw) != body {
+		t.Fatalf("flow doc: %q, %v", raw, err)
+	}
+	if got := s.lastQuery.Get("plan"); got != "docs/superpowers/specs/a b-design.md" {
+		t.Fatalf("plan sent as %q", got)
+	}
+	if got := s.lastQuery.Get("doc"); got != "spec" {
+		t.Fatalf("doc sent as %q", got)
+	}
+	s.on("GET", "/api/v1/sessions/8/flow/doc", 409, `{"error":"no flow p.md in /w"}`)
+	var rej *RejectedError
+	if _, err := c.FlowDoc(ctx, 8, "p.md", "plan"); !errors.As(err, &rej) || rej.Status != 409 || rej.Message != "no flow p.md in /w" {
+		t.Fatalf("409: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/9/flow/doc", 404, `{"error":"x"}`)
+	if _, err := c.FlowDoc(ctx, 9, "p.md", "plan"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("404: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/10/flow/doc", 504, ``)
+	if _, err := c.FlowDoc(ctx, 10, "p.md", "plan"); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("504: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/11/flow/doc", 200, `{"path":"p.md","blocks":[{"t":"p"`)
+	if raw, err := c.FlowDoc(ctx, 11, "p.md", "plan"); !errors.Is(err, ErrInvalidBody) || raw != nil {
+		t.Fatalf("cut body: %q, %v", raw, err)
+	}
+}
+
 func TestDiff(t *testing.T) {
 	s, c := newStub(t)
 	patch := `{"base":"6aebaa2","files":[{"path":"a.go","old_path":"","status":"M","binary":false,"added":1,"removed":0,"hunks":[{"header":"@@ -1 +1,2 @@","lines":[" a","+b"],"cut":null}],"omitted":""}]}`

@@ -65,15 +65,23 @@ const (
 	itemCheckDeferQuery = `UPDATE item_check_queue SET leased_until = NULL, next_attempt_at = $2::timestamptz
 	WHERE work_item_id = $1::uuid`
 
+	// itemCheckRetryQuery releases the lease and records the error; the attempt
+	// count and the next attempt move only while seq is still the claimed $2. A
+	// mark since then reset them, and the changed item is tried again without
+	// waiting out the old backoff.
 	itemCheckRetryQuery = `UPDATE item_check_queue
-	SET leased_until = NULL, attempts = $2::int, next_attempt_at = $3::timestamptz, last_error = $4::text
+	SET leased_until = NULL, last_error = $5::text,
+		attempts = CASE WHEN seq = $2::bigint THEN $3::int ELSE attempts END,
+		next_attempt_at = CASE WHEN seq = $2::bigint THEN $4::timestamptz ELSE next_attempt_at END
 	WHERE work_item_id = $1::uuid`
 
-	// itemCheckGiveUpQuery records the failure and drops the due time (and the
-	// first-change time that caps it) only while seq is still the claimed $2: a
-	// mark since then keeps the row queued.
+	// itemCheckGiveUpQuery releases the lease and records the error; the attempt
+	// count, the due time and the first-change time that caps it change only
+	// while seq is still the claimed $2. A mark since then keeps the row queued
+	// with the attempts it reset.
 	itemCheckGiveUpQuery = `UPDATE item_check_queue
-	SET leased_until = NULL, attempts = $3::int, last_error = $4::text,
+	SET leased_until = NULL, last_error = $4::text,
+		attempts = CASE WHEN seq = $2::bigint THEN $3::int ELSE attempts END,
 		due_at = CASE WHEN seq = $2::bigint THEN NULL ELSE due_at END,
 		first_change_at = CASE WHEN seq = $2::bigint THEN NULL ELSE first_change_at END
 	WHERE work_item_id = $1::uuid`
@@ -94,20 +102,23 @@ const (
 	WHERE e.entity_type = 'work_item' AND e.entity_id = $1::uuid`
 
 	// The nearest-items queries order by cosine distance to the subject's
-	// vector ($3) among work items of its project ($2), with no similarity
-	// floor: the model decides what is related.
-	itemCheckNearestAnyQuery = `SELECT e.entity_id FROM embeddings e
-	JOIN work_items wi ON wi.id = e.entity_id AND wi.deleted_at IS NULL
-	WHERE e.entity_type = 'work_item' AND e.project_id = $2::uuid AND e.entity_id <> $1::uuid
-	ORDER BY e.embedding <=> $3::vector, e.entity_id
-	LIMIT $4::int`
+	// vector ($3) among the work items of its project ($2), with no similarity
+	// floor: the model decides what is related. The project's rows are selected
+	// first, in a MATERIALIZED CTE, and sorted by distance after: an hnsw index
+	// scan would return its nearest rows over every project and filter by
+	// project afterwards, and on a table of many projects would return too few.
+	itemCheckNearestAnyQuery = `WITH c AS MATERIALIZED (
+		SELECT e.entity_id, e.embedding FROM embeddings e
+		JOIN work_items wi ON wi.id = e.entity_id AND wi.deleted_at IS NULL
+		WHERE e.entity_type = 'work_item' AND e.project_id = $2::uuid AND e.entity_id <> $1::uuid)
+	SELECT entity_id FROM c ORDER BY embedding <=> $3::vector, entity_id LIMIT $4::int`
 
-	itemCheckNearestOpenQuery = `SELECT e.entity_id FROM embeddings e
-	JOIN work_items wi ON wi.id = e.entity_id AND wi.deleted_at IS NULL
-	JOIN work_item_categories c ON c.work_item_id = wi.id AND c.category IN ('todo', 'in_progress')
-	WHERE e.entity_type = 'work_item' AND e.project_id = $2::uuid AND e.entity_id <> $1::uuid
-	ORDER BY e.embedding <=> $3::vector, e.entity_id
-	LIMIT $4::int`
+	itemCheckNearestOpenQuery = `WITH c AS MATERIALIZED (
+		SELECT e.entity_id, e.embedding FROM embeddings e
+		JOIN work_items wi ON wi.id = e.entity_id AND wi.deleted_at IS NULL
+		JOIN work_item_categories cat ON cat.work_item_id = wi.id AND cat.category IN ('todo', 'in_progress')
+		WHERE e.entity_type = 'work_item' AND e.project_id = $2::uuid AND e.entity_id <> $1::uuid)
+	SELECT entity_id FROM c ORDER BY embedding <=> $3::vector, entity_id LIMIT $4::int`
 
 	// itemCheckItemsQuery reads the live items among $1. The parent joins in
 	// the ON clause, so a deleted parent leaves the item and blanks the parent
@@ -201,16 +212,21 @@ func (r *ItemCheckRepository) Defer(ctx context.Context, itemID uuid.UUID, next 
 	return nil
 }
 
-// Retry releases the lease after a failed attempt, recording the attempt
-// count, the earliest next attempt and the error.
-func (r *ItemCheckRepository) Retry(ctx context.Context, itemID uuid.UUID, attempts int, next time.Time, lastErr string) error {
-	if _, err := r.db.ExecContext(ctx, itemCheckRetryQuery, itemID, attempts, next.UTC(), lastErr); err != nil {
+// Retry releases the lease after a failed attempt and records the error. While
+// seq is still the claimed seq it also records the attempt count and the
+// earliest next attempt; when a mark has landed since, it leaves the reset
+// attempts and next attempt the mark set.
+func (r *ItemCheckRepository) Retry(ctx context.Context, itemID uuid.UUID, seq int64, attempts int, next time.Time, lastErr string) error {
+	if _, err := r.db.ExecContext(ctx, itemCheckRetryQuery, itemID, seq, attempts, next.UTC(), lastErr); err != nil {
 		return fmt.Errorf("recording the retry of item check %s: %w", itemID, err)
 	}
 	return nil
 }
 
-// GiveUp records the last failure and clears due_at when seq is unchanged.
+// GiveUp releases the lease and records the last failure. While seq is still
+// the claimed seq it also records the attempt count and clears due_at (and
+// first_change_at); when a mark has landed since, the row stays queued as the
+// mark left it.
 func (r *ItemCheckRepository) GiveUp(ctx context.Context, itemID uuid.UUID, seq int64, attempts int, lastErr string) error {
 	if _, err := r.db.ExecContext(ctx, itemCheckGiveUpQuery, itemID, seq, attempts, lastErr); err != nil {
 		return fmt.Errorf("giving up item check %s: %w", itemID, err)

@@ -203,7 +203,7 @@ func TestDB_ItemCheck_MarkDueResetsBackoff(t *testing.T) {
 	if err := r.MarkDue(ctx, []uuid.UUID{id}, itemCheckT0, itemCheckDelay, itemCheckMaxWait); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Retry(ctx, id, 2, itemCheckT0.Add(time.Hour), "x"); err != nil {
+	if err := r.Retry(ctx, id, 1, 2, itemCheckT0.Add(time.Hour), "x"); err != nil {
 		t.Fatalf("Retry: %v", err)
 	}
 	q := w.queue(id)
@@ -302,7 +302,7 @@ func TestDB_ItemCheck_ClaimSkipsNotDueAndBackingOff(t *testing.T) {
 	if err := r.MarkDue(ctx, []uuid.UUID{backoff}, itemCheckT0, itemCheckDelay, itemCheckMaxWait); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Retry(ctx, backoff, 1, itemCheckT0.Add(time.Hour), "boom"); err != nil {
+	if err := r.Retry(ctx, backoff, 1, 1, itemCheckT0.Add(time.Hour), "boom"); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.MarkDue(ctx, []uuid.UUID{future}, itemCheckT0.Add(30*time.Minute), itemCheckDelay, itemCheckMaxWait); err != nil {
@@ -353,7 +353,7 @@ func TestDB_ItemCheck_DeferKeepsAttempts(t *testing.T) {
 	if err := r.MarkDue(ctx, []uuid.UUID{id}, itemCheckT0, itemCheckDelay, itemCheckMaxWait); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Retry(ctx, id, 2, itemCheckT0.Add(time.Minute), "x"); err != nil {
+	if err := r.Retry(ctx, id, 1, 2, itemCheckT0.Add(time.Minute), "x"); err != nil {
 		t.Fatal(err)
 	}
 	now := itemCheckT0.Add(5 * time.Minute)
@@ -388,11 +388,54 @@ func TestDB_ItemCheck_RetryReleasesLease(t *testing.T) {
 	if got, err := r.Claim(ctx, now, now.Add(10*time.Minute), 1); err != nil || len(got) != 1 {
 		t.Fatalf("Claim = %v, %v", got, err)
 	}
-	if err := r.Retry(ctx, id, 1, now.Add(time.Minute), "boom"); err != nil {
+	if err := r.Retry(ctx, id, 1, 1, now.Add(time.Minute), "boom"); err != nil {
 		t.Fatal(err)
 	}
 	if q := w.queue(id); q.Leased != nil || q.Due == nil {
 		t.Errorf("after Retry the row is %+v, want no lease and the due time kept", q)
+	}
+}
+
+func TestDB_ItemCheck_RetryKeepsMarkMadeMidCheck(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedItemCheckWorld(t, db)
+	r := NewItemCheckRepository(db)
+	ctx := context.Background()
+	quiet, marked := w.item(w.P1, "open", "quiet"), w.item(w.P1, "open", "marked")
+	if err := r.MarkDue(ctx, []uuid.UUID{quiet, marked}, itemCheckT0, itemCheckDelay, itemCheckMaxWait); err != nil {
+		t.Fatal(err)
+	}
+	now := itemCheckT0.Add(3 * time.Minute)
+	claims, err := r.Claim(ctx, now, now.Add(10*time.Minute), 10)
+	if err != nil || len(claims) != 2 {
+		t.Fatalf("Claim = %v, %v", claims, err)
+	}
+	// A change lands on one item while its check runs.
+	if err := r.MarkDue(ctx, []uuid.UUID{marked}, now, itemCheckDelay, itemCheckMaxWait); err != nil {
+		t.Fatal(err)
+	}
+	next := now.Add(time.Hour)
+	for _, c := range claims {
+		if err := r.Retry(ctx, c.WorkItemID, c.Seq, 2, next, "failed"); err != nil {
+			t.Fatalf("Retry: %v", err)
+		}
+	}
+
+	q := w.queue(quiet)
+	if q.Attempts != 2 || q.Leased != nil || q.LastError == nil || *q.LastError != "failed" || q.Due == nil {
+		t.Errorf("unmarked row after Retry = %+v, want attempts 2, no lease, last_error recorded, due time kept", q)
+	}
+	requireTime(t, "unmarked row's next_attempt_at", q.NextTry, next)
+
+	// The marked row is tried again without waiting out the old backoff.
+	q = w.queue(marked)
+	if q.Seq != 2 || q.Attempts != 0 || q.NextTry != nil || q.Leased != nil || q.LastError == nil || *q.LastError != "failed" {
+		t.Errorf("marked row after Retry = %+v, want seq 2, attempts 0, no next attempt, no lease, last_error recorded", q)
+	}
+	requireTime(t, "marked row's due_at", q.Due, now.Add(itemCheckDelay))
+	later := now.Add(itemCheckDelay)
+	if got, err := r.Claim(ctx, later, later.Add(time.Minute), 10); err != nil || len(got) != 1 || got[0].WorkItemID != marked {
+		t.Errorf("Claim after the mark's delay = %v, %v; want only the marked item", got, err)
 	}
 }
 
@@ -421,13 +464,18 @@ func TestDB_ItemCheck_GiveUpClearsDueUnlessMarked(t *testing.T) {
 	}
 
 	q := w.queue(quiet)
-	if q.Due != nil || q.Leased != nil || q.Attempts != 5 || q.LastError == nil || *q.LastError != "gave up" {
-		t.Errorf("unmarked row after GiveUp = %+v, want no due time, no lease, attempts 5, last_error recorded", q)
+	if q.Due != nil || q.FirstAt != nil || q.Leased != nil || q.Attempts != 5 || q.LastError == nil || *q.LastError != "gave up" {
+		t.Errorf("unmarked row after GiveUp = %+v, want no due or first-change time, no lease, attempts 5, last_error recorded", q)
 	}
+	// The mark that landed mid-check keeps what it set: the due time, the
+	// first-change time and the reset backoff; GiveUp only releases the lease
+	// and records the error.
 	q = w.queue(marked)
-	if q.Due == nil || q.Seq != 2 || q.LastError == nil || *q.LastError != "gave up" {
-		t.Errorf("marked row after GiveUp = %+v, want its due time kept, seq 2, last_error recorded", q)
+	if q.Seq != 2 || q.Leased != nil || q.Attempts != 0 || q.NextTry != nil || q.LastError == nil || *q.LastError != "gave up" {
+		t.Errorf("marked row after GiveUp = %+v, want seq 2, no lease, attempts 0, no next attempt, last_error recorded", q)
 	}
+	requireTime(t, "marked row's due_at", q.Due, now.Add(itemCheckDelay))
+	requireTime(t, "marked row's first_change_at", q.FirstAt, itemCheckT0)
 }
 
 func TestDB_ItemCheck_CountWaiting(t *testing.T) {
@@ -509,6 +557,38 @@ func TestDB_ItemCheck_Nearest(t *testing.T) {
 	got, embedded, err = r.Nearest(ctx, unembedded, 5, false)
 	if err != nil || embedded || len(got) != 0 {
 		t.Errorf("Nearest(no embedding) = %v, %v, %v; want none, false", got, embedded, err)
+	}
+}
+
+// Nearest is exact within the project: another project's rows, however much
+// nearer, never crowd out the project's own. An hnsw index scan filters by
+// project only after it has returned its nearest rows, so on a large table a
+// plan that uses it can return too few; the query's MATERIALIZED CTE (pinned
+// by TestItemCheckNearestQuery_Shape) keeps it out. At this table size the
+// planner would not pick the hnsw index for this query anyway, so this test pins
+// the contract, not the plan.
+func TestDB_ItemCheck_NearestIsExactWithinProject(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedItemCheckWorld(t, db)
+	r := NewItemCheckRepository(db)
+
+	subject := w.item(w.P1, "open", "subject")
+	w.embed(subject, 1, 0)
+	var own []uuid.UUID
+	for i := 0; i < 5; i++ {
+		id := w.item(w.P1, "open", fmt.Sprintf("own %d", i))
+		w.embed(id, 1, 0.5+0.1*float32(i))
+		own = append(own, id)
+	}
+	for i := 0; i < 60; i++ {
+		w.embed(w.item(w.P2, "open", fmt.Sprintf("closer %d", i)), 1, 0.001*float32(i+1))
+	}
+
+	for _, openOnly := range []bool{false, true} {
+		got, embedded, err := r.Nearest(context.Background(), subject, 5, openOnly)
+		if err != nil || !embedded || !slices.Equal(got, own) {
+			t.Errorf("Nearest(openOnly %v) = %v, %v, %v; want the project's five %v", openOnly, got, embedded, err, own)
+		}
 	}
 }
 

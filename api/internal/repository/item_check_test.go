@@ -12,6 +12,7 @@ func TestItemCheckMarkDueQuery_Shape(t *testing.T) {
 	requireShape(t, "itemCheckMarkDueQuery", itemCheckMarkDueQuery, []string{
 		"c.category IN ('todo', 'in_progress')", "ON CONFLICT (work_item_id)",
 		"seq = item_check_queue.seq + 1", "LEAST(", "attempts = 0", "next_attempt_at = NULL",
+		"first_change_at = COALESCE(item_check_queue.first_change_at, EXCLUDED.first_change_at)",
 	})
 }
 
@@ -24,13 +25,25 @@ func TestItemCheckClaimQuery_Shape(t *testing.T) {
 }
 
 func TestItemCheckNearestQuery_Shape(t *testing.T) {
-	common := []string{"<=>", "e.entity_type = 'work_item'", "wi.deleted_at IS NULL", "e.entity_id <> $1"}
+	common := []string{"WITH c AS MATERIALIZED (", "<=>", "e.entity_type = 'work_item'", "wi.deleted_at IS NULL", "e.entity_id <> $1"}
 	requireShape(t, "itemCheckNearestAnyQuery", itemCheckNearestAnyQuery, common)
 	requireShape(t, "itemCheckNearestOpenQuery", itemCheckNearestOpenQuery,
 		append([]string{"category IN ('todo', 'in_progress')"}, common...))
 	if strings.Contains(itemCheckNearestAnyQuery, "work_item_categories") {
 		t.Error("itemCheckNearestAnyQuery filters on the status category")
 	}
+}
+
+// A mark that lands during a check bumps seq; Retry and GiveUp then leave what
+// the mark set (attempts, next attempt, due and first-change times) alone.
+func TestItemCheckRetryAndGiveUpQueries_Shape(t *testing.T) {
+	guard := []string{"attempts = CASE WHEN seq = $2::bigint THEN $3::int ELSE attempts END", "leased_until = NULL", "last_error = "}
+	requireShape(t, "itemCheckRetryQuery", itemCheckRetryQuery,
+		append([]string{"next_attempt_at = CASE WHEN seq = $2::bigint THEN $4::timestamptz ELSE next_attempt_at END"}, guard...))
+	requireShape(t, "itemCheckGiveUpQuery", itemCheckGiveUpQuery, append([]string{
+		"due_at = CASE WHEN seq = $2::bigint THEN NULL ELSE due_at END",
+		"first_change_at = CASE WHEN seq = $2::bigint THEN NULL ELSE first_change_at END",
+	}, guard...))
 }
 
 func TestItemCheckItemsQueries_Shape(t *testing.T) {

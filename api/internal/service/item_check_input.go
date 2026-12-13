@@ -71,13 +71,19 @@ func itemCheckSchema() map[string]any {
 	}
 }
 
-var itemCheckClosingTag = regexp.MustCompile(`(?i)</(item|candidate)>`)
+var itemCheckTagStart = regexp.MustCompile(`(?i)<(/?)(item|candidate)\b`)
 
-// neutraliseItemCheckTags breaks a user-written closing </item> or </candidate>
-// (any letter case) so the text cannot end the block it is shown in.
+// neutraliseItemCheckTags breaks a user-written <item or <candidate tag, opening
+// or closing, with or without attributes, in any letter case, so the text cannot
+// open a block of its own or end the block it is shown in. A closing tag becomes
+// "</ item>" and an opening one "< item>".
 func neutraliseItemCheckTags(s string) string {
-	return itemCheckClosingTag.ReplaceAllStringFunc(s, func(m string) string {
-		return "</ " + strings.ToLower(m[2:])
+	return itemCheckTagStart.ReplaceAllStringFunc(s, func(m string) string {
+		slash := ""
+		if strings.HasPrefix(m, "</") {
+			slash = "/"
+		}
+		return "<" + slash + " " + strings.ToLower(m[1+len(slash):])
 	})
 }
 
@@ -93,7 +99,7 @@ func renderItemCheckItem(it model.ItemCheckItem, descCap, commentCap int) string
 	if it.Category != "" {
 		status += " [" + it.Category + "]"
 	}
-	fmt.Fprintf(&b, "%s (%s, status: %s, created %s", it.DisplayID, it.Type, status, it.CreatedAt.UTC().Format(itemCheckDateLayout))
+	fmt.Fprintf(&b, "%s (%s, status: %s, created %s", it.DisplayID, neutraliseItemCheckTags(it.Type), neutraliseItemCheckTags(status), it.CreatedAt.UTC().Format(itemCheckDateLayout))
 	if it.ResolvedAt != nil {
 		fmt.Fprintf(&b, ", resolved %s", it.ResolvedAt.UTC().Format(itemCheckDateLayout))
 	}
@@ -120,7 +126,9 @@ func renderItemCheckItem(it model.ItemCheckItem, descCap, commentCap int) string
 	if len(it.Comments) > 0 {
 		blocks := keepNewestItemCheckComments(it.Comments, commentCap)
 		b.WriteString("\n\nComments, oldest first:\n")
-		if left := len(it.Comments) - len(blocks); left > 0 {
+		if left := len(it.Comments) - len(blocks); left == 1 {
+			b.WriteString("(1 earlier comment left out)\n")
+		} else if left > 1 {
 			fmt.Fprintf(&b, "(%d earlier comments left out)\n", left)
 		}
 		b.WriteString("\n" + strings.Join(blocks, "\n\n"))
@@ -212,8 +220,11 @@ func itemCheckConfidenceRank(c string) int {
 	return 1
 }
 
-// itemCheckText trims s and cuts it to the text cap.
+// itemCheckText drops NUL characters (Postgres TEXT rejects them, and a row
+// that cannot be stored would be called again every minute), trims s and cuts it
+// to the text cap.
 func itemCheckText(s string) string {
+	s = strings.ReplaceAll(s, "\x00", "")
 	return strings.TrimSpace(cutRunes(strings.TrimSpace(s), itemCheckTextCap))
 }
 

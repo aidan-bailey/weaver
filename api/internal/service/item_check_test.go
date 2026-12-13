@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -49,10 +50,15 @@ type fakeItemCheckStore struct {
 	comments   map[uuid.UUID]uuid.UUID
 	partners   map[uuid.UUID][]uuid.UUID
 
-	applyErr   error
-	markAllErr error
-	onClaim    func(limit int)
-	claimLims  []int
+	applyErr error
+	// beforeCheckItems and afterRelease, when set, run outside the lock, so a
+	// test can order the concurrent checks of one tick.
+	beforeCheckItems func(ids []uuid.UUID)
+	afterRelease     func(id uuid.UUID)
+	markAllErr       error
+	nearestErr       error
+	onClaim          func(limit int)
+	claimLims        []int
 
 	marks         []icMarkCall
 	markAll       []time.Time
@@ -102,8 +108,12 @@ func (f *fakeItemCheckStore) Claim(_ context.Context, _, _ time.Time, limit int)
 
 func (f *fakeItemCheckStore) Release(_ context.Context, id uuid.UUID) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.released = append(f.released, id)
+	hook := f.afterRelease
+	f.mu.Unlock()
+	if hook != nil {
+		hook(id)
+	}
 	return nil
 }
 
@@ -148,6 +158,9 @@ func (f *fakeItemCheckStore) Nearest(_ context.Context, id uuid.UUID, limit int,
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, fmt.Sprintf("Nearest(%d,%t)", limit, openOnly))
+	if f.nearestErr != nil {
+		return nil, false, f.nearestErr
+	}
 	if f.unembedded[id] {
 		return nil, false, nil
 	}
@@ -155,6 +168,12 @@ func (f *fakeItemCheckStore) Nearest(_ context.Context, id uuid.UUID, limit int,
 }
 
 func (f *fakeItemCheckStore) CheckItems(_ context.Context, ids []uuid.UUID) ([]model.ItemCheckItem, error) {
+	f.mu.Lock()
+	hook := f.beforeCheckItems
+	f.mu.Unlock()
+	if hook != nil {
+		hook(ids)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []model.ItemCheckItem
@@ -592,22 +611,53 @@ func TestItemCheck_Advance_ProviderFailurePauses(t *testing.T) {
 
 func TestItemCheck_Advance_ProviderFailureReleasesRowsNotYetCalling(t *testing.T) {
 	h := newICHarness(t)
+	subjects := map[uuid.UUID]bool{}
+	var first uuid.UUID
 	for i := 0; i < 4; i++ {
-		h.addDue(1, 0, model.ItemCheckClaim{})
+		subject, _ := h.addDue(1, 0, model.ItemCheckClaim{})
+		subjects[subject.ID] = true
+		if i == 0 {
+			first = subject.ID
+		}
 	}
-	// Every call fails at the provider level. Whether a row's call had started
-	// before the first failure is a race, but each row ends released either way.
+	// Row `first` calls the model and fails at the provider level. The other
+	// three rows are held at their first store read until `first` has recorded
+	// the failure and released its own row (which happens after the failure is
+	// recorded), so each of them reaches its call with the provider known to be
+	// down and must be released without calling it.
+	failed := make(chan struct{})
+	var once sync.Once
+	h.store.beforeCheckItems = func(ids []uuid.UUID) {
+		if len(ids) == 1 && subjects[ids[0]] && ids[0] != first {
+			<-failed
+		}
+	}
+	h.store.afterRelease = func(id uuid.UUID) {
+		if id == first {
+			once.Do(func() { close(failed) })
+		}
+	}
 	h.model.fn = func(int) (json.RawMessage, modelprovider.Usage, error) {
 		return nil, modelprovider.Usage{}, providerErr(modelprovider.KindUnavailable)
 	}
 	if err := h.svc.Advance(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(h.store.released); got != 4 {
-		t.Fatalf("released %d rows, want all 4", got)
+	if n := h.model.callCount(); n != 1 {
+		t.Fatalf("model calls = %d, want exactly the first row's", n)
 	}
-	if h.model.callCount() > 4 || len(h.store.retries) != 0 {
-		t.Fatalf("model calls %d, retries %d", h.model.callCount(), len(h.store.retries))
+	released := map[uuid.UUID]bool{}
+	for _, id := range h.store.released {
+		released[id] = true
+	}
+	if len(h.store.released) != 4 || len(released) != 4 {
+		t.Fatalf("released %v, want each of the 4 rows once", h.store.released)
+	}
+	if len(h.store.retries) != 0 || len(h.store.giveUps) != 0 || len(h.store.deferred) != 0 {
+		t.Fatalf("an attempt was spent or a row deferred: retries %+v, give-ups %+v, deferred %+v", h.store.retries, h.store.giveUps, h.store.deferred)
+	}
+	if p := h.pause(t); p == nil || p.Reason != "unavailable" {
+		t.Fatalf("pause = %+v, want unavailable", p)
 	}
 }
 
@@ -827,16 +877,95 @@ func TestItemCheck_Advance_StopsWhenSwitchedOffMidTick(t *testing.T) {
 	}
 }
 
-func TestItemCheck_Advance_StoreErrorDefers(t *testing.T) {
-	h := newICHarness(t)
-	subject, _ := h.addDue(1, 0, model.ItemCheckClaim{})
-	h.store.applyErr = errors.New("db down")
-	err := h.svc.Advance(context.Background())
-	if err == nil || !errors.Is(err, h.store.applyErr) {
-		t.Fatalf("err = %v, want the store error", err)
+func TestItemCheck_Advance_StoreErrorBeforeACallDefers(t *testing.T) {
+	cases := map[string]func(h *icHarness) (model.ItemCheckClaim, error){
+		"Nearest": func(h *icHarness) (model.ItemCheckClaim, error) {
+			h.store.nearestErr = errors.New("db down")
+			return model.ItemCheckClaim{}, h.store.nearestErr
+		},
+		"ApplyCheck without a call": func(h *icHarness) (model.ItemCheckClaim, error) {
+			h.store.applyErr = errors.New("db down")
+			return model.ItemCheckClaim{}, h.store.applyErr
+		},
 	}
-	if len(h.store.deferred) != 1 || h.store.deferred[0].id != subject.ID || !h.store.deferred[0].next.Equal(icNow.Add(time.Minute)) {
-		t.Fatalf("deferred = %+v, want now+1m", h.store.deferred)
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newICHarness(t)
+			candidates := 1
+			if name == "ApplyCheck without a call" {
+				candidates = 0 // no candidates, no comments: the apply makes no model call
+			}
+			subject, _ := h.addDue(candidates, 0, model.ItemCheckClaim{Attempts: 2})
+			_, want := setup(h)
+			err := h.svc.Advance(context.Background())
+			if err == nil || !errors.Is(err, want) {
+				t.Fatalf("err = %v, want the store error", err)
+			}
+			if h.model.callCount() != 0 {
+				t.Fatalf("model calls = %d, want none", h.model.callCount())
+			}
+			if len(h.store.deferred) != 1 || h.store.deferred[0].id != subject.ID || !h.store.deferred[0].next.Equal(icNow.Add(time.Minute)) {
+				t.Fatalf("deferred = %+v, want now+1m", h.store.deferred)
+			}
+			if len(h.store.retries) != 0 || len(h.store.giveUps) != 0 {
+				t.Fatalf("an attempt was spent: retries %+v, give-ups %+v", h.store.retries, h.store.giveUps)
+			}
+		})
+	}
+}
+
+func TestItemCheck_Advance_StoreErrorAfterACallSpendsAnAttempt(t *testing.T) {
+	t.Run("retries after the backoff", func(t *testing.T) {
+		h := newICHarness(t)
+		subject, _ := h.addDue(1, 0, model.ItemCheckClaim{Seq: 42, Attempts: 1})
+		h.store.applyErr = errors.New("db down")
+		err := h.svc.Advance(context.Background())
+		if err == nil || !errors.Is(err, h.store.applyErr) {
+			t.Fatalf("err = %v, want the store error", err)
+		}
+		if h.model.callCount() != 1 {
+			t.Fatalf("model calls = %d, want 1", h.model.callCount())
+		}
+		if len(h.store.deferred) != 0 {
+			t.Fatalf("deferred = %+v, want none: the row spends an attempt instead", h.store.deferred)
+		}
+		if len(h.store.retries) != 1 || len(h.store.giveUps) != 0 {
+			t.Fatalf("retries %+v, give-ups %+v; want one retry", h.store.retries, h.store.giveUps)
+		}
+		r := h.store.retries[0]
+		if r.id != subject.ID || r.seq != 42 || r.attempts != 2 || !r.next.Equal(icNow.Add(5*time.Minute)) || !strings.Contains(r.lastErr, "db down") {
+			t.Fatalf("retry = %+v; want seq 42, attempt 2, now+5m and the store error as last_error", r)
+		}
+	})
+	t.Run("gives up on the fifth failure", func(t *testing.T) {
+		h := newICHarness(t)
+		subject, _ := h.addDue(1, 0, model.ItemCheckClaim{Seq: 3, Attempts: 4})
+		h.store.applyErr = errors.New("db down")
+		if err := h.svc.Advance(context.Background()); !errors.Is(err, h.store.applyErr) {
+			t.Fatalf("err = %v, want the store error", err)
+		}
+		if len(h.store.giveUps) != 1 || h.store.giveUps[0].id != subject.ID || h.store.giveUps[0].seq != 3 || h.store.giveUps[0].attempts != 5 || len(h.store.retries) != 0 || len(h.store.deferred) != 0 {
+			t.Fatalf("give-ups %+v, retries %+v, deferred %+v", h.store.giveUps, h.store.retries, h.store.deferred)
+		}
+	})
+}
+
+func TestItemCheck_Advance_StoresNoNULFromTheModel(t *testing.T) {
+	h := newICHarness(t)
+	_, cands := h.addDue(1, 0, model.ItemCheckClaim{})
+	h.model.fn = func(int) (json.RawMessage, modelprovider.Usage, error) {
+		ans := fmt.Sprintf(`{"findings":[{"other":%d,"kind":"stale","item_statement":"a\u0000b","other_statement":"c\u0000","explanation":"\u0000why","confidence":"high"}]}`, cands[0].Number)
+		return json.RawMessage(ans), modelprovider.Usage{}, nil
+	}
+	if err := h.svc.Advance(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.store.applies) != 1 || len(h.store.applies[0].Findings) != 1 {
+		t.Fatalf("applies = %+v", h.store.applies)
+	}
+	f := h.store.applies[0].Findings[0]
+	if f.SubjectStatement != "ab" || f.OtherStatement != "c" || f.Explanation != "why" {
+		t.Fatalf("stored %q, %q, %q; want the text without NUL", f.SubjectStatement, f.OtherStatement, f.Explanation)
 	}
 }
 

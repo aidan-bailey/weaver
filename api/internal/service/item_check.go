@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -540,7 +541,7 @@ func (t *itemCheckTick) check(ctx context.Context, c model.ItemCheckClaim) (stri
 	}
 	apply.Findings = findings
 	if err := t.apply(ctx, apply); err != nil {
-		return "", usage, err
+		return t.applyFailed(ctx, c, usage, err)
 	}
 	t.mu.Lock()
 	t.succeeded = true
@@ -581,6 +582,25 @@ func (t *itemCheckTick) callFailed(ctx context.Context, c model.ItemCheckClaim, 
 	return outcomePaused, usage, nil
 }
 
+// applyFailed settles a row whose model call succeeded but whose result the
+// store would not take. The call was paid for and the next claim would pay again
+// (the hash is stored only by a successful apply), so this is the item's own
+// failure: it spends an attempt, and Advance still returns the store error. A
+// shutdown that cut the store call short is not a failure, and goes back to the
+// caller as the store error it is.
+func (t *itemCheckTick) applyFailed(ctx context.Context, c model.ItemCheckClaim, usage modelprovider.Usage, err error) (string, modelprovider.Usage, error) {
+	if ctx.Err() != nil {
+		return "", usage, err
+	}
+	log.Ctx(ctx).Error().Err(err).Str("item_id", c.WorkItemID.String()).Msg("item checks: the store refused a check's result")
+	t.mu.Lock()
+	if t.firstStoreErr == nil {
+		t.firstStoreErr = err
+	}
+	t.mu.Unlock()
+	return t.spendAttempt(ctx, c, usage, err)
+}
+
 // providerFailed records the first provider-level failure of the batch and
 // tells the checks that have not called the model yet to stand down.
 func (t *itemCheckTick) providerFailed(reason, message string) {
@@ -597,7 +617,7 @@ func (t *itemCheckTick) providerFailed(reason, message string) {
 func (t *itemCheckTick) spendAttempt(ctx context.Context, c model.ItemCheckClaim, usage modelprovider.Usage, cause error) (string, modelprovider.Usage, error) {
 	s := t.s
 	attempts := c.Attempts + 1
-	lastErr := cutRunes(cause.Error(), itemCheckLastErrorRunes)
+	lastErr := cutRunes(strings.ReplaceAll(cause.Error(), "\x00", ""), itemCheckLastErrorRunes)
 	delay, giveUp := retryDelay(attempts)
 	if giveUp {
 		if err := s.store.GiveUp(ctx, c.WorkItemID, c.Seq, attempts, lastErr); err != nil {

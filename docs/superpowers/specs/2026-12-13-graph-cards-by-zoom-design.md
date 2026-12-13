@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 item: ADEVT-589
 builds_on:
   - docs/superpowers/specs/2026-12-10-dedicated-graph-page-design.md

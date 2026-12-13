@@ -158,10 +158,12 @@ streaming endpoints: one entry when the stream ends.
   (`loom_sessions.api_key_id` or `pending_key_ids`) or an assistant conversation
   (`assistant_conversations.api_key_id`), the entry gets the session or conversation, its item,
   and actor type `agent_session` or `assistant`.
-- **Secrets.** The query string is dropped whole. A URL parameter on the redact list (`code`, the
-  invite code, today) is replaced in `path` with `…`. A test walks every registered route and
-  fails on a parameter name that is on neither the redact list nor the safe list, so a new route
-  with a secret in its path cannot ship unclassified.
+- **Secrets.** The query string is dropped whole. In `path`, a URL parameter keeps its value only
+  when its name is on a safe list (`namespace`, `projectKey`, `itemNumber` and the other IDs);
+  any other parameter is replaced with `…`. The invite code (`{code}`) is off the list, and so is
+  every parameter a later route adds until someone classifies it, so a new route with a secret in
+  its path is redacted by default. (The router is built inside `main`, out of a test's reach, so
+  the default does the work a route-walking test would have.)
 - **Address.** `remote_addr` is `clientIP(r, cfg.TrustedProxies)`.
 
 The stderr line `Logging` writes today is unchanged.
@@ -349,7 +351,7 @@ Time      Kind    Actor              What                                 Result
   metrics routes and skipped log read routes; a refused request filed under its URL's namespace;
   one entry for an SSE stream; a request carrying a secret in its `Authorization`
   header, cookie, query string, body and invite-code path, whose serialised entry contains none
-  of them; the route walk that classifies every URL parameter.
+  of them; a parameter that is not on the safe list is redacted.
 - Pipeline tests: `Record` returns at once with a blocked sink and counts the drop; the NATS sink
   and consumer against the embedded NATS server the worker tests already use; redelivery inserts
   once.
@@ -368,8 +370,9 @@ Time      Kind    Actor              What                                 Result
   interface and pipeline, what is captured and what is left out, how an entry gets its namespace,
   retention and both APIs.
 - Rules with their enforcing tests go in the package `CLAUDE.md` files: never put a body, header
-  or query value in an entry; classify every new URL parameter; never run the log consumer as a
-  `Task`; record a new autonomous action through `Recorder`.
+  or query value in an entry; add a URL parameter to the safe list only when it can never hold a
+  secret; never run the log consumer as a `Task`; record a new autonomous action through
+  `Recorder`.
 - A guide in `docs/claude/` for adding a capture point, listed in `docs/claude/INDEX.md`.
 - `.env.template` and `README.md` gain the three new variables.
 
@@ -396,7 +399,8 @@ Each is open to correction.
 - Lookups on the capturing side, by a background resolver with caches.
 - The worker's entries also travel through NATS.
 - Defaults of 30 days and 1024 MB, and a 256 MB cap on the queue.
-- Query strings dropped whole; secret path parameters redacted, enforced by a route walk.
+- Query strings dropped whole; a path parameter keeps its value only when its name is on a safe
+  list.
 - `outcome` set on `api` entries too, so "errors only" works across kinds.
 - Namespace admins see the same fields as system admins, including other members' email and
   client address.

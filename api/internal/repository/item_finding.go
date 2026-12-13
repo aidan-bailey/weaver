@@ -183,13 +183,18 @@ const (
 	itemFindingDismissQuery = `UPDATE item_findings SET dismissed_at = $2::timestamptz, dismissed_by = $3::uuid
 	WHERE id = $1::uuid AND dismissed_at IS NULL`
 
+	// Restoring runs the next two statements in this order, in one transaction.
+	// itemFindingRestoreQuery clears the dismissal of a finding some item still
+	// reports. A finding nobody reports is left to itemFindingRestoreDeleteQuery,
+	// so a check that reports it between the two statements is not undone: the
+	// check's upsert locks the row, and the delete then re-reads it.
+	itemFindingRestoreQuery = `UPDATE item_findings SET dismissed_at = NULL, dismissed_by = NULL
+	WHERE id = $1::uuid AND dismissed_at IS NOT NULL AND (reported_by_a OR reported_by_b)`
+
 	// itemFindingRestoreDeleteQuery deletes a dismissed finding that no item
 	// reports any more: restoring it would show a finding nobody stands behind.
 	itemFindingRestoreDeleteQuery = `DELETE FROM item_findings
 	WHERE id = $1::uuid AND dismissed_at IS NOT NULL AND NOT reported_by_a AND NOT reported_by_b`
-
-	itemFindingRestoreQuery = `UPDATE item_findings SET dismissed_at = NULL, dismissed_by = NULL
-	WHERE id = $1::uuid AND dismissed_at IS NOT NULL`
 )
 
 // itemFindingExecer is what the statements shared by a stand-alone call and a
@@ -537,23 +542,23 @@ func (r *ItemCheckRepository) Restore(ctx context.Context, findingID uuid.UUID) 
 		return false, fmt.Errorf("beginning the restore of finding %s: %w", findingID, err)
 	}
 	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
-	res, err := tx.ExecContext(ctx, itemFindingRestoreDeleteQuery, findingID)
+	res, err := tx.ExecContext(ctx, itemFindingRestoreQuery, findingID)
 	if err != nil {
-		return false, fmt.Errorf("deleting the unreported finding %s: %w", findingID, err)
+		return false, fmt.Errorf("restoring finding %s: %w", findingID, err)
 	}
-	changed, err = rowsChanged(res, "deleting an unreported finding")
+	restored, err := rowsChanged(res, "restoring finding")
 	if err != nil {
 		return false, err
 	}
-	if !changed {
-		res, err = tx.ExecContext(ctx, itemFindingRestoreQuery, findingID)
-		if err != nil {
-			return false, fmt.Errorf("restoring finding %s: %w", findingID, err)
-		}
-		if changed, err = rowsChanged(res, "restoring finding"); err != nil {
-			return false, err
-		}
+	res, err = tx.ExecContext(ctx, itemFindingRestoreDeleteQuery, findingID)
+	if err != nil {
+		return false, fmt.Errorf("deleting the unreported finding %s: %w", findingID, err)
 	}
+	deleted, err := rowsChanged(res, "deleting an unreported finding")
+	if err != nil {
+		return false, err
+	}
+	changed = restored || deleted
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("committing the restore of finding %s: %w", findingID, err)
 	}

@@ -47,3 +47,13 @@ func TestItemCheckLockQuery_Shape(t *testing.T) {
 		t.Error("itemCheckLockQuery joins another table")
 	}
 }
+
+// Restore clears a dismissal only while some item reports the finding, then
+// deletes a dismissed finding nobody reports; the clearing runs first, so a
+// check's report that lands between the two is not deleted.
+func TestItemFindingRestoreQueries_Shape(t *testing.T) {
+	requireShape(t, "itemFindingRestoreQuery", itemFindingRestoreQuery,
+		[]string{"SET dismissed_at = NULL, dismissed_by = NULL", "dismissed_at IS NOT NULL", "(reported_by_a OR reported_by_b)"})
+	requireShape(t, "itemFindingRestoreDeleteQuery", itemFindingRestoreDeleteQuery,
+		[]string{"DELETE FROM item_findings", "dismissed_at IS NOT NULL", "NOT reported_by_a", "NOT reported_by_b"})
+}

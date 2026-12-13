@@ -756,6 +756,47 @@ func TestDB_ItemFindings_DismissAndRestore(t *testing.T) {
 	}
 }
 
+// A restore whose un-dismiss statement finds the finding unreported (a check
+// stopped reporting it, or has not yet reported it again) must not bring it
+// back: the un-dismiss touches nothing and the delete removes the row.
+func TestDB_ItemFindings_RestoreOfAnUnreportedFindingNeverReopensIt(t *testing.T) {
+	e := newFindingEnv(t)
+	ids := e.items(2)
+	x, y := ids[0], ids[1]
+	ctx := context.Background()
+	e.apply(x, finding(model.FindingStale, y, "x", "y", "why"))
+	id := e.onlyRow().ID
+	if _, err := e.r.Dismiss(ctx, id, nil, e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.apply(x) // nobody reports it any more; the dismissal keeps the row
+	if row := e.onlyRow(); row.ReportedByA || row.ReportedByB || row.DismissedAt == nil {
+		t.Fatalf("row = %+v, want dismissed and unreported", row)
+	}
+
+	res, err := e.r.db.ExecContext(ctx, itemFindingRestoreQuery, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := res.RowsAffected(); n != 0 {
+		t.Fatalf("the un-dismiss statement changed %d rows of an unreported finding, want 0", n)
+	}
+	if row := e.onlyRow(); row.DismissedAt == nil {
+		t.Fatalf("row = %+v, want it still dismissed", row)
+	}
+
+	if changed, err := e.r.Restore(ctx, id); err != nil || !changed {
+		t.Fatalf("Restore = %v, %v, want true", changed, err)
+	}
+	if rows := e.rows(); len(rows) != 0 {
+		t.Fatalf("rows = %+v, want the unreported finding deleted", rows)
+	}
+	// A second restore finds nothing to do.
+	if changed, err := e.r.Restore(ctx, id); err != nil || changed {
+		t.Errorf("second Restore = %v, %v, want false", changed, err)
+	}
+}
+
 func TestDB_ItemFindings_GetForItem(t *testing.T) {
 	e := newFindingEnv(t)
 	ids := e.items(3)

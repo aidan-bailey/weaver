@@ -122,7 +122,8 @@ const (
 
 	// itemCheckItemsQuery reads the live items among $1. The parent joins in
 	// the ON clause, so a deleted parent leaves the item and blanks the parent
-	// display ID.
+	// display ID; so does a parent whose project is deleted, which a parent in
+	// another project can be.
 	itemCheckItemsQuery = `SELECT wi.id, wi.project_id, p.key || '-' || wi.item_number::text, wi.item_number,
 	wi.type, wi.title, COALESCE(wi.description, ''), wi.status, c.category,
 	wi.created_at, wi.resolved_at, wi.parent_id, COALESCE(pp.key || '-' || par.item_number::text, '')
@@ -130,7 +131,7 @@ const (
 	JOIN projects p ON p.id = wi.project_id AND p.deleted_at IS NULL
 	JOIN work_item_categories c ON c.work_item_id = wi.id
 	LEFT JOIN work_items par ON par.id = wi.parent_id AND par.deleted_at IS NULL
-	LEFT JOIN projects pp ON pp.id = par.project_id
+	LEFT JOIN projects pp ON pp.id = par.project_id AND pp.deleted_at IS NULL
 	WHERE wi.id = ANY($1::uuid[]) AND wi.deleted_at IS NULL`
 
 	// itemCheckRelationsQuery reads the relations that touch an item among $1

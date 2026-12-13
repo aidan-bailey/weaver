@@ -670,6 +670,30 @@ func TestDB_ItemCheck_CheckItems(t *testing.T) {
 	}
 }
 
+// A parent in another project that is deleted does not lend its display ID to
+// the model's input; the item still knows its parent's ID.
+func TestDB_ItemCheck_CheckItems_ParentInADeletedProject(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedItemCheckWorld(t, db)
+	r := NewItemCheckRepository(db)
+	parent := w.item(w.P2, "open", "parent")
+	child := w.item(w.P1, "open", "child")
+	w.exec(`UPDATE work_items SET parent_id = $2 WHERE id = $1`, child, parent)
+
+	got, err := r.CheckItems(context.Background(), []uuid.UUID{child})
+	if err != nil || len(got) != 1 || got[0].ParentDisplayID == "" {
+		t.Fatalf("with a live project: %+v, %v; want the parent's display ID", got, err)
+	}
+	w.exec(`UPDATE projects SET deleted_at = now() WHERE id = $1`, w.P2)
+	got, err = r.CheckItems(context.Background(), []uuid.UUID{child})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("with the parent's project deleted: %+v, %v; want the item", got, err)
+	}
+	if got[0].ParentDisplayID != "" || got[0].ParentID == nil || *got[0].ParentID != parent {
+		t.Errorf("parent = %v, %q; want its ID kept and no display ID", got[0].ParentID, got[0].ParentDisplayID)
+	}
+}
+
 func TestDB_ItemCheck_CommentItem(t *testing.T) {
 	db := dbtest.Migrated(t)
 	w := seedItemCheckWorld(t, db)

@@ -50,6 +50,7 @@ func TestItemCheckItemsQueries_Shape(t *testing.T) {
 	requireShape(t, "itemCheckItemsQuery", itemCheckItemsQuery, []string{
 		"wi.deleted_at IS NULL", "p.deleted_at IS NULL", "ANY($1::uuid[])", "work_item_categories",
 		"LEFT JOIN work_items par ON par.id = wi.parent_id AND par.deleted_at IS NULL",
+		"LEFT JOIN projects pp ON pp.id = par.project_id AND pp.deleted_at IS NULL",
 	})
 	requireShape(t, "itemCheckRelationsQuery", itemCheckRelationsQuery, []string{
 		"s.deleted_at IS NULL", "t.deleted_at IS NULL", "ANY($1::uuid[])", "ORDER BY r.created_at, r.id",

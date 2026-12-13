@@ -399,7 +399,6 @@ func main() {
 	}
 	agentSessionService := service.NewAgentSessionService(agentDeps)
 	workItemService.SetAgentSessions(agentSessionService)
-	agentSessionService.SetItemProgress(workItemService)
 
 	// Transition triggers: after a person's status change, run the exact
 	// transition's agentic actions. AgentUserEmail and ActionTimeout stay at

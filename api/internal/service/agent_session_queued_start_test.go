@@ -373,7 +373,7 @@ func TestQueuedStart_Advance(t *testing.T) {
 				}
 				call.in.QueuedStartID = nil
 				wantInfo := model.AuthInfo{UserID: x.mover.ID, Email: x.mover.Email, GlobalRole: model.RoleUser}
-				wantIn := StartAgentInput{TransitionPrompt: x.q.Prompt, PostOutput: x.q.PostOutput, SkipStartProgress: true}
+				wantIn := StartAgentInput{TransitionPrompt: x.q.Prompt, PostOutput: x.q.PostOutput}
 				if call.projectKey != "PROJ" || call.itemNumber != 1 || fmt.Sprint(call.info) != fmt.Sprint(wantInfo) ||
 					fmt.Sprint(call.in) != fmt.Sprint(wantIn) {
 					t.Errorf("start %+v, want PROJ-1 as %+v with %+v", call, wantInfo, wantIn)

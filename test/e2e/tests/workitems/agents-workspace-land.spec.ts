@@ -1,0 +1,192 @@
+import type { APIRequestContext, Page } from '@playwright/test';
+import { randomUUID } from 'crypto';
+import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+import {
+  STUB_HEAD,
+  createLoggedInUser,
+  loomSessionId,
+  setStubDiff,
+  setStubLand,
+  setUpAgentItem,
+  startAgentAndWait,
+  stubLandCalls,
+} from '../../lib/loom';
+
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+const SHORT_HEAD = STUB_HEAD.slice(0, 7);
+const REFUSAL = 'land x: the worktree has 2 uncommitted files: commit or push them first';
+
+const panelOf = (page: Page) => page.getByRole('region', { name: 'Agent panel', exact: true });
+const landButtonOf = (page: Page) => panelOf(page).getByRole('button', { name: 'Land', exact: true });
+// While the dialog is open there are two buttons named Land: the confirm one is inside it.
+const confirmButtonOf = (page: Page) => page.getByRole('dialog').getByRole('button', { name: 'Land', exact: true });
+const isDiffGet = (r: { method(): string; url(): string }) =>
+  r.method() === 'GET' && new URL(r.url()).pathname.endsWith('/agent-session/diff');
+const isLandPost = (r: { method(): string; url(): string }) =>
+  r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/agent-session/land');
+
+/** One of loom's file objects: a modified file with one added line. */
+const oneFile = () => ({
+  path: 'api/internal/x.go',
+  old_path: '',
+  status: 'M',
+  binary: false,
+  added: 1,
+  removed: 0,
+  omitted: '',
+  hunks: [{ header: '@@ -1 +1,2 @@', lines: [' package x', '+// land me'], cut: null }],
+});
+
+test.describe('Agents workspace land', () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  /** An item with a started agent, its loom session and the page's URL; `fn` runs, then the repository goes. */
+  async function withAgent(
+    request: APIRequestContext,
+    testUser: TestUser,
+    testProject: TestProject,
+    fn: (a: { path: string; sessionId: number }) => Promise<void>,
+  ) {
+    const { repo, item } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      const sessionId = await loomSessionId(request, testUser, testProject.key, item.item_number);
+      await fn({ path: `/user/agents/d/${testProject.key}-${item.item_number}`, sessionId });
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  }
+
+  test('a land held to the reviewed commit says where it landed, and a second one says it was already there', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [oneFile()] });
+      await setStubLand(request, sessionId, { notices: [{ text: 'post-merge: rebuilt\nthe index', error: false, at: new Date().toISOString() }] });
+      await page.goto(path);
+      await expect(panelOf(page).getByText('1 file')).toBeVisible({ timeout: 15000 });
+
+      await landButtonOf(page).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: 'Land this branch?', exact: true })).toBeVisible();
+      await expect(dialog).toContainText(`Only the commit you reviewed, ${SHORT_HEAD}, lands.`);
+      await expect(dialog).not.toContainText("can't check");
+      await confirmButtonOf(page).click();
+
+      await expect(dialog).toHaveCount(0, { timeout: 15000 });
+      const status = page.getByRole('status').filter({ hasText: 'Landed on main' });
+      await expect(status).toContainText(`Landed on main at ${SHORT_HEAD}. Nothing was pushed.`);
+      await expect(status).toContainText('post-merge: rebuilt');
+      await expect(status).toContainText('the index');
+      expect(await stubLandCalls(request, sessionId)).toEqual([{ head: STUB_HEAD }]);
+
+      await landButtonOf(page).click();
+      await confirmButtonOf(page).click();
+      await expect(page.getByRole('status').filter({ hasText: `Already on main (${SHORT_HEAD}).` })).toBeVisible({ timeout: 15000 });
+      expect(await stubLandCalls(request, sessionId)).toEqual([{ head: STUB_HEAD }, { head: STUB_HEAD }]);
+    });
+  });
+
+  test("loom's refusal shows as loom wrote it, and the diff is read again", async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [oneFile()] });
+      await setStubLand(request, sessionId, { refuse: REFUSAL });
+      await page.goto(path);
+      await expect(panelOf(page).getByText('1 file')).toBeVisible({ timeout: 15000 });
+
+      await landButtonOf(page).click();
+      const landed = page.waitForResponse((r) => isLandPost(r.request()));
+      const rereadAfter = landed.then(() => page.waitForResponse((r) => isDiffGet(r.request()), { timeout: 15000 }));
+      await confirmButtonOf(page).click();
+      expect((await landed).status()).toBe(409);
+      await rereadAfter;
+
+      await expect(page.getByRole('alert').filter({ hasText: REFUSAL })).toContainText(`Loom refused the request: ${REFUSAL}`, { timeout: 15000 });
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      expect(await stubLandCalls(request, sessionId)).toEqual([{ head: STUB_HEAD }]);
+    });
+  });
+
+  test('a diff without a head lands unguarded, and the dialog says so', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubDiff(request, sessionId, { files: [oneFile()] });
+      await page.goto(path);
+      await expect(panelOf(page).getByText('1 file')).toBeVisible({ timeout: 15000 });
+
+      await landButtonOf(page).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toContainText("This loom can't check that the branch is as you reviewed it");
+      await expect(dialog).not.toContainText('Only the commit you reviewed');
+      await confirmButtonOf(page).click();
+
+      await expect(page.getByRole('status').filter({ hasText: `Landed on main at ${SHORT_HEAD}.` })).toBeVisible({ timeout: 15000 });
+      expect(await stubLandCalls(request, sessionId)).toEqual([{ head: null }]);
+    });
+  });
+
+  test('a viewer sees the files and no Land button', async ({ page, browser, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [oneFile()] });
+      const viewer = await createLoggedInUser(request, getAdminToken(), `e2e-viewer-${randomUUID().slice(0, 8)}@test.local`, 'E2E Viewer');
+      try {
+        await api.addMember(request, testUser.token, testProject.key, viewer.id, 'viewer');
+        const context = await browser.newContext({
+          viewport: { width: 1440, height: 900 },
+          storageState: { cookies: [], origins: [{ origin: BASE_URL, localStorage: [{ name: 'weaver_token', value: viewer.token }] }] },
+        });
+        try {
+          const viewerPage = await context.newPage();
+          // The Land button waits for the members, so the absence holds only once they have been read.
+          const membersRead = viewerPage.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith(`/projects/${testProject.key}/members`));
+          await viewerPage.goto(path);
+          await membersRead;
+          await expect(panelOf(viewerPage).getByText('1 file')).toBeVisible({ timeout: 20000 });
+          await expect(panelOf(viewerPage).getByRole('button', { name: /x\.go/ })).toBeVisible();
+          await expect(landButtonOf(viewerPage)).toHaveCount(0);
+        } finally {
+          await context.close();
+        }
+      } finally {
+        await api.deactivateUser(request, getAdminToken(), viewer.id).catch(() => {});
+      }
+      // Control: the owner's page of the same agent does offer it.
+      await page.goto(path);
+      await expect(landButtonOf(page)).toBeVisible({ timeout: 15000 });
+    });
+  });
+
+  test('a running land locks the button, and its outcome outlives the body', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [oneFile()] });
+      await setStubLand(request, sessionId, { delay_ms: 1500 });
+      await page.goto(path);
+      const panel = panelOf(page);
+      await expect(panel.getByText('1 file')).toBeVisible({ timeout: 15000 });
+
+      await landButtonOf(page).click();
+      await confirmButtonOf(page).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toContainText('Landing… This can take up to a minute.');
+      await expect(confirmButtonOf(page)).toBeDisabled();
+
+      // Dismissing the dialog does not stop the land, and the panel's button stays locked while it runs.
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await expect(landButtonOf(page)).toBeDisabled();
+
+      // Widening remounts the body: the outcome, held above it, shows when the land ends and stays.
+      await panel.getByRole('button', { name: 'Widen the panel', exact: true }).click();
+      await expect(panel.getByRole('button', { name: 'Show chat', exact: true })).toBeVisible();
+      const status = page.getByRole('status').filter({ hasText: `Landed on main at ${SHORT_HEAD}.` });
+      await expect(status).toBeVisible({ timeout: 15000 });
+      await expect(landButtonOf(page)).toBeEnabled();
+      await page.waitForTimeout(2000);
+      await expect(status).toBeVisible();
+      expect(await stubLandCalls(request, sessionId)).toEqual([{ head: STUB_HEAD }]);
+    });
+  });
+});

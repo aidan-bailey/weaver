@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import en from '@/i18n/en.json'
-import { PAUSED_REASONS, itemChecksBlocker, pausedReasonKey } from './itemChecks'
+import { PAUSED_REASONS, clipPausedMessage, itemChecksBlocker, pausedReasonKey } from './itemChecks'
 
 const enKeys = en as Record<string, string>
 
@@ -41,5 +41,41 @@ describe('pausedReasonKey', () => {
     for (const reason of [...PAUSED_REASONS, '', 'something_new']) {
       expect(enKeys[pausedReasonKey(reason)], pausedReasonKey(reason)).toBeTruthy()
     }
+  })
+})
+
+describe('clipPausedMessage', () => {
+  it('leaves a short message unchanged', () => {
+    expect(clipPausedMessage('The provider rejected the key.')).toBe('The provider rejected the key.')
+  })
+
+  it('returns an empty message as empty, whitespace included', () => {
+    expect(clipPausedMessage('')).toBe('')
+    expect(clipPausedMessage('  \n ')).toBe('')
+  })
+
+  it('trims the message it keeps', () => {
+    expect(clipPausedMessage('  rate limited \n')).toBe('rate limited')
+  })
+
+  it('keeps a message of exactly 300 characters whole', () => {
+    const exact = 'a'.repeat(300)
+    expect(clipPausedMessage(exact)).toBe(exact)
+  })
+
+  it('cuts a message of 301 characters to 300 and adds the ellipsis', () => {
+    const clipped = clipPausedMessage('a'.repeat(301))
+    expect(clipped).toBe(`${'a'.repeat(300)}…`)
+  })
+
+  it('cuts a long message at 300 characters, dropping trailing spaces before the ellipsis', () => {
+    const clipped = clipPausedMessage(`${'a'.repeat(295)}     tail that is cut off`)
+    expect(clipped).toBe(`${'a'.repeat(295)}…`)
+  })
+
+  it('counts a character outside the BMP once and never splits it', () => {
+    const clipped = clipPausedMessage('😀'.repeat(301))
+    expect(clipped).toBe(`${'😀'.repeat(300)}…`)
+    expect(Array.from(clipped)).toHaveLength(301)
   })
 })

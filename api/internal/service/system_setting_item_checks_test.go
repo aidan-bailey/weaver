@@ -378,6 +378,83 @@ func TestSemanticSearchOff_ItemChecksWriteFailureIsReturned(t *testing.T) {
 	}
 }
 
+// failingGetRepo fails the read of one key, as a database error would.
+type failingGetRepo struct {
+	*mockSystemSettingRepo
+	failKey string
+}
+
+func (r failingGetRepo) Get(ctx context.Context, key string) (*model.SystemSetting, error) {
+	if key == r.failKey {
+		return nil, errors.New("read failed")
+	}
+	return r.mockSystemSettingRepo.Get(ctx, key)
+}
+
+// A failed read of the switch must not read as "off": the model provider stays
+// stored, and the cascade reports the failure instead of leaving item checks on
+// with semantic search off.
+func TestDeleteModelProvider_RefusesWhenTheSwitchCannotBeRead(t *testing.T) {
+	repo := failingGetRepo{mockSystemSettingRepo: newMockSystemSettingRepo(), failKey: model.SettingFeatureItemChecks}
+	svc := NewSystemSettingService(repo)
+	repo.settings[model.SettingModelProvider] = &model.SystemSetting{Key: model.SettingModelProvider, Value: json.RawMessage(`{"api_key":"ciphertext"}`)}
+	repo.settings[model.SettingFeatureItemChecks] = &model.SystemSetting{Key: model.SettingFeatureItemChecks, Value: json.RawMessage(`true`)}
+
+	err := svc.DeleteModelProvider(context.Background(), adminInfo())
+	if err == nil {
+		t.Fatal("the key was removed although the switch could not be read")
+	}
+	if errors.Is(err, model.ErrValidation) {
+		t.Fatalf("error %v is the model_provider_in_use refusal; a failed read is a server error", err)
+	}
+	if _, ok := repo.settings[model.SettingModelProvider]; !ok {
+		t.Fatal("the model provider was deleted")
+	}
+}
+
+func TestSemanticSearchOff_ReportsAFailedReadOfTheSwitch(t *testing.T) {
+	for name, off := range map[string]func(svc *SystemSettingService) error{
+		"set false": func(svc *SystemSettingService) error {
+			_, err := svc.Set(context.Background(), adminInfo(), model.SettingFeatureSemanticSearch, json.RawMessage(`false`))
+			return err
+		},
+		"delete": func(svc *SystemSettingService) error {
+			return svc.Delete(context.Background(), adminInfo(), model.SettingFeatureSemanticSearch)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := failingGetRepo{mockSystemSettingRepo: newMockSystemSettingRepo(), failKey: model.SettingFeatureItemChecks}
+			svc := NewSystemSettingService(repo)
+			repo.settings[model.SettingFeatureSemanticSearch] = &model.SystemSetting{Key: model.SettingFeatureSemanticSearch, Value: json.RawMessage(`true`)}
+			repo.settings[model.SettingFeatureItemChecks] = &model.SystemSetting{Key: model.SettingFeatureItemChecks, Value: json.RawMessage(`true`)}
+
+			if err := off(svc); err == nil {
+				t.Fatal("a failed read of the item checks switch was read as off and swallowed")
+			}
+		})
+	}
+}
+
+func TestItemChecksStored(t *testing.T) {
+	ctx := context.Background()
+	repo := newMockSystemSettingRepo()
+	if on, err := itemChecksStored(ctx, repo); on || err != nil {
+		t.Errorf("absent = %v, %v; want false, nil", on, err)
+	}
+	repo.settings[model.SettingFeatureItemChecks] = &model.SystemSetting{Key: model.SettingFeatureItemChecks, Value: json.RawMessage(`"yes"`)}
+	if on, err := itemChecksStored(ctx, repo); on || err != nil {
+		t.Errorf("not a boolean = %v, %v; want false, nil", on, err)
+	}
+	repo.settings[model.SettingFeatureItemChecks].Value = json.RawMessage(`true`)
+	if on, err := itemChecksStored(ctx, repo); !on || err != nil {
+		t.Errorf("true = %v, %v; want true, nil", on, err)
+	}
+	failing := failingGetRepo{mockSystemSettingRepo: repo, failKey: model.SettingFeatureItemChecks}
+	if on, err := itemChecksStored(ctx, failing); on || err == nil {
+		t.Errorf("failed read = %v, %v; want an error", on, err)
+	}
+}
+
 func TestDeleteModelProvider_RefusedWhileItemChecksOn(t *testing.T) {
 	f := newItemChecksFixture()
 	f.turnOn(t)

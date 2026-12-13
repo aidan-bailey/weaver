@@ -127,6 +127,25 @@ func itemChecksEnabled(ctx context.Context, settings SystemSettingRepositoryInte
 	return on
 }
 
+// itemChecksStored reads the feature switch for a guard that must not guess:
+// absent or not a JSON boolean is off, as itemChecksEnabled reads it, but a
+// failure to read it is the error, since "off" would let the guard let through
+// what it exists to stop.
+func itemChecksStored(ctx context.Context, settings SystemSettingRepositoryInterface) (bool, error) {
+	setting, err := settings.Get(ctx, model.SettingFeatureItemChecks)
+	if errors.Is(err, model.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the item checks setting: %w", err)
+	}
+	var on bool
+	if err := json.Unmarshal(setting.Value, &on); err != nil {
+		return false, nil
+	}
+	return on, nil
+}
+
 // readItemChecksPause reads the paused state the worker keeps; nil when the
 // worker is not paused. An unparsable value reads as not paused.
 func readItemChecksPause(ctx context.Context, settings SystemSettingRepositoryInterface) (*model.ItemChecksPause, error) {

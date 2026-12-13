@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/aidan-bailey/weaver/internal/middleware"
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/service"
 )
@@ -91,6 +92,9 @@ func newFindingsEnv(t *testing.T, on bool) *findingsEnv {
 		})
 	})
 	r.Route("/api/v1/default/projects/{projectKey}/items/{itemNumber}", func(r chi.Router) {
+		// As in cmd/server/main.go, the item routes sit behind the group that
+		// turns a customer away.
+		r.Use(middleware.ExcludeCustomer(env.projectRepo, env.memberRepo))
 		r.Get("/", env.handler.Get)
 		r.Route("/"+PathFindings, func(r chi.Router) {
 			r.Get("/", env.handler.ListFindings)
@@ -314,6 +318,51 @@ func TestFindings_Dismiss_Viewer(t *testing.T) {
 	}
 	if len(e.store.dismissed)+len(e.store.restored) != 0 {
 		t.Fatal("a viewer changed a finding")
+	}
+}
+
+// A user who is not a member of the project learns nothing of its items: the
+// list, dismiss and restore all answer 404, and nothing changes.
+func TestFindings_NonMember(t *testing.T) {
+	e := newFindingsEnv(t, true)
+	p := e.addProject(t, "OUT", "", nil)
+	item := e.addItem(t, p.ID, "not yours")
+	f := e.store.findings[0]
+
+	if w := e.send(http.MethodGet, "OUT", item.ItemNumber, "/"+PathFindings+"/"); w.Code != http.StatusNotFound {
+		t.Fatalf("list: status = %d, want 404, body %s", w.Code, w.Body)
+	}
+	for _, action := range []string{"dismiss", "restore"} {
+		w := e.send(http.MethodPost, "OUT", item.ItemNumber, e.findingPath(f.ID.String(), action))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("%s: status = %d, want 404, body %s", action, w.Code, w.Body)
+		}
+	}
+	if len(e.store.listIncludeDismissed) != 0 || len(e.store.dismissed)+len(e.store.restored) != 0 {
+		t.Fatalf("the store was reached by a non-member: lists %v, dismissed %v, restored %v",
+			e.store.listIncludeDismissed, e.store.dismissed, e.store.restored)
+	}
+}
+
+// A customer of the project is turned away by the middleware before the
+// handler runs, on the list as on a change.
+func TestFindings_Customer(t *testing.T) {
+	e := newFindingsEnv(t, true)
+	p := e.addProject(t, "CUST", model.ProjectRoleCustomer, nil)
+	item := e.addItem(t, p.ID, "customer's")
+	f := e.store.findings[0]
+
+	if w := e.send(http.MethodGet, "CUST", item.ItemNumber, "/"+PathFindings+"/"); w.Code != http.StatusNotFound {
+		t.Fatalf("list: status = %d, want 404, body %s", w.Code, w.Body)
+	}
+	for _, action := range []string{"dismiss", "restore"} {
+		w := e.send(http.MethodPost, "CUST", item.ItemNumber, e.findingPath(f.ID.String(), action))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("%s: status = %d, want 404, body %s", action, w.Code, w.Body)
+		}
+	}
+	if len(e.store.listIncludeDismissed) != 0 || len(e.store.dismissed)+len(e.store.restored) != 0 {
+		t.Fatal("the store was reached by a customer")
 	}
 }
 

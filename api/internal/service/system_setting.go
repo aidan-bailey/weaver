@@ -320,9 +320,15 @@ func (s *SystemSettingService) clearPause(ctx context.Context) {
 }
 
 // turnItemChecksOffWithSemanticSearch stores item checks as off after
-// semantic search went off, when it was on. Its error is the admin's to see.
+// semantic search went off, when it was on. Its error is the admin's to see,
+// including a failed read of the switch: reading it as off would leave item
+// checks on with semantic search off.
 func (s *SystemSettingService) turnItemChecksOffWithSemanticSearch(ctx context.Context) error {
-	if !itemChecksEnabled(ctx, s.settings) {
+	on, err := itemChecksStored(ctx, s.settings)
+	if err != nil {
+		return fmt.Errorf("turning item checks off with semantic search: %w", err)
+	}
+	if !on {
 		return nil
 	}
 	off := json.RawMessage(`false`)
@@ -495,7 +501,11 @@ func (s *SystemSettingService) DeleteModelProvider(ctx context.Context, info *mo
 	if err := requireAdmin(info); err != nil {
 		return err
 	}
-	if itemChecksEnabled(ctx, s.settings) {
+	on, err := itemChecksStored(ctx, s.settings)
+	if err != nil {
+		return fmt.Errorf("checking that item checks is off before deleting the model provider: %w", err)
+	}
+	if on {
 		return model.NewKeyedError(model.ErrValidation, "model_provider_in_use",
 			"Turn item checks off before removing the model provider key.", nil)
 	}

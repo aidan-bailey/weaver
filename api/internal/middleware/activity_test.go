@@ -135,6 +135,7 @@ func TestLogging_NeverStoresSecrets(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer SECRETBEARER")
 	req.Header.Set("Cookie", "sid=SECRETCOOKIE")
 	req.Header.Set("X-Api-Key", "SECRETBEARER")
+	req.Header.Set("X-Custom-Header", "SECRETHEADER") // no header but User-Agent is kept
 	r.ServeHTTP(httptest.NewRecorder(), req)
 
 	e := rec.only(t)
@@ -142,13 +143,35 @@ func TestLogging_NeverStoresSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{"SECRETCODE", "SECRETQUERY", "SECRETBEARER", "SECRETCOOKIE", "SECRETBODY"} {
+	for _, secret := range []string{"SECRETCODE", "SECRETQUERY", "SECRETBEARER", "SECRETCOOKIE", "SECRETBODY", "SECRETHEADER"} {
 		if bytes.Contains(raw, []byte(secret)) {
 			t.Errorf("entry contains %s: %s", secret, raw)
 		}
 	}
 	if e.Path != "/api/v1/invites/…/accept" {
 		t.Errorf("Path = %q, want /api/v1/invites/…/accept", e.Path)
+	}
+
+	// A request no route matches has no pattern to say which path segments
+	// are identifiers, so none of its path is kept.
+	rec2 := &fakeRecorder{}
+	r2 := newActivityRouter(rec2)
+	r2.Get("/known", ok200)
+	miss := httptest.NewRequest(http.MethodPost, "/api/v1/invites/SECRETUNMATCHED/accept/x?token=SECRETQUERY",
+		strings.NewReader(`{"password":"SECRETBODY"}`))
+	miss.Header.Set("Authorization", "Bearer SECRETBEARER")
+	miss.Header.Set("X-Custom-Header", "SECRETHEADER")
+	r2.ServeHTTP(httptest.NewRecorder(), miss)
+
+	e2 := rec2.only(t)
+	raw2, err := json.Marshal(e2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"SECRETUNMATCHED", "SECRETQUERY", "SECRETBEARER", "SECRETBODY", "SECRETHEADER", "invites"} {
+		if bytes.Contains(raw2, []byte(secret)) {
+			t.Errorf("unmatched entry contains %s: %s", secret, raw2)
+		}
 	}
 }
 
@@ -243,6 +266,7 @@ func TestLogging_SlugParamNamesNamespace(t *testing.T) {
 	}
 }
 
+// No part of an unmatched path, nor its length or trailing slash, is kept.
 func TestLogging_UnmatchedRoute(t *testing.T) {
 	rec := &fakeRecorder{}
 	r := newActivityRouter(rec)
@@ -251,7 +275,7 @@ func TestLogging_UnmatchedRoute(t *testing.T) {
 	serve(r, http.MethodGet, "/nope")
 
 	e := rec.only(t)
-	if e.Name != "unmatched" || e.Status != 404 || e.NamespaceSlug != "" || e.Path != "/nope" {
+	if e.Name != "unmatched" || e.Status != 404 || e.NamespaceSlug != "" || e.Path != "/…" {
 		t.Errorf("entry = name %q status %d slug %q path %q", e.Name, e.Status, e.NamespaceSlug, e.Path)
 	}
 	if e.Outcome != model.ServerLogOutcomeError {
@@ -551,11 +575,11 @@ func TestLoggedPath(t *testing.T) {
 		}
 	})
 
-	t.Run("no route context or pattern keeps the raw path", func(t *testing.T) {
-		if got := loggedPath(nil, "/raw/path"); got != "/raw/path" {
+	t.Run("no route context or pattern keeps none of the raw path", func(t *testing.T) {
+		if got := loggedPath(nil, "/raw/path/"); got != "/…" {
 			t.Errorf("nil context: %q", got)
 		}
-		if got := loggedPath(chi.NewRouteContext(), "/raw/path"); got != "/raw/path" {
+		if got := loggedPath(chi.NewRouteContext(), "/raw/path/"); got != "/…" {
 			t.Errorf("no pattern: %q", got)
 		}
 	})

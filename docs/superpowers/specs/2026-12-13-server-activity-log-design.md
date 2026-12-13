@@ -113,7 +113,7 @@ stable: it is what crosses NATS and what a later sink receives.
 | `error_key` | The stable error key when there is one |
 | `duration_ms` | |
 | `request_id` | The request's ID. Also set on actions that ran inside a request |
-| `method`, `path`, `status`, `remote_addr`, `user_agent` | `api` only. `path` is the raw path with secret parameters redacted and no query string |
+| `method`, `path`, `status`, `remote_addr`, `user_agent` | `api` only. `path` is the route pattern with secret parameters redacted and no query string; a request no route matches stores `/…` (ruling R15: a mistyped URL can hold a token) |
 | `attempt` | `task` from NATS only: the delivery number |
 | `actor_type` | `user`, `api_key`, `system_key`, `agent_session`, `assistant`, `system` (worker and scheduler) or `anonymous` |
 | `user_id`, `user_email`, `key_type`, `key_id`, `key_name` | The caller |

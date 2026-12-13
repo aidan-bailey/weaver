@@ -1480,7 +1480,8 @@ Design: [server activity log](superpowers/specs/2026-12-13-server-activity-log-d
   finished, call refused). With no recorder set a service records nothing.
 - **What is left out.** Request and response bodies, every header but `User-Agent`, query strings,
   credentials, the value of a path parameter not named in `safePathParams`
-  (`api/internal/middleware/activity.go`; a value such as an invite code shows as `…`), prompts and
+  (`api/internal/middleware/activity.go`; a value such as an invite code shows as `…`), the whole path
+  of a request no route matches (a mistyped URL can hold a token, so it is stored as `/…`), prompts and
   tool input, and an error's message and its `reason_params`. `/healthz`, `/readyz`, `/metrics` and the
   log's own read routes (`skipActivity`) are not recorded, so an open Logs page does not fill the log
   with itself; the server's own health probes (Ollama, Graphiti) are not API calls or actions and are

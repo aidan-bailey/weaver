@@ -67,14 +67,16 @@ var safePathParams = map[string]bool{
 // "…". It is built from the pattern, never by replacing values in the raw
 // path, because a value can occur elsewhere in the path. When the pattern
 // and chi's parameters do not line up, every parameter is redacted. With no
-// matched route there are no parameters to judge and rawPath is kept.
+// matched route there is no pattern to say which segments are identifiers, and
+// a mistyped URL can hold a token, so the path is "/" and the redacted
+// segment: nothing of rawPath, not even its length, is kept.
 func loggedPath(rctx *chi.Context, rawPath string) string {
 	pattern := ""
 	if rctx != nil {
 		pattern = rctx.RoutePattern()
 	}
 	if pattern == "" {
-		return rawPath
+		return "/" + redactedSegment
 	}
 	path, ok := expandPattern(pattern, rctx, false)
 	if !ok {

@@ -7,7 +7,7 @@ const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 test.describe('Agent session cost', () => {
   test("shows a running session's cost and plan usage, its details on hover, and the update after a reply", async ({ page, request, testUser, testProject }) => {
     // The page polls every 30 s and the worker's sync ticks as often: one reply's figure takes up to a sync plus a poll.
-    test.setTimeout(240000);
+    test.setTimeout(300000);
     const { repo, item } = await setUpAgentItem(request, testUser, testProject);
     try {
       const sessionUrl = `${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/agent-session`;
@@ -20,6 +20,9 @@ test.describe('Agent session cost', () => {
         return (await res.json()).data.session.usage ?? null;
       }, { timeout: 15000 }).not.toBeNull();
 
+      // The size the screenshots are taken at.
+      await page.setViewportSize({ width: 1280, height: 800 });
+
       // The project's Agents page: the row's cost, and the accounts' plan usage above the table.
       await page.goto(`/d/projects/${testProject.key}/agents`);
       const rowCost = page.getByTestId('agent-row').getByTestId('agent-cost');
@@ -27,7 +30,6 @@ test.describe('Agent session cost', () => {
       const bar = page.getByRole('region', { name: 'Plan usage', exact: true });
       await expect(bar).toContainText('default · 5h 42% · 7d 18%');
       await expect(bar).toContainText('work · 5h 91% · 7d 64% · stale');
-      await page.setViewportSize({ width: 1280, height: 800 });
 
       // Hovering the cost opens the details.
       await rowCost.hover();

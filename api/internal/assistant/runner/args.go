@@ -8,6 +8,7 @@ package runner
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -149,6 +150,11 @@ type mcpServer struct {
 // Weaver server gets no home namespace: the prompt and the context blocks give
 // the assistant namespace-qualified references.
 func MCPConfigJSON(s MCPConfigSpec) ([]byte, error) {
+	// mcp/toolset.go reads an empty WEAVER_TOOLSET as its full set, with the
+	// credential and local-file tools: never hand it a name the API's table lacks.
+	if !slices.Contains(assistant.ToolSetNames(), s.ToolSet) {
+		return nil, fmt.Errorf("mcp config for tool set %q: %w", s.ToolSet, assistant.ErrUnknownToolSet)
+	}
 	cfg := map[string]map[string]mcpServer{"mcpServers": {
 		weaverServer: {Command: s.WeaverMCPPath, Env: map[string]string{
 			"WEAVER_URL":        s.WeaverURL,

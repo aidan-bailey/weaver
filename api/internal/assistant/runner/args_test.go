@@ -2,6 +2,7 @@ package runner
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -301,5 +302,20 @@ func TestMCPConfigJSON_ToolSet(t *testing.T) {
 		if got := cfg.MCPServers["weaver"].Env["WEAVER_TOOLSET"]; got != name {
 			t.Errorf("WEAVER_TOOLSET %q, want %q", got, name)
 		}
+	}
+}
+
+// An empty WEAVER_TOOLSET is mcp/toolset.go's full set, credential and
+// local-file tools included, so a spec with no tool set is refused.
+func TestMCPConfigJSON_RefusesEmptyToolSet(t *testing.T) {
+	if b, err := MCPConfigJSON(MCPConfigSpec{WeaverMCPPath: "weaver-mcp", ConversationID: uuid.New()}); !errors.Is(err, assistant.ErrUnknownToolSet) {
+		t.Fatalf("err %v, config %s, want ErrUnknownToolSet", err, b)
+	}
+}
+
+// "full" is a set of mcp/toolset.json that the API's table does not hold.
+func TestMCPConfigJSON_RefusesUnknownToolSet(t *testing.T) {
+	if b, err := MCPConfigJSON(MCPConfigSpec{WeaverMCPPath: "weaver-mcp", ConversationID: uuid.New(), ToolSet: "full"}); !errors.Is(err, assistant.ErrUnknownToolSet) {
+		t.Fatalf("err %v, config %s, want ErrUnknownToolSet", err, b)
 	}
 }

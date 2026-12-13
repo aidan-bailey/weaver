@@ -352,10 +352,13 @@ func main() {
 	publisher, natsConn, natsCleanup := initEventPublisher(cfg.NatsURL)
 	defer natsCleanup()
 
-	// The activity log: entries go to the log stream when NATS is connected
-	// (the worker's consumer writes them to Postgres), otherwise straight to
-	// Postgres. Shutdown flushes it before the NATS connection and the
-	// database close (both deferred, so they run after the shutdown block).
+	// The activity log: the sink is chosen by whether NATS is configured, not
+	// by whether it is reachable now. With a connection, entries go to the log
+	// stream (the worker's consumer writes them to Postgres) and the pipeline
+	// retries then drops them until NATS is back; without one (NATS_URL empty
+	// or the connect failed) they go straight to Postgres. Shutdown flushes it
+	// before the NATS connection and the database close (both deferred, so
+	// they run after the shutdown block).
 	serverLogCfg := config.LoadServerLog(os.Getenv)
 	serverLogRepo := repository.NewServerLogRepository(db)
 	serverLogResolver := serverlog.NewResolver(repository.NewServerLogLookupRepository(db), time.Now, log.Logger)
@@ -378,7 +381,7 @@ func main() {
 	if natsConn != nil {
 		js, err := natsConn.JetStream(nats.PublishAsyncTimeout(10 * time.Second))
 		if err != nil {
-			log.Warn().Err(err).Msg("failed to open JetStream, writing the activity log directly to Postgres")
+			log.Warn().Err(err).Msg("failed to open JetStream, the activity log writes directly to Postgres for this process's life")
 		} else {
 			limits := serverlog.StreamLimits{MaxBytes: serverLogCfg.QueueMaxBytes(), MaxAge: 24 * time.Hour}
 			serverLogOpts.Sink = serverlog.NewNATSSink(js, limits, log.Logger)
@@ -1362,8 +1365,13 @@ func main() {
 	log.Info().Msg("server stopped")
 }
 
-// initEventPublisher returns the event publisher and the NATS connection it
-// uses; the connection is nil when the publisher is the NoopPublisher.
+// initEventPublisher returns the event publisher and the NATS connection. The
+// connection is nil only when NATS_URL is empty or nats.Connect failed. When
+// the connection exists but the event publisher could not be made (the NATS
+// server is not reachable yet), events go to the NoopPublisher but the
+// connection stays open, and the activity log uses it: it chooses its sink by
+// whether NATS is configured, not by whether NATS is up. The cleanup func
+// closes the connection in every case.
 func initEventPublisher(natsURL string) (service.EventPublisher, *nats.Conn, func()) {
 	noop := func() {}
 	if natsURL == "" {
@@ -1385,15 +1393,15 @@ func initEventPublisher(natsURL string) (service.EventPublisher, *nats.Conn, fun
 		}),
 	)
 	if err != nil {
-		log.Warn().Err(err).Msg("failed to connect to NATS, notifications disabled")
+		log.Warn().Err(err).Msg("failed to connect to NATS, notifications disabled; the activity log writes directly to Postgres for this process's life")
 		return workers.NoopPublisher{}, nil, noop
 	}
 
 	pub, err := workers.NewEventPublisher(nc, log.Logger)
 	if err != nil {
 		log.Warn().Err(err).Msg("failed to create event publisher, notifications disabled")
-		nc.Close()
-		return workers.NoopPublisher{}, nil, noop
+		log.Warn().Msg("the activity log will use NATS and retry until it is reachable")
+		return workers.NoopPublisher{}, nc, nc.Close
 	}
 
 	log.Info().Str("url", natsURL).Msg("connected to NATS for event publishing")

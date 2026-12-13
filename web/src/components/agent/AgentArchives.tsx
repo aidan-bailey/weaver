@@ -9,6 +9,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { useArchivedChat } from '@/hooks/useAgentSession'
 import { groupArchiveChats } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
+import { AgentCost } from './AgentCost'
 import { TurnList } from './TurnList'
 import { BORDER, ERROR_TEXT, MUTED } from './styles'
 
@@ -89,10 +90,19 @@ export function AgentArchives({ projectKey, itemNumber, namespace, archives }: A
         </Select>
       )}
       {archives.length === 1 && <p className={`text-sm ${MUTED}`}>{sessionLabel(archive)}</p>}
-      {archive.zip && (
-        <div>
-          <Button variant="secondary" size="sm" onClick={download}>{t('agent.archives.downloadZip')}</Button>
-          {downloadFailed && <span className={`ml-2 text-sm ${ERROR_TEXT}`}>{t('agent.archives.downloadFailed')}</span>}
+      {(archive.zip || archive.session.usage) && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          {archive.zip && (
+            <>
+              <Button variant="secondary" size="sm" onClick={download}>{t('agent.archives.downloadZip')}</Button>
+              {downloadFailed && <span className={`text-sm ${ERROR_TEXT}`}>{t('agent.archives.downloadFailed')}</span>}
+            </>
+          )}
+          {archive.session.usage && (
+            <span data-testid="agent-final-cost" className={`text-sm ${MUTED}`}>
+              <AgentCost usage={archive.session.usage} label={(cost) => t('agent.archives.finalCost', { cost })} />
+            </span>
+          )}
         </div>
       )}
       {groups.length === 0 ? (

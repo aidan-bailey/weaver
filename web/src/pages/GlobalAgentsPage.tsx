@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next'
 import { useLoomSettings } from '@/hooks/useAgentSession'
 import { useGlobalAgentSessions } from '@/hooks/useGlobal'
 import { useGlobalScope } from '@/hooks/useGlobalScope'
+import { AgentAccountBar } from '@/components/agent/AgentAccountBar'
+import { AgentCost } from '@/components/agent/AgentCost'
 import { AgentWorkspaceLink } from '@/components/agent/AgentWorkspaceLink'
 import { AgentStatusBadge } from '@/components/agent/AgentStatusBadge'
 import { GlobalPageBody, GlobalPageHeader } from '@/components/GlobalPage'
@@ -37,6 +39,8 @@ export function GlobalAgentsPage() {
         <AgentWorkspaceLink />
       </GlobalPageHeader>
 
+      <AgentAccountBar scope={scope} />
+
       {!enabled ? (
         <div className="border border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-6 text-center">
           <p className="text-sm text-gray-500 dark:text-gray-400">{t('agents.loomOff')}</p>
@@ -53,13 +57,14 @@ export function GlobalAgentsPage() {
           onLoadMore={() => void query.fetchNextPage()}
         >
           <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
-            <table className="w-full min-w-[720px]">
+            <table className="w-full min-w-[880px]">
               <thead className="bg-gray-50 dark:bg-gray-800">
                 <tr>
                   <th className={TH_CLASS}>{t('agents.column.item')}</th>
                   <th className={`${TH_CLASS} w-56`}>{t('agents.column.repository')}</th>
                   <th className={`${TH_CLASS} w-44`}>{t('agents.column.status')}</th>
                   <th className={`${TH_CLASS} w-32`}>{t('agents.column.started')}</th>
+                  <th className={`${TH_CLASS} w-40`}>{t('agents.column.cost')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
@@ -83,6 +88,9 @@ export function GlobalAgentsPage() {
                       <Tooltip content={new Date(s.created_at).toLocaleString(i18n.language)}>
                         <span className="cursor-default">{formatRelativeTime(s.created_at)}</span>
                       </Tooltip>
+                    </td>
+                    <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300`}>
+                      <AgentCost usage={s.usage} />
                     </td>
                   </tr>
                 ))}

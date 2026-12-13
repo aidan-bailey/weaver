@@ -1,9 +1,12 @@
 import { Link, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import type { ActiveAgentSession } from '@/api/agentSessions'
+import { AgentAccountBar } from '@/components/agent/AgentAccountBar'
+import { AgentCost } from '@/components/agent/AgentCost'
 import { AgentWorkspaceLink } from '@/components/agent/AgentWorkspaceLink'
 import { AgentStatusBadge } from '@/components/agent/AgentStatusBadge'
 import { Spinner } from '@/components/ui/Spinner'
+import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useActiveAgentSessions, useLoomSettings } from '@/hooks/useAgentSession'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { getLocalizedError } from '@/utils/apiError'
@@ -17,6 +20,7 @@ export function ProjectAgentsPage() {
   const { t } = useTranslation()
   const { projectKey = '' } = useParams<{ projectKey: string }>()
   const { enabled } = useLoomSettings()
+  const { activeNamespace } = useNamespaceContext()
   const { data: sessions, isLoading, error } = useActiveAgentSessions(projectKey)
 
   return (
@@ -30,6 +34,7 @@ export function ProjectAgentsPage() {
           <AgentWorkspaceLink />
         </div>
       </div>
+      <AgentAccountBar scope={{ project: [`${activeNamespace?.slug ?? 'default'}/${projectKey}`] }} />
       {!enabled ? (
         <p className="text-sm text-gray-500 dark:text-gray-400">{t('agents.loomOff')}</p>
       ) : isLoading ? (
@@ -42,13 +47,14 @@ export function ProjectAgentsPage() {
         <p className="text-sm text-gray-500 dark:text-gray-400">{t('agents.empty')}</p>
       ) : (
         <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
-          <table className="w-full min-w-[640px]">
+          <table className="w-full min-w-[800px]">
             <thead className="bg-gray-50 dark:bg-gray-800">
               <tr>
                 <th className={TH_CLASS}>{t('agents.column.item')}</th>
                 <th className={`${TH_CLASS} w-56`}>{t('agents.column.repository')}</th>
                 <th className={`${TH_CLASS} w-44`}>{t('agents.column.status')}</th>
                 <th className={`${TH_CLASS} w-32`}>{t('agents.column.started')}</th>
+                <th className={`${TH_CLASS} w-40`}>{t('agents.column.cost')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
@@ -92,6 +98,9 @@ function AgentRow({ projectKey, session }: { projectKey: string; session: Active
             {new Date(session.created_at).toLocaleString(i18n.language)}
           </span>
         </span>
+      </td>
+      <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300`}>
+        <AgentCost usage={session.usage} />
       </td>
     </tr>
   )

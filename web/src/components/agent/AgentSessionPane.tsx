@@ -12,6 +12,7 @@ import { useWorkItem } from '@/hooks/useWorkItems'
 import { paneNamespace } from '@/utils/agentDock'
 import { agentLaunchValueLabel, agentStartableBy, isCloseFailed, isClosing, isLive, loomSessionUrl } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
+import { AgentCost } from './AgentCost'
 import { AgentArchives } from './AgentArchives'
 import { AgentClosing } from './AgentClosing'
 import { AgentConversation } from './AgentConversation'
@@ -124,6 +125,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
         {loom?.branch && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.branch', { branch: loom.branch })}</span>}
         {session.model && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.sessionModel', { model: agentLaunchValueLabel(session.model, t) })}</span>}
         {session.effort && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.sessionEffort', { effort: agentLaunchValueLabel(session.effort, t) })}</span>}
+        {session.usage && <span className={`text-xs ${MUTED}`}><AgentCost usage={session.usage} /></span>}
         {live && !closingNow && !isCloseFailed(session) && canManage && (
           <Button variant="secondary" size="sm" onClick={() => setClosing(true)}>{t('agent.close.button')}</Button>
         )}

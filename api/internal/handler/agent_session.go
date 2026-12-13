@@ -64,6 +64,9 @@ type agentSessionResponse struct {
 	CloseWrapUpSentAt  *time.Time `json:"close_wrap_up_sent_at"`
 	CloseSkipWrapUp    bool       `json:"close_skip_wrap_up"`
 	ArchivedAt         *time.Time `json:"archived_at"`
+	// Usage is what the session has used as loom last reported it; null when
+	// loom reported none. The key is always present.
+	Usage *model.LoomSessionUsage `json:"usage"`
 }
 
 func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
@@ -81,6 +84,7 @@ func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
 		SyncError: s.SyncError, EndedAt: utc(s.EndedAt), CreatedAt: s.CreatedAt.UTC(), UpdatedAt: s.UpdatedAt.UTC(),
 		CloseRequestedAt: utc(s.CloseRequestedAt), CloseStep: s.CloseStep, CloseError: s.CloseError,
 		CloseSkipJobs: s.CloseSkipJobs, CloseWrapUpSentAt: utc(s.CloseWrapUpSentAt), CloseSkipWrapUp: s.CloseSkipWrapUp, ArchivedAt: utc(s.ArchivedAt),
+		Usage: s.Usage,
 	}
 }
 

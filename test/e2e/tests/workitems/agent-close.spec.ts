@@ -40,6 +40,14 @@ test.describe('Closing an agent session', () => {
       await expect(archives.getByRole('heading', { name: 'Archived chats', exact: true })).toBeVisible({ timeout: 120000 });
       await expect(page.getByRole('button', { name: 'Close session', exact: true })).toHaveCount(0);
 
+      // The final cost: the stub's usage grows with each reply, and the wrap-up was one.
+      const closed = (await stubSessions(request)).find((s) => s.created.title.startsWith(`[${displayId}]`));
+      expect(closed).toBeTruthy();
+      const replies = closed!.replies.length;
+      await expect(archives.getByTestId('agent-final-cost')).toHaveText(
+        `Final cost: $${(1.25 + 0.5 * replies).toFixed(2)} · ~${3 + replies}% 5h`,
+      );
+
       // The main conversation, both its pages: the earlier turn and the later one.
       await archives.getByRole('button', { name: /^Current/ }).click();
       await expect(archives.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });

@@ -1163,6 +1163,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	var (
 		clearedOldParent        *model.WorkItem
 		clearedOldParentProject *model.Project
+		clearedOldParentID      *uuid.UUID // set whenever a persisted parent is cleared, even if its lookup fails
 		attachedNewParent       *model.WorkItem
 		attachedNewParentProj   *model.Project
 		attachedOldParent       *model.WorkItem
@@ -1170,6 +1171,8 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	)
 	if input.ClearParent {
 		if item.ParentID != nil {
+			oldID := *item.ParentID
+			clearedOldParentID = &oldID
 			if op, err := s.items.GetByID(ctx, *item.ParentID); err == nil {
 				if opp, projErr := s.projects.GetByID(ctx, op.ProjectID); projErr == nil {
 					clearedOldParent = op
@@ -1324,9 +1327,12 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 
 	// A parent set, cleared or changed rechecks the item and every parent it
 	// left or joined.
-	if clearedOldParent != nil || attachedNewParent != nil {
+	if clearedOldParentID != nil || attachedNewParent != nil {
 		markIDs := []uuid.UUID{item.ID}
-		for _, p := range []*model.WorkItem{clearedOldParent, attachedNewParent, attachedOldParent} {
+		if clearedOldParentID != nil {
+			markIDs = append(markIDs, *clearedOldParentID)
+		}
+		for _, p := range []*model.WorkItem{attachedNewParent, attachedOldParent} {
 			if p != nil {
 				markIDs = append(markIDs, p.ID)
 			}

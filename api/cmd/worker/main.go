@@ -236,12 +236,7 @@ func main() {
 			if err != nil {
 				return nil, "", err
 			}
-			// A redirect is never followed: the client sends the API key in a
-			// header, and a cross-host redirect would carry it along.
-			httpClient := &http.Client{
-				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-			}
-			return modelprovider.New(mpCfg, option.WithMaxRetries(1), option.WithHTTPClient(httpClient)), mpCfg.Model, nil
+			return modelprovider.New(mpCfg, option.WithMaxRetries(1), option.WithHTTPClient(modelprovider.NoRedirectHTTPClient())), mpCfg.Model, nil
 		},
 		Delay: cfg.ItemCheckDelay,
 	})

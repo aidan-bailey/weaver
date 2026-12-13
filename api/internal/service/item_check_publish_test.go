@@ -256,6 +256,25 @@ func TestParentChange_PublishesItemCheckMark(t *testing.T) {
 		requireOneMark(t, pub, child.ID, parent.ID)
 	})
 
+	t.Run("Update clearing a parent still names it when its lookup fails", func(t *testing.T) {
+		s, owner, proj, pub := newSetup(t)
+		parent := create(t, s, owner, proj, nil)
+		child := create(t, s, owner, proj, parent)
+		// The parent can no longer be read (here: soft-deleted since), so the
+		// old-parent lookup fails; the clear persists all the same.
+		gone := time.Now()
+		s.itemRepo.items[parent.ID].DeletedAt = &gone
+		resetPublisher(pub)
+		got, err := s.svc.Update(ctx, owner, proj.Key, child.ItemNumber, UpdateWorkItemInput{ClearParent: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.ParentID != nil || s.itemRepo.items[child.ID].ParentID != nil {
+			t.Fatalf("the parent was not cleared: %v", got.ParentID)
+		}
+		requireOneMark(t, pub, child.ID, parent.ID)
+	})
+
 	t.Run("Update changing a parent names the old and the new", func(t *testing.T) {
 		s, owner, proj, pub := newSetup(t)
 		p1, p2 := create(t, s, owner, proj, nil), create(t, s, owner, proj, nil)

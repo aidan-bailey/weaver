@@ -485,6 +485,7 @@ func main() {
 		Namespaces:    namespaceRepo,
 		WorkItems:     workItemRepo,
 		Users:         userRepo,
+		Judge:         service.NewAttentionJudge(systemSettingRepo, encryptor),
 		BaseURL:       cfg.BaseURL,
 	}
 	if assistantCfg != nil {

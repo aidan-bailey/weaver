@@ -16,7 +16,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aidan-bailey/weaver/internal/assistant"
+	"github.com/aidan-bailey/weaver/internal/attention"
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/modelprovider"
 )
 
 // --- fakes ---
@@ -30,6 +32,17 @@ type asvRepo struct {
 	progress []int64
 	resets   []uuid.UUID
 	closes   []string // "<id> true|false", one per SetClosed
+	// attnClears and attnSets record ClearAttention and SetAttention calls.
+	attnClears []uuid.UUID
+	attnSets   []asvAttnSet
+}
+
+// asvAttnSet is one SetAttention call and whether it landed.
+type asvAttnSet struct {
+	conv   uuid.UUID
+	turn   int64
+	a      model.AssistantAttention
+	landed bool
 }
 
 func newAsvRepo() *asvRepo {
@@ -294,6 +307,48 @@ func (r *asvRepo) ListMessages(_ context.Context, id uuid.UUID, _ *uuid.UUID, li
 		out = out[len(out)-limit:]
 	}
 	return out, nil
+}
+
+// ClearAttention bumps the conversation's attention turn and drops its
+// verdict, as the repository does.
+func (r *asvRepo) ClearAttention(_ context.Context, id uuid.UUID) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.attnClears = append(r.attnClears, id)
+	c, ok := r.convs[id]
+	if !ok {
+		return 0, model.ErrNotFound
+	}
+	c.AttentionTurn++
+	c.Attention = nil
+	return c.AttentionTurn, nil
+}
+
+// SetAttention stores a only while the conversation is open and still at
+// turn, as the repository's conditional UPDATE does.
+func (r *asvRepo) SetAttention(_ context.Context, id uuid.UUID, turn int64, a model.AssistantAttention) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.convs[id]
+	landed := ok && c.AttentionTurn == turn && c.ClosedAt == nil
+	if landed {
+		cp := a
+		c.Attention = &cp
+	}
+	r.attnSets = append(r.attnSets, asvAttnSet{id, turn, a, landed})
+	return landed, nil
+}
+
+func (r *asvRepo) attnSetsCopy() []asvAttnSet {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]asvAttnSet(nil), r.attnSets...)
+}
+
+func (r *asvRepo) attnClearsCopy() []uuid.UUID {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]uuid.UUID(nil), r.attnClears...)
 }
 
 func (r *asvRepo) messages() []model.AssistantMessage {
@@ -3051,4 +3106,398 @@ func TestAssistant_StatusReportsContext7(t *testing.T) {
 	if st, err = e.svc.Status(context.Background(), e.admin); err != nil || st.Reachable || !st.Context7Setting {
 		t.Fatalf("unreachable: %+v %v", st, err)
 	}
+}
+
+// --- judging turns (feature_assistant_waiting) ---
+
+// asvJudge is a fake AssistantJudge: it records each turn, signals started,
+// and, while release is set, waits for it to close before answering.
+type asvJudge struct {
+	mu      sync.Mutex
+	turns   []attention.Turn
+	answer  attention.Answer
+	err     error
+	release chan struct{}
+	started chan struct{}
+}
+
+func (j *asvJudge) Judge(ctx context.Context, t attention.Turn) (attention.Answer, error) {
+	j.mu.Lock()
+	j.turns = append(j.turns, t)
+	release, ans, err := j.release, j.answer, j.err
+	j.mu.Unlock()
+	select {
+	case j.started <- struct{}{}:
+	default:
+	}
+	if release != nil {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return attention.Answer{}, ctx.Err()
+		}
+	}
+	return ans, err
+}
+
+func (j *asvJudge) turnsCopy() []attention.Turn {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return append([]attention.Turn(nil), j.turns...)
+}
+
+// withJudge gives the service a judge answering needs_you and turns
+// feature_assistant_waiting on. Call it before the first Send.
+func (e *asvEnv) withJudge() *asvJudge {
+	j := &asvJudge{answer: attention.Answer{Verdict: attention.NeedsYou, Gist: "pick A or B"},
+		started: make(chan struct{}, 8)}
+	e.svc.judge = j
+	e.setWaiting(true)
+	return j
+}
+
+func (e *asvEnv) setWaiting(on bool) {
+	e.settings.values[model.SettingFeatureAssistantWaiting] = json.RawMessage(fmt.Sprint(on))
+}
+
+// streamOf is the runner stream conv's events come from.
+func (e *asvEnv) streamOf(conv uuid.UUID) chan assistant.Event {
+	e.runner.mu.Lock()
+	defer e.runner.mu.Unlock()
+	if ch := e.runner.streams[conv]; ch != nil {
+		return ch
+	}
+	return e.runner.stream
+}
+
+// playTurn sends text to conv, feeds evs to its stream and waits until the
+// turn is no longer in flight.
+func (e *asvEnv) playTurn(t *testing.T, conv uuid.UUID, text string, evs ...assistant.Event) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := e.svc.Send(ctx, e.admin, conv, text, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range evs {
+		e.streamOf(conv) <- ev
+	}
+	e.waitIdle(t, conv)
+}
+
+// waitIdle waits until conv's turn_done was handled. It reads the state
+// itself, since a chat whose item was deleted no longer resolves.
+func (e *asvEnv) waitIdle(t *testing.T, conv uuid.UUID) {
+	t.Helper()
+	eventually(t, "turn done", func() bool {
+		e.svc.mu.Lock()
+		defer e.svc.mu.Unlock()
+		st := e.svc.states[conv]
+		return st != nil && !st.turnInFlight
+	})
+}
+
+func (e *asvEnv) waitAttnSets(t *testing.T, n int) []asvAttnSet {
+	t.Helper()
+	eventually(t, fmt.Sprintf("%d SetAttention calls", n), func() bool { return len(e.repo.attnSetsCopy()) >= n })
+	return e.repo.attnSetsCopy()
+}
+
+// itemTab is conv's tab in the caller's list.
+func (e *asvEnv) itemTab(t *testing.T, conv uuid.UUID) AssistantTabView {
+	t.Helper()
+	tabs, err := e.svc.ListConversations(context.Background(), e.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tab := range tabs {
+		if tab.ID == conv {
+			return tab
+		}
+	}
+	t.Fatalf("no tab %s in %+v", conv, tabs)
+	return AssistantTabView{}
+}
+
+func replyTurn(reply string) []assistant.Event {
+	return []assistant.Event{{Seq: 1, Type: assistant.EventTextDone, Text: "first"},
+		{Seq: 2, Type: assistant.EventTextDone, Text: reply}, {Seq: 3, Type: assistant.EventTurnDone}}
+}
+
+func TestAssistantService_TurnEnd_JudgesAnItemChat(t *testing.T) {
+	e := newAsvEnv(t)
+	j := e.withJudge()
+	e.skills.add("project", "plan", "PLAN BODY")
+	conv := e.itemConv(t, e.admin.UserID, 7)
+	text := "/plan the export"
+	e.playTurn(t, conv, text, replyTurn("Which one?")...)
+
+	sets := e.waitAttnSets(t, 1)
+	want := attention.Turn{ItemDisplayID: "ADEVT-7", ItemTitle: "Item 7", From: attention.FromPerson,
+		Prompt: text, Reply: "Which one?"}
+	if got := j.turnsCopy(); len(got) != 1 || got[0] != want {
+		t.Fatalf("judged %+v, want %+v", got, want)
+	}
+	if !strings.Contains(e.runner.turnsCopy()[0].Text, "PLAN BODY") {
+		t.Fatal("the runner did not get the expanded request")
+	}
+	if clears := e.repo.attnClearsCopy(); len(clears) != 1 || clears[0] != conv {
+		t.Fatalf("ClearAttention calls %v", clears)
+	}
+	got := sets[0]
+	if got.conv != conv || got.turn != 1 || !got.landed ||
+		got.a != (model.AssistantAttention{Verdict: attention.NeedsYou, Gist: "pick A or B", At: e.now}) {
+		t.Fatalf("SetAttention %+v", got)
+	}
+	if a := e.repo.conv(conv).Attention; a == nil || a.Verdict != attention.NeedsYou {
+		t.Fatalf("stored %+v", a)
+	}
+}
+
+func TestAssistantService_TurnEnd_NotJudged(t *testing.T) {
+	cases := []struct {
+		name string
+		// setup returns the conversation to send to; noClear says no
+		// ClearAttention may be made for it.
+		setup   func(t *testing.T, e *asvEnv) (conv uuid.UUID, noClear bool)
+		evs     []assistant.Event
+		afterUp func(e *asvEnv, conv uuid.UUID) // after the send, before the events
+	}{
+		{name: "general", setup: func(t *testing.T, e *asvEnv) (uuid.UUID, bool) {
+			e.withJudge()
+			return e.admin.UserID, true
+		}, evs: replyTurn("Which one?")},
+		{name: "temp chat", setup: func(t *testing.T, e *asvEnv) (uuid.UUID, bool) {
+			e.withJudge()
+			v, err := e.svc.CreateTempConversation(context.Background(), e.admin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return v.ID, true
+		}, evs: replyTurn("Which one?")},
+		{name: "error event", setup: func(t *testing.T, e *asvEnv) (uuid.UUID, bool) {
+			e.withJudge()
+			return e.itemConv(t, e.admin.UserID, 1), false
+		}, evs: []assistant.Event{{Seq: 1, Type: assistant.EventTextDone, Text: "Which one?"},
+			{Seq: 2, Type: assistant.EventError, Code: assistant.ErrCodeTurnFailed}, {Seq: 3, Type: assistant.EventTurnDone}}},
+		{name: "no reply", setup: func(t *testing.T, e *asvEnv) (uuid.UUID, bool) {
+			e.withJudge()
+			return e.itemConv(t, e.admin.UserID, 1), false
+		}, evs: []assistant.Event{{Seq: 1, Type: assistant.EventTurnDone}}},
+		{name: "switch off", setup: func(t *testing.T, e *asvEnv) (uuid.UUID, bool) {
+			e.withJudge()
+			e.setWaiting(false)
+			return e.itemConv(t, e.admin.UserID, 1), false
+		}, evs: replyTurn("Which one?")},
+		{name: "no judge", setup: func(t *testing.T, e *asvEnv) (uuid.UUID, bool) {
+			e.setWaiting(true)
+			return e.itemConv(t, e.admin.UserID, 1), true
+		}, evs: replyTurn("Which one?")},
+		{name: "item deleted mid-turn", setup: func(t *testing.T, e *asvEnv) (uuid.UUID, bool) {
+			e.withJudge()
+			return e.itemConv(t, e.admin.UserID, 1), false
+		}, evs: replyTurn("Which one?"), afterUp: func(e *asvEnv, conv uuid.UUID) {
+			e.repo.mu.Lock()
+			e.repo.deleted[*e.repo.convs[conv].WorkItemID] = true
+			e.repo.mu.Unlock()
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAsvEnv(t)
+			conv, noClear := tc.setup(t, e)
+			if _, err := e.svc.Send(context.Background(), e.admin, conv, "hello", nil); err != nil {
+				t.Fatal(err)
+			}
+			if tc.afterUp != nil {
+				tc.afterUp(e, conv)
+			}
+			for _, ev := range tc.evs {
+				e.streamOf(conv) <- ev
+			}
+			e.waitIdle(t, conv)
+			e.svc.judging.Wait()
+			var turns []attention.Turn
+			if j, ok := e.svc.judge.(*asvJudge); ok {
+				turns = j.turnsCopy()
+			}
+			if len(turns) != 0 {
+				t.Fatalf("judged %+v", turns)
+			}
+			if sets := e.repo.attnSetsCopy(); len(sets) != 0 {
+				t.Fatalf("SetAttention %+v", sets)
+			}
+			if clears := e.repo.attnClearsCopy(); noClear && len(clears) != 0 {
+				t.Fatalf("ClearAttention %v", clears)
+			}
+		})
+	}
+}
+
+func TestAssistantService_TurnEnd_FailedJudgementStoresNothing(t *testing.T) {
+	for name, err := range map[string]error{
+		"not configured": fmt.Errorf("loading the model provider: %w", modelprovider.ErrNotConfigured),
+		"provider error": fmt.Errorf("judging a chat turn: %w", &modelprovider.Error{Kind: modelprovider.KindRateLimited, Status: 429}),
+		"other error":    errors.New("bad answer"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newAsvEnv(t)
+			j := e.withJudge()
+			j.err = err
+			conv := e.itemConv(t, e.admin.UserID, 1)
+			e.playTurn(t, conv, "hello", replyTurn("Which one?")...)
+			e.svc.judging.Wait()
+			if got := j.turnsCopy(); len(got) != 1 {
+				t.Fatalf("judged %+v", got)
+			}
+			if sets := e.repo.attnSetsCopy(); len(sets) != 0 {
+				t.Fatalf("SetAttention %+v", sets)
+			}
+		})
+	}
+}
+
+func TestAssistantService_RunTurn_JudgedAsAMove(t *testing.T) {
+	e := newRunEnv(t)
+	j := e.withJudge()
+	if err := e.svc.StartRun(context.Background(), e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	e.feed(assistant.Event{Seq: 1, Type: assistant.EventTextDone, Text: "Triaged it."},
+		assistant.Event{Seq: 2, Type: assistant.EventTurnDone})
+	sets := e.waitAttnSets(t, 1)
+	want := attention.Turn{ItemDisplayID: "ADEVT-5", ItemTitle: "Item 5", From: attention.FromMove,
+		Prompt: attention.MovePrompt("Backlog", "Triaged", "triage"), Reply: "Triaged it."}
+	if got := j.turnsCopy(); len(got) != 1 || got[0] != want {
+		t.Fatalf("judged %+v, want %+v", got, want)
+	}
+	if sets[0].turn != 1 || !sets[0].landed {
+		t.Fatalf("SetAttention %+v", sets[0])
+	}
+}
+
+func TestAssistantService_LateAnswerAfterSendIsDropped(t *testing.T) {
+	e := newAsvEnv(t)
+	j := e.withJudge()
+	j.release = make(chan struct{})
+	conv := e.itemConv(t, e.admin.UserID, 3)
+	e.playTurn(t, conv, "first", replyTurn("Which one?")...)
+	select { // the judgement of turn 1 is under way
+	case <-j.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("turn 1 was never judged")
+	}
+
+	if _, err := e.svc.Send(context.Background(), e.admin, conv, "the second", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.repo.conv(conv).AttentionTurn; got != 2 {
+		t.Fatalf("attention turn after the second send %d", got)
+	}
+	close(j.release)
+	sets := e.waitAttnSets(t, 1)
+	if sets[0].turn != 1 || sets[0].landed {
+		t.Fatalf("SetAttention %+v", sets[0])
+	}
+	if a := e.repo.conv(conv).Attention; a != nil {
+		t.Fatalf("a late answer was stored: %+v", a)
+	}
+	if tab := e.itemTab(t, conv); tab.Attention != nil {
+		t.Fatalf("tab attention %+v", tab.Attention)
+	}
+}
+
+func TestAssistantService_NewChatAndCloseClearTheVerdict(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	e.setWaiting(true)
+	conv := e.itemConv(t, e.admin.UserID, 4)
+	plant := func() {
+		_ = e.repo.with(conv, func(c *model.AssistantConversation) {
+			c.Attention = &model.AssistantAttention{Verdict: attention.NeedsYou, Gist: "g", At: e.now}
+		})
+	}
+	plant()
+	if err := e.svc.NewChat(ctx, e.admin, conv); err != nil {
+		t.Fatal(err)
+	}
+	if c := e.repo.conv(conv); c.Attention != nil || c.AttentionTurn != 1 {
+		t.Fatalf("after New chat %+v (turn %d)", c.Attention, c.AttentionTurn)
+	}
+	plant()
+	if err := e.svc.CloseConversation(ctx, e.admin, conv); err != nil {
+		t.Fatal(err)
+	}
+	if c := e.repo.conv(conv); c.Attention != nil || c.AttentionTurn != 2 {
+		t.Fatalf("after close %+v (turn %d)", c.Attention, c.AttentionTurn)
+	}
+	if clears := e.repo.attnClearsCopy(); len(clears) != 2 || clears[0] != conv || clears[1] != conv {
+		t.Fatalf("ClearAttention calls %v", clears)
+	}
+}
+
+func TestAssistantService_ResumedTurnJudgedWithUnknownSender(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	j := e.withJudge()
+	conv := e.itemConv(t, e.admin.UserID, 8)
+	k := uuid.New()
+	_ = e.repo.SetAPIKey(ctx, conv, &k)
+	_ = e.repo.SetProgress(ctx, conv, "e1", 3)
+	_ = e.repo.with(conv, func(c *model.AssistantConversation) { c.AttentionTurn = 5 })
+	e.runner.setLive(conv, true)
+	e.runner.mu.Lock()
+	e.runner.inFlight[conv] = true
+	e.runner.mu.Unlock()
+	if err := e.svc.ResumeConsumers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.streamOf(conv) <- assistant.Event{Seq: 4, Type: assistant.EventTextDone, Text: "Shall I merge it?"}
+	e.streamOf(conv) <- assistant.Event{Seq: 5, Type: assistant.EventTurnDone}
+	sets := e.waitAttnSets(t, 1)
+	want := attention.Turn{ItemDisplayID: "ADEVT-8", ItemTitle: "Item 8", From: attention.FromUnknown,
+		Prompt: "", Reply: "Shall I merge it?"}
+	if got := j.turnsCopy(); len(got) != 1 || got[0] != want {
+		t.Fatalf("judged %+v, want %+v", got, want)
+	}
+	if sets[0].turn != 5 || !sets[0].landed {
+		t.Fatalf("SetAttention %+v", sets[0])
+	}
+}
+
+func TestAssistantService_ListConversations_AttentionFollowsTheSwitch(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	conv := e.itemConv(t, e.admin.UserID, 2)
+	at := e.now.Add(-time.Minute)
+	stored := model.AssistantAttention{Verdict: attention.NeedsYou, Gist: "choose A or B", At: at}
+	if _, err := e.repo.EnsureGeneral(ctx, e.admin.UserID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []uuid.UUID{conv, e.admin.UserID} {
+		_ = e.repo.with(id, func(c *model.AssistantConversation) { cp := stored; c.Attention = &cp })
+	}
+	check := func(on bool) {
+		t.Helper()
+		e.setWaiting(on)
+		tabs, err := e.svc.ListConversations(ctx, e.admin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tabs) != 2 || tabs[0].Attention != nil {
+			t.Fatalf("switch %v: tabs %+v", on, tabs)
+		}
+		got := tabs[1].Attention
+		if !on {
+			if got != nil {
+				t.Fatalf("switch off: attention %+v", got)
+			}
+			return
+		}
+		if got == nil || *got != (AssistantTabAttention{Verdict: attention.NeedsYou, Gist: "choose A or B", At: at}) {
+			t.Fatalf("switch on: attention %+v", got)
+		}
+	}
+	check(true)
+	check(false)
+	check(true)
 }

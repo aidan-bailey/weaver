@@ -725,6 +725,7 @@ func (s *AgentSessionService) planStart(ctx context.Context, info *model.AuthInf
 		}
 		data.LinkedRepos = append(data.LinkedRepos, l)
 	}
+	data.SymbolRepos, data.SymbolWorktree = agentSymbolRepos(repo, picked.Linked)
 	data.EnvList, data.EnvMore = agentEnvPromptList(envNames)
 	if repo.DefaultBranch != nil {
 		data.DefaultBranch = *repo.DefaultBranch
@@ -975,6 +976,28 @@ func (s *AgentSessionService) pickRepo(ctx context.Context, project *model.Proje
 		out.Linked = append(out.Linked, links[i].SourceRepo)
 	}
 	return out, nil
+}
+
+// agentSymbolRepos names the session's repository and then the linked ones whose
+// code intelligence switch is on, each once, and says whether the session's own
+// repository is among them. The worktree holds only the session's repository, so
+// the linked ones are read through Weaver alone.
+func agentSymbolRepos(repo *model.SourceRepo, linked []model.SourceRepo) (names []string, worktree bool) {
+	seen := map[string]bool{}
+	add := func(r *model.SourceRepo) bool {
+		name := agentRepoName(r)
+		if !r.CodeIntelligence || seen[name] {
+			return false
+		}
+		seen[name] = true
+		names = append(names, name)
+		return true
+	}
+	worktree = add(repo)
+	for i := range linked {
+		add(&linked[i])
+	}
+	return names, worktree
 }
 
 // agentUser returns the bot user, which must exist, be active and be an

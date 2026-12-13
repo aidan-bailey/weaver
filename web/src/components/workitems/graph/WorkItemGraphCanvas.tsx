@@ -29,7 +29,7 @@ import {
   type NodePaint,
   type WorkItemGraphColors,
 } from '@/utils/workItemGraphPaint'
-import { cardsShow, DOUBLE_CLICK_SLOP_PX, DOUBLE_CLICK_WINDOW_MS, inView, needsInView } from '@/utils/workItemGraphZoom'
+import { CARDS_CAP, cardsShow, DOUBLE_CLICK_SLOP_PX, DOUBLE_CLICK_WINDOW_MS, inView, needsInView } from '@/utils/workItemGraphZoom'
 
 /**
  * What the card layer hands the canvas: a small card covers its node, so the wheel, a drag and a
@@ -70,7 +70,8 @@ export interface WorkItemGraphCanvasProps {
    * The canvas's frame: where any node is drawn now (`NodeLocator`, in pixels from the canvas's
    * top-left, with its full radius). Called synchronously, never through React state: with the locator
    * when the renderer starts, on every camera move, and after a resize, a merge, a visibility change and
-   * a selection change; with null when the renderer stops.
+   * a selection change; with null when the renderer stops. Only a camera move judges again whether cards
+   * show; every other frame keeps the answer, past the cap aside (`cardsShow`'s `hold`).
    */
   onFrame: (locate: NodeLocator | null) => void
   /**
@@ -527,7 +528,7 @@ export default function WorkItemGraphCanvas({
   // null before the first: cards measure zoom against it.
   const fitRatioRef = useRef<number | null>(null)
   // Gives the view the frame (`onCards`, then `onFrame`); set while the renderer lives.
-  const reportFrameRef = useRef<((resize?: boolean) => void) | null>(null)
+  const reportFrameRef = useRef<((hold: boolean) => void) | null>(null)
   // Records a card's plain click as the first half of a double-click; set while the renderer lives.
   const noteClickRef = useRef<GraphCanvasControls['noteClick'] | null>(null)
   const [laidOut, setLaidOut] = useState(false)
@@ -703,24 +704,27 @@ export default function WorkItemGraphCanvas({
     /**
      * Decides this frame's cards (`cardsShow`), switches Sigma's labels at a change of answer, and
      * reports the set when it differs. Arithmetic and style writes only: the nodes in view are
-     * collected only when the zoom could show cards, and the canvas's size is Sigma's cached one.
+     * collected only when they could change the answer or the set (`needsInView`), and the canvas's
+     * size is Sigma's cached one.
      */
-    const judgeCards = (resize: boolean) => {
+    const judgeCards = (hold: boolean) => {
       const fit = fitRatioRef.current
       const zoom = fit === null ? 0 : fit / camera.ratio
       const ids: string[] = []
       const points: Point[] = []
-      if (needsInView(cardsShown, zoom, resize)) {
+      if (needsInView(cardsShown, zoom, hold)) {
         const { width, height } = renderer.getDimensions()
         const stage = { w: width, h: height }
-        g.forEachNode((id) => {
+        // Past the cap the answer is no cards whatever the rest, so the walk stops there.
+        g.someNode((id) => {
           const point = viewportOf(id)
-          if (!point || !inView(point, stage)) return
+          if (!point || !inView(point, stage)) return false
           ids.push(id)
           points.push(point)
+          return points.length > CARDS_CAP
         })
       }
-      const showing = cardsShow({ showing: cardsShown, zoom, points, resize })
+      const showing = cardsShow({ showing: cardsShown, zoom, points, hold })
       if (showing !== cardsShown) {
         cardsShown = showing
         renderer.setSetting('renderLabels', !showing)
@@ -736,15 +740,16 @@ export default function WorkItemGraphCanvas({
       reportedCards = next
       handlers.current.onCards(next)
     }
-    const reportFrame = (resize = false) => {
-      judgeCards(resize)
+    /** `hold` on every frame but a camera move's: only a camera move judges the cards again. */
+    const reportFrame = (hold: boolean) => {
+      judgeCards(hold)
       handlers.current.onFrame(locate)
     }
     reportFrameRef.current = reportFrame
 
     camera.on('updated', () => {
       if (!live) return
-      reportFrame()
+      reportFrame(false)
       if (!hoverShown) return
       hoverShown = false
       handlers.current.onHover(null)
@@ -902,7 +907,7 @@ export default function WorkItemGraphCanvas({
     layoutCountRef.current = 0
     focusRef.current = { hovered: null, selected: null, lit: null }
     fitRatioRef.current = null
-    reportFrame()
+    reportFrame(true)
     return () => {
       live = false
       respawnRef.current = null
@@ -972,7 +977,7 @@ export default function WorkItemGraphCanvas({
     if (selected !== null && g.hasNode(selected)) renderer.setNodeState(selected, { selected: true })
     applyVisibility(g, renderer, graph, showUnlinkedRef.current)
     syncFocus(g, renderer, focusRef.current, true)
-    reportFrameRef.current?.()
+    reportFrameRef.current?.(true)
   }, [graph])
 
   useEffect(() => {
@@ -983,7 +988,7 @@ export default function WorkItemGraphCanvas({
     const model = drawnRef.current
     if (!g || !renderer || !model) return
     applyVisibility(g, renderer, model, showUnlinked)
-    reportFrameRef.current?.()
+    reportFrameRef.current?.(true)
     fitRatioRef.current = fitTo(renderer, shownIds(model, showUnlinked), true) ?? fitRatioRef.current
   }, [showUnlinked])
 
@@ -1029,7 +1034,7 @@ export default function WorkItemGraphCanvas({
       tracker.selected = selectedId
       syncFocus(g, renderer, tracker)
     }
-    reportFrameRef.current?.()
+    reportFrameRef.current?.(true)
   }, [selectedId, laidOut])
 
   useEffect(() => {

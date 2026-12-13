@@ -63,7 +63,7 @@ export function GraphZoomCard({ node, agent, statuses, href, current, markInk, r
           {mark && <span className="shrink-0 font-bold text-gray-900 dark:text-gray-100">{mark}</span>}
           <span className="shrink-0 font-mono font-semibold text-gray-600 dark:text-gray-300">{node.displayId}</span>
           <span className="min-w-0 shrink overflow-hidden">
-            <StatusBadge status={node.status} statuses={statuses} category={node.category} />
+            <StatusBadge status={node.status} statuses={statuses} category={node.category} tooltip={false} />
           </span>
           <span className="ml-auto shrink-0">
             {node.blocked ? (

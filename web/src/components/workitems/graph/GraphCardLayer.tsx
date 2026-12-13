@@ -471,8 +471,12 @@ export function GraphCardLayer({
     return fn
   }
 
-  /** A left mouse or pen press on a small card is Sigma's too, so a drag from it pans the canvas. */
+  /**
+   * A left mouse or pen press on a small card is Sigma's too, so a drag from it pans the canvas. Any
+   * press forgets the last one first, so a tap is never measured against an older mouse press.
+   */
   const onZoomPointerDown = (node: GraphNode) => (e: PointerEvent<HTMLAnchorElement>) => {
+    pressRef.current = null
     if (e.button !== 0 || e.pointerType === 'touch') return
     pressRef.current = { id: node.id, x: e.clientX, y: e.clientY }
     canvas.current?.press(e.nativeEvent)

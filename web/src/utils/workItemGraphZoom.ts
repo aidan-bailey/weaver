@@ -25,19 +25,24 @@ export interface CardsInput {
   zoom: number
   /** The screen points of the nodes in view. */
   points: readonly Point[]
-  /** Whether this frame is a resize's, which keeps the answer unless the cap is passed. */
-  resize: boolean
+  /**
+   * Whether this frame keeps the answer unless the cap is passed: every frame but a camera move's (a
+   * resize, a selection change, a merge, a visibility change).
+   */
+  hold: boolean
 }
 
 /**
  * Whether cards show this frame. Entering is stricter than staying (zoom, count and spread each have
  * a gap between the two thresholds), so a node at a threshold doesn't flicker. Past the cap cards
- * never show; a resize keeps the current answer; nothing in view keeps it too.
+ * never show; a held frame keeps the current answer; so does one with nothing in view while the zoom
+ * clears its threshold. Only a camera move judges the zoom and the spread again: a dock opening beside
+ * the canvas shrinks the drawing, and the spread with it, at the same zoom.
  */
-export function cardsShow({ showing, zoom, points, resize }: CardsInput): boolean {
+export function cardsShow({ showing, zoom, points, hold }: CardsInput): boolean {
   const n = points.length
   if (n > CARDS_CAP) return false
-  if (resize) return showing
+  if (hold) return showing
   if (zoom < (showing ? CARDS_LEAVE_ZOOM : CARDS_ENTER_ZOOM)) return false
   if (n === 0) return showing
   if (!showing && n > CARDS_ENTER_COUNT) return false
@@ -46,10 +51,12 @@ export function cardsShow({ showing, zoom, points, resize }: CardsInput): boolea
 
 /**
  * Whether the canvas must collect the nodes in view this frame: while zoom is under its threshold
- * (and no resize) the answer is false without looking at them. A resize needs them only to test the cap.
+ * (and the frame isn't held) the answer is false without looking at them. A held frame needs them
+ * only while cards show, for the set and the cap. Past the cap the answer is false whatever the
+ * rest, so the collection can stop at `CARDS_CAP + 1` nodes.
  */
-export function needsInView(showing: boolean, zoom: number, resize: boolean): boolean {
-  return resize ? showing : zoom >= (showing ? CARDS_LEAVE_ZOOM : CARDS_ENTER_ZOOM)
+export function needsInView(showing: boolean, zoom: number, hold: boolean): boolean {
+  return hold ? showing : zoom >= (showing ? CARDS_LEAVE_ZOOM : CARDS_ENTER_ZOOM)
 }
 
 /**

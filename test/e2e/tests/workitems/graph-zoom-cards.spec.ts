@@ -90,6 +90,54 @@ async function zoomIntoCardsOf(page: Page, ids: string[]) {
   }
 }
 
+/**
+ * How far apart points are in card units, as the canvas judges it (`spread` in
+ * `web/src/utils/workItemGraphZoom.ts`): the median over the points of the distance to the nearest other
+ * point, each distance being the larger of |dx| / 224 and |dy| / 64.
+ */
+function spreadOf(points: { x: number; y: number }[]) {
+  if (points.length < 2) return Infinity;
+  const nearest = points
+    .map((p, i) =>
+      Math.min(...points.filter((_, j) => j !== i).map((q) => Math.max(Math.abs(p.x - q.x) / 224, Math.abs(p.y - q.y) / 64))),
+    )
+    .sort((a, b) => a - b);
+  const mid = nearest.length >> 1;
+  return nearest.length % 2 === 1 ? nearest[mid] : (nearest[mid - 1] + nearest[mid]) / 2;
+}
+
+/** The spread of the nodes with a card now, from where the canvas draws them. */
+async function cardSpread(page: Page) {
+  const points = await Promise.all((await cardIds(page)).map((id) => viewportPoint(page, id)));
+  return spreadOf(points.map((p) => p!));
+}
+
+/** The nodes in view, as the canvas counts them: drawn inside the canvas grown by half a card on each side. */
+async function inViewIds(page: Page, ids: string[]) {
+  const box = (await canvas(page).boundingBox())!;
+  const points = await Promise.all(ids.map((id) => viewportPoint(page, id)));
+  return ids.filter((_, i) => {
+    const p = points[i];
+    return p !== null && p.x >= -112 && p.x <= box.width + 112 && p.y >= -32 && p.y <= box.height + 32;
+  }).sort();
+}
+
+/** A page point inside an item's small card where the card itself takes the click (no other card covers it), or null. */
+function cardHitPoint(page: Page, displayId: string) {
+  return zoomCard(page, displayId).evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    for (let fy = 0.5; fy > 0.05; fy -= 0.15) {
+      for (const fx of [0.5, 0.65, 0.35, 0.8, 0.2, 0.92, 0.08]) {
+        for (const y of [r.top + r.height * fy, r.top + r.height * (1 - fy)]) {
+          const x = r.left + r.width * fx;
+          if (el.contains(document.elementFromPoint(x, y))) return { x, y };
+        }
+      }
+    }
+    return null;
+  });
+}
+
 /** Clicks Fit and waits until the dots are back. */
 async function fit(page: Page) {
   await page.getByRole('button', { name: 'Fit', exact: true }).click();
@@ -425,5 +473,108 @@ test.describe('Graph cards by zoom', () => {
     await opened.waitForURL(new RegExp(`/d/projects/${key}/items/${a.item_number}$`));
     await opened.close();
     expect(await selectedNode(page)).toBeNull();
+  });
+
+  test.describe('on a canvas the dock narrows', () => {
+    // A canvas about as tall as it is wide, with a graph wider than tall: Sigma fits the drawing to the
+    // canvas's width, so the dock, which takes 420 px of it, shrinks every distance on the canvas by more
+    // than a third while the zoom stays the same.
+    test.use({ viewport: { width: 1280, height: 1360 } });
+
+    test('cards stay through the dock opening, and a click on another card still finds them', async ({
+      request,
+      testUser,
+      testProject,
+      page,
+    }) => {
+      // Twelve unlinked items, which the layout packs beside the linked ones in rows of six, a fixed
+      // number of pixels apart; a star of twelve beside them makes the graph wider than tall.
+      const key = testProject.key;
+      const grid = [];
+      for (let i = 0; i < 12; i++) grid.push(await itemIn(request, testUser, key, `Grid ${i}`, []));
+      const star = [await itemIn(request, testUser, key, 'Hub', [])];
+      for (let i = 0; i < 11; i++) {
+        star.push(await itemIn(request, testUser, key, `Leaf ${i}`, []));
+        await relate(request, testUser, key, star[i + 1], star[0]);
+      }
+      const ids = [...grid, ...star].map((item) => item.display_id);
+      const a = grid[3].display_id;
+
+      await api.setPreference(request, testUser.token, 'dock_open', false);
+      await page.goto(`/d/projects/${key}/graph`);
+      await waitReady(page);
+      await expect(page.getByTestId('dock')).toBeHidden();
+      // Laid out on a 946 px canvas, then fitted to one a quarter bigger (the unlinked toggle refits):
+      // wheel steps in on A start the cards, and a step back out leaves the unlinked items 0.86 cards
+      // apart, under the 1.0 that starts cards and over the 0.7 that stops them.
+      const laidOut = (await canvas(page).boundingBox())!.width;
+      await page.setViewportSize({ width: 1280 + Math.round(laidOut / 4), height: 1360 + Math.round(laidOut / 4) });
+      await expect.poll(async () => (await canvas(page).boundingBox())!.width).toBeGreaterThan(laidOut * 1.2);
+      await page.getByLabel('Unlinked items (12)').check();
+      await waitReady(page);
+
+      await centreOn(page, [a]);
+      const wheelAtCentre = async (deltaY: number) => {
+        const box = (await canvas(page).boundingBox())!;
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.wheel(0, deltaY);
+        await waitReady(page);
+      };
+      for (let i = 0; i < 6 && !(await cardIds(page)).includes(a); i++) await wheelAtCentre(-100);
+      expect(await cardIds(page), 'zooming in never gave A a card').toContain(a);
+      await wheelAtCentre(100);
+      expect(await cardIds(page), 'a step back out turned the cards off').toContain(a);
+      const before = await cardSpread(page);
+      expect(before, 'the cards are not between 0.7 and 1.0 apart with the dock closed').toBeGreaterThanOrEqual(0.7);
+      expect(before).toBeLessThan(1.0);
+
+      // A click on A's card makes it current, which opens the dock and narrows the canvas: the cards stay,
+      // though they are now closer than 0.7 cards apart, which a camera move would turn back into dots.
+      const closedWidth = (await canvas(page).boundingBox())!.width;
+      const aPoint = await cardHitPoint(page, a);
+      expect(aPoint, `${a}'s card is covered`).not.toBeNull();
+      await page.mouse.click(aPoint!.x, aPoint!.y);
+      await expect.poll(() => selectedNode(page)).toBe(a);
+      await expect(page.getByTestId('dock')).toBeVisible();
+      await waitReady(page);
+      await expect.poll(async () => (await canvas(page).boundingBox())!.width).toBeLessThan(closedWidth - 400);
+      const carded = await cardIds(page);
+      expect(carded.length).toBeGreaterThan(1);
+      expect(await cardSpread(page), 'the dock did not bring the cards closer than 0.7').toBeLessThan(0.7);
+
+      // A click on another card, on a node inside the canvas: its full card stands on its node, and the
+      // cards stay.
+      const docked = (await canvas(page).boundingBox())!;
+      let b: string | null = null;
+      let bPoint: { x: number; y: number } | null = null;
+      for (const id of carded) {
+        const p = (await viewportPoint(page, id))!;
+        if (id === a || p.x < 0 || p.x > docked.width || p.y < 0 || p.y > docked.height) continue;
+        bPoint = await cardHitPoint(page, id);
+        if (bPoint) {
+          b = id;
+          break;
+        }
+      }
+      expect(b, 'no other card can take a click').not.toBeNull();
+      await page.waitForTimeout(DOUBLE_CLICK_WINDOW_MS);
+      await page.mouse.click(bPoint!.x, bPoint!.y);
+      await expect.poll(() => selectedNode(page)).toBe(b);
+      await waitReady(page);
+      const shown = await cardIds(page);
+      expect(shown, 'the cards turned back into dots').not.toEqual([]);
+      expect(shown).toEqual(await inViewIds(page, ids));
+      expect(shown).toContain(b);
+      const card = selectionCard(page);
+      await expect(card).toContainText(b!);
+      await expect(zoomCard(page, b!)).toHaveCount(0);
+      await expect
+        .poll(async () => {
+          const { x } = await nodePagePoint(page, b!);
+          const box = (await card.boundingBox())!;
+          return x >= box.x && x <= box.x + box.width;
+        })
+        .toBe(true);
+    });
   });
 });

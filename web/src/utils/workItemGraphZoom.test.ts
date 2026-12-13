@@ -9,8 +9,8 @@ const pair = (d: number): Point[] => [
 const row = (n: number): Point[] => Array.from({ length: n }, (_, i) => ({ x: i * 300, y: 0 }))
 const heap = (n: number): Point[] => Array.from({ length: n }, (_, i) => ({ x: i * 10, y: 0 }))
 
-const show = (showing: boolean, zoom: number, points: Point[], resize = false) =>
-  cardsShow({ showing, zoom, points, resize })
+const show = (showing: boolean, zoom: number, points: Point[], hold = false) =>
+  cardsShow({ showing, zoom, points, hold })
 
 describe('spread', () => {
   it('measures the nearest neighbour in card units', () => {
@@ -64,9 +64,12 @@ describe('cardsShow', () => {
     expect(show(true, 1.0, [])).toBe(false)
   })
 
-  it('keeps the answer through a resize except past the cap', () => {
+  it('keeps the answer on a held frame except past the cap', () => {
     expect(show(false, 2, row(3), true)).toBe(false)
     expect(show(true, 1.0, heap(10), true)).toBe(true)
+    expect(show(true, 2, heap(10), true)).toBe(true)
+    expect(show(true, 2, [], true)).toBe(true)
+    expect(show(true, 2, row(32), true)).toBe(true)
     expect(show(true, 2, row(33), true)).toBe(false)
   })
 })

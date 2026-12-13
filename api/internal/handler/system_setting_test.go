@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -1007,6 +1008,70 @@ func TestServerLogRetention_NonAdminForbidden(t *testing.T) {
 	}
 	if len(repo.settings) != 0 {
 		t.Errorf("a forbidden request saved %v", repo.settings)
+	}
+}
+
+func TestServerLogRetention_UnauthenticatedIs401(t *testing.T) {
+	r, repo := serverLogRetentionRouter(t)
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		if w := serveServerLogRetention(r, method, `{"max_age_days":7,"max_size_mb":64}`, context.Background()); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s status = %d, want 401", method, w.Code)
+		}
+	}
+	if len(repo.settings) != 0 {
+		t.Errorf("an unauthenticated request saved %v", repo.settings)
+	}
+}
+
+// failingSettingRepo fails every read and write, as a database that is down
+// does; the handler answers 500 without leaking the cause.
+type failingSettingRepo struct{ *mockSystemSettingRepo }
+
+func (failingSettingRepo) Upsert(context.Context, *model.SystemSetting) error {
+	return errors.New("database is down: secret-detail")
+}
+func (failingSettingRepo) Get(context.Context, string) (*model.SystemSetting, error) {
+	return nil, errors.New("database is down: secret-detail")
+}
+func (failingSettingRepo) Delete(context.Context, string) error {
+	return errors.New("database is down: secret-detail")
+}
+
+func TestServerLogRetention_StoreFailureIs500WithoutTheCause(t *testing.T) {
+	repo := failingSettingRepo{newMockSystemSettingRepo()}
+	svc := service.NewSystemSettingService(repo)
+	svc.SetServerLogRetentionReader(service.NewServerLogRetentionReader(repo,
+		model.ServerLogRetention{MaxAgeDays: 30, MaxSizeMB: 1024}, zerolog.Nop()))
+	enc := testEncryptor(t)
+	h := NewSystemSettingHandler(svc, enc, email.NewSender(enc, repo), testMaxUploadSize)
+	r := chi.NewRouter()
+	r.Get("/api/v1/admin/settings/server_log_retention", h.GetServerLogRetention)
+	r.Put("/api/v1/admin/settings/server_log_retention", h.SetServerLogRetention)
+	r.Delete("/api/v1/admin/settings/server_log_retention", h.ResetServerLogRetention)
+
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		w := serveServerLogRetention(r, method, `{"max_age_days":7,"max_size_mb":64}`, sysAdminCtx())
+		if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "secret-detail") {
+			t.Errorf("%s status = %d, body %s; want 500 without the cause", method, w.Code, w.Body.String())
+		}
+	}
+}
+
+// erroringBody fails the first read, as a client that hangs up mid-request does.
+type erroringBody struct{}
+
+func (erroringBody) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
+
+func TestServerLogRetention_UnreadableBodyIs400(t *testing.T) {
+	r, repo := serverLogRetentionRouter(t)
+	req := httptest.NewRequest(http.MethodPut, serverLogRetentionPath, erroringBody{}).WithContext(sysAdminCtx())
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), CodeValidationError) {
+		t.Fatalf("status = %d, body %s; want 400 %s", w.Code, w.Body.String(), CodeValidationError)
+	}
+	if len(repo.settings) != 0 {
+		t.Errorf("an unreadable request saved %v", repo.settings)
 	}
 }
 

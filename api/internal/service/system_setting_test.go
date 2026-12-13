@@ -573,3 +573,34 @@ func TestSystemSettingSet_GenericKeyValidatesServerLogRetention(t *testing.T) {
 		t.Fatalf("Set with a valid value: %v", err)
 	}
 }
+
+// A service built without the retention reader (a test or tool wiring) says so
+// rather than panicking on a nil reader.
+func TestSystemSettingGetServerLogRetention_NoReaderIsAnError(t *testing.T) {
+	svc, _ := newTestSystemSettingService()
+	if _, err := svc.GetServerLogRetention(context.Background(), adminInfo()); err == nil ||
+		errors.Is(err, model.ErrForbidden) || errors.Is(err, model.ErrValidation) {
+		t.Fatalf("GetServerLogRetention without a reader error = %v, want a plain configuration error", err)
+	}
+}
+
+// failingUpsertSettingRepo refuses every write, as a database that is down does.
+type failingUpsertSettingRepo struct{ *mockSystemSettingRepo }
+
+func (failingUpsertSettingRepo) Upsert(context.Context, *model.SystemSetting) error {
+	return errors.New("database is down")
+}
+
+func TestSystemSettingSetServerLogRetention_StoreFailureIsReturned(t *testing.T) {
+	repo := failingUpsertSettingRepo{newMockSystemSettingRepo()}
+	svc := NewSystemSettingService(repo)
+	svc.SetServerLogRetentionReader(NewServerLogRetentionReader(repo, serverLogRetentionDefaults, zerolog.Nop()))
+
+	got, err := svc.SetServerLogRetention(context.Background(), adminInfo(), model.ServerLogRetention{MaxAgeDays: 7, MaxSizeMB: 64})
+	if err == nil || errors.Is(err, model.ErrValidation) {
+		t.Fatalf("SetServerLogRetention error = %v, want the store's failure", err)
+	}
+	if got != (model.ServerLogRetention{}) {
+		t.Errorf("SetServerLogRetention returned %+v with its error, want the zero value", got)
+	}
+}

@@ -44,6 +44,11 @@ const (
 	// agentDocumentsBudget is how long one loom.documents run spends copying
 	// before it leaves the rest to the next run.
 	agentDocumentsBudget = time.Minute
+	// agentDocumentRefusalTTL is how long a document loom refused to give stays
+	// unasked at the stamp it was refused at. Loom's 409 covers states that
+	// pass (a Loading or Recoverable session, one being deleted), so a refusal
+	// is asked again after this even though the document did not change.
+	agentDocumentRefusalTTL = 10 * time.Minute
 )
 
 var (

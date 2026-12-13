@@ -87,12 +87,13 @@ func (r *LoomSessionDocumentRepository) ListBySession(ctx context.Context, rowID
 }
 
 // listDocumentsForItemQuery lists every document of a work item's sessions:
-// the newest session first, then as listDocumentsBySessionQuery orders them.
+// the newest session first (sessions made at the same instant by id, so a
+// session's rows stay adjacent), then as listDocumentsBySessionQuery orders them.
 const listDocumentsForItemQuery = `SELECT ` + loomSessionDocumentAliasedColumns + `
 	FROM loom_session_documents d
 	JOIN loom_sessions s ON s.id = d.loom_session_row_id
 	WHERE s.work_item_id = $1
-	ORDER BY s.created_at DESC, d.kind, d.loom_updated_at DESC NULLS LAST, d.path`
+	ORDER BY s.created_at DESC, s.id, d.kind, d.loom_updated_at DESC NULLS LAST, d.path`
 
 // ListForItem returns every stored document of the work item's sessions (see
 // listDocumentsForItemQuery).

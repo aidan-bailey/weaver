@@ -56,6 +56,11 @@ func TestSessionDocuments(t *testing.T) {
 				{Kind: "plan", Path: "p1.md", Title: "One", FlowPlan: "p1.md", Doc: "plan", Updated: "u1"},
 				{Kind: "plan", Path: "p2.md", Title: "Two", FlowPlan: "p2.md", Doc: "plan", Updated: "u2"}}},
 		{"an unreadable flow is skipped", `{"flows":[{"plan":"x.json","spec":"","stage":"run","unreadable":"torn"}]}`, nil},
+		{"a bad entry between two good ones drops only itself",
+			`{"flows":[{"plan":"p1.md","spec":"","stage":"run","updated":"u1"},null,"x",7,{"plan":5,"spec":"s.md"},{"plan":"p2.md","spec":"","stage":"run","updated":"u2"}]}`,
+			[]sessionDocument{
+				{Kind: "plan", Path: "p1.md", FlowPlan: "p1.md", Doc: "plan", Updated: "u1"},
+				{Kind: "plan", Path: "p2.md", FlowPlan: "p2.md", Doc: "plan", Updated: "u2"}}},
 		{"flows null", `{"flows":null}`, nil},
 		{"no flows", `{"id":1}`, nil},
 		{"flows a string", `{"flows":"soon"}`, nil},
@@ -107,7 +112,7 @@ func TestCopyDocuments_StoresANewDocument(t *testing.T) {
 	e, row, deadline := docEnv(t)
 	body := `{"text":"# Design","cut":true}`
 	e.loom.docs[docSpec+"|spec"] = body
-	if !e.svc.copyDocuments(context.Background(), row, designFlows(stamp1), deadline) {
+	if !e.svc.copyDocuments(context.Background(), row, designFlows(stamp1), deadline, false) {
 		t.Fatal("copyDocuments reported loom unreachable")
 	}
 	if len(e.docs.rows) != 1 {
@@ -133,7 +138,7 @@ func TestCopyDocuments_StoresANewDocument(t *testing.T) {
 func TestCopyDocuments_ABodyWithoutTheFlagIsNotCut(t *testing.T) {
 	e, row, deadline := docEnv(t)
 	e.loom.docs[docSpec+"|spec"] = `["not an object"]`
-	e.svc.copyDocuments(context.Background(), row, designFlows(stamp1), deadline)
+	e.svc.copyDocuments(context.Background(), row, designFlows(stamp1), deadline, false)
 	if len(e.docs.rows) != 1 || e.docs.rows[0].Cut {
 		t.Errorf("rows = %+v", e.docs.rows)
 	}
@@ -144,17 +149,17 @@ func TestCopyDocuments_ReplacesAChangedOneAndSkipsAnUnchangedOne(t *testing.T) {
 	ctx := context.Background()
 	key := documentKey(row.ID, "design", docSpec)
 	e.loom.docs[docSpec+"|spec"] = `{"text":"one"}`
-	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline)
+	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false)
 	if len(e.loom.docCalls) != 1 {
 		t.Fatalf("calls after the first copy = %d, want 1", len(e.loom.docCalls))
 	}
 	id := e.docs.rows[0].ID
-	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline)
+	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false)
 	if len(e.loom.docCalls) != 1 {
 		t.Fatalf("an unchanged document was asked for again: %d calls", len(e.loom.docCalls))
 	}
 	e.loom.docs[docSpec+"|spec"] = `{"text":"two"}`
-	e.svc.copyDocuments(ctx, row, designFlows(stamp2), deadline)
+	e.svc.copyDocuments(ctx, row, designFlows(stamp2), deadline, false)
 	if len(e.loom.docCalls) != 2 {
 		t.Fatalf("calls after the change = %d, want 2", len(e.loom.docCalls))
 	}
@@ -166,15 +171,24 @@ func TestCopyDocuments_ReplacesAChangedOneAndSkipsAnUnchangedOne(t *testing.T) {
 	}
 }
 
-func TestCopyDocuments_NanosecondStampIsUnchangedAfterTheMicrosecondRoundTrip(t *testing.T) {
+// Postgres rounds a timestamp to the microsecond, so the stamp is truncated
+// before it is stored: what comes back then equals what was sent, and a run
+// that sees the same stamp again finds nothing changed.
+func TestCopyDocuments_NanosecondStampIsStoredToTheMicrosecondAndUnchangedAfterwards(t *testing.T) {
 	e, row, deadline := docEnv(t)
+	ctx := context.Background()
 	const reported = "2026-12-13T10:00:00.123456789Z"
-	at, _ := time.Parse(time.RFC3339Nano, reported)
-	at = at.Truncate(time.Microsecond)
-	e.docs.rows = []model.LoomSessionDocument{{ID: uuid.New(), LoomSessionRowID: row.ID, Kind: "design", Path: docSpec, LoomUpdatedAt: &at}}
-	e.svc.copyDocuments(context.Background(), row, designFlows(reported), deadline)
-	if len(e.loom.docCalls) != 0 {
-		t.Errorf("calls = %v, want none", e.loom.docCalls)
+	e.loom.docs[docSpec+"|spec"] = `{}`
+	e.svc.copyDocuments(ctx, row, designFlows(reported), deadline, false)
+	if len(e.docs.rows) != 1 || e.docs.rows[0].LoomUpdatedAt == nil {
+		t.Fatalf("rows = %+v", e.docs.rows)
+	}
+	if got := e.docs.rows[0].LoomUpdatedAt; got.Nanosecond()%1000 != 0 || got.Nanosecond() != 123456000 {
+		t.Errorf("stored LoomUpdatedAt has nanoseconds %d, want 123456000", got.Nanosecond())
+	}
+	e.svc.copyDocuments(ctx, row, designFlows(reported), deadline, false)
+	if len(e.loom.docCalls) != 1 {
+		t.Errorf("calls = %v, want one: the stored stamp must read as unchanged", e.loom.docCalls)
 	}
 }
 
@@ -182,8 +196,8 @@ func TestCopyDocuments_AnUnparseableStampIsUnchangedOnceStored(t *testing.T) {
 	e, row, deadline := docEnv(t)
 	ctx := context.Background()
 	e.loom.docs[docSpec+"|spec"] = `{}`
-	e.svc.copyDocuments(ctx, row, designFlows("soon"), deadline)
-	e.svc.copyDocuments(ctx, row, designFlows("later"), deadline)
+	e.svc.copyDocuments(ctx, row, designFlows("soon"), deadline, false)
+	e.svc.copyDocuments(ctx, row, designFlows("later"), deadline, false)
 	if len(e.loom.docCalls) != 1 || len(e.docs.rows) != 1 || e.docs.rows[0].LoomUpdatedAt != nil {
 		t.Errorf("calls = %v, rows = %+v", e.loom.docCalls, e.docs.rows)
 	}
@@ -193,7 +207,7 @@ func TestCopyDocuments_AStoredRowWithoutAStampIsReplacedByAStampedOne(t *testing
 	e, row, deadline := docEnv(t)
 	e.docs.rows = []model.LoomSessionDocument{{ID: uuid.New(), LoomSessionRowID: row.ID, Kind: "design", Path: docSpec}}
 	e.loom.docs[docSpec+"|spec"] = `{}`
-	e.svc.copyDocuments(context.Background(), row, designFlows(stamp1), deadline)
+	e.svc.copyDocuments(context.Background(), row, designFlows(stamp1), deadline, false)
 	if len(e.loom.docCalls) != 1 || e.docs.rows[0].LoomUpdatedAt == nil {
 		t.Errorf("calls = %v, rows = %+v", e.loom.docCalls, e.docs.rows)
 	}
@@ -203,8 +217,8 @@ func TestCopyDocuments_KeepsADocumentLoomNoLongerReports(t *testing.T) {
 	e, row, deadline := docEnv(t)
 	ctx := context.Background()
 	e.loom.docs[docSpec+"|spec"] = `{"text":"kept"}`
-	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline)
-	if !e.svc.copyDocuments(ctx, row, json.RawMessage(`{"flows":null}`), deadline) {
+	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false)
+	if !e.svc.copyDocuments(ctx, row, json.RawMessage(`{"flows":null}`), deadline, false) {
 		t.Fatal("copyDocuments reported loom unreachable")
 	}
 	if len(e.docs.rows) != 1 || string(e.store.objs[documentKey(row.ID, "design", docSpec)]) != `{"text":"kept"}` {
@@ -229,17 +243,51 @@ func TestCopyDocuments_ARefusalIsRememberedUntilTheDocumentChanges(t *testing.T)
 		}
 		return n
 	}
-	e.svc.copyDocuments(ctx, row, flows(stamp1), deadline)
+	e.svc.copyDocuments(ctx, row, flows(stamp1), deadline, false)
 	if asked() != 1 || len(e.docs.rows) != 1 || e.docs.rows[0].Kind != "plan" {
 		t.Fatalf("run 1: asked %d, rows %+v", asked(), e.docs.rows)
 	}
-	e.svc.copyDocuments(ctx, row, flows(stamp1), deadline)
+	e.svc.copyDocuments(ctx, row, flows(stamp1), deadline, false)
 	if asked() != 1 {
 		t.Errorf("run 2 asked again: %d", asked())
 	}
-	e.svc.copyDocuments(ctx, row, flows(stamp2), deadline)
+	e.svc.copyDocuments(ctx, row, flows(stamp2), deadline, false)
 	if asked() != 2 {
 		t.Errorf("a changed document was not asked again: %d", asked())
+	}
+}
+
+func TestCopyDocuments_ARememberedRefusalIsReadAgainAfterTheTTL(t *testing.T) {
+	e, row, deadline := docEnv(t)
+	ctx := context.Background()
+	e.loom.docErrs[docSpec+"|spec"] = &loom.RejectedError{Status: 409, Message: "the session is Loading"}
+	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false)
+	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false)
+	if len(e.loom.docCalls) != 1 {
+		t.Fatalf("a refusal within the TTL was asked again: %d calls", len(e.loom.docCalls))
+	}
+	e.now = e.now.Add(agentDocumentRefusalTTL)
+	delete(e.loom.docErrs, docSpec+"|spec")
+	e.loom.docs[docSpec+"|spec"] = `{"text":"now readable"}`
+	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false)
+	if len(e.loom.docCalls) != 2 || len(e.docs.rows) != 1 {
+		t.Errorf("after the TTL: calls = %v, rows = %+v", e.loom.docCalls, e.docs.rows)
+	}
+}
+
+func TestCopyDocuments_ForceReadsARememberedRefusalAndRemembersANewOne(t *testing.T) {
+	e, row, deadline := docEnv(t)
+	ctx := context.Background()
+	e.loom.docErrs[docSpec+"|spec"] = &loom.RejectedError{Status: 409, Message: "the session is Loading"}
+	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false)
+	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, true)
+	if len(e.loom.docCalls) != 2 {
+		t.Fatalf("a forced run did not ask again: %d calls", len(e.loom.docCalls))
+	}
+	// The refusal met under force is remembered for the runs that follow.
+	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false)
+	if len(e.loom.docCalls) != 2 {
+		t.Errorf("a refusal met under force was not remembered: %d calls", len(e.loom.docCalls))
 	}
 }
 
@@ -247,8 +295,8 @@ func TestCopyDocuments_AnInvalidBodyIsRemembered(t *testing.T) {
 	e, row, deadline := docEnv(t)
 	ctx := context.Background()
 	e.loom.docErrs[docSpec+"|spec"] = loom.ErrInvalidBody
-	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline)
-	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline)
+	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false)
+	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false)
 	if len(e.loom.docCalls) != 1 || len(e.docs.rows) != 0 {
 		t.Errorf("calls = %v, rows = %+v", e.loom.docCalls, e.docs.rows)
 	}
@@ -258,7 +306,7 @@ func TestCopyDocuments_A404IsRetriedNextRun(t *testing.T) {
 	e, row, deadline := docEnv(t)
 	ctx := context.Background()
 	e.loom.docErrs[docSpec+"|spec"] = loom.ErrNotFound
-	if !e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline) || !e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline) {
+	if !e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false) || !e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false) {
 		t.Fatal("a 404 reported loom unreachable")
 	}
 	if len(e.loom.docCalls) != 2 {
@@ -274,7 +322,7 @@ func TestCopyDocuments_AnUnreachableOrRefusingLoomStopsAndReportsFalse(t *testin
 			raw := json.RawMessage(flowsRaw(flowJSON(docPlan, docSpec, "A", "run", stamp1)))
 			e.loom.docErrs[docPlan+"|spec"] = loomErr
 			e.loom.docs[docPlan+"|plan"] = `{}`
-			if e.svc.copyDocuments(ctx, row, raw, deadline) {
+			if e.svc.copyDocuments(ctx, row, raw, deadline, false) {
 				t.Fatal("copyDocuments reported true for an unreachable loom")
 			}
 			if !reflect.DeepEqual(e.loom.docCalls, []string{docPlan + "|spec"}) {
@@ -282,7 +330,7 @@ func TestCopyDocuments_AnUnreachableOrRefusingLoomStopsAndReportsFalse(t *testin
 			}
 			delete(e.loom.docErrs, docPlan+"|spec")
 			e.loom.docs[docPlan+"|spec"] = `{}`
-			e.svc.copyDocuments(ctx, row, raw, deadline)
+			e.svc.copyDocuments(ctx, row, raw, deadline, false)
 			if len(e.loom.docCalls) != 3 || len(e.docs.rows) != 2 {
 				t.Errorf("after loom came back: calls = %v, rows = %d", e.loom.docCalls, len(e.docs.rows))
 			}
@@ -301,14 +349,14 @@ func TestCopyDocuments_AStorageFailureIsRetried(t *testing.T) {
 		}
 		return nil
 	}
-	if !e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline) {
+	if !e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false) {
 		t.Fatal("a storage failure reported loom unreachable")
 	}
 	if len(e.docs.rows) != 0 {
 		t.Fatalf("rows = %+v, want none", e.docs.rows)
 	}
 	e.store.putErr = nil
-	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline)
+	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false)
 	if len(e.loom.docCalls) != 2 || len(e.docs.rows) != 1 {
 		t.Errorf("calls = %v, rows = %d", e.loom.docCalls, len(e.docs.rows))
 	}
@@ -319,11 +367,11 @@ func TestCopyDocuments_ADatabaseFailureIsRetried(t *testing.T) {
 	ctx := context.Background()
 	e.loom.docs[docSpec+"|spec"] = `{}`
 	e.docs.upsertErr = errors.New("database down")
-	if !e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline) {
+	if !e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false) {
 		t.Fatal("a database failure reported loom unreachable")
 	}
 	e.docs.upsertErr = nil
-	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline)
+	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false)
 	if len(e.loom.docCalls) != 2 || len(e.docs.rows) != 1 {
 		t.Errorf("calls = %v, rows = %d", e.loom.docCalls, len(e.docs.rows))
 	}
@@ -333,7 +381,7 @@ func TestCopyDocuments_AListFailureCopiesNothing(t *testing.T) {
 	e, row, deadline := docEnv(t)
 	e.docs.listErr = errors.New("database down")
 	e.loom.docs[docSpec+"|spec"] = `{}`
-	if !e.svc.copyDocuments(context.Background(), row, designFlows(stamp1), deadline) {
+	if !e.svc.copyDocuments(context.Background(), row, designFlows(stamp1), deadline, false) {
 		t.Fatal("a database failure reported loom unreachable")
 	}
 	if len(e.loom.docCalls) != 0 {
@@ -344,7 +392,7 @@ func TestCopyDocuments_AListFailureCopiesNothing(t *testing.T) {
 func TestCopyDocuments_StopsAtTheDeadline(t *testing.T) {
 	e, row, _ := docEnv(t)
 	e.loom.docs[docSpec+"|spec"] = `{}`
-	if !e.svc.copyDocuments(context.Background(), row, designFlows(stamp1), e.now) {
+	if !e.svc.copyDocuments(context.Background(), row, designFlows(stamp1), e.now, false) {
 		t.Fatal("the deadline reported loom unreachable")
 	}
 	if len(e.loom.docCalls) != 0 {
@@ -357,7 +405,7 @@ func TestCopyDocuments_WithoutStorageDoesNothing(t *testing.T) {
 	d := e.deps(e.loom)
 	d.Storage, d.Documents = nil, nil
 	svc := NewAgentSessionService(d)
-	if !svc.copyDocuments(context.Background(), row, designFlows(stamp1), deadline) || len(e.loom.docCalls) != 0 {
+	if !svc.copyDocuments(context.Background(), row, designFlows(stamp1), deadline, false) || len(e.loom.docCalls) != 0 {
 		t.Errorf("calls = %v", e.loom.docCalls)
 	}
 }
@@ -365,14 +413,14 @@ func TestCopyDocuments_WithoutStorageDoesNothing(t *testing.T) {
 func TestCopyDocuments_WithoutALoomIDDoesNothing(t *testing.T) {
 	e, _, deadline := docEnv(t)
 	row := e.seedRow(nil, e.now)
-	if !e.svc.copyDocuments(context.Background(), row, designFlows(stamp1), deadline) || len(e.loom.docCalls) != 0 {
+	if !e.svc.copyDocuments(context.Background(), row, designFlows(stamp1), deadline, false) || len(e.loom.docCalls) != 0 {
 		t.Errorf("calls = %v", e.loom.docCalls)
 	}
 }
 
 func TestCopyDocuments_MalformedFlowsCopyNothing(t *testing.T) {
 	e, row, deadline := docEnv(t)
-	if !e.svc.copyDocuments(context.Background(), row, json.RawMessage(`{"flows":"soon"}`), deadline) || len(e.loom.docCalls) != 0 {
+	if !e.svc.copyDocuments(context.Background(), row, json.RawMessage(`{"flows":"soon"}`), deadline, false) || len(e.loom.docCalls) != 0 {
 		t.Errorf("calls = %v", e.loom.docCalls)
 	}
 }
@@ -381,7 +429,7 @@ func TestCopyDocuments_NeverWritesTheSessionRow(t *testing.T) {
 	e, row, deadline := docEnv(t)
 	e.loom.docs[docSpec+"|spec"] = `{}`
 	before := *e.sessions.rows[row.ID]
-	e.svc.copyDocuments(context.Background(), row, designFlows(stamp1), deadline)
+	e.svc.copyDocuments(context.Background(), row, designFlows(stamp1), deadline, false)
 	if !reflect.DeepEqual(before, *e.sessions.rows[row.ID]) {
 		t.Errorf("the row changed: %+v -> %+v", before, *e.sessions.rows[row.ID])
 	}
@@ -392,6 +440,7 @@ func TestCopyDocuments_NeverWritesTheSessionRow(t *testing.T) {
 // the race is exercised on it directly.
 func TestCopyDocuments_ConcurrentRunsAreSafe(t *testing.T) {
 	skips := newDocSkips()
+	at := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
 	rows := []uuid.UUID{uuid.New(), uuid.New()}
 	var wg sync.WaitGroup
 	for g := 0; g < 4; g++ {
@@ -401,8 +450,8 @@ func TestCopyDocuments_ConcurrentRunsAreSafe(t *testing.T) {
 			for i := 0; i < 200; i++ {
 				row := rows[i%2]
 				path := fmt.Sprintf("p%d.md", i%5)
-				skips.remember(row, "design", path, "u")
-				_ = skips.skip(row, "design", path, "u")
+				skips.remember(row, "design", path, "u", at)
+				_ = skips.skip(row, "design", path, "u", at)
 				skips.keep(map[uuid.UUID]bool{rows[0]: true})
 				skips.forget(row, "design", path)
 			}
@@ -413,19 +462,33 @@ func TestCopyDocuments_ConcurrentRunsAreSafe(t *testing.T) {
 
 func TestDocSkips(t *testing.T) {
 	skips := newDocSkips()
+	at := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
 	a, b := uuid.New(), uuid.New()
-	skips.remember(a, "design", "x.md", "u1")
-	skips.remember(b, "plan", "y.md", "u1")
-	if !skips.skip(a, "design", "x.md", "u1") || skips.skip(a, "design", "x.md", "u2") || skips.skip(a, "plan", "x.md", "u1") {
+	skips.remember(a, "design", "x.md", "u1", at)
+	skips.remember(b, "plan", "y.md", "u1", at)
+	if !skips.skip(a, "design", "x.md", "u1", at) || skips.skip(a, "design", "x.md", "u2", at) || skips.skip(a, "plan", "x.md", "u1", at) {
 		t.Error("skip must match the row, kind, path and stamp")
 	}
 	skips.keep(map[uuid.UUID]bool{a: true})
-	if !skips.skip(a, "design", "x.md", "u1") || skips.skip(b, "plan", "y.md", "u1") {
+	if !skips.skip(a, "design", "x.md", "u1", at) || skips.skip(b, "plan", "y.md", "u1", at) {
 		t.Error("keep must drop only the rows outside the set")
 	}
 	skips.forget(a, "design", "x.md")
-	if skips.skip(a, "design", "x.md", "u1") {
+	if skips.skip(a, "design", "x.md", "u1", at) {
 		t.Error("forget did not forget")
+	}
+}
+
+func TestDocSkips_ARefusalLapsesAfterTheTTL(t *testing.T) {
+	skips := newDocSkips()
+	at := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	row := uuid.New()
+	skips.remember(row, "design", "x.md", "u1", at)
+	if !skips.skip(row, "design", "x.md", "u1", at.Add(agentDocumentRefusalTTL-time.Nanosecond)) {
+		t.Error("a refusal just inside the TTL must still be remembered")
+	}
+	if skips.skip(row, "design", "x.md", "u1", at.Add(agentDocumentRefusalTTL)) {
+		t.Error("a refusal at the TTL must be asked again")
 	}
 }
 
@@ -537,12 +600,12 @@ func TestSyncDocuments_ForgetsRefusalsOfSessionsThatEnded(t *testing.T) {
 	e := newASEnv(t)
 	live := e.seedRow(i64(1), e.now.Add(-time.Hour))
 	ended := uuid.New()
-	e.svc.docSkips.remember(ended, "design", "x.md", "u")
-	e.svc.docSkips.remember(live.ID, "design", "x.md", "u")
+	e.svc.docSkips.remember(ended, "design", "x.md", "u", e.now)
+	e.svc.docSkips.remember(live.ID, "design", "x.md", "u", e.now)
 	if err := e.svc.SyncDocuments(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if e.svc.docSkips.skip(ended, "design", "x.md", "u") || !e.svc.docSkips.skip(live.ID, "design", "x.md", "u") {
+	if e.svc.docSkips.skip(ended, "design", "x.md", "u", e.now) || !e.svc.docSkips.skip(live.ID, "design", "x.md", "u", e.now) {
 		t.Error("SyncDocuments must keep the refusals of active rows only")
 	}
 }
@@ -583,11 +646,11 @@ func TestCopyDocuments_ARowBeingCopiedIsSkippedByASecondCaller(t *testing.T) {
 		}
 		armed = false
 		before := len(e.loom.docCalls)
-		nested = e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline)
+		nested = e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false)
 		reads = len(e.loom.docCalls) - before
-		nestedOther = e.svc.copyDocuments(ctx, other, designFlows(stamp1), deadline)
+		nestedOther = e.svc.copyDocuments(ctx, other, designFlows(stamp1), deadline, false)
 	}
-	if !e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline) {
+	if !e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false) {
 		t.Fatal("the outer call reported loom unreachable")
 	}
 	if !nested || reads != 0 {
@@ -607,7 +670,7 @@ func TestCopyDocuments_ARowBeingCopiedIsSkippedByASecondCaller(t *testing.T) {
 	// The mark is released: a later call for the first row copies the changed document.
 	e.loom.docs[docSpec+"|spec"] = `{"text":"# Design 2"}`
 	before := len(e.loom.docCalls)
-	if !e.svc.copyDocuments(ctx, row, designFlows(stamp2), deadline) {
+	if !e.svc.copyDocuments(ctx, row, designFlows(stamp2), deadline, false) {
 		t.Fatal("later call reported loom unreachable")
 	}
 	if got := len(e.loom.docCalls) - before; got != 1 {

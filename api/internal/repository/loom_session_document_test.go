@@ -34,7 +34,7 @@ func TestListDocumentsForItemQuery_Shape(t *testing.T) {
 	for _, want := range []string{
 		"JOIN loom_sessions s ON s.id = d.loom_session_row_id",
 		"WHERE s.work_item_id = $1",
-		"ORDER BY s.created_at DESC, d.kind, d.loom_updated_at DESC NULLS LAST, d.path",
+		"ORDER BY s.created_at DESC, s.id, d.kind, d.loom_updated_at DESC NULLS LAST, d.path",
 	} {
 		if !strings.Contains(listDocumentsForItemQuery, want) {
 			t.Errorf("listDocumentsForItemQuery lacks %q", want)

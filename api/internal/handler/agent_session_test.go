@@ -203,6 +203,7 @@ func (f *ashChats) Get(_ context.Context, rowID, chatID uuid.UUID) (*model.LoomS
 type ashDocuments struct {
 	rows     []model.LoomSessionDocument
 	sessions *ashSessions
+	listErr  error // what ListForItem answers instead of the rows
 }
 
 func (f *ashDocuments) Upsert(_ context.Context, d *model.LoomSessionDocument) error {
@@ -231,6 +232,9 @@ func (f *ashDocuments) ListBySession(_ context.Context, rowID uuid.UUID) ([]mode
 }
 
 func (f *ashDocuments) ListForItem(_ context.Context, itemID uuid.UUID) ([]model.LoomSessionDocument, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	var out []model.LoomSessionDocument
 	for _, d := range f.rows {
 		if s := f.sessions.rows[d.LoomSessionRowID]; s != nil && s.WorkItemID == itemID {
@@ -490,6 +494,9 @@ type ashEnv struct {
 	minted    int // API keys minted
 	// queued is the queued starts the service reads, by work item.
 	queued *ashQueuedStarts
+	// deps are the dependencies the handler's service was built from, for a
+	// test that rebuilds it without one.
+	deps service.AgentSessionDeps
 }
 
 // ashQueuedStarts is the one method of the queued-start repository that the
@@ -548,6 +555,7 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 	if withLoom {
 		deps.Loom = e.loom
 	}
+	e.deps = deps
 	e.h = NewAgentSessionHandler(service.NewAgentSessionService(deps))
 	return e
 }
@@ -2319,6 +2327,22 @@ func TestAgentSessionHandler_Document_NonMemberIs404(t *testing.T) {
 	}
 }
 
+// A caller with no access learns nothing of the query's shape: a bad query
+// from a non-member is a 404, not the 400 a member gets.
+func TestAgentSessionHandler_Document_NonMemberWithABadQueryIs404(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.startAgent(t)
+	for _, q := range []string{"", "?plan=a.md", "?doc=spec", "?plan=a.md&doc=nope"} {
+		w := e.serve(http.MethodGet, ashBase+"/document"+q, "", e.user(""))
+		if w.Code != http.StatusNotFound {
+			t.Errorf("non-member with query %q: %d %s, want 404", q, w.Code, w.Body.String())
+		}
+	}
+	if len(e.loom.docArgs) != 0 {
+		t.Fatalf("loom was called: %v", e.loom.docArgs)
+	}
+}
+
 // --- land ---
 
 const ashLanded = `{"base":"main","head":"0123456789abcdef0123456789abcdef01234567","already":false,"notices":null}`
@@ -2631,6 +2655,70 @@ func TestAgentSessionHandler_StoredDocument(t *testing.T) {
 	w := e.serve(http.MethodGet, ashBase+"/documents/"+doc.ID.String(), "", viewer)
 	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" || w.Body.String() != body {
 		t.Fatalf("stored document: %d %q %s", w.Code, w.Header().Get("Content-Type"), w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_StoredDocument_WorksWithTheIntegrationOff(t *testing.T) {
+	e := newASHEnv(t, false)
+	viewer := e.user(model.ProjectRoleViewer)
+	row, _ := e.seedArchive("[PROJ-23] Fix login", nil)
+	body := `{"content":"# Design\n","cut":false}`
+	doc := e.seedDocument(row, model.LoomDocumentDesign, "docs/design.md", body)
+
+	w := e.serve(http.MethodGet, ashBase+"/documents/"+doc.ID.String(), "", viewer)
+	if w.Code != http.StatusOK || w.Body.String() != body {
+		t.Fatalf("integration off: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// The customer role has no read access to an item's agent sessions, whatever
+// is stored: both read routes answer as the session's own read does.
+func TestAgentSessionHandler_Documents_CustomerIsForbidden(t *testing.T) {
+	e := newASHEnv(t, true)
+	row, _ := e.seedArchive("[PROJ-23] Fix login", nil)
+	doc := e.seedDocument(row, model.LoomDocumentDesign, "docs/design.md", "{}")
+	customer := e.user(model.ProjectRoleCustomer)
+	for _, target := range []string{ashBase + "/documents", ashBase + "/documents/" + doc.ID.String()} {
+		w := e.serve(http.MethodGet, target, "", customer)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("customer GET %s: %d %s, want 403", target, w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "design.md") {
+			t.Errorf("customer GET %s leaked a document: %s", target, w.Body.String())
+		}
+	}
+}
+
+func TestAgentSessionHandler_ListDocuments_RepositoryErrorIs500(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.docs.listErr = errors.New("database down")
+	w := e.serve(http.MethodGet, ashBase+"/documents", "", e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("list error: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "database down") {
+		t.Errorf("the internal error reached the client: %s", w.Body.String())
+	}
+}
+
+// A service without a stored-document repository lists nothing and finds no
+// stored document.
+func TestAgentSessionHandler_Documents_WithoutARepository(t *testing.T) {
+	e := newASHEnv(t, true)
+	deps := e.deps
+	deps.Documents = nil
+	e.h = NewAgentSessionHandler(service.NewAgentSessionService(deps))
+	viewer := e.user(model.ProjectRoleViewer)
+
+	w := e.serve(http.MethodGet, ashBase+"/documents", "", viewer)
+	var list []json.RawMessage
+	srData(t, w, &list)
+	if w.Code != http.StatusOK || list == nil || len(list) != 0 {
+		t.Fatalf("list: %d %s, want an empty array", w.Code, w.Body.String())
+	}
+	w = e.serve(http.MethodGet, ashBase+"/documents/"+uuid.NewString(), "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_document_not_found" {
+		t.Fatalf("stored document: %d %s", w.Code, w.Body.String())
 	}
 }
 

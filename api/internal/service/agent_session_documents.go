@@ -54,20 +54,21 @@ type sessionDocument struct{ Kind, Path, Title, FlowPlan, Doc, Updated string }
 // loom's order: per readable flow its design (the spec file), then its plan
 // once the flow is past the design stage. A document already reported by an
 // earlier flow (a spec two plans share) is skipped. JSON that has no flows
-// array reports none.
+// array reports none, and an entry that does not decode is skipped on its own.
 func sessionDocuments(raw json.RawMessage) []sessionDocument {
 	var body struct {
-		Flows []struct {
-			Plan       string `json:"plan"`
-			Spec       string `json:"spec"`
-			Title      string `json:"title"`
-			Stage      string `json:"stage"`
-			Updated    string `json:"updated"`
-			Unreadable string `json:"unreadable"`
-		} `json:"flows"`
+		Flows []json.RawMessage `json:"flows"`
 	}
 	if json.Unmarshal(raw, &body) != nil {
 		return nil
+	}
+	type flow struct {
+		Plan       string `json:"plan"`
+		Spec       string `json:"spec"`
+		Title      string `json:"title"`
+		Stage      string `json:"stage"`
+		Updated    string `json:"updated"`
+		Unreadable string `json:"unreadable"`
 	}
 	var out []sessionDocument
 	seen := map[[2]string]bool{}
@@ -79,7 +80,11 @@ func sessionDocuments(raw json.RawMessage) []sessionDocument {
 		seen[k] = true
 		out = append(out, d)
 	}
-	for _, f := range body.Flows {
+	for _, entry := range body.Flows {
+		var f flow
+		if json.Unmarshal(entry, &f) != nil {
+			continue // one malformed entry must not hide the others
+		}
 		if f.Unreadable != "" {
 			continue
 		}
@@ -94,12 +99,19 @@ func sessionDocuments(raw json.RawMessage) []sessionDocument {
 }
 
 // docSkips remembers the documents loom refused to give (a 4xx other than
-// not-found, or a body it could not read), by the stamp they were refused at,
-// so a run does not ask again until the document changes. The worker task and
-// a close run on different goroutines, so it has its own lock.
+// not-found, or a body it could not read), by the stamp they were refused at
+// and when, so a run does not ask again until the document changes or
+// agentDocumentRefusalTTL has passed: loom's 409 covers states that pass. The
+// worker task and a close run on different goroutines, so it has its own lock.
 type docSkips struct {
 	mu   sync.Mutex
-	seen map[docSkipKey]string
+	seen map[docSkipKey]docRefusal
+}
+
+// docRefusal is the stamp a document was refused at and when.
+type docRefusal struct {
+	updated string
+	at      time.Time
 }
 
 type docSkipKey struct {
@@ -107,20 +119,21 @@ type docSkipKey struct {
 	kind, path string
 }
 
-func newDocSkips() *docSkips { return &docSkips{seen: map[docSkipKey]string{}} }
+func newDocSkips() *docSkips { return &docSkips{seen: map[docSkipKey]docRefusal{}} }
 
-// skip reports whether the document was refused at this stamp.
-func (d *docSkips) skip(rowID uuid.UUID, kind, path, updated string) bool {
+// skip reports whether the document was refused at this stamp less than
+// agentDocumentRefusalTTL before now.
+func (d *docSkips) skip(rowID uuid.UUID, kind, path, updated string, now time.Time) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	at, ok := d.seen[docSkipKey{rowID, kind, path}]
-	return ok && at == updated
+	return ok && at.updated == updated && now.Sub(at.at) < agentDocumentRefusalTTL
 }
 
-func (d *docSkips) remember(rowID uuid.UUID, kind, path, updated string) {
+func (d *docSkips) remember(rowID uuid.UUID, kind, path, updated string, now time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.seen[docSkipKey{rowID, kind, path}] = updated
+	d.seen[docSkipKey{rowID, kind, path}] = docRefusal{updated: updated, at: now}
 }
 
 func (d *docSkips) forget(rowID uuid.UUID, kind, path string) {
@@ -174,8 +187,10 @@ func (d *docInflight) release(rowID uuid.UUID) {
 // It reports false only when loom could not be reached, which ends the run.
 // It never writes the session's row. A row another call is copying is left to
 // that call: this one returns true at once, never waiting, so a close's best
-// effort copy cannot be delayed by the worker's.
-func (s *AgentSessionService) copyDocuments(ctx context.Context, row *model.LoomSession, raw json.RawMessage, deadline time.Time) bool {
+// effort copy cannot be delayed by the worker's. A refusal remembered by an
+// earlier run is honoured unless force is set (the close's last copy), which
+// asks anyway; a refusal met under force is remembered all the same.
+func (s *AgentSessionService) copyDocuments(ctx context.Context, row *model.LoomSession, raw json.RawMessage, deadline time.Time, force bool) bool {
 	if s.documents == nil || s.storage == nil || row.LoomSessionID == nil {
 		return true
 	}
@@ -205,10 +220,16 @@ func (s *AgentSessionService) copyDocuments(ctx context.Context, row *model.Loom
 			}
 		}
 		at := parseLoomTime(d.Updated)
-		if have != nil && (at == nil || (have.LoomUpdatedAt != nil && have.LoomUpdatedAt.Truncate(time.Microsecond).Equal(at.Truncate(time.Microsecond)))) {
+		if at != nil {
+			// Postgres rounds a timestamp to the microsecond; sending the
+			// truncated one makes what is stored equal what is compared.
+			t := at.Truncate(time.Microsecond)
+			at = &t
+		}
+		if have != nil && (at == nil || (have.LoomUpdatedAt != nil && have.LoomUpdatedAt.Truncate(time.Microsecond).Equal(*at))) {
 			continue
 		}
-		if s.docSkips.skip(row.ID, d.Kind, d.Path, d.Updated) {
+		if !force && s.docSkips.skip(row.ID, d.Kind, d.Path, d.Updated, s.now()) {
 			continue
 		}
 		body, err := s.loom.FlowDoc(ctx, *row.LoomSessionID, d.FlowPlan, d.Doc)
@@ -219,7 +240,7 @@ func (s *AgentSessionService) copyDocuments(ctx context.Context, row *model.Loom
 		case err != nil:
 			var rejected *loom.RejectedError
 			if errors.As(err, &rejected) || errors.Is(err, loom.ErrInvalidBody) {
-				s.docSkips.remember(row.ID, d.Kind, d.Path, d.Updated)
+				s.docSkips.remember(row.ID, d.Kind, d.Path, d.Updated, s.now())
 			}
 			lg.Debug().Err(err).Msg("loom gave no document")
 			continue
@@ -278,10 +299,10 @@ func (s *AgentSessionService) SyncDocuments(ctx context.Context) error {
 		case errors.Is(err, loom.ErrNotFound):
 			continue // ending the row is Sync's
 		case err != nil:
-			log.Ctx(ctx).Warn().Err(err).Msg("copying session documents stopped: loom could not be read")
+			log.Ctx(ctx).Warn().Err(err).Str("loom_session_row", row.ID.String()).Msg("copying session documents stopped: loom could not be read")
 			return nil
 		}
-		if !s.copyDocuments(ctx, row, raw, deadline) {
+		if !s.copyDocuments(ctx, row, raw, deadline, false) {
 			return nil
 		}
 	}

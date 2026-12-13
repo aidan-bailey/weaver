@@ -1075,6 +1075,26 @@ func TestAgentClose_CopyTakesALastCopyOfTheDocuments(t *testing.T) {
 	}
 }
 
+// Loom's 409 covers states that pass, so the close asks for a document the
+// worker's run was refused, whatever the service remembers.
+func TestAgentClose_ReadsADocumentTheWorkerRememberedAsRefused(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingWithDesign(t)
+	e.loom.docErrs[docSpec+"|spec"] = &loom.RejectedError{Status: 409, Message: "the session is Loading"}
+	e.svc.copyDocuments(context.Background(), row, json.RawMessage(e.loom.raw[closeLoomID]), e.now.Add(time.Hour), false)
+	if len(e.loom.docCalls) != 1 || len(e.docs.rows) != 0 {
+		t.Fatalf("the worker's run: calls %v, rows %d", e.loom.docCalls, len(e.docs.rows))
+	}
+	delete(e.loom.docErrs, docSpec+"|spec")
+	body := `{"text":"# Design"}`
+	e.loom.docs[docSpec+"|spec"] = body
+	e.advance(t)
+	key := documentKey(row.ID, model.LoomDocumentDesign, docSpec)
+	if len(e.docs.rows) != 1 || string(e.store.objs[key]) != body {
+		t.Errorf("the close skipped the remembered document: rows %+v, object %q", e.docs.rows, e.store.objs[key])
+	}
+}
+
 func TestAgentClose_ADocumentRefusalNeverHoldsTheClose(t *testing.T) {
 	e := newASEnv(t)
 	row := e.closingWithDesign(t)

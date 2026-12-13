@@ -107,3 +107,90 @@ func TestDB_LoomSessionDocument_UpsertReplacesAndScopesToItem(t *testing.T) {
 		t.Errorf("GetForItem(the other item): err = %v, want ErrNotFound", err)
 	}
 }
+
+// Postgres rounds a timestamp to the microsecond; the service sends it
+// truncated, and what comes back must equal what was sent.
+func TestDB_LoomSessionDocument_AStampTruncatedToTheMicrosecondReadsBackEqual(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLoomSessionDocumentRepository(db)
+	ctx := context.Background()
+	var s uuid.UUID
+	if err := db.QueryRow(`INSERT INTO loom_sessions (work_item_id, loom_workspace, title, status)
+		VALUES ($1, 'ws', 'session', 'running') RETURNING id`, w.I1).Scan(&s); err != nil {
+		t.Fatalf("seeding a session: %v", err)
+	}
+	reported, err := time.Parse(time.RFC3339Nano, "2026-12-13T10:00:00.123456789Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := reported.Truncate(time.Microsecond)
+	d := &model.LoomSessionDocument{LoomSessionRowID: s, Kind: model.LoomDocumentDesign, Path: "docs/design.md", LoomUpdatedAt: &sent, StorageKey: "k"}
+	if err := r.Upsert(ctx, d); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+	got, err := r.ListBySession(ctx, s)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("ListBySession: %v, %+v", err, got)
+	}
+	if got[0].LoomUpdatedAt == nil || !got[0].LoomUpdatedAt.Truncate(time.Microsecond).Equal(sent) || !got[0].LoomUpdatedAt.Equal(sent) {
+		t.Errorf("LoomUpdatedAt read back as %v, want %v", got[0].LoomUpdatedAt, sent)
+	}
+}
+
+func TestDB_LoomSessionDocument_ListForItemKeepsASessionsRowsTogether(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLoomSessionDocumentRepository(db)
+	ctx := context.Background()
+
+	at := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	session := func(createdAt time.Time) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		// Ended, since an item has one active session at a time.
+		if err := db.QueryRow(`INSERT INTO loom_sessions (work_item_id, loom_workspace, title, status, created_at, ended_at)
+			VALUES ($1, 'ws', 'session', 'running', $2, $2) RETURNING id`, w.I1, createdAt).Scan(&id); err != nil {
+			t.Fatalf("seeding a session: %v", err)
+		}
+		return id
+	}
+	// Two sessions made at the same instant, and an older one.
+	a, b, older := session(at), session(at), session(at.Add(-time.Hour))
+	first, second := a, b
+	if second.String() < first.String() {
+		first, second = b, a
+	}
+	stamp := at
+	// Written so that the sessions' rows interleave without a tiebreak: the
+	// plans before the designs, one session after the other.
+	for _, rowID := range []uuid.UUID{a, b, older} {
+		for _, kind := range []string{model.LoomDocumentPlan, model.LoomDocumentDesign} {
+			d := &model.LoomSessionDocument{LoomSessionRowID: rowID, Kind: kind, Path: "docs/" + kind + ".md", LoomUpdatedAt: &stamp, StorageKey: "k/" + rowID.String() + kind}
+			if err := r.Upsert(ctx, d); err != nil {
+				t.Fatalf("Upsert: %v", err)
+			}
+		}
+	}
+	got, err := r.ListForItem(ctx, w.I1)
+	if err != nil {
+		t.Fatalf("ListForItem: %v", err)
+	}
+	var order []string
+	for _, d := range got {
+		order = append(order, d.LoomSessionRowID.String()+" "+d.Kind)
+	}
+	want := []string{
+		first.String() + " design", first.String() + " plan",
+		second.String() + " design", second.String() + " plan",
+		older.String() + " design", older.String() + " plan",
+	}
+	if len(order) != len(want) {
+		t.Fatalf("ListForItem = %v, want %v", order, want)
+	}
+	for i := range want {
+		if order[i] != want[i] {
+			t.Fatalf("ListForItem = %v, want %v", order, want)
+		}
+	}
+}

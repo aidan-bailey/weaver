@@ -57,6 +57,9 @@ type Request struct {
 	User      string
 	Schema    map[string]any // a JSON schema object, additionalProperties false throughout
 	MaxTokens int64
+	// Effort is sent as output_config.effort when non-empty: low, medium, high,
+	// xhigh or max. Empty leaves the model's default.
+	Effort string
 }
 
 // Usage is the tokens one call used.
@@ -82,6 +85,9 @@ func (c *Client) JSON(ctx context.Context, req Request) (json.RawMessage, Usage,
 		OutputConfig: anthropic.OutputConfigParam{
 			Format: anthropic.JSONOutputFormatParam{Schema: req.Schema},
 		},
+	}
+	if req.Effort != "" {
+		params.OutputConfig.Effort = anthropic.OutputConfigEffort(req.Effort)
 	}
 	if req.System != "" {
 		params.System = []anthropic.TextBlockParam{{Text: req.System}}

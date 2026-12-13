@@ -1,0 +1,249 @@
+import { randomUUID } from 'crypto';
+import type { APIRequestContext, Page } from '@playwright/test';
+import { test as base, expect, getAdminToken } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+import { createAssistantAdmin, resetDock, setAssistantEnabled } from '../../lib/assistant';
+
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+// The model stub (test/e2e/stubs/model) stands in for the model provider; the API reaches it by this name,
+// and so does the Playwright container, for its call log.
+const MODEL_STUB_URL = process.env.MODEL_STUB_URL || 'http://model-stub:8080';
+
+// An item chat waiting on the user (ADEVT-921): a chat whose turn ends on a question is judged by the model
+// provider (the stub), and then shows under "Waiting on you" in the dock's list, in the Assistant button's
+// count and on the Feed; a pending approval waits on the user with no model call. The count and the Feed
+// read the chat list through a 30 s idle poll, so every wait for one to appear or leave reloads the page
+// (it reads the list afresh) instead of waiting on a poll. The assistant is admin-only and keeps its chats
+// per user, so the spec runs as an admin of its own (see createAssistantAdmin). playwright.config.ts runs it
+// in its own project, because it switches the global assistant_enabled setting.
+let admin: { id: string; email: string; token: string } | undefined;
+
+const test = base.extend({
+  storageState: async ({}, use) => {
+    const state = {
+      cookies: [],
+      // Playwright's request fixture reads storageState too, before beforeAll has made the admin.
+      origins: admin ? [{ origin: BASE_URL, localStorage: [{ name: 'weaver_token', value: admin.token }] }] : [],
+    };
+    await use(state as any);
+  },
+});
+
+test.describe.configure({ mode: 'serial' });
+
+function specAdmin() {
+  if (!admin) throw new Error('the spec admin is created in beforeAll');
+  return admin;
+}
+
+interface ModelCall {
+  effort: string;
+  last_message: string;
+}
+
+/** What the model stub was asked since its last reset. */
+async function modelCalls(request: APIRequestContext): Promise<ModelCall[]> {
+  const res = await request.get(`${MODEL_STUB_URL}/__stub/calls`);
+  if (!res.ok()) throw new Error(`Model stub calls failed (${res.status()})`);
+  return res.json();
+}
+
+async function resetModelStub(request: APIRequestContext): Promise<void> {
+  const res = await request.post(`${MODEL_STUB_URL}/__stub/reset`);
+  if (!res.ok()) throw new Error(`Model stub reset failed (${res.status()})`);
+}
+
+/** Starts the spec's admin on an empty conversation with no open item chats and the dock closed. */
+async function freshChats(request: APIRequestContext): Promise<void> {
+  const headers = { Authorization: `Bearer ${specAdmin().token}` };
+  const reset = await request.delete(`${BASE_URL}/api/v1/assistant/conversation`, { headers });
+  if (!reset.ok()) throw new Error(`New chat failed (${reset.status()}): ${await reset.text()}`);
+  const list = await request.get(`${BASE_URL}/api/v1/assistant/conversations`, { headers });
+  if (!list.ok()) throw new Error(`List conversations failed (${list.status()}): ${await list.text()}`);
+  const tabs: { id: string; kind: string }[] = (await list.json()).data;
+  for (const tab of tabs.filter((t) => t.kind === 'item')) {
+    const res = await request.post(`${BASE_URL}/api/v1/assistant/conversations/${tab.id}/close`, { headers });
+    if (!res.ok()) throw new Error(`Close conversation failed (${res.status()}): ${await res.text()}`);
+  }
+  await resetDock(request, specAdmin().token);
+}
+
+/** A project of the spec admin's (deleted after the spec) with one item. */
+const projectKeys: string[] = [];
+async function newItem(request: APIRequestContext, title: string) {
+  const key = 'W' + randomUUID().replace(/[^a-f0-9]/g, '').slice(0, 4).toUpperCase();
+  await api.createProject(request, specAdmin().token, key, `Waiting ${key}`);
+  projectKeys.push(key);
+  const item = await api.createWorkItem(request, specAdmin().token, key, { title, type: 'task' });
+  return { key, title, displayId: `${key}-${item.item_number}`, url: `/d/projects/${key}/items/${item.item_number}` };
+}
+
+type Panel = ReturnType<Page['getByTestId']>;
+
+/** The dock, opened (the Assistant button opens it unless it is already open, as it is after a reload that kept it). */
+async function openPanel(page: Page): Promise<Panel> {
+  const panel = page.getByTestId('dock');
+  if (!(await panel.isVisible())) await page.getByTestId('assistant-toggle').click();
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+/** The dock's list of chats, opened from its top line unless it is open. */
+async function openList(panel: Panel): Promise<Panel> {
+  const list = panel.getByTestId('dock-list');
+  if (!(await list.isVisible())) await panel.getByTestId('dock-top-line').click();
+  await expect(list).toBeVisible();
+  return list;
+}
+
+/** Sends `text` in the dock's active chat. */
+async function send(panel: Panel, text: string): Promise<void> {
+  const input = panel.getByTestId('assistant-input');
+  await expect(input).toBeEnabled({ timeout: 15000 });
+  await input.fill(text);
+  await panel.getByTestId('assistant-send').click();
+}
+
+/** The Assistant button's count of chats waiting on the user. */
+function waitingCount(page: Page) {
+  return page.getByTestId('assistant-waiting-count');
+}
+
+/** The Feed's entries for chats waiting on the user. */
+function waitingEntries(page: Page) {
+  return page.getByTestId('waiting-chat-entry');
+}
+
+/**
+ * Reloads `page` until `check` passes. The count and the Feed read the chat list through a 30 s idle poll,
+ * so a bare expect would pass or fail on the poll's luck; a reload reads the list afresh. `check` runs after
+ * the list's response, so an absence it asserts is the list's answer, not a page still loading.
+ */
+async function reloadUntil(page: Page, check: () => Promise<void>): Promise<void> {
+  await expect(async () => {
+    const listed = page.waitForResponse(
+      (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/v1/assistant/conversations' && r.ok(),
+      { timeout: 15000 },
+    );
+    await page.reload();
+    await listed;
+    await check();
+  }).toPass({ timeout: 60000, intervals: [1000, 2000, 3000] });
+}
+
+test.describe('AI assistant: a chat waiting on you', () => {
+  test.beforeAll(async ({ request }) => {
+    const suffix = randomUUID().slice(0, 8);
+    admin = await createAssistantAdmin(request, getAdminToken(), `e2e-asst-wait-${suffix}@test.local`, `Assistant Waiting ${suffix}`);
+    await setAssistantEnabled(request, getAdminToken(), true);
+    await api.setModelProvider(request, getAdminToken(), {
+      provider: 'anthropic',
+      model: 'claude-haiku-5-5',
+      base_url: 'http://model-stub:8080',
+      api_key: 'sk-ant-e2e-dummy',
+    });
+    await api.setSystemSetting(request, getAdminToken(), 'feature_assistant_waiting', true);
+    await resetModelStub(request);
+  });
+
+  test.afterAll(async ({ request }) => {
+    await api.setSystemSetting(request, getAdminToken(), 'feature_assistant_waiting', false).catch(() => {});
+    await api.deleteModelProvider(request, getAdminToken()).catch(() => {});
+    await setAssistantEnabled(request, getAdminToken(), false);
+    for (const key of projectKeys) await api.deleteProject(request, specAdmin().token, key).catch(() => {});
+  });
+
+  test('a chat that asks shows under Waiting on you, in the count and on the Feed, and leaves once answered', async ({ page, request }) => {
+    test.setTimeout(240_000);
+    await freshChats(request);
+    await resetModelStub(request);
+    const item = await newItem(request, 'Ask me something');
+
+    await page.goto(item.url);
+    const panel = await openPanel(page);
+    await send(panel, 'ask me');
+    await expect(panel.getByText('Which do you want, A or B?', { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(panel.getByTestId('assistant-input')).toBeEnabled({ timeout: 15000 });
+    // The judge runs after the turn ends; its verdict is stored once the stub has answered.
+    await expect.poll(async () => (await modelCalls(request)).length, { timeout: 30000 }).toBe(1);
+
+    // The count reads the list afresh after a reload; the dock list groups the chat under Waiting on you.
+    await reloadUntil(page, async () => {
+      await expect(waitingCount(page)).toHaveText('1', { timeout: 5000 });
+    });
+    const reloaded = await openPanel(page);
+    const list = await openList(reloaded);
+    const group = list.getByRole('group', { name: 'Waiting on you', exact: true });
+    await expect(group).toBeVisible();
+    await expect(group.locator(`[data-row-key="default/${item.displayId}"]`)).toHaveCount(1);
+
+    // The Feed shows the chat with the judge's gist and a way back into it.
+    await page.goto('/user/feed');
+    await expect(waitingEntries(page)).toHaveCount(1, { timeout: 15000 });
+    const entry = waitingEntries(page).first();
+    await expect(entry).toContainText("answer the stub's question");
+    await expect(entry).toContainText(`${item.displayId} ${item.title}`);
+    await entry.getByRole('link', { name: 'Open chat', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/items/${item.displayId.split('-')[1]}\\?tab=assistant`));
+    const opened = page.getByTestId('dock');
+    await expect(opened).toBeVisible({ timeout: 15000 });
+    await expect(opened.getByTestId('dock-top-line')).toHaveText(`${item.displayId} ${item.title}`, { timeout: 15000 });
+    await expect(opened.getByText('Which do you want, A or B?', { exact: true })).toBeVisible({ timeout: 15000 });
+
+    // Answering ends the wait: the next turn's reply is no question, so the judge says done.
+    await send(opened, 'A');
+    await expect(opened.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
+    await expect(opened.getByTestId('assistant-input')).toBeEnabled({ timeout: 15000 });
+    await expect.poll(async () => (await modelCalls(request)).length, { timeout: 30000 }).toBe(2);
+    await reloadUntil(page, async () => {
+      await expect(waitingCount(page)).toHaveCount(0, { timeout: 5000 });
+    });
+    await page.goto('/user/feed');
+    await reloadUntil(page, async () => {
+      await expect(waitingEntries(page)).toHaveCount(0, { timeout: 5000 });
+    });
+
+    const calls = await modelCalls(request);
+    expect(calls.map((c) => c.effort)).toEqual(['low', 'low']);
+    expect(calls[0].last_message).toContain('Which do you want, A or B?');
+    expect(calls[1].last_message).toContain('Stub reply.');
+  });
+
+  test('a held approval waits on you without a model call', async ({ page, request }) => {
+    test.setTimeout(240_000);
+    await api.setSystemSetting(request, getAdminToken(), 'feature_assistant_waiting', false);
+    await freshChats(request);
+    await resetModelStub(request);
+    const item = await newItem(request, 'Close me');
+
+    await page.goto(item.url);
+    const panel = await openPanel(page);
+    await send(panel, 'close this');
+    const approval = panel.getByTestId('assistant-approval');
+    await expect(approval).toBeVisible({ timeout: 15000 });
+
+    // The pending approval counts and shows on the Feed, whatever the switch says.
+    await page.goto('/user/feed');
+    await reloadUntil(page, async () => {
+      await expect(waitingCount(page)).toHaveText('1', { timeout: 5000 });
+    });
+    await expect(waitingEntries(page)).toHaveCount(1, { timeout: 15000 });
+    const entry = waitingEntries(page).first();
+    await expect(entry).toContainText('Waiting for your approval');
+    await expect(entry).toContainText(`${item.displayId} ${item.title}`);
+
+    // Denying it ends the turn: the chat no longer waits.
+    await entry.getByRole('link', { name: 'Open chat', exact: true }).click();
+    const opened = page.getByTestId('dock');
+    await expect(opened.getByTestId('assistant-approval')).toBeVisible({ timeout: 15000 });
+    await opened.getByTestId('assistant-approval').getByRole('button', { name: 'Deny', exact: true }).click();
+    await expect(opened.getByText('OK, left it.', { exact: true })).toBeVisible({ timeout: 15000 });
+    await page.goto('/user/feed');
+    await reloadUntil(page, async () => {
+      await expect(waitingEntries(page)).toHaveCount(0, { timeout: 5000 });
+    });
+    await expect(waitingCount(page)).toHaveCount(0);
+
+    expect(await modelCalls(request)).toEqual([]);
+  });
+});

@@ -104,7 +104,7 @@ func newFakeSupervisor(t *testing.T) *fakeSupervisor {
 
 func (f *fakeSupervisor) loadFixtures(t *testing.T) {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join("testdata", "serena-2.1.0", "*.json"))
+	paths, err := filepath.Glob(filepath.Join(fixtureDir, "*.json"))
 	noErr(t, err)
 	isTrue(t, len(paths) > 0, "no fixtures found")
 	for _, p := range paths {

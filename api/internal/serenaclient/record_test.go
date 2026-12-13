@@ -39,7 +39,7 @@ func TestRecordFixtures(t *testing.T) {
 	}})
 	noErr(t, err)
 
-	files, err := filepath.Glob(filepath.Join("testdata", "serena-2.1.0", "*.json"))
+	files, err := filepath.Glob(filepath.Join(fixtureDir, "*.json"))
 	noErr(t, err)
 	for _, file := range files {
 		name := strings.TrimSuffix(filepath.Base(file), ".json")

@@ -77,9 +77,12 @@ What a native run cannot show: that the image builds with its pins (gopls at its
 
 The code intelligence API (`api/internal/serenaclient`) parses Serena's text answers, which change between releases, so a bump to `SERENA_VERSION` in `docker/Dockerfile.serena` is not done until the parser has been checked against the new version. Do this natively (second procedure above) before the pin moves:
 
-1. Re-record the fixtures against the new version (`api/internal/serenaclient/testdata/serena-<version>/README.md` says how: one Serena per language, then `TestRecordFixtures`), into a new `serena-<new version>` directory, and diff them against the old ones.
-2. Check that the overview call still returns every top-level symbol with its range: `find_symbol` with `name_path_pattern: "/"`, `substring_matching: true` and a file as `relative_path` must list each top-level symbol with `body_location`, and members under `children`. The API builds its file overview on that undocumented matcher behaviour.
-3. Fix `api/internal/serenaclient/parse.go` until its tests pass against the new fixtures, then move the pin, and keep the old fixtures' directory only if the old version is still pinned anywhere.
+1. Copy `api/internal/serenaclient/testdata/serena-<old version>/` to `serena-<new version>/`, and change `fixtureDir` in `api/internal/serenaclient/fixtures_test.go` to the new directory: the parser's tests, the fake supervisor and `TestRecordFixtures` all read it from there.
+2. Re-record the fixtures into the new directory (`testdata/serena-<new version>/README.md` says how: one Serena per language, then `TestRecordFixtures`), and `git diff` them against the old ones.
+3. Check that the overview call still returns every top-level symbol with its range: `find_symbol` with `name_path_pattern: "/"`, `substring_matching: true` and a file as `relative_path` must list each top-level symbol with `body_location`, and members under `children`. The API builds its file overview on that undocumented matcher behaviour.
+4. Fix `api/internal/serenaclient/parse.go` until its tests pass against the new fixtures.
+5. Refresh the E2E stub's copies: `test/e2e/stubs/serena/answers/` holds `go-overview.json`, `go-find-body.json` and `go-references.json`, copied from the fixtures, and `server.mjs` names the version in its header and in the `serverInfo` it answers. Copy the three over from the new directory, change that version, and run `test/e2e/tests/projects/code-intelligence.spec.ts` if the answers' shape changed.
+6. Move the pin in `docker/Dockerfile.serena` and the version named in the new directory's README, and `git rm` the old directory unless the old version is still pinned anywhere.
 
 ## Traps
 

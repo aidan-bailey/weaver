@@ -72,7 +72,8 @@ var readAllowed = map[string]bool{
 	"grep":         true,
 	// rev-list reads the object database's history: no pager, and no network
 	// (GIT_NO_LAZY_FETCH=1 keeps a partial mirror from fetching a missing
-	// object). Its --output option writes a file, so readRunner.run refuses it.
+	// object). Its --output option writes a file, so readRunner.run refuses it
+	// among rev-list's options.
 	"rev-list": true,
 }
 
@@ -854,11 +855,18 @@ func (r *readRunner) run(ctx context.Context, dir string, maxOut int, args ...st
 		}
 		return nil, false, -1, fmt.Errorf("%w: %q", ErrSubcommandNotAllowed, sub)
 	}
-	// An allowed subcommand's one option that writes: rev-list --output=<file>
-	// creates the file.
-	for _, a := range args[1:] {
-		if strings.HasPrefix(a, "--output") {
-			return nil, false, -1, fmt.Errorf("%w: git %s %s", ErrSubcommandNotAllowed, args[0], "--output")
+	// rev-list's one option that writes: --output=<file> creates the file. Only
+	// its options are checked, those before --end-of-options or --; what
+	// follows is a revision, and other subcommands take user data (a grep
+	// query, a path) as arguments.
+	if args[0] == "rev-list" {
+		for _, a := range args[1:] {
+			if a == "--end-of-options" || a == "--" {
+				break
+			}
+			if strings.HasPrefix(a, "--output") {
+				return nil, false, -1, fmt.Errorf("%w: git rev-list --output", ErrSubcommandNotAllowed)
+			}
 		}
 	}
 	// The caller's context is told apart from the reader's own deadline: only

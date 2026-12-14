@@ -1521,15 +1521,20 @@ func TestReader_MergeCommits_Errors(t *testing.T) {
 	}
 }
 
-// A cap that cuts the output inside the older record returns the whole newer
-// one and never a half-parsed one.
+// A cap that cuts the output inside the older record's formatted line, which
+// splits into three valid fields, still returns only the whole newer one: the
+// partial line must be dropped, not parsed.
 func TestReader_MergeCommits_Truncated(t *testing.T) {
 	root, id, hashes := newMergeMirror(t)
 	r := NewReader(ReaderOptions{Root: root})
 	since := utc(t, "2026-01-01T12:00:00Z")
-	// "commit <40>\n" + "<40>\0<10>\0<subject>\n", for A-2, then a few bytes more.
-	a2 := len("commit ") + 40 + 1 + 40 + 1 + len("1767571200") + 1 + len("[A-2] Merge branch 'aidanb/y'") + 1
-	r.maxLogOut = a2 + 10
+	const ct = len("1767571200")
+	record := func(subject string) int { // "commit <hash>\n<hash>\0<ct>\0<subject>\n"
+		return len("commit ") + 40 + 1 + 40 + 1 + ct + 1 + len(subject) + 1
+	}
+	a2 := record("[A-2] Merge branch 'aidanb/y'")
+	// A-1's header and the start of its formatted line, then five subject bytes.
+	r.maxLogOut = a2 + len("commit ") + 40 + 1 + 40 + 1 + ct + 1 + 5
 	got, err := r.MergeCommits(context.Background(), id, "", since)
 	if err != nil {
 		t.Fatal(err)
@@ -1571,6 +1576,22 @@ esac`)
 		"--format=%H%x00%ct%x00%s", "--end-of-options", oid}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("rev-list arguments = %q, want %q", got, want)
+	}
+}
+
+// The guard covers rev-list's options only: a search for the text "--output",
+// which is a separate git grep argument, must find it.
+func TestReader_Search_QueryThatLooksLikeAnOutputOption(t *testing.T) {
+	root, id := newMirrorWith(t, map[string]string{"cli.txt": "run --output=json now\n"})
+	r, id, commit := readerFor(t, root, id)
+	for _, query := range []string{"--output", "--output=json"} {
+		res, err := r.Search(context.Background(), id, commit, query, model.CodeSearchOptions{})
+		if err != nil {
+			t.Fatalf("Search(%q): %v", query, err)
+		}
+		if want := []model.CodeMatch{{Path: "cli.txt", Line: 1, Text: "run --output=json now"}}; !reflect.DeepEqual(res.Matches, want) {
+			t.Errorf("Search(%q) = %+v, want %+v", query, res.Matches, want)
+		}
 	}
 }
 

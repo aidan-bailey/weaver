@@ -115,13 +115,13 @@ func newPortalTestSetup(t *testing.T) *portalTestSetup {
 	queueRepo.Create(context.Background(), privateQueue)
 
 	return &portalTestSetup{
-		portal:     portalHandler,
-		info:       customerInfo,
-		projectKey: "TEST",
-		projectID:  project.ID,
-		queueID:    publicQueue.ID,
-		otherInfo:  otherInfo,
-		attachRepo: attachRepo,
+		portal:      portalHandler,
+		info:        customerInfo,
+		projectKey:  "TEST",
+		projectID:   project.ID,
+		queueID:     publicQueue.ID,
+		otherInfo:   otherInfo,
+		attachRepo:  attachRepo,
 		commentRepo: commentRepo,
 	}
 }

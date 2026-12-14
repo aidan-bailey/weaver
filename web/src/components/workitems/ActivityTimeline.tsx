@@ -92,7 +92,7 @@ export function ActivityTimeline({ projectKey, itemNumber, sortOrder = 'desc', o
     <>
       <div className="border-l-2 border-gray-200 dark:border-gray-700 pl-4 space-y-4">
         {sorted.map((event) => (
-          <div key={event.id} className="relative">
+          <div key={event.id} data-testid="activity-event" className="relative">
             <div className="absolute -left-[21px] top-1.5 w-2.5 h-2.5 rounded-full bg-gray-300 dark:bg-gray-600 border-2 border-white dark:border-gray-900" />
             <div className="text-sm">
               <span className="font-medium text-gray-700 dark:text-gray-300">{event.actor?.display_name ?? t('common.system')}</span>

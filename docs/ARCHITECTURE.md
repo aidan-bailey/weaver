@@ -1060,6 +1060,16 @@ a turn finds on the other value.
   agents a chat can talk to. A chat on an item names its agent in `POST
   /assistant/conversations/items` (none means the Assistant); General and temp chats are always
   the Assistant's. Guide: [`docs/claude/assistant-agents.md`](claude/assistant-agents.md).
+- What an agent writes is marked "via <agent>" (migration `000101_via_agent`). `ValidateAPIKey` looks up the
+  chat key it authenticated (`AssistantRepository.AgentByAPIKey`, an indexed read through
+  `AgentKeyLookup`) and sets `AuthInfo.ViaAgent`; nothing in a request body can set it, and a failed lookup
+  logs a warning and carries no mark. A comment stores `comments.via_agent_id` (the agent's row id) and
+  responses read back the agent's current key and name as `via_agent`; an event stores `via_agent_key` and
+  `via_agent_name` in its metadata as they were then (`eventActorFromAuthInfo`). `get_items` prints
+  `via <name>` on comment and history lines, and the item page shows it beside the author. Never marked:
+  JWTs and system keys, the portal's comment and event responses (`toPortalEventResponse`), anything
+  written with `portalElevatedInfo`, an assistant run's failure note, and anything written before the
+  migration. Editing a comment keeps its mark.
 - The runner (`api/cmd/assistant serve`, `api/internal/assistant/runner`) keeps one `claude -p`
   process per conversation (work dir `WorkRoot/<conversation id>`, stream-json in and out, stopped
   after 15 idle minutes) and is the only code that parses Claude's `stream-json`. Everything above

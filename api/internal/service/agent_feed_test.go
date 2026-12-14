@@ -250,6 +250,16 @@ var feedTestTiming = agentFeedTiming{
 	stable:       time.Hour,
 }
 
+// feedDeferTiming is feedTestTiming with a refreshEvery long enough that a
+// test's sends and checks finish inside a deferral's real-time wait (the
+// test clock stands still, so the deferral timer runs the whole refreshEvery)
+// on a loaded host under -race.
+var feedDeferTiming = func() agentFeedTiming {
+	t := feedTestTiming
+	t.refreshEvery = 200 * time.Millisecond
+	return t
+}()
+
 // feedEnv is a service with a feed over a driven streamer. Items A and B hold
 // active rows for loom sessions 42 and 43.
 type feedEnv struct {
@@ -408,7 +418,7 @@ func TestAgentFeed_TurnsSignalsOnlyThatItem(t *testing.T) {
 }
 
 func TestAgentFeed_UnknownSessionRefreshesMappingOnce(t *testing.T) {
-	e := newFeedEnv(t)
+	e := newFeedEnvTimed(t, feedDeferTiming)
 	itemC := uuid.New()
 	a, c := e.subscribe(t, e.itemA), e.subscribe(t, itemC)
 	e.stream.waitOpen(t)
@@ -417,7 +427,7 @@ func TestAgentFeed_UnknownSessionRefreshesMappingOnce(t *testing.T) {
 	takeUntil(t, c, AgentFeedPending{LiveChanged: true, Live: true, Session: true, Turns: true})
 	base := e.rows.lists()
 
-	e.clock.advance(feedTestTiming.refreshEvery + 5*time.Millisecond)
+	e.clock.advance(feedDeferTiming.refreshEvery + 5*time.Millisecond)
 	e.stream.send(t, sessionEvent(99, "Ready"))
 	if got := e.rows.lists(); got != base+1 {
 		t.Fatalf("ListActive calls after an unknown ID = %d, want %d", got, base+1)
@@ -431,7 +441,7 @@ func TestAgentFeed_UnknownSessionRefreshesMappingOnce(t *testing.T) {
 	noWake(t, c)
 
 	rowC := e.rows.addRow(99, itemC, e.now.Add(2*time.Second))
-	e.clock.advance(feedTestTiming.refreshEvery + 5*time.Millisecond)
+	e.clock.advance(feedDeferTiming.refreshEvery + 5*time.Millisecond)
 	e.stream.send(t, sessionEvent(99, "Ready"))
 	waitWake(t, c)
 	if p := c.Take(); p != (AgentFeedPending{Live: true, Session: true}) {
@@ -475,7 +485,7 @@ func TestAgentFeed_NewlyMappedSessionSignalsSession(t *testing.T) {
 // re-read, waits for the next one instead of being dropped: loom sends each
 // turn's event once, and a waiting session's turns are never polled.
 func TestAgentFeed_DefersAnEventTheRefreshLimitHolds(t *testing.T) {
-	e := newFeedEnv(t)
+	e := newFeedEnvTimed(t, feedDeferTiming)
 	itemC := uuid.New()
 	rowC := e.rows.addUnmapped(itemC, e.now.Add(2*time.Second))
 	a, c := e.subscribe(t, e.itemA), e.subscribe(t, itemC)
@@ -515,7 +525,7 @@ func TestAgentFeed_DefersAnEventTheRefreshLimitHolds(t *testing.T) {
 	if got := e.rows.lists(); got != base+1 {
 		t.Fatalf("ListActive calls after the deferred re-read = %d, want %d (one for both IDs)", got, base+1)
 	}
-	time.Sleep(3 * feedTestTiming.refreshEvery)
+	time.Sleep(3 * feedDeferTiming.refreshEvery)
 	if got := e.rows.lists(); got != base+1 {
 		t.Fatalf("ListActive calls after an unmapped deferred ID = %d, want %d (it is discarded)", got, base+1)
 	}
@@ -526,7 +536,7 @@ func TestAgentFeed_DefersAnEventTheRefreshLimitHolds(t *testing.T) {
 // A session event that maps a deferred ID itself carries a newer state than
 // the deferred one, which must not be stored over it.
 func TestAgentFeed_ALaterStateWinsOverADeferredOne(t *testing.T) {
-	e := newFeedEnv(t)
+	e := newFeedEnvTimed(t, feedDeferTiming)
 	itemC := uuid.New()
 	rowC := e.rows.addUnmapped(itemC, e.now.Add(2*time.Second))
 	c := e.subscribe(t, itemC)
@@ -535,7 +545,7 @@ func TestAgentFeed_ALaterStateWinsOverADeferredOne(t *testing.T) {
 	e.stream.send(t, sessionEvent(98, "Working"))
 	e.rows.setLoomID(context.Background(), rowC, 99)
 	e.stream.send(t, sessionEvent(99, "Waiting")) // deferred
-	e.clock.advance(feedTestTiming.refreshEvery + 5*time.Millisecond)
+	e.clock.advance(feedDeferTiming.refreshEvery + 5*time.Millisecond)
 	e.stream.send(t, sessionEvent(99, "Running")) // maps 99 itself
 	takeUntil(t, c, AgentFeedPending{Session: true, Turns: true})
 	stored := e.rows.stores()

@@ -28,6 +28,8 @@ interface AssistantMessageListProps {
   sentCount: number
   /** Weaver's configured web URL (BASE_URL): links on it open in the app too. */
   webUrl?: string
+  /** The agent's name when it is not the Assistant: the empty and working lines name it. Unset, the Assistant's lines. */
+  agentName?: string
 }
 
 /**
@@ -86,7 +88,7 @@ function AssistantBubble({ text, components }: { text: string; components: Compo
 }
 
 /** The transcript, kept scrolled to the newest content unless the user scrolled up. */
-export function AssistantMessageList({ items, partial, turnInFlight, answering, onAnswer, onRetry, onLoadOlder, olderStatus, sentCount, webUrl }: AssistantMessageListProps): ReactElement {
+export function AssistantMessageList({ items, partial, turnInFlight, answering, onAnswer, onRetry, onLoadOlder, olderStatus, sentCount, webUrl, agentName }: AssistantMessageListProps): ReactElement {
   const { t } = useTranslation()
   const components = useMarkdownComponents(webUrl)
   const scroller = useRef<HTMLDivElement>(null)
@@ -146,7 +148,7 @@ export function AssistantMessageList({ items, partial, turnInFlight, answering, 
         </div>
       )}
       {items.length === 0 && !partial && !turnInFlight && (
-        <p className="pt-8 text-center text-sm text-gray-500 dark:text-gray-400">{t('assistant.empty')}</p>
+        <p className="pt-8 text-center text-sm text-gray-500 dark:text-gray-400">{agentName === undefined ? t('assistant.empty') : t('assistant.agentEmpty', { agent: agentName })}</p>
       )}
       {items.map((item, i) => {
         switch (item.role) {
@@ -217,7 +219,7 @@ export function AssistantMessageList({ items, partial, turnInFlight, answering, 
       {turnInFlight && !partial && (
         <div className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
           <Spinner size="sm" />
-          {t('assistant.thinking')}
+          {agentName === undefined ? t('assistant.thinking') : t('assistant.agentThinking', { agent: agentName })}
         </div>
       )}
     </div>

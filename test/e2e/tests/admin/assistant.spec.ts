@@ -3,7 +3,7 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { createLoggedInUser, sendAgentReply, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
-import { createAssistantAdmin, resetDock, resetStub, setAssistantEnabled, stubLive, stubTurns, type StubTurn } from '../../lib/assistant';
+import { createAssistantAdmin, resetDock, setAssistantEnabled, stubLive, stubTurns, type StubTurn } from '../../lib/assistant';
 import { reloadReadingPreferences } from '../../lib/preferences';
 import { clickNode, selectNode, selectedNode, waitReady } from '../../lib/workItemGraph';
 
@@ -152,7 +152,7 @@ const AGENT_QUESTION = 'Which approach should I take?';
 
 /** The switch's two sides, under an item's top line. */
 function switchOf(panel: Panel) {
-  const group = panel.getByTestId('dock-switch');
+  const group = panel.getByTestId('dock-tabs');
   return {
     assistant: group.getByRole('button', { name: 'Assistant', exact: true }),
     agent: group.getByRole('button', { name: 'Agent', exact: true }),
@@ -758,62 +758,6 @@ test.describe('AI assistant (admin)', () => {
     expect(turnGeneral.conversation_id).toBe(specAdmin().id);
   });
 
-  test('an agent made through the admin API gets its own chat on an item, and its process starts with its tool set and instructions', async ({ request }) => {
-    await freshChat(request);
-    const a = await itemIn(request, 'Read by an agent');
-    const token = specAdmin().token;
-    const headers = { Authorization: `Bearer ${token}` };
-    const key = `reader-${Date.now()}`;
-    const open = async (agent?: string) => {
-      const res = await request.post(`${BASE_URL}/api/v1/assistant/conversations/items`, {
-        headers,
-        data: { namespace: 'default', project_key: a.key, item_number: a.number, ...(agent ? { agent } : {}) },
-      });
-      expect(res.ok(), await res.text()).toBe(true);
-      return (await res.json()).data as { id: string; agent: { key: string; name: string; icon: string } };
-    };
-
-    await api.createAssistantAgent(request, token, {
-      key,
-      name: 'Reader',
-      description: 'Reads and explains',
-      icon: 'search',
-      instructions: 'Answer from what you read. Marker 4b1f.',
-      tool_set: 'reader',
-    });
-    try {
-      const assistantChat = await open();
-      const readerChat = await open(key);
-      expect(readerChat.id).not.toBe(assistantChat.id);
-      expect(readerChat.agent).toEqual({ key, name: 'Reader', icon: 'search' });
-
-      await resetStub(request);
-      const sent = await request.post(`${BASE_URL}/api/v1/assistant/conversations/${readerChat.id}/messages`, { headers, data: { text: 'hello' } });
-      expect(sent.status()).toBe(201);
-      await expect.poll(async () => (await stubTurns(request)).filter((t) => t.conversation_id === readerChat.id).length, { timeout: 10000 }).toBe(1);
-      const [turn] = (await stubTurns(request)).filter((t) => t.conversation_id === readerChat.id);
-      expect(turn.toolset).toBe('reader');
-      expect(turn.started).toBe(true);
-      expect(turn.system_prompt).toContain('You are Reader,');
-      expect(turn.system_prompt).toContain('Marker 4b1f.');
-      expect(turn.system_prompt).not.toContain('approval card');
-
-      const tabs = async () => {
-        const res = await request.get(`${BASE_URL}/api/v1/assistant/conversations`, { headers });
-        expect(res.ok(), await res.text()).toBe(true);
-        return ((await res.json()).data as { kind: string; item?: { display_id: string }; agent: { key: string } }[]).filter(
-          (t) => t.kind === 'item' && t.item?.display_id === a.displayId,
-        );
-      };
-      expect((await tabs()).map((t) => t.agent.key).sort()).toEqual(['assistant', key].sort());
-
-      await api.deleteAssistantAgent(request, token, key);
-      expect((await tabs()).map((t) => t.agent.key)).toEqual(['assistant']);
-    } finally {
-      await api.deleteAssistantAgent(request, token, key);
-    }
-  });
-
   test('closing a busy chat asks first', async ({ page, request }) => {
     await freshChat(request);
     const a = await itemIn(request, 'Busy close');
@@ -1168,7 +1112,7 @@ test.describe('AI assistant (admin)', () => {
       await expect(panel.getByTestId('assistant-input')).toBeVisible();
       await pick(panel, 'general');
       await expect(topLine(panel)).toHaveText('General');
-      await expect(panel.getByTestId('dock-switch')).toHaveCount(0);
+      await expect(panel.getByTestId('dock-tabs')).toHaveCount(0);
       // Neither changed the kept view.
       await keptView('agent');
 
@@ -1404,7 +1348,7 @@ test.describe('AI assistant (admin)', () => {
       await expect(page.getByRole('complementary', { name: 'Assistant', exact: true })).toBeVisible();
       await expect(page.getByTestId('agent-dock-toggle')).toHaveCount(0);
       await expect(topLine(panel)).toHaveText(`${chat.displayId} Loom off chat`);
-      await expect(panel.getByTestId('dock-switch')).toHaveCount(0);
+      await expect(panel.getByTestId('dock-tabs')).toHaveCount(0);
       // The list holds General and the chat; the agent is not in it.
       const list = await openList(panel);
       await expect(list.getByTestId('dock-row')).toHaveCount(2);

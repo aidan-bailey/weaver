@@ -32,6 +32,7 @@ function chat(id: string, r: AssistantItemRef): AssistantTab {
   return {
     id,
     kind: 'item',
+    agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' },
     item: { ...r, display_id: `${r.project_key}-${r.number}`, title: `Chat ${r.number}` },
     turn_in_flight: false,
     awaiting_approval: false,
@@ -92,13 +93,13 @@ describe('dockHalves: who gets what', () => {
 
 describe('draftShown: the assistant view shows a draft', () => {
   it('holds for a draft on the assistant view, by the kept view or an override', () => {
-    expect(draftShown(BOTH, 'assistant', st({ draft: ref(2) }))).toBe(true)
-    expect(draftShown(BOTH, 'agent', st({ draft: ref(2), override: 'assistant' }))).toBe(true)
-    expect(draftShown(ASSISTANT, 'agent', st({ draft: ref(2) }))).toBe(true)
+    expect(draftShown(BOTH, 'assistant', st({ draft: { item: ref(2), agent: 'assistant' } }))).toBe(true)
+    expect(draftShown(BOTH, 'agent', st({ draft: { item: ref(2), agent: 'assistant' }, override: 'assistant' }))).toBe(true)
+    expect(draftShown(ASSISTANT, 'agent', st({ draft: { item: ref(2), agent: 'assistant' } }))).toBe(true)
   })
   it('fails on the agent view, without the assistant, and without a draft', () => {
-    expect(draftShown(BOTH, 'agent', st({ draft: ref(2) }))).toBe(false)
-    expect(draftShown(AGENTS, 'assistant', st({ draft: ref(2) }))).toBe(false)
+    expect(draftShown(BOTH, 'agent', st({ draft: { item: ref(2), agent: 'assistant' } }))).toBe(false)
+    expect(draftShown(AGENTS, 'assistant', st({ draft: { item: ref(2), agent: 'assistant' } }))).toBe(false)
     expect(draftShown(BOTH, 'assistant', st({ want: ref(2) }))).toBe(false)
     expect(draftShown(BOTH, 'assistant', st({ activeId: 'c1' }))).toBe(false)
   })
@@ -109,7 +110,7 @@ describe('dockDisplay: which view, and what it shows', () => {
     expect(dockDisplay(BOTH, 'agent', st({ activeId: 'c1' }), tabs, false)).toEqual({
       view: 'agent',
       shown: { kind: 'item', item: ref(1) },
-      switchShown: true,
+      loomTabShown: true,
     })
     expect(dockDisplay(BOTH, 'assistant', st({ bare: ref(2) }), tabs, false).view).toBe('assistant')
   })
@@ -120,33 +121,33 @@ describe('dockDisplay: which view, and what it shows', () => {
   })
 
   it('shows General on the assistant view when no item is shown and the kept view or an override says so', () => {
-    const general = { view: 'assistant', shown: { kind: 'general' }, switchShown: false }
+    const general = { view: 'assistant', shown: { kind: 'general' }, loomTabShown: false }
     expect(dockDisplay(BOTH, 'assistant', st(), tabs, false)).toEqual(general)
     expect(dockDisplay(BOTH, 'agent', st({ override: 'assistant' }), tabs, false)).toEqual(general)
   })
 
   it('shows the agent view with no item (the fallback, or the empty text) when the kept view is the agent', () => {
-    expect(dockDisplay(BOTH, 'agent', st(), tabs, false)).toEqual({ view: 'agent', shown: { kind: 'agents' }, switchShown: false })
+    expect(dockDisplay(BOTH, 'agent', st(), tabs, false)).toEqual({ view: 'agent', shown: { kind: 'agents' }, loomTabShown: false })
   })
 
   it('hides the switch on the Agents workspace, where the page shows the agent', () => {
-    expect(dockDisplay(BOTH, 'assistant', st({ bare: ref(2) }), tabs, true).switchShown).toBe(false)
+    expect(dockDisplay(BOTH, 'assistant', st({ bare: ref(2) }), tabs, true).loomTabShown).toBe(false)
   })
 
   it('gives a user with agents alone the agent view whatever was saved', () => {
     expect(dockDisplay(AGENTS, 'assistant', st({ bare: ref(2), override: 'assistant' }), [], false)).toEqual({
       view: 'agent',
       shown: { kind: 'item', item: ref(2) },
-      switchShown: false,
+      loomTabShown: false,
     })
-    expect(dockDisplay(AGENTS, 'assistant', st(), [], false)).toEqual({ view: 'agent', shown: { kind: 'agents' }, switchShown: false })
+    expect(dockDisplay(AGENTS, 'assistant', st(), [], false)).toEqual({ view: 'agent', shown: { kind: 'agents' }, loomTabShown: false })
   })
 
   it('gives a user with the assistant alone the assistant view whatever was saved', () => {
     expect(dockDisplay(ASSISTANT, 'agent', st({ activeId: 'c1', override: 'agent' }), tabs, false)).toEqual({
       view: 'assistant',
       shown: { kind: 'item', item: ref(1) },
-      switchShown: false,
+      loomTabShown: false,
     })
     expect(dockDisplay(ASSISTANT, 'agent', st(), tabs, false).shown).toEqual({ kind: 'general' })
   })
@@ -174,7 +175,7 @@ describe('dockRendered', () => {
 })
 
 describe('agentFallbackDue: when the agent view picks an agent itself', () => {
-  const generalTab: AssistantTab = { id: 'g', kind: 'general', turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z' }
+  const generalTab: AssistantTab = { id: 'g', kind: 'general', agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' }, turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z' }
 
   it('is due when the dock holds no item: nothing yet, or General', () => {
     expect(agentFallbackDue(initialTabState, [])).toBe(true)
@@ -327,7 +328,7 @@ function loomOf(over: Record<string, unknown>): Session {
 }
 
 describe('pinShown: the pin shows while the Inbox would list the agent', () => {
-  const ITEM: DockDisplay = { view: 'assistant', shown: { kind: 'item', item: ref(1) }, switchShown: true }
+  const ITEM: DockDisplay = { view: 'assistant', shown: { kind: 'item', item: ref(1) }, loomTabShown: true }
   const waiting = agent(ref(1), 'needs_you')
   const done = agent(ref(1), 'your_turn', { verdict: 'done' })
 
@@ -364,8 +365,8 @@ describe('pinShown: the pin shows while the Inbox would list the agent', () => {
   it('never shows in the agent view, on General, or where the switch is hidden (the Agents workspace)', () => {
     const view = liveView({ group: 'needs_you', verdict: 'needs_you' })
     expect(pinShown({ ...ITEM, view: 'agent' }, waiting, view)).toBe(false)
-    expect(pinShown({ view: 'assistant', shown: { kind: 'general' }, switchShown: false }, waiting, view)).toBe(false)
-    expect(pinShown({ ...ITEM, switchShown: false }, waiting, view)).toBe(false)
+    expect(pinShown({ view: 'assistant', shown: { kind: 'general' }, loomTabShown: false }, waiting, view)).toBe(false)
+    expect(pinShown({ ...ITEM, loomTabShown: false }, waiting, view)).toBe(false)
   })
 })
 

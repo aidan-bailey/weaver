@@ -40,8 +40,8 @@ export type DockShown = { kind: 'general' } | { kind: 'item'; item: AssistantIte
 export interface DockDisplay {
   view: DockView
   shown: DockShown
-  /** The Assistant/Agent switch shows: the user has both halves, the dock shows an item, and the page isn't the Agents workspace. */
-  switchShown: boolean
+  /** The loom agent's tab shows: the user has both halves, the dock shows an item, and the page isn't the Agents workspace. */
+  loomTabShown: boolean
 }
 
 /**
@@ -51,13 +51,13 @@ export interface DockDisplay {
  */
 export function dockDisplay(halves: DockHalves, kept: DockView, s: TabState, tabs: AssistantTab[], onWorkspace: boolean): DockDisplay {
   const item = shownRef(s, tabs)
-  if (!halves.assistant) return { view: 'agent', shown: item ? { kind: 'item', item } : { kind: 'agents' }, switchShown: false }
-  if (!halves.agents) return { view: 'assistant', shown: item ? { kind: 'item', item } : { kind: 'general' }, switchShown: false }
+  if (!halves.assistant) return { view: 'agent', shown: item ? { kind: 'item', item } : { kind: 'agents' }, loomTabShown: false }
+  if (!halves.agents) return { view: 'assistant', shown: item ? { kind: 'item', item } : { kind: 'general' }, loomTabShown: false }
   const view = s.override ?? kept
-  if (item) return { view, shown: { kind: 'item', item }, switchShown: !onWorkspace }
+  if (item) return { view, shown: { kind: 'item', item }, loomTabShown: !onWorkspace }
   return view === 'assistant'
-    ? { view, shown: { kind: 'general' }, switchShown: false }
-    : { view, shown: { kind: 'agents' }, switchShown: false }
+    ? { view, shown: { kind: 'general' }, loomTabShown: false }
+    : { view, shown: { kind: 'agents' }, loomTabShown: false }
 }
 
 /**
@@ -182,7 +182,7 @@ export function dockLabelKeys(halves: DockHalves): DockLabelKeys {
  * stillWaiting counts a missing view as waiting.
  */
 export function pinShown(display: DockDisplay, row: MyAgentSession | undefined, view: AgentSessionView | null | undefined): boolean {
-  return display.view === 'assistant' && display.switchShown && !!row && isWaitingOnUser(row) && stillWaiting(view)
+  return display.view === 'assistant' && display.loomTabShown && !!row && isWaitingOnUser(row) && stillWaiting(view)
 }
 
 /**

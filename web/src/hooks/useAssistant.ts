@@ -6,12 +6,14 @@ import {
   createTempConversation,
   getAssistantConversation,
   getAssistantStatus,
+  listAssistantAgents,
   listAssistantTabs,
   newAssistantChat,
   sendAssistantMessage,
   streamAssistantEvents,
 } from '@/api/assistant'
 import type {
+  AssistantAgent,
   AssistantItemRef,
   AssistantPageContext,
   AssistantStoredTag,
@@ -50,6 +52,7 @@ export function useAssistantStatus(enabled: boolean) {
 }
 
 export const ASSISTANT_TABS_KEY = ['assistant', 'tabs'] as const
+export const ASSISTANT_AGENTS_KEY = ['assistant', 'agents'] as const
 
 /** Pause between tab list refetches while a chat is replying or waiting for approval, or a draft shows. */
 const TABS_POLL_MS = 5000
@@ -68,6 +71,11 @@ export function useAssistantTabs(enabled: boolean, panelOpen: boolean, draftShow
     refetchInterval: (q) =>
       panelOpen && (draftShown || q.state.data?.some((t) => t.turn_in_flight || t.awaiting_approval)) ? TABS_POLL_MS : false,
   })
+}
+
+/** The agents a chat can talk to, for the dock's + menu. It never polls: the list changes when an admin edits agents. */
+export function useAssistantAgents(enabled: boolean): UseQueryResult<AssistantAgent[]> {
+  return useQuery({ queryKey: ASSISTANT_AGENTS_KEY, queryFn: listAssistantAgents, enabled })
 }
 
 /**
@@ -302,9 +310,11 @@ export function useNewAssistantChat() {
   })
 }
 
-/** Creates (or reopens) an item's chat; the draft tab's first send does this. */
+/** Creates (or reopens) an item's chat with an agent; the draft tab's first send does this. */
 export function useCreateItemConversation() {
-  return useMutation({ mutationFn: (item: AssistantItemRef) => createItemConversation(item) })
+  return useMutation({
+    mutationFn: ({ item, agent }: { item: AssistantItemRef; agent: string }) => createItemConversation(item, agent),
+  })
 }
 
 /** Creates a temp chat; the temp chat modal's first send does this. */

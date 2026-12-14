@@ -1,5 +1,5 @@
 import type { MyAgentSession } from '@/api/agentSessions'
-import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
+import { ASSISTANT_AGENT_KEY, type AssistantAgent, type AssistantAgentRef, type AssistantItemRef, type AssistantTab } from '@/api/assistantTypes'
 import { agentBadge, type AgentBadge } from '@/utils/agentSession'
 import { itemKey, shownRef, type TabState } from '@/utils/assistantTabs'
 import { chatWaitsOnYou, isWaitingOnUser } from '@/utils/needsYou'
@@ -21,7 +21,14 @@ export interface LiveTabState {
   awaitingApproval: boolean
 }
 
-/** One item of the list: its open chat, its active agent, or both. */
+/** One open chat of a list row's item. */
+export interface RowChat {
+  id: string
+  agent: AssistantAgentRef
+  marker: ChatMarker | null
+}
+
+/** One item of the list: its open chats, its active agent, or both. */
 export interface ListRow {
   /** itemKey: namespace slug, project key and number. */
   key: string
@@ -30,9 +37,8 @@ export interface ListRow {
   title: string
   /** The agent row's namespace name; null for a row with no agent, whose caller names it from the slug. */
   namespaceName: string | null
-  /** The item's open chat; null for an agent with none. */
-  chatId: string | null
-  marker: ChatMarker | null
+  /** The item's open chats, in compareAgents order; empty for an agent's item with none. */
+  chats: RowChat[]
   /** The agent's status; null with no active agent. */
   badge: AgentBadge | null
   /** The dock shows this item. */
@@ -55,10 +61,26 @@ export interface ListModel {
   labelled: boolean
 }
 
-function markerOf(tab: AssistantTab, unread: ReadonlySet<string>): ChatMarker | null {
+/** A chat's marker: an approval it waits on, else a reply under way, else a reply not seen yet. */
+export function markerOf(tab: AssistantTab, unread: ReadonlySet<string>): ChatMarker | null {
   if (tab.awaiting_approval) return 'approval'
   if (tab.turn_in_flight) return 'busy'
   return unread.has(tab.id) ? 'unread' : null
+}
+
+/** Orders agents as the agents list does: the Assistant first, then the list's order, then any agent the list lacks, by name. */
+export function compareAgents(agents: AssistantAgent[] | undefined): (a: AssistantAgentRef, b: AssistantAgentRef) => number {
+  const rank = (key: string): number => {
+    if (key === ASSISTANT_AGENT_KEY) return -1
+    const i = agents?.findIndex((x) => x.key === key) ?? -1
+    return i < 0 ? Number.POSITIVE_INFINITY : i
+  }
+  return (a, b) => {
+    const ra = rank(a.key)
+    const rb = rank(b.key)
+    if (ra !== rb) return ra < rb ? -1 : 1
+    return ra === Number.POSITIVE_INFINITY ? a.name.localeCompare(b.name) : 0
+  }
 }
 
 function agentItem(a: MyAgentSession): AssistantItemRef {
@@ -68,14 +90,17 @@ function agentItem(a: MyAgentSession): AssistantItemRef {
 export interface ListOptions {
   /** What the open transcript knows about its own chat. */
   live?: LiveTabState | null
+  /** The assistant agents list, which orders a row's chats; without it the Assistant leads and the rest go by name. */
+  agents?: AssistantAgent[]
   /** General's row: none for a user without the assistant, else listed, and marked when the dock shows it. */
   general: 'none' | 'listed' | 'shown'
 }
 
 /**
  * listModel merges the open chats (GET /assistant/conversations) and the user's active agents
- * (GET /user/agent-sessions) into one row per item, keyed by namespace slug, project key and number.
- * Rows whose agent waits on the user (isWaitingOnUser) or whose chat waits (chatWaitsOnYou) come
+ * (GET /user/agent-sessions) into one row per item, keyed by namespace slug, project key and number;
+ * a row holds all of its item's chats, one per assistant agent, in compareAgents order.
+ * Rows whose agent waits on the user (isWaitingOnUser) or any of whose chats waits (chatWaitsOnYou) come
  * first, the agents' rows then the chats', then the other agents, then the other chats with no agent.
  * Each group keeps its list's order: the agents list's, then the chat list's inside Waiting; the agents
  * list's inside Agents; the chat list's inside Chats. An ended agent counts as none. `opts.live` overrides the busy flags of
@@ -96,8 +121,20 @@ export function listModel(
   }
   const shownItemRef = shownRef(s, tabs)
   const shown = shownItemRef ? itemKey(shownItemRef) : null
-  const chats = new Map<string, AssistantTab>()
-  for (const t of tabs) if (t.kind === 'item' && t.item) chats.set(itemKey(t.item), t)
+  // An item's chats, in the chat list's order; the first one's place orders a chat-only row.
+  const chats = new Map<string, AssistantTab[]>()
+  for (const t of tabs) {
+    if (t.kind !== 'item' || !t.item) continue
+    const key = itemKey(t.item)
+    const of = chats.get(key)
+    if (of) of.push(t)
+    else chats.set(key, [t])
+  }
+  const byAgent = compareAgents(opts.agents)
+  const rowChats = (of: AssistantTab[]): RowChat[] =>
+    of
+      .map((t) => ({ id: t.id, agent: t.agent, marker: markerOf(t, unread) }))
+      .sort((a, b) => byAgent(a.agent, b.agent))
 
   const waiting: ListRow[] = []
   const others: ListRow[] = []
@@ -108,34 +145,33 @@ export function listModel(
     const key = itemKey(item)
     if (withAgent.has(key)) continue
     withAgent.add(key)
-    const tab = chats.get(key)
+    const of = chats.get(key) ?? []
     const row: ListRow = {
       key,
       item,
       displayId: `${a.project_key}-${a.item_number}`,
       title: a.item_title,
       namespaceName: a.namespace_name,
-      chatId: tab?.id ?? null,
-      marker: tab ? markerOf(tab, unread) : null,
+      chats: rowChats(of),
       badge: agentBadge(a),
       active: key === shown,
     }
-    ;(isWaitingOnUser(a) || (tab !== undefined && chatWaitsOnYou(tab)) ? waiting : others).push(row)
+    ;(isWaitingOnUser(a) || of.some(chatWaitsOnYou) ? waiting : others).push(row)
   }
 
   const chatRows: ListRow[] = []
   const waitingChatRows: ListRow[] = []
-  for (const [key, tab] of chats) {
-    if (withAgent.has(key) || !tab.item) continue
-    const { display_id, title, namespace, project_key, number } = tab.item
-    ;(chatWaitsOnYou(tab) ? waitingChatRows : chatRows).push({
+  for (const [key, of] of chats) {
+    const first = of[0].item
+    if (withAgent.has(key) || !first) continue
+    const { display_id, title, namespace, project_key, number } = first
+    ;(of.some(chatWaitsOnYou) ? waitingChatRows : chatRows).push({
       key,
       item: { namespace, project_key, number },
       displayId: display_id,
       title,
       namespaceName: null,
-      chatId: tab.id,
-      marker: markerOf(tab, unread),
+      chats: rowChats(of),
       badge: null,
       active: key === shown,
     })
@@ -189,7 +225,7 @@ export interface ShownItem {
  * chat is missing from the list.
  */
 export function shownItem(s: TabState, tabs: AssistantTab[], agents: MyAgentSession[] | undefined): ShownItem | null {
-  const ref = s.want ?? s.draft ?? s.bare
+  const ref = s.want ?? s.draft?.item ?? s.bare
   if (ref) {
     const key = itemKey(ref)
     const a = agents?.find((x) => !x.ended_at && itemKey(agentItem(x)) === key)

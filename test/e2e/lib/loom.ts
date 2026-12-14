@@ -84,12 +84,33 @@ export async function setStubCreateFaults(
   if (!res.ok()) throw new Error(`Stub create faults failed (${res.status()}): ${await res.text()}`);
 }
 
+/**
+ * Gives the sessions the stub creates from now on, whose title starts with `titlePrefix`, that git branch (they
+ * have `agent/<id>` otherwise); an empty `branch` clears the prefix's. Titles start with `[<displayId>]`, so a spec
+ * names its own item and no other spec's session takes the branch.
+ */
+export async function setStubBranch(request: APIRequestContext, titlePrefix: string, branch: string): Promise<void> {
+  const res = await request.put(`${LOOM_STUB_URL}/__stub/branches`, { data: { title_prefix: titlePrefix, branch } });
+  if (!res.ok()) throw new Error(`Stub branch failed (${res.status()}): ${await res.text()}`);
+}
+
 /** Pauses the stub's session as loom's pause does (POST /api/v1/sessions/{id}/pause). */
 export async function pauseStubSession(request: APIRequestContext, id: number): Promise<void> {
   const res = await request.post(`${LOOM_STUB_URL}/api/v1/sessions/${id}/pause`, {
     headers: { Authorization: `Bearer ${LOOM_STUB_TOKEN}` },
   });
   if (!res.ok()) throw new Error(`Stub pause failed (${res.status()}): ${await res.text()}`);
+}
+
+/**
+ * Kills the stub's session as loom's kill does (POST /api/v1/sessions/{id}/kill): loom then answers 404 for it, as it does
+ * for a session that is gone, and Weaver's next read of the session ends its row.
+ */
+export async function killStubSession(request: APIRequestContext, id: number): Promise<void> {
+  const res = await request.post(`${LOOM_STUB_URL}/api/v1/sessions/${id}/kill`, {
+    headers: { Authorization: `Bearer ${LOOM_STUB_TOKEN}` },
+  });
+  if (!res.ok()) throw new Error(`Stub kill failed (${res.status()}): ${await res.text()}`);
 }
 
 /** The memory sync connection Weaver last gave the stub (PUT /api/v1/weaver), nulls before the first. */
@@ -352,6 +373,43 @@ export async function setUpAgentItem(
     title: 'Fix login redirect', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
   }, namespace);
   return { repo, item, displayId: `${project.key}-${item.item_number}`, namespace };
+}
+
+/** The branch setUpMergedAgentItem gives the session: the one merged.git (test/e2e/fixtures/git/make-fixture.sh) merges into main. */
+export const MERGED_BRANCH = 'e2e/merged-work';
+
+/**
+ * setUpAgentItem on a repository the worker mirrors from merged.git, the stub's branch for the item's session set to
+ * MERGED_BRANCH: once the agent has started and the worker's merge scan has run, the session shows its branch merged.
+ * It waits for the mirror's first sync, which the scan needs, and sets the branch before the start, since the first
+ * read of the session from loom stores it.
+ */
+export async function setUpMergedAgentItem(request: APIRequestContext, testUser: TestUser, project: { key: string }) {
+  await addAgentBot(request, testUser, project);
+  const adminToken = getAdminToken();
+  const suffix = randomUUID().slice(0, 8);
+  const repo = await api.createNamespaceRepository(request, adminToken, 'default', {
+    url: `weaver-e2e/merged-${suffix}`,
+    name: `merged-${suffix}`,
+  });
+  await api.updateNamespaceRepository(request, adminToken, 'default', repo.id, { loom_workspace: LOOM_WORKSPACE });
+  await api.assignProjectRepository(request, testUser.token, project.key, repo.id, 'default');
+  const deadline = Date.now() + 30000;
+  for (;;) {
+    const res = await request.get(`${BASE_URL}/api/v1/namespaces/default/repositories`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const status = res.ok() ? (await res.json()).data.find((r: { id: string }) => r.id === repo.id)?.mirror?.status : null;
+    if (status === 'ok') break;
+    if (Date.now() > deadline) throw new Error(`The mirror of ${repo.id} never reached ok (last: ${status})`);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  const item = await api.createWorkItem(request, testUser.token, project.key, {
+    title: 'Fix login redirect', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+  });
+  const displayId = `${project.key}-${item.item_number}`;
+  await setStubBranch(request, `[${displayId}]`, MERGED_BRANCH);
+  return { repo, item, displayId };
 }
 
 /**

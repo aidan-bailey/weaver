@@ -947,6 +947,101 @@ func TestGlobalAgentSessions_LabelsAndDisplayID(t *testing.T) {
 	}
 }
 
+// addLatestSession queues a session on item number in project p for LatestAcross to return.
+func (e *globalTestEnv) addLatestSession(p model.ScopedProject, number int) *model.ActiveLoomSession {
+	row := model.ActiveLoomSession{
+		LoomSession: model.LoomSession{ID: uuid.New(), WorkItemID: uuid.New(), LoomWorkspace: "weaver", Status: "Running"},
+		ProjectID:   p.ProjectID, ItemNumber: number, ItemTitle: "Fix login redirect",
+	}
+	e.sessions.latestRows = append(e.sessions.latestRows, row)
+	return &e.sessions.latestRows[len(e.sessions.latestRows)-1]
+}
+
+func TestGlobalAgentSessions_IncludeEnded(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	ended := e.addLatestSession(e.adevt, 23)
+	endedAt := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	mergedAt := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
+	branch, commit := "agent/23", "abc123"
+	ended.EndedAt, ended.MergedAt, ended.Branch, ended.MergeCommit = &endedAt, &mergedAt, &branch, &commit
+	last := e.addLatestSession(e.tf, 7)
+	e.sessions.latestHasMore = true
+	cursor := uuid.New()
+
+	w := e.getAgentSessions(t, "?include_ended=true&limit=2&cursor="+cursor.String())
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	if e.sessions.latestCalls != 1 || e.sessions.acrossCalls != 0 {
+		t.Fatalf("latest calls %d, active calls %d, want 1 and 0", e.sessions.latestCalls, e.sessions.acrossCalls)
+	}
+	if len(e.sessions.latestIDs) != 2 || e.sessions.latestCursor == nil || *e.sessions.latestCursor != cursor || e.sessions.latestLimit != 2 {
+		t.Errorf("repo got ids %v cursor %v limit %d, want both projects, the cursor and 2",
+			e.sessions.latestIDs, e.sessions.latestCursor, e.sessions.latestLimit)
+	}
+	body := decodeGlobalItems(t, w)
+	if len(body.Data) != 2 {
+		t.Fatalf("data = %d rows, want 2", len(body.Data))
+	}
+	row := body.Data[0]
+	if row["id"] != ended.ID.String() || row["ended_at"] != "2026-12-02T09:00:00Z" || row["merged_at"] != "2026-12-02T08:00:00Z" ||
+		row["branch"] != "agent/23" || row["merge_commit"] != "abc123" || row["display_id"] != "ADEVT-23" {
+		t.Errorf("ended row = %v, want the ended session with its merged state and labels", row)
+	}
+	if !body.Meta.HasMore || body.Meta.Cursor != last.ID.String() {
+		t.Errorf("meta = %+v, want has_more with the last row's ID as cursor", body.Meta)
+	}
+
+	e.sessions.latestHasMore = false
+	body = decodeGlobalItems(t, e.getAgentSessions(t, "?include_ended=true"))
+	if body.Meta.HasMore || body.Meta.Cursor != "" {
+		t.Errorf("meta = %+v, want no cursor on the last page", body.Meta)
+	}
+}
+
+// TestGlobalAgentSessions_WithoutIncludeEndedUnchanged: anything but
+// include_ended=true answers from the active list, as before the opt-in.
+func TestGlobalAgentSessions_WithoutIncludeEndedUnchanged(t *testing.T) {
+	for _, q := range []string{"", "?include_ended=false", "?include_ended=1"} {
+		e := newGlobalTestEnv(t)
+		a := e.addActiveSession(e.adevt, 23)
+		e.addLatestSession(e.adevt, 99)
+		e.sessions.acrossHasMore = true
+
+		w := e.getAgentSessions(t, q)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%q: status = %d, body %s", q, w.Code, w.Body.String())
+		}
+		if e.sessions.acrossCalls != 1 || e.sessions.latestCalls != 0 {
+			t.Errorf("%q: active calls %d, latest calls %d, want 1 and 0", q, e.sessions.acrossCalls, e.sessions.latestCalls)
+		}
+		body := decodeGlobalItems(t, w)
+		if len(body.Data) != 1 || body.Data[0]["id"] != a.ID.String() {
+			t.Errorf("%q: data = %v, want the active row only", q, body.Data)
+		}
+		if !body.Meta.HasMore || body.Meta.Cursor != a.ID.String() {
+			t.Errorf("%q: meta = %+v, want has_more with the row's ID as cursor", q, body.Meta)
+		}
+	}
+}
+
+func TestGlobalAgentSessions_IncludeEndedLoomDisabledEmpty(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.addLatestSession(e.adevt, 23)
+	e.handler.agents = service.NewAgentSessionService(service.AgentSessionDeps{Sessions: e.sessions})
+
+	w := e.getAgentSessions(t, "?include_ended=true")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	if got := strings.TrimSpace(w.Body.String()); !strings.Contains(got, `"data":[]`) {
+		t.Errorf("body = %s, want an empty data array", got)
+	}
+	if e.sessions.latestCalls != 0 {
+		t.Errorf("repo called %d times with loom disabled, want 0", e.sessions.latestCalls)
+	}
+}
+
 func TestGlobalAgentSessions_LoomDisabledEmpty(t *testing.T) {
 	e := newGlobalTestEnv(t)
 	e.addActiveSession(e.adevt, 23)

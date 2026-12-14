@@ -44,7 +44,7 @@ export function GlobalGraphPage() {
   // Waits until the URL carries the first visit's default status.
   const graphQuery = useWorkItemGraph(graphSource, { enabled: filters.ready, refetchInterval: refreshInterval })
   // Polled at the worker's sync interval; a change restyles the nodes it touches, never the layout.
-  const agentSessions = useGlobalAgentSessionsByItem(scope)
+  const agentSessions = useGlobalAgentSessionsByItem(scope, { includeEnded: true })
 
   const namespaceFilter = isGlobal ? (
     <MultiSelect

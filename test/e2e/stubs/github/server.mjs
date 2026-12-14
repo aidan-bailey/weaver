@@ -83,11 +83,14 @@ function repoJSON(r) {
 // FIXTURE_DIR holds bare repositories (test/e2e/fixtures/git/make-fixture.sh)
 // served over git's dumb HTTP protocol at /git/<owner>/<repo>/<path>, where
 // the E2E worker's /etc/gitconfig points https://github.com/. Every repository
-// of OWNER maps to the one fixture, so specs can use unique names.
+// of OWNER maps to the one fixture, so specs can use unique names, except that a
+// name starting with "merged-" maps to merged.git: the same repository with a
+// merge of branch e2e/merged-work on main.
 const FIXTURE_DIR = process.env.FIXTURE_DIR || '/fixtures'
 
-function serveGit(res, owner, rest) {
-  const root = path.join(FIXTURE_DIR, owner.toLowerCase(), 'fixture.git')
+function serveGit(res, owner, repo, rest) {
+  const bare = repo.toLowerCase().startsWith('merged-') ? 'merged.git' : 'fixture.git'
+  const root = path.join(FIXTURE_DIR, owner.toLowerCase(), bare)
   const file = path.normalize(path.join(root, rest))
   if (owner.toLowerCase() !== OWNER || !file.startsWith(root + path.sep)) return send(res, 404, notFound)
   fs.readFile(file, (err, data) => {
@@ -220,8 +223,8 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && pathname === '/health') return send(res, 200, { ok: true })
 
   // Dumb HTTP ignores ?service=git-upload-pack, so git falls back to it.
-  const gitPath = pathname.match(/^\/git\/([^/]+)\/[^/]+\/(.+)$/)
-  if (req.method === 'GET' && gitPath) return serveGit(res, gitPath[1], gitPath[2])
+  const gitPath = pathname.match(/^\/git\/([^/]+)\/([^/]+)\/(.+)$/)
+  if (req.method === 'GET' && gitPath) return serveGit(res, gitPath[1], gitPath[2], gitPath[3])
 
   if (req.method === 'GET' && pathname === '/app/installations') {
     if (!validAppJWT(req)) return send(res, 401, badCredentials)

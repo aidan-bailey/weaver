@@ -57,6 +57,9 @@ type asFakeSessions struct {
 	addPendingErr                    error        // returned by AddPendingKey when set
 	setUsageErr                      error        // returned by SetUsage when set
 	usageCalls                       int          // SetUsage calls
+	setBranchErr                     error        // returned by SetBranch when set
+	setBranchCalls                   []string     // the branch of each SetBranch call, in order
+	latestCalls                      int          // LatestAcross calls
 	setCloseErrorErr                 error        // returned by SetCloseError when set
 }
 
@@ -113,6 +116,16 @@ func (f *asFakeSessions) SetUsage(_ context.Context, id uuid.UUID, u *model.Loom
 	}
 	if r := f.rows[id]; r.EndedAt == nil {
 		r.Usage = u
+	}
+	return nil
+}
+func (f *asFakeSessions) SetBranch(_ context.Context, id uuid.UUID, branch string) error {
+	f.setBranchCalls = append(f.setBranchCalls, branch)
+	if f.setBranchErr != nil {
+		return f.setBranchErr
+	}
+	if r := f.rows[id]; r.Branch == nil { // the statement's WHERE branch IS NULL
+		r.Branch = &branch
 	}
 	return nil
 }
@@ -173,6 +186,14 @@ func (f *asFakeSessions) ActiveAcross(_ context.Context, ids []uuid.UUID, cursor
 		if r.EndedAt == nil {
 			out = append(out, model.ActiveLoomSession{LoomSession: *r, ItemNumber: 23, ItemTitle: "Fix login redirect"})
 		}
+	}
+	return out, false, nil
+}
+func (f *asFakeSessions) LatestAcross(context.Context, []uuid.UUID, *uuid.UUID, int) ([]model.ActiveLoomSession, bool, error) {
+	f.latestCalls++
+	var out []model.ActiveLoomSession
+	for _, r := range f.rows {
+		out = append(out, model.ActiveLoomSession{LoomSession: *r, ItemNumber: 23, ItemTitle: "Fix login redirect"})
 	}
 	return out, false, nil
 }
@@ -2011,6 +2032,89 @@ func TestAgentSync_GoneKeepsLastUsage(t *testing.T) {
 	}
 }
 
+// trackMerges rebuilds the service with merge tracking on, as when the mirror is on.
+func (e *asEnv) trackMerges() {
+	d := e.deps(e.loom)
+	d.TrackMerges = true
+	e.svc = NewAgentSessionService(d)
+}
+
+func TestSync_StoresBranchOnce(t *testing.T) {
+	e := newASEnv(t)
+	e.trackMerges()
+	row := e.sessions.rows[e.start(t).ID]
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: "agent/7"}
+
+	e.sync(t)
+
+	if !reflect.DeepEqual(e.sessions.setBranchCalls, []string{"agent/7"}) || row.Branch == nil || *row.Branch != "agent/7" {
+		t.Fatalf("SetBranch calls %v, branch %v; want one call with agent/7 stored", e.sessions.setBranchCalls, row.Branch)
+	}
+
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: "agent/other"}
+	e.sync(t)
+
+	if len(e.sessions.setBranchCalls) != 1 || row.Branch == nil || *row.Branch != "agent/7" {
+		t.Fatalf("SetBranch calls %v, branch %v; want the first branch kept and no second call", e.sessions.setBranchCalls, row.Branch)
+	}
+}
+
+func TestSync_EmptyBranchStoresNothing(t *testing.T) {
+	e := newASEnv(t)
+	e.trackMerges()
+	row := e.sessions.rows[e.start(t).ID]
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: ""}
+
+	e.sync(t)
+
+	if len(e.sessions.setBranchCalls) != 0 || row.Branch != nil {
+		t.Fatalf("SetBranch calls %v, branch %v; want none", e.sessions.setBranchCalls, row.Branch)
+	}
+}
+
+func TestSync_BranchWriteFailureKeepsState(t *testing.T) {
+	e := newASEnv(t)
+	e.trackMerges()
+	row := e.sessions.rows[e.start(t).ID]
+	e.sessions.setBranchErr = errors.New("db down")
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Prompting", Branch: "agent/7"}
+
+	e.sync(t) // fails the test on an error
+
+	if row.Status != "Prompting" || row.Branch != nil || len(e.sessions.setBranchCalls) != 1 {
+		t.Fatalf("status %q branch %v after %d SetBranch calls, want Prompting, nil and one", row.Status, row.Branch, len(e.sessions.setBranchCalls))
+	}
+}
+
+func TestSync_NoMirrorStoresNoBranch(t *testing.T) {
+	e := newASEnv(t) // TrackMerges unset: the mirror is off
+	row := e.sessions.rows[e.start(t).ID]
+	if row.SourceRepositoryID == nil {
+		t.Fatal("the started row has no repository; the test would not isolate the mirror")
+	}
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: "agent/7"}
+
+	e.sync(t)
+
+	if len(e.sessions.setBranchCalls) != 0 || row.Branch != nil {
+		t.Fatalf("SetBranch calls %v, branch %v; want none while the mirror is off", e.sessions.setBranchCalls, row.Branch)
+	}
+}
+
+func TestSync_NoRepositoryStoresNoBranch(t *testing.T) {
+	e := newASEnv(t)
+	e.trackMerges()
+	row := e.sessions.rows[e.start(t).ID]
+	row.SourceRepositoryID = nil
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: "agent/7"}
+
+	e.sync(t)
+
+	if len(e.sessions.setBranchCalls) != 0 || row.Branch != nil {
+		t.Fatalf("SetBranch calls %v, branch %v; want none for a session with no repository", e.sessions.setBranchCalls, row.Branch)
+	}
+}
+
 func TestAgentSync_Unreachable(t *testing.T) {
 	ctx := context.Background()
 	e := newASEnv(t)
@@ -2217,6 +2321,35 @@ func TestAgentSessionService_ListActiveAcross_LoomDisabledSkipsRepo(t *testing.T
 	}
 	if e.sessions.acrossCalls != 0 {
 		t.Errorf("repo called %d times, want 0", e.sessions.acrossCalls)
+	}
+}
+
+func TestListLatestAcross_EmptyScopeNoQuery(t *testing.T) {
+	e := newASEnv(t)
+	e.start(t)
+	rows, hasMore, err := e.svc.ListLatestAcross(context.Background(), &model.ProjectScope{}, nil, 0)
+	if err != nil || len(rows) != 0 || hasMore || rows == nil {
+		t.Fatalf("rows = %#v, hasMore = %v, err = %v, want a non-nil empty list", rows, hasMore, err)
+	}
+
+	svc := NewAgentSessionService(e.deps(nil))
+	scope := &model.ProjectScope{Projects: []model.ScopedProject{{ProjectID: e.project.ID}}}
+	rows, hasMore, err = svc.ListLatestAcross(context.Background(), scope, nil, 0)
+	if err != nil || len(rows) != 0 || hasMore || rows == nil {
+		t.Fatalf("loom off: rows = %#v, hasMore = %v, err = %v, want a non-nil empty list", rows, hasMore, err)
+	}
+	if e.sessions.latestCalls != 0 {
+		t.Errorf("repo called %d times, want 0", e.sessions.latestCalls)
+	}
+}
+
+func TestAgentSessionService_ListLatestAcross(t *testing.T) {
+	e := newASEnv(t)
+	row := e.start(t)
+	scope := &model.ProjectScope{Projects: []model.ScopedProject{{ProjectID: e.project.ID}}}
+	rows, _, err := e.svc.ListLatestAcross(context.Background(), scope, nil, 5)
+	if err != nil || len(rows) != 1 || rows[0].ID != row.ID || e.sessions.latestCalls != 1 {
+		t.Fatalf("rows = %+v, err = %v, calls = %d, want the session from one repository call", rows, err, e.sessions.latestCalls)
 	}
 }
 

@@ -376,8 +376,15 @@ describe('parseApprovalBatch', () => {
       }
     })
 
+    it('notes that deleting a workflow takes its statuses, transitions and actions, and no other kind has a note', () => {
+      const batch = parseApprovalBatch('delete', { kind: 'workflow', targets: [{ workflow: 'Old' }] })
+      expect(batch?.rows).toEqual([{ marks: ['delete'], tone: 'remove', target: 'Old', fields: [] }])
+      expect(batch?.note).toBe('workflow_delete')
+      expect(parseApprovalBatch('delete', { kind: 'project', targets: [{ project: 'TF' }] })).not.toHaveProperty('note')
+    })
+
     it('returns null for an unknown kind, a target missing a key, or no targets', () => {
-      expect(rows('delete', { kind: 'workflow', targets: [{ workflow: 'x' }] })).toBeUndefined()
+      expect(rows('delete', { kind: 'workflow', targets: [{ name: 'x' }] })).toBeUndefined()
       expect(rows('delete', { kind: 'toString', targets: [{}] })).toBeUndefined()
       expect(rows('delete', { kind: 'comment', targets: [{ item: 'TF-1' }] })).toBeUndefined()
       expect(rows('delete', { kind: 'item', targets: [] })).toBeUndefined()

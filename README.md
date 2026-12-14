@@ -81,7 +81,7 @@ See [more screenshots](docs/overview.md) for a full walkthrough of features.
 
 ### Integrations & Monitoring
 
-- **MCP server** for AI/LLM integration: 25 tools that read and change many things per call
+- **MCP server** for AI/LLM integration: 26 tools that read and change many things per call
 - **Prometheus metrics** endpoint with resource count gauges
 - **Server activity log**: every API call and every action Weaver takes on its own (agent sessions, transition actions, assistant runs, worker tasks), stored with its caller, namespace and outcome and shown on a Logs page to system admins and, for their own namespace, to namespace owners and admins. Retention by age and size; no bodies, query strings or credentials are stored. Settings: [MANUAL_INSTALL.md § 5](MANUAL_INSTALL.md#server-activity-log)
 - **Loom agent sessions** (optional): start a [loom](https://github.com/aidan-bailey/loom) agent from a work item, then answer its questions and reply in the Agents panel, beside any page
@@ -135,7 +135,7 @@ without losing attachments.
 
 ## MCP Server
 
-Weaver includes an [MCP server](https://modelcontextprotocol.io/) with 25 tools for AI/LLM integration — find, read and change work items, comments, relations, attachments, time entries, the inbox, projects, milestones, queues, repository code and its symbols, and memories from any MCP-compatible client. Each tool takes lists, so one call reads or changes many things, and takes names (`TF-141`, `acme/TF-141`, an email, a milestone's name) where an ID would need a lookup first.
+Weaver includes an [MCP server](https://modelcontextprotocol.io/) with 26 tools for AI/LLM integration — find, read and change work items, comments, relations, attachments, time entries, the inbox, projects, milestones, queues, labels, repository code and its symbols, and memories from any MCP-compatible client. Each tool takes lists, so one call reads or changes many things, and takes names (`TF-141`, `acme/TF-141`, an email, a milestone's name) where an ID would need a lookup first.
 
 **Downloads** — available on the [Releases](https://github.com/aidan-bailey/weaver/releases) page:
 

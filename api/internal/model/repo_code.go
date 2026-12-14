@@ -59,6 +59,49 @@ type CodeCommitList struct {
 	Truncated bool
 }
 
+// A diff file's status, as loom's diff gives it.
+const (
+	CodeDiffAdded    = "A"
+	CodeDiffModified = "M"
+	CodeDiffDeleted  = "D"
+	CodeDiffRenamed  = "R"
+	CodeDiffCopied   = "C"
+)
+
+// Why a diff file's hunks were left out.
+const (
+	CodeDiffOmittedLines  = "lines"  // the file has more hunk lines than the reader keeps for one
+	CodeDiffOmittedBudget = "budget" // the diff's kept lines reached their limit before it
+)
+
+// CodeDiffHunk is one hunk of a file: its @@ line, its lines with their
+// prefixes (' ', '+', '-' or '\'), and the indexes of the lines cut at the
+// reader's line limit.
+type CodeDiffHunk struct {
+	Header string
+	Lines  []string
+	Cut    []int
+}
+
+// CodeDiffFile is one file of a diff, in loom's shape. OldPath is the path it
+// was renamed or copied from, else "". Added and Removed are exact whether or
+// not its hunks were kept; Omitted says why they were not, else "".
+type CodeDiffFile struct {
+	Path, OldPath  string
+	Status         string
+	Binary         bool
+	Added, Removed int
+	Hunks          []CodeDiffHunk
+	Omitted        string
+}
+
+// CodeDiff is the files of a diff, in git's order. Truncated is set when it
+// has more files than were listed.
+type CodeDiff struct {
+	Files     []CodeDiffFile
+	Truncated bool
+}
+
 // CodeRef is a branch or tag read from a mirror, resolved to a commit. Name is
 // "" when the commit was given by its hash.
 type CodeRef struct {

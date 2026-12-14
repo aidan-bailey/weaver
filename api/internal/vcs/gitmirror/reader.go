@@ -117,6 +117,15 @@ type Reader struct {
 	maxSearchOut int // bytes of grep output read
 	maxLogOut    int // bytes of rev-list output read
 	maxCommits   int // commits a range returns
+
+	// A diff's limits, loom's: kept lines in all, hunk lines a file and bytes
+	// a line; then the files listed and the bytes read of each diff call.
+	maxDiffBytes     int
+	maxDiffFileLines int
+	maxDiffLineBytes int
+	maxDiffFiles     int
+	maxDiffOut       int
+	maxDiffIndexOut  int
 }
 
 // ReaderOptions configures a Reader. Zero values take the defaults.
@@ -153,6 +162,14 @@ func NewReader(opts ReaderOptions) *Reader {
 		maxSearchOut: 1 << 20,
 		maxLogOut:    1 << 20,
 		maxCommits:   250,
+
+		maxDiffBytes:     1 << 20,
+		maxDiffFileLines: 5000,
+		maxDiffLineBytes: 2000,
+		maxDiffFiles:     3000,
+		maxDiffOut:       8 << 20,
+		maxDiffIndexOut:  4 << 20,
+
 		root:         opts.Root,
 		runner: &readRunner{
 			gitPath: opts.GitPath,

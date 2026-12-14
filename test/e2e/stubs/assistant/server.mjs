@@ -20,6 +20,16 @@
 //                     first action of the first transition, naming workflow and transition by
 //                     ID, applies it with PATCH if allowed and replies "Updated it.", else
 //                     "Left it.".
+//   A message containing "create workflow <name>" or "drop transition" plays a save_workflow turn
+//   (ADEVT-1055), acting with the conversation's key:
+//     create workflow <name>  asks approval of save_workflow creating <name> with two statuses (open,
+//                             done) and one transition, POSTs /admin/workflows if allowed and replies
+//                             "Created it.", else "Left it.".
+//     drop transition         on the page's workflow, asks approval of save_workflow removing its first
+//                             transition and naming it in drops_actions_on; if allowed it PATCHes the
+//                             workflow with the full status and transition lists less that one, as
+//                             the real tool does (a PATCH with statuses and no transitions would wipe
+//                             them all), and replies "Saved it.", else "Left it.".
 //   A turn whose text leads with <skill name="stub-run" …> plays a transition action's run
 //   (the item comes from the page context): it asks approval of four calls in order, applies the
 //   two the API allows with the conversation's key, and replies "Run done.":
@@ -189,6 +199,51 @@ async function agenticWorkflowTurn(c, proc, text, draft, alive) {
   return 'Updated it.'
 }
 
+// workflowTurn plays the "create workflow" and "drop transition" scripts; it resolves to the reply, or null when the turn was cancelled.
+async function workflowTurn(c, proc, text, createdName, alive) {
+  if (createdName !== undefined) {
+    const statuses = [
+      { name: 'open', display_name: 'Open', category: 'todo' },
+      { name: 'done', display_name: 'Done', category: 'done' },
+    ]
+    const transitions = [{ from: 'open', to: 'done' }]
+    const input = { name: createdName, statuses, transitions }
+    const outcome = await askApproval(c, proc, 'save_workflow', 'save_workflow: 2 statuses, 1 transition', input)
+    if (outcome === 'cancelled' || !alive()) return null
+    if (outcome !== 'allowed') return 'Left it.'
+    await weaverCall(proc, 'POST', '/admin/workflows', {
+      name: createdName,
+      statuses: statuses.map((s, position) => ({ ...s, position })),
+      transitions: transitions.map((t) => ({ from_status: t.from, to_status: t.to })),
+    })
+    return 'Created it.'
+  }
+  const workflowId = text.match(WORKFLOW_PAGE)?.[1]
+  if (!workflowId) return 'No agentic workflow page.'
+  const workflow = await weaverCall(proc, 'GET', `/admin/workflows/${workflowId}`)
+  const [dropped, ...kept] = workflow.transitions
+  if (!dropped) return 'No transition to drop.'
+  const input = {
+    workflow: workflow.name,
+    transitions: [{ from: dropped.from_status, to: dropped.to_status, remove: true }],
+    drops_actions_on: [`${dropped.from_status} -> ${dropped.to_status}`],
+  }
+  const outcome = await askApproval(c, proc, 'save_workflow', 'save_workflow: 1 transition', input)
+  if (outcome === 'cancelled' || !alive()) return null
+  if (outcome !== 'allowed') return 'Left it.'
+  await weaverCall(proc, 'PATCH', `/admin/workflows/${workflowId}`, {
+    statuses: workflow.statuses.map((s) => ({
+      name: s.name,
+      display_name: s.display_name,
+      category: s.category,
+      position: s.position,
+      color: s.color ?? null,
+    })),
+    transitions: kept.map((t) => ({ from_status: t.from_status, to_status: t.to_status, name: t.name ?? null })),
+  })
+  return 'Saved it.'
+}
+
 const RUN_COMMENT = 'Stub run hand-off.'
 // A work item's display ID, optionally namespace-qualified, split into the API path's parts.
 const DISPLAY_ID = /^(?:([a-z0-9-]+)\/)?([A-Z][A-Z0-9]*)-(\d+)$/
@@ -290,6 +345,16 @@ async function playTurn(c, proc, record) {
     const outcome = await askApproval(c, proc, 'update_items', summary, input)
     if (outcome === 'cancelled' || !alive()) return
     reply = outcome === 'allowed' ? 'Done, closed it.' : 'OK, left it.'
+  }
+  const createdName = userText.match(/create workflow (.+)/i)?.[1].trim()
+  if (createdName !== undefined || /drop transition/i.test(userText)) {
+    try {
+      const done = await workflowTurn(c, proc, text, createdName, alive)
+      if (done === null) return
+      reply = done
+    } catch (err) {
+      reply = `Stub error: ${err.message}`
+    }
   }
   const draft = /draft action/i.test(userText)
   if (draft || /improve prompt/i.test(userText)) {

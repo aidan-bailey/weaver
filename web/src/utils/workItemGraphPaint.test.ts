@@ -8,6 +8,7 @@ import {
   GAP_PX,
   HALO_PX,
   nodeFaded,
+  nodeNeedsRestyle,
   nodePaint,
   nodeSize,
   priorityMark,
@@ -137,6 +138,22 @@ describe('nodePaint', () => {
     expect(other.gapColor).toBe('transparent')
   })
 
+  it('halos a node the merged rule makes ready, and never a stand-in', () => {
+    const merged = nodePaint(colors, node(), 'finished', true)
+    expect(merged.readyRule).toBe('merged')
+    expect(merged.haloColor).toBe(colors.halo)
+    expect(merged.gapColor).toBe(colors.background)
+    const notMerged = nodePaint(colors, node(), 'finished', false)
+    expect(notMerged.readyRule).toBeNull()
+    expect(notMerged.haloColor).toBe('transparent')
+    expect(nodePaint(colors, node({ standIn: true }), null, true).readyRule).toBeNull()
+  })
+
+  it('keeps the sub-items rule ahead of the merged one', () => {
+    expect(nodePaint(colors, node({ readyToClose: true }), null, true).readyRule).toBe('subItems')
+    expect(nodePaint(colors, node({ readyToClose: true })).readyRule).toBe('subItems')
+  })
+
   it('labels a node with its display id', () => {
     const paint = nodePaint(colors, node({ displayId: 'PROJ-23' }))
     expect(paint.label).toBe('PROJ-23')
@@ -212,5 +229,22 @@ describe('nodeFaded', () => {
     expect(nodeFaded(node({ category: 'todo' }))).toBe(false)
     expect(nodeFaded(node({ category: 'in_progress' }))).toBe(false)
     expect(nodeFaded(node({ category: '' }))).toBe(false)
+  })
+})
+
+describe('nodeNeedsRestyle', () => {
+  it('restyles when the merged flag or the mark changed', () => {
+    expect(nodeNeedsRestyle({ agentMark: 'finished', readyRule: null }, 'finished', true)).toBe(true)
+    expect(nodeNeedsRestyle({ agentMark: null, readyRule: null }, 'working', false)).toBe(true)
+    expect(nodeNeedsRestyle({ agentMark: 'finished', readyRule: 'merged' }, 'finished', false)).toBe(true)
+  })
+
+  it('leaves a node alone when neither changed', () => {
+    expect(nodeNeedsRestyle({ agentMark: 'finished', readyRule: 'merged' }, 'finished', true)).toBe(false)
+    expect(nodeNeedsRestyle({ agentMark: 'finished', readyRule: null }, 'finished', false)).toBe(false)
+  })
+
+  it('does not treat the sub-items rule as the merged flag', () => {
+    expect(nodeNeedsRestyle({ agentMark: 'finished', readyRule: 'subItems' }, 'finished', false)).toBe(false)
   })
 })

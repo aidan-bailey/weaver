@@ -20,6 +20,7 @@ import { useResolvedTheme } from '@/hooks/useResolvedTheme'
 import { paneNamespace } from '@/utils/agentDock'
 import { agentStateLines } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
+import { localDateFormatter } from '@/utils/localTime'
 import type { Point } from '@/utils/memoryGraphModel'
 import {
   buildWorkItemGraph,
@@ -30,7 +31,17 @@ import {
   type NodeLinks,
   type WorkItemGraph,
 } from '@/utils/workItemGraph'
-import { AGENT_MARKS, agentMarkImage, marksByNode, nodeAgents, type NodeAgent } from '@/utils/workItemGraphAgents'
+import {
+  AGENT_MARKS,
+  agentMarkImage,
+  branchLine,
+  marksByNode,
+  mergedReadyNodes,
+  nodeAgents,
+  readyLine,
+  readyRule,
+  type NodeAgent,
+} from '@/utils/workItemGraphAgents'
 import { clearCurrent, closePinned, NO_CARDS, selectCard, syncCards, type GraphCards } from '@/utils/workItemGraphCards'
 import type { GraphData, GraphItem } from '@/utils/workItemGraphData'
 import { agentInk, fadeColor, priorityMark, workItemGraphColors, type WorkItemGraphColors } from '@/utils/workItemGraphPaint'
@@ -284,6 +295,7 @@ function Legend({ colors, showAgents }: { colors: WorkItemGraphColors; showAgent
 }
 
 const NO_AGENTS: ReadonlyMap<string, NodeAgent> = new Map()
+const NO_MERGED: ReadonlySet<string> = new Set()
 /** No node drawn as a card: the dots show. */
 const NO_ZOOMED: readonly string[] = []
 
@@ -306,12 +318,15 @@ function progressLine(t: TFunction, rollup: GraphNode['subItems']): string | nul
  * words it) and neighbours by kind. It never takes the pointer.
  */
 function NodeTooltip({ hover, graph, agent }: { hover: Hover; graph: WorkItemGraph; agent: NodeAgent | undefined }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { node, point } = hover
   const links = useMemo(() => nodeLinks(graph, node.id), [graph, node.id])
   const status = statusText(t, node.status)
   // PriorityBadge's label, as text: the tooltip takes no pointer, so the badge's own tooltip can't show.
   const priority = node.priority ? t(`workitems.priorities.${node.priority}`, { defaultValue: node.priority }) : null
+  const rule = readyRule(node, agent)
+  const formatDate = useMemo(() => localDateFormatter(i18n.language), [i18n.language])
+  const branch = agent ? branchLine(agent.session, t, formatDate) : null
   return (
     <div
       role="tooltip"
@@ -328,6 +343,11 @@ function NodeTooltip({ hover, graph, agent }: { hover: Hover; graph: WorkItemGra
         {priority && <span className="text-gray-300">{priority}</span>}
         {node.blocked && <BlockedChip />}
       </div>
+      {rule && (
+        <div data-testid="work-item-graph-tooltip-ready" className="text-amber-300">
+          {readyLine(rule, t)}
+        </div>
+      )}
       {agent && (
         <div data-testid="work-item-graph-tooltip-agent">
           {agentStateLines(agent.session, t).map((line, i) => (
@@ -335,6 +355,11 @@ function NodeTooltip({ hover, graph, agent }: { hover: Hover; graph: WorkItemGra
               {line}
             </div>
           ))}
+          {branch && (
+            <div data-testid="work-item-graph-tooltip-branch" className="break-all text-gray-300">
+              {branch}
+            </div>
+          )}
         </div>
       )}
       <div className="break-words">{node.title}</div>
@@ -411,6 +436,7 @@ export function WorkItemGraphView({
   const graph = useMemo(() => (data ? buildWorkItemGraph(data, { namespaceSlug }) : null), [data, namespaceSlug])
   const agents = useMemo(() => (graph ? nodeAgents(graph, agentSessions) : NO_AGENTS), [graph, agentSessions])
   const marks = useMemo(() => marksByNode(agents), [agents])
+  const mergedReady = useMemo(() => (graph ? mergedReadyNodes(graph, agents) : NO_MERGED), [graph, agents])
   const { enabled: loomEnabled } = useLoomSettings()
   // Off on every mount: the unlinked items are laid out with the rest and shown on request.
   const [showUnlinked, setShowUnlinked] = useState(false)
@@ -534,6 +560,7 @@ export function WorkItemGraphView({
               fitSeq={fitSeq}
               fill={fill}
               agentMarks={marks}
+              mergedReady={mergedReady}
               label={t('workitems.graph.canvasLabel')}
               onHover={(h) => {
                 if (!h) {

@@ -47,7 +47,8 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   deliveries. A task that returns an error is nak'd and redelivered.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
   `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` when
-  `MIRROR_DIR` is set, `repository.issues` (always scheduled; it asks the issue sync setting
+  `MIRROR_DIR` is set, `loom.merges` when loom and `MIRROR_DIR` are both set, `repository.issues`
+  (always scheduled; it asks the issue sync setting
   before every claim), `item_check.run` (always scheduled; it asks the item checks switch before every
   claim), and
   `memory.ingest` and `memory.curate` when Graphiti is configured, plus `memory.embed` when
@@ -150,8 +151,9 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   once is still served from that sync when it is now `error` or `syncing`), and 503
   `mirror_unavailable` when `MIRROR_DIR` is unset. Every response carries `ref`, `commit` and `synced_at`.
 - The reader's allowlist (`readAllowed`, `api/internal/vcs/gitmirror/reader.go`) is `for-each-ref`,
-  `rev-parse`, `symbolic-ref`, `ls-tree`, `cat-file` and `grep`, separate from the fetcher's, so
-  it can neither write nor reach the network. Its git runs with a minimal environment (no token,
+  `rev-parse`, `symbolic-ref`, `ls-tree`, `cat-file`, `grep` and `rev-list` (whose `--output`
+  option writes a file, so `readRunner.run` refuses it among `rev-list`'s options), separate from the
+  fetcher's, so it can neither write nor reach the network. Its git runs with a minimal environment (no token,
   no `insteadOf`), a 10 s deadline per call and at most 8 concurrent git processes per API
   (`mirror_busy` beyond that). The API container therefore needs `git` and a read-only mount of
   the worker's mirrors.
@@ -717,6 +719,24 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   its kill). A read with no block keeps the stored figures, and an ended row's figures never
   change (the write is `WHERE ended_at IS NULL`), so they are its final cost. Every relay but
   the mockup, the diff, the document, the land, the push and the job log ends the row at once on a 404.
+- The worker's `loom.merges` periodic task (`LOOM_MERGE_INTERVAL`, 5 min; only with loom and
+  `MIRROR_DIR` both set, its own task so a slow history read never delays `loom.sync`) records when
+  each agent session's branch was merged (`loom_sessions.merged_at`, `merge_commit`) from the
+  repository mirror, never from loom. Every read of loom's session stores the branch it reports
+  (`storeBranch`, `loom_sessions.branch`), once: a stored branch is never replaced. A branch is
+  stored only while the mirror is on (`AgentSessionDeps.TrackMerges`, set in the server and the
+  worker) and for a session that has a repository; otherwise the session's merged state is
+  unknown, and the graph shows neither the branch nor a merge state. The pending set
+  (`LoomSessionRepository.PendingMerges`) is the sessions with a branch, no `merged_at` and a live
+  repository, either running or ended within 30 days. `AgentMergeService.Advance` runs one
+  `git rev-list` per repository (`gitmirror.Reader.MergeCommits` on the default branch, since the
+  repository's oldest pending session began), and gives each session the oldest merge commit after
+  its `created_at` whose subject contains `Merge branch '<branch>'`. `SetMerged` writes only while
+  `merged_at` is null, so the first merge found stays. A run stops after `agentMergeBudget` (1 min);
+  the repositories it did not reach wait for the next. A repository without a mirror is skipped and
+  its sessions stay unknown. Accepted limits: a squash or fast-forward leaves no merge commit, a
+  rewritten subject or a merge into another branch does not match, and work committed after the
+  merge is not seen.
 - `GET /{namespace}/projects/{projectKey}/agent-sessions` (`AgentSessionService.ListForProject`)
   returns each item's latest row, as `LatestForItem` picks it, for the List and Board status pill
   (`web/src/components/agent/AgentIndicator.tsx`). It reads only the rows `loom.sync` keeps
@@ -1107,7 +1127,10 @@ a turn finds on the other value.
   `--permission-prompt-tool` to the approval MCP server (`assistant mcp-approve`), which asks the
   runner over a unix socket; the runner emits `approval_requested` and waits up to 10 minutes for
   the panel's answer. "Approve for this chat" answers every later request of the process except
-  a `delete` (`ToolSet.AlwaysAsk()`), which shows its card each time. A process runs on one set,
+  a `delete` (`ToolSet.AlwaysAsk()`) and a `save_workflow` call whose `drops_actions_on` is not
+  empty (`ToolSet.AlwaysAsksFor`, which reads the call's input): such a call deletes transition
+  actions, and its card, which names the transitions, is where the person sees which. Both show
+  their card each time. A process runs on one set,
   so the runner restarts an idle process a turn finds on another, and refuses a set it doesn't
   know. Its status lists the sets it starts (`tool_sets`), and the API answers
   `assistant_runner_outdated` rather than send a turn to an older runner, which would ignore the
@@ -1464,7 +1487,12 @@ Namespace middleware (`GlobalHandler`, `api/internal/handler/global.go`):
 - `GET /api/v1/repositories`: repositories linked to an in-scope project, plus the whole catalog
   of every namespace the caller is a `namespace_members` member of. Project membership alone
   never exposes a catalog. Naming `project` drops the catalog half.
-- `GET /api/v1/agent-sessions`: active sessions only, as the per-project Agents page lists.
+- `GET /api/v1/agent-sessions`: active sessions only, as the per-project Agents page lists. With
+  `include_ended=true` (any other value is ignored) it lists each item's latest session instead
+  (`AgentSessionService.ListLatestAcross`, `LoomSessionRepository.LatestAcross`: the active one,
+  else the newest, as `LatestForItem` picks it), ended ones included, in the same row shape and
+  keyset paging, for the All-level graph. Every session response carries `branch`, `merged_at`
+  and `merge_commit`, each `null` until known.
 
 Each takes optional `namespace=a,b` and `project=<namespace>/<KEY>,...`, which only narrow: an
 unknown or out-of-scope slug contributes nothing, and a bare key that matches projects in more
@@ -1551,6 +1579,13 @@ in a node layer of its own, `layerAgentMark` (`web/src/utils/workItemGraphAgentL
 that contrasts with the fill (`agentInk`). A session change restyles its node alone, with no layout.
 The tooltip and the selection card say the state in words, as the List's agent indicator does
 (`agentStateLines`, `web/src/utils/agentSession.ts`).
+
+The amber "ready to close" halo also fires for a merged session: the item's latest session's branch is
+merged, that session has ended or its agent reports done, and the item has no unfinished sub-items.
+`readyRule`, `mergedReadyNodes` and `nodeNeedsRestyle` (`web/src/utils/workItemGraphAgents.ts`,
+`web/src/utils/workItemGraphPaint.ts`) decide it, and the canvas restyles in place. The tooltip and
+the cards name the rule and show the branch line. The All-level Graph page, and the All-level Items
+page in Graph view, read the global list with `include_ended=true`, so an ended session still counts.
 
 A click on a node makes it the current item (drawn by the canvas as a `selected` Sigma state with a
 ring); a double-click opens the item, Escape or a click on the empty canvas clears the current item,
@@ -1930,7 +1965,7 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   | `full` (default) | Claude Code sessions, the Desktop bundle | all |
   | `assistant` | the assistant runner (`MCPConfigJSON`, `api/internal/assistant/runner/args.go`) | no `login`, `logout`, `upload_attachment`, `download_attachment`; `find_items` gains `query` |
   | `reader` | the assistant runner, for a read-only agent | the read tools of `assistant`: `get_items`, `find_items` (with `query`), `get_projects`, `read_code`, `search_code`, `get_symbols`, `find_symbols`, `find_references`, `find_memories`, `get_workflows`, `find_users` |
-  | `agent` | loom agent sessions (`AgentSessionService.Start`, `api/internal/service/agent_session.go`) | no `delete`, `update_project`, `save_transition_actions`, `save_labels`, `get_workflows`, `login`, `logout` |
+  | `agent` | loom agent sessions (`AgentSessionService.Start`, `api/internal/service/agent_session.go`) | no `delete`, `update_project`, `save_transition_actions`, `save_labels`, `save_workflow`, `get_workflows`, `login`, `logout` |
 
 - **Read tools** start `get_`, `find_`, `read_` or `search_`, and no other tool does. The
   assistant's permission list, the prompts that name tools and the web app's refresh rule
@@ -1947,7 +1982,19 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
 - **Results stay under 40,000 characters** (`maxResultChars`, `mcp/budget.go`) and end with
   what was left out and the call that returns it: Claude Code saves a longer result to a file,
   which the assistant has no tool to read.
-- **Every destructive call is `delete`**, one kind of target per call.
+- **Every destructive call is `delete`**, one kind of target per call. Its kinds include
+  `workflow` (a system workflow, by name or ID; the API refuses a default workflow, one a project
+  uses and a project workflow), whose card adds that it deletes the workflow's statuses,
+  transitions and every action on them.
+- **`save_workflow`** (`mcp/tool_save_workflow.go`, kind `write`, sets `full` and `assistant`)
+  creates or edits one system workflow per call (`workflow` omitted creates). An edit lists only
+  what changes (statuses and transitions to add, change or remove), and the tool reads the
+  workflow, applies the list and sends the full lists to `PATCH /api/v1/admin/workflows/{id}`.
+  Every removed transition that has actions must be named in `drops_actions_on`; after approval the
+  tool checks that list against Weaver and saves nothing when it differs. The assistant's card
+  (`web/src/components/assistant/WorkflowApproval.tsx`) draws from the input alone, and the runner
+  asks again after "Approve for this chat" for a call that drops actions. Design:
+  [the assistant edits workflows](superpowers/specs/2026-12-14-assistant-workflow-editing-design.md).
 - **Labels** are created and edited by `save_labels` (`mcp/tool_save_labels.go`) and deleted by
   `delete` with kind `label`, at the global, namespace, project and repository scopes. An entry
   names its scope with at most one of `namespace`, `project` or `repository` (none is global)

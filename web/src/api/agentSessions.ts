@@ -42,6 +42,12 @@ export interface AgentSession {
   effort: string | null
   /** What the session has used, as loom last reported it; null when loom reported no figures. */
   usage: AgentSessionUsage | null
+  /** The session's branch; null when it has none (or the API predates the field). */
+  branch: string | null
+  /** When the branch's tip reached the default branch (UTC); null while unmerged or unknown. */
+  merged_at: string | null
+  /** The merge commit's SHA, null with `merged_at`. */
+  merge_commit: string | null
 }
 
 /** Tokens by kind, as loom counts them; `thinking` is estimated. */

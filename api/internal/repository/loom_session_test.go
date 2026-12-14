@@ -64,6 +64,30 @@ func TestActiveAcrossQuery_Shape(t *testing.T) {
 	}
 }
 
+// TestLatestAcrossQuery_Shape pins the All-level graph's list: one latest
+// session per undeleted item (the active one, else the newest, as
+// latestForProjectQuery picks it), ended ones kept, so the outer WHERE must
+// not filter on ended_at.
+func TestLatestAcrossQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"DISTINCT ON (s.work_item_id)",
+		"(s.ended_at IS NULL) DESC",
+		"wi.deleted_at IS NULL",
+		"wi.project_id = ANY($1)",
+		"LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL",
+		"ORDER BY ls.created_at DESC, ls.id DESC",
+		"(ls.created_at, ls.id) < (",
+		"LIMIT $3",
+	} {
+		if !strings.Contains(latestAcrossQuery, want) {
+			t.Errorf("latestAcrossQuery lacks %q", want)
+		}
+	}
+	if strings.Contains(latestAcrossQuery, "ls.ended_at IS NULL AND") {
+		t.Error("latestAcrossQuery filters on ls.ended_at, which would drop ended sessions")
+	}
+}
+
 // TestNeedsYouForUserQuery_Shape pins what the Feed's Need yous rely on: active
 // sessions only, on the user's assigned, undeleted items in undeleted projects
 // they are a member of (any role that can read), only the sessions waiting on
@@ -316,8 +340,38 @@ func TestSetClosePromptSent_Query(t *testing.T) {
 }
 
 func TestLoomSessionColumns_IncludeUsage(t *testing.T) {
-	if !strings.Contains(loomSessionColumns, "pending_key_ids, usage, created_at") {
-		t.Errorf("loomSessionColumns lacks usage between pending_key_ids and created_at: %s", loomSessionColumns)
+	if !strings.Contains(loomSessionColumns, "pending_key_ids, usage, branch, merged_at, merge_commit, created_at") {
+		t.Errorf("loomSessionColumns lacks usage, then the merge columns, between pending_key_ids and created_at: %s", loomSessionColumns)
+	}
+}
+
+// SetBranch runs only against Postgres (TestDB_SetBranch_StoresOnce runs it); this pins that
+// the write never replaces a stored branch.
+func TestSetBranchQuery_Shape(t *testing.T) {
+	for _, want := range []string{"SET branch = $2", "WHERE id = $1 AND branch IS NULL", "updated_at = now()"} {
+		if !strings.Contains(setBranchQuery, want) {
+			t.Errorf("setBranchQuery lacks %q", want)
+		}
+	}
+	if !strings.Contains(loomSessionColumns, "branch, merged_at, merge_commit") {
+		t.Errorf("loomSessionColumns lacks branch, merged_at, merge_commit: %s", loomSessionColumns)
+	}
+}
+
+// PendingMerges and SetMerged run only against Postgres (TestDB_PendingMerges_AndSetMergedOnce
+// runs them); these pin the filters that keep a merged, branchless or deleted-repository
+// session out of the scan and keep the first merge in place.
+func TestPendingMergesQuery_Shape(t *testing.T) {
+	for _, want := range []string{"merged_at IS NULL", "branch IS NOT NULL", "ended_at > $1", "sr.deleted_at IS NULL"} {
+		if !strings.Contains(pendingMergesQuery, want) {
+			t.Errorf("pendingMergesQuery lacks %q", want)
+		}
+	}
+}
+
+func TestSetMergedQuery_Shape(t *testing.T) {
+	if !strings.Contains(setMergedQuery, "merged_at IS NULL") {
+		t.Errorf("setMergedQuery lacks %q", "merged_at IS NULL")
 	}
 }
 

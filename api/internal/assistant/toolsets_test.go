@@ -179,6 +179,43 @@ func TestToolSets_AreTheMCPRunnerSets(t *testing.T) {
 	}
 }
 
+// A save_workflow call that drops transition actions asks every time, even
+// after "approve for this chat": its card is the only place that names them.
+func TestToolSet_AlwaysAsksFor(t *testing.T) {
+	a, ok := ToolSetByName("assistant")
+	if !ok {
+		t.Fatal("no assistant tool set")
+	}
+	tests := []struct {
+		name  string
+		tool  string
+		input string
+		want  bool
+	}{
+		{"delete with any input", "delete", `{"kind":"item"}`, true},
+		{"delete with no input", "delete", ``, true},
+		{"save_workflow that drops actions", "save_workflow", `{"drops_actions_on":["a -> b"]}`, true},
+		{"save_workflow with an empty drop list", "save_workflow", `{"drops_actions_on":[]}`, false},
+		{"save_workflow with no drop list", "save_workflow", `{}`, false},
+		{"save_workflow with invalid JSON", "save_workflow", `{"drops_actions_on":`, false},
+		{"save_workflow with no input", "save_workflow", ``, false},
+		{"save_workflow with a non-object input", "save_workflow", `["a -> b"]`, false},
+		{"another tool naming drops_actions_on", "update_items", `{"drops_actions_on":["a -> b"]}`, false},
+		// encoding/json binds a key in any case, so the rule can't be dodged by case.
+		{"save_workflow with Drops_actions_on", "save_workflow", `{"Drops_actions_on":["a -> b"]}`, true},
+		// A struct binding keeps the last of the two, here the empty one.
+		{"save_workflow with DROPS_ACTIONS_ON before an empty drop list", "save_workflow", `{"DROPS_ACTIONS_ON":["a -> b"],"drops_actions_on":[]}`, true},
+		{"save_workflow with an empty Drops_actions_on", "save_workflow", `{"Drops_actions_on":[]}`, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := a.AlwaysAsksFor(tc.tool, json.RawMessage(tc.input)); got != tc.want {
+				t.Errorf("AlwaysAsksFor(%q, %s) = %v, want %v", tc.tool, tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestToolSet_AssistantNoAskIsTodaysAllowList(t *testing.T) {
 	reads := []string{"get_items", "find_items", "get_projects", "read_code", "search_code", "get_symbols", "find_symbols", "find_references", "find_memories", "get_workflows", "find_users"}
 

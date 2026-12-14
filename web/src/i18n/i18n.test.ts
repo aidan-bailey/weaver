@@ -34,6 +34,9 @@ const SAME_VALUE_ALLOWED = new Set([
   'workitems.graph.card.details', // de: "Details" is the German word too
   'workitems.graph.card.agentHeading', // de, fr: "Agent" is the word there too, as in agent.indicator.label
   'workitems.graph.card.descriptionHeading', // fr: "Description" is the French word too
+  'assistant.workflowCard.description', // fr: "Description" is the French word too
+  'assistant.workflowCard.transitions', // fr: "Transitions" is the French word too
+  'assistant.workflowCard.position', // fr: "position {{n}}" is the French phrase too
   'workitems.graph.card.repositoriesHeading', // de: the loanword "Repositories", as in repositories.url
   'memories.graph.summary', // "{{entities}} · {{facts}}": format only, the words are in the count keys
   'labels.more', // "+{{count}}": format only, no words to translate

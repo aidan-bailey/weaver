@@ -149,6 +149,8 @@ type SessionState struct {
 	// Usage is the session's usage block; nil when loom sent none or an
 	// unreadable one.
 	Usage *model.LoomSessionUsage
+	// Branch is the session's git branch; "" when loom sent none.
+	Branch string
 }
 
 // ChatConversation is one conversation transcript of a session's chat index.
@@ -309,6 +311,7 @@ func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, Sessio
 		Group   string `json:"group"`
 		Verdict string `json:"verdict"`
 		Since   string `json:"since"`
+		Branch  string `json:"branch"`
 		Wait    struct {
 			Reason string `json:"reason"`
 		} `json:"wait"`
@@ -332,7 +335,7 @@ func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, Sessio
 			live++
 		}
 	}
-	return json.RawMessage(data), SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, LiveJobs: live, Usage: usage}, nil
+	return json.RawMessage(data), SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, LiveJobs: live, Usage: usage, Branch: s.Branch}, nil
 }
 
 // decodeUsage reads a session's usage block. An empty or null block is nil, nil;

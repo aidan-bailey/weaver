@@ -342,7 +342,8 @@ func main() {
 		ProjectAccess:    projectSourceRepoRepo,
 		Mirrors:          repository.NewRepoMirrorRepository(db),
 	}
-	if mirrorCfg := config.LoadMirror(os.Getenv); mirrorCfg.Enabled() {
+	mirrorCfg := config.LoadMirror(os.Getenv)
+	if mirrorCfg.Enabled() {
 		repoCodeDeps.Reader = gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
 	}
 	if serenaCfg != nil {
@@ -423,6 +424,7 @@ func main() {
 
 	// Chats and Storage are set even when loom is off: archives stay readable.
 	agentDeps := service.AgentSessionDeps{
+		TrackMerges:       mirrorCfg.Enabled(),
 		Sessions:          repository.NewLoomSessionRepository(db),
 		Chats:             repository.NewLoomSessionChatRepository(db),
 		Documents:         repository.NewLoomSessionDocumentRepository(db),

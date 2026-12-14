@@ -231,9 +231,13 @@ gains them.
 ### Showing it
 
 **Where the work went.** A pure function in `web/src/utils/` maps a session row to one line,
-tested in Vitest beside it. "Head" below is the row's `head`. "Ended" means `ended_at` is set,
-which changes the tense of the push and not-landed texts; a live row shows them too, since the
-header line is the same component (my call).
+tested in Vitest beside it. "Head" below is the row's `head`. "Ended" means `ended_at` is set.
+
+A live row shows only what a Land or Push through Weaver did: rule 1's land text and rule 2's
+parts, with the push part worded as still in progress. Rule 1's base-branch text and rule 3 are
+for an ended row only. A fresh session sits at `ahead` 0 before its first commit, and a live
+session's commits are still in its worktree, so neither text says anything a live reader needs
+(planning; my call).
 
 1. **`ahead === 0`** shows only this, since nothing can be lost:
    - after a Weaver land: "Landed on {{base}} at {{head}}."

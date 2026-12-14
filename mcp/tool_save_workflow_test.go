@@ -118,6 +118,7 @@ func TestSaveWorkflow_RefusesBadCallsBeforeAnyRequest(t *testing.T) {
 		{"transition to an unlisted status", with(map[string]any{"transitions": []any{map[string]any{"from": "open", "to": "review"}}}), "is not a status of this workflow"},
 		{"repeated transition pair", with(map[string]any{"statuses": []any{open, status("done", "Done", "done")}, "transitions": []any{
 			map[string]any{"from": "open", "to": "done"}, map[string]any{"from": "Open", "to": "Done"}}}), "open -> done is listed twice"},
+		{"edit with an empty name", map[string]any{"workflow": "Default", "name": " "}, "name can't be empty"},
 		{"edit with only drops_actions_on", map[string]any{"workflow": "Default", "drops_actions_on": []any{"open -> done"}}, "nothing to do"},
 		{"201 statuses", map[string]any{"name": "Dev", "statuses": statusesN(201)}, "the limit is 200"},
 	}
@@ -183,5 +184,441 @@ func TestSaveWorkflow_NonAdminIsRefused(t *testing.T) {
 	}
 	if got := writesOf(api); len(got) != 0 {
 		t.Errorf("writes = %v, want none", got)
+	}
+}
+
+// --- Edits ---
+
+const testWorkflowRoute = testWorkflowsRoute + "/wf1"
+
+// editWorkflowDetail is wf1 "Dev" as GET /api/v1/admin/workflows/wf1 answers
+// it. Its statuses come out of position order, which the edit must sort.
+func editWorkflowDetail() map[string]any {
+	return map[string]any{
+		"id": "wf1", "name": "Dev", "description": "For dev", "is_default": false,
+		"statuses": []map[string]any{
+			{"id": "s4", "name": "done", "display_name": "Done", "category": "done", "position": 3},
+			{"id": "s1", "name": "open", "display_name": "Open", "category": "todo", "position": 0, "color": "#111"},
+			{"id": "s2", "name": "in_progress", "display_name": "In Progress", "category": "in_progress", "position": 1},
+			{"id": "s3", "name": "blocked", "display_name": "Blocked", "category": "in_progress", "position": 2},
+		},
+		"transitions": []map[string]any{
+			{"id": "t1", "from_status": "open", "to_status": "in_progress"},
+			{"id": "t2", "from_status": "in_progress", "to_status": "done"},
+			{"id": "t3", "from_status": "in_progress", "to_status": "blocked"},
+			{"id": "t4", "from_status": "blocked", "to_status": "in_progress"},
+		},
+	}
+}
+
+// serveEditWorkflow answers the workflow list (wf1 "Dev", wf2 "Other"), wf1's
+// detail and a PATCH of wf1. Action reads are left to each test: t2 has one
+// action, t3 two, t1 and t4 none.
+func serveEditWorkflow(api *fakeAPI) {
+	serveWorkflowList(api, "Dev", "Other")
+	api.data("GET "+testWorkflowRoute, editWorkflowDetail())
+	api.data("PATCH "+testWorkflowRoute, map[string]any{"id": "wf1", "name": "Dev", "statuses": []any{}, "transitions": []any{}})
+}
+
+// serveActions answers the action list of wf1's transition with n actions.
+func serveActions(api *fakeAPI, transitionID string, n int) {
+	actions := make([]map[string]any, n)
+	for i := range actions {
+		actions[i] = map[string]any{"id": fmt.Sprintf("a%d", i+1), "transition_id": transitionID, "action_type": "start_session"}
+	}
+	api.data("GET "+testWorkflowRoute+"/transitions/"+transitionID+"/actions", actions)
+}
+
+// wantRefusedBeforeWriting checks an error result containing want, after
+// which nothing was written and no actions were read.
+func wantRefusedBeforeWriting(t *testing.T, api *fakeAPI, text string, isErr bool, want string) {
+	t.Helper()
+	if !isErr || !strings.Contains(text, want) {
+		t.Errorf("want an error result containing %q, got (error %v): %s", want, isErr, text)
+	}
+	if got := writesOf(api); len(got) != 0 {
+		t.Errorf("writes = %v, want none", got)
+	}
+	for _, r := range api.requests() {
+		if strings.HasSuffix(r, "/actions") {
+			t.Errorf("read actions (%s), want no action reads", r)
+		}
+	}
+}
+
+// pairsOf returns a PATCH body's transitions as "from -> to" strings.
+func pairsOf(t *testing.T, call apiCall) []string {
+	t.Helper()
+	var out []string
+	list, _ := bodyOf(t, call)["transitions"].([]any)
+	for _, raw := range list {
+		tr, _ := raw.(map[string]any)
+		out = append(out, fmt.Sprintf("%v -> %v", tr["from_status"], tr["to_status"]))
+	}
+	return out
+}
+
+func statusNamesOf(t *testing.T, call apiCall) []string {
+	t.Helper()
+	var out []string
+	list, _ := bodyOf(t, call)["statuses"].([]any)
+	for _, raw := range list {
+		st, _ := raw.(map[string]any)
+		out = append(out, fmt.Sprint(st["name"]))
+	}
+	return out
+}
+
+func TestSaveWorkflow_EditChangesStatusesAndTransitions(t *testing.T) {
+	api := newFakeAPI(t)
+	serveEditWorkflow(api)
+	api.data("PATCH "+testWorkflowRoute, map[string]any{"id": "wf1", "name": "Dev Flow", "statuses": []any{}, "transitions": []any{}})
+
+	text, isErr := runTool(t, handleSaveWorkflow, map[string]any{
+		"workflow":    "Dev",
+		"name":        "Dev Flow",
+		"description": "",
+		"statuses": []any{
+			map[string]any{"name": "in_review", "display_name": "In Review", "category": "in_progress", "position": 2},
+			map[string]any{"name": "done", "category": "cancelled"},
+		},
+		"transitions": []any{
+			map[string]any{"from": "in_progress", "to": "in_review"},
+			map[string]any{"from": "Open", "to": "In Progress", "name": "Begin"},
+		},
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	wantJSONBody(t, onlyOne(t, api, "PATCH "+testWorkflowRoute), map[string]any{
+		"name":        "Dev Flow",
+		"description": "",
+		"statuses": []map[string]any{
+			{"name": "open", "display_name": "Open", "category": "todo", "position": 0, "color": "#111"},
+			{"name": "in_progress", "display_name": "In Progress", "category": "in_progress", "position": 1},
+			{"name": "in_review", "display_name": "In Review", "category": "in_progress", "position": 2},
+			{"name": "blocked", "display_name": "Blocked", "category": "in_progress", "position": 3},
+			{"name": "done", "display_name": "Done", "category": "cancelled", "position": 4},
+		},
+		"transitions": []map[string]any{
+			{"from_status": "open", "to_status": "in_progress", "name": "Begin"},
+			{"from_status": "in_progress", "to_status": "done"},
+			{"from_status": "in_progress", "to_status": "blocked"},
+			{"from_status": "blocked", "to_status": "in_progress"},
+			{"from_status": "in_progress", "to_status": "in_review"},
+		},
+	})
+	for _, r := range api.requests() {
+		if strings.HasSuffix(r, "/actions") {
+			t.Errorf("read actions (%s) with nothing removed", r)
+		}
+	}
+	for _, w := range []string{"updated workflow Dev Flow", "renamed the workflow to Dev Flow", "cleared the description",
+		"added status in_review", "changed status done: category cancelled", "added transition in_progress -> in_review",
+		`named transition open -> in_progress "Begin"`} {
+		if !strings.Contains(text, w) {
+			t.Errorf("result lacks %q:\n%s", w, text)
+		}
+	}
+}
+
+func TestSaveWorkflow_DroppedActionsMustBeListed(t *testing.T) {
+	remove := map[string]any{"workflow": "Dev", "transitions": []any{map[string]any{"from": "in_progress", "to": "done", "remove": true}}}
+
+	t.Run("unlisted", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveEditWorkflow(api)
+		serveActions(api, "t2", 1)
+		text, isErr := runTool(t, handleSaveWorkflow, remove)
+		for _, w := range []string{"in_progress -> done (1 action)", "drops_actions_on", "nothing was saved"} {
+			if !isErr || !strings.Contains(text, w) {
+				t.Errorf("want an error result containing %q, got (error %v): %s", w, isErr, text)
+			}
+		}
+		if got := writesOf(api); len(got) != 0 {
+			t.Errorf("writes = %v, want none", got)
+		}
+	})
+
+	t.Run("listed", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveEditWorkflow(api)
+		serveActions(api, "t2", 1)
+		args := map[string]any{"drops_actions_on": []any{"in_progress -> done"}}
+		for k, v := range remove {
+			args[k] = v
+		}
+		text, isErr := runTool(t, handleSaveWorkflow, args)
+		if isErr {
+			t.Fatalf("error result: %s", text)
+		}
+		got := pairsOf(t, onlyOne(t, api, "PATCH "+testWorkflowRoute))
+		want := []string{"open -> in_progress", "in_progress -> blocked", "blocked -> in_progress"}
+		if strings.Join(got, "; ") != strings.Join(want, "; ") {
+			t.Errorf("transitions = %v, want %v", got, want)
+		}
+		for _, w := range []string{"removed transition in_progress -> done", "deleted 1 action on in_progress -> done"} {
+			if !strings.Contains(text, w) {
+				t.Errorf("result lacks %q:\n%s", w, text)
+			}
+		}
+	})
+}
+
+func TestSaveWorkflow_DropsListThatOverListsIsRefused(t *testing.T) {
+	cases := []struct {
+		name  string
+		drops []any
+	}{
+		{"a removed transition without actions", []any{"open -> in_progress"}},
+		{"a transition the edit keeps", []any{"in_progress -> blocked"}},
+		{"no transition at all", []any{"open -> nowhere"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			serveEditWorkflow(api)
+			serveActions(api, "t1", 0)
+			text, isErr := runTool(t, handleSaveWorkflow, map[string]any{
+				"workflow":         "Dev",
+				"transitions":      []any{map[string]any{"from": "open", "to": "in_progress", "remove": true}},
+				"drops_actions_on": tc.drops,
+			})
+			for _, w := range []string{"take these off drops_actions_on", fmt.Sprint(tc.drops[0])} {
+				if !isErr || !strings.Contains(text, w) {
+					t.Errorf("want an error result containing %q, got (error %v): %s", w, isErr, text)
+				}
+			}
+			if got := writesOf(api); len(got) != 0 {
+				t.Errorf("writes = %v, want none", got)
+			}
+		})
+	}
+}
+
+func TestSaveWorkflow_DropsListMatchesDisplayNamesAndArrows(t *testing.T) {
+	api := newFakeAPI(t)
+	serveEditWorkflow(api)
+	serveActions(api, "t2", 1)
+	text, isErr := runTool(t, handleSaveWorkflow, map[string]any{
+		"workflow":         "Dev",
+		"transitions":      []any{map[string]any{"from": "In Progress", "to": "Done", "remove": true}},
+		"drops_actions_on": []any{"In Progress → Done", "in_progress -> done"},
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	onlyOne(t, api, "PATCH "+testWorkflowRoute)
+}
+
+func TestSaveWorkflow_RemovedStatusTakesItsActionedTransitions(t *testing.T) {
+	remove := func(extra map[string]any) map[string]any {
+		args := map[string]any{"workflow": "Dev", "statuses": []any{map[string]any{"name": "blocked", "remove": true}}}
+		for k, v := range extra {
+			args[k] = v
+		}
+		return args
+	}
+	serve := func(t *testing.T) *fakeAPI {
+		api := newFakeAPI(t)
+		serveEditWorkflow(api)
+		serveActions(api, "t3", 2)
+		serveActions(api, "t4", 0)
+		return api
+	}
+
+	t.Run("unlisted", func(t *testing.T) {
+		api := serve(t)
+		text, isErr := runTool(t, handleSaveWorkflow, remove(nil))
+		if !isErr || !strings.Contains(text, "in_progress -> blocked (2 actions)") {
+			t.Errorf("want an error naming in_progress -> blocked (2 actions), got (error %v): %s", isErr, text)
+		}
+		if strings.Contains(text, "blocked -> in_progress") {
+			t.Errorf("the error names blocked -> in_progress, which has no actions: %s", text)
+		}
+		if got := writesOf(api); len(got) != 0 {
+			t.Errorf("writes = %v, want none", got)
+		}
+	})
+
+	t.Run("listed", func(t *testing.T) {
+		api := serve(t)
+		text, isErr := runTool(t, handleSaveWorkflow, remove(map[string]any{"drops_actions_on": []any{"in_progress -> blocked"}}))
+		if isErr {
+			t.Fatalf("error result: %s", text)
+		}
+		patch := onlyOne(t, api, "PATCH "+testWorkflowRoute)
+		if got, want := strings.Join(statusNamesOf(t, patch), ", "), "open, in_progress, done"; got != want {
+			t.Errorf("statuses = %s, want %s", got, want)
+		}
+		if got, want := strings.Join(pairsOf(t, patch), "; "), "open -> in_progress; in_progress -> done"; got != want {
+			t.Errorf("transitions = %s, want %s", got, want)
+		}
+		for _, w := range []string{"removed status blocked", "removed transition in_progress -> blocked",
+			"removed transition blocked -> in_progress", "deleted 2 actions on in_progress -> blocked"} {
+			if !strings.Contains(text, w) {
+				t.Errorf("result lacks %q:\n%s", w, text)
+			}
+		}
+	})
+}
+
+func TestSaveWorkflow_EditRefusesNoTodoFirst(t *testing.T) {
+	cases := []struct {
+		name   string
+		status map[string]any
+	}{
+		{"done moved to the top", map[string]any{"name": "done", "position": 0}},
+		{"open removed", map[string]any{"name": "open", "remove": true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			serveEditWorkflow(api)
+			text, isErr := runTool(t, handleSaveWorkflow, map[string]any{"workflow": "Dev", "statuses": []any{tc.status}})
+			wantRefusedBeforeWriting(t, api, text, isErr, "must be of category todo")
+		})
+	}
+}
+
+func TestSaveWorkflow_EditRefusesWhatIsNotThere(t *testing.T) {
+	cases := []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"remove status nope", map[string]any{"statuses": []any{map[string]any{"name": "nope", "remove": true}}}, `no status "nope"`},
+		{"remove transition open -> done", map[string]any{"transitions": []any{map[string]any{"from": "open", "to": "done", "remove": true}}}, "no transition open -> done"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			serveEditWorkflow(api)
+			tc.args["workflow"] = "Dev"
+			text, isErr := runTool(t, handleSaveWorkflow, tc.args)
+			wantRefusedBeforeWriting(t, api, text, isErr, tc.want)
+		})
+	}
+}
+
+// An edit that the workflow refuses is refused before any action read or
+// write.
+func TestSaveWorkflow_EditRefusesBadChanges(t *testing.T) {
+	st := func(fields map[string]any) map[string]any {
+		return map[string]any{"workflow": "Dev", "statuses": []any{fields}}
+	}
+	tr := func(trs ...any) map[string]any { return map[string]any{"workflow": "Dev", "transitions": trs} }
+	cases := []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"new status without category", st(map[string]any{"name": "review", "display_name": "Review"}), "a new status needs category"},
+		{"new status without display_name", st(map[string]any{"name": "review", "category": "in_progress"}), "a new status needs display_name"},
+		{"empty display_name on an existing status", st(map[string]any{"name": "done", "display_name": " "}), "display_name can't be empty"},
+		{"position past the end", st(map[string]any{"name": "done", "position": 4}), "position 4 is out of range"},
+		{"transition to an unknown status", tr(map[string]any{"from": "open", "to": "review"}), `to "review" is not a status`},
+		{"transition to a removed status", map[string]any{"workflow": "Dev",
+			"statuses":    []any{map[string]any{"name": "blocked", "remove": true}},
+			"transitions": []any{map[string]any{"from": "open", "to": "blocked"}}}, `to "blocked" is not a status`},
+		{"pair listed twice", tr(map[string]any{"from": "open", "to": "done"}, map[string]any{"from": "Open", "to": "Done"}), "open -> done is listed twice"},
+		{"nothing changes", map[string]any{"workflow": "Dev", "name": "Dev", "statuses": []any{map[string]any{"name": "done", "category": "done"}}}, "nothing to change"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			serveEditWorkflow(api)
+			text, isErr := runTool(t, handleSaveWorkflow, tc.args)
+			wantRefusedBeforeWriting(t, api, text, isErr, tc.want)
+		})
+	}
+}
+
+func TestSaveWorkflow_EditRefusesAProjectWorkflow(t *testing.T) {
+	api := newFakeAPI(t)
+	serveEditWorkflow(api)
+	detail := editWorkflowDetail()
+	detail["project_id"] = "p1"
+	api.data("GET "+testWorkflowRoute, detail)
+	text, isErr := runTool(t, handleSaveWorkflow, map[string]any{
+		"workflow":    "Dev",
+		"transitions": []any{map[string]any{"from": "in_progress", "to": "done", "remove": true}},
+	})
+	wantRefusedBeforeWriting(t, api, text, isErr, "a project workflow")
+}
+
+func TestSaveWorkflow_EditRenameRefusesATakenName(t *testing.T) {
+	api := newFakeAPI(t)
+	serveEditWorkflow(api)
+	text, isErr := runTool(t, handleSaveWorkflow, map[string]any{"workflow": "Dev", "name": "other"})
+	wantRefusedBeforeWriting(t, api, text, isErr, `"other" is taken`)
+}
+
+// A rename that only changes the case of the workflow's own name is not taken.
+func TestSaveWorkflow_EditRenameKeepsItsOwnName(t *testing.T) {
+	api := newFakeAPI(t)
+	serveEditWorkflow(api)
+	text, isErr := runTool(t, handleSaveWorkflow, map[string]any{"workflow": "Dev", "name": "DEV"})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	patch := onlyOne(t, api, "PATCH "+testWorkflowRoute)
+	if got := bodyOf(t, patch)["name"]; got != "DEV" {
+		t.Errorf("name = %v, want DEV", got)
+	}
+	// The PATCH always carries both full lists: statuses without transitions
+	// would replace the transitions with none.
+	if got := len(statusNamesOf(t, patch)); got != 4 {
+		t.Errorf("%d statuses sent, want all 4", got)
+	}
+	if got := len(pairsOf(t, patch)); got != 4 {
+		t.Errorf("%d transitions sent, want all 4", got)
+	}
+}
+
+func TestSaveWorkflow_EditReportsWhatItAddedAndRemoved(t *testing.T) {
+	api := newFakeAPI(t)
+	serveEditWorkflow(api)
+	serveActions(api, "t1", 0)
+	text, isErr := runTool(t, handleSaveWorkflow, map[string]any{
+		"workflow":    "Dev",
+		"statuses":    []any{map[string]any{"name": "review", "display_name": "Review", "category": "in_progress"}},
+		"transitions": []any{map[string]any{"from": "open", "to": "in_progress", "remove": true}},
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	for _, w := range []string{"updated workflow Dev", "added status review", "removed transition open -> in_progress"} {
+		if !strings.Contains(text, w) {
+			t.Errorf("result lacks %q:\n%s", w, text)
+		}
+	}
+	if strings.Contains(text, "deleted") {
+		t.Errorf("result reports deleted actions where there were none:\n%s", text)
+	}
+}
+
+func TestSaveWorkflow_EditNonAdminIsRefused(t *testing.T) {
+	edit := map[string]any{"workflow": "Dev", "transitions": []any{map[string]any{"from": "in_progress", "to": "done", "remove": true}}, "drops_actions_on": []any{"in_progress -> done"}}
+	cases := []struct {
+		name   string
+		refuse func(api *fakeAPI)
+	}{
+		{"the list", func(api *fakeAPI) { api.fails("GET "+testWorkflowsRoute, 403, "forbidden") }},
+		{"the workflow", func(api *fakeAPI) { api.fails("GET "+testWorkflowRoute, 403, "forbidden") }},
+		{"the actions", func(api *fakeAPI) { api.fails("GET "+testWorkflowRoute+"/transitions/t2/actions", 403, "forbidden") }},
+		{"the PATCH", func(api *fakeAPI) { api.fails("PATCH "+testWorkflowRoute, 403, "forbidden") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			serveEditWorkflow(api)
+			serveActions(api, "t2", 1)
+			tc.refuse(api)
+			text, isErr := runTool(t, handleSaveWorkflow, edit)
+			if !isErr || !strings.Contains(text, "needs a system admin") {
+				t.Errorf("want a system admin refusal, got (error %v): %s", isErr, text)
+			}
+		})
 	}
 }

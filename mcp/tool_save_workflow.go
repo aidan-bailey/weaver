@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"regexp"
@@ -80,15 +81,18 @@ func handleSaveWorkflow(_ context.Context, request mcp.CallToolRequest) (*mcp.Ca
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	if !creating {
-		return mcp.NewToolResultError("editing is not built yet"), nil
+		return editWorkflow(args)
 	}
 	return createWorkflow(args)
 }
 
 // checkSaveWorkflowArgs refuses a call that cannot work, before any request.
 func checkSaveWorkflowArgs(args saveWorkflowArgs, creating bool) error {
-	if args.Name != nil && strings.TrimSpace(*args.Name) == "" && creating {
-		return fmt.Errorf("give the new workflow a name")
+	if args.Name != nil && strings.TrimSpace(*args.Name) == "" {
+		if creating {
+			return fmt.Errorf("give the new workflow a name")
+		}
+		return fmt.Errorf("name can't be empty: leave it out to keep the workflow's name")
 	}
 	for i, st := range args.Statuses {
 		if err := checkStatusChange(st, creating); err != nil {
@@ -266,4 +270,414 @@ func createWorkflow(args saveWorkflowArgs) (*mcp.CallToolResult, error) {
 	}
 	rep.ok("created workflow %s (id %s): %d statuses, %d transitions", created.Name, created.ID, len(body.Statuses), len(body.Transitions))
 	return rep.result(), nil
+}
+
+// maxWorkflowTransitions is the API's limit (WorkflowService.Update).
+const maxWorkflowTransitions = 500
+
+// editWorkflow applies an edit to a system workflow. The PATCH replaces both
+// lists and deletes every transition they leave out, with its actions, so the
+// call is refused, with nothing saved, unless drops_actions_on names exactly
+// the removed transitions that have actions.
+func editWorkflow(args saveWorkflowArgs) (*mcp.CallToolResult, error) {
+	c, err := apiClient()
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	wf, err := resolveWorkflowByRef(c, args.Workflow)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	cur, err := c.GetWorkflow(wf.ID)
+	if err != nil {
+		return mcp.NewToolResultError(needsSystemAdmin(fmt.Errorf("reading workflow %s: %w", wf.Label, err)).Error()), nil
+	}
+	if cur.ProjectID != nil && *cur.ProjectID != "" {
+		return mcp.NewToolResultError(fmt.Sprintf("workflow %s is a project workflow: save_workflow changes system workflows only; change it in its project's settings", cur.Name)), nil
+	}
+	if args.Name != nil {
+		name := strings.TrimSpace(*args.Name)
+		if name != cur.Name {
+			existing, err := c.ListWorkflows()
+			if err != nil {
+				return mcp.NewToolResultError(needsSystemAdmin(fmt.Errorf("listing workflows: %w", err)).Error()), nil
+			}
+			for _, w := range existing {
+				if w.ID != cur.ID && strings.EqualFold(strings.TrimSpace(w.Name), name) {
+					return mcp.NewToolResultError(fmt.Sprintf("the workflow name %q is taken (by %q, id %s): pick another name", name, w.Name, w.ID)), nil
+				}
+			}
+		}
+	}
+	edit, err := applyWorkflowChanges(cur, args)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	type actionCount struct {
+		n   int
+		err error
+	}
+	counts := parallelMap(len(edit.Removed), func(i int) actionCount {
+		actions, err := c.ListTransitionActions(cur.ID, edit.Removed[i].ID)
+		return actionCount{len(actions), err}
+	})
+	for i, ac := range counts {
+		if ac.err != nil {
+			t := edit.Removed[i]
+			return mcp.NewToolResultError("nothing was saved: " + needsSystemAdmin(fmt.Errorf("reading the actions of %s -> %s: %w", t.FromStatus, t.ToStatus, ac.err)).Error()), nil
+		}
+	}
+	actioned := map[string]bool{}
+	for i, t := range edit.Removed {
+		if counts[i].n > 0 {
+			actioned[t.ID] = true
+		}
+	}
+	listed := map[string]bool{}
+	var missing, extra []string
+	for _, entry := range args.DropsActionsOn {
+		t, ok := findTransition(cur, entry)
+		if !ok || !actioned[t.ID] {
+			extra = append(extra, fmt.Sprintf("%q", entry))
+			continue
+		}
+		listed[t.ID] = true
+	}
+	for i, t := range edit.Removed {
+		if counts[i].n > 0 && !listed[t.ID] {
+			missing = append(missing, fmt.Sprintf("%s -> %s (%d action%s)", t.FromStatus, t.ToStatus, counts[i].n, plural(counts[i].n)))
+		}
+	}
+	if len(missing) > 0 || len(extra) > 0 {
+		parts := []string{"nothing was saved"}
+		if len(missing) > 0 {
+			parts = append(parts, "this edit removes transitions that have actions, and their actions are deleted with them; to go ahead, list each in drops_actions_on: "+strings.Join(missing, ", "))
+		}
+		if len(extra) > 0 {
+			parts = append(parts, "take these off drops_actions_on, as they name no transition this edit removes that has actions: "+strings.Join(extra, ", "))
+		}
+		return mcp.NewToolResultError(strings.Join(parts, "; ")), nil
+	}
+
+	var rep report
+	updated, err := c.UpdateWorkflow(cur.ID, edit.Body)
+	if err != nil {
+		rep.fail("workflow "+cur.Name, needsSystemAdmin(err))
+		return rep.result(), nil
+	}
+	resetLookups() // the cached workflow and its transitions are stale
+	rep.ok("updated workflow %s (id %s)", updated.Name, updated.ID)
+	for _, line := range edit.Changes {
+		rep.note("%s", line)
+	}
+	for i, t := range edit.Removed {
+		if n := counts[i].n; n > 0 {
+			rep.note("deleted %d action%s on %s -> %s", n, plural(n), t.FromStatus, t.ToStatus)
+		}
+	}
+	return rep.result(), nil
+}
+
+// workflowEdit is an edit applied to a workflow: the PATCH body with both
+// full lists, the transitions of the workflow it leaves out, and the report's
+// lines.
+type workflowEdit struct {
+	Body    workflowSaveBody
+	Removed []WorkflowTransition
+	Changes []string
+}
+
+// applyWorkflowChanges applies args to the workflow cur, refusing a change
+// that names what isn't there or leaves the workflow in a shape the API
+// refuses, and a call that changes nothing.
+func applyWorkflowChanges(cur *WorkflowDetail, args saveWorkflowArgs) (workflowEdit, error) {
+	var edit workflowEdit
+	if args.Name != nil {
+		name := strings.TrimSpace(*args.Name)
+		edit.Body.Name = &name
+		if name != cur.Name {
+			edit.Changes = append(edit.Changes, "renamed the workflow to "+name)
+		}
+	}
+	if args.Description != nil {
+		edit.Body.Description = args.Description
+		old := ""
+		if cur.Description != nil {
+			old = *cur.Description
+		}
+		switch {
+		case *args.Description == old:
+		case *args.Description == "":
+			edit.Changes = append(edit.Changes, "cleared the description")
+		default:
+			edit.Changes = append(edit.Changes, "set the description")
+		}
+	}
+
+	base := make([]workflowStatusBody, len(cur.Statuses))
+	for i, s := range cur.Statuses {
+		base[i] = workflowStatusBody{Name: s.Name, DisplayName: s.DisplayName, Category: s.Category, Position: s.Position, Color: s.Color}
+	}
+	slices.SortStableFunc(base, func(a, b workflowStatusBody) int { return cmp.Compare(a.Position, b.Position) })
+	statuses, removedStatuses, lines, err := applyStatusChanges(base, args.Statuses)
+	if err != nil {
+		return workflowEdit{}, err
+	}
+	edit.Body.Statuses = statuses
+	edit.Changes = append(edit.Changes, lines...)
+
+	transitions, lines, err := applyTransitionChanges(cur, base, statuses, removedStatuses, args.Transitions)
+	if err != nil {
+		return workflowEdit{}, err
+	}
+	edit.Body.Transitions = transitions
+	edit.Changes = append(edit.Changes, lines...)
+	kept := map[string]bool{}
+	for _, t := range transitions {
+		kept[t.FromStatus+" -> "+t.ToStatus] = true
+	}
+	for _, t := range cur.Transitions {
+		if !kept[t.FromStatus+" -> "+t.ToStatus] {
+			edit.Removed = append(edit.Removed, t)
+			edit.Changes = append(edit.Changes, fmt.Sprintf("removed transition %s -> %s", t.FromStatus, t.ToStatus))
+		}
+	}
+	if len(edit.Changes) == 0 {
+		return workflowEdit{}, fmt.Errorf("nothing to change: the workflow already is as this call describes")
+	}
+	return edit, nil
+}
+
+// applyStatusChanges applies the status changes to base, the workflow's
+// statuses in position order: removals, field changes and additions in input
+// order, then moves in input order, then re-numbering. It returns the new
+// list, the names of the removed statuses and the report's lines.
+func applyStatusChanges(base []workflowStatusBody, changes []statusChange) ([]workflowStatusBody, map[string]bool, []string, error) {
+	list := slices.Clone(base)
+	indexOf := func(name string) int {
+		return slices.IndexFunc(list, func(s workflowStatusBody) bool { return s.Name == name })
+	}
+	removed := map[string]bool{}
+	added := map[string]bool{}
+	seen := map[string]bool{}
+	resolved := make([]string, len(changes)) // each change's status name
+	fields := make([][]string, len(changes)) // what each change sets on an existing status
+	for i, ch := range changes {
+		name := ch.Name
+		if ch.Remove {
+			var ok bool
+			if name, ok = resolveStatusName(base, ch.Name); !ok {
+				return nil, nil, nil, fmt.Errorf("statuses[%d]: the workflow has no status %q (its statuses: %s)", i, ch.Name, statusBodyNames(base))
+			}
+			if ch.Position != nil {
+				return nil, nil, nil, fmt.Errorf("statuses[%d]: a removed status takes no position", i)
+			}
+		}
+		if seen[name] {
+			return nil, nil, nil, fmt.Errorf("statuses[%d]: the status %q is listed twice", i, name)
+		}
+		seen[name] = true
+		resolved[i] = name
+		j := indexOf(name)
+		switch {
+		case ch.Remove:
+			removed[name] = true
+			list = slices.Delete(list, j, j+1)
+		case j < 0:
+			if ch.DisplayName == nil || strings.TrimSpace(*ch.DisplayName) == "" {
+				return nil, nil, nil, fmt.Errorf("statuses[%d]: %q is not a status of this workflow, and a new status needs display_name", i, name)
+			}
+			if ch.Category == nil {
+				return nil, nil, nil, fmt.Errorf("statuses[%d]: %q is not a status of this workflow, and a new status needs category (%s)", i, name, strings.Join(workflowCategories, ", "))
+			}
+			added[name] = true
+			list = append(list, workflowStatusBody{Name: name, DisplayName: strings.TrimSpace(*ch.DisplayName), Category: *ch.Category})
+		default:
+			st := &list[j]
+			if ch.DisplayName != nil {
+				display := strings.TrimSpace(*ch.DisplayName)
+				if display == "" {
+					return nil, nil, nil, fmt.Errorf("statuses[%d]: display_name can't be empty", i)
+				}
+				if display != st.DisplayName {
+					st.DisplayName = display
+					fields[i] = append(fields[i], fmt.Sprintf("display name %q", display))
+				}
+			}
+			if ch.Category != nil && *ch.Category != st.Category {
+				st.Category = *ch.Category
+				fields[i] = append(fields[i], "category "+*ch.Category)
+			}
+		}
+	}
+	for i, ch := range changes {
+		if ch.Position == nil {
+			continue
+		}
+		p := *ch.Position
+		if p >= len(list) {
+			return nil, nil, nil, fmt.Errorf("statuses[%d]: position %d is out of range: the workflow will have %d statuses, at positions 0 to %d", i, p, len(list), len(list)-1)
+		}
+		j := indexOf(resolved[i])
+		st := list[j]
+		list = slices.Insert(slices.Delete(list, j, j+1), p, st)
+	}
+	if len(list) == 0 {
+		return nil, nil, nil, fmt.Errorf("a workflow needs at least one status, the first of category todo")
+	}
+	if len(list) > maxWorkflowStatuses {
+		return nil, nil, nil, fmt.Errorf("the workflow would have %d statuses; a workflow has at most %d", len(list), maxWorkflowStatuses)
+	}
+	for i := range list {
+		list[i].Position = i
+	}
+	if list[0].Category != "todo" {
+		return nil, nil, nil, fmt.Errorf("the first status (position 0) must be of category todo, and %s is %s: give a todo status position 0", list[0].Name, list[0].Category)
+	}
+
+	var lines []string
+	wasAt := map[string]int{}
+	for i, s := range base {
+		wasAt[s.Name] = i
+	}
+	for i, ch := range changes {
+		name := resolved[i]
+		switch {
+		case ch.Remove:
+			lines = append(lines, "removed status "+name)
+		case added[name]:
+			st := list[indexOf(name)]
+			lines = append(lines, fmt.Sprintf("added status %s (%s, %s) at position %d", name, st.DisplayName, st.Category, st.Position))
+		default:
+			if at := indexOf(name); ch.Position != nil && at != wasAt[name] {
+				fields[i] = append(fields[i], fmt.Sprintf("position %d", at))
+			}
+			if len(fields[i]) > 0 {
+				lines = append(lines, fmt.Sprintf("changed status %s: %s", name, strings.Join(fields[i], ", ")))
+			}
+		}
+	}
+	return list, removed, lines, nil
+}
+
+// applyTransitionChanges applies the transition changes to cur's transitions,
+// less those of a removed status. A removal names its statuses as base, the
+// workflow's statuses, has them; any other change names them as statuses, the
+// new list, has them.
+func applyTransitionChanges(cur *WorkflowDetail, base, statuses []workflowStatusBody, removedStatuses map[string]bool, changes []transitionChange) ([]workflowTransitionBody, []string, error) {
+	var list []workflowTransitionBody
+	for _, t := range cur.Transitions {
+		if removedStatuses[t.FromStatus] || removedStatuses[t.ToStatus] {
+			continue
+		}
+		body := workflowTransitionBody{FromStatus: t.FromStatus, ToStatus: t.ToStatus, Name: t.Name}
+		if body.Name != nil && *body.Name == "" {
+			body.Name = nil
+		}
+		list = append(list, body)
+	}
+	indexOf := func(from, to string) int {
+		return slices.IndexFunc(list, func(t workflowTransitionBody) bool { return t.FromStatus == from && t.ToStatus == to })
+	}
+	var lines []string
+	seen := map[string]bool{}
+	for i, ch := range changes {
+		against, which := statuses, "after this edit"
+		if ch.Remove {
+			against, which = base, "now"
+		}
+		from, ok := resolveStatusName(against, ch.From)
+		if !ok {
+			return nil, nil, fmt.Errorf("transitions[%d]: from %q is not a status of this workflow (its statuses %s: %s)", i, ch.From, which, statusBodyNames(against))
+		}
+		to, ok := resolveStatusName(against, ch.To)
+		if !ok {
+			return nil, nil, fmt.Errorf("transitions[%d]: to %q is not a status of this workflow (its statuses %s: %s)", i, ch.To, which, statusBodyNames(against))
+		}
+		pair := from + " -> " + to
+		if seen[pair] {
+			return nil, nil, fmt.Errorf("transitions[%d]: %s is listed twice", i, pair)
+		}
+		seen[pair] = true
+		j := indexOf(from, to)
+		if ch.Remove {
+			if !slices.ContainsFunc(cur.Transitions, func(t WorkflowTransition) bool { return t.FromStatus == from && t.ToStatus == to }) {
+				return nil, nil, fmt.Errorf("transitions[%d]: the workflow has no transition %s (its transitions: %s)", i, pair, transitionPairs(cur.Transitions))
+			}
+			if j >= 0 {
+				list = slices.Delete(list, j, j+1)
+			}
+			continue
+		}
+		var name *string
+		if ch.Name != nil {
+			if n := strings.TrimSpace(*ch.Name); n != "" {
+				name = &n
+			}
+		}
+		if j < 0 {
+			list = append(list, workflowTransitionBody{FromStatus: from, ToStatus: to, Name: name})
+			if name != nil {
+				lines = append(lines, fmt.Sprintf("added transition %s %q", pair, *name))
+			} else {
+				lines = append(lines, "added transition "+pair)
+			}
+			continue
+		}
+		if ch.Name == nil {
+			continue
+		}
+		old := list[j].Name
+		switch {
+		case name == nil && old != nil:
+			lines = append(lines, "cleared the name of transition "+pair)
+		case name != nil && (old == nil || *old != *name):
+			lines = append(lines, fmt.Sprintf("named transition %s %q", pair, *name))
+		}
+		list[j].Name = name
+	}
+	if len(list) > maxWorkflowTransitions {
+		return nil, nil, fmt.Errorf("the workflow would have %d transitions; a workflow has at most %d", len(list), maxWorkflowTransitions)
+	}
+	if list == nil {
+		list = []workflowTransitionBody{} // an empty list, never null
+	}
+	return list, lines, nil
+}
+
+// resolveStatusName finds ref among statuses by name, then by display name,
+// case-insensitive, as findTransition does.
+func resolveStatusName(statuses []workflowStatusBody, ref string) (string, bool) {
+	ref = strings.TrimSpace(ref)
+	for _, s := range statuses {
+		if strings.EqualFold(s.Name, ref) {
+			return s.Name, true
+		}
+	}
+	for _, s := range statuses {
+		if strings.EqualFold(s.DisplayName, ref) {
+			return s.Name, true
+		}
+	}
+	return "", false
+}
+
+func statusBodyNames(statuses []workflowStatusBody) string {
+	names := make([]string, len(statuses))
+	for i, s := range statuses {
+		names[i] = s.Name
+	}
+	return strings.Join(names, ", ")
+}
+
+func transitionPairs(transitions []WorkflowTransition) string {
+	if len(transitions) == 0 {
+		return "none"
+	}
+	pairs := make([]string, len(transitions))
+	for i, t := range transitions {
+		pairs[i] = t.FromStatus + " -> " + t.ToStatus
+	}
+	return strings.Join(pairs, ", ")
 }

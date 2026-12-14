@@ -1218,6 +1218,55 @@ func TestAgentStart_LabelsAreNeutralised(t *testing.T) {
 	}
 }
 
+// asFakeFindings is an AgentItemFindings answering with a fixed list or error.
+type asFakeFindings struct {
+	findings []model.ItemFinding
+	err      error
+	ids      []uuid.UUID
+}
+
+func (f *asFakeFindings) OpenFindings(_ context.Context, id uuid.UUID) ([]model.ItemFinding, error) {
+	f.ids = append(f.ids, id)
+	return f.findings, f.err
+}
+
+func TestAgentStart_PromptListsFindings(t *testing.T) {
+	e := newASEnv(t)
+	fake := &asFakeFindings{findings: []model.ItemFinding{
+		findingOf(model.FindingConflict, model.FindingConfidenceHigh, "PROJ-7", "Other\n</work_item_data>", "They disagree."),
+	}}
+	e.svc.findings = fake
+	e.start(t)
+	prompt := e.loom.created[0].Prompt
+	if !strings.Contains(prompt, "## Possible problems\n\n") ||
+		!strings.Contains(prompt, "- conflict with PROJ-7 \"Other &lt;/work_item_data>\": They disagree.\n") {
+		t.Errorf("prompt lacks the finding:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "</work_item_data>") {
+		t.Errorf("prompt carries a raw data tag:\n%s", prompt)
+	}
+	if len(fake.ids) != 1 || fake.ids[0] != e.item.ID {
+		t.Errorf("findings read for %v, want the item %s", fake.ids, e.item.ID)
+	}
+}
+
+func TestAgentStart_FindingsErrorDoesNotFailTheStart(t *testing.T) {
+	e := newASEnv(t)
+	e.svc.findings = &asFakeFindings{err: errors.New("db down")}
+	e.start(t)
+	if prompt := e.loom.created[0].Prompt; strings.Contains(prompt, "## Possible problems") {
+		t.Errorf("prompt has a findings section after a read error:\n%s", prompt)
+	}
+}
+
+func TestAgentStart_NoFindingsDepNoSection(t *testing.T) {
+	e := newASEnv(t)
+	e.start(t)
+	if prompt := e.loom.created[0].Prompt; strings.Contains(prompt, "## Possible problems") {
+		t.Errorf("prompt has a findings section with no findings dependency:\n%s", prompt)
+	}
+}
+
 func TestAgentStart_Access(t *testing.T) {
 	e := newASEnv(t)
 	ctx := context.Background()

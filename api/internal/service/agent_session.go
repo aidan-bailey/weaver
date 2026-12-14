@@ -153,6 +153,12 @@ type AgentWorkItems interface {
 	GetByProjectAndNumber(ctx context.Context, projectID uuid.UUID, itemNumber int) (*model.WorkItem, error)
 }
 
+// AgentItemFindings reads the open item-check findings an item shows, for its
+// starting prompt; empty while item checks are off.
+type AgentItemFindings interface {
+	OpenFindings(ctx context.Context, itemID uuid.UUID) ([]model.ItemFinding, error)
+}
+
 // AgentRepoLinks lists a work item's linked repositories.
 type AgentRepoLinks interface {
 	ListByWorkItem(ctx context.Context, workItemID, projectID uuid.UUID) ([]model.WorkItemSourceRepo, error)
@@ -253,6 +259,7 @@ type AgentSessionDeps struct {
 	Members           AgentProjectMembers
 	Items             AgentWorkItems
 	RepoLinks         AgentRepoLinks
+	Findings          AgentItemFindings // optional: unset, the prompt has no findings section
 	HomeRepos         AgentHomeRepos
 	Workspaces        AgentLoomWorkspaces // the server sets it; the worker leaves it nil, and AccountUsage then returns no accounts
 	ProjectNamespaces AgentNamespaceResolver
@@ -288,6 +295,7 @@ type AgentSessionService struct {
 	members           AgentProjectMembers
 	items             AgentWorkItems
 	repoLinks         AgentRepoLinks
+	findings          AgentItemFindings
 	homeRepos         AgentHomeRepos
 	workspaces        AgentLoomWorkspaces
 	projectNamespaces AgentNamespaceResolver
@@ -319,7 +327,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 	}
 	return &AgentSessionService{
 		sessions: d.Sessions, chats: d.Chats, documents: d.Documents, docSkips: newDocSkips(), docInflight: newDocInflight(), storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
-		repoLinks: d.RepoLinks, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
+		repoLinks: d.RepoLinks, findings: d.Findings, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
 		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, log: d.Log, now: now,
@@ -813,6 +821,14 @@ func (s *AgentSessionService) planStartFor(ctx context.Context, info *model.Auth
 			Name:        neutralizeDataTags(oneLine(l.QualifiedName())),
 			Description: neutralizeDataTags(oneLine(l.Description)),
 		})
+	}
+	if s.findings != nil {
+		findings, err := s.findings.OpenFindings(ctx, item.ID)
+		if err != nil {
+			log.Ctx(ctx).Warn().Err(err).Msg("reading item findings for the agent prompt")
+		} else {
+			data.Findings = agentPromptFindingLines(findings)
+		}
 	}
 	prompt, err := renderAgentPrompt(data)
 	if err != nil {

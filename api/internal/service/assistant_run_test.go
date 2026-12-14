@@ -83,7 +83,7 @@ func (m *runStoreMock) ListRunning(context.Context) ([]model.AssistantRun, error
 	return append([]model.AssistantRun(nil), m.running...), nil
 }
 
-func (m *runStoreMock) MarkRunning(_ context.Context, id, conv uuid.UUID, _ time.Time) (bool, error) {
+func (m *runStoreMock) MarkRunning(_ context.Context, id, conv uuid.UUID, _ string, _ time.Time) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.events = append(m.events, "mark:"+id.String())
@@ -327,7 +327,7 @@ func (e *runSvcEnv) queue(t *testing.T) model.AssistantRun {
 	}
 	item := uuid.New()
 	e.items.items[item] = &model.WorkItem{ID: item, Status: "open"}
-	r := model.AssistantRun{ID: id, WorkItemID: item, UserID: uuid.New(), ToStatus: "open", SkillName: "triage",
+	r := model.AssistantRun{ID: id, WorkItemID: item, UserID: uuid.New(), ToStatus: "open", SkillName: ptr("triage"),
 		Message: "/triage", State: model.AssistantRunQueued}
 	e.store.queued = append(e.store.queued, r)
 	return r
@@ -392,7 +392,7 @@ func TestAssistantRunEnqueue_QueuesAMessageWithTheSkill(t *testing.T) {
 			t.Fatalf("enqueued %d runs", len(e.store.enqueued))
 		}
 		r := e.store.enqueued[0]
-		if r.Message != tc.want || r.SkillName != "triage" || r.ID != id || r.WorkItemID != in.Item.ID ||
+		if r.Message != tc.want || r.SkillName == nil || *r.SkillName != "triage" || r.ID != id || r.WorkItemID != in.Item.ID ||
 			r.ToStatus != "open" || r.FromName != "Backlog" || r.ActionID == nil || *r.ActionID != in.Action.ID {
 			t.Fatalf("stored run = %+v", r)
 		}
@@ -922,7 +922,7 @@ func (e *runSvcEnv) runningRun() model.AssistantRun {
 	r := model.AssistantRun{
 		ID: id, ActionID: &action, ActionNumber: 2, WorkItemID: uuid.New(), UserID: uuid.New(), ConversationID: &conv,
 		FromStatus: "backlog", ToStatus: "triaged", FromName: "Backlog", ToName: "Triaged",
-		SkillName: "triage", Message: "/triage", State: model.AssistantRunRunning, StartedAt: &started,
+		SkillName: ptr("triage"), Message: "/triage", State: model.AssistantRunRunning, StartedAt: &started,
 	}
 	e.store.running = append(e.store.running, r)
 	return r
@@ -1363,7 +1363,7 @@ func TestAssistantRun_TimeoutAndInterruptResults(t *testing.T) {
 	conv := uuid.New()
 	late := e.now.Add(-31 * time.Minute)
 	e.store.running = []model.AssistantRun{{ID: uuid.New(), ConversationID: &conv, WorkItemID: uuid.New(), UserID: uuid.New(),
-		SkillName: "triage", State: model.AssistantRunRunning, StartedAt: &late}}
+		SkillName: ptr("triage"), State: model.AssistantRunRunning, StartedAt: &late}}
 	e.svc.Pass(context.Background())
 
 	got := act.named("assistant_run.finished")

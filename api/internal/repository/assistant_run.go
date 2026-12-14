@@ -27,7 +27,7 @@ func NewAssistantRunRepository(db *sql.DB) *AssistantRunRepository {
 
 const assistantRunColumns = `id, action_id, action_number, work_item_id, user_id, conversation_id,
 	from_status, to_status, from_name, to_name, skill_name, message, state, reason, reason_params, refused,
-	created_at, updated_at, started_at, finished_at`
+	created_at, updated_at, started_at, finished_at, agent_id, agent_name, unattended_rule`
 
 type assistantRunScanner interface {
 	Scan(dest ...any) error
@@ -35,12 +35,12 @@ type assistantRunScanner interface {
 
 func scanAssistantRun(s assistantRunScanner, r *model.AssistantRun) error {
 	var actionID, conversationID uuid.NullUUID
-	var reason sql.NullString
+	var reason, skillName, rule sql.NullString
 	var reasonParams, refused []byte
 	var started, finished sql.NullTime
 	if err := s.Scan(&r.ID, &actionID, &r.ActionNumber, &r.WorkItemID, &r.UserID, &conversationID,
-		&r.FromStatus, &r.ToStatus, &r.FromName, &r.ToName, &r.SkillName, &r.Message, &r.State, &reason,
-		&reasonParams, &refused, &r.CreatedAt, &r.UpdatedAt, &started, &finished); err != nil {
+		&r.FromStatus, &r.ToStatus, &r.FromName, &r.ToName, &skillName, &r.Message, &r.State, &reason,
+		&reasonParams, &refused, &r.CreatedAt, &r.UpdatedAt, &started, &finished, &r.AgentID, &r.AgentName, &rule); err != nil {
 		return err
 	}
 	if actionID.Valid {
@@ -50,6 +50,8 @@ func scanAssistantRun(s assistantRunScanner, r *model.AssistantRun) error {
 		r.ConversationID = &conversationID.UUID
 	}
 	r.Reason = sourceRepoNullString(reason)
+	r.SkillName = sourceRepoNullString(skillName)
+	r.UnattendedRule = rule.String
 	if len(reasonParams) > 0 {
 		if err := json.Unmarshal(reasonParams, &r.ReasonParams); err != nil {
 			return fmt.Errorf("decoding reason params: %w", err)
@@ -111,8 +113,8 @@ func reasonParamsArg(params map[string]string) (any, error) {
 // queued run for the same (item, action) makes the insert a no-op with no row
 // returned.
 const enqueueAssistantRunQuery = `INSERT INTO assistant_runs (id, action_id, action_number, work_item_id, user_id,
-		from_status, to_status, from_name, to_name, skill_name, message, state, refused)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'queued', $12::jsonb)
+		from_status, to_status, from_name, to_name, skill_name, message, state, refused, agent_id, agent_name)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'queued', $12::jsonb, $13, $14)
 	ON CONFLICT (work_item_id, action_id) WHERE state = 'queued' DO NOTHING
 	RETURNING created_at, updated_at`
 
@@ -130,7 +132,7 @@ func (r *AssistantRunRepository) Enqueue(ctx context.Context, run *model.Assista
 	}
 	err = r.db.QueryRowContext(ctx, enqueueAssistantRunQuery,
 		run.ID, run.ActionID, run.ActionNumber, run.WorkItemID, run.UserID,
-		run.FromStatus, run.ToStatus, run.FromName, run.ToName, run.SkillName, run.Message, string(refusedJSON),
+		run.FromStatus, run.ToStatus, run.FromName, run.ToName, run.SkillName, run.Message, string(refusedJSON), run.AgentID, run.AgentName,
 	).Scan(&run.CreatedAt, &run.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -205,13 +207,14 @@ func (r *AssistantRunRepository) ListRunning(ctx context.Context) ([]model.Assis
 // markAssistantRunRunningQuery applies only to a still-queued run, so the first
 // claim wins.
 const markAssistantRunRunningQuery = `UPDATE assistant_runs
-	SET state = 'running', conversation_id = $2, started_at = $3, updated_at = $3
+	SET state = 'running', conversation_id = $2, unattended_rule = $3, started_at = $4, updated_at = $4
 	WHERE id = $1 AND state = 'queued'`
 
-// MarkRunning moves a queued run to running on conversationID. It reports
-// whether it changed a row: false means the run was no longer queued.
-func (r *AssistantRunRepository) MarkRunning(ctx context.Context, id, conversationID uuid.UUID, at time.Time) (bool, error) {
-	return r.execChanged(ctx, "marking assistant run running", markAssistantRunRunningQuery, id, conversationID, at.UTC())
+// MarkRunning moves a queued run to running on conversationID, writing the
+// unattended rule it is judged by. It reports whether it changed a row: false
+// means the run was no longer queued.
+func (r *AssistantRunRepository) MarkRunning(ctx context.Context, id, conversationID uuid.UUID, rule string, at time.Time) (bool, error) {
+	return r.execChanged(ctx, "marking assistant run running", markAssistantRunRunningQuery, id, conversationID, rule, at.UTC())
 }
 
 // requeueAssistantRunQuery puts a running run back in line. The queued unique

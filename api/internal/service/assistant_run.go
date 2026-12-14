@@ -43,7 +43,7 @@ type AssistantRunStore interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*model.AssistantRun, error)
 	ListQueued(ctx context.Context, limit int) ([]model.AssistantRun, error)
 	ListRunning(ctx context.Context) ([]model.AssistantRun, error)
-	MarkRunning(ctx context.Context, id, conversationID uuid.UUID, at time.Time) (bool, error)
+	MarkRunning(ctx context.Context, id, conversationID uuid.UUID, rule string, at time.Time) (bool, error)
 	Requeue(ctx context.Context, id uuid.UUID) error
 	EndQueued(ctx context.Context, id uuid.UUID, state, reason string, params map[string]string, at time.Time) (bool, error)
 	EndRunning(ctx context.Context, id uuid.UUID, state, reason string, params map[string]string, at time.Time) (bool, error)
@@ -151,6 +151,14 @@ type AssistantRunEnqueue struct {
 	Extra                      string
 }
 
+// runSkillName is the skill a run names, "" for a run of a prompt alone.
+func runSkillName(r *model.AssistantRun) string {
+	if r.SkillName == nil {
+		return ""
+	}
+	return *r.SkillName
+}
+
 // Wake asks the dispatcher for a pass now. It never blocks.
 func (s *AssistantRunService) Wake() {
 	select {
@@ -203,7 +211,7 @@ func (s *AssistantRunService) Enqueue(ctx context.Context, info *model.AuthInfo,
 		ID: id, ActionID: &actionID, ActionNumber: in.ActionNumber,
 		WorkItemID: in.Item.ID, UserID: info.UserID,
 		FromStatus: in.From, ToStatus: in.To, FromName: in.FromName, ToName: in.ToName,
-		SkillName: name, Message: msg,
+		SkillName: &name, Message: msg,
 	}
 	inserted, err := s.runs.Enqueue(ctx, run)
 	if err != nil {
@@ -365,9 +373,9 @@ func (s *AssistantRunService) startQueued(ctx context.Context, r *model.Assistan
 		return runNotStarted
 	}
 	info := &model.AuthInfo{UserID: user.ID, Email: user.Email, GlobalRole: user.GlobalRole}
-	if _, err := s.skills.Find(ctx, info, ref.Namespace, ref.ProjectKey, false, r.SkillName); err != nil {
+	if _, err := s.skills.Find(ctx, info, ref.Namespace, ref.ProjectKey, false, runSkillName(r)); err != nil {
 		if errors.Is(err, model.ErrNotFound) {
-			s.endQueued(ctx, r, model.AssistantRunFailed, "assistant_skill_unknown", map[string]string{"name": "/" + r.SkillName}, true)
+			s.endQueued(ctx, r, model.AssistantRunFailed, "assistant_skill_unknown", map[string]string{"name": "/" + runSkillName(r)}, true)
 		} else {
 			log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: finding the run's skill")
 		}
@@ -379,13 +387,13 @@ func (s *AssistantRunService) startQueued(ctx context.Context, r *model.Assistan
 		return runNotStarted
 	}
 	// Mark the run running before sending, so a second pass cannot send it too.
-	if ok, err := s.runs.MarkRunning(ctx, r.ID, conv, now); err != nil {
+	if ok, err := s.runs.MarkRunning(ctx, r.ID, conv, assistant.UnattendedStandard, now); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: marking a run running")
 		return runNotStarted
 	} else if !ok {
 		return runNotStarted
 	}
-	skillName := r.SkillName
+	skillName := runSkillName(r)
 	err = s.chats.StartRun(ctx, conv, AssistantRunTurn{
 		RunID: r.ID, ActionID: r.ActionID, User: info, Text: r.Message,
 		From: r.FromStatus, To: r.ToStatus, FromName: r.FromName, ToName: r.ToName,
@@ -571,7 +579,7 @@ func (s *AssistantRunService) postFailureComment(ctx context.Context, info *mode
 		return
 	}
 	body := fmt.Sprintf("**`/%[1]s` failed.** Moving this item from %[2]s to %[3]s ran `/%[1]s` in the mover's assistant chat on this item, and it failed: %[4]s.",
-		r.SkillName, r.FromName, r.ToName, s.failureSentence(r, key, params))
+		runSkillName(r), r.FromName, r.ToName, s.failureSentence(r, key, params))
 	if started {
 		body += " The chat shows how far it got."
 	}
@@ -610,7 +618,7 @@ func (s *AssistantRunService) failureSentence(r *model.AssistantRun, key string,
 	case errAssistantUnavailable.Key:
 		return "the AI assistant is not available"
 	case "assistant_skill_unknown":
-		return fmt.Sprintf("the skill /%s no longer exists for this item", r.SkillName)
+		return fmt.Sprintf("the skill /%s no longer exists for this item", runSkillName(r))
 	case assistantRunTimedOut:
 		return "it was still running after " + durationWords(s.timeout) + " and was stopped"
 	case assistantRunInterrupted:
@@ -676,7 +684,7 @@ func (s *AssistantRunService) runEntry(name string, r *model.AssistantRun) model
 	e := actionEntry(name, model.ServerLogTriggerTransition)
 	itemID, userID := r.WorkItemID, r.UserID
 	e.WorkItemID, e.UserID = &itemID, &userID
-	e.Metadata = map[string]any{"run_id": r.ID.String(), "skill": r.SkillName}
+	e.Metadata = map[string]any{"run_id": r.ID.String(), "skill": runSkillName(r)}
 	return e
 }
 

@@ -108,7 +108,7 @@ func (f *skillRunStore) ListQueued(context.Context, int) ([]model.AssistantRun, 
 	return nil, nil
 }
 func (f *skillRunStore) ListRunning(context.Context) ([]model.AssistantRun, error) { return nil, nil }
-func (f *skillRunStore) MarkRunning(context.Context, uuid.UUID, uuid.UUID, time.Time) (bool, error) {
+func (f *skillRunStore) MarkRunning(context.Context, uuid.UUID, uuid.UUID, string, time.Time) (bool, error) {
 	return false, nil
 }
 func (f *skillRunStore) Requeue(context.Context, uuid.UUID) error { return nil }
@@ -194,7 +194,7 @@ func TestWorkItemUpdate_AssistantSkillActionNeedsAdmin(t *testing.T) {
 	if len(store.runs) != 1 {
 		t.Fatalf("queued runs = %d, want 1", len(store.runs))
 	}
-	if r := store.runs[0]; r.WorkItemID != item2.ID || r.UserID != env.info.UserID || r.SkillName != "triage" || r.Message != "/triage" {
+	if r := store.runs[0]; r.WorkItemID != item2.ID || r.UserID != env.info.UserID || r.SkillName == nil || *r.SkillName != "triage" || r.Message != "/triage" {
 		t.Errorf("queued run = %+v", r)
 	}
 }

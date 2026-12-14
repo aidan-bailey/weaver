@@ -9,13 +9,14 @@ function ref(number: number, namespace = 'acme', project_key = 'PROJ'): Assistan
 }
 
 function general(extra: Partial<AssistantTab> = {}): AssistantTab {
-  return { id: 'g', kind: 'general', turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', ...extra }
+  return { id: 'g', kind: 'general', agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' }, turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', ...extra }
 }
 
 function chat(id: string, r: AssistantItemRef, extra: Partial<AssistantTab> = {}): AssistantTab {
   return {
     id,
     kind: 'item',
+    agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' },
     item: { ...r, display_id: `${r.project_key}-${r.number}`, title: `Chat title ${r.number}` },
     turn_in_flight: false,
     awaiting_approval: false,

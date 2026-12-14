@@ -3,7 +3,7 @@ import type { ReactElement, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router-dom'
 import { MessageSquareDashed, Plus } from 'lucide-react'
-import type { AssistantStoredTag, AssistantTab } from '@/api/assistantTypes'
+import { ASSISTANT_AGENT_KEY, type AssistantStoredTag, type AssistantTab } from '@/api/assistantTypes'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { useSkillsInEffect } from '@/hooks/useAssistantSkills'
@@ -168,7 +168,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
       let tab: AssistantTab
       setDraftPending({ item: itemKey(draft), key: newSendKey(), text, tags: tagged })
       try {
-        tab = await createItemChat.mutateAsync(draft)
+        tab = await createItemChat.mutateAsync({ item: draft, agent: ASSISTANT_AGENT_KEY })
       } catch (err) {
         setDraftPending(null)
         reportSendError(err)

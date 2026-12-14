@@ -24,13 +24,14 @@ const refA: AssistantItemRef = { namespace: 'acme', project_key: 'PROJ', number:
 const refB: AssistantItemRef = { namespace: 'acme', project_key: 'PROJ', number: 2 }
 
 function general(extra: Partial<AssistantTab> = {}): AssistantTab {
-  return { id: 'g', kind: 'general', turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', ...extra }
+  return { id: 'g', kind: 'general', agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' }, turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', ...extra }
 }
 
 function itemTab(id: string, ref: AssistantItemRef, extra: Partial<AssistantTab> = {}): AssistantTab {
   return {
     id,
     kind: 'item',
+    agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' },
     item: { ...ref, display_id: `${ref.project_key}-${ref.number}`, title: `Title ${ref.number}` },
     turn_in_flight: false,
     awaiting_approval: false,

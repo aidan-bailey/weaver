@@ -1,6 +1,7 @@
 import { isAxiosError } from 'axios'
 import { api, getToken } from './client'
 import type {
+  AssistantAgent,
   AssistantConversationView,
   AssistantEvent,
   AssistantItemRef,
@@ -84,14 +85,29 @@ export async function listAssistantTabs(): Promise<AssistantTab[]> {
   return res.data.data
 }
 
-function itemLookupBody(ref: AssistantItemRef) {
-  return { namespace: ref.namespace, project_key: ref.project_key, item_number: ref.number }
+/** GET /assistant/agents: the agents a chat can talk to, the Assistant first and the rest by name. */
+export async function listAssistantAgents(): Promise<AssistantAgent[]> {
+  const res = await api.get<DataResponse<AssistantAgent[]>>('/assistant/agents')
+  return res.data.data
 }
 
-/** POST /assistant/conversations/items/open: the item's open chat, or null when it has none (404). */
-export async function openItemConversation(ref: AssistantItemRef): Promise<AssistantTab | null> {
+/** The lookup body; `agent` is sent only when given, and without it the API means the Assistant. */
+function itemLookupBody(ref: AssistantItemRef, agent?: string) {
+  return {
+    namespace: ref.namespace,
+    project_key: ref.project_key,
+    item_number: ref.number,
+    ...(agent ? { agent } : {}),
+  }
+}
+
+/** POST /assistant/conversations/items/open: the item's open chat with the agent, or null when it has none (404). */
+export async function openItemConversation(ref: AssistantItemRef, agent?: string): Promise<AssistantTab | null> {
   try {
-    const res = await api.post<DataResponse<AssistantTab>>('/assistant/conversations/items/open', itemLookupBody(ref))
+    const res = await api.post<DataResponse<AssistantTab>>(
+      '/assistant/conversations/items/open',
+      itemLookupBody(ref, agent),
+    )
     return res.data.data
   } catch (err) {
     if (isAxiosError(err) && err.response?.status === 404) return null
@@ -99,9 +115,9 @@ export async function openItemConversation(ref: AssistantItemRef): Promise<Assis
   }
 }
 
-/** POST /assistant/conversations/items: the item's chat, created (or reopened) now. */
-export async function createItemConversation(ref: AssistantItemRef): Promise<AssistantTab> {
-  const res = await api.post<DataResponse<AssistantTab>>('/assistant/conversations/items', itemLookupBody(ref))
+/** POST /assistant/conversations/items: the item's chat with the agent, created (or reopened) now. */
+export async function createItemConversation(ref: AssistantItemRef, agent?: string): Promise<AssistantTab> {
+  const res = await api.post<DataResponse<AssistantTab>>('/assistant/conversations/items', itemLookupBody(ref, agent))
   return res.data.data
 }
 

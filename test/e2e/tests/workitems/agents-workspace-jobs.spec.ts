@@ -52,6 +52,22 @@ const done = (id: number, over: Partial<StubJobIn> = {}): StubJobIn => ({
 const JOB_9 = (over: Partial<StubJobIn> = {}) => running(9, { description: 'make test-web', ...over });
 const JOB_5 = (over: Partial<StubJobIn> = {}) => done(5, { description: 'make lint', ...over });
 
+/**
+ * Waits for a further read of the session's view, after the page has settled. While the live stream is open the view
+ * polls only every 30 s, so the read is made to come from a change the stream carries: `jobs`, set again with the running
+ * job's description changed (its state and the focus kept, so nothing a test asserts on moves).
+ */
+async function rereadAfterAJobChange(
+  page: Page,
+  request: APIRequestContext,
+  ids: { sessionId: number; itemNumber: number },
+  hook: Parameters<typeof setStubJobs>[2],
+): Promise<void> {
+  const read = page.waitForResponse((r) => isSessionGet(r.request(), ids.itemNumber), { timeout: 15000 });
+  await setStubJobs(request, ids.sessionId, hook);
+  await read;
+}
+
 /** Counts the page's job log reads: every GET .../agent-session/jobs/<n>/log, as its path and query. */
 function collectLogReads(page: Page): string[] {
   const reads: string[] = [];
@@ -117,8 +133,8 @@ test.describe('Agents workspace jobs', () => {
       const button = page.getByRole('button', { name: 'Jobs 1 running or waiting', exact: true });
       await expect(button).toBeVisible({ timeout: 15000 });
       await expect(button).toContainText('Jobs 1');
-      // After a poll the panel is still shut: jobs never open it.
-      await page.waitForResponse((r) => isSessionGet(r.request(), itemNumber), { timeout: 15000 });
+      // After a further read the panel is still shut: jobs never open it.
+      await rereadAfterAJobChange(page, request, { sessionId, itemNumber }, { jobs: [JOB_9({ description: 'make test-web --run' }), JOB_5()], focus: 9 });
       await expect(panelOf(page)).toHaveCount(0);
 
       await button.click();
@@ -263,7 +279,7 @@ test.describe('Agents workspace jobs', () => {
       const panel = panelOf(page);
       await expect(panel.getByText("Loom can't serve this session's job logs.", { exact: true })).toBeVisible({ timeout: 15000 });
 
-      await page.waitForResponse((r) => isSessionGet(r.request(), itemNumber), { timeout: 15000 });
+      await rereadAfterAJobChange(page, request, { sessionId, itemNumber }, { jobs: [JOB_9({ description: 'make test-web --run' })], focus: 9, missing: true });
       await expect(page.getByText(FIRST_TURN)).toBeVisible();
       await expect(rowOf(page, `${testProject.key}-${itemNumber}`)).toBeVisible();
       // The row is not ended: the API still reads the loom session, and has no end for it (an ended row keeps its id).
@@ -291,7 +307,7 @@ test.describe('Agents workspace jobs', () => {
 
       await setStubJobs(request, sessionId, { jobs: [JOB_9()], focus: 9, logs: { 9: '> vitest run\n' } });
       await expect(panel.getByRole('tab', { name: 'Jobs 1 running or waiting', exact: true })).toBeVisible({ timeout: 20000 });
-      await page.waitForResponse((r) => isSessionGet(r.request(), itemNumber), { timeout: 15000 });
+      await rereadAfterAJobChange(page, request, { sessionId, itemNumber }, { jobs: [JOB_9({ description: 'make test-web --run' })], focus: 9 });
       await expect(changesTab).toHaveAttribute('aria-selected', 'true');
       await expect(panel.getByRole('tab', { name: /^Jobs/ })).toHaveAttribute('aria-selected', 'false');
     });

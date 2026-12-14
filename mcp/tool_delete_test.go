@@ -127,6 +127,41 @@ func TestDelete_RefusesMalformedCallsBeforeAnyRequest(t *testing.T) {
 	}
 }
 
+func TestDelete_Workflow(t *testing.T) {
+	api := newFakeAPI(t)
+	api.data("GET /api/v1/admin/workflows", []map[string]any{{"id": "wf3", "name": "Old"}})
+	answerNoContent(api, "DELETE /api/v1/admin/workflows/wf3")
+
+	text, isErr := runTool(t, handleDelete, map[string]any{"kind": "workflow", "targets": []any{map[string]any{"workflow": "old"}}})
+	if isErr || !strings.Contains(text, "Done: 1 of 1") || !strings.Contains(text, "deleted workflow Old (id wf3)") {
+		t.Errorf("got %v:\n%s", isErr, text)
+	}
+	if deletes := api.sent("DELETE "); len(deletes) != 1 || deletes[0].Path != "/api/v1/admin/workflows/wf3" {
+		t.Errorf("deletes = %v, want only the workflow's", deletes)
+	}
+}
+
+func TestDelete_WorkflowRefusedByTheAPI(t *testing.T) {
+	api := newFakeAPI(t)
+	api.data("GET /api/v1/admin/workflows", []map[string]any{{"id": "wf3", "name": "Old"}})
+	api.fails("DELETE /api/v1/admin/workflows/wf3", http.StatusBadRequest, "workflow is in use by one or more projects")
+
+	text, isErr := runTool(t, handleDelete, map[string]any{"kind": "workflow", "targets": []any{map[string]any{"workflow": "Old"}}})
+	if !isErr || !strings.Contains(text, "FAILED workflow Old") || !strings.Contains(text, "workflow is in use by one or more projects") {
+		t.Errorf("got %v:\n%s", isErr, text)
+	}
+}
+
+func TestDelete_WorkflowNonAdmin(t *testing.T) {
+	api := newFakeAPI(t)
+	api.fails("GET /api/v1/admin/workflows", http.StatusForbidden, "forbidden")
+
+	text, isErr := runTool(t, handleDelete, map[string]any{"kind": "workflow", "targets": []any{map[string]any{"workflow": "Old"}}})
+	if !isErr || !strings.Contains(text, "needs a system admin") {
+		t.Errorf("got %v:\n%s", isErr, text)
+	}
+}
+
 func TestDelete_LabelAtEachScope(t *testing.T) {
 	cases := []struct {
 		scope  string

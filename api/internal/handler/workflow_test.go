@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -187,6 +188,74 @@ func TestWorkflowHandler_Update(t *testing.T) {
 	json.Unmarshal(resp["data"], &data)
 	if data["name"] != "New Name" {
 		t.Fatalf("expected name 'New Name', got %v", data["name"])
+	}
+}
+
+// patchWorkflow sends a PATCH with body to a workflow created from a single
+// todo status and returns the recorder.
+func patchWorkflow(t *testing.T, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	h, svc, info := workflowTestSetup(t)
+
+	created, err := svc.Create(context.Background(), service.CreateWorkflowInput{
+		Name: "Patched",
+		Statuses: []model.WorkflowStatus{
+			{Name: "open", DisplayName: "Open", Category: model.CategoryTodo, Position: 0},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := chi.NewRouter()
+	r.Patch("/api/v1/admin/workflows/{workflowId}", h.Update)
+
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/admin/workflows/"+created.ID.String(), bytes.NewBufferString(body))
+	req = req.WithContext(model.ContextWithAuthInfo(req.Context(), info))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func TestWorkflowHandler_Update_RefusesInvalidCategory(t *testing.T) {
+	w := patchWorkflow(t, `{"statuses":[{"name":"open","display_name":"Open","category":"todo","position":0},{"name":"x","display_name":"X","category":"bogus","position":1}],"transitions":[]}`)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "invalid status category") {
+		t.Fatalf("expected an invalid status category message, got %s", w.Body.String())
+	}
+}
+
+func TestWorkflowHandler_Update_RefusesNonTodoFirstStatus(t *testing.T) {
+	w := patchWorkflow(t, `{"statuses":[{"name":"done","display_name":"Done","category":"done","position":0},{"name":"open","display_name":"Open","category":"todo","position":1}]}`)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "todo-category status at position 0") {
+		t.Fatalf("expected a to-do-first message, got %s", w.Body.String())
+	}
+}
+
+func TestWorkflowHandler_Update_ReplacesValidStatuses(t *testing.T) {
+	w := patchWorkflow(t, `{"statuses":[{"name":"open","display_name":"Open","category":"todo","position":0},{"name":"done","display_name":"Done","category":"done","position":1}],"transitions":[{"from_status":"open","to_status":"done"}]}`)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Data struct {
+			Statuses    []json.RawMessage `json:"statuses"`
+			Transitions []json.RawMessage `json:"transitions"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Data.Statuses) != 2 || len(resp.Data.Transitions) != 1 {
+		t.Fatalf("expected 2 statuses and 1 transition, got %d and %d: %s", len(resp.Data.Statuses), len(resp.Data.Transitions), w.Body.String())
 	}
 }
 

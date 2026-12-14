@@ -13,8 +13,9 @@ import (
 // before it sends a word. The 76 tools this set replaced took 48,446 bytes,
 // and the target was half of that (24,000). The three symbol tools of
 // ADEVT-644 (get_symbols, find_symbols, find_references) raised it. The label
-// tools of ADEVT-703 (save_labels, delete's label kind) raised it.
-const maxDefinitionBytes = 27700
+// tools of ADEVT-703 (save_labels, delete's label kind) raised it, and
+// ADEVT-1055's save_workflow raised it.
+const maxDefinitionBytes = 28200
 
 func env(vars map[string]string) func(string) string {
 	return func(k string) string { return vars[k] }

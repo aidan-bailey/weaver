@@ -89,6 +89,25 @@ func (s *WorkflowService) ListAllStatuses(ctx context.Context) ([]model.Workflow
 	return s.workflows.ListAllStatuses(ctx)
 }
 
+// validateStatusList checks that every status has a valid category and that
+// one todo-category status sits at position 0. Create and Update share it so a
+// full replace is held to the same rules as a new workflow.
+func validateStatusList(statuses []model.WorkflowStatus) error {
+	hasTodo := false
+	for _, s := range statuses {
+		if s.Category == model.CategoryTodo && s.Position == 0 {
+			hasTodo = true
+		}
+		if !isValidCategory(s.Category) {
+			return fmt.Errorf("invalid status category %q: %w", s.Category, model.ErrValidation)
+		}
+	}
+	if !hasTodo {
+		return fmt.Errorf("workflow must have a todo-category status at position 0: %w", model.ErrValidation)
+	}
+	return nil
+}
+
 // CreateWorkflowInput holds input for creating a custom workflow.
 type CreateWorkflowInput struct {
 	ProjectID   *uuid.UUID
@@ -118,18 +137,8 @@ func (s *WorkflowService) Create(ctx context.Context, input CreateWorkflowInput)
 		return nil, err
 	}
 
-	// Validate at least one todo-category status at position 0
-	hasTodo := false
-	for _, s := range input.Statuses {
-		if s.Category == model.CategoryTodo && s.Position == 0 {
-			hasTodo = true
-		}
-		if !isValidCategory(s.Category) {
-			return nil, fmt.Errorf("invalid status category %q: %w", s.Category, model.ErrValidation)
-		}
-	}
-	if !hasTodo {
-		return nil, fmt.Errorf("workflow must have a todo-category status at position 0: %w", model.ErrValidation)
+	if err := validateStatusList(input.Statuses); err != nil {
+		return nil, err
 	}
 
 	// Validate transitions reference existing status names and are unique
@@ -212,6 +221,9 @@ func (s *WorkflowService) Update(ctx context.Context, id uuid.UUID, input Update
 		}
 		if len(input.Transitions) > 500 {
 			return nil, fmt.Errorf("workflow cannot have more than 500 transitions: %w", model.ErrValidation)
+		}
+		if err := validateStatusList(input.Statuses); err != nil {
+			return nil, err
 		}
 
 		// Validate transitions reference valid statuses and are unique

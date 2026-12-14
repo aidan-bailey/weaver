@@ -115,10 +115,17 @@ func fakeClaude() {
 		case strings.Contains(text, "huge batch"):
 			// Two targets and a description too large for an approval card.
 			call("update_items", json.RawMessage(`{"updates":[{"items":["TF-1","TF-2"],"description":"`+strings.Repeat("x", approvalInputMaxBytes)+`"}]}`))
+		case strings.Contains(text, "huge drop"):
+			// One removal that drops actions, with a description too large for an approval card.
+			call("save_workflow", json.RawMessage(`{"workflow":"Dev","description":"`+strings.Repeat("x", approvalInputMaxBytes)+`","statuses":[{"name":"review","remove":true}],"drops_actions_on":["review -> done"]}`))
 		case strings.Contains(text, "huge single"):
 			call("update_items", json.RawMessage(`{"updates":[{"items":["TF-1"],"description":"`+strings.Repeat("x", approvalInputMaxBytes)+`"}]}`))
 		case strings.Contains(text, "delete"):
 			call("delete", json.RawMessage(`{"kind":"item","targets":[{"item":"TF-1"}]}`))
+		case strings.Contains(text, "drop actions"):
+			call("save_workflow", json.RawMessage(`{"workflow":"Dev","transitions":[{"from":"a","to":"b","remove":true}],"drops_actions_on":["a -> b"]}`))
+		case strings.Contains(text, "save workflow"):
+			call("save_workflow", json.RawMessage(`{"workflow":"Dev","transitions":[{"from":"a","to":"b","remove":true}]}`))
 		case strings.Contains(text, "write"):
 			call("update_items", json.RawMessage(`{"updates":[{"items":["TF-1"],"status":"Done"}]}`))
 		case strings.Contains(text, "slow"):
@@ -678,6 +685,40 @@ func TestManager_ApproveAllNeverCoversDelete(t *testing.T) {
 	r.waitFor(t, assistant.EventApprovalRequested, 3)
 }
 
+// "Approve for this chat" covers a save_workflow call, but not one that drops
+// transition actions: its card is where the user sees which ones.
+func TestManager_ApproveAllNeverCoversDroppedActions(t *testing.T) {
+	h := newHarness(t, nil)
+	r, req := startWrite(t, h)
+	if err := h.m.Answer(context.Background(), h.conv, req.ApprovalID, assistant.ApprovalAnswer{Allow: true, ForChat: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 1)
+
+	h.send(t, "save workflow", "")
+	evs := r.waitFor(t, assistant.EventTurnDone, 2)
+	if n := count(evs, assistant.EventApprovalRequested); n != 1 {
+		t.Fatalf("a save_workflow call that drops nothing must not ask after approve-all; got %d requests in all", n)
+	}
+	if fin := lastOf(evs, assistant.EventToolFinished); fin.IsError {
+		t.Fatalf("the approved save_workflow call must run; got %+v", fin)
+	}
+
+	h.send(t, "drop actions", "")
+	evs = r.waitFor(t, assistant.EventApprovalRequested, 2)
+	drop := lastOf(evs, assistant.EventApprovalRequested)
+	if drop.Tool != "save_workflow" {
+		t.Fatalf("a call that drops actions must ask after approve-all; got %+v", drop)
+	}
+	if err := h.m.Answer(context.Background(), h.conv, drop.ApprovalID, assistant.ApprovalAnswer{Allow: true, ForChat: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 3)
+	// And the next such call asks again, whatever the answer to the last one said.
+	h.send(t, "drop actions again", "")
+	r.waitFor(t, assistant.EventApprovalRequested, 3)
+}
+
 // A call on several things whose input is too large for the card is denied
 // without asking: its card would show a one-line summary and nothing else.
 func TestManager_BatchTooLargeToShowIsDenied(t *testing.T) {
@@ -706,6 +747,21 @@ func TestManager_ApproveAllCoversABatchTooLargeToShow(t *testing.T) {
 	evs := r.waitFor(t, assistant.EventTurnDone, 2)
 	if fin := lastOf(evs, assistant.EventToolFinished); fin.IsError {
 		t.Fatal("approve-all should allow a large batch like any other write")
+	}
+}
+
+// A save_workflow call that drops actions, with an input too large for the
+// card, is denied without asking: the summary line cuts the drops it must name.
+func TestManager_DropTooLargeToShowIsDenied(t *testing.T) {
+	h := newHarness(t, nil)
+	h.send(t, "huge drop", "")
+	r := h.record(t, 0)
+	evs := r.waitFor(t, assistant.EventTurnDone, 1)
+	if n := count(evs, assistant.EventApprovalRequested); n != 0 {
+		t.Fatalf("a drop too large to show must not ask; got %d requests", n)
+	}
+	if fin := lastOf(evs, assistant.EventToolFinished); !fin.IsError {
+		t.Fatal("a drop too large to show must be denied")
 	}
 }
 

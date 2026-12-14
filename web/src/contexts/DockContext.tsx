@@ -321,7 +321,8 @@ export function DockProvider({ children }: { children: ReactNode }) {
   }, [needsFallback, agents, commit, chatIdFor])
 
   // An active chat missing from the list (closed elsewhere, its item deleted) goes as closing it here
-  // does: to its item's agent view while the item has an active agent, else to General.
+  // does: first to the item's other most recently active open chat (`next`), and only without one to
+  // its item's agent view while the item has an active agent, else to General.
   const activeId = tabState.activeId
   const listSettled = tabsQuery.isSuccess && !tabsQuery.isFetching
   const activeChat = useRef<{ id: string; item: AssistantItemRef | null } | null>(null)

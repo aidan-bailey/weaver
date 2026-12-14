@@ -1717,7 +1717,7 @@
   "assistant.thinking": "Der Assistent arbeitet…",
   "assistant.agentPlaceholder": "Nachricht an {{agent}}…",
   "assistant.agentThinking": "{{agent}} arbeitet…",
-  "assistant.agentEmpty": "Starte einen Chat mit {{agent}}.",
+  "assistant.agentEmpty": "Starten Sie einen Chat mit {{agent}}.",
   "assistant.send": "Senden",
   "assistant.approve": "Genehmigen",
   "assistant.deny": "Ablehnen",

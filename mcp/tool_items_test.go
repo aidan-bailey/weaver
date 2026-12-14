@@ -436,7 +436,7 @@ func serveDefaultSections(api *fakeAPI) {
 func TestFormatProblems(t *testing.T) {
 	got := formatProblems("TF-7", []Finding{
 		findFinding(findingJSON("conflict", "high", "The two items set opposite deadlines.", `Ship on Friday`, `Ship on Monday`, "TF-9", "Rotate staging passwords")),
-		findFinding(findingJSON("self_stale", "medium", "The comments moved the deadline.", `Ship on Friday`, `We agreed on Monday`, "", "")),
+		findFinding(findingJSON("self_stale", "medium", "The comments moved the deadline.", `Ship on Friday`, `We agreed on Monday`, "TF-7", "Its own title")),
 	})
 	want := `Found by Weaver's automatic item check, which can be wrong: read the other item before relying on a finding.
 

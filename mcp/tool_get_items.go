@@ -238,9 +238,10 @@ func formatProblems(displayID string, findings []Finding) string {
 	sb.WriteString("Found by Weaver's automatic item check, which can be wrong: read the other item before relying on a finding.\n\n")
 	for _, f := range findings {
 		lead := f.Kind
-		var otherRef string
-		if f.Other.DisplayID != "" {
-			otherRef = fmt.Sprintf("%s (%s)", f.Other.DisplayID, oneLineWhole(f.Other.Title))
+		// A self_stale finding's other is the item itself, so its line names
+		// no other item.
+		if f.Kind != "self_stale" && f.Other.DisplayID != "" {
+			otherRef := fmt.Sprintf("%s (%s)", f.Other.DisplayID, oneLineWhole(f.Other.Title))
 			switch f.Kind {
 			case "duplicate":
 				lead = "duplicate of " + otherRef

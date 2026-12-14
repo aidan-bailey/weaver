@@ -756,6 +756,10 @@ func (s *WorkItemService) List(ctx context.Context, info *model.AuthInfo, projec
 		return &model.WorkItemList{Items: []model.WorkItem{}}, nil
 	}
 
+	if effective.HasProblems && !s.itemChecksOn(ctx) {
+		return &model.WorkItemList{Items: []model.WorkItem{}}, nil
+	}
+
 	prepareListFilter(info, &effective)
 
 	result, err := s.items.List(ctx, project.ID, &effective)
@@ -800,6 +804,9 @@ func (s *WorkItemService) ListAcross(ctx context.Context, info *model.AuthInfo, 
 		return nil, err
 	}
 	if len(scope.Projects) == 0 {
+		return &model.WorkItemList{Items: []model.WorkItem{}}, nil
+	}
+	if effective.HasProblems && !s.itemChecksOn(ctx) {
 		return &model.WorkItemList{Items: []model.WorkItem{}}, nil
 	}
 	effective.ProjectIDs = scope.IDs()

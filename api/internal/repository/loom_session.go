@@ -31,7 +31,9 @@ const loomSessionColumns = `id, work_item_id, source_repository_id, loom_workspa
 	close_requested_at, close_requested_by, close_step, close_error, close_skip_jobs,
 	close_wrap_up_sent_at, close_wrap_up_since, close_skip_wrap_up,
 	close_prompt, close_prompt_sent_at, close_prompt_since, archive_zip_key, archive_zip_bytes, archived_at,
-	queued_start_id, pending_key_ids, usage, branch, merged_at, merge_commit, created_at, updated_at`
+	queued_start_id, pending_key_ids, usage, branch, merged_at, merge_commit,
+	head_commit, ahead, ahead_head, pr_number, pr_url,
+	landed_base, landed_head, landed_at, pushed_at, pushed_head, created_at, updated_at`
 
 type loomSessionScanner interface {
 	Scan(dest ...any) error
@@ -50,6 +52,15 @@ func decodeUsage(raw []byte) (*model.LoomSessionUsage, error) {
 	return u, nil
 }
 
+// nullInt is n as an *int, nil for SQL NULL.
+func nullInt(n sql.NullInt64) *int {
+	if !n.Valid {
+		return nil
+	}
+	v := int(n.Int64)
+	return &v
+}
+
 func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	var srcRepo, startedBy, keyID, closeBy, queuedStart uuid.NullUUID
 	var loomID, zipBytes sql.NullInt64
@@ -58,12 +69,33 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	var synced, ended, closeAt, wrapSent, promptSent, archived, mergedAt sql.NullTime
 	var pendingKeys []uuid.UUID
 	var usage []byte
+	var headCommit, aheadHead, prURL, landedBase, landedHead, pushedHead sql.NullString
+	var ahead, prNumber sql.NullInt64
+	var landedAt, pushedAt sql.NullTime
 	if err := s.Scan(&r.ID, &r.WorkItemID, &srcRepo, &r.LoomWorkspace, &loomID, &r.Title, &launchModel, &launchEffort,
 		&startedBy, &keyID, &r.Status, &group, &verdict, &wait, &synced, &syncErr, &ended,
 		&closeAt, &closeBy, &closeStep, &closeErr, &r.CloseSkipJobs, &wrapSent, &wrapSince, &r.CloseSkipWrapUp,
 		&promptText, &promptSent, &promptSince, &zipKey, &zipBytes, &archived,
-		&queuedStart, pq.Array(&pendingKeys), &usage, &branch, &mergedAt, &mergeCommit, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		&queuedStart, pq.Array(&pendingKeys), &usage, &branch, &mergedAt, &mergeCommit,
+		&headCommit, &ahead, &aheadHead, &prNumber, &prURL, &landedBase, &landedHead, &landedAt, &pushedAt, &pushedHead,
+		&r.CreatedAt, &r.UpdatedAt); err != nil {
 		return err
+	}
+	r.HeadCommit = sourceRepoNullString(headCommit)
+	r.Ahead = nullInt(ahead)
+	r.AheadHead = sourceRepoNullString(aheadHead)
+	r.PRNumber = nullInt(prNumber)
+	r.PRURL = sourceRepoNullString(prURL)
+	r.LandedBase = sourceRepoNullString(landedBase)
+	r.LandedHead = sourceRepoNullString(landedHead)
+	r.PushedHead = sourceRepoNullString(pushedHead)
+	if landedAt.Valid {
+		t := landedAt.Time.UTC()
+		r.LandedAt = &t
+	}
+	if pushedAt.Valid {
+		t := pushedAt.Time.UTC()
+		r.PushedAt = &t
 	}
 	if srcRepo.Valid {
 		r.SourceRepositoryID = &srcRepo.UUID
@@ -246,6 +278,85 @@ const setMergedQuery = `UPDATE loom_sessions SET merged_at = $2, merge_commit = 
 // SetMerged records the commit that merged the session's branch, unless one is already recorded.
 func (r *LoomSessionRepository) SetMerged(ctx context.Context, id uuid.UUID, at time.Time, commit string) error {
 	return r.exec(ctx, "storing loom session merge", setMergedQuery, id, at.UTC(), commit)
+}
+
+// pushHeadSettle is how long after a push a read of loom's session must be stored before
+// its head is taken as the head the push sent: loom's 3 s tick plus a margin. It is
+// measured from when Weaver stores the read (SetWhereabouts' at), not from when loom
+// answered it, so a read whose HTTP call straddles the push and takes over 4 s could still
+// record the old head. That errs toward "later commits weren't pushed", never toward a false
+// "pushed".
+const pushHeadSettle = 4 * time.Second
+
+// setWhereaboutsQuery stores what one read of loom's session said about where its work is,
+// to an active row only. Each value keeps what is stored when the read lacks it ("", or a
+// NULL parameter). ahead_head is the head the count was made at, so a count read without a
+// head is unusable.
+// pushed_head is set once after a push, from the first read whose head came at least
+// pushHeadSettle after it ($6 is that read's time less the settle). The branch is not
+// written here: SetBranch stores it once.
+const setWhereaboutsQuery = `UPDATE loom_sessions SET
+		head_commit = COALESCE(NULLIF($2::text, ''), head_commit),
+		ahead       = CASE WHEN $3::integer IS NULL THEN ahead ELSE $3::integer END,
+		ahead_head  = CASE WHEN $3::integer IS NULL THEN ahead_head ELSE NULLIF($2::text, '') END,
+		pr_number   = CASE WHEN $4::integer IS NULL THEN pr_number ELSE $4::integer END,
+		pr_url      = CASE WHEN $4::integer IS NULL THEN pr_url ELSE NULLIF($5::text, '') END,
+		pushed_head = CASE WHEN pushed_at IS NOT NULL AND pushed_head IS NULL AND $2::text <> ''
+		                        AND pushed_at <= $6::timestamptz
+		                   THEN $2::text ELSE pushed_head END,
+		updated_at  = now()
+	WHERE id = $1 AND ended_at IS NULL
+	RETURNING head_commit, ahead, ahead_head, pr_number, pr_url, pushed_head`
+
+// SetWhereabouts stores what a read of loom's session, taken at `at`, said about where its
+// work is (see setWhereaboutsQuery) and returns the row's values after it. It returns nil,
+// nil when the row is absent or ended.
+func (r *LoomSessionRepository) SetWhereabouts(ctx context.Context, id uuid.UUID, b model.LoomWhereaboutsRead, at time.Time) (*model.LoomSessionWhereabouts, error) {
+	var ahead, prNumber any
+	if b.Ahead != nil {
+		ahead = *b.Ahead
+	}
+	var prURL string
+	if b.PR != nil {
+		prNumber, prURL = b.PR.Number, b.PR.URL
+	}
+	var head, aheadHead, url, pushedHead sql.NullString
+	var aheadN, prN sql.NullInt64
+	err := r.db.QueryRowContext(ctx, setWhereaboutsQuery, id, b.Head, ahead, prNumber, prURL, at.Add(-pushHeadSettle).UTC()).
+		Scan(&head, &aheadN, &aheadHead, &prN, &url, &pushedHead)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("storing loom session whereabouts: %w", err)
+	}
+	return &model.LoomSessionWhereabouts{
+		HeadCommit: sourceRepoNullString(head), Ahead: nullInt(aheadN), AheadHead: sourceRepoNullString(aheadHead),
+		PRNumber: nullInt(prN), PRURL: sourceRepoNullString(url),
+		PushedHead: sourceRepoNullString(pushedHead),
+	}, nil
+}
+
+// setLandedQuery records a land, replacing an earlier one, on an active row only.
+const setLandedQuery = `UPDATE loom_sessions
+	SET landed_base = $2, landed_head = $3, landed_at = $4, updated_at = now()
+	WHERE id = $1 AND ended_at IS NULL`
+
+// SetLanded records that the session's branch was landed onto base at head, at `at`. An
+// ended row is left alone.
+func (r *LoomSessionRepository) SetLanded(ctx context.Context, id uuid.UUID, base, head string, at time.Time) error {
+	return r.exec(ctx, "recording loom session land", setLandedQuery, id, base, head, at.UTC())
+}
+
+// setPushedQuery records a push on an active row and forgets the head of an earlier push,
+// which the next settled read sets again.
+const setPushedQuery = `UPDATE loom_sessions
+	SET pushed_at = $2, pushed_head = NULL, updated_at = now()
+	WHERE id = $1 AND ended_at IS NULL`
+
+// SetPushed records that the session's branch was pushed at `at`. An ended row is left alone.
+func (r *LoomSessionRepository) SetPushed(ctx context.Context, id uuid.UUID, at time.Time) error {
+	return r.exec(ctx, "recording loom session push", setPushedQuery, id, at.UTC())
 }
 
 // SetLoomSessionID records loom's ID for the session.

@@ -11,17 +11,17 @@ import (
 
 // get_items: whole work items in one call.
 
-var getItemsIncludes = []string{"comments", "relations", "sub_items", "repositories", "history", "attachments", "time"}
+var getItemsIncludes = []string{"comments", "relations", "sub_items", "repositories", "history", "attachments", "time", "problems"}
 
-var getItemsDefaultIncludes = []string{"comments", "relations", "sub_items", "repositories"}
+var getItemsDefaultIncludes = []string{"comments", "relations", "sub_items", "repositories", "problems"}
 
 func getItemsTool(string) mcp.Tool {
 	return rawTool("get_items",
-		"Read work items in full: every field, the description and, by default, comments, relations, sub-items and linked repositories. Pass every item you need in one call.",
+		"Read work items in full: every field, the description and, by default, comments, relations, sub-items, linked repositories and possible problems. Pass every item you need in one call.",
 		`{"type":"object","required":["items"],"properties":{
 "items":{"type":"array","items":{"type":"string"},"description":"Item references: KEY-N, or namespace/KEY-N when the key exists in several namespaces"},
-"include":{"type":"array","items":{"type":"string","enum":["comments","relations","sub_items","repositories","history","attachments","time"]},"description":"Sections to add. Default: comments, relations, sub_items, repositories"},
-"comments_skip":{"type":"integer","description":"Skip this many of the newest comments, to read older ones a result left out"}}}`)
+"include":{"type":"array","items":{"type":"string","enum":["comments","relations","sub_items","repositories","history","attachments","time","problems"]},"description":"Sections to add. Default: comments, relations, sub_items, repositories, problems"},
+"comments_skip":{"type":"integer","description":"Skip this many of the newest comments, to read older ones"}}}`)
 }
 
 type getItemsArgs struct {
@@ -197,6 +197,17 @@ func loadItemView(c *Client, ref string, include []string, commentsSkip int) ite
 				}
 				return sb.String(), nil
 			}))
+		case "problems":
+			if item.OpenFindingsCount == 0 {
+				continue
+			}
+			findings, err := nc.ListFindings(loc.Key, loc.Number)
+			switch {
+			case err != nil:
+				fmt.Fprintf(&sections, "\n### Problems\n\nCould not be read: %v\n", err)
+			case len(findings) > 0:
+				sections.WriteString("\n### Problems\n\n" + formatProblems(v.ref, findings))
+			}
 		case "time":
 			sections.WriteString(sectionOrError("Time logged", func() (string, error) {
 				list, err := nc.ListTimeEntries(loc.Key, loc.Number)
@@ -220,6 +231,53 @@ func loadItemView(c *Client, ref string, include []string, commentsSkip int) ite
 	}
 	v.sections = sections.String()
 	return v
+}
+
+// formatProblems renders the Problems section's body, one finding per entry.
+// Finding text is item text, so each statement and explanation is put on one
+// line.
+func formatProblems(displayID string, findings []Finding) string {
+	var sb strings.Builder
+	sb.WriteString("Found by Weaver's automatic item check, which can be wrong: read the other item before relying on a finding.\n\n")
+	for _, f := range findings {
+		lead := f.Kind
+		// A self_stale finding's other is the item itself, so its line names
+		// no other item.
+		if f.Kind != "self_stale" && f.Other.DisplayID != "" {
+			otherRef := fmt.Sprintf("%s (%s)", f.Other.DisplayID, oneLineWhole(f.Other.Title))
+			switch f.Kind {
+			case "duplicate":
+				lead = "duplicate of " + otherRef
+			case "overlap", "conflict":
+				lead = f.Kind + " with " + otherRef
+			case "stale":
+				lead = "stale since " + otherRef
+			default:
+				lead = f.Kind + " " + otherRef
+			}
+		}
+		if f.Confidence == "medium" {
+			lead += ", less certain"
+		}
+		fmt.Fprintf(&sb, "- %s: %s\n", lead, oneLineWhole(f.Explanation))
+		mine, theirs := displayID, f.Other.DisplayID
+		if f.Kind == "self_stale" {
+			mine, theirs = "Description", "Comments"
+		}
+		if f.Statement != "" {
+			fmt.Fprintf(&sb, "  %s: %q\n", mine, oneLineWhole(f.Statement))
+		}
+		if f.OtherStatement != "" {
+			fmt.Fprintf(&sb, "  %s: %q\n", theirs, oneLineWhole(f.OtherStatement))
+		}
+	}
+	return sb.String()
+}
+
+// oneLineWhole joins the words of s with single spaces, so text holding
+// newlines prints on one line; unlike oneLine it never cuts the text short.
+func oneLineWhole(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // sectionOrError renders a titled section, "none" when it is empty, or the

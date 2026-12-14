@@ -890,3 +890,75 @@ func TestDB_ItemCheck_MarkAllOpenDue(t *testing.T) {
 		t.Errorf("remaining row = %+v, want the duplicate with only the open item's mark", row)
 	}
 }
+
+// The has_problems list filter and the open count are two queries for one rule;
+// a finding shown by one and not the other would show a row with no badge, or a
+// badge the filter never finds.
+func TestDB_WorkItemList_HasProblemsAgreesWithCountOpen(t *testing.T) {
+	e := newFindingEnv(t)
+	ids := e.items(7)
+	a, b, c, d, self, f, g := ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], ids[6]
+	e.apply(a, finding(model.FindingConflict, b, "a", "b", "why"))
+	e.apply(c, finding(model.FindingStale, d, "c", "d", "why"))
+	e.apply(self, finding(model.FindingSelfStale, self, "e", "e", "why"))
+	e.apply(f, finding(model.FindingDuplicate, g, "f", "g", "why"))
+	// A both-ways finding is stored with its items in UUID order, so f may be
+	// item a or item b of its row: pick the row by kind, and require exactly one.
+	dismissed := 0
+	for _, row := range e.rows() {
+		if row.Kind != model.FindingDuplicate {
+			continue
+		}
+		if changed, err := e.r.Dismiss(context.Background(), row.ID, &e.User, e.now); err != nil || !changed {
+			t.Fatalf("Dismiss = %v, %v", changed, err)
+		}
+		dismissed++
+	}
+	if dismissed != 1 {
+		t.Fatalf("dismissed %d duplicate findings, want exactly 1", dismissed)
+	}
+
+	items := NewWorkItemRepository(e.db)
+	listed := func() []uuid.UUID {
+		t.Helper()
+		res, err := items.List(context.Background(), e.P1, &model.WorkItemFilter{
+			HasProblems: true, Limit: 100, Sort: "created_at", Order: "desc",
+		})
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		var got []uuid.UUID
+		for _, it := range res.Items {
+			got = append(got, it.ID)
+		}
+		return got
+	}
+	counted := func() []uuid.UUID {
+		var got []uuid.UUID
+		for id, n := range e.count(ids...) {
+			if n > 0 {
+				got = append(got, id)
+			}
+		}
+		return got
+	}
+	same := func(step string, want ...uuid.UUID) {
+		t.Helper()
+		l, n := listed(), counted()
+		for _, got := range [][]uuid.UUID{l, n} {
+			slices.SortFunc(got, func(x, y uuid.UUID) int { return slices.Compare(x[:], y[:]) })
+		}
+		slices.SortFunc(want, func(x, y uuid.UUID) int { return slices.Compare(x[:], y[:]) })
+		if !slices.Equal(l, want) || !slices.Equal(n, want) {
+			t.Errorf("%s: list = %v, count > 0 = %v, want %v", step, l, n, want)
+		}
+	}
+
+	same("open findings", a, b, c, self)
+
+	e.exec(`UPDATE work_items SET deleted_at = now() WHERE id = $1`, b)
+	same("b deleted", c, self)
+
+	e.exec(`UPDATE work_items SET status = 'done' WHERE id = $1`, c)
+	same("c done", self)
+}

@@ -26,34 +26,35 @@ var findItemsSorts = []string{"created_at", "updated_at", "due_date", "item_numb
 var statusCategories = []string{"todo", "in_progress", "done", "cancelled"}
 
 func findItemsTool(set string) mcp.Tool {
-	description := "Find work items by filters, or list your inbox (inbox: true). One line per item; the result ends with the total and, when there is more, a cursor to pass back."
+	description := "Find work items by filters, or list your inbox (inbox: true). One line per item, then the total and, if more remain, a cursor to pass back."
 	props := `"project":{"type":"string","description":"KEY or namespace/KEY"},
-"namespace":{"type":"string","description":"Namespace slug; narrows a search without project"},
-"status":{"type":"array","items":{"type":"string"},"description":"Status names; needs project (get_projects lists them)"},
+"namespace":{"type":"string","description":"Namespace slug, to narrow a search"},
+"status":{"type":"array","items":{"type":"string"},"description":"Status names; needs project (see get_projects)"},
 "status_category":{"type":"array","items":{"type":"string","enum":["todo","in_progress","done","cancelled"]}},
 "priority":{"type":"array","items":{"type":"string","enum":["critical","high","medium","low"]}},
 "type":{"type":"array","items":{"type":"string","enum":["task","ticket","bug","feedback","epic"]}},
 "assignee":{"type":"string","description":"Email, exact name, 'me' or 'unassigned'"},
 "milestone":{"type":"array","items":{"type":"string"},"description":"Milestone names (needs project), or ['none']"},
 "repositories":{"type":"array","items":{"type":"string"},"description":"Linked repository names, or ['none']"},
-"label":{"type":"array","items":{"type":"string"},"description":"Items carrying all of these"},
+"label":{"type":"array","items":{"type":"string"},"description":"Carrying all of these"},
 "queue":{"type":"array","items":{"type":"string"},"description":"One queue name; needs project"},
-"parent":{"type":"string","description":"Parent item reference, or 'none' for top-level items"},
+"parent":{"type":"string","description":"Parent item, or 'none' for top-level items"},
 "has_parent":{"type":"boolean"},
 "has_sub_items":{"type":"boolean"},
+"has_problems":{"type":"boolean","description":"Has open item-check findings"},
 "dependency":{"type":"string","enum":["blocked","ready"]},
 "text":{"type":"string","description":"Keyword search"},
-"inbox":{"type":"boolean","description":"List your inbox in its order; combines only with text and include_completed"},
+"inbox":{"type":"boolean","description":"Your inbox in its order; combines only with text and include_completed"},
 "include_completed":{"type":"boolean","description":"Inbox only"},
 "sort":{"type":"string","enum":["created_at","updated_at","due_date","item_number","type","title","status","priority","sla_target_at"]},
 "order":{"type":"string","enum":["asc","desc"]},
 "limit":{"type":"integer","description":"Default 50, at most 100"},
-"cursor":{"type":"string","description":"From the previous result; repeat its filters"},
+"cursor":{"type":"string","description":"From the last result; repeat its filters"},
 "detail":{"type":"string","enum":["brief","full"],"description":"full adds descriptions"}`
 	if slices.Contains(runnerSets, set) {
 		description += " With query, searches by meaning instead."
 		props += `,
-"query":{"type":"string","description":"Search by meaning, at most 200 bytes; combines only with project, namespace, kinds and limit (default 10)"},
+"query":{"type":"string","description":"By meaning, at most 200 bytes; combines only with project, namespace, kinds, limit (default 10)"},
 "kinds":{"type":"array","items":{"type":"string","enum":["work_item","project","milestone","queue","team","comment","attachment"]},"description":"With query: what to return. Default all"}`
 	}
 	return rawTool("find_items", description, `{"type":"object","properties":{`+props+`}}`)
@@ -74,6 +75,7 @@ type findItemsArgs struct {
 	Parent           string   `json:"parent"`
 	HasParent        *bool    `json:"has_parent"`
 	HasSubItems      *bool    `json:"has_sub_items"`
+	HasProblems      bool     `json:"has_problems"`
 	Dependency       string   `json:"dependency"`
 	Text             string   `json:"text"`
 	Inbox            bool     `json:"inbox"`
@@ -108,6 +110,7 @@ func (a findItemsArgs) given() []string {
 	add("parent", a.Parent != "")
 	add("has_parent", a.HasParent != nil)
 	add("has_sub_items", a.HasSubItems != nil)
+	add("has_problems", a.HasProblems)
 	add("dependency", a.Dependency != "")
 	add("text", a.Text != "")
 	add("inbox", a.Inbox)
@@ -517,6 +520,9 @@ func findByFilters(a findItemsArgs) *mcp.CallToolResult {
 	}
 	if a.HasSubItems != nil {
 		q.Set("has_sub_items", strconv.FormatBool(*a.HasSubItems))
+	}
+	if a.HasProblems {
+		q.Set("has_problems", "true")
 	}
 	if a.Dependency != "" {
 		q.Set("dependency", a.Dependency)

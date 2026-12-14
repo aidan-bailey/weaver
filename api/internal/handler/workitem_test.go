@@ -3210,6 +3210,44 @@ func listWithQuery(t *testing.T, query string) (*mockWorkItemRepo, *httptest.Res
 	return itemRepo, w
 }
 
+// listWithItemChecks is listWithQuery with the item checks feature on, which
+// the has_problems filter needs to reach the repository.
+func listWithItemChecks(t *testing.T, query string) (*mockWorkItemRepo, *httptest.ResponseRecorder) {
+	t.Helper()
+	itemRepo := newMockWorkItemRepo()
+	env := newWorkItemTestEnv(t, itemRepo)
+	env.handler.items.SetItemFindings(&findingStoreFake{})
+	env.handler.items.SetItemCheckCache(service.NewFeatureFlagCache(model.SettingFeatureItemChecks, time.Hour, findingFlags(true)))
+	w := httptest.NewRecorder()
+	env.handler.List(w, srRequest(http.MethodGet, "/?"+query, "", env.info, map[string]string{"projectKey": env.projectKey}))
+	return itemRepo, w
+}
+
+func TestListWorkItems_HasProblemsFilter(t *testing.T) {
+	for query, want := range map[string]bool{"has_problems=true": true, "has_problems=false": false, "": false} {
+		t.Run("accepts "+query, func(t *testing.T) {
+			itemRepo, w := listWithItemChecks(t, query)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", w.Code, w.Body.String())
+			}
+			if itemRepo.lastFilter == nil || itemRepo.lastFilter.HasProblems != want {
+				t.Errorf("filter = %+v, want HasProblems %v", itemRepo.lastFilter, want)
+			}
+		})
+	}
+	for _, v := range []string{"1", "yes"} {
+		t.Run("rejects "+v, func(t *testing.T) {
+			itemRepo, w := listWithItemChecks(t, "has_problems="+v)
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid has_problems parameter") {
+				t.Errorf("status %d, body %s, want 400 invalid has_problems parameter", w.Code, w.Body.String())
+			}
+			if itemRepo.lastFilter != nil {
+				t.Error("the request reached the repository")
+			}
+		})
+	}
+}
+
 func TestListWorkItems_LabelFilters(t *testing.T) {
 	id := uuid.New()
 	itemRepo, w := listWithQuery(t, "labels_all="+id.String()+",+Bug+,,&labels_any=Weaver/API&labels_none=wontfix,%20")

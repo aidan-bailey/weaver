@@ -136,7 +136,10 @@ type LaunchDefaults struct {
 	UsageStaleAfterS int            `json:"usage_stale_after_s"`
 }
 
-// SessionState is what Weaver stores of loom's Session object.
+// SessionState is what Weaver stores of loom's Session object. Whereabouts
+// holds what loom knows of where the session's work went; a fact loom does not
+// know (no head, parity unknown, no pull request) is left zero or nil, so a
+// caller can tell "unknown" from a real value.
 type SessionState struct {
 	Status     string
 	Group      string
@@ -150,7 +153,8 @@ type SessionState struct {
 	// unreadable one.
 	Usage *model.LoomSessionUsage
 	// Branch is the session's git branch; "" when loom sent none.
-	Branch string
+	Branch      string
+	Whereabouts model.LoomWhereaboutsRead
 }
 
 // ChatConversation is one conversation transcript of a session's chat index.
@@ -319,7 +323,14 @@ func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, Sessio
 			State string `json:"state"`
 		} `json:"jobs"`
 		// Usage stays raw so a malformed block cannot fail the whole decode.
-		Usage json.RawMessage `json:"usage"`
+		Usage       json.RawMessage `json:"usage"`
+		Head        string          `json:"head"`
+		Ahead       int             `json:"ahead"`
+		ParityKnown bool            `json:"parity_known"`
+		PR          *struct {
+			Number int    `json:"number"`
+			URL    string `json:"url"`
+		} `json:"pr"`
 	}
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, SessionState{}, fmt.Errorf("decoding loom session: %w", err)
@@ -335,7 +346,15 @@ func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, Sessio
 			live++
 		}
 	}
-	return json.RawMessage(data), SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, LiveJobs: live, Usage: usage, Branch: s.Branch}, nil
+	where := model.LoomWhereaboutsRead{Head: s.Head}
+	if s.ParityKnown {
+		ahead := s.Ahead
+		where.Ahead = &ahead
+	}
+	if s.PR != nil && s.PR.Number > 0 {
+		where.PR = &model.LoomPullRequest{Number: s.PR.Number, URL: s.PR.URL}
+	}
+	return json.RawMessage(data), SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, LiveJobs: live, Usage: usage, Branch: s.Branch, Whereabouts: where}, nil
 }
 
 // decodeUsage reads a session's usage block. An empty or null block is nil, nil;

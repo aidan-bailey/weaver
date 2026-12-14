@@ -8,6 +8,7 @@ import { RepoTags } from '@/components/workitems/RepoTags'
 import { LabelChips } from '@/components/labels/LabelChips'
 import { ParentChip, SubItemRollup } from '@/components/workitems/SubItemBadges'
 import { BlockedBadge } from '@/components/workitems/BlockedBadge'
+import { ProblemsBadge } from '@/components/workitems/ProblemsBadge'
 import { InboxButton } from '@/components/workitems/InboxButton'
 import { WatchButton } from '@/components/workitems/WatchButton'
 import { AgentIndicator } from '@/components/agent/AgentIndicator'
@@ -123,6 +124,7 @@ export function useWorkItemColumns<T extends WorkItem>(opts: WorkItemColumnOptio
             </Tooltip>
             <AgentIndicator session={agentSessions.get(row.id)} />
             <BlockedBadge summary={row.blocker_summary} />
+            <ProblemsBadge count={row.open_findings_count} />
             <ParentChip parent={row.parent} isCompleted={done} namespaceSlug={namespaceOf?.(row)} />
             <SubItemRollup summary={row.sub_item_summary} isCompleted={done} />
             <RepoTags repositories={row.repositories} maxVisible={2} isCompleted={done} className="shrink-0" />

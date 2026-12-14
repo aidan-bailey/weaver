@@ -17,6 +17,7 @@ import {
   nodePagePoint,
   nodeState,
   pointerOnNode,
+  relate,
   selectedNode,
   viewportPoint,
   visibleNodeCount,
@@ -210,6 +211,51 @@ test.describe('Graph view', () => {
     await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/items/${blocked.item_number}$`));
   });
 
+  test('each item type draws its own shape, through a theme switch', async ({ request, testUser, testProject, page }) => {
+    const key = testProject.key;
+    const want = { task: 'circle', bug: 'diamond', epic: 'hexagon', ticket: 'square', feedback: 'rectangle' } as const;
+    const items: Record<string, Item> = {};
+    for (const type of Object.keys(want)) {
+      items[type] = await api.createWorkItem(request, testUser.token, key, { title: `A ${type}`, type });
+    }
+    // Every item is linked to the task, so all five are drawn.
+    for (const type of ['bug', 'epic', 'ticket', 'feedback']) await relate(request, testUser, key, items.task, items[type]);
+
+    await page.goto(`/d/projects/${key}/items?view=graph`);
+    await waitReady(page);
+
+    for (const [type, shape] of Object.entries(want)) {
+      expect(await nodeState(page, items[type].display_id), type).toMatchObject({ shape });
+    }
+
+    // The legend names every type, and a node's tooltip names its own.
+    const legend = page.getByTestId('work-item-graph-legend');
+    for (const name of ['Task', 'Bug', 'Epic', 'Ticket', 'Feedback']) await expect(legend.getByText(name, { exact: true })).toBeVisible();
+    await hoverNode(page, items.bug.display_id);
+    await expect(page.getByRole('tooltip').getByText('Bug', { exact: true })).toBeVisible();
+
+    // The pill takes the pointer across its width, not just within a circle of its height.
+    const pill = items.feedback.display_id;
+    const { size } = (await nodeState(page, pill))!;
+    const centre = await nodePagePoint(page, pill);
+    await page.mouse.move(centre.x + 0.8 * size, centre.y);
+    const tooltip = page.getByRole('tooltip');
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText(pill);
+    // Straight below, at the same distance, is outside the pill (half as tall as it is wide over 1.6) but
+    // inside a circle of its size: the pointer is on no node there.
+    await page.mouse.move(centre.x, centre.y + 0.8 * size);
+    await expect.poll(() => pointerOnNode(page)).toBe(false);
+    await expect(tooltip).toBeHidden();
+
+    // A theme switch repaints every node and keeps its shape.
+    const fill = (await nodeState(page, pill))!.fill;
+    await page.evaluate(() => document.documentElement.classList.toggle('dark'));
+    await expect.poll(async () => (await nodeState(page, pill))!.fill).not.toBe(fill);
+    expect(await nodeState(page, pill)).toMatchObject({ shape: 'rectangle' });
+    expect(await nodeState(page, items.bug.display_id)).toMatchObject({ shape: 'diamond' });
+  });
+
   test("Open item from the card saves the list's filter (ADEVT-694)", async ({ request, testUser, testProject, page }) => {
     const { blocked } = await createBlockedPair(request, testUser.token, testProject.key);
 
@@ -374,7 +420,12 @@ test.describe('Graph view', () => {
     await page.goto(`/d/projects/${testProject.key}/items?view=graph&type=task`);
     await waitReady(page);
 
-    expect(await nodeState(page, epic.display_id)).toMatchObject({ standIn: true, visible: true });
+    expect(await nodeState(page, epic.display_id)).toMatchObject({ standIn: true, visible: true, shape: 'circle' });
+    // A stand-in carries no type, so its tooltip names none.
+    await hoverNode(page, epic.display_id);
+    const tooltip = page.getByRole('tooltip');
+    await expect(tooltip).toContainText(epic.display_id);
+    await expect(tooltip.getByText('Epic', { exact: true })).toHaveCount(0);
   });
 
   test('a refresh merges changes without a new layout', async ({ request, testUser, testProject, page }) => {

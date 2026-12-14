@@ -67,6 +67,9 @@ type AgentSessionRepository interface {
 	SetSyncError(ctx context.Context, id uuid.UUID, key string, at time.Time) error
 	SetUsage(ctx context.Context, id uuid.UUID, u *model.LoomSessionUsage) error
 	SetBranch(ctx context.Context, id uuid.UUID, branch string) error
+	SetWhereabouts(ctx context.Context, id uuid.UUID, b model.LoomWhereaboutsRead, at time.Time) (*model.LoomSessionWhereabouts, error)
+	SetLanded(ctx context.Context, id uuid.UUID, base, head string, at time.Time) error
+	SetPushed(ctx context.Context, id uuid.UUID, at time.Time) error
 	End(ctx context.Context, id uuid.UUID, at time.Time) error
 	Delete(ctx context.Context, id uuid.UUID) error
 	LatestForItem(ctx context.Context, workItemID uuid.UUID) (*model.LoomSession, error)
@@ -153,6 +156,12 @@ type AgentProjectMembers interface {
 // AgentWorkItems resolves a work item by project and number.
 type AgentWorkItems interface {
 	GetByProjectAndNumber(ctx context.Context, projectID uuid.UUID, itemNumber int) (*model.WorkItem, error)
+}
+
+// AgentItemFindings reads the open item-check findings an item shows, for its
+// starting prompt; empty while item checks are off.
+type AgentItemFindings interface {
+	OpenFindings(ctx context.Context, itemID uuid.UUID) ([]model.ItemFinding, error)
 }
 
 // AgentRepoLinks lists a work item's linked repositories.
@@ -255,6 +264,7 @@ type AgentSessionDeps struct {
 	Members           AgentProjectMembers
 	Items             AgentWorkItems
 	RepoLinks         AgentRepoLinks
+	Findings          AgentItemFindings // optional: unset, the prompt has no findings section
 	HomeRepos         AgentHomeRepos
 	Workspaces        AgentLoomWorkspaces // the server sets it; the worker leaves it nil, and AccountUsage then returns no accounts
 	ProjectNamespaces AgentNamespaceResolver
@@ -293,6 +303,7 @@ type AgentSessionService struct {
 	members           AgentProjectMembers
 	items             AgentWorkItems
 	repoLinks         AgentRepoLinks
+	findings          AgentItemFindings
 	homeRepos         AgentHomeRepos
 	workspaces        AgentLoomWorkspaces
 	projectNamespaces AgentNamespaceResolver
@@ -325,7 +336,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 	}
 	return &AgentSessionService{
 		sessions: d.Sessions, chats: d.Chats, documents: d.Documents, docSkips: newDocSkips(), docInflight: newDocInflight(), storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
-		repoLinks: d.RepoLinks, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
+		repoLinks: d.RepoLinks, findings: d.Findings, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
 		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, log: d.Log, now: now, trackMerges: d.TrackMerges,
@@ -819,6 +830,14 @@ func (s *AgentSessionService) planStartFor(ctx context.Context, info *model.Auth
 			Name:        neutralizeDataTags(oneLine(l.QualifiedName())),
 			Description: neutralizeDataTags(oneLine(l.Description)),
 		})
+	}
+	if s.findings != nil {
+		findings, err := s.findings.OpenFindings(ctx, item.ID)
+		if err != nil {
+			log.Ctx(ctx).Warn().Err(err).Msg("reading item findings for the agent prompt")
+		} else {
+			data.Findings = agentPromptFindingLines(findings)
+		}
 	}
 	prompt, err := renderAgentPrompt(data)
 	if err != nil {
@@ -1543,9 +1562,10 @@ func (s *AgentSessionService) JobLog(ctx context.Context, info *model.AuthInfo, 
 }
 
 // Land asks loom to land the active session's branch on its base and relays
-// loom's {base, head, already, notices} unchanged. head, when not empty, is the
-// commit the caller reviewed, and loom refuses a land whose branch has moved.
-// Requires owner/admin/member, and a session that is not closing.
+// loom's {base, head, already, notices} unchanged, after recording the base and head
+// on the row (recordLand). head, when not empty, is the commit the caller reviewed,
+// and loom refuses a land whose branch has moved. Requires owner/admin/member, and a
+// session that is not closing.
 //
 // It never ends the row, and does not use relayError, for Diff's reason: a 404
 // here may be a loom that lacks the land route while the session is live.
@@ -1572,12 +1592,14 @@ func (s *AgentSessionService) Land(ctx context.Context, info *model.AuthInfo, pr
 	case err != nil:
 		return nil, loomError(err)
 	}
+	s.recordLand(ctx, row, raw)
 	return raw, nil
 }
 
 // Push asks loom to commit the active session's uncommitted changes and push
-// its branch to origin, and relays loom's {notices} unchanged. Requires
-// owner/admin/member, and a session that is not closing.
+// its branch to origin, and relays loom's {notices} unchanged, after recording on
+// the row that a push ran (recordPush). Requires owner/admin/member, and a session
+// that is not closing.
 //
 // It never ends the row, and does not use relayError, for Diff's reason: a 404
 // here may be a loom that lacks the push route while the session is live.
@@ -1604,7 +1626,31 @@ func (s *AgentSessionService) Push(ctx context.Context, info *model.AuthInfo, pr
 	case err != nil:
 		return nil, loomError(err)
 	}
+	s.recordPush(ctx, row)
 	return raw, nil
+}
+
+// recordLand stores where a land loom confirmed put the branch, from loom's {base, head}; an
+// answer without both stores nothing (logged). A failed store is logged and never fails the land.
+func (s *AgentSessionService) recordLand(ctx context.Context, row *model.LoomSession, raw json.RawMessage) {
+	var landed struct {
+		Base string `json:"base"`
+		Head string `json:"head"`
+	}
+	if err := json.Unmarshal(raw, &landed); err != nil || landed.Base == "" || landed.Head == "" {
+		log.Ctx(ctx).Warn().Err(err).Str("loom_session_row", row.ID.String()).Msg("loom's land answer lacks a base and head; not recording the land")
+		return
+	}
+	if err := s.sessions.SetLanded(ctx, row.ID, landed.Base, landed.Head, s.now().UTC()); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("recording loom session land")
+	}
+}
+
+// recordPush stores that a push ran now. A failed store is logged and never fails the push.
+func (s *AgentSessionService) recordPush(ctx context.Context, row *model.LoomSession) {
+	if err := s.sessions.SetPushed(ctx, row.ID, s.now().UTC()); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("recording loom session push")
+	}
 }
 
 // Send relays body ({text}) to the active session. Requires owner/admin/member.
@@ -1761,6 +1807,7 @@ func (s *AgentSessionService) applyState(ctx context.Context, row *model.LoomSes
 	row.SyncError = nil
 	s.storeUsage(ctx, row, st.Usage)
 	s.storeBranch(ctx, row, st.Branch)
+	s.storeWhereabouts(ctx, row, st.Whereabouts)
 }
 
 // storeBranch keeps the branch loom first reported for the session; a stored branch is never
@@ -1790,6 +1837,20 @@ func (s *AgentSessionService) storeUsage(ctx context.Context, row *model.LoomSes
 		return
 	}
 	row.Usage = u
+}
+
+// storeWhereabouts stores what a read said about where the session's work is, at
+// s.now().UTC(), and mirrors what the row then records onto row. A nil result (an ended row)
+// changes nothing, and a failed store is logged and never fails the read.
+func (s *AgentSessionService) storeWhereabouts(ctx context.Context, row *model.LoomSession, b model.LoomWhereaboutsRead) {
+	got, err := s.sessions.SetWhereabouts(ctx, row.ID, b, s.now().UTC())
+	if err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("storing loom session whereabouts")
+		return
+	}
+	if got != nil {
+		row.LoomSessionWhereabouts = *got
+	}
 }
 
 func nilIfBlank(s string) *string {

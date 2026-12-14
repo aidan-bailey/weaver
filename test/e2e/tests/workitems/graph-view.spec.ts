@@ -17,6 +17,7 @@ import {
   nodePagePoint,
   nodeState,
   pointerOnNode,
+  relate,
   selectedNode,
   viewportPoint,
   visibleNodeCount,
@@ -208,6 +209,40 @@ test.describe('Graph view', () => {
     // A double-click opens it here.
     await doubleClickNode(page, blocked.display_id);
     await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/items/${blocked.item_number}$`));
+  });
+
+  test('each item type draws its own shape, through a theme switch', async ({ request, testUser, testProject, page }) => {
+    const key = testProject.key;
+    const want = { task: 'circle', bug: 'diamond', epic: 'hexagon', ticket: 'square', feedback: 'rectangle' } as const;
+    const items: Record<string, Item> = {};
+    for (const type of Object.keys(want)) {
+      items[type] = await api.createWorkItem(request, testUser.token, key, { title: `A ${type}`, type });
+    }
+    // Every item is linked to the task, so all five are drawn.
+    for (const type of ['bug', 'epic', 'ticket', 'feedback']) await relate(request, testUser, key, items.task, items[type]);
+
+    await page.goto(`/d/projects/${key}/items?view=graph`);
+    await waitReady(page);
+
+    for (const [type, shape] of Object.entries(want)) {
+      expect(await nodeState(page, items[type].display_id), type).toMatchObject({ shape });
+    }
+
+    // The pill takes the pointer across its width, not just within a circle of its height.
+    const pill = items.feedback.display_id;
+    const { size } = (await nodeState(page, pill))!;
+    const centre = await nodePagePoint(page, pill);
+    await page.mouse.move(centre.x + 0.8 * size, centre.y);
+    const tooltip = page.getByRole('tooltip');
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText(pill);
+
+    // A theme switch repaints every node and keeps its shape.
+    const fill = (await nodeState(page, pill))!.fill;
+    await page.evaluate(() => document.documentElement.classList.toggle('dark'));
+    await expect.poll(async () => (await nodeState(page, pill))!.fill).not.toBe(fill);
+    expect(await nodeState(page, pill)).toMatchObject({ shape: 'rectangle' });
+    expect(await nodeState(page, items.bug.display_id)).toMatchObject({ shape: 'diamond' });
   });
 
   test("Open item from the card saves the list's filter (ADEVT-694)", async ({ request, testUser, testProject, page }) => {

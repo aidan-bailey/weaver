@@ -25,6 +25,10 @@ export interface NodeState {
   labelForced: boolean;
   /** The agent mark drawn inside the dot, or null for none. */
   agentMark: 'working' | 'waiting' | 'finished' | 'stalled' | null;
+  /** The node's shape, from its item type: circle, diamond, hexagon, square or rectangle (the pill). */
+  shape: string;
+  /** The node's drawn size in viewport pixels at the current camera; the pill's long half-extent. */
+  size: number;
 }
 
 export interface GraphHandle {

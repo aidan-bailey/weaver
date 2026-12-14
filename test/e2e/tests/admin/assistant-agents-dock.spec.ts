@@ -213,6 +213,32 @@ test.describe('AI assistant: the dock with two agents', () => {
     }
   });
 
+  test('a + pick with the keyboard leaves focus on the chat it starts', async ({ page, request }) => {
+    await freshChat(request);
+    const a = await itemIn(request, 'Keyboard pick');
+    const key = readerKey();
+    await makeReader(request, key);
+    try {
+      await page.goto(a.url);
+      const panel = await openPanel(page);
+      const tabs = tabsOf(panel);
+      await expect(tabs.assistant).toHaveAttribute('aria-pressed', 'true');
+
+      await tabs.plus.focus();
+      await page.keyboard.press('Enter');
+      const reader = page.getByRole('menu', { name: 'Agents to chat with', exact: true }).getByRole('menuitem', { name: /^Reader/ });
+      await expect(reader).toBeFocused();
+      await page.keyboard.press('Enter');
+
+      // The Reader is the only agent on offer, so + goes with the pick; focus lands on the tab the pick chose.
+      await expect(tabs.reader).toHaveAttribute('aria-pressed', 'true');
+      await expect(tabs.plus).toHaveCount(0);
+      await expect(tabs.reader).toBeFocused();
+    } finally {
+      await api.deleteAssistantAgent(request, getAdminToken(), key);
+    }
+  });
+
   test("an item's two chats are two tabs with their own transcripts and markers", async ({ page, request }) => {
     test.setTimeout(120_000);
     await freshChat(request);
@@ -295,7 +321,9 @@ test.describe('AI assistant: the dock with two agents', () => {
       await expect(tabs.assistant).toHaveAttribute('aria-pressed', 'false');
 
       // An item with no chat shows the Assistant's tab, as today.
+      const freshListed = chatListRead(page);
       await page.goto(fresh.url);
+      await freshListed;
       await expect(panel.getByTestId('dock-top-line')).toHaveText(`${fresh.displayId} A fresh item`, { timeout: 15000 });
       await expect(tabs.assistant).toHaveAttribute('aria-pressed', 'true');
       await expect(tabs.reader).toHaveCount(0);
@@ -407,10 +435,19 @@ test.describe('AI assistant: the dock with two agents', () => {
       await expect(tabs.group).toHaveCount(0);
       // The item's page offers the Assistant again, and the Reader's chat stays closed.
       await expect.poll(() => api.getPreference(request, specAdmin().token, 'dock_open'), { timeout: 10000 }).toBe(true);
+      const listed = chatListRead(page);
       await page.goto(a.url);
+      await listed;
       await expect(tabs.assistant).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
       await expect(tabs.reader).toHaveCount(0);
       await expect(tabs.closeReader).toHaveCount(0);
+      // The visit may open the Assistant's chat; the Reader's stays closed.
+      const res = await request.get(`${BASE_URL}/api/v1/assistant/conversations`, { headers: { Authorization: `Bearer ${specAdmin().token}` } });
+      expect(res.ok(), await res.text()).toBe(true);
+      const onItem = ((await res.json()).data as { kind: string; item?: { display_id: string }; agent: { key: string } }[]).filter(
+        (t) => t.kind === 'item' && t.item?.display_id === a.displayId,
+      );
+      expect(onItem.map((t) => t.agent.key)).not.toContain(key);
     } finally {
       await api.deleteAssistantAgent(request, getAdminToken(), key);
     }

@@ -71,6 +71,11 @@
 // (as loom's 503 does when its token wait runs out), else a stored `refuse` is 409 with it as the error, else 200 {notices
 // (stored, else null)}; a 200 while the session's diff carries a `head` moves that head to STUB_PUSHED_HEAD, as loom's
 // commit of a dirty worktree moves the branch before it pushes.
+// PUT /__stub/sessions/{id}/branch (no auth) with {head?, ahead?, parity_known?, pr?} sets the branch facts the session
+// reports (ADEVT-688): `head` (default ''), `ahead` (default 0), `parity_known` (default true; always false while the
+// session is Paused, as loom cannot count a paused session's branch) and `pr` ({number, state, checks, url?}, default
+// null); DELETE clears them. A 200 land then sets `ahead` to 0, and a 200 push moves a `head` that is set to
+// STUB_PUSHED_HEAD. Without the hook a session reports head '', ahead 0 and pr null, as it did before.
 // PUT /__stub/sessions/{id}/jobs (no auth) with {jobs, focus?, logs?, refuse?, missing?} sets the session's loom jobs:
 // each job is filled with loom's defaults for the fields it leaves out (state queued, empty strings, exit null, falses,
 // control ''), `focus` (default 0) is the session's jobs_focus, `logs` maps a job id to its log text (merged into the
@@ -206,7 +211,8 @@ function view(s) {
   return {
     id: s.id, workspace: 1, title: s.title, branch: s.branch, group: s.group, label: s.title, status: s.status,
     since: s.since, wait: { reason: s.group === 'needs_you' ? 'Claude asked a question' : '', detail: '' },
-    last_message: s.lastMessage, ahead: 0, behind: 0, parity_known: true, pr: null, account: '', agents: null,
+    last_message: s.lastMessage, head: s.branchFacts?.head ?? '', ahead: s.branchFacts?.ahead ?? 0, behind: 0,
+    parity_known: s.status === 'Paused' ? false : (s.branchFacts?.parity_known ?? true), pr: s.branchFacts?.pr ?? null, account: '', agents: null,
     remote_url: '', asks: s.asks, claude: true, mockup: s.mockup ? { screen: s.mockup.screen, changed: s.mockup.changed, fresh: true } : null, jobs: s.jobs?.list ?? [], jobs_label: '', jobs_focus: s.jobs?.focus ?? 0,
     verdict: s.verdict, flows: flowSummaries(s), diff, usage: usage(s),
   }
@@ -433,7 +439,26 @@ async function land(res, s, body) {
   if (head !== null && head !== s.diff.head) return send(res, 409, { error: `land ${s.title}: the branch moved since it was reviewed` })
   const already = s.landed === true
   s.landed = true
+  if (s.branchFacts) s.branchFacts.ahead = 0
   send(res, 200, { base: cfg.base, head: s.diff?.head || STUB_HEAD, already, notices: cfg.notices })
+}
+
+// stubBranch is the stub's own hook: PUT sets the branch facts the session reports, DELETE clears them.
+async function stubBranch(req, res, id) {
+  const s = sessions.get(id)
+  if (!s) return send(res, 404, { error: 'no such session' })
+  if (req.method === 'DELETE') {
+    delete s.branchFacts
+    return send(res, 200, {})
+  }
+  let body
+  try {
+    body = await readBody(req)
+  } catch {
+    return send(res, 400, { error: 'invalid JSON' })
+  }
+  s.branchFacts = body && typeof body === 'object' ? body : {}
+  send(res, 200, {})
 }
 
 // stubPush is the stub's own hook: PUT sets how the session's push answers, GET counts the pushes it received.
@@ -463,6 +488,7 @@ async function push(res, s) {
   if (cfg.status) return send(res, cfg.status, { error: 'the push is still running' })
   if (cfg.refuse) return send(res, 409, { error: cfg.refuse })
   if (s.diff?.head) s.diff.head = STUB_PUSHED_HEAD
+  if (s.branchFacts?.head) s.branchFacts.head = STUB_PUSHED_HEAD
   send(res, 200, { notices: cfg.notices })
 }
 
@@ -678,6 +704,8 @@ const server = http.createServer(async (req, res) => {
   if (flowsHook && (req.method === 'PUT' || req.method === 'DELETE')) return stubFlows(req, res, Number(flowsHook[1]))
   const diffHook = path.match(/^\/__stub\/sessions\/(\d+)\/diff$/)
   if (diffHook && (req.method === 'PUT' || req.method === 'DELETE')) return stubDiff(req, res, Number(diffHook[1]))
+  const branchHook = path.match(/^\/__stub\/sessions\/(\d+)\/branch$/)
+  if (branchHook && (req.method === 'PUT' || req.method === 'DELETE')) return stubBranch(req, res, Number(branchHook[1]))
   const jobsHook = path.match(/^\/__stub\/sessions\/(\d+)\/jobs$/)
   if (jobsHook && (req.method === 'PUT' || req.method === 'DELETE')) return stubJobs(req, res, Number(jobsHook[1]))
   const jobLogHook = path.match(/^\/__stub\/sessions\/(\d+)\/jobs\/(\d+)\/log$/)

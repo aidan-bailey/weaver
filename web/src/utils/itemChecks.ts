@@ -1,4 +1,7 @@
-// Pure logic for the Item checks card on System Settings → Features.
+// Pure logic for item checks: the card on System Settings → Features and the
+// Possible problems section on the item page.
+
+import type { FindingKind, ItemFinding } from '@/api/itemChecks'
 
 export type ItemChecksBlocker = 'semantic_search' | 'model_key'
 
@@ -37,4 +40,29 @@ export function clipPausedMessage(message: string): string {
   const chars = Array.from(message.trim())
   if (chars.length <= MESSAGE_LIMIT) return chars.join('')
   return `${chars.slice(0, MESSAGE_LIMIT).join('').trimEnd()}…`
+}
+
+export const FINDING_KINDS: readonly FindingKind[] = ['duplicate', 'overlap', 'conflict', 'stale', 'self_stale']
+
+/** The findings an item lists, split on whether they are dismissed; each side keeps the order given. */
+export function splitFindings(findings: ItemFinding[]): { open: ItemFinding[]; dismissed: ItemFinding[] } {
+  const open: ItemFinding[] = []
+  const dismissed: ItemFinding[] = []
+  for (const f of findings) (f.dismissed_at ? dismissed : open).push(f)
+  return { open, dismissed }
+}
+
+/** The i18n key of the phrase that introduces a finding's other item. */
+export function findingKindKey(kind: FindingKind): string {
+  return `itemChecks.problems.kind.${kind}`
+}
+
+/**
+ * The i18n keys that label a finding's two statements: an item's description
+ * and its comments for a self-stale finding, this item and the other for the rest.
+ */
+export function findingStatementKeys(kind: FindingKind): [string, string] {
+  return kind === 'self_stale'
+    ? ['itemChecks.problems.description', 'itemChecks.problems.comments']
+    : ['itemChecks.problems.here', 'itemChecks.problems.there']
 }

@@ -138,6 +138,8 @@ test.describe('AI assistant: transition action runs a skill', () => {
   test('moving an item runs the skill and only allowed changes land', async ({ page, request }) => {
     test.setTimeout(120_000);
     const item = await setUpMove(request, 'stub-run');
+    // A person's own comment, to show beside the run's: it carries no "via" mark.
+    await api.addComment(request, specAdmin().token, proj().key, item.item_number, 'Mine.');
     await moveToOpen(page, item.item_number);
 
     await expect
@@ -152,6 +154,35 @@ test.describe('AI assistant: transition action runs a skill', () => {
       .poll(async () => (await api.listComments(request, specAdmin().token, proj().key, item.item_number)).map((c) => c.body), { timeout: 60_000 })
       .toContain('Stub run hand-off.');
     expect((await api.getWorkItem(request, specAdmin().token, proj().key, item.item_number)).status).toBe('open');
+
+    // The run wrote with the chat's key, so its comment is marked with the agent; the person's is not.
+    const comments = await api.listComments(request, specAdmin().token, proj().key, item.item_number);
+    expect(comments.find((c) => c.body === 'Stub run hand-off.')?.via_agent).toEqual({ key: 'assistant', name: 'Assistant' });
+    expect(comments.find((c) => c.body === 'Mine.')?.via_agent).toBeUndefined();
+
+    // The page shows the same marks. Each absence is judged after the response it depends on.
+    const itemPath = `/api/v1/default/projects/${proj().key}/items/${item.item_number}`;
+    const isGet = (suffix: string) => (r: { url(): string; request(): { method(): string } }) =>
+      new URL(r.url()).pathname === itemPath + suffix && r.request().method() === 'GET';
+    const commentsLoaded = page.waitForResponse(isGet('/comments'));
+    await page.reload();
+    await commentsLoaded;
+    const handOff = page.getByTestId('comment').filter({ hasText: 'Stub run hand-off.' });
+    await expect(handOff).toHaveCount(1);
+    await expect(handOff.getByText('via Assistant', { exact: true })).toBeVisible();
+    const mine = page.getByTestId('comment').filter({ hasText: 'Mine.' });
+    await expect(mine).toHaveCount(1);
+    await expect(mine.getByText(/^via /)).toHaveCount(0);
+
+    const eventsLoaded = page.waitForResponse(isGet('/events'));
+    await page.getByRole('button', { name: 'Activity', exact: true }).click();
+    await eventsLoaded;
+    const priorityChange = page.getByTestId('activity-event').filter({ hasText: 'changed Priority' });
+    await expect(priorityChange).toHaveCount(1);
+    await expect(priorityChange.getByText('via Assistant', { exact: true })).toBeVisible();
+    const statusChange = page.getByTestId('activity-event').filter({ hasText: 'changed Status' });
+    await expect(statusChange).toHaveCount(1);
+    await expect(statusChange.getByText(/^via /)).toHaveCount(0);
 
     // The page looked up the item's chat before the run made it and holds a draft; the open dock polls
     // the chat list while it shows the draft, and the run's chat replaces it.
@@ -186,7 +217,21 @@ test.describe('AI assistant: transition action runs a skill', () => {
       )
       .toBe(true);
 
+    // The failure note is written by the run service, not with the chat's key: no mark, in the API or on the page.
+    const comments = await api.listComments(request, specAdmin().token, proj().key, item.item_number);
+    const note = comments.find((c) => c.body.startsWith('**`/stub-run-fail` failed.**'));
+    expect(note).toBeDefined();
+    expect(note?.via_agent).toBeUndefined();
+
+    const commentsLoaded = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === `/api/v1/default/projects/${proj().key}/items/${item.item_number}/comments` && r.request().method() === 'GET',
+    );
     await page.reload();
+    await commentsLoaded;
+    const noteOnPage = page.getByTestId('comment').filter({ hasText: '/stub-run-fail' });
+    await expect(noteOnPage).toHaveCount(1);
+    await expect(noteOnPage.getByText(/^via /)).toHaveCount(0);
+
     await page.getByRole('button', { name: 'Activity', exact: true }).click();
     await expect(
       page.getByText('action 1 (Run assistant skill) failed on Backlog → Triaged: The assistant run failed (turn_failed)'),

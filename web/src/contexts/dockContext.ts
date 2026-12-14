@@ -1,6 +1,6 @@
 import { createContext } from 'react'
 import type { MyAgentSession } from '@/api/agentSessions'
-import type { AssistantTab } from '@/api/assistantTypes'
+import type { AssistantAgent, AssistantTab } from '@/api/assistantTypes'
 import type { DockItem } from '@/utils/agentDock'
 import type { ListRow } from '@/utils/assistantList'
 import type { DockView, TabState } from '@/utils/assistantTabs'
@@ -47,8 +47,10 @@ export interface DockActions {
    * kept view, and on the assistant view asks for the item's chat. Rejects when that lookup fails.
    */
   pickRow: (row: ListRow) => Promise<void>
-  /** Closes an item's chat, keeping its history; rejects when the API refuses. */
-  closeChat: (id: string) => Promise<void>
+  /** A chat tab or a `+` pick on the shown item: shows the chat side with that agent's open chat, else the Assistant's (asked for) or a draft, and remembers the choice on the item for the browser session. No-op with no item shown. Rejects when the lookup it starts fails, with the previous view restored. */
+  chooseChat: (agent: string) => Promise<void>
+  /** Closes chats, keeping their history (a tab's close, or a list row's close of every chat on its item); closes what it can and rejects with the first refusal. */
+  closeChats: (ids: string[]) => Promise<void>
   /** The draft's first send created its conversation: show the real chat. */
   adoptDraft: (tab: AssistantTab) => void
   /** Sets what pages add to General's context; pages call it through useAssistantPageExtras. */
@@ -79,6 +81,8 @@ export interface DockFrame {
   listOpen: boolean
   /** The pin over the assistant view is folded to one line: one preference for every item (dock_pin_folded). */
   pinFolded: boolean
+  /** The assistant agents (the Assistant first, the rest by name); undefined until loaded (and never fetched while the dock is closed or has no assistant half). Changes rarely, so it is not a list. */
+  assistantAgents: AssistantAgent[] | undefined
 }
 
 /** What the dock shows: the chat and agent lists and what follows from them; changes with each poll. */

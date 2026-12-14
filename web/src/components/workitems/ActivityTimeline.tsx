@@ -8,6 +8,8 @@ import { useProjectLabels } from '@/hooks/useLabels'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { Spinner } from '@/components/ui/Spinner'
 import { LabelChip } from '@/components/labels/LabelChip'
+import { ViaAgentMark } from '@/components/workitems/ViaAgentMark'
+import { eventViaAgentName } from '@/utils/viaAgent'
 import { DiffPreviewModal } from '@/components/workitems/DiffPreviewModal'
 import type { DiffPreviewTarget } from '@/components/workitems/DiffPreviewModal'
 import type { WorkItemEvent } from '@/api/workitems'
@@ -89,24 +91,33 @@ export function ActivityTimeline({ projectKey, itemNumber, sortOrder = 'desc', o
   return (
     <>
       <div className="border-l-2 border-gray-200 dark:border-gray-700 pl-4 space-y-4">
-        {sorted.map((event) => (
-          <div key={event.id} className="relative">
-            <div className="absolute -left-[21px] top-1.5 w-2.5 h-2.5 rounded-full bg-gray-300 dark:bg-gray-600 border-2 border-white dark:border-gray-900" />
-            <div className="text-sm">
-              <span className="font-medium text-gray-700 dark:text-gray-300">{event.actor?.display_name ?? t('common.system')}</span>
-              {' '}
-              <span className="text-gray-500 dark:text-gray-400">{formatEventLabel(event, t, i18n.language)}</span>
-              <CommentLink event={event} onClick={onCommentClick} t={t} />
-              <AttachmentLink event={event} onClick={onAttachmentClick} />
-              <RepositoryLink event={event} />
-              <LabelEventChip event={event} live={projectLabels} />
-              <SubItemLink event={event} />
+        {sorted.map((event) => {
+          const viaAgentName = eventViaAgentName(event.metadata)
+          return (
+            <div key={event.id} data-testid="activity-event" className="relative">
+              <div className="absolute -left-[21px] top-1.5 w-2.5 h-2.5 rounded-full bg-gray-300 dark:bg-gray-600 border-2 border-white dark:border-gray-900" />
+              <div className="text-sm">
+                <span className="font-medium text-gray-700 dark:text-gray-300">{event.actor?.display_name ?? t('common.system')}</span>
+                {viaAgentName !== null && (
+                  <>
+                    {' '}
+                    <ViaAgentMark name={viaAgentName} />
+                  </>
+                )}
+                {' '}
+                <span className="text-gray-500 dark:text-gray-400">{formatEventLabel(event, t, i18n.language)}</span>
+                <CommentLink event={event} onClick={onCommentClick} t={t} />
+                <AttachmentLink event={event} onClick={onAttachmentClick} />
+                <RepositoryLink event={event} />
+                <LabelEventChip event={event} live={projectLabels} />
+                <SubItemLink event={event} />
+              </div>
+              <FieldChangeDiff event={event} members={members} t={t} onExpand={setDiffTarget} />
+              <CommentPreview event={event} t={t} onExpand={setDiffTarget} />
+              <span className="text-xs text-gray-400 dark:text-gray-500">{new Date(event.created_at).toLocaleString()}</span>
             </div>
-            <FieldChangeDiff event={event} members={members} t={t} onExpand={setDiffTarget} />
-            <CommentPreview event={event} t={t} onExpand={setDiffTarget} />
-            <span className="text-xs text-gray-400 dark:text-gray-500">{new Date(event.created_at).toLocaleString()}</span>
-          </div>
-        ))}
+          )
+        })}
       </div>
       <DiffPreviewModal target={diffTarget} onClose={() => setDiffTarget(null)} />
     </>

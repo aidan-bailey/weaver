@@ -204,6 +204,14 @@ type Comment struct {
 	EditCount  int     `json:"edit_count"`
 	CreatedAt  string  `json:"created_at"`
 	UpdatedAt  string  `json:"updated_at"`
+	// ViaAgent is the assistant agent that wrote the comment; nil when a person did.
+	ViaAgent *ViaAgent `json:"via_agent,omitempty"`
+}
+
+// ViaAgent names the assistant agent behind a comment.
+type ViaAgent struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
 }
 
 type Workflow struct {

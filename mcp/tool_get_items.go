@@ -168,6 +168,9 @@ func loadItemView(c *Client, ref string, include []string, commentsSkip int) ite
 						actor = e.Actor.DisplayName
 					}
 					fmt.Fprintf(&sb, "- %s %s by %s", e.CreatedAt, e.EventType, actor)
+					if name, ok := e.Metadata["via_agent_name"].(string); ok && name != "" {
+						fmt.Fprintf(&sb, " via %s", name)
+					}
 					if e.FieldName != nil {
 						fmt.Fprintf(&sb, " (%s: %s → %s)", *e.FieldName, deref(e.OldValue, "none"), deref(e.NewValue, "none"))
 					}
@@ -283,7 +286,11 @@ func formatComment(cm Comment, names map[string]string) string {
 	if cm.Visibility == "internal" {
 		flag = " [internal]"
 	}
-	return fmt.Sprintf("**%s** · %s · comment id %s%s\n%s\n\n", author, cm.CreatedAt, cm.ID, flag, strings.TrimRight(cm.Body, "\n"))
+	via := ""
+	if cm.ViaAgent != nil && cm.ViaAgent.Name != "" {
+		via = " · via " + cm.ViaAgent.Name
+	}
+	return fmt.Sprintf("**%s**%s · %s · comment id %s%s\n%s\n\n", author, via, cm.CreatedAt, cm.ID, flag, strings.TrimRight(cm.Body, "\n"))
 }
 
 // formatItemHead prints an item's title and every field that has a value.

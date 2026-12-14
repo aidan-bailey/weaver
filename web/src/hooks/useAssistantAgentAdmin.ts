@@ -5,7 +5,7 @@ import {
   type AssistantAgentDetail,
   type AssistantAgentPatch,
 } from '@/api/assistantAgents'
-import { ASSISTANT_TABS_KEY } from '@/hooks/useAssistant'
+import { ASSISTANT_AGENTS_KEY, ASSISTANT_TABS_KEY } from '@/hooks/useAssistant'
 import { isClientError } from '@/utils/apiError'
 
 /** Root of the admin page's queries: the list, one agent, and the options. */
@@ -17,9 +17,6 @@ const OPTIONS_KEY = [...ASSISTANT_AGENT_ADMIN_KEY, 'options'] as const
 function agentKey(key: string) {
   return [...ASSISTANT_AGENT_ADMIN_KEY, 'agent', key] as const
 }
-
-/** The dock's list of agents a chat can talk to (useAssistant's ASSISTANT_AGENTS_KEY, ADEVT-916). */
-const DOCK_AGENTS_KEY = ['assistant', 'agents'] as const
 
 /** A 4xx answer won't change on a retry (an unknown key, a non-admin). */
 function retryUnlessClientError(count: number, err: unknown): boolean {
@@ -56,7 +53,7 @@ export function useAssistantAgentOptions() {
 function invalidateAfterChange(qc: QueryClient) {
   return Promise.all([
     qc.invalidateQueries({ queryKey: LIST_KEY }),
-    qc.invalidateQueries({ queryKey: DOCK_AGENTS_KEY }),
+    qc.invalidateQueries({ queryKey: ASSISTANT_AGENTS_KEY }), // the dock's list of agents
     qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY }),
   ])
 }

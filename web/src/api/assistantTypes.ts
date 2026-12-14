@@ -234,6 +234,8 @@ export interface AssistantAgent {
 export interface AssistantTab {
   id: string
   kind: 'general' | 'item' | 'temp'
+  /** The agent the chat talks to; General and temp chats are the Assistant's. */
+  agent: AssistantAgentRef
   item?: AssistantItemRef & { display_id: string; title: string }
   turn_in_flight: boolean
   awaiting_approval: boolean

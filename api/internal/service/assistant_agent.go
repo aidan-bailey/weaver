@@ -66,6 +66,14 @@ type AssistantAgentRepo interface {
 // AssistantAgentDeps are AssistantAgentService's dependencies.
 type AssistantAgentDeps struct {
 	Repo AssistantAgentRepo
+	// Actions counts the transition actions that run an agent; nil counts none.
+	Actions AgentActionCounter
+}
+
+// AgentActionCounter counts the transition actions that name an agent.
+type AgentActionCounter interface {
+	// CountByAgent counts every action naming the agent, disabled ones too.
+	CountByAgent(ctx context.Context, agentID uuid.UUID) (int, error)
 }
 
 // AssistantAgentChats acts on an agent's chats when the agent changes.
@@ -81,13 +89,14 @@ type AssistantAgentChats interface {
 // AssistantAgentService resolves stored agents against code's tables of
 // built-in agents and tool sets, and lets admins manage them.
 type AssistantAgentService struct {
-	repo  AssistantAgentRepo
-	chats AssistantAgentChats // nil: nothing to stop or close
+	repo    AssistantAgentRepo
+	actions AgentActionCounter  // nil: no action is counted
+	chats   AssistantAgentChats // nil: nothing to stop or close
 }
 
 // NewAssistantAgentService creates an AssistantAgentService.
 func NewAssistantAgentService(d AssistantAgentDeps) *AssistantAgentService {
-	return &AssistantAgentService{repo: d.Repo}
+	return &AssistantAgentService{repo: d.Repo, actions: d.Actions}
 }
 
 // SetChats sets what stops and closes an agent's chats. It is set after
@@ -212,6 +221,31 @@ var (
 	errAssistantAgentNotBuiltin = model.NewKeyedError(model.ErrValidation, "assistant_agent_not_builtin",
 		"only a built-in agent has default instructions to reset to", nil)
 )
+
+// errAssistantAgentInUse is the refusal to delete or turn off an agent that n
+// transition actions run.
+func errAssistantAgentInUse(n int) error {
+	return model.NewKeyedError(model.ErrConflict, "assistant_agent_in_use",
+		strconv.Itoa(n)+" transition actions run this agent: change or delete them first",
+		map[string]string{"count": strconv.Itoa(n)})
+}
+
+// checkNotInUse refuses while a transition action names the agent. An action
+// created between this count and the write is caught by the run's own checks
+// at queue and start.
+func (s *AssistantAgentService) checkNotInUse(ctx context.Context, row *model.AssistantAgent) error {
+	if s.actions == nil {
+		return nil
+	}
+	n, err := s.actions.CountByAgent(ctx, row.ID)
+	if err != nil {
+		return fmt.Errorf("counting the actions that run assistant agent %q: %w", row.Key, err)
+	}
+	if n > 0 {
+		return errAssistantAgentInUse(n)
+	}
+	return nil
+}
 
 // AssistantAgentInput is a create. Model and Effort "" mean unset;
 // UnattendedRule nil means off.
@@ -368,8 +402,14 @@ func (s *AssistantAgentService) Update(ctx context.Context, info *model.AuthInfo
 			setChanged, row.ToolSet = set != row.ToolSet, set
 		}
 		if in.UnattendedRule != nil {
+			was := row.UnattendedRule
 			if row.UnattendedRule, err = agentRule(*in.UnattendedRule); err != nil {
 				return nil, err
+			}
+			if row.UnattendedRule == assistant.UnattendedOff && was != assistant.UnattendedOff {
+				if err := s.checkNotInUse(ctx, row); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -409,6 +449,9 @@ func (s *AssistantAgentService) Delete(ctx context.Context, info *model.AuthInfo
 	}
 	if row.Builtin {
 		return errAssistantAgentBuiltin
+	}
+	if err := s.checkNotInUse(ctx, row); err != nil {
+		return err
 	}
 	if err := s.repo.SoftDelete(ctx, row.ID); errors.Is(err, model.ErrNotFound) {
 		return errAssistantAgentUnknown

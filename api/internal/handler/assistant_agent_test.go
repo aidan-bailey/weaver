@@ -127,13 +127,34 @@ func (c *aahChats) CloseAgentChats(_ context.Context, id uuid.UUID) error {
 	return nil
 }
 
+// aahActions is a service.AgentActionCounter that reports one count for every
+// agent, or an error.
+type aahActions struct {
+	mu    sync.Mutex
+	count int
+	err   error
+}
+
+func (a *aahActions) CountByAgent(context.Context, uuid.UUID) (int, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.count, a.err
+}
+
+func (a *aahActions) set(count int, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.count, a.err = count, err
+}
+
 // --- harness ---
 
 type aahEnv struct {
-	router chi.Router
-	admin  *model.AuthInfo
-	user   *model.AuthInfo
-	chats  *aahChats
+	router  chi.Router
+	admin   *model.AuthInfo
+	user    *model.AuthInfo
+	chats   *aahChats
+	actions *aahActions
 }
 
 const aahPath = "/admin/" + PathAssistantAgents
@@ -146,7 +167,8 @@ func newAahEnv(t *testing.T) *aahEnv {
 		ID: uuid.New(), Key: assistant.AgentKeyAssistant, Name: "Assistant", Description: "The general assistant",
 		Icon: "sparkles", ToolSet: assistant.ToolSetAssistant, UnattendedRule: assistant.UnattendedStandard, Builtin: true,
 	}}}
-	svc := service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: repo})
+	actions := &aahActions{}
+	svc := service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: repo, Actions: actions})
 	chats := &aahChats{}
 	svc.SetChats(chats)
 	h := NewAssistantAgentHandler(svc)
@@ -159,7 +181,7 @@ func newAahEnv(t *testing.T) *aahEnv {
 		})
 	})
 	return &aahEnv{
-		router: r, chats: chats,
+		router: r, chats: chats, actions: actions,
 		admin: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin},
 		user:  &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser},
 	}
@@ -372,6 +394,70 @@ func TestAssistantAgentHandler_Refusals(t *testing.T) {
 	aahRefusal(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"name":`), 400, CodeValidationError, "")
 	aahRefusal(t, e.do(e.admin, "POST", aahPath+"/nobody/reset-instructions", ""), 404, CodeNotFound, "assistant_agent_unknown")
 	aahRefusal(t, e.do(e.admin, "GET", aahPath+"/nobody", ""), 404, CodeNotFound, "assistant_agent_unknown")
+}
+
+func TestAssistantAgentHandler_InUseRefusals(t *testing.T) {
+	e := newAahEnv(t)
+	aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, map[string]any{"unattended_rule": "standard"})), http.StatusCreated)
+	e.actions.set(2, nil)
+
+	inUse := func(t *testing.T, w *httptest.ResponseRecorder) {
+		t.Helper()
+		aahRefusal(t, w, http.StatusConflict, CodeConflict, "assistant_agent_in_use")
+		errObj, _ := aahDecode(t, w)["error"].(map[string]any)
+		if params, _ := errObj["params"].(map[string]any); params["count"] != "2" {
+			t.Errorf("params %v, want count 2", errObj["params"])
+		}
+	}
+	rule := func(t *testing.T) any {
+		t.Helper()
+		return aahData(t, e.do(e.admin, "GET", aahPath+"/explainer", ""), http.StatusOK)["unattended_rule"]
+	}
+
+	inUse(t, e.do(e.admin, "DELETE", aahPath+"/explainer", ""))
+	aahData(t, e.do(e.admin, "GET", aahPath+"/explainer", ""), http.StatusOK) // still there
+	if len(e.chats.shut) != 0 {
+		t.Errorf("a refused delete closed the chats of %d agents", len(e.chats.shut))
+	}
+
+	inUse(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"unattended_rule":"off","name":"Renamed"}`))
+	if got := rule(t); got != "standard" {
+		t.Errorf("a refused turn-off left the rule %v, want standard", got)
+	}
+	if got := aahData(t, e.do(e.admin, "GET", aahPath+"/explainer", ""), http.StatusOK)["name"]; got != "Explainer" {
+		t.Errorf("a refused turn-off still renamed the agent: %v", got)
+	}
+
+	// Narrowing the rule keeps what the actions do, short of unattended use.
+	if got := aahData(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"unattended_rule":"read_only"}`), http.StatusOK)["unattended_rule"]; got != "read_only" {
+		t.Errorf("rule %v, want read_only", got)
+	}
+
+	t.Run("a counter error is a 500 and changes nothing", func(t *testing.T) {
+		e.actions.set(0, context.DeadlineExceeded)
+		aahRefusal(t, e.do(e.admin, "DELETE", aahPath+"/explainer", ""), http.StatusInternalServerError, CodeInternalError, "")
+		aahRefusal(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"unattended_rule":"off"}`), http.StatusInternalServerError, CodeInternalError, "")
+		if got := rule(t); got != "read_only" {
+			t.Errorf("rule %v after a failed count, want read_only", got)
+		}
+	})
+
+	t.Run("an agent already off is not counted", func(t *testing.T) {
+		e.actions.set(0, nil)
+		aahData(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"unattended_rule":"off"}`), http.StatusOK)
+		e.actions.set(0, context.DeadlineExceeded)
+		aahData(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"unattended_rule":"off","name":"Teacher"}`), http.StatusOK)
+	})
+
+	t.Run("with no action naming it both succeed", func(t *testing.T) {
+		e.actions.set(0, nil)
+		aahData(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"unattended_rule":"standard"}`), http.StatusOK)
+		aahData(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"unattended_rule":"off"}`), http.StatusOK)
+		if w := e.do(e.admin, "DELETE", aahPath+"/explainer", ""); w.Code != http.StatusNoContent {
+			t.Fatalf("delete: %d %s", w.Code, w.Body)
+		}
+		aahRefusal(t, e.do(e.admin, "GET", aahPath+"/explainer", ""), http.StatusNotFound, CodeNotFound, "assistant_agent_unknown")
+	})
 }
 
 func TestAssistantAgentHandler_BuiltinReadAndReset(t *testing.T) {

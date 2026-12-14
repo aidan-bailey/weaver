@@ -609,6 +609,7 @@
   "errors.assistant_agent_instructions_too_large": "指令太长（最多 {{max}} 字节）。",
   "errors.assistant_agent_builtin": "内置代理的标识、工具集和无人值守规则不能更改，也不能删除。",
   "errors.assistant_agent_not_builtin": "只有内置代理才有可恢复的默认指令。",
+  "errors.assistant_agent_in_use": "有转换动作运行此代理（{{count}} 个）。请先更改或删除它们。",
   "errors.assistant_toolset_unknown": "助手容器不认识该代理的工具集。请更新助手容器。",
   "errors.assistant_runner_outdated": "助手容器版本过旧，不支持该代理的 {{tool_set}} 工具集。请更新后重试。",
   "errors.label_name_required": "标签需要一个名称。",

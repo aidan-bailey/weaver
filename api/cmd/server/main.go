@@ -169,7 +169,8 @@ func main() {
 	authService.SetLoginThrottle(service.NewLoginThrottle(cfg.LoginMaxFailures, cfg.LoginFailureWindow))
 	projectService := service.NewProjectService(projectRepo, projectMemberRepo, userRepo, workflowRepo, typeWorkflowRepo, systemSettingRepo, inviteRepo, inboxRepo, watcherRepo, userSettingRepo)
 	workflowService := service.NewWorkflowService(workflowRepo)
-	transitionActionService := service.NewTransitionActionService(repository.NewTransitionActionRepository(db))
+	transitionActionRepo := repository.NewTransitionActionRepository(db)
+	transitionActionService := service.NewTransitionActionService(transitionActionRepo)
 	queueService := service.NewQueueService(queueRepo, queueCategoryRepo, queueTeamRepo, projectRepo, projectMemberRepo)
 	teamService := service.NewTeamService(teamRepo, projectRepo, projectMemberRepo)
 	oncallRepo := repository.NewOncallRotationRepository(db)
@@ -551,7 +552,7 @@ func main() {
 	assistantRepo := repository.NewAssistantRepository(db)
 	authService.SetAgentLookup(assistantRepo) // sets the "via <agent>" mark on requests made with a chat's key
 	assistantAgentRepo := repository.NewAssistantAgentRepository(db)
-	assistantAgents := service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: assistantAgentRepo})
+	assistantAgents := service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: assistantAgentRepo, Actions: transitionActionRepo})
 	assistantDeps := service.AssistantDeps{
 		Repo:          assistantRepo,
 		Settings:      systemSettingRepo,

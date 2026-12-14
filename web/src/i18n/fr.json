@@ -609,6 +609,7 @@
   "errors.assistant_agent_instructions_too_large": "Les instructions sont trop longues (au plus {{max}} octets).",
   "errors.assistant_agent_builtin": "La clé, le jeu d'outils et la règle sans surveillance d'un agent intégré ne peuvent pas être modifiés, et il ne peut pas être supprimé.",
   "errors.assistant_agent_not_builtin": "Seul un agent intégré a des instructions par défaut auxquelles revenir.",
+  "errors.assistant_agent_in_use": "Des actions de transition exécutent cet agent ({{count}}). Modifiez-les ou supprimez-les d'abord.",
   "errors.assistant_toolset_unknown": "Le conteneur de l'assistant ne connaît pas le jeu d'outils de cet agent. Mettez à jour le conteneur de l'assistant.",
   "errors.assistant_runner_outdated": "Le conteneur de l'assistant est trop ancien pour le jeu d'outils {{tool_set}} de cet agent. Mettez-le à jour, puis réessayez.",
   "errors.label_name_required": "Une étiquette doit avoir un nom.",

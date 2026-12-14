@@ -609,6 +609,7 @@
   "errors.assistant_agent_instructions_too_large": "지침이 너무 깁니다(최대 {{max}}바이트).",
   "errors.assistant_agent_builtin": "기본 제공 에이전트의 키, 도구 세트, 무인 실행 규칙은 변경할 수 없으며 삭제할 수도 없습니다.",
   "errors.assistant_agent_not_builtin": "초기화할 기본 지침이 있는 것은 기본 제공 에이전트뿐입니다.",
+  "errors.assistant_agent_in_use": "이 에이전트를 실행하는 전환 동작이 있습니다({{count}}개). 먼저 변경하거나 삭제하세요.",
   "errors.assistant_toolset_unknown": "어시스턴트 컨테이너가 이 에이전트의 도구 세트를 알지 못합니다. 어시스턴트 컨테이너를 업데이트하세요.",
   "errors.assistant_runner_outdated": "어시스턴트 컨테이너가 너무 오래되어 이 에이전트의 {{tool_set}} 도구 세트를 지원하지 않습니다. 업데이트한 뒤 다시 시도하세요.",
   "errors.label_name_required": "레이블에는 이름이 필요합니다.",

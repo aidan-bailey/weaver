@@ -129,6 +129,7 @@
   "errors.assistant_agent_instructions_too_large": "The instructions are too long (at most {{max}} bytes).",
   "errors.assistant_agent_builtin": "A built-in agent's key, tool set and unattended rule can't be changed, and it can't be deleted.",
   "errors.assistant_agent_not_builtin": "Only a built-in agent has default instructions to reset to.",
+  "errors.assistant_agent_in_use": "Transition actions run this agent ({{count}}). Change or delete them first.",
   "errors.assistant_toolset_unknown": "The assistant container doesn't know this agent's tool set. Update the assistant container.",
   "errors.assistant_runner_outdated": "The assistant container is too old for this agent's {{tool_set}} tool set. Update it, then try again.",
   "errors.label_name_required": "A label needs a name.",

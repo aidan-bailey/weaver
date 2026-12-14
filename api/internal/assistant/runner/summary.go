@@ -42,6 +42,7 @@ var toolTargets = map[string][]targetList{
 	"log_time":                {{key: "entries", one: "entry", many: "entries"}, {key: "edits", one: "edit", many: "edits"}},
 	"update_project":          {{key: "members", one: "member", many: "members"}, {key: "milestones", one: "milestone", many: "milestones"}, {key: "queues", one: "queue", many: "queues"}},
 	"save_transition_actions": {{key: "actions", one: "action", many: "actions"}},
+	"save_labels":             {{key: "labels", one: "label", many: "labels"}},
 	"delete":                  {{key: "targets", one: "target", many: "targets"}},
 }
 
@@ -214,7 +215,7 @@ func countParts(fields map[string]json.RawMessage, lists []targetList) []string 
 		}
 	}
 	// What names a target is no news; the fields a batch sets are.
-	for _, k := range append([]string{"comment_id", "entry_id", "from", "to", "ref"}, identKeys...) {
+	for _, k := range append([]string{"comment_id", "entry_id", "from", "to", "ref", "label", "namespace"}, identKeys...) {
 		delete(set, k)
 	}
 	names := make([]string, 0, len(set))

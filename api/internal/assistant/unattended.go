@@ -56,6 +56,7 @@ var unattendedTools = map[string]unattendedKind{
 	"log_time":                unattendedRefused,
 	"update_project":          unattendedRefused,
 	"save_transition_actions": unattendedRefused,
+	"save_labels":             unattendedRefused,
 	"delete":                  unattendedRefused,
 }
 

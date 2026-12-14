@@ -1227,7 +1227,7 @@ a turn finds on the other value.
     allows `add_comments` without `edits` or any other top-level key; and refuses a call of these
     three whose input is missing or not a JSON object. It allows `split_item` and `relate_items`
     whatever the input, and refuses every other tool (`log_time`, `update_project`,
-    `save_transition_actions`, `delete`). It works on field allowlists, so a field added to a tool
+    `save_transition_actions`, `save_labels`, `delete`). It works on field allowlists, so a field added to a tool
     later is refused until it is classified. The panel cannot answer a run's approval:
     `AssistantService.Answer` answers `assistant_approval_gone` while the chat carries a run's mark
     (a reattached run has one before its consumer resumes), since a click on "Approve for this chat"
@@ -1919,7 +1919,7 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   | `full` (default) | Claude Code sessions, the Desktop bundle | all |
   | `assistant` | the assistant runner (`MCPConfigJSON`, `api/internal/assistant/runner/args.go`) | no `login`, `logout`, `upload_attachment`, `download_attachment`; `find_items` gains `query` |
   | `reader` | the assistant runner, for a read-only agent | the read tools of `assistant`: `get_items`, `find_items` (with `query`), `get_projects`, `read_code`, `search_code`, `get_symbols`, `find_symbols`, `find_references`, `find_memories`, `get_workflows`, `find_users` |
-  | `agent` | loom agent sessions (`AgentSessionService.Start`, `api/internal/service/agent_session.go`) | no `delete`, `update_project`, `save_transition_actions`, `get_workflows`, `login`, `logout` |
+  | `agent` | loom agent sessions (`AgentSessionService.Start`, `api/internal/service/agent_session.go`) | no `delete`, `update_project`, `save_transition_actions`, `save_labels`, `get_workflows`, `login`, `logout` |
 
 - **Read tools** start `get_`, `find_`, `read_` or `search_`, and no other tool does. The
   assistant's permission list, the prompts that name tools and the web app's refresh rule
@@ -1937,6 +1937,12 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   what was left out and the call that returns it: Claude Code saves a longer result to a file,
   which the assistant has no tool to read.
 - **Every destructive call is `delete`**, one kind of target per call.
+- **Labels** are created and edited by `save_labels` (`mcp/tool_save_labels.go`) and deleted by
+  `delete` with kind `label`, at the global, namespace, project and repository scopes. An entry
+  names its scope with at most one of `namespace`, `project` or `repository` (none is global)
+  and the label by name or ID; `mcp/labels.go` resolves both, matching only the labels the
+  scope owns, since a scope's list also holds the labels it inherits. The API decides who may
+  (`LabelService.check`); the tools only say who may when it answers 403.
 - **`write_env_file`** (kind `local`, `agent` set only) rewrites the session's `.env` block, and
   the server also writes it before serving when `WEAVER_ENV_FILE` is set (see "Agent environment
   variables" under Loom agent sessions).

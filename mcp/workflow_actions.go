@@ -65,6 +65,7 @@ type TransitionAction struct {
 	ID                  string   `json:"id"`
 	TransitionID        string   `json:"transition_id"`
 	ActionType          string   `json:"action_type"`
+	Agent               *string  `json:"agent"`
 	Prompt              *string  `json:"prompt"`
 	ContextFields       []string `json:"context_fields"`
 	SessionPolicy       string   `json:"session_policy"`
@@ -81,6 +82,15 @@ type TransitionActionTypeRule struct {
 	SessionPolicies []string `json:"session_policies"`
 	PromptRequired  bool     `json:"prompt_required"`
 	SkillRequired   bool     `json:"skill_required"`
+	AgentRequired   bool     `json:"agent_required"`
+}
+
+// TransitionActionAgent is an agent a move may run: one whose unattended rule
+// is not off.
+type TransitionActionAgent struct {
+	Key            string `json:"key"`
+	Name           string `json:"name"`
+	UnattendedRule string `json:"unattended_rule"`
 }
 
 // TransitionActionOptions is the rule set that validates a transition action.
@@ -89,6 +99,7 @@ type TransitionActionOptions struct {
 	ContextFields   []string                   `json:"context_fields"`
 	Placeholders    []string                   `json:"placeholders"`
 	PromptMaxLength int                        `json:"prompt_max_length"`
+	Agents          []TransitionActionAgent    `json:"agents"`
 }
 
 func transitionActionsPath(workflowID, transitionID string) string {
@@ -221,7 +232,7 @@ func (c *Client) ReorderTransitionActions(workflowID, transitionID string, actio
 // "prompt": "" or "context_fields": [] clears the field.
 func actionBody(args map[string]any) (map[string]any, error) {
 	body := map[string]any{}
-	for _, key := range []string{"action_type", "session_policy", "prompt", "skill_name"} {
+	for _, key := range []string{"action_type", "session_policy", "agent", "prompt", "skill_name"} {
 		v, ok := args[key]
 		if !ok {
 			continue
@@ -280,7 +291,14 @@ func formatTransitionAction(sb *strings.Builder, a TransitionAction) {
 		state = "disabled"
 	}
 	session := "session policy " + a.SessionPolicy
-	if a.SkillName != nil && *a.SkillName != "" {
+	hasSkill := a.SkillName != nil && *a.SkillName != ""
+	switch {
+	case a.Agent != nil && *a.Agent != "":
+		session = "agent " + *a.Agent
+		if hasSkill {
+			session += ", skill /" + *a.SkillName
+		}
+	case hasSkill:
 		session = "skill /" + *a.SkillName
 	}
 	home := ""
@@ -327,7 +345,17 @@ func formatActionRules(sb *strings.Builder, o *TransitionActionOptions) {
 		if r.SkillRequired {
 			suffix += " (skill required)"
 		}
+		if r.AgentRequired {
+			suffix += " (agent required)"
+		}
 		fmt.Fprintf(sb, "- %s: %s%s\n", r.Type, strings.Join(r.SessionPolicies, ", "), suffix)
+	}
+	if len(o.Agents) > 0 {
+		agents := make([]string, len(o.Agents))
+		for i, ag := range o.Agents {
+			agents[i] = fmt.Sprintf("%s (%s, %s)", ag.Key, ag.Name, ag.UnattendedRule)
+		}
+		fmt.Fprintf(sb, "\nAgents a move may run: %s\n", strings.Join(agents, ", "))
 	}
 	fmt.Fprintf(sb, "\nContext fields: %s\n", strings.Join(o.ContextFields, ", "))
 	fmt.Fprintf(sb, "Placeholders: %s\n", strings.Join(o.Placeholders, ", "))

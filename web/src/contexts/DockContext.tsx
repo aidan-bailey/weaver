@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
-import { closeAssistantConversation, openItemConversation } from '@/api/assistant'
+import { closeAssistantConversation, listAssistantTabs, openItemConversation } from '@/api/assistant'
 import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
 import { useAuth } from '@/contexts/AuthContext'
 import { useLoomSettings, useMyAgentSessions } from '@/hooks/useAgentSession'
@@ -156,6 +156,9 @@ export function DockProvider({ children }: { children: ReactNode }) {
   // Mirrors for callbacks and effects keyed on less than they read.
   const tabsRef = useRef(tabs)
   tabsRef.current = tabs
+  // Whether the chat list has answered (with a list or an error) yet; a lookup before that waits for it.
+  const tabsAnsweredRef = useRef(false)
+  tabsAnsweredRef.current = tabsQuery.data !== undefined || tabsQuery.isError
   const generalIdRef = useRef(generalId)
   generalIdRef.current = generalId
   const agentsRef = useRef(agents)
@@ -229,6 +232,26 @@ export function DockProvider({ children }: { children: ReactNode }) {
    */
   const lookUp = useCallback(
     async (requested: AssistantItemRef) => {
+      // A visit made before the chat list answered (a page load or reload) can't tell which chats are
+      // open, so it waits for the list and shows the chat the dock would show, the remembered agent's
+      // else the most recently active, instead of asking for the Assistant's. A list that fails falls
+      // through to the lookup. A list already answered leaves the lookup as it is: a click on a tab
+      // asks for that agent's chat.
+      if (!tabsAnsweredRef.current) {
+        try {
+          const listed = await qc.ensureQueryData({ queryKey: ASSISTANT_TABS_KEY, queryFn: listAssistantTabs })
+          const want = stateRef.current.want
+          if (!want || itemKey(want) !== itemKey(requested)) return
+          const shownId = chatToShow(requested, listed, chosenChats().get(itemKey(requested)))
+          const tab = shownId ? listed.find((t) => t.id === shownId) : undefined
+          if (tab) {
+            commit(onLookup(stateRef.current, requested, tab))
+            return
+          }
+        } catch {
+          // No list: ask the server for the item's chat, as without one.
+        }
+      }
       let found: AssistantTab | null
       try {
         found = await openItemConversation(requested)
@@ -242,7 +265,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
       commit(onLookup(stateRef.current, requested, found))
       void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
     },
-    [commit, qc, seedTab],
+    [commit, qc, seedTab, chosenChats],
   )
 
   // The route's item shows in the dock, open or closed: an open chat at once, otherwise (on an item

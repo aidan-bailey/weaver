@@ -304,10 +304,7 @@ test.describe('AI assistant: the dock with two agents', () => {
     }
   });
 
-  // Fixme (found in ADEVT-916 Task 8): the choice survives a reload in sessionStorage (`weaver.dock.chosenChats`
-  // holds it), but the item page's first lookup runs before the chat list loads, so `chatIdFor` finds no chats
-  // and the dock asks the server for the Assistant's chat. Turn it on once the dock honours the choice then.
-  test.fixme('the item keeps the chat last chosen on it across a reload', async ({ page, request }) => {
+  test('the item keeps the chat last chosen on it across a reload', async ({ page, request }) => {
     test.setTimeout(120_000);
     await freshChat(request);
     const a = await itemIn(request, 'Keeps its chat');
@@ -328,6 +325,44 @@ test.describe('AI assistant: the dock with two agents', () => {
       await expect(panel).toBeVisible({ timeout: 15000 });
       await expect(tabs.reader).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
       await expect(tabs.assistant).toHaveAttribute('aria-pressed', 'false');
+    } finally {
+      await api.deleteAssistantAgent(request, getAdminToken(), key);
+    }
+  });
+
+  test("a reload of an item whose only open chat is the Reader's shows it, and leaves the Assistant's closed", async ({ page, request }) => {
+    test.setTimeout(120_000);
+    await freshChat(request);
+    const a = await itemIn(request, 'Only the Reader');
+    const key = readerKey();
+    await makeReader(request, key);
+    try {
+      await page.goto(a.url);
+      const panel = await openPanel(page);
+      const tabs = tabsOf(panel);
+      await say(panel, 'about a');
+      await startReader(page, panel);
+      await say(panel, 'read it');
+      await tabs.assistant.click();
+      await expect(tabs.assistant).toHaveAttribute('aria-pressed', 'true');
+      await expect(panel.getByTestId('assistant-user-message')).toHaveText(['about a']);
+      await panel.getByRole('button', { name: 'Close the Assistant chat', exact: true }).click();
+      await expect(tabs.reader).toHaveAttribute('aria-pressed', 'true');
+
+      await expect.poll(() => api.getPreference(request, specAdmin().token, 'dock_open'), { timeout: 10000 }).toBe(true);
+      await page.reload();
+      await expect(panel).toBeVisible({ timeout: 15000 });
+      await expect(tabs.reader).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
+      await expect(tabs.assistant).toHaveAttribute('aria-pressed', 'false');
+      await expect(panel.getByTestId('assistant-user-message')).toHaveText(['read it']);
+
+      // The reload did not reopen the Assistant's chat behind the Reader's.
+      const res = await request.get(`${BASE_URL}/api/v1/assistant/conversations`, { headers: { Authorization: `Bearer ${specAdmin().token}` } });
+      expect(res.ok(), await res.text()).toBe(true);
+      const onItem = ((await res.json()).data as { kind: string; item?: { display_id: string }; agent: { key: string } }[]).filter(
+        (t) => t.kind === 'item' && t.item?.display_id === a.displayId,
+      );
+      expect(onItem.map((t) => t.agent.key)).toEqual([key]);
     } finally {
       await api.deleteAssistantAgent(request, getAdminToken(), key);
     }

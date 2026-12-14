@@ -40,12 +40,21 @@ export function DockTabs({ model, badge, onChooseChat, onChooseLoom, onCloseChat
   const plusRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const selectedRef = useRef<HTMLDivElement>(null)
+  const focusAfterPick = useRef(false)
   const selectedKey = model.chats.find((c) => c.selected)?.agent.key ?? null
   const menuShown = menuOpen && model.plus.length > 0
 
   // A selection made elsewhere (the list, a send) may sit off the visible part of the row.
   useEffect(() => {
     selectedRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [selectedKey])
+
+  // A pick with the keyboard leaves focus on the chat it chose, once its tab is the selected one (`+`
+  // may be gone by then, so focus can't wait on it). The row's tab lives in the selected tab's div.
+  useEffect(() => {
+    if (!focusAfterPick.current || selectedKey === null) return
+    focusAfterPick.current = false
+    selectedRef.current?.querySelector('button')?.focus()
   }, [selectedKey])
 
   const menuItems = (): HTMLElement[] => Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])
@@ -92,7 +101,8 @@ export function DockTabs({ model, badge, onChooseChat, onChooseLoom, onCloseChat
   }
 
   const pickAgent = (key: string) => {
-    closeMenu(true)
+    closeMenu(false)
+    focusAfterPick.current = true
     onChooseChat(key)
   }
 

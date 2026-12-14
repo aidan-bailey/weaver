@@ -77,6 +77,7 @@ func Auth(authenticator Authenticator) func(http.Handler) http.Handler {
 				}
 			}
 
+			noteAuth(r.Context(), authInfo)
 			ctx := model.ContextWithAuthInfo(r.Context(), authInfo)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

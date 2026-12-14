@@ -1,6 +1,6 @@
 import { NavLink, Outlet } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Settings, Users, Route as RouteIcon, Plug, Lock, ToggleRight, Key, FolderGit2, Sparkles } from 'lucide-react'
+import { Settings, Users, Route as RouteIcon, Plug, Lock, ToggleRight, Key, FolderGit2, Sparkles, ScrollText } from 'lucide-react'
 import { useSidebar } from '@/contexts/SidebarContext'
 import { useLayout } from '@/contexts/LayoutContext'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
@@ -22,6 +22,7 @@ export function SystemSettingsPage() {
     { to: 'api-keys', label: t('admin.sidebar.apiKeys'), icon: Key },
     { to: 'features', label: t('admin.sidebar.features'), icon: ToggleRight },
     { to: 'assistant-skills', label: t('admin.sidebar.assistantSkills'), icon: Sparkles },
+    { to: 'logs', label: t('admin.sidebar.logs'), icon: ScrollText },
   ]
 
   return (

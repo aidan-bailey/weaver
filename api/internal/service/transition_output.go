@@ -83,7 +83,8 @@ type TransitionOutputDeps struct {
 	Users          AgentUsers
 	Members        AgentProjectMembers
 	AgentUserEmail string
-	Timeout        time.Duration // 0 means defaultTransitionOutputTimeout
+	Log            ActivityRecorder // optional: gets one server log entry per comment posted or given up
+	Timeout        time.Duration    // 0 means defaultTransitionOutputTimeout
 	Now            func() time.Time
 }
 
@@ -257,7 +258,7 @@ func (s *TransitionOutputService) deliver(ctx context.Context, run *model.Transi
 	}
 	if run.CommentBody == nil {
 		logger.Warn().Msg("transition outputs: an undelivered run has no comment body")
-		s.giveUp(ctx, run, "comment body missing")
+		s.giveUp(ctx, run, "comment body missing", "comment_body_missing")
 		return
 	}
 
@@ -273,7 +274,7 @@ func (s *TransitionOutputService) deliver(ctx context.Context, run *model.Transi
 
 	item, err := s.d.Items.GetByID(ctx, run.WorkItemID)
 	if errors.Is(err, model.ErrNotFound) {
-		s.giveUp(ctx, run, "work item gone")
+		s.giveUp(ctx, run, "work item gone", "work_item_gone")
 		return
 	}
 	if err != nil {
@@ -284,7 +285,7 @@ func (s *TransitionOutputService) deliver(ctx context.Context, run *model.Transi
 	if errors.Is(err, model.ErrNotFound) {
 		// ProjectService.Delete soft-deletes only the project row, so the item
 		// is still found while the project is not.
-		s.giveUp(ctx, run, "project gone")
+		s.giveUp(ctx, run, "project gone", "project_gone")
 		return
 	}
 	if err != nil {
@@ -294,7 +295,7 @@ func (s *TransitionOutputService) deliver(ctx context.Context, run *model.Transi
 	bot, err := resolveAgentUser(ctx, s.d.Users, s.d.Members, s.d.AgentUserEmail, project.ID)
 	if err != nil {
 		if key, _ := model.ErrorKey(err); key == "agent_user_missing" || key == "agent_user_not_member" {
-			s.giveUp(ctx, run, err.Error())
+			s.giveUp(ctx, run, err.Error(), key)
 			return
 		}
 		logger.Warn().Err(err).Msg("transition outputs: resolving the agent user")
@@ -319,7 +320,8 @@ func (s *TransitionOutputService) deliver(ctx context.Context, run *model.Transi
 		return
 	}
 	if errors.Is(err, model.ErrNotFound) || errors.Is(err, model.ErrForbidden) {
-		s.giveUp(ctx, run, err.Error())
+		key, _ := model.ErrorKey(err) // "" for an error with no key: its text stays out of the log
+		s.giveUp(ctx, run, err.Error(), key)
 		return
 	}
 	if err != nil {
@@ -327,6 +329,10 @@ func (s *TransitionOutputService) deliver(ctx context.Context, run *model.Transi
 		logger.Warn().Err(err).Msg("transition outputs: posting the comment")
 		return
 	}
+	e := actionEntry("transition_output.posted", model.ServerLogTriggerSchedule)
+	e.WorkItemID, e.SessionID = uuidRef(run.WorkItemID), uuidRef(run.LoomSessionRowID)
+	e.Metadata = map[string]any{"run_id": run.ID.String()}
+	recordActivity(ctx, s.d.Log, e)
 	s.markDelivered(ctx, run)
 }
 
@@ -336,11 +342,18 @@ func (s *TransitionOutputService) markDelivered(ctx context.Context, run *model.
 	}
 }
 
-func (s *TransitionOutputService) giveUp(ctx context.Context, run *model.TransitionActionRun, reason string) {
+// giveUp stores reason, which may carry an error's text, as why the run's
+// comment cannot be delivered. key is a name from a fixed set (or empty) for
+// the server log, which never gets the reason.
+func (s *TransitionOutputService) giveUp(ctx context.Context, run *model.TransitionActionRun, reason, key string) {
 	if err := s.d.Runs.ClearUndeliverable(ctx, run.ID, reason, s.d.Now().UTC()); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("run", run.ID.String()).Msg("transition outputs: giving up on a comment")
 		return
 	}
+	e := actionEntry("transition_output.failed", model.ServerLogTriggerSchedule)
+	e.WorkItemID, e.SessionID = uuidRef(run.WorkItemID), uuidRef(run.LoomSessionRowID)
+	e.Outcome, e.ErrorKey = model.ServerLogOutcomeError, key
+	recordActivity(ctx, s.d.Log, e)
 	log.Ctx(ctx).Warn().Str("run", run.ID.String()).Str("reason", reason).Msg("transition outputs: the comment cannot be delivered")
 }
 

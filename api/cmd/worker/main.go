@@ -23,6 +23,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/modelprovider"
 	"github.com/aidan-bailey/weaver/internal/repository"
+	"github.com/aidan-bailey/weaver/internal/serverlog"
 	"github.com/aidan-bailey/weaver/internal/service"
 	"github.com/aidan-bailey/weaver/internal/storage"
 	"github.com/aidan-bailey/weaver/internal/vcs"
@@ -130,6 +131,46 @@ func main() {
 	defer nc.Close()
 	log.Info().Str("url", cfg.NatsURL).Msg("connected to NATS")
 
+	// The activity log. The worker publishes its entries to the log stream like
+	// the API server does, and also runs the consumer that writes the stream to
+	// Postgres. The pipeline stops only through Shutdown, so Run gets baseCtx,
+	// which a signal does not cancel.
+	js, err := nc.JetStream(nats.PublishAsyncTimeout(10 * time.Second))
+	if err != nil {
+		log.Fatal().Err(err).Msg("failed to open JetStream")
+	}
+	serverLogCfg := config.LoadServerLog(os.Getenv)
+	serverLogRepo := repository.NewServerLogRepository(db)
+	serverLogResolver := serverlog.NewResolver(repository.NewServerLogLookupRepository(db), time.Now, log.Logger)
+	logLimits := serverlog.StreamLimits{MaxBytes: serverLogCfg.QueueMaxBytes(), MaxAge: 24 * time.Hour}
+
+	// The worker has no /metrics: drops are logged and reported as an entry.
+	// The reporter records through activityLog, assigned just below and before
+	// anything runs.
+	var activityLog *serverlog.Pipeline
+	drops := serverlog.NewDropReporter(func(ctx context.Context, e model.ServerLogEntry) {
+		activityLog.Record(ctx, e)
+	}, log.Logger)
+	activityLog = serverlog.NewPipeline(serverlog.Options{
+		Source:         model.ServerLogSourceWorker,
+		Sink:           serverlog.NewNATSSink(js, logLimits, log.Logger).WithConnection(nc),
+		SinkDropReason: serverlog.DropPublishFailed,
+		Resolver:       serverLogResolver,
+		OnDrop:         drops.OnDrop,
+		Logger:         log.Logger,
+	})
+	go activityLog.Run(baseCtx)
+	go drops.Run(ctx, time.Minute)
+
+	// The consumer is not a dispatcher task: it needs its own durable
+	// consumer and a lifetime that outlasts the dispatcher's.
+	logConsumer := serverlog.NewConsumer(js, serverLogRepo, logLimits, serverlog.ConsumerOptions{
+		OnDrop: drops.OnDrop,
+		Logger: log.Logger,
+	})
+	consumerCtx, stopConsumer := context.WithCancel(baseCtx)
+	go logConsumer.Run(consumerCtx)
+
 	// Create worker pool
 	pool := workers.NewPool(cfg.WorkerPoolSize)
 
@@ -138,6 +179,7 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("failed to create dispatcher")
 	}
+	dispatcher.SetRecorder(activityLog)
 
 	// Initialize watcher repository
 	watcherRepo := repository.NewWatcherRepository(db)
@@ -299,6 +341,7 @@ func main() {
 
 	// Set up periodic scheduler
 	scheduler := workers.NewScheduler(log.Logger)
+	scheduler.SetRecorder(activityLog)
 
 	statsSummarize := workers.NewStatsSummarizeTask(statsRepo, log.Logger)
 
@@ -407,6 +450,18 @@ func main() {
 		Interval: issueCfg.PollInterval,
 		Fn:       issueTask.Run,
 	})
+	// Trim the server log to its retention (the saved setting, else the
+	// SERVER_LOG_* variables), reading it on every run. It is its own task with
+	// its own budget: a log far over a lowered limit takes several runs to
+	// work off and never holds another task back. The scheduler records each run.
+	logTrimmer := service.NewServerLogTrimmer(serverLogRepo,
+		service.NewServerLogRetentionReader(systemSettingRepo, serverLogCfg.Retention(), log.Logger),
+		time.Now, service.ServerLogTrimBudget)
+	scheduler.Add(workers.PeriodicTask{
+		Name:     "serverlog.retention",
+		Interval: service.ServerLogTrimInterval,
+		Fn:       logTrimmer.Trim,
+	})
 	if now, err := issueSettings.Effective(ctx); err != nil {
 		log.Warn().Err(err).Msg("GitHub issue sync scheduled; could not read whether it is on")
 	} else {
@@ -479,6 +534,7 @@ func main() {
 			Milestones:      milestoneService,
 			WrapUpItems:     workItemRepo,
 			WrapUpProjects:  projectRepo,
+			Log:             activityLog,
 			BaseURL:         cfg.BaseURL,
 		})
 		scheduler.Add(workers.PeriodicTask{
@@ -524,6 +580,7 @@ func main() {
 			Users:          userRepo,
 			Members:        memberRepo,
 			AgentUserEmail: loomCfg.AgentUser,
+			Log:            activityLog,
 			Timeout:        loomCfg.TransitionOutputTimeout,
 		})
 		agentSessions.SetOutputHold(transitionRuns)
@@ -548,6 +605,7 @@ func main() {
 			Users:    userRepo,
 			Recorder: transitionOutputs,
 			Events:   repository.NewWorkItemEventRepository(db),
+			Log:      activityLog,
 		})
 		scheduler.Add(workers.PeriodicTask{
 			Name:     "loom.queued_starts",
@@ -655,6 +713,11 @@ func main() {
 		mirrorTask.Shutdown()
 	}
 	issueTask.Shutdown()
+	// Flush the activity log, then stop the consumer, both before the NATS
+	// connection and the database close. Entries published while shutting
+	// down are consumed at the next start.
+	activityLog.Shutdown(shutdownCtx)
+	stopConsumer()
 
 	log.Info().Msg("worker stopped")
 }

@@ -72,6 +72,22 @@ func TestHTTPRequestDuration_Registered(t *testing.T) {
 	}
 }
 
+func TestServerLogDroppedTotal_Registered(t *testing.T) {
+	ServerLogDroppedTotal.WithLabelValues("buffer_full").Inc()
+
+	families, err := Registry.Gather()
+	if err != nil {
+		t.Fatalf("failed to gather metrics: %v", err)
+	}
+
+	for _, mf := range families {
+		if mf.GetName() == "weaver_server_log_dropped_total" {
+			return
+		}
+	}
+	t.Fatal("expected weaver_server_log_dropped_total metric")
+}
+
 func TestRegisterCollector_PanicsOnDuplicate(t *testing.T) {
 	defer func() {
 		if r := recover(); r == nil {

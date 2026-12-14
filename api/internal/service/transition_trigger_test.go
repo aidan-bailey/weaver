@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -979,5 +980,134 @@ func TestTransitionTrigger_QueuedRunRecordsWaitingFor(t *testing.T) {
 	evs := tt.itemEvents()
 	if len(evs) != 1 || evs[0].Metadata["outcome"] != DispatchQueued || evs[0].Metadata["waiting_for"] != "ready" {
 		t.Fatalf("events = %+v", evs)
+	}
+}
+
+// --- server log entries ---
+
+type triggerCtxKey struct{}
+
+func TestTransitionTrigger_RecordsEachActionOutcome(t *testing.T) {
+	tt := newTriggerTest()
+	act := &fakeActivity{}
+	tt.rebuild(func(d *TransitionTriggerDeps) { d.Log = act })
+	start := trigAction(model.TransitionActionStartSession, model.SessionPolicyNew)
+	prompt := trigPrompt(model.SessionPolicyReuse)
+	tt.setActions(start, prompt)
+	rowID := uuid.New()
+	tt.sessions.fn = func(_ context.Context, a model.TransitionAction, _ string) (*SessionDispatch, error) {
+		if a.ID == prompt.ID {
+			return nil, errTransitionNoSession()
+		}
+		return &SessionDispatch{RowID: rowID, Outcome: DispatchStarted}, nil
+	}
+	wantReason(t, tt.run(context.Background()), "transition_action_no_session")
+
+	if n := len(act.all()); n != 2 {
+		t.Fatalf("entries = %d, want 2: %+v", n, act.all())
+	}
+	ok := act.only(t, "transition.start_session")
+	if ok.Kind != model.ServerLogKindAction || ok.Trigger != model.ServerLogTriggerTransition ||
+		ok.Outcome != model.ServerLogOutcomeOK || ok.ErrorKey != "" {
+		t.Fatalf("start_session = %+v", ok)
+	}
+	if ok.SessionID == nil || *ok.SessionID != rowID {
+		t.Fatalf("start_session SessionID = %v, want %v", ok.SessionID, rowID)
+	}
+	if ok.Metadata["outcome"] != DispatchStarted || ok.Metadata["from"] != "open" || ok.Metadata["to"] != "in_progress" ||
+		ok.Metadata["action_number"] != 1 {
+		t.Fatalf("start_session metadata = %+v", ok.Metadata)
+	}
+	bad := act.only(t, "transition.prompt_session")
+	if bad.Outcome != model.ServerLogOutcomeError || bad.ErrorKey != "transition_action_no_session" || bad.Trigger != model.ServerLogTriggerTransition ||
+		bad.Metadata["action_number"] != 2 {
+		t.Fatalf("prompt_session = %+v", bad)
+	}
+	for _, e := range []model.ServerLogEntry{ok, bad} {
+		if e.WorkItemID == nil || *e.WorkItemID != tt.move.Item.ID {
+			t.Fatalf("%s WorkItemID = %v, want the item", e.Name, e.WorkItemID)
+		}
+		if e.ActorType != model.ServerLogActorUser || e.UserID == nil || *e.UserID != tt.userID || e.UserEmail != "mover@test" {
+			t.Fatalf("%s actor = %+v", e.Name, e)
+		}
+		if e.NamespaceID != nil || e.NamespaceSlug != "" {
+			t.Fatalf("%s set a namespace: the resolver derives it", e.Name)
+		}
+	}
+}
+
+func TestTransitionTrigger_RecordsEvenWhenEventWriteFails(t *testing.T) {
+	tt := newTriggerTest()
+	act := &fakeActivity{}
+	events := &failingTriggerEvents{}
+	tt.rebuild(func(d *TransitionTriggerDeps) { d.Log, d.Events = act, events })
+	tt.setActions(trigPrompt(model.SessionPolicyReuse))
+	tt.run(context.Background())
+	if events.calls != 1 {
+		t.Fatalf("Events.Create calls = %d, want 1", events.calls)
+	}
+	if e := act.only(t, "transition.prompt_session"); e.Outcome != model.ServerLogOutcomeOK {
+		t.Fatalf("entry = %+v", e)
+	}
+}
+
+func TestTransitionTrigger_SkillActionRecordsRunID(t *testing.T) {
+	tt := newTriggerTest()
+	act := &fakeActivity{}
+	tt.rebuild(func(d *TransitionTriggerDeps) { d.Log = act })
+	runID := uuid.New()
+	tt.svc.SetAssistantRuns(&fakeTriggerRuns{outcome: model.AssistantRunOutcomeQueued, runID: runID})
+	tt.setActions(trigSkill("secret prompt text"))
+	if ws := tt.run(context.Background()); len(ws) != 0 {
+		t.Fatalf("warnings = %+v", ws)
+	}
+	e := act.only(t, "transition.run_assistant_skill")
+	if e.Metadata["run_id"] != runID.String() || e.Metadata["outcome"] != model.AssistantRunOutcomeQueued || e.Outcome != model.ServerLogOutcomeOK {
+		t.Fatalf("entry = %+v", e)
+	}
+	for k, v := range e.Metadata {
+		if s, ok := v.(string); ok && strings.Contains(s, "secret prompt") {
+			t.Fatalf("metadata %q carries prompt text", k)
+		}
+	}
+}
+
+func TestTransitionTrigger_EntryCarriesRequestContext(t *testing.T) {
+	tt := newTriggerTest()
+	act := &fakeActivity{}
+	tt.rebuild(func(d *TransitionTriggerDeps) { d.Log = act })
+	tt.setActions(trigPrompt(model.SessionPolicyReuse))
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), triggerCtxKey{}, "req-1"))
+	defer cancel()
+	tt.run(ctx)
+	if len(act.all()) != 1 {
+		t.Fatalf("entries = %+v", act.all())
+	}
+	if got := act.ctxOf(0).Value(triggerCtxKey{}); got != "req-1" {
+		t.Fatalf("ctx value = %v, want req-1", got)
+	}
+}
+
+func TestTransitionTrigger_LoomRejectionTextNeverReachesTheLog(t *testing.T) {
+	tt := newTriggerTest()
+	act := &fakeActivity{}
+	tt.rebuild(func(d *TransitionTriggerDeps) { d.Log = act })
+	tt.setActions(trigAction(model.TransitionActionStartSession, model.SessionPolicyNew))
+	tt.sessions.fn = func(context.Context, model.TransitionAction, string) (*SessionDispatch, error) {
+		return nil, errLoomRejected(400, "SECRET loom text")
+	}
+	wantReason(t, tt.run(context.Background()), "loom_rejected")
+
+	e := act.only(t, "transition.start_session")
+	if e.ErrorKey != "loom_rejected" || e.Outcome != model.ServerLogOutcomeError {
+		t.Fatalf("entry = %+v", e)
+	}
+	assertEntryHasNoText(t, e, "SECRET loom text")
+	evs := tt.itemEvents()
+	if len(evs) != 1 {
+		t.Fatalf("events = %+v", evs)
+	}
+	if params, _ := evs[0].Metadata["reason_params"].(map[string]string); params["message"] != "SECRET loom text" {
+		t.Fatalf("the item event lost its params: %+v", evs[0].Metadata)
 	}
 }

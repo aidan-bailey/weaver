@@ -1,0 +1,135 @@
+import { randomUUID } from 'crypto';
+import type { Page } from '@playwright/test';
+import { test as base, expect, getAdminToken } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+
+// The log's retention is instance-wide, so this spec lives under admin/ and runs as the setup admin.
+const test = base.extend({
+  storageState: async ({}, use) => {
+    const state = {
+      cookies: [],
+      origins: [{ origin: BASE_URL, localStorage: [{ name: 'weaver_token', value: getAdminToken() }] }],
+    };
+    await use(state as any);
+  },
+});
+
+test.describe.configure({ mode: 'serial' });
+
+// Entries reach Postgres through NATS and the worker, so each test waits for what it needs through the API first.
+const ENTRY_WAIT = { timeout: 15000 };
+
+test.describe('Server log (System Settings → Logs)', () => {
+  // Back to the defaults (30 days, 1024 MB), even after a failure.
+  test.afterEach(async ({ request }) => {
+    await api.deleteServerLogRetention(request, getAdminToken());
+  });
+
+  const retention = (page: Page) => page.getByRole('region', { name: 'Retention', exact: true });
+
+  test('lists, filters and shows detail', async ({ page, request }) => {
+    test.setTimeout(60000);
+    const token = getAdminToken();
+    // A request that 404s is still logged, and its path holds a marker no other entry has.
+    const marker = randomUUID();
+    const res = await request.get(`${BASE_URL}/api/v1/default/projects/NOPE-${marker}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(res.status()).toBe(404);
+    await expect
+      .poll(async () => (await api.listServerLogs(request, token, { q: marker })).data.length, ENTRY_WAIT)
+      .toBe(1);
+    const entry = (await api.listServerLogs(request, token, { q: marker })).data[0];
+    expect(entry.request_id).toBeTruthy();
+
+    await page.goto(`/admin/logs?q=${marker}`);
+    // The table's own page traffic never matches the marker, so the one row is the request above.
+    const rows = page.getByRole('row').filter({ hasText: 'GET' });
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText('404');
+
+    await rows.first().click();
+    const panel = page.getByRole('complementary', { name: 'Log entry', exact: true });
+    await expect(panel).toContainText(`/api/v1/default/projects/NOPE-${marker}`);
+    await expect(panel).toContainText(entry.request_id);
+
+    await panel.getByRole('button', { name: entry.request_id, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`[?&]request=${entry.request_id}`));
+  });
+
+  test('filters live in the URL', async ({ page }) => {
+    await page.goto('/admin/logs');
+    const outcome = page.getByRole('combobox', { name: 'Outcome', exact: true });
+    await expect(outcome).toHaveValue('');
+    await outcome.selectOption({ label: 'Error' });
+    await expect(page).toHaveURL(/[?&]outcome=error/);
+
+    await page.reload();
+    await expect(page.getByRole('combobox', { name: 'Outcome', exact: true })).toHaveValue('error');
+    await expect(page).toHaveURL(/[?&]outcome=error/);
+  });
+
+  test('does not record its own reads', async ({ page, request }) => {
+    test.setTimeout(60000);
+    const token = getAdminToken();
+    const since = new Date().toISOString();
+    await page.goto('/admin/logs');
+    await expect(page.getByRole('heading', { name: 'Server log', exact: true })).toBeVisible();
+
+    // The retention card's read is recorded: once it is listed, the page's own traffic has reached the log,
+    // so an absent `/api/v1/admin/logs` entry is not just an entry still on its way.
+    await expect
+      .poll(async () => (await api.listServerLogs(request, token, { q: 'server_log_retention', from: since })).data.length, ENTRY_WAIT)
+      .toBeGreaterThan(0);
+
+    const own = (await api.listServerLogs(request, token, { q: 'admin/logs' })).data;
+    expect(own.filter((e) => String(e.name).startsWith('/api/v1/admin/logs'))).toEqual([]);
+  });
+
+  test('retention saves and resets', async ({ page, request }) => {
+    const token = getAdminToken();
+    // Start from saved values, so Reset visibly changes them.
+    await api.setServerLogRetention(request, token, { max_age_days: 90, max_size_mb: 2048 });
+
+    await page.goto('/admin/logs');
+    const card = retention(page);
+    const days = card.getByLabel('Keep entries for (days)', { exact: true });
+    const save = card.getByRole('button', { name: 'Save', exact: true });
+    await expect(days).toHaveValue('90');
+    await expect(card.getByLabel('Keep at most (MB)', { exact: true })).toHaveValue('2048');
+
+    await days.fill('7');
+    await save.click();
+    await expect(card.getByText('Saved', { exact: true })).toBeVisible();
+    expect(await api.getServerLogRetention(request, token)).toEqual({ max_age_days: 7, max_size_mb: 2048 });
+
+    await days.fill('0');
+    await expect(card.getByText('Enter a whole number of days from 1 to 3650.', { exact: true })).toBeVisible();
+    await expect(save).toBeDisabled();
+
+    await card.getByRole('button', { name: 'Reset to defaults', exact: true }).click();
+    await expect(days).toHaveValue('30');
+    await expect(card.getByLabel('Keep at most (MB)', { exact: true })).toHaveValue('1024');
+    await expect(card.getByText('Enter a whole number of days from 1 to 3650.', { exact: true })).toHaveCount(0);
+    expect(await api.getServerLogRetention(request, token)).toEqual({ max_age_days: 30, max_size_mb: 1024 });
+  });
+
+  test('a non-admin cannot open it', async ({ browser, request, testUser }) => {
+    const context = await browser.newContext({
+      storageState: { cookies: [], origins: [{ origin: BASE_URL, localStorage: [{ name: 'weaver_token', value: testUser.token }] }] },
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto('/admin/logs');
+      await expect(page).toHaveURL(/\/projects/);
+      await expect(page).not.toHaveURL(/\/admin\/logs/);
+      await expect(page.getByRole('heading', { name: 'Server log', exact: true })).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+    const res = await request.get(`${BASE_URL}/api/v1/admin/logs`, { headers: { Authorization: `Bearer ${testUser.token}` } });
+    expect(res.status()).toBe(403);
+  });
+});

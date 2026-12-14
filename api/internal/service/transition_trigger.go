@@ -96,8 +96,9 @@ type TransitionTriggerDeps struct {
 	Recorder       TriggerRecorder
 	Events         TriggerEvents
 	Statuses       TriggerStatuses
-	AgentUserEmail string        // LOOM_AGENT_USER; "" when loom is off
-	ActionTimeout  time.Duration // 0 means defaultTransitionActionTimeout
+	Log            ActivityRecorder // optional: gets one server log entry per action outcome
+	AgentUserEmail string           // LOOM_AGENT_USER; "" when loom is off
+	ActionTimeout  time.Duration    // 0 means defaultTransitionActionTimeout
 	Now            func() time.Time
 }
 
@@ -110,6 +111,7 @@ type TransitionTriggerService struct {
 	recorder       TriggerRecorder
 	events         TriggerEvents
 	statuses       TriggerStatuses
+	log            ActivityRecorder
 	runs           TriggerAssistantRuns // nil until SetAssistantRuns
 	agentUserEmail string
 	timeout        time.Duration
@@ -134,6 +136,7 @@ func NewTransitionTriggerService(d TransitionTriggerDeps) *TransitionTriggerServ
 		recorder:       d.Recorder,
 		events:         d.Events,
 		statuses:       d.Statuses,
+		log:            d.Log,
 		agentUserEmail: d.AgentUserEmail,
 		timeout:        d.ActionTimeout,
 		now:            d.Now,
@@ -385,7 +388,7 @@ func (r *triggerRun) record(eventType string, a model.TransitionAction, number i
 		FromName: r.displayName(r.move.From), ToName: r.displayName(r.move.To),
 		ActionID: &a.ID, ActionType: a.ActionType, ActionNumber: number,
 	}
-	createTransitionActionEvent(r.ctx, r.s.events, r.info, eventType, ev, extra)
+	createTransitionActionEvent(r.ctx, r.s.events, r.s.log, r.info, eventType, ev, extra)
 }
 
 // transitionActionEvent is the move and action a transition_action_run or
@@ -398,13 +401,19 @@ type transitionActionEvent struct {
 	ActionID         *uuid.UUID // nil once the action was deleted: the event carries no action_id
 	ActionType       string
 	ActionNumber     int // 1-based place in the move's actions
+	// Trigger is what ran the action, as a model.ServerLogTrigger… value; empty
+	// means model.ServerLogTriggerTransition.
+	Trigger string
 }
 
 // createTransitionActionEvent writes an internal item event of eventType with
-// info as actor, carrying ev's metadata and then extra's. A failure is logged:
-// whatever the event reports stands without it.
-func createTransitionActionEvent(ctx context.Context, events TriggerEvents, info *model.AuthInfo,
+// info as actor, carrying ev's metadata and then extra's, and records the
+// action's outcome in the server log through rec (which may be nil), whether or
+// not the write succeeds. A write failure is logged: whatever the event reports
+// stands without it.
+func createTransitionActionEvent(ctx context.Context, events TriggerEvents, rec ActivityRecorder, info *model.AuthInfo,
 	eventType string, ev transitionActionEvent, extra map[string]interface{}) {
+	recordActivity(ctx, rec, transitionActionEntry(info, eventType, ev, extra))
 	actorID, actorType, md := eventActorFromAuthInfo(info)
 	meta := map[string]interface{}{
 		"from":          ev.From,
@@ -435,4 +444,38 @@ func createTransitionActionEvent(ctx context.Context, events TriggerEvents, info
 	if err := events.Create(ctx, event); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("event", eventType).Msg("transition trigger: recording the item event")
 	}
+}
+
+// transitionActionEntry is the server log entry of one transition action
+// outcome, built from what createTransitionActionEvent already holds. It keeps
+// identifiers, names from fixed sets and error keys only: no prompt, no
+// rendered text, no error message and never extra's reason_params, which can
+// hold an error's text (loom's rejection message).
+func transitionActionEntry(info *model.AuthInfo, eventType string, ev transitionActionEvent, extra map[string]interface{}) model.ServerLogEntry {
+	trigger := ev.Trigger
+	if trigger == "" {
+		trigger = model.ServerLogTriggerTransition
+	}
+	itemID := ev.ItemID
+	e := actorFromInfo(actionEntry("transition."+ev.ActionType, trigger), info)
+	e.WorkItemID = &itemID
+	if eventType == transitionActionFailedEvent {
+		e.Outcome = model.ServerLogOutcomeError
+	}
+	md := map[string]any{"from": ev.From, "to": ev.To, "action_number": ev.ActionNumber}
+	for _, k := range []string{"outcome", "run_id", "waiting_for"} {
+		if v, ok := extra[k].(string); ok && v != "" {
+			md[k] = v
+		}
+	}
+	if reason, ok := extra["reason"].(string); ok {
+		e.ErrorKey = reason
+	}
+	if raw, ok := extra["session_id"].(string); ok {
+		if id, err := uuid.Parse(raw); err == nil {
+			e.SessionID = &id
+		}
+	}
+	e.Metadata = md
+	return e
 }

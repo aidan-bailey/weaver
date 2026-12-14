@@ -592,7 +592,7 @@ func (e *ahtEnv) router(info *model.AuthInfo) http.Handler {
 	r := chi.NewRouter()
 	// The production stack wraps the writer; the stream must still flush and
 	// clear its write deadline through it.
-	r.Use(middleware.Logging(zerolog.Nop()), middleware.Metrics)
+	r.Use(middleware.Logging(zerolog.Nop(), nil, nil), middleware.Metrics)
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			if info != nil {

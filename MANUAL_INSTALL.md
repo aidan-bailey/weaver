@@ -185,6 +185,28 @@ first sync is slow; a repository token or a GitHub App (below) lifts that.
 | `ISSUE_SYNC_POLL_INTERVAL` | `1m` | how often the worker looks for due repositories |
 | `ISSUE_SYNC_CONCURRENCY` | `2` | concurrent syncs per worker |
 
+### Server activity log
+
+Weaver stores one entry per API call, transition action, agent session step, assistant run and
+worker task run, and shows them to system administrators under Admin → Logs and to a namespace's
+owners and administrators under Namespace Settings → Logs. It is a diagnostic log, not an audit
+trail: it can lose entries under pressure. An entry never holds a request or response body, a
+header other than `User-Agent`, a query string or a credential.
+With `NATS_URL` set, the API server and the worker publish entries to the NATS stream `WEAVER_LOGS`
+(created on first use) and the worker writes them to Postgres, so the worker must be running for
+the Logs page to fill. Without `NATS_URL` the API server writes entries to Postgres itself and runs
+the trim.
+`SERVER_LOG_MAX_AGE_DAYS` and `SERVER_LOG_MAX_SIZE_MB` are only the defaults: once an administrator
+saves the retention card under Admin → Logs, the saved setting wins, takes effect within five
+minutes and needs no restart; resetting the card returns to these variables. Give the API server
+and the worker the same values, as for the issue sync.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SERVER_LOG_MAX_AGE_DAYS` | `30` | the default for how many days an entry is kept (1 to 3650) |
+| `SERVER_LOG_MAX_SIZE_MB` | `1024` | the default for how large the log may grow before its oldest entries are deleted (16 to 1048576) |
+| `SERVER_LOG_QUEUE_MAX_MB` | `256` | the size cap of the `WEAVER_LOGS` stream, where entries wait for the worker; past it the oldest queued entries are discarded |
+
 ## 6. Web Frontend
 
 The `html/` directory contains the built frontend. Serve it with Nginx (or any static file server) and proxy `/api/` requests to the API.

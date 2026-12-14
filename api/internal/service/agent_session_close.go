@@ -86,6 +86,7 @@ func (s *AgentSessionService) Close(ctx context.Context, info *model.AuthInfo, p
 	row.CloseRequestedAt, row.CloseRequestedBy, row.CloseStep = &at, &by, &step
 	row.CloseError, row.CloseSkipJobs, row.CloseSkipWrapUp = nil, false, false
 	row.ClosePrompt = nil
+	s.record(ctx, actorFromInfo(sessionEntry("session.close_requested", model.ServerLogTriggerRequest, row, nil), info))
 	return &AgentSessionView{Session: row}, nil
 }
 
@@ -486,6 +487,8 @@ func (s *AgentSessionService) setArchived(ctx context.Context, row *model.LoomSe
 	step := model.LoomCloseStepKilling
 	row.ArchiveZipKey, row.ArchiveZipBytes, row.ArchivedAt = key, size, &at
 	row.CloseStep, row.CloseError = &step, nil
+	// Recording the archive moves the close to killing, as moveTo would.
+	s.recordRow(ctx, "session.close."+step, model.ServerLogTriggerSchedule, row, closedBy(row), nil)
 	return true
 }
 
@@ -530,6 +533,7 @@ func (s *AgentSessionService) closeGone(ctx context.Context, row *model.LoomSess
 		step, closeErr = model.LoomCloseStepFailed, &key
 	}
 	row.EndedAt, row.APIKeyID, row.PendingKeyIDs, row.CloseStep, row.CloseError = &at, nil, nil, &step, closeErr
+	s.recordGone(ctx, row, closedBy(row), step)
 	return nil
 }
 
@@ -545,7 +549,18 @@ func (s *AgentSessionService) endClose(ctx context.Context, row *model.LoomSessi
 		return fmt.Errorf("ending closed agent session: %w", err)
 	}
 	row.EndedAt, row.APIKeyID, row.PendingKeyIDs, row.CloseStep, row.CloseError = &at, nil, nil, &step, closeErr
+	s.recordCloseEnd(ctx, row, step, closeErr)
 	return nil
+}
+
+// recordCloseEnd records the last step of a close: session.close.closed, or
+// session.close.failed with the error key stored.
+func (s *AgentSessionService) recordCloseEnd(ctx context.Context, row *model.LoomSession, step string, closeErr *string) {
+	e := sessionEntry("session.close."+step, model.ServerLogTriggerSchedule, row, closedBy(row))
+	if closeErr != nil {
+		e = withErrorKey(e, *closeErr)
+	}
+	s.record(ctx, e)
 }
 
 // --- step bookkeeping ---
@@ -556,7 +571,13 @@ func (s *AgentSessionService) moveTo(ctx context.Context, row *model.LoomSession
 		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Str("close_step", step).Msg("storing the close step")
 		return false
 	}
+	// Storing the step the row is already in only forgets its error (closeWait):
+	// that is no step moved to.
+	moved := row.CloseStep == nil || *row.CloseStep != step
 	row.CloseStep, row.CloseError = &step, nil
+	if moved {
+		s.recordRow(ctx, "session.close."+step, model.ServerLogTriggerSchedule, row, closedBy(row), nil)
+	}
 	return true
 }
 
@@ -571,11 +592,17 @@ func (s *AgentSessionService) closeWait(ctx context.Context, row *model.LoomSess
 
 // closeStay records a transient error and leaves the row in its step.
 func (s *AgentSessionService) closeStay(ctx context.Context, row *model.LoomSession, key string) bool {
+	// A close stuck on one error is retried every run: it is one entry, until
+	// the error changes or a wait clears it.
+	fresh := row.CloseError == nil || *row.CloseError != key
 	if err := s.sessions.SetCloseError(ctx, row.ID, key, s.now().UTC()); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("recording a close error")
 		return false
 	}
 	row.CloseError = &key
+	if fresh {
+		s.record(ctx, withErrorKey(sessionEntry("session.close.stalled", model.ServerLogTriggerSchedule, row, closedBy(row)), key))
+	}
 	return false
 }
 
@@ -588,6 +615,7 @@ func (s *AgentSessionService) closeFail(ctx context.Context, row *model.LoomSess
 	}
 	step := model.LoomCloseStepFailed
 	row.CloseRequestedAt, row.CloseStep, row.CloseError = nil, &step, &key
+	s.recordCloseEnd(ctx, row, step, &key)
 	if s.closeFailures != nil {
 		s.closeFailures.CloseFailed(ctx, row)
 	}

@@ -83,6 +83,7 @@ See [more screenshots](docs/overview.md) for a full walkthrough of features.
 
 - **MCP server** for AI/LLM integration: 25 tools that read and change many things per call
 - **Prometheus metrics** endpoint with resource count gauges
+- **Server activity log**: every API call and every action Weaver takes on its own (agent sessions, transition actions, assistant runs, worker tasks), stored with its caller, namespace and outcome and shown on a Logs page to system admins and, for their own namespace, to namespace owners and admins. Retention by age and size; no bodies, query strings or credentials are stored. Settings: [MANUAL_INSTALL.md § 5](MANUAL_INSTALL.md#server-activity-log)
 - **Loom agent sessions** (optional): start a [loom](https://github.com/aidan-bailey/loom) agent from a work item, then answer its questions and reply in the Agents panel, beside any page
 - **AI assistant** (optional, admins only): a chat panel on the right of every page that reads and changes Weaver through its MCP tools, using Claude Code signed in to your own Claude account; it sees the page you're on and asks before every change. Setup: [MANUAL_INSTALL.md § 10](MANUAL_INSTALL.md#10-ai-assistant-optional)
 - **Code intelligence** (optional): a service that runs Serena language servers over the default branch of the mirrored repositories an admin switches on, so symbol lookups cost memory once per repository. Setup and the trust warning: [MANUAL_INSTALL.md § 12](MANUAL_INSTALL.md#12-code-intelligence-serena-optional)

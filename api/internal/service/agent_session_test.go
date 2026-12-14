@@ -57,6 +57,7 @@ type asFakeSessions struct {
 	addPendingErr                    error        // returned by AddPendingKey when set
 	setUsageErr                      error        // returned by SetUsage when set
 	usageCalls                       int          // SetUsage calls
+	setCloseErrorErr                 error        // returned by SetCloseError when set
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -221,6 +222,9 @@ func (f *asFakeSessions) SetCloseStep(_ context.Context, id uuid.UUID, step stri
 	return nil
 }
 func (f *asFakeSessions) SetCloseError(_ context.Context, id uuid.UUID, key string, _ time.Time) error {
+	if f.setCloseErrorErr != nil {
+		return f.setCloseErrorErr
+	}
 	f.rows[id].CloseError = &key
 	return nil
 }
@@ -2743,6 +2747,403 @@ func TestAgentAccountUsage_LoomErrors(t *testing.T) {
 			_, err := e.svc.AccountUsage(context.Background(), e.user(model.ProjectRoleMember), e.scopeOf(model.ProjectRoleMember))
 			if !errors.Is(err, model.ErrUnavailable) || asKey(err) != tc.key {
 				t.Errorf("err = %v (key %q), want ErrUnavailable keyed %q", err, asKey(err), tc.key)
+			}
+		})
+	}
+}
+
+// --- server log entries ---
+
+// logged rebuilds the env's service with a recorder and returns the recorder.
+func (e *asEnv) logged() *fakeActivity {
+	act := &fakeActivity{}
+	d := e.deps(e.loom)
+	d.Log = act
+	e.svc = NewAgentSessionService(d)
+	return act
+}
+
+// wantSessionEntry fails unless en is an action entry named name with the
+// given trigger, outcome and error key, for the item and (when session is not
+// nil) the session. A capture site never sets the namespace: the resolver does.
+func wantSessionEntry(t *testing.T, en model.ServerLogEntry, name, trigger, outcome, errKey string, item uuid.UUID, session *uuid.UUID) {
+	t.Helper()
+	if en.Kind != model.ServerLogKindAction || en.Name != name || en.Trigger != trigger || en.Outcome != outcome || en.ErrorKey != errKey {
+		t.Fatalf("entry = %+v, want action %s by %s, %s %q", en, name, trigger, outcome, errKey)
+	}
+	if en.WorkItemID == nil || *en.WorkItemID != item {
+		t.Fatalf("%s: WorkItemID = %v, want %v", name, en.WorkItemID, item)
+	}
+	switch {
+	case session == nil && en.SessionID != nil:
+		t.Fatalf("%s: SessionID = %v, want none", name, en.SessionID)
+	case session != nil && (en.SessionID == nil || *en.SessionID != *session):
+		t.Fatalf("%s: SessionID = %v, want %v", name, en.SessionID, *session)
+	}
+	if en.NamespaceID != nil || en.NamespaceSlug != "" {
+		t.Fatalf("%s: a capture site never sets the namespace: %+v", name, en)
+	}
+}
+
+// wantSystemActor fails unless en is by the system with user as its UserID.
+func wantSystemActor(t *testing.T, en model.ServerLogEntry, user *uuid.UUID) {
+	t.Helper()
+	if en.ActorType != model.ServerLogActorSystem {
+		t.Fatalf("%s: ActorType = %q, want system", en.Name, en.ActorType)
+	}
+	if user == nil {
+		if en.UserID != nil {
+			t.Fatalf("%s: UserID = %v, want none", en.Name, en.UserID)
+		}
+		return
+	}
+	if en.UserID == nil || *en.UserID != *user {
+		t.Fatalf("%s: UserID = %v, want %v", en.Name, en.UserID, *user)
+	}
+}
+
+func TestAgentSession_RecordsStart(t *testing.T) {
+	e := newASEnv(t)
+	act := e.logged()
+	info := e.starter(model.ProjectRoleMember)
+	row, err := e.svc.Start(context.Background(), info, "PROJ", 23, StartAgentInput{Instructions: "SECRET instructions"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	en := act.only(t, "session.start")
+	wantSessionEntry(t, en, "session.start", model.ServerLogTriggerRequest, model.ServerLogOutcomeOK, "", e.item.ID, &row.ID)
+	if en.ActorType != model.ServerLogActorUser || en.UserID == nil || *en.UserID != info.UserID {
+		t.Fatalf("actor = %s %v, want the starter %v", en.ActorType, en.UserID, info.UserID)
+	}
+	assertEntryHasNoText(t, en, "SECRET instructions")
+	if n := len(act.all()); n != 1 {
+		t.Fatalf("%d entries, want 1: %+v", n, act.all())
+	}
+}
+
+func TestAgentSession_RecordsFailedStart(t *testing.T) {
+	cases := []struct {
+		name     string
+		setup    func(t *testing.T, e *asEnv, info *model.AuthInfo)
+		loomOff  bool
+		wantKey  string
+		wantItem bool
+	}{
+		{name: "an active session exists", setup: func(t *testing.T, e *asEnv, info *model.AuthInfo) {
+			e.start(t)
+			e.item.AssigneeID = &info.UserID // the earlier start's person is no longer the assignee
+		}, wantKey: "agent_session_active", wantItem: true},
+		{name: "loom rejects the create", setup: func(_ *testing.T, e *asEnv, _ *model.AuthInfo) {
+			e.loom.createErr = &loom.RejectedError{Status: 400, Message: "SECRET loom text"}
+		}, wantKey: "loom_rejected", wantItem: true},
+		{name: "a check refuses it", setup: func(_ *testing.T, e *asEnv, _ *model.AuthInfo) { e.item.AssigneeID = nil }, wantKey: "agent_not_assignee", wantItem: true},
+		{name: "a store error with no key", setup: func(_ *testing.T, e *asEnv, _ *model.AuthInfo) {
+			e.sessions.setKeyErr = errors.New("SECRET store text")
+		},
+			wantKey: "", wantItem: true},
+		{name: "loom is off", loomOff: true, wantKey: "loom_not_configured"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASEnv(t)
+			info := e.starter(model.ProjectRoleMember)
+			if tc.setup != nil {
+				tc.setup(t, e, info)
+			}
+			act := e.logged()
+			if tc.loomOff {
+				d := e.deps(nil)
+				d.Log = act
+				e.svc = NewAgentSessionService(d)
+			}
+			// The setup's own start is not under test: only the last entry is.
+			_, err := e.svc.Start(context.Background(), info, "PROJ", 23, StartAgentInput{})
+			if err == nil {
+				t.Fatal("Start succeeded")
+			}
+			entries := act.named("session.start")
+			if len(entries) != 1 {
+				t.Fatalf("%d session.start entries, want 1: %+v", len(entries), act.all())
+			}
+			en := entries[0]
+			if en.Kind != model.ServerLogKindAction || en.Trigger != model.ServerLogTriggerRequest ||
+				en.Outcome != model.ServerLogOutcomeError || en.ErrorKey != tc.wantKey {
+				t.Fatalf("entry = %+v, want a request error %q", en, tc.wantKey)
+			}
+			if tc.wantItem != (en.WorkItemID != nil && *en.WorkItemID == e.item.ID) {
+				t.Fatalf("WorkItemID = %v, want the item: %v", en.WorkItemID, tc.wantItem)
+			}
+			if en.UserID == nil || *en.UserID != info.UserID {
+				t.Fatalf("UserID = %v, want the starter", en.UserID)
+			}
+			assertEntryHasNoText(t, en, "SECRET loom text")
+			assertEntryHasNoText(t, en, "SECRET store text")
+		})
+	}
+}
+
+// An unrecorded start is exactly as before: no recorder set, nothing breaks.
+func TestAgentSession_NoRecorderRecordsNothing(t *testing.T) {
+	e := newASEnv(t)
+	e.start(t)
+}
+
+func TestAgentSession_StartTrigger(t *testing.T) {
+	queued := uuid.Must(uuid.NewV7())
+	cases := []struct {
+		name  string
+		start func(e *asEnv) error
+		queue bool
+		want  string
+	}{
+		{name: "a person's start", want: model.ServerLogTriggerRequest, start: func(e *asEnv) error {
+			_, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+			return err
+		}},
+		{name: "a transition action with no queue", want: model.ServerLogTriggerTransition, start: func(e *asEnv) error {
+			_, err, _ := e.apply(t, model.TransitionActionStartSession, model.SessionPolicyNew, startPrompt)
+			return err
+		}},
+		// The move pre-allocates a queued start's ID for its own attempt: the
+		// attempt is still the move's, and no queued start row exists yet.
+		{name: "a transition action that may queue its start", queue: true, want: model.ServerLogTriggerTransition, start: func(e *asEnv) error {
+			_, err, _ := e.apply(t, model.TransitionActionStartSession, model.SessionPolicyNew, startPrompt)
+			return err
+		}},
+		{name: "the queued start worker's try", queue: true, want: model.ServerLogTriggerQueuedStart, start: func(e *asEnv) error {
+			_, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{QueuedStartID: &queued})
+			return err
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASEnv(t)
+			act := &fakeActivity{}
+			d := e.deps(e.loom)
+			d.Log = act
+			if !tc.queue {
+				d.QueuedStarts = nil
+			}
+			e.svc = NewAgentSessionService(d)
+			if err := tc.start(e); err != nil {
+				t.Fatal(err)
+			}
+			en := act.only(t, "session.start")
+			if en.Trigger != tc.want || en.Outcome != model.ServerLogOutcomeOK {
+				t.Fatalf("entry = %+v, want trigger %s", en, tc.want)
+			}
+		})
+	}
+}
+
+// A start via ApplyTransitionAction names the transition as its trigger.
+func TestAgentSession_TransitionStartTrigger(t *testing.T) {
+	e := newASEnv(t)
+	act := &fakeActivity{}
+	d := e.deps(e.loom)
+	d.Log, d.QueuedStarts = act, nil
+	e.svc = NewAgentSessionService(d)
+	_, err, mover := e.apply(t, model.TransitionActionStartSession, model.SessionPolicyNew, startPrompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	en := act.only(t, "session.start")
+	wantSessionEntry(t, en, "session.start", model.ServerLogTriggerTransition, model.ServerLogOutcomeOK, "", e.item.ID, en.SessionID)
+	if en.SessionID == nil || en.UserID == nil || *en.UserID != mover.UserID {
+		t.Fatalf("entry = %+v, want the mover and a session", en)
+	}
+	assertEntryHasNoText(t, en, startPrompt)
+}
+
+func TestAgentSession_RecordsSendWithoutItsText(t *testing.T) {
+	e := newASEnv(t)
+	act := e.logged()
+	row := e.start(t)
+	member := e.starter(model.ProjectRoleMember)
+	if err := e.svc.Send(context.Background(), member, "PROJ", 23, json.RawMessage(`{"text":"SECRET prompt"}`)); err != nil {
+		t.Fatal(err)
+	}
+	en := act.only(t, "session.prompt")
+	wantSessionEntry(t, en, "session.prompt", model.ServerLogTriggerRequest, model.ServerLogOutcomeOK, "", e.item.ID, &row.ID)
+	if en.UserID == nil || *en.UserID != member.UserID || en.ActorType != model.ServerLogActorUser {
+		t.Fatalf("actor = %s %v", en.ActorType, en.UserID)
+	}
+	assertEntryHasNoText(t, en, "SECRET prompt")
+
+	e.loom.sendErr = rejected(400)
+	if err := e.svc.Send(context.Background(), member, "PROJ", 23, json.RawMessage(`{"text":"SECRET prompt"}`)); err == nil {
+		t.Fatal("Send succeeded")
+	}
+	got := act.named("session.prompt")
+	if len(got) != 2 {
+		t.Fatalf("%d prompt entries, want 2", len(got))
+	}
+	wantSessionEntry(t, got[1], "session.prompt", model.ServerLogTriggerRequest, model.ServerLogOutcomeError, "loom_rejected", e.item.ID, &row.ID)
+	assertEntryHasNoText(t, got[1], "SECRET prompt")
+}
+
+func TestAgentSession_RecordsAnswerWithItsAskOnly(t *testing.T) {
+	e := newASEnv(t)
+	act := e.logged()
+	row := e.start(t)
+	member := e.starter(model.ProjectRoleMember)
+	if err := e.svc.Answer(context.Background(), member, "PROJ", 23, "ask-7", json.RawMessage(`{"answer":"SECRET answer"}`)); err != nil {
+		t.Fatal(err)
+	}
+	en := act.only(t, "session.answer")
+	wantSessionEntry(t, en, "session.answer", model.ServerLogTriggerRequest, model.ServerLogOutcomeOK, "", e.item.ID, &row.ID)
+	if en.Metadata["ask"] != "ask-7" || len(en.Metadata) != 1 {
+		t.Fatalf("metadata = %+v, want the ask's identifier only", en.Metadata)
+	}
+	assertEntryHasNoText(t, en, "SECRET answer")
+
+	e.loom.answerErr = &loom.RejectedError{Status: 409, Message: "SECRET closed text"}
+	if err := e.svc.Answer(context.Background(), member, "PROJ", 23, "ask-8", json.RawMessage(`{"answer":"x"}`)); err == nil {
+		t.Fatal("Answer succeeded")
+	}
+	got := act.named("session.answer")
+	if len(got) != 2 {
+		t.Fatalf("%d answer entries, want 2", len(got))
+	}
+	wantSessionEntry(t, got[1], "session.answer", model.ServerLogTriggerRequest, model.ServerLogOutcomeError, "agent_session_ask_closed", e.item.ID, &row.ID)
+	if got[1].Metadata["ask"] != "ask-8" {
+		t.Fatalf("metadata = %+v", got[1].Metadata)
+	}
+	assertEntryHasNoText(t, got[1], "SECRET closed text")
+}
+
+func TestAgentSession_RecordsEndedWithItem(t *testing.T) {
+	e := newASEnv(t)
+	act := e.logged()
+	row := e.start(t)
+	if err := e.svc.EndForItem(context.Background(), e.item.ID); err != nil {
+		t.Fatal(err)
+	}
+	en := act.only(t, "session.ended_with_item")
+	wantSessionEntry(t, en, "session.ended_with_item", model.ServerLogTriggerRequest, model.ServerLogOutcomeOK, "", e.item.ID, &row.ID)
+	wantSystemActor(t, en, row.StartedBy)
+
+	// Ending an ended session ends nothing, so records nothing.
+	if err := e.svc.EndForItem(context.Background(), e.item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(act.named("session.ended_with_item")); n != 1 {
+		t.Fatalf("%d entries after a second call, want 1", n)
+	}
+}
+
+func TestAgentSession_EndForItemOnAClosingSessionRecordsNothing(t *testing.T) {
+	e := newASEnv(t)
+	act := e.logged()
+	e.closingRow(t, model.LoomCloseStepCopying)
+	if err := e.svc.EndForItem(context.Background(), e.item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := act.named("session.ended_with_item"); len(got) != 0 {
+		t.Fatalf("entries = %+v, want none", got)
+	}
+}
+
+func TestAgentSession_RecordsStartAbandoned(t *testing.T) {
+	e := newASEnv(t)
+	act := e.logged()
+	stale := e.seedRow(nil, e.now.Add(-2*agentStaleStart))
+	e.sync(t)
+	en := act.only(t, "session.start_abandoned")
+	wantSessionEntry(t, en, "session.start_abandoned", model.ServerLogTriggerSchedule, model.ServerLogOutcomeError, "", stale.WorkItemID, &stale.ID)
+	if stale.EndedAt == nil {
+		t.Fatal("the stale row was not ended")
+	}
+	e.sync(t)
+	if n := len(act.named("session.start_abandoned")); n != 1 {
+		t.Fatalf("%d entries after a second sync, want 1", n)
+	}
+}
+
+func TestAgentSession_StartAbandonedSkipsAMarkedRow(t *testing.T) {
+	e := newASEnv(t)
+	act := e.logged()
+	row := e.seedRow(nil, e.now.Add(-2*agentStaleStart))
+	id := uuid.New()
+	row.QueuedStartID = &id // a queued start confirms it
+	e.sync(t)
+	if got := act.named("session.start_abandoned"); len(got) != 0 {
+		t.Fatalf("entries = %+v, want none", got)
+	}
+}
+
+// A session loom no longer has is one session.gone entry, whichever path
+// found it: a sync, a relay, a prompt, a close step.
+func TestAgentSession_RecordsGoneOnce(t *testing.T) {
+	notFound := func(e *asEnv) { e.loom.sessionErr[closeLoomID] = loom.ErrNotFound }
+	cases := []struct {
+		name  string
+		setup func(e *asEnv) *model.LoomSession
+		run   func(t *testing.T, e *asEnv)
+	}{
+		{name: "sync on an active session", setup: func(e *asEnv) *model.LoomSession {
+			row := e.sessions.rows[e.start(t).ID]
+			notFound(e)
+			return row
+		}, run: func(t *testing.T, e *asEnv) { e.sync(t) }},
+		{name: "sync on a closing session", setup: func(e *asEnv) *model.LoomSession {
+			row := e.closingRow(t, model.LoomCloseStepCopying)
+			notFound(e)
+			return row
+		}, run: func(t *testing.T, e *asEnv) { e.sync(t) }},
+		{name: "advance on a closing session", setup: func(e *asEnv) *model.LoomSession {
+			row := e.closingRow(t, model.LoomCloseStepCopying)
+			notFound(e)
+			return row
+		}, run: func(t *testing.T, e *asEnv) { e.advance(t) }},
+		{name: "a close step's loom call", setup: func(e *asEnv) *model.LoomSession {
+			row := e.closingRow(t, model.LoomCloseStepCopying)
+			e.loom.chatsErr = loom.ErrNotFound
+			return row
+		}, run: func(t *testing.T, e *asEnv) { e.advance(t) }},
+		{name: "a relay on a closing session", setup: func(e *asEnv) *model.LoomSession {
+			row := e.closingRow(t, model.LoomCloseStepCopying)
+			notFound(e)
+			return row
+		}, run: func(t *testing.T, e *asEnv) {
+			_, err := e.svc.Turns(context.Background(), e.user(model.ProjectRoleViewer), "PROJ", 23, url.Values{})
+			if asKey(err) != "agent_session_gone" {
+				t.Fatalf("err = %v", err)
+			}
+		}},
+		{name: "a relay on an active session", setup: func(e *asEnv) *model.LoomSession {
+			row := e.sessions.rows[e.start(t).ID]
+			e.loom.sendErr = loom.ErrNotFound
+			return row
+		}, run: func(t *testing.T, e *asEnv) {
+			err := e.svc.Send(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, json.RawMessage(`{"text":"x"}`))
+			if asKey(err) != "agent_session_gone" {
+				t.Fatalf("err = %v", err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASEnv(t)
+			row := tc.setup(e)
+			act := e.logged()
+			tc.run(t, e)
+			en := act.only(t, "session.gone")
+			if en.Trigger != model.ServerLogTriggerSchedule || en.Outcome != model.ServerLogOutcomeError ||
+				en.ErrorKey != "agent_session_gone" || en.Kind != model.ServerLogKindAction {
+				t.Fatalf("entry = %+v", en)
+			}
+			if en.WorkItemID == nil || *en.WorkItemID != row.WorkItemID || en.SessionID == nil || *en.SessionID != row.ID {
+				t.Fatalf("item %v session %v, want %v and %v", en.WorkItemID, en.SessionID, row.WorkItemID, row.ID)
+			}
+			if row.EndedAt == nil {
+				t.Fatal("the row was not ended")
+			}
+			// Nothing further to end: another pass records nothing more.
+			e.sync(t)
+			e.advance(t)
+			if n := len(act.named("session.gone")); n != 1 {
+				t.Fatalf("%d session.gone entries after more passes, want 1", n)
 			}
 		})
 	}

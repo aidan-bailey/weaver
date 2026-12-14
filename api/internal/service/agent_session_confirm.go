@@ -62,6 +62,16 @@ func (s *AgentSessionService) ConfirmStart(ctx context.Context, row *model.LoomS
 	if !s.Enabled() {
 		return false, errLoomNotConfigured()
 	}
+	adopted, err = s.confirm(ctx, row, create)
+	if adopted || err != nil {
+		// Neither means loom has nothing and nothing was asked of it.
+		s.recordRow(ctx, "session.start_confirmed", model.ServerLogTriggerQueuedStart, row, startedBy(row), err)
+	}
+	return adopted, err
+}
+
+// confirm is ConfirmStart's work.
+func (s *AgentSessionService) confirm(ctx context.Context, row *model.LoomSession, create *ConfirmCreate) (bool, error) {
 	loomID, err := s.findStarted(ctx, row)
 	if err != nil {
 		return false, err
@@ -87,7 +97,9 @@ func (s *AgentSessionService) DiscardUnconfirmed(ctx context.Context, row *model
 	s.revokeKeys(ctx, row)
 	if err := s.sessions.Delete(ctx, row.ID); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("deleting an unconfirmed agent session")
+		return
 	}
+	s.recordRow(ctx, "session.start_discarded", model.ServerLogTriggerQueuedStart, row, startedBy(row), nil)
 }
 
 // findStarted returns the ID of the loom session row's start made, or nil when

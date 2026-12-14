@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // PeriodicTask defines a task that runs on a fixed interval.
@@ -19,6 +21,7 @@ type PeriodicTask struct {
 type Scheduler struct {
 	tasks  []PeriodicTask
 	logger zerolog.Logger
+	rec    ActivityRecorder
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
@@ -27,6 +30,10 @@ type Scheduler struct {
 func NewScheduler(logger zerolog.Logger) *Scheduler {
 	return &Scheduler{logger: logger}
 }
+
+// SetRecorder makes the scheduler record one entry per run. Must be called
+// before Start; without a recorder nothing is recorded.
+func (s *Scheduler) SetRecorder(rec ActivityRecorder) { s.rec = rec }
 
 // Add registers a periodic task. Must be called before Start.
 func (s *Scheduler) Add(task PeriodicTask) {
@@ -65,7 +72,12 @@ func (s *Scheduler) runLoop(ctx context.Context, task PeriodicTask) {
 
 func (s *Scheduler) execute(ctx context.Context, task PeriodicTask) {
 	s.logger.Info().Str("task", task.Name).Msg("running periodic task")
-	if err := task.Fn(ctx); err != nil {
+	start := time.Now()
+	err := task.Fn(ctx)
+	if s.rec != nil {
+		s.rec.Record(ctx, taskEntry(task.Name, model.ServerLogTriggerSchedule, time.Since(start).Milliseconds(), err))
+	}
+	if err != nil {
 		s.logger.Error().Err(err).Str("task", task.Name).Msg("periodic task failed")
 		return
 	}

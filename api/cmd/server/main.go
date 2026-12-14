@@ -30,6 +30,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/modelprovider"
 	"github.com/aidan-bailey/weaver/internal/repository"
 	"github.com/aidan-bailey/weaver/internal/serenaclient"
+	"github.com/aidan-bailey/weaver/internal/serverlog"
 	"github.com/aidan-bailey/weaver/internal/service"
 	"github.com/aidan-bailey/weaver/internal/storage"
 	ghapp "github.com/aidan-bailey/weaver/internal/vcs/github/app"
@@ -198,6 +199,10 @@ func main() {
 	issueSyncSettings := service.NewIssueSyncSettingsReader(systemSettingRepo, model.IssueSyncSettings{
 		Enabled: issueSyncEnabled, Interval: issueSyncInterval, AnonInterval: issueSyncAnonInterval,
 	}, log.Logger)
+	// The server log's retention: the saved setting, else the SERVER_LOG_*
+	// variables. The worker builds its own reader the same way.
+	serverLogCfg := config.LoadServerLog(os.Getenv)
+	serverLogRetention := service.NewServerLogRetentionReader(systemSettingRepo, serverLogCfg.Retention(), log.Logger)
 	namespaceService := service.NewNamespaceService(namespaceRepo, namespaceMemberRepo, projectRepo, projectMemberRepo, userRepo, systemSettingRepo, userSettingRepo, inviteRepo)
 	projectService.SetSubItemDetacher(workItemService)
 	namespaceService.SetSubItemDetacher(workItemService)
@@ -250,6 +255,7 @@ func main() {
 	systemSettingService.SetBrandChangeHandler(namespaceService.UpdateDefaultNamespaceDisplayName)
 	systemSettingService.SetSignInGuard(authService.CheckSignInKept)
 	systemSettingService.SetIssueSyncReader(issueSyncSettings)
+	systemSettingService.SetServerLogRetentionReader(serverLogRetention)
 
 	// Initialize encryption
 	var encKey []byte
@@ -365,6 +371,56 @@ func main() {
 	}
 	agentEnvService := service.NewAgentEnvService(agentEnvDeps)
 	agentEnv := handler.NewAgentEnvHandler(agentEnvService)
+	// Connect to NATS for event publishing (optional — notifications degrade gracefully).
+	// This comes before the services that take the activity log's recorder.
+	publisher, natsConn, natsCleanup := initEventPublisher(cfg.NatsURL)
+	defer natsCleanup()
+
+	// The activity log: the sink is chosen by whether NATS is configured, not
+	// by whether it is reachable now. With a connection, entries go to the log
+	// stream (the worker's consumer writes them to Postgres) and the pipeline
+	// retries then drops them until NATS is back; without one (NATS_URL empty
+	// or the connect failed) they go straight to Postgres. Shutdown flushes it
+	// before the NATS connection and the database close (both deferred, so
+	// they run after the shutdown block).
+	serverLogRepo := repository.NewServerLogRepository(db)
+	serverLogResolver := serverlog.NewResolver(repository.NewServerLogLookupRepository(db), time.Now, log.Logger)
+	serverLogOpts := serverlog.Options{
+		Source:         model.ServerLogSourceAPI,
+		Sink:           serverLogRepo,
+		SinkDropReason: serverlog.DropWriteFailed,
+		Resolver:       serverLogResolver,
+		RequestID:      middleware.GetRequestID,
+		OnDrop: func(reason string, n int) {
+			metrics.ServerLogDroppedTotal.WithLabelValues(reason).Add(float64(n))
+		},
+		Logger: log.Logger,
+	}
+	// logQueue is read by the log's stats for the stream's backlog; it stays a
+	// nil interface when there is no NATS.
+	var logQueue service.ServerLogQueue
+	// logWrittenDirectly is true when this process writes the log to Postgres
+	// itself, so no worker consumer is there to trim it and this process does.
+	logWrittenDirectly := true
+	if natsConn != nil {
+		js, err := natsConn.JetStream(nats.PublishAsyncTimeout(10 * time.Second))
+		if err != nil {
+			log.Warn().Err(err).Msg("failed to open JetStream, the activity log writes directly to Postgres for this process's life")
+		} else {
+			limits := serverlog.StreamLimits{MaxBytes: serverLogCfg.QueueMaxBytes(), MaxAge: 24 * time.Hour}
+			serverLogOpts.Sink = serverlog.NewNATSSink(js, limits, log.Logger).WithConnection(natsConn)
+			serverLogOpts.SinkDropReason = serverlog.DropPublishFailed
+			logQueue = serverlog.NewQueue(js)
+			logWrittenDirectly = false
+		}
+	}
+	activityLog := serverlog.NewPipeline(serverLogOpts)
+	go activityLog.Run(baseCtx)
+	if logWrittenDirectly {
+		trimmer := service.NewServerLogTrimmer(serverLogRepo, serverLogRetention, time.Now, service.ServerLogTrimBudget)
+		go runServerLogTrim(ctx, trimmer, activityLog, service.ServerLogTrimInterval)
+	}
+
 	// Chats and Storage are set even when loom is off: archives stay readable.
 	agentDeps := service.AgentSessionDeps{
 		Sessions:          repository.NewLoomSessionRepository(db),
@@ -388,6 +444,7 @@ func main() {
 		Milestones:        milestoneService,
 		WrapUpItems:       workItemRepo,
 		WrapUpProjects:    projectRepo,
+		Log:               activityLog,
 		BaseURL:           cfg.BaseURL,
 	}
 	// loomWeaver gives loom the Weaver URL and the Loom Agent's memory sync
@@ -435,6 +492,7 @@ func main() {
 	})
 	transitionOutputs := service.NewTransitionOutputService(service.TransitionOutputDeps{
 		Runs: repository.NewTransitionActionRunRepository(db),
+		Log:  activityLog,
 	})
 	triggerDeps := service.TransitionTriggerDeps{
 		Actions:  transitionActionService,
@@ -443,6 +501,7 @@ func main() {
 		Recorder: transitionOutputs,
 		Events:   workItemEventRepo,
 		Statuses: workflowRepo,
+		Log:      activityLog,
 	}
 	if loomCfg != nil {
 		triggerDeps.AgentUserEmail = loomCfg.AgentUser
@@ -561,6 +620,7 @@ func main() {
 			Comments:    workItemService,
 			Events:      workItemEventRepo,
 			Settings:    systemSettingRepo,
+			Log:         activityLog,
 			Concurrency: assistantCfg.RunConcurrency,
 			Timeout:     assistantCfg.RunTimeout,
 		})
@@ -613,9 +673,6 @@ func main() {
 	// Seed OAuth config from env vars if not already in DB
 	seedOAuthConfig(ctx, systemSettingRepo, encryptor, cfg)
 
-	// Connect to NATS for event publishing (optional — notifications degrade gracefully)
-	publisher, natsCleanup := initEventPublisher(cfg.NatsURL)
-	defer natsCleanup()
 	workItemService.SetPublisher(publisher)
 	projectService.SetPublisher(publisher)
 	milestoneService.SetPublisher(publisher)
@@ -730,6 +787,12 @@ func main() {
 	namespaces := handler.NewNamespaceHandler(namespaceService, cfg.BaseURL)
 	sourceRepos := handler.NewSourceRepoHandler(sourceRepoService)
 	githubIssues := handler.NewGitHubIssueHandler(githubIssueService)
+	serverLogs := handler.NewServerLogHandler(service.NewServerLogService(service.ServerLogDeps{
+		Store:      serverLogRepo,
+		Namespaces: namespaceRepo,
+		NSMembers:  namespaceMemberRepo,
+		Queue:      logQueue,
+	}))
 	githubApp := handler.NewGitHubAppHandler(githubAppService)
 	invites := handler.NewInviteHandler(projectService, namespaceService)
 	portal := handler.NewPortalHandler(workItemService, queueService, authService, cfg.MaxUploadSize)
@@ -741,7 +804,7 @@ func main() {
 
 	// Global middleware
 	r.Use(middleware.RequestID)
-	r.Use(middleware.Logging(log.Logger))
+	r.Use(middleware.Logging(log.Logger, activityLog, cfg.TrustedProxies))
 	r.Use(middleware.Recovery)
 	r.Use(middleware.CORS(cfg.BaseURL))
 	r.Use(middleware.SecurityHeaders)
@@ -896,6 +959,10 @@ func main() {
 					r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeNamespace))
 					r.Route("/"+handler.PathLabels, labels.ScopeRoutes(model.LabelScopeNamespace))
 					r.Route("/"+handler.PathAgentEnv, agentEnv.ScopeRoutes(model.AgentEnvScopeNamespace))
+					r.Route("/"+handler.PathLogs, func(r chi.Router) {
+						r.Get("/", serverLogs.ListNamespace)
+						r.Get("/{logId}", serverLogs.GetNamespace)
+					})
 					r.Route("/members", func(r chi.Router) {
 						r.Get("/", namespaces.ListMembers)
 						r.Post("/", namespaces.AddMember)
@@ -1229,6 +1296,11 @@ func main() {
 				r.Route("/"+handler.PathAssistantAgents, assistantAgentHandler.Routes)
 				r.Route("/"+handler.PathLabels, labels.ScopeRoutes(model.LabelScopeGlobal))
 				r.Get("/loom", agentSessions.AdminStatus)
+				r.Route("/"+handler.PathLogs, func(r chi.Router) {
+					r.Get("/", serverLogs.ListSystem)
+					r.Get("/stats", serverLogs.Stats)
+					r.Get("/{logId}", serverLogs.GetSystem)
+				})
 				r.Route("/item-checks", func(r chi.Router) {
 					r.Get("/", systemSettings.GetItemChecks)
 					r.Post("/recheck", systemSettings.RecheckItemChecks)
@@ -1289,6 +1361,11 @@ func main() {
 						r.Get("/", systemSettings.GetIssueSync)
 						r.Put("/", systemSettings.SetIssueSync)
 						r.Delete("/", systemSettings.ResetIssueSync)
+					})
+					r.Route("/server_log_retention", func(r chi.Router) {
+						r.Get("/", systemSettings.GetServerLogRetention)
+						r.Put("/", systemSettings.SetServerLogRetention)
+						r.Delete("/", systemSettings.ResetServerLogRetention)
 					})
 					r.Route("/model_provider", func(r chi.Router) {
 						r.Get("/", systemSettings.GetModelProvider)
@@ -1363,18 +1440,67 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(baseCtx, 10*time.Second)
 	defer cancel()
 
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		log.Fatal().Err(err).Msg("server shutdown error")
+	// Flush the activity log after the HTTP server has stopped taking requests,
+	// whether or not it stopped cleanly, and before the NATS connection and the
+	// database close.
+	shutdownErr := srv.Shutdown(shutdownCtx)
+	activityLog.Shutdown(shutdownCtx)
+	if shutdownErr != nil {
+		log.Fatal().Err(shutdownErr).Msg("server shutdown error")
 	}
 
 	log.Info().Msg("server stopped")
 }
 
-func initEventPublisher(natsURL string) (service.EventPublisher, func()) {
+// runServerLogTrim trims the server log every interval until ctx ends and
+// records each run as a task entry. It runs only in a process that writes the
+// log to Postgres itself: with NATS the worker's scheduler trims it.
+func runServerLogTrim(ctx context.Context, trimmer *service.ServerLogTrimmer, rec service.ActivityRecorder, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		start := time.Now()
+		err := trimmer.Trim(ctx)
+		if ctx.Err() != nil {
+			// The shutdown cut the run short: not a failure to report.
+			return
+		}
+		if err != nil {
+			log.Error().Err(err).Msg("server log trim failed")
+		}
+		e := model.ServerLogEntry{
+			Kind:       model.ServerLogKindTask,
+			Name:       "serverlog.retention",
+			Trigger:    model.ServerLogTriggerSchedule,
+			ActorType:  model.ServerLogActorSystem,
+			DurationMS: time.Since(start).Milliseconds(),
+			Outcome:    model.ServerLogOutcomeOK,
+		}
+		if err != nil {
+			e.Outcome = model.ServerLogOutcomeError
+			e.ErrorKey, _ = model.ErrorKey(err)
+		}
+		rec.Record(ctx, e)
+	}
+}
+
+// initEventPublisher returns the event publisher and the NATS connection. The
+// connection is nil only when NATS_URL is empty or nats.Connect failed. When
+// the connection exists but the event publisher could not be made (the NATS
+// server is not reachable yet), events go to the NoopPublisher but the
+// connection stays open, and the activity log uses it: it chooses its sink by
+// whether NATS is configured, not by whether NATS is up. The cleanup func
+// closes the connection in every case.
+func initEventPublisher(natsURL string) (service.EventPublisher, *nats.Conn, func()) {
 	noop := func() {}
 	if natsURL == "" {
 		log.Warn().Msg("NATS_URL not configured, notifications disabled")
-		return workers.NoopPublisher{}, noop
+		return workers.NoopPublisher{}, nil, noop
 	}
 
 	nc, err := nats.Connect(natsURL,
@@ -1391,19 +1517,19 @@ func initEventPublisher(natsURL string) (service.EventPublisher, func()) {
 		}),
 	)
 	if err != nil {
-		log.Warn().Err(err).Msg("failed to connect to NATS, notifications disabled")
-		return workers.NoopPublisher{}, noop
+		log.Warn().Err(err).Msg("failed to connect to NATS, notifications disabled; the activity log writes directly to Postgres for this process's life")
+		return workers.NoopPublisher{}, nil, noop
 	}
 
 	pub, err := workers.NewEventPublisher(nc, log.Logger)
 	if err != nil {
 		log.Warn().Err(err).Msg("failed to create event publisher, notifications disabled")
-		nc.Close()
-		return workers.NoopPublisher{}, noop
+		log.Warn().Msg("the activity log will use NATS and retry until it is reachable")
+		return workers.NoopPublisher{}, nc, nc.Close
 	}
 
 	log.Info().Str("url", natsURL).Msg("connected to NATS for event publishing")
-	return pub, nc.Close
+	return pub, nc, nc.Close
 }
 
 // seedOAuthConfig seeds OAuth provider config from env vars into the database

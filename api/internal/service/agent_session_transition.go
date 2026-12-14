@@ -176,7 +176,7 @@ func (s *AgentSessionService) ApplyTransitionAction(ctx context.Context, info *m
 	// promptOrQueue prompts the row; for a queueing action, a row that cannot
 	// take the prompt yet, or a prompt that never connected, queues instead.
 	promptOrQueue := func(row *model.LoomSession) (*SessionDispatch, error) {
-		d, err := s.promptRow(ctx, row, sent)
+		d, err := s.promptRow(ctx, info, row, sent)
 		if err == nil || !queueing {
 			return d, err
 		}
@@ -212,7 +212,7 @@ func (s *AgentSessionService) ApplyTransitionAction(ctx context.Context, info *m
 		if row == nil {
 			return nil, errTransitionNoSession()
 		}
-		return s.promptRow(ctx, row, sent)
+		return s.promptRow(ctx, info, row, sent)
 
 	default: // reuse_or_new
 		if row == nil {
@@ -378,8 +378,8 @@ func postOutputNote(displayID string) string {
 func (s *AgentSessionService) startForTransition(ctx context.Context, info *model.AuthInfo,
 	projectKey string, itemNumber int, prompt string, postOutput, allowHome bool, queuedStartID *uuid.UUID) (*SessionDispatch, error) {
 	sentAt := s.now().UTC()
-	row, err := s.Start(ctx, info, projectKey, itemNumber, StartAgentInput{TransitionPrompt: prompt, PostOutput: postOutput, AllowHomeRepo: allowHome,
-		QueuedStartID: queuedStartID})
+	in := StartAgentInput{TransitionPrompt: prompt, PostOutput: postOutput, AllowHomeRepo: allowHome, QueuedStartID: queuedStartID}
+	row, err := s.start(ctx, info, projectKey, itemNumber, in, startTrigger(in, true))
 	if err != nil {
 		return nil, err
 	}
@@ -432,7 +432,7 @@ func (s *AgentSessionService) readPromptState(ctx context.Context, row *model.Lo
 // to take a message. It makes no start attempt: a session loom no longer has
 // is ended and reported as agent_session_gone. A failure that provably sent
 // nothing (see errPromptNotSent) is marked so.
-func (s *AgentSessionService) promptRow(ctx context.Context, row *model.LoomSession, prompt string) (*SessionDispatch, error) {
+func (s *AgentSessionService) promptRow(ctx context.Context, info *model.AuthInfo, row *model.LoomSession, prompt string) (*SessionDispatch, error) {
 	st, err := s.readPromptState(ctx, row)
 	if err != nil {
 		return nil, err
@@ -445,9 +445,18 @@ func (s *AgentSessionService) promptRow(ctx context.Context, row *model.LoomSess
 	}
 	d, err := s.sendPrompt(ctx, row, prompt, st)
 	if err != nil {
-		return nil, s.promptSendError(ctx, row, err)
+		err = s.promptSendError(ctx, row, err)
+		s.recordPromptByMover(ctx, info, row, err)
+		return nil, err
 	}
+	s.recordPromptByMover(ctx, info, row, nil)
 	return d, nil
+}
+
+// recordPromptByMover records a transition's prompt to row's session, by the
+// mover (info), whoever started the session.
+func (s *AgentSessionService) recordPromptByMover(ctx context.Context, info *model.AuthInfo, row *model.LoomSession, err error) {
+	s.record(ctx, withOutcome(actorFromInfo(sessionEntry("session.prompt", model.ServerLogTriggerTransition, row, nil), info), err))
 }
 
 // sendPrompt sends prompt to the row's session, whose state st was just read.
@@ -482,8 +491,9 @@ func (s *AgentSessionService) promptSendError(ctx context.Context, row *model.Lo
 // refused with a 409. A session loom no longer has is ended
 // (agent_session_gone). It sends at most once per call and never repeats a
 // send that may have reached loom: only an errPromptNotSent error is safe to
-// try again. prompt is sent as given.
-func (s *AgentSessionService) PromptQueued(ctx context.Context, row *model.LoomSession, prompt string) (*SessionDispatch, error) {
+// try again. prompt is sent as given. by is the person whose move queued the
+// prompt (the nil UUID for none), named in the server log entry of the send.
+func (s *AgentSessionService) PromptQueued(ctx context.Context, row *model.LoomSession, prompt string, by uuid.UUID) (*SessionDispatch, error) {
 	st, err := s.readPromptState(ctx, row)
 	if err != nil {
 		return nil, err
@@ -498,10 +508,13 @@ func (s *AgentSessionService) PromptQueued(ctx context.Context, row *model.LoomS
 	if err != nil {
 		var rej *loom.RejectedError
 		if errors.As(err, &rej) && rej.Status == http.StatusConflict {
-			return nil, nil // loom cannot take a message now
+			return nil, nil // loom cannot take a message now: nothing was sent, nothing is recorded
 		}
-		return nil, s.promptSendError(ctx, row, err)
+		err = s.promptSendError(ctx, row, err)
+		s.recordRow(ctx, "session.prompt", model.ServerLogTriggerQueuedStart, row, userRef(by), err)
+		return nil, err
 	}
+	s.recordRow(ctx, "session.prompt", model.ServerLogTriggerQueuedStart, row, userRef(by), nil)
 	return d, nil
 }
 
@@ -540,5 +553,6 @@ func (s *AgentSessionService) requestTransitionClose(ctx context.Context, info *
 		}
 		return nil, fmt.Errorf("requesting the close: %w", err)
 	}
+	s.record(ctx, actorFromInfo(sessionEntry("session.close_requested", model.ServerLogTriggerTransition, row, nil), info))
 	return &SessionDispatch{RowID: row.ID, Outcome: DispatchCloseRequested, FinalPrompt: final != nil}, nil
 }

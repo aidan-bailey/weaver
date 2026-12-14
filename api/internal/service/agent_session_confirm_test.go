@@ -476,3 +476,63 @@ func TestConfirmStart_AdoptsTheEarliestCandidate(t *testing.T) {
 		})
 	}
 }
+
+// --- server log entries ---
+
+func TestConfirmStart_RecordsAdoptionAndFailure(t *testing.T) {
+	e := newConfirmEnv(t)
+	act := e.logged()
+	e.loom.found = []loom.FoundSession{{ID: 9, CreatedAt: e.at(0)}}
+	if adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create()); err != nil || !adopted {
+		t.Fatalf("ConfirmStart = %v, %v", adopted, err)
+	}
+	en := act.only(t, "session.start_confirmed")
+	wantSessionEntry(t, en, "session.start_confirmed", model.ServerLogTriggerQueuedStart, model.ServerLogOutcomeOK, "", e.item.ID, &e.row.ID)
+	wantSystemActor(t, en, e.row.StartedBy)
+
+	// A lookup that fails is an error entry with loom's key and none of its text.
+	f := newConfirmEnv(t)
+	failLog := f.logged()
+	f.loom.findErr = &loom.RejectedError{Status: 500, Message: "SECRET loom text"}
+	if _, err := f.svc.ConfirmStart(context.Background(), f.arg(), f.create()); err == nil {
+		t.Fatal("ConfirmStart succeeded")
+	}
+	got := failLog.only(t, "session.start_confirmed")
+	if got.Outcome != model.ServerLogOutcomeError || got.ErrorKey != "loom_rejected" || got.Trigger != model.ServerLogTriggerQueuedStart {
+		t.Fatalf("entry = %+v", got)
+	}
+	assertEntryHasNoText(t, got, "SECRET loom text")
+}
+
+// Neither adopted nor failed: loom has nothing and nothing was asked of it.
+func TestConfirmStart_NothingFoundRecordsNothing(t *testing.T) {
+	e := newConfirmEnv(t)
+	act := e.logged()
+	if adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), nil); err != nil || adopted {
+		t.Fatalf("ConfirmStart = %v, %v", adopted, err)
+	}
+	if got := act.all(); len(got) != 0 {
+		t.Fatalf("entries = %+v, want none", got)
+	}
+}
+
+func TestConfirmStart_CreatedAgainIsAnAdoption(t *testing.T) {
+	e := newConfirmEnv(t)
+	act := e.logged()
+	if adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create()); err != nil || !adopted {
+		t.Fatalf("ConfirmStart = %v, %v", adopted, err)
+	}
+	en := act.only(t, "session.start_confirmed")
+	if en.Outcome != model.ServerLogOutcomeOK {
+		t.Fatalf("entry = %+v", en)
+	}
+}
+
+func TestDiscardUnconfirmed_RecordsTheDiscard(t *testing.T) {
+	e := newConfirmEnv(t)
+	act := e.logged()
+	e.svc.DiscardUnconfirmed(context.Background(), e.arg())
+	en := act.only(t, "session.start_discarded")
+	wantSessionEntry(t, en, "session.start_discarded", model.ServerLogTriggerQueuedStart, model.ServerLogOutcomeOK, "", e.item.ID, &e.row.ID)
+	wantSystemActor(t, en, e.row.StartedBy)
+}

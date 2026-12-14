@@ -1431,3 +1431,120 @@ func TestAdvance_DeliveryStoreErrorsDoNotStopThePass(t *testing.T) {
 		}
 	})
 }
+
+// --- server log entries ---
+
+// logged sets the harness's recorder and returns it.
+func (h *toHarness) logged() *fakeActivity {
+	act := &fakeActivity{}
+	h.svc.d.Log = act
+	return act
+}
+
+func TestTransitionOutput_RecordsPostedAndFailed(t *testing.T) {
+	t.Run("posted", func(t *testing.T) {
+		h := newToHarness(DispatchStarted)
+		act := h.logged()
+		h.settle(model.TransitionRunPosted)
+		h.advance(t)
+		en := act.only(t, "transition_output.posted")
+		if en.Kind != model.ServerLogKindAction || en.Trigger != model.ServerLogTriggerSchedule || en.Outcome != model.ServerLogOutcomeOK ||
+			en.ErrorKey != "" || en.ActorType != model.ServerLogActorSystem {
+			t.Fatalf("entry = %+v", en)
+		}
+		if en.WorkItemID == nil || *en.WorkItemID != h.item.ID || en.SessionID == nil || *en.SessionID != h.row.ID {
+			t.Fatalf("item %v session %v, want %v and %v", en.WorkItemID, en.SessionID, h.item.ID, h.row.ID)
+		}
+		if en.Metadata["run_id"] != h.run.ID.String() || len(en.Metadata) != 1 {
+			t.Fatalf("metadata = %+v, want the run's identifier only", en.Metadata)
+		}
+		if en.NamespaceID != nil || en.NamespaceSlug != "" {
+			t.Fatalf("a capture site never sets the namespace: %+v", en)
+		}
+		assertEntryHasNoText(t, en, "the comment body")
+		h.advance(t)
+		if n := len(act.named("transition_output.posted")); n != 1 {
+			t.Fatalf("%d posted entries after another pass, want 1", n)
+		}
+	})
+
+	cases := []struct {
+		name    string
+		setup   func(h *toHarness)
+		wantKey string
+	}{
+		{"item gone", func(h *toHarness) { delete(h.items.byID, h.item.ID) }, "work_item_gone"},
+		{"project gone", func(h *toHarness) { delete(h.projects.byKey, h.project.Key) }, "project_gone"},
+		{"comment body missing", func(h *toHarness) { h.run.CommentBody = nil }, "comment_body_missing"},
+		{"agent user missing", func(h *toHarness) { delete(h.users.byEmail, toBotEmail) }, "agent_user_missing"},
+		{"agent user not a member", func(h *toHarness) { delete(h.members.roles, [2]uuid.UUID{h.project.ID, h.bot.ID}) }, "agent_user_not_member"},
+		// The poster's errors carry text and, here, no key: the entry leaves
+		// the key empty rather than carry the text.
+		{"poster says not found", func(h *toHarness) { h.poster.errs = []error{fmt.Errorf("SECRET text: %w", model.ErrNotFound)} }, ""},
+		{"poster says forbidden", func(h *toHarness) { h.poster.errs = []error{fmt.Errorf("SECRET text: %w", model.ErrForbidden)} }, ""},
+		{"poster says forbidden with a key", func(h *toHarness) {
+			h.poster.errs = []error{model.NewKeyedError(model.ErrForbidden, "comment_locked", "SECRET text", map[string]string{"why": "SECRET text"})}
+		}, "comment_locked"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newToHarness(DispatchStarted)
+			act := h.logged()
+			h.settle(model.TransitionRunPosted)
+			tc.setup(h)
+			h.advance(t)
+			en := act.only(t, "transition_output.failed")
+			if en.Kind != model.ServerLogKindAction || en.Trigger != model.ServerLogTriggerSchedule || en.Outcome != model.ServerLogOutcomeError ||
+				en.ErrorKey != tc.wantKey || en.ActorType != model.ServerLogActorSystem {
+				t.Fatalf("entry = %+v, want an error %q", en, tc.wantKey)
+			}
+			if en.WorkItemID == nil || *en.WorkItemID != h.item.ID || en.SessionID == nil || *en.SessionID != h.row.ID {
+				t.Fatalf("item %v session %v", en.WorkItemID, en.SessionID)
+			}
+			assertEntryHasNoText(t, en, "SECRET text")
+			if got := act.named("transition_output.posted"); len(got) != 0 {
+				t.Fatalf("posted entries = %+v", got)
+			}
+			h.advance(t)
+			if n := len(act.named("transition_output.failed")); n != 1 {
+				t.Fatalf("%d failed entries after another pass, want 1", n)
+			}
+		})
+	}
+}
+
+// A comment that already exists was not posted by this pass, and a give-up
+// that could not be stored is not a give-up yet.
+func TestTransitionOutput_RecordsNothingWhenNothingHappened(t *testing.T) {
+	t.Run("the comment exists", func(t *testing.T) {
+		h := newToHarness(DispatchStarted)
+		act := h.logged()
+		h.settle(model.TransitionRunPosted)
+		h.poster.errs = []error{fmt.Errorf("creating comment: %w", model.ErrConflict)}
+		h.advance(t)
+		if got := act.all(); len(got) != 0 {
+			t.Fatalf("entries = %+v, want none", got)
+		}
+	})
+	t.Run("a transient post failure", func(t *testing.T) {
+		h := newToHarness(DispatchStarted)
+		act := h.logged()
+		h.settle(model.TransitionRunPosted)
+		h.poster.errs = []error{errors.New("db down")}
+		h.advance(t)
+		if got := act.all(); len(got) != 0 {
+			t.Fatalf("entries = %+v, want none", got)
+		}
+	})
+	t.Run("the give-up was not stored", func(t *testing.T) {
+		h := newToHarness(DispatchStarted)
+		act := h.logged()
+		h.settle(model.TransitionRunPosted)
+		delete(h.items.byID, h.item.ID)
+		h.runs.clearErr = errors.New("db down")
+		h.advance(t)
+		if got := act.all(); len(got) != 0 {
+			t.Fatalf("entries = %+v, want none", got)
+		}
+	})
+}

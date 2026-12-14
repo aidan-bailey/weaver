@@ -77,7 +77,7 @@ type QueuedStarter interface {
 	Start(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput) (*model.LoomSession, error)
 	ConfirmStart(ctx context.Context, row *model.LoomSession, create *ConfirmCreate) (adopted bool, err error)
 	DiscardUnconfirmed(ctx context.Context, row *model.LoomSession)
-	PromptQueued(ctx context.Context, row *model.LoomSession, prompt string) (*SessionDispatch, error)
+	PromptQueued(ctx context.Context, row *model.LoomSession, prompt string, by uuid.UUID) (*SessionDispatch, error)
 }
 
 // QueuedStartSessions reads an item's agent sessions (*repository.LoomSessionRepository).
@@ -117,6 +117,7 @@ type QueuedStartDeps struct {
 	Users    QueuedStartUsers
 	Recorder TriggerRecorder // gets the run of an action that posts its output as a comment
 	Events   TriggerEvents
+	Log      ActivityRecorder // optional: gets one server log entry per start that ends
 	Now      func() time.Time // defaults to time.Now
 	// Backoff is the wait after each failed try (queuedStartDelay's steps), and
 	// RetryLimit how long after its first transient failure a start gives up;
@@ -245,7 +246,8 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 		return
 	}
 	if item.Status != q.ToStatus {
-		if s.drop(ctx, q) {
+		// The failed event is this end's entry, so the drop records none.
+		if s.deleteRow(ctx, q) {
 			s.recordFailed(ctx, q, moverInfo(q), queuedStartItemMoved, nil)
 		}
 		return
@@ -364,7 +366,7 @@ func (s *QueuedStartService) promptReady(ctx context.Context, q *model.AgentQueu
 	if q.PostOutput {
 		sent += postOutputNote(fmt.Sprintf("%s-%d", projectKey, itemNumber))
 	}
-	d, err := s.d.Starter.PromptQueued(ctx, target, sent)
+	d, err := s.d.Starter.PromptQueued(ctx, target, sent, q.RequestedBy)
 	key, params := model.ErrorKey(err)
 	switch {
 	case err == nil && d != nil:
@@ -556,7 +558,7 @@ func (s *QueuedStartService) complete(ctx context.Context, q *model.AgentQueuedS
 			logger.Error().Err(err).Msg("queued agent start: recording the run for its output comment")
 		}
 	}
-	createTransitionActionEvent(ctx, s.d.Events, moverInfo(q), transitionActionRunEvent, s.eventFor(q), map[string]interface{}{
+	createTransitionActionEvent(ctx, s.d.Events, s.d.Log, moverInfo(q), transitionActionRunEvent, s.eventFor(q), map[string]interface{}{
 		"outcome":    d.Outcome,
 		"session_id": d.RowID.String(),
 	})
@@ -680,8 +682,23 @@ func (s *QueuedStartService) sweepOne(ctx context.Context, row *model.LoomSessio
 	}
 }
 
-// drop deletes the row and reports whether it did.
+// drop ends q as superseded or moot, deleting the row and recording
+// queued_start.dropped, and reports whether it deleted it. Every end of a
+// queued start is one server log entry: a start that completes or fails is
+// recorded by complete and recordFailed (giving up and going stale end through
+// fail or finish), so only a drop with no event of its own records here.
 func (s *QueuedStartService) drop(ctx context.Context, q *model.AgentQueuedStart) bool {
+	if !s.deleteRow(ctx, q) {
+		return false
+	}
+	e := actionEntry("queued_start.dropped", model.ServerLogTriggerQueuedStart)
+	e.WorkItemID, e.UserID = uuidRef(q.WorkItemID), uuidRef(q.RequestedBy)
+	recordActivity(ctx, s.d.Log, e)
+	return true
+}
+
+// deleteRow deletes the row and reports whether it did.
+func (s *QueuedStartService) deleteRow(ctx context.Context, q *model.AgentQueuedStart) bool {
 	if err := s.d.Queue.Delete(ctx, q.ID); err != nil {
 		log.Ctx(ctx).Error().Err(err).Msg("queued agent start: deleting the row")
 		return false
@@ -713,7 +730,7 @@ func (s *QueuedStartService) recordFailed(ctx context.Context, q *model.AgentQue
 	if len(params) > 0 {
 		extra["reason_params"] = params
 	}
-	createTransitionActionEvent(ctx, s.d.Events, info, transitionActionFailedEvent, s.eventFor(q), extra)
+	createTransitionActionEvent(ctx, s.d.Events, s.d.Log, info, transitionActionFailedEvent, s.eventFor(q), extra)
 }
 
 // eventFor is the move and action the row's events are about.
@@ -723,6 +740,7 @@ func (s *QueuedStartService) eventFor(q *model.AgentQueuedStart) transitionActio
 		From:   q.FromStatus, To: q.ToStatus,
 		FromName: q.FromName, ToName: q.ToName,
 		ActionID: q.ActionID, ActionType: q.ActionType, ActionNumber: q.ActionNumber,
+		Trigger: model.ServerLogTriggerQueuedStart,
 	}
 }
 

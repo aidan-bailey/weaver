@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useGlobalAgentSessionsByItem } from '@/hooks/useGlobal'
 import { useGlobalItemsFilters } from '@/hooks/useGlobalItemsFilters'
 import { useGlobalScope } from '@/hooks/useGlobalScope'
+import { useItemChecksOn } from '@/hooks/useItemChecks'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import { useRefreshInterval } from '@/hooks/useRefreshInterval'
 import { graphLayoutKey, useWorkItemGraph, type GraphSource } from '@/hooks/useWorkItemGraph'
@@ -26,6 +27,7 @@ export function GlobalGraphPage() {
   const navigate = useNavigate()
   const { isGlobal, activeSlug, scope, scopeLabel, namespaces } = useGlobalScope()
   const filters = useGlobalItemsFilters({ defaultStatus: OPEN_CATEGORIES })
+  const itemChecksOn = useItemChecksOn()
   const { params, updateParams } = filters
 
   const { refreshInterval, setRefreshInterval } = useRefreshInterval()
@@ -89,6 +91,7 @@ export function GlobalGraphPage() {
         onSort={filters.toggleSort}
         onOrderChange={(order) => updateParams((p) => ({ ...p, order }))}
         onClearFilters={filters.clear}
+        showProblemsFilter={itemChecksOn || !!filters.filter.has_problems}
         leadingContent={namespaceFilter}
         leadingContentMobileButton={namespaceFilter && <div className="w-36">{namespaceFilter}</div>}
         showDates={showDates}

@@ -21,6 +21,7 @@ export function ProblemsBadge({ count, className = '' }: ProblemsBadgeProps) {
     <Tooltip content={label} className="relative inline-flex shrink-0">
       <span
         data-testid="problems-badge"
+        role="img"
         aria-label={label}
         className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-xs font-medium bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 shrink-0 ${className}`}
       >

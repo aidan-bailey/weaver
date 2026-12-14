@@ -3,9 +3,11 @@ package gitmirror
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -265,6 +267,52 @@ func TestReader_Diff_Budget(t *testing.T) {
 	}
 }
 
+// Parsing a patch allocates about what it keeps, never a copy of every line:
+// a file past the line limit, and every file after the budget is spent, cost
+// their counts alone. The patch is up to maxDiffOut (8 MiB) of short lines,
+// and up to 8 requests parse at once.
+func TestReader_Diff_ParseMemoryIsBounded(t *testing.T) {
+	file := func(name string, n int, line string) string {
+		return fmt.Sprintf("diff --git a/%[1]s b/%[1]s\nindex 1111111..2222222 100644\n--- a/%[1]s\n+++ b/%[1]s\n@@ -0,0 +1,%[2]d @@\n", name, n) +
+			repeatLines(n, line)
+	}
+	var spent strings.Builder
+	spent.WriteString(file("big", 5000, "+"+strings.Repeat("x", 250)))
+	for i := range 800 {
+		spent.WriteString(file(fmt.Sprintf("f%d", i), 4000, "+"))
+	}
+	for _, tc := range []struct {
+		name    string
+		patch   string
+		files   int
+		omitted string
+		added   int // the last file's
+	}{
+		{"a file past the line limit", file("huge", 1_000_000, "+"), 1, model.CodeDiffOmittedLines, 1_000_000},
+		{"files after the budget is spent", spent.String(), 801, model.CodeDiffOmittedBudget, 4000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewReader(ReaderOptions{Root: t.TempDir()})
+			patch := []byte(tc.patch)
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			files := r.splitPatch(patch, false)
+			runtime.ReadMemStats(&after)
+			if got := after.TotalAlloc - before.TotalAlloc; got > 4<<20 {
+				t.Errorf("parsing a %d-byte patch allocated %d bytes, want at most %d", len(tc.patch), got, 4<<20)
+			}
+			if len(files) != tc.files {
+				t.Fatalf("got %d files, want %d", len(files), tc.files)
+			}
+			last := files[len(files)-1]
+			if last.Omitted != tc.omitted || last.Hunks != nil || last.Added != tc.added {
+				t.Errorf("last file = {Omitted:%q Hunks:%d Added:%d}, want omitted %q, no hunks, +%d",
+					last.Omitted, len(last.Hunks), last.Added, tc.omitted, tc.added)
+			}
+		})
+	}
+}
+
 // A patch cut inside its first file still lists every file, from the index,
 // with exact counts, statuses and paths.
 func TestReader_Diff_OutputCapFallsBackToTheIndex(t *testing.T) {
@@ -452,5 +500,33 @@ func TestParseDiffIndex_Malformed(t *testing.T) {
 	entries, err = parseDiffIndex([]byte(":000000 100644 0000000 1234567 A\x00a.txt\x00:000000 100644 0000000 1234567 A\x00b.txt\x001\t0\ta.txt\x001\t"), true)
 	if err != nil || len(entries) != 2 || !entries[0].counted || entries[1].counted {
 		t.Errorf("cut index = %+v, %v; want a.txt counted and b.txt not", entries, err)
+	}
+}
+
+// hunkCounts reads what the pattern ^@@ -\d+(,\d+)? \+\d+(,\d+)? @@ reads, a
+// count git leaves out being 1.
+func TestHunkCounts(t *testing.T) {
+	for _, tc := range []struct {
+		header     string
+		oldN, newN int
+		ok         bool
+	}{
+		{"@@ -1,3 +1,4 @@", 3, 4, true},
+		{"@@ -1 +1 @@", 1, 1, true},
+		{"@@ -0,0 +1,5 @@ func main() {", 0, 5, true},
+		{"@@ -12,0 +13 @@", 0, 1, true},
+		{"@@ -1,3 +1,4", 0, 0, false},
+		{"@@ -1,3 +1,4 @", 0, 0, false},
+		{"@@ -a +1 @@", 0, 0, false},
+		{"@@ -1, +1 @@", 0, 0, false},
+		{"@@ -1,3 -1,4 @@", 0, 0, false},
+		{"@@ +1,3 +1,4 @@", 0, 0, false},
+		{"@@@ -1,3 -1,3 +1,4 @@@", 0, 0, false},
+		{"@@ -1,99999999999999999999 +1 @@", 0, 0, false},
+	} {
+		oldN, newN, ok := hunkCounts([]byte(tc.header))
+		if oldN != tc.oldN || newN != tc.newN || ok != tc.ok {
+			t.Errorf("hunkCounts(%q) = %d, %d, %v, want %d, %d, %v", tc.header, oldN, newN, ok, tc.oldN, tc.newN, tc.ok)
+		}
 	}
 }

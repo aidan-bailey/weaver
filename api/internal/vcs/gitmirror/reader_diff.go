@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,7 +41,7 @@ func (r *Reader) Diff(ctx context.Context, repoID uuid.UUID, from, to string) (m
 	if err != nil {
 		return model.CodeDiff{}, err
 	}
-	diff := model.CodeDiff{Files: r.splitPatch(string(out), cut)}
+	diff := model.CodeDiff{Files: r.splitPatch(out, cut)}
 	if cut {
 		index, indexCut, err := r.runDiff(ctx, dir, r.maxDiffIndexOut, from, to, "--raw", "--numstat", "-z")
 		if err != nil {
@@ -77,58 +76,87 @@ func (r *Reader) runDiff(ctx context.Context, dir string, maxOut int, from, to s
 }
 
 // splitPatch splits a patch into its files, in git's order, as loom's
-// SplitPatch does, under the reader's limits. cut says the patch was cut at
-// its output cap: its last file, which may have lost lines, is left out with
-// the half-written line.
-func (r *Reader) splitPatch(text string, cut bool) []model.CodeDiffFile {
-	lines := strings.Split(text, "\n")
-	if n := len(lines); n > 0 && lines[n-1] == "" {
-		lines = lines[:n-1]
-	}
+// SplitPatch does, under the reader's limits, and stops after maxDiffFiles+1
+// files. cut says the patch was cut at its output cap: its last file, which may
+// have lost lines, is left out with the half-written line. Each file is read
+// twice: once to count it, and again to keep its lines only when the limits
+// let it keep them, so a file that keeps only its counts costs no more.
+func (r *Reader) splitPatch(patch []byte, cut bool) []model.CodeDiffFile {
 	if cut {
 		// Only a file header starts with "diff --git ": a hunk's lines start
 		// with their prefix.
-		last := 0
-		for i, l := range lines {
-			if strings.HasPrefix(l, "diff --git ") {
-				last = i
-			}
+		if i := bytes.LastIndex(patch, []byte("\ndiff --git ")); i >= 0 {
+			patch = patch[:i+1]
+		} else {
+			patch = nil
 		}
-		lines = lines[:last]
 	}
 	files := []model.CodeDiffFile{}
 	used, spent := 0, false
-	for i := 0; i < len(lines); {
-		if !strings.HasPrefix(lines[i], "diff --git ") {
-			i++
+	p := newPatchLines(patch)
+	for p.ok && len(files) <= r.maxDiffFiles {
+		if !p.has("diff --git ") {
+			p.next()
 			continue
 		}
-		f, size, next := r.splitFile(lines, i)
+		f, hunks := r.splitFile(p)
+		_, st := r.walkHunks(p, false)
+		f.Added, f.Removed = st.added, st.removed
 		switch {
-		case len(f.Hunks) == 0:
-		case hunkLines(f.Hunks) > r.maxDiffFileLines:
-			f.Hunks, f.Omitted = nil, model.CodeDiffOmittedLines
-		case spent || used+size > r.maxDiffBytes:
-			f.Hunks, f.Omitted, spent = nil, model.CodeDiffOmittedBudget, true
+		case st.hunks == 0:
+		case st.lines > r.maxDiffFileLines:
+			f.Omitted = model.CodeDiffOmittedLines
+		case spent || used+st.size > r.maxDiffBytes:
+			f.Omitted, spent = model.CodeDiffOmittedBudget, true
 		default:
-			used += size
+			used += st.size
+			f.Hunks, _ = r.walkHunks(&hunks, true)
 		}
 		files = append(files, f)
-		i = next
 	}
 	return files
 }
 
-// splitFile reads the file whose "diff --git" line is lines[i]: its header
-// lines, then its hunks. It returns the file, the bytes its kept lines take,
-// and the index of the line after it.
-func (r *Reader) splitFile(lines []string, i int) (model.CodeDiffFile, int, int) {
+// patchLines walks a patch line by line without splitting it.
+type patchLines struct {
+	rest []byte // the patch from the current line on
+	line []byte // the current line, without its newline
+	ok   bool   // whether there is a current line
+}
+
+func newPatchLines(patch []byte) *patchLines {
+	p := &patchLines{rest: patch}
+	p.load()
+	return p
+}
+
+func (p *patchLines) load() {
+	p.ok, p.line = len(p.rest) > 0, p.rest
+	if i := bytes.IndexByte(p.rest, '\n'); i >= 0 {
+		p.line = p.rest[:i]
+	}
+}
+
+// next moves to the line after the current one.
+func (p *patchLines) next() {
+	p.rest = p.rest[min(len(p.line)+1, len(p.rest)):]
+	p.load()
+}
+
+func (p *patchLines) has(prefix string) bool {
+	return p.ok && bytes.HasPrefix(p.line, []byte(prefix))
+}
+
+// splitFile reads the header lines of the file whose "diff --git" line is p's,
+// leaving p on its first hunk header or after the header lines. It returns the
+// file, without counts or hunks, and a copy of p at its hunks.
+func (r *Reader) splitFile(p *patchLines) (model.CodeDiffFile, patchLines) {
 	f := model.CodeDiffFile{Status: model.CodeDiffModified}
-	header := lines[i]
+	header := string(p.line)
 	var oldName, newName string
 	named := false
-	for i++; i < len(lines) && !strings.HasPrefix(lines[i], "@@ ") && !strings.HasPrefix(lines[i], "diff --git "); i++ {
-		l := lines[i]
+	for p.next(); p.ok && !p.has("@@ ") && !p.has("diff --git "); p.next() {
+		l := string(p.line)
 		switch {
 		case strings.HasPrefix(l, "new file mode "):
 			f.Status = model.CodeDiffAdded
@@ -143,12 +171,12 @@ func (r *Reader) splitFile(lines []string, i int) (model.CodeDiffFile, int, int)
 		case strings.HasPrefix(l, "copy to "):
 			f.Status, newName, named = model.CodeDiffCopied, unquotePath(strings.TrimPrefix(l, "copy to ")), true
 		case strings.HasPrefix(l, "--- "):
-			if p := patchSide(l[4:], "a/"); p != "" {
-				oldName, named = p, true
+			if name := patchSide(l[4:], "a/"); name != "" {
+				oldName, named = name, true
 			}
 		case strings.HasPrefix(l, "+++ "):
-			if p := patchSide(l[4:], "b/"); p != "" {
-				newName, named = p, true
+			if name := patchSide(l[4:], "b/"); name != "" {
+				newName, named = name, true
 			}
 		case strings.HasPrefix(l, "Binary files ") && strings.HasSuffix(l, " differ"):
 			f.Binary = true
@@ -167,82 +195,128 @@ func (r *Reader) splitFile(lines []string, i int) (model.CodeDiffFile, int, int)
 	default:
 		f.Path = oldName
 	}
-	size := 0
-	for i < len(lines) && strings.HasPrefix(lines[i], "@@ ") {
-		h, next, n, ok := r.splitHunk(lines, i, &f)
-		if !ok {
-			// A header git did not write as one: the rest of the file is
-			// skipped up to the next.
-			return f, size, i + 1
-		}
-		f.Hunks = append(f.Hunks, h)
-		size += n
-		i = next
-	}
-	return f, size, i
+	return f, *p
 }
 
-// hunkRange reads a hunk header's line counts: @@ -a[,b] +c[,d] @@.
-var hunkRange = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@`)
+// hunkStats is what walkHunks counts of a file's hunks: the hunks, their lines
+// and the changed ones among them, and the bytes the lines would keep (the
+// headers, and each line cut at maxDiffLineBytes).
+type hunkStats struct {
+	hunks, lines, added, removed, size int
+}
 
-// splitHunk reads the hunk whose header is lines[i], adding its changed lines
-// to f's counts. Its lines are counted by the header's ranges, so an added line
-// that reads "+++ x" stays a line. It returns the hunk, the index after it, the
-// bytes its kept lines take, and false for a header it cannot read.
-func (r *Reader) splitHunk(lines []string, i int, f *model.CodeDiffFile) (model.CodeDiffHunk, int, int, bool) {
-	m := hunkRange.FindStringSubmatch(lines[i])
-	if m == nil {
-		return model.CodeDiffHunk{}, i, 0, false
+// walkHunks reads the hunks at p and leaves p after them, counting them, and
+// returns them too when keep is set. A header git did not write as one ends
+// the file's hunks, and is skipped.
+func (r *Reader) walkHunks(p *patchLines, keep bool) ([]model.CodeDiffHunk, hunkStats) {
+	var hunks []model.CodeDiffHunk
+	var st hunkStats
+	for p.has("@@ ") {
+		h, ok := r.walkHunk(p, &st, keep)
+		if !ok {
+			p.next()
+			break
+		}
+		if keep {
+			hunks = append(hunks, h)
+		}
 	}
-	oldLeft, newLeft := rangeCount(m[1]), rangeCount(m[2])
-	h := model.CodeDiffHunk{Header: lines[i]}
-	size := len(lines[i])
-	for i++; i < len(lines); i++ {
-		l := lines[i]
+	return hunks, st
+}
+
+// walkHunk reads the hunk whose header is p's line into st, and leaves p after
+// it. Its lines are counted by the header's ranges, so an added line that reads
+// "+++ x" stays a line. It returns the hunk when keep is set, and false for a
+// header it cannot read, leaving p on it.
+func (r *Reader) walkHunk(p *patchLines, st *hunkStats, keep bool) (model.CodeDiffHunk, bool) {
+	oldLeft, newLeft, ok := hunkCounts(p.line)
+	if !ok {
+		return model.CodeDiffHunk{}, false
+	}
+	var h model.CodeDiffHunk
+	if keep {
+		h.Header = string(p.line)
+	}
+	st.hunks++
+	st.size += len(p.line)
+	for p.next(); p.ok; p.next() {
+		l := p.line
 		switch {
-		case strings.HasPrefix(l, `\`):
+		case len(l) > 0 && l[0] == '\\':
 		case oldLeft <= 0 && newLeft <= 0:
-			return h, i, size, true
-		case l == "" || l[0] == ' ':
+			return h, true
+		case len(l) == 0 || l[0] == ' ':
 			oldLeft, newLeft = oldLeft-1, newLeft-1
 		case l[0] == '-':
 			oldLeft--
-			f.Removed++
+			st.removed++
 		case l[0] == '+':
 			newLeft--
-			f.Added++
+			st.added++
 		default:
-			return h, i, size, true
+			return h, true
 		}
 		kept, cut := capLine(l, r.maxDiffLineBytes)
-		if cut {
-			h.Cut = append(h.Cut, len(h.Lines))
+		st.lines++
+		st.size += len(kept)
+		if keep {
+			if cut {
+				h.Cut = append(h.Cut, len(h.Lines))
+			}
+			h.Lines = append(h.Lines, string(kept))
 		}
-		h.Lines = append(h.Lines, kept)
-		size += len(kept)
 	}
-	return h, i, size, true
+	return h, true
 }
 
-// rangeCount is a hunk range's count, which git leaves out when it is 1.
-func rangeCount(s string) int {
-	if s == "" {
-		return 1
+// hunkCounts reads a hunk header's line counts, "@@ -a[,b] +c[,d] @@" and
+// then anything: b and d, or 1 where git leaves one out. It allocates nothing,
+// as a regexp match would on every hunk.
+func hunkCounts(header []byte) (oldN, newN int, ok bool) {
+	rest, ok := bytes.CutPrefix(header, []byte("@@ -"))
+	if ok {
+		oldN, rest, ok = hunkRangeCount(rest)
 	}
-	n, _ := strconv.Atoi(s)
-	return n
+	if ok {
+		rest, ok = bytes.CutPrefix(rest, []byte(" +"))
+	}
+	if ok {
+		newN, rest, ok = hunkRangeCount(rest)
+	}
+	if !ok || !bytes.HasPrefix(rest, []byte(" @@")) {
+		return 0, 0, false
+	}
+	return oldN, newN, true
 }
 
-func hunkLines(hunks []model.CodeDiffHunk) int {
-	n := 0
-	for _, h := range hunks {
-		n += len(h.Lines)
+// hunkRangeCount reads one range, "start[,count]", from the front of s: its
+// count, or 1 without one, and what follows it.
+func hunkRangeCount(s []byte) (int, []byte, bool) {
+	_, s, ok := leadingNumber(s)
+	if !ok {
+		return 0, nil, false
 	}
-	return n
+	if after, found := bytes.CutPrefix(s, []byte(",")); found {
+		return leadingNumber(after)
+	}
+	return 1, s, true
+}
+
+// leadingNumber reads the decimal number at the front of s, of at most 18
+// digits so it cannot overflow, and what follows it.
+func leadingNumber(s []byte) (int, []byte, bool) {
+	n, i := 0, 0
+	for ; i < len(s) && '0' <= s[i] && s[i] <= '9'; i++ {
+		if i == 18 {
+			return 0, nil, false
+		}
+		n = n*10 + int(s[i]-'0')
+	}
+	return n, s[i:], i > 0
 }
 
 // capLine cuts a line at n bytes, back to a rune boundary.
-func capLine(l string, n int) (string, bool) {
+func capLine(l []byte, n int) ([]byte, bool) {
 	if len(l) <= n {
 		return l, false
 	}

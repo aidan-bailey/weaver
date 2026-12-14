@@ -544,6 +544,7 @@ routes with and without `agent`; the golden prompt files; the tool-set tests;
 **Done when:** as ADEVT-919 says.
 
 **Traps:**
+- Item 3 (ADEVT-917) already ships `errors.assistant_agent_in_use` in every locale, reading `{{count}}`: raise the key with params `{"count": "<n>"}`, and the admin page's refused delete and refused change to `off` read it as written.
 - The type is checked in three places nothing compiles across: the database, the Go validation
   and `web/src/utils/transitionActions.ts`. `mcp/workflow_actions.go` prints it.
 - A run's terminal write stays conditional (`EndRunning`, `EndQueued`): the first writer wins.

@@ -1056,7 +1056,11 @@ a turn finds on the other value.
   tool set and unattended rule come from code, and its instructions are code's default until an
   admin edits them. `ResolvedAgent` (`api/internal/service/assistant_agent.go`) is the stored row
   overlaid with what code fixes, and it is what a turn is built from. System admins manage agents
-  under `/admin/assistant-agents` (`AssistantAgentHandler`); `GET /assistant/agents` lists the
+  on Admin › Assistant agents (`web/src/pages/SystemAssistantAgentsPage.tsx`, the list, and
+  `web/src/pages/SystemAssistantAgentPage.tsx` with `AssistantAgentEditor`, the form), over the
+  admin API under `/admin/assistant-agents` (`AssistantAgentHandler`); the form checks each field
+  with a client copy of the server's rules (`web/src/utils/assistantAgents.ts`) before it sends,
+  and the server stays the authority. `GET /assistant/agents` lists the
   agents a chat can talk to. A chat on an item names its agent in `POST
   /assistant/conversations/items` (none means the Assistant); General and temp chats are always
   the Assistant's. Guide: [`docs/claude/assistant-agents.md`](claude/assistant-agents.md).

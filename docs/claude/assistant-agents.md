@@ -19,6 +19,7 @@
 1. **A `BuiltinAgents` entry** (`api/internal/assistant/agents.go`): key, name, description, icon, tool set, unattended rule, and its default instructions from an embedded file beside it. The key becomes reserved.
 2. **A migration** that inserts its row with the same name, description and icon as the entry (model: `000097_create_assistant_agents`, which inserts the Assistant). The key, tool set and rule come from code at run time; the row's instructions stay empty until an admin edits them, and the entry's apply until then.
 3. **The prompt-tools test** checks the instructions against the set: `TestPromptTools_BuiltinInstructionsNameTheirSetsTools` fails on a tool the set lacks.
+4. **The admin form's reserved keys**: add the key to `RESERVED_AGENT_KEYS` (`web/src/utils/assistantAgents.ts`), or the form offers it to a new custom agent and only the server's refusal says no.
 
 ## Traps
 
@@ -28,6 +29,9 @@
 - **Every `ON CONFLICT` on the conversations' unique index names `(user_id, work_item_id, agent_id) WHERE NOT temporary`.** The index is partial, so an arbiter without the predicate fails at the first upsert, after the migration applied cleanly. **Enforced** for the item-chat upsert by `TestEnsureItemConversationQuery_Shape`; any other statement is **Convention**.
 - **An older runner is never sent another set** (`runnerKnows`, `api/internal/service/assistant.go`). It ignores the turn's `toolset` and runs the assistant's tools, so a read-only agent would be given writes. The API reads the status's `tool_sets` before a turn that would start a process on a set other than the assistant's, and answers `assistant_runner_outdated`. **Enforced** by `TestAssistantSend_OldRunnerIsNotSentAnotherToolSet`.
 - **References use the agent's row id, never its key**: a deleted agent's key is free again (`uq_assistant_agents_key` covers live rows only), so a chat that kept the key would join a new agent's.
+
+- **The admin form checks fields with its own copy of the server's rules.** `web/src/utils/assistantAgents.ts` repeats the key pattern, the reserved keys, the name and description limits and the instructions' byte limit of `api/internal/service/assistant_agent.go`, and nothing compiles across the two: change them together. A drift shows as a form that blocks what the server takes, or sends what it refuses (the refusal still shows, through `getLocalizedError`). **Convention**.
+- **A new unattended rule needs words in the web app.** The form and the list read `assistantAgents.rule.<name>.label` and `.description` for each name in `UNATTENDED_RULES` (`web/src/utils/assistantAgents.ts`); a rule missing there shows as its raw name. Add the name and both keys in every locale with the rule. **Convention**.
 
 ## What the gates won't tell you
 

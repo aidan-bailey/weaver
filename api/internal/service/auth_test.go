@@ -2697,3 +2697,132 @@ func TestResetPasswordWithToken_NotConfigured(t *testing.T) {
 		t.Fatalf("expected forbidden error, got: %v", err)
 	}
 }
+
+// --- "via <agent>" mark ---
+
+// countingAgentLookup is an AgentKeyLookup that records the keys it was asked about.
+type countingAgentLookup struct {
+	agent *model.AssistantAgentRef
+	err   error
+	calls []uuid.UUID
+}
+
+func (c *countingAgentLookup) AgentByAPIKey(_ context.Context, keyID uuid.UUID) (*model.AssistantAgentRef, error) {
+	c.calls = append(c.calls, keyID)
+	return c.agent, c.err
+}
+
+func TestValidateAPIKey_ChatKeyCarriesItsAgent(t *testing.T) {
+	svc, userRepo, _ := newTestAuthService()
+	user := createTestUser(t, userRepo, "chat@example.com", "password123", model.RoleUser)
+	lookup := &countingAgentLookup{agent: &model.AssistantAgentRef{ID: uuid.New(), Key: "designer", Name: "Designer"}}
+	svc.SetAgentLookup(lookup)
+	apiKey, fullKey, err := svc.CreateAPIKey(context.Background(), user.ID, "Chat", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := svc.ValidateAPIKey(context.Background(), fullKey)
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if info.ViaAgent == nil || info.ViaAgent.Key != "designer" || info.ViaAgent.Name != "Designer" {
+		t.Fatalf("expected ViaAgent designer/Designer, got %+v", info.ViaAgent)
+	}
+	if len(lookup.calls) != 1 || lookup.calls[0] != apiKey.ID {
+		t.Fatalf("expected one lookup for key %s, got %v", apiKey.ID, lookup.calls)
+	}
+}
+
+func TestValidateAPIKey_PersonalKeyCarriesNoAgent(t *testing.T) {
+	svc, userRepo, _ := newTestAuthService()
+	user := createTestUser(t, userRepo, "personal@example.com", "password123", model.RoleUser)
+	svc.SetAgentLookup(&countingAgentLookup{})
+	_, fullKey, _ := svc.CreateAPIKey(context.Background(), user.ID, "Personal", nil, nil)
+
+	info, err := svc.ValidateAPIKey(context.Background(), fullKey)
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if info.ViaAgent != nil {
+		t.Fatalf("expected no ViaAgent, got %+v", info.ViaAgent)
+	}
+}
+
+func TestValidateAPIKey_AgentLookupFailureCarriesNoMark(t *testing.T) {
+	svc, userRepo, _ := newTestAuthService()
+	user := createTestUser(t, userRepo, "failing@example.com", "password123", model.RoleUser)
+	svc.SetAgentLookup(&countingAgentLookup{err: errors.New("db down")})
+	_, fullKey, _ := svc.CreateAPIKey(context.Background(), user.ID, "Chat", nil, nil)
+
+	info, err := svc.ValidateAPIKey(context.Background(), fullKey)
+	if err != nil {
+		t.Fatalf("a failed lookup must not fail the request, got %v", err)
+	}
+	if info.ViaAgent != nil {
+		t.Fatalf("expected no ViaAgent, got %+v", info.ViaAgent)
+	}
+	if info.UserID != user.ID {
+		t.Fatalf("expected user ID %s, got %s", user.ID, info.UserID)
+	}
+}
+
+func TestValidateAPIKey_WithoutLookupCarriesNoMark(t *testing.T) {
+	svc, userRepo, _ := newTestAuthService()
+	user := createTestUser(t, userRepo, "nolookup@example.com", "password123", model.RoleUser)
+	_, fullKey, _ := svc.CreateAPIKey(context.Background(), user.ID, "Key", nil, nil)
+
+	info, err := svc.ValidateAPIKey(context.Background(), fullKey)
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if info.ViaAgent != nil {
+		t.Fatalf("expected no ViaAgent, got %+v", info.ViaAgent)
+	}
+}
+
+func TestValidateAPIKey_RefusedKeyNeverLooksUp(t *testing.T) {
+	svc, userRepo, _ := newTestAuthService()
+	lookup := &countingAgentLookup{agent: &model.AssistantAgentRef{ID: uuid.New(), Key: "designer", Name: "Designer"}}
+	svc.SetAgentLookup(lookup)
+
+	user := createTestUser(t, userRepo, "refused@example.com", "password123", model.RoleUser)
+	expired := time.Now().Add(-1 * time.Hour)
+	_, expiredKey, _ := svc.CreateAPIKey(context.Background(), user.ID, "Expired", nil, &expired)
+	if _, err := svc.ValidateAPIKey(context.Background(), expiredKey); err != model.ErrUnauthorized {
+		t.Fatalf("expected ErrUnauthorized for an expired key, got %v", err)
+	}
+
+	inactive := createTestUser(t, userRepo, "inactive@example.com", "password123", model.RoleUser)
+	_, inactiveKey, _ := svc.CreateAPIKey(context.Background(), inactive.ID, "Key", nil, nil)
+	inactive.IsActive = false
+	if _, err := svc.ValidateAPIKey(context.Background(), inactiveKey); err != model.ErrUnauthorized {
+		t.Fatalf("expected ErrUnauthorized for an inactive user, got %v", err)
+	}
+
+	if len(lookup.calls) != 0 {
+		t.Fatalf("expected no lookup for a refused key, got %v", lookup.calls)
+	}
+}
+
+func TestValidateSystemAPIKey_NeverLooksUpAnAgent(t *testing.T) {
+	svc, userRepo, _ := newTestAuthService()
+	admin := createTestUser(t, userRepo, "sysadmin@test.com", "password123", model.RoleAdmin)
+	lookup := &countingAgentLookup{agent: &model.AssistantAgentRef{ID: uuid.New(), Key: "designer", Name: "Designer"}}
+	svc.SetAgentLookup(lookup)
+	_, fullKey, err := svc.CreateSystemAPIKey(context.Background(), admin.ID, "System", []string{"items:rw"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := svc.ValidateSystemAPIKey(context.Background(), fullKey)
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if info.ViaAgent != nil {
+		t.Fatalf("expected no ViaAgent, got %+v", info.ViaAgent)
+	}
+	if len(lookup.calls) != 0 {
+		t.Fatalf("expected no lookup for a system key, got %v", lookup.calls)
+	}
+}

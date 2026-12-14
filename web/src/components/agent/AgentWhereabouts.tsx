@@ -6,7 +6,7 @@ import { whereaboutsParts } from '@/utils/agentWhereabouts'
 import { MUTED } from './styles'
 
 interface AgentWhereaboutsProps {
-  session: Pick<AgentSession, 'ended_at' | 'head' | 'ahead' | 'landed' | 'pushed'>
+  session: Pick<AgentSession, 'ended_at' | 'head' | 'ahead' | 'landed' | 'pushed' | 'merged_at'>
   testId?: string
 }
 

@@ -6,13 +6,13 @@ func TestUsableAhead(t *testing.T) {
 	two, h1, h2 := 2, "h1", "h2"
 	cases := []struct {
 		name string
-		b    LoomSessionBranch
+		b    LoomSessionWhereabouts
 		want *int
 	}{
-		{"counted at the recorded head", LoomSessionBranch{Ahead: &two, AheadHead: &h1, HeadCommit: &h1}, &two},
-		{"the head moved after the count", LoomSessionBranch{Ahead: &two, AheadHead: &h1, HeadCommit: &h2}, nil},
-		{"counted at an unknown head", LoomSessionBranch{Ahead: &two, HeadCommit: &h1}, nil},
-		{"never counted", LoomSessionBranch{AheadHead: &h1, HeadCommit: &h1}, nil},
+		{"counted at the recorded head", LoomSessionWhereabouts{Ahead: &two, AheadHead: &h1, HeadCommit: &h1}, &two},
+		{"the head moved after the count", LoomSessionWhereabouts{Ahead: &two, AheadHead: &h1, HeadCommit: &h2}, nil},
+		{"counted at an unknown head", LoomSessionWhereabouts{Ahead: &two, HeadCommit: &h1}, nil},
+		{"never counted", LoomSessionWhereabouts{AheadHead: &h1, HeadCommit: &h1}, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

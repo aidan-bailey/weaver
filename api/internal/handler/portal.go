@@ -128,14 +128,26 @@ type portalEventResponse struct {
 	CreatedAt        time.Time              `json:"created_at"`
 }
 
+// toPortalEventResponse drops the agent mark from the metadata: a customer
+// sees who wrote on their ticket, never which assistant agent wrote for them.
 func toPortalEventResponse(e *model.WorkItemEventWithActor) portalEventResponse {
+	var metadata map[string]interface{}
+	if e.Metadata != nil {
+		metadata = make(map[string]interface{}, len(e.Metadata))
+		for k, v := range e.Metadata {
+			if k == "via_agent_key" || k == "via_agent_name" {
+				continue
+			}
+			metadata[k] = v
+		}
+	}
 	return portalEventResponse{
 		ID:               e.ID,
 		EventType:        e.EventType,
 		FieldName:        e.FieldName,
 		OldValue:         e.OldValue,
 		NewValue:         e.NewValue,
-		Metadata:         e.Metadata,
+		Metadata:         metadata,
 		ActorDisplayName: e.ActorDisplayName,
 		CreatedAt:        e.CreatedAt,
 	}

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Ban, Bot, Check, ChevronDown, Pin, X } from 'lucide-react'
@@ -20,9 +20,10 @@ import { useProjectWorkflow } from '@/hooks/useWorkflows'
 import { agentRoleCanManage, paneNamespace } from '@/utils/agentDock'
 import { agentStateLines } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
+import { localDateFormatter } from '@/utils/localTime'
 import type { GraphNode, WorkItemGraph } from '@/utils/workItemGraph'
 import { assignToMeAction, cardMoves, markDoneMove, type AssignToMe, type CardMove } from '@/utils/workItemGraphActions'
-import type { NodeAgent } from '@/utils/workItemGraphAgents'
+import { branchLine, readyLine, readyRule, type NodeAgent } from '@/utils/workItemGraphAgents'
 import { GraphCardDetails } from './GraphCardDetails'
 import { statusLabel as workflowStatusLabel } from '@/utils/workflowStatus'
 
@@ -241,13 +242,21 @@ function OpenItem({ href, onOpen }: { href: string; onOpen: () => void }) {
 
 /** The Blocked chip, the sub-item rollup and the agent's state; nothing when there is none of them. */
 function CardState({ node, agent }: { node: GraphNode; agent?: NodeAgent }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const formatDate = useMemo(() => localDateFormatter(i18n.language), [i18n.language])
   const rollup = node.subItems
   const hasRollup = rollup !== null && rollup.total > 0
-  if (!node.blocked && !hasRollup && !agent) return null
+  const rule = readyRule(node, agent)
+  if (!node.blocked && !hasRollup && !agent && !rule) return null
+  const branch = agent ? branchLine(agent.session, t, formatDate) : null
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
       {node.blocked && <BlockedChip />}
+      {rule && (
+        <span data-testid="work-item-graph-card-ready" className="basis-full text-xs text-amber-700 dark:text-amber-300">
+          {readyLine(rule, t)}
+        </span>
+      )}
       {hasRollup && (
         <span className={`basis-full text-xs ${MUTED}`}>
           {t('workitems.graph.progress', { completed: rollup.completed, total: rollup.total })}
@@ -262,6 +271,11 @@ function CardState({ node, agent }: { node: GraphNode; agent?: NodeAgent }) {
                 {line}
               </div>
             ))}
+            {branch && (
+              <div data-testid="work-item-graph-card-branch" className={`break-all ${MUTED}`}>
+                {branch}
+              </div>
+            )}
           </div>
         </div>
       )}

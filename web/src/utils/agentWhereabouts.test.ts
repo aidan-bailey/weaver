@@ -7,7 +7,7 @@ const P = '1111111222222233333334444444555555566666'
 const AT = '2026-12-14T10:00:00Z'
 
 const row = (over: Partial<Parameters<typeof whereaboutsParts>[0]> = {}): Parameters<typeof whereaboutsParts>[0] => ({
-  ended_at: AT, head: H, ahead: null, landed: null, pushed: null, ...over,
+  ended_at: AT, head: H, ahead: null, landed: null, pushed: null, merged_at: null, ...over,
 })
 const live = { ended_at: null }
 const land = (head: string) => ({ base: 'main', head, at: AT })
@@ -67,6 +67,10 @@ describe('whereaboutsParts', () => {
   it('reports lost commits of an ended session with no land or push, and nothing for a live one', () => {
     expect(whereaboutsParts(row({ ahead: 3 }), fmt)).toEqual([{ key: 'agent.where.lost', params: { count: 3 } }])
     expect(whereaboutsParts(row({ ...live, ahead: 3 }), fmt)).toEqual([])
+  })
+
+  it('never reports a merged branch lost', () => {
+    expect(whereaboutsParts(row({ ahead: 3, merged_at: AT }), fmt)).toEqual([])
   })
 
   it('says nothing when ahead is unknown and there is no land or push', () => {

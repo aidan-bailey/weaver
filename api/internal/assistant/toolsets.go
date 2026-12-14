@@ -1,6 +1,10 @@
 package assistant
 
-import "slices"
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+)
 
 // ToolKind is what a Weaver MCP tool does, as mcp/toolset.json records it.
 type ToolKind string
@@ -55,6 +59,32 @@ func (s ToolSet) AlwaysAsk() []string {
 	return out
 }
 
+// AlwaysAsksFor reports whether one call asks even after "approve for this
+// chat": a tool of AlwaysAsk(), or a save_workflow call whose drops_actions_on
+// is not empty, because that call deletes transition actions and its approval
+// card is where the user sees which ones. The key matches in any case, and
+// every key that matches counts, as encoding/json binds a key in any case and
+// keeps only the last of several.
+func (s ToolSet) AlwaysAsksFor(tool string, input json.RawMessage) bool {
+	if slices.Contains(s.AlwaysAsk(), tool) {
+		return true
+	}
+	if tool != "save_workflow" {
+		return false
+	}
+	var call map[string]json.RawMessage
+	if json.Unmarshal(input, &call) != nil {
+		return false
+	}
+	for k, v := range call {
+		var drops []json.RawMessage
+		if strings.EqualFold(k, "drops_actions_on") && json.Unmarshal(v, &drops) == nil && len(drops) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // Asks reports whether the set has a tool outside NoAsk(): for every set
 // today, a write or delete tool.
 func (s ToolSet) Asks() bool {
@@ -96,6 +126,7 @@ var ToolSets = []ToolSet{
 			{"create_items", ToolWrite}, {"update_items", ToolWrite}, {"add_comments", ToolWrite},
 			{"relate_items", ToolWrite}, {"split_item", ToolWrite}, {"log_time", ToolWrite},
 			{"update_project", ToolWrite}, {"save_transition_actions", ToolWrite}, {"save_labels", ToolWrite},
+			{"save_workflow", ToolWrite},
 			{"delete", ToolDelete},
 		}),
 	},

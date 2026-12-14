@@ -57,12 +57,15 @@ type asFakeSessions struct {
 	addPendingErr                    error        // returned by AddPendingKey when set
 	setUsageErr                      error        // returned by SetUsage when set
 	usageCalls                       int          // SetUsage calls
-	setCloseErrorErr                 error        // returned by SetCloseError when set
 	setBranchErr                     error        // returned by SetBranch when set
+	setBranchCalls                   []string     // the branch of each SetBranch call, in order
+	latestCalls                      int          // LatestAcross calls
+	setCloseErrorErr                 error        // returned by SetCloseError when set
+	setWhereaboutsErr                error        // returned by SetWhereabouts when set
 	setLandedErr                     error        // returned by SetLanded when set
 	setPushedErr                     error        // returned by SetPushed when set
-	branchReads                      []model.LoomBranchRead
-	branchAts                        []time.Time
+	whereaboutsReads                 []model.LoomWhereaboutsRead
+	whereaboutsAts                   []time.Time
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -121,22 +124,29 @@ func (f *asFakeSessions) SetUsage(_ context.Context, id uuid.UUID, u *model.Loom
 	}
 	return nil
 }
+func (f *asFakeSessions) SetBranch(_ context.Context, id uuid.UUID, branch string) error {
+	f.setBranchCalls = append(f.setBranchCalls, branch)
+	if f.setBranchErr != nil {
+		return f.setBranchErr
+	}
+	if r := f.rows[id]; r.Branch == nil { // the statement's WHERE branch IS NULL
+		r.Branch = &branch
+	}
+	return nil
+}
 
-// SetBranch applies the SQL's keep rules to the row's branch facts: a value the read
+// SetWhereabouts applies the SQL's keep rules to the row's whereabouts: a value the read
 // lacks keeps the stored one, and ahead is counted at the read's head. pushed_head is left
 // to the repository's DB test.
-func (f *asFakeSessions) SetBranch(_ context.Context, id uuid.UUID, b model.LoomBranchRead, at time.Time) (*model.LoomSessionBranch, error) {
-	f.branchReads = append(f.branchReads, b)
-	f.branchAts = append(f.branchAts, at)
-	if f.setBranchErr != nil {
-		return nil, f.setBranchErr
+func (f *asFakeSessions) SetWhereabouts(_ context.Context, id uuid.UUID, b model.LoomWhereaboutsRead, at time.Time) (*model.LoomSessionWhereabouts, error) {
+	f.whereaboutsReads = append(f.whereaboutsReads, b)
+	f.whereaboutsAts = append(f.whereaboutsAts, at)
+	if f.setWhereaboutsErr != nil {
+		return nil, f.setWhereaboutsErr
 	}
 	r := f.rows[id]
 	if r == nil || r.EndedAt != nil {
 		return nil, nil
-	}
-	if b.Branch != "" {
-		r.Branch = &b.Branch
 	}
 	if b.Head != "" {
 		r.HeadCommit = &b.Head
@@ -149,7 +159,7 @@ func (f *asFakeSessions) SetBranch(_ context.Context, id uuid.UUID, b model.Loom
 		n := b.PR.Number
 		r.PRNumber, r.PRURL = &n, asNilIfEmpty(b.PR.URL)
 	}
-	got := r.LoomSessionBranch
+	got := r.LoomSessionWhereabouts
 	return &got, nil
 }
 func (f *asFakeSessions) SetLanded(_ context.Context, id uuid.UUID, base, head string, at time.Time) error {
@@ -227,6 +237,14 @@ func (f *asFakeSessions) ActiveAcross(_ context.Context, ids []uuid.UUID, cursor
 		if r.EndedAt == nil {
 			out = append(out, model.ActiveLoomSession{LoomSession: *r, ItemNumber: 23, ItemTitle: "Fix login redirect"})
 		}
+	}
+	return out, false, nil
+}
+func (f *asFakeSessions) LatestAcross(context.Context, []uuid.UUID, *uuid.UUID, int) ([]model.ActiveLoomSession, bool, error) {
+	f.latestCalls++
+	var out []model.ActiveLoomSession
+	for _, r := range f.rows {
+		out = append(out, model.ActiveLoomSession{LoomSession: *r, ItemNumber: 23, ItemTitle: "Fix login redirect"})
 	}
 	return out, false, nil
 }
@@ -2013,16 +2031,16 @@ func TestAgentSync_UsageStoreErrorKeepsState(t *testing.T) {
 
 func intp(n int) *int { return &n }
 
-func TestAgentSync_StoresBranch(t *testing.T) {
+func TestAgentSync_StoresWhereabouts(t *testing.T) {
 	e := newASEnv(t)
 	row := e.sessions.rows[e.start(t).ID]
-	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: model.LoomBranchRead{
-		Branch: "agent/1", Head: "h1", Ahead: intp(2), PR: &model.LoomPullRequest{Number: 12, URL: "u"}}}
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: "agent/1", Whereabouts: model.LoomWhereaboutsRead{
+		Head: "h1", Ahead: intp(2), PR: &model.LoomPullRequest{Number: 12, URL: "u"}}}
 
 	e.sync(t)
 
-	if strVal(row.Branch) != "agent/1" || strVal(row.HeadCommit) != "h1" {
-		t.Fatalf("branch %s head %s, want agent/1 and h1", strVal(row.Branch), strVal(row.HeadCommit))
+	if strVal(row.HeadCommit) != "h1" {
+		t.Fatalf("head %s, want h1", strVal(row.HeadCommit))
 	}
 	if a := row.UsableAhead(); a == nil || *a != 2 {
 		t.Fatalf("usable ahead %v, want 2", a)
@@ -2030,17 +2048,17 @@ func TestAgentSync_StoresBranch(t *testing.T) {
 	if row.PRNumber == nil || *row.PRNumber != 12 {
 		t.Fatalf("pr number %v, want 12", row.PRNumber)
 	}
-	if len(e.sessions.branchAts) == 0 || !e.sessions.branchAts[0].Equal(e.now.UTC()) || e.sessions.branchAts[0].Location() != time.UTC {
-		t.Fatalf("branch read at %v, want %v in UTC", e.sessions.branchAts, e.now.UTC())
+	if len(e.sessions.whereaboutsAts) == 0 || !e.sessions.whereaboutsAts[0].Equal(e.now.UTC()) || e.sessions.whereaboutsAts[0].Location() != time.UTC {
+		t.Fatalf("whereabouts read at %v, want %v in UTC", e.sessions.whereaboutsAts, e.now.UTC())
 	}
 }
 
-func TestAgentSync_EmptyBranchReadKeepsStored(t *testing.T) {
+func TestAgentSync_EmptyWhereaboutsReadKeepsStored(t *testing.T) {
 	e := newASEnv(t)
 	row := e.sessions.rows[e.start(t).ID]
 	h := "h1"
 	row.HeadCommit = &h
-	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: model.LoomBranchRead{}}
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Whereabouts: model.LoomWhereaboutsRead{}}
 
 	e.sync(t)
 
@@ -2049,11 +2067,11 @@ func TestAgentSync_EmptyBranchReadKeepsStored(t *testing.T) {
 	}
 }
 
-func TestAgentSync_BranchStoreErrorKeepsState(t *testing.T) {
+func TestAgentSync_WhereaboutsStoreErrorKeepsState(t *testing.T) {
 	e := newASEnv(t)
 	row := e.sessions.rows[e.start(t).ID]
-	e.sessions.setBranchErr = errors.New("db down")
-	e.loom.states[closeLoomID] = loom.SessionState{Status: "Prompting", Branch: model.LoomBranchRead{Head: "h1"}}
+	e.sessions.setWhereaboutsErr = errors.New("db down")
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Prompting", Whereabouts: model.LoomWhereaboutsRead{Head: "h1"}}
 
 	e.sync(t) // fails the test on an error
 
@@ -2072,6 +2090,89 @@ func TestAgentSync_GoneKeepsLastUsage(t *testing.T) {
 
 	if row.EndedAt == nil || !reflect.DeepEqual(row.Usage, testUsage(1)) {
 		t.Fatalf("ended %v usage %+v, want an ended row keeping %+v", row.EndedAt, row.Usage, testUsage(1))
+	}
+}
+
+// trackMerges rebuilds the service with merge tracking on, as when the mirror is on.
+func (e *asEnv) trackMerges() {
+	d := e.deps(e.loom)
+	d.TrackMerges = true
+	e.svc = NewAgentSessionService(d)
+}
+
+func TestSync_StoresBranchOnce(t *testing.T) {
+	e := newASEnv(t)
+	e.trackMerges()
+	row := e.sessions.rows[e.start(t).ID]
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: "agent/7"}
+
+	e.sync(t)
+
+	if !reflect.DeepEqual(e.sessions.setBranchCalls, []string{"agent/7"}) || row.Branch == nil || *row.Branch != "agent/7" {
+		t.Fatalf("SetBranch calls %v, branch %v; want one call with agent/7 stored", e.sessions.setBranchCalls, row.Branch)
+	}
+
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: "agent/other"}
+	e.sync(t)
+
+	if len(e.sessions.setBranchCalls) != 1 || row.Branch == nil || *row.Branch != "agent/7" {
+		t.Fatalf("SetBranch calls %v, branch %v; want the first branch kept and no second call", e.sessions.setBranchCalls, row.Branch)
+	}
+}
+
+func TestSync_EmptyBranchStoresNothing(t *testing.T) {
+	e := newASEnv(t)
+	e.trackMerges()
+	row := e.sessions.rows[e.start(t).ID]
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: ""}
+
+	e.sync(t)
+
+	if len(e.sessions.setBranchCalls) != 0 || row.Branch != nil {
+		t.Fatalf("SetBranch calls %v, branch %v; want none", e.sessions.setBranchCalls, row.Branch)
+	}
+}
+
+func TestSync_BranchWriteFailureKeepsState(t *testing.T) {
+	e := newASEnv(t)
+	e.trackMerges()
+	row := e.sessions.rows[e.start(t).ID]
+	e.sessions.setBranchErr = errors.New("db down")
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Prompting", Branch: "agent/7"}
+
+	e.sync(t) // fails the test on an error
+
+	if row.Status != "Prompting" || row.Branch != nil || len(e.sessions.setBranchCalls) != 1 {
+		t.Fatalf("status %q branch %v after %d SetBranch calls, want Prompting, nil and one", row.Status, row.Branch, len(e.sessions.setBranchCalls))
+	}
+}
+
+func TestSync_NoMirrorStoresNoBranch(t *testing.T) {
+	e := newASEnv(t) // TrackMerges unset: the mirror is off
+	row := e.sessions.rows[e.start(t).ID]
+	if row.SourceRepositoryID == nil {
+		t.Fatal("the started row has no repository; the test would not isolate the mirror")
+	}
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: "agent/7"}
+
+	e.sync(t)
+
+	if len(e.sessions.setBranchCalls) != 0 || row.Branch != nil {
+		t.Fatalf("SetBranch calls %v, branch %v; want none while the mirror is off", e.sessions.setBranchCalls, row.Branch)
+	}
+}
+
+func TestSync_NoRepositoryStoresNoBranch(t *testing.T) {
+	e := newASEnv(t)
+	e.trackMerges()
+	row := e.sessions.rows[e.start(t).ID]
+	row.SourceRepositoryID = nil
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: "agent/7"}
+
+	e.sync(t)
+
+	if len(e.sessions.setBranchCalls) != 0 || row.Branch != nil {
+		t.Fatalf("SetBranch calls %v, branch %v; want none for a session with no repository", e.sessions.setBranchCalls, row.Branch)
 	}
 }
 
@@ -2281,6 +2382,35 @@ func TestAgentSessionService_ListActiveAcross_LoomDisabledSkipsRepo(t *testing.T
 	}
 	if e.sessions.acrossCalls != 0 {
 		t.Errorf("repo called %d times, want 0", e.sessions.acrossCalls)
+	}
+}
+
+func TestListLatestAcross_EmptyScopeNoQuery(t *testing.T) {
+	e := newASEnv(t)
+	e.start(t)
+	rows, hasMore, err := e.svc.ListLatestAcross(context.Background(), &model.ProjectScope{}, nil, 0)
+	if err != nil || len(rows) != 0 || hasMore || rows == nil {
+		t.Fatalf("rows = %#v, hasMore = %v, err = %v, want a non-nil empty list", rows, hasMore, err)
+	}
+
+	svc := NewAgentSessionService(e.deps(nil))
+	scope := &model.ProjectScope{Projects: []model.ScopedProject{{ProjectID: e.project.ID}}}
+	rows, hasMore, err = svc.ListLatestAcross(context.Background(), scope, nil, 0)
+	if err != nil || len(rows) != 0 || hasMore || rows == nil {
+		t.Fatalf("loom off: rows = %#v, hasMore = %v, err = %v, want a non-nil empty list", rows, hasMore, err)
+	}
+	if e.sessions.latestCalls != 0 {
+		t.Errorf("repo called %d times, want 0", e.sessions.latestCalls)
+	}
+}
+
+func TestAgentSessionService_ListLatestAcross(t *testing.T) {
+	e := newASEnv(t)
+	row := e.start(t)
+	scope := &model.ProjectScope{Projects: []model.ScopedProject{{ProjectID: e.project.ID}}}
+	rows, _, err := e.svc.ListLatestAcross(context.Background(), scope, nil, 5)
+	if err != nil || len(rows) != 1 || rows[0].ID != row.ID || e.sessions.latestCalls != 1 {
+		t.Fatalf("rows = %+v, err = %v, calls = %d, want the session from one repository call", rows, err, e.sessions.latestCalls)
 	}
 }
 

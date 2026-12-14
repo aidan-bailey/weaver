@@ -1,8 +1,13 @@
 package database
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"testing/fstest"
+
+	"github.com/golang-migrate/migrate/v4/source"
+	"github.com/golang-migrate/migrate/v4/source/iofs"
 )
 
 // Connect and Migrate need a running Postgres, which this package's tests do
@@ -66,6 +71,27 @@ func TestToolSetSwitch_SkillTextsMatchTheSeed(t *testing.T) {
 	}
 	if !strings.Contains(up, "UPDATE assistant_conversations SET claude_session_id = NULL") {
 		t.Errorf("%s does not clear the chats' Claude sessions", upFile)
+	}
+}
+
+// golang-migrate refuses two migrations of one version when it opens the
+// source, which Migrate does on every API start. Two branches that each took
+// the next free number merge without a git conflict, so the merged API won't
+// boot, and CI never runs make test-db, where it would show. This opens the
+// embedded files the way newMigrator does; the second half proves the check
+// still bites.
+func TestMigrations_NoTwoShareAVersion(t *testing.T) {
+	if _, err := iofs.New(migrationsFS, "migrations"); err != nil {
+		t.Fatalf("opening the embedded migrations: %v; if two share a version, renumber the branch's own to the next free one", err)
+	}
+
+	dup := fstest.MapFS{}
+	for _, name := range []string{"000001_a.up.sql", "000001_a.down.sql", "000001_b.up.sql", "000001_b.down.sql"} {
+		dup["migrations/"+name] = &fstest.MapFile{Data: []byte("SELECT 1;")}
+	}
+	var dupErr source.ErrDuplicateMigration
+	if _, err := iofs.New(dup, "migrations"); !errors.As(err, &dupErr) {
+		t.Fatalf("two migrations of version 1: err = %v, want source.ErrDuplicateMigration", err)
 	}
 }
 

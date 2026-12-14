@@ -179,6 +179,7 @@ func (s *AgentSessionService) AdvanceCloses(ctx context.Context) error {
 			// its figures no longer change.
 			s.storeUsage(ctx, row, st.Usage)
 			s.storeBranch(ctx, row, st.Branch)
+			s.storeWhereabouts(ctx, row, st.Whereabouts)
 		case errors.Is(err, loom.ErrNotFound):
 			if gerr := s.closeGone(ctx, row); gerr != nil {
 				log.Ctx(ctx).Error().Err(gerr).Str("loom_session_row", row.ID.String()).Msg("ending a gone closing agent session")
@@ -508,6 +509,7 @@ func (s *AgentSessionService) closeKilling(ctx context.Context, r *closeRun) boo
 	} else {
 		s.storeUsage(ctx, r.row, st.Usage)
 		s.storeBranch(ctx, r.row, st.Branch)
+		s.storeWhereabouts(ctx, r.row, st.Whereabouts)
 	}
 	err := s.loom.Kill(ctx, *r.row.LoomSessionID)
 	switch {

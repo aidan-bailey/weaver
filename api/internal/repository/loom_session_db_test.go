@@ -45,80 +45,80 @@ func num(p *int) string {
 	return strconv.Itoa(*p)
 }
 
-// wantBranch is what a SetBranch return should hold.
-type wantBranch struct {
-	branch, head, aheadHead *string
-	ahead                   *int
-	prNumber                *int
-	prURL, pushedHead       *string
+// wantWhereabouts is what a SetWhereabouts return should hold.
+type wantWhereabouts struct {
+	head, aheadHead   *string
+	ahead             *int
+	prNumber          *int
+	prURL, pushedHead *string
 }
 
-func checkBranch(t *testing.T, step string, got *model.LoomSessionBranch, w wantBranch) {
+func checkWhereabouts(t *testing.T, step string, got *model.LoomSessionWhereabouts, w wantWhereabouts) {
 	t.Helper()
 	if got == nil {
-		t.Fatalf("%s: SetBranch returned nil", step)
+		t.Fatalf("%s: SetWhereabouts returned nil", step)
 	}
-	if !eqStr(got.Branch, w.branch) || !eqStr(got.HeadCommit, w.head) || !eqInt(got.Ahead, w.ahead) ||
+	if !eqStr(got.HeadCommit, w.head) || !eqInt(got.Ahead, w.ahead) ||
 		!eqStr(got.AheadHead, w.aheadHead) || !eqInt(got.PRNumber, w.prNumber) || !eqStr(got.PRURL, w.prURL) ||
 		!eqStr(got.PushedHead, w.pushedHead) {
-		t.Errorf("%s: got branch=%s head=%s ahead=%s aheadHead=%s pr=%s url=%s pushedHead=%s; want branch=%s head=%s ahead=%s aheadHead=%s pr=%s url=%s pushedHead=%s", step,
-			str(got.Branch), str(got.HeadCommit), num(got.Ahead), str(got.AheadHead), num(got.PRNumber), str(got.PRURL), str(got.PushedHead),
-			str(w.branch), str(w.head), num(w.ahead), str(w.aheadHead), num(w.prNumber), str(w.prURL), str(w.pushedHead))
+		t.Errorf("%s: got head=%s ahead=%s aheadHead=%s pr=%s url=%s pushedHead=%s; want head=%s ahead=%s aheadHead=%s pr=%s url=%s pushedHead=%s", step,
+			str(got.HeadCommit), num(got.Ahead), str(got.AheadHead), num(got.PRNumber), str(got.PRURL), str(got.PushedHead),
+			str(w.head), num(w.ahead), str(w.aheadHead), num(w.prNumber), str(w.prURL), str(w.pushedHead))
 	}
 }
 
-func TestDB_LoomSessionSetBranch_KeepsWhatAReadLacks(t *testing.T) {
+func TestDB_LoomSessionSetWhereabouts_KeepsWhatAReadLacks(t *testing.T) {
 	db := dbtest.Migrated(t)
 	id, _ := seedWhereaboutsSession(t, db)
 	r := NewLoomSessionRepository(db)
 	ctx := context.Background()
 	at := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
 
-	set := func(step string, b model.LoomBranchRead) *model.LoomSessionBranch {
+	set := func(step string, b model.LoomWhereaboutsRead) *model.LoomSessionWhereabouts {
 		t.Helper()
-		got, err := r.SetBranch(ctx, id, b, at)
+		got, err := r.SetWhereabouts(ctx, id, b, at)
 		if err != nil {
-			t.Fatalf("%s: SetBranch: %v", step, err)
+			t.Fatalf("%s: SetWhereabouts: %v", step, err)
 		}
 		return got
 	}
 
-	full := wantBranch{branch: strp("agent/1"), head: strp("h1"), ahead: intp(2), aheadHead: strp("h1"),
+	full := wantWhereabouts{head: strp("h1"), ahead: intp(2), aheadHead: strp("h1"),
 		prNumber: intp(12), prURL: strp("https://gh/pr/12")}
-	got := set("full read", model.LoomBranchRead{Branch: "agent/1", Head: "h1", Ahead: intp(2),
+	got := set("full read", model.LoomWhereaboutsRead{Head: "h1", Ahead: intp(2),
 		PR: &model.LoomPullRequest{Number: 12, URL: "https://gh/pr/12"}})
-	checkBranch(t, "full read", got, full)
+	checkWhereabouts(t, "full read", got, full)
 
-	got = set("empty read", model.LoomBranchRead{})
-	checkBranch(t, "empty read", got, full)
+	got = set("empty read", model.LoomWhereaboutsRead{})
+	checkWhereabouts(t, "empty read", got, full)
 
-	got = set("new head only", model.LoomBranchRead{Head: "h2"})
-	checkBranch(t, "new head only", got, wantBranch{branch: strp("agent/1"), head: strp("h2"), ahead: intp(2), aheadHead: strp("h1"),
+	got = set("new head only", model.LoomWhereaboutsRead{Head: "h2"})
+	checkWhereabouts(t, "new head only", got, wantWhereabouts{head: strp("h2"), ahead: intp(2), aheadHead: strp("h1"),
 		prNumber: intp(12), prURL: strp("https://gh/pr/12")})
 	if got.UsableAhead() != nil {
 		t.Errorf("new head only: UsableAhead = %d, want nil (counted at h1, head is h2)", *got.UsableAhead())
 	}
 
-	got = set("new head and count", model.LoomBranchRead{Head: "h2", Ahead: intp(0)})
-	checkBranch(t, "new head and count", got, wantBranch{branch: strp("agent/1"), head: strp("h2"), ahead: intp(0), aheadHead: strp("h2"),
+	got = set("new head and count", model.LoomWhereaboutsRead{Head: "h2", Ahead: intp(0)})
+	checkWhereabouts(t, "new head and count", got, wantWhereabouts{head: strp("h2"), ahead: intp(0), aheadHead: strp("h2"),
 		prNumber: intp(12), prURL: strp("https://gh/pr/12")})
 	if u := got.UsableAhead(); u == nil || *u != 0 {
 		t.Errorf("new head and count: UsableAhead = %v, want 0", u)
 	}
 
-	got = set("count without a head", model.LoomBranchRead{Ahead: intp(5)})
-	checkBranch(t, "count without a head", got, wantBranch{branch: strp("agent/1"), head: strp("h2"), ahead: intp(5), aheadHead: nil,
+	got = set("count without a head", model.LoomWhereaboutsRead{Ahead: intp(5)})
+	checkWhereabouts(t, "count without a head", got, wantWhereabouts{head: strp("h2"), ahead: intp(5), aheadHead: nil,
 		prNumber: intp(12), prURL: strp("https://gh/pr/12")})
 	if got.UsableAhead() != nil {
 		t.Errorf("count without a head: UsableAhead = %d, want nil", *got.UsableAhead())
 	}
 
-	got = set("PR without a URL", model.LoomBranchRead{PR: &model.LoomPullRequest{Number: 13}})
-	checkBranch(t, "PR without a URL", got, wantBranch{branch: strp("agent/1"), head: strp("h2"), ahead: intp(5), aheadHead: nil,
+	got = set("PR without a URL", model.LoomWhereaboutsRead{PR: &model.LoomPullRequest{Number: 13}})
+	checkWhereabouts(t, "PR without a URL", got, wantWhereabouts{head: strp("h2"), ahead: intp(5), aheadHead: nil,
 		prNumber: intp(13), prURL: nil})
 }
 
-func TestDB_LoomSessionSetBranch_PushedHead(t *testing.T) {
+func TestDB_LoomSessionSetWhereabouts_PushedHead(t *testing.T) {
 	db := dbtest.Migrated(t)
 	id, itemID := seedWhereaboutsSession(t, db)
 	r := NewLoomSessionRepository(db)
@@ -128,18 +128,18 @@ func TestDB_LoomSessionSetBranch_PushedHead(t *testing.T) {
 	if err := r.SetPushed(ctx, id, T); err != nil {
 		t.Fatalf("SetPushed: %v", err)
 	}
-	read := func(head string, at time.Time) *model.LoomSessionBranch {
+	read := func(head string, at time.Time) *model.LoomSessionWhereabouts {
 		t.Helper()
-		got, err := r.SetBranch(ctx, id, model.LoomBranchRead{Head: head}, at)
+		got, err := r.SetWhereabouts(ctx, id, model.LoomWhereaboutsRead{Head: head}, at)
 		if err != nil {
-			t.Fatalf("SetBranch(%q, %v): %v", head, at, err)
+			t.Fatalf("SetWhereabouts(%q, %v): %v", head, at, err)
 		}
 		if got == nil {
-			t.Fatalf("SetBranch(%q, %v) returned nil", head, at)
+			t.Fatalf("SetWhereabouts(%q, %v) returned nil", head, at)
 		}
 		return got
 	}
-	wantPushed := func(step string, got *model.LoomSessionBranch, want *string) {
+	wantPushed := func(step string, got *model.LoomSessionWhereabouts, want *string) {
 		t.Helper()
 		if !eqStr(got.PushedHead, want) {
 			t.Errorf("%s: PushedHead = %s, want %s", step, str(got.PushedHead), str(want))
@@ -161,7 +161,7 @@ func TestDB_LoomSessionSetBranch_PushedHead(t *testing.T) {
 	if s.PushedAt == nil || !s.PushedAt.Equal(T.Add(20*time.Second)) || s.PushedAt.Location() != time.UTC {
 		t.Errorf("PushedAt = %v, want %v in UTC", s.PushedAt, T.Add(20*time.Second))
 	}
-	wantPushed("after a second push", &s.LoomSessionBranch, nil)
+	wantPushed("after a second push", &s.LoomSessionWhereabouts, nil)
 
 	wantPushed("a read after the second push", read("hC", T.Add(25*time.Second)), strp("hC"))
 }
@@ -173,18 +173,18 @@ func TestDB_LoomSessionWhereabouts_EndedRowUnchanged(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
 
-	if _, err := r.SetBranch(ctx, id, model.LoomBranchRead{Branch: "agent/1", Head: "h1", Ahead: intp(2),
+	if _, err := r.SetWhereabouts(ctx, id, model.LoomWhereaboutsRead{Head: "h1", Ahead: intp(2),
 		PR: &model.LoomPullRequest{Number: 12, URL: "https://gh/pr/12"}}, at); err != nil {
-		t.Fatalf("seeding SetBranch: %v", err)
+		t.Fatalf("seeding SetWhereabouts: %v", err)
 	}
 	if _, err := db.Exec(`UPDATE loom_sessions SET ended_at = now() WHERE id = $1`, id); err != nil {
 		t.Fatalf("ending the session: %v", err)
 	}
 
-	got, err := r.SetBranch(ctx, id, model.LoomBranchRead{Branch: "other", Head: "h9", Ahead: intp(9),
+	got, err := r.SetWhereabouts(ctx, id, model.LoomWhereaboutsRead{Head: "h9", Ahead: intp(9),
 		PR: &model.LoomPullRequest{Number: 99, URL: "https://gh/pr/99"}}, at.Add(time.Minute))
 	if err != nil || got != nil {
-		t.Errorf("SetBranch on an ended row = %+v, %v; want nil, nil", got, err)
+		t.Errorf("SetWhereabouts on an ended row = %+v, %v; want nil, nil", got, err)
 	}
 	if err := r.SetLanded(ctx, id, "main", "h9", at); err != nil {
 		t.Errorf("SetLanded on an ended row: %v", err)
@@ -197,7 +197,7 @@ func TestDB_LoomSessionWhereabouts_EndedRowUnchanged(t *testing.T) {
 	if err != nil || s == nil {
 		t.Fatalf("GetForItem: %v, %v", s, err)
 	}
-	checkBranch(t, "ended row", &s.LoomSessionBranch, wantBranch{branch: strp("agent/1"), head: strp("h1"), ahead: intp(2),
+	checkWhereabouts(t, "ended row", &s.LoomSessionWhereabouts, wantWhereabouts{head: strp("h1"), ahead: intp(2),
 		aheadHead: strp("h1"), prNumber: intp(12), prURL: strp("https://gh/pr/12")})
 	if s.LandedAt != nil || s.PushedAt != nil || s.LandedBase != nil || s.LandedHead != nil {
 		t.Errorf("ended row landed/pushed = %v %v %v %v, want all nil", s.LandedBase, s.LandedHead, s.LandedAt, s.PushedAt)

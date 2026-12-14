@@ -41,6 +41,14 @@ type ashSessions struct {
 	needsYou      []model.NeedsYouLoomSession
 	mine          []model.NeedsYouLoomSession
 
+	// LatestAcross records its arguments and returns latestRows.
+	latestRows    []model.ActiveLoomSession
+	latestHasMore bool
+	latestCalls   int
+	latestIDs     []uuid.UUID
+	latestCursor  *uuid.UUID
+	latestLimit   int
+
 	// SetLanded and SetPushed return these, writing nothing, when set.
 	setLandedErr error
 	setPushedErr error
@@ -76,12 +84,18 @@ func (f *ashSessions) SetUsage(_ context.Context, id uuid.UUID, u *model.LoomSes
 	}
 	return nil
 }
-func (f *ashSessions) SetBranch(_ context.Context, id uuid.UUID, _ model.LoomBranchRead, _ time.Time) (*model.LoomSessionBranch, error) {
+func (f *ashSessions) SetBranch(_ context.Context, id uuid.UUID, branch string) error {
+	if r := f.rows[id]; r.Branch == nil {
+		r.Branch = &branch
+	}
+	return nil
+}
+func (f *ashSessions) SetWhereabouts(_ context.Context, id uuid.UUID, _ model.LoomWhereaboutsRead, _ time.Time) (*model.LoomSessionWhereabouts, error) {
 	r := f.rows[id]
 	if r == nil || r.EndedAt != nil {
 		return nil, nil
 	}
-	got := r.LoomSessionBranch
+	got := r.LoomSessionWhereabouts
 	return &got, nil
 }
 func (f *ashSessions) SetLanded(_ context.Context, id uuid.UUID, base, head string, at time.Time) error {
@@ -120,6 +134,11 @@ func (f *ashSessions) ActiveAcross(_ context.Context, ids []uuid.UUID, cursor *u
 	f.acrossCalls++
 	f.acrossIDs, f.acrossCursor, f.acrossLimit = ids, cursor, limit
 	return f.acrossRows, f.acrossHasMore, nil
+}
+func (f *ashSessions) LatestAcross(_ context.Context, ids []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error) {
+	f.latestCalls++
+	f.latestIDs, f.latestCursor, f.latestLimit = ids, cursor, limit
+	return f.latestRows, f.latestHasMore, nil
 }
 func (f *ashSessions) NeedsYouForUser(context.Context, uuid.UUID) ([]model.NeedsYouLoomSession, error) {
 	return f.needsYou, nil
@@ -1255,6 +1274,48 @@ func TestAgentSessionHandler_ListProject(t *testing.T) {
 	if w.Code != http.StatusOK || len(rows) != 1 || rows[0]["status"] != model.LoomSessionStarting ||
 		rows[0]["work_item_id"] == "" || rows[0]["loom_session_id"] != float64(42) {
 		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// TestAgentSessionHandler_ListProject_MergeFields: every session response
+// carries branch, merged_at (UTC) and merge_commit, and the keys are present
+// as null for a session with no merge known.
+func TestAgentSessionHandler_ListProject_MergeFields(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	branch, commit := "agent/7", "abc"
+	mergedAt := time.Date(2026, 12, 1, 10, 0, 0, 0, time.FixedZone("EET", 2*3600))
+	merged, plain := uuid.New(), uuid.New()
+	now := time.Now().UTC()
+	e.sessions.rows[merged] = &model.LoomSession{ID: merged, WorkItemID: uuid.New(), LoomWorkspace: "weaver", Status: "Running",
+		CreatedAt: now, UpdatedAt: now, Branch: &branch, MergedAt: &mergedAt, MergeCommit: &commit}
+	e.sessions.rows[plain] = &model.LoomSession{ID: plain, WorkItemID: uuid.New(), LoomWorkspace: "weaver", Status: "Running",
+		CreatedAt: now, UpdatedAt: now}
+
+	w := e.serve(http.MethodGet, "/acme/projects/PROJ/"+PathAgentSessions, "", viewer)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	var rows []map[string]any
+	srData(t, w, &rows)
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2: %s", len(rows), w.Body.String())
+	}
+	for _, row := range rows {
+		switch row["id"] {
+		case merged.String():
+			if row["branch"] != "agent/7" || row["merged_at"] != "2026-12-01T08:00:00Z" || row["merge_commit"] != "abc" {
+				t.Errorf("merged row = %v, want branch agent/7, merged_at 2026-12-01T08:00:00Z and merge_commit abc", row)
+			}
+		case plain.String():
+			for _, k := range []string{"branch", "merged_at", "merge_commit"} {
+				if v, ok := row[k]; !ok || v != nil {
+					t.Errorf("%s = %v (present %v), want the key present as null", k, v, ok)
+				}
+			}
+		default:
+			t.Errorf("unexpected row %v", row)
+		}
 	}
 }
 

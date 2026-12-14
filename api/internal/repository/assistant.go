@@ -50,6 +50,17 @@ const listOpenItemConversationsQuery = `SELECT ` + qualifiedAssistantConversatio
 	  AND wi.deleted_at IS NULL AND p.deleted_at IS NULL
 	ORDER BY c.created_at`
 
+// agentByAPIKeyQuery finds the agent whose chat holds an API key (the key a
+// chat's Claude process runs with). It has no deleted_at filter on the agent:
+// deleting an agent closes its chats and revokes their keys, so a deleted
+// agent's keys never validate, and a request in the moment between is still
+// that agent's.
+const agentByAPIKeyQuery = `SELECT a.id, a.key, a.name, a.icon
+	FROM assistant_conversations c
+	JOIN assistant_agents a ON a.id = c.agent_id
+	WHERE c.api_key_id = $1
+	LIMIT 1`
+
 // getItemRefQuery finds the item a conversation is bound to. A General
 // conversation has no item, and a soft-deleted item is left out, so both
 // yield no row.
@@ -244,6 +255,20 @@ type assistantItemScanner struct {
 func (a assistantItemScanner) Scan(dest ...any) error {
 	return a.rows.Scan(append(dest, &a.ref.WorkItemID, &a.ref.Namespace, &a.ref.ProjectKey, &a.ref.Number, &a.ref.Title,
 		&a.agent.ID, &a.agent.Key, &a.agent.Name, &a.agent.Icon)...)
+}
+
+// AgentByAPIKey returns the agent whose chat holds the API key, or nil, nil
+// when no chat does (a person's key).
+func (r *AssistantRepository) AgentByAPIKey(ctx context.Context, keyID uuid.UUID) (*model.AssistantAgentRef, error) {
+	var a model.AssistantAgentRef
+	err := r.db.QueryRowContext(ctx, agentByAPIKeyQuery, keyID).Scan(&a.ID, &a.Key, &a.Name, &a.Icon)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("finding the agent holding an API key: %w", err)
+	}
+	return &a, nil
 }
 
 // GetItemRef returns the item a conversation is bound to, or model.ErrNotFound

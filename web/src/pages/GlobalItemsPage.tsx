@@ -89,8 +89,9 @@ export function GlobalItemsPage() {
     return item.assignee_id === user?.id ? t('global.items.assigneeMe') : t('global.items.assigneeOther')
   }
 
-  // Agent sessions span every page of the scope, so read them all.
-  const agentSessions = useGlobalAgentSessionsByItem(scope)
+  // Agent sessions span every page of the scope, so read them all. List and Board show live sessions only;
+  // Graph view also reads each item's ended latest session, which its merged "ready to close" halo needs.
+  const agentSessions = useGlobalAgentSessionsByItem(scope, { includeEnded: isGraph })
 
   const { data: inboxData } = useInboxItems()
   const inboxByWorkItemId = useMemo(() => {

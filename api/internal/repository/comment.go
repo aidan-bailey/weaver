@@ -30,7 +30,15 @@ const commentSelect = `c.id, c.work_item_id, c.author_id, c.portal_contact_id, c
 	c.anchor_revision_id, c.anchor_start_line, c.anchor_start_col,
 	c.anchor_end_line, c.anchor_end_col,
 	c.anchor_snippet, c.anchor_snippet_hash, c.anchor_status,
-	c.parent_comment_id, rev.revision_number`
+	c.parent_comment_id, rev.revision_number,
+	c.via_agent_id, va.key, va.name`
+
+// commentFrom is the FROM clause every comment read shares, so each reader
+// fills the columns commentSelect lists. va has no deleted_at filter: an agent
+// is only ever soft-deleted, and a comment it wrote keeps showing its name.
+const commentFrom = `FROM comments c
+	LEFT JOIN work_item_description_revisions rev ON rev.id = c.anchor_revision_id
+	LEFT JOIN assistant_agents va ON va.id = c.via_agent_id`
 
 // scanComment scans the canonical column list into a Comment, populating the
 // Anchor sub-struct when the comment is inline.
@@ -49,6 +57,9 @@ func scanComment(scanner interface{ Scan(...any) error }) (*model.Comment, error
 		anchorStatus    sql.NullString
 		parentID        uuid.NullUUID
 		anchorRevNum    sql.NullInt64
+		viaAgentID      uuid.NullUUID
+		viaAgentKey     sql.NullString
+		viaAgentName    sql.NullString
 	)
 
 	if err := scanner.Scan(
@@ -58,6 +69,7 @@ func scanComment(scanner interface{ Scan(...any) error }) (*model.Comment, error
 		&anchorEnd, &anchorEndCol,
 		&anchorSnippet, &anchorHash, &anchorStatus,
 		&parentID, &anchorRevNum,
+		&viaAgentID, &viaAgentKey, &viaAgentName,
 	); err != nil {
 		return nil, err
 	}
@@ -70,6 +82,10 @@ func scanComment(scanner interface{ Scan(...any) error }) (*model.Comment, error
 	}
 	if parentID.Valid {
 		c.ParentCommentID = &parentID.UUID
+	}
+	if viaAgentID.Valid {
+		c.ViaAgentID = &viaAgentID.UUID
+		c.ViaAgent = &model.AssistantAgentRef{ID: viaAgentID.UUID, Key: viaAgentKey.String, Name: viaAgentName.String}
 	}
 
 	if anchorRevID.Valid {
@@ -133,12 +149,13 @@ func (r *CommentRepository) Create(ctx context.Context, comment *model.Comment) 
 			id, work_item_id, author_id, portal_contact_id, body, visibility,
 			anchor_revision_id, anchor_start_line, anchor_start_col,
 			anchor_end_line, anchor_end_col,
-			anchor_snippet, anchor_snippet_hash, anchor_status, parent_comment_id
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+			anchor_snippet, anchor_snippet_hash, anchor_status, parent_comment_id,
+			via_agent_id
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
 		comment.ID, comment.WorkItemID, comment.AuthorID, comment.PortalContactID,
 		comment.Body, comment.Visibility,
 		anchorRevID, anchorStart, anchorStartCol, anchorEnd, anchorEndCol,
-		anchorSnippet, anchorHash, anchorStatus, comment.ParentCommentID)
+		anchorSnippet, anchorHash, anchorStatus, comment.ParentCommentID, comment.ViaAgentID)
 	if err != nil {
 		// A caller-chosen ID can collide with a comment inserted earlier, even
 		// a soft-deleted one that GetByID no longer returns.
@@ -155,8 +172,7 @@ func (r *CommentRepository) Create(ctx context.Context, comment *model.Comment) 
 func (r *CommentRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.Comment, error) {
 	row := r.db.QueryRowContext(ctx,
 		`SELECT `+commentSelect+`
-		 FROM comments c
-		 LEFT JOIN work_item_description_revisions rev ON rev.id = c.anchor_revision_id
+		 `+commentFrom+`
 		 WHERE c.id = $1 AND c.deleted_at IS NULL`, id)
 	c, err := scanComment(row)
 	if err == sql.ErrNoRows {
@@ -173,8 +189,7 @@ func (r *CommentRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.C
 // visibility are returned. Inline anchor fields are populated when present.
 func (r *CommentRepository) ListByWorkItem(ctx context.Context, workItemID uuid.UUID, visibility string) ([]model.Comment, error) {
 	query := `SELECT ` + commentSelect + `
-		FROM comments c
-		LEFT JOIN work_item_description_revisions rev ON rev.id = c.anchor_revision_id
+		` + commentFrom + `
 		WHERE c.work_item_id = $1 AND c.deleted_at IS NULL`
 	args := []any{workItemID}
 
@@ -208,8 +223,7 @@ func (r *CommentRepository) ListByWorkItem(ctx context.Context, workItemID uuid.
 func (r *CommentRepository) ListInlineByWorkItem(ctx context.Context, workItemID uuid.UUID) ([]model.Comment, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT `+commentSelect+`
-		 FROM comments c
-		 LEFT JOIN work_item_description_revisions rev ON rev.id = c.anchor_revision_id
+		 `+commentFrom+`
 		 WHERE c.work_item_id = $1 AND c.deleted_at IS NULL
 		   AND c.anchor_revision_id IS NOT NULL
 		 ORDER BY c.created_at ASC`, workItemID)

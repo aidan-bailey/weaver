@@ -1,11 +1,12 @@
-import type { MouseEvent, PointerEvent, Ref } from 'react'
+import { useMemo, type MouseEvent, type PointerEvent, type Ref } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import type { WorkflowStatus } from '@/api/workflows'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
 import { agentStateLines } from '@/utils/agentSession'
+import { localDateFormatter } from '@/utils/localTime'
 import type { GraphNode } from '@/utils/workItemGraph'
-import { agentMarkImage, type NodeAgent } from '@/utils/workItemGraphAgents'
+import { agentMarkImage, mergeState, readyLine, readyRule, type NodeAgent } from '@/utils/workItemGraphAgents'
 import { nodeFaded, priorityMark } from '@/utils/workItemGraphPaint'
 import { BlockedChip } from './GraphSelectionCard'
 
@@ -31,17 +32,21 @@ export interface GraphZoomCardProps {
  * A node drawn as a card while the canvas is zoomed in: its priority mark, ID, status and Blocked or
  * Can start chip, its title on one line, and its agent's mark and state. It makes no request.
  * A done, cancelled or stand-in item's content fades while the background stays opaque, so the card
- * still hides what is behind it; a ready-to-close item has an amber outline. `GraphCardLayer` centres
+ * still hides what is behind it; a ready-to-close item (by either rule) has an amber outline, and its words are screen-reader text.
+ * The agent row ends with the branch's merge state, inside the one truncating span so the agent state keeps priority, in the card's three lines. `GraphCardLayer` centres
  * it on its node with a `transform` and stacks it (`z-[1]`, raised on hover and focus).
  */
 export function GraphZoomCard({ node, agent, statuses, href, current, markInk, ref, onClick, onPointerDown }: GraphZoomCardProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const formatDate = useMemo(() => localDateFormatter(i18n.language), [i18n.language])
   const faded = nodeFaded(node)
   const mark = priorityMark(node.priority)
   const border = current ? 'border-2 border-indigo-500 px-[7px] py-[5px]' : 'border border-gray-200 px-2 py-1.5 dark:border-gray-700'
   // A ready card's amber outline stands in for the browser's focus outline; any other card hides it, so
   // the ring is its one focus mark.
-  const ready = node.readyToClose ? 'outline-2 outline-amber-500 dark:outline-amber-400' : 'focus-visible:outline-none'
+  const rule = readyRule(node, agent)
+  const merge = agent ? mergeState(agent.session, t, formatDate) : null
+  const ready = rule !== null ? 'outline-2 outline-amber-500 dark:outline-amber-400' : 'focus-visible:outline-none'
   return (
     <Link
       ref={ref}
@@ -51,7 +56,8 @@ export function GraphZoomCard({ node, agent, statuses, href, current, markInk, r
       data-item={node.displayId}
       data-current={String(current)}
       data-faded={String(faded)}
-      data-ready={String(node.readyToClose)}
+      data-ready={String(rule !== null)}
+      data-ready-rule={rule ?? ''}
       onClick={onClick}
       onPointerDown={onPointerDown}
       className={`pointer-events-auto absolute left-0 top-0 w-56 touch-none select-none rounded-md bg-white text-xs shadow-md dark:bg-gray-800 focus-visible:ring-2 focus-visible:ring-indigo-500 ${border} ${ready} ${
@@ -79,11 +85,23 @@ export function GraphZoomCard({ node, agent, statuses, href, current, markInk, r
         {agent && (
           <div className="flex min-w-0 items-center gap-1.5 text-gray-700 dark:text-gray-300">
             {agent.mark && <img alt="" src={agentMarkImage(agent.mark, markInk)} className="h-3 w-3 shrink-0" />}
-            <span className="truncate">{agentStateLines(agent.session, t)[0]}</span>
+            <span className="min-w-0 truncate">
+              {agentStateLines(agent.session, t)[0]}
+              {merge && (
+                <span data-testid="work-item-graph-zoom-card-branch">
+                  {' · '}
+                  {merge}
+                </span>
+              )}
+            </span>
           </div>
         )}
       </div>
-      {node.readyToClose && <span className="sr-only">{t('workitems.graph.legend.readyToClose')}</span>}
+      {rule && (
+        <span data-testid="work-item-graph-zoom-card-ready" className="sr-only">
+          {readyLine(rule, t)}
+        </span>
+      )}
     </Link>
   )
 }

@@ -1613,9 +1613,22 @@ func (s *WorkItemService) UpdatePortalTicket(ctx context.Context, info *model.Au
 	}, projectKey, itemNumber, updateInput)
 }
 
+// viaAgentID is the id of the assistant agent whose chat's key made the
+// request, or nil for a person, a JWT, a system key or no info at all.
+func viaAgentID(info *model.AuthInfo) *uuid.UUID {
+	if info == nil || info.ViaAgent == nil {
+		return nil
+	}
+	id := info.ViaAgent.ID
+	return &id
+}
+
 // CreatePortalComment creates a public comment on a work item in the portal context.
 // The caller must be a customer (or higher role) on the project.
 // Visibility is forced to "public".
+// The comment row never takes a mark: it leaves ViaAgentID unset whatever
+// info.ViaAgent says. Its comment_added event would still carry the mark's keys
+// through eventActorFromAuthInfo; toPortalEventResponse drops them for customers.
 func (s *WorkItemService) CreatePortalComment(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, body string) (*model.Comment, error) {
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {
@@ -1703,6 +1716,7 @@ func (s *WorkItemService) CreateComment(ctx context.Context, info *model.AuthInf
 		AuthorID:   &info.UserID,
 		Body:       input.Body,
 		Visibility: input.Visibility,
+		ViaAgentID: viaAgentID(info),
 	}
 
 	if err := s.comments.Create(ctx, comment); err != nil {
@@ -2439,6 +2453,8 @@ func (s *WorkItemService) requireRole(ctx context.Context, info *model.AuthInfo,
 
 // eventActorFromAuthInfo returns actor fields for a WorkItemEvent based on the auth info.
 // System keys get ActorType "system_key" with key metadata; regular users get ActorType "user" with their UserID.
+// A user whose key an assistant chat holds also gets the agent's key and name
+// as they are now (ADEVT-918), so the event outlives a rename or deletion.
 func eventActorFromAuthInfo(info *model.AuthInfo) (actorID *uuid.UUID, actorType string, metadata map[string]interface{}) {
 	if info == nil {
 		return nil, model.ActorTypeSystemKey, nil
@@ -2450,6 +2466,12 @@ func eventActorFromAuthInfo(info *model.AuthInfo) (actorID *uuid.UUID, actorType
 		}
 	}
 	uid := info.UserID
+	if info.ViaAgent != nil {
+		return &uid, model.ActorTypeUser, map[string]interface{}{
+			"via_agent_key":  info.ViaAgent.Key,
+			"via_agent_name": info.ViaAgent.Name,
+		}
+	}
 	return &uid, model.ActorTypeUser, nil
 }
 

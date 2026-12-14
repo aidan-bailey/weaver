@@ -4,7 +4,8 @@ import { shortBase } from '@/utils/agentChanges'
 /**
  * The line that says where a session's work went: the pure rules behind AgentWhereabouts. Client-free (types only
  * from `@/api/*`). A live row shows only what a Land or Push through Weaver did; the base-branch text and the lost
- * text are for an ended row, since a live session's commits are still in its worktree.
+ * text are for an ended row, since a live session's commits are still in its worktree. A merged branch (`merged_at`,
+ * which merge tracking sets when the branch reached the default branch) is never lost: its commits went with the merge.
  */
 
 export type WhereaboutsKey =
@@ -25,7 +26,7 @@ export interface WhereaboutsPart {
 
 /** whereaboutsParts is the line's sentences in order; [] when there is nothing to say. Heads are 7 characters. */
 export function whereaboutsParts(
-  s: Pick<AgentSession, 'ended_at' | 'head' | 'ahead' | 'landed' | 'pushed'>,
+  s: Pick<AgentSession, 'ended_at' | 'head' | 'ahead' | 'landed' | 'pushed' | 'merged_at'>,
   formatDate: (iso: string) => string,
 ): WhereaboutsPart[] {
   const ended = s.ended_at != null
@@ -55,7 +56,7 @@ export function whereaboutsParts(
       parts.push({ key, params: { head } })
     }
   }
-  if (parts.length === 0 && ended && ahead != null && ahead > 0) {
+  if (parts.length === 0 && ended && ahead != null && ahead > 0 && s.merged_at == null) {
     parts.push({ key: 'agent.where.lost', params: { count: ahead } })
   }
   return parts

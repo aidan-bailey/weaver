@@ -66,7 +66,8 @@ type AgentSessionRepository interface {
 	UpdateState(ctx context.Context, id uuid.UUID, st model.LoomSessionState, at time.Time) error
 	SetSyncError(ctx context.Context, id uuid.UUID, key string, at time.Time) error
 	SetUsage(ctx context.Context, id uuid.UUID, u *model.LoomSessionUsage) error
-	SetBranch(ctx context.Context, id uuid.UUID, b model.LoomBranchRead, at time.Time) (*model.LoomSessionBranch, error)
+	SetBranch(ctx context.Context, id uuid.UUID, branch string) error
+	SetWhereabouts(ctx context.Context, id uuid.UUID, b model.LoomWhereaboutsRead, at time.Time) (*model.LoomSessionWhereabouts, error)
 	SetLanded(ctx context.Context, id uuid.UUID, base, head string, at time.Time) error
 	SetPushed(ctx context.Context, id uuid.UUID, at time.Time) error
 	End(ctx context.Context, id uuid.UUID, at time.Time) error
@@ -75,6 +76,7 @@ type AgentSessionRepository interface {
 	LatestForProject(ctx context.Context, projectID uuid.UUID) ([]model.LoomSession, error)
 	ActiveForProject(ctx context.Context, projectID uuid.UUID) ([]model.ActiveLoomSession, error)
 	ActiveAcross(ctx context.Context, projectIDs []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error)
+	LatestAcross(ctx context.Context, projectIDs []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error)
 	NeedsYouForUser(ctx context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error)
 	ActiveForUser(ctx context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error)
 	ListActive(ctx context.Context) ([]model.LoomSession, error)
@@ -275,6 +277,9 @@ type AgentSessionDeps struct {
 	Log               ActivityRecorder           // optional: gets one server log entry per step of a session's life
 	BaseURL           string                     // Weaver's web URL, for the item link in the prompt
 	Now               func() time.Time           // defaults to time.Now
+	// TrackMerges: the mirror is on, so loom.merges can find a stored branch's merge. Off, no branch
+	// is stored and the session's merged state stays unknown.
+	TrackMerges bool
 }
 
 // AgentSessionService starts loom agent sessions for work items, relays
@@ -312,6 +317,7 @@ type AgentSessionService struct {
 	closeFailures     AgentCloseFailures
 	log               ActivityRecorder
 	now               func() time.Time
+	trackMerges       bool
 }
 
 // NewAgentSessionService creates an AgentSessionService.
@@ -325,7 +331,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 		repoLinks: d.RepoLinks, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
-		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, log: d.Log, now: now,
+		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, log: d.Log, now: now, trackMerges: d.TrackMerges,
 	}
 }
 
@@ -1383,6 +1389,21 @@ func (s *AgentSessionService) ListActiveAcross(ctx context.Context, scope *model
 	return rows, hasMore, nil
 }
 
+// ListLatestAcross is ListActiveAcross for each item's latest session, ended
+// ones included (the one LatestForItem picks): one keyset page, newest first,
+// gated by the scope and the integration switch as ListActiveAcross is.
+func (s *AgentSessionService) ListLatestAcross(ctx context.Context, scope *model.ProjectScope, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error) {
+	ids := scope.IDs()
+	if !s.Enabled() || len(ids) == 0 {
+		return []model.ActiveLoomSession{}, false, nil
+	}
+	rows, hasMore, err := s.sessions.LatestAcross(ctx, ids, cursor, limit)
+	if err != nil {
+		return nil, false, fmt.Errorf("listing latest agent sessions across projects: %w", err)
+	}
+	return rows, hasMore, nil
+}
+
 // ListNeedsYou returns the active sessions waiting on the user (needs-you, or
 // done and awaiting review) on work items assigned to them, across their
 // projects, from the rows the sync task keeps fresh; it never calls loom. It
@@ -1770,6 +1791,22 @@ func (s *AgentSessionService) applyState(ctx context.Context, row *model.LoomSes
 	row.SyncError = nil
 	s.storeUsage(ctx, row, st.Usage)
 	s.storeBranch(ctx, row, st.Branch)
+	s.storeWhereabouts(ctx, row, st.Whereabouts)
+}
+
+// storeBranch keeps the branch loom first reported for the session; a stored branch is never
+// overwritten (the write is WHERE branch IS NULL). It stores nothing where loom.merges cannot look
+// for the merge: with merge tracking off (no mirror) or for a session with no repository, whose
+// merged state then stays unknown. Best-effort: a failure is logged, never returned.
+func (s *AgentSessionService) storeBranch(ctx context.Context, row *model.LoomSession, branch string) {
+	if !s.trackMerges || row.SourceRepositoryID == nil || row.Branch != nil || branch == "" {
+		return
+	}
+	if err := s.sessions.SetBranch(ctx, row.ID, branch); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("storing loom session branch")
+		return
+	}
+	row.Branch = &branch
 }
 
 // storeUsage stores the usage block loom reported and mirrors it on row. A nil
@@ -1786,17 +1823,17 @@ func (s *AgentSessionService) storeUsage(ctx context.Context, row *model.LoomSes
 	row.Usage = u
 }
 
-// storeBranch stores what a read said about the session's branch, at s.now().UTC(), and
-// mirrors what the row then records onto row. A nil result (an ended row) changes nothing,
-// and a failed store is logged and never fails the read.
-func (s *AgentSessionService) storeBranch(ctx context.Context, row *model.LoomSession, b model.LoomBranchRead) {
-	got, err := s.sessions.SetBranch(ctx, row.ID, b, s.now().UTC())
+// storeWhereabouts stores what a read said about where the session's work is, at
+// s.now().UTC(), and mirrors what the row then records onto row. A nil result (an ended row)
+// changes nothing, and a failed store is logged and never fails the read.
+func (s *AgentSessionService) storeWhereabouts(ctx context.Context, row *model.LoomSession, b model.LoomWhereaboutsRead) {
+	got, err := s.sessions.SetWhereabouts(ctx, row.ID, b, s.now().UTC())
 	if err != nil {
-		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("storing loom session branch")
+		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("storing loom session whereabouts")
 		return
 	}
 	if got != nil {
-		row.LoomSessionBranch = *got
+		row.LoomSessionWhereabouts = *got
 	}
 }
 

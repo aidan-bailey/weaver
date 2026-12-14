@@ -1,5 +1,4 @@
 ALTER TABLE loom_sessions
-    DROP COLUMN IF EXISTS branch,
     DROP COLUMN IF EXISTS head_commit,
     DROP COLUMN IF EXISTS ahead,
     DROP COLUMN IF EXISTS ahead_head,

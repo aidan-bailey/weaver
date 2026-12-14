@@ -136,10 +136,10 @@ type LaunchDefaults struct {
 	UsageStaleAfterS int            `json:"usage_stale_after_s"`
 }
 
-// SessionState is what Weaver stores of loom's Session object. Branch holds
-// what loom knows of where the session's work went; a fact loom does not know
-// (no head, parity unknown, no pull request) is left zero or nil, so a caller
-// can tell "unknown" from a real value.
+// SessionState is what Weaver stores of loom's Session object. Whereabouts
+// holds what loom knows of where the session's work went; a fact loom does not
+// know (no head, parity unknown, no pull request) is left zero or nil, so a
+// caller can tell "unknown" from a real value.
 type SessionState struct {
 	Status     string
 	Group      string
@@ -151,8 +151,10 @@ type SessionState struct {
 	LiveJobs int
 	// Usage is the session's usage block; nil when loom sent none or an
 	// unreadable one.
-	Usage  *model.LoomSessionUsage
-	Branch model.LoomBranchRead
+	Usage *model.LoomSessionUsage
+	// Branch is the session's git branch; "" when loom sent none.
+	Branch      string
+	Whereabouts model.LoomWhereaboutsRead
 }
 
 // ChatConversation is one conversation transcript of a session's chat index.
@@ -313,6 +315,7 @@ func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, Sessio
 		Group   string `json:"group"`
 		Verdict string `json:"verdict"`
 		Since   string `json:"since"`
+		Branch  string `json:"branch"`
 		Wait    struct {
 			Reason string `json:"reason"`
 		} `json:"wait"`
@@ -321,7 +324,6 @@ func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, Sessio
 		} `json:"jobs"`
 		// Usage stays raw so a malformed block cannot fail the whole decode.
 		Usage       json.RawMessage `json:"usage"`
-		Branch      string          `json:"branch"`
 		Head        string          `json:"head"`
 		Ahead       int             `json:"ahead"`
 		ParityKnown bool            `json:"parity_known"`
@@ -344,15 +346,15 @@ func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, Sessio
 			live++
 		}
 	}
-	branch := model.LoomBranchRead{Branch: s.Branch, Head: s.Head}
+	where := model.LoomWhereaboutsRead{Head: s.Head}
 	if s.ParityKnown {
 		ahead := s.Ahead
-		branch.Ahead = &ahead
+		where.Ahead = &ahead
 	}
 	if s.PR != nil && s.PR.Number > 0 {
-		branch.PR = &model.LoomPullRequest{Number: s.PR.Number, URL: s.PR.URL}
+		where.PR = &model.LoomPullRequest{Number: s.PR.Number, URL: s.PR.URL}
 	}
-	return json.RawMessage(data), SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, LiveJobs: live, Usage: usage, Branch: branch}, nil
+	return json.RawMessage(data), SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, LiveJobs: live, Usage: usage, Branch: s.Branch, Whereabouts: where}, nil
 }
 
 // decodeUsage reads a session's usage block. An empty or null block is nil, nil;

@@ -342,7 +342,8 @@ func main() {
 		ProjectAccess:    projectSourceRepoRepo,
 		Mirrors:          repository.NewRepoMirrorRepository(db),
 	}
-	if mirrorCfg := config.LoadMirror(os.Getenv); mirrorCfg.Enabled() {
+	mirrorCfg := config.LoadMirror(os.Getenv)
+	if mirrorCfg.Enabled() {
 		repoCodeDeps.Reader = gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
 	}
 	if serenaCfg != nil {
@@ -423,6 +424,7 @@ func main() {
 
 	// Chats and Storage are set even when loom is off: archives stay readable.
 	agentDeps := service.AgentSessionDeps{
+		TrackMerges:       mirrorCfg.Enabled(),
 		Sessions:          repository.NewLoomSessionRepository(db),
 		Chats:             repository.NewLoomSessionChatRepository(db),
 		Documents:         repository.NewLoomSessionDocumentRepository(db),
@@ -547,6 +549,7 @@ func main() {
 		log.Fatal().Err(err).Msg("invalid assistant configuration")
 	}
 	assistantRepo := repository.NewAssistantRepository(db)
+	authService.SetAgentLookup(assistantRepo) // sets the "via <agent>" mark on requests made with a chat's key
 	assistantAgentRepo := repository.NewAssistantAgentRepository(db)
 	assistantAgents := service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: assistantAgentRepo})
 	assistantDeps := service.AssistantDeps{

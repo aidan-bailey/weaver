@@ -905,14 +905,14 @@ func TestAgentClose_StoresUsageOnKillingRun(t *testing.T) {
 	}
 }
 
-// The close stores the branch the first read answered before it advances the step.
-func TestAgentClose_StoresBranchBeforeAdvancing(t *testing.T) {
+// The close stores the whereabouts the first read answered before it advances the step.
+func TestAgentClose_StoresWhereaboutsBeforeAdvancing(t *testing.T) {
 	e := newASEnv(t)
 	row := e.closingRow(t, model.LoomCloseStepPausing)
 	// Only the first read (AdvanceCloses' own, before the step runs) carries the count; the
-	// pause step's read after it answers an empty branch, so it cannot supply the stored values.
+	// pause step's read after it answers empty whereabouts, so it cannot supply the stored values.
 	e.loom.sessions = []loom.SessionState{
-		{Status: "Running", Branch: model.LoomBranchRead{Head: "h1", Ahead: intp(0)}},
+		{Status: "Running", Whereabouts: model.LoomWhereaboutsRead{Head: "h1", Ahead: intp(0)}},
 		{Status: "Paused"},
 	}
 
@@ -932,8 +932,8 @@ func TestAgentClose_ReadsBeforeKill(t *testing.T) {
 	e := newASEnv(t)
 	row := e.closingRow(t, model.LoomCloseStepKilling)
 	e.loom.sessions = []loom.SessionState{
-		{Status: "Paused", Branch: model.LoomBranchRead{Head: "h1"}},
-		{Status: "Paused", Branch: model.LoomBranchRead{Head: "h2"}},
+		{Status: "Paused", Whereabouts: model.LoomWhereaboutsRead{Head: "h1"}},
+		{Status: "Paused", Whereabouts: model.LoomWhereaboutsRead{Head: "h2"}},
 	}
 
 	e.advance(t)
@@ -944,6 +944,35 @@ func TestAgentClose_ReadsBeforeKill(t *testing.T) {
 	k := slices.Index(e.loom.calls, "kill")
 	if k < 1 || e.loom.calls[k-1] != "session" {
 		t.Fatalf("calls %v, want a session read just before the kill", e.loom.calls)
+	}
+}
+
+// With merge tracking on, the close's reads store the branch too: AdvanceCloses' own read
+// first, and the write-once rule skips the pre-kill read's.
+func TestAgentClose_StoresBranchOnceWhenTrackingMerges(t *testing.T) {
+	e := newASEnv(t)
+	e.trackMerges()
+	row := e.closingRow(t, model.LoomCloseStepKilling)
+	e.loom.sessions = []loom.SessionState{{Status: "Paused", Branch: "agent/7"}, {Status: "Paused", Branch: "agent/other"}}
+
+	e.advance(t)
+
+	if !reflect.DeepEqual(e.sessions.setBranchCalls, []string{"agent/7"}) || strVal(row.Branch) != "agent/7" {
+		t.Fatalf("SetBranch calls %v branch %s, want one call storing agent/7", e.sessions.setBranchCalls, strVal(row.Branch))
+	}
+}
+
+// The read just before the kill stores a branch the earlier reads lacked.
+func TestAgentClose_PreKillReadStoresBranch(t *testing.T) {
+	e := newASEnv(t)
+	e.trackMerges()
+	row := e.closingRow(t, model.LoomCloseStepKilling)
+	e.loom.sessions = []loom.SessionState{{Status: "Paused"}, {Status: "Paused", Branch: "agent/7"}}
+
+	e.advance(t)
+
+	if strVal(row.CloseStep) != "closed" || strVal(row.Branch) != "agent/7" {
+		t.Fatalf("step %s branch %s, want closed and agent/7", strVal(row.CloseStep), strVal(row.Branch))
 	}
 }
 

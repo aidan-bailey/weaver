@@ -207,6 +207,10 @@ and the worker the same values, as for the issue sync.
 | `SERVER_LOG_MAX_SIZE_MB` | `1024` | the default for how large the log may grow before its oldest entries are deleted (16 to 1048576) |
 | `SERVER_LOG_QUEUE_MAX_MB` | `256` | the size cap of the `WEAVER_LOGS` stream, where entries wait for the worker; past it the oldest queued entries are discarded |
 
+### Item checks
+
+With item checks on (section 13), the worker checks each open work item against its nearest items by calling the model provider. `ITEM_CHECK_INTERVAL` (default `30s`, how often it looks for due items) and `ITEM_CHECK_DELAY` (default `2m`, how long after an item's latest change it is due) tune it; section 13 has the table.
+
 ## 6. Web Frontend
 
 The `html/` directory contains the built frontend. Serve it with Nginx (or any static file server) and proxy `/api/` requests to the API.
@@ -434,3 +438,22 @@ Memory grows with use: an instance is small when it becomes `ready` and grows wh
 `SERENA_MEMORY_LIMIT`'s default of `6G` holds those two repositories after use (about 3.5 GB) with headroom for installs and indexing. It is not a measure of larger sets: a third repository of Weaver's size adds about as much as Weaver's own, 2.5 GB, and nothing has yet measured loom or warper, the other repositories this was meant for. Size the limit from the after-use figures of the repositories you switch on.
 
 Switching a repository off, or deleting or unlinking it, stops its instance and deletes its checkout on the service's next pass. The image's tool set is fixed to three read-only tools (`get_symbols_overview`, `find_symbol`, `find_referencing_symbols`): the service cannot change a file or run a command for a caller.
+
+## 13. Item checks (optional)
+
+Weaver can check each open work item against the items nearest to it and flag the ones that repeat, overlap, contradict or have been overtaken by another item of their project, or whose own comments contradict their description. A check compares the item with its five nearest items by the semantic search embeddings, in one call to a language model. It reports five kinds of problem: `duplicate`, `overlap`, `conflict`, `stale` (another item has made this one stale) and `self_stale` (the item's own comments contradict its description), each with a confidence of high or medium. The findings show on the item's page under **Possible problems**, where a project owner, admin or member can dismiss and restore them, as a **Possible problems** filter on the item lists and graphs and a mark on rows in the item lists, in the MCP tools `get_items` and `find_items`, and in the starting prompt of an agent session. Findings are suggestions: Weaver never changes an item because of one.
+
+**Data leaves your machine.** A check sends the title, description and comments, internal comments included, of an open item and of its nearest items to the model provider, and it does so for every open item in every project. Attachments are never sent. With the default provider that is the Anthropic API.
+
+1. **Turn semantic search on.** Item checks need the embeddings: start the `semantic-search` Compose profile (it runs Ollama), then switch on **System Settings → Features → Semantic Search**. Turning semantic search off, or deleting its setting, turns item checks off.
+2. **Save a model provider key** under **System Settings → Integrations → Model provider**: the provider is `anthropic`, the model is `claude-haiku-5-5` unless you change it, and an optional base URL sends calls through a gateway. The key is stored encrypted, as the SMTP password is, with a key derived from `ENCRYPTION_KEY` (or from `JWT_SECRET` when that is unset), and is never shown again: to change the model alone, leave the key field as it is. If that secret changes, the saved key can no longer be read and the card asks for it again. The key can't be removed while item checks are on.
+3. **Turn it on** under **System Settings → Features → Item checks**. The switch asks you to confirm, because turning it on starts checking every open item in every project. The card then shows how many items are waiting to be checked, and **Check all again** queues every open item once more. A paused check (a rejected key, a billing problem, an unknown model or base URL, a rate limit, an unreachable provider, or no readable key) shows its reason on the card, and the worker tries again every couple of minutes; saving the model provider, or turning the switch on, makes it try at once.
+
+The worker does the checking, so it must be running. A change to an item or one of its comments queues it for a check `ITEM_CHECK_DELAY` after the latest change, and the worker looks for due items every `ITEM_CHECK_INTERVAL`. Both are read by the worker alone.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ITEM_CHECK_INTERVAL` | `30s` | how often the worker looks for items that are due a check |
+| `ITEM_CHECK_DELAY` | `2m` | how long after an item's latest change it is due a check |
+
+**Cost.** In the design's trial a check averaged about 9,700 input and 2,900 output tokens, about $0.0025 on `claude-haiku-5-5`, and took about 14 seconds. Turning the switch on checks every open item once: 500 open items cost about $1.25 and take about half an hour. After that only items that change, and their neighbours, are checked again, and an item whose input is unchanged makes no call.

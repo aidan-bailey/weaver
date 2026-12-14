@@ -2,7 +2,7 @@
 
 **Symptom:** you need a spec's result against the real API and Postgres (a new SQL query, a view, a filter), and `make test-e2e` runs every spec, or a targeted run reports `N did not run` after unrelated `admin` failures.
 
-**Cause:** Go tests stop at the repository interfaces, so no Go test executes SQL; only E2E does. `scripts/e2e-docker.sh` runs the whole suite, and Playwright runs a spec's project dependencies first: `chromium` depends on `chromium-setup`, which depends on all of `admin`, on `admin-assistant` (the one spec `assistant-agentic-workflow`, which runs after `admin`), on `admin-assistant-runs` (the one spec `assistant-runs`, which runs after `admin-assistant`) and on `admin-assistant-waiting` (the one spec `assistant-waiting`, which runs after `admin-assistant-runs`).
+**Cause:** Go tests stop at the repository interfaces, so no Go test executes SQL; only E2E does. `scripts/e2e-docker.sh` runs the whole suite, and Playwright runs a spec's project dependencies first: `chromium` depends on `chromium-setup`, which depends on all of `admin`, on `admin-assistant` (the one spec `assistant-agentic-workflow`, which runs after `admin`), on `admin-assistant-runs` (the one spec `assistant-runs`, which runs after `admin-assistant`) on `admin-assistant-waiting` (the one spec `assistant-waiting`, which runs after `admin-assistant-runs`), on `admin-item-checks` (the one spec `item-checks`, after `admin-assistant-waiting`) and on `admin-item-findings` (the one spec `item-findings`, after `admin-item-checks`).
 
 **Rule:** prove a new query with a spec under `test/e2e/tests/`, and iterate on it with the procedure below; finish with the full `make test-e2e`.
 

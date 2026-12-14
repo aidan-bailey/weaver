@@ -6,6 +6,7 @@ export function ViaAgentMark({ name }: { name: string }) {
   return (
     <>
       <span aria-hidden="true" className="text-xs text-gray-500 dark:text-gray-400 shrink-0">·</span>
+      {' '}
       <span className="text-xs text-gray-500 dark:text-gray-400 shrink-0">{t('common.viaAgent', { name })}</span>
     </>
   )

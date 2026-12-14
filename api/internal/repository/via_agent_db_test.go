@@ -148,7 +148,9 @@ func TestDB_ViaAgent_KeysAndComments(t *testing.T) {
 		t.Errorf("AgentByAPIKey(held) after the delete = %+v, %v; want the deleted agent, still", got, err)
 	}
 
+	// An edit never writes the mark: clear it on the struct, and the row keeps it.
 	marked.Body = "edited"
+	marked.ViaAgentID = nil
 	if err := comments.Update(ctx, marked); err != nil {
 		t.Fatalf("Update: %v", err)
 	}

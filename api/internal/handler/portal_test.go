@@ -28,6 +28,8 @@ type portalTestSetup struct {
 	attachRepo *mockAttachmentRepo
 	// Comment repo, for reading back what a portal comment stored
 	commentRepo *mockCommentRepo
+	// Event repo, for seeding events a ticket's activity holds
+	eventRepo *mockWorkItemEventRepo
 }
 
 func newPortalTestSetup(t *testing.T) *portalTestSetup {
@@ -123,6 +125,7 @@ func newPortalTestSetup(t *testing.T) *portalTestSetup {
 		otherInfo:   otherInfo,
 		attachRepo:  attachRepo,
 		commentRepo: commentRepo,
+		eventRepo:   eventRepo,
 	}
 }
 
@@ -489,6 +492,78 @@ func TestPortalHandler_ListEvents(t *testing.T) {
 	if data == nil {
 		// Ensure we got an array (even if empty)
 		t.Fatal("expected events array in response")
+	}
+}
+
+// A comment_added event written through an agent's key carries via_agent_key
+// and via_agent_name; the portal's events endpoint hands a customer the rest of
+// the metadata and neither of those.
+func TestPortalHandler_ListEvents_DropsTheAgentMark(t *testing.T) {
+	s := newPortalTestSetup(t)
+
+	body := fmt.Sprintf(`{"title":"Event Test","queue_id":"%s"}`, s.queueID)
+	req, _ := portalRequest(http.MethodPost, "/api/v1/portal/default/projects/TEST/tickets", body, s.projectKey, s.info)
+	w := httptest.NewRecorder()
+	s.portal.CreateTicket(w, req)
+	var createResp struct {
+		Data struct {
+			ID         uuid.UUID `json:"id"`
+			ItemNumber int       `json:"item_number"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &createResp); err != nil || createResp.Data.ID == uuid.Nil {
+		t.Fatalf("creating the ticket: %v: %s", err, w.Body.String())
+	}
+
+	if err := s.eventRepo.Create(context.Background(), &model.WorkItemEvent{
+		ID:         uuid.New(),
+		WorkItemID: createResp.Data.ID,
+		EventType:  "comment_added",
+		Visibility: model.VisibilityPublic,
+		Metadata: map[string]interface{}{
+			"preview":        "hello",
+			"via_agent_key":  "designer",
+			"via_agent_name": "Designer",
+		},
+	}); err != nil {
+		t.Fatalf("seeding the event: %v", err)
+	}
+
+	itemNumber := fmt.Sprintf("%d", createResp.Data.ItemNumber)
+	req, rctx := portalRequest(http.MethodGet, "/api/v1/portal/default/projects/TEST/tickets/"+itemNumber+"/events", "", s.projectKey, s.info)
+	rctx.URLParams.Add("itemNumber", itemNumber)
+	w = httptest.NewRecorder()
+	s.portal.ListEvents(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp struct {
+		Data []struct {
+			EventType string         `json:"event_type"`
+			Metadata  map[string]any `json:"metadata"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, e := range resp.Data {
+		if e.EventType != "comment_added" {
+			continue
+		}
+		found = true
+		if e.Metadata["preview"] != "hello" {
+			t.Errorf("event metadata = %v, want preview kept", e.Metadata)
+		}
+		for _, k := range []string{"via_agent_key", "via_agent_name"} {
+			if _, ok := e.Metadata[k]; ok {
+				t.Errorf("the portal's event carries %s: %v", k, e.Metadata)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("the seeded comment_added event is missing from %s", w.Body.String())
 	}
 }
 

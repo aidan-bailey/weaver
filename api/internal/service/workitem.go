@@ -1626,8 +1626,9 @@ func viaAgentID(info *model.AuthInfo) *uuid.UUID {
 // CreatePortalComment creates a public comment on a work item in the portal context.
 // The caller must be a customer (or higher role) on the project.
 // Visibility is forced to "public".
-// It never takes a mark: a customer sees an author and nothing else, so the
-// comment leaves ViaAgentID unset whatever info.ViaAgent says.
+// The comment row never takes a mark: it leaves ViaAgentID unset whatever
+// info.ViaAgent says. Its comment_added event would still carry the mark's keys
+// through eventActorFromAuthInfo; toPortalEventResponse drops them for customers.
 func (s *WorkItemService) CreatePortalComment(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, body string) (*model.Comment, error) {
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {

@@ -153,7 +153,8 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
 - **Comparing two revisions** (`GET /api/v1/repositories/{repoId}/compare?base=&head=`, the
   pull requests' diff): `base` (default: the default branch) and `head` (required) each take a
   branch or tag name or a full commit hash (`gitmirror.Reader.ResolveRev`), and a hash reads after
-  its branch was deleted and pruned. It answers:
+  its branch was deleted and pruned while a kept branch reaches it (one it was merged into with a
+  merge commit or a fast-forward); gc may prune a commit no ref reaches. It answers:
   - `base` and `head` as `{ref, commit}` (`ref` "" for a hash), and `merge_base`;
   - the `commits` in `head ^base`, newest first, at most 250 (`commits_truncated`);
   - the `files` of the diff from the merge base to head, in loom's diff shape (`{path, old_path,
@@ -168,8 +169,10 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
 - The reader's allowlist (`readAllowed`, `api/internal/vcs/gitmirror/reader.go`) is `for-each-ref`,
   `rev-parse`, `symbolic-ref`, `ls-tree`, `cat-file`, `grep`, `rev-list`, `diff` and `merge-base`,
   separate from the fetcher's, so it can neither write nor reach the network. `readRunner.run`
-  refuses, among a subcommand's options, those in `readRefusedOptions`: `rev-list --output` and
-  `diff --output` (each writes a file) and `diff --no-index` (it reads files outside the mirror). Its git runs with a minimal environment (no token,
+  refuses, among a subcommand's arguments before `--` (`--end-of-options` included, since `git diff`
+  looks for `--no-index` past it), those in `readRefusedOptions`: `rev-list --output` and
+  `diff --output` (each writes a file), and `diff --no-index` and `diff -O<file>` (each reads a file
+  outside the mirror). Its git runs with a minimal environment (no token,
   no `insteadOf`), a 10 s deadline per call and at most 8 concurrent git processes per API
   (`mirror_busy` beyond that). The API container therefore needs `git` and a read-only mount of
   the worker's mirrors.

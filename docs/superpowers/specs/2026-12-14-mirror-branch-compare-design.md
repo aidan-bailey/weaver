@@ -11,7 +11,9 @@ parent: ADEVT-1146
 Pull requests ([ADEVT-1139]) show a session branch's commits and diff against main. They read them
 from Weaver's mirror, not from loom, so they last after the session closes. They also read by commit,
 so a merged pull request still reads once its branch is deleted from origin and pruned from the
-mirror (the fetcher runs `fetch --prune --prune-tags`). This item adds the reader functions and one
+mirror (the fetcher runs `fetch --prune --prune-tags`), as long as the branch it merged into still
+reaches its commits (a merge commit or a fast-forward); after a squash or rebase merge nothing does,
+and gc may prune them some weeks later. This item adds the reader functions and one
 API endpoint. It adds no UI. ADEVT-1146's Workflow (step 3), decision 5 and Constraints apply.
 
 ## Goals

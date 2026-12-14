@@ -205,6 +205,38 @@ test.describe('Admin › Assistant agents', () => {
     expect((await api.getAssistantAgent(request, getAdminToken(), key))?.name).toBe(name);
   });
 
+  test('a refetch that fails keeps the editor and its draft', async ({ page, request }) => {
+    const n = uniq();
+    const key = `refetch-${n}`;
+    const name = `Refetch ${n}`;
+    await makeAgent(request, key, name);
+
+    await page.goto(`${LIST}/${key}`);
+    await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+    const draft = 'A long draft the admin is still writing. Marker 917c.';
+    await field(page, 'Instructions').fill(draft);
+
+    // The API is away for a moment (a restart, a laptop waking): every read of the agent answers 503
+    // while the window regains focus, which refetches it.
+    let failed = 0;
+    await page.route(
+      (url) => url.pathname === `/api/v1/admin/assistant-agents/${key}`,
+      async (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        failed++;
+        await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"unavailable"}' });
+      },
+    );
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+    // The refetch and its one retry both fail. Bounded: a view that replaced the editor would render just after.
+    await expect.poll(() => failed, { timeout: 10000 }).toBe(2);
+    await page.waitForTimeout(1000);
+
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(field(page, 'Instructions')).toHaveValue(draft);
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  });
+
   test("the page is reachable from the palette, and a non-admin can't open it", async ({ page, browser, request, testUser }) => {
     await page.goto('/admin/general');
     // The shortcut listens only once the app has mounted, after /me: wait for the admin sidebar's entry.

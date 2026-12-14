@@ -24,7 +24,11 @@ export function SystemAssistantAgentPage() {
   const defaults = status ? effectiveModelSettings(status) : undefined
 
   const loading = options.isLoading || (agentKey !== undefined && agent.isLoading)
-  const error = options.error ?? (agentKey !== undefined ? agent.error : null)
+  // A refetch that fails (a window focus while the API is away) keeps the data it had: show the
+  // error only when nothing loaded, or the editor unmounts and drops the draft without asking.
+  const optionsError = options.data ? null : options.error
+  const agentError = agentKey !== undefined && !agent.data ? agent.error : null
+  const error = optionsError ?? agentError
 
   if (loading) {
     return (

@@ -1165,8 +1165,9 @@ a turn finds on the other value.
   128 KiB), and the API stores it with the approval message. Under the one-line summary
   (`Summarize`, `api/internal/assistant/runner/summary.go`: the one thing a call changes, or how
   many and which fields) the panel lists what the call changes, one row per element
-  (`web/src/utils/approvalBatch.ts`, `web/src/components/assistant/BatchApproval.tsx`), and
-  draws `save_transition_actions` as its own card
+  (`web/src/utils/approvalBatch.ts`, `web/src/components/assistant/BatchApproval.tsx`; a
+  `save_labels` or label `delete` row names its label by scope, `global · size/XS` or
+  `project TF · bug`), and draws `save_transition_actions` as its own card
   (`web/src/components/assistant/TransitionActionApproval.tsx`). A call on more than one thing
   whose input is too large to send is denied without asking, with a message telling the model to
   split it: a batch is never approved from its summary alone. See "Transition actions" for what

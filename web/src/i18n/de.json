@@ -2596,6 +2596,7 @@
   "errors.transition_action_agent_unsupported": "Eine Aktion vom Typ {{type}} führt keinen Agenten aus.",
   "errors.transition_action_run_needs_skill_or_prompt": "Eine Aktion „Agent ausführen“ braucht einen Skill, einen Prompt oder beides.",
   "errors.transition_action_type_deprecated_conflict": "Der alte Typ run_assistant_skill führt immer den Assistenten aus. Nutze run_agent, um einen anderen Agenten zu nennen.",
+  "errors.transition_action_prompt_empty": "Der Prompt der Aktion ist für dieses Element leer geworden und nennt keinen Skill, daher gab es nichts zu senden.",
   "errors.transition_action_needs_admin": "Nur ein Systemadministrator kann ein Element über einen Übergang verschieben, der einen Assistenten-Skill ausführt.",
   "errors.transition_action_timeout": "Der Start der Aktion hat zu lange gedauert und wurde abgebrochen.",
   "errors.transition_action_dispatch_failed": "Die Aktion konnte nicht gestartet werden.",

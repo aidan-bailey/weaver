@@ -217,10 +217,11 @@ func (r *AssistantRunRepository) MarkRunning(ctx context.Context, id, conversati
 	return r.execChanged(ctx, "marking assistant run running", markAssistantRunRunningQuery, id, conversationID, rule, at.UTC())
 }
 
-// requeueAssistantRunQuery puts a running run back in line. The queued unique
-// index may refuse it when a newer move has queued the same action.
+// requeueAssistantRunQuery puts a running run back in line, with no rule: a
+// queued run has none until it starts. The queued unique index may refuse it
+// when a newer move has queued the same action.
 const requeueAssistantRunQuery = `UPDATE assistant_runs
-	SET state = 'queued', started_at = NULL, updated_at = now()
+	SET state = 'queued', started_at = NULL, unattended_rule = NULL, updated_at = now()
 	WHERE id = $1 AND state = 'running'`
 
 // Requeue returns a running run to queued, for a run that could not start its

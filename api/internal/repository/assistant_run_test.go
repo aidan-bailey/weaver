@@ -27,7 +27,7 @@ func TestAssistantRunQueries_Shape(t *testing.T) {
 			"WHERE id = $1 AND state = 'queued'",
 		}},
 		"requeue": {requeueAssistantRunQuery, []string{
-			"AND state = 'running'", "started_at = NULL",
+			"AND state = 'running'", "started_at = NULL", "unattended_rule = NULL",
 		}},
 		"end queued": {endQueuedAssistantRunQuery, []string{
 			"AND state = 'queued'",

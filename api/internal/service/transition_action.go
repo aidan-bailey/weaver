@@ -308,12 +308,8 @@ func (s *TransitionActionService) resolveActionAgent(ctx context.Context, a *mod
 	if a.Agent != nil {
 		key = *a.Agent
 	}
-	unknown := func() error {
-		return model.NewKeyedError(model.ErrValidation, "transition_action_agent_unknown",
-			fmt.Sprintf("there is no assistant agent %q", key), map[string]string{"agent": key})
-	}
 	if s.agents == nil {
-		return unknown()
+		return errTransitionActionAgentUnknown(key)
 	}
 	var (
 		r   *ResolvedAgent
@@ -325,14 +321,13 @@ func (s *TransitionActionService) resolveActionAgent(ctx context.Context, a *mod
 		r, err = s.agents.ResolveByKey(ctx, key)
 	}
 	if err != nil {
-		if k, _ := model.ErrorKey(err); k == errAssistantAgentUnknown.Key || k == errAssistantToolSetUnknown.Key {
-			return unknown()
+		if isAgentGone(err) {
+			return errTransitionActionAgentUnknown(key)
 		}
 		return fmt.Errorf("resolving the action's agent: %w", err)
 	}
 	if r.Rule == assistant.UnattendedOff {
-		return model.NewKeyedError(model.ErrValidation, "transition_action_agent_not_unattended",
-			fmt.Sprintf("the agent %q can't run from a move: its unattended rule is off", r.Key), map[string]string{"agent": r.Key})
+		return errTransitionActionAgentNotUnattended(r.Key)
 	}
 	id := r.ID
 	a.AgentID, a.Agent = &id, &r.Key

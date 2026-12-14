@@ -2596,6 +2596,7 @@
   "errors.transition_action_agent_unsupported": "إجراء {{type}} لا يشغّل وكيلاً.",
   "errors.transition_action_run_needs_skill_or_prompt": "يحتاج إجراء تشغيل الوكيل إلى مهارة أو موجّه أو كليهما.",
   "errors.transition_action_type_deprecated_conflict": "النوع القديم run_assistant_skill يشغّل المساعد دائماً. استخدم run_agent لتسمية وكيل آخر.",
+  "errors.transition_action_prompt_empty": "أصبح موجّه الإجراء فارغاً لهذا العنصر، ولا يحدد أي مهارة، فلم يكن هناك ما يمكن إرساله.",
   "errors.transition_action_needs_admin": "وحده مسؤول النظام يمكنه نقل عنصر عبر انتقال يشغّل مهارة مساعد.",
   "errors.transition_action_timeout": "استغرق بدء الإجراء وقتًا طويلًا جدًا فتم إيقافه.",
   "errors.transition_action_dispatch_failed": "تعذّر بدء الإجراء.",

@@ -32,9 +32,10 @@ type AssistantRunRefusal struct {
 // AssistantRun is one run of an assistant agent that a move queued
 // (assistant_runs). SkillName is nil for a run of a prompt alone; AgentID and
 // AgentName are the agent's id and name when the run was queued, and
-// UnattendedRule is the rule the run was judged by, "" until it starts. ActionID is nil once its action is deleted; ActionNumber is
-// the action's 1-based place in the transition. Reason and ReasonParams say why
-// a run ended failed or cancelled, as a translation key and its values.
+// UnattendedRule is the rule the run was judged by, "" until it starts.
+// ActionID is nil once its action is deleted; ActionNumber is the action's
+// 1-based place in the transition. Reason and ReasonParams say why a run ended
+// failed or cancelled, as a translation key and its values.
 type AssistantRun struct {
 	ID             uuid.UUID
 	ActionID       *uuid.UUID

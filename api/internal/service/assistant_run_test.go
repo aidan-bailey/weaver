@@ -24,7 +24,8 @@ type runStoreMock struct {
 	inserted bool // what Enqueue reports
 	events   []string
 	marked   map[uuid.UUID]uuid.UUID
-	markLost map[uuid.UUID]bool // MarkRunning reports false for these
+	rules    map[uuid.UUID]string // MarkRunning's rule, by run
+	markLost map[uuid.UUID]bool   // MarkRunning reports false for these
 	ended    []runSvcEndCall
 	requeued []uuid.UUID
 	reqErr   error
@@ -83,7 +84,7 @@ func (m *runStoreMock) ListRunning(context.Context) ([]model.AssistantRun, error
 	return append([]model.AssistantRun(nil), m.running...), nil
 }
 
-func (m *runStoreMock) MarkRunning(_ context.Context, id, conv uuid.UUID, _ string, _ time.Time) (bool, error) {
+func (m *runStoreMock) MarkRunning(_ context.Context, id, conv uuid.UUID, rule string, _ time.Time) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.events = append(m.events, "mark:"+id.String())
@@ -94,6 +95,10 @@ func (m *runStoreMock) MarkRunning(_ context.Context, id, conv uuid.UUID, _ stri
 		m.marked = map[uuid.UUID]uuid.UUID{}
 	}
 	m.marked[id] = conv
+	if m.rules == nil {
+		m.rules = map[uuid.UUID]string{}
+	}
+	m.rules[id] = rule
 	return true, nil
 }
 
@@ -138,6 +143,7 @@ type runChatsMock struct {
 	off       bool
 	started   []AssistantRunTurn
 	startErrs map[uuid.UUID]error // by run ID
+	ensured   []uuid.UUID         // the agent each EnsureRunChat call was for
 	stopped   []uuid.UUID
 	events    *[]string // shared with the store mock, to order calls
 
@@ -151,8 +157,11 @@ type runChatsMock struct {
 
 func (c *runChatsMock) Available(context.Context) bool { return !c.off }
 
-func (c *runChatsMock) EnsureRunChat(_ context.Context, _, item uuid.UUID) (uuid.UUID, error) {
-	return item, nil // one chat per item: its ID is the item's
+func (c *runChatsMock) EnsureRunChat(_ context.Context, _, item, agent uuid.UUID) (uuid.UUID, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ensured = append(c.ensured, agent)
+	return item, nil // one chat per item: its ID is the item's, whatever the agent
 }
 
 func (c *runChatsMock) StartRun(_ context.Context, _ uuid.UUID, t AssistantRunTurn) error {
@@ -275,6 +284,7 @@ type runSvcEnv struct {
 	svc      *AssistantRunService
 	store    *runStoreMock
 	chats    *runChatsMock
+	agents   *fakeActionAgents
 	skills   *asvSkills
 	items    runItemsMock
 	users    *runUsersMock
@@ -296,6 +306,7 @@ func newRunSvcEnv(t *testing.T, concurrency int, opts ...func(*AssistantRunDeps)
 	e := &runSvcEnv{
 		store:    &runStoreMock{inserted: true},
 		chats:    &runChatsMock{},
+		agents:   newFakeActionAgents(),
 		skills:   &asvSkills{skills: map[string]*model.AssistantSkill{"triage": {Name: "triage"}}},
 		items:    runItemsMock{items: map[uuid.UUID]*model.WorkItem{}},
 		users:    &runUsersMock{role: model.RoleAdmin, active: true},
@@ -305,7 +316,7 @@ func newRunSvcEnv(t *testing.T, concurrency int, opts ...func(*AssistantRunDeps)
 	}
 	e.chats.events = &e.store.events
 	deps := AssistantRunDeps{
-		Runs: e.store, Chats: e.chats, Skills: e.skills,
+		Runs: e.store, Chats: e.chats, Agents: e.agents, Skills: e.skills,
 		ItemRefs: runItemRefsMock{ref: &model.AssistantItemRef{Namespace: "acme", ProjectKey: "PROJ", Number: 1}},
 		Items:    e.items, Users: e.users, Comments: e.comments, Events: e.events,
 		Concurrency: concurrency, Timeout: 30 * time.Minute,
@@ -328,7 +339,49 @@ func (e *runSvcEnv) queue(t *testing.T) model.AssistantRun {
 	item := uuid.New()
 	e.items.items[item] = &model.WorkItem{ID: item, Status: "open"}
 	r := model.AssistantRun{ID: id, WorkItemID: item, UserID: uuid.New(), ToStatus: "open", SkillName: ptr("triage"),
+		AgentID: e.assistantAgent().ID, AgentName: e.assistantAgent().Name,
 		Message: "/triage", State: model.AssistantRunQueued}
+	e.store.queued = append(e.store.queued, r)
+	return r
+}
+
+// assistantAgent is the built-in Assistant (standard rule) of the env's agents.
+func (e *runSvcEnv) assistantAgent() ResolvedAgent { return e.agents.agents[0] }
+
+// agentNamed is the env's agent with the key.
+func (e *runSvcEnv) agentNamed(key string) ResolvedAgent {
+	for _, a := range e.agents.agents {
+		if a.Key == key {
+			return a
+		}
+	}
+	panic("no agent " + key)
+}
+
+// setRule changes the rule the env's agent with the key resolves with.
+func (e *runSvcEnv) setRule(key, rule string) {
+	for i := range e.agents.agents {
+		if e.agents.agents[i].Key == key {
+			e.agents.agents[i].Rule = rule
+		}
+	}
+}
+
+// queueFor adds a queued run of agent on item for user (a new item and user
+// when zero), at status "open".
+func (e *runSvcEnv) queueFor(t *testing.T, agent ResolvedAgent, item, user uuid.UUID) model.AssistantRun {
+	t.Helper()
+	r := e.queue(t)
+	e.store.queued = e.store.queued[:len(e.store.queued)-1]
+	if item != uuid.Nil {
+		delete(e.items.items, r.WorkItemID)
+		r.WorkItemID = item
+		e.items.items[item] = &model.WorkItem{ID: item, Status: "open"}
+	}
+	if user != uuid.Nil {
+		r.UserID = user
+	}
+	r.AgentID, r.AgentName = agent.ID, agent.Name
 	e.store.queued = append(e.store.queued, r)
 	return r
 }
@@ -356,10 +409,12 @@ func runAdminInfo() *model.AuthInfo {
 	return &model.AuthInfo{UserID: uuid.New(), Email: "ada@example.test", GlobalRole: model.RoleAdmin}
 }
 
-func runEnqueueIn(extra string) AssistantRunEnqueue {
-	skill := "triage"
+// enqueueIn is a move's run_agent action naming the built-in Assistant and the
+// triage skill, with extra as the rendered prompt.
+func (e *runSvcEnv) enqueueIn(extra string) AssistantRunEnqueue {
+	skill, id, key := "triage", e.assistantAgent().ID, e.assistantAgent().Key
 	return AssistantRunEnqueue{
-		Action:       model.TransitionAction{ID: uuid.New(), SkillName: &skill},
+		Action:       model.TransitionAction{ID: uuid.New(), ActionType: model.TransitionActionRunAgent, SkillName: &skill, AgentID: &id, Agent: &key},
 		ActionNumber: 1,
 		Item:         &model.WorkItem{ID: uuid.New(), Status: "open"},
 		From:         "backlog", To: "open", FromName: "Backlog", ToName: "Open", Extra: extra,
@@ -380,7 +435,7 @@ func TestAssistantRunEnqueue_QueuesAMessageWithTheSkill(t *testing.T) {
 		{"", "/triage"},
 	} {
 		e := newRunSvcEnv(t, 2)
-		in := runEnqueueIn(tc.extra)
+		in := e.enqueueIn(tc.extra)
 		out, id, err := e.svc.Enqueue(context.Background(), runAdminInfo(), in)
 		if err != nil {
 			t.Fatal(err)
@@ -393,7 +448,8 @@ func TestAssistantRunEnqueue_QueuesAMessageWithTheSkill(t *testing.T) {
 		}
 		r := e.store.enqueued[0]
 		if r.Message != tc.want || r.SkillName == nil || *r.SkillName != "triage" || r.ID != id || r.WorkItemID != in.Item.ID ||
-			r.ToStatus != "open" || r.FromName != "Backlog" || r.ActionID == nil || *r.ActionID != in.Action.ID {
+			r.ToStatus != "open" || r.FromName != "Backlog" || r.ActionID == nil || *r.ActionID != in.Action.ID ||
+			r.AgentID != *in.Action.AgentID || r.AgentName != "Assistant" {
 			t.Fatalf("stored run = %+v", r)
 		}
 		if got := e.skills.finds; len(got) != 1 || got[0].Namespace != "acme" || got[0].ProjectKey != "PROJ" ||
@@ -406,7 +462,7 @@ func TestAssistantRunEnqueue_QueuesAMessageWithTheSkill(t *testing.T) {
 func TestAssistantRunEnqueue_AlreadyQueued(t *testing.T) {
 	e := newRunSvcEnv(t, 2)
 	e.store.inserted = false
-	out, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), runEnqueueIn(""))
+	out, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), e.enqueueIn(""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +473,7 @@ func TestAssistantRunEnqueue_AlreadyQueued(t *testing.T) {
 
 func TestAssistantRunEnqueue_QueuesBehindARunningRun(t *testing.T) {
 	e := newRunSvcEnv(t, 2)
-	in := runEnqueueIn("")
+	in := e.enqueueIn("")
 	e.store.running = []model.AssistantRun{{ID: uuid.New(), ActionID: &in.Action.ID, WorkItemID: in.Item.ID,
 		State: model.AssistantRunRunning}}
 	out, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), in)
@@ -431,7 +487,7 @@ func TestAssistantRunEnqueue_QueuesBehindARunningRun(t *testing.T) {
 
 func TestAssistantRunEnqueue_WakesTheDispatcher(t *testing.T) {
 	e := newRunSvcEnv(t, 2)
-	if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), runEnqueueIn("")); err != nil {
+	if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), e.enqueueIn("")); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -441,7 +497,7 @@ func TestAssistantRunEnqueue_WakesTheDispatcher(t *testing.T) {
 	}
 	// A second enqueue with the channel full must not block.
 	for i := 0; i < 2; i++ {
-		if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), runEnqueueIn("")); err != nil {
+		if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), e.enqueueIn("")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -467,7 +523,7 @@ func TestAssistantRunEnqueue_Refusals(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRunSvcEnv(t, 2)
-			in, info := runEnqueueIn(""), runAdminInfo()
+			in, info := e.enqueueIn(""), runAdminInfo()
 			tc.setup(e, &in, info)
 			_, _, err := e.svc.Enqueue(context.Background(), info, in)
 			runWantKey(t, err, tc.key)
@@ -483,7 +539,7 @@ func TestAssistantRunEnqueue_Refusals(t *testing.T) {
 
 func TestAssistantRunEnqueue_AMessageAtTheLimitIsAccepted(t *testing.T) {
 	e := newRunSvcEnv(t, 2)
-	in := runEnqueueIn(strings.Repeat("x", assistantMaxText-len("/triage ")))
+	in := e.enqueueIn(strings.Repeat("x", assistantMaxText-len("/triage ")))
 	if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), in); err != nil {
 		t.Fatal(err)
 	}
@@ -493,19 +549,18 @@ func TestAssistantRunEnqueue_ErrorsFromTheLookups(t *testing.T) {
 	boom := errors.New("boom")
 	e := newRunSvcEnv(t, 2)
 	e.svc.itemRefs = runItemRefsMock{} // item gone
-	if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), runEnqueueIn("")); !errors.Is(err, model.ErrNotFound) {
+	if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), e.enqueueIn("")); !errors.Is(err, model.ErrNotFound) {
 		t.Fatalf("a missing item gave %v", err)
 	}
 	e = newRunSvcEnv(t, 2)
 	e.skills.findErr = boom
-	if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), runEnqueueIn("")); !errors.Is(err, boom) {
+	if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), e.enqueueIn("")); !errors.Is(err, boom) {
 		t.Fatalf("a failed skill lookup gave %v", err)
 	}
 	e = newRunSvcEnv(t, 2)
-	in := runEnqueueIn("")
-	in.Action.SkillName = nil
-	if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), in); !errors.Is(err, model.ErrValidation) {
-		t.Fatalf("an action with no skill gave %v", err)
+	e.agents.err = boom
+	if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), e.enqueueIn("")); !errors.Is(err, boom) {
+		t.Fatalf("a failed agent lookup gave %v", err)
 	}
 }
 
@@ -529,7 +584,6 @@ func TestAssistantRunPass_StartsNoMoreThanTheCap(t *testing.T) {
 		first.User.UserID != runs[0].UserID || first.Text != "/triage" {
 		t.Fatalf("turn = %+v user %+v", first, first.User)
 	}
-	// Until a run carries its agent's rule, every run is judged by the standard one.
 	if first.Rule != assistant.UnattendedStandard || first.SkillName == nil || *first.SkillName != "triage" {
 		t.Fatalf("turn rule %q skill %v, want the standard rule and the triage skill", first.Rule, first.SkillName)
 	}
@@ -620,7 +674,7 @@ func TestAssistantRunPass_SkipsARunBehindItsItemsRunningRun(t *testing.T) {
 	e := newRunSvcEnv(t, 2)
 	q := e.queue(t)
 	start := e.now.Add(-time.Minute)
-	e.store.running = []model.AssistantRun{{ID: uuid.New(), WorkItemID: q.WorkItemID, UserID: q.UserID, StartedAt: &start}}
+	e.store.running = []model.AssistantRun{{ID: uuid.New(), WorkItemID: q.WorkItemID, UserID: q.UserID, AgentID: q.AgentID, StartedAt: &start}}
 	e.svc.Pass(context.Background())
 	if len(e.store.events) != 0 || len(e.chats.started) != 0 || len(e.endedRuns()) != 0 || len(e.store.requeued) != 0 {
 		t.Fatalf("the queued run was touched: events %v ended %v", e.store.events, e.endedRuns())
@@ -922,6 +976,7 @@ func (e *runSvcEnv) runningRun() model.AssistantRun {
 	r := model.AssistantRun{
 		ID: id, ActionID: &action, ActionNumber: 2, WorkItemID: uuid.New(), UserID: uuid.New(), ConversationID: &conv,
 		FromStatus: "backlog", ToStatus: "triaged", FromName: "Backlog", ToName: "Triaged",
+		AgentID: e.assistantAgent().ID, AgentName: e.assistantAgent().Name, UnattendedRule: assistant.UnattendedStandard,
 		SkillName: ptr("triage"), Message: "/triage", State: model.AssistantRunRunning, StartedAt: &started,
 	}
 	e.store.running = append(e.store.running, r)
@@ -961,7 +1016,7 @@ func TestAssistantRunEnded_FailedLeavesNoteAndEvent(t *testing.T) {
 		t.Fatalf("comments = %+v", e.comments.posted)
 	}
 	c := e.comments.posted[0]
-	want := "**`/triage` failed.** Moving this item from Backlog to Triaged ran `/triage` in the mover's assistant chat on this item, and it failed: the assistant's Claude account reached its usage limit. The chat shows how far it got."
+	want := "**`/triage` failed.** Moving this item from Backlog to Triaged ran `/triage` in the mover's Assistant chat on this item, and it failed: the assistant's Claude account reached its usage limit. The chat shows how far it got."
 	if c.input.Body != want {
 		t.Fatalf("body = %q\nwant   %q", c.input.Body, want)
 	}
@@ -983,7 +1038,7 @@ func TestAssistantRunEnded_FailedLeavesNoteAndEvent(t *testing.T) {
 	params, _ := md["reason_params"].(map[string]string)
 	if md["reason"] != "assistant_run_turn_failed" || params["code"] != "usage_limit" || md["run_id"] != r.ID.String() ||
 		md["from"] != "backlog" || md["to"] != "triaged" || md["from_name"] != "Backlog" || md["to_name"] != "Triaged" ||
-		md["action_id"] != r.ActionID.String() || md["action_type"] != "run_assistant_skill" || md["action_number"] != 2 {
+		md["action_id"] != r.ActionID.String() || md["action_type"] != "run_agent" || md["action_number"] != 2 {
 		t.Fatalf("metadata = %+v", md)
 	}
 	if len(e.chats.idled) != 1 {
@@ -1065,6 +1120,8 @@ func TestAssistantRunEnded_SentencesByReasonAndCode(t *testing.T) {
 		{"transition_action_needs_admin", "", "only a system admin's move can run the assistant, and the mover no longer is one"},
 		{"assistant_unavailable", "", "the AI assistant is not available"},
 		{"assistant_skill_unknown", "", skill},
+		{"transition_action_agent_unknown", "", "the agent Assistant no longer exists"},
+		{"transition_action_agent_not_unattended", "", "the agent Assistant can no longer run from a move (its unattended rule is off)"},
 		{"assistant_run_timed_out", "", "it was still running after 30 minutes and was stopped"},
 		{"assistant_run_interrupted", "", "Weaver restarted while it was running"},
 		{"assistant_run_start_failed", "", "it could not be started"},
@@ -1084,6 +1141,22 @@ func TestAssistantRunEnded_SentencesByReasonAndCode(t *testing.T) {
 		if body := e.comments.posted[0].input.Body; !strings.HasSuffix(body, wantSuffix) {
 			t.Errorf("%s/%s: body = %q, want suffix %q", tc.key, tc.code, body, wantSuffix)
 		}
+	}
+}
+
+// A run of a prompt alone names no skill, so its note opens with the agent's
+// name, and its sentence for a vanished skill is never reached.
+func TestAssistantRunEnded_PromptOnlyNoteOpensWithTheAgent(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	r := e.runningRun()
+	r.SkillName = nil
+	e.svc.noteFailure(context.Background(), &r, "assistant_run_turn_failed", map[string]string{"code": "usage_limit"}, true)
+	if len(e.comments.posted) != 1 {
+		t.Fatalf("comments = %d", e.comments.count())
+	}
+	want := "**The Assistant run failed.** Moving this item from Backlog to Triaged started a run in the mover's Assistant chat on this item, and it failed: the assistant's Claude account reached its usage limit. The chat shows how far it got."
+	if got := e.comments.posted[0].input.Body; got != want {
+		t.Fatalf("body = %q\nwant   %q", got, want)
 	}
 }
 
@@ -1435,7 +1508,7 @@ func TestAssistantRun_CallRefusedRecorded(t *testing.T) {
 		t.Fatalf("entry = %+v", got[0])
 	}
 	for k, v := range got[0].Metadata {
-		if k != "tool" && k != "run_id" && k != "skill" {
+		if k != "tool" && k != "run_id" && k != "skill" && k != "agent_id" {
 			t.Fatalf("unexpected metadata %q = %v (params and input stay out)", k, v)
 		}
 	}
@@ -1459,7 +1532,7 @@ func TestAssistantRun_FailureAlsoRecordsTransitionEntry(t *testing.T) {
 	r := e.runningRun()
 	e.svc.RunTurnEnded(context.Background(), r.ID, *r.ConversationID, "usage_limit")
 
-	tr := act.only(t, "transition.run_assistant_skill")
+	tr := act.only(t, "transition.run_agent")
 	if tr.Outcome != model.ServerLogOutcomeError || tr.ErrorKey != assistantRunTurnFailed || tr.Trigger != model.ServerLogTriggerTransition ||
 		tr.WorkItemID == nil || *tr.WorkItemID != r.WorkItemID || tr.Metadata["run_id"] != r.ID.String() ||
 		tr.Metadata["from"] != "backlog" || tr.Metadata["to"] != "triaged" || tr.Metadata["action_number"] != 2 {
@@ -1475,7 +1548,7 @@ func TestAssistantRun_FailureEntriesNeverCarryParams(t *testing.T) {
 	e := newRunSvcEnv(t, 2, withRunLog(act))
 	r := e.runningRun()
 	e.svc.noteFailure(context.Background(), &r, "assistant_skill_unknown", map[string]string{"name": "/SECRET skill text"}, true)
-	tr := act.only(t, "transition.run_assistant_skill")
+	tr := act.only(t, "transition.run_agent")
 	if tr.ErrorKey != "assistant_skill_unknown" {
 		t.Fatalf("entry = %+v", tr)
 	}
@@ -1487,4 +1560,231 @@ func TestAssistantRun_FailureEntriesNeverCarryParams(t *testing.T) {
 	// A refusal's params stay out as well.
 	e.svc.RunCallRefused(context.Background(), r.ID, model.AssistantRunRefusal{Tool: "t", Reason: "r", Params: map[string]string{"x": "SECRET refusal text"}})
 	assertEntryHasNoText(t, act.only(t, "assistant_run.call_refused"), "SECRET refusal text")
+}
+
+func TestAssistantRunEnqueue_PromptOnly(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	in := e.enqueueIn("  /triage now ")
+	in.Action.SkillName = nil
+	if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), in); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.store.enqueued) != 1 {
+		t.Fatalf("enqueued %d runs", len(e.store.enqueued))
+	}
+	r := e.store.enqueued[0]
+	if r.Message != "/triage now" || r.SkillName != nil || r.AgentID != *in.Action.AgentID || r.AgentName != "Assistant" {
+		t.Fatalf("stored run = %+v", r)
+	}
+	if len(e.skills.finds) != 0 {
+		t.Fatalf("a prompt-only run looked up a skill: %+v", e.skills.finds)
+	}
+}
+
+func TestAssistantRunEnqueue_PromptOnlyAtTheLimit(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	in := e.enqueueIn(strings.Repeat("x", assistantMaxText+1))
+	in.Action.SkillName = nil
+	_, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), in)
+	runWantKey(t, err, "transition_action_prompt_too_large")
+	in.Extra = strings.Repeat("x", assistantMaxText)
+	if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), in); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAssistantRunEnqueue_AgentRefusals(t *testing.T) {
+	cases := []struct {
+		name       string
+		setup      func(e *runSvcEnv, in *AssistantRunEnqueue)
+		key        string
+		wantParams map[string]string
+	}{
+		{"no agent id", func(_ *runSvcEnv, in *AssistantRunEnqueue) { in.Action.AgentID = nil },
+			"transition_action_agent_unknown", map[string]string{"agent": "assistant"}},
+		{"agent deleted", func(e *runSvcEnv, _ *AssistantRunEnqueue) {
+			d := e.now
+			e.agents.agents[0].DeletedAt = &d
+		}, "transition_action_agent_unknown", map[string]string{"agent": "assistant"}},
+		{"agent off", func(e *runSvcEnv, _ *AssistantRunEnqueue) { e.setRule("assistant", assistant.UnattendedOff) },
+			"transition_action_agent_not_unattended", map[string]string{"agent": "assistant"}},
+		{"no skill and a blank prompt", func(_ *runSvcEnv, in *AssistantRunEnqueue) {
+			in.Action.SkillName, in.Extra = nil, " \n "
+		}, "transition_action_prompt_empty", nil},
+		{"an empty skill name and a blank prompt", func(_ *runSvcEnv, in *AssistantRunEnqueue) {
+			empty := ""
+			in.Action.SkillName, in.Extra = &empty, ""
+		}, "transition_action_prompt_empty", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRunSvcEnv(t, 2)
+			in := e.enqueueIn("")
+			tc.setup(e, &in)
+			_, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), in)
+			runWantKey(t, err, tc.key)
+			if !errors.Is(err, model.ErrValidation) {
+				t.Fatalf("err %v is not a validation error", err)
+			}
+			if _, params := model.ErrorKey(err); len(params) != len(tc.wantParams) || params["agent"] != tc.wantParams["agent"] {
+				t.Fatalf("params = %v, want %v", params, tc.wantParams)
+			}
+			if len(e.store.enqueued) != 0 {
+				t.Fatal("a refused enqueue stored a run")
+			}
+		})
+	}
+}
+
+// A run whose agent was turned off or deleted while it queued fails at its
+// start: it opens no chat, is marked running by no one and sends nothing.
+func TestAssistantRun_AgentTurnedOffFailsAtStart(t *testing.T) {
+	for _, tc := range []struct {
+		name, key string
+		setup     func(e *runSvcEnv)
+	}{
+		{"off", "transition_action_agent_not_unattended", func(e *runSvcEnv) { e.setRule("assistant", assistant.UnattendedOff) }},
+		{"deleted", "transition_action_agent_unknown", func(e *runSvcEnv) {
+			d := e.now
+			e.agents.agents[0].DeletedAt = &d
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRunSvcEnv(t, 2)
+			r := e.queue(t)
+			tc.setup(e)
+			e.svc.Pass(context.Background())
+			got := e.endedRuns()
+			if len(got) != 1 || got[0].id != r.ID || !got[0].queued || got[0].state != model.AssistantRunFailed ||
+				got[0].reason != tc.key || got[0].params["agent"] != "Assistant" {
+				t.Fatalf("ended = %+v", got)
+			}
+			if n := e.notes(); len(n) != 1 || n[0].key != tc.key || n[0].params["agent"] != "Assistant" || n[0].started {
+				t.Fatalf("notes = %+v", n)
+			}
+			if len(e.comments.posted) != 1 {
+				t.Fatalf("comments = %d, want the failure note", len(e.comments.posted))
+			}
+			if len(e.chats.ensured) != 0 || len(e.store.marked) != 0 || len(e.chats.started) != 0 {
+				t.Fatalf("the run went on: ensured %v, marked %v, started %v", e.chats.ensured, e.store.marked, e.chats.started)
+			}
+		})
+	}
+}
+
+func TestAssistantRun_AnAgentLookupErrorLeavesTheRunQueued(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	e.queue(t)
+	e.agents.err = errors.New("db down")
+	e.svc.Pass(context.Background())
+	if len(e.endedRuns()) != 0 || len(e.store.events) != 0 || len(e.chats.started) != 0 || len(e.chats.ensured) != 0 {
+		t.Fatal("a transient agent lookup error touched the run")
+	}
+}
+
+func TestAssistantRun_StartRecordsTheRuleAndSendsIt(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	reader := e.agentNamed("reader-bot")
+	r := e.queueFor(t, reader, uuid.Nil, uuid.Nil)
+	e.svc.Pass(context.Background())
+	if got := e.store.rules[r.ID]; got != assistant.UnattendedReadOnly {
+		t.Fatalf("marked running with rule %q, want read_only", got)
+	}
+	if len(e.chats.ensured) != 1 || e.chats.ensured[0] != reader.ID {
+		t.Fatalf("EnsureRunChat agents = %v, want %v", e.chats.ensured, reader.ID)
+	}
+	if len(e.chats.started) != 1 {
+		t.Fatalf("started = %+v", e.chats.started)
+	}
+	turn := e.chats.started[0]
+	if turn.Rule != assistant.UnattendedReadOnly || turn.SkillName == nil || *turn.SkillName != "triage" {
+		t.Fatalf("turn rule %q skill %v", turn.Rule, turn.SkillName)
+	}
+}
+
+// The rule a run starts with is its agent's as it is when the run starts, not
+// when the move queued it.
+func TestAssistantRun_StartUsesTheRuleOfTheMomentOfStart(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	r := e.queue(t) // queued while the Assistant was standard
+	e.setRule("assistant", assistant.UnattendedReadOnly)
+	e.svc.Pass(context.Background())
+	if got := e.store.rules[r.ID]; got != assistant.UnattendedReadOnly {
+		t.Fatalf("marked with rule %q, want read_only", got)
+	}
+}
+
+func TestAssistantRun_TwoAgentsOnOneItemDontWait(t *testing.T) {
+	e := newRunSvcEnv(t, 3)
+	item, user := uuid.New(), uuid.New()
+	assistantRun := e.queueFor(t, e.assistantAgent(), item, user)
+	reader := e.agentNamed("reader-bot")
+	// Agent A's run on the item is running; B's run on it starts anyway.
+	start := e.now.Add(-time.Minute)
+	e.store.queued = nil
+	e.store.running = []model.AssistantRun{{ID: assistantRun.ID, WorkItemID: item, UserID: user,
+		AgentID: assistantRun.AgentID, StartedAt: &start}}
+	b := e.queueFor(t, reader, item, user)
+	a2 := e.queueFor(t, e.assistantAgent(), item, user)
+	e.svc.Pass(context.Background())
+	if len(e.chats.started) != 1 || e.chats.started[0].RunID != b.ID {
+		t.Fatalf("started = %+v, want only agent B's run", e.chats.started)
+	}
+	if _, waiting := e.store.marked[a2.ID]; waiting {
+		t.Fatal("a second run of agent A did not wait for the first")
+	}
+}
+
+func TestAssistantRun_PromptOnlyTextIsNotASkill(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	r := e.queue(t)
+	r.SkillName, r.Message = nil, "/nope go"
+	e.store.queued[len(e.store.queued)-1] = r
+	e.svc.Pass(context.Background())
+	if len(e.chats.started) != 1 {
+		t.Fatalf("started = %+v, ended = %+v", e.chats.started, e.endedRuns())
+	}
+	turn := e.chats.started[0]
+	if turn.SkillName != nil || turn.Text != "/nope go" {
+		t.Fatalf("turn = %+v", turn)
+	}
+	if len(e.skills.finds) != 0 || len(e.endedRuns()) != 0 {
+		t.Fatalf("a skill was looked up (%+v) or the run ended (%+v)", e.skills.finds, e.endedRuns())
+	}
+}
+
+func TestAssistantRunRecover_ReattachesWithTheRecordedRule(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	e.setRule("assistant", assistant.UnattendedStandard)
+	r := e.runningRun()
+	e.store.running[0].UnattendedRule = assistant.UnattendedReadOnly
+	e.chats.live = map[uuid.UUID]bool{*r.ConversationID: true}
+	if err := e.svc.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.chats.reattachedRules[*r.ConversationID]; got != assistant.UnattendedReadOnly {
+		t.Fatalf("reattached with rule %q, want the recorded read_only", got)
+	}
+}
+
+func TestAssistantRun_EntriesCarryTheAgentAndSkillOnlyWhenThereIsOne(t *testing.T) {
+	act := &fakeActivity{}
+	e := newRunSvcEnv(t, 2, withRunLog(act))
+	r := e.queue(t)
+	e.svc.Pass(context.Background())
+	started := act.only(t, "assistant_run.started")
+	if started.Metadata["agent_id"] != r.AgentID.String() || started.Metadata["skill"] != "triage" {
+		t.Fatalf("metadata = %+v", started.Metadata)
+	}
+
+	act = &fakeActivity{}
+	e = newRunSvcEnv(t, 2, withRunLog(act))
+	r = e.queue(t)
+	r.SkillName, r.Message = nil, "go"
+	e.store.queued[0] = r
+	e.svc.Pass(context.Background())
+	started = act.only(t, "assistant_run.started")
+	if _, ok := started.Metadata["skill"]; ok || started.Metadata["agent_id"] != r.AgentID.String() {
+		t.Fatalf("a prompt-only run's metadata = %+v", started.Metadata)
+	}
 }

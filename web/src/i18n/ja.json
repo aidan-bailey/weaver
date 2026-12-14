@@ -2596,6 +2596,7 @@
   "errors.transition_action_agent_unsupported": "{{type}} アクションはエージェントを実行しません。",
   "errors.transition_action_run_needs_skill_or_prompt": "エージェント実行アクションにはスキル、プロンプト、またはその両方が必要です。",
   "errors.transition_action_type_deprecated_conflict": "旧タイプの run_assistant_skill は常にアシスタントを実行します。別のエージェントを指定するには run_agent を使ってください。",
+  "errors.transition_action_prompt_empty": "このアイテムではアクションのプロンプトが空になり、スキルも指定されていないため、送信する内容がありませんでした。",
   "errors.transition_action_needs_admin": "アシスタントスキルを実行する遷移でアイテムを移動できるのは、システム管理者だけです。",
   "errors.transition_action_timeout": "アクションの開始に時間がかかりすぎたため、停止されました。",
   "errors.transition_action_dispatch_failed": "アクションを開始できませんでした。",

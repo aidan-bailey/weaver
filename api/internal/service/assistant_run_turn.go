@@ -24,7 +24,8 @@ type AssistantRunTurn struct {
 	// the run is judged by.
 	Rule string
 	// SkillName names the skill the text invokes; nil sends the text as typed,
-	// never parsed for a skill.
+	// never parsed for a skill. Only whether it is nil matters here: the skill
+	// itself is parsed from Text.
 	SkillName *string
 }
 
@@ -48,7 +49,9 @@ type assistantRunMark struct {
 	errCode string
 	ref     model.AssistantRunRef // stored on the run's user message
 	rule    string                // the unattended rule its approvals are judged by
-	plain   bool                  // the text is sent as typed, never parsed for a skill
+	// plain: the text is sent as typed, never parsed for a skill. A reattached
+	// mark never sets it, because send never runs for a reattached turn.
+	plain bool
 }
 
 // SetRunHooks sets what hears about runs' turns. Call it before any run starts.
@@ -118,11 +121,12 @@ func (s *AssistantService) runChatStopped(conv uuid.UUID, r *assistantRunMark) {
 	s.runTurnEnded(conv, r, "")
 }
 
-// EnsureRunChat returns the ID of the user's conversation with the Assistant
-// on the work item, creating it, or reopening it so it shows in the user's
-// tabs.
-func (s *AssistantService) EnsureRunChat(ctx context.Context, user, workItemID uuid.UUID) (uuid.UUID, error) {
-	agent, err := s.agentByKey(ctx, assistant.AgentKeyAssistant)
+// EnsureRunChat returns the ID of the user's conversation with the agent on
+// the work item, creating it, or reopening it so it shows in the user's tabs.
+// The agent must be live: a missing or deleted one answers
+// assistant_agent_unknown.
+func (s *AssistantService) EnsureRunChat(ctx context.Context, user, workItemID, agentID uuid.UUID) (uuid.UUID, error) {
+	agent, err := s.agentByID(ctx, agentID)
 	if err != nil {
 		return uuid.Nil, err
 	}

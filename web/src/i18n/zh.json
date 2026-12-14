@@ -2596,6 +2596,7 @@
   "errors.transition_action_agent_unsupported": "{{type}} 动作不运行代理。",
   "errors.transition_action_run_needs_skill_or_prompt": "运行代理动作需要技能、提示词或两者兼备。",
   "errors.transition_action_type_deprecated_conflict": "旧类型 run_assistant_skill 始终运行助手。若要指定其他代理，请使用 run_agent。",
+  "errors.transition_action_prompt_empty": "该动作的提示词在此条目上渲染为空，且未指定技能，因此没有可发送的内容。",
   "errors.transition_action_needs_admin": "只有系统管理员才能通过运行助手技能的转换来移动条目。",
   "errors.transition_action_timeout": "操作启动耗时过长，已被停止。",
   "errors.transition_action_dispatch_failed": "无法启动该操作。",

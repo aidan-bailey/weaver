@@ -611,13 +611,14 @@ func main() {
 	assistantAgents.SetChats(assistantService)
 	transitionActionService.SetAgents(assistantAgents)
 	assistantAgentHandler := handler.NewAssistantAgentHandler(assistantAgents)
-	// Unattended assistant runs (a transition's run_assistant_skill action):
+	// Unattended assistant runs (a transition's run_agent action):
 	// the queue and dispatcher exist only while the assistant is configured.
 	var assistantRuns *service.AssistantRunService
 	if assistantCfg != nil {
 		assistantRuns = service.NewAssistantRunService(service.AssistantRunDeps{
 			Runs:        repository.NewAssistantRunRepository(db),
 			Chats:       assistantService,
+			Agents:      assistantAgents,
 			Skills:      assistantSkillService,
 			ItemRefs:    assistantRepo,
 			Items:       workItemRepo,

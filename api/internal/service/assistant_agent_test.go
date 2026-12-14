@@ -280,7 +280,7 @@ func TestAssistant_NoAgentResolver(t *testing.T) {
 			t.Errorf("OpenItemConversation(create %v): err = %v, want assistant_agent_unknown", create, err)
 		}
 	}
-	if _, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, uuid.New()); errKey(err) != "assistant_agent_unknown" {
+	if _, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, uuid.New(), asvAssistantAgentID); errKey(err) != "assistant_agent_unknown" {
 		t.Errorf("EnsureRunChat: err = %v, want assistant_agent_unknown", err)
 	}
 	for name, call := range map[string]func() error{

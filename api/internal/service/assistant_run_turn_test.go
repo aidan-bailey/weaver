@@ -431,14 +431,34 @@ func TestEnsureRunChat_CreatesOrReopens(t *testing.T) {
 	e := newRunEnv(t)
 	ctx := context.Background()
 	item := e.workItem(6)
-	id, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, item)
+	id, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, item, asvAssistantAgentID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = e.repo.SetClosed(ctx, id, true)
-	again, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, item)
+	again, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, item, asvAssistantAgentID)
 	if err != nil || again != id || e.repo.conv(id).ClosedAt != nil {
 		t.Fatalf("again %v %v closed %v", again, err, e.repo.conv(id).ClosedAt)
+	}
+
+	// A second agent on the same item and user has a conversation of its own.
+	text := "Explain items."
+	other := model.AssistantAgent{Key: "explainer", Name: "Explainer", Description: "Answers questions", Icon: "search",
+		ToolSet: assistant.ToolSetReader, UnattendedRule: assistant.UnattendedReadOnly, Instructions: &text}
+	if err := e.agents.Create(ctx, &other); err != nil {
+		t.Fatal(err)
+	}
+	second, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, item, other.ID)
+	if err != nil || second == id || e.repo.conv(second).AgentID != other.ID {
+		t.Fatalf("second agent's chat %v (err %v) must differ from %v and be the agent's", second, err, id)
+	}
+	if got, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, item, asvAssistantAgentID); err != nil || got != id {
+		t.Fatalf("the first agent's chat changed: %v %v", got, err)
+	}
+
+	// An agent that is not there is unknown.
+	if _, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, item, uuid.New()); errKey(err) != "assistant_agent_unknown" {
+		t.Fatalf("unknown agent: err = %v, want assistant_agent_unknown", err)
 	}
 }
 

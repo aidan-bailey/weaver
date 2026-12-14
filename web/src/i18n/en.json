@@ -306,6 +306,7 @@
   "errors.transition_action_agent_unsupported": "A {{type}} action doesn't run an agent.",
   "errors.transition_action_run_needs_skill_or_prompt": "A run agent action needs a skill, a prompt, or both.",
   "errors.transition_action_type_deprecated_conflict": "The old type run_assistant_skill always runs the Assistant. Use run_agent to name another agent.",
+  "errors.transition_action_prompt_empty": "The action's prompt came out empty for this item, and it names no skill, so there was nothing to send.",
   "errors.transition_action_needs_admin": "Only a system admin can move an item through a transition that runs an assistant skill.",
   "errors.transition_action_timeout": "The action took too long to start and was stopped.",
   "errors.transition_action_dispatch_failed": "The action could not be started.",

@@ -47,8 +47,8 @@ const (
 )
 
 // unattendedTools classifies every write or delete tool of the sets in
-// ToolSets (held equal to mcp/toolset.json). A tool missing from it is refused, and a test fails until the
-// new tool has a row here.
+// ToolSets (held equal to mcp/toolset.json). A tool missing from it is
+// refused, and a test fails until the new tool has a row here.
 var unattendedTools = map[string]unattendedKind{
 	"update_items":            unattendedInspected,
 	"create_items":            unattendedInspected,

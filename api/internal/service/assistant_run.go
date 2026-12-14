@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -53,12 +54,19 @@ type AssistantRunStore interface {
 // AssistantRunChats is the chat side of a run (*AssistantService).
 type AssistantRunChats interface {
 	Available(ctx context.Context) bool
-	EnsureRunChat(ctx context.Context, user, workItemID uuid.UUID) (uuid.UUID, error)
+	EnsureRunChat(ctx context.Context, user, workItemID, agentID uuid.UUID) (uuid.UUID, error)
 	StartRun(ctx context.Context, conv uuid.UUID, t AssistantRunTurn) error
 	StopRun(ctx context.Context, conv uuid.UUID) error
 	StopIdleChat(ctx context.Context, conv uuid.UUID) bool
 	RunInFlight(ctx context.Context, conv uuid.UUID) (bool, error)
 	ReattachRun(conv, runID uuid.UUID, rule string)
+}
+
+// AssistantRunAgents resolves a run's agent by its row id
+// (*AssistantAgentService). A missing or deleted agent answers
+// assistant_agent_unknown.
+type AssistantRunAgents interface {
+	ResolveByID(ctx context.Context, id uuid.UUID) (*ResolvedAgent, error)
 }
 
 // AssistantRunItemRefs resolves a work item to its namespace and project
@@ -68,11 +76,12 @@ type AssistantRunItemRefs interface {
 }
 
 var (
-	_ AssistantRunChats = (*AssistantService)(nil)
-	_ AssistantRunHooks = (*AssistantRunService)(nil)
+	_ AssistantRunChats  = (*AssistantService)(nil)
+	_ AssistantRunAgents = (*AssistantAgentService)(nil)
+	_ AssistantRunHooks  = (*AssistantRunService)(nil)
 
 	errTransitionActionNeedsAdmin = model.NewKeyedError(model.ErrForbidden, "transition_action_needs_admin",
-		"only a system admin's move can run an assistant skill", nil)
+		"only a system admin's move can run an assistant agent", nil)
 )
 
 // AssistantRunDeps are the collaborators of an AssistantRunService. Zero
@@ -83,6 +92,7 @@ var (
 type AssistantRunDeps struct {
 	Runs     AssistantRunStore
 	Chats    AssistantRunChats
+	Agents   AssistantRunAgents
 	Skills   AssistantSkills
 	ItemRefs AssistantRunItemRefs
 	Items    AgentWrapUpItems
@@ -103,6 +113,7 @@ type AssistantRunDeps struct {
 type AssistantRunService struct {
 	runs     AssistantRunStore
 	chats    AssistantRunChats
+	agents   AssistantRunAgents
 	skills   AssistantSkills
 	itemRefs AssistantRunItemRefs
 	items    AgentWrapUpItems
@@ -123,7 +134,7 @@ type AssistantRunService struct {
 // NewAssistantRunService builds the service from d.
 func NewAssistantRunService(d AssistantRunDeps) *AssistantRunService {
 	s := &AssistantRunService{
-		runs: d.Runs, chats: d.Chats, skills: d.Skills, itemRefs: d.ItemRefs,
+		runs: d.Runs, chats: d.Chats, agents: d.Agents, skills: d.Skills, itemRefs: d.ItemRefs,
 		items: d.Items, users: d.Users, comments: d.Comments, events: d.Events, settings: d.Settings, log: d.Log,
 		concurrency: runConcurrencyDefault(d.Concurrency), timeout: d.Timeout, interval: d.Interval, now: d.Now,
 		wake: make(chan struct{}, 1),
@@ -140,9 +151,10 @@ func NewAssistantRunService(d AssistantRunDeps) *AssistantRunService {
 	return s
 }
 
-// AssistantRunEnqueue is one run_assistant_skill action of a move: the action
-// (and its 1-based place in the transition), the item, the statuses the item
-// moved between and the text after the skill's slash command.
+// AssistantRunEnqueue is one run_agent action of a move: the action (and its
+// 1-based place in the transition), the item, the statuses the item moved
+// between and its rendered prompt: the text after the skill's slash command,
+// or the whole message when the action names no skill.
 type AssistantRunEnqueue struct {
 	Action                     model.TransitionAction
 	ActionNumber               int
@@ -167,11 +179,14 @@ func (s *AssistantRunService) Wake() {
 	}
 }
 
-// Enqueue queues one run of the action's skill on the item, as the mover info.
-// The outcome is "queued", or "already_queued" when a queued run for the same
-// item and action exists. It refuses what a later pass would only fail on:
-// an unavailable assistant, a mover who is not a system admin, a skill that
-// does not resolve on the item, and a message over the assistant's limit.
+// Enqueue queues one run of the action's agent on the item, as the mover info:
+// the action's skill with the rendered prompt after it, or the prompt alone
+// when the action names no skill. The outcome is "queued", or "already_queued"
+// when a queued run for the same item and action exists. It refuses what a
+// later pass would only fail on: an unavailable assistant, a mover who is not a
+// system admin, an agent that is gone or turned off, a skill that does not
+// resolve on the item, a prompt that came out empty with no skill, and a
+// message over the assistant's limit.
 func (s *AssistantRunService) Enqueue(ctx context.Context, info *model.AuthInfo, in AssistantRunEnqueue) (string, uuid.UUID, error) {
 	if !s.chats.Available(ctx) {
 		return "", uuid.Nil, errAssistantUnavailable
@@ -179,28 +194,39 @@ func (s *AssistantRunService) Enqueue(ctx context.Context, info *model.AuthInfo,
 	if info == nil || info.GlobalRole != model.RoleAdmin {
 		return "", uuid.Nil, errTransitionActionNeedsAdmin
 	}
-	if in.Action.SkillName == nil || *in.Action.SkillName == "" {
-		return "", uuid.Nil, model.NewKeyedError(model.ErrValidation, "transition_action_skill_required",
-			"an assistant skill action needs a skill", nil)
-	}
-	name := *in.Action.SkillName
-	ref, err := s.itemRefs.GetItemRefByWorkItem(ctx, in.Item.ID)
+	agent, err := s.enqueueAgent(ctx, in.Action)
 	if err != nil {
-		return "", uuid.Nil, fmt.Errorf("loading the run's item: %w", err)
+		return "", uuid.Nil, err
 	}
-	if _, err := s.skills.Find(ctx, info, ref.Namespace, ref.ProjectKey, false, name); err != nil {
-		if errors.Is(err, model.ErrNotFound) {
-			return "", uuid.Nil, errAssistantSkillUnknown("/" + name)
+	var skill *string
+	var msg string
+	if in.Action.SkillName != nil && *in.Action.SkillName != "" {
+		name := *in.Action.SkillName
+		skill = &name
+		ref, err := s.itemRefs.GetItemRefByWorkItem(ctx, in.Item.ID)
+		if err != nil {
+			return "", uuid.Nil, fmt.Errorf("loading the run's item: %w", err)
 		}
-		return "", uuid.Nil, fmt.Errorf("finding the run's skill: %w", err)
-	}
-	msg := "/" + name
-	if in.Extra != "" {
-		msg += " " + in.Extra
+		if _, err := s.skills.Find(ctx, info, ref.Namespace, ref.ProjectKey, false, name); err != nil {
+			if errors.Is(err, model.ErrNotFound) {
+				return "", uuid.Nil, errAssistantSkillUnknown("/" + name)
+			}
+			return "", uuid.Nil, fmt.Errorf("finding the run's skill: %w", err)
+		}
+		msg = "/" + name
+		if in.Extra != "" {
+			msg += " " + in.Extra
+		}
+	} else {
+		msg = strings.TrimSpace(in.Extra)
+		if msg == "" {
+			return "", uuid.Nil, model.NewKeyedError(model.ErrValidation, "transition_action_prompt_empty",
+				"the action's prompt came out empty for this item, and it names no skill", nil)
+		}
 	}
 	if len(msg) > assistantMaxText {
 		return "", uuid.Nil, model.NewKeyedError(model.ErrValidation, "transition_action_prompt_too_large",
-			"the skill's message is longer than 16 KiB", map[string]string{"max": "16384"})
+			"the run's message is longer than 16 KiB", map[string]string{"max": "16384"})
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -210,8 +236,9 @@ func (s *AssistantRunService) Enqueue(ctx context.Context, info *model.AuthInfo,
 	run := &model.AssistantRun{
 		ID: id, ActionID: &actionID, ActionNumber: in.ActionNumber,
 		WorkItemID: in.Item.ID, UserID: info.UserID,
+		AgentID: agent.ID, AgentName: agent.Name,
 		FromStatus: in.From, ToStatus: in.To, FromName: in.FromName, ToName: in.ToName,
-		SkillName: &name, Message: msg,
+		SkillName: skill, Message: msg,
 	}
 	inserted, err := s.runs.Enqueue(ctx, run)
 	if err != nil {
@@ -222,6 +249,50 @@ func (s *AssistantRunService) Enqueue(ctx context.Context, info *model.AuthInfo,
 	}
 	s.Wake()
 	return model.AssistantRunOutcomeQueued, id, nil
+}
+
+// errTransitionActionAgentUnknown is the refusal for an action whose agent is
+// gone; key is the action's agent key, "" when it names none.
+func errTransitionActionAgentUnknown(key string) error {
+	return model.NewKeyedError(model.ErrValidation, "transition_action_agent_unknown",
+		fmt.Sprintf("there is no assistant agent %q", key), map[string]string{"agent": key})
+}
+
+// errTransitionActionAgentNotUnattended is the refusal for an agent whose
+// unattended rule is off; name identifies the agent.
+func errTransitionActionAgentNotUnattended(name string) error {
+	return model.NewKeyedError(model.ErrValidation, "transition_action_agent_not_unattended",
+		fmt.Sprintf("the agent %q can't run from a move: its unattended rule is off", name), map[string]string{"agent": name})
+}
+
+// isAgentGone reports whether err says the agent is missing or deleted (or
+// names a tool set the code lacks), as opposed to a failure to look it up.
+func isAgentGone(err error) bool {
+	k, _ := model.ErrorKey(err)
+	return k == errAssistantAgentUnknown.Key || k == errAssistantToolSetUnknown.Key
+}
+
+// enqueueAgent resolves the agent the action names, by the row id the action
+// stores, and refuses one that is gone or may not run unattended.
+func (s *AssistantRunService) enqueueAgent(ctx context.Context, a model.TransitionAction) (*ResolvedAgent, error) {
+	key := ""
+	if a.Agent != nil {
+		key = *a.Agent
+	}
+	if a.AgentID == nil {
+		return nil, errTransitionActionAgentUnknown(key)
+	}
+	agent, err := s.agents.ResolveByID(ctx, *a.AgentID)
+	if err != nil {
+		if isAgentGone(err) {
+			return nil, errTransitionActionAgentUnknown(key)
+		}
+		return nil, fmt.Errorf("resolving the run's agent: %w", err)
+	}
+	if agent.Rule == assistant.UnattendedOff {
+		return nil, errTransitionActionAgentNotUnattended(agent.Key)
+	}
+	return agent, nil
 }
 
 // Run passes every Interval, and whenever Enqueue wakes it, until ctx ends.
@@ -239,9 +310,9 @@ func (s *AssistantRunService) Run(ctx context.Context) {
 	}
 }
 
-// runChatKey names a user's chat on an item: a run waits while another run
-// holds it.
-type runChatKey struct{ item, user uuid.UUID }
+// runChatKey names a user's chat with an agent on an item: a run waits while
+// another run holds it.
+type runChatKey struct{ item, user, agent uuid.UUID }
 
 // Pass is one dispatcher pass: it ends the runs past their timeout, then
 // starts queued runs, oldest first, while fewer than the run limit run. It
@@ -266,7 +337,7 @@ func (s *AssistantRunService) Pass(ctx context.Context) {
 	}
 	busy := make(map[runChatKey]bool, len(running))
 	for _, r := range running {
-		busy[runChatKey{r.WorkItemID, r.UserID}] = true
+		busy[runChatKey{r.WorkItemID, r.UserID, r.AgentID}] = true
 	}
 	count := len(running)
 	for i := range queued {
@@ -274,7 +345,7 @@ func (s *AssistantRunService) Pass(ctx context.Context) {
 			return
 		}
 		r := &queued[i]
-		key := runChatKey{r.WorkItemID, r.UserID}
+		key := runChatKey{r.WorkItemID, r.UserID, r.AgentID}
 		if busy[key] {
 			continue // waits for that run's turn to end
 		}
@@ -359,6 +430,20 @@ func (s *AssistantRunService) startQueued(ctx context.Context, r *model.Assistan
 		s.endQueued(ctx, r, model.AssistantRunCancelled, assistantRunItemMoved, nil, false)
 		return runNotStarted
 	}
+	// The agent may have been turned off or deleted since the move queued the
+	// run; its rule as it is now is the one the run starts with.
+	agent, err := s.agents.ResolveByID(ctx, r.AgentID)
+	switch {
+	case err == nil && agent.Rule == assistant.UnattendedOff:
+		s.endQueued(ctx, r, model.AssistantRunFailed, "transition_action_agent_not_unattended", map[string]string{"agent": r.AgentName}, true)
+		return runNotStarted
+	case err != nil && isAgentGone(err):
+		s.endQueued(ctx, r, model.AssistantRunFailed, "transition_action_agent_unknown", map[string]string{"agent": r.AgentName}, true)
+		return runNotStarted
+	case err != nil:
+		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: resolving the run's agent")
+		return runNotStarted
+	}
 	if !s.chats.Available(ctx) {
 		s.endQueued(ctx, r, model.AssistantRunFailed, errAssistantUnavailable.Key, nil, true)
 		return runNotStarted
@@ -373,31 +458,32 @@ func (s *AssistantRunService) startQueued(ctx context.Context, r *model.Assistan
 		return runNotStarted
 	}
 	info := &model.AuthInfo{UserID: user.ID, Email: user.Email, GlobalRole: user.GlobalRole}
-	if _, err := s.skills.Find(ctx, info, ref.Namespace, ref.ProjectKey, false, runSkillName(r)); err != nil {
-		if errors.Is(err, model.ErrNotFound) {
-			s.endQueued(ctx, r, model.AssistantRunFailed, "assistant_skill_unknown", map[string]string{"name": "/" + runSkillName(r)}, true)
-		} else {
-			log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: finding the run's skill")
+	if r.SkillName != nil {
+		if _, err := s.skills.Find(ctx, info, ref.Namespace, ref.ProjectKey, false, *r.SkillName); err != nil {
+			if errors.Is(err, model.ErrNotFound) {
+				s.endQueued(ctx, r, model.AssistantRunFailed, "assistant_skill_unknown", map[string]string{"name": "/" + *r.SkillName}, true)
+			} else {
+				log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: finding the run's skill")
+			}
+			return runNotStarted
 		}
-		return runNotStarted
 	}
-	conv, err := s.chats.EnsureRunChat(ctx, user.ID, r.WorkItemID)
+	conv, err := s.chats.EnsureRunChat(ctx, user.ID, r.WorkItemID, r.AgentID)
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: opening the run's chat")
 		return runNotStarted
 	}
 	// Mark the run running before sending, so a second pass cannot send it too.
-	if ok, err := s.runs.MarkRunning(ctx, r.ID, conv, assistant.UnattendedStandard, now); err != nil {
+	if ok, err := s.runs.MarkRunning(ctx, r.ID, conv, agent.Rule, now); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: marking a run running")
 		return runNotStarted
 	} else if !ok {
 		return runNotStarted
 	}
-	skillName := runSkillName(r)
 	err = s.chats.StartRun(ctx, conv, AssistantRunTurn{
 		RunID: r.ID, ActionID: r.ActionID, User: info, Text: r.Message,
 		From: r.FromStatus, To: r.ToStatus, FromName: r.FromName, ToName: r.ToName,
-		Rule: assistant.UnattendedStandard, SkillName: &skillName,
+		Rule: agent.Rule, SkillName: r.SkillName,
 	})
 	if err == nil {
 		e := s.runEntry("assistant_run.started", r)
@@ -545,7 +631,7 @@ func (s *AssistantRunService) Recover(ctx context.Context) error {
 				log.Ctx(ctx).Warn().Err(err).Str("run", r.ID.String()).Msg("assistant runs: checking a run's turn after a restart")
 			}
 			if err == nil && live {
-				s.chats.ReattachRun(*r.ConversationID, r.ID, assistant.UnattendedStandard)
+				s.chats.ReattachRun(*r.ConversationID, r.ID, r.UnattendedRule)
 				continue
 			}
 		}
@@ -578,8 +664,14 @@ func (s *AssistantRunService) postFailureComment(ctx context.Context, info *mode
 		logger.Error().Err(err).Msg("assistant runs: loading the item to note a failure")
 		return
 	}
-	body := fmt.Sprintf("**`/%[1]s` failed.** Moving this item from %[2]s to %[3]s ran `/%[1]s` in the mover's assistant chat on this item, and it failed: %[4]s.",
-		runSkillName(r), r.FromName, r.ToName, s.failureSentence(r, key, params))
+	var body string
+	if r.SkillName != nil {
+		body = fmt.Sprintf("**`/%[1]s` failed.** Moving this item from %[2]s to %[3]s ran `/%[1]s` in the mover's %[4]s chat on this item, and it failed: %[5]s.",
+			*r.SkillName, r.FromName, r.ToName, r.AgentName, s.failureSentence(r, key, params))
+	} else {
+		body = fmt.Sprintf("**The %[1]s run failed.** Moving this item from %[2]s to %[3]s started a run in the mover's %[1]s chat on this item, and it failed: %[4]s.",
+			r.AgentName, r.FromName, r.ToName, s.failureSentence(r, key, params))
+	}
 	if started {
 		body += " The chat shows how far it got."
 	}
@@ -619,6 +711,10 @@ func (s *AssistantRunService) failureSentence(r *model.AssistantRun, key string,
 		return "the AI assistant is not available"
 	case "assistant_skill_unknown":
 		return fmt.Sprintf("the skill /%s no longer exists for this item", runSkillName(r))
+	case "transition_action_agent_unknown":
+		return fmt.Sprintf("the agent %s no longer exists", r.AgentName)
+	case "transition_action_agent_not_unattended":
+		return fmt.Sprintf("the agent %s can no longer run from a move (its unattended rule is off)", r.AgentName)
 	case assistantRunTimedOut:
 		return "it was still running after " + durationWords(s.timeout) + " and was stopped"
 	case assistantRunInterrupted:
@@ -634,7 +730,7 @@ func (s *AssistantRunService) recordFailureEvent(ctx context.Context, info *mode
 		"to":            r.ToStatus,
 		"from_name":     r.FromName,
 		"to_name":       r.ToName,
-		"action_type":   model.TransitionActionRunAssistantSkill,
+		"action_type":   model.TransitionActionRunAgent,
 		"action_number": r.ActionNumber,
 	}
 	if r.ActionID != nil {
@@ -663,11 +759,11 @@ func (s *AssistantRunService) recordFailureEvent(ctx context.Context, info *mode
 	s.recordFailureEntry(ctx, info, r, key)
 }
 
-// recordFailureEntry records the failed run_assistant_skill action in the
+// recordFailureEntry records the failed run_agent action in the
 // server log, as createTransitionActionEvent does for the other action types.
 // It takes no params: an error's params can hold its text, which an entry never carries.
 func (s *AssistantRunService) recordFailureEntry(ctx context.Context, info *model.AuthInfo, r *model.AssistantRun, key string) {
-	e := actorFromInfo(actionEntry("transition."+model.TransitionActionRunAssistantSkill, model.ServerLogTriggerTransition), info)
+	e := actorFromInfo(actionEntry("transition."+model.TransitionActionRunAgent, model.ServerLogTriggerTransition), info)
 	itemID := r.WorkItemID
 	e.WorkItemID = &itemID
 	e.Outcome, e.ErrorKey = model.ServerLogOutcomeError, key
@@ -684,7 +780,10 @@ func (s *AssistantRunService) runEntry(name string, r *model.AssistantRun) model
 	e := actionEntry(name, model.ServerLogTriggerTransition)
 	itemID, userID := r.WorkItemID, r.UserID
 	e.WorkItemID, e.UserID = &itemID, &userID
-	e.Metadata = map[string]any{"run_id": r.ID.String(), "skill": runSkillName(r)}
+	e.Metadata = map[string]any{"run_id": r.ID.String(), "agent_id": r.AgentID.String()}
+	if r.SkillName != nil {
+		e.Metadata["skill"] = *r.SkillName
+	}
 	return e
 }
 

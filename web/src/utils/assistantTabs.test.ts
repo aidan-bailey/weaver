@@ -161,6 +161,22 @@ describe('assistant tab state', () => {
     expect(onDraftCreated(st({ activeId: 'b', draft: draftOf(refA), beforeDraft: 'b' }), tabA)).toEqual(st({ activeId: 'a' }))
   })
 
+  it("a draft's first send leaves the dock where it is once the user has moved on", () => {
+    const readerTab = itemTab('ra', refA, { agent: agentRef('reader') })
+    const drafting = st({ draft: draftOf(refA, 'reader'), beforeDraft: 'b', activeId: 'b' })
+    // The draft still shows: the real tab is swapped in, as ever.
+    expect(onDraftCreated(drafting, readerTab)).toEqual(st({ activeId: 'ra' }))
+    // On another chat, on General, or on another agent's draft (or another item's): unchanged.
+    const onChat = st({ activeId: 'b' })
+    expect(onDraftCreated(onChat, readerTab)).toBe(onChat)
+    const general = st({ activeId: null, override: 'assistant' })
+    expect(onDraftCreated(general, readerTab)).toBe(general)
+    const otherAgent = st({ draft: draftOf(refA, 'editor'), beforeDraft: 'b', activeId: 'b' })
+    expect(onDraftCreated(otherAgent, readerTab)).toBe(otherAgent)
+    const otherItem = st({ draft: draftOf(refB, 'reader'), beforeDraft: 'b', activeId: 'b' })
+    expect(onDraftCreated(otherItem, readerTab)).toBe(otherItem)
+  })
+
   it('closing the shown chat of an item with no agent returns to General, on the assistant view', () => {
     const s = st({ activeId: 'a' })
     expect(onClose(s, 'a', CLOSE)).toEqual(st({ override: 'assistant' }))

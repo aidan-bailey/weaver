@@ -252,8 +252,13 @@ export function onTabsListed(s: TabState, tabs: AssistantTab[]): TabState {
   return open ? { ...showing(open.id), override: s.override } : s
 }
 
-/** The draft's first send created its conversation: swap the real tab in. */
+/**
+ * The draft's first send created its conversation: swap the real tab in, while that draft (the tab's
+ * item and agent) is still the one showing. A send takes seconds to start a new agent's turn; a user
+ * who has moved on meanwhile (another chat, General, another draft) is left where they are.
+ */
 export function onDraftCreated(s: TabState, tab: AssistantTab): TabState {
+  if (!s.draft || !tab.item || chatKey(s.draft.item, s.draft.agent) !== chatKey(tab.item, tab.agent.key)) return s
   return { ...showing(tab.id), override: s.override }
 }
 

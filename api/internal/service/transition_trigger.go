@@ -60,7 +60,7 @@ type TriggerRecorder interface {
 	RecordRun(ctx context.Context, in TransitionRunInput) error
 }
 
-// TriggerAssistantRuns queues a run_assistant_skill action's run
+// TriggerAssistantRuns queues a run_agent action's run
 // (*AssistantRunService).
 type TriggerAssistantRuns interface {
 	Enqueue(ctx context.Context, info *model.AuthInfo, in AssistantRunEnqueue) (string, uuid.UUID, error)
@@ -143,7 +143,7 @@ func NewTransitionTriggerService(d TransitionTriggerDeps) *TransitionTriggerServ
 	}
 }
 
-// SetAssistantRuns sets the queue a run_assistant_skill action enqueues on.
+// SetAssistantRuns sets the queue a run_agent action enqueues on.
 // Without it such an action fails with the reason assistant_unavailable. Call
 // it before the service takes requests.
 func (s *TransitionTriggerService) SetAssistantRuns(r TriggerAssistantRuns) { s.runs = r }
@@ -195,8 +195,8 @@ func (s *TransitionTriggerService) Run(ctx context.Context, info *model.AuthInfo
 		if remaining <= 0 || (canStartSession(a) && remaining < transitionTriggerStartFloor) {
 			return r.fail(actions, i, reasonTransitionTimeout, nil)
 		}
-		if a.ActionType == model.TransitionActionRunAssistantSkill {
-			if rs := r.enqueueSkill(actions, i); rs != nil {
+		if a.ActionType == model.TransitionActionRunAgent {
+			if rs := r.enqueueRun(actions, i); rs != nil {
 				return rs
 			}
 			continue
@@ -238,11 +238,11 @@ func (s *TransitionTriggerService) Run(ctx context.Context, info *model.AuthInfo
 	return nil
 }
 
-// enqueueSkill queues the run of actions[i], a run_assistant_skill action, and
-// records its run event. It returns the move's warning when the action fails,
+// enqueueRun queues the run of actions[i], a run_agent action, and records its
+// run event. It returns the move's warning when the action fails,
 // else nil. The run itself happens later, in the dispatcher, so no session
 // dispatch is recorded for output collection.
-func (r *triggerRun) enqueueSkill(actions []model.TransitionAction, i int) []model.WorkItemWarning {
+func (r *triggerRun) enqueueRun(actions []model.TransitionAction, i int) []model.WorkItemWarning {
 	s, a := r.s, actions[i]
 	if s.runs == nil {
 		return r.fail(actions, i, reasonAssistantUnavailable, nil)
@@ -250,7 +250,8 @@ func (r *triggerRun) enqueueSkill(actions []model.TransitionAction, i int) []mod
 	actx, cancel := context.WithTimeout(r.ctx, s.timeout)
 	defer cancel()
 	// The type has no context fields, so the renderer returns only the
-	// rendered prompt (empty for a nil one).
+	// rendered prompt (empty for a nil one): the text after the skill's slash
+	// command, or the whole message when the action names no skill.
 	extra, err := s.renderer.RenderTransitionPrompt(actx, r.info, r.move.Item, a, r.move.From, r.move.To)
 	var outcome string
 	var runID uuid.UUID

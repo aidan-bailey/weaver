@@ -137,11 +137,59 @@ type transitionActionFixture struct {
 	transitionID uuid.UUID
 }
 
+// fakeActionAgents is the TransitionActionAgents of these tests. It holds the
+// built-in Assistant (standard), reader-bot (read_only) and parked (off), and
+// answers a missing or deleted agent as AssistantAgentService does.
+type fakeActionAgents struct {
+	agents []ResolvedAgent
+	err    error // when set, every call fails with it
+}
+
+func newFakeActionAgents() *fakeActionAgents {
+	mk := func(key, name, rule string, builtin bool) ResolvedAgent {
+		return ResolvedAgent{AssistantAgent: model.AssistantAgent{ID: uuid.New(), Key: key, Name: name, Builtin: builtin}, Rule: rule}
+	}
+	return &fakeActionAgents{agents: []ResolvedAgent{
+		mk("assistant", "Assistant", "standard", true),
+		mk("reader-bot", "Reader Bot", "read_only", false),
+		mk("parked", "Parked", "off", false),
+	}}
+}
+
+func (f *fakeActionAgents) find(match func(ResolvedAgent) bool) (*ResolvedAgent, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	for _, a := range f.agents {
+		if a.DeletedAt == nil && match(a) {
+			return &a, nil
+		}
+	}
+	return nil, errAssistantAgentUnknown
+}
+
+func (f *fakeActionAgents) ResolveByKey(_ context.Context, key string) (*ResolvedAgent, error) {
+	return f.find(func(a ResolvedAgent) bool { return a.Key == key })
+}
+
+func (f *fakeActionAgents) ResolveByID(_ context.Context, id uuid.UUID) (*ResolvedAgent, error) {
+	return f.find(func(a ResolvedAgent) bool { return a.ID == id })
+}
+
+func (f *fakeActionAgents) ListResolved(context.Context) ([]ResolvedAgent, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return slices.Clone(f.agents), nil
+}
+
 func newTransitionActionFixture() transitionActionFixture {
 	repo := newMockTransitionActionRepo()
 	wf := uuid.New()
+	svc := NewTransitionActionService(repo)
+	svc.SetAgents(newFakeActionAgents())
 	return transitionActionFixture{
-		svc:          NewTransitionActionService(repo),
+		svc:          svc,
 		repo:         repo,
 		admin:        &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin},
 		workflowID:   wf,
@@ -282,7 +330,7 @@ func TestTransitionActionCreate_ValidCombinations(t *testing.T) {
 		{ActionType: model.TransitionActionPromptSession, Prompt: strPtr("x"), SessionPolicy: model.SessionPolicyReuseOrNew},
 		{ActionType: model.TransitionActionEndSession, SessionPolicy: model.SessionPolicyEnd},
 		{ActionType: model.TransitionActionEndSession, Prompt: strPtr("Wrap up: {{comments}}")},
-		{ActionType: model.TransitionActionRunAssistantSkill, SkillName: strPtr("triage")},
+		{ActionType: model.TransitionActionRunAgent, Agent: strPtr("assistant"), SkillName: strPtr("triage")},
 	}
 	for _, in := range cases {
 		f := newTransitionActionFixture()
@@ -296,7 +344,7 @@ func TestTransitionActionCreate_ValidCombinations(t *testing.T) {
 // other action on the transition does, and needs no prompt.
 func TestTransitionActionCreate_SkillActionDefaults(t *testing.T) {
 	f := newTransitionActionFixture()
-	a := f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionRunAssistantSkill, SkillName: strPtr("triage")})
+	a := f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionRunAgent, Agent: strPtr("assistant"), SkillName: strPtr("triage")})
 	if a.SessionPolicy != model.SessionPolicyItemChat {
 		t.Errorf("session_policy = %q, want item_chat", a.SessionPolicy)
 	}
@@ -315,21 +363,28 @@ func TestTransitionActionCreate_SkillActionDefaults(t *testing.T) {
 }
 
 func TestTransitionAction_SkillValidation(t *testing.T) {
-	skill := model.TransitionActionRunAssistantSkill
+	skill := model.TransitionActionRunAgent
 	cases := []struct {
 		name string
 		in   CreateTransitionActionInput
 		key  string
 	}{
-		{"no skill", CreateTransitionActionInput{ActionType: skill}, "transition_action_skill_required"},
-		{"blank skill", CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("  ")}, "transition_action_skill_required"},
-		{"uppercase skill", CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("Triage")}, "transition_action_skill_invalid"},
-		{"scoped skill", CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("me:triage")}, "transition_action_skill_invalid"},
-		{"context fields", CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("triage"), ContextFields: []string{"title"}}, "transition_action_context_fields_unsupported"},
-		{"post output", CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("triage"), PostOutputAsComment: ptr(true)}, "transition_action_post_output_unsupported"},
+		{"no skill or prompt", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant")}, "transition_action_run_needs_skill_or_prompt"},
+		{"blank skill and prompt", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant"), SkillName: strPtr("  "), Prompt: strPtr(" ")}, "transition_action_run_needs_skill_or_prompt"},
+		{"no agent", CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("triage")}, "transition_action_agent_required"},
+		{"blank agent", CreateTransitionActionInput{ActionType: skill, Agent: strPtr(" "), SkillName: strPtr("triage")}, "transition_action_agent_required"},
+		{"unknown agent", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("nobody"), SkillName: strPtr("triage")}, "transition_action_agent_unknown"},
+		{"agent off", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("parked"), SkillName: strPtr("triage")}, "transition_action_agent_not_unattended"},
+		{"agent on start_session", CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), Agent: strPtr("assistant")}, "transition_action_agent_unsupported"},
+		{"agent on end_session", CreateTransitionActionInput{ActionType: model.TransitionActionEndSession, Agent: strPtr("assistant")}, "transition_action_agent_unsupported"},
+		{"unknown placeholder in prompt", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant"), Prompt: strPtr("{{nope}}")}, "transition_action_unknown_placeholder"},
+		{"uppercase skill", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant"), SkillName: strPtr("Triage")}, "transition_action_skill_invalid"},
+		{"scoped skill", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant"), SkillName: strPtr("me:triage")}, "transition_action_skill_invalid"},
+		{"context fields", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant"), SkillName: strPtr("triage"), ContextFields: []string{"title"}}, "transition_action_context_fields_unsupported"},
+		{"post output", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant"), SkillName: strPtr("triage"), PostOutputAsComment: ptr(true)}, "transition_action_post_output_unsupported"},
 		{"skill on start_session", CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), SkillName: strPtr("triage")}, "transition_action_skill_unsupported"},
 		{"skill on end_session", CreateTransitionActionInput{ActionType: model.TransitionActionEndSession, SkillName: strPtr("triage")}, "transition_action_skill_unsupported"},
-		{"skill with start policy", CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("triage"), SessionPolicy: model.SessionPolicyNew}, "transition_action_policy_mismatch"},
+		{"skill with start policy", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant"), SkillName: strPtr("triage"), SessionPolicy: model.SessionPolicyNew}, "transition_action_policy_mismatch"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -346,7 +401,7 @@ func TestTransitionAction_SkillValidation(t *testing.T) {
 func TestTransitionAction_SkillValidationParams(t *testing.T) {
 	f := newTransitionActionFixture()
 	_, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID,
-		CreateTransitionActionInput{ActionType: model.TransitionActionRunAssistantSkill, SkillName: strPtr("me:triage")})
+		CreateTransitionActionInput{ActionType: model.TransitionActionRunAgent, Agent: strPtr("assistant"), SkillName: strPtr("me:triage")})
 	_, params := model.ErrorKey(err)
 	if params["skill"] != "me:triage" {
 		t.Errorf("params = %v, want skill=me:triage", params)
@@ -363,7 +418,7 @@ func TestTransitionAction_SkillValidationParams(t *testing.T) {
 // posts, so a later start_session still defaults to posting.
 func TestTransitionActionCreate_SkillActionLeavesPostOutputFree(t *testing.T) {
 	f := newTransitionActionFixture()
-	f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionRunAssistantSkill, SkillName: strPtr("triage")})
+	f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionRunAgent, Agent: strPtr("assistant"), SkillName: strPtr("triage")})
 	if a := f.create(t, startInput("x")); !a.PostOutputAsComment {
 		t.Error("start_session after a skill action did not default to posting")
 	}
@@ -371,11 +426,11 @@ func TestTransitionActionCreate_SkillActionLeavesPostOutputFree(t *testing.T) {
 
 func TestTransitionActionUpdate_SkillAction(t *testing.T) {
 	ctx := context.Background()
-	skill := model.TransitionActionRunAssistantSkill
+	skill := model.TransitionActionRunAgent
 
 	t.Run("changes the skill", func(t *testing.T) {
 		f := newTransitionActionFixture()
-		a := f.create(t, CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("triage")})
+		a := f.create(t, CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant"), SkillName: strPtr("triage")})
 		got, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{SkillName: strPtr("review")})
 		if err != nil {
 			t.Fatal(err)
@@ -385,16 +440,16 @@ func TestTransitionActionUpdate_SkillAction(t *testing.T) {
 		}
 	})
 
-	t.Run("empty skill clears it and is then required", func(t *testing.T) {
+	t.Run("empty skill clears it and then a skill or prompt is required", func(t *testing.T) {
 		f := newTransitionActionFixture()
-		a := f.create(t, CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("triage")})
+		a := f.create(t, CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant"), SkillName: strPtr("triage")})
 		_, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{SkillName: strPtr("")})
-		wantKey(t, err, model.ErrValidation, "transition_action_skill_required")
+		wantKey(t, err, model.ErrValidation, "transition_action_run_needs_skill_or_prompt")
 	})
 
 	t.Run("type change away from skill clears the skill", func(t *testing.T) {
 		f := newTransitionActionFixture()
-		a := f.create(t, CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("triage")})
+		a := f.create(t, CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant"), SkillName: strPtr("triage")})
 		got, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{
 			ActionType:    ptr(model.TransitionActionStartSession),
 			SessionPolicy: ptr(model.SessionPolicyNew),
@@ -413,7 +468,7 @@ func TestTransitionActionUpdate_SkillAction(t *testing.T) {
 
 	t.Run("type change away from skill still validates the rest", func(t *testing.T) {
 		f := newTransitionActionFixture()
-		a := f.create(t, CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("triage")})
+		a := f.create(t, CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant"), SkillName: strPtr("triage")})
 		_, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{
 			ActionType:    ptr(model.TransitionActionStartSession),
 			SessionPolicy: ptr(model.SessionPolicyNew),
@@ -426,6 +481,7 @@ func TestTransitionActionUpdate_SkillAction(t *testing.T) {
 		a := f.create(t, startInput("x"))
 		_, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{
 			ActionType: ptr(skill),
+			Agent:      strPtr("assistant"),
 			SkillName:  strPtr("triage"),
 		})
 		wantKey(t, err, model.ErrValidation, "transition_action_policy_mismatch")
@@ -828,7 +884,7 @@ func TestTransitionActionService_Options(t *testing.T) {
 		t.Fatalf("Options: %v", err)
 	}
 
-	wantOrder := []string{model.TransitionActionStartSession, model.TransitionActionPromptSession, model.TransitionActionEndSession, model.TransitionActionRunAssistantSkill}
+	wantOrder := []string{model.TransitionActionStartSession, model.TransitionActionPromptSession, model.TransitionActionEndSession, model.TransitionActionRunAgent}
 	if len(opts.ActionTypes) != len(wantOrder) {
 		t.Fatalf("got %d action types, want %d", len(opts.ActionTypes), len(wantOrder))
 	}
@@ -843,14 +899,17 @@ func TestTransitionActionService_Options(t *testing.T) {
 		if rule.PromptRequired != wantRequired {
 			t.Errorf("%s prompt_required = %v, want %v", rule.Type, rule.PromptRequired, wantRequired)
 		}
-		wantSkill := rule.Type == model.TransitionActionRunAssistantSkill
-		if rule.SkillRequired != wantSkill {
-			t.Errorf("%s skill_required = %v, want %v", rule.Type, rule.SkillRequired, wantSkill)
+		if rule.SkillRequired {
+			t.Errorf("%s skill_required = true, want always false", rule.Type)
+		}
+		wantAgent := rule.Type == model.TransitionActionRunAgent
+		if rule.AgentRequired != wantAgent {
+			t.Errorf("%s agent_required = %v, want %v", rule.Type, rule.AgentRequired, wantAgent)
 		}
 	}
 	last := opts.ActionTypes[len(opts.ActionTypes)-1]
 	if !slices.Equal(last.SessionPolicies, []string{model.SessionPolicyItemChat}) {
-		t.Errorf("run_assistant_skill session policies = %v, want [item_chat]", last.SessionPolicies)
+		t.Errorf("run_agent session policies = %v, want [item_chat]", last.SessionPolicies)
 	}
 	if !slices.Equal(opts.ContextFields, model.TransitionActionContextFields) {
 		t.Errorf("context fields = %v", opts.ContextFields)
@@ -949,4 +1008,212 @@ func TestTransitionAction_HomeRepoSwitch(t *testing.T) {
 	if err != nil || !got.AllowHomeRepo {
 		t.Fatalf("omitted switch: %+v, %v", got, err)
 	}
+}
+
+func TestTransitionActionService_OptionsListsAgentsThatMayRun(t *testing.T) {
+	f := newTransitionActionFixture()
+	opts, err := f.svc.Options(context.Background(), f.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []model.TransitionActionAgentOption{
+		{Key: "assistant", Name: "Assistant", UnattendedRule: "standard"},
+		{Key: "reader-bot", Name: "Reader Bot", UnattendedRule: "read_only"},
+	}
+	if !slices.Equal(opts.Agents, want) {
+		t.Errorf("agents = %+v, want %+v (the off agent left out)", opts.Agents, want)
+	}
+
+	none := NewTransitionActionService(f.repo)
+	opts, err = none.Options(context.Background(), f.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.Agents == nil || len(opts.Agents) != 0 {
+		t.Errorf("agents with none set = %#v, want an empty list", opts.Agents)
+	}
+
+	broken := NewTransitionActionService(f.repo)
+	broken.SetAgents(&fakeActionAgents{err: errors.New("db down")})
+	if _, err := broken.Options(context.Background(), f.admin); err == nil {
+		t.Error("Options hid a failure to list the agents")
+	}
+}
+
+// With no agent service set, a run_agent save has no agent to find.
+func TestTransitionActionCreate_NoAgentServiceSet(t *testing.T) {
+	f := newTransitionActionFixture()
+	f.svc = NewTransitionActionService(f.repo)
+	_, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID,
+		CreateTransitionActionInput{ActionType: model.TransitionActionRunAgent, Agent: strPtr("assistant"), SkillName: strPtr("triage")})
+	wantKey(t, err, model.ErrValidation, "transition_action_agent_unknown")
+}
+
+func TestTransitionActionCreate_RunAgentStoresTheAgent(t *testing.T) {
+	f := newTransitionActionFixture()
+	a := f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionRunAgent, Agent: strPtr("reader-bot"), Prompt: strPtr("Look at {{title}}")})
+	reader, _ := f.svc.agents.ResolveByKey(context.Background(), "reader-bot")
+	if a.AgentID == nil || *a.AgentID != reader.ID || a.Agent == nil || *a.Agent != "reader-bot" {
+		t.Errorf("agent = %v / %v, want reader-bot with its row id", a.Agent, a.AgentID)
+	}
+	if a.SkillName != nil || a.Prompt == nil || a.SessionPolicy != model.SessionPolicyItemChat || a.PostOutputAsComment {
+		t.Errorf("action = %+v", a)
+	}
+}
+
+func TestTransitionActionCreate_AgentErrorParams(t *testing.T) {
+	f := newTransitionActionFixture()
+	for agent, key := range map[string]string{"nobody": "transition_action_agent_unknown", "parked": "transition_action_agent_not_unattended"} {
+		_, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID,
+			CreateTransitionActionInput{ActionType: model.TransitionActionRunAgent, Agent: strPtr(agent), SkillName: strPtr("triage")})
+		wantKey(t, err, model.ErrValidation, key)
+		if _, params := model.ErrorKey(err); params["agent"] != agent {
+			t.Errorf("%s params = %v, want agent=%s", key, params, agent)
+		}
+	}
+	_, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID,
+		CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), Agent: strPtr("assistant")})
+	if _, params := model.ErrorKey(err); params["type"] != model.TransitionActionStartSession {
+		t.Errorf("agent_unsupported params = %v, want type=start_session", params)
+	}
+}
+
+// An agent whose tool set code lacks reads as unknown to the action's author;
+// any other failure to resolve is not a validation error.
+func TestTransitionActionCreate_ResolveErrors(t *testing.T) {
+	f := newTransitionActionFixture()
+	in := CreateTransitionActionInput{ActionType: model.TransitionActionRunAgent, Agent: strPtr("assistant"), SkillName: strPtr("triage")}
+
+	f.svc.SetAgents(&fakeActionAgents{err: errAssistantToolSetUnknown})
+	_, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID, in)
+	wantKey(t, err, model.ErrValidation, "transition_action_agent_unknown")
+
+	f.svc.SetAgents(&fakeActionAgents{err: errors.New("db down")})
+	_, err = f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID, in)
+	if err == nil || errors.Is(err, model.ErrValidation) {
+		t.Errorf("err = %v, want a plain wrapped failure", err)
+	}
+}
+
+func TestTransitionActionCreate_DeprecatedType(t *testing.T) {
+	ctx := context.Background()
+	f := newTransitionActionFixture()
+	a := f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionRunAssistantSkill, SkillName: strPtr("triage")})
+	if a.ActionType != model.TransitionActionRunAgent || a.Agent == nil || *a.Agent != "assistant" || a.AgentID == nil {
+		t.Errorf("stored %s naming %v (%v), want run_agent naming the Assistant", a.ActionType, a.Agent, a.AgentID)
+	}
+	if len(f.repo.actions) != 1 || f.repo.actions[a.ID].ActionType != model.TransitionActionRunAgent {
+		t.Error("the repository holds the old type")
+	}
+
+	_, err := f.svc.Create(ctx, f.admin, f.workflowID, f.transitionID,
+		CreateTransitionActionInput{ActionType: model.TransitionActionRunAssistantSkill, Agent: strPtr("assistant"), SkillName: strPtr("triage")})
+	wantKey(t, err, model.ErrValidation, "transition_action_type_deprecated_conflict")
+	if len(f.repo.actions) != 1 {
+		t.Error("a refused alias save was stored")
+	}
+}
+
+func TestTransitionActionUpdate_DeprecatedType(t *testing.T) {
+	ctx := context.Background()
+	alias := ptr(model.TransitionActionRunAssistantSkill)
+
+	t.Run("on an action naming the Assistant keeps it", func(t *testing.T) {
+		f := newTransitionActionFixture()
+		a := f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionRunAgent, Agent: strPtr("assistant"), SkillName: strPtr("triage")})
+		got, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{ActionType: alias})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.ActionType != model.TransitionActionRunAgent || *got.Agent != "assistant" || *got.SkillName != "triage" {
+			t.Errorf("got %+v", got)
+		}
+	})
+
+	t.Run("never re-points another agent's action", func(t *testing.T) {
+		f := newTransitionActionFixture()
+		a := f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionRunAgent, Agent: strPtr("reader-bot"), SkillName: strPtr("triage")})
+		_, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{ActionType: alias})
+		wantKey(t, err, model.ErrValidation, "transition_action_type_deprecated_conflict")
+		if got := f.repo.actions[a.ID]; *got.Agent != "reader-bot" {
+			t.Errorf("stored agent = %s, want reader-bot", *got.Agent)
+		}
+	})
+
+	t.Run("with an agent is refused", func(t *testing.T) {
+		f := newTransitionActionFixture()
+		a := f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionRunAgent, Agent: strPtr("assistant"), SkillName: strPtr("triage")})
+		_, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{ActionType: alias, Agent: strPtr("assistant")})
+		wantKey(t, err, model.ErrValidation, "transition_action_type_deprecated_conflict")
+	})
+}
+
+func TestTransitionActionUpdate_RunAgentMerge(t *testing.T) {
+	ctx := context.Background()
+	newAction := func(f transitionActionFixture) *model.TransitionAction {
+		return f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionRunAgent, Agent: strPtr("reader-bot"), SkillName: strPtr("triage")})
+	}
+
+	t.Run("a prompt alone keeps the agent and the skill", func(t *testing.T) {
+		f := newTransitionActionFixture()
+		a := newAction(f)
+		got, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{Prompt: strPtr("x")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *got.Agent != "reader-bot" || *got.SkillName != "triage" || *got.AgentID != *a.AgentID {
+			t.Errorf("got agent %v skill %v id %v", *got.Agent, *got.SkillName, *got.AgentID)
+		}
+	})
+
+	t.Run("a new agent is resolved again", func(t *testing.T) {
+		f := newTransitionActionFixture()
+		a := newAction(f)
+		got, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{Agent: strPtr("assistant")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assistantAgent, _ := f.svc.agents.ResolveByKey(ctx, "assistant")
+		if *got.Agent != "assistant" || *got.AgentID != assistantAgent.ID {
+			t.Errorf("got %s / %s, want the Assistant's id", *got.Agent, got.AgentID)
+		}
+		_, err = f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{Agent: strPtr("parked")})
+		wantKey(t, err, model.ErrValidation, "transition_action_agent_not_unattended")
+	})
+
+	t.Run("a kept agent is found by its row id, not its key", func(t *testing.T) {
+		f := newTransitionActionFixture()
+		a := newAction(f)
+		fake := f.svc.agents.(*fakeActionAgents)
+		now := time.Now()
+		fake.agents[1].DeletedAt = &now
+		replacement := fake.agents[1]
+		replacement.ID, replacement.DeletedAt = uuid.New(), nil
+		fake.agents = append(fake.agents, replacement)
+
+		_, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{Enabled: ptr(false)})
+		wantKey(t, err, model.ErrValidation, "transition_action_agent_unknown")
+		if got := f.repo.actions[a.ID]; *got.AgentID != *a.AgentID || !got.Enabled {
+			t.Error("a refused update changed the stored action")
+		}
+	})
+
+	t.Run("a type change away clears the agent and the skill", func(t *testing.T) {
+		f := newTransitionActionFixture()
+		a := newAction(f)
+		got, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{ActionType: ptr(model.TransitionActionEndSession), SessionPolicy: ptr(model.SessionPolicyEnd)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Agent != nil || got.AgentID != nil || got.SkillName != nil {
+			t.Errorf("agent %v id %v skill %v, want all cleared", got.Agent, got.AgentID, got.SkillName)
+		}
+	})
+
+	t.Run("a type change away that still sends an agent is refused", func(t *testing.T) {
+		f := newTransitionActionFixture()
+		a := newAction(f)
+		_, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{ActionType: ptr(model.TransitionActionEndSession), SessionPolicy: ptr(model.SessionPolicyEnd), Agent: strPtr("assistant")})
+		wantKey(t, err, model.ErrValidation, "transition_action_agent_unsupported")
+	})
 }

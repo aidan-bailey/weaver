@@ -856,7 +856,9 @@ export async function createProjectWorkflow(
 export interface TransitionAction {
   id: string;
   transition_id: string;
-  action_type: 'start_session' | 'prompt_session' | 'end_session' | 'run_assistant_skill';
+  action_type: 'start_session' | 'prompt_session' | 'end_session' | 'run_agent';
+  /** The assistant agent's key; set on a run_agent action only. */
+  agent: string | null;
   prompt: string | null;
   skill_name: string | null;
   context_fields: string[];
@@ -885,18 +887,40 @@ export async function listTransitionActions(
   return (await res.json()).data;
 }
 
+/** What a save sends. `run_assistant_skill` is the old name of `run_agent`; the API saves it as `run_agent` naming the Assistant. */
+export type TransitionActionInput = Partial<Omit<TransitionAction, 'id' | 'transition_id' | 'position' | 'created_by' | 'action_type'>> & {
+  action_type?: TransitionAction['action_type'] | 'run_assistant_skill';
+};
+
 export async function createTransitionAction(
   request: APIRequestContext,
   adminToken: string,
   workflowId: string,
   transitionId: string,
-  input: Partial<Omit<TransitionAction, 'id' | 'transition_id' | 'position' | 'created_by'>>,
+  input: TransitionActionInput,
 ): Promise<TransitionAction> {
   const res = await request.post(transitionActionsUrl(workflowId, transitionId), {
     headers: { Authorization: `Bearer ${adminToken}` },
     data: input,
   });
   if (!res.ok()) throw new Error(`Create transition action failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
+/** Changes a transition action (PATCH .../actions/:id); only the fields in `patch` change. */
+export async function updateTransitionAction(
+  request: APIRequestContext,
+  adminToken: string,
+  workflowId: string,
+  transitionId: string,
+  actionId: string,
+  patch: TransitionActionInput,
+): Promise<TransitionAction> {
+  const res = await request.patch(`${transitionActionsUrl(workflowId, transitionId)}/${actionId}`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+    data: patch,
+  });
+  if (!res.ok()) throw new Error(`Update transition action failed (${res.status()}): ${await res.text()}`);
   return (await res.json()).data;
 }
 
@@ -1112,6 +1136,53 @@ export async function recheckItemChecks(
     headers: { Authorization: `Bearer ${adminToken}` },
   });
   if (!res.ok()) throw new Error(`Recheck item checks failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
+/**
+ * The Ollama stub answers no /api/tags, so the server keeps `ollama_available` false and rewrites
+ * it every 60 s, and semantic search refuses to turn on without it. Set the flag and turn the
+ * switch on straight after; a probe that lands between the two makes the second call answer 400,
+ * so the pair is tried up to three times.
+ */
+export async function enableSemanticSearch(request: APIRequestContext, adminToken: string): Promise<void> {
+  let last = '';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await setSystemSetting(request, adminToken, 'ollama_available', true);
+    const res = await request.put(`${BASE_URL}/api/v1/admin/settings/feature_semantic_search`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      data: { value: true },
+    });
+    if (res.ok()) return;
+    last = `${res.status()}: ${await res.text()}`;
+    if (res.status() !== 400) break;
+  }
+  throw new Error(`Enable semantic search failed (${last})`);
+}
+
+export interface ItemFindingE2E {
+  id: string;
+  kind: string;
+  confidence: string;
+  dismissed_at: string | null;
+  other: { display_id: string };
+}
+
+/** An item's item check findings as the item page reads them; `includeDismissed` adds the dismissed ones. */
+export async function listFindings(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  opts: { includeDismissed?: boolean; namespace?: string } = {},
+): Promise<ItemFindingE2E[]> {
+  const namespace = opts.namespace ?? 'default';
+  const query = opts.includeDismissed ? '?include_dismissed=true' : '';
+  const res = await request.get(
+    `${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/findings${query}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (!res.ok()) throw new Error(`List findings failed (${res.status()}): ${await res.text()}`);
   return (await res.json()).data;
 }
 
@@ -2690,12 +2761,64 @@ export async function createAssistantAgent(
   return (await res.json()).data;
 }
 
+/** Changes the assistant agent `key` (PATCH /admin/assistant-agents/:key); only the fields in `patch` change. */
+export async function updateAssistantAgent(
+  request: APIRequestContext,
+  token: string,
+  key: string,
+  patch: Partial<AssistantAgentInput>,
+): Promise<void> {
+  const res = await request.patch(`${BASE_URL}/api/v1/admin/assistant-agents/${encodeURIComponent(key)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: patch,
+  });
+  if (!res.ok()) throw new Error(`Update assistant agent failed (${res.status()}): ${await res.text()}`);
+}
+
 /** Deletes the assistant agent `key`, closing its chats; one that is already gone is not an error. */
 export async function deleteAssistantAgent(request: APIRequestContext, token: string, key: string): Promise<void> {
   const res = await request.delete(`${BASE_URL}/api/v1/admin/assistant-agents/${encodeURIComponent(key)}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok() && res.status() !== 404) throw new Error(`Delete assistant agent failed (${res.status()}): ${await res.text()}`);
+}
+
+/** One assistant agent as the admin API reads it (GET /admin/assistant-agents/{key}). */
+export interface AssistantAgentDetail {
+  key: string;
+  name: string;
+  description: string;
+  icon: string;
+  builtin: boolean;
+  tool_set: string;
+  unattended_rule: string;
+  model: string | null;
+  effort: string | null;
+  instructions: string;
+  instructions_default: boolean;
+  default_instructions?: string;
+}
+
+/** Reads the assistant agent `key`; null when there is none (404). */
+export async function getAssistantAgent(
+  request: APIRequestContext,
+  token: string,
+  key: string,
+): Promise<AssistantAgentDetail | null> {
+  const res = await request.get(`${BASE_URL}/api/v1/admin/assistant-agents/${encodeURIComponent(key)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (res.status() === 404) return null;
+  if (!res.ok()) throw new Error(`Get assistant agent failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
+/** Drops a built-in agent's edited instructions (POST /admin/assistant-agents/{key}/reset-instructions). */
+export async function resetAssistantAgentInstructions(request: APIRequestContext, token: string, key: string): Promise<void> {
+  const res = await request.post(`${BASE_URL}/api/v1/admin/assistant-agents/${encodeURIComponent(key)}/reset-instructions`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`Reset assistant agent instructions failed (${res.status()}): ${await res.text()}`);
 }
 
 // --- Labels ---

@@ -13,6 +13,7 @@ export const BATCH_TOOLS = [
   'create_items',
   'update_items',
   'add_comments',
+  'add_attachments',
   'relate_items',
   'log_time',
   'update_project',
@@ -155,6 +156,21 @@ function addComments(input: Rec): BatchRow[] | null {
       fields: fieldsOf(el, ['item'], ['comment_id']),
     })),
   ]
+}
+
+// A file's content shows as sent: text as long text, base64 as its encoding.
+function addAttachments(input: Rec): BatchRow[] | null {
+  const files = records(
+    input,
+    'attachments',
+    (el) => isName(el.item) && isName(el.filename) && (typeof el.content === 'string' || typeof el.content_base64 === 'string'),
+  )
+  return files?.map((el) => ({
+    marks: [],
+    tone: 'add',
+    target: el.item as string,
+    fields: fieldsOf(el, ['item'], ['filename', 'content_type', 'comment']),
+  })) ?? null
 }
 
 function relateItems(input: Rec): BatchRow[] | null {
@@ -320,6 +336,7 @@ const PARSERS: Record<BatchTool, (input: Rec) => BatchRow[] | null> = {
   create_items: createItems,
   update_items: updateItems,
   add_comments: addComments,
+  add_attachments: addAttachments,
   relate_items: relateItems,
   log_time: logTime,
   update_project: updateProject,

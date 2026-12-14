@@ -4,11 +4,14 @@ import (
 	"bytes"
 	_ "embed"
 	"fmt"
+	"slices"
 	"strings"
 	"text/template"
 	"unicode/utf8"
 
 	"github.com/mattn/go-runewidth"
+
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 const (
@@ -20,6 +23,11 @@ const (
 	agentPromptCutSlack = 256
 	// agentEnvPromptMax is how many variable names the prompt lists.
 	agentEnvPromptMax = 50
+	// agentPromptMaxFindings is how many open findings the prompt lists.
+	agentPromptMaxFindings = 5
+	// agentPromptFindingTitleCap is the longest other-item title a finding line
+	// quotes, in runes.
+	agentPromptFindingTitleCap = 200
 )
 
 //go:embed agent_prompt.tmpl
@@ -40,11 +48,14 @@ type agentPromptData struct {
 	// HomeRepo is set when the session runs in the project's home repository,
 	// because the item is linked to none or to several; LinkedRepos then lists
 	// those several (empty for none).
-	HomeRepo         bool
-	LinkedRepos      []agentPromptRepo
-	Description      string
-	DescriptionCut   bool
-	Labels           []agentPromptLabel // names and descriptions already neutralised
+	HomeRepo       bool
+	LinkedRepos    []agentPromptRepo
+	Description    string
+	DescriptionCut bool
+	Labels         []agentPromptLabel // names and descriptions already neutralised
+	// Findings is one line per open item-check finding, from
+	// agentPromptFindingLines.
+	Findings         []string
 	Instructions     string
 	TransitionPrompt string // the task a workflow transition gives the agent
 	// PostOutput is set when Weaver posts the agent's reply as a comment, so
@@ -67,6 +78,46 @@ type agentPromptData struct {
 func agentEnvPromptList(names []string) (list string, more int) {
 	listed := names[:min(len(names), agentEnvPromptMax)]
 	return strings.Join(listed, ", "), len(names) - len(listed)
+}
+
+// agentPromptFindingLines is the prompt's line for each of the first
+// agentPromptMaxFindings of findings, high-confidence ones first and each
+// group in input order. The other item's title and the explanation are item
+// text, so each is cut, put on one line and stripped of data tags.
+func agentPromptFindingLines(findings []model.ItemFinding) []string {
+	sorted := slices.Clone(findings)
+	slices.SortStableFunc(sorted, func(a, b model.ItemFinding) int {
+		return findingRank(a.Confidence) - findingRank(b.Confidence)
+	})
+	sorted = sorted[:min(len(sorted), agentPromptMaxFindings)]
+	lines := make([]string, 0, len(sorted))
+	for _, f := range sorted {
+		var subject string
+		switch f.Kind {
+		case model.FindingSelfStale:
+			subject = "self_stale (its own comments contradict its description)"
+		default:
+			title := neutralizeDataTags(oneLine(cutRunes(f.Other.Title, agentPromptFindingTitleCap)))
+			verb := f.Kind + " with"
+			if f.Kind == model.FindingStale {
+				verb = "stale since"
+			}
+			subject = verb + " " + f.Other.DisplayID + ` "` + title + `"`
+		}
+		if f.Confidence == model.FindingConfidenceMedium {
+			subject += " (less certain)"
+		}
+		lines = append(lines, subject+": "+neutralizeDataTags(oneLine(f.Explanation)))
+	}
+	return lines
+}
+
+// findingRank orders confidences for the prompt: high before everything else.
+func findingRank(confidence string) int {
+	if confidence == model.FindingConfidenceHigh {
+		return 0
+	}
+	return 1
 }
 
 // agentPromptRepo is one repository the item is linked to, as the prompt lists it.

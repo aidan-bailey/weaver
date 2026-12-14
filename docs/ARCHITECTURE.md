@@ -150,10 +150,29 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   `repo_not_mirrored`/`mirror_not_ready` until its first successful sync (a mirror that synced
   once is still served from that sync when it is now `error` or `syncing`), and 503
   `mirror_unavailable` when `MIRROR_DIR` is unset. Every response carries `ref`, `commit` and `synced_at`.
+- **Comparing two revisions** (`GET /api/v1/repositories/{repoId}/compare?base=&head=`, the
+  pull requests' diff): `base` (default: the default branch) and `head` (required) each take a
+  branch or tag name or a full commit hash (`gitmirror.Reader.ResolveRev`), and a hash reads after
+  its branch was deleted and pruned while a kept branch reaches it (one it was merged into with a
+  merge commit or a fast-forward); gc may prune a commit no ref reaches. It answers:
+  - `base` and `head` as `{ref, commit}` (`ref` "" for a hash), and `merge_base`;
+  - the `commits` in `head ^base`, newest first, at most 250 (`commits_truncated`);
+  - the `files` of the diff from the merge base to head, in loom's diff shape (`{path, old_path,
+    status, binary, added, removed, hunks, omitted}`) and limits (1 MiB of kept lines, 5,000 hunk
+    lines a file, 2,000 bytes a line; `omitted` is `lines` or `budget`), at most 3,000 files
+    (`files_truncated`).
+
+  `Reader.Diff` reads the patch under an 8 MiB cap. When it hits the cap, the files the patch didn't
+  read whole come from `diff --raw --numstat -z`, with exact counts and `omitted: budget`. Two
+  revisions with no common history answer 409 `no_merge_base`; access and readiness are as for
+  `/tree`.
 - The reader's allowlist (`readAllowed`, `api/internal/vcs/gitmirror/reader.go`) is `for-each-ref`,
-  `rev-parse`, `symbolic-ref`, `ls-tree`, `cat-file`, `grep` and `rev-list` (whose `--output`
-  option writes a file, so `readRunner.run` refuses it among `rev-list`'s options), separate from the
-  fetcher's, so it can neither write nor reach the network. Its git runs with a minimal environment (no token,
+  `rev-parse`, `symbolic-ref`, `ls-tree`, `cat-file`, `grep`, `rev-list`, `diff` and `merge-base`,
+  separate from the fetcher's, so it can neither write nor reach the network. `readRunner.run`
+  refuses, among a subcommand's arguments before `--` (`--end-of-options` included, since `git diff`
+  looks for `--no-index` past it), those in `readRefusedOptions`: `rev-list --output` and
+  `diff --output` (each writes a file), and `diff --no-index` and `diff -O<file>` (each reads a file
+  outside the mirror). Its git runs with a minimal environment (no token,
   no `insteadOf`), a 10 s deadline per call and at most 8 concurrent git processes per API
   (`mirror_busy` beyond that). The API container therefore needs `git` and a read-only mount of
   the worker's mirrors.
@@ -707,14 +726,19 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   becomes `agent_land_unavailable` and never ends the row; an answer that never arrived or can't be trusted
   (the connection dropped or timed out after the request left, any loom 5xx, above all the 503 loom answers once
   a land has run 30 s while it carries on, or a body that wasn't JSON) becomes `agent_land_unconfirmed`, and a
-  repeat is safe because a landed branch answers `already`. Nothing is stored.
+  repeat is safe because a landed branch answers `already`. A land loom confirmed (a repeat that answers
+  `already` included) stores the `base` and `head` it answered and the time on the row (`recordLand`, `landed` in
+  the session JSON); a refusal or an answer lacking either stores nothing, and a failed store is logged and
+  never fails the land.
 - `…/agent-session/push` (`AgentSessionHandler.Push`) relays loom's `POST /sessions/{id}/push` and answers
   `{notices}` unchanged. It takes no body. Loom commits every uncommitted change in the session's worktree
   (`git add .`, commit hooks skipped) and pushes the session's branch to origin. The call has its own 45 s
   `loom.PushTimeout`. A loom 404 becomes `agent_push_unavailable` and never ends the row; an answer that never
   arrived or can't be trusted (the connection dropped or timed out after the request left, any loom 5xx, above
   all the 503 loom answers once a push has run 30 s while it carries on, or a body that wasn't JSON) becomes
-  `agent_push_unconfirmed`, since the push may still be running. Nothing is stored. The wait for the agent's turn is
+  `agent_push_unconfirmed`, since the push may still be running. A push loom confirmed stores the time it ran
+  and forgets the head of an earlier push (`recordPush`, `pushed` in the session JSON); a failed store is logged
+  and never fails the push. The wait for the agent's turn is
   the web's gate alone; the API relays a push whenever it is asked.
 - `…/agent-session/jobs/{job}/log` (`AgentSessionHandler.JobLog`) relays loom's
   `GET /sessions/{id}/jobs/{job}/log` (`{text, start, end, cut, reset}`, from `after` or the tail) unchanged.
@@ -728,7 +752,14 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `applyState` and `storeUsage`: `loom.sync`, the item view's live read, the prompt read and
   `loom.close` (so a session closed through Weaver keeps the figure from the read that preceded
   its kill). A read with no block keeps the stored figures, and an ended row's figures never
-  change (the write is `WHERE ended_at IS NULL`), so they are its final cost. Every relay but
+  change (the write is `WHERE ended_at IS NULL`), so they are its final cost. Every such read
+  also stores where the session's work went (`storeWhereabouts`, `SetWhereabouts`): the branch's
+  head, `ahead` (the commits ahead of the base, with the head they were counted at, so a count made
+  at another head is not sent) and the pull request, on every read until the row ends. A read that
+  lacks one of these keeps the stored value. After a push, the first read at least 4 s later
+  (`pushHeadSettle`) records the head it sent. The branch itself is stored once, and only while
+  merge tracking is on (`storeBranch`, below). The session JSON always carries `branch`, `head`,
+  `ahead`, `pr`, `landed` and `pushed`, null when unset. Every relay but
   the mockup, the diff, the document, the land, the push and the job log ends the row at once on a 404.
 - The worker's `loom.merges` periodic task (`LOOM_MERGE_INTERVAL`, 5 min; only with loom and
   `MIRROR_DIR` both set, its own task so a slow history read never delays `loom.sync`) records when
@@ -796,7 +827,9 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   must go out within the first 8 minutes (`agentWrapUpTimeout - agentWrapUpMinWindow`). The close then pauses
   the session, waits for its running jobs (or until the user chooses Copy now), copies every
   conversation and subagent transcript from loom's `/turns?of=` pages, stores loom's chats zip,
-  and kills the loom session. Each step is safe to re-run. The files live in object storage under
+  and kills the loom session; the `killing` step reads loom once more first, so the row keeps the last
+  head, ahead count and pull request (and the branch, if none was stored yet and merge tracking is on).
+  Each step is safe to re-run. The files live in object storage under
   `loom-archives/<loom_sessions row id>/` (`session.json`, `conversations/<id>.json`,
   `agents/<conversation>/<agent>.json`, `chats.zip`), and one `loom_session_chats` row per copied
   chat records its kind, loom id, agent type, turn count and storage key. The archived chats are
@@ -1099,7 +1132,11 @@ a turn finds on the other value.
   tool set and unattended rule come from code, and its instructions are code's default until an
   admin edits them. `ResolvedAgent` (`api/internal/service/assistant_agent.go`) is the stored row
   overlaid with what code fixes, and it is what a turn is built from. System admins manage agents
-  under `/admin/assistant-agents` (`AssistantAgentHandler`); `GET /assistant/agents` lists the
+  on Admin › Assistant agents (`web/src/pages/SystemAssistantAgentsPage.tsx`, the list, and
+  `web/src/pages/SystemAssistantAgentPage.tsx` with `AssistantAgentEditor`, the form), over the
+  admin API under `/admin/assistant-agents` (`AssistantAgentHandler`); the form checks each field
+  with a client copy of the server's rules (`web/src/utils/assistantAgents.ts`) before it sends,
+  and the server stays the authority. `GET /assistant/agents` lists the
   agents a chat can talk to. A chat on an item names its agent in `POST
   /assistant/conversations/items` (none means the Assistant); General and temp chats are always
   the Assistant's. Guide: [`docs/claude/assistant-agents.md`](claude/assistant-agents.md).
@@ -1228,15 +1265,21 @@ a turn finds on the other value.
   whose input is too large to send is denied without asking, with a message telling the model to
   split it: a batch is never approved from its summary alone. See "Transition actions" for what
   the assistant does with them.
-- **Unattended runs** (`run_assistant_skill`; design:
+- **Unattended runs** (`run_agent`; design:
   [transition action that runs an assistant skill](superpowers/specs/2026-12-11-transition-action-assistant-skill-design.md)).
-  A move across the action's transition queues a run that sends `/<skill> <text>` into the mover's
-  chat on the item and applies a fixed list of changes without asking. The mover must be a system
-  admin, at queue time and again at start; the chat is the one the mover would open, so its
-  transcript is kept and the mover can read it and carry on.
+  A move across the action's transition queues a run of the action's agent: it sends `/<skill> <text>`,
+  or the prompt alone when the action names no skill, into the mover's chat with that agent on the
+  item. The agent's unattended rule says what the run may do without asking: `standard` applies a
+  fixed list of changes, `read_only` refuses every call that asks (the tool set's no-ask tools run as
+  always) and `off` means no action may name the agent. The mover must be a system admin, at queue
+  time and again at start; the chat is the one the mover would open, so its transcript is kept and
+  the mover can read it and carry on.
   - `assistant_runs` (migration `000093_create_assistant_runs`) is the queue. A run's `state` is
     `queued`, `running`, `done`, `failed` or `cancelled`, with an error key in `reason`, the calls the
-    rule refused in `refused` (JSONB), and the mover, item, action, statuses and rendered `message`.
+    rule refused in `refused` (JSONB), and the mover, item, action, statuses and rendered `message`,
+    the agent (`agent_id` and a copy of its `agent_name`, migration `000104_run_agent`) and the rule the
+    run was judged by (`unattended_rule`, written as the row turns `running`, so a reattached run keeps
+    the rule its agent had then).
     A partial unique index on `(work_item_id, action_id)` where the state is `queued` holds the
     dedupe: a second move while one is queued answers `already_queued`, while one that is `running`
     does not count. `AssistantRunRepository` (`api/internal/repository/assistant_run.go`) ends a run
@@ -1253,8 +1296,11 @@ a turn finds on the other value.
   - The start checks decide each queued run. The mover gone, inactive or no longer an admin fails it
     (`transition_action_needs_admin`), as does the assistant switched off (`assistant_unavailable`) or
     a skill that no longer resolves (`assistant_skill_unknown`). An item that is deleted, or no
-    longer in the run's target status, cancels it with no note. A chat with a turn in flight, another
-    run of the same mover on the item, a runner that is unreachable or a full live-chat cap
+    longer in the run's target status, cancels it with no note. An agent that is gone
+    (`transition_action_agent_unknown`) or turned `off` (`transition_action_agent_not_unattended`) fails
+    it, checked again here because it can change after the move queued the run. A chat with a turn in
+    flight, another run of the same mover and agent on the item (the wait is per chat: item, mover and
+    agent), a runner that is unreachable or a full live-chat cap
     (`assistant_too_many_chats`) leaves it queued for a later pass, and a busy chat never blocks the
     runs behind it.
   - A run's turn (`api/internal/service/assistant_run_turn.go`) is `AssistantService.StartRun`, a
@@ -1263,7 +1309,8 @@ a turn finds on the other value.
     the chat's history is kept. The conversation's state is marked as the run's (run ID and turn
     generation) before `SendTurn`, so the turn's first approval is already the run's, and the stored
     user message carries a `run` object beside `text` and `skill`. The row turns `running` just before
-    the turn is sent, so a second pass cannot send it too. If the chat or runner cannot take the turn
+    the turn is sent, so a second pass cannot send it too. A run with no skill sends its prompt as
+    typed, never parsed for a skill. If the chat or runner cannot take the turn
     (a turn in flight, a full live-chat cap, an unreachable runner) the row goes back to `queued`,
     and an unreachable runner ends the pass there; any other start error ends the run as `failed`,
     with the failure comment and event. When the turn ends the consumer calls `RunTurnEnded`: the
@@ -1275,7 +1322,7 @@ a turn finds on the other value.
     the process, which makes the runner end the turn and call a hook that then finds nothing to do.
   - **The approval rule.** `handle` (`api/internal/service/assistant.go`) decides each
     `approval_requested` event of a run's turn with `assistant.DecideUnattended`
-    (`api/internal/assistant/unattended.go`), stores the approval message with `auto` and the
+    (`api/internal/assistant/unattended.go`) under the rule recorded on the run, stores the approval message with `auto` and the
     refusal's reason, publishes the event with the decision, and answers the runner outside the view
     lock; the refusal's English text goes to the model as the deny message
     (`ApprovalAnswer.Message`), and the refused call is added to the run's `refused` list. The rule
@@ -1284,8 +1331,9 @@ a turn finds on the other value.
     allows `add_comments` without `edits` or any other top-level key; and refuses a call of these
     three whose input is missing or not a JSON object. It allows `split_item` and `relate_items`
     whatever the input, and refuses every other tool (`log_time`, `update_project`,
-    `save_transition_actions`, `save_labels`, `delete`). It works on field allowlists, so a field added to a tool
-    later is refused until it is classified. The panel cannot answer a run's approval:
+    `save_transition_actions`, `save_labels`, `delete`). The `standard` rule works on field allowlists, so a field added to a tool
+    later is refused until it is classified; `read_only` refuses every call it is asked about (reason
+    `read_only`), and an unknown or empty rule name refuses everything. The panel cannot answer a run's approval:
     `AssistantService.Answer` answers `assistant_approval_gone` while the chat carries a run's mark
     (a reattached run has one before its consumer resumes), since a click on "Approve for this chat"
     would put the run's process into approve-all mode. The runner alone denies, without raising
@@ -1430,7 +1478,26 @@ beside `feature_semantic_search`. The API reads it through its own `FeatureFlagC
 change hook empties with `Invalidate` so the replica that took the change serves or hides findings at once. The card
 is on System Settings, Features (`web/src/components/itemChecks/ItemChecksCard.tsx`). `ITEM_CHECK_INTERVAL` and
 `ITEM_CHECK_DELAY` are read by the worker (`api/internal/config/config.go`), and the E2E stack sets them to 5 s and 1
-s. The item page, the list filter, the MCP tools and the assistant's prompt do not show findings yet (ADEVT-629).
+s.
+
+Five readers show the findings an item shows, each gated by the switch. The list filter `has_problems=true` (a query
+param, a saved-search field and the `has_problems` URL key) is the SQL fragment `hasOpenFindingsSQL`
+(`api/internal/repository/workitem.go`), which must agree with `itemFindingShownQuery`, the query behind the open
+count and the findings list (`TestDB_WorkItemList_HasProblemsAgreesWithCountOpen` pins it); `WorkItemService.List` and `ListAcross` answer an empty list for it while
+the switch is off. The item page's **Possible problems** section is `ItemProblems`
+(`web/src/components/itemChecks/ItemProblems.tsx`), one read of the findings route with `include_dismissed=true`, which
+the section splits into open and dismissed findings. The list row's
+mark is `ProblemsBadge` (`web/src/components/workitems/ProblemsBadge.tsx`), in the table and the mobile card from
+`open_findings_count`. The filter control (`showProblemsFilter` on `WorkItemFilters`) shows on the project and global
+Items pages and on both graph pages, which share the Items pages' filter state and load through the same list
+endpoints, while item checks are on (`useItemChecksOn`) or the filter is already set; a project and global scope switch
+carries `has_problems` (`ALWAYS_CARRIED` in `web/src/utils/scope.ts`). The MCP `get_items` tool has a default `problems`
+section that calls the findings route only for an item whose `open_findings_count` is above zero, and `find_items`
+takes `has_problems`. An agent session's starting prompt lists at most five open findings, high confidence first, each
+line neutralised like other item text (`agentPromptFindingLines` in `api/internal/service/agent_prompt.go`); the
+session service reads them through `ItemFindingsReader` (`api/internal/service/item_findings_reader.go`), which
+answers with none and no query while the switch is off, and the server and the worker both wire it
+(`api/cmd/server/main.go`, `api/cmd/worker/main.go`).
 
 ### Agent chats waiting on you
 
@@ -1590,6 +1657,13 @@ The canvas (`web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`) draws 
 lazy-loaded behind an error boundary, and shares the memory graph's layout worker. One load gets
 one layout; a refetch with the same filters merges in place, keeping positions and the camera.
 
+A node's shape shows its item type: a task is a circle, a bug a diamond, an epic a hexagon, a ticket
+a rounded square and feedback a pill; a stand-in, which has no type, is a circle (`nodeShape` in
+`web/src/utils/workItemGraphPaint.ts`). The canvas draws them with Sigma's own shapes plus a hexagon
+of its own (`web/src/utils/workItemGraphShapes.ts`), each scaled to the circle's depth
+(`SHAPE_SCALE`) so its fill, bands and agent mark keep their size. The legend, the hover tooltip and
+the zoomed-in cards name the type.
+
 A node also shows its agent session's state as a mark inside the dot: working (starting, working,
 closing), waiting on you (needs you, your turn), finished (done) or stalled (paused, can't reach
 loom; drawn muted), and none for an ended session or a stand-in. Each page passes the sessions it
@@ -1707,30 +1781,39 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   `agent_session_queued_starts` row (`allow_home_repo`), and the worker's start passes it on.
 - `action_type` and `session_policy` pair as `start_session` with `new` or `reuse_or_new`,
   `prompt_session` with `reuse` or `reuse_or_new`, `end_session` with `end`, and
-  `run_assistant_skill` with `item_chat`; a CHECK holds the same pairs. Start and prompt actions
-  need a prompt.
-- `run_assistant_skill` (migration `000092_transition_action_assistant_skill`) runs a shared
-  assistant skill unattended, as the mover, in the mover's assistant chat on the item (see "AI
-  assistant"). It names the skill in the nullable `skill_name` column, which the same CHECK arm
-  requires for this type and forbids for every other. `skill_name` is a shared skill's name without
-  the slash (`assistantSkillNamePattern`, `api/internal/service/assistant_skill.go`): a personal
-  `/me:name` skill is refused, and whether the skill exists is checked when the run is queued and
-  again when it starts, since a system workflow has no namespace or project to resolve it in. The
-  `prompt` is optional extra text sent after `/<skill_name>`, rendered with the template grammar
-  below. The CHECK arm also requires `context_fields` empty (the item chat's own preamble describes
-  the item) and `post_output_as_comment` false (the skill posts its own hand-off); the service
-  rejects a skill action that breaks either (`transition_action_context_fields_unsupported`,
-  `transition_action_post_output_unsupported`), a skill that is missing or malformed
-  (`transition_action_skill_required`, `transition_action_skill_invalid`) and a skill on another type
-  (`transition_action_skill_unsupported`). The options endpoint's `skill_required` tells a client
-  which type needs a skill. `ApplyTransitionAction` refuses the type, since a run never goes through
-  an agent session.
-- The trigger engine (`api/internal/service/transition_trigger.go`) only queues a skill action: a run takes minutes, and
+  `run_agent` with `item_chat`; a CHECK holds the same pairs. Start and prompt actions need a prompt.
+- `run_agent` (migration `000092_transition_action_assistant_skill` added it as `run_assistant_skill`;
+  `000104_run_agent` renamed it) runs an assistant agent unattended, as the mover, in the mover's chat
+  with that agent on the item (see "AI assistant"). It names the agent in `agent_id` (a row id, as
+  every reference to an agent is) and carries a shared skill in `skill_name`, a `prompt`, or both. A
+  CHECK requires an agent and at least one of skill and prompt, `context_fields` empty (the item
+  chat's own preamble describes the item) and `post_output_as_comment` false (the agent posts its own
+  hand-off), and forbids an agent and a skill on every other type. A write names the agent by `agent`,
+  its key, and every read returns the key in `agent`. The service rejects a missing or unknown agent
+  (`transition_action_agent_required`, `transition_action_agent_unknown`), one whose unattended rule
+  is `off` (`transition_action_agent_not_unattended`), an agent on another type
+  (`transition_action_agent_unsupported`), neither skill nor prompt
+  (`transition_action_run_needs_skill_or_prompt`) and the context-fields and post-output cases
+  (`transition_action_context_fields_unsupported`, `transition_action_post_output_unsupported`).
+  `skill_name` is a shared skill's name without the slash (`assistantSkillNamePattern`,
+  `api/internal/service/assistant_skill.go`): a personal `/me:name` skill is refused, and whether the
+  skill exists is checked when the run is queued and again when it starts, since a system workflow has
+  no namespace or project to resolve it in. The `prompt` is sent after `/<skill_name>`, or alone, and
+  is rendered with the template grammar below; one that renders to nothing, with no skill, fails the
+  move's action with `transition_action_prompt_empty`. Deleting an agent, or turning its rule `off`,
+  is refused while any action, disabled ones too, names it (`assistant_agent_in_use`).
+  `ApplyTransitionAction` refuses the type, since a run never goes through an agent session.
+- **The alias.** `run_assistant_skill` is kept for old callers: a create that says it is saved as
+  `run_agent` naming the Assistant, with a logged warning, and so is an update, unless the stored action
+  is a `run_agent` naming another agent. That update is refused, as is any request that sends both the
+  old type and `agent` (`transition_action_type_deprecated_conflict`). An update that sends no type is
+  an ordinary partial update. Reads always say `run_agent`.
+- The trigger engine (`api/internal/service/transition_trigger.go`) only queues a `run_agent` action: a run takes minutes, and
   the engine works inside the `PATCH` that moved the item. It renders the prompt's placeholders
   inline, calls `AssistantRunService.Enqueue` and records `transition_action_run` with outcome
   `queued` or `already_queued` and the `run_id`; it never calls `RecordRun`, as no output comment
   follows. `Enqueue`'s refusals (`assistant_unavailable`, `transition_action_needs_admin`,
-  `assistant_skill_unknown`, `transition_action_prompt_too_large`) become the move's warning like any
+  `assistant_skill_unknown`, the agent checks above, `transition_action_prompt_empty`, `transition_action_prompt_too_large`) become the move's warning like any
   other action's, and the first failing action still stops the rest. The rule that runs a move's
   actions only for the item's assignee is unchanged.
 - A prompt is a template whose `{{placeholders}}` must name an entry of
@@ -1753,11 +1836,14 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
 - Admins configure actions at `/admin/workflows/:workflowId/actions`
   (`web/src/pages/SystemWorkflowActionsPage.tsx`). `web/src/utils/transitionActions.ts` copies the
   type/policy pairs, the placeholder and context-field lists, the template grammar and the skill
-  name pattern so the form can give instant feedback; the server stays the judge. For the skill type
-  the form shows a skill name field and an optional extra-text prompt, and hides the policy, the
-  context fields and the post-output toggle.
+  name pattern so the form can give instant feedback; the server stays the judge. For the `run_agent`
+  type the form shows an agent picker (the agents a move may run), an optional skill name and an
+  optional prompt, with at least one of the two, and hides the policy, the context fields and the
+  post-output toggle.
 - `GET /api/v1/admin/workflows/transition-action-options` serves the rules above (action types
-  with their session policies, placeholders, context fields) to admins, so a client need not copy
+  with their session policies and whether each needs a prompt or an agent, placeholders, context
+  fields, and the agents a move may run with their rules; `skill_required` stays for old clients and
+  is always false) to admins, so a client need not copy
   them.
 - The assistant builds actions through three MCP tools: `get_workflows`
   (`mcp/tool_get_workflows.go`) reads a workflow's transitions, their actions and the valid
@@ -1771,9 +1857,9 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   drafting, and the actions page's **Suggest a workflow**, **Draft with assistant** and **Ask
   assistant** buttons open the dock on General with a request typed in for it, unsent. Design:
   [assistant agentic workflow](superpowers/specs/2026-12-07-assistant-agentic-workflow-design.md).
-  Both tools and the `TransitionActionApproval` card carry `run_assistant_skill` and `skill_name`
-  (`mcp/workflow_actions.go`); the seeded `/agentic-workflow` skill does not describe the new type, but
-  `get_workflows` lists every type's rules from the server.
+  Both tools and the `TransitionActionApproval` card carry `run_agent`, `agent` and `skill_name`
+  (`mcp/workflow_actions.go`); `get_workflows` lists every type's rules and the agents a move may run
+  from the server. The seeded `/agentic-workflow` skill does not describe the type.
 
 ### Server activity log
 
@@ -1988,6 +2074,7 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   | `full` (default) | Claude Code sessions, the Desktop bundle | all |
   | `assistant` | the assistant runner (`MCPConfigJSON`, `api/internal/assistant/runner/args.go`) | no `login`, `logout`, `upload_attachment`, `download_attachment`; `find_items` gains `query` |
   | `reader` | the assistant runner, for a read-only agent | the read tools of `assistant`: `get_items`, `find_items` (with `query`), `get_projects`, `read_code`, `search_code`, `get_symbols`, `find_symbols`, `find_references`, `find_memories`, `get_workflows`, `find_users` |
+  | `author` | the assistant runner, for agents that write documents (the Designer, the Planner) | the reader's tools, `add_comments`, and the inline attachment tools: `add_attachments` (the content in the call, at most 1 MiB a file) and `read_attachments` (paged text with line numbers) |
   | `agent` | loom agent sessions (`AgentSessionService.Start`, `api/internal/service/agent_session.go`) | no `delete`, `update_project`, `save_transition_actions`, `save_labels`, `save_workflow`, `get_workflows`, `login`, `logout` |
 
 - **Read tools** start `get_`, `find_`, `read_` or `search_`, and no other tool does. The
@@ -2076,7 +2163,11 @@ web, Playwright, a GitHub API stub, `test/e2e/stubs/github/server.mjs` (apps, re
 `admin-assistant` (`test/e2e/tests/admin/assistant-agentic-workflow.spec.ts`, kept out of `admin` because it and `test/e2e/tests/admin/assistant.spec.ts` both switch the global `assistant_enabled` setting) →
 `admin-assistant-runs` (`test/e2e/tests/admin/assistant-runs.spec.ts`, which switches it too) →
 `admin-assistant-waiting` (`test/e2e/tests/admin/assistant-waiting.spec.ts`, which switches it too and points the model provider at a model stub, `test/e2e/stubs/model/server.mjs`, whose `/__stub/calls` shows what the judge asked) →
-`admin-assistant-agents-dock` (`test/e2e/tests/admin/assistant-agents-dock.spec.ts`, after `admin-item-checks`, whose tests make a second assistant agent, which changes every admin's dock while it exists) →
+`admin-item-checks` (`test/e2e/tests/admin/item-checks.spec.ts`, which turns semantic search on) →
+`admin-item-findings` (`test/e2e/tests/admin/item-findings.spec.ts`, which switches the same settings) →
+`admin-assistant-agents-dock` (`test/e2e/tests/admin/assistant-agents-dock.spec.ts`, whose tests make a second assistant agent, which changes every admin's dock while it exists) →
+`admin-assistant-agent-runs` (`test/e2e/tests/admin/assistant-agent-runs.spec.ts`, whose agent a transition action names and whose runs the stub's `stub-run-prompt` script plays) →
+`admin-assistant-agents` (`test/e2e/tests/admin/assistant-agents.spec.ts`, which edits the global agents and the built-in Assistant's instructions, after the dock and agent-run specs, which make agents of their own) →
 `chromium-setup` (`test/e2e/tests/chromium.setup.ts`) → `chromium` and `namespace` →
 `namespace-toggle` → `cleanup` (`test/e2e/tests/cleanup.teardown.ts`), as
 `test/e2e/playwright.config.ts` declares. Fixtures (`test/e2e/lib/fixtures.ts`) give each test

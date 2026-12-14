@@ -289,6 +289,12 @@ describe('carryParams', () => {
     expect(q(carryParams(NS1, PA, 'items', 'label=x'))).toEqual({})
   })
 
+  it('carries has_problems at every level, both ways', () => {
+    for (const [a, b] of [[PA, PB], [PA, NS1], [PA, GLOBAL], [NS1, PA], [GLOBAL, PA], [NS1, GLOBAL], [GLOBAL, NS1]] as const) {
+      expect(q(carryParams(a, b, 'items', 'has_problems=true'))).toEqual({ has_problems: 'true' })
+    }
+  })
+
   it('carries hierarchy and dependency between projects only', () => {
     expect(q(carryParams(PA, PB, 'items', 'hierarchy=top&dependency=blocked'))).toEqual({
       hierarchy: 'top',

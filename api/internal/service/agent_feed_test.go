@@ -159,6 +159,12 @@ func (f *feedSessions) SetBranch(ctx context.Context, id uuid.UUID, branch strin
 	return f.asFakeSessions.SetBranch(ctx, id, branch)
 }
 
+func (f *feedSessions) SetWhereabouts(ctx context.Context, id uuid.UUID, w model.LoomWhereaboutsRead, at time.Time) (*model.LoomSessionWhereabouts, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.asFakeSessions.SetWhereabouts(ctx, id, w, at)
+}
+
 func (f *feedSessions) End(ctx context.Context, id uuid.UUID, at time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

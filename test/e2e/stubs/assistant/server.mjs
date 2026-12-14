@@ -44,6 +44,8 @@
 //     2. update_items status → done                    (refused: status)
 //     3. add_comments editing an existing comment      (refused: comment edit)
 //     4. add_comments a new comment "Stub run hand-off." (allowed)
+//   A turn with no skill block whose text (after the page context) starts with "stub-run-prompt" plays
+//   the same four calls: the run of an action that has a prompt and no skill (ADEVT-919).
 //   A skill block named "stub-run-fail" ends the turn with an error event (turn_failed) instead.
 //   A skill block named "stub-run-hold" holds the turn (a running run) until POST /__stub/release,
 //   then replies "Run done.".
@@ -324,7 +326,7 @@ async function playTurn(c, proc, record) {
     emit(c, { type: 'turn_done' })
     return
   }
-  if (skill === 'stub-run') {
+  if (skill === 'stub-run' || (!skill && userText.trimStart().startsWith('stub-run-prompt'))) {
     const preamble = afterSkill.includes(PREAMBLE_END) ? afterSkill.slice(0, afterSkill.indexOf(PREAMBLE_END)) : ''
     let done
     try {
@@ -500,7 +502,7 @@ const server = http.createServer(async (req, res) => {
         effort: process.env.ASSISTANT_EFFORT || 'medium',
         api_key_set: true,
         context7_key_set: true,
-        tool_sets: ['assistant', 'reader'],
+        tool_sets: ['assistant', 'reader', 'author'],
       })
     }
     if (req.method === 'GET' && path === '/v1/conversations') {

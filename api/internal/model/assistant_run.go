@@ -15,7 +15,7 @@ const (
 	AssistantRunCancelled = "cancelled"
 )
 
-// Outcomes the move reports for one run_assistant_skill action.
+// Outcomes the move reports for one run_agent action.
 const (
 	AssistantRunOutcomeQueued        = "queued"
 	AssistantRunOutcomeAlreadyQueued = "already_queued"
@@ -29,10 +29,13 @@ type AssistantRunRefusal struct {
 	Params map[string]string `json:"params,omitempty"`
 }
 
-// AssistantRun is one run of an assistant skill that a move queued
-// (assistant_runs). ActionID is nil once its action is deleted; ActionNumber is
-// the action's 1-based place in the transition. Reason and ReasonParams say why
-// a run ended failed or cancelled, as a translation key and its values.
+// AssistantRun is one run of an assistant agent that a move queued
+// (assistant_runs). SkillName is nil for a run of a prompt alone; AgentID and
+// AgentName are the agent's id and name when the run was queued, and
+// UnattendedRule is the rule the run was judged by, "" until it starts.
+// ActionID is nil once its action is deleted; ActionNumber is the action's
+// 1-based place in the transition. Reason and ReasonParams say why a run ended
+// failed or cancelled, as a translation key and its values.
 type AssistantRun struct {
 	ID             uuid.UUID
 	ActionID       *uuid.UUID
@@ -44,12 +47,15 @@ type AssistantRun struct {
 	ToStatus       string
 	FromName       string
 	ToName         string
-	SkillName      string
+	AgentID        uuid.UUID
+	AgentName      string
+	SkillName      *string
 	Message        string
 	State          string
 	Reason         *string
 	ReasonParams   map[string]string
 	Refused        []AssistantRunRefusal
+	UnattendedRule string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 	StartedAt      *time.Time

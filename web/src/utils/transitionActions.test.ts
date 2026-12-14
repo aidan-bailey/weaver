@@ -1,13 +1,13 @@
 import { describe, it, expect } from 'vitest'
 import {
   ACTION_TYPES, CONTEXT_FIELDS, PLACEHOLDERS, MAX_PROMPT_LENGTH, POLICIES_BY_TYPE,
-  defaultPolicy, policyAfterTypeChange, usesSession, skillNameError, SKILL_NAME_PATTERN, promptRequired, promptLength, tokenizePrompt, validatePrompt, promptError,
+  defaultPolicy, policyAfterTypeChange, usesSession, skillNameError, agentError, runContentError, SKILL_NAME_PATTERN, promptRequired, promptLength, tokenizePrompt, validatePrompt, promptError,
   placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary, postOutputTaken, actionAllowsHomeRepo,
 } from './transitionActions'
 
 describe('rule tables', () => {
   it('match the server lists in api/internal/model/transition_action.go', () => {
-    expect(ACTION_TYPES).toEqual(['start_session', 'prompt_session', 'end_session', 'run_assistant_skill'])
+    expect(ACTION_TYPES).toEqual(['start_session', 'prompt_session', 'end_session', 'run_agent'])
     expect(CONTEXT_FIELDS).toEqual(['title', 'description', 'comments', 'repositories', 'relations', 'labels', 'sub_items'])
     expect(PLACEHOLDERS).toEqual([...CONTEXT_FIELDS, 'display_id', 'type', 'status', 'priority', 'from_status', 'to_status', 'project_key', 'url'])
     expect(MAX_PROMPT_LENGTH).toBe(20000)
@@ -15,7 +15,7 @@ describe('rule tables', () => {
       start_session: ['new', 'reuse_or_new'],
       prompt_session: ['reuse', 'reuse_or_new'],
       end_session: ['end'],
-      run_assistant_skill: ['item_chat'],
+      run_agent: ['item_chat'],
     })
   })
 
@@ -23,8 +23,8 @@ describe('rule tables', () => {
     expect(defaultPolicy('start_session')).toBe('reuse_or_new')
     expect(defaultPolicy('prompt_session')).toBe('reuse_or_new')
     expect(defaultPolicy('end_session')).toBe('end')
-    expect(defaultPolicy('run_assistant_skill')).toBe('item_chat')
-    expect(policyAfterTypeChange('run_assistant_skill', 'new')).toBe('item_chat')
+    expect(defaultPolicy('run_agent')).toBe('item_chat')
+    expect(policyAfterTypeChange('run_agent', 'new')).toBe('item_chat')
     expect(policyAfterTypeChange('start_session', 'item_chat')).toBe('reuse_or_new')
     expect(policyAfterTypeChange('prompt_session', 'reuse_or_new')).toBe('reuse_or_new')
     expect(policyAfterTypeChange('prompt_session', 'new')).toBe('reuse_or_new')
@@ -37,29 +37,51 @@ describe('rule tables', () => {
     expect(promptRequired('start_session')).toBe(true)
     expect(promptRequired('prompt_session')).toBe(true)
     expect(promptRequired('end_session')).toBe(false)
-    expect(promptRequired('run_assistant_skill')).toBe(false)
+    expect(promptRequired('run_agent')).toBe(false)
   })
 
   it('uses an agent session for every type but the skill one', () => {
-    expect(ACTION_TYPES.filter((type) => !usesSession(type))).toEqual(['run_assistant_skill'])
+    expect(ACTION_TYPES.filter((type) => !usesSession(type))).toEqual(['run_agent'])
   })
 })
 
 describe('skillNameError', () => {
-  it('needs a skill name for the skill type only', () => {
-    expect(skillNameError('run_assistant_skill', '')).toBe('admin.workflowActions.skillNameRequired')
-    expect(skillNameError('run_assistant_skill', '   ')).toBe('admin.workflowActions.skillNameRequired')
+  it('allows a blank skill name on the run type, and on every other type', () => {
+    expect(skillNameError('run_agent', '')).toBeNull()
+    expect(skillNameError('run_agent', '   ')).toBeNull()
     expect(skillNameError('start_session', '')).toBeNull()
     expect(skillNameError('end_session', 'Not A Skill')).toBeNull()
   })
 
-  it.each(['Triage', 'me:triage', '/triage', '-triage', 'tri age', 'a'.repeat(65)])('rejects %j', (name) => {
-    expect(skillNameError('run_assistant_skill', name)).toBe('admin.workflowActions.skillNameInvalid')
+  it.each(['Bad/', 'Triage', 'me:triage', '/triage', '-triage', 'tri age', 'a'.repeat(65)])('rejects %j', (name) => {
+    expect(skillNameError('run_agent', name)).toBe('admin.workflowActions.skillNameInvalid')
   })
 
   it.each(['triage', 'a', '0-review', 'a'.repeat(64)])('accepts %j', (name) => {
-    expect(skillNameError('run_assistant_skill', name)).toBeNull()
+    expect(skillNameError('run_agent', name)).toBeNull()
     expect(SKILL_NAME_PATTERN.test(name)).toBe(true)
+  })
+})
+
+describe('agentError', () => {
+  it('needs an agent on the run type only', () => {
+    expect(agentError('run_agent', ' ')).toBe('errors.transition_action_agent_required')
+    expect(agentError('run_agent', '')).toBe('errors.transition_action_agent_required')
+    expect(agentError('run_agent', 'assistant')).toBeNull()
+    expect(agentError('start_session', '')).toBeNull()
+  })
+})
+
+describe('runContentError', () => {
+  it('needs a skill, a prompt or both on the run type, and nothing on any other', () => {
+    const key = 'errors.transition_action_run_needs_skill_or_prompt'
+    expect(runContentError('run_agent', '', '  ')).toBe(key)
+    expect(runContentError('run_agent', ' ', '')).toBe(key)
+    expect(runContentError('run_agent', 'triage', '')).toBeNull()
+    expect(runContentError('run_agent', '', 'Look at {{title}}')).toBeNull()
+    expect(runContentError('run_agent', 'triage', 'Focus')).toBeNull()
+    expect(runContentError('start_session', '', '')).toBeNull()
+    expect(runContentError('end_session', '', '')).toBeNull()
   })
 })
 
@@ -234,7 +256,7 @@ describe('actionAllowsHomeRepo', () => {
     expect(actionAllowsHomeRepo('start_session', false)).toBe(false)
     expect(actionAllowsHomeRepo('prompt_session', true)).toBe(false)
     expect(actionAllowsHomeRepo('end_session', true)).toBe(false)
-    expect(actionAllowsHomeRepo('run_assistant_skill', true)).toBe(false)
+    expect(actionAllowsHomeRepo('run_agent', true)).toBe(false)
   })
 })
 

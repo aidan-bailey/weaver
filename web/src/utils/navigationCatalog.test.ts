@@ -269,6 +269,7 @@ describe('buildNavigationCatalog — system admin gate', () => {
       'admin.sidebar.features',
       'admin.sidebar.labels',
       'admin.sidebar.assistantSkills',
+      'admin.sidebar.assistantAgents',
       'admin.sidebar.logs',
     ])
     expect(admin[4].target).toEqual({ kind: 'route', to: '/admin/api-keys' })

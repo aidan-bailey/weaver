@@ -107,6 +107,8 @@ export interface WorkItem {
   parent?: ParentSummary | null
   sub_item_summary?: SubItemSummary | null
   blocker_summary?: BlockerSummary
+  /** Open possible-problem findings shown on this item; zero or absent when item checks is off. */
+  open_findings_count?: number
   visibility: string
   /** Qualified label names (`repo/name` for a repository label). */
   labels: string[]
@@ -171,6 +173,8 @@ export interface WorkItemFilter {
   has_parent?: boolean
   has_sub_items?: boolean
   dependency?: Dependency
+  /** Only items with an open possible-problem finding. */
+  has_problems?: boolean
   cursor?: string
   limit?: number
   sort?: string
@@ -367,6 +371,7 @@ export function workItemFilterParams(filter: WorkItemFilter): URLSearchParams {
   if (filter.labels_any?.length) params.set('labels_any', filter.labels_any.join(','))
   if (filter.labels_none?.length) params.set('labels_none', filter.labels_none.join(','))
   if (filter.dependency) params.set('dependency', filter.dependency)
+  if (filter.has_problems) params.set('has_problems', 'true')
   appendHierarchyFilterParams(params, filter)
   if (filter.cursor) params.set('cursor', filter.cursor)
   if (filter.limit) params.set('limit', String(filter.limit))

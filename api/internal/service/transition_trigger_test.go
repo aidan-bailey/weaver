@@ -772,7 +772,7 @@ func TestTransitionTrigger_NowDefaultsToTheWallClock(t *testing.T) {
 	}
 }
 
-// --- run_assistant_skill ---
+// --- run_agent ---
 
 type fakeTriggerRuns struct {
 	calls   []AssistantRunEnqueue
@@ -790,7 +790,7 @@ func (f *fakeTriggerRuns) Enqueue(_ context.Context, _ *model.AuthInfo, in Assis
 }
 
 func trigSkill(prompt string) model.TransitionAction {
-	a := trigAction(model.TransitionActionRunAssistantSkill, model.SessionPolicyItemChat)
+	a := trigAction(model.TransitionActionRunAgent, model.SessionPolicyItemChat)
 	skill := "triage"
 	a.SkillName = &skill
 	if prompt != "" {
@@ -864,6 +864,31 @@ func TestTransitionTrigger_AssistantSkillWithoutRunsFails(t *testing.T) {
 	wantReason(t, tt.run(context.Background()), "assistant_unavailable")
 	if len(tt.sessions.calls) != 0 {
 		t.Fatal("the session executor was called")
+	}
+}
+
+// A run_agent action with no skill goes to the queue as well, never to the
+// session executor, and an agent turned off since the save becomes the
+// warning's reason with its key.
+func TestTransitionTrigger_RunAgentActionNeverReachesTheSessionExecutor(t *testing.T) {
+	tt := newTriggerTest()
+	reason := model.NewKeyedError(model.ErrValidation, "transition_action_agent_not_unattended", "off", map[string]string{"agent": "reader-bot"})
+	runs := &fakeTriggerRuns{err: reason}
+	tt.svc.SetAssistantRuns(runs)
+	a := trigAction(model.TransitionActionRunAgent, model.SessionPolicyItemChat)
+	prompt := "look at {{title}}"
+	a.Prompt = &prompt
+	tt.setActions(a)
+	ws := tt.run(context.Background())
+	wantReason(t, ws, "transition_action_agent_not_unattended")
+	if ws[0].ReasonParams["agent"] != "reader-bot" {
+		t.Fatalf("reason params = %v", ws[0].ReasonParams)
+	}
+	if len(runs.calls) != 1 || runs.calls[0].Action.ID != a.ID {
+		t.Fatalf("Enqueue calls = %+v", runs.calls)
+	}
+	if len(tt.sessions.calls) != 0 || len(tt.recorder.inputs) != 0 {
+		t.Fatal("a run_agent action reached the session executor or RecordRun")
 	}
 }
 
@@ -1061,7 +1086,7 @@ func TestTransitionTrigger_SkillActionRecordsRunID(t *testing.T) {
 	if ws := tt.run(context.Background()); len(ws) != 0 {
 		t.Fatalf("warnings = %+v", ws)
 	}
-	e := act.only(t, "transition.run_assistant_skill")
+	e := act.only(t, "transition.run_agent")
 	if e.Metadata["run_id"] != runID.String() || e.Metadata["outcome"] != model.AssistantRunOutcomeQueued || e.Outcome != model.ServerLogOutcomeOK {
 		t.Fatalf("entry = %+v", e)
 	}

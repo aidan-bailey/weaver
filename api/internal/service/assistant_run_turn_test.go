@@ -72,8 +72,10 @@ func newRunEnv(t *testing.T) *runEnv {
 	e.skills.add("project", "triage", "TRIAGE BODY")
 	e.conv = e.itemConv(t, e.admin.UserID, 5)
 	action := uuid.New()
+	skill := "triage"
 	e.turn = AssistantRunTurn{RunID: uuid.New(), ActionID: &action, User: e.admin, Text: "/triage",
-		From: "backlog", To: "open", FromName: "Backlog", ToName: "Triaged"}
+		From: "backlog", To: "open", FromName: "Backlog", ToName: "Triaged",
+		Rule: assistant.UnattendedStandard, SkillName: &skill}
 	return e
 }
 
@@ -144,6 +146,48 @@ func TestStartRun_StoresTheRunRefOnTheUserMessage(t *testing.T) {
 		got.Run.ID != want.ID || *got.Run.ActionID != *want.ActionID || got.Run.From != want.From ||
 		got.Run.To != want.To || got.Run.FromName != want.FromName || got.Run.ToName != want.ToName {
 		t.Fatalf("stored %s", msgs[0].Content)
+	}
+}
+
+// A run with no skill name sends its text as typed: a leading slash is not a
+// skill, and an unknown one is not an error.
+func TestStartRun_PromptOnlyTextIsNotASkill(t *testing.T) {
+	e := newRunEnv(t)
+	e.turn.Text, e.turn.SkillName = "/triage now", nil
+	if err := e.svc.StartRun(context.Background(), e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	turns := e.runner.turnsCopy()
+	if len(turns) != 1 || !strings.Contains(turns[0].Text, "/triage now") || strings.Contains(turns[0].Text, "<skill") {
+		t.Fatalf("turns %+v", turns)
+	}
+	if got := e.skills.findsCopy(); len(got) != 0 {
+		t.Fatalf("the skills were asked %+v", got)
+	}
+	msgs := e.repo.messages()
+	if len(msgs) != 1 {
+		t.Fatalf("messages %+v", msgs)
+	}
+	var stored map[string]json.RawMessage
+	if err := json.Unmarshal(msgs[0].Content, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if _, has := stored["skill"]; has {
+		t.Fatalf("stored %s, want no skill", msgs[0].Content)
+	}
+}
+
+// With a skill name the text is parsed as a skill invocation, as before.
+func TestStartRun_SkillNameParsesTheTextForASkill(t *testing.T) {
+	e := newRunEnv(t)
+	name := "triage"
+	e.turn.Text, e.turn.SkillName = "/triage now", &name
+	if err := e.svc.StartRun(context.Background(), e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	turns := e.runner.turnsCopy()
+	if len(turns) != 1 || !strings.Contains(turns[0].Text, "<skill") || !strings.Contains(turns[0].Text, "TRIAGE BODY") {
+		t.Fatalf("turns %+v", turns)
 	}
 }
 
@@ -338,11 +382,22 @@ func TestReattachRun_MarksTheCurrentTurn(t *testing.T) {
 	if in, err := e.svc.RunInFlight(ctx, e.conv); err != nil || !in {
 		t.Fatalf("RunInFlight %v %v", in, err)
 	}
-	e.svc.ReattachRun(e.conv, e.turn.RunID)
+	e.svc.ReattachRun(e.conv, e.turn.RunID, assistant.UnattendedReadOnly)
 	if err := e.svc.ResumeConsumers(ctx); err != nil {
 		t.Fatal(err)
 	}
-	e.feed(assistant.Event{Seq: 8, Type: assistant.EventTurnDone})
+	// The reattached turn's approvals are judged by the rule it was given.
+	e.feed(assistant.Event{Seq: 8, Type: assistant.EventApprovalRequested, ApprovalID: "ap-1", Tool: "update_items",
+		Summary: "s", Input: json.RawMessage(`{"updates":[{"items":["A-1"],"priority":"high"}]}`)})
+	eventually(t, "the call answered", func() bool { return len(e.runner.answersCopy()) == 1 })
+	if got := e.runner.answersCopy()[0].answer; got.Allow {
+		t.Fatalf("answered %+v, want a read_only refusal", got)
+	}
+	eventually(t, "the refusal reported", func() bool { return len(e.hooks.refusedCopy()) == 1 })
+	if r := e.hooks.refusedCopy()[0]; r.refusal.Reason != assistant.RunRefusedReadOnly {
+		t.Fatalf("refused %+v", r)
+	}
+	e.feed(assistant.Event{Seq: 9, Type: assistant.EventTurnDone})
 	eventually(t, "hook", func() bool { return len(e.hooks.endedCopy()) == 1 })
 	if got := e.hooks.endedCopy()[0]; got != (runEnd{e.turn.RunID, e.conv, ""}) {
 		t.Fatalf("hook %+v", got)
@@ -376,14 +431,34 @@ func TestEnsureRunChat_CreatesOrReopens(t *testing.T) {
 	e := newRunEnv(t)
 	ctx := context.Background()
 	item := e.workItem(6)
-	id, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, item)
+	id, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, item, asvAssistantAgentID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = e.repo.SetClosed(ctx, id, true)
-	again, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, item)
+	again, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, item, asvAssistantAgentID)
 	if err != nil || again != id || e.repo.conv(id).ClosedAt != nil {
 		t.Fatalf("again %v %v closed %v", again, err, e.repo.conv(id).ClosedAt)
+	}
+
+	// A second agent on the same item and user has a conversation of its own.
+	text := "Explain items."
+	other := model.AssistantAgent{Key: "explainer", Name: "Explainer", Description: "Answers questions", Icon: "search",
+		ToolSet: assistant.ToolSetReader, UnattendedRule: assistant.UnattendedReadOnly, Instructions: &text}
+	if err := e.agents.Create(ctx, &other); err != nil {
+		t.Fatal(err)
+	}
+	second, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, item, other.ID)
+	if err != nil || second == id || e.repo.conv(second).AgentID != other.ID {
+		t.Fatalf("second agent's chat %v (err %v) must differ from %v and be the agent's", second, err, id)
+	}
+	if got, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, item, asvAssistantAgentID); err != nil || got != id {
+		t.Fatalf("the first agent's chat changed: %v %v", got, err)
+	}
+
+	// An agent that is not there is unknown.
+	if _, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, item, uuid.New()); errKey(err) != "assistant_agent_unknown" {
+		t.Fatalf("unknown agent: err = %v, want assistant_agent_unknown", err)
 	}
 }
 
@@ -486,7 +561,7 @@ func TestRunTurn_StopIdleChatEndsAMarkedIdleChat(t *testing.T) {
 	e := newRunEnv(t)
 	ctx := context.Background()
 	e.liveIdle(e.conv, e.now)
-	e.svc.ReattachRun(e.conv, e.turn.RunID)
+	e.svc.ReattachRun(e.conv, e.turn.RunID, assistant.UnattendedStandard)
 	if !e.svc.StopIdleChat(ctx, e.conv) {
 		t.Fatal("idle chat not stopped")
 	}
@@ -498,7 +573,7 @@ func TestRunTurn_StopIdleChatEndsAMarkedIdleChat(t *testing.T) {
 func TestRunTurn_SendOverAStaleMarkEndsThatRun(t *testing.T) {
 	e := newRunEnv(t)
 	ctx := context.Background()
-	e.svc.ReattachRun(e.conv, e.turn.RunID)
+	e.svc.ReattachRun(e.conv, e.turn.RunID, assistant.UnattendedStandard)
 	if _, err := e.svc.Send(ctx, e.admin, e.conv, "hello", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -520,7 +595,7 @@ func TestStartRun_OverAStaleMarkEndsThatRun(t *testing.T) {
 	e := newRunEnv(t)
 	ctx := context.Background()
 	stale := uuid.New()
-	e.svc.ReattachRun(e.conv, stale)
+	e.svc.ReattachRun(e.conv, stale, assistant.UnattendedStandard)
 	if err := e.svc.StartRun(ctx, e.conv, e.turn); err != nil {
 		t.Fatal(err)
 	}
@@ -548,9 +623,9 @@ func TestReattachRun_OverAnotherRunsMarkEndsIt(t *testing.T) {
 	e.runner.live[e.conv] = true
 	e.runner.inFlight[e.conv] = true
 	old := uuid.New()
-	e.svc.ReattachRun(e.conv, old)
-	e.svc.ReattachRun(e.conv, e.turn.RunID)
-	e.svc.ReattachRun(e.conv, e.turn.RunID)
+	e.svc.ReattachRun(e.conv, old, assistant.UnattendedStandard)
+	e.svc.ReattachRun(e.conv, e.turn.RunID, assistant.UnattendedStandard)
+	e.svc.ReattachRun(e.conv, e.turn.RunID, assistant.UnattendedStandard)
 	eventually(t, "old run ended", func() bool { return len(e.hooks.endedCopy()) == 1 })
 	if got := e.hooks.endedCopy()[0]; got != (runEnd{old, e.conv, "chat_stopped"}) {
 		t.Fatalf("hook %+v", got)
@@ -657,6 +732,31 @@ func TestRunApproval_RefusedCallAnsweredWithReason(t *testing.T) {
 	}
 }
 
+// The run's rule decides: read_only refuses a write the standard rule allows.
+func TestRunApproval_ReadOnlyRefusesAWriteTheStandardRuleAllows(t *testing.T) {
+	e := newRunEnv(t)
+	e.turn.Rule = assistant.UnattendedReadOnly
+	if err := e.svc.StartRun(context.Background(), e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	input := json.RawMessage(`{"updates":[{"items":["A-1"],"priority":"high"}]}`)
+	e.feed(assistant.Event{Seq: 1, Type: assistant.EventApprovalRequested, ApprovalID: "ap-1", Tool: "update_items",
+		Summary: "update_items A-1: priority → high", Input: input})
+	eventually(t, "the call answered", func() bool { return len(e.runner.answersCopy()) == 1 })
+	if got := e.runner.answersCopy()[0].answer; got.Allow || !strings.Contains(got.Message, "update_items") {
+		t.Fatalf("answered %+v", got)
+	}
+	eventually(t, "approval stored", func() bool { return len(e.repo.messages()) == 2 })
+	if c := e.approvalContent(t); c["auto"] != true || c["reason"] != assistant.RunRefusedReadOnly {
+		t.Fatalf("stored %v", c)
+	}
+	eventually(t, "the refusal reported", func() bool { return len(e.hooks.refusedCopy()) == 1 })
+	if r := e.hooks.refusedCopy()[0]; r.run != e.turn.RunID || r.refusal.Tool != "update_items" || r.refusal.Reason != assistant.RunRefusedReadOnly {
+		t.Fatalf("refused %+v", r)
+	}
+	// The same call under the standard rule is allowed (TestRunApproval_AllowedCallAnsweredAndStoredAuto).
+}
+
 // An approval in a turn that is not a run's stays the user's to answer.
 func TestRunApproval_UserTurnApprovalLeftToTheUser(t *testing.T) {
 	e := newRunEnv(t)
@@ -699,7 +799,7 @@ func TestRunApproval_AnswerRefusedDuringARunTurn(t *testing.T) {
 // turn in flight: the mark alone makes the approvals the run's.
 func TestRunApproval_AnswerRefusedOnAReattachedRunBeforeResume(t *testing.T) {
 	e := newRunEnv(t)
-	e.svc.ReattachRun(e.conv, e.turn.RunID)
+	e.svc.ReattachRun(e.conv, e.turn.RunID, assistant.UnattendedStandard)
 	for _, a := range []assistant.ApprovalAnswer{{Allow: true}, {Allow: true, ForChat: true}} {
 		err := e.svc.Answer(context.Background(), e.admin, e.conv, "ap-1", a)
 		if errKey(err) != "assistant_approval_gone" {

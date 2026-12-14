@@ -36,6 +36,7 @@ func TestDecideUnattended(t *testing.T) {
 			`{"items":[{"project":"A","title":"t"}],"ITEMS":[{"project":"A","title":"t","assignee":"me"}]}`, false, RunRefusedUnknownField},
 		{"create_items unknown top-level key", "create_items", `{"items":[{"project":"A","title":"t"}],"dry_run":true}`, false, RunRefusedUnknownField},
 		{"split_item allowed", "split_item", `{"anything":1}`, true, ""},
+		{"add_attachments allowed", "add_attachments", `{"attachments":[{"item":"A-1","filename":"plan.md","content":"# Plan"}]}`, true, ""},
 		{"split_item allowed without input", "split_item", ``, true, ""},
 		{"relate_items allowed", "relate_items", `not json`, true, ""},
 		{"add_comments allowed", "add_comments", `{"comments":[{"item":"A-1","body":"x"}]}`, true, ""},
@@ -55,7 +56,7 @@ func TestDecideUnattended(t *testing.T) {
 			if tc.input != "" {
 				input = json.RawMessage(tc.input)
 			}
-			got := DecideUnattended(tc.tool, input)
+			got := DecideUnattended(UnattendedStandard, tc.tool, input)
 			if got.Allow != tc.wantAllow || got.Reason != tc.wantReason {
 				t.Fatalf("DecideUnattended(%s, %s) = %+v, want allow=%v reason=%q", tc.tool, tc.input, got, tc.wantAllow, tc.wantReason)
 			}
@@ -71,7 +72,7 @@ func TestDecideUnattended(t *testing.T) {
 
 func TestDecideUnattended_MixedCallRefusedNamingFields(t *testing.T) {
 	input := json.RawMessage(`{"updates":[{"items":["A-1"],"priority":"high"},{"items":["A-2"],"status":"done","assignee":"me"}]}`)
-	got := DecideUnattended("update_items", input)
+	got := DecideUnattended(UnattendedStandard, "update_items", input)
 	if got.Allow || got.Reason != RunRefusedFields {
 		t.Fatalf("got %+v, want a %q refusal", got, RunRefusedFields)
 	}
@@ -89,14 +90,14 @@ func TestDecideUnattended_MixedCallRefusedNamingFields(t *testing.T) {
 // A forbidden field outranks an unknown one, whichever element comes first.
 func TestDecideUnattended_ForbiddenFieldOutranksUnknown(t *testing.T) {
 	input := json.RawMessage(`{"updates":[{"items":["A-1"],"colour":"red"},{"items":["A-2"],"status":"done"}]}`)
-	got := DecideUnattended("update_items", input)
+	got := DecideUnattended(UnattendedStandard, "update_items", input)
 	if got.Reason != RunRefusedFields || got.Params["fields"] != "status" {
 		t.Fatalf("got %+v, want a %q refusal naming status", got, RunRefusedFields)
 	}
 }
 
 func TestDecideUnattended_UnknownFieldRefused(t *testing.T) {
-	got := DecideUnattended("update_items", json.RawMessage(`{"updates":[{"items":["A-1"],"colour":"red"}]}`))
+	got := DecideUnattended(UnattendedStandard, "update_items", json.RawMessage(`{"updates":[{"items":["A-1"],"colour":"red"}]}`))
 	if got.Allow || got.Reason != RunRefusedUnknownField || got.Params["field"] != "colour" || got.Params["tool"] != "update_items" {
 		t.Fatalf("got %+v, want an %q refusal naming colour", got, RunRefusedUnknownField)
 	}
@@ -106,17 +107,17 @@ func TestDecideUnattended_UnknownFieldRefused(t *testing.T) {
 }
 
 func TestDecideUnattended_CommentEditsRefused(t *testing.T) {
-	if got := DecideUnattended("add_comments", json.RawMessage(`{"comments":[{"item":"A-1","body":"x"}]}`)); !got.Allow {
+	if got := DecideUnattended(UnattendedStandard, "add_comments", json.RawMessage(`{"comments":[{"item":"A-1","body":"x"}]}`)); !got.Allow {
 		t.Fatalf("adding a comment: got %+v, want allowed", got)
 	}
-	got := DecideUnattended("add_comments", json.RawMessage(`{"edits":[{"item":"A-1","comment_id":"c","body":"x"}]}`))
+	got := DecideUnattended(UnattendedStandard, "add_comments", json.RawMessage(`{"edits":[{"item":"A-1","comment_id":"c","body":"x"}]}`))
 	if got.Allow || got.Reason != RunRefusedCommentEdit || got.Params != nil {
 		t.Fatalf("editing a comment: got %+v, want a %q refusal with no params", got, RunRefusedCommentEdit)
 	}
 }
 
 func TestDecideUnattended_MissingInputRefused(t *testing.T) {
-	got := DecideUnattended("update_items", nil)
+	got := DecideUnattended(UnattendedStandard, "update_items", nil)
 	if got.Allow || got.Reason != RunRefusedInput || got.Params["tool"] != "update_items" {
 		t.Fatalf("got %+v, want an %q refusal", got, RunRefusedInput)
 	}
@@ -124,7 +125,7 @@ func TestDecideUnattended_MissingInputRefused(t *testing.T) {
 
 func TestDecideUnattended_OtherToolsRefused(t *testing.T) {
 	for _, tool := range []string{"log_time", "update_project", "save_transition_actions", "save_labels", "delete", "query-docs"} {
-		got := DecideUnattended(tool, json.RawMessage(`{}`))
+		got := DecideUnattended(UnattendedStandard, tool, json.RawMessage(`{}`))
 		if got.Allow || got.Reason != RunRefusedTool || got.Params["tool"] != tool {
 			t.Errorf("%s: got %+v, want a %q refusal", tool, got, RunRefusedTool)
 		}
@@ -132,48 +133,33 @@ func TestDecideUnattended_OtherToolsRefused(t *testing.T) {
 }
 
 // mcp/ is its own Go module, so nothing compiles between the tools it
-// registers and unattendedTools. These tests read its checked-in files, so a
-// new tool or field fails a test instead of being silently refused.
+// registers and the field lists. These tests read its checked-in files, so a
+// new field fails a test instead of being silently refused.
 const mcpDir = "../../../mcp/"
 
-func TestDecideUnattended_ClassifiesEveryAssistantWriteTool(t *testing.T) {
-	raw, err := os.ReadFile(mcpDir + "toolset.json")
-	if err != nil {
-		t.Fatalf("reading toolset.json: %v", err)
-	}
-	var f struct {
-		Tools []struct {
-			Name string   `json:"name"`
-			Kind string   `json:"kind"`
-			Sets []string `json:"sets"`
-		} `json:"tools"`
-	}
-	if err := json.Unmarshal(raw, &f); err != nil {
-		t.Fatalf("parsing toolset.json: %v", err)
-	}
-	seen := 0
-	for _, tool := range f.Tools {
-		if !slices.Contains(tool.Sets, "assistant") || (tool.Kind != "write" && tool.Kind != "delete") {
-			continue
-		}
-		seen++
-		if _, ok := unattendedTools[tool.Name]; !ok {
-			t.Errorf("%s (%s tool of the assistant set) is not in unattendedTools: classify it as allowed, refused or inspected", tool.Name, tool.Kind)
+// Every write or delete tool of every runner set has a row, and every row is
+// such a tool of some set. ToolSets is held to mcp/toolset.json by
+// TestToolSets_MatchTheMCPSets.
+func TestDecideUnattended_ClassifiesEveryRunnerWriteTool(t *testing.T) {
+	asking := map[string]bool{}
+	for _, set := range ToolSets {
+		for _, tool := range set.Tools {
+			if tool.Kind != ToolWrite && tool.Kind != ToolDelete {
+				continue
+			}
+			asking[tool.Name] = true
+			if _, ok := unattendedTools[tool.Name]; !ok {
+				t.Errorf("%s (%s tool of the %s set) is not in unattendedTools: classify it as allowed, refused or inspected", tool.Name, tool.Kind, set.Name)
+			}
 		}
 	}
-	if seen == 0 {
-		t.Fatal("toolset.json has no write or delete tool in the assistant set")
+	if len(asking) == 0 {
+		t.Fatal("no runner set has a write or delete tool")
 	}
 	// Every row is a tool that still exists, so a removed tool leaves no stale row.
 	for name := range unattendedTools {
-		found := false
-		for _, tool := range f.Tools {
-			if tool.Name == name && slices.Contains(tool.Sets, "assistant") {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("unattendedTools names %s, which the assistant set does not have", name)
+		if !asking[name] {
+			t.Errorf("unattendedTools names %s, which no runner set has as a write or delete tool", name)
 		}
 	}
 }
@@ -221,8 +207,42 @@ func TestDecideUnattended_ClassifiesEveryCreateItemsField(t *testing.T) {
 // element is read: a JSON decoder may match a differently cased key to the
 // same field.
 func TestDecideUnattended_ExtraTopLevelKeyNamed(t *testing.T) {
-	got := DecideUnattended("update_items", json.RawMessage(`{"updates":[{"items":["A-1"]}],"Updates":[{"items":["A-1"],"status":"Done"}]}`))
+	got := DecideUnattended(UnattendedStandard, "update_items", json.RawMessage(`{"updates":[{"items":["A-1"]}],"Updates":[{"items":["A-1"],"status":"Done"}]}`))
 	if got.Allow || got.Reason != RunRefusedUnknownField || got.Params["field"] != "Updates" || got.Params["tool"] != "update_items" {
 		t.Fatalf("got %+v, want an %q refusal naming Updates", got, RunRefusedUnknownField)
+	}
+}
+
+// read_only refuses every call that asks: every write or delete tool of every
+// runner set (the author set's add_attachments too), and a tool no set has.
+func TestDecideUnattended_ReadOnlyRefusesEveryCall(t *testing.T) {
+	tools := []string{"query-docs"}
+	for _, set := range ToolSets {
+		for _, tool := range set.Tools {
+			if (tool.Kind == ToolWrite || tool.Kind == ToolDelete) && !slices.Contains(tools, tool.Name) {
+				tools = append(tools, tool.Name)
+			}
+		}
+	}
+	if !slices.Contains(tools, "add_attachments") {
+		t.Fatalf("no runner set has add_attachments as a write tool: %v", tools)
+	}
+	for _, tool := range tools {
+		got := DecideUnattended(UnattendedReadOnly, tool, json.RawMessage(`{"comments":[{"item":"A-1","body":"x"}]}`))
+		if got.Allow || got.Reason != RunRefusedReadOnly || got.Params["tool"] != tool {
+			t.Errorf("%s: got %+v, want a %q refusal naming the tool", tool, got, RunRefusedReadOnly)
+		}
+		if !strings.Contains(got.Message(), tool) || !strings.HasSuffix(got.Message(), "Leave this change to a person and say so in your hand-off.") {
+			t.Errorf("%s: Message() = %q, want it to name the tool and end with the hand-off sentence", tool, got.Message())
+		}
+	}
+}
+
+func TestDecideUnattended_UnknownRuleRefusesEverything(t *testing.T) {
+	for _, rule := range []string{UnattendedOff, "", "Standard", "designer"} {
+		got := DecideUnattended(rule, "split_item", json.RawMessage(`{}`)) // split_item is allowed under standard
+		if got.Allow || got.Reason != RunRefusedTool {
+			t.Errorf("rule %q: got %+v, want a %q refusal", rule, got, RunRefusedTool)
+		}
 	}
 }

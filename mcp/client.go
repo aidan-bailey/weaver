@@ -10,6 +10,7 @@ import (
 	"maps"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -164,6 +165,9 @@ type WorkItem struct {
 	Parent         *ParentSummary  `json:"parent,omitempty"`
 	SubItemSummary *SubItemSummary `json:"sub_item_summary,omitempty"`
 	BlockerSummary *BlockerSummary `json:"blocker_summary,omitempty"`
+	// OpenFindingsCount is how many open item-check findings the item shows;
+	// zero when the feature is off.
+	OpenFindingsCount int `json:"open_findings_count"`
 	// Repositories is set on list rows only; one item's links come from ListItemRepos.
 	Repositories     []ItemRepoSummary `json:"repositories,omitempty"`
 	EstimatedSeconds *int              `json:"estimated_seconds,omitempty"`
@@ -519,21 +523,36 @@ type Attachment struct {
 	CreatedAt   string `json:"created_at"`
 }
 
+// UploadAttachment uploads a local file, sent as application/octet-stream.
 func (c *Client) UploadAttachment(projectKey string, itemNumber int, filePath, comment string) (*Attachment, error) {
 	f, err := os.Open(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("open file: %w", err)
 	}
 	defer f.Close()
+	return c.uploadAttachment(projectKey, itemNumber, filepath.Base(filePath), "application/octet-stream", f, comment)
+}
 
+// UploadAttachmentContent uploads content held in memory as filename, of
+// contentType.
+func (c *Client) UploadAttachmentContent(projectKey string, itemNumber int, filename, contentType string, content []byte, comment string) (*Attachment, error) {
+	return c.uploadAttachment(projectKey, itemNumber, filename, contentType, bytes.NewReader(content), comment)
+}
+
+// uploadAttachment sends r as the item's new attachment: one multipart file
+// part named filename, of contentType, and the comment when there is one.
+func (c *Client) uploadAttachment(projectKey string, itemNumber int, filename, contentType string, r io.Reader, comment string) (*Attachment, error) {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 
-	part, err := writer.CreateFormFile("file", filepath.Base(filePath))
+	part, err := writer.CreatePart(textproto.MIMEHeader{
+		"Content-Disposition": {multipart.FileContentDisposition("file", filename)},
+		"Content-Type":        {contentType},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("create form file: %w", err)
 	}
-	if _, err := io.Copy(part, f); err != nil {
+	if _, err := io.Copy(part, r); err != nil {
 		return nil, fmt.Errorf("copy file: %w", err)
 	}
 
@@ -651,6 +670,41 @@ func (c *Client) CreateRelation(projectKey string, itemNumber int, targetDisplay
 		return nil, fmt.Errorf("decode relation: %w", err)
 	}
 	return &relation, nil
+}
+
+// Finding is an item-check finding as the item asked about shows it:
+// Statement is that item's side, OtherStatement the other item's
+// (findingResponse in api/internal/handler/workitem_findings.go).
+type Finding struct {
+	ID             string `json:"id"`
+	Kind           string `json:"kind"`
+	Confidence     string `json:"confidence"`
+	Explanation    string `json:"explanation"`
+	Statement      string `json:"statement"`
+	OtherStatement string `json:"other_statement"`
+	Other          struct {
+		DisplayID string `json:"display_id"`
+		Title     string `json:"title"`
+		Status    string `json:"status"`
+	} `json:"other"`
+}
+
+// ListFindings lists the item's open findings (no include_dismissed).
+func (c *Client) ListFindings(projectKey string, itemNumber int) ([]Finding, error) {
+	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/findings", url.PathEscape(projectKey), itemNumber)
+	data, err := c.doRequest("GET", path, nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var findings []Finding
+	if err := json.Unmarshal(resp.Data, &findings); err != nil {
+		return nil, fmt.Errorf("decode findings: %w", err)
+	}
+	return findings, nil
 }
 
 func (c *Client) ListRelations(projectKey string, itemNumber int) ([]Relation, error) {
@@ -1158,27 +1212,52 @@ func (c *Client) DeleteRelation(projectKey string, itemNumber int, relationID st
 
 // --- Attachment download ---
 
-// DownloadAttachment downloads an attachment and saves it to destPath.
-func (c *Client) DownloadAttachment(projectKey string, itemNumber int, attachmentID, destPath string) (int64, error) {
+// openAttachment requests an attachment's file. The caller closes the body.
+func (c *Client) openAttachment(projectKey string, itemNumber int, attachmentID string) (*http.Response, error) {
 	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/attachments/%s", url.PathEscape(projectKey), itemNumber, url.PathEscape(attachmentID))
-	reqURL := c.baseURL + path
-
-	req, err := http.NewRequest("GET", reqURL, nil)
+	req, err := http.NewRequest("GET", c.baseURL+path, nil)
 	if err != nil {
-		return 0, fmt.Errorf("create request: %w", err)
+		return nil, fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("request failed: %w", err)
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(body))
+	}
+	return resp, nil
+}
+
+// DownloadAttachmentContent returns an attachment's bytes, refusing a file
+// larger than max bytes, whatever its listing said, without reading past it.
+func (c *Client) DownloadAttachmentContent(projectKey string, itemNumber int, attachmentID string, max int64) ([]byte, error) {
+	resp, err := c.openAttachment(projectKey, itemNumber, attachmentID)
+	if err != nil {
+		return nil, err
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return 0, fmt.Errorf("API error %d: %s", resp.StatusCode, string(body))
+	content, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
+	if err != nil {
+		return nil, fmt.Errorf("read attachment: %w", err)
 	}
+	if int64(len(content)) > max {
+		return nil, fmt.Errorf("the file is larger than %d bytes", max)
+	}
+	return content, nil
+}
+
+// DownloadAttachment downloads an attachment and saves it to destPath.
+func (c *Client) DownloadAttachment(projectKey string, itemNumber int, attachmentID, destPath string) (int64, error) {
+	resp, err := c.openAttachment(projectKey, itemNumber, attachmentID)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
 
 	f, err := os.Create(destPath)
 	if err != nil {

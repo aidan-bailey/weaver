@@ -10,7 +10,7 @@ import { parseDependency } from '@/utils/dependencies'
 export const FILTER_PARAMS = ['type', 'status', 'priority', 'assignee', 'milestone', 'repositories', 'hierarchy', 'labels_all', 'labels_any', 'labels_none'] as const
 export type FilterParam = typeof FILTER_PARAMS[number]
 
-export type SavedFilter = Pick<WorkItemFilter, FilterParam | 'dependency'>
+export type SavedFilter = Pick<WorkItemFilter, FilterParam | 'dependency' | 'has_problems'>
 
 /** Full view state persisted to user settings — survives navigation. */
 export interface ProjectViewState {
@@ -24,7 +24,7 @@ export interface ProjectViewState {
 }
 
 export function pickSavedFilter(f: WorkItemFilter): SavedFilter {
-  return { type: f.type, status: f.status, priority: f.priority, assignee: f.assignee, milestone: f.milestone, repositories: f.repositories, hierarchy: f.hierarchy, labels_all: f.labels_all, labels_any: f.labels_any, labels_none: f.labels_none, dependency: f.dependency }
+  return { type: f.type, status: f.status, priority: f.priority, assignee: f.assignee, milestone: f.milestone, repositories: f.repositories, hierarchy: f.hierarchy, labels_all: f.labels_all, labels_any: f.labels_any, labels_none: f.labels_none, dependency: f.dependency, has_problems: f.has_problems }
 }
 
 /**
@@ -35,7 +35,7 @@ export function urlHasFilterParams(sp: URLSearchParams, includeView = true): boo
   for (const key of FILTER_PARAMS) {
     if (sp.has(key)) return true
   }
-  return sp.has('dependency') || sp.has('q') || (includeView && sp.has('view')) || sp.has('sort')
+  return sp.has('dependency') || sp.has('has_problems') || sp.has('q') || (includeView && sp.has('view')) || sp.has('sort')
 }
 
 /** Parse filter state from URL search params. */
@@ -47,6 +47,7 @@ export function parseUrlFilter(sp: URLSearchParams): SavedFilter {
   }
   const dependency = parseDependency(sp.get('dependency'))
   if (dependency) filter.dependency = dependency
+  if (sp.get('has_problems') === 'true') filter.has_problems = true
   return filter
 }
 
@@ -61,6 +62,7 @@ export function buildUrlParams(filter: WorkItemFilter, search: string, view: Ite
     if (val?.length) sp.set(key, val.join(','))
   }
   if (filter.dependency) sp.set('dependency', filter.dependency)
+  if (filter.has_problems) sp.set('has_problems', 'true')
   if (search) sp.set('q', search)
   if (includeView && view !== 'list') sp.set('view', view)
   if (sort !== 'created_at' || order !== 'desc') {
@@ -72,7 +74,7 @@ export function buildUrlParams(filter: WorkItemFilter, search: string, view: Ite
 
 /**
  * The work item filter a saved search holds: each non-empty list copied, the
- * dependency through `parseDependency`, nothing else (not `q`). Pruning stale
+ * dependency through `parseDependency`, `has_problems` only when true, nothing else (not `q`). Pruning stale
  * label ids stays with the caller.
  */
 export function savedSearchFilter(filters: SavedSearchFilters): WorkItemFilter {
@@ -89,6 +91,7 @@ export function savedSearchFilter(filters: SavedSearchFilters): WorkItemFilter {
   if (filters.labels_none?.length) f.labels_none = filters.labels_none
   const dependency = parseDependency(filters.dependency)
   if (dependency) f.dependency = dependency
+  if (filters.has_problems === true) f.has_problems = true
   return f
 }
 

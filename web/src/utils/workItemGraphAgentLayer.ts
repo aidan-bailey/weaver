@@ -13,8 +13,12 @@ export interface AgentMarkLayerOptions {
   glyphAttribute: string
   /** The node variable holding the glyph's colour. */
   inkAttribute: string
-  /** The half-width of the glyph's square box, as a share of the node's radius (its bands included). */
-  box: number
+  /**
+   * The node variable holding the half-width of the glyph's square box, as a share of the node's
+   * radius (its bands included). Per node, so a shape drawn larger than its circle keeps the glyph's
+   * pixel size.
+   */
+  boxAttribute: string
 }
 
 /**
@@ -25,8 +29,7 @@ export interface AgentMarkLayerOptions {
  *
  * The shapes are the legend's SVG glyphs (`agentMarkImage`), in the same 64-unit box, y down.
  */
-export function layerAgentMark({ glyphAttribute, inkAttribute, box }: AgentMarkLayerOptions): FragmentLayer {
-  const scale = (1 / box).toFixed(4)
+export function layerAgentMark({ glyphAttribute, inkAttribute, boxAttribute }: AgentMarkLayerOptions): FragmentLayer {
   const g = AGENT_GLYPH
   return {
     name: 'agentMark',
@@ -34,6 +37,7 @@ export function layerAgentMark({ glyphAttribute, inkAttribute, box }: AgentMarkL
     attributes: [
       { name: 'agentMarkGlyph', size: 1, type: FLOAT, source: glyphAttribute },
       { name: 'agentMarkInk', size: 4, type: UNSIGNED_BYTE, normalized: true, source: inkAttribute },
+      { name: 'agentMarkBox', size: 1, type: FLOAT, source: boxAttribute },
     ],
     glsl: /* glsl */ `
 float agentMarkSegment(vec2 p, vec2 a, vec2 b) {
@@ -83,11 +87,11 @@ float agentMarkGlyph(int glyph, vec2 p) {
   return 1.0e6;
 }
 
-vec4 layer_agentMark(float v_agentMarkGlyph, vec4 v_agentMarkInk) {
+vec4 layer_agentMark(float v_agentMarkGlyph, vec4 v_agentMarkInk, float v_agentMarkBox) {
   int glyph = int(v_agentMarkGlyph + 0.5);
   if (glyph == 0) return vec4(0.0);
   // context.uv spans the node, -1 to 1 with y up; the glyph's box is the middle 2 × box of it.
-  const float scale = ${scale} * 32.0;
+  float scale = 32.0 / v_agentMarkBox;
   vec2 p = vec2(32.0) + vec2(context.uv.x, -context.uv.y) * scale;
   float aa = context.aaWidth * scale;
   float alpha = smoothstep(aa, -aa, agentMarkGlyph(glyph, p));

@@ -9,7 +9,11 @@ import { transitionLabel } from '@/utils/workflowStatus'
 import { moveId } from '@/utils/transitionActions'
 import { getLocalizedError } from '@/utils/apiError'
 import { useNotification } from '@/contexts/NotificationContext'
-import { useUpdateTransitionAction, useReorderTransitionActions } from '@/hooks/useTransitionActions'
+import {
+  useReorderTransitionActions,
+  useTransitionActionOptions,
+  useUpdateTransitionAction,
+} from '@/hooks/useTransitionActions'
 import { TransitionBadges } from './TransitionBadges'
 import { TransitionActionRow } from './TransitionActionRow'
 
@@ -50,6 +54,7 @@ export function TransitionActionsSection({
   const sorted = actions ? [...actions].sort((a, b) => a.position - b.position) : []
   const update = useUpdateTransitionAction(workflowId)
   const reorder = useReorderTransitionActions(workflowId)
+  const agentNames = new Map((useTransitionActionOptions().data?.agents ?? []).map((a) => [a.key, a.name]))
 
   function move(action: TransitionAction, index: number, delta: -1 | 1) {
     reorder.mutate(
@@ -108,6 +113,7 @@ export function TransitionActionsSection({
                 <TransitionActionRow
                   key={action.id}
                   action={action}
+                  agentName={action.agent ? (agentNames.get(action.agent) ?? action.agent) : undefined}
                   index={i}
                   saved={savedId === action.id}
                   isFirst={i === 0}

@@ -8,6 +8,8 @@ import { promptSummary, usesSession } from '@/utils/transitionActions'
 
 interface TransitionActionRowProps {
   action: TransitionAction
+  /** The agent's display name for a run_agent action; the row falls back to the agent's key. */
+  agentName?: string
   index: number
   saved: boolean
   isFirst: boolean
@@ -27,6 +29,7 @@ const iconButton =
 
 export function TransitionActionRow({
   action,
+  agentName,
   index,
   saved,
   isFirst,
@@ -53,9 +56,14 @@ export function TransitionActionRow({
           {usesSession(action.action_type) ? (
             <Badge>{t(`admin.workflowActions.policies.${action.session_policy}`)}</Badge>
           ) : (
-            <Badge>
-              <span className="font-mono">/{action.skill_name}</span>
-            </Badge>
+            <>
+              <Badge>{agentName ?? action.agent}</Badge>
+              {action.skill_name && (
+                <Badge>
+                  <span className="font-mono">/{action.skill_name}</span>
+                </Badge>
+              )}
+            </>
           )}
           {action.allow_home_repo && <Badge>{t('admin.workflowActions.homeRepoBadge')}</Badge>}
           {!action.enabled && <Badge color="yellow">{t('admin.workflowActions.off')}</Badge>}

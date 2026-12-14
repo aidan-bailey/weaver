@@ -15,7 +15,7 @@ const (
 
 // Assistant is the optional AI assistant: where its runner is and the token
 // the API sends it, and how its unattended runs (a transition's
-// run_assistant_skill action) are paced.
+// run_agent action) are paced.
 type Assistant struct {
 	URL            string // the runner's HTTP API, no trailing slash
 	Token          string

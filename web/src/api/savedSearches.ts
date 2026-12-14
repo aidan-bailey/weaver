@@ -15,6 +15,7 @@ export interface SavedSearchFilters {
   labels_none?: string[]
   hierarchy?: string[]
   dependency?: string
+  has_problems?: boolean
 }
 
 export interface SavedSearch {

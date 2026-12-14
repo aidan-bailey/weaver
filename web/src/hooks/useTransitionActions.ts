@@ -1,5 +1,6 @@
-import { useQueries, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQueries, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
+  getTransitionActionOptions,
   listTransitionActions,
   createTransitionAction,
   updateTransitionAction,
@@ -12,6 +13,14 @@ import {
 
 export function transitionActionsKey(workflowId: string, transitionId: string) {
   return ['workflows', workflowId, 'transitions', transitionId, 'actions'] as const
+}
+
+/** The agents a move may run, from the rule set the server validates an action against. */
+export function useTransitionActionOptions() {
+  return useQuery({
+    queryKey: ['transition-action-options'],
+    queryFn: getTransitionActionOptions,
+  })
 }
 
 /**

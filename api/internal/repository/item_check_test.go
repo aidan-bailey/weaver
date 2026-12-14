@@ -62,3 +62,16 @@ func TestItemCheckItemsQueries_Shape(t *testing.T) {
 		t.Error("itemCheckCommentsQuery filters on visibility; internal comments belong in the input")
 	}
 }
+
+// hasOpenFindingsSQL is the list filter behind has_problems. It must agree with
+// itemFindingShownQuery; TestDB_WorkItemList_HasProblemsAgreesWithCountOpen runs
+// both against Postgres, and this pins the clauses that agreement rests on.
+func TestHasOpenFindingsSQL_Shape(t *testing.T) {
+	requireShape(t, "hasOpenFindingsSQL", hasOpenFindingsSQL, []string{
+		"f.item_a_id = wi.id",
+		"f.item_b_id = wi.id AND f.kind IN ('duplicate', 'overlap', 'conflict')",
+		"f.dismissed_at IS NULL",
+		"o.deleted_at IS NULL",
+		"category IN ('todo', 'in_progress')",
+	})
+}

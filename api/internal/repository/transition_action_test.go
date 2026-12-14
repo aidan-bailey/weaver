@@ -56,7 +56,7 @@ func TestTransitionScopeQuery_Shape(t *testing.T) {
 // changed or deleted only through the transition in the URL.
 func TestTransitionActionWrites_ScopedToTransition(t *testing.T) {
 	requireAll(t, "getTransitionActionQuery", getTransitionActionQuery, "WHERE a.id = $1 AND a.transition_id = $2")
-	requireAll(t, "updateTransitionActionQuery", updateTransitionActionQuery, "WHERE id = $9 AND transition_id = $10", "updated_at = now()")
+	requireAll(t, "updateTransitionActionQuery", updateTransitionActionQuery, "WHERE id = $10 AND transition_id = $11", "updated_at = now()")
 	requireAll(t, "deleteTransitionActionQuery", deleteTransitionActionQuery, "WHERE id = $1 AND transition_id = $2")
 	requireAll(t, "reorderTransitionActionQuery", reorderTransitionActionQuery, "WHERE id = $2 AND transition_id = $3")
 }
@@ -97,7 +97,32 @@ func TestCountTransitionActionsQuery_Shape(t *testing.T) {
 func TestTransitionActionQueries_CarrySkillName(t *testing.T) {
 	requireAll(t, "transitionActionColumns", transitionActionColumns, "a.allow_home_repo", "a.skill_name")
 	requireAll(t, "insertTransitionActionQuery", insertTransitionActionQuery,
-		"allow_home_repo", "skill_name", "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)")
+		"allow_home_repo", "skill_name", "agent_id", "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)")
 	requireAll(t, "updateTransitionActionQuery", updateTransitionActionQuery,
-		"allow_home_repo = $6", "skill_name = $8")
+		"allow_home_repo = $6", "skill_name = $8", "agent_id = $9")
+}
+
+// TestTransitionActionQueries_ReadTheAgentKey pins that every read joins the
+// agent's key without hiding a deleted agent, so an action whose agent was
+// deleted still says what it names, and that the in-use count has no filter on
+// the action's state.
+func TestTransitionActionQueries_ReadTheAgentKey(t *testing.T) {
+	requireAll(t, "transitionActionColumns", transitionActionColumns, "a.agent_id", "ag.key")
+	requireAll(t, "transitionActionFrom", transitionActionFrom,
+		"LEFT JOIN assistant_agents ag ON ag.id = a.agent_id")
+	if strings.Contains(transitionActionFrom, "deleted_at") {
+		t.Error("the agent join must not filter deleted agents")
+	}
+	for name, q := range map[string]string{
+		"listTransitionActionsQuery": listTransitionActionsQuery,
+		"getTransitionActionQuery":   getTransitionActionQuery,
+		"actionsForQuery":            actionsForQuery,
+	} {
+		requireAll(t, name, q, "LEFT JOIN assistant_agents ag ON ag.id = a.agent_id")
+	}
+	requireAll(t, "countTransitionActionsByAgentQuery", countTransitionActionsByAgentQuery,
+		"WHERE agent_id = $1")
+	if strings.Contains(countTransitionActionsByAgentQuery, "enabled") {
+		t.Error("the in-use count must include disabled actions")
+	}
 }

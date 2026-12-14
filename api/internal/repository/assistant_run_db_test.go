@@ -29,17 +29,22 @@ func TestDB_AssistantRun_QueuedDedupeAndRequeueConflict(t *testing.T) {
 		), tr AS (
 			INSERT INTO workflow_transitions (workflow_id, from_status, to_status) SELECT id, 'backlog', 'triage' FROM wf RETURNING id
 		)
-		INSERT INTO workflow_transition_actions (transition_id, action_type, session_policy, skill_name, post_output_as_comment)
-		SELECT id, 'run_assistant_skill', 'item_chat', 'triage', false FROM tr RETURNING id`, w.P1).Scan(&actionID); err != nil {
+		INSERT INTO workflow_transition_actions (transition_id, action_type, session_policy, skill_name, post_output_as_comment, agent_id)
+		SELECT id, 'run_agent', 'item_chat', 'triage', false, (SELECT id FROM assistant_agents WHERE key = 'assistant' AND builtin) FROM tr RETURNING id`, w.P1).Scan(&actionID); err != nil {
 		t.Fatalf("seeding the action: %v", err)
 	}
 
+	var assistantID uuid.UUID
+	if err := db.QueryRow(`SELECT id FROM assistant_agents WHERE key = 'assistant' AND builtin`).Scan(&assistantID); err != nil {
+		t.Fatalf("finding the Assistant: %v", err)
+	}
+	skill := "triage"
 	newRun := func() *model.AssistantRun {
 		t.Helper()
 		return &model.AssistantRun{
 			ID: uuid.Must(uuid.NewV7()), ActionID: &actionID, ActionNumber: 1, WorkItemID: w.I1, UserID: w.User,
 			FromStatus: "backlog", ToStatus: "triage", FromName: "Backlog", ToName: "Triage",
-			SkillName: "triage", Message: "/triage",
+			AgentID: assistantID, AgentName: "Assistant", SkillName: &skill, Message: "/triage",
 		}
 	}
 	enqueue := func(run *model.AssistantRun, want bool) {
@@ -73,7 +78,7 @@ func TestDB_AssistantRun_QueuedDedupeAndRequeueConflict(t *testing.T) {
 		conv, w.User, w.I1); err != nil {
 		t.Fatalf("seeding the chat: %v", err)
 	}
-	if ok, err := r.MarkRunning(ctx, first.ID, conv, time.Now()); err != nil || !ok {
+	if ok, err := r.MarkRunning(ctx, first.ID, conv, "standard", time.Now()); err != nil || !ok {
 		t.Fatalf("MarkRunning = %v, %v", ok, err)
 	}
 	enqueue(newRun(), true) // a running run does not hold the queued slot

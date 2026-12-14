@@ -169,7 +169,8 @@ func main() {
 	authService.SetLoginThrottle(service.NewLoginThrottle(cfg.LoginMaxFailures, cfg.LoginFailureWindow))
 	projectService := service.NewProjectService(projectRepo, projectMemberRepo, userRepo, workflowRepo, typeWorkflowRepo, systemSettingRepo, inviteRepo, inboxRepo, watcherRepo, userSettingRepo)
 	workflowService := service.NewWorkflowService(workflowRepo)
-	transitionActionService := service.NewTransitionActionService(repository.NewTransitionActionRepository(db))
+	transitionActionRepo := repository.NewTransitionActionRepository(db)
+	transitionActionService := service.NewTransitionActionService(transitionActionRepo)
 	queueService := service.NewQueueService(queueRepo, queueCategoryRepo, queueTeamRepo, projectRepo, projectMemberRepo)
 	teamService := service.NewTeamService(teamRepo, projectRepo, projectMemberRepo)
 	oncallRepo := repository.NewOncallRotationRepository(db)
@@ -422,12 +423,16 @@ func main() {
 		go runServerLogTrim(ctx, trimmer, activityLog, service.ServerLogTrimInterval)
 	}
 
+	itemCheckRepo := repository.NewItemCheckRepository(db)
+	itemCheckCache := service.NewFeatureFlagCache(model.SettingFeatureItemChecks, 60*time.Second, systemSettingRepo)
+
 	// Chats and Storage are set even when loom is off: archives stay readable.
 	agentDeps := service.AgentSessionDeps{
 		TrackMerges:       mirrorCfg.Enabled(),
 		Sessions:          repository.NewLoomSessionRepository(db),
 		Chats:             repository.NewLoomSessionChatRepository(db),
 		Documents:         repository.NewLoomSessionDocumentRepository(db),
+		Findings:          service.NewItemFindingsReader(itemCheckRepo, itemCheckCache),
 		Storage:           store,
 		Projects:          projectRepo,
 		Members:           projectMemberRepo,
@@ -553,7 +558,7 @@ func main() {
 	assistantRepo := repository.NewAssistantRepository(db)
 	authService.SetAgentLookup(assistantRepo) // sets the "via <agent>" mark on requests made with a chat's key
 	assistantAgentRepo := repository.NewAssistantAgentRepository(db)
-	assistantAgents := service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: assistantAgentRepo})
+	assistantAgents := service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: assistantAgentRepo, Actions: transitionActionRepo})
 	assistantDeps := service.AssistantDeps{
 		Repo:          assistantRepo,
 		Settings:      systemSettingRepo,
@@ -610,14 +615,16 @@ func main() {
 	assistantService := service.NewAssistantService(assistantDeps)
 	defer assistantService.Close()
 	assistantAgents.SetChats(assistantService)
+	transitionActionService.SetAgents(assistantAgents)
 	assistantAgentHandler := handler.NewAssistantAgentHandler(assistantAgents)
-	// Unattended assistant runs (a transition's run_assistant_skill action):
+	// Unattended assistant runs (a transition's run_agent action):
 	// the queue and dispatcher exist only while the assistant is configured.
 	var assistantRuns *service.AssistantRunService
 	if assistantCfg != nil {
 		assistantRuns = service.NewAssistantRunService(service.AssistantRunDeps{
 			Runs:        repository.NewAssistantRunRepository(db),
 			Chats:       assistantService,
+			Agents:      assistantAgents,
 			Skills:      assistantSkillService,
 			ItemRefs:    assistantRepo,
 			Items:       workItemRepo,
@@ -632,8 +639,6 @@ func main() {
 		assistantService.SetRunHooks(assistantRuns)
 		transitionTrigger.SetAssistantRuns(assistantRuns)
 	}
-	itemCheckRepo := repository.NewItemCheckRepository(db)
-	itemCheckCache := service.NewFeatureFlagCache(model.SettingFeatureItemChecks, 60*time.Second, systemSettingRepo)
 	workItemService.SetItemCheckCache(itemCheckCache)
 	workItemService.SetItemFindings(itemCheckRepo)
 	systemSettingService.SetItemChecks(itemCheckRepo)
@@ -932,6 +937,7 @@ func main() {
 				r.Get("/branches", repoCodeHandler.Branches)
 				r.Get("/tree", repoCodeHandler.Tree)
 				r.Get("/file", repoCodeHandler.File)
+				r.Get("/compare", repoCodeHandler.Compare)
 				r.Get("/search", repoCodeHandler.Search)
 				r.Get("/symbols", repoCodeHandler.Symbols)
 				r.Get("/symbols/find", repoCodeHandler.FindSymbols)

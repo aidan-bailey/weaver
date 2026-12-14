@@ -13,7 +13,7 @@ import type {
   TransitionActionType,
 } from '@/api/transitionActionTypes'
 
-export const ACTION_TYPES: readonly TransitionActionType[] = ['start_session', 'prompt_session', 'end_session', 'run_assistant_skill']
+export const ACTION_TYPES: readonly TransitionActionType[] = ['start_session', 'prompt_session', 'end_session', 'run_agent']
 
 export const CONTEXT_FIELDS: readonly ContextField[] = [
   'title',
@@ -46,14 +46,14 @@ export const POLICIES_BY_TYPE: Readonly<Record<TransitionActionType, readonly Se
   start_session: ['new', 'reuse_or_new'],
   prompt_session: ['reuse', 'reuse_or_new'],
   end_session: ['end'],
-  run_assistant_skill: ['item_chat'],
+  run_agent: ['item_chat'],
 }
 
 const DEFAULT_POLICY: Readonly<Record<TransitionActionType, SessionPolicy>> = {
   start_session: 'reuse_or_new',
   prompt_session: 'reuse_or_new',
   end_session: 'end',
-  run_assistant_skill: 'item_chat',
+  run_agent: 'item_chat',
 }
 
 export function defaultPolicy(type: TransitionActionType): SessionPolicy {
@@ -65,24 +65,35 @@ export function policyAfterTypeChange(type: TransitionActionType, current: Sessi
   return POLICIES_BY_TYPE[type].includes(current) ? current : defaultPolicy(type)
 }
 
-/** A skill action's prompt is optional extra text sent after the skill, as end_session's is a final message. */
+/** A run_agent prompt is optional (it needs a skill or a prompt, see runContentError), as end_session's is a final message. */
 export function promptRequired(type: TransitionActionType): boolean {
-  return type !== 'end_session' && type !== 'run_assistant_skill'
+  return type !== 'end_session' && type !== 'run_agent'
 }
 
 /** Mirrors assistantSkillNamePattern on the server: a shared skill's name, without the leading slash. */
 export const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/
 
-/** False for the skill type, which runs in the mover's assistant chat and uses no agent session. */
+/** False for the run type, which runs in the mover's assistant chat and uses no agent session. */
 export function usesSession(type: TransitionActionType): boolean {
-  return type !== 'run_assistant_skill'
+  return type !== 'run_agent'
 }
 
-/** The i18n key of what is wrong with a skill action's skill name, or null; only the skill type has one. */
+/** The i18n key of what is wrong with a run_agent action's skill name, or null; a blank name is allowed (a prompt can stand alone). */
 export function skillNameError(type: TransitionActionType, name: string): string | null {
-  if (type !== 'run_assistant_skill') return null
-  if (name.trim() === '') return 'admin.workflowActions.skillNameRequired'
+  if (type !== 'run_agent' || name.trim() === '') return null
   return SKILL_NAME_PATTERN.test(name) ? null : 'admin.workflowActions.skillNameInvalid'
+}
+
+/** The i18n key of a run_agent action's missing agent, or null; mirrors the server's transition_action_agent_required. */
+export function agentError(type: TransitionActionType, agent: string): string | null {
+  if (type !== 'run_agent') return null
+  return agent.trim() === '' ? 'errors.transition_action_agent_required' : null
+}
+
+/** The i18n key for a run_agent action with neither a skill nor a prompt, or null; mirrors the server's transition_action_run_needs_skill_or_prompt. */
+export function runContentError(type: TransitionActionType, skill: string, prompt: string): string | null {
+  if (type !== 'run_agent') return null
+  return skill.trim() === '' && prompt.trim() === '' ? 'errors.transition_action_run_needs_skill_or_prompt' : null
 }
 
 /**

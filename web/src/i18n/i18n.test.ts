@@ -34,6 +34,7 @@ const SAME_VALUE_ALLOWED = new Set([
   'workitems.graph.card.details', // de: "Details" is the German word too
   'workitems.graph.card.agentHeading', // de, fr: "Agent" is the word there too, as in agent.indicator.label
   'workitems.graph.card.descriptionHeading', // fr: "Description" is the French word too
+  'itemChecks.problems.description', // fr: "Description" is the French word too
   'assistant.workflowCard.description', // fr: "Description" is the French word too
   'assistant.workflowCard.transitions', // fr: "Transitions" is the French word too
   'assistant.workflowCard.position', // fr: "position {{n}}" is the French phrase too
@@ -81,6 +82,10 @@ const SAME_VALUE_ALLOWED = new Set([
   'assistantSkills.form.description', // fr: "Description" is the word there too
   'assistantSkills.form.body', // fr: "Instructions" is the word there too
   'assistantSkills.form.bodyCounter', // es, pt: "bytes" is the word there too
+  'assistantAgents.form.name', // de: "Name" is the word there too
+  'assistantAgents.form.description', // fr: "Description" is the word there too
+  'assistantAgents.form.instructions', // fr: "Instructions" is the word there too
+  'assistantAgents.form.instructionsCounter', // es, pt: "bytes" is the word there too
   'agentDocuments.design', // de, pt: "Design" is the word there too
   'agentDocuments.plan', // de, es, fr: "Plan" is the word there too
   'agentDocuments.pick', // fr: "Document" is the French word too
@@ -147,7 +152,10 @@ const SAME_VALUE_ALLOWED = new Set([
   'admin.workflowActions.fields.repositories', // de: the loanword "Repositories", as in repositories.url
   'admin.workflowActions.prompt', // de, es, fr, pt: "Prompt" is the loanword, as in admin.workflowActions.noPrompt
   'admin.workflowActions.skillName', // de: "Skill" is the loanword, as in assistant.skills.shared
+  'admin.workflowActions.skillOptional', // de: "Skill (optional)": the loanword, as in admin.workflowActions.skillName
+  'admin.workflowActions.agent', // de, fr: "Agent" is the word there too, as in workitems.graph.card.agentHeading
   'assistant.actionCard.skillName', // de: "Skill" is the loanword, as in assistant.skills.shared
+  'assistant.actionCard.agent', // de, fr: "Agent" is the word there too, as in admin.workflowActions.agent
   'issues.sync.repoError', // "{{repo}}: {{error}}": format only, the words are in the error
   'issues.filter.repository', // de: "Repository" is the German loanword, as in repositories.url
   'issues.filter.label', // de: "Label" is the German loanword, as in workitems.form.labels

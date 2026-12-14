@@ -108,7 +108,7 @@ func (f *skillRunStore) ListQueued(context.Context, int) ([]model.AssistantRun, 
 	return nil, nil
 }
 func (f *skillRunStore) ListRunning(context.Context) ([]model.AssistantRun, error) { return nil, nil }
-func (f *skillRunStore) MarkRunning(context.Context, uuid.UUID, uuid.UUID, time.Time) (bool, error) {
+func (f *skillRunStore) MarkRunning(context.Context, uuid.UUID, uuid.UUID, string, time.Time) (bool, error) {
 	return false, nil
 }
 func (f *skillRunStore) Requeue(context.Context, uuid.UUID) error { return nil }
@@ -126,14 +126,23 @@ func (f *skillRunStore) AddRefusal(context.Context, uuid.UUID, model.AssistantRu
 type skillRunChats struct{}
 
 func (skillRunChats) Available(context.Context) bool { return true }
-func (skillRunChats) EnsureRunChat(context.Context, uuid.UUID, uuid.UUID) (uuid.UUID, error) {
+func (skillRunChats) EnsureRunChat(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (uuid.UUID, error) {
 	return uuid.New(), nil
 }
 func (skillRunChats) StartRun(context.Context, uuid.UUID, service.AssistantRunTurn) error { return nil }
 func (skillRunChats) StopRun(context.Context, uuid.UUID) error                            { return nil }
 func (skillRunChats) StopIdleChat(context.Context, uuid.UUID) bool                        { return false }
 func (skillRunChats) RunInFlight(context.Context, uuid.UUID) (bool, error)                { return false, nil }
-func (skillRunChats) ReattachRun(uuid.UUID, uuid.UUID)                                    {}
+func (skillRunChats) ReattachRun(uuid.UUID, uuid.UUID, string)                            {}
+
+// skillRunAgents resolves every agent id to one agent with the rule.
+type skillRunAgents struct{ rule string }
+
+func (f skillRunAgents) ResolveByID(_ context.Context, id uuid.UUID) (*service.ResolvedAgent, error) {
+	return &service.ResolvedAgent{
+		AssistantAgent: model.AssistantAgent{ID: id, Key: "assistant", Name: "Assistant"}, Rule: f.rule,
+	}, nil
+}
 
 type skillRunSkills struct{}
 
@@ -150,17 +159,22 @@ func (skillRunItemRefs) GetItemRefByWorkItem(_ context.Context, id uuid.UUID) (*
 	return &model.AssistantItemRef{WorkItemID: id, Namespace: "default", ProjectKey: "TEST", Number: 1}, nil
 }
 
+// runAgentAction is a run_agent action of the skill "triage" naming an agent.
+func runAgentAction() model.TransitionAction {
+	skill, agentID, key := "triage", uuid.New(), "assistant"
+	return model.TransitionAction{
+		ID: uuid.New(), ActionType: model.TransitionActionRunAgent,
+		SessionPolicy: model.SessionPolicyItemChat, SkillName: &skill, AgentID: &agentID, Agent: &key, Enabled: true,
+	}
+}
+
 func TestWorkItemUpdate_AssistantSkillActionNeedsAdmin(t *testing.T) {
 	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
 	env.withWorkflow(t)
-	skill := "triage"
-	action := model.TransitionAction{
-		ID: uuid.New(), ActionType: model.TransitionActionRunAssistantSkill,
-		SessionPolicy: model.SessionPolicyItemChat, SkillName: &skill, Enabled: true,
-	}
+	action := runAgentAction()
 	store := &skillRunStore{}
 	runs := service.NewAssistantRunService(service.AssistantRunDeps{
-		Runs: store, Chats: skillRunChats{}, Skills: skillRunSkills{}, ItemRefs: skillRunItemRefs{},
+		Runs: store, Chats: skillRunChats{}, Agents: skillRunAgents{rule: "standard"}, Skills: skillRunSkills{}, ItemRefs: skillRunItemRefs{},
 	})
 	env.handler.items.SetTransitionTrigger(newSkillTrigger(t, env, action, runs))
 
@@ -194,8 +208,42 @@ func TestWorkItemUpdate_AssistantSkillActionNeedsAdmin(t *testing.T) {
 	if len(store.runs) != 1 {
 		t.Fatalf("queued runs = %d, want 1", len(store.runs))
 	}
-	if r := store.runs[0]; r.WorkItemID != item2.ID || r.UserID != env.info.UserID || r.SkillName != "triage" || r.Message != "/triage" {
+	if r := store.runs[0]; r.WorkItemID != item2.ID || r.UserID != env.info.UserID || r.SkillName == nil || *r.SkillName != "triage" || r.Message != "/triage" ||
+		r.AgentID != *action.AgentID || r.AgentName != "Assistant" {
 		t.Errorf("queued run = %+v", r)
+	}
+}
+
+// A move whose action names an agent that was turned off since the action was
+// saved warns with transition_action_agent_not_unattended and the agent's key,
+// and queues nothing.
+func TestWorkItemUpdate_RunAgentActionOfAnAgentTurnedOffWarns(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	env.withWorkflow(t)
+	env.info.GlobalRole = model.RoleAdmin
+	store := &skillRunStore{}
+	runs := service.NewAssistantRunService(service.AssistantRunDeps{
+		Runs: store, Chats: skillRunChats{}, Agents: skillRunAgents{rule: "off"}, Skills: skillRunSkills{}, ItemRefs: skillRunItemRefs{},
+	})
+	env.handler.items.SetTransitionTrigger(newSkillTrigger(t, env, runAgentAction(), runs))
+	item := env.addItem(t, env.projectID, "agent off")
+	env.itemRepo.items[item.ID].AssigneeID = &env.info.UserID
+
+	data := env.patchItem(t, item.ItemNumber, `{"status":"in_progress"}`)
+
+	warnings, _ := data["warnings"].([]interface{})
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %v, want one", data["warnings"])
+	}
+	w := warnings[0].(map[string]interface{})
+	if got := w["params"].(map[string]interface{})["reason"]; got != "transition_action_agent_not_unattended" {
+		t.Errorf("params.reason = %v, want transition_action_agent_not_unattended", got)
+	}
+	if got := w["reason_params"].(map[string]interface{})["agent"]; got != "assistant" {
+		t.Errorf("reason_params.agent = %v, want assistant", got)
+	}
+	if len(store.runs) != 0 {
+		t.Fatalf("queued runs = %d, want 0", len(store.runs))
 	}
 }
 

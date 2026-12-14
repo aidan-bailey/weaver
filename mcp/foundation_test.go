@@ -253,6 +253,9 @@ func TestResolveToolSet(t *testing.T) {
 	if set, err := resolveToolSet(env("reader")); err != nil || set != setReader {
 		t.Errorf("reader: %q %v", set, err)
 	}
+	if set, err := resolveToolSet(env("author")); err != nil || set != setAuthor {
+		t.Errorf("author: %q %v", set, err)
+	}
 	if _, err := resolveToolSet(env("everything")); err == nil {
 		t.Error("an unknown tool set must be refused")
 	}

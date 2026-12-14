@@ -4,8 +4,10 @@ import { ShieldQuestion } from 'lucide-react'
 import type { TranscriptItem } from '@/utils/assistantTranscript'
 import { parseApprovalBatch } from '@/utils/approvalBatch'
 import { parseTransitionActionsSave } from '@/utils/transitionActionApproval'
+import { parseWorkflowSave } from '@/utils/workflowApproval'
 import { BatchApproval } from './BatchApproval'
 import { TransitionActionApproval } from './TransitionActionApproval'
+import { WorkflowApproval } from './WorkflowApproval'
 
 // The refusal reasons of an unattended run (api/internal/assistant/unattended.go's RunRefused*).
 const AUTO_REASONS = new Set(['fields', 'unknown_field', 'comment_edit', 'tool', 'input'])
@@ -62,7 +64,8 @@ export function ApprovalCard({ item, busy, onAnswer }: ApprovalCardProps): React
   // An input the cards do not recognise, or none (the runner drops one past
   // 128 KiB), leaves the summary line alone.
   const save = parseTransitionActionsSave(item.tool ?? '', item.input)
-  const batch = save ? null : parseApprovalBatch(item.tool ?? '', item.input)
+  const workflow = save ? null : parseWorkflowSave(item.tool ?? '', item.input)
+  const batch = save || workflow ? null : parseApprovalBatch(item.tool ?? '', item.input)
   return (
     <div
       className="rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-700/60 dark:bg-amber-900/20"
@@ -70,6 +73,8 @@ export function ApprovalCard({ item, busy, onAnswer }: ApprovalCardProps): React
     >
       {save ? (
         <TransitionActionApproval save={save} />
+      ) : workflow ? (
+        <WorkflowApproval save={workflow} />
       ) : (
         <>
           <p className="font-mono text-sm text-gray-900 dark:text-gray-100 break-words">{item.summary || item.tool}</p>

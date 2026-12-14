@@ -201,6 +201,11 @@ func TestToolSet_AlwaysAsksFor(t *testing.T) {
 		{"save_workflow with no input", "save_workflow", ``, false},
 		{"save_workflow with a non-object input", "save_workflow", `["a -> b"]`, false},
 		{"another tool naming drops_actions_on", "update_items", `{"drops_actions_on":["a -> b"]}`, false},
+		// encoding/json binds a key in any case, so the rule can't be dodged by case.
+		{"save_workflow with Drops_actions_on", "save_workflow", `{"Drops_actions_on":["a -> b"]}`, true},
+		// A struct binding keeps the last of the two, here the empty one.
+		{"save_workflow with DROPS_ACTIONS_ON before an empty drop list", "save_workflow", `{"DROPS_ACTIONS_ON":["a -> b"],"drops_actions_on":[]}`, true},
+		{"save_workflow with an empty Drops_actions_on", "save_workflow", `{"Drops_actions_on":[]}`, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

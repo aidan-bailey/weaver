@@ -115,6 +115,9 @@ func fakeClaude() {
 		case strings.Contains(text, "huge batch"):
 			// Two targets and a description too large for an approval card.
 			call("update_items", json.RawMessage(`{"updates":[{"items":["TF-1","TF-2"],"description":"`+strings.Repeat("x", approvalInputMaxBytes)+`"}]}`))
+		case strings.Contains(text, "huge drop"):
+			// One removal that drops actions, with a description too large for an approval card.
+			call("save_workflow", json.RawMessage(`{"workflow":"Dev","description":"`+strings.Repeat("x", approvalInputMaxBytes)+`","statuses":[{"name":"review","remove":true}],"drops_actions_on":["review -> done"]}`))
 		case strings.Contains(text, "huge single"):
 			call("update_items", json.RawMessage(`{"updates":[{"items":["TF-1"],"description":"`+strings.Repeat("x", approvalInputMaxBytes)+`"}]}`))
 		case strings.Contains(text, "delete"):
@@ -744,6 +747,21 @@ func TestManager_ApproveAllCoversABatchTooLargeToShow(t *testing.T) {
 	evs := r.waitFor(t, assistant.EventTurnDone, 2)
 	if fin := lastOf(evs, assistant.EventToolFinished); fin.IsError {
 		t.Fatal("approve-all should allow a large batch like any other write")
+	}
+}
+
+// A save_workflow call that drops actions, with an input too large for the
+// card, is denied without asking: the summary line cuts the drops it must name.
+func TestManager_DropTooLargeToShowIsDenied(t *testing.T) {
+	h := newHarness(t, nil)
+	h.send(t, "huge drop", "")
+	r := h.record(t, 0)
+	evs := r.waitFor(t, assistant.EventTurnDone, 1)
+	if n := count(evs, assistant.EventApprovalRequested); n != 0 {
+		t.Fatalf("a drop too large to show must not ask; got %d requests", n)
+	}
+	if fin := lastOf(evs, assistant.EventToolFinished); !fin.IsError {
+		t.Fatal("a drop too large to show must be denied")
 	}
 }
 

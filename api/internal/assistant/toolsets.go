@@ -3,6 +3,7 @@ package assistant
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 )
 
 // ToolKind is what a Weaver MCP tool does, as mcp/toolset.json records it.
@@ -61,7 +62,9 @@ func (s ToolSet) AlwaysAsk() []string {
 // AlwaysAsksFor reports whether one call asks even after "approve for this
 // chat": a tool of AlwaysAsk(), or a save_workflow call whose drops_actions_on
 // is not empty, because that call deletes transition actions and its approval
-// card is where the user sees which ones.
+// card is where the user sees which ones. The key matches in any case, and
+// every key that matches counts, as encoding/json binds a key in any case and
+// keeps only the last of several.
 func (s ToolSet) AlwaysAsksFor(tool string, input json.RawMessage) bool {
 	if slices.Contains(s.AlwaysAsk(), tool) {
 		return true
@@ -69,10 +72,17 @@ func (s ToolSet) AlwaysAsksFor(tool string, input json.RawMessage) bool {
 	if tool != "save_workflow" {
 		return false
 	}
-	var call struct {
-		DropsActionsOn []json.RawMessage `json:"drops_actions_on"`
+	var call map[string]json.RawMessage
+	if json.Unmarshal(input, &call) != nil {
+		return false
 	}
-	return json.Unmarshal(input, &call) == nil && len(call.DropsActionsOn) > 0
+	for k, v := range call {
+		var drops []json.RawMessage
+		if strings.EqualFold(k, "drops_actions_on") && json.Unmarshal(v, &drops) == nil && len(drops) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // Asks reports whether the set has a tool outside NoAsk(): for every set

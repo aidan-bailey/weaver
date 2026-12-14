@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -461,8 +462,15 @@ func (m *Manager) RequestApproval(ctx context.Context, conv uuid.UUID, tool stri
 		return true, ""
 	}
 	// A card with no input shows the summary alone, which names one target at
-	// most: a call that changes several things is never approved from it.
+	// most: a call that changes several things is never approved from it, nor
+	// one that asks for what its input holds (a save_workflow call that drops
+	// actions), as the summary cuts the drops the card must name.
 	if len(input) > approvalInputMaxBytes && TargetCount(short, input) > 1 {
+		m.mu.Unlock()
+		return false, approvalTooLargeMessage
+	}
+	ts := c.proc.toolSet
+	if approvalInput(input) == nil && !slices.Contains(ts.AlwaysAsk(), short) && ts.AlwaysAsksFor(short, input) {
 		m.mu.Unlock()
 		return false, approvalTooLargeMessage
 	}

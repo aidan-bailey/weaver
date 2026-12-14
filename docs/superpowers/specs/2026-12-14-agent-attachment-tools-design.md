@@ -84,7 +84,9 @@ run to 180 KB, so a long one takes several calls.
   because today's `upload_attachment` stores every file as `application/octet-stream` (Go's
   `multipart.CreateFormFile`).
 - **Any other file** answers with its filename, type and size, and says it can't be read here.
-- **A file over 1 MiB** answers with its size and the item's web link, without downloading it.
+- **A file over 1 MiB** answers with its size and names the item to open in the web app, without
+  downloading it. (Planning changed this from "the item's web link", which would cost a request
+  per call for the item's URL.)
 
 ### The `author` tool set
 

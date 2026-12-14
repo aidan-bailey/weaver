@@ -157,6 +157,50 @@ describe('parseApprovalBatch', () => {
     })
   })
 
+  describe('add_attachments', () => {
+    it('gives one row per file: the item, then filename, type and comment, then the content', () => {
+      expect(
+        rows('add_attachments', {
+          attachments: [
+            { item: 'TF-7', filename: 'spec.md', content: '# Spec\n\nThe design.', comment: 'First draft' },
+            { item: 'acme/TF-8', content_base64: 'aGk=', content_type: 'image/png', filename: 'shot.png' },
+          ],
+        }),
+      ).toEqual([
+        {
+          marks: [],
+          tone: 'add',
+          target: 'TF-7',
+          fields: [
+            { name: 'filename', value: text('spec.md') },
+            { name: 'comment', value: text('First draft') },
+            { name: 'content', value: long('# Spec\n\nThe design.') },
+          ],
+        },
+        {
+          marks: [],
+          tone: 'add',
+          target: 'acme/TF-8',
+          fields: [
+            { name: 'filename', value: text('shot.png') },
+            { name: 'content_type', value: text('image/png') },
+            { name: 'content_base64', value: text('aGk=') },
+          ],
+        },
+      ])
+    })
+
+    it('returns null with no list, or an entry missing its item, filename or content', () => {
+      expect(rows('add_attachments', {})).toBeUndefined()
+      expect(rows('add_attachments', { attachments: [] })).toBeUndefined()
+      expect(rows('add_attachments', { attachments: [{ filename: 'a.md', content: 'x' }] })).toBeUndefined()
+      expect(rows('add_attachments', { attachments: [{ item: 'TF-7', content: 'x' }] })).toBeUndefined()
+      expect(rows('add_attachments', { attachments: [{ item: 'TF-7', filename: 'a.md' }] })).toBeUndefined()
+      expect(rows('add_attachments', { attachments: [{ item: 'TF-7', filename: 'a.md', content: 3 }] })).toBeUndefined()
+      expect(rows('add_attachments', { attachments: 'x' })).toBeUndefined()
+    })
+  })
+
   describe('relate_items', () => {
     it('reads each relation as from, type, to, with removals marked', () => {
       expect(

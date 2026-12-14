@@ -1,6 +1,6 @@
 import type { EdgeKind, GraphNode } from './workItemGraph'
 import { AGENT_GLYPH } from './workItemGraphAgentLayer'
-import type { AgentMark } from './workItemGraphAgents'
+import type { AgentMark, ReadyRule } from './workItemGraphAgents'
 
 /** The graph's colours for one theme. The canvas and labels match the memory graph's, so both sit on one surface. */
 export interface WorkItemGraphColors {
@@ -140,6 +140,8 @@ export interface NodePaint {
   ringColor: string
   gapColor: string
   haloColor: string
+  /** Which rule paints the halo, null for none; the merged one is the caller's `merged` flag. */
+  readyRule: ReadyRule | null
   size: number
   label: string
   labelColor: string
@@ -178,16 +180,33 @@ export function nodeFaded(node: GraphNode): boolean {
   return node.standIn || node.category === 'done' || node.category === 'cancelled'
 }
 
-export function nodePaint(colors: WorkItemGraphColors, node: GraphNode, agentMark: AgentMark | null = null): NodePaint {
+/** Whether a drawn node needs new colours: its agent mark or its merged flag changed. */
+export function nodeNeedsRestyle(
+  drawn: { agentMark: AgentMark | null; readyRule: ReadyRule | null },
+  mark: AgentMark | null,
+  merged: boolean,
+): boolean {
+  return drawn.agentMark !== mark || (drawn.readyRule === 'merged') !== merged
+}
+
+/** `merged` is whether the merged rule makes the node ready to close (`mergedReadyNodes`); the sub-items rule comes from the node. */
+export function nodePaint(
+  colors: WorkItemGraphColors,
+  node: GraphNode,
+  agentMark: AgentMark | null = null,
+  merged = false,
+): NodePaint {
   const base = fillFor(colors, node.category)
   const mark = priorityMark(node.priority)
   const fill = nodeFaded(node) ? fadeColor(colors, base) : base
   const agent = node.standIn ? null : agentMark
+  const rule: ReadyRule | null = node.readyToClose ? 'subItems' : merged && !node.standIn ? 'merged' : null
   return {
     color: fill,
     ringColor: node.blocked ? colors.blocked : node.canStart ? colors.canStart : NONE,
-    gapColor: node.readyToClose ? colors.background : NONE,
-    haloColor: node.readyToClose ? colors.halo : NONE,
+    gapColor: rule !== null ? colors.background : NONE,
+    haloColor: rule !== null ? colors.halo : NONE,
+    readyRule: rule,
     size: nodeSize(node.subItems?.total ?? 0),
     label: mark ? `${mark} ${node.displayId}` : node.displayId,
     labelColor: colors.label,

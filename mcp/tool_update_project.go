@@ -15,15 +15,15 @@ import (
 
 func updateProjectTool(string) mcp.Tool {
 	return rawTool("update_project",
-		"Create or change a project: name, description, members, milestones and queues. Give project, or create for a new one. Runs name and description, then members, milestones, queues, in order; a failure does not stop the rest (a failed create skips everything) and nothing is rolled back.",
+		"Create or change a project and its members, milestones and queues. Give project, or create for a new one. Runs name, description, members, milestones, queues in order; a failed create skips all, other failures do not stop the rest, and nothing is rolled back.",
 		`{"type":"object","properties":{
 "project":{"type":"string","description":"KEY or namespace/KEY"},
-"create":{"type":"object","required":["key","name"],"description":"A new project, in place of project","properties":{"namespace":{"type":"string","description":"Default: WEAVER_NAMESPACE, else default"},"key":{"type":"string","description":"2-10 uppercase letters or digits, starting with a letter"},"name":{"type":"string"}}},
+"create":{"type":"object","required":["key","name"],"description":"Instead of project","properties":{"namespace":{"type":"string","description":"Default: WEAVER_NAMESPACE, else default"},"key":{"type":"string","description":"2-10 uppercase letters/digits, letter first"},"name":{"type":"string"}}},
 "name":{"type":"string"},
 "description":{"type":"string","description":"Markdown; an empty string clears it"},
-"members":{"type":"array","items":{"type":"object","required":["user"],"properties":{"user":{"type":"string","description":"Email, exact name, 'me' or UUID"},"role":{"type":"string","description":"member (default), admin or owner: adds the user or changes their role"},"remove":{"type":"boolean"}}}},
-"milestones":{"type":"array","items":{"type":"object","properties":{"milestone":{"type":"string","description":"Name or ID to change; omit to create one (needs name)"},"name":{"type":"string"},"description":{"type":"string","description":"An empty string clears it"},"due_date":{"type":"string","description":"YYYY-MM-DD, or 'none'"},"status":{"type":"string","enum":["open","closed"]}}}},
-"queues":{"type":"array","items":{"type":"object","properties":{"queue":{"type":"string","description":"Name or ID to change; omit to create one (needs name and queue_type)"},"name":{"type":"string"},"description":{"type":"string","description":"An empty string clears it"},"queue_type":{"type":"string","description":"support, alerts, feedback or general"},"is_public":{"type":"boolean"},"default_priority":{"type":"string","description":"critical, high, medium or low"}}}}}}`)
+"members":{"type":"array","items":{"type":"object","required":["user"],"properties":{"user":{"type":"string","description":"Email, exact name, 'me' or UUID"},"role":{"type":"string","description":"member (default), admin or owner"},"remove":{"type":"boolean"}}}},
+"milestones":{"type":"array","items":{"type":"object","properties":{"milestone":{"type":"string","description":"Existing name or ID; omit to create (needs name)"},"name":{"type":"string"},"description":{"type":"string","description":"An empty string clears it"},"due_date":{"type":"string","description":"YYYY-MM-DD, or 'none'"},"status":{"type":"string","enum":["open","closed"]}}}},
+"queues":{"type":"array","items":{"type":"object","properties":{"queue":{"type":"string","description":"Existing name or ID; omit to create (needs name and queue_type)"},"name":{"type":"string"},"description":{"type":"string","description":"An empty string clears it"},"queue_type":{"type":"string","description":"support, alerts, feedback or general"},"is_public":{"type":"boolean"},"default_priority":{"type":"string","description":"critical, high, medium or low"}}}}}}`)
 }
 
 type projectCreate struct {

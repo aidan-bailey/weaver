@@ -64,6 +64,13 @@ type agentSessionResponse struct {
 	CloseWrapUpSentAt  *time.Time `json:"close_wrap_up_sent_at"`
 	CloseSkipWrapUp    bool       `json:"close_skip_wrap_up"`
 	ArchivedAt         *time.Time `json:"archived_at"`
+	// Branch is the git branch the session worked on, null until it is known.
+	// MergedAt and MergeCommit are when and by which commit that branch was
+	// merged into the repository's default branch, null until a merge is seen.
+	// The three keys are always present.
+	Branch      *string    `json:"branch"`
+	MergedAt    *time.Time `json:"merged_at"`
+	MergeCommit *string    `json:"merge_commit"`
 	// Usage is what the session has used as loom last reported it; null when
 	// loom reported none. The key is always present.
 	Usage *model.LoomSessionUsage `json:"usage"`
@@ -84,7 +91,7 @@ func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
 		SyncError: s.SyncError, EndedAt: utc(s.EndedAt), CreatedAt: s.CreatedAt.UTC(), UpdatedAt: s.UpdatedAt.UTC(),
 		CloseRequestedAt: utc(s.CloseRequestedAt), CloseStep: s.CloseStep, CloseError: s.CloseError,
 		CloseSkipJobs: s.CloseSkipJobs, CloseWrapUpSentAt: utc(s.CloseWrapUpSentAt), CloseSkipWrapUp: s.CloseSkipWrapUp, ArchivedAt: utc(s.ArchivedAt),
-		Usage: s.Usage,
+		Usage: s.Usage, Branch: s.Branch, MergedAt: utc(s.MergedAt), MergeCommit: s.MergeCommit,
 	}
 }
 

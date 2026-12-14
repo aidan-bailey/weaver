@@ -13,12 +13,12 @@ import (
 
 func deleteTool(string) mcp.Tool {
 	return rawTool("delete",
-		"Delete things permanently: one kind per call, many targets. Deleting an item cannot be undone, and deleting a project deletes all its work items. Target fields by kind: item {item}; comment, attachment, time_entry {item, id}; milestone {project, milestone}; queue {project, queue}; project {project}; transition_action {workflow, transition, id}; label {label} with namespace, project or repository unless global (it comes off every item). To keep a transition action, switch it off with save_transition_actions (enabled: false) instead. Runs in order; a failure does not stop the rest and nothing is rolled back.",
+		"Delete permanently (cannot be undone): one kind per call, many targets. Deleting a project deletes all its work items. Targets by kind: item {item}; comment, attachment, time_entry {item, id}; milestone {project, milestone}; queue {project, queue}; project {project}; transition_action {workflow, transition, id}; workflow {workflow}; label {label} with namespace, project or repository unless global (it comes off every item). To keep a transition action, set enabled: false in save_transition_actions. A failure does not stop the rest; nothing is rolled back.",
 		`{"type":"object","required":["kind","targets"],"properties":{
-"kind":{"type":"string","enum":["item","comment","attachment","time_entry","milestone","queue","project","transition_action","label"]},
+"kind":{"type":"string","enum":["item","comment","attachment","time_entry","milestone","queue","project","transition_action","workflow","label"]},
 "targets":{"type":"array","items":{"type":"object","properties":{
 "item":{"type":"string","description":"KEY-N or namespace/KEY-N"},
-"id":{"type":"string","description":"Comment, attachment, time entry or action ID"},
+"id":{"type":"string","description":"Object ID"},
 "project":{"type":"string","description":"KEY or namespace/KEY"},
 "milestone":{"type":"string","description":"Name or ID"},
 "queue":{"type":"string","description":"Name or ID"},
@@ -29,7 +29,7 @@ func deleteTool(string) mcp.Tool {
 "repository":{"type":"string","description":"Name or ID"}}}}}}`)
 }
 
-const deleteKindList = "item, comment, attachment, time_entry, milestone, queue, project, transition_action, label"
+const deleteKindList = "item, comment, attachment, time_entry, milestone, queue, project, transition_action, workflow, label"
 
 // deleteFields returns the fields a target of kind has, in order.
 func deleteFields(kind string) ([]string, bool) {
@@ -46,6 +46,8 @@ func deleteFields(kind string) ([]string, bool) {
 		return []string{"project"}, true
 	case "transition_action":
 		return []string{"workflow", "transition", "id"}, true
+	case "workflow":
+		return []string{"workflow"}, true
 	case "label":
 		return []string{"label"}, true
 	}
@@ -147,6 +149,8 @@ func describeDeleteTarget(kind string, t map[string]string) string {
 		return fmt.Sprintf("%s %s in %s", kind, t[kind], t["project"])
 	case "project":
 		return "project " + t["project"]
+	case "workflow":
+		return "workflow " + t["workflow"]
 	case "label":
 		key, ref, _ := pickLabelScope(t)
 		return describeLabel(key, ref, t["label"])
@@ -198,6 +202,13 @@ func deleteOne(c *Client, kind string, t map[string]string) (string, error) {
 		}
 	}
 
+	if kind == "workflow" {
+		w, err := resolveWorkflowByRef(c, t["workflow"])
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("deleted workflow %s (id %s)", w.Label, w.ID), needsSystemAdmin(c.DeleteWorkflow(w.ID))
+	}
 	if kind == "label" {
 		return deleteLabel(c, t)
 	}

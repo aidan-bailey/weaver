@@ -77,11 +77,11 @@ async function adminTurns(request: APIRequestContext): Promise<StubTurn[]> {
  * the page's buttons prefix the request with /agentic-workflow only once it has
  * loaded, and prefill the bare request before.
  */
-async function openActionsPage(page: Page): Promise<void> {
+async function openActionsPage(page: Page, target: { id: string; name: string } = wf()): Promise<void> {
   const skills = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/assistant/skills' && r.ok());
-  await page.goto(`/admin/workflows/${wf().id}/actions`);
+  await page.goto(`/admin/workflows/${target.id}/actions`);
   await skills;
-  await expect(page.getByRole('heading', { name: `Agentic actions — ${wf().name}`, exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: `Agentic actions — ${target.name}`, exact: true })).toBeVisible();
 }
 
 function section(page: Page, label: string) {
@@ -229,5 +229,107 @@ test.describe('AI assistant: agentic workflow actions', () => {
     await expect(panel.getByTestId('assistant-input')).toHaveValue(
       `${SKILL_PREFIX}draft an action for the Doing → Done transition`,
     );
+  });
+
+  // ADEVT-1055: the stub plays save_workflow calls ("create workflow <name>", "drop transition",
+  // "drop transition unreadable"),
+  // so the card, the approval and the API's change run for real.
+  test('the assistant creates a workflow after approval', async ({ page, request }) => {
+    await freshChat(request);
+    const name = `E2E Flow ${randomUUID().slice(0, 8)}`;
+    try {
+      await openActionsPage(page);
+      await page.getByRole('button', { name: 'Suggest a workflow', exact: true }).click();
+      const panel = page.getByTestId('dock');
+      await send(panel, `create workflow ${name}`);
+
+      const approval = panel.getByTestId('assistant-approval');
+      const card = approval.getByTestId('assistant-workflow-card');
+      await expect(card).toBeVisible({ timeout: 15000 });
+      await expect(card).toContainText(`Create workflow “${name}”`);
+      await expect(card).toContainText('Open (open, To do)');
+      await expect(card).toContainText('Done (done, Done)');
+      await expect(card).toContainText('open → done');
+      await approval.getByRole('button', { name: 'Approve', exact: true }).click();
+      await expect(panel.getByText('Created it.', { exact: true })).toBeVisible({ timeout: 15000 });
+
+      const created = (await api.listWorkflows(request, getAdminToken())).find((w) => w.name === name);
+      expect(created).toBeDefined();
+      const detail = await api.getWorkflow(request, getAdminToken(), created!.id);
+      expect(detail.statuses.map((s) => [s.name, s.position])).toEqual([
+        ['open', 0],
+        ['done', 1],
+      ]);
+      expect(detail.transitions.map((t) => `${t.from_status}->${t.to_status}`)).toEqual(['open->done']);
+    } finally {
+      const created = (await api.listWorkflows(request, getAdminToken())).find((w) => w.name === name);
+      if (created) await api.deleteWorkflow(request, getAdminToken(), created.id);
+    }
+  });
+
+  test('a change that drops actions names them, and deny keeps them', async ({ page, request }) => {
+    await freshChat(request);
+    const created = await api.createWorkflow(request, getAdminToken(), {
+      name: `E2E Drop Flow ${randomUUID().slice(0, 8)}`,
+      statuses: STATUSES,
+      transitions: [
+        { from_status: 'open', to_status: 'started', name: 'Start' },
+        { from_status: 'started', to_status: 'done', name: 'Finish' },
+      ],
+    });
+    try {
+      const target = await api.getWorkflow(request, getAdminToken(), created.id);
+      const start = target.transitions.find((t) => t.from_status === 'open' && t.to_status === 'started');
+      if (!start) throw new Error('the new workflow has no open->started transition');
+      await api.createTransitionAction(request, getAdminToken(), target.id, start.id, {
+        action_type: 'start_session',
+        session_policy: 'new',
+        context_fields: ['title'],
+        prompt: START_PROMPT,
+      });
+
+      await openActionsPage(page, target);
+      await page.getByRole('button', { name: 'Suggest a workflow', exact: true }).click();
+      const panel = page.getByTestId('dock');
+      await send(panel, 'drop transition');
+
+      const approval = panel.getByTestId('assistant-approval');
+      const card = approval.getByTestId('assistant-workflow-card');
+      await expect(card).toBeVisible({ timeout: 15000 });
+      const drops = card.getByTestId('assistant-workflow-drops');
+      await expect(drops).toContainText('Deletes the actions on:');
+      await expect(drops).toContainText('open -> started');
+      await approval.getByRole('button', { name: 'Deny', exact: true }).click();
+      await expect(panel.getByText('Left it.', { exact: true })).toBeVisible({ timeout: 15000 });
+
+      const kept = await api.getWorkflow(request, getAdminToken(), target.id);
+      expect(kept.transitions.map((t) => `${t.from_status}->${t.to_status}`)).toEqual(['open->started', 'started->done']);
+      expect(await api.listTransitionActions(request, getAdminToken(), target.id, start.id)).toHaveLength(1);
+
+      await send(panel, 'drop transition');
+      const again = panel.getByTestId('assistant-approval');
+      await expect(again.getByTestId('assistant-workflow-card')).toBeVisible({ timeout: 15000 });
+      await again.getByRole('button', { name: 'Approve', exact: true }).click();
+      await expect(panel.getByText('Saved it.', { exact: true })).toBeVisible({ timeout: 15000 });
+
+      // The stub sent the full lists, so the other transition and every status stay.
+      const saved = await api.getWorkflow(request, getAdminToken(), target.id);
+      expect(saved.transitions.map((t) => `${t.from_status}->${t.to_status}`)).toEqual(['started->done']);
+      expect(saved.statuses.map((s) => s.name)).toEqual(['open', 'started', 'done']);
+
+      // An input the card can't read shows the summary line, and still the drops in red.
+      await send(panel, 'drop transition unreadable');
+      const unreadable = panel.getByTestId('assistant-approval');
+      await expect(unreadable.getByText('save_workflow: 1 transition', { exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(unreadable.getByTestId('assistant-workflow-card')).toHaveCount(0);
+      const fallback = unreadable.getByTestId('assistant-workflow-drops');
+      await expect(fallback).toContainText('Deletes the actions on:');
+      await expect(fallback).toContainText('started -> done');
+      await unreadable.getByRole('button', { name: 'Deny', exact: true }).click();
+      // The first deny's reply is still in the chat.
+      await expect(panel.getByText('Left it.', { exact: true })).toHaveCount(2, { timeout: 15000 });
+    } finally {
+      await api.deleteWorkflow(request, getAdminToken(), created.id);
+    }
   });
 });

@@ -38,6 +38,9 @@
 // those create the session, then destroy the socket without answering. Only a create whose title starts with
 // `title_prefix` (default: every title) uses a fault, so a spec's fault cannot be spent by another spec's start.
 // The body replaces the faults of its prefix: zero counts clear them.
+// PUT /__stub/branches (no auth) with {title_prefix, branch} gives the sessions created from now on whose title starts
+// with `title_prefix` that git branch, in place of `agent/<id>`; `branch: ''` clears the prefix's. Set apart by prefix, as
+// the create faults are, so a spec's branch reaches only its own session. The longest matching prefix wins.
 // GET /__stub/weaver (no auth) returns the last connection Weaver gave
 // ({url, api_key} or nulls) and how many PUTs it accepted.
 // PUT /__stub/sessions/{id}/mockup (no auth) with {screen, html, refuse?} sets the session's brainstorm
@@ -125,6 +128,9 @@ const now = () => new Date().toISOString()
 // createFaults is what PUT /__stub/create-faults set, by title prefix: how many creates of titles starting with the
 // prefix still drop before and after. Prefixes are set apart so specs running in parallel keep their own faults.
 const createFaults = new Map()
+
+// branches is what PUT /__stub/branches set: the branch of the sessions whose title starts with the prefix.
+const branches = new Map()
 
 // weaver is the connection PUT /api/v1/weaver last stored.
 let weaver = { url: null, api_key: null, puts: 0 }
@@ -481,6 +487,28 @@ function setCreateFaults(res, body) {
   send(res, 200, {})
 }
 
+function setBranch(res, body) {
+  if (typeof body?.title_prefix !== 'string' || typeof body?.branch !== 'string') {
+    return send(res, 400, { error: 'title_prefix and branch are required' })
+  }
+  if (body.branch === '') branches.delete(body.title_prefix)
+  else branches.set(body.title_prefix, body.branch)
+  send(res, 200, {})
+}
+
+// branchFor is the branch of a session titled `title`: the one set for the longest prefix of the title, else none.
+function branchFor(title) {
+  let best = ''
+  let branch = ''
+  for (const [prefix, b] of branches) {
+    if (title.startsWith(prefix) && prefix.length >= best.length) {
+      best = prefix
+      branch = b
+    }
+  }
+  return branch
+}
+
 // takeCreateFault says which fault the create of title meets: 'before', 'after' or '' for none.
 function takeCreateFault(title) {
   if (typeof title !== 'string') return ''
@@ -540,7 +568,7 @@ function create(req, res, body) {
   if (fault === 'before') return req.socket.destroy()
   const id = nextId++
   const s = {
-    id, title: body.title, branch: `agent/${id}`, status: 'Prompting', group: 'needs_you', verdict: 'needs_you',
+    id, title: body.title, branch: branchFor(body.title) || `agent/${id}`, status: 'Prompting', group: 'needs_you', verdict: 'needs_you',
     since: now(), lastMessage: 'Claude asked a question',
     asks: [{ id: 'ask-1', kind: 'question', agent: '', opened: now(), answering: false, questions: [QUESTION] }],
     turns: [], nextTurn: 100, created: body, answers: [], replies: [],
@@ -670,6 +698,15 @@ const server = http.createServer(async (req, res) => {
       return send(res, 400, { error: 'invalid JSON' })
     }
     return setCreateFaults(res, faults)
+  }
+  if (req.method === 'PUT' && path === '/__stub/branches') {
+    let hook
+    try {
+      hook = await readBody(req)
+    } catch {
+      return send(res, 400, { error: 'invalid JSON' })
+    }
+    return setBranch(res, hook)
   }
   if (req.method === 'GET' && path === '/__stub/weaver') return send(res, 200, weaver)
   const hook = path.match(/^\/__stub\/sessions\/(\d+)\/mockup$/)

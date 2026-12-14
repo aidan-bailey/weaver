@@ -17,6 +17,10 @@ const DefaultLoomTransitionOutputTimeout = 30 * time.Minute
 // loom's own 60 s session-start timeout, so loom's fires first.
 const DefaultLoomTransitionActionTimeout = 70 * time.Second
 
+// DefaultLoomMergeInterval is how often the worker looks for the merge commits
+// of agent sessions' branches when LOOM_MERGE_INTERVAL is unset.
+const DefaultLoomMergeInterval = 5 * time.Minute
+
 // DefaultLoomAgentMCPCommand is the Weaver MCP server command a loom session
 // runs when LOOM_AGENT_MCP_COMMAND is unset.
 const DefaultLoomAgentMCPCommand = "weaver-mcp"
@@ -39,6 +43,10 @@ type Loom struct {
 	// TransitionActionTimeout is how long one transition action may take to
 	// dispatch after a status change, before the engine gives up on it.
 	TransitionActionTimeout time.Duration
+
+	// MergeInterval is how often the worker looks for the merge commits of
+	// sessions' branches on the repository mirrors.
+	MergeInterval time.Duration
 }
 
 // LoadLoom reads the LOOM_* variables through getenv and LOOM_TOKEN_FILE
@@ -56,9 +64,10 @@ func LoadLoom(getenv func(string) string, readFile func(string) ([]byte, error))
 	webURL := strings.TrimRight(get("LOOM_WEB_URL"), "/")
 	outputTimeout := get("LOOM_TRANSITION_OUTPUT_TIMEOUT")
 	actionTimeout := get("LOOM_TRANSITION_ACTION_TIMEOUT")
+	mergeInterval := get("LOOM_MERGE_INTERVAL")
 
 	if url == "" {
-		if token != "" || tokenFile != "" || agentUser != "" || agentURL != "" || mcpCommand != "" || webURL != "" || outputTimeout != "" || actionTimeout != "" {
+		if token != "" || tokenFile != "" || agentUser != "" || agentURL != "" || mcpCommand != "" || webURL != "" || outputTimeout != "" || actionTimeout != "" || mergeInterval != "" {
 			return nil, errors.New("LOOM_* variables are set but LOOM_URL is not")
 		}
 		return nil, nil
@@ -91,6 +100,14 @@ func LoadLoom(getenv func(string) string, readFile func(string) ([]byte, error))
 		}
 		transitionActionTimeout = d
 	}
+	loomMergeInterval := DefaultLoomMergeInterval
+	if mergeInterval != "" {
+		d, err := time.ParseDuration(mergeInterval)
+		if err != nil || d <= 0 {
+			return nil, errors.New("LOOM_MERGE_INTERVAL must be a positive duration")
+		}
+		loomMergeInterval = d
+	}
 	if tokenFile != "" {
 		b, err := readFile(tokenFile)
 		if err != nil {
@@ -114,5 +131,6 @@ func LoadLoom(getenv func(string) string, readFile func(string) ([]byte, error))
 
 		TransitionOutputTimeout: transitionOutputTimeout,
 		TransitionActionTimeout: transitionActionTimeout,
+		MergeInterval:           loomMergeInterval,
 	}, nil
 }

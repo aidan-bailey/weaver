@@ -43,6 +43,7 @@ var toolTargets = map[string][]targetList{
 	"update_project":          {{key: "members", one: "member", many: "members"}, {key: "milestones", one: "milestone", many: "milestones"}, {key: "queues", one: "queue", many: "queues"}},
 	"save_transition_actions": {{key: "actions", one: "action", many: "actions"}},
 	"save_labels":             {{key: "labels", one: "label", many: "labels"}},
+	"save_workflow":           {{key: "statuses", one: "status", many: "statuses"}, {key: "transitions", one: "transition", many: "transitions"}},
 	"delete":                  {{key: "targets", one: "target", many: "targets"}},
 }
 

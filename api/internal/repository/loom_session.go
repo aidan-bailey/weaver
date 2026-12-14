@@ -31,7 +31,7 @@ const loomSessionColumns = `id, work_item_id, source_repository_id, loom_workspa
 	close_requested_at, close_requested_by, close_step, close_error, close_skip_jobs,
 	close_wrap_up_sent_at, close_wrap_up_since, close_skip_wrap_up,
 	close_prompt, close_prompt_sent_at, close_prompt_since, archive_zip_key, archive_zip_bytes, archived_at,
-	queued_start_id, pending_key_ids, usage, created_at, updated_at`
+	queued_start_id, pending_key_ids, usage, branch, merged_at, merge_commit, created_at, updated_at`
 
 type loomSessionScanner interface {
 	Scan(dest ...any) error
@@ -53,15 +53,16 @@ func decodeUsage(raw []byte) (*model.LoomSessionUsage, error) {
 func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	var srcRepo, startedBy, keyID, closeBy, queuedStart uuid.NullUUID
 	var loomID, zipBytes sql.NullInt64
+	var branch, mergeCommit sql.NullString
 	var launchModel, launchEffort, group, verdict, wait, syncErr, closeStep, closeErr, wrapSince, promptText, promptSince, zipKey sql.NullString
-	var synced, ended, closeAt, wrapSent, promptSent, archived sql.NullTime
+	var synced, ended, closeAt, wrapSent, promptSent, archived, mergedAt sql.NullTime
 	var pendingKeys []uuid.UUID
 	var usage []byte
 	if err := s.Scan(&r.ID, &r.WorkItemID, &srcRepo, &r.LoomWorkspace, &loomID, &r.Title, &launchModel, &launchEffort,
 		&startedBy, &keyID, &r.Status, &group, &verdict, &wait, &synced, &syncErr, &ended,
 		&closeAt, &closeBy, &closeStep, &closeErr, &r.CloseSkipJobs, &wrapSent, &wrapSince, &r.CloseSkipWrapUp,
 		&promptText, &promptSent, &promptSince, &zipKey, &zipBytes, &archived,
-		&queuedStart, pq.Array(&pendingKeys), &usage, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		&queuedStart, pq.Array(&pendingKeys), &usage, &branch, &mergedAt, &mergeCommit, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		return err
 	}
 	if srcRepo.Valid {
@@ -119,6 +120,12 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 		return err
 	}
 	r.Usage = u
+	r.Branch = sourceRepoNullString(branch)
+	r.MergeCommit = sourceRepoNullString(mergeCommit)
+	if mergedAt.Valid {
+		t := mergedAt.Time.UTC()
+		r.MergedAt = &t
+	}
 	if archived.Valid {
 		t := archived.Time.UTC()
 		r.ArchivedAt = &t
@@ -192,6 +199,53 @@ func (r *LoomSessionRepository) SetUsage(ctx context.Context, id uuid.UUID, u *m
 		return fmt.Errorf("encoding loom session usage: %w", err)
 	}
 	return r.exec(ctx, "storing loom session usage", setUsageQuery, id, string(b))
+}
+
+// setBranchQuery keeps the first branch stored: a row that has one is left alone.
+const setBranchQuery = `UPDATE loom_sessions SET branch = $2, updated_at = now()
+	WHERE id = $1 AND branch IS NULL`
+
+// SetBranch stores the session's branch unless it already has one.
+func (r *LoomSessionRepository) SetBranch(ctx context.Context, id uuid.UUID, branch string) error {
+	return r.exec(ctx, "storing loom session branch", setBranchQuery, id, branch)
+}
+
+const pendingMergesQuery = `SELECT ls.id, ls.source_repository_id, ls.branch, ls.created_at
+	FROM loom_sessions ls
+	JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL
+	WHERE ls.branch IS NOT NULL AND ls.merged_at IS NULL AND (ls.ended_at IS NULL OR ls.ended_at > $1)
+	ORDER BY ls.source_repository_id, ls.created_at, ls.id`
+
+// PendingMerges lists the sessions whose branch has not been found merged, grouped by
+// repository and oldest first within it: those with a branch and a live repository that
+// are still running or ended after endedAfter.
+func (r *LoomSessionRepository) PendingMerges(ctx context.Context, endedAfter time.Time) ([]model.PendingMerge, error) {
+	rows, err := r.db.QueryContext(ctx, pendingMergesQuery, endedAfter.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("listing loom sessions pending a merge: %w", err)
+	}
+	defer rows.Close()
+	var out []model.PendingMerge
+	for rows.Next() {
+		var p model.PendingMerge
+		if err := rows.Scan(&p.SessionID, &p.RepositoryID, &p.Branch, &p.StartedAt); err != nil {
+			return nil, fmt.Errorf("scanning loom session pending a merge: %w", err)
+		}
+		p.StartedAt = p.StartedAt.UTC()
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing loom sessions pending a merge: %w", err)
+	}
+	return out, nil
+}
+
+const setMergedQuery = `UPDATE loom_sessions SET merged_at = $2, merge_commit = $3, updated_at = now()
+	WHERE id = $1 AND merged_at IS NULL`
+
+// SetMerged records the commit that merged the session's branch, unless one is already recorded.
+func (r *LoomSessionRepository) SetMerged(ctx context.Context, id uuid.UUID, at time.Time, commit string) error {
+	return r.exec(ctx, "storing loom session merge", setMergedQuery, id, at.UTC(), commit)
 }
 
 // SetLoomSessionID records loom's ID for the session.
@@ -615,6 +669,26 @@ var activeAcrossQuery = `SELECT ` + activeSessionColumns + `
 	ORDER BY ls.created_at DESC, ls.id DESC
 	LIMIT $3`
 
+// latestAcrossQuery is activeAcrossQuery over each item's latest session, as
+// latestForProjectQuery picks it (the active one, else the most recently
+// created), ended sessions included. The DISTINCT ON subquery replaces the
+// loom_sessions table, so an item shows once whatever its history; its
+// deleted_at filter drops deleted items before the pick. The keyset reads the
+// cursor session's own key by subquery, so a cursor that is no longer an
+// item's latest still pages correctly.
+var latestAcrossQuery = `SELECT ` + activeSessionColumns + `
+	FROM (SELECT DISTINCT ON (s.work_item_id) s.* FROM loom_sessions s
+	      JOIN work_items wi ON wi.id = s.work_item_id
+	      WHERE wi.project_id = ANY($1) AND wi.deleted_at IS NULL
+	      ORDER BY s.work_item_id, (s.ended_at IS NULL) DESC, s.created_at DESC) ls
+	JOIN work_items w ON w.id = ls.work_item_id
+	LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL
+	WHERE w.project_id = ANY($1) AND w.deleted_at IS NULL
+	  AND ($2::uuid IS NULL OR (ls.created_at, ls.id) < (
+			SELECT c.created_at, c.id FROM loom_sessions c WHERE c.id = $2::uuid))
+	ORDER BY ls.created_at DESC, ls.id DESC
+	LIMIT $3`
+
 // activeLoomSessionScanner feeds scanLoomSession the session's columns and
 // keeps the five joined columns that follow them.
 type activeLoomSessionScanner struct {
@@ -667,6 +741,28 @@ func (r *LoomSessionRepository) ActiveForProject(ctx context.Context, projectID 
 // cursor is the last session of the previous page; a limit below 1 means the
 // default and one above the maximum is clamped.
 func (r *LoomSessionRepository) ActiveAcross(ctx context.Context, projectIDs []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error) {
+	out, hasMore, err := r.pageAcross(ctx, activeAcrossQuery, projectIDs, cursor, limit)
+	if err != nil {
+		return nil, false, fmt.Errorf("listing active loom sessions across projects: %w", err)
+	}
+	return out, hasMore, nil
+}
+
+// LatestAcross returns one keyset page of each item's latest session on items
+// in projectIDs, ended ones included (see latestAcrossQuery), newest first,
+// and whether more follow. cursor and limit are as for ActiveAcross.
+func (r *LoomSessionRepository) LatestAcross(ctx context.Context, projectIDs []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error) {
+	out, hasMore, err := r.pageAcross(ctx, latestAcrossQuery, projectIDs, cursor, limit)
+	if err != nil {
+		return nil, false, fmt.Errorf("listing latest loom sessions across projects: %w", err)
+	}
+	return out, hasMore, nil
+}
+
+// pageAcross runs one of the cross-project keyset queries ($1 project IDs, $2
+// cursor, $3 limit): it clamps the limit, fetches one row more than it to
+// learn whether more follow, and trims that row.
+func (r *LoomSessionRepository) pageAcross(ctx context.Context, query string, projectIDs []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error) {
 	if limit < 1 {
 		limit = model.DefaultAgentSessionPageLimit
 	}
@@ -678,14 +774,14 @@ func (r *LoomSessionRepository) ActiveAcross(ctx context.Context, projectIDs []u
 		cursorArg = *cursor
 	}
 
-	rows, err := r.db.QueryContext(ctx, activeAcrossQuery, pq.Array(projectIDs), cursorArg, limit+1)
+	rows, err := r.db.QueryContext(ctx, query, pq.Array(projectIDs), cursorArg, limit+1)
 	if err != nil {
-		return nil, false, fmt.Errorf("listing active loom sessions across projects: %w", err)
+		return nil, false, err
 	}
 	defer rows.Close()
 	out, err := scanActiveLoomSessions(rows)
 	if err != nil {
-		return nil, false, fmt.Errorf("listing active loom sessions across projects: %w", err)
+		return nil, false, err
 	}
 	hasMore := len(out) > limit
 	if hasMore {

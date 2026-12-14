@@ -46,7 +46,10 @@ export type BatchTone = 'add' | 'change' | 'remove'
 
 export type BatchRow = { marks: BatchMark[]; tone: BatchTone; target: string; fields: BatchField[] }
 
-export type ApprovalBatch = { tool: BatchTool; head: BatchField[]; rows: BatchRow[] }
+/** A fixed line under the rows, a key under `assistant.batch`: `workflow_delete` is `workflowDeleteNote`. */
+export type BatchNote = 'workflow_delete'
+
+export type ApprovalBatch = { tool: BatchTool; head: BatchField[]; rows: BatchRow[]; note?: BatchNote }
 
 type Rec = Record<string, unknown>
 
@@ -283,6 +286,7 @@ const DELETE_TARGET_KEYS: Record<string, string[]> = {
   queue: ['project', 'queue'],
   project: ['project'],
   transition_action: ['workflow', 'transition', 'id'],
+  workflow: ['workflow'],
 }
 
 function deleteRows(input: Rec): BatchRow[] | null {
@@ -336,7 +340,9 @@ export function parseApprovalBatch(tool: string, input: unknown): ApprovalBatch 
   const rows = PARSERS[batchTool](input)
   if (!rows || rows.length === 0) return null
   const head: BatchField[] = batchTool === 'delete' ? [{ name: 'kind', value: textValue(input.kind as string) }] : []
-  return { tool: batchTool, head, rows }
+  const batch: ApprovalBatch = { tool: batchTool, head, rows }
+  if (batchTool === 'delete' && input.kind === 'workflow') batch.note = 'workflow_delete'
+  return batch
 }
 
 /** The first max characters (code points) of the first line of a long text, with an ellipsis when cut. */

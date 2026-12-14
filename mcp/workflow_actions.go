@@ -20,9 +20,36 @@ type WorkflowDetail struct {
 	ID          string               `json:"id"`
 	ProjectID   *string              `json:"project_id,omitempty"`
 	Name        string               `json:"name"`
+	Description *string              `json:"description,omitempty"`
 	IsDefault   bool                 `json:"is_default"`
 	Statuses    []WorkflowStatus     `json:"statuses"`
 	Transitions []WorkflowTransition `json:"transitions"`
+}
+
+// workflowStatusBody, workflowTransitionBody and workflowSaveBody are what
+// POST and PATCH /api/v1/admin/workflows take (createWorkflowStatusDTO,
+// createWorkflowTransDTO and createWorkflowRequest in
+// api/internal/handler/workflow.go). A transition names its statuses by status
+// name. On a PATCH, a body with statuses replaces the whole list.
+type workflowStatusBody struct {
+	Name        string  `json:"name"`
+	DisplayName string  `json:"display_name"`
+	Category    string  `json:"category"`
+	Position    int     `json:"position"`
+	Color       *string `json:"color,omitempty"`
+}
+
+type workflowTransitionBody struct {
+	FromStatus string  `json:"from_status"`
+	ToStatus   string  `json:"to_status"`
+	Name       *string `json:"name,omitempty"`
+}
+
+type workflowSaveBody struct {
+	Name        *string                  `json:"name,omitempty"`
+	Description *string                  `json:"description,omitempty"`
+	Statuses    []workflowStatusBody     `json:"statuses"`
+	Transitions []workflowTransitionBody `json:"transitions"`
 }
 
 // WorkflowTransition is a move between two statuses, named by status name.
@@ -91,6 +118,38 @@ func (c *Client) GetWorkflow(id string) (*WorkflowDetail, error) {
 		return nil, err
 	}
 	return &w, nil
+}
+
+// writeWorkflow sends body with method to path and decodes the one workflow
+// the API answers with.
+func (c *Client) writeWorkflow(method, path string, body workflowSaveBody) (*WorkflowDetail, error) {
+	data, err := c.doRequest(method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var w WorkflowDetail
+	if err := json.Unmarshal(resp.Data, &w); err != nil {
+		return nil, fmt.Errorf("decode workflow: %w", err)
+	}
+	return &w, nil
+}
+
+func (c *Client) CreateWorkflow(body workflowSaveBody) (*WorkflowDetail, error) {
+	return c.writeWorkflow("POST", "/api/v1/admin/workflows", body)
+}
+
+func (c *Client) UpdateWorkflow(id string, body workflowSaveBody) (*WorkflowDetail, error) {
+	return c.writeWorkflow("PATCH", "/api/v1/admin/workflows/"+url.PathEscape(id), body)
+}
+
+// DeleteWorkflow deletes a workflow; the API answers 204 with no body.
+func (c *Client) DeleteWorkflow(id string) error {
+	_, err := c.doRequest("DELETE", "/api/v1/admin/workflows/"+url.PathEscape(id), nil)
+	return err
 }
 
 func (c *Client) ListTransitionActions(workflowID, transitionID string) ([]TransitionAction, error) {

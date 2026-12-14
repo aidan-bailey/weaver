@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
@@ -455,8 +454,9 @@ func (m *Manager) RequestApproval(ctx context.Context, conv uuid.UUID, tool stri
 		return false, "no active conversation"
 	}
 	short := shortTool(tool)
-	// "Approve for this chat" never covers a tool that destroys content.
-	if c.approveAll && !slices.Contains(c.proc.toolSet.AlwaysAsk(), short) {
+	// "Approve for this chat" never covers a tool that destroys content, nor a
+	// save_workflow call that drops transition actions.
+	if c.approveAll && !c.proc.toolSet.AlwaysAsksFor(short, input) {
 		m.mu.Unlock()
 		return true, ""
 	}

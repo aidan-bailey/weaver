@@ -854,9 +854,12 @@ func assistantTurnText(text string) (string, error) {
 // that stale run ends with chat_stopped.
 func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *assistantConv, text string, pc *model.AssistantPageContext, tags []model.AssistantTagRef, run *assistantRunMark) (*model.AssistantMessage, error) {
 	id, user := c.id, c.user
-	request, skill, err := s.invokedSkill(ctx, info, c, text, pc)
-	if err != nil {
-		return nil, err
+	request, skill := text, (*model.AssistantSkill)(nil)
+	if run == nil || !run.plain { // a prompt-only run's text is never parsed for a skill
+		var err error
+		if request, skill, err = s.invokedSkill(ctx, info, c, text, pc); err != nil {
+			return nil, err
+		}
 	}
 	tagBlock, storedTags, err := s.renderTags(ctx, info, c, pc, tags)
 	if err != nil {
@@ -2120,7 +2123,7 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		}
 		if r := st.run; r != nil && r.turnGen == st.turnGen && st.turnInFlight {
 			// A run has nobody to ask: the unattended rule answers.
-			d := assistant.DecideUnattended(ev.Tool, ev.Input)
+			d := assistant.DecideUnattended(r.rule, ev.Tool, ev.Input)
 			ev.Auto, ev.Reason, ev.ReasonParams = true, d.Reason, d.Params
 			content["auto"] = true
 			if d.Reason != "" {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
@@ -140,11 +141,12 @@ type runChatsMock struct {
 	stopped   []uuid.UUID
 	events    *[]string // shared with the store mock, to order calls
 
-	busyChat   bool                    // StopIdleChat reports false: the mover is using the chat
-	idled      []uuid.UUID             // chats StopIdleChat was asked to stop
-	live       map[uuid.UUID]bool      // chats RunInFlight reports in flight
-	liveErr    error                   // RunInFlight's error
-	reattached map[uuid.UUID]uuid.UUID // chat -> run ReattachRun was called with
+	busyChat        bool                    // StopIdleChat reports false: the mover is using the chat
+	idled           []uuid.UUID             // chats StopIdleChat was asked to stop
+	live            map[uuid.UUID]bool      // chats RunInFlight reports in flight
+	liveErr         error                   // RunInFlight's error
+	reattached      map[uuid.UUID]uuid.UUID // chat -> run ReattachRun was called with
+	reattachedRules map[uuid.UUID]string    // chat -> the rule ReattachRun was called with
 }
 
 func (c *runChatsMock) Available(context.Context) bool { return !c.off }
@@ -181,13 +183,15 @@ func (c *runChatsMock) RunInFlight(_ context.Context, conv uuid.UUID) (bool, err
 	return c.live[conv], c.liveErr
 }
 
-func (c *runChatsMock) ReattachRun(conv, run uuid.UUID) {
+func (c *runChatsMock) ReattachRun(conv, run uuid.UUID, rule string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.reattached == nil {
 		c.reattached = map[uuid.UUID]uuid.UUID{}
+		c.reattachedRules = map[uuid.UUID]string{}
 	}
 	c.reattached[conv] = run
+	c.reattachedRules[conv] = rule
 }
 
 type runItemRefsMock struct{ ref *model.AssistantItemRef }
@@ -524,6 +528,10 @@ func TestAssistantRunPass_StartsNoMoreThanTheCap(t *testing.T) {
 	if first.User == nil || first.User.GlobalRole != model.RoleAdmin || first.User.Email != "ada@example.test" ||
 		first.User.UserID != runs[0].UserID || first.Text != "/triage" {
 		t.Fatalf("turn = %+v user %+v", first, first.User)
+	}
+	// Until a run carries its agent's rule, every run is judged by the standard one.
+	if first.Rule != assistant.UnattendedStandard || first.SkillName == nil || *first.SkillName != "triage" {
+		t.Fatalf("turn rule %q skill %v, want the standard rule and the triage skill", first.Rule, first.SkillName)
 	}
 }
 
@@ -1177,6 +1185,9 @@ func TestAssistantRunRecover_ReattachesLiveRuns(t *testing.T) {
 	}
 	if e.chats.reattached[*a.ConversationID] != a.ID || len(e.chats.reattached) != 1 {
 		t.Fatalf("reattached = %v", e.chats.reattached)
+	}
+	if got := e.chats.reattachedRules[*a.ConversationID]; got != assistant.UnattendedStandard {
+		t.Fatalf("reattached with rule %q, want %q", got, assistant.UnattendedStandard)
 	}
 	got := e.endedRuns()
 	if len(got) != 1 || got[0].id != b.ID || got[0].state != model.AssistantRunFailed || got[0].reason != "assistant_run_interrupted" {

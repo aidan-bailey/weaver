@@ -20,6 +20,12 @@ type AssistantRunTurn struct {
 	User                       *model.AuthInfo
 	Text                       string
 	From, To, FromName, ToName string
+	// Rule is the unattended rule (assistant.Unattended*) every approval of
+	// the run is judged by.
+	Rule string
+	// SkillName names the skill the text invokes; nil sends the text as typed,
+	// never parsed for a skill.
+	SkillName *string
 }
 
 // AssistantRunHooks hears about a run's turn (*AssistantRunService). The
@@ -41,6 +47,8 @@ type assistantRunMark struct {
 	turnGen int
 	errCode string
 	ref     model.AssistantRunRef // stored on the run's user message
+	rule    string                // the unattended rule its approvals are judged by
+	plain   bool                  // the text is sent as typed, never parsed for a skill
 }
 
 // SetRunHooks sets what hears about runs' turns. Call it before any run starts.
@@ -146,7 +154,8 @@ func (s *AssistantService) StartRun(ctx context.Context, conv uuid.UUID, t Assis
 		return errAssistantConversationNotFound // a run only ever runs in an item chat
 	}
 	run := &assistantRunMark{id: t.RunID, ref: model.AssistantRunRef{ID: t.RunID, ActionID: t.ActionID,
-		From: t.From, To: t.To, FromName: t.FromName, ToName: t.ToName}}
+		From: t.From, To: t.To, FromName: t.FromName, ToName: t.ToName},
+		rule: t.Rule, plain: t.SkillName == nil}
 	if _, err := s.send(ctx, t.User, c, text, nil, nil, run); err != nil {
 		return err
 	}
@@ -226,18 +235,20 @@ func (s *AssistantService) RunInFlight(ctx context.Context, conv uuid.UUID) (boo
 
 // ReattachRun marks conv's current turn as runID's, for a run whose turn
 // outlived an API restart. Call it before ResumeConsumers, which keeps the
-// state's turn generation. Another run's mark already there is stale: that
-// run ends with chat_stopped.
-func (s *AssistantService) ReattachRun(conv, runID uuid.UUID) {
+// state's turn generation. rule is the unattended rule the run's approvals are
+// judged by. Another run's mark already there is stale: that run ends with
+// chat_stopped.
+func (s *AssistantService) ReattachRun(conv, runID uuid.UUID, rule string) {
 	s.mu.Lock()
 	st := s.state(conv)
 	if st.run != nil && st.run.id == runID {
 		st.run.turnGen = st.turnGen
+		st.run.rule = rule
 		s.mu.Unlock()
 		return
 	}
 	stale := takeRun(st)
-	st.run = &assistantRunMark{id: runID, turnGen: st.turnGen}
+	st.run = &assistantRunMark{id: runID, turnGen: st.turnGen, rule: rule}
 	s.mu.Unlock()
 	s.runChatStopped(conv, stale)
 }

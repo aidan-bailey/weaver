@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 
+	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
@@ -57,7 +58,7 @@ type AssistantRunChats interface {
 	StopRun(ctx context.Context, conv uuid.UUID) error
 	StopIdleChat(ctx context.Context, conv uuid.UUID) bool
 	RunInFlight(ctx context.Context, conv uuid.UUID) (bool, error)
-	ReattachRun(conv, runID uuid.UUID)
+	ReattachRun(conv, runID uuid.UUID, rule string)
 }
 
 // AssistantRunItemRefs resolves a work item to its namespace and project
@@ -384,9 +385,11 @@ func (s *AssistantRunService) startQueued(ctx context.Context, r *model.Assistan
 	} else if !ok {
 		return runNotStarted
 	}
+	skillName := r.SkillName
 	err = s.chats.StartRun(ctx, conv, AssistantRunTurn{
 		RunID: r.ID, ActionID: r.ActionID, User: info, Text: r.Message,
 		From: r.FromStatus, To: r.ToStatus, FromName: r.FromName, ToName: r.ToName,
+		Rule: assistant.UnattendedStandard, SkillName: &skillName,
 	})
 	if err == nil {
 		e := s.runEntry("assistant_run.started", r)
@@ -534,7 +537,7 @@ func (s *AssistantRunService) Recover(ctx context.Context) error {
 				log.Ctx(ctx).Warn().Err(err).Str("run", r.ID.String()).Msg("assistant runs: checking a run's turn after a restart")
 			}
 			if err == nil && live {
-				s.chats.ReattachRun(*r.ConversationID, r.ID)
+				s.chats.ReattachRun(*r.ConversationID, r.ID, assistant.UnattendedStandard)
 				continue
 			}
 		}

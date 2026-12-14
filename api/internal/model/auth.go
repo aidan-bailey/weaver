@@ -53,6 +53,10 @@ type AuthInfo struct {
 	KeyType             string   // "", "user", or "system"
 	KeyID               uuid.UUID
 	KeyName             string
+	// ViaAgent is the assistant agent whose chat holds this request's user
+	// key; nil for a person, a JWT or a system key. Only the key lookup in
+	// AuthService.ValidateAPIKey sets it.
+	ViaAgent *AssistantAgentRef
 }
 
 // IsSystemKey returns true if this auth info represents a system API key.

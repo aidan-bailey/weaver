@@ -21,4 +21,11 @@ type Comment struct {
 	ParentCommentID *uuid.UUID `json:"parent_comment_id,omitempty"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
+	// ViaAgentID is the assistant agent that wrote the comment (ADEVT-918),
+	// nil for a person's. ViaAgent is the agent as the read queries show it
+	// (ID, Key and Name, no Icon). Both are tagged json:"-" so only a
+	// handler's response struct exposes the mark and a direct encode of a
+	// Comment cannot leak it.
+	ViaAgentID *uuid.UUID         `json:"-"`
+	ViaAgent   *AssistantAgentRef `json:"-"`
 }

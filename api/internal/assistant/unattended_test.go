@@ -123,7 +123,7 @@ func TestDecideUnattended_MissingInputRefused(t *testing.T) {
 }
 
 func TestDecideUnattended_OtherToolsRefused(t *testing.T) {
-	for _, tool := range []string{"log_time", "update_project", "save_transition_actions", "delete", "query-docs"} {
+	for _, tool := range []string{"log_time", "update_project", "save_transition_actions", "save_labels", "delete", "query-docs"} {
 		got := DecideUnattended(tool, json.RawMessage(`{}`))
 		if got.Allow || got.Reason != RunRefusedTool || got.Params["tool"] != tool {
 			t.Errorf("%s: got %+v, want a %q refusal", tool, got, RunRefusedTool)

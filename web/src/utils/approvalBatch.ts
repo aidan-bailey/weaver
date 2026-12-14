@@ -18,6 +18,7 @@ export const BATCH_TOOLS = [
   'update_project',
   'delete',
   'split_item',
+  'save_labels',
 ] as const
 
 export type BatchTool = (typeof BATCH_TOOLS)[number]
@@ -239,6 +240,39 @@ function updateProject(input: Rec): BatchRow[] | null {
   ]
 }
 
+// The keys that name a label's scope; an entry gives at most one, none for a global label.
+const LABEL_SCOPE_KEYS = ['namespace', 'project', 'repository'] as const
+
+/**
+ * How a row names a label: `global · <label>`, or `<scope key> <value> · <label>`.
+ * Null when the entry gives two scopes or a scope that is not a name.
+ */
+function labelTarget(el: Rec, label: string): string | null {
+  const given = LABEL_SCOPE_KEYS.filter((k) => k in el && el[k] !== undefined)
+  if (given.length > 1) return null
+  if (given.length === 0) return `global · ${label}`
+  const value = el[given[0]]
+  return isName(value) ? `${given[0]} ${value} · ${label}` : null
+}
+
+// An entry with `label` edits that label; any other creates one and needs a name.
+function saveLabels(input: Rec): BatchRow[] | null {
+  const els = records(input, 'labels', (el) => ('label' in el ? isName(el.label) : isName(el.name)))
+  if (!els) return null
+  const out: BatchRow[] = []
+  for (const el of els) {
+    const edit = 'label' in el
+    const target = labelTarget(el, (edit ? el.label : el.name) as string)
+    if (target === null) return null
+    out.push(
+      edit
+        ? { marks: ['edit'], tone: 'change', target, fields: fieldsOf(el, ['label', ...LABEL_SCOPE_KEYS], ['name', 'color', 'description']) }
+        : { marks: ['new'], tone: 'add', target, fields: fieldsOf(el, ['name', ...LABEL_SCOPE_KEYS], ['color', 'description']) },
+    )
+  }
+  return out
+}
+
 // The keys that name a target of each kind `delete` takes, in display order.
 const DELETE_TARGET_KEYS: Record<string, string[]> = {
   item: ['item'],
@@ -253,6 +287,7 @@ const DELETE_TARGET_KEYS: Record<string, string[]> = {
 
 function deleteRows(input: Rec): BatchRow[] | null {
   const kind = input.kind
+  if (kind === 'label') return deleteLabelRows(input)
   if (typeof kind !== 'string' || !Object.keys(DELETE_TARGET_KEYS).includes(kind)) return null
   const keys = DELETE_TARGET_KEYS[kind]
   const targets = records(input, 'targets', (el) => keys.every((k) => isName(el[k])))
@@ -264,6 +299,19 @@ function deleteRows(input: Rec): BatchRow[] | null {
   })) ?? null
 }
 
+// A label target names the label and at most one scope.
+function deleteLabelRows(input: Rec): BatchRow[] | null {
+  const targets = records(input, 'targets', (el) => isName(el.label))
+  if (!targets) return null
+  const out: BatchRow[] = []
+  for (const el of targets) {
+    const target = labelTarget(el, el.label as string)
+    if (target === null) return null
+    out.push({ marks: ['delete'], tone: 'remove', target, fields: [] })
+  }
+  return out
+}
+
 const PARSERS: Record<BatchTool, (input: Rec) => BatchRow[] | null> = {
   create_items: createItems,
   update_items: updateItems,
@@ -273,6 +321,7 @@ const PARSERS: Record<BatchTool, (input: Rec) => BatchRow[] | null> = {
   update_project: updateProject,
   delete: deleteRows,
   split_item: splitItem,
+  save_labels: saveLabels,
 }
 
 /**

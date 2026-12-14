@@ -407,6 +407,54 @@ func TestSession_NoUsage(t *testing.T) {
 	}
 }
 
+const sha40 = "0123456789abcdef0123456789abcdef01234567"
+
+func intPtr(n int) *int { return &n }
+
+func TestSession_DecodesBranch(t *testing.T) {
+	s, c := newStub(t)
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","branch":"agent/7","head":"`+sha40+`",
+		"ahead":3,"behind":0,"parity_known":true,"pr":{"number":12,"state":"open","checks":"passing","url":"https://gh/pr/12"}}`)
+	_, st, err := c.Session(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := model.LoomBranchRead{Branch: "agent/7", Head: sha40, Ahead: intPtr(3), PR: &model.LoomPullRequest{Number: 12, URL: "https://gh/pr/12"}}
+	if !reflect.DeepEqual(st.Branch, want) {
+		t.Fatalf("branch %+v, want %+v", st.Branch, want)
+	}
+}
+
+func TestSession_BranchUnknowns(t *testing.T) {
+	for _, tc := range []struct{ body, branch string }{
+		{`{"id":7,"status":"Paused","branch":"agent/7","head":"","ahead":0,"parity_known":false,"pr":null}`, "agent/7"},
+		{`{"id":7,"status":"Running"}`, ""},                                  // a loom without these keys
+		{`{"id":7,"status":"Running","pr":{"number":0,"state":"open"}}`, ""}, // no number is no PR
+	} {
+		s, c := newStub(t)
+		s.on("GET", "/api/v1/sessions/7", 200, tc.body)
+		_, st, err := c.Session(context.Background(), 7)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.body, err)
+		}
+		if st.Branch.Ahead != nil || st.Branch.PR != nil || st.Branch.Head != "" || st.Branch.Branch != tc.branch {
+			t.Fatalf("%s: branch %+v", tc.body, st.Branch)
+		}
+	}
+}
+
+func TestSession_PRWithoutURL(t *testing.T) {
+	s, c := newStub(t)
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","pr":{"number":12,"state":"draft","checks":"none"}}`)
+	_, st, err := c.Session(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (&model.LoomPullRequest{Number: 12}); !reflect.DeepEqual(st.Branch.PR, want) {
+		t.Fatalf("pr %+v, want %+v", st.Branch.PR, want)
+	}
+}
+
 func TestSession_MalformedUsageKeepsState(t *testing.T) {
 	for _, usage := range []string{`{"usd":"x"}`, `"x"`} {
 		s, c := newStub(t)

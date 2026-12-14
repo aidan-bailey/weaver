@@ -54,24 +54,6 @@ async function putSetting(request: any, key: string, value: unknown) {
   });
 }
 
-/**
- * The Ollama stub answers no /api/tags, so the server keeps `ollama_available` false and rewrites
- * it every 60 s, and semantic search refuses to turn on without it. Set the flag and turn the
- * switch on straight after; a probe that lands between the two makes the second call answer 400,
- * so the pair is tried up to three times.
- */
-async function enableSemanticSearch(request: any) {
-  let last = '';
-  for (let attempt = 0; attempt < 3; attempt++) {
-    await api.setSystemSetting(request, getAdminToken(), 'ollama_available', true);
-    const res = await putSetting(request, 'feature_semantic_search', true);
-    if (res.ok()) return;
-    last = `${res.status()}: ${await res.text()}`;
-    if (res.status() !== 400) break;
-  }
-  throw new Error(`Enable semantic search failed (${last})`);
-}
-
 // The switch, the model provider and semantic search are instance-wide settings, so the tests run
 // serially and each builds on the state the one before it left. No test calls the model for real.
 test.describe.configure({ mode: 'serial' });
@@ -134,7 +116,7 @@ test.describe('Item checks card', () => {
   });
 
   test('blocked by the model provider key', async ({ page, request }) => {
-    await enableSemanticSearch(request);
+    await api.enableSemanticSearch(request, getAdminToken());
     const card = await gotoFeatures(page);
 
     await expect(card.getByRole('switch')).toBeDisabled();

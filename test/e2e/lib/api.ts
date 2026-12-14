@@ -1113,6 +1113,53 @@ export async function recheckItemChecks(
   return (await res.json()).data;
 }
 
+/**
+ * The Ollama stub answers no /api/tags, so the server keeps `ollama_available` false and rewrites
+ * it every 60 s, and semantic search refuses to turn on without it. Set the flag and turn the
+ * switch on straight after; a probe that lands between the two makes the second call answer 400,
+ * so the pair is tried up to three times.
+ */
+export async function enableSemanticSearch(request: APIRequestContext, adminToken: string): Promise<void> {
+  let last = '';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await setSystemSetting(request, adminToken, 'ollama_available', true);
+    const res = await request.put(`${BASE_URL}/api/v1/admin/settings/feature_semantic_search`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      data: { value: true },
+    });
+    if (res.ok()) return;
+    last = `${res.status()}: ${await res.text()}`;
+    if (res.status() !== 400) break;
+  }
+  throw new Error(`Enable semantic search failed (${last})`);
+}
+
+export interface ItemFindingE2E {
+  id: string;
+  kind: string;
+  confidence: string;
+  dismissed_at: string | null;
+  other: { display_id: string };
+}
+
+/** An item's item check findings as the item page reads them; `includeDismissed` adds the dismissed ones. */
+export async function listFindings(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  opts: { includeDismissed?: boolean; namespace?: string } = {},
+): Promise<ItemFindingE2E[]> {
+  const namespace = opts.namespace ?? 'default';
+  const query = opts.includeDismissed ? '?include_dismissed=true' : '';
+  const res = await request.get(
+    `${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/findings${query}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (!res.ok()) throw new Error(`List findings failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
 /** The unauthenticated settings the web app reads at load (`feature_*` switches among them). */
 export async function getPublicSettings(request: APIRequestContext): Promise<Record<string, unknown>> {
   const res = await request.get(`${BASE_URL}/api/v1/settings/public`);

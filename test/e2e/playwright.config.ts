@@ -34,7 +34,7 @@ export default defineConfig({
       // first so other tests that depend on that state don't race.
       name: 'admin',
       testMatch: /tests\/admin\//,
-      testIgnore: /assistant-agentic-workflow|assistant-runs|assistant-waiting|tests\/admin\/item-checks\.spec\.ts$/,
+      testIgnore: /assistant-agentic-workflow|assistant-runs|assistant-waiting|tests\/admin\/item-checks\.spec\.ts$|tests\/admin\/item-findings\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
     },
@@ -72,11 +72,19 @@ export default defineConfig({
       dependencies: ['admin-assistant-waiting'],
     },
     {
+      // A finding shown on an item, dismissed and restored, and the list filter (ADEVT-629): the spec
+      // switches the same global settings as item-checks.spec.ts, so it runs after that project.
+      name: 'admin-item-findings',
+      testMatch: /tests\/admin\/item-findings\.spec\.ts$/,
+      use: { ...devices['Desktop Chrome'] },
+      dependencies: ['admin-item-checks'],
+    },
+    {
       // After admin tests: configure SMTP (Mailpit) and enable auth providers
       // so chromium tests can use email registration without touching settings.
       name: 'chromium-setup',
       testMatch: /chromium\.setup\.ts/,
-      dependencies: ['admin', 'admin-assistant', 'admin-assistant-runs', 'admin-assistant-waiting', 'admin-item-checks'],
+      dependencies: ['admin', 'admin-assistant', 'admin-assistant-runs', 'admin-assistant-waiting', 'admin-item-checks', 'admin-item-findings'],
     },
     {
       name: 'chromium',

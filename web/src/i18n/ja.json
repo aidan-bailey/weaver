@@ -1875,6 +1875,7 @@
   "assistant.actionCard.skillName": "スキル",
   "assistant.batch.listLabel": "承認する変更",
   "assistant.batch.cleared": "クリア",
+  "assistant.batch.workflowDeleteNote": "ステータス、遷移、およびそれらに設定されたすべてのアクションも削除されます。",
   "assistant.batch.length": "{{n}} 文字",
   "assistant.batch.showFull": "全文を表示",
   "assistant.batch.showAllRows": "全 {{n}} 行を表示",

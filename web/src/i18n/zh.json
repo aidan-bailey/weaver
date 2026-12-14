@@ -1875,6 +1875,7 @@
   "assistant.actionCard.skillName": "技能",
   "assistant.batch.listLabel": "待批准的更改",
   "assistant.batch.cleared": "已清空",
+  "assistant.batch.workflowDeleteNote": "会同时删除其状态、流转以及流转上的所有动作。",
   "assistant.batch.length": "{{n}} 个字符",
   "assistant.batch.showFull": "显示全文",
   "assistant.batch.showAllRows": "显示全部 {{n}} 行",

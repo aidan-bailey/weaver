@@ -1375,6 +1375,7 @@
   "assistant.actionCard.skillName": "Skill",
   "assistant.batch.listLabel": "Changes to approve",
   "assistant.batch.cleared": "cleared",
+  "assistant.batch.workflowDeleteNote": "Deletes its statuses, its transitions and every action on them.",
   "assistant.batch.length": "{{n}} characters",
   "assistant.batch.showFull": "Show full text",
   "assistant.batch.showAllRows": "Show all {{n}} rows",

@@ -1875,6 +1875,7 @@
   "assistant.actionCard.skillName": "المهارة",
   "assistant.batch.listLabel": "التغييرات المطلوب الموافقة عليها",
   "assistant.batch.cleared": "مُفرَّغ",
+  "assistant.batch.workflowDeleteNote": "يحذف حالاتها وانتقالاتها وكل الإجراءات المرتبطة بها.",
   "assistant.batch.length": "{{n}} حرفًا",
   "assistant.batch.showFull": "عرض النص كاملًا",
   "assistant.batch.showAllRows": "عرض كل الصفوف ({{n}})",

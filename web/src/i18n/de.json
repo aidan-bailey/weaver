@@ -1875,6 +1875,7 @@
   "assistant.actionCard.skillName": "Skill",
   "assistant.batch.listLabel": "Zu genehmigende Änderungen",
   "assistant.batch.cleared": "geleert",
+  "assistant.batch.workflowDeleteNote": "Löscht seine Status, seine Übergänge und jede Aktion darauf.",
   "assistant.batch.length": "{{n}} Zeichen",
   "assistant.batch.showFull": "Gesamten Text anzeigen",
   "assistant.batch.showAllRows": "Alle {{n}} Zeilen anzeigen",

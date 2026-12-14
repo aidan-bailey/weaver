@@ -1875,6 +1875,7 @@
   "assistant.actionCard.skillName": "Habilidad",
   "assistant.batch.listLabel": "Cambios por aprobar",
   "assistant.batch.cleared": "vaciado",
+  "assistant.batch.workflowDeleteNote": "Elimina sus estados, sus transiciones y todas las acciones que tienen.",
   "assistant.batch.length": "{{n}} caracteres",
   "assistant.batch.showFull": "Mostrar el texto completo",
   "assistant.batch.showAllRows": "Mostrar las {{n}} filas",

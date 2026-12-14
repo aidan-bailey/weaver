@@ -65,11 +65,14 @@ function mostRecent(chats: AssistantTab[]): AssistantTab | undefined {
 /**
  * Which chat shows on the chat side: the open chat with the chosen agent, else the item's most
  * recently active open chat (last_active_at; a tie goes to the Assistant's, then the list's order),
- * else null: ask for the Assistant's.
+ * else null: ask for the Assistant's. A chosen Assistant with no open chat is null too.
  */
 export function chatToShow(item: AssistantItemRef, tabs: AssistantTab[], chosen: string | undefined): string | null {
   const chats = chatsOn(item, tabs)
   const picked = chosen === undefined ? undefined : chats.find((t) => t.agent.key === chosen)
+  // The Assistant chosen with no open chat of its own asks for its chat, as the choice says, and
+  // doesn't fall to another agent's; another agent's missing chat falls to the most recent.
+  if (!picked && chosen === ASSISTANT_AGENT_KEY) return null
   return (picked ?? mostRecent(chats))?.id ?? null
 }
 

@@ -74,6 +74,12 @@ describe('chatToShow', () => {
     expect(chatToShow(ITEM, [chat('e', ITEM, EDITOR, at), chat('r', ITEM, READER, at)], undefined)).toBe('e')
   })
 
+  it("a chosen Assistant with no open chat on the item is null, not another agent's chat: ask for the Assistant's", () => {
+    expect(chatToShow(ITEM, [reader], 'assistant')).toBeNull()
+    expect(chatToShow(ITEM, [reader, chat('o', OTHER)], 'assistant')).toBeNull()
+    expect(chatToShow(ITEM, [assistant, reader], 'assistant')).toBe('a')
+  })
+
   it('null when the item has no open chat; other items\' chats are ignored', () => {
     expect(chatToShow(ITEM, [], undefined)).toBeNull()
     expect(chatToShow(ITEM, [chat('o', OTHER)], 'assistant')).toBeNull()

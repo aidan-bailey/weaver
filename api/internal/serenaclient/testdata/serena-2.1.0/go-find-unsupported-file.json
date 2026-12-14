@@ -1,0 +1,13 @@
+{
+ "tool": "find_symbol",
+ "arguments": {
+  "name_path_pattern": "/",
+  "substring_matching": true,
+  "relative_path": "go.mod",
+  "depth": 1,
+  "include_body": false,
+  "max_answer_chars": 1000000
+ },
+ "isError": true,
+ "text": "Error executing tool find_symbol: ValueError: Explicitly requested symbols in 'go.mod' while the path is ignored"
+}

@@ -46,7 +46,7 @@ func (e *confirmEnv) arg() *model.LoomSession {
 
 func (e *confirmEnv) create() *ConfirmCreate {
 	return &ConfirmCreate{Info: e.mover, ProjectKey: "PROJ", ItemNumber: 23,
-		In: StartAgentInput{QueuedStartID: e.row.QueuedStartID, TransitionPrompt: "Design it.", SkipStartProgress: true}}
+		In: StartAgentInput{QueuedStartID: e.row.QueuedStartID, TransitionPrompt: "Design it."}}
 }
 
 func (e *confirmEnv) at(sec float64) time.Time {

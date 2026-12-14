@@ -19,6 +19,8 @@ export interface StubTurn {
   auth: string;
   /** The assistant_context7 setting sent with the turn: whether a process it starts gets Context7's lookups. */
   context7: boolean;
+  /** The turn's tool set; '' means the assistant set. */
+  toolset: string;
   /** Whether this turn started a process (none was running for the conversation). */
   started: boolean;
   key_email: string;
@@ -42,6 +44,13 @@ export async function stubLive(request: APIRequestContext): Promise<string[]> {
 export async function resetStub(request: APIRequestContext): Promise<void> {
   const res = await request.post(`${ASSISTANT_STUB_URL}/__stub/reset`);
   if (!res.ok()) throw new Error(`Assistant stub reset failed (${res.status()})`);
+}
+
+/** Ends every held "stub-run-hold" turn, so its run finishes; resolves to how many there were. */
+export async function releaseStubRuns(request: APIRequestContext): Promise<number> {
+  const res = await request.post(`${ASSISTANT_STUB_URL}/__stub/release`);
+  if (!res.ok()) throw new Error(`Assistant stub release failed (${res.status()})`);
+  return (await res.json()).released;
 }
 
 /** Turns the assistant panel on or off for the instance. */

@@ -107,6 +107,22 @@ services:
       retries: 15
     restart: "no"
 
+  serena-stub:
+    # Stands in for the Serena supervisor (test/e2e/stubs/serena/server.mjs).
+    image: node:22-alpine
+    command: ["node", "/stub/server.mjs"]
+    environment:
+      PORT: "9140"
+      SERENA_TOKEN: "e2e-serena-token"
+    volumes:
+      - ./test/e2e/stubs/serena:/stub:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9140/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    restart: "no"
+
   assistant-stub:
     # Stands in for the AI assistant's runner (test/e2e/stubs/assistant/server.mjs).
     image: node:22-alpine
@@ -157,6 +173,21 @@ services:
       retries: 15
     restart: "no"
 
+  model-stub:
+    # Stands in for the model provider's Messages endpoint (test/e2e/stubs/model/server.mjs).
+    image: node:22-alpine
+    command: ["node", "/stub/server.mjs"]
+    environment:
+      PORT: "8080"
+    volumes:
+      - ./test/e2e/stubs/model:/stub:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    restart: "no"
+
   api:
     build:
       context: ./api
@@ -177,6 +208,10 @@ services:
       graphiti-stub:
         condition: service_healthy
       ollama-stub:
+        condition: service_healthy
+      model-stub:
+        condition: service_healthy
+      serena-stub:
         condition: service_healthy
     environment:
       API_PORT: "8080"
@@ -212,7 +247,7 @@ services:
       GRAPHITI_INGEST_INTERVAL: "1s"
       GRAPHITI_CURATE_INTERVAL: "1s"
       GRAPHITI_CURATION_DEBOUNCE: "1s"
-      # No serena-stub service runs: the API only reports the service as configured.
+      # The Serena supervisor's stand-in (test/e2e/stubs/serena/server.mjs).
       SERENA_URL: "http://serena-stub:9140"
       SERENA_TOKEN: "e2e-serena-token"
       MIRROR_DIR: "/var/lib/weaver/mirrors"
@@ -330,6 +365,7 @@ services:
       LOOM_STUB_URL: "http://loom-stub:7421"
       ASSISTANT_STUB_URL: "http://assistant-stub:7431"
       GRAPHITI_STUB_URL: "http://graphiti-stub:7441"
+      SERENA_STUB_URL: "http://serena-stub:9140"
     volumes:
       - ./test/e2e/test-results:/e2e/test-results
       - ./test/e2e/playwright-report:/e2e/playwright-report

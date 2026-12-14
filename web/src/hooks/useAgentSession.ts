@@ -6,13 +6,17 @@ import {
   copyAgentNow,
   getAgentLaunchOptions,
   getAgentDiff,
+  getAgentDocument,
+  getAgentJobLog,
   getAgentMockup,
   getAgentSession,
   getArchivedChat,
+  getStoredAgentDocument,
   getAgentTurns,
   getLoomStatus,
   listActiveAgentSessions,
   listAgentArchives,
+  listAgentDocuments,
   listLoomWorkspaces,
   listNeedsYou,
   listMyAgentSessions,
@@ -32,8 +36,10 @@ import {
   sessionsByItem,
 } from '@/utils/agentSession'
 import { agentDiffQueryKey } from '@/utils/agentChanges'
+import { agentDocumentQueryKey, sameDocumentKey, storedDocumentQueryKey, type SessionDocument } from '@/utils/agentDocuments'
+import { isClientError } from '@/utils/apiError'
+import { agentJobLogQueryKey, appendLog, logAfter, logInterval, logStopped, readAgain, type HeldLog } from '@/utils/agentJobs'
 import { agentMockupQueryKey } from '@/utils/agentMockup'
-import { namespacedKey } from '@/utils/namespacedKey'
 import { needsYouBadge } from '@/utils/needsYou'
 import { mergeTurns, turnsQuery, type HeldTurns, type TurnsLoad } from '@/utils/loomTurns'
 
@@ -152,20 +158,14 @@ export function useAgentLaunchOptions(projectKey: string, itemNumber: number, re
 }
 
 export function useStartAgentSession(projectKey: string, itemNumber: number, namespace?: string) {
-  const qc = useQueryClient()
   const invalidate = useInvalidateAgentSession(projectKey, itemNumber, namespace)
   return useMutation({
     mutationFn: (input: StartAgentInput) => startAgentSession(projectKey, itemNumber, input, namespace),
-    // A start moves the item to in progress, so its views refresh too.
-    onSettled: () =>
-      Promise.all([
-        invalidate(),
-        qc.invalidateQueries({ queryKey: namespacedKey(['projects', projectKey, 'items'], namespace) }),
-      ]),
+    onSettled: invalidate,
   })
 }
 
-/** Invalidates what a close request changes: the session view, the project's rows, the Feed and the Agents dock. */
+/** Invalidates what a start or a close request changes: the session view, the project's rows, the Feed and the Agents dock. */
 function useInvalidateAgentSession(projectKey: string, itemNumber: number, namespace?: string) {
   const qc = useQueryClient()
   return () =>
@@ -257,6 +257,66 @@ export function useAgentMockup(projectKey: string, itemNumber: number, opts: { s
 }
 
 /**
+ * One of the live session's documents. Its path and change stamp are in the key, so a rewritten document is a new
+ * entry and nothing else reads again: no polling, no refetch on focus or reconnect, no retry. Like the mockup it has
+ * no `enabled` flag; it runs while its component is mounted. A rewrite keeps the previous copy of the same
+ * document (same kind and path) on screen while the new one loads, and never another document's.
+ */
+export function useAgentDocument(projectKey: string, itemNumber: number, doc: SessionDocument, namespace?: string) {
+  const key = agentDocumentQueryKey(projectKey, itemNumber, doc, namespace)
+  return useQuery({
+    queryKey: key,
+    queryFn: () => getAgentDocument(projectKey, itemNumber, doc.flowPlan, doc.doc, namespace),
+    placeholderData: (prev, prevQuery) => (sameDocumentKey(prevQuery?.queryKey, key) ? prev : undefined),
+    staleTime: Infinity,
+    retry: false,
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
+}
+
+/**
+ * The item's stored documents, by session. Polled slowly while `open` and a session of the list is still live, so a
+ * copy taken as the session works shows up; a list of ended sessions never changes, so it is not polled.
+ */
+export function useAgentDocuments(
+  projectKey: string,
+  itemNumber: number,
+  opts: { enabled: boolean; open: boolean; namespace?: string },
+) {
+  return useQuery({
+    queryKey: [...agentSessionQueryKey(projectKey, itemNumber, opts.namespace), 'documents'],
+    queryFn: () => listAgentDocuments(projectKey, itemNumber, opts.namespace),
+    enabled: opts.enabled && !!projectKey && itemNumber > 0,
+    refetchInterval: (query) =>
+      opts.open && (query.state.data ?? []).some((s) => s.session.ended_at === null) ? AGENT_POLL_IDLE_MS : false,
+  })
+}
+
+/**
+ * One stored document. A stored copy is only ever replaced, so the key holds its `updated_at` and it is never stale;
+ * a replaced copy keeps the previous one of the same document on screen while it loads. A 4xx (a 404
+ * `agent_document_not_found`) is final and is not retried.
+ */
+export function useStoredAgentDocument(
+  projectKey: string,
+  itemNumber: number,
+  doc: { id: string; updated_at: string } | null,
+  namespace?: string,
+) {
+  const key = storedDocumentQueryKey(doc?.id ?? '', doc?.updated_at ?? '', namespace)
+  return useQuery({
+    queryKey: key,
+    queryFn: () => getStoredAgentDocument(projectKey, itemNumber, doc?.id ?? '', namespace),
+    enabled: doc !== null,
+    placeholderData: (prev, prevQuery) => (sameDocumentKey(prevQuery?.queryKey, key) ? prev : undefined),
+    retry: (count, err) => !isClientError(err) && count < 3,
+    staleTime: Infinity,
+  })
+}
+
+/**
  * The session's diff against its base commit. It has no `enabled` flag: it reads while its component is mounted, and
  * the component mounts only while the Changes tab shows. Its key sits outside `projects` and the session view's key,
  * so the broad invalidations under those never refetch a large diff; only the component's `refetch` (a changed
@@ -273,6 +333,54 @@ export function useAgentDiff(projectKey: string, itemNumber: number, namespace?:
     refetchOnReconnect: false,
     refetchOnMount: 'always',
   })
+}
+
+/**
+ * One job's log, held and followed: each read asks `after` the held end and appends the page (see `appendLog`), so the
+ * query's data is the whole held log. While `live` it reads every 2 s. A read is at most 64 KiB, so after a full page it
+ * reads again at once, live or not, and after 8 full pages in a row the next read takes the tail in place of the held log
+ * (see `logAfter`); once the job isn't live it drains, reading again at once while each read brings new text. The key
+ * sits outside `projects` and the session view's key, so a send or an answer never re-reads a log; it never retries, and
+ * does not read on focus or reconnect. A mount reads again, after the held end while the log is still cached. Mount it
+ * under a `key` of the job.
+ */
+export function useAgentJobLog(projectKey: string, itemNumber: number, job: number, live: boolean, namespace?: string) {
+  const qc = useQueryClient()
+  const key = agentJobLogQueryKey(projectKey, itemNumber, job, namespace)
+  const query = useQuery<HeldLog>({
+    queryKey: key,
+    queryFn: async () => {
+      const held = qc.getQueryData<HeldLog>(key)
+      return appendLog(held, await getAgentJobLog(projectKey, itemNumber, job, logAfter(held), namespace))
+    },
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchOnMount: 'always',
+    refetchInterval: (q) => logInterval(live, q.state.error),
+  })
+  const { refetch, error, data } = query
+  const stopped = logStopped(error)
+
+  // A job that stops being live is read again at once (its last output), unless the log is stopped.
+  const wasLive = useRef(live)
+  useEffect(() => {
+    const was = wasLive.current
+    wasLive.current = live
+    if (was && !live && !stopped) void refetch()
+  }, [live, stopped, refetch])
+
+  // Catch-up and drain: a read that moves the held end is followed at once by another after a full page (live or not),
+  // and after any such read once the job isn't live; a read that moves nothing (or fails) is the last. This also reads
+  // on to the end of a finished job opened with a stale cached log.
+  const seen = useRef(data)
+  useEffect(() => {
+    const before = seen.current
+    seen.current = data
+    if (readAgain(before, data, live)) void refetch()
+  }, [data, live, refetch])
+
+  return { log: data, error }
 }
 
 export function useSendAgentReply(projectKey: string, itemNumber: number, namespace?: string) {

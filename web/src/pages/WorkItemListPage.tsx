@@ -52,6 +52,7 @@ import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfi
 import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarningsBanner'
 import { localTimeFormatter } from '@/utils/localTime'
 import { formatTransitionWarning } from '@/utils/transitionWarnings'
+import { statusText } from '@/utils/workflowStatus'
 
 const NO_LABELS: Label[] = []
 
@@ -428,7 +429,7 @@ export function WorkItemListPage() {
             <Select onChange={(e) => handleBulkStatus(e.target.value)} value="" disabled={bulkMutation.isPending}>
               <option value="">{t('workitems.bulk.changeStatus')}</option>
               {(allStatuses ?? statuses).map((s) => (
-                <option key={s.name} value={s.name}>{t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })}</option>
+                <option key={s.name} value={s.name}>{statusText(t, s.name, s.display_name)}</option>
               ))}
             </Select>
           </div>

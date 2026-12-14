@@ -1,14 +1,19 @@
 import { describe, it, expect } from 'vitest'
 import type { AgentSession, AgentSessionView, NeedsYouSession } from '@/api/agentSessions'
+import type { AssistantTab } from '@/api/assistantTypes'
 import type { Session } from '@/api/loomTypes'
 import {
   APPROVE_TEXT,
+  chatWaitsOnYou,
   entryBody,
   entryReason,
   isWaitingOnUser,
   itemAgentTabPath,
+  itemChatPath,
   needsYouBadge,
   stillWaiting,
+  sumBadge,
+  waitingChats,
 } from './needsYou'
 
 const session = (over: Partial<AgentSession> = {}): AgentSession => ({
@@ -16,7 +21,7 @@ const session = (over: Partial<AgentSession> = {}): AgentSession => ({
   title: '[P-1] t', started_by: 'u1', status: 'Running', session_group: 'needs_you', verdict: null,
   wait_reason: null, synced_at: null, sync_error: null, ended_at: null, created_at: '', updated_at: '',
   close_requested_at: null, close_step: null, close_error: null, close_skip_jobs: false, close_wrap_up_sent_at: null, close_skip_wrap_up: false, archived_at: null,
-  model: null, effort: null,
+  model: null, effort: null, usage: null,
   ...over,
 })
 
@@ -143,5 +148,75 @@ describe('needsYouBadge', () => {
 describe('APPROVE_TEXT', () => {
   it('is Approve', () => {
     expect(APPROVE_TEXT).toBe('Approve')
+  })
+})
+
+const tab = (over: Partial<AssistantTab> = {}): AssistantTab => ({
+  id: 'c1',
+  kind: 'item',
+  item: { namespace: 'default', project_key: 'P', number: 1, display_id: 'P-1', title: 't' },
+  turn_in_flight: false,
+  awaiting_approval: false,
+  last_active_at: '2026-12-13T09:00:00Z',
+  ...over,
+})
+const needs = (at: string) => ({ verdict: 'needs_you' as const, gist: 'g', at })
+
+describe('chatWaitsOnYou', () => {
+  it('is true for a pending approval, even with a turn in flight', () => {
+    expect(chatWaitsOnYou(tab({ awaiting_approval: true }))).toBe(true)
+    expect(chatWaitsOnYou(tab({ awaiting_approval: true, turn_in_flight: true }))).toBe(true)
+  })
+  it('is true for a needs_you verdict with no turn in flight', () => {
+    expect(chatWaitsOnYou(tab({ attention: needs('2026-12-13T10:00:00Z') }))).toBe(true)
+  })
+  it('is false for a needs_you verdict while a turn is in flight', () => {
+    expect(chatWaitsOnYou(tab({ turn_in_flight: true, attention: needs('2026-12-13T10:00:00Z') }))).toBe(false)
+  })
+  it('is false for done, stopped, null and a missing verdict', () => {
+    expect(chatWaitsOnYou(tab({ attention: { verdict: 'done', gist: '', at: '2026-12-13T10:00:00Z' } }))).toBe(false)
+    expect(chatWaitsOnYou(tab({ attention: { verdict: 'stopped', gist: '', at: '2026-12-13T10:00:00Z' } }))).toBe(false)
+    expect(chatWaitsOnYou(tab({ attention: null }))).toBe(false)
+    expect(chatWaitsOnYou(tab())).toBe(false)
+  })
+  it('is false for a General chat, whatever it carries', () => {
+    expect(chatWaitsOnYou(tab({ kind: 'general', item: undefined, attention: needs('2026-12-13T10:00:00Z') }))).toBe(false)
+  })
+})
+
+describe('waitingChats', () => {
+  it('is empty for undefined', () => {
+    expect(waitingChats(undefined)).toEqual([])
+  })
+  it('keeps only waiting item chats: verdicts by time, oldest first, then approvals in list order', () => {
+    const tabs = [
+      tab({ id: 'idle' }),
+      tab({ id: 'a1', awaiting_approval: true }),
+      tab({ id: 'late', attention: needs('2026-12-13T10:30:00Z') }),
+      tab({ id: 'gen', kind: 'general', item: undefined, attention: needs('2026-12-13T08:00:00Z') }),
+      tab({ id: 'a2', awaiting_approval: true, turn_in_flight: true }),
+      tab({ id: 'early', attention: needs('2026-12-13T10:00:00Z') }),
+    ]
+    expect(waitingChats(tabs).map((t) => t.id)).toEqual(['early', 'late', 'a1', 'a2'])
+  })
+})
+
+describe('sumBadge', () => {
+  it('is undefined when nothing counts', () => {
+    expect(sumBadge(undefined, undefined)).toBeUndefined()
+    expect(sumBadge(0, 0)).toBeUndefined()
+  })
+  it('adds the counts that exist', () => {
+    expect(sumBadge(2, undefined)).toBe(2)
+    expect(sumBadge(1, 3)).toBe(4)
+  })
+})
+
+describe('itemChatPath', () => {
+  it('maps the default namespace to d and opens the assistant tab', () => {
+    expect(itemChatPath('default', 'ADEVT', 7)).toBe('/d/projects/ADEVT/items/7?tab=assistant')
+  })
+  it('keeps other slugs', () => {
+    expect(itemChatPath('acme', 'WEB', 3)).toBe('/acme/projects/WEB/items/3?tab=assistant')
   })
 })

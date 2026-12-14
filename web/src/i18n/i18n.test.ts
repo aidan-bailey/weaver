@@ -25,6 +25,7 @@ const SAME_VALUE_ALLOWED = new Set([
   'memories.author.claude', // the product name
   'memories.actor.claude', // the product name
   'memories.author.curation', // fr: "Curation" is the French word too
+  'agentJobs.label', // de: "Jobs" is the German word too
   'memories.graph.title', // de: "Graph" is the German word too
   'workitems.view.graph', // de: "Graph" is the German word too
   'sidebar.graph', // de: "Graph" is the German word too
@@ -76,6 +77,12 @@ const SAME_VALUE_ALLOWED = new Set([
   'assistantSkills.form.description', // fr: "Description" is the word there too
   'assistantSkills.form.body', // fr: "Instructions" is the word there too
   'assistantSkills.form.bodyCounter', // es, pt: "bytes" is the word there too
+  'agentDocuments.design', // de, pt: "Design" is the word there too
+  'agentDocuments.plan', // de, es, fr: "Plan" is the word there too
+  'agentDocuments.pick', // fr: "Document" is the French word too
+  'tabs.documents', // fr: "Documents" is the French word too
+  'agentDocuments.session', // fr: "Session" is the French word too
+  'agentDocuments.sessionOption', // "{{title}} · {{date}}": format only, the words are the session's own
 
   // Placeholder examples (emails, domains, format strings)
   'repositories.urlPlaceholder',
@@ -236,6 +243,9 @@ const SAME_VALUE_ALLOWED = new Set([
   // The dock's switch and pin: "Agent" is the word in German and French too
   'dock.switch.agent',
   'dock.pin.agent',
+
+  // A session's per-model cost line: a model name, a colon and a dollar figure, with no words
+  'agent.cost.detail.model',
 ])
 
 describe('i18n completeness', () => {

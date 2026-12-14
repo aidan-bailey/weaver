@@ -14,12 +14,19 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/assistant"
+	"github.com/aidan-bailey/weaver/internal/attention"
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/modelprovider"
 )
 
 // --- fakes ---
+
+// asvAssistantAgentID is the built-in Assistant's row id in asvEnv: General and
+// temp chats carry it, and the harness's agent resolver finds it.
+var asvAssistantAgentID = uuid.MustParse("0190a0a0-0000-7000-8000-0000000000a1")
 
 type asvRepo struct {
 	mu       sync.Mutex
@@ -30,6 +37,19 @@ type asvRepo struct {
 	progress []int64
 	resets   []uuid.UUID
 	closes   []string // "<id> true|false", one per SetClosed
+	// agents are the agents ListOpenItemConversations joins; nil joins none.
+	agents *aagRepo
+	// attnClears and attnSets record ClearAttention and SetAttention calls.
+	attnClears []uuid.UUID
+	attnSets   []asvAttnSet
+}
+
+// asvAttnSet is one SetAttention call and whether it landed.
+type asvAttnSet struct {
+	conv   uuid.UUID
+	turn   int64
+	a      model.AssistantAttention
+	landed bool
 }
 
 func newAsvRepo() *asvRepo {
@@ -52,25 +72,25 @@ func (r *asvRepo) EnsureGeneral(ctx context.Context, u uuid.UUID) (*model.Assist
 	r.mu.Lock()
 	if _, ok := r.convs[u]; !ok {
 		now := time.Now().UTC()
-		r.convs[u] = &model.AssistantConversation{ID: u, UserID: u, CreatedAt: now, UpdatedAt: now, LastActiveAt: now}
+		r.convs[u] = &model.AssistantConversation{ID: u, UserID: u, AgentID: asvAssistantAgentID, CreatedAt: now, UpdatedAt: now, LastActiveAt: now}
 	}
 	r.mu.Unlock()
 	return r.GetConversation(ctx, u)
 }
 
-func (r *asvRepo) findItemConv(u, wi uuid.UUID) *model.AssistantConversation {
+func (r *asvRepo) findItemConv(u, wi, agent uuid.UUID) *model.AssistantConversation {
 	for _, c := range r.convs {
-		if c.UserID == u && c.WorkItemID != nil && *c.WorkItemID == wi {
+		if c.UserID == u && c.WorkItemID != nil && *c.WorkItemID == wi && c.AgentID == agent && !c.Temporary {
 			return c
 		}
 	}
 	return nil
 }
 
-func (r *asvRepo) GetItemConversation(_ context.Context, u, wi uuid.UUID) (*model.AssistantConversation, error) {
+func (r *asvRepo) GetItemConversation(_ context.Context, u, wi, agent uuid.UUID) (*model.AssistantConversation, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	c := r.findItemConv(u, wi)
+	c := r.findItemConv(u, wi, agent)
 	if c == nil {
 		return nil, model.ErrNotFound
 	}
@@ -78,14 +98,14 @@ func (r *asvRepo) GetItemConversation(_ context.Context, u, wi uuid.UUID) (*mode
 	return &cp, nil
 }
 
-func (r *asvRepo) EnsureItemConversation(_ context.Context, u, wi uuid.UUID) (*model.AssistantConversation, error) {
+func (r *asvRepo) EnsureItemConversation(_ context.Context, u, wi, agent uuid.UUID) (*model.AssistantConversation, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	c := r.findItemConv(u, wi)
+	c := r.findItemConv(u, wi, agent)
 	if c == nil {
 		now := time.Now().UTC()
 		item := wi
-		c = &model.AssistantConversation{ID: uuid.New(), UserID: u, WorkItemID: &item, CreatedAt: now, UpdatedAt: now, LastActiveAt: now}
+		c = &model.AssistantConversation{ID: uuid.New(), UserID: u, WorkItemID: &item, AgentID: agent, CreatedAt: now, UpdatedAt: now, LastActiveAt: now}
 		r.convs[c.ID] = c
 	}
 	c.ClosedAt = nil
@@ -97,7 +117,7 @@ func (r *asvRepo) CreateTemp(_ context.Context, u uuid.UUID) (*model.AssistantCo
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now().UTC()
-	c := &model.AssistantConversation{ID: uuid.New(), UserID: u, Temporary: true, CreatedAt: now, UpdatedAt: now, LastActiveAt: now}
+	c := &model.AssistantConversation{ID: uuid.New(), UserID: u, AgentID: asvAssistantAgentID, Temporary: true, CreatedAt: now, UpdatedAt: now, LastActiveAt: now}
 	r.convs[c.ID] = c
 	cp := *c
 	return &cp, nil
@@ -145,9 +165,11 @@ func (r *asvRepo) DeleteStaleTemp(_ context.Context, idleBefore time.Time, keep 
 	return out, nil
 }
 
-func (r *asvRepo) ListOpenItemConversations(_ context.Context, u uuid.UUID) ([]model.AssistantItemConversation, error) {
+// ListOpenItemConversations lists the user's open chats on undeleted items,
+// oldest first, each with its own agent's ref, leaving out a chat whose agent
+// is deleted, as the real query's join on live agents does.
+func (r *asvRepo) ListOpenItemConversations(ctx context.Context, u uuid.UUID) ([]model.AssistantItemConversation, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	out := []model.AssistantItemConversation{}
 	for _, c := range r.convs {
 		if c.UserID != u || c.WorkItemID == nil || c.ClosedAt != nil || r.deleted[*c.WorkItemID] {
@@ -155,7 +177,34 @@ func (r *asvRepo) ListOpenItemConversations(_ context.Context, u uuid.UUID) ([]m
 		}
 		out = append(out, model.AssistantItemConversation{Conversation: *c, Item: r.items[*c.WorkItemID]})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Conversation.CreatedAt.Before(out[j].Conversation.CreatedAt) })
+	r.mu.Unlock()
+	live := out[:0]
+	for _, ic := range out {
+		if r.agents == nil {
+			continue
+		}
+		a, err := r.agents.GetByID(ctx, ic.Conversation.AgentID)
+		if err != nil {
+			continue
+		}
+		ic.Agent = model.AssistantAgentRef{ID: a.ID, Key: a.Key, Name: a.Name, Icon: a.Icon}
+		live = append(live, ic)
+	}
+	sort.Slice(live, func(i, j int) bool { return live[i].Conversation.CreatedAt.Before(live[j].Conversation.CreatedAt) })
+	return live, nil
+}
+
+// ListOpenByAgent returns the agent's open non-temp chats, oldest first.
+func (r *asvRepo) ListOpenByAgent(_ context.Context, agent uuid.UUID) ([]model.AssistantConversation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []model.AssistantConversation
+	for _, c := range r.convs {
+		if c.AgentID == agent && c.ClosedAt == nil && !c.Temporary {
+			out = append(out, *c)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
 }
 
@@ -296,6 +345,55 @@ func (r *asvRepo) ListMessages(_ context.Context, id uuid.UUID, _ *uuid.UUID, li
 	return out, nil
 }
 
+// closeLog is the SetClosed calls so far, "<id> true|false" each.
+func (r *asvRepo) closeLog() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.closes...)
+}
+
+// ClearAttention bumps the conversation's attention turn and drops its
+// verdict, as the repository does.
+func (r *asvRepo) ClearAttention(_ context.Context, id uuid.UUID) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.attnClears = append(r.attnClears, id)
+	c, ok := r.convs[id]
+	if !ok {
+		return 0, model.ErrNotFound
+	}
+	c.AttentionTurn++
+	c.Attention = nil
+	return c.AttentionTurn, nil
+}
+
+// SetAttention stores a only while the conversation is open and still at
+// turn, as the repository's conditional UPDATE does.
+func (r *asvRepo) SetAttention(_ context.Context, id uuid.UUID, turn int64, a model.AssistantAttention) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.convs[id]
+	landed := ok && c.AttentionTurn == turn && c.ClosedAt == nil
+	if landed {
+		cp := a
+		c.Attention = &cp
+	}
+	r.attnSets = append(r.attnSets, asvAttnSet{id, turn, a, landed})
+	return landed, nil
+}
+
+func (r *asvRepo) attnSetsCopy() []asvAttnSet {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]asvAttnSet(nil), r.attnSets...)
+}
+
+func (r *asvRepo) attnClearsCopy() []uuid.UUID {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]uuid.UUID(nil), r.attnClears...)
+}
+
 func (r *asvRepo) messages() []model.AssistantMessage {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -322,6 +420,7 @@ type asvRunner struct {
 	answers   []asvAnswer // every Answer call, in order
 	stops     int
 	stopped   []uuid.UUID
+	stopErr   error           // returned by every Stop when set
 	onStop    func(uuid.UUID) // called after Stop records the call, outside mu
 	afters    []int64
 	stream    chan assistant.Event               // events of conversations with no stream of their own
@@ -329,7 +428,8 @@ type asvRunner struct {
 	streamErr error
 	after     int64 // TurnAccepted.After for the next turns
 	statusErr error
-	apiKeySet bool // what Status reports as APIKeySet
+	toolSets  []string // what Status reports as ToolSets
+	apiKeySet bool     // what Status reports as APIKeySet
 	// context7KeySet is what Status reports as Context7KeySet.
 	context7KeySet bool
 }
@@ -346,7 +446,7 @@ func (r *asvRunner) Status(context.Context) (assistant.Status, error) {
 		return assistant.Status{}, r.statusErr
 	}
 	return assistant.Status{SignedIn: true, Version: "2.1.334", Model: "opus", Effort: "medium", APIKeySet: r.apiKeySet,
-		Context7KeySet: r.context7KeySet}, nil
+		Context7KeySet: r.context7KeySet, ToolSets: r.toolSets}, nil
 }
 
 func (r *asvRunner) Live(context.Context) (assistant.LiveList, error) {
@@ -443,12 +543,12 @@ func (r *asvRunner) Stop(_ context.Context, id uuid.UUID) error {
 	r.stops++
 	r.stopped = append(r.stopped, id)
 	delete(r.live, id)
-	onStop := r.onStop
+	onStop, err := r.onStop, r.stopErr
 	r.mu.Unlock()
 	if onStop != nil {
 		onStop(id)
 	}
-	return nil
+	return err
 }
 
 func (r *asvRunner) Events(ctx context.Context, id uuid.UUID, after int64, fn func(assistant.Event) error) error {
@@ -670,6 +770,7 @@ type asvEnv struct {
 	workflows asvWorkflows
 	items     *asvWorkItems
 	skills    *asvSkills
+	agents    *aagRepo // the agents the service resolves and the repo's tab list joins
 	admin     *model.AuthInfo
 	now       time.Time
 }
@@ -684,8 +785,9 @@ func newAsvEnv(t *testing.T) *asvEnv {
 	t.Helper()
 	on := true
 	acme := asvAcmeID
+	quiet := zerolog.Nop()
 	e := &asvEnv{
-		repo: newAsvRepo(), runner: newAsvRunner(), keys: &asvKeys{},
+		repo: newAsvRepo(), runner: newAsvRunner(), keys: &asvKeys{}, agents: newAagRepo(aagBuiltinAssistant(asvAssistantAgentID)),
 		saved: asvSaved{}, workflows: asvWorkflows{},
 		projects: asvProjects{"TF": {ID: asvProjectID, Key: "TF"},
 			"ADEVT": {ID: asvItemProject, Key: "ADEVT", NamespaceID: &acme}},
@@ -695,12 +797,14 @@ func newAsvEnv(t *testing.T) *asvEnv {
 		now:      time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC),
 		settings: asvSettings{enabled: &on, values: map[string]json.RawMessage{}, errs: map[string]error{}},
 	}
+	e.repo.agents = e.agents
 	e.svc = NewAssistantService(AssistantDeps{
 		Repo: e.repo, Runner: e.runner, Settings: e.settings,
 		KeyMinter: e.keys, KeyRevoker: e.keys, SavedSearches: e.saved, Projects: e.projects, Workflows: e.workflows,
 		Namespaces: asvNamespaces{"acme": {ID: asvAcmeID, Slug: "acme"}}, WorkItems: e.items, Users: asvUsers{},
 		Skills:  e.skills,
-		BaseURL: "https://weaver.example", Now: func() time.Time { return e.now },
+		Agents:  NewAssistantAgentService(AssistantAgentDeps{Repo: e.agents}),
+		BaseURL: "https://weaver.example", Now: func() time.Time { return e.now }, Logger: &quiet,
 	})
 	e.svc.retryBase = time.Millisecond
 	t.Cleanup(e.svc.close)
@@ -721,7 +825,7 @@ func (e *asvEnv) workItem(n int) uuid.UUID {
 // runner stream, and returns the conversation's ID.
 func (e *asvEnv) itemConv(t *testing.T, user uuid.UUID, n int) uuid.UUID {
 	t.Helper()
-	c, err := e.repo.EnsureItemConversation(context.Background(), user, e.workItem(n))
+	c, err := e.repo.EnsureItemConversation(context.Background(), user, e.workItem(n), asvAssistantAgentID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3051,4 +3155,733 @@ func TestAssistant_StatusReportsContext7(t *testing.T) {
 	if st, err = e.svc.Status(context.Background(), e.admin); err != nil || st.Reachable || !st.Context7Setting {
 		t.Fatalf("unreachable: %+v %v", st, err)
 	}
+}
+
+// agentChat creates user's open chat of agent on a new item ADEVT-n, live in
+// the runner with a stored key, and returns its id and key.
+func (e *asvEnv) agentChat(t *testing.T, user, agent uuid.UUID, n int) (uuid.UUID, uuid.UUID) {
+	t.Helper()
+	c, err := e.repo.EnsureItemConversation(context.Background(), user, e.workItem(n), agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.ID, e.liveIdle(c.ID, e.now)
+}
+
+func (e *asvEnv) hasState(conv uuid.UUID) bool {
+	e.svc.mu.Lock()
+	defer e.svc.mu.Unlock()
+	return e.svc.states[conv] != nil
+}
+
+func TestStopAgentChats_StopsOnlyThatAgentsChats(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	agentA := uuid.New()
+	u := e.admin.UserID
+	a1, k1 := e.agentChat(t, u, agentA, 1)
+	a2, k2 := e.agentChat(t, uuid.New(), agentA, 2)
+	keyless, _ := e.agentChat(t, u, agentA, 3)
+	_ = e.repo.with(keyless, func(c *model.AssistantConversation) { c.APIKeyID = nil })
+	other, kOther := e.agentChat(t, u, asvAssistantAgentID, 4)
+	e.svc.mu.Lock()
+	e.svc.state(a1).turnInFlight = true
+	e.svc.state(other).turnInFlight = true
+	e.svc.mu.Unlock()
+
+	if err := e.svc.StopAgentChats(ctx, agentA); err != nil {
+		t.Fatal(err)
+	}
+	stopped := e.runner.stoppedCopy()
+	slices.SortFunc(stopped, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	want := []uuid.UUID{a1, a2}
+	slices.SortFunc(want, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	if !slices.Equal(stopped, want) {
+		t.Fatalf("stopped %v, want A's keyed chats %v", stopped, want)
+	}
+	for _, c := range []struct {
+		id, key uuid.UUID
+	}{{a1, k1}, {a2, k2}} {
+		row := e.repo.conv(c.id)
+		if !e.keys.wasRevoked(c.key) || row.APIKeyID != nil || row.ClosedAt != nil {
+			t.Errorf("chat %s: revoked %v, row %+v; want revoked and still open", c.id, e.keys.wasRevoked(c.key), row)
+		}
+	}
+	if e.hasState(a1) {
+		t.Error("A's live state kept")
+	}
+	if e.keys.wasRevoked(kOther) || e.repo.conv(other).APIKeyID == nil || !e.hasState(other) {
+		t.Error("the Assistant's chat was touched")
+	}
+	if len(e.repo.closes) != 0 {
+		t.Fatalf("closes %v, want none", e.repo.closes)
+	}
+}
+
+func TestCloseAgentChats_ClosesAndRevokes(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	agentA := uuid.New()
+	conv, key := e.agentChat(t, e.admin.UserID, agentA, 1)
+	other, kOther := e.agentChat(t, e.admin.UserID, asvAssistantAgentID, 2)
+	ap, _ := json.Marshal(map[string]any{"approval_id": "ap-1", "tool": "get_items"})
+	_ = e.repo.AppendMessage(ctx, &model.AssistantMessage{ConversationID: conv, Role: model.AssistantRoleApproval, Content: ap})
+	e.svc.mu.Lock()
+	e.svc.state(conv).pending = []assistant.Event{{ApprovalID: "ap-1"}}
+	e.svc.mu.Unlock()
+
+	if err := e.svc.CloseAgentChats(ctx, agentA); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.runner.stoppedCopy(); !slices.Equal(got, []uuid.UUID{conv}) {
+		t.Fatalf("stopped %v, want [%s]", got, conv)
+	}
+	row := e.repo.conv(conv)
+	if row.ClosedAt == nil || row.APIKeyID != nil || !e.keys.wasRevoked(key) {
+		t.Fatalf("row after close %+v, revoked %v", row, e.keys.wasRevoked(key))
+	}
+	if !slices.Equal(e.repo.closes, []string{conv.String() + " true"}) {
+		t.Fatalf("closes %v", e.repo.closes)
+	}
+	if got := content(t, e.repo.messages()[0])["outcome"]; got != assistant.OutcomeCancelled {
+		t.Fatalf("approval outcome %v, want cancelled", got)
+	}
+	if e.hasState(conv) {
+		t.Error("live state kept")
+	}
+	if e.repo.conv(other).ClosedAt != nil || e.keys.wasRevoked(kOther) {
+		t.Error("the Assistant's chat was touched")
+	}
+}
+
+// Without a runner (the assistant unconfigured) the chats still close.
+func TestCloseAgentChats_NoRunner(t *testing.T) {
+	e := newAsvEnv(t)
+	agentA := uuid.New()
+	conv, key := e.agentChat(t, e.admin.UserID, agentA, 1)
+	e.svc.runner = nil
+	if err := e.svc.CloseAgentChats(context.Background(), agentA); err != nil {
+		t.Fatal(err)
+	}
+	if e.repo.conv(conv).ClosedAt == nil || !e.keys.wasRevoked(key) {
+		t.Fatal("chat not closed and revoked")
+	}
+}
+
+// reopenDeleter answers as the real resolver until the chat is reopened, then
+// as if the agent was deleted right after: the Delete that raced the send.
+type reopenDeleter struct {
+	AssistantAgentResolver
+	repo *asvRepo
+	conv uuid.UUID
+}
+
+func (r reopenDeleter) ResolveByID(ctx context.Context, id uuid.UUID) (*ResolvedAgent, error) {
+	if slices.Contains(r.repo.closeLog(), r.conv.String()+" false") {
+		return nil, errAssistantAgentUnknown
+	}
+	return r.AssistantAgentResolver.ResolveByID(ctx, id)
+}
+
+// An agent deleted between a send's lookup and its reopen of the chat is not
+// missed: the send closes the chat again and answers as for a deleted agent.
+func TestSend_AgentDeletedDuringReopen_ClosesAgain(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	conv := e.readerChat(t, 7)
+	_ = e.repo.SetClosed(ctx, conv, true)
+	e.svc.agents = reopenDeleter{AssistantAgentResolver: e.svc.agents, repo: e.repo, conv: conv}
+
+	_, err := e.svc.Send(ctx, e.admin, conv, "hi", nil)
+	if errKey(err) != "assistant_agent_unknown" {
+		t.Fatalf("err = %v, want assistant_agent_unknown", err)
+	}
+	if e.repo.conv(conv).ClosedAt == nil {
+		t.Fatalf("chat left open; closes %v", e.repo.closeLog())
+	}
+	if n := len(e.keys.minted); n != 0 {
+		t.Fatalf("%d keys minted", n)
+	}
+	if turns := e.runner.turnsCopy(); len(turns) != 0 {
+		t.Fatalf("turns sent: %+v", turns)
+	}
+	if len(e.repo.messages()) != 0 {
+		t.Fatalf("messages stored: %+v", e.repo.messages())
+	}
+}
+
+// A deleted agent's chats close even when the runner can't be reached, since
+// nothing could close them later; a user's own close still reports it.
+func TestCloseAgentChats_RunnerUnreachableStillCloses(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	agentA := uuid.New()
+	conv, key := e.agentChat(t, e.admin.UserID, agentA, 1)
+	ap, _ := json.Marshal(map[string]any{"approval_id": "ap-1", "tool": "get_items"})
+	_ = e.repo.AppendMessage(ctx, &model.AssistantMessage{ConversationID: conv, Role: model.AssistantRoleApproval, Content: ap})
+	e.svc.mu.Lock()
+	e.svc.state(conv).pending = []assistant.Event{{ApprovalID: "ap-1"}}
+	e.svc.mu.Unlock()
+	e.runner.mu.Lock()
+	e.runner.stopErr = fmt.Errorf("%w: status 502", assistant.ErrRunnerUnreachable)
+	e.runner.mu.Unlock()
+
+	// A user closing their own chat still gets the error, and the chat stays open.
+	mine := e.itemConv(t, e.admin.UserID, 2)
+	mineKey := e.liveIdle(mine, e.now)
+	if err := e.svc.CloseConversation(ctx, e.admin, mine); errKey(err) != "assistant_runner_unreachable" {
+		t.Fatalf("CloseConversation: err = %v, want assistant_runner_unreachable", err)
+	}
+	if e.repo.conv(mine).ClosedAt != nil || e.keys.wasRevoked(mineKey) {
+		t.Fatal("CloseConversation closed the chat despite the error")
+	}
+
+	if err := e.svc.CloseAgentChats(ctx, agentA); err != nil {
+		t.Fatalf("CloseAgentChats: err = %v, want nil", err)
+	}
+	row := e.repo.conv(conv)
+	if row.ClosedAt == nil || row.APIKeyID != nil || !e.keys.wasRevoked(key) {
+		t.Fatalf("row after close %+v, revoked %v", row, e.keys.wasRevoked(key))
+	}
+	if !slices.Contains(e.repo.closes, conv.String()+" true") {
+		t.Fatalf("closes %v", e.repo.closes)
+	}
+	if got := content(t, e.repo.messages()[0])["outcome"]; got != assistant.OutcomeCancelled {
+		t.Fatalf("approval outcome %v, want cancelled", got)
+	}
+}
+
+// An unauthorized runner is as unreachable as a down one for closing a deleted
+// agent's chats: the key is revoked, so the process can do nothing more.
+func TestCloseAgentChats_RunnerUnauthorizedStillCloses(t *testing.T) {
+	e := newAsvEnv(t)
+	agentA := uuid.New()
+	conv, key := e.agentChat(t, e.admin.UserID, agentA, 1)
+	e.runner.mu.Lock()
+	e.runner.stopErr = fmt.Errorf("%w: status 401", assistant.ErrRunnerUnauthorized)
+	e.runner.mu.Unlock()
+	if err := e.svc.CloseAgentChats(context.Background(), agentA); err != nil {
+		t.Fatalf("CloseAgentChats: err = %v, want nil", err)
+	}
+	if row := e.repo.conv(conv); row.ClosedAt == nil || row.APIKeyID != nil || !e.keys.wasRevoked(key) {
+		t.Fatalf("row after close %+v, revoked %v", row, e.keys.wasRevoked(key))
+	}
+}
+
+// Any other Stop error leaves that chat open and is returned.
+func TestCloseAgentChats_OtherStopErrorReturned(t *testing.T) {
+	e := newAsvEnv(t)
+	agentA := uuid.New()
+	conv, _ := e.agentChat(t, e.admin.UserID, agentA, 1)
+	e.runner.mu.Lock()
+	e.runner.stopErr = errors.New("boom")
+	e.runner.mu.Unlock()
+	if err := e.svc.CloseAgentChats(context.Background(), agentA); err == nil || !strings.Contains(err.Error(), conv.String()) {
+		t.Fatalf("err = %v, want the stop error naming the chat", err)
+	}
+	if e.repo.conv(conv).ClosedAt != nil {
+		t.Fatal("chat closed despite the error")
+	}
+}
+
+// readerChat adds a custom agent on the reader set and returns the admin's
+// chat with it on a new item ADEVT-n.
+func (e *asvEnv) readerChat(t *testing.T, n int) uuid.UUID {
+	t.Helper()
+	text := "Explain items."
+	a := model.AssistantAgent{Key: "explainer", Name: "Explainer", Description: "Answers questions", Icon: "search",
+		ToolSet: assistant.ToolSetReader, UnattendedRule: assistant.UnattendedOff, Instructions: &text}
+	if err := e.agents.Create(context.Background(), &a); err != nil {
+		t.Fatal(err)
+	}
+	c, err := e.repo.EnsureItemConversation(context.Background(), e.admin.UserID, e.workItem(n), a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.ID
+}
+
+// The ErrKeyRequired retry starts a process too, so an older runner refuses
+// it before a key is minted for it.
+func TestAssistantSend_KeyRequiredRetryChecksTheRunner(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	conv := e.readerChat(t, 7)
+	old := e.liveIdle(conv, e.now)
+	e.runner.sendErrs = []error{assistant.ErrKeyRequired}
+	_, err := e.svc.Send(ctx, e.admin, conv, "hi", nil)
+	if errKey(err) != "assistant_runner_outdated" {
+		t.Fatalf("err = %v, want assistant_runner_outdated", err)
+	}
+	if turns := e.runner.turnsCopy(); len(turns) != 1 || turns[0].WeaverAPIKey != "" || turns[0].ToolSet != assistant.ToolSetReader {
+		t.Fatalf("turns %+v, want the one keyless reader turn", turns)
+	}
+	if n := len(e.keys.minted); n != 0 {
+		t.Fatalf("%d keys minted", n)
+	}
+	if e.keys.wasRevoked(old) {
+		t.Fatal("the chat's key was revoked for a turn that was refused")
+	}
+
+	e.runner.mu.Lock()
+	e.runner.toolSets = []string{assistant.ToolSetAssistant, assistant.ToolSetReader}
+	e.runner.sendErrs = []error{assistant.ErrKeyRequired}
+	e.runner.mu.Unlock()
+	if _, err := e.svc.Send(ctx, e.admin, conv, "hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	if turns := e.runner.turnsCopy(); len(turns) != 3 || turns[2].WeaverAPIKey == "" {
+		t.Fatalf("turns %+v, want the retry keyed", turns)
+	}
+}
+
+// A runner whose status can't be read starts nothing for another tool set.
+func TestAssistantSend_RunnerStatusErrorRefusesAnotherToolSet(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.readerChat(t, 7)
+	e.runner.statusErr = assistant.ErrRunnerUnreachable
+	_, err := e.svc.Send(context.Background(), e.admin, conv, "hi", nil)
+	if errKey(err) != "assistant_runner_unreachable" {
+		t.Fatalf("err = %v, want assistant_runner_unreachable", err)
+	}
+	if n := len(e.runner.turnsCopy()); n != 0 {
+		t.Fatalf("%d turns sent", n)
+	}
+	if n := len(e.keys.minted); n != 0 {
+		t.Fatalf("%d keys minted", n)
+	}
+}
+
+// An agent's model and effort override the settings for its chats; a temp
+// chat keeps the temp settings.
+func TestAssistantSend_AgentModelOverridesTheSettings(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	e.settings.values[model.SettingAssistantModel] = json.RawMessage(`"opus"`)
+	e.settings.values[model.SettingAssistantEffort] = json.RawMessage(`"low"`)
+	e.runner.toolSets = []string{assistant.ToolSetAssistant, assistant.ToolSetReader}
+	conv := e.readerChat(t, 7)
+	modelName := "sonnet"
+	a, err := e.agents.GetByKey(ctx, "explainer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Model = &modelName
+	if err := e.agents.Update(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Send(ctx, e.admin, conv, "hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	temp, err := e.svc.CreateTempConversation(ctx, e.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Send(ctx, e.admin, temp.ID, "hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	turns := e.runner.turnsCopy()
+	if len(turns) != 2 {
+		t.Fatalf("turns %+v", turns)
+	}
+	if turns[0].Model != "sonnet" || turns[0].Effort != "low" {
+		t.Errorf("agent chat: model %q effort %q, want sonnet (the agent's) and low (the setting)", turns[0].Model, turns[0].Effort)
+	}
+	if turns[1].Model != assistantTempDefaultModel || turns[1].Effort != assistantTempDefaultEffort || turns[1].ToolSet != assistant.ToolSetAssistant {
+		t.Errorf("temp chat: %+v", turns[1])
+	}
+}
+
+// --- judging turns (feature_assistant_waiting) ---
+
+// asvJudge is a fake AssistantJudge: it records each turn, signals started,
+// and, while release is set, waits for it to close before answering.
+type asvJudge struct {
+	mu      sync.Mutex
+	turns   []attention.Turn
+	answer  attention.Answer
+	err     error
+	release chan struct{}
+	started chan struct{}
+}
+
+func (j *asvJudge) Judge(ctx context.Context, t attention.Turn) (attention.Answer, modelprovider.Usage, error) {
+	j.mu.Lock()
+	j.turns = append(j.turns, t)
+	release, ans, err := j.release, j.answer, j.err
+	j.mu.Unlock()
+	select {
+	case j.started <- struct{}{}:
+	default:
+	}
+	if release != nil {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return attention.Answer{}, modelprovider.Usage{}, ctx.Err()
+		}
+	}
+	return ans, modelprovider.Usage{InputTokens: 120, OutputTokens: 30}, err
+}
+
+func (j *asvJudge) turnsCopy() []attention.Turn {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return append([]attention.Turn(nil), j.turns...)
+}
+
+// withJudge gives the service a judge answering needs_you and turns
+// feature_assistant_waiting on. Call it before the first Send.
+func (e *asvEnv) withJudge() *asvJudge {
+	j := &asvJudge{answer: attention.Answer{Verdict: attention.NeedsYou, Gist: "pick A or B"},
+		started: make(chan struct{}, 8)}
+	e.svc.judge = j
+	e.setWaiting(true)
+	return j
+}
+
+func (e *asvEnv) setWaiting(on bool) {
+	e.settings.values[model.SettingFeatureAssistantWaiting] = json.RawMessage(fmt.Sprint(on))
+}
+
+// streamOf is the runner stream conv's events come from.
+func (e *asvEnv) streamOf(conv uuid.UUID) chan assistant.Event {
+	e.runner.mu.Lock()
+	defer e.runner.mu.Unlock()
+	if ch := e.runner.streams[conv]; ch != nil {
+		return ch
+	}
+	return e.runner.stream
+}
+
+// playTurn sends text to conv, feeds evs to its stream and waits until the
+// turn is no longer in flight.
+func (e *asvEnv) playTurn(t *testing.T, conv uuid.UUID, text string, evs ...assistant.Event) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := e.svc.Send(ctx, e.admin, conv, text, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range evs {
+		e.streamOf(conv) <- ev
+	}
+	e.waitIdle(t, conv)
+}
+
+// waitIdle waits until conv's turn_done was handled. It reads the state
+// itself, since a chat whose item was deleted no longer resolves.
+func (e *asvEnv) waitIdle(t *testing.T, conv uuid.UUID) {
+	t.Helper()
+	eventually(t, "turn done", func() bool {
+		e.svc.mu.Lock()
+		defer e.svc.mu.Unlock()
+		st := e.svc.states[conv]
+		return st != nil && !st.turnInFlight
+	})
+}
+
+func (e *asvEnv) waitAttnSets(t *testing.T, n int) []asvAttnSet {
+	t.Helper()
+	eventually(t, fmt.Sprintf("%d SetAttention calls", n), func() bool { return len(e.repo.attnSetsCopy()) >= n })
+	return e.repo.attnSetsCopy()
+}
+
+// itemTab is conv's tab in the caller's list.
+func (e *asvEnv) itemTab(t *testing.T, conv uuid.UUID) AssistantTabView {
+	t.Helper()
+	tabs, err := e.svc.ListConversations(context.Background(), e.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tab := range tabs {
+		if tab.ID == conv {
+			return tab
+		}
+	}
+	t.Fatalf("no tab %s in %+v", conv, tabs)
+	return AssistantTabView{}
+}
+
+func replyTurn(reply string) []assistant.Event {
+	return []assistant.Event{{Seq: 1, Type: assistant.EventTextDone, Text: "first"},
+		{Seq: 2, Type: assistant.EventTextDone, Text: reply}, {Seq: 3, Type: assistant.EventTurnDone}}
+}
+
+func TestAssistantService_TurnEnd_JudgesAnItemChat(t *testing.T) {
+	e := newAsvEnv(t)
+	j := e.withJudge()
+	e.skills.add("project", "plan", "PLAN BODY")
+	conv := e.itemConv(t, e.admin.UserID, 7)
+	text := "/plan the export"
+	e.playTurn(t, conv, text, replyTurn("Which one?")...)
+
+	sets := e.waitAttnSets(t, 1)
+	want := attention.Turn{ItemDisplayID: "ADEVT-7", ItemTitle: "Item 7", From: attention.FromPerson,
+		Prompt: text, Reply: "Which one?"}
+	if got := j.turnsCopy(); len(got) != 1 || got[0] != want {
+		t.Fatalf("judged %+v, want %+v", got, want)
+	}
+	if !strings.Contains(e.runner.turnsCopy()[0].Text, "PLAN BODY") {
+		t.Fatal("the runner did not get the expanded request")
+	}
+	if clears := e.repo.attnClearsCopy(); len(clears) != 1 || clears[0] != conv {
+		t.Fatalf("ClearAttention calls %v", clears)
+	}
+	got := sets[0]
+	if got.conv != conv || got.turn != 1 || !got.landed ||
+		got.a != (model.AssistantAttention{Verdict: attention.NeedsYou, Gist: "pick A or B", At: e.now}) {
+		t.Fatalf("SetAttention %+v", got)
+	}
+	if a := e.repo.conv(conv).Attention; a == nil || a.Verdict != attention.NeedsYou {
+		t.Fatalf("stored %+v", a)
+	}
+}
+
+func TestAssistantService_TurnEnd_NotJudged(t *testing.T) {
+	cases := []struct {
+		name string
+		// setup returns the conversation to send to; noClear says no
+		// ClearAttention may be made for it.
+		setup   func(t *testing.T, e *asvEnv) (conv uuid.UUID, noClear bool)
+		evs     []assistant.Event
+		afterUp func(e *asvEnv, conv uuid.UUID) // after the send, before the events
+	}{
+		{name: "general", setup: func(t *testing.T, e *asvEnv) (uuid.UUID, bool) {
+			e.withJudge()
+			return e.admin.UserID, true
+		}, evs: replyTurn("Which one?")},
+		{name: "temp chat", setup: func(t *testing.T, e *asvEnv) (uuid.UUID, bool) {
+			e.withJudge()
+			v, err := e.svc.CreateTempConversation(context.Background(), e.admin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return v.ID, true
+		}, evs: replyTurn("Which one?")},
+		{name: "error event", setup: func(t *testing.T, e *asvEnv) (uuid.UUID, bool) {
+			e.withJudge()
+			return e.itemConv(t, e.admin.UserID, 1), false
+		}, evs: []assistant.Event{{Seq: 1, Type: assistant.EventTextDone, Text: "Which one?"},
+			{Seq: 2, Type: assistant.EventError, Code: assistant.ErrCodeTurnFailed}, {Seq: 3, Type: assistant.EventTurnDone}}},
+		{name: "no reply", setup: func(t *testing.T, e *asvEnv) (uuid.UUID, bool) {
+			e.withJudge()
+			return e.itemConv(t, e.admin.UserID, 1), false
+		}, evs: []assistant.Event{{Seq: 1, Type: assistant.EventTurnDone}}},
+		{name: "switch off", setup: func(t *testing.T, e *asvEnv) (uuid.UUID, bool) {
+			e.withJudge()
+			e.setWaiting(false)
+			return e.itemConv(t, e.admin.UserID, 1), false
+		}, evs: replyTurn("Which one?")},
+		{name: "no judge", setup: func(t *testing.T, e *asvEnv) (uuid.UUID, bool) {
+			e.setWaiting(true)
+			return e.itemConv(t, e.admin.UserID, 1), true
+		}, evs: replyTurn("Which one?")},
+		{name: "item deleted mid-turn", setup: func(t *testing.T, e *asvEnv) (uuid.UUID, bool) {
+			e.withJudge()
+			return e.itemConv(t, e.admin.UserID, 1), false
+		}, evs: replyTurn("Which one?"), afterUp: func(e *asvEnv, conv uuid.UUID) {
+			e.repo.mu.Lock()
+			e.repo.deleted[*e.repo.convs[conv].WorkItemID] = true
+			e.repo.mu.Unlock()
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAsvEnv(t)
+			conv, noClear := tc.setup(t, e)
+			if _, err := e.svc.Send(context.Background(), e.admin, conv, "hello", nil); err != nil {
+				t.Fatal(err)
+			}
+			if tc.afterUp != nil {
+				tc.afterUp(e, conv)
+			}
+			for _, ev := range tc.evs {
+				e.streamOf(conv) <- ev
+			}
+			e.waitIdle(t, conv)
+			e.svc.judging.Wait()
+			var turns []attention.Turn
+			if j, ok := e.svc.judge.(*asvJudge); ok {
+				turns = j.turnsCopy()
+			}
+			if len(turns) != 0 {
+				t.Fatalf("judged %+v", turns)
+			}
+			if sets := e.repo.attnSetsCopy(); len(sets) != 0 {
+				t.Fatalf("SetAttention %+v", sets)
+			}
+			if clears := e.repo.attnClearsCopy(); noClear && len(clears) != 0 {
+				t.Fatalf("ClearAttention %v", clears)
+			}
+		})
+	}
+}
+
+func TestAssistantService_TurnEnd_FailedJudgementStoresNothing(t *testing.T) {
+	for name, err := range map[string]error{
+		"not configured": fmt.Errorf("loading the model provider: %w", modelprovider.ErrNotConfigured),
+		"provider error": fmt.Errorf("judging a chat turn: %w", &modelprovider.Error{Kind: modelprovider.KindRateLimited, Status: 429}),
+		"other error":    errors.New("bad answer"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newAsvEnv(t)
+			j := e.withJudge()
+			j.err = err
+			conv := e.itemConv(t, e.admin.UserID, 1)
+			e.playTurn(t, conv, "hello", replyTurn("Which one?")...)
+			e.svc.judging.Wait()
+			if got := j.turnsCopy(); len(got) != 1 {
+				t.Fatalf("judged %+v", got)
+			}
+			if sets := e.repo.attnSetsCopy(); len(sets) != 0 {
+				t.Fatalf("SetAttention %+v", sets)
+			}
+		})
+	}
+}
+
+func TestAssistantService_RunTurn_JudgedAsAMove(t *testing.T) {
+	e := newRunEnv(t)
+	j := e.withJudge()
+	if err := e.svc.StartRun(context.Background(), e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	e.feed(assistant.Event{Seq: 1, Type: assistant.EventTextDone, Text: "Triaged it."},
+		assistant.Event{Seq: 2, Type: assistant.EventTurnDone})
+	sets := e.waitAttnSets(t, 1)
+	want := attention.Turn{ItemDisplayID: "ADEVT-5", ItemTitle: "Item 5", From: attention.FromMove,
+		Prompt: attention.MovePrompt("Backlog", "Triaged", "triage"), Reply: "Triaged it."}
+	if got := j.turnsCopy(); len(got) != 1 || got[0] != want {
+		t.Fatalf("judged %+v, want %+v", got, want)
+	}
+	if sets[0].turn != 1 || !sets[0].landed {
+		t.Fatalf("SetAttention %+v", sets[0])
+	}
+}
+
+func TestAssistantService_LateAnswerAfterSendIsDropped(t *testing.T) {
+	e := newAsvEnv(t)
+	j := e.withJudge()
+	j.release = make(chan struct{})
+	conv := e.itemConv(t, e.admin.UserID, 3)
+	e.playTurn(t, conv, "first", replyTurn("Which one?")...)
+	select { // the judgement of turn 1 is under way
+	case <-j.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("turn 1 was never judged")
+	}
+
+	if _, err := e.svc.Send(context.Background(), e.admin, conv, "the second", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.repo.conv(conv).AttentionTurn; got != 2 {
+		t.Fatalf("attention turn after the second send %d", got)
+	}
+	close(j.release)
+	sets := e.waitAttnSets(t, 1)
+	if sets[0].turn != 1 || sets[0].landed {
+		t.Fatalf("SetAttention %+v", sets[0])
+	}
+	if a := e.repo.conv(conv).Attention; a != nil {
+		t.Fatalf("a late answer was stored: %+v", a)
+	}
+	if tab := e.itemTab(t, conv); tab.Attention != nil {
+		t.Fatalf("tab attention %+v", tab.Attention)
+	}
+}
+
+func TestAssistantService_NewChatAndCloseClearTheVerdict(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	e.setWaiting(true)
+	conv := e.itemConv(t, e.admin.UserID, 4)
+	plant := func() {
+		_ = e.repo.with(conv, func(c *model.AssistantConversation) {
+			c.Attention = &model.AssistantAttention{Verdict: attention.NeedsYou, Gist: "g", At: e.now}
+		})
+	}
+	plant()
+	if err := e.svc.NewChat(ctx, e.admin, conv); err != nil {
+		t.Fatal(err)
+	}
+	if c := e.repo.conv(conv); c.Attention != nil || c.AttentionTurn != 1 {
+		t.Fatalf("after New chat %+v (turn %d)", c.Attention, c.AttentionTurn)
+	}
+	plant()
+	if err := e.svc.CloseConversation(ctx, e.admin, conv); err != nil {
+		t.Fatal(err)
+	}
+	if c := e.repo.conv(conv); c.Attention != nil || c.AttentionTurn != 2 {
+		t.Fatalf("after close %+v (turn %d)", c.Attention, c.AttentionTurn)
+	}
+	if clears := e.repo.attnClearsCopy(); len(clears) != 2 || clears[0] != conv || clears[1] != conv {
+		t.Fatalf("ClearAttention calls %v", clears)
+	}
+}
+
+func TestAssistantService_ResumedTurnJudgedWithUnknownSender(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	j := e.withJudge()
+	conv := e.itemConv(t, e.admin.UserID, 8)
+	k := uuid.New()
+	_ = e.repo.SetAPIKey(ctx, conv, &k)
+	_ = e.repo.SetProgress(ctx, conv, "e1", 3)
+	_ = e.repo.with(conv, func(c *model.AssistantConversation) { c.AttentionTurn = 5 })
+	e.runner.setLive(conv, true)
+	e.runner.mu.Lock()
+	e.runner.inFlight[conv] = true
+	e.runner.mu.Unlock()
+	if err := e.svc.ResumeConsumers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.streamOf(conv) <- assistant.Event{Seq: 4, Type: assistant.EventTextDone, Text: "Shall I merge it?"}
+	e.streamOf(conv) <- assistant.Event{Seq: 5, Type: assistant.EventTurnDone}
+	sets := e.waitAttnSets(t, 1)
+	want := attention.Turn{ItemDisplayID: "ADEVT-8", ItemTitle: "Item 8", From: attention.FromUnknown,
+		Prompt: "", Reply: "Shall I merge it?"}
+	if got := j.turnsCopy(); len(got) != 1 || got[0] != want {
+		t.Fatalf("judged %+v, want %+v", got, want)
+	}
+	if sets[0].turn != 5 || !sets[0].landed {
+		t.Fatalf("SetAttention %+v", sets[0])
+	}
+}
+
+func TestAssistantService_ListConversations_AttentionFollowsTheSwitch(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	conv := e.itemConv(t, e.admin.UserID, 2)
+	at := e.now.Add(-time.Minute)
+	stored := model.AssistantAttention{Verdict: attention.NeedsYou, Gist: "choose A or B", At: at}
+	if _, err := e.repo.EnsureGeneral(ctx, e.admin.UserID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []uuid.UUID{conv, e.admin.UserID} {
+		_ = e.repo.with(id, func(c *model.AssistantConversation) { cp := stored; c.Attention = &cp })
+	}
+	check := func(on bool) {
+		t.Helper()
+		e.setWaiting(on)
+		tabs, err := e.svc.ListConversations(ctx, e.admin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tabs) != 2 || tabs[0].Attention != nil {
+			t.Fatalf("switch %v: tabs %+v", on, tabs)
+		}
+		got := tabs[1].Attention
+		if !on {
+			if got != nil {
+				t.Fatalf("switch off: attention %+v", got)
+			}
+			return
+		}
+		if got == nil || *got != (AssistantTabAttention{Verdict: attention.NeedsYou, Gist: "choose A or B", At: at}) {
+			t.Fatalf("switch on: attention %+v", got)
+		}
+	}
+	check(true)
+	check(false)
+	check(true)
 }

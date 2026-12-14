@@ -18,6 +18,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/crypto"
 	"github.com/aidan-bailey/weaver/internal/email"
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/modelprovider"
 	"github.com/aidan-bailey/weaver/internal/service"
 )
 
@@ -945,5 +946,105 @@ func TestSystemSettingSetHandler_AssistantContext7(t *testing.T) {
 				t.Fatalf("a refused value was stored: %s", stored.Value)
 			}
 		})
+	}
+}
+
+// feature_assistant_waiting sends chat text to the model provider, so the
+// generic admin PUT refuses it until a provider key is saved.
+func TestSystemSettingHandler_Set_AssistantWaitingWithoutProvider(t *testing.T) {
+	repo := newMockSystemSettingRepo()
+	svc := service.NewSystemSettingService(repo)
+	svc.SetModelProviderCheck(func(context.Context) error { return modelprovider.ErrNotConfigured })
+	enc := testEncryptor(t)
+	h := NewSystemSettingHandler(svc, enc, email.NewSender(enc, repo), testMaxUploadSize)
+
+	const key = "feature_assistant_waiting"
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/settings/"+key, bytes.NewBufferString(`{"value":true}`))
+	req = req.WithContext(withChiParam(sysAdminCtx(), "key", key))
+	w := httptest.NewRecorder()
+
+	h.Set(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Error struct {
+			ErrorKey string `json:"error_key"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Error.ErrorKey != "feature_assistant_waiting_needs_provider" {
+		t.Fatalf("error_key %q (%v): %s", resp.Error.ErrorKey, err, w.Body.String())
+	}
+	if _, ok := repo.settings[key]; ok {
+		t.Fatal("a refused value was stored")
+	}
+}
+
+// assistant_max_chats and assistant_run_concurrency are read live by the
+// assistant, so only a whole number from 1 to 16 is stored; deleting one
+// returns it to its default.
+func TestSystemSettingSetHandler_AssistantLimits(t *testing.T) {
+	cases := []struct {
+		body   string
+		status int
+	}{
+		{`{"value":1}`, http.StatusOK},
+		{`{"value":16}`, http.StatusOK},
+		{`{"value":0}`, http.StatusBadRequest},
+		{`{"value":17}`, http.StatusBadRequest},
+		{`{"value":2.5}`, http.StatusBadRequest},
+		{`{"value":"4"}`, http.StatusBadRequest},
+		{`{"value":null}`, http.StatusBadRequest},
+	}
+	for _, key := range []string{"assistant_max_chats", "assistant_run_concurrency"} {
+		for _, tc := range cases {
+			t.Run(key+" "+tc.body, func(t *testing.T) {
+				h, repo := systemSettingTestSetup(t)
+				req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/settings/"+key, bytes.NewBufferString(tc.body))
+				req = req.WithContext(withChiParam(sysAdminCtx(), "key", key))
+				w := httptest.NewRecorder()
+
+				h.Set(w, req)
+
+				if w.Code != tc.status {
+					t.Fatalf("status %d, want %d: %s", w.Code, tc.status, w.Body.String())
+				}
+				stored, ok := repo.settings[key]
+				if tc.status == http.StatusOK {
+					var sent struct {
+						Value json.RawMessage `json:"value"`
+					}
+					_ = json.Unmarshal([]byte(tc.body), &sent)
+					if !ok || string(stored.Value) != string(sent.Value) {
+						t.Fatalf("stored %v, want %s", stored, sent.Value)
+					}
+
+					// Clearing it: the generic delete removes the row.
+					req = httptest.NewRequest(http.MethodDelete, "/api/v1/admin/settings/"+key, nil)
+					req = req.WithContext(withChiParam(sysAdminCtx(), "key", key))
+					w = httptest.NewRecorder()
+					h.Delete(w, req)
+					if w.Code != http.StatusNoContent {
+						t.Fatalf("delete: status %d: %s", w.Code, w.Body.String())
+					}
+					if _, ok := repo.settings[key]; ok {
+						t.Fatal("delete left the setting stored")
+					}
+					return
+				}
+				var resp struct {
+					Error struct {
+						ErrorKey string `json:"error_key"`
+					} `json:"error"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Error.ErrorKey != "assistant_limit_invalid" {
+					t.Fatalf("error_key %q, want assistant_limit_invalid (%v): %s", resp.Error.ErrorKey, err, w.Body.String())
+				}
+				if ok {
+					t.Fatalf("a refused value was stored: %s", stored.Value)
+				}
+			})
+		}
 	}
 }

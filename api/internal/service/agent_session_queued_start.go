@@ -292,11 +292,10 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 	info := &model.AuthInfo{UserID: user.ID, Email: user.Email, GlobalRole: user.GlobalRole}
 	queuedID := q.ID
 	in := StartAgentInput{
-		TransitionPrompt:  q.Prompt,
-		PostOutput:        q.PostOutput,
-		AllowHomeRepo:     q.AllowHomeRepo,
-		SkipStartProgress: true,
-		QueuedStartID:     &queuedID,
+		TransitionPrompt: q.Prompt,
+		PostOutput:       q.PostOutput,
+		AllowHomeRepo:    q.AllowHomeRepo,
+		QueuedStartID:    &queuedID,
 	}
 
 	if target != nil && own == nil {

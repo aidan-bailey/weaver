@@ -18,12 +18,14 @@ const (
 )
 
 // AssistantConversation is one assistant conversation: a user's General one
-// (WorkItemID nil), one bound to a work item, or a temp chat (Temporary,
-// WorkItemID nil), which is never listed and is deleted when closed.
+// (WorkItemID nil), one bound to a work item for each agent, or a temp chat
+// (Temporary, WorkItemID nil), which is never listed and is deleted when
+// closed. General and temp chats are always the built-in Assistant's.
 type AssistantConversation struct {
 	ID              uuid.UUID
 	UserID          uuid.UUID
 	WorkItemID      *uuid.UUID // nil = General or a temp chat
+	AgentID         uuid.UUID  // the agent the chat talks to (assistant_agents.id)
 	ClaudeSessionID *string
 	APIKeyID        *uuid.UUID
 	RunnerEpoch     *string
@@ -33,6 +35,17 @@ type AssistantConversation struct {
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 	Temporary       bool
+	Attention       *AssistantAttention // nil: no stored verdict
+	AttentionTurn   int64               // bumped by every ClearAttention; 0 before the first
+}
+
+// AssistantAttention is the stored verdict of the background judgement of an
+// item chat's last turn: needs_you, done or stopped, with a one-line gist and
+// when the judged turn ended (UTC).
+type AssistantAttention struct {
+	Verdict string
+	Gist    string
+	At      time.Time
 }
 
 // AssistantRunRef ties a run's user message to the run and the move that
@@ -60,18 +73,22 @@ func (r AssistantItemRef) DisplayID() string {
 	return fmt.Sprintf("%s-%d", r.ProjectKey, r.Number)
 }
 
-// AssistantItemConversation is an open item conversation with its item, for
-// the tab list.
+// AssistantItemConversation is an open item conversation with its item and
+// its agent, for the tab list.
 type AssistantItemConversation struct {
 	Conversation AssistantConversation
 	Item         AssistantItemRef
+	Agent        AssistantAgentRef
 }
 
-// AssistantItemLookup is how a client names an item (never by UUID).
+// AssistantItemLookup is how a client names an item (never by UUID), and
+// which agent's chat on it it wants: Agent is the agent's key, "" for the
+// built-in Assistant.
 type AssistantItemLookup struct {
 	Namespace  string `json:"namespace"`
 	ProjectKey string `json:"project_key"`
 	ItemNumber int    `json:"item_number"`
+	Agent      string `json:"agent,omitempty"`
 }
 
 // AssistantMessage is one transcript entry. Content by role: user and

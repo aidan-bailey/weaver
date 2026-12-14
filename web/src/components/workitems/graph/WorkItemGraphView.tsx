@@ -13,7 +13,8 @@ import { useLoomSettings } from '@/hooks/useAgentSession'
 import { StartAgentModal } from '@/components/agent/StartAgentModal'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useDockActions } from '@/hooks/useDock'
-import { useGraphItemMove } from '@/hooks/useGraphItemMove'
+import { useGraphItemAssign } from '@/hooks/useGraphItemAssign'
+import { useGraphItemMove, type GraphMoveError } from '@/hooks/useGraphItemMove'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import { useResolvedTheme } from '@/hooks/useResolvedTheme'
 import { paneNamespace } from '@/utils/agentDock'
@@ -36,6 +37,7 @@ import { agentInk, fadeColor, priorityMark, workItemGraphColors, type WorkItemGr
 import { GraphCardLayer, type GraphCardLayerHandle } from './GraphCardLayer'
 import type { GraphCanvasControls } from './WorkItemGraphCanvas'
 import { BlockedChip } from './GraphSelectionCard'
+import { statusText } from '@/utils/workflowStatus'
 
 const WorkItemGraphCanvas = lazy(() => import('./WorkItemGraphCanvas'))
 
@@ -307,7 +309,7 @@ function NodeTooltip({ hover, graph, agent }: { hover: Hover; graph: WorkItemGra
   const { t } = useTranslation()
   const { node, point } = hover
   const links = useMemo(() => nodeLinks(graph, node.id), [graph, node.id])
-  const status = t(`workitems.statuses.${node.status}`, { defaultValue: node.status })
+  const status = statusText(t, node.status)
   // PriorityBadge's label, as text: the tooltip takes no pointer, so the badge's own tooltip can't show.
   const priority = node.priority ? t(`workitems.priorities.${node.priority}`, { defaultValue: node.priority }) : null
   return (
@@ -363,6 +365,28 @@ function NodeTooltip({ hover, graph, agent }: { hover: Hover; graph: WorkItemGra
  * The component stays mounted while its query is in error, and says so in place: an error over a
  * drawn graph shows above it, and the graph stays.
  */
+/** A failed move's or Assign to me's error, dismissable. */
+function ItemErrorBanner({ error, onDismiss }: { error: GraphMoveError; onDismiss: () => void }) {
+  const { t } = useTranslation()
+  return (
+    <div
+      role="alert"
+      className="flex items-center justify-between gap-2 rounded-md border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/30 px-3 py-2 text-sm text-red-700 dark:text-red-300"
+    >
+      {/* Named, as a warning is: the failed item need not be the one selected now. */}
+      <span>{`${error.displayId}: ${getLocalizedError(error.cause, t, 'workitems.detail.updateError')}`}</span>
+      <button
+        type="button"
+        onClick={onDismiss}
+        aria-label={t('common.close')}
+        className="text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-200 shrink-0"
+      >
+        <X className="h-4 w-4" />
+      </button>
+    </div>
+  )
+}
+
 export function WorkItemGraphView({
   query,
   layoutKey,
@@ -375,6 +399,7 @@ export function WorkItemGraphView({
 }: WorkItemGraphViewProps) {
   const { t, i18n } = useTranslation()
   const move = useGraphItemMove()
+  const assign = useGraphItemAssign()
   const { showItem, showAgent } = useDockActions()
   const { activeNamespace } = useNamespaceContext()
   // The item whose Start agent dialog is open. The view owns the dialog, so it outlives the card
@@ -547,6 +572,7 @@ export function WorkItemGraphView({
           update={setCards}
           agents={agents}
           move={move}
+          assign={assign}
           hrefFor={hrefFor}
           stageRef={stageRef}
           onOpen={(node) => onOpen(node, false)}
@@ -573,6 +599,7 @@ export function WorkItemGraphView({
         </p>
       )}
       {move.dialog}
+      {assign.dialog}
       {starting && (
         <StartAgentModal
           key={starting.id}
@@ -587,23 +614,8 @@ export function WorkItemGraphView({
           }}
         />
       )}
-      {move.error !== undefined && (
-        <div
-          role="alert"
-          className="flex items-center justify-between gap-2 rounded-md border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/30 px-3 py-2 text-sm text-red-700 dark:text-red-300"
-        >
-          {/* Named, as a warning is: the failed item need not be the one selected now. */}
-          <span>{`${move.error.displayId}: ${getLocalizedError(move.error.cause, t, 'workitems.detail.updateError')}`}</span>
-          <button
-            type="button"
-            onClick={move.dismissError}
-            aria-label={t('common.close')}
-            className="text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-200 shrink-0"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
+      {move.error !== undefined && <ItemErrorBanner error={move.error} onDismiss={move.dismissError} />}
+      {assign.error !== undefined && <ItemErrorBanner error={assign.error} onDismiss={assign.dismissError} />}
       <TransitionWarningsBanner messages={move.warnings} onDismiss={move.dismissWarnings} />
       {query.isError && graph && (
         <div role="alert" className="text-sm text-red-700 dark:text-red-400">

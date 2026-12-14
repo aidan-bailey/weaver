@@ -44,10 +44,44 @@
 // companion screen, changed now; DELETE clears it. The session then reports mockup {screen, changed, fresh:
 // true} (null with none), and GET /api/v1/sessions/{id}/mockup/page answers {screen, changed, html}, or 409 with
 // `refuse` as its reason, or 409 with loom's own text when no companion runs.
+// PUT /__stub/sessions/{id}/flows (no auth) with {flows: [{plan, spec?, title?, stage?, unreadable?, docs?: {spec?, plan?}}]}
+// sets the session's flows, each stamped `updated` now (so a second PUT is a change the worker re-copies); DELETE clears
+// them. The session then reports flows as loom's summaries (`plan`; `spec` and `title` default ""; `stage` defaults to
+// "design" when `plan` equals `spec`, else "draft"; `unreadable` defaults ""; the other fields blank, zero, null or false),
+// null with none. `docs.spec` and `docs.plan` are {blocks, cut?}: GET /api/v1/sessions/{id}/flow/doc?plan=&doc=spec|plan
+// answers {path, blocks, cut} (path is the flow's spec for doc=spec, its plan for doc=plan), 400 for a missing `plan` or
+// `doc`, 409 `no flow <plan> in the session's worktree` for an unknown plan, and 409 `the flow <plan> has no <doc>` when
+// the flow's docs lack it.
 // PUT /__stub/sessions/{id}/diff (no auth) with {base?, files?, refuse?} sets the session's worktree patch (base
 // defaults to STUB_BASE, files to none); DELETE clears it. The session then reports diff {added, removed}, summed
 // over the files (zeros with none), and GET /api/v1/sessions/{id}/diff answers {base, files}, or 409 with `refuse`
-// as its error. With nothing stored it answers {base: STUB_BASE, files: []}.
+// as its error. With nothing stored it answers {base: STUB_BASE, files: []}. A `head` in the hook's body (a string) is the
+// commit the patch was read at: the diff then answers {base, head, files}, and without one it carries no `head`, as a loom
+// that does not report it.
+// PUT /__stub/sessions/{id}/land (no auth) with {refuse?, base?, delay_ms?, notices?} sets how the session's land answers;
+// GET on the same path answers {calls: [{head}]}, every land the session received in order (`head` is null for a body
+// with none; a land refused for its body is not recorded). POST /api/v1/sessions/{id}/land is loom's land: a body with a
+// `head` while the diff has none is 400 (`invalid body: unknown field "head"`, as a loom that predates it answers); then
+// the call is recorded, `delay_ms` passes, and a stored `refuse` is 409 with it as the error, a `head` unlike the diff's
+// is 409 `land <title>: the branch moved since it was reviewed`, else 200 {base (default "main"), head (the diff's, else
+// STUB_HEAD), already (true from the second success on), notices (stored, else null)}.
+// PUT /__stub/sessions/{id}/push (no auth) with {refuse?, status?, delay_ms?, notices?} sets how the session's push answers;
+// GET on the same path answers {calls: n}, how many pushes the session received. POST /api/v1/sessions/{id}/push is loom's
+// push: the call is counted, `delay_ms` passes, and a stored `status` answers that status with `the push is still running`
+// (as loom's 503 does when its token wait runs out), else a stored `refuse` is 409 with it as the error, else 200 {notices
+// (stored, else null)}; a 200 while the session's diff carries a `head` moves that head to STUB_PUSHED_HEAD, as loom's
+// commit of a dirty worktree moves the branch before it pushes.
+// PUT /__stub/sessions/{id}/jobs (no auth) with {jobs, focus?, logs?, refuse?, missing?} sets the session's loom jobs:
+// each job is filled with loom's defaults for the fields it leaves out (state queued, empty strings, exit null, falses,
+// control ''), `focus` (default 0) is the session's jobs_focus, `logs` maps a job id to its log text (merged into the
+// logs held, so a log the body does not name stays), `refuse` lists job ids whose log loom answers 409 for, and
+// `missing` makes the log route answer 404, as a loom older than it does. DELETE clears the jobs and every log.
+// POST /__stub/sessions/{id}/jobs/{job}/log (no auth) with {text} appends text to that job's log.
+// The session then reports jobs ([] with none), jobs_label '' and jobs_focus, and GET
+// /api/v1/sessions/{id}/jobs/{job}/log?after= answers by byte offset over the log's UTF-8 bytes, a page of 64 KiB at
+// most: no `after` is the last page (cut when earlier bytes are left out), an `after` past the end is the last page with
+// reset, else the bytes from `after`. 409 `job N is not in the queue` for a refused or unlisted job, 400 for an `after`
+// that is not digits.
 import crypto from 'node:crypto'
 import http from 'node:http'
 
@@ -71,6 +105,13 @@ const QUESTION = {
 
 // The base commit a session's patch is against when the hook names none (also STUB_BASE in test/e2e/lib/loom.ts).
 const STUB_BASE = '0123456789abcdef0123456789abcdef01234567'
+// The head a land reports when the session's diff carries none (also STUB_HEAD in test/e2e/lib/loom.ts).
+const STUB_HEAD = 'fedcba9876543210fedcba9876543210fedcba98'
+// The head a diff moves to after a successful push (also STUB_PUSHED_HEAD in test/e2e/lib/loom.ts).
+const STUB_PUSHED_HEAD = '1111111111111111111111111111111111111111'
+
+// One page of a job's log, in bytes (loom's own page is the same order of size).
+const STUB_LOG_PAGE = 65536
 
 const sessions = new Map()
 const killed = new Map() // sessions POST /kill deleted, kept for GET /__stub/sessions
@@ -147,6 +188,17 @@ function addTurn(s, text, claudeSays) {
   s.nextTurn += 100
 }
 
+// usage is the session's usage block (loom's Session.usage). It grows with each reply, so a test can watch it change.
+function usage(s) {
+  const n = s.replies.length
+  const tokens = { input: 1200 + 300 * n, output: 800 + 200 * n, cache_read: 50000, cache_write: 4000, thinking: 600 }
+  return {
+    account: 'default', usd: 1 + 0.5 * n, usd_thinking: 0.25, unpriced: [], tokens,
+    by_model: [{ model: 'claude-opus-5-5', usd: 1 + 0.5 * n, usd_thinking: 0.25, ...tokens }],
+    plan: { five_hour: 3 + n, seven_day: 0.4 }, at: now(),
+  }
+}
+
 // view is the Session object loom's GET /sessions/{id} sends (the fields Weaver reads, and a few more).
 function view(s) {
   const files = s.diff?.files ?? []
@@ -155,8 +207,8 @@ function view(s) {
     id: s.id, workspace: 1, title: s.title, branch: s.branch, group: s.group, label: s.title, status: s.status,
     since: s.since, wait: { reason: s.group === 'needs_you' ? 'Claude asked a question' : '', detail: '' },
     last_message: s.lastMessage, ahead: 0, behind: 0, parity_known: true, pr: null, account: '', agents: null,
-    remote_url: '', asks: s.asks, claude: true, mockup: s.mockup ? { screen: s.mockup.screen, changed: s.mockup.changed, fresh: true } : null, jobs: null, jobs_label: '', jobs_focus: 0,
-    verdict: s.verdict, flows: null, diff,
+    remote_url: '', asks: s.asks, claude: true, mockup: s.mockup ? { screen: s.mockup.screen, changed: s.mockup.changed, fresh: true } : null, jobs: s.jobs?.list ?? [], jobs_label: '', jobs_focus: s.jobs?.focus ?? 0,
+    verdict: s.verdict, flows: flowSummaries(s), diff, usage: usage(s),
   }
 }
 
@@ -188,6 +240,57 @@ async function stubMockup(req, res, id) {
   send(res, 200, {})
 }
 
+// flowSummaries are the session's flows as loom's FlowSummary objects, null with none.
+function flowSummaries(s) {
+  if (!s.flows) return null
+  return s.flows.map((f) => ({
+    plan: f.plan, spec: f.spec, title: f.title, part: '', stage: f.stage, status: '', kind: '', run: '', done: 0, total: 0,
+    drafted: 0, asks: '', phase: '', updated: f.updated, unreadable: f.unreadable, spent: null, replying: false, pipeline: null,
+  }))
+}
+
+// stubFlows is the stub's own hook: PUT sets the session's flows, DELETE clears them.
+async function stubFlows(req, res, id) {
+  const s = sessions.get(id)
+  if (!s) return send(res, 404, { error: 'no such session' })
+  if (req.method === 'DELETE') {
+    s.flows = null
+    return send(res, 200, {})
+  }
+  let body
+  try {
+    body = await readBody(req)
+  } catch {
+    return send(res, 400, { error: 'invalid JSON' })
+  }
+  if (!Array.isArray(body?.flows) || body.flows.some((f) => typeof f?.plan !== 'string' || f.plan === '')) {
+    return send(res, 400, { error: 'flows, each with a plan, are required' })
+  }
+  const updated = now()
+  s.flows = body.flows.map((f) => {
+    const spec = typeof f.spec === 'string' ? f.spec : ''
+    return {
+      plan: f.plan, spec, title: typeof f.title === 'string' ? f.title : '',
+      stage: typeof f.stage === 'string' ? f.stage : f.plan === spec ? 'design' : 'draft',
+      unreadable: typeof f.unreadable === 'string' ? f.unreadable : '', updated, docs: f.docs ?? {},
+    }
+  })
+  send(res, 200, {})
+}
+
+// flowDoc answers GET /flow/doc?plan=&doc=: one document of the flow, in loom's {path, blocks, cut} shape.
+function flowDoc(res, s, query) {
+  const plan = query.get('plan')
+  const doc = query.get('doc')
+  if (!plan || !doc) return send(res, 400, { error: 'plan and doc are required' })
+  const flow = (s.flows ?? []).find((f) => f.plan === plan)
+  if (!flow) return send(res, 409, { error: `no flow ${plan} in the session's worktree` })
+  if (doc !== 'spec' && doc !== 'plan') return send(res, 400, { error: 'doc must be spec or plan' })
+  const d = flow.docs[doc]
+  if (!d) return send(res, 409, { error: `the flow ${plan} has no ${doc}` })
+  send(res, 200, { path: doc === 'spec' ? flow.spec : flow.plan, blocks: d.blocks ?? null, cut: d.cut === true })
+}
+
 // stubDiff is the stub's own hook: PUT sets the session's patch, DELETE clears it.
 async function stubDiff(req, res, id) {
   const s = sessions.get(id)
@@ -205,14 +308,162 @@ async function stubDiff(req, res, id) {
   s.diff = {
     base: typeof body?.base === 'string' ? body.base : STUB_BASE,
     files: Array.isArray(body?.files) ? body.files : [],
+    head: typeof body?.head === 'string' ? body.head : '',
     refuse: typeof body?.refuse === 'string' ? body.refuse : '',
   }
   send(res, 200, {})
 }
 
+// JOB_DEFAULTS are loom's Job fields; a job a test sets keeps what it names.
+const JOB_DEFAULTS = {
+  state: 'queued', description: '', command: '', agent: '', submitted: '', started: '', ended: '', exit: null,
+  failure: '', cancel_reason: '', waiting: '', parked: false, paused: false, pause_reclaimed: false, forced: false,
+  control: '', control_error: '',
+}
+
+// stubJobs is the stub's own hook: PUT sets the session's jobs, DELETE clears them and their logs.
+async function stubJobs(req, res, id) {
+  const s = sessions.get(id)
+  if (!s) return send(res, 404, { error: 'no such session' })
+  if (req.method === 'DELETE') {
+    s.jobs = null
+    return send(res, 200, {})
+  }
+  let body
+  try {
+    body = await readBody(req)
+  } catch {
+    return send(res, 400, { error: 'invalid JSON' })
+  }
+  if (!Array.isArray(body?.jobs) || body.jobs.some((j) => !Number.isInteger(j?.id))) {
+    return send(res, 400, { error: 'jobs, each with an id, are required' })
+  }
+  const logs = s.jobs?.logs ?? new Map()
+  for (const [job, text] of Object.entries(body.logs ?? {})) logs.set(Number(job), String(text))
+  s.jobs = {
+    list: body.jobs.map((j) => ({ ...JOB_DEFAULTS, ...j })),
+    focus: Number.isInteger(body.focus) ? body.focus : 0,
+    refuse: Array.isArray(body.refuse) ? body.refuse : [],
+    missing: body.missing === true,
+    logs,
+  }
+  send(res, 200, {})
+}
+
+// stubJobLog appends text to a job's log.
+async function stubJobLog(req, res, id, job) {
+  const s = sessions.get(id)
+  if (!s) return send(res, 404, { error: 'no such session' })
+  let body
+  try {
+    body = await readBody(req)
+  } catch {
+    return send(res, 400, { error: 'invalid JSON' })
+  }
+  if (typeof body?.text !== 'string') return send(res, 400, { error: 'text is required' })
+  s.jobs ??= { list: [], focus: 0, refuse: [], missing: false, logs: new Map() }
+  s.jobs.logs.set(job, (s.jobs.logs.get(job) ?? '') + body.text)
+  send(res, 200, {})
+}
+
+// jobLog answers GET /sessions/{id}/jobs/{job}/log?after= by byte offset, as loom does.
+function jobLog(res, s, job, query) {
+  const jobs = s.jobs
+  if (jobs?.missing) return send(res, 404, { error: 'not found' })
+  if (!jobs || jobs.refuse.includes(job) || !jobs.list.some((j) => j.id === job)) {
+    return send(res, 409, { error: `job ${job} is not in the queue` })
+  }
+  const afterRaw = query.get('after')
+  if (afterRaw !== null && !/^\d+$/.test(afterRaw)) return send(res, 400, { error: 'after must be a byte offset' })
+  const bytes = Buffer.from(jobs.logs.get(job) ?? '', 'utf8')
+  const len = bytes.length
+  const tail = () => Math.max(0, len - STUB_LOG_PAGE)
+  let start
+  let end = len
+  let cut = false
+  let reset = false
+  if (afterRaw === null) {
+    start = tail()
+    cut = start > 0
+  } else if (Number(afterRaw) > len) {
+    start = tail()
+    cut = start > 0
+    reset = true
+  } else {
+    start = Number(afterRaw)
+    end = Math.min(len, start + STUB_LOG_PAGE)
+  }
+  send(res, 200, { text: bytes.subarray(start, end).toString('utf8'), start, end, cut, reset })
+}
+
 function diffPage(res, s) {
   if (s.diff?.refuse) return send(res, 409, { error: s.diff.refuse })
-  send(res, 200, { base: s.diff?.base ?? STUB_BASE, files: s.diff?.files ?? [] })
+  const page = { base: s.diff?.base ?? STUB_BASE, files: s.diff?.files ?? [] }
+  if (s.diff?.head) page.head = s.diff.head
+  send(res, 200, page)
+}
+
+// stubLand is the stub's own hook: PUT sets how the session's land answers, GET lists the lands it received.
+async function stubLand(req, res, id) {
+  const s = sessions.get(id)
+  if (!s) return send(res, 404, { error: 'no such session' })
+  if (req.method === 'GET') return send(res, 200, { calls: s.landCalls ?? [] })
+  let body
+  try {
+    body = await readBody(req)
+  } catch {
+    return send(res, 400, { error: 'invalid JSON' })
+  }
+  s.land = {
+    refuse: typeof body?.refuse === 'string' ? body.refuse : '',
+    base: typeof body?.base === 'string' ? body.base : 'main',
+    delay_ms: Number.isFinite(body?.delay_ms) ? body.delay_ms : 0,
+    notices: Array.isArray(body?.notices) ? body.notices : null,
+  }
+  send(res, 200, {})
+}
+
+async function land(res, s, body) {
+  const head = typeof body?.head === 'string' ? body.head : null
+  if (head !== null && !s.diff?.head) return send(res, 400, { error: 'invalid body: unknown field "head"' })
+  ;(s.landCalls ??= []).push({ head })
+  const cfg = s.land ?? { refuse: '', base: 'main', delay_ms: 0, notices: null }
+  if (cfg.delay_ms > 0) await new Promise((resolve) => setTimeout(resolve, cfg.delay_ms))
+  if (cfg.refuse) return send(res, 409, { error: cfg.refuse })
+  if (head !== null && head !== s.diff.head) return send(res, 409, { error: `land ${s.title}: the branch moved since it was reviewed` })
+  const already = s.landed === true
+  s.landed = true
+  send(res, 200, { base: cfg.base, head: s.diff?.head || STUB_HEAD, already, notices: cfg.notices })
+}
+
+// stubPush is the stub's own hook: PUT sets how the session's push answers, GET counts the pushes it received.
+async function stubPush(req, res, id) {
+  const s = sessions.get(id)
+  if (!s) return send(res, 404, { error: 'no such session' })
+  if (req.method === 'GET') return send(res, 200, { calls: s.pushCalls ?? 0 })
+  let body
+  try {
+    body = await readBody(req)
+  } catch {
+    return send(res, 400, { error: 'invalid JSON' })
+  }
+  s.push = {
+    refuse: typeof body?.refuse === 'string' ? body.refuse : '',
+    status: Number.isInteger(body?.status) ? body.status : 0,
+    delay_ms: Number.isFinite(body?.delay_ms) ? body.delay_ms : 0,
+    notices: Array.isArray(body?.notices) ? body.notices : null,
+  }
+  send(res, 200, {})
+}
+
+async function push(res, s) {
+  s.pushCalls = (s.pushCalls ?? 0) + 1
+  const cfg = s.push ?? { refuse: '', status: 0, delay_ms: 0, notices: null }
+  if (cfg.delay_ms > 0) await new Promise((resolve) => setTimeout(resolve, cfg.delay_ms))
+  if (cfg.status) return send(res, cfg.status, { error: 'the push is still running' })
+  if (cfg.refuse) return send(res, 409, { error: cfg.refuse })
+  if (s.diff?.head) s.diff.head = STUB_PUSHED_HEAD
+  send(res, 200, { notices: cfg.notices })
 }
 
 function mockupPage(res, s) {
@@ -423,8 +674,18 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && path === '/__stub/weaver') return send(res, 200, weaver)
   const hook = path.match(/^\/__stub\/sessions\/(\d+)\/mockup$/)
   if (hook && (req.method === 'PUT' || req.method === 'DELETE')) return stubMockup(req, res, Number(hook[1]))
+  const flowsHook = path.match(/^\/__stub\/sessions\/(\d+)\/flows$/)
+  if (flowsHook && (req.method === 'PUT' || req.method === 'DELETE')) return stubFlows(req, res, Number(flowsHook[1]))
   const diffHook = path.match(/^\/__stub\/sessions\/(\d+)\/diff$/)
   if (diffHook && (req.method === 'PUT' || req.method === 'DELETE')) return stubDiff(req, res, Number(diffHook[1]))
+  const jobsHook = path.match(/^\/__stub\/sessions\/(\d+)\/jobs$/)
+  if (jobsHook && (req.method === 'PUT' || req.method === 'DELETE')) return stubJobs(req, res, Number(jobsHook[1]))
+  const jobLogHook = path.match(/^\/__stub\/sessions\/(\d+)\/jobs\/(\d+)\/log$/)
+  if (jobLogHook && req.method === 'POST') return stubJobLog(req, res, Number(jobLogHook[1]), Number(jobLogHook[2]))
+  const landHook = path.match(/^\/__stub\/sessions\/(\d+)\/land$/)
+  if (landHook && (req.method === 'PUT' || req.method === 'GET')) return stubLand(req, res, Number(landHook[1]))
+  const pushHook = path.match(/^\/__stub\/sessions\/(\d+)\/push$/)
+  if (pushHook && (req.method === 'PUT' || req.method === 'GET')) return stubPush(req, res, Number(pushHook[1]))
   if (!path.startsWith('/api/v1/')) return send(res, 404, { error: 'not found' })
   if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: 'unknown integration token' })
 
@@ -448,7 +709,12 @@ const server = http.createServer(async (req, res) => {
   const rest = m[2] ?? ''
   if (req.method === 'GET' && rest === '') return send(res, 200, view(s))
   if (req.method === 'GET' && rest === '/mockup/page') return mockupPage(res, s)
+  if (req.method === 'GET' && rest === '/flow/doc') return flowDoc(res, s, url.searchParams)
   if (req.method === 'GET' && rest === '/diff') return diffPage(res, s)
+  const jl = rest.match(/^\/jobs\/(\d+)\/log$/)
+  if (req.method === 'GET' && jl) return jobLog(res, s, Number(jl[1]), url.searchParams)
+  if (req.method === 'POST' && rest === '/land') return land(res, s, body)
+  if (req.method === 'POST' && rest === '/push') return push(res, s)
   if (req.method === 'GET' && rest === '/turns') return turns(res, s, url.searchParams)
   if (req.method === 'POST' && rest === '/send') return reply(res, s, body)
   const a = rest.match(/^\/asks\/([^/]+)\/answer$/)

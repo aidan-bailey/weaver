@@ -34,7 +34,7 @@ export default defineConfig({
       // first so other tests that depend on that state don't race.
       name: 'admin',
       testMatch: /tests\/admin\//,
-      testIgnore: /assistant-agentic-workflow|assistant-runs/,
+      testIgnore: /assistant-agentic-workflow|assistant-runs|assistant-waiting/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
     },
@@ -56,11 +56,19 @@ export default defineConfig({
       dependencies: ['admin-assistant'],
     },
     {
+      // An item chat waiting on the user (ADEVT-921): the spec switches the global assistant_enabled and
+      // feature_assistant_waiting settings and the model provider, so it runs after admin-assistant-runs.
+      name: 'admin-assistant-waiting',
+      testMatch: /assistant-waiting/,
+      use: { ...devices['Desktop Chrome'] },
+      dependencies: ['admin-assistant-runs'],
+    },
+    {
       // After admin tests: configure SMTP (Mailpit) and enable auth providers
       // so chromium tests can use email registration without touching settings.
       name: 'chromium-setup',
       testMatch: /chromium\.setup\.ts/,
-      dependencies: ['admin', 'admin-assistant', 'admin-assistant-runs'],
+      dependencies: ['admin', 'admin-assistant', 'admin-assistant-runs', 'admin-assistant-waiting'],
     },
     {
       name: 'chromium',

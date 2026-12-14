@@ -35,6 +35,7 @@ import { EscalationListModal } from '@/components/EscalationListModal'
 import { WorkflowStatusesEditor } from '@/components/workflows/WorkflowStatusesEditor'
 import { firstBlankDisplayName, type StatusDraft, type TransitionDraft } from '@/utils/workflowStatusDraft'
 import { getLocalizedError } from '@/utils/apiError'
+import { statusLabel, statusText } from '@/utils/workflowStatus'
 
 const CATEGORY_COLORS: Record<string, 'blue' | 'indigo' | 'green' | 'gray'> = {
   todo: 'blue',
@@ -201,7 +202,7 @@ export function ProjectWorkflowsPage() {
                 <div className="flex flex-wrap gap-1.5">
                   {wf.statuses.map((s) => (
                     <Badge key={s.name} color={CATEGORY_COLORS[s.category] ?? 'gray'}>
-                      {t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })}
+                      {statusText(t, s.name, s.display_name)}
                     </Badge>
                   ))}
                 </div>
@@ -268,7 +269,7 @@ export function ProjectWorkflowsPage() {
                 <div className="flex flex-wrap gap-1.5">
                   {wf.statuses.map((s) => (
                     <Badge key={s.name} color={CATEGORY_COLORS[s.category] ?? 'gray'}>
-                      {t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })}
+                      {statusText(t, s.name, s.display_name)}
                     </Badge>
                   ))}
                 </div>
@@ -914,7 +915,7 @@ function WorkflowDetailModal({
             <div className="flex flex-wrap gap-1.5">
               {workflow.statuses.map((s) => (
                 <Badge key={s.name} color={CATEGORY_COLORS[s.category] ?? 'gray'}>
-                  {t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })}
+                  {statusText(t, s.name, s.display_name)}
                 </Badge>
               ))}
             </div>
@@ -932,11 +933,11 @@ function WorkflowDetailModal({
                   return (
                     <div key={tr.id} className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
                       <Badge color={CATEGORY_COLORS[fromStatus?.category ?? ''] ?? 'gray'}>
-                        {t(`workitems.statuses.${tr.from_status}`, { defaultValue: fromStatus?.display_name ?? tr.from_status })}
+                        {statusText(t, tr.from_status, fromStatus?.display_name)}
                       </Badge>
                       <ArrowRight className="h-3.5 w-3.5 text-gray-400 shrink-0" />
                       <Badge color={CATEGORY_COLORS[toStatus?.category ?? ''] ?? 'gray'}>
-                        {t(`workitems.statuses.${tr.to_status}`, { defaultValue: toStatus?.display_name ?? tr.to_status })}
+                        {statusText(t, tr.to_status, toStatus?.display_name)}
                       </Badge>
                       {tr.name && (
                         <span className="text-xs text-gray-400 ml-1">({tr.name})</span>
@@ -1048,8 +1049,8 @@ function WorkflowEditorModal({
     for (const tr of transitions) {
       const key = `${tr.from_status}->${tr.to_status}`
       if (seenTransitions.has(key)) {
-        const fromLabel = t(`workitems.statuses.${tr.from_status}`, { defaultValue: tr.from_status })
-        const toLabel = t(`workitems.statuses.${tr.to_status}`, { defaultValue: tr.to_status })
+        const fromLabel = statusLabel(t, tr.from_status, statuses)
+        const toLabel = statusLabel(t, tr.to_status, statuses)
         setValidationError(t('workflows.duplicateTransition', { from: fromLabel, to: toLabel }))
         return
       }
@@ -1192,7 +1193,7 @@ function WorkflowEditorModal({
                     onChange={(e) => updateTransition(idx, 'from_status', e.target.value)}
                   >
                     {statuses.map((s) => (
-                      <option key={s.name} value={s.name}>{t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })}</option>
+                      <option key={s.name} value={s.name}>{statusText(t, s.name, s.display_name)}</option>
                     ))}
                   </select>
                   <ArrowRight className="h-3.5 w-3.5 text-gray-400 shrink-0" />
@@ -1202,7 +1203,7 @@ function WorkflowEditorModal({
                     onChange={(e) => updateTransition(idx, 'to_status', e.target.value)}
                   >
                     {statuses.map((s) => (
-                      <option key={s.name} value={s.name}>{t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })}</option>
+                      <option key={s.name} value={s.name}>{statusText(t, s.name, s.display_name)}</option>
                     ))}
                   </select>
                   <input

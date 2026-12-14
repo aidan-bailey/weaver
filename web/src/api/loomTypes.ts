@@ -60,6 +60,46 @@ export interface Mockup {
   fresh: boolean
 }
 
+/** A job's state; loom may send one this build doesn't know. */
+export type JobState = 'held' | 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'lost' | (string & {})
+
+/** How a job's process ended: its exit code, and the signal that killed it. */
+export interface Exit {
+  code: number
+  signal?: string
+}
+
+/** Loom's Job object, as it lists in a Session (loom docs/specs/web-api.md). Its text fields are free text. */
+export interface Job {
+  id: number
+  state: JobState
+  description: string
+  command: string
+  agent: string
+  submitted: string
+  started: string
+  ended: string
+  exit: Exit | null
+  failure: string
+  cancel_reason: string
+  waiting: string
+  parked: boolean
+  paused: boolean
+  pause_reclaimed: boolean
+  forced: boolean
+  control: string
+  control_error: string
+}
+
+/** One page of a job's log, by byte offset: `start` and `end` are loom's, never a string length. */
+export interface JobLog {
+  text: string
+  start: number
+  end: number
+  cut: boolean
+  reset: boolean
+}
+
 /** Loom's Session object, as GET /sessions/{id} sends it (the fields Weaver reads). */
 export interface Session {
   id: number
@@ -73,12 +113,40 @@ export interface Session {
   remote_url: string
   asks: Ask[] | null
   /** The session's loom jobs, null when loom sent none. */
-  jobs: { id: number; state: string }[] | null
+  jobs: Job[] | null
+  /** The Jobs button's label as loom words it; absent from an older loom. */
+  jobs_label?: string
+  /** The lowest running job's ID, 0 when none; absent from an older loom. */
+  jobs_focus?: number
   verdict?: StopVerdict
   gist?: string
   mockup?: Mockup | null
   /** The size of the session's change against its base; absent from an older loom. */
   diff?: { added: number; removed: number }
+  /** The session's flows (its design and plan documents); absent from an older loom. */
+  flows?: FlowSummary[] | null
+}
+
+/** One of a session's flows, from loom's flowSummaryJSON (internal/web/flow.go). */
+export interface FlowSummary {
+  plan: string
+  spec: string
+  title: string
+  part: string
+  stage: string
+  status: string
+  kind: string
+  run: string
+  done: number
+  total: number
+  drafted: number
+  asks: string
+  phase: string
+  updated: string
+  unreadable: string
+  spent: number | null
+  replying: boolean
+  pipeline: { id: string; state: string } | null
 }
 
 /** One hunk of a file's diff. `lines` and `cut` are null when loom sent none. */
@@ -102,7 +170,29 @@ export interface PatchFile {
 /** A session's change against its base commit (loom docs/specs/web-api.md). */
 export interface Patch {
   base: string
+  /** The session's HEAD the diff was read at; absent from a loom older than the reviewed-head guard. */
+  head?: string
   files: PatchFile[] | null
+}
+
+/** One line of a session's notices: what loom's land (or another action) reported. */
+export interface Notice {
+  text: string
+  error: boolean
+  at: string
+}
+
+/** What a land reports: the base it landed onto, the head it landed, whether it had already landed, and loom's notices. */
+export interface Landed {
+  base: string
+  head: string
+  already: boolean
+  notices: Notice[] | null
+}
+
+/** What a push reports: loom's notices. */
+export interface Pushed {
+  notices: Notice[] | null
 }
 
 export interface MdNode {

@@ -1,9 +1,12 @@
 package repository
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 // latestForProjectQuery runs only against Postgres, which no Go test here
@@ -309,5 +312,43 @@ func TestSetClosePromptSent_Query(t *testing.T) {
 	body := funcBody(t, "SetClosePromptSent")
 	if want := "close_prompt_sent_at = $2, close_prompt_since = NULLIF($3, '')"; !strings.Contains(body, want) {
 		t.Errorf("SetClosePromptSent lacks %q", want)
+	}
+}
+
+func TestLoomSessionColumns_IncludeUsage(t *testing.T) {
+	if !strings.Contains(loomSessionColumns, "pending_key_ids, usage, created_at") {
+		t.Errorf("loomSessionColumns lacks usage between pending_key_ids and created_at: %s", loomSessionColumns)
+	}
+}
+
+// SetUsage runs only against Postgres; this pins that it writes JSONB to an
+// active row and never touches an ended one.
+func TestSetUsageQuery_Shape(t *testing.T) {
+	for _, want := range []string{"SET usage = $2::jsonb", "WHERE id = $1 AND ended_at IS NULL", "updated_at = now()"} {
+		if !strings.Contains(setUsageQuery, want) {
+			t.Errorf("setUsageQuery lacks %q", want)
+		}
+	}
+}
+
+// A nil usage must not reach the database (a nil db would panic if it ran a query).
+func TestSetUsage_NilDoesNothing(t *testing.T) {
+	if err := (&LoomSessionRepository{}).SetUsage(context.Background(), uuid.New(), nil); err != nil {
+		t.Fatalf("SetUsage(nil) = %v, want nil", err)
+	}
+}
+
+func TestDecodeUsage(t *testing.T) {
+	for _, raw := range [][]byte{nil, []byte("null"), []byte(" null\n")} {
+		if u, err := decodeUsage(raw); err != nil || u != nil {
+			t.Errorf("decodeUsage(%q) = %v, %v; want nil, nil", raw, u, err)
+		}
+	}
+	u, err := decodeUsage([]byte(`{"account":"work","usd":1.5}`))
+	if err != nil || u == nil || u.Account != "work" || u.USD != 1.5 {
+		t.Errorf("decodeUsage(object) = %+v, %v", u, err)
+	}
+	if _, err := decodeUsage([]byte(`{`)); err == nil {
+		t.Error("decodeUsage(bad JSON) returned no error")
 	}
 }

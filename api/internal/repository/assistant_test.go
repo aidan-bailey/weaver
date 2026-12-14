@@ -20,9 +20,53 @@ func TestListOpenItemConversationsQuery_Shape(t *testing.T) {
 		"JOIN projects p ON p.id = wi.project_id",
 		"JOIN namespaces n ON n.id = p.namespace_id",
 		"ORDER BY c.created_at",
+		"c.attention_verdict, c.attention_gist, c.attention_at, c.attention_turn",
 	} {
 		if !strings.Contains(listOpenItemConversationsQuery, want) {
 			t.Errorf("listOpenItemConversationsQuery lacks %q", want)
+		}
+	}
+}
+
+// TestListOpenItemConversationsQuery_JoinsLiveAgent pins that each tab carries
+// its agent, and that a deleted agent's chat is left out of the tab list.
+func TestListOpenItemConversationsQuery_JoinsLiveAgent(t *testing.T) {
+	for _, want := range []string{
+		"JOIN assistant_agents a ON a.id = c.agent_id AND a.deleted_at IS NULL",
+		"a.id, a.key, a.name, a.icon",
+	} {
+		if !strings.Contains(listOpenItemConversationsQuery, want) {
+			t.Errorf("listOpenItemConversationsQuery lacks %q", want)
+		}
+	}
+}
+
+// TestClearAttentionQuery_Shape pins that a reply drops the stored verdict and
+// bumps the turn counter in one statement, returning the new turn.
+func TestClearAttentionQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"attention_verdict = NULL",
+		"attention_gist = NULL",
+		"attention_at = NULL",
+		"attention_turn = attention_turn + 1",
+		"WHERE id = $1",
+		"RETURNING attention_turn",
+	} {
+		if !strings.Contains(clearAttentionQuery, want) {
+			t.Errorf("clearAttentionQuery lacks %q", want)
+		}
+	}
+}
+
+// TestSetAttentionQuery_Shape pins the guard on a stored verdict: only for the
+// turn it judged and only while the chat is open.
+func TestSetAttentionQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"attention_verdict = $3, attention_gist = $4, attention_at = $5",
+		"id = $1 AND attention_turn = $2 AND closed_at IS NULL",
+	} {
+		if !strings.Contains(setAttentionQuery, want) {
+			t.Errorf("setAttentionQuery lacks %q", want)
 		}
 	}
 }
@@ -41,12 +85,13 @@ func TestGetItemRefQuery_Shape(t *testing.T) {
 }
 
 // TestEnsureItemConversationQuery_Shape pins idempotence: a second ensure for
-// the same user and item reopens the existing row instead of adding another.
+// the same user, item and agent reopens the existing row instead of adding
+// another.
 func TestEnsureItemConversationQuery_Shape(t *testing.T) {
 	for _, want := range []string{
 		// The uniqueness rule is a partial index (temp rows are exempt), which
 		// Postgres infers for ON CONFLICT only when the predicate is repeated.
-		"ON CONFLICT (user_id, work_item_id) WHERE NOT temporary",
+		"ON CONFLICT (user_id, work_item_id, agent_id) WHERE NOT temporary",
 		"closed_at = NULL",
 	} {
 		if !strings.Contains(ensureItemConversationQuery, want) {
@@ -71,7 +116,7 @@ func TestListMessagesQuery_Shape(t *testing.T) {
 func TestCreateTempConversationQuery_Shape(t *testing.T) {
 	for _, want := range []string{
 		"temporary",
-		"VALUES ($1, $2, NULL, true)",
+		"VALUES ($1, $2, NULL, true, ",
 		"RETURNING ",
 	} {
 		if !strings.Contains(createTempConversationQuery, want) {
@@ -112,10 +157,61 @@ func TestDeleteStaleTempQuery_Shape(t *testing.T) {
 // TestAssistantConversationColumns_Temporary pins that every conversation read
 // carries the temporary flag, which resolve relies on to tell a temp chat apart.
 func TestAssistantConversationColumns_Temporary(t *testing.T) {
-	if !strings.HasSuffix(assistantConversationColumns, ", temporary") {
-		t.Errorf("assistantConversationColumns does not end with temporary: %s", assistantConversationColumns)
+	if !strings.Contains(assistantConversationColumns, ", temporary,") {
+		t.Errorf("assistantConversationColumns lacks temporary: %s", assistantConversationColumns)
 	}
-	if !strings.HasSuffix(qualifiedAssistantConversationColumns, ", c.temporary") {
-		t.Errorf("qualifiedAssistantConversationColumns does not end with c.temporary: %s", qualifiedAssistantConversationColumns)
+	if !strings.Contains(qualifiedAssistantConversationColumns, ", c.temporary,") {
+		t.Errorf("qualifiedAssistantConversationColumns lacks c.temporary: %s", qualifiedAssistantConversationColumns)
+	}
+}
+
+// TestAssistantConversationColumns_Attention pins that every conversation read
+// ends with the stored verdict and the turn counter, in the order
+// scanAssistantConversation reads them.
+func TestAssistantConversationColumns_Attention(t *testing.T) {
+	if !strings.HasSuffix(assistantConversationColumns, ", attention_verdict, attention_gist, attention_at, attention_turn") {
+		t.Errorf("assistantConversationColumns does not end with the attention columns: %s", assistantConversationColumns)
+	}
+	if !strings.HasSuffix(qualifiedAssistantConversationColumns, ", c.attention_verdict, c.attention_gist, c.attention_at, c.attention_turn") {
+		t.Errorf("qualifiedAssistantConversationColumns does not end with the attention columns: %s", qualifiedAssistantConversationColumns)
+	}
+}
+
+// TestBuiltinAssistantChats_Shape pins that General and temp chats are always
+// the built-in Assistant's, found by key among live built-in rows, so a missing
+// row fails the insert on agent_id's NOT NULL instead of filing the chat under
+// another agent.
+func TestBuiltinAssistantChats_Shape(t *testing.T) {
+	const sub = "(SELECT id FROM assistant_agents WHERE key = $"
+	for name, q := range map[string]string{
+		"ensureGeneralQuery":          ensureGeneralQuery,
+		"createTempConversationQuery": createTempConversationQuery,
+	} {
+		if !strings.Contains(q, "agent_id") || !strings.Contains(q, sub) ||
+			!strings.Contains(q, "AND builtin AND deleted_at IS NULL)") {
+			t.Errorf("%s does not insert the built-in Assistant's id: %s", name, q)
+		}
+	}
+	if !strings.Contains(ensureGeneralQuery, "VALUES ($1, $1, NULL, ") {
+		t.Errorf("ensureGeneralQuery does not give General the user's id: %s", ensureGeneralQuery)
+	}
+}
+
+// TestAgentConversationQueries_Shape pins the per-agent lookups: an item chat
+// is found by user, item and agent (never a temp row), and ListOpenByAgent
+// lists only an agent's open, non-temp chats.
+func TestAgentConversationQueries_Shape(t *testing.T) {
+	for _, want := range []string{"user_id = $1", "work_item_id = $2", "agent_id = $3", "NOT temporary"} {
+		if !strings.Contains(getItemConversationWhere, want) {
+			t.Errorf("getItemConversationWhere lacks %q", want)
+		}
+	}
+	for _, want := range []string{"agent_id = $1", "closed_at IS NULL", "NOT temporary"} {
+		if !strings.Contains(listOpenByAgentQuery, want) {
+			t.Errorf("listOpenByAgentQuery lacks %q", want)
+		}
+	}
+	if !strings.Contains(assistantConversationColumns, "agent_id") || !strings.Contains(qualifiedAssistantConversationColumns, "c.agent_id") {
+		t.Error("the conversation column lists lack agent_id")
 	}
 }

@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +23,9 @@ import (
 
 // agentRelayMaxBody caps a send or answer body relayed to loom.
 const agentRelayMaxBody = 256 << 10
+
+// landHeadPattern is a full commit hash: SHA-1 or SHA-256, lowercase hex.
+var landHeadPattern = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // AgentSessionHandler serves a work item's loom agent session, the namespace
 // loom workspace list, and the admin loom status.
@@ -59,6 +64,9 @@ type agentSessionResponse struct {
 	CloseWrapUpSentAt  *time.Time `json:"close_wrap_up_sent_at"`
 	CloseSkipWrapUp    bool       `json:"close_skip_wrap_up"`
 	ArchivedAt         *time.Time `json:"archived_at"`
+	// Usage is what the session has used as loom last reported it; null when
+	// loom reported none. The key is always present.
+	Usage *model.LoomSessionUsage `json:"usage"`
 }
 
 func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
@@ -76,6 +84,7 @@ func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
 		SyncError: s.SyncError, EndedAt: utc(s.EndedAt), CreatedAt: s.CreatedAt.UTC(), UpdatedAt: s.UpdatedAt.UTC(),
 		CloseRequestedAt: utc(s.CloseRequestedAt), CloseStep: s.CloseStep, CloseError: s.CloseError,
 		CloseSkipJobs: s.CloseSkipJobs, CloseWrapUpSentAt: utc(s.CloseWrapUpSentAt), CloseSkipWrapUp: s.CloseSkipWrapUp, ArchivedAt: utc(s.ArchivedAt),
+		Usage: s.Usage,
 	}
 }
 
@@ -226,6 +235,55 @@ func toAgentArchiveResponse(a *service.AgentArchive) agentArchiveResponse {
 			zip.Bytes = *a.Session.ArchiveZipBytes
 		}
 		out.Zip = zip
+	}
+	return out
+}
+
+// agentDocumentSessionResponse is the part of a session the Documents tab
+// names its documents by.
+type agentDocumentSessionResponse struct {
+	ID        uuid.UUID  `json:"id"`
+	Title     string     `json:"title"`
+	CreatedAt time.Time  `json:"created_at"`
+	EndedAt   *time.Time `json:"ended_at"`
+}
+
+// agentStoredDocumentResponse is one stored document, without its body.
+type agentStoredDocumentResponse struct {
+	ID            uuid.UUID  `json:"id"`
+	Kind          string     `json:"kind"`
+	Path          string     `json:"path"`
+	Title         string     `json:"title"`
+	LoomUpdatedAt *time.Time `json:"loom_updated_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	Cut           bool       `json:"cut"`
+	Bytes         int64      `json:"bytes"`
+}
+
+type agentSessionDocumentsResponse struct {
+	Session   agentDocumentSessionResponse  `json:"session"`
+	Documents []agentStoredDocumentResponse `json:"documents"`
+}
+
+func toAgentSessionDocumentsResponse(a *service.AgentSessionDocuments) agentSessionDocumentsResponse {
+	utc := func(t *time.Time) *time.Time {
+		if t == nil {
+			return nil
+		}
+		u := t.UTC()
+		return &u
+	}
+	out := agentSessionDocumentsResponse{
+		Session: agentDocumentSessionResponse{
+			ID: a.Session.ID, Title: a.Session.Title, CreatedAt: a.Session.CreatedAt.UTC(), EndedAt: utc(a.Session.EndedAt),
+		},
+		Documents: make([]agentStoredDocumentResponse, 0, len(a.Documents)),
+	}
+	for _, d := range a.Documents {
+		out.Documents = append(out.Documents, agentStoredDocumentResponse{
+			ID: d.ID, Kind: d.Kind, Path: d.Path, Title: d.Title, LoomUpdatedAt: utc(d.LoomUpdatedAt),
+			UpdatedAt: d.UpdatedAt.UTC(), Cut: d.Cut, Bytes: d.Bytes,
+		})
 	}
 	return out
 }
@@ -468,6 +526,118 @@ func (h *AgentSessionHandler) Diff(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, raw)
 }
 
+// Document handles GET …/agent-session/document?plan=&doc=: one document of the
+// session's flow (its design or its plan), as loom answers it. Nothing here
+// logs the body.
+func (h *AgentSessionHandler) Document(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	raw, err := h.svc.Document(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, q.Get("plan"), q.Get("doc"))
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to read agent session document")
+		return
+	}
+	writeData(w, http.StatusOK, raw)
+}
+
+// JobLog handles GET …/agent-session/jobs/{job}/log?after=: a window of one of
+// the session's job logs, as loom answers it. job must be positive and after,
+// when present, a non-negative byte offset; loom is not asked otherwise.
+// Nothing here logs the body.
+func (h *AgentSessionHandler) JobLog(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	job, err := strconv.ParseInt(chi.URLParam(r, "job"), 10, 64)
+	if err != nil || job <= 0 {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid job")
+		return
+	}
+	after := ""
+	if q := r.URL.Query(); q.Has("after") {
+		n, err := strconv.ParseInt(q.Get("after"), 10, 64)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid after")
+			return
+		}
+		after = strconv.FormatInt(n, 10)
+	}
+	raw, err := h.svc.JobLog(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, job, after)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to read agent job log")
+		return
+	}
+	writeData(w, http.StatusOK, raw)
+}
+
+// Land handles POST …/agent-session/land: it lands the session's branch on
+// its base and answers loom's {base, head, already, notices} unchanged. The
+// body is optional; {"head"} names the commit the caller reviewed, and loom
+// refuses the land if the branch has moved since.
+func (h *AgentSessionHandler) Land(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	head, ok := landRequestHead(w, r)
+	if !ok {
+		return
+	}
+	raw, err := h.svc.Land(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, head)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to land agent session")
+		return
+	}
+	writeData(w, http.StatusOK, raw)
+}
+
+// Push handles POST …/agent-session/push: loom commits every uncommitted change
+// in the session's worktree and pushes its branch to origin, and the answer is
+// loom's {notices} unchanged. It takes no body.
+func (h *AgentSessionHandler) Push(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	raw, err := h.svc.Push(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to push agent session")
+		return
+	}
+	writeData(w, http.StatusOK, raw)
+}
+
+// landRequestHead reads a land's optional body and returns its head, "" when
+// there is none. It writes the 400 itself when the body is not a single JSON
+// object with only a head, or its head is not a full lowercase hex commit hash.
+func landRequestHead(w http.ResponseWriter, r *http.Request) (string, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, agentRelayMaxBody))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return "", false
+	}
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 {
+		return "", true
+	}
+	var req struct {
+		Head string `json:"head"`
+	}
+	// Unknown fields are refused: a typo such as "hed" would otherwise land
+	// with no head check at all.
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if body[0] != '{' || dec.Decode(&req) != nil || dec.Decode(&struct{}{}) != io.EOF || (req.Head != "" && !landHeadPattern.MatchString(req.Head)) {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return "", false
+	}
+	return req.Head, true
+}
+
 // Send handles POST …/agent-session/send
 func (h *AgentSessionHandler) Send(w http.ResponseWriter, r *http.Request) {
 	info, itemNumber, ok := agentRequest(w, r)
@@ -591,6 +761,49 @@ func (h *AgentSessionHandler) ArchivedChat(w http.ResponseWriter, r *http.Reques
 	w.WriteHeader(http.StatusOK)
 	if _, err := io.Copy(w, rc); err != nil {
 		log.Ctx(r.Context()).Warn().Err(err).Msg("streaming archived agent chat")
+	}
+}
+
+// ListDocuments handles GET …/agent-session/documents: the item's sessions
+// with the documents Weaver has stored.
+func (h *AgentSessionHandler) ListDocuments(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	sessions, err := h.svc.ListDocuments(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to list agent session documents")
+		return
+	}
+	out := make([]agentSessionDocumentsResponse, 0, len(sessions))
+	for i := range sessions {
+		out = append(out, toAgentSessionDocumentsResponse(&sessions[i]))
+	}
+	writeData(w, http.StatusOK, out)
+}
+
+// StoredDocument handles GET …/agent-session/documents/{documentId}: the
+// stored document as loom gave it, without the data envelope.
+func (h *AgentSessionHandler) StoredDocument(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	documentID, ok := parseUUIDParam(w, r, "documentId", "invalid document ID")
+	if !ok {
+		return
+	}
+	rc, err := h.svc.StoredDocument(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, documentID)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to read stored agent document")
+		return
+	}
+	defer rc.Close()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.Copy(w, rc); err != nil {
+		log.Ctx(r.Context()).Warn().Err(err).Msg("streaming stored agent document")
 	}
 }
 

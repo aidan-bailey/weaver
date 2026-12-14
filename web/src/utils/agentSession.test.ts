@@ -3,7 +3,7 @@ import { AxiosError, AxiosHeaders } from 'axios'
 import type { TFunction } from 'i18next'
 import type { AgentAccountUsage, AgentChat, AgentLaunchOptions, AgentQueuedStart, AgentSession, AgentSessionView } from '@/api/agentSessions'
 import type { WorkItemRepo } from '@/api/repositories'
-import type { Session } from '@/api/loomTypes'
+import type { Job, Session } from '@/api/loomTypes'
 import {
   AGENT_BADGE_COLOR,
   AGENT_POLL_IDLE_MS,
@@ -43,7 +43,7 @@ const row = (over: Partial<AgentSession> = {}): AgentSession => ({
   title: '[P-1] t', started_by: 'u1', status: 'Running', session_group: 'working', verdict: null,
   wait_reason: null, synced_at: null, sync_error: null, ended_at: null, created_at: '', updated_at: '',
   close_requested_at: null, close_step: null, close_error: null, close_skip_jobs: false, close_wrap_up_sent_at: null, close_skip_wrap_up: false, archived_at: null,
-  model: null, effort: null,
+  model: null, effort: null, usage: null,
   ...over,
 })
 
@@ -430,9 +430,14 @@ describe('closeStepKey', () => {
   })
 })
 
+const job = (id: number, state: string): Job => ({
+  id, state, description: '', command: '', agent: '', submitted: '', started: '', ended: '', exit: null, failure: '',
+  cancel_reason: '', waiting: '', parked: false, paused: false, pause_reclaimed: false, forced: false, control: '', control_error: '',
+})
+
 describe('liveJobCount', () => {
   it('counts held, queued and running jobs', () => {
-    const jobs = ['held', 'queued', 'running', 'done', 'lost'].map((state, id) => ({ id, state }))
+    const jobs = ['held', 'queued', 'running', 'done', 'lost'].map((state, id) => job(id, state))
     expect(liveJobCount(loom({ jobs }))).toBe(3)
   })
   it('is zero without jobs or without a loom session', () => {

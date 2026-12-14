@@ -111,8 +111,9 @@ export async function loomSessionId(
   testUser: TestUser,
   projectKey: string,
   itemNumber: number,
+  namespace = 'default',
 ): Promise<number> {
-  const res = await request.get(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/agent-session`, {
+  const res = await request.get(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/agent-session`, {
     headers: { Authorization: `Bearer ${testUser.token}` },
   });
   if (!res.ok()) throw new Error(`Agent session read failed (${res.status()}): ${await res.text()}`);
@@ -137,26 +138,156 @@ export async function clearStubMockup(request: APIRequestContext, id: number): P
   if (!res.ok()) throw new Error(`Stub mockup clear failed (${res.status()}): ${await res.text()}`);
 }
 
+/** One document of a stub flow: loom's markdown tree (`null` blocks is a document with no text). */
+export interface StubFlowDoc {
+  blocks: unknown[] | null;
+  cut?: boolean;
+}
+
+/** A flow of the stub session; `stage` defaults to "design" when `plan` equals `spec`, else "draft". */
+export interface StubFlow {
+  plan: string;
+  spec?: string;
+  title?: string;
+  stage?: string;
+  unreadable?: string;
+  docs?: { spec?: StubFlowDoc; plan?: StubFlowDoc };
+}
+
+/** Sets the stub session's flows, each stamped changed now, so a second call is a change the worker copies again. */
+export async function setStubFlows(request: APIRequestContext, id: number, flows: StubFlow[]): Promise<void> {
+  const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/flows`, { data: { flows } });
+  if (!res.ok()) throw new Error(`Stub flows set failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Takes the stub session's flows away. */
+export async function clearStubFlows(request: APIRequestContext, id: number): Promise<void> {
+  const res = await request.delete(`${LOOM_STUB_URL}/__stub/sessions/${id}/flows`);
+  if (!res.ok()) throw new Error(`Stub flows clear failed (${res.status()}): ${await res.text()}`);
+}
+
+/** A document of one heading and one paragraph, as loom's tree. */
+export function stubDoc(heading: string, text: string): StubFlowDoc {
+  return {
+    blocks: [
+      { t: 'h', level: 2, c: [{ t: 'text', v: heading }] },
+      { t: 'p', c: [{ t: 'text', v: text }] },
+    ],
+  };
+}
+
 /** The base commit the stub's patch is against when a test names none. */
 export const STUB_BASE = '0123456789abcdef0123456789abcdef01234567';
 
 /**
  * Gives the stub's session a worktree patch (loom's GET /sessions/{id}/diff): `files` are loom's file objects, and the
- * session's diff counts are their sums; `refuse` makes loom refuse to serve the patch (409) with that reason.
+ * session's diff counts are their sums; `head` is the commit the patch was read at (a loom that reports none sends no
+ * `head`, and then refuses a land that names one); `refuse` makes loom refuse to serve the patch (409) with that reason.
  */
 export async function setStubDiff(
   request: APIRequestContext,
   id: number,
-  patch: { base?: string; files?: unknown[]; refuse?: string },
+  patch: { base?: string; head?: string; files?: unknown[]; refuse?: string },
 ): Promise<void> {
   const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/diff`, { data: patch });
   if (!res.ok()) throw new Error(`Stub diff set failed (${res.status()}): ${await res.text()}`);
+}
+
+/** The head a stub land reports when the session's diff carries none. */
+export const STUB_HEAD = 'fedcba9876543210fedcba9876543210fedcba98';
+
+/** The head a stub diff that carries one moves to after a successful push (loom commits a dirty worktree before it pushes). */
+export const STUB_PUSHED_HEAD = '1111111111111111111111111111111111111111';
+
+/**
+ * Sets how the stub session's land (loom's POST /sessions/{id}/land) answers: `refuse` makes loom refuse it (409) with
+ * that reason, `base` names the branch it lands on (default main), `delay_ms` holds the answer, `notices` are loom's own.
+ */
+export async function setStubLand(
+  request: APIRequestContext,
+  id: number,
+  land: { refuse?: string; base?: string; delay_ms?: number; notices?: { text: string; error: boolean; at: string }[] },
+): Promise<void> {
+  const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/land`, { data: land });
+  if (!res.ok()) throw new Error(`Stub land set failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Every land the stub session received, in order; `head` is what the body named, null for a body with none. */
+export async function stubLandCalls(request: APIRequestContext, id: number): Promise<{ head: string | null }[]> {
+  const res = await request.get(`${LOOM_STUB_URL}/__stub/sessions/${id}/land`);
+  if (!res.ok()) throw new Error(`Stub land calls failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).calls;
+}
+
+/**
+ * Sets how the stub session's push (loom's POST /sessions/{id}/push) answers: `status` makes loom answer that status
+ * (a 503 is loom's token timeout), else `refuse` makes it refuse (409) with that reason; `delay_ms` holds the answer,
+ * `notices` are loom's own.
+ */
+export async function setStubPush(
+  request: APIRequestContext,
+  id: number,
+  push: { refuse?: string; status?: number; delay_ms?: number; notices?: { text: string; error: boolean; at: string }[] },
+): Promise<void> {
+  const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/push`, { data: push });
+  if (!res.ok()) throw new Error(`Stub push set failed (${res.status()}): ${await res.text()}`);
+}
+
+/** How many pushes the stub session received. */
+export async function stubPushCalls(request: APIRequestContext, id: number): Promise<number> {
+  const res = await request.get(`${LOOM_STUB_URL}/__stub/sessions/${id}/push`);
+  if (!res.ok()) throw new Error(`Stub push calls failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).calls;
 }
 
 /** Takes the stub session's patch away. */
 export async function clearStubDiff(request: APIRequestContext, id: number): Promise<void> {
   const res = await request.delete(`${LOOM_STUB_URL}/__stub/sessions/${id}/diff`);
   if (!res.ok()) throw new Error(`Stub diff clear failed (${res.status()}): ${await res.text()}`);
+}
+
+/** A job the stub is given: any of loom's Job fields, the id required; the rest take loom's defaults (queued, empty). */
+export interface StubJobIn {
+  id: number;
+  state?: string;
+  description?: string;
+  command?: string;
+  agent?: string;
+  submitted?: string;
+  started?: string;
+  ended?: string;
+  exit?: { code: number; signal?: string } | null;
+  failure?: string;
+  cancel_reason?: string;
+  waiting?: string;
+  paused?: boolean;
+  forced?: boolean;
+}
+
+/**
+ * Gives the stub's session loom jobs (replacing its jobs): `focus` is the session's jobs_focus, `logs` maps a job id to
+ * its log text (merged into the logs held), `refuse` lists jobs whose log loom refuses (409), and `missing` makes the
+ * log route answer 404, as a loom older than it does.
+ */
+export async function setStubJobs(
+  request: APIRequestContext,
+  id: number,
+  hook: { jobs: StubJobIn[]; focus?: number; logs?: Record<number, string>; refuse?: number[]; missing?: boolean },
+): Promise<void> {
+  const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/jobs`, { data: hook });
+  if (!res.ok()) throw new Error(`Stub jobs set failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Appends text to a job's log in the stub. */
+export async function appendStubJobLog(request: APIRequestContext, id: number, job: number, text: string): Promise<void> {
+  const res = await request.post(`${LOOM_STUB_URL}/__stub/sessions/${id}/jobs/${job}/log`, { data: { text } });
+  if (!res.ok()) throw new Error(`Stub job log append failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Takes the stub session's jobs and logs away. */
+export async function clearStubJobs(request: APIRequestContext, id: number): Promise<void> {
+  const res = await request.delete(`${LOOM_STUB_URL}/__stub/sessions/${id}/jobs`);
+  if (!res.ok()) throw new Error(`Stub jobs clear failed (${res.status()}): ${await res.text()}`);
 }
 
 /** Replies to the item's agent session as the user does (POST .../agent-session/send). */

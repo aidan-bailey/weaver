@@ -49,6 +49,11 @@ func conversationKey(rowID uuid.UUID, conv string) string {
 	return archiveKey(rowID, "conversations/"+url.PathEscape(conv)+".json")
 }
 
+// documentKey is the object key of a session's copied document.
+func documentKey(rowID uuid.UUID, kind, path string) string {
+	return archiveKey(rowID, "documents/"+kind+"/"+url.PathEscape(path)+".json")
+}
+
 func agentChatKey(rowID uuid.UUID, conv, agent string) string {
 	return archiveKey(rowID, "agents/"+url.PathEscape(conv)+"/"+url.PathEscape(agent)+".json")
 }
@@ -169,6 +174,9 @@ func (s *AgentSessionService) AdvanceCloses(ctx context.Context) error {
 		raw, st, err := s.loom.Session(ctx, *row.LoomSessionID)
 		switch {
 		case err == nil:
+			// Stored before advanceClose, which may end the row, after which
+			// its figures no longer change.
+			s.storeUsage(ctx, row, st.Usage)
 		case errors.Is(err, loom.ErrNotFound):
 			if gerr := s.closeGone(ctx, row); gerr != nil {
 				log.Ctx(ctx).Error().Err(gerr).Str("loom_session_row", row.ID.String()).Msg("ending a gone closing agent session")
@@ -364,6 +372,11 @@ func (s *AgentSessionService) closeCopying(ctx context.Context, r *closeRun) boo
 			return false
 		}
 	}
+	// A last copy of the session's documents. Best effort, so its result is
+	// discarded: a refused or unreachable document must never hold the close,
+	// and the worker's last copy stands. It asks for a document the worker
+	// remembers as refused too (force): loom's 409 covers states that pass.
+	s.copyDocuments(ctx, r.row, r.raw, r.deadline, true)
 	return s.moveTo(ctx, r.row, model.LoomCloseStepArchiving)
 }
 

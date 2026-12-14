@@ -2,7 +2,7 @@ import { api } from './client'
 import { workItemFilterParams, type RelatedItem, type RelationEdge, type WorkItem, type WorkItemFilter, type WorkItemListMeta } from './workitems'
 import type { Milestone } from './milestones'
 import type { SourceRepo } from './repositories'
-import type { ActiveAgentSession } from './agentSessions'
+import type { ActiveAgentSession, AgentAccounts } from './agentSessions'
 import type { StatusCategory } from '@/utils/globalView'
 
 // The global endpoints sit at the top of /api/v1, outside any namespace, so
@@ -107,4 +107,10 @@ export async function listGlobalRepositories(scope: GlobalScope, opts: { cursor?
 export async function listGlobalAgentSessions(scope: GlobalScope, opts: { cursor?: string } = {}) {
   const res = await api.get<GlobalPage<GlobalAgentSession>>('/agent-sessions', { params: pageParams(scope, opts.cursor) })
   return res.data
+}
+
+/** Loom's accounts and their plan usage across the loom workspaces the scope's sessions run in. */
+export async function getAgentAccounts(scope: GlobalScope): Promise<AgentAccounts> {
+  const res = await api.get<{ data: AgentAccounts }>('/agent-sessions/accounts', { params: scopeParams(scope) })
+  return res.data.data
 }

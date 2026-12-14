@@ -7,7 +7,8 @@
 //   records whose key it is. A message containing "close" asks for approval of
 //   update_items (status Done; with the page's work item as its input when the page
 //   context names one, else with no input, as for an input too large to send) and
-//   waits; otherwise it replies "Stub reply.". turn_done ends it.
+//   waits; a message containing "ask me" replies "Which do you want, A or B?"; otherwise it
+//   replies "Stub reply.". turn_done ends it.
 //   A message containing "draft action" or "improve prompt" plays an agentic-workflow turn
 //   against the workflow named in the turn's "Page: agentic actions for workflow" line,
 //   acting with the conversation's key:
@@ -27,11 +28,15 @@
 //     3. add_comments editing an existing comment      (refused: comment edit)
 //     4. add_comments a new comment "Stub run hand-off." (allowed)
 //   A skill block named "stub-run-fail" ends the turn with an error event (turn_failed) instead.
+//   A skill block named "stub-run-hold" holds the turn (a running run) until POST /__stub/release,
+//   then replies "Run done.".
 // The stub never sets the approval fields "auto", "reason" or "reason_params", which the API
 // adds to the approvals of a run's turn.
 // GET /__stub/turns (no auth) returns what Weaver sent, each turn with whether it started
 // a process; POST /__stub/reset forgets it; GET /__stub/live lists the conversations with a
-// running process. /v1/status reports an API key set, so the card's switch can be turned on.
+// running process; POST /__stub/release ends every held stub-run-hold turn. /v1/status reports an
+// API key set, so the card's switch can be turned on, and lists the tool sets of
+// api/internal/assistant/toolsets.go; each recorded turn carries its `toolset`.
 import http from 'node:http'
 
 const PORT = Number(process.env.PORT || 7431)
@@ -188,6 +193,9 @@ const RUN_COMMENT = 'Stub run hand-off.'
 // A work item's display ID, optionally namespace-qualified, split into the API path's parts.
 const DISPLAY_ID = /^(?:([a-z0-9-]+)\/)?([A-Z][A-Z0-9]*)-(\d+)$/
 
+// The held "stub-run-hold" turns' resolvers, which POST /__stub/release calls.
+let held = []
+
 // runTurn plays the "stub-run" script; it resolves to the reply, or null when the turn was cancelled.
 async function runTurn(c, proc, preamble, alive) {
   const item = preamble.match(ITEM_PAGE)?.[1]
@@ -244,6 +252,14 @@ async function playTurn(c, proc, record) {
     emit(c, { type: 'turn_done' })
     return
   }
+  if (skill === 'stub-run-hold') {
+    await new Promise((resolve) => held.push(resolve))
+    if (!alive()) return
+    emit(c, { type: 'text_done', text: 'Run done.' })
+    c.inFlight = false
+    emit(c, { type: 'turn_done' })
+    return
+  }
   if (skill === 'stub-run') {
     const preamble = afterSkill.includes(PREAMBLE_END) ? afterSkill.slice(0, afterSkill.indexOf(PREAMBLE_END)) : ''
     let done
@@ -263,6 +279,8 @@ async function playTurn(c, proc, record) {
   // "link /some/path" replies with a link to that path on Weaver's web URL, as the agent builds them.
   const link = userText.match(/link (\/\S+)/)
   if (link) reply = `Here it is: [the item](${WEB_URL}${link[1]})`
+  // "ask me" ends the turn on a question, which the model stub's judge reads as waiting on the person.
+  if (/ask me/i.test(userText)) reply = 'Which do you want, A or B?'
   if (/close/i.test(userText)) {
     const preamble = afterSkill.includes(PREAMBLE_END) ? afterSkill.slice(0, afterSkill.indexOf(PREAMBLE_END)) : ''
     const item = preamble.match(ITEM_PAGE)?.[1]
@@ -306,6 +324,7 @@ async function turn(res, id, body) {
     effort: body.effort ?? '',
     auth: body.auth ?? '',
     context7: body.context7 === true,
+    toolset: body.toolset ?? '',
     started,
     key_email: '',
   }
@@ -369,6 +388,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && path === '/__stub/live') {
       return send(res, 200, [...convs.entries()].filter(([, c]) => c.proc).map(([id]) => id))
     }
+    if (req.method === 'POST' && path === '/__stub/release') {
+      const released = held.splice(0)
+      for (const resolve of released) resolve()
+      return send(res, 200, { released: released.length })
+    }
     if (req.method === 'POST' && path === '/__stub/reset') {
       turns = []
       return send(res, 200, { ok: true })
@@ -384,6 +408,7 @@ const server = http.createServer(async (req, res) => {
         effort: process.env.ASSISTANT_EFFORT || 'medium',
         api_key_set: true,
         context7_key_set: true,
+        tool_sets: ['assistant', 'reader'],
       })
     }
     if (req.method === 'GET' && path === '/v1/conversations') {

@@ -56,11 +56,15 @@ type Translate = (key: string, opts?: Record<string, unknown>) => string
 
 /**
  * The merged rule: an open, loaded item whose session's branch is merged, whose session has ended or whose
- * agent reports done, with no unfinished sub-items.
+ * agent reports done, with no unfinished sub-items. It reads the session, not the badge: the badge shows a
+ * close in progress or a sync error ahead of done, and neither undoes a finished, merged session.
  */
 export function mergedReady(node: GraphNode, agent: NodeAgent | undefined): boolean {
   if (node.standIn || (node.category !== 'todo' && node.category !== 'in_progress')) return false
-  if (!agent?.session.merged_at || (agent.badge !== 'ended' && agent.badge !== 'done')) return false
+  const session = agent?.session
+  if (!session?.merged_at) return false
+  const finished = !!session.ended_at || (session.session_group === 'your_turn' && session.verdict === 'done')
+  if (!finished) return false
   return node.subItems === null || node.subItems.completed === node.subItems.total
 }
 

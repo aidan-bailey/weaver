@@ -133,6 +133,16 @@ describe('the ready-to-close rules', () => {
     expect(readyRule(node, agentOf({ merged_at: MERGED, session_group: 'working' }))).toBeNull()
   })
 
+  it('survives a close in progress or a sync error on a done agent, but not on a working one', () => {
+    const { node } = nodeOf(leaf)
+    const closing = { close_requested_at: '2026-12-11T00:00:00Z' }
+    expect(agentOf({ ...done, ...closing }).badge).toBe('closing')
+    expect(readyRule(node, agentOf({ ...done, ...closing }))).toBe('merged')
+    expect(agentOf({ ...done, sync_error: 'loom unreachable' }).badge).toBe('sync_error')
+    expect(readyRule(node, agentOf({ ...done, sync_error: 'loom unreachable' }))).toBe('merged')
+    expect(readyRule(node, agentOf({ ...done, ...closing, session_group: 'working', verdict: null }))).toBeNull()
+  })
+
   it('also holds for an item with no sub-items summary', () => {
     expect(readyRule(nodeOf().node, agentOf(done))).toBe('merged')
   })

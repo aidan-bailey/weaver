@@ -104,10 +104,19 @@ export async function listGlobalRepositories(scope: GlobalScope, opts: { cursor?
   return res.data
 }
 
-/** `includeEnded` asks for each item's latest session, ended ones included, instead of the live sessions. */
+/** The server's cap on an agent-session page (`model.MaxAgentSessionPageLimit`). */
+const MAX_AGENT_SESSION_PAGE = 100
+
+/**
+ * `includeEnded` asks for each item's latest session, ended ones included, instead of the live sessions. That
+ * list holds every item's latest session, so it is read in pages of the largest size the server allows.
+ */
 export async function listGlobalAgentSessions(scope: GlobalScope, opts: { cursor?: string; includeEnded?: boolean } = {}) {
   const params = pageParams(scope, opts.cursor)
-  if (opts.includeEnded) params.set('include_ended', 'true')
+  if (opts.includeEnded) {
+    params.set('include_ended', 'true')
+    params.set('limit', String(MAX_AGENT_SESSION_PAGE))
+  }
   const res = await api.get<GlobalPage<GlobalAgentSession>>('/agent-sessions', { params })
   return res.data
 }

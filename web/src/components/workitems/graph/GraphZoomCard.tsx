@@ -85,9 +85,9 @@ export function GraphZoomCard({ node, agent, statuses, href, current, markInk, r
         {agent && (
           <div className="flex min-w-0 items-center gap-1.5 text-gray-700 dark:text-gray-300">
             {agent.mark && <img alt="" src={agentMarkImage(agent.mark, markInk)} className="h-3 w-3 shrink-0" />}
-            <span className="truncate">{agentStateLines(agent.session, t)[0]}</span>
+            <span className="min-w-0 truncate">{agentStateLines(agent.session, t)[0]}</span>
             {merge && (
-              <span data-testid="work-item-graph-zoom-card-branch" className="shrink-0">
+              <span data-testid="work-item-graph-zoom-card-branch" className="min-w-0 truncate">
                 {' · '}
                 {merge}
               </span>

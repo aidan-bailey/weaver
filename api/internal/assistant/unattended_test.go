@@ -36,6 +36,7 @@ func TestDecideUnattended(t *testing.T) {
 			`{"items":[{"project":"A","title":"t"}],"ITEMS":[{"project":"A","title":"t","assignee":"me"}]}`, false, RunRefusedUnknownField},
 		{"create_items unknown top-level key", "create_items", `{"items":[{"project":"A","title":"t"}],"dry_run":true}`, false, RunRefusedUnknownField},
 		{"split_item allowed", "split_item", `{"anything":1}`, true, ""},
+		{"add_attachments allowed", "add_attachments", `{"attachments":[{"item":"A-1","filename":"plan.md","content":"# Plan"}]}`, true, ""},
 		{"split_item allowed without input", "split_item", ``, true, ""},
 		{"relate_items allowed", "relate_items", `not json`, true, ""},
 		{"add_comments allowed", "add_comments", `{"comments":[{"item":"A-1","body":"x"}]}`, true, ""},
@@ -136,44 +137,29 @@ func TestDecideUnattended_OtherToolsRefused(t *testing.T) {
 // new tool or field fails a test instead of being silently refused.
 const mcpDir = "../../../mcp/"
 
-func TestDecideUnattended_ClassifiesEveryAssistantWriteTool(t *testing.T) {
-	raw, err := os.ReadFile(mcpDir + "toolset.json")
-	if err != nil {
-		t.Fatalf("reading toolset.json: %v", err)
-	}
-	var f struct {
-		Tools []struct {
-			Name string   `json:"name"`
-			Kind string   `json:"kind"`
-			Sets []string `json:"sets"`
-		} `json:"tools"`
-	}
-	if err := json.Unmarshal(raw, &f); err != nil {
-		t.Fatalf("parsing toolset.json: %v", err)
-	}
-	seen := 0
-	for _, tool := range f.Tools {
-		if !slices.Contains(tool.Sets, "assistant") || (tool.Kind != "write" && tool.Kind != "delete") {
-			continue
-		}
-		seen++
-		if _, ok := unattendedTools[tool.Name]; !ok {
-			t.Errorf("%s (%s tool of the assistant set) is not in unattendedTools: classify it as allowed, refused or inspected", tool.Name, tool.Kind)
+// Every write or delete tool of every runner set has a row, and every row is
+// such a tool of some set. ToolSets is held to mcp/toolset.json by
+// TestToolSets_MatchTheMCPSets.
+func TestDecideUnattended_ClassifiesEveryRunnerWriteTool(t *testing.T) {
+	asking := map[string]bool{}
+	for _, set := range ToolSets {
+		for _, tool := range set.Tools {
+			if tool.Kind != ToolWrite && tool.Kind != ToolDelete {
+				continue
+			}
+			asking[tool.Name] = true
+			if _, ok := unattendedTools[tool.Name]; !ok {
+				t.Errorf("%s (%s tool of the %s set) is not in unattendedTools: classify it as allowed, refused or inspected", tool.Name, tool.Kind, set.Name)
+			}
 		}
 	}
-	if seen == 0 {
-		t.Fatal("toolset.json has no write or delete tool in the assistant set")
+	if len(asking) == 0 {
+		t.Fatal("no runner set has a write or delete tool")
 	}
 	// Every row is a tool that still exists, so a removed tool leaves no stale row.
 	for name := range unattendedTools {
-		found := false
-		for _, tool := range f.Tools {
-			if tool.Name == name && slices.Contains(tool.Sets, "assistant") {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("unattendedTools names %s, which the assistant set does not have", name)
+		if !asking[name] {
+			t.Errorf("unattendedTools names %s, which no runner set has as a write or delete tool", name)
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -15,6 +16,7 @@ func TestSummarize(t *testing.T) {
 		{"update_items", `{"updates":[{"status":"Done","items":["acme/TF-1"],"priority":"high"}]}`, "update_items acme/TF-1: priority → high, status → Done"},
 		{"get_items", `{"items":["TF-1"]}`, "get_items TF-1"},
 		{"add_comments", `{"comments":[{"item":"TF-3","body":"Done."}]}`, "add_comments TF-3: body → Done."},
+		{"add_attachments", `{"attachments":[{"item":"acme/TF-7","filename":"spec.md","content":"# Spec"}]}`, "add_attachments acme/TF-7: content → # Spec, filename → spec.md"},
 		{"log_time", `{"entries":[{"item":"TF-2","minutes":30}]}`, "log_time TF-2: minutes → 30"},
 		{"delete", `{"kind":"comment","targets":[{"item":"TF-1","id":"c1"}]}`, "delete comment TF-1: id → c1"},
 		{"delete", `{"kind":"project","targets":[{"project":"acme/TF"}]}`, "delete project acme/TF"},
@@ -95,13 +97,12 @@ func TestTargetCount(t *testing.T) {
 	}
 }
 
-// Every list of toolTargets belongs to a tool the assistant has, so a renamed
-// tool cannot leave its batches counted as one target.
-func TestToolTargets_NameAssistantTools(t *testing.T) {
-	set, _ := assistant.ToolSetByName(assistant.ToolSetAssistant)
+// Every list of toolTargets belongs to a tool some runner set has, so a
+// renamed tool cannot leave its batches counted as one target.
+func TestToolTargets_NameRunnerTools(t *testing.T) {
 	for tool := range toolTargets {
-		if !set.Has(tool) {
-			t.Errorf("toolTargets lists %s, which is not in the assistant set (assistant.ToolSets, held to mcp/toolset.json)", tool)
+		if !slices.ContainsFunc(assistant.ToolSets, func(s assistant.ToolSet) bool { return s.Has(tool) }) {
+			t.Errorf("toolTargets lists %s, which no runner set has (assistant.ToolSets, held to mcp/toolset.json)", tool)
 		}
 	}
 }

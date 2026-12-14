@@ -267,7 +267,30 @@ func TestToolSetByName_ReturnsACopy(t *testing.T) {
 }
 
 func TestToolSetNames_FollowTheTable(t *testing.T) {
-	if got := ToolSetNames(); !slices.Equal(got, []string{ToolSetAssistant, ToolSetReader}) {
+	if got := ToolSetNames(); !slices.Equal(got, []string{ToolSetAssistant, ToolSetReader, ToolSetAuthor}) {
 		t.Fatalf("ToolSetNames() = %v", got)
+	}
+}
+
+// author's uploads and comments ask; its reads, read_attachments among them,
+// don't; and it has nothing that asks every time.
+func TestToolSet_AuthorAsksForItsWrites(t *testing.T) {
+	set, ok := ToolSetByName(ToolSetAuthor)
+	if !ok {
+		t.Fatal("no author set")
+	}
+	var want []string
+	for _, tool := range readTools {
+		want = append(want, tool.Name)
+	}
+	want = append(want, "read_attachments")
+	if got := set.NoAsk(); !slices.Equal(got, want) {
+		t.Errorf("NoAsk() = %v, want %v", got, want)
+	}
+	if got := set.AlwaysAsk(); len(got) != 0 {
+		t.Errorf("AlwaysAsk() = %v, want none", got)
+	}
+	if !set.Asks() {
+		t.Error("author asks before a comment or an upload")
 	}
 }

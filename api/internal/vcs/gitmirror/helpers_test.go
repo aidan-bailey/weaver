@@ -14,12 +14,24 @@ import (
 // may call git directly; production code goes through the runner.
 func gitT(t *testing.T, dir string, args ...string) string {
 	t.Helper()
+	return gitEnvT(t, dir, nil, args...)
+}
+
+// gitAtT is gitT with the author and committer dates pinned to date, an RFC
+// 3339 UTC time.
+func gitAtT(t *testing.T, dir, date string, args ...string) string {
+	t.Helper()
+	return gitEnvT(t, dir, []string{"GIT_COMMITTER_DATE=" + date, "GIT_AUTHOR_DATE=" + date}, args...)
+}
+
+func gitEnvT(t *testing.T, dir string, env []string, args ...string) string {
+	t.Helper()
 	cmd := exec.Command("git", append([]string{
 		"-c", "user.name=Test", "-c", "user.email=test@example.com",
 		"-c", "init.defaultBranch=main", "-c", "protocol.file.allow=always",
 	}, args...)...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	cmd.Env = append(append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"), env...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)

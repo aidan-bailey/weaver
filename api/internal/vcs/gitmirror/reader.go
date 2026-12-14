@@ -70,6 +70,10 @@ var readAllowed = map[string]bool{
 	"ls-tree":      true,
 	"cat-file":     true,
 	"grep":         true,
+	// rev-list reads the object database's history: no pager, and no network
+	// (GIT_NO_LAZY_FETCH=1 keeps a partial mirror from fetching a missing
+	// object). Its --output option writes a file, so readRunner.run refuses it.
+	"rev-list": true,
 }
 
 // maxStderr bounds the stderr the reader keeps for an error message.
@@ -90,6 +94,7 @@ type Reader struct {
 	maxTreeOut   int // bytes of ls-tree output read
 	maxRefsOut   int // bytes of for-each-ref output read, for each of the branch and tag lists
 	maxSearchOut int // bytes of grep output read
+	maxLogOut    int // bytes of rev-list output read
 }
 
 // ReaderOptions configures a Reader. Zero values take the defaults.
@@ -124,6 +129,7 @@ func NewReader(opts ReaderOptions) *Reader {
 		maxTreeOut:   4 << 20,
 		maxRefsOut:   4 << 20,
 		maxSearchOut: 1 << 20,
+		maxLogOut:    1 << 20,
 		root:         opts.Root,
 		runner: &readRunner{
 			gitPath: opts.GitPath,
@@ -206,6 +212,52 @@ func (r *Reader) listRefs(ctx context.Context, dir, prefix, format string) ([]mo
 	}
 	sort.Slice(refs, func(i, j int) bool { return refs[i].Name < refs[j].Name })
 	return refs, truncated, nil
+}
+
+// MergeCommits lists the merge commits on ref's first-parent line committed at
+// or after since's second, newest first. ref "" is the default branch. It
+// reports whether the output was cut at the cap, which leaves the oldest
+// merges out. The error wraps ErrMirrorMissing, ErrInvalidRef or
+// ErrRefNotFound where one applies.
+//
+// The walk filters by date (--since-as-filter) instead of stopping at the
+// first old commit (--max-age), because a fast-forwarded commit that keeps an
+// old date would end the walk and hide the merge behind it.
+func (r *Reader) MergeCommits(ctx context.Context, repoID uuid.UUID, ref string, since time.Time) (model.MergeCommitList, error) {
+	resolved, err := r.Resolve(ctx, repoID, ref)
+	if err != nil {
+		return model.MergeCommitList{}, err
+	}
+	out, truncated, code, err := r.runner.run(ctx, r.dir(repoID), r.maxLogOut,
+		"rev-list", "--first-parent", "--merges",
+		fmt.Sprintf("--since-as-filter=%d", since.Unix()),
+		"--format=%H%x00%ct%x00%s", "--end-of-options", resolved.Commit)
+	if err != nil {
+		return model.MergeCommitList{}, fmt.Errorf("listing merges (exit %d): %w", code, err)
+	}
+	if truncated {
+		// Drop the line the cut left half-written.
+		if i := bytes.LastIndexByte(out, '\n'); i >= 0 {
+			out = out[:i+1]
+		} else {
+			out = nil
+		}
+	}
+	list := model.MergeCommitList{Commits: []model.MergeCommit{}, Truncated: truncated}
+	for _, line := range strings.Split(string(out), "\n") {
+		// rev-list prints a "commit <hash>" header before each formatted line;
+		// it has no NUL, so it fails this split.
+		fields := strings.Split(line, "\x00")
+		if len(fields) != 3 || !validCommit(fields[0]) {
+			continue
+		}
+		ct, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		list.Commits = append(list.Commits, model.MergeCommit{Hash: fields[0], CommittedAt: time.Unix(ct, 0).UTC(), Subject: fields[2]})
+	}
+	return list, nil
 }
 
 // Resolve resolves ref, a branch or tag name, to its commit. "" means the
@@ -801,6 +853,13 @@ func (r *readRunner) run(ctx context.Context, dir string, maxOut int, args ...st
 			sub = args[0]
 		}
 		return nil, false, -1, fmt.Errorf("%w: %q", ErrSubcommandNotAllowed, sub)
+	}
+	// An allowed subcommand's one option that writes: rev-list --output=<file>
+	// creates the file.
+	for _, a := range args[1:] {
+		if strings.HasPrefix(a, "--output") {
+			return nil, false, -1, fmt.Errorf("%w: git %s %s", ErrSubcommandNotAllowed, args[0], "--output")
+		}
 	}
 	// The caller's context is told apart from the reader's own deadline: only
 	// the second one means "busy" or "timed out".

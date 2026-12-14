@@ -310,7 +310,7 @@ func TestReader_Exists(t *testing.T) {
 func TestReader_RejectsUnlistedSubcommands(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "started")
 	r := NewReader(ReaderOptions{Root: t.TempDir(), GitPath: fakeGit(t, "touch "+marker)})
-	for _, sub := range []string{"fetch", "push", "config", "init", "ls-remote", "count-objects", ""} {
+	for _, sub := range []string{"fetch", "push", "config", "init", "ls-remote", "count-objects", "log", ""} {
 		_, _, _, err := r.runner.run(context.Background(), t.TempDir(), 1024, sub)
 		if !errors.Is(err, ErrSubcommandNotAllowed) {
 			t.Errorf("run(%q) error = %v, want ErrSubcommandNotAllowed", sub, err)
@@ -322,10 +322,10 @@ func TestReader_RejectsUnlistedSubcommands(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("a process was started for a refused subcommand")
 	}
-	// The six listed subcommands do start, and they are the whole list: a
-	// seventh must fail here until someone has judged it can neither write nor
+	// The seven listed subcommands do start, and they are the whole list: an
+	// eighth must fail here until someone has judged it can neither write nor
 	// reach the network.
-	listed := []string{"for-each-ref", "rev-parse", "symbolic-ref", "ls-tree", "cat-file", "grep"}
+	listed := []string{"for-each-ref", "rev-parse", "symbolic-ref", "ls-tree", "cat-file", "grep", "rev-list"}
 	if len(readAllowed) != len(listed) {
 		t.Errorf("readAllowed has %d subcommands, want exactly %v", len(readAllowed), listed)
 	}
@@ -1394,5 +1394,194 @@ func TestReader_Search_Context_OutOfRange(t *testing.T) {
 	res, err := r.Search(context.Background(), id, commit, "hello", model.CodeSearchOptions{Context: model.MaxCodeSearchContext})
 	if err != nil || len(res.Matches) != 1 {
 		t.Errorf("context %d = %+v, %v", model.MaxCodeSearchContext, res, err)
+	}
+}
+
+// newMergeMirror builds a bare mirror whose main holds two --no-ff merges
+// ([A-1] and [A-2]) with a fast-forwarded commit dated 2025 between them, and
+// whose merged branch aidanb/x has a merge of main into it. hashes maps "A-1"
+// and "A-2" to the merge commits' full hashes.
+func newMergeMirror(t *testing.T) (root string, id uuid.UUID, hashes map[string]string) {
+	t.Helper()
+	up := t.TempDir()
+	gitT(t, up, "init", "--quiet")
+	gitAtT(t, up, "2026-01-01T00:00:00Z", "commit", "--allow-empty", "--quiet", "-m", "first")
+
+	gitT(t, up, "checkout", "--quiet", "-b", "aidanb/x")
+	gitAtT(t, up, "2026-01-02T00:00:00Z", "commit", "--allow-empty", "--quiet", "-m", "x work")
+	gitAtT(t, up, "2026-01-02T06:00:00Z", "merge", "--no-ff", "--quiet", "-m", "Merge branch 'main' into aidanb/x", "main")
+	gitT(t, up, "checkout", "--quiet", "main")
+	gitAtT(t, up, "2026-01-03T00:00:00Z", "merge", "--no-ff", "--quiet", "-m", "[A-1] Merge branch 'aidanb/x'", "aidanb/x")
+
+	gitT(t, up, "checkout", "--quiet", "-b", "old")
+	gitAtT(t, up, "2025-06-01T00:00:00Z", "commit", "--allow-empty", "--quiet", "-m", "old work")
+	gitT(t, up, "checkout", "--quiet", "main")
+	gitT(t, up, "merge", "--ff-only", "--quiet", "old")
+
+	gitT(t, up, "checkout", "--quiet", "-b", "aidanb/y")
+	gitAtT(t, up, "2026-01-04T00:00:00Z", "commit", "--allow-empty", "--quiet", "-m", "y work")
+	gitT(t, up, "checkout", "--quiet", "main")
+	gitAtT(t, up, "2026-01-05T00:00:00Z", "merge", "--no-ff", "--quiet", "-m", "[A-2] Merge branch 'aidanb/y'", "aidanb/y")
+
+	root = t.TempDir()
+	id = uuid.New()
+	gitT(t, root, "clone", "--quiet", "--bare", up, filepath.Join(root, id.String()+".git"))
+	hashes = map[string]string{
+		"A-1": gitT(t, up, "rev-parse", "main^{/\\[A-1\\]}"),
+		"A-2": gitT(t, up, "rev-parse", "main"),
+	}
+	return root, id, hashes
+}
+
+func utc(t *testing.T, s string) time.Time {
+	t.Helper()
+	ts, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ts.UTC()
+}
+
+func TestReader_MergeCommits(t *testing.T) {
+	root, id, hashes := newMergeMirror(t)
+	r := NewReader(ReaderOptions{Root: root})
+	got, err := r.MergeCommits(context.Background(), id, "", utc(t, "2026-01-01T12:00:00Z"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []model.MergeCommit{
+		{Hash: hashes["A-2"], CommittedAt: utc(t, "2026-01-05T00:00:00Z"), Subject: "[A-2] Merge branch 'aidanb/y'"},
+		{Hash: hashes["A-1"], CommittedAt: utc(t, "2026-01-03T00:00:00Z"), Subject: "[A-1] Merge branch 'aidanb/x'"},
+	}
+	if !reflect.DeepEqual(got.Commits, want) {
+		t.Errorf("Commits = %+v, want %+v", got.Commits, want)
+	}
+	if got.Truncated {
+		t.Error("Truncated = true, want false")
+	}
+	for _, c := range got.Commits {
+		if c.CommittedAt.Location() != time.UTC {
+			t.Errorf("CommittedAt location = %v, want UTC", c.CommittedAt.Location())
+		}
+		if strings.Contains(c.Subject, "into aidanb/x") {
+			t.Errorf("a non-first-parent merge was returned: %q", c.Subject)
+		}
+	}
+}
+
+// A fast-forwarded commit with an old author date sits between the merges;
+// --max-age would stop the walk there and lose the merge behind it.
+func TestReader_MergeCommits_PastAnOldDatedCommit(t *testing.T) {
+	root, id, hashes := newMergeMirror(t)
+	r := NewReader(ReaderOptions{Root: root})
+	got, err := r.MergeCommits(context.Background(), id, "", utc(t, "2026-01-01T12:00:00Z"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, c := range got.Commits {
+		found = found || c.Hash == hashes["A-1"]
+	}
+	if !found {
+		t.Errorf("A-1 (%s) is missing from %+v", hashes["A-1"], got.Commits)
+	}
+}
+
+func TestReader_MergeCommits_Since(t *testing.T) {
+	root, id, hashes := newMergeMirror(t)
+	r := NewReader(ReaderOptions{Root: root})
+	got, err := r.MergeCommits(context.Background(), id, "", utc(t, "2026-01-04T00:00:00Z"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Commits) != 1 || got.Commits[0].Hash != hashes["A-2"] {
+		t.Errorf("Commits = %+v, want only A-2", got.Commits)
+	}
+}
+
+func TestReader_MergeCommits_Errors(t *testing.T) {
+	root, id, _ := newMergeMirror(t)
+	r := NewReader(ReaderOptions{Root: root})
+	since := utc(t, "2026-01-01T00:00:00Z")
+	for _, tc := range []struct {
+		name string
+		id   uuid.UUID
+		ref  string
+		want error
+	}{
+		{"unknown ref", id, "no-such", ErrRefNotFound},
+		{"invalid ref", id, "-x", ErrInvalidRef},
+		{"no mirror", uuid.New(), "", ErrMirrorMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := r.MergeCommits(context.Background(), tc.id, tc.ref, since); !errors.Is(err, tc.want) {
+				t.Errorf("error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// A cap that cuts the output inside the older record returns the whole newer
+// one and never a half-parsed one.
+func TestReader_MergeCommits_Truncated(t *testing.T) {
+	root, id, hashes := newMergeMirror(t)
+	r := NewReader(ReaderOptions{Root: root})
+	since := utc(t, "2026-01-01T12:00:00Z")
+	// "commit <40>\n" + "<40>\0<10>\0<subject>\n", for A-2, then a few bytes more.
+	a2 := len("commit ") + 40 + 1 + 40 + 1 + len("1767571200") + 1 + len("[A-2] Merge branch 'aidanb/y'") + 1
+	r.maxLogOut = a2 + 10
+	got, err := r.MergeCommits(context.Background(), id, "", since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Truncated {
+		t.Error("Truncated = false, want true")
+	}
+	if len(got.Commits) != 1 || got.Commits[0].Hash != hashes["A-2"] || got.Commits[0].Subject != "[A-2] Merge branch 'aidanb/y'" {
+		t.Errorf("Commits = %+v, want only A-2", got.Commits)
+	}
+}
+
+func TestReader_MergeCommits_PinsItsArguments(t *testing.T) {
+	root, id, _ := newMergeMirror(t)
+	record := filepath.Join(t.TempDir(), "args")
+	oid := strings.Repeat("ab", 20)
+	git := fakeGit(t, `printf '%s\n' "$@" >> `+record+`
+printf '\n--\n' >> `+record+`
+case "$1" in
+symbolic-ref) echo refs/heads/main ;;
+rev-parse) echo `+oid+` ;;
+esac`)
+	r := NewReader(ReaderOptions{Root: root, GitPath: git})
+	since := utc(t, "2026-01-01T12:00:00Z")
+	if _, err := r.MergeCommits(context.Background(), id, "", since); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, call := range strings.Split(string(data), "\n--\n") {
+		if lines := strings.Split(strings.TrimSpace(call), "\n"); lines[0] == "rev-list" {
+			got = lines
+		}
+	}
+	want := []string{"rev-list", "--first-parent", "--merges", fmt.Sprintf("--since-as-filter=%d", since.Unix()),
+		"--format=%H%x00%ct%x00%s", "--end-of-options", oid}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("rev-list arguments = %q, want %q", got, want)
+	}
+}
+
+func TestReadRunner_RefusesOutputOption(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "started")
+	r := NewReader(ReaderOptions{Root: t.TempDir(), GitPath: fakeGit(t, "touch "+marker)})
+	_, _, _, err := r.runner.run(context.Background(), t.TempDir(), 1024, "rev-list", "--output=/tmp/x", "HEAD")
+	if !errors.Is(err, ErrSubcommandNotAllowed) {
+		t.Errorf("error = %v, want ErrSubcommandNotAllowed", err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("a process was started for --output")
 	}
 }

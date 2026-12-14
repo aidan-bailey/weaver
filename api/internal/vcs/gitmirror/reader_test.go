@@ -310,7 +310,7 @@ func TestReader_Exists(t *testing.T) {
 func TestReader_RejectsUnlistedSubcommands(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "started")
 	r := NewReader(ReaderOptions{Root: t.TempDir(), GitPath: fakeGit(t, "touch "+marker)})
-	for _, sub := range []string{"fetch", "push", "config", "init", "ls-remote", "count-objects", "log", ""} {
+	for _, sub := range []string{"fetch", "push", "config", "init", "ls-remote", "count-objects", "log", "merge-tree", "format-patch", ""} {
 		_, _, _, err := r.runner.run(context.Background(), t.TempDir(), 1024, sub)
 		if !errors.Is(err, ErrSubcommandNotAllowed) {
 			t.Errorf("run(%q) error = %v, want ErrSubcommandNotAllowed", sub, err)
@@ -322,10 +322,10 @@ func TestReader_RejectsUnlistedSubcommands(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("a process was started for a refused subcommand")
 	}
-	// The seven listed subcommands do start, and they are the whole list: an
-	// eighth must fail here until someone has judged it can neither write nor
+	// The nine listed subcommands do start, and they are the whole list: a
+	// tenth must fail here until someone has judged it can neither write nor
 	// reach the network.
-	listed := []string{"for-each-ref", "rev-parse", "symbolic-ref", "ls-tree", "cat-file", "grep", "rev-list"}
+	listed := []string{"for-each-ref", "rev-parse", "symbolic-ref", "ls-tree", "cat-file", "grep", "rev-list", "diff", "merge-base"}
 	if len(readAllowed) != len(listed) {
 		t.Errorf("readAllowed has %d subcommands, want exactly %v", len(readAllowed), listed)
 	}
@@ -1595,14 +1595,40 @@ func TestReader_Search_QueryThatLooksLikeAnOutputOption(t *testing.T) {
 	}
 }
 
+// Each subcommand's writing or escaping options are refused among its
+// options: rev-list's and diff's --output write a file, and diff --no-index
+// reads files outside the mirror.
 func TestReadRunner_RefusesOutputOption(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "started")
 	r := NewReader(ReaderOptions{Root: t.TempDir(), GitPath: fakeGit(t, "touch "+marker)})
-	_, _, _, err := r.runner.run(context.Background(), t.TempDir(), 1024, "rev-list", "--output=/tmp/x", "HEAD")
-	if !errors.Is(err, ErrSubcommandNotAllowed) {
-		t.Errorf("error = %v, want ErrSubcommandNotAllowed", err)
+	for _, args := range [][]string{
+		{"rev-list", "--output=/tmp/x", "HEAD"},
+		{"diff", "--output=/tmp/x", "HEAD"},
+		{"diff", "--output", "/tmp/x", "HEAD"},
+		{"diff", "--no-index", "/etc/passwd", "/dev/null"},
+		{"diff", "--no-color", "--no-index", "/etc/passwd", "/dev/null"},
+	} {
+		_, _, _, err := r.runner.run(context.Background(), t.TempDir(), 1024, args...)
+		if !errors.Is(err, ErrSubcommandNotAllowed) {
+			t.Errorf("run(%q) error = %v, want ErrSubcommandNotAllowed", args, err)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Errorf("a process was started for %q", args)
+			os.Remove(marker)
+		}
 	}
-	if _, err := os.Stat(marker); err == nil {
-		t.Error("a process was started for --output")
+	// After --end-of-options or -- an argument is a revision or a path, never
+	// an option, so the guard lets it through.
+	for _, args := range [][]string{
+		{"diff", "--end-of-options", "--output=/tmp/x"},
+		{"diff", "--", "--no-index"},
+	} {
+		os.Remove(marker)
+		if _, _, _, err := r.runner.run(context.Background(), t.TempDir(), 1024, args...); err != nil {
+			t.Errorf("run(%q): %v", args, err)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Errorf("run(%q) started no process", args)
+		}
 	}
 }

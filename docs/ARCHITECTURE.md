@@ -151,9 +151,10 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   once is still served from that sync when it is now `error` or `syncing`), and 503
   `mirror_unavailable` when `MIRROR_DIR` is unset. Every response carries `ref`, `commit` and `synced_at`.
 - The reader's allowlist (`readAllowed`, `api/internal/vcs/gitmirror/reader.go`) is `for-each-ref`,
-  `rev-parse`, `symbolic-ref`, `ls-tree`, `cat-file`, `grep` and `rev-list` (whose `--output`
-  option writes a file, so `readRunner.run` refuses it among `rev-list`'s options), separate from the
-  fetcher's, so it can neither write nor reach the network. Its git runs with a minimal environment (no token,
+  `rev-parse`, `symbolic-ref`, `ls-tree`, `cat-file`, `grep`, `rev-list`, `diff` and `merge-base`,
+  separate from the fetcher's, so it can neither write nor reach the network. `readRunner.run`
+  refuses, among a subcommand's options, those in `readRefusedOptions`: `rev-list --output` and
+  `diff --output` (each writes a file) and `diff --no-index` (it reads files outside the mirror). Its git runs with a minimal environment (no token,
   no `insteadOf`), a 10 s deadline per call and at most 8 concurrent git processes per API
   (`mirror_busy` beyond that). The API container therefore needs `git` and a read-only mount of
   the worker's mirrors.

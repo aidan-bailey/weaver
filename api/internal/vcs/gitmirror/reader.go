@@ -73,8 +73,28 @@ var readAllowed = map[string]bool{
 	// rev-list reads the object database's history: no pager, and no network
 	// (GIT_NO_LAZY_FETCH=1 keeps a partial mirror from fetching a missing
 	// object). Its --output option writes a file, so readRunner.run refuses it
-	// among rev-list's options.
+	// among rev-list's options (readRefusedOptions).
 	"rev-list": true,
+	// diff compares two commits' trees and blobs. Its --output option writes
+	// a file and --no-index compares files outside the mirror, so
+	// readRunner.run refuses both among diff's options. External diff drivers
+	// and textconv filters come only from config, which the reader's
+	// environment and the mirror's own config never set; Diff turns both off
+	// all the same.
+	"diff": true,
+	// merge-base finds the common ancestor of commits. It has no option that
+	// writes or reaches the network.
+	"merge-base": true,
+}
+
+// readRefusedOptions lists, for each allowed subcommand that has any, the
+// options readRunner.run refuses because they would write a file or read
+// outside the mirror. An option matches when an argument starts with it, so
+// both "--output=x" and "--output x" match "--output"; git takes no
+// abbreviation of either subcommand's long options.
+var readRefusedOptions = map[string][]string{
+	"rev-list": {"--output"},
+	"diff":     {"--output", "--no-index"},
 }
 
 // maxStderr bounds the stderr the reader keeps for an error message.
@@ -855,17 +875,18 @@ func (r *readRunner) run(ctx context.Context, dir string, maxOut int, args ...st
 		}
 		return nil, false, -1, fmt.Errorf("%w: %q", ErrSubcommandNotAllowed, sub)
 	}
-	// rev-list's one option that writes: --output=<file> creates the file. Only
-	// its options are checked, those before --end-of-options or --; what
-	// follows is a revision, and other subcommands take user data (a grep
-	// query, a path) as arguments.
-	if args[0] == "rev-list" {
+	// Only a subcommand's options are checked, those before --end-of-options or
+	// --; what follows is a revision or a path, and other subcommands take user
+	// data (a grep query, a path) as arguments.
+	if refused := readRefusedOptions[args[0]]; len(refused) > 0 {
 		for _, a := range args[1:] {
 			if a == "--end-of-options" || a == "--" {
 				break
 			}
-			if strings.HasPrefix(a, "--output") {
-				return nil, false, -1, fmt.Errorf("%w: git rev-list --output", ErrSubcommandNotAllowed)
+			for _, opt := range refused {
+				if strings.HasPrefix(a, opt) {
+					return nil, false, -1, fmt.Errorf("%w: git %s %s", ErrSubcommandNotAllowed, args[0], opt)
+				}
 			}
 		}
 	}

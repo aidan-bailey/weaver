@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -202,6 +204,235 @@ func TestAddAttachments_Definition(t *testing.T) {
 		t.Fatalf("schema is not valid JSON: %s", tool.RawInputSchema)
 	}
 	for _, w := range []string{"1 MiB", "nothing is rolled back"} {
+		if !strings.Contains(tool.Description, w) {
+			t.Errorf("description lacks %q: %s", w, tool.Description)
+		}
+	}
+	if strings.Contains(string(tool.RawInputSchema), "file_path") {
+		t.Error("an inline tool must not take a file_path")
+	}
+}
+
+// fakeAttachment is one attachment of the fake item: listed with size, and
+// served with body when served is set.
+type fakeAttachment struct {
+	id, filename, contentType string
+	size                      int
+	body                      []byte
+	served                    bool
+}
+
+// textAttachment is a served attachment whose listed size is its body's.
+func textAttachment(id, filename, body string) fakeAttachment {
+	return fakeAttachment{id: id, filename: filename, contentType: "application/octet-stream", size: len(body), body: []byte(body), served: true}
+}
+
+// serveAttachments registers the item's attachment listing and the download
+// of each served attachment; any other download fails the test.
+func serveAttachments(api *fakeAPI, files ...fakeAttachment) {
+	list := make([]map[string]any, len(files))
+	for i, f := range files {
+		list[i] = map[string]any{"id": f.id, "filename": f.filename, "content_type": f.contentType, "size_bytes": f.size}
+		if f.served {
+			body := f.body
+			api.on("GET "+attachmentsRoute+"/"+f.id, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) })
+		}
+	}
+	api.data("GET "+attachmentsRoute, list)
+}
+
+func readArgs(entries ...map[string]any) map[string]any {
+	list := make([]any, len(entries))
+	for i, e := range entries {
+		list[i] = e
+	}
+	return map[string]any{"item": "acme/TF-7", "attachments": list}
+}
+
+func TestReadAttachments_ReturnsTextWithLineNumbers(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("acme/TF")
+	// Stored as application/octet-stream, as upload_attachment stores every file.
+	serveAttachments(api, textAttachment("att1", "spec.md", "# Spec\nline two\n"))
+
+	text, isErr := runTool(t, handleReadAttachments, readArgs(map[string]any{"attachment_id": "att1"}))
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	for _, w := range []string{"## spec.md · att1", "Lines 1-2 of 2", "     1\t# Spec", "     2\tline two"} {
+		if !strings.Contains(text, w) {
+			t.Errorf("result lacks %q:\n%s", w, text)
+		}
+	}
+}
+
+var continueAt = regexp.MustCompile(`Continue with start_line=(\d+)`)
+
+func TestReadAttachments_PagesALongFile(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("acme/TF")
+	var body strings.Builder
+	for i := 1; i <= 5000; i++ {
+		fmt.Fprintf(&body, "line %04d %s\n", i, strings.Repeat("x", 30))
+	}
+	serveAttachments(api, textAttachment("att1", "plan.md", body.String()))
+
+	text, _ := runTool(t, handleReadAttachments, readArgs(map[string]any{"attachment_id": "att1"}))
+	if len(text) > maxResultChars {
+		t.Fatalf("result is %d characters, over %d", len(text), maxResultChars)
+	}
+	m := continueAt.FindStringSubmatch(text)
+	if m == nil {
+		t.Fatalf("a cut file names no start_line:\n%.500s", text[max(0, len(text)-500):])
+	}
+	n, _ := strconv.Atoi(m[1])
+	call := fmt.Sprintf(`read_attachments {"item":"acme/TF-7","attachments":[{"attachment_id":"att1","start_line":%d}]}`, n)
+	if !strings.Contains(text, call) {
+		t.Errorf("result lacks the call that reads the rest, %s:\n%s", call, text[max(0, len(text)-500):])
+	}
+
+	next, isErr := runTool(t, handleReadAttachments, readArgs(map[string]any{"attachment_id": "att1", "start_line": n}))
+	if isErr {
+		t.Fatalf("error result: %.300s", next)
+	}
+	if want := fmt.Sprintf("%6d\tline %04d", n, n); !strings.Contains(next, want) {
+		t.Errorf("the next page lacks %q:\n%.300s", want, next)
+	}
+	if strings.Contains(next, fmt.Sprintf("%6d\t", n-1)) {
+		t.Errorf("the next page repeats line %d", n-1)
+	}
+}
+
+func TestReadAttachments_ManyFilesStayUnderTheLimitAndNameWhatIsLeftOut(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("acme/TF")
+	big := strings.Repeat(strings.Repeat("y", 99)+"\n", 3000)
+	serveAttachments(api, textAttachment("att1", "a.md", big), textAttachment("att2", "b.md", big))
+
+	text, _ := runTool(t, handleReadAttachments, readArgs(map[string]any{"attachment_id": "att1"}, map[string]any{"attachment_id": "att2"}))
+	if len(text) > maxResultChars {
+		t.Fatalf("result is %d characters, over %d", len(text), maxResultChars)
+	}
+	tail := text[strings.LastIndex(text, "Left out"):]
+	for _, w := range []string{"not reached", "b.md (att2)", `{"attachment_id":"att2"}`} {
+		if !strings.Contains(tail, w) {
+			t.Errorf("the trailer lacks %q:\n%s", w, tail)
+		}
+	}
+}
+
+func TestReadAttachments_BinaryAndOverLimitAreDescribed(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("acme/TF")
+	serveAttachments(api,
+		fakeAttachment{id: "bin", filename: "shot.png", contentType: "image/png", size: 4, body: []byte{0x89, 'P', 0, 'G'}, served: true},
+		fakeAttachment{id: "huge", filename: "dump.log", contentType: "text/plain", size: 2 << 20},
+	)
+
+	text, isErr := runTool(t, handleReadAttachments, readArgs(map[string]any{"attachment_id": "bin"}, map[string]any{"attachment_id": "huge"}))
+	if isErr {
+		t.Fatalf("a described file is an answer, not an error:\n%s", text)
+	}
+	for _, w := range []string{"shot.png", "image/png", "not text", "dump.log", "over the 1 MiB", "TF-7"} {
+		if !strings.Contains(text, w) {
+			t.Errorf("result lacks %q:\n%s", w, text)
+		}
+	}
+}
+
+func TestReadAttachments_EmptyFile(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("acme/TF")
+	serveAttachments(api, textAttachment("att1", "empty.md", ""))
+
+	text, isErr := runTool(t, handleReadAttachments, readArgs(map[string]any{"attachment_id": "att1"}))
+	if isErr || !strings.Contains(text, "The file is empty.") {
+		t.Fatalf("want the empty-file answer, got (error %v):\n%s", isErr, text)
+	}
+}
+
+func TestReadAttachments_OneLongLineIsCut(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("acme/TF")
+	serveAttachments(api, textAttachment("att1", "min.json", strings.Repeat("z", 100000)))
+
+	text, _ := runTool(t, handleReadAttachments, readArgs(map[string]any{"attachment_id": "att1"}))
+	if len(text) > maxResultChars {
+		t.Fatalf("result is %d characters, over %d", len(text), maxResultChars)
+	}
+	if !strings.Contains(text, "is cut:") || !strings.Contains(text, "     1\tzzz") {
+		t.Errorf("a line longer than the room shows its start and says it is cut:\n%.300s", text[max(0, len(text)-300):])
+	}
+}
+
+func TestReadAttachments_StartLinePastTheEnd(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("acme/TF")
+	serveAttachments(api, textAttachment("att1", "spec.md", "a\nb\n"))
+
+	text, _ := runTool(t, handleReadAttachments, readArgs(map[string]any{"attachment_id": "att1", "start_line": 9}))
+	if !strings.Contains(text, "No lines in that range; the file has 2 lines.") {
+		t.Errorf("result:\n%s", text)
+	}
+}
+
+func TestReadAttachments_UnknownIDFails(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("acme/TF")
+	serveAttachments(api, textAttachment("att1", "spec.md", "a\n"))
+
+	text, isErr := runTool(t, handleReadAttachments, readArgs(map[string]any{"attachment_id": "nope"}))
+	if !isErr || !strings.Contains(text, "has no attachment nope") {
+		t.Errorf("want an error naming the missing attachment, got (error %v):\n%s", isErr, text)
+	}
+}
+
+func TestReadAttachments_DownloadOverTheLimitFails(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("acme/TF")
+	// The listing says 10 bytes; the body is over the limit.
+	serveAttachments(api, fakeAttachment{id: "att1", filename: "liar.md", contentType: "text/plain", size: 10,
+		body: []byte(strings.Repeat("a", maxInlineAttachmentBytes+1)), served: true})
+
+	text, isErr := runTool(t, handleReadAttachments, readArgs(map[string]any{"attachment_id": "att1"}))
+	if !isErr || !strings.Contains(text, "FAILED") || !strings.Contains(text, "larger than") {
+		t.Errorf("want the download refused at the limit, got (error %v):\n%.500s", isErr, text)
+	}
+}
+
+func TestReadAttachments_RefusesBadArgsBeforeAnyRequest(t *testing.T) {
+	cases := []struct {
+		name string
+		args map[string]any
+	}{
+		{"no item", map[string]any{"attachments": []any{map[string]any{"attachment_id": "att1"}}}},
+		{"no attachments", map[string]any{"item": "acme/TF-7", "attachments": []any{}}},
+		{"empty id", readArgs(map[string]any{"attachment_id": " "})},
+		{"negative start", readArgs(map[string]any{"attachment_id": "att1", "start_line": -1})},
+		{"end before start", readArgs(map[string]any{"attachment_id": "att1", "start_line": 5, "end_line": 2})},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			if text, isErr := runTool(t, handleReadAttachments, tc.args); !isErr {
+				t.Errorf("want an error result, got:\n%s", text)
+			}
+			if reqs := api.requests(); len(reqs) != 0 {
+				t.Errorf("sent %v before refusing", reqs)
+			}
+		})
+	}
+}
+
+func TestReadAttachments_Definition(t *testing.T) {
+	tool := readAttachmentsTool(setFull)
+	if tool.Name != "read_attachments" {
+		t.Errorf("defined as %q", tool.Name)
+	}
+	if !json.Valid(tool.RawInputSchema) {
+		t.Fatalf("schema is not valid JSON: %s", tool.RawInputSchema)
+	}
+	for _, w := range []string{"1 MiB", "start_line"} {
 		if !strings.Contains(tool.Description, w) {
 			t.Errorf("description lacks %q: %s", w, tool.Description)
 		}

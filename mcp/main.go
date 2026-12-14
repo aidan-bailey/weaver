@@ -33,6 +33,7 @@ var toolImpls = map[string]toolImpl{
 	"find_items":              {findItemsTool, handleFindItems},
 	"get_projects":            {getProjectsTool, handleGetProjects},
 	"read_code":               {readCodeTool, handleReadCode},
+	"read_attachments":        {readAttachmentsTool, handleReadAttachments},
 	"search_code":             {searchCodeTool, handleSearchCode},
 	"get_symbols":             {getSymbolsTool, handleGetSymbols},
 	"find_symbols":            {findSymbolsTool, handleFindSymbols},

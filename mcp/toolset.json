@@ -4,6 +4,7 @@
     {"name": "find_items", "kind": "read", "sets": ["full", "assistant", "agent", "reader"]},
     {"name": "get_projects", "kind": "read", "sets": ["full", "assistant", "agent", "reader"]},
     {"name": "read_code", "kind": "read", "sets": ["full", "assistant", "agent", "reader"]},
+    {"name": "read_attachments", "kind": "read", "sets": []},
     {"name": "search_code", "kind": "read", "sets": ["full", "assistant", "agent", "reader"]},
     {"name": "get_symbols", "kind": "read", "sets": ["full", "assistant", "agent", "reader"]},
     {"name": "find_symbols", "kind": "read", "sets": ["full", "assistant", "agent", "reader"]},

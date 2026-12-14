@@ -1174,27 +1174,52 @@ func (c *Client) DeleteRelation(projectKey string, itemNumber int, relationID st
 
 // --- Attachment download ---
 
-// DownloadAttachment downloads an attachment and saves it to destPath.
-func (c *Client) DownloadAttachment(projectKey string, itemNumber int, attachmentID, destPath string) (int64, error) {
+// openAttachment requests an attachment's file. The caller closes the body.
+func (c *Client) openAttachment(projectKey string, itemNumber int, attachmentID string) (*http.Response, error) {
 	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/attachments/%s", url.PathEscape(projectKey), itemNumber, url.PathEscape(attachmentID))
-	reqURL := c.baseURL + path
-
-	req, err := http.NewRequest("GET", reqURL, nil)
+	req, err := http.NewRequest("GET", c.baseURL+path, nil)
 	if err != nil {
-		return 0, fmt.Errorf("create request: %w", err)
+		return nil, fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("request failed: %w", err)
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(body))
+	}
+	return resp, nil
+}
+
+// DownloadAttachmentContent returns an attachment's bytes, refusing a file
+// larger than max bytes, whatever its listing said, without reading past it.
+func (c *Client) DownloadAttachmentContent(projectKey string, itemNumber int, attachmentID string, max int64) ([]byte, error) {
+	resp, err := c.openAttachment(projectKey, itemNumber, attachmentID)
+	if err != nil {
+		return nil, err
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return 0, fmt.Errorf("API error %d: %s", resp.StatusCode, string(body))
+	content, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
+	if err != nil {
+		return nil, fmt.Errorf("read attachment: %w", err)
 	}
+	if int64(len(content)) > max {
+		return nil, fmt.Errorf("the file is larger than %d bytes", max)
+	}
+	return content, nil
+}
+
+// DownloadAttachment downloads an attachment and saves it to destPath.
+func (c *Client) DownloadAttachment(projectKey string, itemNumber int, attachmentID, destPath string) (int64, error) {
+	resp, err := c.openAttachment(projectKey, itemNumber, attachmentID)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
 
 	f, err := os.Create(destPath)
 	if err != nil {

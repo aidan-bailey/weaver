@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"mime"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -134,4 +137,195 @@ func inlineContentType(filename, given string, isBase64 bool) string {
 		return "application/octet-stream"
 	}
 	return "text/plain; charset=utf-8"
+}
+
+func readAttachmentsTool(string) mcp.Tool {
+	return rawTool("read_attachments",
+		"Read a work item's attachments as text, with line numbers, several in one call. Files share the result's size limit; a file cut short says the start_line that continues it. Reads text files up to 1 MiB and describes any other.",
+		`{"type":"object","required":["item","attachments"],"properties":{
+"item":{"type":"string","description":"KEY-N or namespace/KEY-N"},
+"attachments":{"type":"array","items":{"type":"object","required":["attachment_id"],"properties":{
+"attachment_id":{"type":"string","description":"From get_items with include attachments"},
+"start_line":{"type":"integer","description":"First line, 1-based"},
+"end_line":{"type":"integer","description":"Last line, inclusive"}}}}}}`)
+}
+
+type readAttachmentArg struct {
+	AttachmentID string `json:"attachment_id"`
+	StartLine    int    `json:"start_line,omitempty"`
+	EndLine      int    `json:"end_line,omitempty"`
+}
+
+type readAttachmentsArgs struct {
+	Item        string              `json:"item"`
+	Attachments []readAttachmentArg `json:"attachments"`
+}
+
+// attachmentRead is one attachment asked for: its listing entry (nil when the
+// item has none with that ID), and its bytes, the download's error, or
+// overLimit when it was too large to download.
+type attachmentRead struct {
+	att       *Attachment
+	content   []byte
+	err       error
+	overLimit bool
+}
+
+func handleReadAttachments(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	var args readAttachmentsArgs
+	if err := request.BindArguments(&args); err != nil {
+		return mcp.NewToolResultError("invalid arguments: " + err.Error()), nil
+	}
+	if strings.TrimSpace(args.Item) == "" {
+		return mcp.NewToolResultError("item is required: KEY-N or namespace/KEY-N"), nil
+	}
+	if err := checkTargets(len(args.Attachments), "attachments"); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	for i, a := range args.Attachments {
+		switch {
+		case strings.TrimSpace(a.AttachmentID) == "":
+			return mcp.NewToolResultError(fmt.Sprintf("attachments[%d] needs attachment_id", i)), nil
+		case a.StartLine < 0 || a.EndLine < 0:
+			return mcp.NewToolResultError(fmt.Sprintf("attachments[%d]: start_line and end_line must be 1 or more", i)), nil
+		case a.StartLine > 0 && a.EndLine > 0 && a.EndLine < a.StartLine:
+			return mcp.NewToolResultError(fmt.Sprintf("attachments[%d]: end_line %d is before start_line %d", i, a.EndLine, a.StartLine)), nil
+		}
+	}
+	c, err := apiClient()
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	loc, err := resolveItem(c, args.Item)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	ic := c.in(loc.Namespace)
+	listed, err := ic.ListAttachments(loc.Key, loc.Number)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to list attachments: %v", err)), nil
+	}
+	byID := map[string]*Attachment{}
+	for i := range listed {
+		byID[listed[i].ID] = &listed[i]
+	}
+
+	reads := parallelMap(len(args.Attachments), func(i int) attachmentRead {
+		att := byID[strings.TrimSpace(args.Attachments[i].AttachmentID)]
+		switch {
+		case att == nil:
+			return attachmentRead{}
+		case att.SizeBytes > maxInlineAttachmentBytes:
+			return attachmentRead{att: att, overLimit: true}
+		}
+		content, err := ic.DownloadAttachmentContent(loc.Key, loc.Number, att.ID, maxInlineAttachmentBytes)
+		return attachmentRead{att: att, content: content, err: err}
+	})
+
+	ref := showItem(c, loc)
+	var out output
+	out.add("# Attachments of " + ref + "\n\n")
+	succeeded, failed := 0, 0
+	exhausted := false
+	var next []readAttachmentArg // what the next call reads: a continuation, then those not reached
+	var notReached []string
+	for i, a := range args.Attachments {
+		r := reads[i]
+		name := a.AttachmentID
+		if r.att != nil {
+			name = r.att.Filename + " (" + r.att.ID + ")"
+		}
+		skip := func() {
+			exhausted = true
+			next = append(next, a)
+			notReached = append(notReached, name)
+		}
+		if exhausted {
+			skip()
+			continue
+		}
+		if r.att == nil || r.err != nil || r.overLimit || !isText(r.content) {
+			var block string
+			switch {
+			case r.att == nil:
+				failed++
+				block = fmt.Sprintf("## %s\n\nFAILED: %s has no attachment %s; get_items with include attachments lists them.\n\n", a.AttachmentID, ref, a.AttachmentID)
+			case r.err != nil:
+				failed++
+				block = fmt.Sprintf("## %s · %s\n\nFAILED: %v\n\n", r.att.Filename, r.att.ID, r.err)
+			case r.overLimit:
+				succeeded++
+				block = fmt.Sprintf("## %s · %s\n\n%d bytes, over the 1 MiB this tool reads; open %s in the web app to get it.\n\n", r.att.Filename, r.att.ID, r.att.SizeBytes, ref)
+			default:
+				succeeded++
+				block = fmt.Sprintf("## %s · %s\n\nThis file is %s, %d bytes, and not text; it can't be read here.\n\n", r.att.Filename, r.att.ID, r.att.ContentType, len(r.content))
+			}
+			if !out.add(block) {
+				skip()
+			}
+			continue
+		}
+
+		head := fmt.Sprintf("## %s · %s · %d bytes\n", r.att.Filename, r.att.ID, len(r.content))
+		if len(r.content) == 0 {
+			succeeded++
+			if !out.add(head + "The file is empty.\n\n") {
+				skip()
+			}
+			continue
+		}
+		lines := strings.Split(strings.TrimSuffix(string(r.content), "\n"), "\n")
+		start := max(1, a.StartLine)
+		if start > len(lines) {
+			succeeded++
+			if !out.add(head + noLinesText(len(lines))) {
+				skip()
+			}
+			continue
+		}
+		end := len(lines)
+		if a.EndLine > 0 && a.EndLine < end {
+			end = a.EndLine
+		}
+		cont, started := addNumberedLines(&out, head, lines[start-1:end], start, len(lines), end)
+		if !started {
+			skip()
+			continue
+		}
+		succeeded++
+		if cont > 0 {
+			exhausted = true
+			rest := a
+			rest.StartLine = cont
+			next = append([]readAttachmentArg{rest}, next...)
+			out.left(fmt.Sprintf("%s from line %d: continue with start_line %d", name, cont, cont))
+		}
+	}
+	if len(notReached) > 0 {
+		shown, more := notReached, ""
+		if len(shown) > 30 {
+			more = fmt.Sprintf(" and %d more", len(shown)-30)
+			shown = shown[:30]
+		}
+		out.left("attachments not reached: " + strings.Join(shown, ", ") + more)
+	}
+	if len(next) > 0 {
+		call, _ := json.Marshal(readAttachmentsArgs{Item: args.Item, Attachments: next})
+		if len(call) <= 1200 {
+			out.left("the call that reads the rest: read_attachments " + string(call))
+		} else {
+			out.left("call read_attachments again with the attachments named above")
+		}
+	}
+	if succeeded == 0 && failed > 0 {
+		return mcp.NewToolResultError(out.text()), nil
+	}
+	return out.result(), nil
+}
+
+// isText reports whether content reads as text: valid UTF-8 with no NUL byte.
+// The stored content type can't say: upload_attachment stores every file as
+// application/octet-stream.
+func isText(content []byte) bool {
+	return utf8.Valid(content) && bytes.IndexByte(content, 0) < 0
 }

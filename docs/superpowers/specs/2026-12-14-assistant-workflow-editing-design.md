@@ -146,6 +146,7 @@ The full set's definitions take 26,414 of `maxDefinitionBytes` (26,500, `mcp/ser
 ## Settled after review
 
 - **Default workflows (Task Workflow, Ticket Workflow) can be edited, as in the editor.** *(The admin's decision.)* Only deleting them is refused, by the API. The card doesn't mark a default workflow, because it does no lookups. It lists every removal as for any other workflow.
+- The sketch's `+` (added) and `~` (changed) marks need a lookup to tell apart, so an edit's card lists "Add or change" and "Remove" instead. *(My call, while planning.)*
 - A `remove` naming a status or transition the workflow doesn't have is refused after approval, so nothing is saved. The card can't know, since it does no lookups. *(My call.)*
 - §7's trimming pass picks which descriptions to shorten. The target goes up only by what trimming can't free, and the constant's comment says why. *(My call, as approved.)*
 

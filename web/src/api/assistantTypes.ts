@@ -208,6 +208,25 @@ export interface AssistantTabAttention {
   at: string
 }
 
+/** The built-in Assistant's key (api/internal/assistant/agents.go AgentKeyAssistant). */
+export const ASSISTANT_AGENT_KEY = 'assistant'
+
+/** An agent as a tab shows it (model.AssistantAgentRef); icon is absent when the server has none. */
+export interface AssistantAgentRef {
+  key: string
+  name: string
+  icon?: string
+}
+
+/** One agent a chat can talk to (GET /assistant/agents). */
+export interface AssistantAgent {
+  key: string
+  name: string
+  description: string
+  icon: string
+  builtin: boolean
+}
+
 /**
  * One open chat tab (GET /assistant/conversations; api/internal/service/assistant.go AssistantTabView),
  * or the temp chat POST /assistant/conversations/temp returns (kind 'temp', never listed).

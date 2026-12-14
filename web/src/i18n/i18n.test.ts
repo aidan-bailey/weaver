@@ -81,6 +81,10 @@ const SAME_VALUE_ALLOWED = new Set([
   'assistantSkills.form.description', // fr: "Description" is the word there too
   'assistantSkills.form.body', // fr: "Instructions" is the word there too
   'assistantSkills.form.bodyCounter', // es, pt: "bytes" is the word there too
+  'assistantAgents.form.name', // de: "Name" is the word there too
+  'assistantAgents.form.description', // fr: "Description" is the word there too
+  'assistantAgents.form.instructions', // fr: "Instructions" is the word there too
+  'assistantAgents.form.instructionsCounter', // es, pt: "bytes" is the word there too
   'agentDocuments.design', // de, pt: "Design" is the word there too
   'agentDocuments.plan', // de, es, fr: "Plan" is the word there too
   'agentDocuments.pick', // fr: "Document" is the French word too

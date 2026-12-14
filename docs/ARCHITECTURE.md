@@ -1088,7 +1088,11 @@ a turn finds on the other value.
   tool set and unattended rule come from code, and its instructions are code's default until an
   admin edits them. `ResolvedAgent` (`api/internal/service/assistant_agent.go`) is the stored row
   overlaid with what code fixes, and it is what a turn is built from. System admins manage agents
-  under `/admin/assistant-agents` (`AssistantAgentHandler`); `GET /assistant/agents` lists the
+  on Admin › Assistant agents (`web/src/pages/SystemAssistantAgentsPage.tsx`, the list, and
+  `web/src/pages/SystemAssistantAgentPage.tsx` with `AssistantAgentEditor`, the form), over the
+  admin API under `/admin/assistant-agents` (`AssistantAgentHandler`); the form checks each field
+  with a client copy of the server's rules (`web/src/utils/assistantAgents.ts`) before it sends,
+  and the server stays the authority. `GET /assistant/agents` lists the
   agents a chat can talk to. A chat on an item names its agent in `POST
   /assistant/conversations/items` (none means the Assistant); General and temp chats are always
   the Assistant's. Guide: [`docs/claude/assistant-agents.md`](claude/assistant-agents.md).
@@ -2065,7 +2069,9 @@ web, Playwright, a GitHub API stub, `test/e2e/stubs/github/server.mjs` (apps, re
 `admin-assistant` (`test/e2e/tests/admin/assistant-agentic-workflow.spec.ts`, kept out of `admin` because it and `test/e2e/tests/admin/assistant.spec.ts` both switch the global `assistant_enabled` setting) →
 `admin-assistant-runs` (`test/e2e/tests/admin/assistant-runs.spec.ts`, which switches it too) →
 `admin-assistant-waiting` (`test/e2e/tests/admin/assistant-waiting.spec.ts`, which switches it too and points the model provider at a model stub, `test/e2e/stubs/model/server.mjs`, whose `/__stub/calls` shows what the judge asked) →
-`admin-assistant-agents-dock` (`test/e2e/tests/admin/assistant-agents-dock.spec.ts`, after `admin-item-checks`, whose tests make a second assistant agent, which changes every admin's dock while it exists) →
+`admin-item-checks` (`test/e2e/tests/admin/item-checks.spec.ts`, which turns semantic search on) →
+`admin-assistant-agents-dock` (`test/e2e/tests/admin/assistant-agents-dock.spec.ts`, whose tests make a second assistant agent, which changes every admin's dock while it exists) →
+`admin-assistant-agents` (`test/e2e/tests/admin/assistant-agents.spec.ts`, which edits the global agents and the built-in Assistant's instructions, after the dock spec, whose docks would list its agents) →
 `chromium-setup` (`test/e2e/tests/chromium.setup.ts`) → `chromium` and `namespace` →
 `namespace-toggle` → `cleanup` (`test/e2e/tests/cleanup.teardown.ts`), as
 `test/e2e/playwright.config.ts` declares. Fixtures (`test/e2e/lib/fixtures.ts`) give each test

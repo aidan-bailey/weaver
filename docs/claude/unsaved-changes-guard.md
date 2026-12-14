@@ -17,6 +17,7 @@
 
 - **Navigation outside the page is not guarded:** the app sidebar, the command palette and the browser's back button leave without asking. That is accepted; `beforeunload` covers only closing and reloading.
 - **Clear the draft when the address leaves it,** or a stale draft keeps the guard asking on a page with nothing to lose.
+- **Show a load error in place of the editor only while the query has no data** (`query.data ? null : query.error`). The app refetches on every window focus (`refetchOnWindowFocus` in `web/src/main.tsx`), and a refetch that fails keeps `data` but sets `error`, so a page that swaps the editor for its error view on `error` alone unmounts the draft, guard and all, when the admin comes back to the tab while the API is away. Model: `SystemAssistantAgentPage` (`web/src/pages/SystemAssistantAgentPage.tsx`) and its test `a refetch that fails keeps the editor and its draft` in `test/e2e/tests/admin/assistant-agents.spec.ts`.
 
 ## What the gates won't tell you
 

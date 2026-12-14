@@ -932,6 +932,7 @@ func main() {
 				r.Get("/branches", repoCodeHandler.Branches)
 				r.Get("/tree", repoCodeHandler.Tree)
 				r.Get("/file", repoCodeHandler.File)
+				r.Get("/compare", repoCodeHandler.Compare)
 				r.Get("/search", repoCodeHandler.Search)
 				r.Get("/symbols", repoCodeHandler.Symbols)
 				r.Get("/symbols/find", repoCodeHandler.FindSymbols)

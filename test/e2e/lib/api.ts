@@ -2745,6 +2745,44 @@ export async function deleteAssistantAgent(request: APIRequestContext, token: st
   if (!res.ok() && res.status() !== 404) throw new Error(`Delete assistant agent failed (${res.status()}): ${await res.text()}`);
 }
 
+/** One assistant agent as the admin API reads it (GET /admin/assistant-agents/{key}). */
+export interface AssistantAgentDetail {
+  key: string;
+  name: string;
+  description: string;
+  icon: string;
+  builtin: boolean;
+  tool_set: string;
+  unattended_rule: string;
+  model: string | null;
+  effort: string | null;
+  instructions: string;
+  instructions_default: boolean;
+  default_instructions?: string;
+}
+
+/** Reads the assistant agent `key`; null when there is none (404). */
+export async function getAssistantAgent(
+  request: APIRequestContext,
+  token: string,
+  key: string,
+): Promise<AssistantAgentDetail | null> {
+  const res = await request.get(`${BASE_URL}/api/v1/admin/assistant-agents/${encodeURIComponent(key)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (res.status() === 404) return null;
+  if (!res.ok()) throw new Error(`Get assistant agent failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
+/** Drops a built-in agent's edited instructions (POST /admin/assistant-agents/{key}/reset-instructions). */
+export async function resetAssistantAgentInstructions(request: APIRequestContext, token: string, key: string): Promise<void> {
+  const res = await request.post(`${BASE_URL}/api/v1/admin/assistant-agents/${encodeURIComponent(key)}/reset-instructions`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`Reset assistant agent instructions failed (${res.status()}): ${await res.text()}`);
+}
+
 // --- Labels ---
 
 export interface LabelInputE2E {

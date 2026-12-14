@@ -1,7 +1,7 @@
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { STUB_HEAD, STUB_PUSHED_HEAD, loomSessionId, setStubBranch, setUpAgentItem } from '../../lib/loom';
+import { STUB_HEAD, STUB_PUSHED_HEAD, loomSessionId, setStubWhereabouts, setUpAgentItem } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -49,7 +49,7 @@ test.describe('Where a closed agent session left its work', () => {
     // The worker's loom.close ticks every 30 s, and a close with an unanswered question skips the wrap-up.
     test.setTimeout(210000);
     await withAgent(request, testUser, testProject, async (a) => {
-      await setStubBranch(request, a.sessionId, { head: STUB_HEAD, ahead: 2 });
+      await setStubWhereabouts(request, a.sessionId, { head: STUB_HEAD, ahead: 2 });
       const landed = await request.post(`${a.url}/land`, { headers: a.headers, data: {} });
       expect(landed.status()).toBe(200);
 
@@ -67,7 +67,7 @@ test.describe('Where a closed agent session left its work', () => {
   test('a pushed session says which commit went to origin', async ({ page, request, testUser, testProject }) => {
     test.setTimeout(210000);
     await withAgent(request, testUser, testProject, async (a) => {
-      await setStubBranch(request, a.sessionId, { head: STUB_HEAD, ahead: 2 });
+      await setStubWhereabouts(request, a.sessionId, { head: STUB_HEAD, ahead: 2 });
       const pushed = await request.post(`${a.url}/push`, { headers: a.headers });
       expect(pushed.status()).toBe(200);
       // Each read is a live one, and the first at least 4 s after the push stores the pushed head.
@@ -85,7 +85,7 @@ test.describe('Where a closed agent session left its work', () => {
   test('a session closed with commits nowhere says they went with the branch', async ({ page, request, testUser, testProject }) => {
     test.setTimeout(210000);
     await withAgent(request, testUser, testProject, async (a) => {
-      await setStubBranch(request, a.sessionId, { head: STUB_HEAD, ahead: 3 });
+      await setStubWhereabouts(request, a.sessionId, { head: STUB_HEAD, ahead: 3 });
 
       const archives = await closeAndWaitForArchives(page, request, testProject, a);
       const line = 'Not landed or pushed when it closed: 3 commits went with the branch.';

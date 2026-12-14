@@ -47,7 +47,7 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   deliveries. A task that returns an error is nak'd and redelivered.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
   `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` when
-  `MIRROR_DIR` is set, `repository.issues` (always scheduled; it asks the issue sync setting
+  `MIRROR_DIR` is set, `loom.merges` when loom and `MIRROR_DIR` are both set, `repository.issues` (always scheduled; it asks the issue sync setting
   before every claim), `item_check.run` (always scheduled; it asks the item checks switch before every
   claim), and
   `memory.ingest` and `memory.curate` when Graphiti is configured, plus `memory.embed` when
@@ -718,6 +718,21 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   its kill). A read with no block keeps the stored figures, and an ended row's figures never
   change (the write is `WHERE ended_at IS NULL`), so they are its final cost. Every relay but
   the mockup, the diff, the document, the land, the push and the job log ends the row at once on a 404.
+- The worker's `loom.merges` periodic task (`LOOM_MERGE_INTERVAL`, 5 min; only with loom and
+  `MIRROR_DIR` both set, its own task so a slow history read never delays `loom.sync`) records when
+  each agent session's branch was merged (`loom_sessions.merged_at`, `merge_commit`) from the
+  repository mirror, never from loom. Every read of loom's session stores the branch it reports
+  (`storeBranch`, `loom_sessions.branch`), once: a stored branch is never replaced. The pending set
+  (`LoomSessionRepository.PendingMerges`) is the sessions with a branch, no `merged_at` and a live
+  repository, either running or ended within 30 days. `AgentMergeService.Advance` runs one
+  `git rev-list` per repository (`gitmirror.Reader.MergeCommits` on the default branch, since the
+  repository's oldest pending session began), and gives each session the oldest merge commit after
+  its `created_at` whose subject contains `Merge branch '<branch>'`. `SetMerged` writes only while
+  `merged_at` is null, so the first merge found stays. A run stops after `agentMergeBudget` (1 min);
+  the repositories it did not reach wait for the next. A repository without a mirror is skipped and
+  its sessions stay unknown. Accepted limits: a squash or fast-forward leaves no merge commit, a
+  rewritten subject or a merge into another branch does not match, and work committed after the
+  merge is not seen.
 - `GET /{namespace}/projects/{projectKey}/agent-sessions` (`AgentSessionService.ListForProject`)
   returns each item's latest row, as `LatestForItem` picks it, for the List and Board status pill
   (`web/src/components/agent/AgentIndicator.tsx`). It reads only the rows `loom.sync` keeps

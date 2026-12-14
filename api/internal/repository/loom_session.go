@@ -210,6 +210,44 @@ func (r *LoomSessionRepository) SetBranch(ctx context.Context, id uuid.UUID, bra
 	return r.exec(ctx, "storing loom session branch", setBranchQuery, id, branch)
 }
 
+const pendingMergesQuery = `SELECT ls.id, ls.source_repository_id, ls.branch, ls.created_at
+	FROM loom_sessions ls
+	JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL
+	WHERE ls.branch IS NOT NULL AND ls.merged_at IS NULL AND (ls.ended_at IS NULL OR ls.ended_at > $1)
+	ORDER BY ls.source_repository_id, ls.created_at, ls.id`
+
+// PendingMerges lists the sessions whose branch has not been found merged, grouped by
+// repository and oldest first within it: those with a branch and a live repository that
+// are still running or ended after endedAfter.
+func (r *LoomSessionRepository) PendingMerges(ctx context.Context, endedAfter time.Time) ([]model.PendingMerge, error) {
+	rows, err := r.db.QueryContext(ctx, pendingMergesQuery, endedAfter.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("listing loom sessions pending a merge: %w", err)
+	}
+	defer rows.Close()
+	var out []model.PendingMerge
+	for rows.Next() {
+		var p model.PendingMerge
+		if err := rows.Scan(&p.SessionID, &p.RepositoryID, &p.Branch, &p.StartedAt); err != nil {
+			return nil, fmt.Errorf("scanning loom session pending a merge: %w", err)
+		}
+		p.StartedAt = p.StartedAt.UTC()
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing loom sessions pending a merge: %w", err)
+	}
+	return out, nil
+}
+
+const setMergedQuery = `UPDATE loom_sessions SET merged_at = $2, merge_commit = $3, updated_at = now()
+	WHERE id = $1 AND merged_at IS NULL`
+
+// SetMerged records the commit that merged the session's branch, unless one is already recorded.
+func (r *LoomSessionRepository) SetMerged(ctx context.Context, id uuid.UUID, at time.Time, commit string) error {
+	return r.exec(ctx, "storing loom session merge", setMergedQuery, id, at.UTC(), commit)
+}
+
 // SetLoomSessionID records loom's ID for the session.
 func (r *LoomSessionRepository) SetLoomSessionID(ctx context.Context, id uuid.UUID, loomID int64) error {
 	return r.exec(ctx, "recording loom session id",

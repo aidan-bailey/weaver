@@ -408,7 +408,8 @@ func main() {
 	// Read-only repository mirrors (optional): keep a bare git mirror of every
 	// repository linked to a project, in MIRROR_DIR.
 	var mirrorTask *workers.MirrorTask
-	if mirrorCfg := config.LoadMirror(os.Getenv); mirrorCfg.Enabled() {
+	mirrorCfg := config.LoadMirror(os.Getenv)
+	if mirrorCfg.Enabled() {
 		if err := os.MkdirAll(mirrorCfg.Dir, 0o750); err != nil {
 			log.Fatal().Err(err).Str("dir", mirrorCfg.Dir).Msg("failed to create MIRROR_DIR")
 		}
@@ -555,6 +556,11 @@ func main() {
 			Interval: 30 * time.Second,
 			Fn:       agentSessions.SyncDocuments,
 		})
+		// Its own task, so a slow history read never delays loom.sync; only with the mirror on, which it reads.
+		if mirrorCfg.Enabled() {
+			merges := service.NewAgentMergeService(loomSessions, gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir}))
+			scheduler.Add(workers.PeriodicTask{Name: "loom.merges", Interval: loomCfg.MergeInterval, Fn: merges.Advance})
+		}
 
 		// An agent's reply to a transition action's prompt is posted as a
 		// comment on the work item, as the agent bot. Posting goes through a

@@ -334,6 +334,23 @@ func TestSetBranchQuery_Shape(t *testing.T) {
 	}
 }
 
+// PendingMerges and SetMerged run only against Postgres (TestDB_PendingMerges_AndSetMergedOnce
+// runs them); these pin the filters that keep a merged, branchless or deleted-repository
+// session out of the scan and keep the first merge in place.
+func TestPendingMergesQuery_Shape(t *testing.T) {
+	for _, want := range []string{"merged_at IS NULL", "branch IS NOT NULL", "ended_at > $1", "sr.deleted_at IS NULL"} {
+		if !strings.Contains(pendingMergesQuery, want) {
+			t.Errorf("pendingMergesQuery lacks %q", want)
+		}
+	}
+}
+
+func TestSetMergedQuery_Shape(t *testing.T) {
+	if !strings.Contains(setMergedQuery, "merged_at IS NULL") {
+		t.Errorf("setMergedQuery lacks %q", "merged_at IS NULL")
+	}
+}
+
 // SetUsage runs only against Postgres; this pins that it writes JSONB to an
 // active row and never touches an ended one.
 func TestSetUsageQuery_Shape(t *testing.T) {

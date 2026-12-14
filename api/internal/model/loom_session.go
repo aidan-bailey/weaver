@@ -259,3 +259,13 @@ type AgentQueuedStart struct {
 	RetryError           *string
 	CreatedAt, UpdatedAt time.Time
 }
+
+// PendingMerge is a session whose branch has not yet been found merged: the
+// branch loom reported, the repository it lives in, and when the session began
+// (loom_sessions.created_at), before which no merge can be its own.
+type PendingMerge struct {
+	SessionID    uuid.UUID
+	RepositoryID uuid.UUID
+	Branch       string
+	StartedAt    time.Time
+}

@@ -21,9 +21,11 @@ interface PromptEditorProps {
   contextFields: readonly ContextField[]
   /** Show the "prompt required" error, which waits for the first save attempt. */
   showRequired: boolean
+  /** The translated "a skill or a prompt" error of a run_agent action; the form sets it after the first save attempt. */
+  runContentError?: string
 }
 
-export function PromptEditor({ value, onChange, actionType, contextFields, showRequired }: PromptEditorProps) {
+export function PromptEditor({ value, onChange, actionType, contextFields, showRequired, runContentError }: PromptEditorProps) {
   const { t, i18n } = useTranslation()
   const id = useId()
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -47,7 +49,7 @@ export function PromptEditor({ value, onChange, actionType, contextFields, showR
     errorText = t('errors.transition_action_unknown_placeholder', { placeholder: error.name })
   }
 
-  // A skill action sends no context fields, so there is nothing to tick and no context placeholder to offer.
+  // A run_agent action sends no context fields, so there is nothing to tick and no context placeholder to offer.
   const hasContext = usesSession(actionType)
   const unticked = hasContext ? untickedContextFields(value, contextFields) : []
 
@@ -95,11 +97,7 @@ export function PromptEditor({ value, onChange, actionType, contextFields, showR
               <span className="text-red-500" aria-hidden="true"> *</span>
             </>
           ) : (
-            t(
-              actionType === 'run_assistant_skill'
-                ? 'admin.workflowActions.skillExtraPrompt'
-                : 'admin.workflowActions.promptOptional',
-            )
+            t('admin.workflowActions.promptOptional')
           )}
         </label>
         <textarea
@@ -118,7 +116,12 @@ export function PromptEditor({ value, onChange, actionType, contextFields, showR
           {`${nf.format(length)} / ${nf.format(MAX_PROMPT_LENGTH)}`}
         </p>
       </div>
-      {errorText && <p className="text-sm text-red-600 dark:text-red-400">{errorText}</p>}
+      {actionType === 'run_agent' && (
+        <p className="text-xs text-gray-500 dark:text-gray-400">{t('admin.workflowActions.runPromptHelp')}</p>
+      )}
+      {(errorText ?? runContentError) && (
+        <p className="text-sm text-red-600 dark:text-red-400">{errorText ?? runContentError}</p>
+      )}
       {unticked.length > 0 && (
         <p className="text-sm text-amber-600 dark:text-amber-400">
           {t('admin.workflowActions.untickedFields', {

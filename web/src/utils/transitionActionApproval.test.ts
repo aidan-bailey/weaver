@@ -70,7 +70,7 @@ describe('parseTransitionActionsSave', () => {
   })
 
   it('parses a skill action with its skill name, for a create and for a change', () => {
-    const fields = { action_type: 'run_assistant_skill', skill_name: 'triage', prompt: 'Focus on bugs' }
+    const fields = { action_type: 'run_agent', skill_name: 'triage', prompt: 'Focus on bugs' }
     expect(parse({ ...at, actions: [fields] })?.actions).toEqual([{ kind: 'create', fields }])
     expect(parse({ ...at, actions: [{ id: A, skill_name: 'triage' }] })?.actions).toEqual([
       { kind: 'update', id: A, patch: { skill_name: 'triage' } },
@@ -82,8 +82,26 @@ describe('parseTransitionActionsSave', () => {
 
   it('returns null for a skill name that is not a string or null, so the card shows the summary', () => {
     for (const skill_name of [5, true, ['triage'], { name: 'triage' }]) {
-      expect(parse({ ...at, actions: [{ action_type: 'run_assistant_skill', skill_name }] })).toBeNull()
+      expect(parse({ ...at, actions: [{ action_type: 'run_agent', skill_name }] })).toBeNull()
       expect(parse({ ...at, actions: [{ id: A, skill_name }] })).toBeNull()
+    }
+  })
+
+  it('parses an agent for a create and for a change, and keeps null', () => {
+    const fields = { action_type: 'run_agent', agent: 'reader-bot', prompt: 'Look at {{title}}' }
+    expect(parse({ ...at, actions: [fields] })?.actions).toEqual([{ kind: 'create', fields }])
+    expect(parse({ ...at, actions: [{ id: A, agent: 'reader-bot' }] })?.actions).toEqual([
+      { kind: 'update', id: A, patch: { agent: 'reader-bot' } },
+    ])
+    expect(parse({ ...at, actions: [{ id: A, agent: null }] })?.actions).toEqual([
+      { kind: 'update', id: A, patch: { agent: null } },
+    ])
+  })
+
+  it('returns null for an agent that is not a string or null, so the card shows the summary', () => {
+    for (const agent of [5, true, ['reader-bot'], { key: 'reader-bot' }]) {
+      expect(parse({ ...at, actions: [{ action_type: 'run_agent', agent }] })).toBeNull()
+      expect(parse({ ...at, actions: [{ id: A, agent }] })).toBeNull()
     }
   })
 
@@ -170,8 +188,21 @@ describe('patchSettings', () => {
   })
 
   it('puts the skill name right after the action type', () => {
-    expect(patchSettings({ enabled: true, skill_name: 'triage', action_type: 'run_assistant_skill' })).toEqual([
-      { field: 'action_type', value: 'run_assistant_skill' },
+    expect(patchSettings({ enabled: true, skill_name: 'triage', action_type: 'run_agent' })).toEqual([
+      { field: 'action_type', value: 'run_agent' },
+      { field: 'skill_name', value: 'triage' },
+      { field: 'enabled', value: true },
+    ])
+  })
+})
+
+describe('patchSettings and the agent', () => {
+  it('puts the agent right after the action type, then the skill name', () => {
+    expect(
+      patchSettings({ enabled: true, skill_name: 'triage', agent: 'reader-bot', action_type: 'run_agent' }),
+    ).toEqual([
+      { field: 'action_type', value: 'run_agent' },
+      { field: 'agent', value: 'reader-bot' },
       { field: 'skill_name', value: 'triage' },
       { field: 'enabled', value: true },
     ])

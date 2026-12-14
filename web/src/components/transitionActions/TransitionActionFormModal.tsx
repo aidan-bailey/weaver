@@ -16,16 +16,23 @@ import type {
 import {
   ACTION_TYPES,
   actionAllowsHomeRepo,
+  agentError,
   CONTEXT_FIELDS,
   POLICIES_BY_TYPE,
   policyAfterTypeChange,
   postOutputTaken,
   promptError,
+  runContentError,
   skillNameError,
   usesSession,
 } from '@/utils/transitionActions'
 import { getLocalizedError } from '@/utils/apiError'
-import { useCreateTransitionAction, useUpdateTransitionAction } from '@/hooks/useTransitionActions'
+import { ASSISTANT_AGENT_KEY } from '@/api/assistantTypes'
+import {
+  useCreateTransitionAction,
+  useTransitionActionOptions,
+  useUpdateTransitionAction,
+} from '@/hooks/useTransitionActions'
 import { TransitionBadges } from './TransitionBadges'
 import { PromptEditor } from './PromptEditor'
 
@@ -45,6 +52,7 @@ interface FormState {
   action_type: TransitionActionType
   session_policy: SessionPolicy
   prompt: string
+  agent: string
   skill_name: string
   context_fields: ContextField[]
   post_output_as_comment: boolean
@@ -58,6 +66,7 @@ function initialState(action: TransitionAction | null, postTaken: boolean): Form
       action_type: 'start_session',
       session_policy: 'reuse_or_new',
       prompt: '',
+      agent: ASSISTANT_AGENT_KEY,
       skill_name: '',
       context_fields: [],
       post_output_as_comment: !postTaken,
@@ -69,6 +78,7 @@ function initialState(action: TransitionAction | null, postTaken: boolean): Form
     action_type: action.action_type,
     session_policy: action.session_policy,
     prompt: action.prompt ?? '',
+    agent: action.agent ?? ASSISTANT_AGENT_KEY,
     skill_name: action.skill_name ?? '',
     context_fields: action.context_fields,
     // A row from before the one-per-transition rule may post alongside another; saving it clears the flag.
@@ -83,6 +93,7 @@ function sameState(a: FormState, b: FormState): boolean {
     a.action_type === b.action_type &&
     a.session_policy === b.session_policy &&
     a.prompt === b.prompt &&
+    a.agent === b.agent &&
     a.skill_name === b.skill_name &&
     a.post_output_as_comment === b.post_output_as_comment &&
     a.allow_home_repo === b.allow_home_repo &&
@@ -111,11 +122,21 @@ export function TransitionActionFormModal({
   const update = useUpdateTransitionAction(workflowId)
   const pending = create.isPending || update.isPending
   const dirty = !sameState(form, initial)
-  const isSkill = !usesSession(form.action_type)
+  const isRun = !usesSession(form.action_type)
+  const agentOptions = useTransitionActionOptions().data?.agents
+  // The list holds only agents a move may run; an action's own agent stays selectable when it is missing (turned off or deleted).
+  const agentChoices = [
+    ...(agentOptions ?? []).map((a) => ({ key: a.key, name: a.name })),
+    ...(form.agent !== '' && !agentOptions?.some((a) => a.key === form.agent)
+      ? [{ key: form.agent, name: form.agent }]
+      : []),
+  ]
   const skillKey = skillNameError(form.action_type, form.skill_name)
-  // "Required" waits for the first save attempt; a malformed name shows as soon as there is one.
-  const skillError =
-    skillKey && (form.skill_name.trim() !== '' || showRequired) ? t(skillKey) : undefined
+  // A malformed name shows as soon as there is one.
+  const skillError = skillKey ? t(skillKey) : undefined
+  const runContentKey = runContentError(form.action_type, form.skill_name, form.prompt)
+  // "A skill or a prompt" waits for the first save attempt.
+  const runContentText = runContentKey && showRequired ? t(runContentKey) : undefined
 
   function patch(changes: Partial<FormState>) {
     setForm((f) => ({ ...f, ...changes }))
@@ -139,15 +160,23 @@ export function TransitionActionFormModal({
   function save() {
     setShowRequired(true)
     setSaveError(null)
-    if (skillNameError(form.action_type, form.skill_name) || promptError(form.action_type, form.prompt)) return
-    // A skill action runs in the mover's chat: it sends no context fields and posts no comment.
+    if (
+      agentError(form.action_type, form.agent) ||
+      skillNameError(form.action_type, form.skill_name) ||
+      runContentError(form.action_type, form.skill_name, form.prompt) ||
+      promptError(form.action_type, form.prompt)
+    ) {
+      return
+    }
+    // A run_agent action runs in the mover's chat: it sends no context fields and posts no comment.
     const body: TransitionActionInput = {
       action_type: form.action_type,
       session_policy: form.session_policy,
       prompt: form.prompt,
-      skill_name: isSkill ? form.skill_name : null,
-      context_fields: isSkill ? [] : CONTEXT_FIELDS.filter((f) => form.context_fields.includes(f)),
-      post_output_as_comment: !isSkill && form.post_output_as_comment && !postTaken,
+      agent: isRun ? form.agent : null,
+      skill_name: isRun ? form.skill_name : null,
+      context_fields: isRun ? [] : CONTEXT_FIELDS.filter((f) => form.context_fields.includes(f)),
+      post_output_as_comment: !isRun && form.post_output_as_comment && !postTaken,
       allow_home_repo: actionAllowsHomeRepo(form.action_type, form.allow_home_repo),
       enabled: form.enabled,
     }
@@ -193,11 +222,28 @@ export function TransitionActionFormModal({
           </p>
         </div>
 
-        {isSkill && (
+        {isRun && (
+          <div className="space-y-1">
+            <Select
+              label={t('admin.workflowActions.agent')}
+              requiredMarker
+              value={form.agent}
+              onChange={(e) => patch({ agent: e.target.value })}
+            >
+              {agentChoices.map((a) => (
+                <option key={a.key} value={a.key}>
+                  {a.name}
+                </option>
+              ))}
+            </Select>
+            <p className="text-xs text-gray-500 dark:text-gray-400">{t('admin.workflowActions.agentHelp')}</p>
+          </div>
+        )}
+
+        {isRun && (
           <div className="space-y-1">
             <Input
-              label={t('admin.workflowActions.skillName')}
-              requiredMarker
+              label={t('admin.workflowActions.skillOptional')}
               value={form.skill_name}
               onChange={(e) => patch({ skill_name: e.target.value })}
               error={skillError}
@@ -211,7 +257,7 @@ export function TransitionActionFormModal({
           </div>
         )}
 
-        {!isSkill && (
+        {!isRun && (
           <div className="space-y-1">
             <Select
               label={t('admin.workflowActions.sessionPolicy')}
@@ -236,9 +282,10 @@ export function TransitionActionFormModal({
           actionType={form.action_type}
           contextFields={form.context_fields}
           showRequired={showRequired}
+          runContentError={runContentText}
         />
 
-        {!isSkill && (
+        {!isRun && (
           <fieldset>
             <legend className="mb-1 text-sm font-medium text-gray-700 dark:text-gray-300">
               {t('admin.workflowActions.contextFields')}
@@ -262,7 +309,7 @@ export function TransitionActionFormModal({
           </fieldset>
         )}
 
-        {!isSkill && (
+        {!isRun && (
           <div className="space-y-1">
             <div className="flex items-center gap-3">
               <Toggle

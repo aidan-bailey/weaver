@@ -492,6 +492,14 @@ func parseWorkItemListFilter(ctx context.Context, q url.Values) (*model.WorkItem
 		filter.HasSubItems = &b
 	}
 
+	if v := q.Get("has_problems"); v != "" {
+		b, ok := parseBoolQueryParam(v)
+		if !ok {
+			return nil, "invalid has_problems parameter"
+		}
+		filter.HasProblems = b
+	}
+
 	if v := q.Get("dependency"); v != "" {
 		if !model.IsValidDependency(v) {
 			return nil, "invalid dependency parameter: use blocked or ready"

@@ -358,6 +358,21 @@ func TestGlobalItems_SearchQualifiersFilter(t *testing.T) {
 	}
 }
 
+func TestGlobalItems_HasProblemsFilter(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.handler.items.SetItemFindings(&findingStoreFake{})
+	e.handler.items.SetItemCheckCache(service.NewFeatureFlagCache(model.SettingFeatureItemChecks, time.Hour, findingFlags(true)))
+	if w := e.get(t, "?has_problems=true", true); w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	if f := e.itemRepo.lastFilter; f == nil || !f.HasProblems {
+		t.Errorf("filter = %+v, want HasProblems", f)
+	}
+	if w := e.get(t, "?has_problems=maybe", true); w.Code != http.StatusBadRequest {
+		t.Errorf("has_problems=maybe: status = %d, want 400", w.Code)
+	}
+}
+
 func TestGlobalItems_ParentQualifierRejectedWithKey(t *testing.T) {
 	e := newGlobalTestEnv(t)
 	e.itemRepo.lastFilter = nil

@@ -223,6 +223,7 @@ type WorkItemFilter struct {
 	HasParent       *bool      // true = has parent; false = top-level only (parent_id IS NULL)
 	HasSubItems     *bool      // true = has non-deleted direct sub-items; false = has none
 	Dependency      string     // "", DependencyBlocked or DependencyReady
+	HasProblems     bool       // true = only items that show at least one open item check finding
 	LabelsAll, LabelsAny, LabelsNone LabelFilterList // carries every label / at least one / none of them
 	ItemIDs          []uuid.UUID // filter to specific item IDs (used by watchlist)
 	SkipProjectFilter bool       // when true, do not add project_id condition (cross-project queries)

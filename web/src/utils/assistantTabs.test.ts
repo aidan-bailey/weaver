@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
+import type { AssistantAgentRef, AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
 import {
+  chatKey,
+  findChat,
   finishedTurns,
   initialTabState,
   itemKey,
+  onChooseChat,
   onClose,
   onDraftCreated,
   onLookup,
@@ -23,6 +26,18 @@ import {
 const refA: AssistantItemRef = { namespace: 'acme', project_key: 'PROJ', number: 1 }
 const refB: AssistantItemRef = { namespace: 'acme', project_key: 'PROJ', number: 2 }
 
+function agentRef(key: string): AssistantAgentRef {
+  return { key, name: key === 'assistant' ? 'Assistant' : `Agent ${key}`, icon: key === 'assistant' ? 'sparkles' : 'search' }
+}
+
+/** A draft of `item` for the agent with key `agent` (the Assistant by default). */
+function draftOf(item: AssistantItemRef, agent = 'assistant'): { item: AssistantItemRef; agent: string } {
+  return { item, agent }
+}
+
+/** Closing with no next chat and no active agent: the dock falls back to General. */
+const CLOSE = { next: null, agentItem: null } as const
+
 function general(extra: Partial<AssistantTab> = {}): AssistantTab {
   return { id: 'g', kind: 'general', agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' }, turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', ...extra }
 }
@@ -41,6 +56,7 @@ function itemTab(id: string, ref: AssistantItemRef, extra: Partial<AssistantTab>
 }
 
 const tabA = itemTab('a', refA)
+const readerA = itemTab('ra', refA, { agent: agentRef('reader') })
 const tabB = itemTab('b', refB)
 
 /** A visit on the assistant view, as today's panel had it: the route asks for the item's chat. */
@@ -55,25 +71,25 @@ function st(over: Partial<TabState> = {}): TabState {
 
 describe('assistant tab state', () => {
   it('visiting an item with an open tab activates it', () => {
-    const step = onRouteChange(st({ draft: refB }), refA, [general(), tabA], VISIT)
+    const step = onRouteChange(st({ draft: draftOf(refB) }), refA, 'a', VISIT)
     expect(step.lookup).toBeNull()
     expect(step.state).toEqual(st({ activeId: 'a' }))
   })
 
   it('visiting an item without a tab asks for its chat and keeps the active tab underneath', () => {
-    const step = onRouteChange(st({ activeId: 'b' }), refA, [general(), tabB], VISIT)
+    const step = onRouteChange(st({ activeId: 'b' }), refA, null, VISIT)
     expect(step.lookup).toEqual(refA)
     expect(step.state).toEqual(st({ activeId: 'b', want: refA, wantFrom: 'route' }))
   })
 
   it("visiting another item drops a visit's draft back to the tab before it", () => {
-    const step = onRouteChange(st({ activeId: 'b', draft: refA, beforeDraft: 'b' }), refB, [general()], VISIT)
+    const step = onRouteChange(st({ activeId: 'b', draft: draftOf(refA), beforeDraft: 'b' }), refB, null, VISIT)
     expect(step.lookup).toEqual(refB)
     expect(step.state).toEqual(st({ activeId: 'b', want: refB }))
   })
 
   it("visiting another item drops a pick's draft too: the page's item shows", () => {
-    const step = onRouteChange(st({ activeId: 'g', draft: refA, draftFrom: 'pick' }), refB, [general()], VISIT)
+    const step = onRouteChange(st({ activeId: 'g', draft: draftOf(refA), draftFrom: 'pick' }), refB, null, VISIT)
     expect(step.lookup).toEqual(refB)
     expect(step.state).toEqual(st({ activeId: 'g', want: refB }))
   })
@@ -85,12 +101,12 @@ describe('assistant tab state', () => {
 
   it("a visit's lookup that finds nothing shows a draft and remembers the previous tab", () => {
     const s = onLookup(st({ activeId: 'b', want: refA }), refA, null)
-    expect(s).toEqual(st({ activeId: 'b', draft: refA, draftFrom: 'route', beforeDraft: 'b' }))
+    expect(s).toEqual(st({ activeId: 'b', draft: draftOf(refA), draftFrom: 'route', beforeDraft: 'b' }))
   })
 
   it("a pick's lookup that finds nothing shows a draft marked as picked", () => {
     const s = onLookup(st({ activeId: 'b', want: refA, wantFrom: 'pick' }), refA, null)
-    expect(s).toEqual(st({ activeId: 'b', draft: refA, draftFrom: 'pick' }))
+    expect(s).toEqual(st({ activeId: 'b', draft: draftOf(refA), draftFrom: 'pick' }))
   })
 
   it('an answer for an item the panel no longer wants is dropped', () => {
@@ -116,54 +132,54 @@ describe('assistant tab state', () => {
   })
 
   it("leaving the item of a visit's draft removes it and returns to the previous tab", () => {
-    const step = onRouteChange(st({ activeId: 'b', draft: refA, beforeDraft: 'b' }), null, [general(), tabB], VISIT)
+    const step = onRouteChange(st({ activeId: 'b', draft: draftOf(refA), beforeDraft: 'b' }), null, null, VISIT)
     expect(step.lookup).toBeNull()
     expect(step.state).toEqual(st({ activeId: 'b' }))
-    const fromGeneral = onRouteChange(st({ draft: refA }), null, [general()], VISIT)
+    const fromGeneral = onRouteChange(st({ draft: draftOf(refA) }), null, null, VISIT)
     expect(fromGeneral.state).toEqual(initialTabState)
   })
 
   it("leaving item pages keeps a pick's draft", () => {
-    const s = st({ activeId: 'b', draft: refA, draftFrom: 'pick' })
-    expect(onRouteChange(s, null, [general(), tabB], VISIT)).toEqual({ state: s, lookup: null })
+    const s = st({ activeId: 'b', draft: draftOf(refA), draftFrom: 'pick' })
+    expect(onRouteChange(s, null, null, VISIT)).toEqual({ state: s, lookup: null })
   })
 
   it("leaving item pages drops a visit's pending lookup but keeps a pick's", () => {
-    expect(onRouteChange(st({ activeId: 'b', want: refA }), null, [general()], VISIT).state).toEqual(st({ activeId: 'b' }))
+    expect(onRouteChange(st({ activeId: 'b', want: refA }), null, null, VISIT).state).toEqual(st({ activeId: 'b' }))
     const picked = st({ activeId: 'b', want: refA, wantFrom: 'pick' })
-    expect(onRouteChange(picked, null, [general()], VISIT).state).toBe(picked)
+    expect(onRouteChange(picked, null, null, VISIT).state).toBe(picked)
   })
 
   it('navigating to a non-item page keeps the active item tab', () => {
     const s = st({ activeId: 'a' })
-    const step = onRouteChange(s, null, [general(), tabA], VISIT)
+    const step = onRouteChange(s, null, null, VISIT)
     expect(step.lookup).toBeNull()
     expect(step.state).toEqual(s)
   })
 
   it("a draft's first send swaps in the real tab", () => {
-    expect(onDraftCreated(st({ activeId: 'b', draft: refA, beforeDraft: 'b' }), tabA)).toEqual(st({ activeId: 'a' }))
+    expect(onDraftCreated(st({ activeId: 'b', draft: draftOf(refA), beforeDraft: 'b' }), tabA)).toEqual(st({ activeId: 'a' }))
   })
 
   it('closing the shown chat of an item with no agent returns to General, on the assistant view', () => {
     const s = st({ activeId: 'a' })
-    expect(onClose(s, 'a', null)).toEqual(st({ override: 'assistant' }))
-    expect(onClose(s, 'other', null)).toEqual(s)
+    expect(onClose(s, 'a', CLOSE)).toEqual(st({ override: 'assistant' }))
+    expect(onClose(s, 'other', CLOSE)).toEqual(s)
   })
 
   it("closing the shown chat of an item with an agent shows its agent view, without asking for the chat", () => {
-    expect(onClose(st({ activeId: 'a' }), 'a', refA)).toEqual(st({ bare: refA, override: 'agent' }))
+    expect(onClose(st({ activeId: 'a' }), 'a', { next: null, agentItem: refA })).toEqual(st({ bare: refA, override: 'agent' }))
   })
 
   it('closing a chat that is not the one shown changes only what lies underneath', () => {
-    expect(onClose(st({ activeId: 'a', draft: refB, beforeDraft: 'a' }), 'a', refA)).toEqual(st({ draft: refB }))
-    expect(onClose(st({ bare: refB, activeId: 'a' }), 'a', null)).toEqual(st({ bare: refB }))
+    expect(onClose(st({ activeId: 'a', draft: draftOf(refB), beforeDraft: 'a' }), 'a', { next: null, agentItem: refA })).toEqual(st({ draft: draftOf(refB) }))
+    expect(onClose(st({ bare: refB, activeId: 'a' }), 'a', CLOSE)).toEqual(st({ bare: refB }))
   })
 
   it('closing the tab of the current item keeps it closed until the route changes', () => {
-    const closed = onClose(st({ activeId: 'a' }), 'a', null)
+    const closed = onClose(st({ activeId: 'a' }), 'a', CLOSE)
     // Only a fresh route change for the item asks for a lookup again.
-    expect(onRouteChange(closed, refA, [general(), tabB], VISIT).lookup).toEqual(refA)
+    expect(onRouteChange(closed, refA, null, VISIT).lookup).toEqual(refA)
   })
 
   it('onGeneral shows General on the assistant view, with nothing pending or bare', () => {
@@ -173,10 +189,115 @@ describe('assistant tab state', () => {
   it('a lookup, its failure and a draft\'s first send keep the view override', () => {
     expect(onLookup(st({ want: refA, override: 'assistant' }), refA, tabA)).toEqual(st({ activeId: 'a', override: 'assistant' }))
     expect(onLookup(st({ want: refA, wantFrom: 'pick', override: 'assistant' }), refA, null)).toEqual(
-      st({ draft: refA, draftFrom: 'pick', override: 'assistant' }),
+      st({ draft: draftOf(refA), draftFrom: 'pick', override: 'assistant' }),
     )
     expect(onLookupFailed(st({ want: refA, override: 'assistant' }), refA, 'assistant')).toEqual(st({ override: 'assistant' }))
-    expect(onDraftCreated(st({ draft: refA, override: 'assistant' }), tabA)).toEqual(st({ activeId: 'a', override: 'assistant' }))
+    expect(onDraftCreated(st({ draft: draftOf(refA), override: 'assistant' }), tabA)).toEqual(st({ activeId: 'a', override: 'assistant' }))
+  })
+})
+
+describe('chats by item and agent', () => {
+  it('chatKey tells two agents\' chats on one item apart', () => {
+    expect(chatKey(refA, 'assistant')).not.toBe(chatKey(refA, 'reader'))
+    expect(chatKey(refA, 'assistant')).not.toBe(chatKey(refB, 'assistant'))
+    const tabs = [general(), tabA, readerA]
+    expect(findChat(tabs, refA, 'assistant')).toBe(tabA)
+    expect(findChat(tabs, refA, 'reader')).toBe(readerA)
+    expect(findChat(tabs, refB, 'reader')).toBeUndefined()
+    expect(findChat(tabs, refA, 'other')).toBeUndefined()
+  })
+
+  it('onRouteChange shows the chat it is given', () => {
+    expect(onRouteChange(st({ activeId: 'b' }), refA, 'ra', VISIT)).toEqual({ state: st({ activeId: 'ra' }), lookup: null })
+    expect(onRouteChange(st({ bare: refB, override: 'agent' }), refA, 'ra', VISIT).state).toEqual(st({ activeId: 'ra' }))
+  })
+
+  it('onRouteChange with no chat and ask looks the item up', () => {
+    expect(onRouteChange(st({ activeId: 'b' }), refA, null, VISIT)).toEqual({
+      state: st({ activeId: 'b', want: refA, wantFrom: 'route' }),
+      lookup: refA,
+    })
+  })
+
+  it('onAsk with a chat shows it, keeping the override', () => {
+    expect(onAsk(st({ bare: refA, override: 'agent' }), 'ra')).toEqual({ state: st({ activeId: 'ra', override: 'agent' }), lookup: null })
+  })
+
+  it('onChooseChat with an open chat shows it and clears the override', () => {
+    expect(onChooseChat(st({ activeId: 'a', override: 'agent' }), refA, 'reader', 'ra')).toEqual({ state: st({ activeId: 'ra' }), lookup: null })
+    const withDraft = st({ activeId: 'a', draft: draftOf(refA, 'reader'), draftFrom: 'pick' })
+    expect(onChooseChat(withDraft, refA, 'assistant', 'a')).toEqual({ state: st({ activeId: 'a' }), lookup: null })
+  })
+
+  it('onChooseChat for the Assistant with no chat asks for it', () => {
+    const step = onChooseChat(st({ activeId: 'b', override: 'agent' }), refA, 'assistant', null)
+    expect(step.lookup).toEqual(refA)
+    expect(step.state).toEqual(st({ activeId: 'b', want: refA, wantFrom: 'pick' }))
+    const again = onChooseChat(step.state, refA, 'assistant', null)
+    expect(again.lookup).toBeNull()
+    expect(again.state).toEqual(step.state)
+  })
+
+  it('onChooseChat for another agent with no chat shows its draft', () => {
+    const step = onChooseChat(st({ activeId: 'a', override: 'assistant' }), refA, 'reader', null)
+    expect(step.lookup).toBeNull()
+    expect(step.state).toEqual(st({ activeId: 'a', draft: draftOf(refA, 'reader'), draftFrom: 'pick' }))
+  })
+
+  it("onChooseChat's draft replaces a visit's draft, returning to the tab before it", () => {
+    const visit = st({ activeId: 'x', draft: draftOf(refA), draftFrom: 'route', beforeDraft: 'g' })
+    expect(onChooseChat(visit, refA, 'reader', null).state).toEqual(st({ activeId: 'g', draft: draftOf(refA, 'reader'), draftFrom: 'pick' }))
+  })
+
+  it('onChooseChat for the draft already shown only clears the override', () => {
+    const shown = st({ activeId: 'a', draft: draftOf(refA, 'reader'), draftFrom: 'pick' })
+    const step = onChooseChat(shown, refA, 'reader', null)
+    expect(step).toEqual({ state: shown, lookup: null })
+    expect(step.state).toBe(shown)
+    expect(onChooseChat({ ...shown, override: 'agent' }, refA, 'reader', null).state).toEqual(shown)
+  })
+
+  it('a lookup that answers after a + pick is dropped', () => {
+    const wanted = onChooseChat(st({ activeId: 'a' }), refA, 'assistant', null).state
+    const drafted = onChooseChat(wanted, refA, 'reader', null).state
+    expect(drafted.want).toBeNull()
+    expect(onLookup(drafted, refA, tabA)).toBe(drafted)
+    expect(onLookup(drafted, refA, null)).toBe(drafted)
+  })
+
+  it('onLookup with none drafts the Assistant', () => {
+    expect(onLookup(st({ want: refA }), refA, null).draft).toEqual({ item: refA, agent: 'assistant' })
+  })
+
+  it('onSelect drafts the Assistant, and keeps another agent\'s draft of the same item', () => {
+    expect(onSelect(initialTabState, refA, null, 'assistant').draft).toEqual({ item: refA, agent: 'assistant' })
+    const reader = st({ draft: draftOf(refA, 'reader'), draftFrom: 'route', beforeDraft: 'g' })
+    expect(onSelect(reader, refA, null, 'assistant')).toEqual({ ...reader, draftFrom: 'pick', beforeDraft: null })
+  })
+
+  it("onPick keeps another agent's draft of the same item", () => {
+    const reader = st({ activeId: 'b', draft: draftOf(refA, 'reader'), beforeDraft: 'b' })
+    expect(onPick(reader, refA, null, PICK)).toEqual({
+      state: st({ activeId: 'b', draft: draftOf(refA, 'reader'), draftFrom: 'pick' }),
+      lookup: null,
+    })
+  })
+
+  it('onClose of the shown chat shows next, keeping the override', () => {
+    const s = onClose(st({ activeId: 'a', override: 'assistant' }), 'a', { next: 'ra', agentItem: refA })
+    expect(s).toEqual(st({ activeId: 'ra', override: 'assistant' }))
+    expect(onClose(st({ activeId: 'a' }), 'a', { next: 'g', agentItem: null })).toEqual(st({ activeId: 'g' }))
+  })
+
+  it('onClose of the shown chat with no next goes to the agent view, else General', () => {
+    expect(onClose(st({ activeId: 'a' }), 'a', { next: null, agentItem: refA })).toEqual(st({ bare: refA, override: 'agent' }))
+    expect(onClose(st({ activeId: 'a' }), 'a', CLOSE)).toEqual(st({ override: 'assistant' }))
+  })
+
+  it('onClose of a chat underneath ignores next', () => {
+    expect(onClose(st({ activeId: 'a', draft: draftOf(refB), beforeDraft: 'a' }), 'a', { next: 'ra', agentItem: null })).toEqual(
+      st({ draft: draftOf(refB) }),
+    )
   })
 })
 
@@ -184,25 +305,25 @@ describe('the agent view', () => {
   const AGENT_VISIT = { ask: false, view: 'agent' } as const
 
   it("a route's item with ask off is bare: shown, its chat not asked for", () => {
-    expect(onRouteChange(st({ activeId: 'b' }), refA, [general(), tabB], AGENT_VISIT)).toEqual({ state: st({ bare: refA }), lookup: null })
+    expect(onRouteChange(st({ activeId: 'b' }), refA, null, AGENT_VISIT)).toEqual({ state: st({ bare: refA }), lookup: null })
   })
 
   it("a route's item with an open chat shows it, ask or not", () => {
-    expect(onRouteChange(st({ bare: refB }), refA, [general(), tabA], AGENT_VISIT)).toEqual({ state: st({ activeId: 'a' }), lookup: null })
+    expect(onRouteChange(st({ bare: refB }), refA, 'a', AGENT_VISIT)).toEqual({ state: st({ activeId: 'a' }), lookup: null })
   })
 
   it('a route to an item clears the view override, so the kept view applies', () => {
-    expect(onRouteChange(st({ activeId: 'b', override: 'assistant' }), refA, [general(), tabB], VISIT).state.override).toBeNull()
-    expect(onRouteChange(st({ override: 'assistant' }), refA, [general(), tabA], VISIT).state.override).toBeNull()
+    expect(onRouteChange(st({ activeId: 'b', override: 'assistant' }), refA, null, VISIT).state.override).toBeNull()
+    expect(onRouteChange(st({ override: 'assistant' }), refA, 'a', VISIT).state.override).toBeNull()
   })
 
   it("leaving an item page on the agent view keeps a visit's draft as bare", () => {
-    const step = onRouteChange(st({ activeId: 'b', draft: refA, beforeDraft: 'b' }), null, [general(), tabB], { ask: true, view: 'agent' })
+    const step = onRouteChange(st({ activeId: 'b', draft: draftOf(refA), beforeDraft: 'b' }), null, null, { ask: true, view: 'agent' })
     expect(step).toEqual({ state: st({ bare: refA }), lookup: null })
   })
 
   it('leaving on the agent view while the lookup is in flight keeps the item, and drops the late answer', () => {
-    const left = onRouteChange(st({ activeId: 'b', want: refA }), null, [general(), tabB], { ask: true, view: 'agent' })
+    const left = onRouteChange(st({ activeId: 'b', want: refA }), null, null, { ask: true, view: 'agent' })
     expect(left.state).toEqual(st({ bare: refA }))
     expect(onLookup(left.state, refA, tabA)).toBe(left.state)
     expect(onLookup(left.state, refA, null)).toBe(left.state)
@@ -210,8 +331,8 @@ describe('the agent view', () => {
 
   it('leaving item pages keeps a bare item and the view override, on either view', () => {
     const s = st({ bare: refA, override: 'agent' })
-    expect(onRouteChange(s, null, [general()], VISIT).state).toBe(s)
-    expect(onRouteChange(s, null, [general()], AGENT_VISIT).state).toBe(s)
+    expect(onRouteChange(s, null, null, VISIT).state).toBe(s)
+    expect(onRouteChange(s, null, null, AGENT_VISIT).state).toBe(s)
   })
 
   it('a pick that asks nothing shows the item bare, with the given override', () => {
@@ -222,15 +343,16 @@ describe('the agent view', () => {
   it('every pick carries its override', () => {
     expect(onPick(st({ override: 'agent' }), refA, 'a', { ask: true, override: 'assistant' }).state).toEqual(st({ activeId: 'a', override: 'assistant' }))
     expect(onPick(st({ override: 'assistant' }), refA, null, PICK)).toEqual({ state: st({ want: refA, wantFrom: 'pick' }), lookup: refA })
-    expect(onPick(st({ draft: refA }), refA, null, { ask: false, override: 'assistant' }).state).toEqual(
-      st({ draft: refA, draftFrom: 'pick', override: 'assistant' }),
+    expect(onPick(st({ draft: draftOf(refA) }), refA, null, { ask: false, override: 'assistant' }).state).toEqual(
+      st({ draft: draftOf(refA), draftFrom: 'pick', override: 'assistant' }),
     )
   })
 
   it('onAsk turns a bare item into a lookup, keeping the override; anything else is left alone', () => {
-    expect(onAsk(st({ bare: refA, override: 'agent' }))).toEqual({ state: st({ want: refA, wantFrom: 'pick', override: 'agent' }), lookup: refA })
+    expect(onAsk(st({ bare: refA, override: 'agent' }), null)).toEqual({ state: st({ want: refA, wantFrom: 'pick', override: 'agent' }), lookup: refA })
     const shown = st({ activeId: 'a' })
-    expect(onAsk(shown)).toEqual({ state: shown, lookup: null })
+    expect(onAsk(shown, null)).toEqual({ state: shown, lookup: null })
+    expect(onAsk(shown, 'ra')).toEqual({ state: shown, lookup: null })
   })
 
   it('onViewChosen clears the override and keeps what is shown', () => {
@@ -242,7 +364,7 @@ describe('shownRef', () => {
   it('names the item shown: a want, a draft, a bare item or the active chat; null for General', () => {
     const tabs = [general(), tabA, tabB]
     expect(shownRef(st({ activeId: 'b', want: refA }), tabs)).toEqual(refA)
-    expect(shownRef(st({ activeId: 'b', draft: refA }), tabs)).toEqual(refA)
+    expect(shownRef(st({ activeId: 'b', draft: draftOf(refA) }), tabs)).toEqual(refA)
     expect(shownRef(st({ bare: refA }), tabs)).toEqual(refA)
     expect(shownRef(st({ activeId: 'b' }), tabs)).toEqual(refB)
     expect(shownRef(st({ activeId: 'g' }), tabs)).toBeNull()
@@ -254,7 +376,7 @@ describe('shownRef', () => {
 
 describe('onPick', () => {
   it('picking a row with an open chat shows it, with no lookup', () => {
-    expect(onPick(st({ activeId: 'b', draft: refB }), refA, 'a', PICK)).toEqual({ state: st({ activeId: 'a' }), lookup: null })
+    expect(onPick(st({ activeId: 'b', draft: draftOf(refB) }), refA, 'a', PICK)).toEqual({ state: st({ activeId: 'a' }), lookup: null })
   })
 
   it("picking a row with no open chat asks for the item's chat and keeps the active tab underneath", () => {
@@ -262,14 +384,14 @@ describe('onPick', () => {
   })
 
   it("picking another row drops a visit's draft back to the tab before it", () => {
-    const step = onPick(st({ activeId: 'b', draft: refB, beforeDraft: 'b' }), refA, null, PICK)
+    const step = onPick(st({ activeId: 'b', draft: draftOf(refB), beforeDraft: 'b' }), refA, null, PICK)
     expect(step).toEqual({ state: st({ activeId: 'b', want: refA, wantFrom: 'pick' }), lookup: refA })
   })
 
   it("picking the shown draft's row asks nothing and keeps the draft past the page", () => {
-    const step = onPick(st({ activeId: 'b', draft: refA, beforeDraft: 'b' }), refA, null, PICK)
-    expect(step).toEqual({ state: st({ activeId: 'b', draft: refA, draftFrom: 'pick' }), lookup: null })
-    expect(onRouteChange(step.state, null, [general()], VISIT).state).toBe(step.state)
+    const step = onPick(st({ activeId: 'b', draft: draftOf(refA), beforeDraft: 'b' }), refA, null, PICK)
+    expect(step).toEqual({ state: st({ activeId: 'b', draft: draftOf(refA), draftFrom: 'pick' }), lookup: null })
+    expect(onRouteChange(step.state, null, null, VISIT).state).toBe(step.state)
   })
 
   it('picking the row whose chat is already being asked for sends no second lookup', () => {
@@ -288,20 +410,20 @@ describe('onSelect', () => {
     expect(onSelect({ ...initialTabState, activeId: 'c9' }, refA, null, 'assistant')).toEqual({
       ...initialTabState,
       activeId: 'c9',
-      draft: refA,
+      draft: draftOf(refA),
       draftFrom: 'pick',
     })
   })
   it('replaces a draft, a pending lookup and a bare item of another item', () => {
     const want = { ...initialTabState, want: refB, wantFrom: 'pick' as const }
-    expect(onSelect(want, refA, null, 'assistant')).toEqual({ ...initialTabState, draft: refA, draftFrom: 'pick' })
-    const visit = { ...initialTabState, activeId: null, draft: refB, draftFrom: 'route' as const, beforeDraft: 'c2' }
-    expect(onSelect(visit, refA, null, 'assistant')).toEqual({ ...initialTabState, activeId: 'c2', draft: refA, draftFrom: 'pick' })
+    expect(onSelect(want, refA, null, 'assistant')).toEqual({ ...initialTabState, draft: draftOf(refA), draftFrom: 'pick' })
+    const visit = { ...initialTabState, activeId: null, draft: draftOf(refB), draftFrom: 'route' as const, beforeDraft: 'c2' }
+    expect(onSelect(visit, refA, null, 'assistant')).toEqual({ ...initialTabState, activeId: 'c2', draft: draftOf(refA), draftFrom: 'pick' })
     const bare = { ...initialTabState, bare: refB }
-    expect(onSelect(bare, refA, null, 'assistant')).toEqual({ ...initialTabState, draft: refA, draftFrom: 'pick' })
+    expect(onSelect(bare, refA, null, 'assistant')).toEqual({ ...initialTabState, draft: draftOf(refA), draftFrom: 'pick' })
   })
   it('keeps the same item shown as a draft, turning a visit into a pick', () => {
-    const visit = { ...initialTabState, activeId: null, draft: refA, draftFrom: 'route' as const, beforeDraft: 'c2' }
+    const visit = { ...initialTabState, activeId: null, draft: draftOf(refA), draftFrom: 'route' as const, beforeDraft: 'c2' }
     expect(onSelect(visit, refA, null, 'assistant')).toEqual({ ...visit, draftFrom: 'pick', beforeDraft: null })
   })
   it('shows the item bare on the agent view', () => {
@@ -319,16 +441,25 @@ describe('onSelect', () => {
 
 describe('onTabsListed', () => {
   it("swaps a visit's draft for the item's chat once the list holds it", () => {
-    const visit = st({ activeId: 'g', draft: refA, draftFrom: 'route', beforeDraft: 'g' })
+    const visit = st({ activeId: 'g', draft: draftOf(refA), draftFrom: 'route', beforeDraft: 'g' })
     expect(onTabsListed(visit, [general(), tabA])).toEqual(st({ activeId: 'a' }))
   })
   it("swaps a pick's draft too, keeping the override", () => {
-    const pick = st({ draft: refA, draftFrom: 'pick', override: 'assistant' })
+    const pick = st({ draft: draftOf(refA), draftFrom: 'pick', override: 'assistant' })
     expect(onTabsListed(pick, [tabB, tabA])).toEqual(st({ activeId: 'a', override: 'assistant' }))
   })
   it('leaves a draft whose item has no chat in the list, as the same state', () => {
-    const visit = st({ activeId: 'g', draft: refA, beforeDraft: 'g' })
+    const visit = st({ activeId: 'g', draft: draftOf(refA), beforeDraft: 'g' })
     expect(onTabsListed(visit, [general(), tabB])).toBe(visit)
+  })
+  it("a chat for the draft's item and another agent leaves the draft", () => {
+    const s = st({ activeId: 'g', draft: draftOf(refA, 'reader'), draftFrom: 'pick' })
+    expect(onTabsListed(s, [general(), tabA])).toBe(s)
+  })
+  it("the draft's own agent's chat replaces it", () => {
+    const s = st({ draft: draftOf(refA, 'reader'), draftFrom: 'pick', override: 'assistant' })
+    expect(onTabsListed(s, [general(), tabA, readerA]).activeId).toBe('ra')
+    expect(onTabsListed(s, [general(), tabA, readerA])).toEqual(st({ activeId: 'ra', override: 'assistant' }))
   })
   it('leaves a state with no draft alone', () => {
     for (const s of [st({ activeId: 'b' }), st({ want: refA }), st({ bare: refA })]) expect(onTabsListed(s, [general(), tabA])).toBe(s)

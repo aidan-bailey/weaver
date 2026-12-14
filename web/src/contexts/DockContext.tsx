@@ -224,14 +224,14 @@ export function DockProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!anyHalf) return
     const { item, itemPage } = route.current
-    const step = onRouteChange(stateRef.current, item, tabsRef.current, {
+    const step = onRouteChange(stateRef.current, item, item ? chatIdFor(item) : null, {
       ask: assistantHalf && itemPage,
       view: displayRef.current.view,
     })
     commit(step.state)
     // A failed visit's lookup leaves what was shown, as it was.
     if (step.lookup) lookUp(step.lookup).catch(() => {})
-  }, [anyHalf, assistantHalf, routeKey, commit, lookUp])
+  }, [anyHalf, assistantHalf, routeKey, commit, lookUp, chatIdFor])
 
   // A chat that appears for the draft's item (a run's, made after the lookup answered none) replaces
   // the draft.
@@ -246,10 +246,10 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const shownView = display.view
   useEffect(() => {
     if (!open || !assistantHalf || shownView !== 'assistant' || !bareKey) return
-    const step = onAsk(stateRef.current)
+    const step = onAsk(stateRef.current, stateRef.current.bare ? chatIdFor(stateRef.current.bare) : null)
     commit(step.state)
     if (step.lookup) lookUp(step.lookup).catch(() => {})
-  }, [open, assistantHalf, shownView, bareKey, commit, lookUp])
+  }, [open, assistantHalf, shownView, bareKey, commit, lookUp, chatIdFor])
 
   // The last item shown that had an active agent, for the agent view's fallback.
   const lastAgent = useRef<AssistantItemRef | null>(null)
@@ -282,7 +282,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
       return
     }
     const item = activeChat.current?.id === activeId ? activeChat.current.item : null
-    commit(onClose(stateRef.current, activeId, activeAgentRow(agentsRef.current, item) ? item : null))
+    commit(onClose(stateRef.current, activeId, { next: null, agentItem: activeAgentRow(agentsRef.current, item) ? item : null }))
   }, [listSettled, activeId, tabs, commit])
 
   // Replies that finish in a chat nobody is looking at are flagged; as with the stream's tool events,
@@ -419,7 +419,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
     async (id: string) => {
       await closeAssistantConversation(id)
       const item = refOfChat(tabsRef.current.find((t) => t.id === id))
-      commit(onClose(stateRef.current, id, activeAgentRow(agentsRef.current, item) ? item : null))
+      commit(onClose(stateRef.current, id, { next: null, agentItem: activeAgentRow(agentsRef.current, item) ? item : null }))
       await qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
     },
     [commit, qc],

@@ -93,13 +93,13 @@ describe('dockHalves: who gets what', () => {
 
 describe('draftShown: the assistant view shows a draft', () => {
   it('holds for a draft on the assistant view, by the kept view or an override', () => {
-    expect(draftShown(BOTH, 'assistant', st({ draft: ref(2) }))).toBe(true)
-    expect(draftShown(BOTH, 'agent', st({ draft: ref(2), override: 'assistant' }))).toBe(true)
-    expect(draftShown(ASSISTANT, 'agent', st({ draft: ref(2) }))).toBe(true)
+    expect(draftShown(BOTH, 'assistant', st({ draft: { item: ref(2), agent: 'assistant' } }))).toBe(true)
+    expect(draftShown(BOTH, 'agent', st({ draft: { item: ref(2), agent: 'assistant' }, override: 'assistant' }))).toBe(true)
+    expect(draftShown(ASSISTANT, 'agent', st({ draft: { item: ref(2), agent: 'assistant' } }))).toBe(true)
   })
   it('fails on the agent view, without the assistant, and without a draft', () => {
-    expect(draftShown(BOTH, 'agent', st({ draft: ref(2) }))).toBe(false)
-    expect(draftShown(AGENTS, 'assistant', st({ draft: ref(2) }))).toBe(false)
+    expect(draftShown(BOTH, 'agent', st({ draft: { item: ref(2), agent: 'assistant' } }))).toBe(false)
+    expect(draftShown(AGENTS, 'assistant', st({ draft: { item: ref(2), agent: 'assistant' } }))).toBe(false)
     expect(draftShown(BOTH, 'assistant', st({ want: ref(2) }))).toBe(false)
     expect(draftShown(BOTH, 'assistant', st({ activeId: 'c1' }))).toBe(false)
   })

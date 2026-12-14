@@ -192,7 +192,7 @@ describe('listModel: groups and order', () => {
   })
 
   it('never lists a draft item that has no agent', () => {
-    const m = listModel([general()], [], st({ draft: ref(5) }), NONE, LISTED)
+    const m = listModel([general()], [], st({ draft: { item: ref(5), agent: 'assistant' } }), NONE, LISTED)
     expect(m.groups).toEqual([])
     expect(m.general?.active).toBe(false)
   })
@@ -210,7 +210,7 @@ describe('listModel: the shown row', () => {
   })
 
   it("marks a draft's agent row and an asked-for item's row", () => {
-    expect(active(listModel(tabs, agents, st({ activeId: 'c1', draft: ref(2) }), NONE, LISTED))).toEqual(['PROJ-2'])
+    expect(active(listModel(tabs, agents, st({ activeId: 'c1', draft: { item: ref(2), agent: 'assistant' } }), NONE, LISTED))).toEqual(['PROJ-2'])
     expect(active(listModel(tabs, agents, st({ activeId: 'c1', want: ref(3), wantFrom: 'pick' }), NONE, LISTED))).toEqual(['PROJ-3'])
   })
 
@@ -290,9 +290,9 @@ describe('shownItem', () => {
   })
 
   it("names a draft or an asked-for item by its agent row, or leaves the title to the caller when it has none", () => {
-    expect(shownItem(st({ draft: ref(2) }), tabs, agents)).toEqual({ item: ref(2), displayId: 'PROJ-2', title: 'Agent title 2' })
+    expect(shownItem(st({ draft: { item: ref(2), agent: 'assistant' } }), tabs, agents)).toEqual({ item: ref(2), displayId: 'PROJ-2', title: 'Agent title 2' })
     expect(shownItem(st({ want: ref(2) }), tabs, agents)).toEqual({ item: ref(2), displayId: 'PROJ-2', title: 'Agent title 2' })
-    expect(shownItem(st({ draft: ref(7) }), tabs, undefined)).toEqual({ item: ref(7), displayId: 'PROJ-7', title: null })
+    expect(shownItem(st({ draft: { item: ref(7), agent: 'assistant' } }), tabs, undefined)).toEqual({ item: ref(7), displayId: 'PROJ-7', title: null })
   })
 
   it('names a bare item by its agent row, or leaves the title to the caller once its agent has ended', () => {

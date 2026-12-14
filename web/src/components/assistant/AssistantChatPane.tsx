@@ -53,7 +53,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
   // until this view asks for it). General's id is the user's, so only a
   // missing user leaves nothing to load.
   const want = tabState.want
-  const draft = want ? null : tabState.draft
+  const draft = want ? null : (tabState.draft?.item ?? null)
   const bare = tabState.bare
   const conversationId = draft || want || bare ? null : (tabState.activeId ?? generalId)
   const waitingForTabs = !draft && conversationId === null

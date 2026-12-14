@@ -189,7 +189,7 @@ export interface ShownItem {
  * chat is missing from the list.
  */
 export function shownItem(s: TabState, tabs: AssistantTab[], agents: MyAgentSession[] | undefined): ShownItem | null {
-  const ref = s.want ?? s.draft ?? s.bare
+  const ref = s.want ?? s.draft?.item ?? s.bare
   if (ref) {
     const key = itemKey(ref)
     const a = agents?.find((x) => !x.ended_at && itemKey(agentItem(x)) === key)

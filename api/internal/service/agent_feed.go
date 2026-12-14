@@ -22,7 +22,8 @@ type agentFeedTiming struct {
 	// leaves, so switching items doesn't reopen it.
 	linger time.Duration
 	// retryMin and retryMax bound the reconnect after a drop or a bye: the
-	// wait starts at retryMin and doubles to retryMax, and a snapshot resets it.
+	// wait starts at retryMin and doubles to retryMax, and a stream that
+	// stayed open for stable resets it.
 	retryMin, retryMax time.Duration
 	// retryRefused is the wait after a 404 or a 401: loom can be upgraded or
 	// re-tokened under a running Weaver, but not every second.
@@ -30,6 +31,9 @@ type agentFeedTiming struct {
 	// refreshEvery is the least time between two re-reads of the active rows
 	// for a loom ID the mapping lacks.
 	refreshEvery time.Duration
+	// stable is how long a stream must stay open to count as healthy, so
+	// the next reconnect's wait starts over at retryMin.
+	stable time.Duration
 }
 
 func defaultAgentFeedTiming() agentFeedTiming {
@@ -39,6 +43,7 @@ func defaultAgentFeedTiming() agentFeedTiming {
 		retryMax:     30 * time.Second,
 		retryRefused: 5 * time.Minute,
 		refreshEvery: time.Second,
+		stable:       30 * time.Second,
 	}
 }
 
@@ -197,10 +202,9 @@ func (f *agentFeed) run(ctx context.Context) {
 			defer close(watched)
 			f.closeAfterLinger(connCtx, cancel, lingered)
 		}()
-		snapshot := false
+		openedAt := time.Now()
 		err := f.stream.Stream(connCtx, func(ev loom.StreamEvent) {
 			if ev.Kind == loom.StreamSnapshot {
-				snapshot = true
 				if failure != "" {
 					log.Ctx(ctx).Info().Msg("loom integration stream connected")
 					failure = ""
@@ -220,7 +224,10 @@ func (f *agentFeed) run(ctx context.Context) {
 			continue
 		default:
 		}
-		if snapshot {
+		// A stream cut soon after its snapshot (loom dropping a token's
+		// oldest stream, or a lagging one) is not healthy, so only time open
+		// resets the backoff.
+		if time.Since(openedAt) >= f.timing.stable {
 			backoff = f.timing.retryMin
 		}
 		var wait time.Duration
@@ -343,17 +350,19 @@ func (f *agentFeed) handle(ctx context.Context, ev loom.StreamEvent) {
 		f.mu.Unlock()
 	case loom.StreamSessionChanged:
 		for _, ss := range ev.Sessions {
-			if row := f.rowFor(ctx, ss.ID); row != nil {
+			if row, _ := f.rowFor(ctx, ss.ID); row != nil {
 				f.storeState(ctx, row, ss.ID, ss.State)
 				f.signal(row.WorkItemID, true, false)
 			}
 		}
 	case loom.StreamTurns:
-		if row := f.rowFor(ctx, ev.Session); row != nil {
-			f.signal(row.WorkItemID, false, true)
+		// A newly mapped session's earlier session events were dropped,
+		// so the view may be stale too.
+		if row, mapped := f.rowFor(ctx, ev.Session); row != nil {
+			f.signal(row.WorkItemID, mapped, true)
 		}
 	case loom.StreamGone:
-		if row := f.rowFor(ctx, ev.Session); row != nil {
+		if row, _ := f.rowFor(ctx, ev.Session); row != nil {
 			f.signal(row.WorkItemID, true, false)
 		}
 	}
@@ -361,19 +370,24 @@ func (f *agentFeed) handle(ctx context.Context, ev loom.StreamEvent) {
 
 // rowFor maps a loom session ID to its active row, re-reading the active rows
 // for an ID the mapping lacks at most once per refreshEvery. It is nil for 0
-// (a malformed frame) and for an ID no active row holds.
-func (f *agentFeed) rowFor(ctx context.Context, id int64) *model.LoomSession {
+// (a malformed frame) and for an ID no active row holds. mapped says this
+// call's re-read found an ID an earlier read lacked: loom answers Create only
+// once the session runs, so events for it may have been dropped before the
+// row held the ID.
+func (f *agentFeed) rowFor(ctx context.Context, id int64) (row *model.LoomSession, mapped bool) {
 	if id == 0 {
-		return nil
+		return nil, false
 	}
 	if row := f.rows[id]; row != nil {
-		return row
+		return row, false
 	}
 	if f.now().Sub(f.lastRefresh) < f.timing.refreshEvery {
-		return nil
+		return nil, false
 	}
+	readBefore := !f.lastRefresh.IsZero()
 	f.refresh(ctx)
-	return f.rows[id]
+	row = f.rows[id]
+	return row, row != nil && readBefore
 }
 
 // refresh re-reads the mapping from the active rows. A failed read keeps the

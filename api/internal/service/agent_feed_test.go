@@ -27,6 +27,10 @@ type feedStreamer struct {
 	returns []time.Time
 	ctxs    []context.Context
 
+	// immediate, when set, replaces the driven call: Stream runs it and
+	// returns what it returns, without signalling opened.
+	immediate func(onEvent func(loom.StreamEvent)) error
+
 	opened  chan struct{}
 	events  chan loom.StreamEvent
 	acks    chan struct{}
@@ -41,13 +45,17 @@ func (f *feedStreamer) Stream(ctx context.Context, onEvent func(loom.StreamEvent
 	f.mu.Lock()
 	f.starts = append(f.starts, time.Now())
 	f.ctxs = append(f.ctxs, ctx)
+	immediate := f.immediate
 	f.mu.Unlock()
-	f.opened <- struct{}{}
 	defer func() {
 		f.mu.Lock()
 		f.returns = append(f.returns, time.Now())
 		f.mu.Unlock()
 	}()
+	if immediate != nil {
+		return immediate(onEvent)
+	}
+	f.opened <- struct{}{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -173,6 +181,22 @@ func (f *feedSessions) addRow(loomID int64, item uuid.UUID, created time.Time) u
 	return id
 }
 
+// addUnmapped adds an active row loom has not yet given an ID, as Start
+// leaves it until loom's Create answers.
+func (f *feedSessions) addUnmapped(item uuid.UUID, created time.Time) uuid.UUID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id := uuid.New()
+	f.rows[id] = &model.LoomSession{ID: id, WorkItemID: item, Status: "Starting", CreatedAt: created}
+	return id
+}
+
+func (f *feedSessions) setLoomID(ctx context.Context, row uuid.UUID, loomID int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_ = f.asFakeSessions.SetLoomSessionID(ctx, row, loomID)
+}
+
 func (f *feedSessions) lists() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -211,6 +235,7 @@ var feedTestTiming = agentFeedTiming{
 	retryMax:     10 * time.Millisecond,
 	retryRefused: 10 * time.Millisecond,
 	refreshEvery: 20 * time.Millisecond,
+	stable:       time.Hour,
 }
 
 // feedEnv is a service with a feed over a driven streamer. Items A and B hold
@@ -228,6 +253,12 @@ type feedEnv struct {
 
 func newFeedEnv(t *testing.T) *feedEnv {
 	t.Helper()
+	return newFeedEnvTimed(t, feedTestTiming)
+}
+
+// newFeedEnvTimed is newFeedEnv with the feed's timing set to timing.
+func newFeedEnvTimed(t *testing.T, timing agentFeedTiming) *feedEnv {
+	t.Helper()
 	e := &feedEnv{asEnv: newASEnv(t), stream: newFeedStreamer(), itemA: uuid.New(), itemB: uuid.New()}
 	e.clock = &feedClock{t: e.now}
 	e.rows = &feedSessions{asFakeSessions: e.sessions}
@@ -236,7 +267,7 @@ func newFeedEnv(t *testing.T) *feedEnv {
 	d := e.deps(e.loom)
 	d.Sessions, d.Stream, d.Now = e.rows, e.stream, e.clock.Now
 	e.svc = NewAgentSessionService(d)
-	e.svc.feed.timing = feedTestTiming
+	e.svc.feed.timing = timing
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -399,6 +430,37 @@ func TestAgentFeed_UnknownSessionRefreshesMappingOnce(t *testing.T) {
 	noWake(t, a)
 }
 
+// Loom answers Create only once the session runs, so its first events can
+// come before the row holds the ID; the event that first maps it also says
+// the view changed, whatever its kind.
+func TestAgentFeed_NewlyMappedSessionSignalsSession(t *testing.T) {
+	e := newFeedEnv(t)
+	itemC := uuid.New()
+	rowC := e.rows.addUnmapped(itemC, e.now.Add(2*time.Second))
+	c := e.subscribe(t, itemC)
+	e.stream.waitOpen(t)
+
+	e.stream.send(t, sessionEvent(99, "Working"))
+	noWake(t, c)
+
+	e.rows.setLoomID(context.Background(), rowC, 99)
+	e.stream.send(t, loom.StreamEvent{Kind: loom.StreamTurns, Session: 99})
+	noWake(t, c) // within refreshEvery of the last re-read: still unmapped
+
+	e.clock.advance(feedTestTiming.refreshEvery + 5*time.Millisecond)
+	e.stream.send(t, loom.StreamEvent{Kind: loom.StreamTurns, Session: 99})
+	waitWake(t, c)
+	if p := c.Take(); p != (AgentFeedPending{Session: true, Turns: true}) {
+		t.Fatalf("Take() after the turns that mapped the ID = %+v, want Session and Turns", p)
+	}
+
+	e.stream.send(t, loom.StreamEvent{Kind: loom.StreamTurns, Session: 99})
+	waitWake(t, c)
+	if p := c.Take(); p != (AgentFeedPending{Turns: true}) {
+		t.Fatalf("Take() after a turns for a mapped ID = %+v, want Turns", p)
+	}
+}
+
 func TestAgentFeed_SnapshotSignalsEverySubscribedItem(t *testing.T) {
 	e := newFeedEnv(t)
 	a, b := e.subscribe(t, e.itemA), e.subscribe(t, e.itemB)
@@ -535,6 +597,68 @@ func TestAgentFeed_ByeReconnectsAndResyncs(t *testing.T) {
 	}
 	e.stream.send(t, snapshot)
 	takeUntil(t, sub, AgentFeedPending{LiveChanged: true, Live: true, Session: true, Turns: true})
+}
+
+// A stream cut just after its snapshot (loom dropping a token's oldest
+// stream, or a lagging one) is not healthy: the waits keep growing.
+func TestAgentFeed_BackoffGrowsAcrossShortStreams(t *testing.T) {
+	timing := feedTestTiming
+	timing.retryMin, timing.retryMax = 20*time.Millisecond, 80*time.Millisecond
+	e := newFeedEnvTimed(t, timing)
+	snapshot := loom.StreamEvent{Kind: loom.StreamSnapshot, Sessions: []loom.StreamSession{{ID: 42, State: loom.SessionState{Status: "Ready"}}}}
+	e.stream.mu.Lock()
+	e.stream.immediate = func(onEvent func(loom.StreamEvent)) error {
+		onEvent(snapshot)
+		return nil
+	}
+	e.stream.mu.Unlock()
+	e.subscribe(t, e.itemA)
+
+	want := []time.Duration{20 * time.Millisecond, 40 * time.Millisecond, 80 * time.Millisecond, 80 * time.Millisecond, 80 * time.Millisecond}
+	deadline := time.Now().Add(feedWait)
+	for e.stream.calls() <= len(want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("Stream calls = %d after %v, want %d", e.stream.calls(), feedWait, len(want)+1)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	e.stream.mu.Lock()
+	defer e.stream.mu.Unlock()
+	for i, w := range want {
+		wait := e.stream.starts[i+1].Sub(e.stream.returns[i])
+		if wait < w {
+			t.Errorf("wait before stream %d = %v, want at least %v", i+2, wait, w)
+		}
+		if w == timing.retryMax && wait >= 2*timing.retryMax {
+			t.Errorf("wait before stream %d = %v, want under %v (capped at retryMax)", i+2, wait, 2*timing.retryMax)
+		}
+	}
+}
+
+// A stream that stayed open for stable was healthy: the next wait starts
+// over at retryMin.
+func TestAgentFeed_StableStreamResetsBackoff(t *testing.T) {
+	timing := feedTestTiming
+	timing.retryMin, timing.retryMax, timing.stable = 10*time.Millisecond, 200*time.Millisecond, 60*time.Millisecond
+	e := newFeedEnvTimed(t, timing)
+	e.subscribe(t, e.itemA)
+	cut := errors.New("connection reset")
+	for i := 0; i < 5; i++ { // waits 10, 20, 40, 80, 160 ms; the next would be 200 ms
+		e.stream.waitOpen(t)
+		e.stream.end(t, cut)
+	}
+	e.stream.waitOpen(t)
+	time.Sleep(timing.stable + 20*time.Millisecond)
+	e.stream.end(t, cut)
+	e.stream.waitOpen(t)
+
+	e.stream.mu.Lock()
+	defer e.stream.mu.Unlock()
+	n := len(e.stream.starts)
+	wait := e.stream.starts[n-1].Sub(e.stream.returns[n-2])
+	if wait < timing.retryMin || wait >= timing.retryMax/2 {
+		t.Fatalf("wait after a stream open past stable = %v, want retryMin (%v), not the grown backoff", wait, timing.retryMin)
+	}
 }
 
 func TestAgentFeed_LingersThenCloses(t *testing.T) {

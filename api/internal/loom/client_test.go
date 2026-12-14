@@ -219,6 +219,18 @@ func TestSession(t *testing.T) {
 	}
 }
 
+func TestSession_DecodesBranch(t *testing.T) {
+	s, c := newStub(t)
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","branch":"aidanb/adevt-12-x"}`)
+	_, st, err := c.Session(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Branch != "aidanb/adevt-12-x" {
+		t.Fatalf("branch %q, want aidanb/adevt-12-x", st.Branch)
+	}
+}
+
 func TestTurnsSendAnswerKill(t *testing.T) {
 	s, c := newStub(t)
 	s.on("GET", "/api/v1/sessions/7/turns", 200, `{"turns":[]}`)

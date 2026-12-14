@@ -37,6 +37,7 @@ func TestLoadLoom_Complete(t *testing.T) {
 	}
 	want.TransitionOutputTimeout = 30 * time.Minute
 	want.TransitionActionTimeout = 70 * time.Second
+	want.MergeInterval = 5 * time.Minute
 	if *cfg != want {
 		t.Fatalf("got %+v, want %+v", *cfg, want)
 	}
@@ -133,6 +134,39 @@ func TestLoadLoom_TransitionOutputTimeout(t *testing.T) {
 	}
 	t.Run("without LOOM_URL", func(t *testing.T) {
 		_, err := LoadLoom(envOf(map[string]string{"LOOM_TRANSITION_OUTPUT_TIMEOUT": "45m"}), noFile)
+		if err == nil || !strings.Contains(err.Error(), "LOOM_* variables are set but LOOM_URL is not") {
+			t.Fatalf("got %v; want the partial-set error", err)
+		}
+	})
+}
+
+func TestLoadLoom_MergeInterval(t *testing.T) {
+	t.Run("unset is 5m", func(t *testing.T) {
+		cfg, err := LoadLoom(envOf(fullLoomEnv()), noFile)
+		if err != nil || cfg.MergeInterval != 5*time.Minute {
+			t.Fatalf("got %+v, %v; want 5m", cfg, err)
+		}
+	})
+	t.Run("set", func(t *testing.T) {
+		env := fullLoomEnv()
+		env["LOOM_MERGE_INTERVAL"] = "2s"
+		cfg, err := LoadLoom(envOf(env), noFile)
+		if err != nil || cfg.MergeInterval != 2*time.Second {
+			t.Fatalf("got %+v, %v; want 2s", cfg, err)
+		}
+	})
+	for _, v := range []string{"0", "-1m", "soon"} {
+		t.Run("rejects "+v, func(t *testing.T) {
+			env := fullLoomEnv()
+			env["LOOM_MERGE_INTERVAL"] = v
+			_, err := LoadLoom(envOf(env), noFile)
+			if err == nil || !strings.Contains(err.Error(), "LOOM_MERGE_INTERVAL must be a positive duration") {
+				t.Fatalf("got %v; want the positive-duration error", err)
+			}
+		})
+	}
+	t.Run("without LOOM_URL", func(t *testing.T) {
+		_, err := LoadLoom(envOf(map[string]string{"LOOM_MERGE_INTERVAL": "2s"}), noFile)
 		if err == nil || !strings.Contains(err.Error(), "LOOM_* variables are set but LOOM_URL is not") {
 			t.Fatalf("got %v; want the partial-set error", err)
 		}

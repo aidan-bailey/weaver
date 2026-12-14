@@ -12,7 +12,7 @@ const row = (over: Partial<AgentSession> = {}): AgentSession => ({
   title: '[P-1] t', started_by: 'u1', status: 'Running', session_group: 'working', verdict: null,
   wait_reason: null, synced_at: null, sync_error: null, ended_at: null, created_at: '', updated_at: '',
   close_requested_at: null, close_step: null, close_error: null, close_skip_jobs: false, close_wrap_up_sent_at: null, close_skip_wrap_up: false, archived_at: null,
-  model: null, effort: null, usage: null,
+  model: null, effort: null, usage: null, branch: null, merged_at: null, merge_commit: null,
   ...over,
 })
 

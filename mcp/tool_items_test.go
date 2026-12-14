@@ -620,3 +620,71 @@ func findFinding(m map[string]any) Finding {
 	}
 	return f
 }
+
+func TestGetItems_CommentLineShowsTheAgent(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("default/TF")
+	api.data("GET /api/v1/default/projects/TF/members", []map[string]any{
+		{"user_id": "u1", "display_name": "Ada", "email": "ada@x.io", "role": "member"},
+	})
+	api.data("GET /api/v1/default/projects/TF/items/7", itemJSON("TF", 7, nil))
+	api.data("GET /api/v1/default/projects/TF/items/7/comments", []map[string]any{
+		{"id": "c1", "author_id": "u1", "body": "From the agent", "visibility": "public", "created_at": "2026-12-03T00:00:00Z",
+			"via_agent": map[string]any{"key": "designer", "name": "Designer"}},
+		{"id": "c2", "author_id": "u1", "body": "From the user", "visibility": "public", "created_at": "2026-12-04T00:00:00Z"},
+		{"id": "c3", "author_id": "u1", "body": "Nameless agent", "visibility": "public", "created_at": "2026-12-05T00:00:00Z",
+			"via_agent": map[string]any{"key": "x", "name": ""}},
+	})
+	text, isErr := runTool(t, handleGetItems, map[string]any{"items": []string{"TF-7"}, "include": []string{"comments"}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	for _, want := range []string{
+		"**Ada** · via Designer · 2026-12-03T00:00:00Z · comment id c1\n",
+		"**Ada** · 2026-12-04T00:00:00Z · comment id c2\n",
+		"**Ada** · 2026-12-05T00:00:00Z · comment id c3\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Count(text, "via ") != 1 {
+		t.Errorf("only the agent's comment carries a mark:\n%s", text)
+	}
+}
+
+func TestGetItems_HistoryLineShowsTheAgent(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("default/TF")
+	api.data("GET /api/v1/default/projects/TF/members", []map[string]any{})
+	api.data("GET /api/v1/default/projects/TF/items/7", itemJSON("TF", 7, nil))
+	actor := map[string]any{"id": "u1", "display_name": "Ada"}
+	event := func(id string, metadata map[string]any) map[string]any {
+		return map[string]any{
+			"id": id, "event_type": "priority_changed", "actor": actor, "field_name": "priority",
+			"old_value": "medium", "new_value": "high", "metadata": metadata, "created_at": "T-" + id,
+		}
+	}
+	api.data("GET /api/v1/default/projects/TF/items/7/events", []map[string]any{
+		event("a", map[string]any{"via_agent_key": "designer", "via_agent_name": "Designer"}),
+		event("b", map[string]any{}),
+		event("c", map[string]any{"via_agent_name": 7}),
+		event("d", map[string]any{"via_agent_name": ""}),
+		event("e", nil),
+	})
+	text, isErr := runTool(t, handleGetItems, map[string]any{"items": []string{"TF-7"}, "include": []string{"history"}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	for _, want := range []string{
+		"- T-a priority_changed by Ada via Designer (priority: medium → high)\n",
+		"- T-b priority_changed by Ada (priority: medium → high)\n",
+		"- T-c priority_changed by Ada (priority: medium → high)\n",
+		"- T-d priority_changed by Ada (priority: medium → high)\n",
+		"- T-e priority_changed by Ada (priority: medium → high)\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+}

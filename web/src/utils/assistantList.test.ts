@@ -8,14 +8,19 @@ function ref(number: number, namespace = 'acme', project_key = 'PROJ'): Assistan
   return { namespace, project_key, number }
 }
 
+const ASSISTANT = { key: 'assistant', name: 'Assistant', icon: 'sparkles' }
+const READER = { key: 'reader', name: 'Reader', icon: 'book-open' }
+const WRITER = { key: 'writer', name: 'Writer', icon: 'pen-tool' }
+
 function general(extra: Partial<AssistantTab> = {}): AssistantTab {
-  return { id: 'g', kind: 'general', turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', ...extra }
+  return { id: 'g', kind: 'general', agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' }, turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', ...extra }
 }
 
 function chat(id: string, r: AssistantItemRef, extra: Partial<AssistantTab> = {}): AssistantTab {
   return {
     id,
     kind: 'item',
+    agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' },
     item: { ...r, display_id: `${r.project_key}-${r.number}`, title: `Chat title ${r.number}` },
     turn_in_flight: false,
     awaiting_approval: false,
@@ -66,7 +71,7 @@ describe('listModel: the merge', () => {
       key: 'acme/PROJ-9',
       item: ref(9),
       title: 'Chat title 9',
-      chatId: 'c9',
+      chats: [{ id: 'c9', agent: ASSISTANT, marker: null }],
       badge: null,
       namespaceName: null,
     })
@@ -79,8 +84,7 @@ describe('listModel: the merge', () => {
       key: 'acme/PROJ-1',
       item: ref(1),
       title: 'Agent title 1',
-      chatId: null,
-      marker: null,
+      chats: [],
       badge: 'working',
       namespaceName: 'NS acme',
     })
@@ -89,7 +93,7 @@ describe('listModel: the merge', () => {
   it('makes one row of an item with both a chat and an agent, in the agent group', () => {
     const m = listModel([general(), chat('c1', ref(1), { turn_in_flight: true })], [agent('s1', ref(1), 'needs_you', 'needs_you')], st(), NONE, LISTED)
     expect(shape(m)).toEqual([['waiting', ['PROJ-1']]])
-    expect(m.groups[0].rows[0]).toMatchObject({ chatId: 'c1', marker: 'busy', badge: 'needs_you' })
+    expect(m.groups[0].rows[0]).toMatchObject({ chats: [{ id: 'c1', agent: ASSISTANT, marker: 'busy' }], badge: 'needs_you' })
   })
 
   it('keeps the same project key and number in two namespaces apart, and labels the rows', () => {
@@ -106,6 +110,81 @@ describe('listModel: the merge', () => {
   it('works before the agents list has loaded', () => {
     const m = listModel([general(), chat('c1', ref(1))], undefined, st(), NONE, LISTED)
     expect(shape(m)).toEqual([['chats', ['PROJ-1']]])
+  })
+})
+
+describe('listModel: an item with several chats', () => {
+  const at = '2026-12-13T10:00:00Z'
+
+  it('makes one row of two chats on one item, with the chats in agent order', () => {
+    const tabs = [general(), chat('r1', ref(1), { agent: READER }), chat('a1', ref(1))]
+    const m = listModel(tabs, [], st(), NONE, LISTED)
+    expect(shape(m)).toEqual([['chats', ['PROJ-1']]])
+    expect(m.groups[0].rows[0].chats.map((c) => [c.id, c.agent.key])).toEqual([
+      ['a1', 'assistant'],
+      ['r1', 'reader'],
+    ])
+  })
+
+  it("orders a row's chats by the agents list, and unlisted agents last by name", () => {
+    const tabs = [
+      general(),
+      chat('w', ref(1), { agent: WRITER }),
+      chat('x', ref(1), { agent: { key: 'x', name: 'Zed' } }),
+      chat('r', ref(1), { agent: READER }),
+      chat('y', ref(1), { agent: { key: 'y', name: 'Abe' } }),
+    ]
+    const agents = [
+      { ...ASSISTANT, description: '', builtin: true },
+      { ...WRITER, description: '', builtin: false },
+      { ...READER, description: '', builtin: false },
+    ]
+    const m = listModel(tabs, [], st(), NONE, { ...LISTED, agents })
+    expect(m.groups[0].rows[0].chats.map((c) => c.id)).toEqual(['w', 'r', 'y', 'x'])
+  })
+
+  it('keeps Chats rows in the order of each item\'s first chat', () => {
+    const tabs = [general(), chat('r2', ref(2), { agent: READER }), chat('a1', ref(1)), chat('a2', ref(2)), chat('r1', ref(1), { agent: READER })]
+    expect(shape(listModel(tabs, [], st(), NONE, LISTED))).toEqual([['chats', ['PROJ-2', 'PROJ-1']]])
+  })
+
+  it('carries each chat\'s own marker', () => {
+    const tabs = [general(), chat('a1', ref(1)), chat('r1', ref(1), { agent: READER, awaiting_approval: true })]
+    const row = listModel(tabs, [], st(), NONE, LISTED).groups.flatMap((g) => g.rows)[0]
+    expect(row.chats.map((c) => [c.id, c.marker])).toEqual([
+      ['a1', null],
+      ['r1', 'approval'],
+    ])
+  })
+
+  it('waits when any of its chats waits, with or without an agent', () => {
+    const tabs = [
+      general(),
+      chat('a1', ref(1)),
+      chat('r1', ref(1), { agent: READER, attention: { verdict: 'needs_you', gist: 'g', at } }),
+      chat('a2', ref(2)),
+      chat('r2', ref(2), { agent: READER, awaiting_approval: true }),
+      chat('a3', ref(3)),
+    ]
+    expect(shape(listModel(tabs, [agent('s2', ref(2), 'working')], st(), NONE, LISTED))).toEqual([
+      ['waiting', ['PROJ-2', 'PROJ-1']],
+      ['chats', ['PROJ-3']],
+    ])
+  })
+
+  it('lets live override only the chat it names', () => {
+    const tabs = [general(), chat('a1', ref(1), { turn_in_flight: true }), chat('r1', ref(1), { agent: READER, turn_in_flight: true })]
+    const live = { id: 'r1', turnInFlight: false, awaitingApproval: false }
+    const row = listModel(tabs, [], st(), NONE, { ...LISTED, live }).groups[0].rows[0]
+    expect(row.chats.map((c) => [c.id, c.marker])).toEqual([
+      ['a1', 'busy'],
+      ['r1', null],
+    ])
+  })
+
+  it("gives an agent's item with no chat an empty chats", () => {
+    const m = listModel([general()], [agent('s1', ref(1), 'working')], st(), NONE, LISTED)
+    expect(m.groups[0].rows[0].chats).toEqual([])
   })
 })
 
@@ -191,7 +270,7 @@ describe('listModel: groups and order', () => {
   })
 
   it('never lists a draft item that has no agent', () => {
-    const m = listModel([general()], [], st({ draft: ref(5) }), NONE, LISTED)
+    const m = listModel([general()], [], st({ draft: { item: ref(5), agent: 'assistant' } }), NONE, LISTED)
     expect(m.groups).toEqual([])
     expect(m.general?.active).toBe(false)
   })
@@ -209,7 +288,7 @@ describe('listModel: the shown row', () => {
   })
 
   it("marks a draft's agent row and an asked-for item's row", () => {
-    expect(active(listModel(tabs, agents, st({ activeId: 'c1', draft: ref(2) }), NONE, LISTED))).toEqual(['PROJ-2'])
+    expect(active(listModel(tabs, agents, st({ activeId: 'c1', draft: { item: ref(2), agent: 'assistant' } }), NONE, LISTED))).toEqual(['PROJ-2'])
     expect(active(listModel(tabs, agents, st({ activeId: 'c1', want: ref(3), wantFrom: 'pick' }), NONE, LISTED))).toEqual(['PROJ-3'])
   })
 
@@ -237,18 +316,18 @@ describe('listModel: markers', () => {
     const m = listModel(tabs, [], st(), new Set(['a', 'b', 'c']), LISTED)
     expect(m.general?.marker).toBe('busy')
     // The approval chat waits on the user, so it leads the Waiting group; the rest are Chats.
-    expect(m.groups.map((g) => [g.group, g.rows.map((r) => r.marker)])).toEqual([
-      ['waiting', ['approval']],
-      ['chats', ['busy', 'unread', null]],
+    expect(m.groups.map((g) => [g.group, g.rows.map((r) => r.chats.map((c) => c.marker))])).toEqual([
+      ['waiting', [['approval']]],
+      ['chats', [['busy'], ['unread'], [null]]],
     ])
   })
 
   it('lets the open transcript override the list for its own chat only', () => {
     const tabs = [general(), chat('a', ref(1), { turn_in_flight: true }), chat('b', ref(2), { turn_in_flight: true })]
     const live = { id: 'a', turnInFlight: false, awaitingApproval: false }
-    expect(listModel(tabs, [], st(), NONE, { live, general: 'listed' }).groups[0].rows.map((r) => r.marker)).toEqual([null, 'busy'])
+    expect(listModel(tabs, [], st(), NONE, { live, general: 'listed' }).groups[0].rows.map((r) => r.chats[0].marker)).toEqual([null, 'busy'])
     const asking = listModel(tabs, [], st(), NONE, { live: { ...live, awaitingApproval: true }, general: 'listed' })
-    expect(asking.groups[0].rows[0].marker).toBe('approval')
+    expect(asking.groups[0].rows[0].chats[0].marker).toBe('approval')
   })
 })
 
@@ -289,9 +368,9 @@ describe('shownItem', () => {
   })
 
   it("names a draft or an asked-for item by its agent row, or leaves the title to the caller when it has none", () => {
-    expect(shownItem(st({ draft: ref(2) }), tabs, agents)).toEqual({ item: ref(2), displayId: 'PROJ-2', title: 'Agent title 2' })
+    expect(shownItem(st({ draft: { item: ref(2), agent: 'assistant' } }), tabs, agents)).toEqual({ item: ref(2), displayId: 'PROJ-2', title: 'Agent title 2' })
     expect(shownItem(st({ want: ref(2) }), tabs, agents)).toEqual({ item: ref(2), displayId: 'PROJ-2', title: 'Agent title 2' })
-    expect(shownItem(st({ draft: ref(7) }), tabs, undefined)).toEqual({ item: ref(7), displayId: 'PROJ-7', title: null })
+    expect(shownItem(st({ draft: { item: ref(7), agent: 'assistant' } }), tabs, undefined)).toEqual({ item: ref(7), displayId: 'PROJ-7', title: null })
   })
 
   it('names a bare item by its agent row, or leaves the title to the caller once its agent has ended', () => {

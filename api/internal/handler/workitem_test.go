@@ -843,10 +843,30 @@ func (m *mockWorkItemEventRepo) ListByWorkItemFiltered(_ context.Context, workIt
 
 type mockCommentRepo struct {
 	comments map[uuid.UUID]*model.Comment
+	// agents stands in for the repository's join on assistant_agents: a
+	// comment whose ViaAgentID is a key here reads back with ViaAgent set.
+	agents map[uuid.UUID]*model.AssistantAgentRef
+}
+
+// withAgent returns the comment as a read shows it, ViaAgent filled in.
+func (m *mockCommentRepo) withAgent(c *model.Comment) *model.Comment {
+	if c.ViaAgentID == nil {
+		return c
+	}
+	ref, ok := m.agents[*c.ViaAgentID]
+	if !ok {
+		return c
+	}
+	cp := *c
+	cp.ViaAgent = ref
+	return &cp
 }
 
 func newMockCommentRepo() *mockCommentRepo {
-	return &mockCommentRepo{comments: make(map[uuid.UUID]*model.Comment)}
+	return &mockCommentRepo{
+		comments: make(map[uuid.UUID]*model.Comment),
+		agents:   make(map[uuid.UUID]*model.AssistantAgentRef),
+	}
 }
 
 func (m *mockCommentRepo) Create(_ context.Context, comment *model.Comment) error {
@@ -862,7 +882,7 @@ func (m *mockCommentRepo) GetByID(_ context.Context, id uuid.UUID) (*model.Comme
 	if !ok {
 		return nil, model.ErrNotFound
 	}
-	return c, nil
+	return m.withAgent(c), nil
 }
 
 func (m *mockCommentRepo) ListByWorkItem(_ context.Context, workItemID uuid.UUID, visibility string) ([]model.Comment, error) {
@@ -874,7 +894,7 @@ func (m *mockCommentRepo) ListByWorkItem(_ context.Context, workItemID uuid.UUID
 		if visibility != "" && c.Visibility != visibility {
 			continue
 		}
-		result = append(result, *c)
+		result = append(result, *m.withAgent(c))
 	}
 	return result, nil
 }
@@ -883,7 +903,7 @@ func (m *mockCommentRepo) ListInlineByWorkItem(_ context.Context, workItemID uui
 	var result []model.Comment
 	for _, c := range m.comments {
 		if c.WorkItemID == workItemID && c.Anchor != nil {
-			result = append(result, *c)
+			result = append(result, *m.withAgent(c))
 		}
 	}
 	return result, nil
@@ -1644,6 +1664,7 @@ type workItemTestEnv struct {
 	workflowRepo *mockWorkflowRepo
 	watcherRepo  *mockWatcherRepo
 	eventRepo    *mockWorkItemEventRepo
+	commentRepo  *mockCommentRepo
 }
 
 // newWorkItemTestEnv builds a handler whose user owns project TEST.
@@ -1703,6 +1724,7 @@ func newWorkItemTestEnv(t *testing.T, itemRepo *mockWorkItemRepo) *workItemTestE
 		workflowRepo: workflowRepo,
 		watcherRepo:  watcherRepo,
 		eventRepo:    eventRepo,
+		commentRepo:  commentRepo,
 	}
 }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
@@ -127,5 +129,42 @@ func TestCreateInlineComment_ReplyRejectsNonInlineParent(t *testing.T) {
 		"reply", model.VisibilityInternal, InlineAnchorInput{}, &plain.ID)
 	if err == nil {
 		t.Fatal("expected error replying to a non-inline comment")
+	}
+}
+
+func TestCreateInlineComment_StoresTheAgent(t *testing.T) {
+	desc := "Line one here\nLine two here"
+	setup, info, key, num := inlineTestItem(t, desc)
+	anchor := InlineAnchorInput{StartLine: 1, StartCol: 1, EndLine: 1, EndCol: 5, Snippet: "Line one here"}
+
+	agent := &model.AssistantAgentRef{ID: uuid.New(), Key: "designer", Name: "Designer"}
+	marked := *info
+	marked.ViaAgent = agent
+
+	c, err := setup.svc.CreateInlineComment(context.Background(), &marked, key, num,
+		"from a chat", model.VisibilityInternal, anchor, nil)
+	if err != nil {
+		t.Fatalf("CreateInlineComment (marked): %v", err)
+	}
+	if c.ViaAgentID == nil || *c.ViaAgentID != agent.ID {
+		t.Errorf("ViaAgentID = %v, want %s", c.ViaAgentID, agent.ID)
+	}
+
+	reply, err := setup.svc.CreateInlineComment(context.Background(), &marked, key, num,
+		"a reply from a chat", model.VisibilityInternal, InlineAnchorInput{}, &c.ID)
+	if err != nil {
+		t.Fatalf("CreateInlineComment (marked reply): %v", err)
+	}
+	if reply.ViaAgentID == nil || *reply.ViaAgentID != agent.ID {
+		t.Errorf("reply ViaAgentID = %v, want %s", reply.ViaAgentID, agent.ID)
+	}
+
+	plain, err := setup.svc.CreateInlineComment(context.Background(), info, key, num,
+		"from a person", model.VisibilityInternal, anchor, nil)
+	if err != nil {
+		t.Fatalf("CreateInlineComment (unmarked): %v", err)
+	}
+	if plain.ViaAgentID != nil {
+		t.Errorf("unmarked ViaAgentID = %v, want nil", plain.ViaAgentID)
 	}
 }

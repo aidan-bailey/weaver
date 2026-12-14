@@ -84,6 +84,27 @@ func TestGetItemRefQuery_Shape(t *testing.T) {
 	}
 }
 
+// TestAgentByAPIKeyQuery_Shape pins the lookup from a key to its chat's agent:
+// the agent's id, key, name and icon, by the conversation holding the key. It
+// has no deleted_at filter on the agent: a deleted agent's chats are closed and
+// their keys revoked, so its keys never validate, and a request in the moment
+// between is still that agent's.
+func TestAgentByAPIKeyQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"a.id, a.key, a.name, a.icon",
+		"JOIN assistant_agents a ON a.id = c.agent_id",
+		"c.api_key_id = $1",
+		"LIMIT 1",
+	} {
+		if !strings.Contains(agentByAPIKeyQuery, want) {
+			t.Errorf("agentByAPIKeyQuery lacks %q", want)
+		}
+	}
+	if strings.Contains(agentByAPIKeyQuery, "deleted_at") {
+		t.Errorf("agentByAPIKeyQuery filters deleted_at; a deleted agent's in-flight request is still its own")
+	}
+}
+
 // TestEnsureItemConversationQuery_Shape pins idempotence: a second ensure for
 // the same user, item and agent reopens the existing row instead of adding
 // another.

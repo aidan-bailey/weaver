@@ -2,14 +2,16 @@ import { useEffect, useMemo, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { MessageSquareDashed, Plus } from 'lucide-react'
-import type { AssistantStoredTag, AssistantTab } from '@/api/assistantTypes'
+import { ASSISTANT_AGENT_KEY, type AssistantAgentRef, type AssistantStoredTag, type AssistantTab } from '@/api/assistantTypes'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { useSkillsInEffect } from '@/hooks/useAssistantSkills'
-import { useDockActions, useDockLists } from '@/hooks/useDock'
+import { useDockActions, useDockFrame, useDockLists } from '@/hooks/useDock'
 import { useWorkflow } from '@/hooks/useWorkflows'
 import {
+  ASSISTANT_AGENTS_KEY,
   useAnswerAssistantApproval,
   useAssistantConversation,
   useAssistantStatus,
@@ -19,7 +21,8 @@ import {
 } from '@/hooks/useAssistant'
 import { contextLabel, pageContextFromLocation } from '@/utils/assistantContext'
 import type { LiveTabState } from '@/utils/assistantList'
-import { itemKey } from '@/utils/assistantTabs'
+import { chatKey } from '@/utils/assistantTabs'
+import { agentLabel } from '@/utils/agentIcons'
 import { skillContextFor } from '@/utils/assistantSkills'
 import { drawSend, lastUserTurn, newSendKey } from '@/utils/assistantTranscript'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
@@ -44,6 +47,8 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
   const { t } = useTranslation()
   const { extras, tabs, tabState, generalId, tabsError, prefill } = useDockLists()
   const { adoptDraft, retryTabs, clearPrefill } = useDockActions()
+  const { assistantAgents } = useDockFrame()
+  const queryClient = useQueryClient()
   const location = useLocation()
   const status = useAssistantStatus(active)
 
@@ -58,7 +63,14 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
   const conversationId = draft || want || bare ? null : (tabState.activeId ?? generalId)
   const waitingForTabs = !draft && conversationId === null
   const shownTab = tabs.find((tab) => tab.id === conversationId)
-  const shownRef = want ?? draft ?? bare
+  const shownRef = want ?? draft?.item ?? bare
+  // The agent on screen: the draft's, the Assistant for an item asked for or shown bare, else the
+  // shown tab's. Its ref comes from the tab, else the agents list, else the key alone.
+  const agentKey = draft ? draft.agent : want || bare ? ASSISTANT_AGENT_KEY : (shownTab?.agent.key ?? ASSISTANT_AGENT_KEY)
+  const agentRef: AssistantAgentRef =
+    (shownTab?.agent.key === agentKey ? shownTab.agent : undefined) ??
+    assistantAgents?.find((a) => a.key === agentKey) ?? { key: agentKey, name: agentKey }
+  const agentName = agentKey === ASSISTANT_AGENT_KEY ? undefined : agentLabel(agentRef, t('assistant.title'))
   const pinnedItem = shownRef
     ? `${shownRef.project_key}-${shownRef.number}`
     : shownTab?.kind === 'item'
@@ -69,14 +81,14 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
   // The draft's first message is on screen from the send until its real tab
   // takes over (where it is a send of that chat), and only on the draft of the
   // item it was sent from.
-  const [draftPending, setDraftPending] = useState<{ item: string; key: string; text: string; tags: AssistantStoredTag[] } | null>(null)
+  const [draftPending, setDraftPending] = useState<{ chat: string; key: string; text: string; tags: AssistantStoredTag[] } | null>(null)
   // It dies with the draft: once the real tab took over (or the draft went
   // away), a later draft of the same item must not show it again.
   const hasPending = draftPending !== null
   useEffect(() => {
     if (!draft && hasPending) setDraftPending(null)
   }, [draft, hasPending])
-  const pending = draft && draftPending?.item === itemKey(draft) ? draftPending : null
+  const pending = draft && draftPending?.chat === chatKey(draft.item, draft.agent) ? draftPending : null
   const state = useMemo(
     () => (loadedState && pending !== null ? drawSend(loadedState, pending) : loadedState),
     [loadedState, pending],
@@ -91,13 +103,13 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
   // Each send bumps it, so the transcript scrolls to the message.
   const [sentCount, setSentCount] = useState(0)
   // Both errors belong to the chat they came from: the pane stays mounted across picks, so showing
-  // another chat drops them. A chat is its item (a draft and the chat its first send creates are one),
-  // or General; null while the shown chat is not listed yet, which keeps them as they are.
+  // another chat drops them. A chat is its item and agent (a draft and the chat its first send creates
+  // are one), or General; null while the shown chat is not listed yet, which keeps them as they are.
   const errorsFor = shownRef
-    ? itemKey(shownRef)
+    ? chatKey(shownRef, agentKey)
     : shownTab
       ? shownTab.kind === 'item' && shownTab.item
-        ? itemKey(shownTab.item)
+        ? chatKey(shownTab.item, agentKey)
         : shownTab.id
       : null
   const [errorsShownFor, setErrorsShownFor] = useState(errorsFor)
@@ -144,7 +156,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
   const unreachable = status.isError || status.data?.reachable === false
   const turnInFlight = state?.turnInFlight ?? false
 
-  const skillContext = skillContextFor(shownTab, draft, pc, dropped)
+  const skillContext = skillContextFor(shownTab, draft?.item ?? null, pc, dropped)
   const { data: skills } = useSkillsInEffect(skillContext.namespace, skillContext.projectKey, active)
 
   const lastUser = useMemo(() => lastUserTurn(state?.items ?? []), [state])
@@ -166,11 +178,13 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
       // that chat, so the real tab shows it while it loads. After a failed send
       // the chat still exists, so it takes over then too.
       let tab: AssistantTab
-      setDraftPending({ item: itemKey(draft), key: newSendKey(), text, tags: tagged })
+      setDraftPending({ chat: chatKey(draft.item, draft.agent), key: newSendKey(), text, tags: tagged })
       try {
-        tab = await createItemChat.mutateAsync(draft)
+        tab = await createItemChat.mutateAsync({ item: draft.item, agent: draft.agent })
       } catch (err) {
         setDraftPending(null)
+        // The agent was deleted under the draft: the list refetches, so + drops it.
+        if (getErrorKey(err) === 'assistant_agent_unknown') void queryClient.invalidateQueries({ queryKey: ASSISTANT_AGENTS_KEY })
         reportSendError(err)
         return false
       }
@@ -275,6 +289,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
             olderStatus={olderStatus}
             sentCount={sentCount}
             webUrl={status.data?.web_url}
+            agentName={agentName}
           />
         ) : loadError ? (
           <p className="flex-1 px-4 py-6 text-sm text-red-600 dark:text-red-400">{getLocalizedError(loadError, t, 'assistant.loadFailed')}</p>
@@ -324,6 +339,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
             prefill={prefill}
             onPrefillApplied={clearPrefill}
             tagContext={skillContext}
+            agentName={agentName}
           />
         </footer>
 

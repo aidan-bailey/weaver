@@ -1045,26 +1045,38 @@ server's bearer token. Saving the setting stops every running process, and the r
 a turn finds on the other value.
 
 - Conversations are private to their user: one General chat (its id is the user's id) plus one chat
-  per work item and agent. The dock's top line names what it shows and opens its list: General, then one row
-  per item, merged in the browser from the open chats and the user's active agents
+  per work item and agent. The dock's top line names what it shows and opens its list: General, then one
+  row per item, merged in the browser from the open chats and the user's active agents
   (`GET /user/agent-sessions`), grouped Waiting on you, Other agents and Chats
-  (`web/src/utils/assistantList.ts`). The dock opens or drafts the chat for the item on the current
-  route, or for a row picked in the list without navigating, and a draft becomes a conversation on
+  (`web/src/utils/assistantList.ts`). An item's row carries one mark per open chat on it (the agent's
+  icon and the chat's marker, `web/src/components/dock/chatMarkers.ts`), and its close closes all of
+  them. The dock opens or drafts the chat for the item on the current route, or for a row picked in
+  the list without navigating, and a draft, which is an item and an agent, becomes a conversation on
   its first message. While the open dock shows a draft it polls the chat list, and a chat that
-  appears for the draft's item (an assistant run's) replaces the draft (`onTabsListed`).
+  appears for the draft's item and agent (an assistant run's) replaces the draft (`onTabsListed`);
+  another agent's chat on the item leaves it.
 - One dock (`web/src/contexts/DockContext.tsx`, `web/src/components/dock/Dock.tsx`) holds the
-  assistant and the agents. Under an item's top line an Assistant/Agent switch chooses the item's
-  chat or its agent (`AgentSessionPane`); the chosen view is kept across items in the `dock_view`
-  preference, while a Chats row or General shows the assistant without changing it. An admin with
-  loom gets both views, an admin without it the assistant alone, and anyone else with loom their
-  agents alone, with no switch (`dockHalves` and `dockDisplay`, `web/src/utils/dock.ts`). ✦ and
-  Ctrl+. open the assistant view, the agent button and Ctrl+; the agent view; `?tab=agent` links,
-  the item header's agent badge and Start agent open the item's agent view. The open state and width
+  assistant and the agents. Under an item's top line a tab row (`DockTabs`,
+  `web/src/components/dock/DockTabs.tsx`; its model is `dockTabs` in `web/src/utils/dockTabs.ts`)
+  holds the Assistant's tab, one tab per other agent's open chat on the item, `+` for the agents
+  with no chat on it, and, on the right, the loom agent's tab (`AgentSessionPane`). Which chat the
+  chat side shows is `chatToShow`: the chat last chosen on the item (`chooseChat`), kept in
+  sessionStorage for the browser session (`DOCK_CHOSEN_CHATS_KEY`, `weaver.dock.chosenChats`), else
+  the item's most recently active open chat, else the Assistant's. A visit made before the chat list
+  answers waits for it (`lookUp`) rather than asking for the Assistant's chat. A tab's close
+  closes its chat, and the list's close closes all of an item's (both through `closeChats`). A tab's icon and label come from
+  `agentIcon` and `agentLabel` (`web/src/utils/agentIcons.ts`). `dock_view` keeps two values, the
+  chat side (`assistant`) or the loom agent (`agent`), and carries across items, while a Chats row or
+  General shows the chat side without changing it. An admin with loom gets both, an admin without it
+  the chat side alone, and anyone else with loom their agents alone, with no tab row
+  (`dockHalves` and `dockDisplay`, `web/src/utils/dock.ts`; `loomTabShown` is true when both halves
+  show an item outside the Agents workspace). ✦ and Ctrl+. open the chat side, the agent button and Ctrl+; the loom agent; `?tab=agent` links,
+  the item header's agent badge and Start agent open the item's loom agent. The open state and width
   (`dock_open`, `dock_width`) carry over from the two old docks' keys until first saved
   (`dockPrefs`). While the item's agent waits on the user, its question is pinned at the top of the
-  assistant view (`DockPin`): the Inbox entry's body (`NeedsYouAnswer`), shown by the Inbox's rules
+  chat side (`DockPin`): the Inbox entry's body (`NeedsYouAnswer`), shown by the Inbox's rules
   (`pinShown`), folded to one line by the `dock_pin_folded` preference, and its reply box sharing the
-  agent view's draft. Both chats type into one message box, `MessageBox`
+  loom agent's draft. Both chats type into one message box, `MessageBox`
   (`web/src/components/chat/MessageBox.tsx`): the assistant's `AssistantInput` (the panel and the
   temp chat) turns on its `/` and `@` pickers, and the agent's `ReplyBox` sets loom's byte limit and
   the kept draft; its text field sits behind `MessageField`, the one place a richer editor would
@@ -1080,6 +1092,16 @@ a turn finds on the other value.
   agents a chat can talk to. A chat on an item names its agent in `POST
   /assistant/conversations/items` (none means the Assistant); General and temp chats are always
   the Assistant's. Guide: [`docs/claude/assistant-agents.md`](claude/assistant-agents.md).
+- What an agent writes is marked "via <agent>" (migration `000102_via_agent`). `ValidateAPIKey` looks up the
+  chat key it authenticated (`AssistantRepository.AgentByAPIKey`, an indexed read through
+  `AgentKeyLookup`) and sets `AuthInfo.ViaAgent`; nothing in a request body can set it, and a failed lookup
+  logs a warning and carries no mark. A comment stores `comments.via_agent_id` (the agent's row id) and
+  responses read back the agent's current key and name as `via_agent`; an event stores `via_agent_key` and
+  `via_agent_name` in its metadata as they were then (`eventActorFromAuthInfo`). `get_items` prints
+  `via <name>` on comment and history lines, and the item page shows it beside the author. Never marked:
+  JWTs and system keys, the portal's comment and event responses (`toPortalEventResponse`), anything
+  written with `portalElevatedInfo`, an assistant run's failure note, and anything written before the
+  migration. Editing a comment keeps its mark.
 - The runner (`api/cmd/assistant serve`, `api/internal/assistant/runner`) keeps one `claude -p`
   process per conversation (work dir `WorkRoot/<conversation id>`, stream-json in and out, stopped
   after 15 idle minutes) and is the only code that parses Claude's `stream-json`. Everything above
@@ -2062,6 +2084,7 @@ web, Playwright, a GitHub API stub, `test/e2e/stubs/github/server.mjs` (apps, re
 `admin-assistant` (`test/e2e/tests/admin/assistant-agentic-workflow.spec.ts`, kept out of `admin` because it and `test/e2e/tests/admin/assistant.spec.ts` both switch the global `assistant_enabled` setting) →
 `admin-assistant-runs` (`test/e2e/tests/admin/assistant-runs.spec.ts`, which switches it too) →
 `admin-assistant-waiting` (`test/e2e/tests/admin/assistant-waiting.spec.ts`, which switches it too and points the model provider at a model stub, `test/e2e/stubs/model/server.mjs`, whose `/__stub/calls` shows what the judge asked) →
+`admin-assistant-agents-dock` (`test/e2e/tests/admin/assistant-agents-dock.spec.ts`, after `admin-item-checks`, whose tests make a second assistant agent, which changes every admin's dock while it exists) →
 `chromium-setup` (`test/e2e/tests/chromium.setup.ts`) → `chromium` and `namespace` →
 `namespace-toggle` → `cleanup` (`test/e2e/tests/cleanup.teardown.ts`), as
 `test/e2e/playwright.config.ts` declares. Fixtures (`test/e2e/lib/fixtures.ts`) give each test

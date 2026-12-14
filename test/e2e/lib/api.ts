@@ -294,6 +294,8 @@ interface CommentResponse {
   body: string;
   anchor?: CommentAnchorResponse | null;
   parent_comment_id?: string | null;
+  /** The assistant agent whose key wrote the comment; absent on anything else. */
+  via_agent?: { key: string; name: string };
 }
 
 export async function addInlineComment(

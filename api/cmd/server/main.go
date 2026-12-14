@@ -547,6 +547,7 @@ func main() {
 		log.Fatal().Err(err).Msg("invalid assistant configuration")
 	}
 	assistantRepo := repository.NewAssistantRepository(db)
+	authService.SetAgentLookup(assistantRepo) // sets the "via <agent>" mark on requests made with a chat's key
 	assistantAgentRepo := repository.NewAssistantAgentRepository(db)
 	assistantAgents := service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: assistantAgentRepo})
 	assistantDeps := service.AssistantDeps{

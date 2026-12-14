@@ -141,6 +141,12 @@ var (
 const emailVerificationTokenExpiry = 24 * time.Hour
 const passwordResetTokenExpiry = 1 * time.Hour
 
+// AgentKeyLookup names the assistant agent whose chat holds an API key, or
+// returns nil when no chat does (a personal key).
+type AgentKeyLookup interface {
+	AgentByAPIKey(ctx context.Context, keyID uuid.UUID) (*model.AssistantAgentRef, error)
+}
+
 // AuthService handles authentication and authorization.
 type AuthService struct {
 	users              UserRepository
@@ -157,6 +163,7 @@ type AuthService struct {
 	jwtExpiry          time.Duration
 	providers          map[string]OAuthProvider // static providers from env vars (fallback)
 	loginThrottle      *LoginThrottle           // per-account password login limit; nil disables it
+	agentLookup        AgentKeyLookup           // marks requests made with an assistant chat's key; nil marks none
 }
 
 // NewAuthService creates a new AuthService.
@@ -186,6 +193,13 @@ func NewAuthService(
 // Without one, Login relies on the per-IP rate limiter alone.
 func (s *AuthService) SetLoginThrottle(t *LoginThrottle) {
 	s.loginThrottle = t
+}
+
+// SetAgentLookup sets the lookup ValidateAPIKey uses to mark a request made
+// with an assistant chat's key. Without one no request is marked: the worker
+// and seed mint keys and never validate them.
+func (s *AuthService) SetAgentLookup(l AgentKeyLookup) {
+	s.agentLookup = l
 }
 
 // SetEmailVerification configures the email verification dependencies.
@@ -415,6 +429,16 @@ func (s *AuthService) ValidateAPIKey(ctx context.Context, key string) (*model.Au
 		log.Ctx(ctx).Warn().Err(err).Str("api_key_id", apiKey.ID.String()).Msg("failed to update api key last used")
 	}
 
+	// A failed lookup never fails the request: it goes unmarked.
+	var via *model.AssistantAgentRef
+	if s.agentLookup != nil {
+		via, err = s.agentLookup.AgentByAPIKey(ctx, apiKey.ID)
+		if err != nil {
+			log.Ctx(ctx).Warn().Err(err).Str("api_key_id", apiKey.ID.String()).Msg("failed to look up the assistant agent for an api key")
+			via = nil
+		}
+	}
+
 	return &model.AuthInfo{
 		UserID:      user.ID,
 		Email:       user.Email,
@@ -423,6 +447,7 @@ func (s *AuthService) ValidateAPIKey(ctx context.Context, key string) (*model.Au
 		KeyType:     model.KeyTypeUser,
 		KeyID:       apiKey.ID,
 		KeyName:     apiKey.Name,
+		ViaAgent:    via,
 	}, nil
 }
 

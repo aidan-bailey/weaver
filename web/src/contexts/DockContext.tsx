@@ -2,21 +2,23 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
-import { closeAssistantConversation, openItemConversation } from '@/api/assistant'
+import { closeAssistantConversation, listAssistantTabs, openItemConversation } from '@/api/assistant'
 import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
 import { useAuth } from '@/contexts/AuthContext'
 import { useLoomSettings, useMyAgentSessions } from '@/hooks/useAgentSession'
-import { ASSISTANT_TABS_KEY, useAssistantTabs } from '@/hooks/useAssistant'
+import { ASSISTANT_TABS_KEY, useAssistantAgents, useAssistantTabs } from '@/hooks/useAssistant'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
 import { dockItemFromPath, type DockItem } from '@/utils/agentDock'
 import { dockRouteItem, isWorkspacePath } from '@/utils/agentWorkspace'
 import type { ListRow } from '@/utils/assistantList'
 import {
+  findChat,
   finishedTurns,
   initialTabState,
   itemKey,
   onAsk,
+  onChooseChat,
   onClose,
   onDraftCreated,
   onGeneral,
@@ -49,6 +51,7 @@ import {
   draftShown,
   refOfDockItem,
 } from '@/utils/dock'
+import { chatAfterClose, chatToShow, DOCK_CHOSEN_CHATS_KEY, parseChosenChats, serializeChosenChats } from '@/utils/dockTabs'
 import {
   DockActionsContext,
   DockFrameContext,
@@ -141,6 +144,8 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const { refetch: refetchTabs } = tabsQuery
   const retryTabs = useCallback(() => void refetchTabs(), [refetchTabs])
 
+  const { data: assistantAgents } = useAssistantAgents(halves.assistant && open)
+
   const agentsQuery = useMyAgentSessions(halves.agents && open)
   const agents = halves.agents && open ? agentsQuery.data : undefined
   const agentsError = agentsQuery.data ? null : agentsQuery.error
@@ -151,6 +156,9 @@ export function DockProvider({ children }: { children: ReactNode }) {
   // Mirrors for callbacks and effects keyed on less than they read.
   const tabsRef = useRef(tabs)
   tabsRef.current = tabs
+  // Whether the chat list has answered (with a list or an error) yet; a lookup before that waits for it.
+  const tabsAnsweredRef = useRef(false)
+  tabsAnsweredRef.current = tabsQuery.data !== undefined || tabsQuery.isError
   const generalIdRef = useRef(generalId)
   generalIdRef.current = generalId
   const agentsRef = useRef(agents)
@@ -176,11 +184,34 @@ export function DockProvider({ children }: { children: ReactNode }) {
   route.current = { item: routeItemNow, itemPage: dockItemFromPath(location.pathname) !== null }
   const routeKey = routeItemNow ? itemKey(routeItemNow) : ''
 
-  /** The item's open chat, from the chat list. */
-  const chatIdFor = useCallback((ref: AssistantItemRef): string | null => {
-    const key = itemKey(ref)
-    return tabsRef.current.find((t) => t.kind === 'item' && t.item && itemKey(t.item) === key)?.id ?? null
+  // The agent last chosen on each item, itemKey -> agent key, for the browser session. Read from
+  // sessionStorage once, on first use; a storage that fails leaves the choices in memory only.
+  const chosenRef = useRef<Map<string, string> | null>(null)
+  const chosenChats = useCallback((): Map<string, string> => {
+    if (!chosenRef.current) {
+      let raw: string | null = null
+      try {
+        raw = sessionStorage.getItem(DOCK_CHOSEN_CHATS_KEY)
+      } catch {
+        // No storage: the choices live in memory.
+      }
+      chosenRef.current = parseChosenChats(raw)
+    }
+    return chosenRef.current
   }, [])
+  const saveChosen = useCallback(() => {
+    try {
+      sessionStorage.setItem(DOCK_CHOSEN_CHATS_KEY, serializeChosenChats(chosenChats()))
+    } catch {
+      // No storage: the choices live in memory.
+    }
+  }, [chosenChats])
+
+  /** The chat the dock shows for the item: the chosen agent's open chat, else the most recently active one. */
+  const chatIdFor = useCallback(
+    (ref: AssistantItemRef): string | null => chatToShow(ref, tabsRef.current, chosenChats().get(itemKey(ref))),
+    [chosenChats],
+  )
 
   /** Puts a chat in the cached list now, so showing it does not wait on a refetch. */
   const seedTab = useCallback(
@@ -201,6 +232,26 @@ export function DockProvider({ children }: { children: ReactNode }) {
    */
   const lookUp = useCallback(
     async (requested: AssistantItemRef) => {
+      // A visit made before the chat list answered (a page load or reload) can't tell which chats are
+      // open, so it waits for the list and shows the chat the dock would show, the remembered agent's
+      // else the most recently active, instead of asking for the Assistant's. A list that fails falls
+      // through to the lookup. A list already answered leaves the lookup as it is: a click on a tab
+      // asks for that agent's chat.
+      if (!tabsAnsweredRef.current) {
+        try {
+          const listed = await qc.ensureQueryData({ queryKey: ASSISTANT_TABS_KEY, queryFn: listAssistantTabs })
+          const want = stateRef.current.want
+          if (!want || itemKey(want) !== itemKey(requested)) return
+          const shownId = chatToShow(requested, listed, chosenChats().get(itemKey(requested)))
+          const tab = shownId ? listed.find((t) => t.id === shownId) : undefined
+          if (tab) {
+            commit(onLookup(stateRef.current, requested, tab))
+            return
+          }
+        } catch {
+          // No list: ask the server for the item's chat, as without one.
+        }
+      }
       let found: AssistantTab | null
       try {
         found = await openItemConversation(requested)
@@ -214,7 +265,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
       commit(onLookup(stateRef.current, requested, found))
       void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
     },
-    [commit, qc, seedTab],
+    [commit, qc, seedTab, chosenChats],
   )
 
   // The route's item shows in the dock, open or closed: an open chat at once, otherwise (on an item
@@ -224,14 +275,14 @@ export function DockProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!anyHalf) return
     const { item, itemPage } = route.current
-    const step = onRouteChange(stateRef.current, item, tabsRef.current, {
+    const step = onRouteChange(stateRef.current, item, item ? chatIdFor(item) : null, {
       ask: assistantHalf && itemPage,
       view: displayRef.current.view,
     })
     commit(step.state)
     // A failed visit's lookup leaves what was shown, as it was.
     if (step.lookup) lookUp(step.lookup).catch(() => {})
-  }, [anyHalf, assistantHalf, routeKey, commit, lookUp])
+  }, [anyHalf, assistantHalf, routeKey, commit, lookUp, chatIdFor])
 
   // A chat that appears for the draft's item (a run's, made after the lookup answered none) replaces
   // the draft.
@@ -246,10 +297,10 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const shownView = display.view
   useEffect(() => {
     if (!open || !assistantHalf || shownView !== 'assistant' || !bareKey) return
-    const step = onAsk(stateRef.current)
+    const step = onAsk(stateRef.current, stateRef.current.bare ? chatIdFor(stateRef.current.bare) : null)
     commit(step.state)
     if (step.lookup) lookUp(step.lookup).catch(() => {})
-  }, [open, assistantHalf, shownView, bareKey, commit, lookUp])
+  }, [open, assistantHalf, shownView, bareKey, commit, lookUp, chatIdFor])
 
   // The last item shown that had an active agent, for the agent view's fallback.
   const lastAgent = useRef<AssistantItemRef | null>(null)
@@ -270,7 +321,8 @@ export function DockProvider({ children }: { children: ReactNode }) {
   }, [needsFallback, agents, commit, chatIdFor])
 
   // An active chat missing from the list (closed elsewhere, its item deleted) goes as closing it here
-  // does: to its item's agent view while the item has an active agent, else to General.
+  // does: first to the item's other most recently active open chat (`next`), and only without one to
+  // its item's agent view while the item has an active agent, else to General.
   const activeId = tabState.activeId
   const listSettled = tabsQuery.isSuccess && !tabsQuery.isFetching
   const activeChat = useRef<{ id: string; item: AssistantItemRef | null } | null>(null)
@@ -282,7 +334,8 @@ export function DockProvider({ children }: { children: ReactNode }) {
       return
     }
     const item = activeChat.current?.id === activeId ? activeChat.current.item : null
-    commit(onClose(stateRef.current, activeId, activeAgentRow(agentsRef.current, item) ? item : null))
+    const next = chatAfterClose(item, tabs, activeId)
+    commit(onClose(stateRef.current, activeId, { next, agentItem: activeAgentRow(agentsRef.current, item) ? item : null }))
   }, [listSettled, activeId, tabs, commit])
 
   // Replies that finish in a chat nobody is looking at are flagged; as with the stream's tool events,
@@ -406,23 +459,56 @@ export function DockProvider({ children }: { children: ReactNode }) {
       // A Chats row has no agent: the assistant view is all it has. An agent's row shows the kept view.
       const override: DockView | null = row.badge ? null : 'assistant'
       const view: DockView = !h.assistant ? 'agent' : !h.agents ? 'assistant' : (override ?? keptRef.current)
-      const step = onPick(stateRef.current, row.item, row.chatId, { ask: h.assistant && view === 'assistant', override })
+      const step = onPick(stateRef.current, row.item, chatIdFor(row.item), { ask: h.assistant && view === 'assistant', override })
       commit(step.state)
       if (step.lookup) await lookUp(step.lookup)
       // Another client may have changed the chats since the last poll.
       else if (h.assistant) void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
     },
-    [commit, lookUp, qc],
+    [commit, lookUp, qc, chatIdFor],
   )
 
-  const closeChat = useCallback(
-    async (id: string) => {
-      await closeAssistantConversation(id)
-      const item = refOfChat(tabsRef.current.find((t) => t.id === id))
-      commit(onClose(stateRef.current, id, activeAgentRow(agentsRef.current, item) ? item : null))
-      await qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
+  const chooseChat = useCallback(
+    async (agent: string) => {
+      const shown = displayRef.current.shown
+      if (shown.kind !== 'item') return
+      const item = shown.item
+      chosenChats().set(itemKey(item), agent)
+      saveChosen()
+      chooseView('assistant')
+      const step = onChooseChat(stateRef.current, item, agent, findChat(tabsRef.current, item, agent)?.id ?? null)
+      commit(step.state)
+      if (step.lookup) await lookUp(step.lookup)
     },
-    [commit, qc],
+    [chooseView, commit, lookUp, chosenChats, saveChosen],
+  )
+
+  const closeChats = useCallback(
+    async (ids: string[]) => {
+      const before = tabsRef.current
+      const results = await Promise.allSettled(ids.map((id) => closeAssistantConversation(id)))
+      const closed = ids.filter((_, i) => results[i].status === 'fulfilled')
+      const remaining = before.filter((t) => !closed.includes(t.id))
+      for (const id of closed) {
+        const tab = before.find((t) => t.id === id)
+        const item = refOfChat(tab)
+        commit(
+          onClose(stateRef.current, id, {
+            next: chatAfterClose(item, remaining, id),
+            agentItem: activeAgentRow(agentsRef.current, item) ? item : null,
+          }),
+        )
+        // The remembered agent's chat closed: the item falls back to its most recent chat.
+        if (item && tab && chosenChats().get(itemKey(item)) === tab.agent.key) {
+          chosenChats().delete(itemKey(item))
+          saveChosen()
+        }
+      }
+      await qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
+      const refused = results.find((r) => r.status === 'rejected')
+      if (refused) throw refused.reason
+    },
+    [commit, qc, chosenChats, saveChosen],
   )
 
   const adoptDraft = useCallback(
@@ -471,18 +557,18 @@ export function DockProvider({ children }: { children: ReactNode }) {
   // One value per context, so a poll that changes the lists re-renders only their readers.
   const actions = useMemo<DockActions>(
     () => ({
-      setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showChat, showItem, setListOpen, toggleList, pickGeneral, pickRow, closeChat,
+      setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showChat, showItem, setListOpen, toggleList, pickGeneral, pickRow, chooseChat, closeChats,
       adoptDraft, setExtras, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded,
     }),
     [
-      setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showChat, showItem, setListOpen, toggleList, pickGeneral, pickRow, closeChat,
+      setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showChat, showItem, setListOpen, toggleList, pickGeneral, pickRow, chooseChat, closeChats,
       adoptDraft, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded,
     ],
   )
   const savedWidth = prefs.width
   const frame = useMemo<DockFrame>(
-    () => ({ open, view: shownView, rendered, savedWidth, listOpen, pinFolded }),
-    [open, shownView, rendered, savedWidth, listOpen, pinFolded],
+    () => ({ open, view: shownView, rendered, savedWidth, listOpen, pinFolded, assistantAgents }),
+    [open, shownView, rendered, savedWidth, listOpen, pinFolded, assistantAgents],
   )
   const lists = useMemo<DockLists>(
     () => ({ display, extras, tabs, tabState, unread, generalId, tabsError, prefill, agents, agentsError }),

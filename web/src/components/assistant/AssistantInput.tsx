@@ -24,6 +24,8 @@ interface AssistantInputProps {
   onPrefillApplied?: (seq: number) => void
   /** The namespace and project the `@` search is scoped to (the chat's or the page's). */
   tagContext: TagContext
+  /** The agent's name when it is not the Assistant: the box and its busy state name it. Unset, the Assistant's strings. */
+  agentName?: string
 }
 
 /** The assistant's message box (the panel's and the temp chat's): the shared box with the `/` and `@` pickers. */
@@ -37,13 +39,16 @@ export function AssistantInput({
   prefill,
   onPrefillApplied,
   tagContext,
+  agentName,
 }: AssistantInputProps): ReactElement {
   const { t } = useTranslation()
+  const idle = agentName === undefined ? t('assistant.placeholder') : t('assistant.agentPlaceholder', { agent: agentName })
+  const working = agentName === undefined ? t('assistant.thinking') : t('assistant.agentThinking', { agent: agentName })
   return (
     <MessageBox
       look="assistant"
-      label={t('assistant.placeholder')}
-      placeholder={busy ? t('assistant.thinking') : t('assistant.placeholder')}
+      label={idle}
+      placeholder={busy ? working : idle}
       sendLabel={t('assistant.send')}
       busy={busy}
       disabled={disabled}

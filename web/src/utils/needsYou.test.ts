@@ -155,6 +155,7 @@ describe('APPROVE_TEXT', () => {
 const tab = (over: Partial<AssistantTab> = {}): AssistantTab => ({
   id: 'c1',
   kind: 'item',
+  agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' },
   item: { namespace: 'default', project_key: 'P', number: 1, display_id: 'P-1', title: 't' },
   turn_in_flight: false,
   awaiting_approval: false,

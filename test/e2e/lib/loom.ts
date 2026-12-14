@@ -305,6 +305,25 @@ export async function appendStubJobLog(request: APIRequestContext, id: number, j
   if (!res.ok()) throw new Error(`Stub job log append failed (${res.status()}): ${await res.text()}`);
 }
 
+/** Adds a turn to the stub session ("Pushed: <text>") without changing its status, last message or since. */
+export async function pushStubTurn(request: APIRequestContext, id: number, text: string): Promise<void> {
+  const res = await request.post(`${LOOM_STUB_URL}/__stub/sessions/${id}/turns`, { data: { text } });
+  if (!res.ok()) throw new Error(`Stub turn push failed (${res.status()}): ${await res.text()}`);
+}
+
+/**
+ * Sets whichever of the stub session's status, group and verdict it is given; `ask: true` reopens its question and
+ * `ask: false` clears its asks. A reply never clears an open ask, so a test that needs none clears it here.
+ */
+export async function setStubState(
+  request: APIRequestContext,
+  id: number,
+  state: { status?: string; group?: string; verdict?: string; ask?: boolean },
+): Promise<void> {
+  const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/state`, { data: state });
+  if (!res.ok()) throw new Error(`Stub state set failed (${res.status()}): ${await res.text()}`);
+}
+
 /** Takes the stub session's jobs and logs away. */
 export async function clearStubJobs(request: APIRequestContext, id: number): Promise<void> {
   const res = await request.delete(`${LOOM_STUB_URL}/__stub/sessions/${id}/jobs`);

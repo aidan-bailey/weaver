@@ -85,6 +85,14 @@
 // most: no `after` is the last page (cut when earlier bytes are left out), an `after` past the end is the last page with
 // reset, else the bytes from `after`. 409 `job N is not in the queue` for a refused or unlisted job, 400 for an `after`
 // that is not digits.
+// GET /api/v1/integration/stream (bearer) is loom's integration stream (text/event-stream, frames `event:`/`data:`, no
+// `id`): `snapshot {build, sessions: [{session, turns}]}` first, then, from a 100 ms flush, `session {session, turns}` when
+// a session's view changed, `turns {session, conversation, end}` when its turn count changed, `gone {session}` for a
+// session that was killed, and `ping {}` every 20 s. `session` carries the session as GET /sessions/{id} answers it.
+// POST /__stub/sessions/{id}/turns (no auth) with {text} adds a turn "Pushed: <text>" and changes nothing else (not the
+// status, last message or since), so a session waiting on its question gets a turn only the stream announces.
+// PUT /__stub/sessions/{id}/state (no auth) with {status?, group?, verdict?, ask?} sets whichever of them it names;
+// `ask: true` reopens `ask-1` with the stub's question, `ask: false` clears the asks. 404 for an unknown session.
 import crypto from 'node:crypto'
 import http from 'node:http'
 
@@ -685,6 +693,85 @@ function reply(res, s, body) {
   send(res, 200, { notices: null })
 }
 
+// streams are the open GET /api/v1/integration/stream responses. sent is what the flush last sent each of them, by
+// session ID: the JSON of its view and its turn count.
+const streams = new Map()
+const STREAM_PING_MS = 20_000
+let lastPing = Date.now()
+
+function turnsRef(s) {
+  return { conversation: `conv-${s.id}`, end: s.turns.length }
+}
+
+function frame(res, event, data) {
+  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+}
+
+function openStream(req, res) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' })
+  const sent = new Map()
+  for (const s of sessions.values()) sent.set(s.id, { view: JSON.stringify(view(s)), turns: s.turns.length })
+  frame(res, 'snapshot', { build: 'stub', sessions: [...sessions.values()].map((s) => ({ session: view(s), turns: turnsRef(s) })) })
+  streams.set(res, sent)
+  req.on('close', () => streams.delete(res))
+}
+
+// flushStreams sends every open stream what changed since it last sent.
+function flushStreams() {
+  if (streams.size === 0) return
+  const ping = Date.now() - lastPing >= STREAM_PING_MS
+  if (ping) lastPing = Date.now()
+  for (const [res, sent] of streams) {
+    for (const s of sessions.values()) {
+      const v = JSON.stringify(view(s))
+      const before = sent.get(s.id)
+      if (!before || before.view !== v) frame(res, 'session', { session: view(s), turns: turnsRef(s) })
+      if (before && before.turns !== s.turns.length) frame(res, 'turns', { session: s.id, ...turnsRef(s) })
+      sent.set(s.id, { view: v, turns: s.turns.length })
+    }
+    for (const id of [...sent.keys()]) {
+      if (sessions.has(id)) continue
+      frame(res, 'gone', { session: id })
+      sent.delete(id)
+    }
+    if (ping) frame(res, 'ping', {})
+  }
+}
+setInterval(flushStreams, 100).unref()
+
+// stubTurns is the stub's own hook: POST adds a turn and changes nothing else about the session.
+async function stubTurns(req, res, id) {
+  const s = sessions.get(id)
+  if (!s) return send(res, 404, { error: 'no such session' })
+  let body
+  try {
+    body = await readBody(req)
+  } catch {
+    return send(res, 400, { error: 'invalid JSON' })
+  }
+  if (typeof body?.text !== 'string' || body.text === '') return send(res, 400, { error: 'text is required' })
+  addTurn(s, body.text, `Pushed: ${body.text}`)
+  send(res, 200, {})
+}
+
+// stubState is the stub's own hook: PUT sets the session's status, group and verdict, and opens or clears its ask.
+async function stubState(req, res, id) {
+  const s = sessions.get(id)
+  if (!s) return send(res, 404, { error: 'no such session' })
+  let body
+  try {
+    body = await readBody(req)
+  } catch {
+    return send(res, 400, { error: 'invalid JSON' })
+  }
+  for (const k of ['status', 'group', 'verdict']) {
+    if (typeof body?.[k] === 'string') s[k] = body[k]
+  }
+  if (body?.ask === true) s.asks = [{ id: 'ask-1', kind: 'question', agent: '', opened: now(), answering: false, questions: [QUESTION] }]
+  if (body?.ask === false) s.asks = []
+  send(res, 200, {})
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://stub')
   const path = url.pathname
@@ -723,8 +810,14 @@ const server = http.createServer(async (req, res) => {
   if (landHook && (req.method === 'PUT' || req.method === 'GET')) return stubLand(req, res, Number(landHook[1]))
   const pushHook = path.match(/^\/__stub\/sessions\/(\d+)\/push$/)
   if (pushHook && (req.method === 'PUT' || req.method === 'GET')) return stubPush(req, res, Number(pushHook[1]))
+  const turnsHook = path.match(/^\/__stub\/sessions\/(\d+)\/turns$/)
+  if (turnsHook && req.method === 'POST') return stubTurns(req, res, Number(turnsHook[1]))
+  const stateHook = path.match(/^\/__stub\/sessions\/(\d+)\/state$/)
+  if (stateHook && req.method === 'PUT') return stubState(req, res, Number(stateHook[1]))
   if (!path.startsWith('/api/v1/')) return send(res, 404, { error: 'not found' })
   if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: 'unknown integration token' })
+
+  if (req.method === 'GET' && path === '/api/v1/integration/stream') return openStream(req, res)
 
   let body
   try {

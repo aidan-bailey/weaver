@@ -133,6 +133,15 @@ export function agentPollMs(view: AgentSessionView | null | undefined, tabOpen: 
   return tabOpen ? AGENT_POLL_OPEN_MS : AGENT_POLL_IDLE_MS
 }
 
+/**
+ * agentStreamPollMs slows a poll to the idle rate while the item's live stream is open, since the
+ * stream reports the changes and the poll is only a safety net; false stays false and a slower poll stays.
+ */
+export function agentStreamPollMs(ms: number | false, streamLive: boolean): number | false {
+  if (!streamLive || ms === false) return ms
+  return Math.max(ms, AGENT_POLL_IDLE_MS)
+}
+
 /** What the Agent tab says about a pending start: an i18n key with its params, and how to draw it. */
 export interface QueuedStartLine {
   key: string

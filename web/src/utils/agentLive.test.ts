@@ -1,0 +1,176 @@
+import { describe, it, expect, vi } from 'vitest'
+import {
+  AGENT_STREAM_RETRY_MAX_MS,
+  NO_AGENT_LIVE,
+  agentLiveKey,
+  agentStreamDelay,
+  createAgentLiveRegistry,
+  createLoadGate,
+  parseAgentLiveFrame,
+} from '@/utils/agentLive'
+
+const item = '{"namespace":"acme","project_key":"PROJ","item_number":3}'
+
+describe('parseAgentLiveFrame', () => {
+  it('reads the ready and live frames', () => {
+    expect(parseAgentLiveFrame({ event: 'ready', data: '{"live":true}' })).toEqual({ kind: 'ready', live: true })
+    expect(parseAgentLiveFrame({ event: 'live', data: '{"live":false}' })).toEqual({ kind: 'live', live: false })
+  })
+  it('reads the session and turns frames', () => {
+    expect(parseAgentLiveFrame({ event: 'session', data: item })).toEqual({ kind: 'session' })
+    expect(parseAgentLiveFrame({ event: 'turns', data: item })).toEqual({ kind: 'turns' })
+  })
+  it('drops a frame it cannot read', () => {
+    expect(parseAgentLiveFrame({ event: 'ready', data: 'nope' })).toBeNull()
+    expect(parseAgentLiveFrame({ event: 'ready', data: '{"live":"yes"}' })).toBeNull()
+    expect(parseAgentLiveFrame({ event: 'ready', data: 'null' })).toBeNull()
+    expect(parseAgentLiveFrame({ event: 'other', data: item })).toBeNull()
+    expect(parseAgentLiveFrame({ event: 'message', data: item })).toBeNull()
+  })
+})
+
+describe('agentStreamDelay', () => {
+  it('backs off from a quick first reconnect to a cap', () => {
+    expect([0, 1, 2, 3, 5, 9].map(agentStreamDelay)).toEqual([250, 2000, 4000, 8000, 30000, 30000])
+    expect(agentStreamDelay(1000)).toBe(AGENT_STREAM_RETRY_MAX_MS)
+  })
+})
+
+describe('agentLiveKey', () => {
+  it('names the item, with the namespace when given', () => {
+    expect(agentLiveKey('PROJ', 3)).toBe('/PROJ/3')
+    expect(agentLiveKey('PROJ', 3, 'acme')).toBe('acme/PROJ/3')
+  })
+})
+
+describe('createAgentLiveRegistry', () => {
+  it('starts one stream for many holders and stops it with the last', () => {
+    const reg = createAgentLiveRegistry()
+    const stop = vi.fn()
+    const start = vi.fn(() => stop)
+    const r1 = reg.acquire('k', start)
+    const r2 = reg.acquire('k', start)
+    expect(start).toHaveBeenCalledTimes(1)
+    r1()
+    expect(stop).not.toHaveBeenCalled()
+    r2()
+    expect(stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores a release called twice', () => {
+    const reg = createAgentLiveRegistry()
+    const stop = vi.fn()
+    const r1 = reg.acquire('k', () => stop)
+    const r2 = reg.acquire('k', () => stop)
+    r1()
+    r1()
+    expect(stop).not.toHaveBeenCalled()
+    r2()
+    expect(stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts again after the last release', () => {
+    const reg = createAgentLiveRegistry()
+    const start = vi.fn(() => () => {})
+    reg.acquire('k', start)()
+    reg.acquire('k', start)
+    expect(start).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives NO_AGENT_LIVE for an unknown key', () => {
+    const reg = createAgentLiveRegistry()
+    expect(reg.get('nope')).toBe(NO_AGENT_LIVE)
+    expect(NO_AGENT_LIVE).toEqual({ live: false, turns: 0 })
+    expect(Object.isFrozen(NO_AGENT_LIVE)).toBe(true)
+  })
+
+  it('keeps one state object until the state changes', () => {
+    const reg = createAgentLiveRegistry()
+    reg.acquire('k', () => () => {})
+    const first = reg.get('k')
+    expect(reg.get('k')).toBe(first)
+    reg.setLive('k', false)
+    expect(reg.get('k')).toBe(first)
+    reg.setLive('k', true)
+    const live = reg.get('k')
+    expect(live).not.toBe(first)
+    expect(live).toEqual({ live: true, turns: 0 })
+    expect(reg.get('k')).toBe(live)
+    reg.bumpTurns('k')
+    expect(reg.get('k')).not.toBe(live)
+    expect(reg.get('k')).toEqual({ live: true, turns: 1 })
+  })
+
+  it('notifies once per change', () => {
+    const reg = createAgentLiveRegistry()
+    reg.acquire('k', () => () => {})
+    const listener = vi.fn()
+    const off = reg.subscribe(listener)
+    reg.setLive('k', true)
+    expect(listener).toHaveBeenCalledTimes(1)
+    reg.setLive('k', true)
+    expect(listener).toHaveBeenCalledTimes(1)
+    reg.bumpTurns('k')
+    reg.bumpTurns('k')
+    expect(listener).toHaveBeenCalledTimes(3)
+    expect(reg.get('k').turns).toBe(2)
+    off()
+    reg.bumpTurns('k')
+    expect(listener).toHaveBeenCalledTimes(3)
+  })
+
+  it('forgets a key after its last release and ignores later signals', () => {
+    const reg = createAgentLiveRegistry()
+    const release = reg.acquire('k', () => () => {})
+    reg.setLive('k', true)
+    reg.bumpTurns('k')
+    const listener = vi.fn()
+    reg.subscribe(listener)
+    release()
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(reg.get('k')).toBe(NO_AGENT_LIVE)
+    reg.setLive('k', true)
+    reg.bumpTurns('k')
+    expect(reg.get('k')).toBe(NO_AGENT_LIVE)
+    expect(listener).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps keys apart', () => {
+    const reg = createAgentLiveRegistry()
+    reg.acquire('a', () => () => {})
+    reg.acquire('b', () => () => {})
+    reg.setLive('a', true)
+    expect(reg.get('b')).toEqual({ live: false, turns: 0 })
+  })
+})
+
+describe('createLoadGate', () => {
+  it('lets a load start when none runs', () => {
+    expect(createLoadGate().begin(false)).toBe(true)
+  })
+  it('owes a follow-up to a follow load requested while one runs', () => {
+    const gate = createLoadGate()
+    expect(gate.begin(false)).toBe(true)
+    expect(gate.begin(true)).toBe(false)
+    expect(gate.end()).toBe(true)
+  })
+  it('owes nothing when a follow load ran itself', () => {
+    const gate = createLoadGate()
+    expect(gate.begin(true)).toBe(true)
+    expect(gate.end()).toBe(false)
+  })
+  it('owes nothing to a plain load requested while one runs', () => {
+    const gate = createLoadGate()
+    expect(gate.begin(false)).toBe(true)
+    expect(gate.begin(false)).toBe(false)
+    expect(gate.end()).toBe(false)
+  })
+  it('clears the debt once it is reported', () => {
+    const gate = createLoadGate()
+    gate.begin(false)
+    gate.begin(true)
+    expect(gate.end()).toBe(true)
+    expect(gate.begin(false)).toBe(true)
+    expect(gate.end()).toBe(false)
+  })
+})

@@ -12,6 +12,7 @@ import {
   agentIndicatorTooltip,
   agentStateLines,
   agentPollMs,
+  agentStreamPollMs,
   queuedStartLine,
   agentSessionQueryKey,
   agentStartableBy,
@@ -127,6 +128,23 @@ describe('agentPollMs with no session', () => {
   it('stops for a failed start or none', () => {
     expect(agentPollMs(noSession('failed'), true)).toBe(false)
     expect(agentPollMs(noSession(null), true)).toBe(false)
+  })
+})
+
+describe('agentStreamPollMs', () => {
+  it('slows a poll to the idle rate while the stream is live', () => {
+    expect(agentStreamPollMs(AGENT_POLL_OPEN_MS, true)).toBe(AGENT_POLL_IDLE_MS)
+  })
+  it('leaves the poll alone while the stream is not live', () => {
+    expect(agentStreamPollMs(AGENT_POLL_OPEN_MS, false)).toBe(AGENT_POLL_OPEN_MS)
+  })
+  it('keeps a stopped poll stopped', () => {
+    expect(agentStreamPollMs(false, true)).toBe(false)
+    expect(agentStreamPollMs(false, false)).toBe(false)
+  })
+  it('never speeds a poll that is already slower', () => {
+    expect(agentStreamPollMs(AGENT_POLL_IDLE_MS, true)).toBe(AGENT_POLL_IDLE_MS)
+    expect(agentStreamPollMs(60000, true)).toBe(60000)
   })
 })
 

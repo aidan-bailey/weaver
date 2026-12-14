@@ -12,7 +12,7 @@
 2. **The runner's table**: add a `ToolSet` to `ToolSets` (`api/internal/assistant/toolsets.go`), each tool with its kind. What runs without asking (`ToolSet.NoAsk()`) is the set's read tools plus `ExtraNoAsk`; what asks every time (`ToolSet.AlwaysAsk()`) is its delete tools. An `ExtraNoAsk` entry needs its reason in a comment beside it, is a write tool of the set, and is never a delete tool.
 3. **The stub** (`test/e2e/stubs/assistant/server.mjs`): `tool_sets` in its `/v1/status` lists the same names as `ToolSets`, or specs pass against a runner that has the set while the real one doesn't, and the other way round.
 4. **The prompts**: the frame may name only its set's tools. A new set needs nothing in `assistant_prompt.tmpl` unless it asks (the approval card lines) or has a delete tool.
-5. **The tests that hold all of it**: `TestToolSets_MatchTheMCPSets`, `TestToolSets_AreTheMCPRunnerSets`, `TestToolSets_NoAskIsReadPlusExtras`, `TestToolSet_AssistantNoAskIsTodaysAllowList` (the assistant's allow-list never changes by accident), and `TestPromptTools_FrameNamesOnlyItsSetsTools`.
+5. **The tests that hold all of it**: `TestToolSets_MatchTheMCPSets`, `TestToolSets_AreTheMCPRunnerSets`, `TestToolSets_NoAskIsReadPlusExtras`, `TestToolSet_AssistantNoAskIsTodaysAllowList` (the assistant's allow-list never changes by accident), `TestPromptTools_FrameNamesOnlyItsSetsTools`, and, for a set with a write tool, `TestDecideUnattended_ClassifiesEveryRunnerWriteTool` (a run may use it, or not) and `TestToolTargets_NameRunnerTools` (a tool that takes a list goes in `toolTargets`, `api/internal/assistant/runner/summary.go`).
 
 ## Adding a built-in agent
 

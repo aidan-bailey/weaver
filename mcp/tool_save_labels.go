@@ -44,7 +44,7 @@ type checkedLabel struct {
 
 func handleSaveLabels(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	var args struct {
-		Labels []labelEntry `json:"labels"`
+		Labels []map[string]any `json:"labels"`
 	}
 	if err := request.BindArguments(&args); err != nil {
 		return mcp.NewToolResultError("invalid arguments: " + err.Error()), nil
@@ -53,7 +53,11 @@ func handleSaveLabels(_ context.Context, request mcp.CallToolRequest) (*mcp.Call
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	entries := make([]checkedLabel, len(args.Labels))
-	for i, e := range args.Labels {
+	for i, raw := range args.Labels {
+		e, err := labelEntryOf(raw)
+		if err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("labels[%d]: %v", i, err)), nil
+		}
 		ce, err := checkLabelEntry(e)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("labels[%d]: %v", i, err)), nil
@@ -78,6 +82,29 @@ func handleSaveLabels(_ context.Context, request mcp.CallToolRequest) (*mcp.Call
 		resetLookups() // cached label lists may be stale
 	}
 	return rep.result(), nil
+}
+
+// labelEntryOf reads one entry, refusing a field save_labels does not take and
+// a value that is not a string: a mistyped or null scope field would
+// otherwise leave the entry with no scope, which makes a global label.
+func labelEntryOf(raw map[string]any) (labelEntry, error) {
+	var e labelEntry
+	fields := map[string]**string{
+		"label": &e.Label, "name": &e.Name, "color": &e.Color, "description": &e.Description,
+		"namespace": &e.Namespace, "project": &e.Project, "repository": &e.Repository,
+	}
+	for k, v := range raw {
+		dst, ok := fields[k]
+		if !ok {
+			return labelEntry{}, fmt.Errorf("unknown field %s; an entry takes label, name, color, description and at most one of %s", k, strings.Join(labelScopeKeys, ", "))
+		}
+		str, ok := v.(string)
+		if !ok {
+			return labelEntry{}, fmt.Errorf("%s is not a string", k)
+		}
+		*dst = &str
+	}
+	return e, nil
 }
 
 // checkLabelEntry checks an entry's shape before any request: one scope at
@@ -135,6 +162,7 @@ func saveLabel(c *Client, e checkedLabel) (string, error) {
 		if err != nil {
 			return "", labelPermission(s, err)
 		}
+		s.forgetLabels()
 		return fmt.Sprintf("created %s label %s (id %s)", s.Name, l.Name, l.ID), nil
 	}
 	cur, err := resolveOwnLabel(c, s, e.edit)
@@ -145,6 +173,7 @@ func saveLabel(c *Client, e checkedLabel) (string, error) {
 	if err != nil {
 		return "", labelPermission(s, err)
 	}
+	s.forgetLabels()
 	var changes []string
 	if _, ok := e.patch["name"]; ok {
 		changes = append(changes, "name → "+l.Name)

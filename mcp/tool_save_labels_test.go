@@ -213,6 +213,8 @@ func TestSaveLabels_RefusesBadBatchesBeforeAnyRequest(t *testing.T) {
 			"labels[0]: give at most one of namespace, project, repository"},
 		{map[string]any{"labels": []any{map[string]any{"name": "x"}}}, "labels[0]: a new label needs name and color"},
 		{map[string]any{"labels": []any{map[string]any{"label": "bug"}}}, "labels[0]: nothing to change; give name, color or description"},
+		{map[string]any{"labels": []any{map[string]any{"project_key": "TF", "name": "x", "color": "#000000"}}}, "labels[0]: unknown field project_key"},
+		{map[string]any{"labels": []any{map[string]any{"project": nil, "name": "x", "color": "#000000"}}}, "labels[0]: project is not a string"},
 	}
 	for i, tc := range cases {
 		text, isErr := runTool(t, handleSaveLabels, tc.args)
@@ -269,5 +271,52 @@ func TestSaveLabels_ForbiddenSaysWhoMay(t *testing.T) {
 				t.Errorf("want %q in:\n%s", tc.who, text)
 			}
 		})
+	}
+}
+
+func TestSaveLabels_EditAfterRenameAndCreateReachesTheNewLabel(t *testing.T) {
+	api := newFakeAPI(t)
+	var mu sync.Mutex
+	renamed, created := false, false
+	api.on("GET /api/v1/admin/labels", func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		first := fakeLabel("g1", "bug", "global", 0)
+		if renamed {
+			first = fakeLabel("g1", "defect", "global", 0)
+		}
+		list := []map[string]any{first}
+		if created {
+			list = append(list, fakeLabel("g2", "bug", "global", 0))
+		}
+		writeAPIData(w, list, nil)
+	})
+	api.on("PATCH /api/v1/labels/g1", func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		renamed = true
+		mu.Unlock()
+		writeAPIData(w, fakeLabel("g1", "defect", "global", 0), nil)
+	})
+	api.on("POST /api/v1/admin/labels", func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		created = true
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+		writeAPIData(w, fakeLabel("g2", "bug", "global", 0), nil)
+	})
+	answerLabel(t, api, "PATCH /api/v1/labels/g2", "g2", "global", http.StatusOK)
+
+	// Entry 1 renames bug to defect, entry 2 makes a new bug, entry 3 edits
+	// bug: it must reach the new label, not the renamed one a cached list holds.
+	text, isErr := runTool(t, handleSaveLabels, map[string]any{"labels": []any{
+		map[string]any{"label": "bug", "name": "defect"},
+		map[string]any{"name": "bug", "color": "#0000ff"},
+		map[string]any{"label": "bug", "color": "#ff0000"},
+	}})
+	if isErr || !strings.Contains(text, "Done: 3 of 3") {
+		t.Fatalf("got %v:\n%s", isErr, text)
+	}
+	if g1, g2 := len(api.sent("PATCH /api/v1/labels/g1")), len(api.sent("PATCH /api/v1/labels/g2")); g1 != 1 || g2 != 1 {
+		t.Errorf("want g1 patched once (the rename) and g2 once (the edit), got g1 %d, g2 %d: %v", g1, g2, api.requests())
 	}
 }

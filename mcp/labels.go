@@ -119,7 +119,7 @@ func resolveLabelRepository(c *Client, ref string) (id, name, namespace string, 
 // entry of the same call may have just created the label.
 func resolveOwnLabel(c *Client, s labelScope, ref string) (Label, error) {
 	for _, refresh := range []bool{false, true} {
-		labels, err := lookup("labels|"+s.Path, refresh, func() ([]Label, error) { return c.ListScopeLabels(s.Path) })
+		labels, err := lookup(s.cacheKey(), refresh, func() ([]Label, error) { return c.ListScopeLabels(s.Path) })
 		if err != nil {
 			return Label{}, labelPermission(s, fmt.Errorf("listing labels: %w", err))
 		}
@@ -146,6 +146,14 @@ func resolveOwnLabel(c *Client, s labelScope, ref string) (Label, error) {
 	}
 	return Label{}, fmt.Errorf("no label %q of %s", ref, s.Name)
 }
+
+// cacheKey is the lookup key of the scope's label list.
+func (s labelScope) cacheKey() string { return "labels|" + s.Path }
+
+// forgetLabels drops the scope's cached label list after a write to it. A
+// miss refetches, but a hit does not: after a rename and a create of the old
+// name, a stale list would still find the renamed label by that name.
+func (s labelScope) forgetLabels() { forgetLookup(s.cacheKey()) }
 
 // labelPermission says who may manage s's labels when the API refused the
 // call as forbidden.

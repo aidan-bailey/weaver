@@ -226,6 +226,7 @@ func deleteLabel(c *Client, t map[string]string) (string, error) {
 	if err := c.DeleteLabel(l.ID); err != nil {
 		return "", labelPermission(s, err)
 	}
+	s.forgetLabels()
 	items := "items"
 	if l.ItemCount == 1 {
 		items = "item"

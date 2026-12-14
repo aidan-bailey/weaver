@@ -188,7 +188,7 @@ test.describe('Agents dock', () => {
 
         // No assistant: no ✦, no switch, and no General row; the list is the member's agents.
         await expect(page.getByTestId('assistant-toggle')).toHaveCount(0);
-        await expect(dock.getByTestId('dock-switch')).toHaveCount(0);
+        await expect(dock.getByTestId('dock-tabs')).toHaveCount(0);
         await topLineOf(dock).click();
         const list = dock.getByTestId('dock-list');
         await expect(list.getByTestId('dock-row')).toHaveCount(1, { timeout: 15000 });

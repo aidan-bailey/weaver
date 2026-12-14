@@ -445,7 +445,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
   )
 
   const chooseChat = useCallback(
-    (agent: string) => {
+    async (agent: string) => {
       const shown = displayRef.current.shown
       if (shown.kind !== 'item') return
       const item = shown.item
@@ -454,7 +454,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
       chooseView('assistant')
       const step = onChooseChat(stateRef.current, item, agent, findChat(tabsRef.current, item, agent)?.id ?? null)
       commit(step.state)
-      if (step.lookup) lookUp(step.lookup).catch(() => {})
+      if (step.lookup) await lookUp(step.lookup)
     },
     [chooseView, commit, lookUp, chosenChats, saveChosen],
   )

@@ -1,7 +1,6 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { AssistantTab } from '@/api/assistantTypes'
 import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
 import { AssistantChatPane } from '@/components/assistant/AssistantChatPane'
 import { AssistantResizeHandle } from '@/components/assistant/AssistantResizeHandle'
@@ -21,25 +20,26 @@ import { workspacePath } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
 import { listModel, shownItem, type ListRow, type LiveTabState } from '@/utils/assistantList'
 import { activeAgentRow, dockItemOf, dockLabelKeys, DOCK_WIDTH_PREF, pinShown } from '@/utils/dock'
+import { dockTabs } from '@/utils/dockTabs'
 import { itemPath } from '@/utils/globalView'
 import { DockList } from './DockList'
 import { DockPin } from './DockPin'
-import { DockSwitch } from './DockSwitch'
+import { DockTabs } from './DockTabs'
 import { DockTopLine, type DockTopLineShown } from './DockTopLine'
 
 /**
  * The one right-hand dock (design: docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md):
  * a column at lg and up, an overlay below. Its top line names what it shows and opens the list of
- * chats and agents; under it, for an item, the Assistant/Agent switch; then the assistant view (the
+ * chats and agents; under it, for an item, the tab row (a tab per chat, `+`, the loom agent's tab); then the assistant view (the
  * item's chat, or General) or the agent view (`AgentSessionPane`). Mount it only while it shows
  * (`useDockFrame().rendered`), so a closed dock polls nothing.
  */
 export function Dock(): ReactElement {
   const { t } = useTranslation()
   const halves = useDockHalves()
-  const { listOpen, savedWidth } = useDockFrame()
+  const { listOpen, savedWidth, assistantAgents } = useDockFrame()
   const { display, tabs, tabState, unread, agents, agentsError } = useDockLists()
-  const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, closeChats } = useDockActions()
+  const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, chooseChat, closeChats } = useDockActions()
   const { activeNamespace, namespaces } = useNamespaceContext()
   const labels = dockLabelKeys(halves)
   const { width, onResize, onCommit, onReset } = useDockWidth(DOCK_WIDTH_PREF, savedWidth)
@@ -49,7 +49,8 @@ export function Dock(): ReactElement {
   const topLineRef = useRef<HTMLButtonElement>(null)
   // A failed pick or close shows under the top line, whichever view is open.
   const [error, setError] = useState<string | null>(null)
-  const [closing, setClosing] = useState<AssistantTab | null>(null)
+  // The chats a busy-close modal waits to close.
+  const [closing, setClosing] = useState<string[] | null>(null)
   // What the open transcript knows about its chat being busy, sooner than the polled chat list.
   const [liveBusy, setLiveBusy] = useState<LiveTabState | null>(null)
 
@@ -65,7 +66,7 @@ export function Dock(): ReactElement {
   // The item's live session view, polled while the agent view shows it, and on the assistant view
   // while the item has an active agent, since the pin reads it. When it disagrees with its row, the
   // agents list is stale and refetches.
-  const liveView = useRefreshStaleAgentRows(display.view === 'agent' || (display.switchShown && agentRow) ? agentItem : null, agents)
+  const liveView = useRefreshStaleAgentRows(display.view === 'agent' || (display.loomTabShown && agentRow) ? agentItem : null, agents)
   // The pin shows while the Inbox would list the item's agent, and only on the assistant view, so the
   // hidden pane never holds one: its reply box mounts afresh from the shared draft on each switch.
   const pin =
@@ -128,11 +129,11 @@ export function Dock(): ReactElement {
     }
   }
 
-  const closeNow = async (id: string) => {
+  const closeNow = async (ids: string[]) => {
     setClosing(null)
     setError(null)
     try {
-      await closeChats([id])
+      await closeChats(ids)
     } catch (err) {
       setError(getLocalizedError(err, t, 'assistant.loadFailed'))
     }
@@ -140,14 +141,43 @@ export function Dock(): ReactElement {
 
   // An idle chat closes at once; one still replying (or waiting for an approval) asks first, since
   // closing stops it.
-  const onCloseChat = (row: ListRow) => {
-    const open = tabs.find((x) => x.id === row.chatId)
+  const closeChatById = (id: string) => {
+    const open = tabs.find((x) => x.id === id)
     if (!open) return
     const busy =
       liveBusy?.id === open.id ? liveBusy.turnInFlight || liveBusy.awaitingApproval : open.turn_in_flight || open.awaiting_approval
-    if (busy) setClosing(open)
-    else void closeNow(open.id)
+    if (busy) setClosing([open.id])
+    else void closeNow([open.id])
   }
+  const onCloseChat = (row: ListRow) => {
+    if (row.chatId) closeChatById(row.chatId)
+  }
+
+  // The tab row's chat side picks: a failed lookup shows under the top line, as a list pick's does.
+  const onChooseChat = async (agent: string) => {
+    setError(null)
+    try {
+      await chooseChat(agent)
+    } catch (err) {
+      setError(getLocalizedError(err, t, 'assistant.loadFailed'))
+    }
+  }
+  const tabsModel = useMemo(
+    () =>
+      shownRef
+        ? dockTabs({
+            item: shownRef,
+            tabs,
+            agents: assistantAgents,
+            state: tabState,
+            view: display.view,
+            loom: display.loomTabShown,
+            unread,
+            live: liveBusy,
+          })
+        : null,
+    [shownRef, tabs, assistantAgents, tabState, display.view, display.loomTabShown, unread, liveBusy],
+  )
 
   const hasActiveAgent = agents?.some((r) => !r.ended_at) ?? false
   // With nothing to list, the agents-only list says why: none running, still loading, or the load
@@ -180,7 +210,15 @@ export function Dock(): ReactElement {
         expandPath={display.view === 'agent' ? workspacePath(agentItem) : null}
         buttonRef={topLineRef}
       />
-      {display.switchShown && <DockSwitch view={display.view} onChoose={chooseView} badge={agentRow ? agentBadge(agentRow) : null} />}
+      {halves.assistant && tabsModel?.shown && (
+        <DockTabs
+          model={tabsModel}
+          badge={agentRow ? agentBadge(agentRow) : null}
+          onChooseChat={(agent) => void onChooseChat(agent)}
+          onChooseLoom={() => chooseView('agent')}
+          onCloseChat={closeChatById}
+        />
+      )}
       {error && (
         <p className="border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700 dark:border-red-800/60 dark:bg-red-900/20 dark:text-red-300" role="alert">
           {error}
@@ -245,7 +283,7 @@ export function Dock(): ReactElement {
           </button>
           <button
             type="button"
-            onClick={() => closing && void closeNow(closing.id)}
+            onClick={() => closing && void closeNow(closing)}
             className="rounded-md bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-700"
           >
             {t('assistant.closeAndStop')}

@@ -152,7 +152,7 @@ const AGENT_QUESTION = 'Which approach should I take?';
 
 /** The switch's two sides, under an item's top line. */
 function switchOf(panel: Panel) {
-  const group = panel.getByTestId('dock-switch');
+  const group = panel.getByTestId('dock-tabs');
   return {
     assistant: group.getByRole('button', { name: 'Assistant', exact: true }),
     agent: group.getByRole('button', { name: 'Agent', exact: true }),
@@ -1134,7 +1134,7 @@ test.describe('AI assistant (admin)', () => {
       await expect(panel.getByTestId('assistant-input')).toBeVisible();
       await pick(panel, 'general');
       await expect(topLine(panel)).toHaveText('General');
-      await expect(panel.getByTestId('dock-switch')).toHaveCount(0);
+      await expect(panel.getByTestId('dock-tabs')).toHaveCount(0);
       // Neither changed the kept view.
       await keptView('agent');
 
@@ -1370,7 +1370,7 @@ test.describe('AI assistant (admin)', () => {
       await expect(page.getByRole('complementary', { name: 'Assistant', exact: true })).toBeVisible();
       await expect(page.getByTestId('agent-dock-toggle')).toHaveCount(0);
       await expect(topLine(panel)).toHaveText(`${chat.displayId} Loom off chat`);
-      await expect(panel.getByTestId('dock-switch')).toHaveCount(0);
+      await expect(panel.getByTestId('dock-tabs')).toHaveCount(0);
       // The list holds General and the chat; the agent is not in it.
       const list = await openList(panel);
       await expect(list.getByTestId('dock-row')).toHaveCount(2);

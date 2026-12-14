@@ -5,6 +5,7 @@ import { Sparkles, X } from 'lucide-react'
 import { AGENT_DOT } from '@/components/agent/styles'
 import { AGENT_BADGE_COLOR } from '@/utils/agentSession'
 import { filterList, type ChatMarker, type ListGroup, type ListModel, type ListRow } from '@/utils/assistantList'
+import { MARKER_CLASS, MARKER_LABEL } from './chatMarkers'
 
 interface DockListProps {
   id: string
@@ -23,18 +24,6 @@ interface DockListProps {
   /** Escape: close the list without picking. */
   onDismiss: () => void
 }
-
-const MARKER_CLASS: Record<ChatMarker, string> = {
-  approval: 'bg-amber-500',
-  busy: 'animate-pulse bg-indigo-500',
-  unread: 'bg-indigo-500',
-}
-
-const MARKER_LABEL = {
-  approval: 'assistant.list.awaitingApproval',
-  busy: 'assistant.list.working',
-  unread: 'assistant.list.unread',
-} as const
 
 const GROUP_LABEL: Record<ListGroup, string> = {
   waiting: 'assistant.list.waiting',

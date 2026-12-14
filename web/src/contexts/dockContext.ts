@@ -47,8 +47,8 @@ export interface DockActions {
    * kept view, and on the assistant view asks for the item's chat. Rejects when that lookup fails.
    */
   pickRow: (row: ListRow) => Promise<void>
-  /** A chat tab or a `+` pick on the shown item: shows the chat side with that agent's open chat, else the Assistant's (asked for) or a draft, and remembers the choice on the item for the browser session. No-op with no item shown. */
-  chooseChat: (agent: string) => void
+  /** A chat tab or a `+` pick on the shown item: shows the chat side with that agent's open chat, else the Assistant's (asked for) or a draft, and remembers the choice on the item for the browser session. No-op with no item shown. Rejects when the lookup it starts fails, with the previous view restored. */
+  chooseChat: (agent: string) => Promise<void>
   /** Closes chats, keeping their history (a tab's close, or a list row's close of every chat on its item); closes what it can and rejects with the first refusal. */
   closeChats: (ids: string[]) => Promise<void>
   /** The draft's first send created its conversation: show the real chat. */

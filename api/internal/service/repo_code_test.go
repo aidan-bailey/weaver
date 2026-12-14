@@ -73,6 +73,45 @@ type rcReader struct {
 	resolveRef                      string
 	treeCommit, fileCommit, srchCom string
 	calls                           int
+
+	// Compare's reads: answers, the arguments each was last given, how often
+	// each ran and the error each returns.
+	revs                      map[string]model.CodeRef
+	revCalls                  []string
+	mergeBase                 string
+	commits                   model.CodeCommitList
+	diff                      model.CodeDiff
+	mergeBaseArgs, commitArgs [2]string
+	diffArgs                  [2]string
+	commitCalls, diffCalls    int
+	revE, mergeBaseE          error
+	commitsE, diffE           error
+}
+
+func (f *rcReader) ResolveRev(_ context.Context, _ uuid.UUID, rev string) (model.CodeRef, error) {
+	f.calls++
+	f.revCalls = append(f.revCalls, rev)
+	return f.revs[rev], f.revE
+}
+
+func (f *rcReader) MergeBase(_ context.Context, _ uuid.UUID, a, b string) (string, error) {
+	f.calls++
+	f.mergeBaseArgs = [2]string{a, b}
+	return f.mergeBase, f.mergeBaseE
+}
+
+func (f *rcReader) Commits(_ context.Context, _ uuid.UUID, base, head string) (model.CodeCommitList, error) {
+	f.calls++
+	f.commitCalls++
+	f.commitArgs = [2]string{base, head}
+	return f.commits, f.commitsE
+}
+
+func (f *rcReader) Diff(_ context.Context, _ uuid.UUID, from, to string) (model.CodeDiff, error) {
+	f.calls++
+	f.diffCalls++
+	f.diffArgs = [2]string{from, to}
+	return f.diff, f.diffE
 }
 
 func (f *rcReader) Exists(uuid.UUID) bool { return f.exists }
@@ -457,5 +496,122 @@ func TestRepoCode_InvalidQueryMessageCarriesGitsReason(t *testing.T) {
 	wantKeyed(t, err, model.ErrValidation, "invalid_query")
 	if !strings.Contains(err.Error(), "Unmatched ( or") {
 		t.Errorf("message %q lacks git's reason", err.Error())
+	}
+}
+
+// compareFixture is an rcFixture whose reader compares topic (head H) with main
+// (B), merge base MB.
+func compareFixture() (f *rcFixture, b, h, mb string) {
+	f = newRCFixture()
+	b, h, mb = strings.Repeat("b", 40), strings.Repeat("e", 40), strings.Repeat("a", 40)
+	f.reader.revs = map[string]model.CodeRef{"main": {Name: "main", Commit: b}, "topic": {Name: "topic", Commit: h}, h: {Commit: h}}
+	f.reader.mergeBase = mb
+	f.reader.commits = model.CodeCommitList{Commits: []model.CodeCommit{{Hash: h, Author: "Ada", Subject: "work"}}, Truncated: true}
+	f.reader.diff = model.CodeDiff{Files: []model.CodeDiffFile{{Path: "a.go", Status: model.CodeDiffModified, Added: 1}}}
+	return f, b, h, mb
+}
+
+func TestRepoCode_Compare(t *testing.T) {
+	f, b, h, mb := compareFixture()
+	got, err := f.svc.Compare(context.Background(), f.user, f.repoID, "main", "topic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := f.reader
+	if want := []string{"main", "topic"}; fmt.Sprint(r.revCalls) != fmt.Sprint(want) {
+		t.Errorf("ResolveRev calls = %q, want %q", r.revCalls, want)
+	}
+	if r.mergeBaseArgs != [2]string{b, h} || r.commitArgs != [2]string{b, h} || r.diffArgs != [2]string{mb, h} {
+		t.Errorf("merge base of %v, commits of %v, diff of %v; want (B, H), (B, H) and (MB, H)", r.mergeBaseArgs, r.commitArgs, r.diffArgs)
+	}
+	if got.Base != (RepoCodeRev{Ref: "main", Commit: b}) || got.Head != (RepoCodeRev{Ref: "topic", Commit: h}) || got.MergeBase != mb {
+		t.Errorf("sides = %+v / %+v, merge base %q", got.Base, got.Head, got.MergeBase)
+	}
+	if fmt.Sprint(got.Commits) != fmt.Sprint(r.commits) || fmt.Sprint(got.Diff) != fmt.Sprint(r.diff) {
+		t.Errorf("commits = %+v, diff = %+v; want the reader's", got.Commits, got.Diff)
+	}
+	if got.SyncedAt == nil || !got.SyncedAt.Equal(f.synced) {
+		t.Errorf("SyncedAt = %v, want %v", got.SyncedAt, f.synced)
+	}
+
+	// A head given as a commit keeps no ref name.
+	got, err = f.svc.Compare(context.Background(), f.user, f.repoID, "", h)
+	if err != nil || got.Head != (RepoCodeRev{Commit: h}) {
+		t.Errorf("Compare by commit = %+v, %v; want head %s with no ref", got, err, h)
+	}
+	if last := r.revCalls[len(r.revCalls)-2]; last != "" {
+		t.Errorf("base passed as %q, want \"\" for the default branch", last)
+	}
+}
+
+func TestRepoCode_Compare_NoMergeBase(t *testing.T) {
+	f, _, _, _ := compareFixture()
+	f.reader.mergeBase = ""
+	_, err := f.svc.Compare(context.Background(), f.user, f.repoID, "main", "topic")
+	wantKeyed(t, err, model.ErrConflict, "no_merge_base")
+	if f.reader.commitCalls != 0 || f.reader.diffCalls != 0 {
+		t.Errorf("commits read %d times and diff %d times, want neither", f.reader.commitCalls, f.reader.diffCalls)
+	}
+}
+
+// A branch already merged into base compares as empty, not as an error.
+func TestRepoCode_Compare_HeadAlreadyInBase(t *testing.T) {
+	f, _, h, _ := compareFixture()
+	f.reader.mergeBase = h
+	f.reader.commits = model.CodeCommitList{Commits: []model.CodeCommit{}}
+	f.reader.diff = model.CodeDiff{Files: []model.CodeDiffFile{}}
+	got, err := f.svc.Compare(context.Background(), f.user, f.repoID, "main", "topic")
+	if err != nil || got.MergeBase != h || len(got.Commits.Commits) != 0 || len(got.Diff.Files) != 0 {
+		t.Errorf("Compare = %+v, %v; want merge base H with no commits or files", got, err)
+	}
+}
+
+func TestRepoCode_Compare_AccessAndReadiness(t *testing.T) {
+	f, _, _, _ := compareFixture()
+	f.members.err = model.ErrNotFound
+	_, err := f.svc.Compare(context.Background(), f.user, f.repoID, "main", "topic")
+	if !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("no access: err = %v, want ErrNotFound", err)
+	}
+	if key, _ := model.ErrorKey(err); key != "" {
+		t.Errorf("no access: key %q, want a bare not found", key)
+	}
+	if f.reader.calls != 0 {
+		t.Error("reader called for a caller without access")
+	}
+
+	f, _, _, _ = compareFixture()
+	f.mirrors.status[f.repoID] = model.SourceRepoMirror{Status: model.MirrorStatusPending}
+	_, err = f.svc.Compare(context.Background(), f.user, f.repoID, "main", "topic")
+	wantKeyed(t, err, model.ErrConflict, "mirror_not_ready")
+	if f.reader.calls != 0 {
+		t.Error("reader read although the mirror is not ready")
+	}
+}
+
+func TestRepoCode_Compare_ErrorMapping(t *testing.T) {
+	for _, tt := range []struct {
+		reader  error
+		want    error
+		wantKey string
+	}{
+		{gitmirror.ErrRefNotFound, model.ErrNotFound, "ref_not_found"},
+		{gitmirror.ErrInvalidRef, model.ErrValidation, "invalid_ref"},
+		{gitmirror.ErrBusy, model.ErrUnavailable, "mirror_busy"},
+	} {
+		wrapped := errors.Join(errors.New("detail"), tt.reader)
+		for name, set := range map[string]func(r *rcReader){
+			"ResolveRev": func(r *rcReader) { r.revE = wrapped },
+			"MergeBase":  func(r *rcReader) { r.mergeBaseE = wrapped },
+			"Commits":    func(r *rcReader) { r.commitsE = wrapped },
+			"Diff":       func(r *rcReader) { r.diffE = wrapped },
+		} {
+			t.Run(tt.wantKey+"/"+name, func(t *testing.T) {
+				f, _, _, _ := compareFixture()
+				set(f.reader)
+				_, err := f.svc.Compare(context.Background(), f.user, f.repoID, "main", "topic")
+				wantKeyed(t, err, tt.want, tt.wantKey)
+			})
+		}
 	}
 }

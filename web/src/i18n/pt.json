@@ -727,6 +727,7 @@
   "errors.invalid_query": "A consulta de busca não é válida",
   "errors.file_too_large": "Este arquivo é grande demais para ser lido",
   "errors.invalid_line_range": "O intervalo de linhas não é válido",
+  "errors.no_merge_base": "Estes dois commits não têm histórico em comum, por isso não podem ser comparados.",
   "errors.namespace_slug_invalid": "O identificador do namespace deve ter 2-30 caracteres alfanuméricos minúsculos ou hífens, começando com uma letra.",
   "errors.namespace_slug_reserved": "O identificador de namespace \"{{slug}}\" é reservado.",
   "errors.project_key_in_use": "A chave de projeto \"{{key}}\" já está em uso.",

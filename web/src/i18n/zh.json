@@ -522,6 +522,7 @@
   "common.system": "系统",
   "common.top": "顶部",
   "common.unknown": "未知",
+  "common.viaAgent": "通过 {{name}}",
   "common.you": "你",
   "errors.display_name_required": "显示名称为必填项。",
   "errors.email_already_exists": "此电子邮件的用户已存在。",

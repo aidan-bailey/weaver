@@ -11,6 +11,7 @@ import { MentionSearchModal } from '@/components/ui/MentionSearchModal'
 import { Avatar } from '@/components/ui/Avatar'
 import { Spinner } from '@/components/ui/Spinner'
 import { ScrollableDate } from '@/components/ui/ScrollableDate'
+import { ViaAgentMark } from '@/components/workitems/ViaAgentMark'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { getMarkdownComponents } from '@/components/ui/markdownComponents'
@@ -213,6 +214,7 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
       {(sortOrder === 'desc' ? [...(comments ?? [])].reverse() : (comments ?? [])).map((c) => (
         <div
           key={c.id}
+          data-testid="comment"
           ref={c.id === highlightedCommentId ? highlightRef : undefined}
           className={`group/comment border-b border-gray-100 dark:border-gray-700 pb-3 rounded-md transition-colors duration-700 ${
             c.id === highlightedCommentId ? 'bg-indigo-50 dark:bg-indigo-900/30 ring-1 ring-indigo-300 dark:ring-indigo-600 px-2 py-2 -mx-2' : ''
@@ -312,6 +314,7 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
                 <div className="flex items-center gap-2 min-w-0">
                   <Avatar name={authorName(c.author_id)} avatarUrl={authorAvatarUrl(c.author_id)} size="xs" />
                   <span className="text-sm font-medium text-gray-700 dark:text-gray-300 shrink-0">{authorName(c.author_id)}</span>
+                  {c.via_agent && <ViaAgentMark name={c.via_agent.name} />}
                   <ScrollableDate date={c.created_at} />
                   {c.edit_count > 0 && <span className="text-xs text-gray-400 dark:text-gray-500 italic shrink-0">{t('comments.editCount', { count: c.edit_count })}</span>}
                   {c.visibility !== 'internal' && (() => {

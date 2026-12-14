@@ -522,6 +522,7 @@
   "common.system": "Sistema",
   "common.top": "Topo",
   "common.unknown": "Desconhecido",
+  "common.viaAgent": "via {{name}}",
   "common.you": "você",
   "errors.display_name_required": "O nome de exibição é obrigatório.",
   "errors.email_already_exists": "Já existe um usuário com este e-mail.",

@@ -522,6 +522,7 @@
   "common.system": "システム",
   "common.top": "先頭",
   "common.unknown": "不明",
+  "common.viaAgent": "{{name}} 経由",
   "common.you": "あなた",
   "errors.display_name_required": "表示名は必須です。",
   "errors.email_already_exists": "このメールアドレスのユーザーは既に存在します。",

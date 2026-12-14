@@ -29,6 +29,7 @@ const SAME_VALUE_ALLOWED = new Set([
   'memories.graph.title', // de: "Graph" is the German word too
   'workitems.view.graph', // de: "Graph" is the German word too
   'sidebar.graph', // de: "Graph" is the German word too
+  'common.viaAgent', // fr, pt: "via {{name}}" is the same phrase as English
   'workitems.graph.links.parent', // fr: "Parent" is the French word too
   'workitems.graph.card.details', // de: "Details" is the German word too
   'workitems.graph.card.agentHeading', // de, fr: "Agent" is the word there too, as in agent.indicator.label

@@ -925,6 +925,13 @@ type commentAnchorResponse struct {
 	Status         string    `json:"status"`
 }
 
+// viaAgentResponse names the assistant agent that wrote something, as its
+// agent shows now (a rename shows on old comments).
+type viaAgentResponse struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
+}
+
 type commentResponse struct {
 	ID              uuid.UUID              `json:"id"`
 	AuthorID        *uuid.UUID             `json:"author_id,omitempty"`
@@ -933,6 +940,7 @@ type commentResponse struct {
 	EditCount       int                    `json:"edit_count"`
 	Anchor          *commentAnchorResponse `json:"anchor,omitempty"`
 	ParentCommentID *uuid.UUID             `json:"parent_comment_id,omitempty"`
+	ViaAgent        *viaAgentResponse      `json:"via_agent,omitempty"`
 	CreatedAt       time.Time              `json:"created_at"`
 	UpdatedAt       time.Time              `json:"updated_at"`
 }
@@ -947,6 +955,9 @@ func toCommentResponse(c *model.Comment) commentResponse {
 		ParentCommentID: c.ParentCommentID,
 		CreatedAt:       c.CreatedAt,
 		UpdatedAt:       c.UpdatedAt,
+	}
+	if c.ViaAgent != nil {
+		resp.ViaAgent = &viaAgentResponse{Key: c.ViaAgent.Key, Name: c.ViaAgent.Name}
 	}
 	if c.Anchor != nil {
 		resp.Anchor = &commentAnchorResponse{

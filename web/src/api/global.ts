@@ -104,8 +104,11 @@ export async function listGlobalRepositories(scope: GlobalScope, opts: { cursor?
   return res.data
 }
 
-export async function listGlobalAgentSessions(scope: GlobalScope, opts: { cursor?: string } = {}) {
-  const res = await api.get<GlobalPage<GlobalAgentSession>>('/agent-sessions', { params: pageParams(scope, opts.cursor) })
+/** `includeEnded` asks for each item's latest session, ended ones included, instead of the live sessions. */
+export async function listGlobalAgentSessions(scope: GlobalScope, opts: { cursor?: string; includeEnded?: boolean } = {}) {
+  const params = pageParams(scope, opts.cursor)
+  if (opts.includeEnded) params.set('include_ended', 'true')
+  const res = await api.get<GlobalPage<GlobalAgentSession>>('/agent-sessions', { params })
   return res.data
 }
 

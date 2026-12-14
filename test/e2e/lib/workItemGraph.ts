@@ -14,6 +14,8 @@ export interface NodeState {
   canStart: boolean;
   blocked: boolean;
   readyToClose: boolean;
+  /** Which rule makes the node ready to close (it is drawn with the halo): all sub-items done, or its agent's branch merged and the agent finished. */
+  readyRule: 'subItems' | 'merged' | null;
   standIn: boolean;
   fill: string;
   visible: boolean;

@@ -48,11 +48,14 @@ export function useGlobalRepositories(scope: GlobalScope) {
   })
 }
 
-/** Active agent sessions, polled at the worker's sync interval. `enabled` is off while loom is. */
-export function useGlobalAgentSessions(scope: GlobalScope, enabled: boolean) {
+/**
+ * Active agent sessions, polled at the worker's sync interval. `enabled` is off while loom is.
+ * `includeEnded` reads each item's latest session instead, ended ones too, under its own query key.
+ */
+export function useGlobalAgentSessions(scope: GlobalScope, enabled: boolean, includeEnded = false) {
   return useInfiniteQuery({
-    queryKey: ['global', 'agent-sessions', scope],
-    queryFn: ({ pageParam }) => listGlobalAgentSessions(scope, { cursor: pageParam || undefined }),
+    queryKey: includeEnded ? ['global', 'agent-sessions', scope, 'include-ended'] : ['global', 'agent-sessions', scope],
+    queryFn: ({ pageParam }) => listGlobalAgentSessions(scope, { cursor: pageParam || undefined, includeEnded }),
     initialPageParam: '',
     getNextPageParam: (last) => (last.meta.has_more ? last.meta.cursor : undefined),
     enabled,
@@ -78,11 +81,12 @@ export function useAgentAccounts(scope: GlobalScope, enabled: boolean) {
 
 /**
  * Every active agent session of the scope by work item ID, read to the last page (a session belongs
- * to whichever item page it falls on); empty while loom is off, and with no request then.
+ * to whichever item page it falls on); empty while loom is off, and with no request then. With
+ * `includeEnded`, each item's latest session, ended ones included.
  */
-export function useGlobalAgentSessionsByItem(scope: GlobalScope): ReadonlyMap<string, AgentSession> {
+export function useGlobalAgentSessionsByItem(scope: GlobalScope, opts: { includeEnded?: boolean } = {}): ReadonlyMap<string, AgentSession> {
   const { enabled } = useLoomSettings()
-  const query = useGlobalAgentSessions(scope, enabled)
+  const query = useGlobalAgentSessions(scope, enabled, opts.includeEnded ?? false)
   const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = query
   useEffect(() => {
     // A page that failed (after its retry) waits for the next poll, whose refetch clears the error:

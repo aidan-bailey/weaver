@@ -10,6 +10,7 @@ import (
 	"maps"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -519,21 +520,36 @@ type Attachment struct {
 	CreatedAt   string `json:"created_at"`
 }
 
+// UploadAttachment uploads a local file, sent as application/octet-stream.
 func (c *Client) UploadAttachment(projectKey string, itemNumber int, filePath, comment string) (*Attachment, error) {
 	f, err := os.Open(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("open file: %w", err)
 	}
 	defer f.Close()
+	return c.uploadAttachment(projectKey, itemNumber, filepath.Base(filePath), "application/octet-stream", f, comment)
+}
 
+// UploadAttachmentContent uploads content held in memory as filename, of
+// contentType.
+func (c *Client) UploadAttachmentContent(projectKey string, itemNumber int, filename, contentType string, content []byte, comment string) (*Attachment, error) {
+	return c.uploadAttachment(projectKey, itemNumber, filename, contentType, bytes.NewReader(content), comment)
+}
+
+// uploadAttachment sends r as the item's new attachment: one multipart file
+// part named filename, of contentType, and the comment when there is one.
+func (c *Client) uploadAttachment(projectKey string, itemNumber int, filename, contentType string, r io.Reader, comment string) (*Attachment, error) {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 
-	part, err := writer.CreateFormFile("file", filepath.Base(filePath))
+	part, err := writer.CreatePart(textproto.MIMEHeader{
+		"Content-Disposition": {multipart.FileContentDisposition("file", filename)},
+		"Content-Type":        {contentType},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("create form file: %w", err)
 	}
-	if _, err := io.Copy(part, f); err != nil {
+	if _, err := io.Copy(part, r); err != nil {
 		return nil, fmt.Errorf("copy file: %w", err)
 	}
 

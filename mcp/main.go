@@ -43,6 +43,7 @@ var toolImpls = map[string]toolImpl{
 	"create_items":            {createItemsTool, handleCreateItems},
 	"update_items":            {updateItemsTool, handleUpdateItems},
 	"add_comments":            {addCommentsTool, handleAddComments},
+	"add_attachments":         {addAttachmentsTool, handleAddAttachments},
 	"relate_items":            {relateItemsTool, handleRelateItems},
 	"split_item":              {splitItemTool, handleSplitItem},
 	"log_time":                {logTimeTool, handleLogTime},

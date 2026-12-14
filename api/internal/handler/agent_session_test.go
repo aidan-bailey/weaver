@@ -72,6 +72,12 @@ func (f *ashSessions) SetUsage(_ context.Context, id uuid.UUID, u *model.LoomSes
 	}
 	return nil
 }
+func (f *ashSessions) SetBranch(_ context.Context, id uuid.UUID, branch string) error {
+	if r := f.rows[id]; r.Branch == nil {
+		r.Branch = &branch
+	}
+	return nil
+}
 func (f *ashSessions) End(_ context.Context, id uuid.UUID, at time.Time) error {
 	f.rows[id].EndedAt = &at
 	return nil

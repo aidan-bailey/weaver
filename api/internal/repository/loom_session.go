@@ -31,7 +31,7 @@ const loomSessionColumns = `id, work_item_id, source_repository_id, loom_workspa
 	close_requested_at, close_requested_by, close_step, close_error, close_skip_jobs,
 	close_wrap_up_sent_at, close_wrap_up_since, close_skip_wrap_up,
 	close_prompt, close_prompt_sent_at, close_prompt_since, archive_zip_key, archive_zip_bytes, archived_at,
-	queued_start_id, pending_key_ids, usage, created_at, updated_at`
+	queued_start_id, pending_key_ids, usage, branch, merged_at, merge_commit, created_at, updated_at`
 
 type loomSessionScanner interface {
 	Scan(dest ...any) error
@@ -53,15 +53,16 @@ func decodeUsage(raw []byte) (*model.LoomSessionUsage, error) {
 func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	var srcRepo, startedBy, keyID, closeBy, queuedStart uuid.NullUUID
 	var loomID, zipBytes sql.NullInt64
+	var branch, mergeCommit sql.NullString
 	var launchModel, launchEffort, group, verdict, wait, syncErr, closeStep, closeErr, wrapSince, promptText, promptSince, zipKey sql.NullString
-	var synced, ended, closeAt, wrapSent, promptSent, archived sql.NullTime
+	var synced, ended, closeAt, wrapSent, promptSent, archived, mergedAt sql.NullTime
 	var pendingKeys []uuid.UUID
 	var usage []byte
 	if err := s.Scan(&r.ID, &r.WorkItemID, &srcRepo, &r.LoomWorkspace, &loomID, &r.Title, &launchModel, &launchEffort,
 		&startedBy, &keyID, &r.Status, &group, &verdict, &wait, &synced, &syncErr, &ended,
 		&closeAt, &closeBy, &closeStep, &closeErr, &r.CloseSkipJobs, &wrapSent, &wrapSince, &r.CloseSkipWrapUp,
 		&promptText, &promptSent, &promptSince, &zipKey, &zipBytes, &archived,
-		&queuedStart, pq.Array(&pendingKeys), &usage, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		&queuedStart, pq.Array(&pendingKeys), &usage, &branch, &mergedAt, &mergeCommit, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		return err
 	}
 	if srcRepo.Valid {
@@ -119,6 +120,12 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 		return err
 	}
 	r.Usage = u
+	r.Branch = sourceRepoNullString(branch)
+	r.MergeCommit = sourceRepoNullString(mergeCommit)
+	if mergedAt.Valid {
+		t := mergedAt.Time.UTC()
+		r.MergedAt = &t
+	}
 	if archived.Valid {
 		t := archived.Time.UTC()
 		r.ArchivedAt = &t
@@ -192,6 +199,15 @@ func (r *LoomSessionRepository) SetUsage(ctx context.Context, id uuid.UUID, u *m
 		return fmt.Errorf("encoding loom session usage: %w", err)
 	}
 	return r.exec(ctx, "storing loom session usage", setUsageQuery, id, string(b))
+}
+
+// setBranchQuery keeps the first branch stored: a row that has one is left alone.
+const setBranchQuery = `UPDATE loom_sessions SET branch = $2, updated_at = now()
+	WHERE id = $1 AND branch IS NULL`
+
+// SetBranch stores the session's branch unless it already has one.
+func (r *LoomSessionRepository) SetBranch(ctx context.Context, id uuid.UUID, branch string) error {
+	return r.exec(ctx, "storing loom session branch", setBranchQuery, id, branch)
 }
 
 // SetLoomSessionID records loom's ID for the session.

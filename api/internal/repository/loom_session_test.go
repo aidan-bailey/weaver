@@ -316,8 +316,21 @@ func TestSetClosePromptSent_Query(t *testing.T) {
 }
 
 func TestLoomSessionColumns_IncludeUsage(t *testing.T) {
-	if !strings.Contains(loomSessionColumns, "pending_key_ids, usage, created_at") {
-		t.Errorf("loomSessionColumns lacks usage between pending_key_ids and created_at: %s", loomSessionColumns)
+	if !strings.Contains(loomSessionColumns, "pending_key_ids, usage, branch, merged_at, merge_commit, created_at") {
+		t.Errorf("loomSessionColumns lacks usage, then the merge columns, between pending_key_ids and created_at: %s", loomSessionColumns)
+	}
+}
+
+// SetBranch runs only against Postgres (TestDB_SetBranch_StoresOnce runs it); this pins that
+// the write never replaces a stored branch.
+func TestSetBranchQuery_Shape(t *testing.T) {
+	for _, want := range []string{"SET branch = $2", "WHERE id = $1 AND branch IS NULL", "updated_at = now()"} {
+		if !strings.Contains(setBranchQuery, want) {
+			t.Errorf("setBranchQuery lacks %q", want)
+		}
+	}
+	if !strings.Contains(loomSessionColumns, "branch, merged_at, merge_commit") {
+		t.Errorf("loomSessionColumns lacks branch, merged_at, merge_commit: %s", loomSessionColumns)
 	}
 }
 

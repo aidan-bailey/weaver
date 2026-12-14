@@ -66,6 +66,7 @@ type AgentSessionRepository interface {
 	UpdateState(ctx context.Context, id uuid.UUID, st model.LoomSessionState, at time.Time) error
 	SetSyncError(ctx context.Context, id uuid.UUID, key string, at time.Time) error
 	SetUsage(ctx context.Context, id uuid.UUID, u *model.LoomSessionUsage) error
+	SetBranch(ctx context.Context, id uuid.UUID, branch string) error
 	End(ctx context.Context, id uuid.UUID, at time.Time) error
 	Delete(ctx context.Context, id uuid.UUID) error
 	LatestForItem(ctx context.Context, workItemID uuid.UUID) (*model.LoomSession, error)
@@ -1739,6 +1740,20 @@ func (s *AgentSessionService) applyState(ctx context.Context, row *model.LoomSes
 	row.SyncedAt = &at
 	row.SyncError = nil
 	s.storeUsage(ctx, row, st.Usage)
+	s.storeBranch(ctx, row, st.Branch)
+}
+
+// storeBranch keeps the branch loom first reported for the session; a stored branch is never
+// overwritten (the write is WHERE branch IS NULL). Best-effort: a failure is logged, never returned.
+func (s *AgentSessionService) storeBranch(ctx context.Context, row *model.LoomSession, branch string) {
+	if row.Branch != nil || branch == "" {
+		return
+	}
+	if err := s.sessions.SetBranch(ctx, row.ID, branch); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("storing loom session branch")
+		return
+	}
+	row.Branch = &branch
 }
 
 // storeUsage stores the usage block loom reported and mirrors it on row. A nil

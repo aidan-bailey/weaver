@@ -78,9 +78,15 @@ type LoomSession struct {
 	ArchiveZipBytes   *int64
 	ArchivedAt        *time.Time // when the copy and zip were stored, before the kill
 	// Usage is what the session has used, as loom last reported it; nil for none.
-	Usage     *LoomSessionUsage
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	Usage *LoomSessionUsage
+	// Branch is the session's git branch as loom first reported it; nil until then.
+	// MergedAt and MergeCommit are when and where the branch was first seen merged
+	// into the repository's default branch; nil until it was.
+	Branch      *string
+	MergedAt    *time.Time
+	MergeCommit *string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // LoomSessionUsage is what a loom session has used, as loom last reported it

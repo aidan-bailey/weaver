@@ -57,6 +57,8 @@ type asFakeSessions struct {
 	addPendingErr                    error        // returned by AddPendingKey when set
 	setUsageErr                      error        // returned by SetUsage when set
 	usageCalls                       int          // SetUsage calls
+	setBranchErr                     error        // returned by SetBranch when set
+	setBranchCalls                   []string     // the branch of each SetBranch call, in order
 	setCloseErrorErr                 error        // returned by SetCloseError when set
 }
 
@@ -113,6 +115,16 @@ func (f *asFakeSessions) SetUsage(_ context.Context, id uuid.UUID, u *model.Loom
 	}
 	if r := f.rows[id]; r.EndedAt == nil {
 		r.Usage = u
+	}
+	return nil
+}
+func (f *asFakeSessions) SetBranch(_ context.Context, id uuid.UUID, branch string) error {
+	f.setBranchCalls = append(f.setBranchCalls, branch)
+	if f.setBranchErr != nil {
+		return f.setBranchErr
+	}
+	if r := f.rows[id]; r.Branch == nil { // the statement's WHERE branch IS NULL
+		r.Branch = &branch
 	}
 	return nil
 }
@@ -1959,6 +1971,50 @@ func TestAgentSync_GoneKeepsLastUsage(t *testing.T) {
 
 	if row.EndedAt == nil || !reflect.DeepEqual(row.Usage, testUsage(1)) {
 		t.Fatalf("ended %v usage %+v, want an ended row keeping %+v", row.EndedAt, row.Usage, testUsage(1))
+	}
+}
+
+func TestSync_StoresBranchOnce(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: "agent/7"}
+
+	e.sync(t)
+
+	if !reflect.DeepEqual(e.sessions.setBranchCalls, []string{"agent/7"}) || row.Branch == nil || *row.Branch != "agent/7" {
+		t.Fatalf("SetBranch calls %v, branch %v; want one call with agent/7 stored", e.sessions.setBranchCalls, row.Branch)
+	}
+
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: "agent/other"}
+	e.sync(t)
+
+	if len(e.sessions.setBranchCalls) != 1 || row.Branch == nil || *row.Branch != "agent/7" {
+		t.Fatalf("SetBranch calls %v, branch %v; want the first branch kept and no second call", e.sessions.setBranchCalls, row.Branch)
+	}
+}
+
+func TestSync_EmptyBranchStoresNothing(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: ""}
+
+	e.sync(t)
+
+	if len(e.sessions.setBranchCalls) != 0 || row.Branch != nil {
+		t.Fatalf("SetBranch calls %v, branch %v; want none", e.sessions.setBranchCalls, row.Branch)
+	}
+}
+
+func TestSync_BranchWriteFailureKeepsState(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	e.sessions.setBranchErr = errors.New("db down")
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Prompting", Branch: "agent/7"}
+
+	e.sync(t) // fails the test on an error
+
+	if row.Status != "Prompting" || row.Branch != nil || len(e.sessions.setBranchCalls) != 1 {
+		t.Fatalf("status %q branch %v after %d SetBranch calls, want Prompting, nil and one", row.Status, row.Branch, len(e.sessions.setBranchCalls))
 	}
 }
 

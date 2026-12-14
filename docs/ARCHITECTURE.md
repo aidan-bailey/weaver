@@ -1080,7 +1080,7 @@ a turn finds on the other value.
   agents a chat can talk to. A chat on an item names its agent in `POST
   /assistant/conversations/items` (none means the Assistant); General and temp chats are always
   the Assistant's. Guide: [`docs/claude/assistant-agents.md`](claude/assistant-agents.md).
-- What an agent writes is marked "via <agent>" (migration `000101_via_agent`). `ValidateAPIKey` looks up the
+- What an agent writes is marked "via <agent>" (migration `000102_via_agent`). `ValidateAPIKey` looks up the
   chat key it authenticated (`AssistantRepository.AgentByAPIKey`, an indexed read through
   `AgentKeyLookup`) and sets `AuthInfo.ViaAgent`; nothing in a request body can set it, and a failed lookup
   logs a warning and carries no mark. A comment stores `comments.via_agent_id` (the agent's row id) and

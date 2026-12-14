@@ -10,15 +10,15 @@ import (
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 )
 
-// TestDB_ViaAgentMigration pins 000101: a comment gains a nullable
+// TestDB_ViaAgentMigration pins 000102: a comment gains a nullable
 // via_agent_id (NULL on existing rows), the key-lookup index exists, and the
 // down migration drops both without touching any comment.
 func TestDB_ViaAgentMigration(t *testing.T) {
 	ctx := context.Background()
 	db := dbtest.Open(t)
 
-	if err := database.MigrateTo(ctx, db, 100); err != nil {
-		t.Fatalf("migrating to 100: %v", err)
+	if err := database.MigrateTo(ctx, db, 101); err != nil {
+		t.Fatalf("migrating to 101: %v", err)
 	}
 
 	scan := func(query string, args ...any) string {
@@ -36,8 +36,8 @@ func TestDB_ViaAgentMigration(t *testing.T) {
 		VALUES ($1, 1, 'P1-1', 'task', 'seed', $2) RETURNING id`, project, user)
 	before := scan(`INSERT INTO comments (id, work_item_id, author_id, body) VALUES (gen_random_uuid(), $1, $2, 'before') RETURNING id`, item, user)
 
-	if err := database.MigrateTo(ctx, db, 101); err != nil {
-		t.Fatalf("migrating to 101: %v", err)
+	if err := database.MigrateTo(ctx, db, 102); err != nil {
+		t.Fatalf("migrating to 102: %v", err)
 	}
 
 	if got := scan(`SELECT coalesce(via_agent_id::text, 'NULL') FROM comments WHERE id = $1`, before); got != "NULL" {
@@ -50,8 +50,8 @@ func TestDB_ViaAgentMigration(t *testing.T) {
 	marked := scan(`INSERT INTO comments (id, work_item_id, author_id, body, via_agent_id) VALUES (gen_random_uuid(), $1, $2, 'marked', $3) RETURNING id`,
 		item, user, assistantID)
 
-	if err := database.MigrateTo(ctx, db, 100); err != nil {
-		t.Fatalf("migrating back to 100: %v", err)
+	if err := database.MigrateTo(ctx, db, 101); err != nil {
+		t.Fatalf("migrating back to 101: %v", err)
 	}
 	if n := scan(`SELECT count(*) FROM information_schema.columns WHERE table_name = 'comments' AND column_name = 'via_agent_id'`); n != "0" {
 		t.Errorf("comments.via_agent_id survived the down migration")
@@ -63,7 +63,7 @@ func TestDB_ViaAgentMigration(t *testing.T) {
 		t.Errorf("%s of the two comments remain after the down migration, want 2", n)
 	}
 
-	if err := database.MigrateTo(ctx, db, 101); err != nil {
-		t.Fatalf("migrating to 101 again: %v", err)
+	if err := database.MigrateTo(ctx, db, 102); err != nil {
+		t.Fatalf("migrating to 102 again: %v", err)
 	}
 }

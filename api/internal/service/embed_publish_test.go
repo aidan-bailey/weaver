@@ -186,3 +186,23 @@ func TestPublishEmbedDelete_Enabled(t *testing.T) {
 		t.Fatalf("expected subject embed.delete, got %s", pub.events[0].subject)
 	}
 }
+
+func TestFeatureFlagCache_Invalidate(t *testing.T) {
+	settings := &mockFlagSettings{settings: map[string]*model.SystemSetting{}}
+	cache := NewFeatureFlagCache("test_flag", time.Hour, settings)
+
+	if cache.isEnabled(context.Background()) {
+		t.Fatal("expected flag to be disabled when setting doesn't exist")
+	}
+	settings.mu.Lock()
+	settings.settings["test_flag"] = &model.SystemSetting{Key: "test_flag", Value: []byte("true")}
+	settings.mu.Unlock()
+	if cache.isEnabled(context.Background()) {
+		t.Fatal("expected the cached false before Invalidate")
+	}
+
+	cache.Invalidate()
+	if !cache.isEnabled(context.Background()) {
+		t.Fatal("expected the new value on the read after Invalidate")
+	}
+}

@@ -274,6 +274,11 @@ type WorkItemService struct {
 	repoCatalog     WorkItemSourceRepoCatalog
 	repoAssignments WorkItemSourceRepoAssignments
 	labels          WorkItemLabelStore
+
+	// itemCheckCache gates the item_check.mark events of relation and parent changes.
+	itemCheckCache *FeatureFlagCache
+	// findings reads and changes the findings item checks store.
+	findings ItemFindingStore
 }
 
 // WorkItemServiceOption configures a WorkItemService at construction time.
@@ -701,6 +706,12 @@ func (s *WorkItemService) createWorkItem(
 
 	// Publish embed.index event for semantic search
 	publishEmbedIndex(ctx, s.publisher, s.embedCache, model.EntityTypeWorkItem, created.ID, &created.ProjectID)
+
+	// A new sub-item changes its parent's sub-item list, so both are rechecked.
+	// Create, CreateSubItem and the checkbox promotion all come through here.
+	if created.ParentID != nil {
+		publishItemCheckMark(ctx, s.publisher, s.itemCheckCache, created.ID, *created.ParentID)
+	}
 
 	return created, nil
 }
@@ -1152,6 +1163,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	var (
 		clearedOldParent        *model.WorkItem
 		clearedOldParentProject *model.Project
+		clearedOldParentID      *uuid.UUID // set whenever a persisted parent is cleared, even if its lookup fails
 		attachedNewParent       *model.WorkItem
 		attachedNewParentProj   *model.Project
 		attachedOldParent       *model.WorkItem
@@ -1159,6 +1171,8 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	)
 	if input.ClearParent {
 		if item.ParentID != nil {
+			oldID := *item.ParentID
+			clearedOldParentID = &oldID
 			if op, err := s.items.GetByID(ctx, *item.ParentID); err == nil {
 				if opp, projErr := s.projects.GetByID(ctx, op.ProjectID); projErr == nil {
 					clearedOldParent = op
@@ -1311,6 +1325,21 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	// Publish embed.index event for semantic search (reindex on update)
 	publishEmbedIndex(ctx, s.publisher, s.embedCache, model.EntityTypeWorkItem, item.ID, &project.ID)
 
+	// A parent set, cleared or changed rechecks the item and every parent it
+	// left or joined.
+	if clearedOldParentID != nil || attachedNewParent != nil {
+		markIDs := []uuid.UUID{item.ID}
+		if clearedOldParentID != nil {
+			markIDs = append(markIDs, *clearedOldParentID)
+		}
+		for _, p := range []*model.WorkItem{attachedNewParent, attachedOldParent} {
+			if p != nil {
+				markIDs = append(markIDs, p.ID)
+			}
+		}
+		publishItemCheckMark(ctx, s.publisher, s.itemCheckCache, markIDs...)
+	}
+
 	// Run the transition's actions, only for a flagged status change inside one
 	// workflow: a type change crosses workflows and has no transition to run.
 	var triggerWarnings []model.WorkItemWarning
@@ -1394,13 +1423,21 @@ func (s *WorkItemService) Delete(ctx context.Context, info *model.AuthInfo, proj
 		return fmt.Errorf("detaching direct sub-items: %w", err)
 	}
 	parentDisplayID := workItemDisplayID(item, project)
+	var markIDs []uuid.UUID
+	if parentItem != nil {
+		markIDs = append(markIDs, parentItem.ID)
+	}
 	for i := range detachedChildren {
+		markIDs = append(markIDs, detachedChildren[i].ID)
 		s.recordEventWithMetadata(ctx, detachedChildren[i].ID, info, "parent_removed", model.VisibilityInternal, map[string]interface{}{
 			"parent_id":         item.ID.String(),
 			"parent_display_id": parentDisplayID,
 			"parent_title":      item.Title,
 		})
 	}
+	// The item itself is dropped by its embed.delete event; its old parent and
+	// the children it leaves parentless are rechecked here.
+	publishItemCheckMark(ctx, s.publisher, s.itemCheckCache, markIDs...)
 
 	if s.agentSessions != nil {
 		if err := s.agentSessions.EndForItem(ctx, item.ID); err != nil {
@@ -1893,6 +1930,8 @@ func (s *WorkItemService) CreateRelation(ctx context.Context, info *model.AuthIn
 		return nil, fmt.Errorf("creating relation: %w", err)
 	}
 
+	publishItemCheckMark(ctx, s.publisher, s.itemCheckCache, sourceItem.ID, targetItem.ID)
+
 	sourceDisplayID := fmt.Sprintf("%s-%d", projectKey, itemNumber)
 	targetDisplayID := fmt.Sprintf("%s-%d", targetKey, targetItem.ItemNumber)
 
@@ -2108,6 +2147,8 @@ func (s *WorkItemService) DeleteRelation(ctx context.Context, info *model.AuthIn
 	if err := s.relations.Delete(ctx, relationID); err != nil {
 		return fmt.Errorf("deleting relation: %w", err)
 	}
+
+	publishItemCheckMark(ctx, s.publisher, s.itemCheckCache, relation.SourceID, relation.TargetID)
 
 	s.recordEventWithMetadata(ctx, item.ID, info, "relation_removed", model.VisibilityInternal, map[string]interface{}{
 		"relation_id":   relationID.String(),

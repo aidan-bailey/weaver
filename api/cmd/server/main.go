@@ -567,7 +567,17 @@ func main() {
 		assistantService.SetRunHooks(assistantRuns)
 		transitionTrigger.SetAssistantRuns(assistantRuns)
 	}
+	itemCheckRepo := repository.NewItemCheckRepository(db)
+	itemCheckCache := service.NewFeatureFlagCache(model.SettingFeatureItemChecks, 60*time.Second, systemSettingRepo)
+	workItemService.SetItemCheckCache(itemCheckCache)
+	workItemService.SetItemFindings(itemCheckRepo)
+	systemSettingService.SetItemChecks(itemCheckRepo)
 	systemSettingService.SetOnChange(func(ctx context.Context, key string, value json.RawMessage) {
+		if key == model.SettingFeatureItemChecks {
+			// Serve or hide findings at once on this replica; the others
+			// follow within the cache's TTL.
+			itemCheckCache.Invalidate()
+		}
 		// A changed run limit applies from the next pass; wake one now, so a
 		// raised limit starts waiting runs at once.
 		if key == model.SettingAssistantRunConcurrency && assistantRuns != nil {
@@ -1117,6 +1127,11 @@ func main() {
 									r.Post("/", items.CreateRelation)
 									r.Delete("/{relationId}", items.DeleteRelation)
 								})
+								r.Route("/"+handler.PathFindings, func(r chi.Router) {
+									r.Get("/", items.ListFindings)
+									r.Post("/{findingId}/dismiss", items.DismissFinding)
+									r.Post("/{findingId}/restore", items.RestoreFinding)
+								})
 								r.Get("/"+handler.PathBlockers, items.ListBlockers)
 								r.Route("/"+handler.PathSubItems, func(r chi.Router) {
 									r.Get("/", items.ListSubItems)
@@ -1214,6 +1229,10 @@ func main() {
 				r.Route("/"+handler.PathAssistantAgents, assistantAgentHandler.Routes)
 				r.Route("/"+handler.PathLabels, labels.ScopeRoutes(model.LabelScopeGlobal))
 				r.Get("/loom", agentSessions.AdminStatus)
+				r.Route("/item-checks", func(r chi.Router) {
+					r.Get("/", systemSettings.GetItemChecks)
+					r.Post("/recheck", systemSettings.RecheckItemChecks)
+				})
 				r.Post("/repositories/{repoId}/"+handler.PathMemories+"/rebuild", memories.RebuildFacts)
 				r.Route("/api-keys", func(r chi.Router) {
 					r.Get("/", auth.ListSystemAPIKeys)

@@ -87,6 +87,7 @@ type workItemResponse struct {
 	Parent           *model.ParentSummary   `json:"parent,omitempty"`
 	SubItemSummary   *model.SubItemSummary  `json:"sub_item_summary,omitempty"`
 	BlockerSummary   model.BlockerSummary   `json:"blocker_summary"`
+	OpenFindingsCount int                   `json:"open_findings_count"`
 	Visibility       string                     `json:"visibility"`
 	Labels           []string                   `json:"labels"`
 	LabelDetails     []model.ItemLabel          `json:"label_details"`
@@ -128,6 +129,7 @@ func toWorkItemResponse(item *model.WorkItem, projectKey, baseURL, namespaceSlug
 		Parent:           item.Parent,
 		SubItemSummary:   item.SubItemSummary,
 		BlockerSummary:   item.BlockerSummary,
+		OpenFindingsCount: item.OpenFindingsCount,
 		Visibility:       item.Visibility,
 		Labels:           item.Labels,
 		LabelDetails:     item.LabelDetails,

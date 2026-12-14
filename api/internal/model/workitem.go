@@ -136,6 +136,10 @@ type WorkItem struct {
 	Parent          *ParentSummary         `json:"parent,omitempty"`
 	SubItemSummary  *SubItemSummary        `json:"sub_item_summary,omitempty"`
 	BlockerSummary  BlockerSummary         `json:"blocker_summary"`
+	// OpenFindingsCount is the number of undismissed item-check findings the
+	// item shows. It is 0 with item checks off, and on a read that does not
+	// enrich the item with its hierarchy.
+	OpenFindingsCount int `json:"open_findings_count"`
 	ItemNumber      int                    `json:"item_number"`
 	DisplayID       string                 `json:"display_id"`
 	Type            string                 `json:"type"`

@@ -231,7 +231,8 @@ test.describe('AI assistant: agentic workflow actions', () => {
     );
   });
 
-  // ADEVT-1055: the stub plays save_workflow calls ("create workflow <name>", "drop transition"),
+  // ADEVT-1055: the stub plays save_workflow calls ("create workflow <name>", "drop transition",
+  // "drop transition unreadable"),
   // so the card, the approval and the API's change run for real.
   test('the assistant creates a workflow after approval', async ({ page, request }) => {
     await freshChat(request);
@@ -315,6 +316,18 @@ test.describe('AI assistant: agentic workflow actions', () => {
       const saved = await api.getWorkflow(request, getAdminToken(), target.id);
       expect(saved.transitions.map((t) => `${t.from_status}->${t.to_status}`)).toEqual(['started->done']);
       expect(saved.statuses.map((s) => s.name)).toEqual(['open', 'started', 'done']);
+
+      // An input the card can't read shows the summary line, and still the drops in red.
+      await send(panel, 'drop transition unreadable');
+      const unreadable = panel.getByTestId('assistant-approval');
+      await expect(unreadable.getByText('save_workflow: 1 transition', { exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(unreadable.getByTestId('assistant-workflow-card')).toHaveCount(0);
+      const fallback = unreadable.getByTestId('assistant-workflow-drops');
+      await expect(fallback).toContainText('Deletes the actions on:');
+      await expect(fallback).toContainText('started -> done');
+      await unreadable.getByRole('button', { name: 'Deny', exact: true }).click();
+      // The first deny's reply is still in the chat.
+      await expect(panel.getByText('Left it.', { exact: true })).toHaveCount(2, { timeout: 15000 });
     } finally {
       await api.deleteWorkflow(request, getAdminToken(), created.id);
     }

@@ -29,7 +29,10 @@
 //                             transition and naming it in drops_actions_on; if allowed it PATCHes the
 //                             workflow with the full status and transition lists less that one, as
 //                             the real tool does (a PATCH with statuses and no transitions would wipe
-//                             them all), and replies "Saved it.", else "Left it.".
+//                             them all), and replies "Saved it.", else "Left it.". With "unreadable"
+//                             in the message, the removal goes under the key Transitions, which the
+//                             card can't read (the real tool refuses it): the stub then never PATCHes
+//                             and replies "Refused it." if allowed, else "Left it.".
 //   A turn whose text leads with <skill name="stub-run" …> plays a transition action's run
 //   (the item comes from the page context): it asks approval of four calls in order, applies the
 //   two the API allows with the conversation's key, and replies "Run done.":
@@ -223,14 +226,16 @@ async function workflowTurn(c, proc, text, createdName, alive) {
   const workflow = await weaverCall(proc, 'GET', `/admin/workflows/${workflowId}`)
   const [dropped, ...kept] = workflow.transitions
   if (!dropped) return 'No transition to drop.'
+  const unreadable = /unreadable/i.test(text)
   const input = {
     workflow: workflow.name,
-    transitions: [{ from: dropped.from_status, to: dropped.to_status, remove: true }],
+    [unreadable ? 'Transitions' : 'transitions']: [{ from: dropped.from_status, to: dropped.to_status, remove: true }],
     drops_actions_on: [`${dropped.from_status} -> ${dropped.to_status}`],
   }
   const outcome = await askApproval(c, proc, 'save_workflow', 'save_workflow: 1 transition', input)
   if (outcome === 'cancelled' || !alive()) return null
   if (outcome !== 'allowed') return 'Left it.'
+  if (unreadable) return 'Refused it.'
   await weaverCall(proc, 'PATCH', `/admin/workflows/${workflowId}`, {
     statuses: workflow.statuses.map((s) => ({
       name: s.name,

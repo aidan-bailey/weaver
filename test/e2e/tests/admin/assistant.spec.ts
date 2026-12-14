@@ -3,7 +3,7 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { createLoggedInUser, sendAgentReply, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
-import { createAssistantAdmin, resetDock, resetStub, setAssistantEnabled, stubLive, stubTurns, type StubTurn } from '../../lib/assistant';
+import { createAssistantAdmin, resetDock, setAssistantEnabled, stubLive, stubTurns, type StubTurn } from '../../lib/assistant';
 import { reloadReadingPreferences } from '../../lib/preferences';
 import { clickNode, selectNode, selectedNode, waitReady } from '../../lib/workItemGraph';
 
@@ -722,62 +722,6 @@ test.describe('AI assistant (admin)', () => {
     expect(turnA.conversation_id).not.toBe(specAdmin().id);
     expect(turnB.conversation_id).not.toBe(specAdmin().id);
     expect(turnGeneral.conversation_id).toBe(specAdmin().id);
-  });
-
-  test('an agent made through the admin API gets its own chat on an item, and its process starts with its tool set and instructions', async ({ request }) => {
-    await freshChat(request);
-    const a = await itemIn(request, 'Read by an agent');
-    const token = specAdmin().token;
-    const headers = { Authorization: `Bearer ${token}` };
-    const key = `reader-${Date.now()}`;
-    const open = async (agent?: string) => {
-      const res = await request.post(`${BASE_URL}/api/v1/assistant/conversations/items`, {
-        headers,
-        data: { namespace: 'default', project_key: a.key, item_number: a.number, ...(agent ? { agent } : {}) },
-      });
-      expect(res.ok(), await res.text()).toBe(true);
-      return (await res.json()).data as { id: string; agent: { key: string; name: string; icon: string } };
-    };
-
-    await api.createAssistantAgent(request, token, {
-      key,
-      name: 'Reader',
-      description: 'Reads and explains',
-      icon: 'search',
-      instructions: 'Answer from what you read. Marker 4b1f.',
-      tool_set: 'reader',
-    });
-    try {
-      const assistantChat = await open();
-      const readerChat = await open(key);
-      expect(readerChat.id).not.toBe(assistantChat.id);
-      expect(readerChat.agent).toEqual({ key, name: 'Reader', icon: 'search' });
-
-      await resetStub(request);
-      const sent = await request.post(`${BASE_URL}/api/v1/assistant/conversations/${readerChat.id}/messages`, { headers, data: { text: 'hello' } });
-      expect(sent.status()).toBe(201);
-      await expect.poll(async () => (await stubTurns(request)).filter((t) => t.conversation_id === readerChat.id).length, { timeout: 10000 }).toBe(1);
-      const [turn] = (await stubTurns(request)).filter((t) => t.conversation_id === readerChat.id);
-      expect(turn.toolset).toBe('reader');
-      expect(turn.started).toBe(true);
-      expect(turn.system_prompt).toContain('You are Reader,');
-      expect(turn.system_prompt).toContain('Marker 4b1f.');
-      expect(turn.system_prompt).not.toContain('approval card');
-
-      const tabs = async () => {
-        const res = await request.get(`${BASE_URL}/api/v1/assistant/conversations`, { headers });
-        expect(res.ok(), await res.text()).toBe(true);
-        return ((await res.json()).data as { kind: string; item?: { display_id: string }; agent: { key: string } }[]).filter(
-          (t) => t.kind === 'item' && t.item?.display_id === a.displayId,
-        );
-      };
-      expect((await tabs()).map((t) => t.agent.key).sort()).toEqual(['assistant', key].sort());
-
-      await api.deleteAssistantAgent(request, token, key);
-      expect((await tabs()).map((t) => t.agent.key)).toEqual(['assistant']);
-    } finally {
-      await api.deleteAssistantAgent(request, token, key);
-    }
   });
 
   test('closing a busy chat asks first', async ({ page, request }) => {

@@ -1,0 +1,235 @@
+import type { APIRequestContext, Page } from '@playwright/test';
+import { test as base, expect, getAdminToken } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+import { navRows, openPaletteAndType } from '../../lib/palette';
+
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+
+// Admin › Assistant agents (ADEVT-917): the list and the form an admin creates, edits, resets and deletes
+// agents on. Agents are global and the spec edits the built-in Assistant, so playwright.config.ts runs it in
+// its own project (admin-assistant-agents), after the assistant chain, one test at a time.
+const test = base.extend({
+  storageState: async ({}, use) => {
+    const state = {
+      cookies: [],
+      origins: [{ origin: BASE_URL, localStorage: [{ name: 'weaver_token', value: getAdminToken() }] }],
+    };
+    await use(state as any);
+  },
+});
+
+test.describe.configure({ mode: 'serial' });
+
+const LIST = '/admin/assistant-agents';
+
+// Every agent a test made, deleted after it whatever happened.
+const made: string[] = [];
+
+function uniq(): string {
+  return `${Date.now()}`;
+}
+
+async function makeAgent(request: APIRequestContext, key: string, name: string) {
+  await api.createAssistantAgent(request, getAdminToken(), {
+    key,
+    name,
+    description: 'Made through the API',
+    icon: 'compass',
+    instructions: 'Answer from what you read.',
+    tool_set: 'reader',
+  });
+  made.push(key);
+}
+
+function field(page: Page, label: string) {
+  return page.getByLabel(label, { exact: true });
+}
+
+function radio(page: Page, group: string, name: string) {
+  return page.getByRole('radiogroup', { name: group, exact: true }).getByRole('radio', { name, exact: true });
+}
+
+/** Clicks Save and waits for the PATCH it sends. */
+async function save(page: Page) {
+  const patched = page.waitForResponse(
+    (r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname.startsWith('/api/v1/admin/assistant-agents/'),
+  );
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  expect((await patched).status()).toBe(200);
+}
+
+test.afterEach(async ({ request }) => {
+  for (const key of made.splice(0)) await api.deleteAssistantAgent(request, getAdminToken(), key);
+  await api.resetAssistantAgentInstructions(request, getAdminToken(), 'assistant');
+});
+
+test.describe('Admin › Assistant agents', () => {
+  test('an admin creates an agent, edits it and deletes it from the page', async ({ page, request }) => {
+    const n = uniq();
+    const name = `Explainer ${n}`;
+    const key = `explainer-${n}`;
+    made.push(key); // deleted after the test even if the page never gets that far
+
+    await page.goto(LIST);
+    await expect(page.getByRole('heading', { name: 'Assistant agents', exact: true })).toBeVisible();
+    await page.getByRole('link', { name: 'New agent', exact: true }).click();
+    await expect(page).toHaveURL(/\/admin\/assistant-agents\/new$/);
+
+    await field(page, 'Name').fill(name);
+    await expect(field(page, 'Key')).toHaveValue(key);
+    await field(page, 'Description').fill('Answers questions about an item');
+    await radio(page, 'Icon', 'search').click();
+    await expect(radio(page, 'Icon', 'search')).toHaveAttribute('aria-checked', 'true');
+    await field(page, 'Instructions').fill('Explain what you read. Marker 917a.');
+    await expect(radio(page, 'Tool set', 'reader')).toBeChecked();
+    await expect(radio(page, 'Unattended rule', "Can't run from a move")).toBeChecked();
+    await page.getByRole('button', { name: 'Create agent', exact: true }).click();
+
+    await expect(page).toHaveURL(/\/admin\/assistant-agents$/);
+    const row = page.getByRole('list', { name: 'Assistant agents', exact: true }).getByRole('link').filter({ hasText: name });
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText('reader');
+    await expect(row).toContainText("Can't run from a move");
+
+    await row.click();
+    await expect(page).toHaveURL(new RegExp(`/admin/assistant-agents/${key}$`));
+    await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+    await field(page, 'Instructions').fill('Explain, and say what you could not find. Marker 917b.');
+    await radio(page, 'Tool set', 'assistant').check();
+    await expect(page.getByText("Saving stops this agent's running chats.", { exact: false })).toBeVisible();
+    await radio(page, 'Unattended rule', 'Runs, changes nothing').check();
+    await save(page);
+    await expect(page.getByRole('status', { name: 'Saved.', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+
+    const stored = await api.getAssistantAgent(request, getAdminToken(), key);
+    expect(stored).toMatchObject({
+      instructions: 'Explain, and say what you could not find. Marker 917b.',
+      tool_set: 'assistant',
+      unattended_rule: 'read_only',
+      icon: 'search',
+    });
+
+    await page.reload();
+    await expect(field(page, 'Instructions')).toHaveValue('Explain, and say what you could not find. Marker 917b.');
+    await expect(radio(page, 'Tool set', 'assistant')).toBeChecked();
+    await expect(radio(page, 'Unattended rule', 'Runs, changes nothing')).toBeChecked();
+
+    await page.getByRole('button', { name: 'Delete agent', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading', { name: `Delete ${name}?`, exact: true })).toBeVisible();
+    const relisted = page.waitForResponse(
+      (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/v1/admin/assistant-agents',
+    );
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(page).toHaveURL(/\/admin\/assistant-agents$/);
+    await relisted;
+    await expect(row).toHaveCount(0);
+    expect(await api.getAssistantAgent(request, getAdminToken(), key)).toBeNull();
+  });
+
+  test('a taken key is refused and the draft kept', async ({ page, request }) => {
+    const n = uniq();
+    const key = `taken-${n}`;
+    await makeAgent(request, key, `Taken ${n}`);
+
+    await page.goto(`${LIST}/new`);
+    await field(page, 'Name').fill(`Second ${n}`);
+    await field(page, 'Key').fill(key);
+    await field(page, 'Description').fill('Wants a key another agent has');
+    await page.getByRole('button', { name: 'Create agent', exact: true }).click();
+
+    await expect(page.getByRole('alert')).toHaveText('Another agent already uses this key.');
+    await expect(page).toHaveURL(/\/admin\/assistant-agents\/new$/);
+    await expect(field(page, 'Name')).toHaveValue(`Second ${n}`);
+    await expect(field(page, 'Key')).toHaveValue(key);
+  });
+
+  test("the Assistant's edited instructions reset to the default", async ({ page, request }) => {
+    await api.resetAssistantAgentInstructions(request, getAdminToken(), 'assistant');
+    const before = await api.getAssistantAgent(request, getAdminToken(), 'assistant');
+    expect(before?.instructions_default).toBe(true);
+    const defaults = before!.default_instructions!;
+
+    await page.goto(`${LIST}/assistant`);
+    await expect(page.getByRole('heading', { name: before!.name, exact: true })).toBeVisible();
+    await expect(field(page, 'Key')).toHaveValue('assistant');
+    await expect(page.getByRole('radiogroup', { name: 'Tool set', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('radiogroup', { name: 'Unattended rule', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Delete agent', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Reset to default', exact: true })).toHaveCount(0);
+
+    const instructions = field(page, 'Instructions');
+    await expect(instructions).toHaveValue(defaults);
+    await instructions.fill(`${defaults} Marker 917.`);
+    await save(page);
+    expect((await api.getAssistantAgent(request, getAdminToken(), 'assistant'))?.instructions_default).toBe(false);
+
+    await page.getByRole('button', { name: 'Reset to default', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading', { name: 'Reset the instructions?', exact: true })).toBeVisible();
+    const reset = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/assistant/reset-instructions'),
+    );
+    await dialog.getByRole('button', { name: 'Reset', exact: true }).click();
+    expect((await reset).status()).toBe(200);
+
+    await expect(instructions).toHaveValue(defaults);
+    await expect(page.getByRole('button', { name: 'Reset to default', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+    expect((await api.getAssistantAgent(request, getAdminToken(), 'assistant'))?.instructions_default).toBe(true);
+  });
+
+  test('leaving with unsaved edits asks first', async ({ page, request }) => {
+    const n = uniq();
+    const key = `draft-${n}`;
+    const name = `Draft ${n}`;
+    await makeAgent(request, key, name);
+
+    await page.goto(`${LIST}/${key}`);
+    await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+    await field(page, 'Name').fill(`${name} edited`);
+
+    const back = page.getByRole('link', { name: 'Back to Assistant agents', exact: true });
+    await back.click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading', { name: 'Discard unsaved changes?', exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Keep editing', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page).toHaveURL(new RegExp(`/admin/assistant-agents/${key}$`));
+    await expect(field(page, 'Name')).toHaveValue(`${name} edited`);
+
+    await back.click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Discard changes', exact: true }).click();
+    await expect(page).toHaveURL(/\/admin\/assistant-agents$/);
+    expect((await api.getAssistantAgent(request, getAdminToken(), key))?.name).toBe(name);
+  });
+
+  test("the page is reachable from the palette, and a non-admin can't open it", async ({ page, browser, request, testUser }) => {
+    await page.goto('/admin/general');
+    // The shortcut listens only once the app has mounted, after /me: wait for the admin sidebar's entry.
+    await expect(page.getByRole('link', { name: 'Assistant agents', exact: true })).toBeVisible();
+    await openPaletteAndType(page, 'Assistant agents');
+    const rowInPalette = navRows(page).filter({ hasText: 'Assistant agents' });
+    await expect(rowInPalette).toHaveCount(1);
+    await rowInPalette.click();
+    await expect(page).toHaveURL(/\/admin\/assistant-agents$/);
+    await expect(page.getByRole('heading', { name: 'Assistant agents', exact: true })).toBeVisible();
+
+    const context = await browser.newContext({
+      storageState: { cookies: [], origins: [{ origin: BASE_URL, localStorage: [{ name: 'weaver_token', value: testUser.token }] }] },
+    });
+    try {
+      const member = await context.newPage();
+      await member.goto(LIST);
+      await expect(member).toHaveURL(/\/projects/);
+      await expect(member.getByRole('heading', { name: 'Assistant agents', exact: true })).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+    const res = await request.get(`${BASE_URL}/api/v1/admin/assistant-agents`, {
+      headers: { Authorization: `Bearer ${testUser.token}` },
+    });
+    expect(res.status()).toBe(403);
+  });
+});

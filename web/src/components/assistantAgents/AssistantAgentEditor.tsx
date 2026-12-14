@@ -169,6 +169,7 @@ export function AssistantAgentEditor({
       <div className="sticky-page-header [--page-header-gap:1.5rem]">
         <Link
           to={LIST_PATH}
+          aria-label={t('assistantAgents.form.back')}
           className="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
         >
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
@@ -309,7 +310,11 @@ export function AssistantAgentEditor({
           <Button type="submit" disabled={pending || (!creating && !dirty)}>
             {creating ? t('assistantAgents.form.create') : t('common.save')}
           </Button>
-          {saved && <Check className="h-4 w-4 text-green-500" aria-label={t('common.saved')} />}
+          {saved && (
+            <span role="status" aria-label={t('common.saved')}>
+              <Check className="h-4 w-4 text-green-500" aria-hidden="true" />
+            </span>
+          )}
           {saveError && (
             <p role="alert" className="text-sm text-red-600 dark:text-red-400">
               {saveError}

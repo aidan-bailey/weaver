@@ -1852,6 +1852,7 @@
   "assistantAgents.rule.standard.label": "Standardregeln",
   "assistantAgents.rule.standard.description": "Ein Statuswechsel kann ihn ausführen. Er darf kommentieren und Elemente erstellen, bearbeiten, aufteilen und verknüpfen, ändert aber nie Status, Zuständige oder Fälligkeitsdatum eines Elements und löscht nie etwas.",
   "assistantAgents.form.newTitle": "Neuer Agent",
+  "assistantAgents.form.back": "Zurück zu Assistenten-Agenten",
   "assistantAgents.form.name": "Name",
   "assistantAgents.form.key": "Schlüssel",
   "assistantAgents.form.keyHint": "Kleinbuchstaben, Ziffern und Bindestriche. Er kann später nicht geändert werden.",

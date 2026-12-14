@@ -1852,6 +1852,7 @@
   "assistantAgents.rule.standard.label": "Règles standard",
   "assistantAgents.rule.standard.description": "Un changement de statut peut l'exécuter. Il peut commenter et créer, modifier, scinder et relier des éléments, mais ne change jamais le statut, l'assigné ni l'échéance d'un élément, et ne supprime jamais rien.",
   "assistantAgents.form.newTitle": "Nouvel agent",
+  "assistantAgents.form.back": "Retour aux agents de l'assistant",
   "assistantAgents.form.name": "Nom",
   "assistantAgents.form.key": "Clé",
   "assistantAgents.form.keyHint": "Lettres minuscules, chiffres et tirets. Elle ne peut plus être modifiée ensuite.",

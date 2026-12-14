@@ -1852,6 +1852,7 @@
   "assistantAgents.rule.standard.label": "قياسي",
   "assistantAgents.rule.standard.description": "يمكن لنقل العنصر تشغيله. يمكنه التعليق وإنشاء العناصر وتعديلها وتقسيمها وربطها، لكنه لا يغيّر أبدًا حالة العنصر أو المسؤول عنه أو تاريخ استحقاقه، ولا يحذف شيئًا.",
   "assistantAgents.form.newTitle": "وكيل جديد",
+  "assistantAgents.form.back": "العودة إلى وكلاء المساعد",
   "assistantAgents.form.name": "الاسم",
   "assistantAgents.form.key": "المفتاح",
   "assistantAgents.form.keyHint": "أحرف صغيرة وأرقام وشرطات. لا يمكن تغييره لاحقًا.",

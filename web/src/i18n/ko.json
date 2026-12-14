@@ -1852,6 +1852,7 @@
   "assistantAgents.rule.standard.label": "표준",
   "assistantAgents.rule.standard.description": "상태 이동으로 실행할 수 있습니다. 댓글을 달고 항목을 만들고 편집하고 나누고 연결할 수 있지만, 항목의 상태, 담당자, 마감일은 절대 바꾸지 않으며 삭제도 하지 않습니다.",
   "assistantAgents.form.newTitle": "새 에이전트",
+  "assistantAgents.form.back": "어시스턴트 에이전트로 돌아가기",
   "assistantAgents.form.name": "이름",
   "assistantAgents.form.key": "키",
   "assistantAgents.form.keyHint": "영문 소문자, 숫자, 하이픈. 나중에 바꿀 수 없습니다.",

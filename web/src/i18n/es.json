@@ -1852,6 +1852,7 @@
   "assistantAgents.rule.standard.label": "Estándar",
   "assistantAgents.rule.standard.description": "Un cambio de estado puede ejecutarlo. Puede comentar y crear, editar, dividir y relacionar elementos, pero nunca cambia el estado, el responsable ni la fecha de vencimiento de un elemento, y nunca elimina nada.",
   "assistantAgents.form.newTitle": "Nuevo agente",
+  "assistantAgents.form.back": "Volver a Agentes del asistente",
   "assistantAgents.form.name": "Nombre",
   "assistantAgents.form.key": "Clave",
   "assistantAgents.form.keyHint": "Letras minúsculas, dígitos y guiones. No se puede cambiar después.",

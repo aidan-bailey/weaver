@@ -1852,6 +1852,7 @@
   "assistantAgents.rule.standard.label": "标准",
   "assistantAgents.rule.standard.description": "状态变更可以运行它。它可以评论，并创建、编辑、拆分和关联事项，但绝不更改事项的状态、负责人或截止日期，也绝不删除。",
   "assistantAgents.form.newTitle": "新建智能体",
+  "assistantAgents.form.back": "返回助手智能体",
   "assistantAgents.form.name": "名称",
   "assistantAgents.form.key": "键",
   "assistantAgents.form.keyHint": "小写字母、数字和连字符。之后无法更改。",

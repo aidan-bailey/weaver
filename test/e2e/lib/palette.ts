@@ -37,6 +37,8 @@ export function entityRows(page: Page): Locator {
  * Press Cmd/Ctrl+K and wait until the palette is ready for typing.
  * `ControlOrMeta` resolves to Meta on macOS and Control everywhere else, which
  * is exactly the pair `useKeyboardShortcut({ key: 'k', ctrlKey: true })` accepts.
+ * Call it once the page shows something: the app mounts, and the shortcut listens, only after
+ * `/me` answers, so a press straight after `goto` can go unheard.
  */
 export async function openPalette(page: Page): Promise<Locator> {
   await page.keyboard.press('ControlOrMeta+k');

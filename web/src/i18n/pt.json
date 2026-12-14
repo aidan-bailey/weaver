@@ -1852,6 +1852,7 @@
   "assistantAgents.rule.standard.label": "Padrão",
   "assistantAgents.rule.standard.description": "Uma mudança de status pode executá-lo. Pode comentar e criar, editar, dividir e relacionar itens, mas nunca altera o status, o responsável ou a data de vencimento de um item, e nunca exclui nada.",
   "assistantAgents.form.newTitle": "Novo agente",
+  "assistantAgents.form.back": "Voltar para Agentes do assistente",
   "assistantAgents.form.name": "Nome",
   "assistantAgents.form.key": "Chave",
   "assistantAgents.form.keyHint": "Letras minúsculas, dígitos e hífens. Não pode ser alterada depois.",

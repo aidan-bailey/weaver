@@ -1852,6 +1852,7 @@
   "assistantAgents.rule.standard.label": "標準",
   "assistantAgents.rule.standard.description": "ステータス移動で実行できます。コメントや、アイテムの作成・編集・分割・関連付けはできますが、アイテムのステータス、担当者、期日は変更せず、削除もしません。",
   "assistantAgents.form.newTitle": "新しいエージェント",
+  "assistantAgents.form.back": "アシスタントエージェントに戻る",
   "assistantAgents.form.name": "名前",
   "assistantAgents.form.key": "キー",
   "assistantAgents.form.keyHint": "小文字の英字、数字、ハイフン。後から変更できません。",

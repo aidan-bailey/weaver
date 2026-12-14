@@ -1351,6 +1351,7 @@
   "assistantAgents.rule.standard.label": "Standard",
   "assistantAgents.rule.standard.description": "A move can run it. It may comment and create, edit, split and relate items, but never changes an item's status, assignee or due date, and never deletes.",
   "assistantAgents.form.newTitle": "New agent",
+  "assistantAgents.form.back": "Back to Assistant agents",
   "assistantAgents.form.name": "Name",
   "assistantAgents.form.key": "Key",
   "assistantAgents.form.keyHint": "Lowercase letters, digits and hyphens. It can't be changed later.",

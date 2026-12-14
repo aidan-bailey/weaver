@@ -1,5 +1,5 @@
 import type { MyAgentSession } from '@/api/agentSessions'
-import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
+import { ASSISTANT_AGENT_KEY, type AssistantAgent, type AssistantAgentRef, type AssistantItemRef, type AssistantTab } from '@/api/assistantTypes'
 import { agentBadge, type AgentBadge } from '@/utils/agentSession'
 import { itemKey, shownRef, type TabState } from '@/utils/assistantTabs'
 import { chatWaitsOnYou, isWaitingOnUser } from '@/utils/needsYou'
@@ -55,10 +55,26 @@ export interface ListModel {
   labelled: boolean
 }
 
-function markerOf(tab: AssistantTab, unread: ReadonlySet<string>): ChatMarker | null {
+/** A chat's marker: an approval it waits on, else a reply under way, else a reply not seen yet. */
+export function markerOf(tab: AssistantTab, unread: ReadonlySet<string>): ChatMarker | null {
   if (tab.awaiting_approval) return 'approval'
   if (tab.turn_in_flight) return 'busy'
   return unread.has(tab.id) ? 'unread' : null
+}
+
+/** Orders agents as the agents list does: the Assistant first, then the list's order, then any agent the list lacks, by name. */
+export function compareAgents(agents: AssistantAgent[] | undefined): (a: AssistantAgentRef, b: AssistantAgentRef) => number {
+  const rank = (key: string): number => {
+    if (key === ASSISTANT_AGENT_KEY) return -1
+    const i = agents?.findIndex((x) => x.key === key) ?? -1
+    return i < 0 ? Number.POSITIVE_INFINITY : i
+  }
+  return (a, b) => {
+    const ra = rank(a.key)
+    const rb = rank(b.key)
+    if (ra !== rb) return ra < rb ? -1 : 1
+    return ra === Number.POSITIVE_INFINITY ? a.name.localeCompare(b.name) : 0
+  }
 }
 
 function agentItem(a: MyAgentSession): AssistantItemRef {

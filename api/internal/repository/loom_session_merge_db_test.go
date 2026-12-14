@@ -120,3 +120,66 @@ func TestDB_PendingMerges_AndSetMergedOnce(t *testing.T) {
 		t.Errorf("PendingMerges after the merge = %+v, want only b", got)
 	}
 }
+
+func TestDB_LatestAcross(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLoomSessionRepository(db)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	day := 24 * time.Hour
+
+	// seed inserts a session created createdAgo ago; ended sessions end an hour after.
+	seed := func(item uuid.UUID, ended bool, createdAgo time.Duration) uuid.UUID {
+		t.Helper()
+		created := now.Add(-createdAgo)
+		var endedAt *time.Time
+		if ended {
+			e := created.Add(time.Hour)
+			endedAt = &e
+		}
+		var id uuid.UUID
+		if err := db.QueryRow(`INSERT INTO loom_sessions (work_item_id, loom_workspace, title, status, ended_at, created_at)
+			VALUES ($1, 'ws', 'session', 'running', $2, $3) RETURNING id`, item, endedAt, created).Scan(&id); err != nil {
+			t.Fatalf("seeding a session: %v", err)
+		}
+		return id
+	}
+	var deletedItem uuid.UUID
+	if err := db.QueryRow(`INSERT INTO work_items (project_id, item_number, display_id, type, title, reporter_id, deleted_at)
+		VALUES ($1, 100, 'SEED-100', 'task', 'gone', $2, now()) RETURNING id`, w.P1, w.User).Scan(&deletedItem); err != nil {
+		t.Fatalf("seeding a deleted item: %v", err)
+	}
+
+	seed(w.I1, true, 5*day)            // item A: an older ended session ...
+	aLatest := seed(w.I1, true, 2*day) // ... and a later one
+	bLive := seed(w.I2, false, 4*day)  // item B: a live session ...
+	seed(w.I2, true, 1*day)            // ... and an ended one created after it
+	seed(w.I3, true, 3*day)            // item C: a project outside the scope
+	seed(deletedItem, true, 3*day)     // item D: soft-deleted
+
+	scope := []uuid.UUID{w.P1, w.P2}
+	got, hasMore, err := r.LatestAcross(ctx, scope, nil, 10)
+	if err != nil {
+		t.Fatalf("LatestAcross: %v", err)
+	}
+	var ids []uuid.UUID
+	for _, s := range got {
+		ids = append(ids, s.ID)
+	}
+	if want := []uuid.UUID{aLatest, bLive}; !slices.Equal(ids, want) || hasMore {
+		t.Fatalf("LatestAcross = %v (hasMore %v), want %v (A's later session, B's live one, newest first) and no more", ids, hasMore, want)
+	}
+	if got[0].ProjectID != w.P1 || got[0].ItemNumber != 1 || got[0].ItemTitle != "seed" {
+		t.Errorf("first row's joined columns = project %v number %d title %q, want item A's", got[0].ProjectID, got[0].ItemNumber, got[0].ItemTitle)
+	}
+
+	page, hasMore, err := r.LatestAcross(ctx, scope, nil, 1)
+	if err != nil || len(page) != 1 || page[0].ID != aLatest || !hasMore {
+		t.Fatalf("first page = %+v, hasMore %v, err %v, want A's later session and hasMore", page, hasMore, err)
+	}
+	page, hasMore, err = r.LatestAcross(ctx, scope, &page[0].ID, 1)
+	if err != nil || len(page) != 1 || page[0].ID != bLive || hasMore {
+		t.Fatalf("second page = %+v, hasMore %v, err %v, want B's live session and no more", page, hasMore, err)
+	}
+}

@@ -669,6 +669,26 @@ var activeAcrossQuery = `SELECT ` + activeSessionColumns + `
 	ORDER BY ls.created_at DESC, ls.id DESC
 	LIMIT $3`
 
+// latestAcrossQuery is activeAcrossQuery over each item's latest session, as
+// latestForProjectQuery picks it (the active one, else the most recently
+// created), ended sessions included. The DISTINCT ON subquery replaces the
+// loom_sessions table, so an item shows once whatever its history; its
+// deleted_at filter drops deleted items before the pick. The keyset reads the
+// cursor session's own key by subquery, so a cursor that is no longer an
+// item's latest still pages correctly.
+var latestAcrossQuery = `SELECT ` + activeSessionColumns + `
+	FROM (SELECT DISTINCT ON (s.work_item_id) s.* FROM loom_sessions s
+	      JOIN work_items wi ON wi.id = s.work_item_id
+	      WHERE wi.project_id = ANY($1) AND wi.deleted_at IS NULL
+	      ORDER BY s.work_item_id, (s.ended_at IS NULL) DESC, s.created_at DESC) ls
+	JOIN work_items w ON w.id = ls.work_item_id
+	LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL
+	WHERE w.project_id = ANY($1) AND w.deleted_at IS NULL
+	  AND ($2::uuid IS NULL OR (ls.created_at, ls.id) < (
+			SELECT c.created_at, c.id FROM loom_sessions c WHERE c.id = $2::uuid))
+	ORDER BY ls.created_at DESC, ls.id DESC
+	LIMIT $3`
+
 // activeLoomSessionScanner feeds scanLoomSession the session's columns and
 // keeps the five joined columns that follow them.
 type activeLoomSessionScanner struct {
@@ -721,6 +741,28 @@ func (r *LoomSessionRepository) ActiveForProject(ctx context.Context, projectID 
 // cursor is the last session of the previous page; a limit below 1 means the
 // default and one above the maximum is clamped.
 func (r *LoomSessionRepository) ActiveAcross(ctx context.Context, projectIDs []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error) {
+	out, hasMore, err := r.pageAcross(ctx, activeAcrossQuery, projectIDs, cursor, limit)
+	if err != nil {
+		return nil, false, fmt.Errorf("listing active loom sessions across projects: %w", err)
+	}
+	return out, hasMore, nil
+}
+
+// LatestAcross returns one keyset page of each item's latest session on items
+// in projectIDs, ended ones included (see latestAcrossQuery), newest first,
+// and whether more follow. cursor and limit are as for ActiveAcross.
+func (r *LoomSessionRepository) LatestAcross(ctx context.Context, projectIDs []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error) {
+	out, hasMore, err := r.pageAcross(ctx, latestAcrossQuery, projectIDs, cursor, limit)
+	if err != nil {
+		return nil, false, fmt.Errorf("listing latest loom sessions across projects: %w", err)
+	}
+	return out, hasMore, nil
+}
+
+// pageAcross runs one of the cross-project keyset queries ($1 project IDs, $2
+// cursor, $3 limit): it clamps the limit, fetches one row more than it to
+// learn whether more follow, and trims that row.
+func (r *LoomSessionRepository) pageAcross(ctx context.Context, query string, projectIDs []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error) {
 	if limit < 1 {
 		limit = model.DefaultAgentSessionPageLimit
 	}
@@ -732,14 +774,14 @@ func (r *LoomSessionRepository) ActiveAcross(ctx context.Context, projectIDs []u
 		cursorArg = *cursor
 	}
 
-	rows, err := r.db.QueryContext(ctx, activeAcrossQuery, pq.Array(projectIDs), cursorArg, limit+1)
+	rows, err := r.db.QueryContext(ctx, query, pq.Array(projectIDs), cursorArg, limit+1)
 	if err != nil {
-		return nil, false, fmt.Errorf("listing active loom sessions across projects: %w", err)
+		return nil, false, err
 	}
 	defer rows.Close()
 	out, err := scanActiveLoomSessions(rows)
 	if err != nil {
-		return nil, false, fmt.Errorf("listing active loom sessions across projects: %w", err)
+		return nil, false, err
 	}
 	hasMore := len(out) > limit
 	if hasMore {

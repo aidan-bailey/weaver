@@ -1469,7 +1469,12 @@ Namespace middleware (`GlobalHandler`, `api/internal/handler/global.go`):
 - `GET /api/v1/repositories`: repositories linked to an in-scope project, plus the whole catalog
   of every namespace the caller is a `namespace_members` member of. Project membership alone
   never exposes a catalog. Naming `project` drops the catalog half.
-- `GET /api/v1/agent-sessions`: active sessions only, as the per-project Agents page lists.
+- `GET /api/v1/agent-sessions`: active sessions only, as the per-project Agents page lists. With
+  `include_ended=true` (any other value is ignored) it lists each item's latest session instead
+  (`AgentSessionService.ListLatestAcross`, `LoomSessionRepository.LatestAcross`: the active one,
+  else the newest, as `LatestForItem` picks it), ended ones included, in the same row shape and
+  keyset paging, for the All-level graph. Every session response carries `branch`, `merged_at`
+  and `merge_commit`, each `null` until known.
 
 Each takes optional `namespace=a,b` and `project=<namespace>/<KEY>,...`, which only narrow: an
 unknown or out-of-scope slug contributes nothing, and a bare key that matches projects in more

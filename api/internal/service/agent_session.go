@@ -73,6 +73,7 @@ type AgentSessionRepository interface {
 	LatestForProject(ctx context.Context, projectID uuid.UUID) ([]model.LoomSession, error)
 	ActiveForProject(ctx context.Context, projectID uuid.UUID) ([]model.ActiveLoomSession, error)
 	ActiveAcross(ctx context.Context, projectIDs []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error)
+	LatestAcross(ctx context.Context, projectIDs []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error)
 	NeedsYouForUser(ctx context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error)
 	ActiveForUser(ctx context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error)
 	ListActive(ctx context.Context) ([]model.LoomSession, error)
@@ -1377,6 +1378,21 @@ func (s *AgentSessionService) ListActiveAcross(ctx context.Context, scope *model
 	rows, hasMore, err := s.sessions.ActiveAcross(ctx, ids, cursor, limit)
 	if err != nil {
 		return nil, false, fmt.Errorf("listing active agent sessions across projects: %w", err)
+	}
+	return rows, hasMore, nil
+}
+
+// ListLatestAcross is ListActiveAcross for each item's latest session, ended
+// ones included (the one LatestForItem picks): one keyset page, newest first,
+// gated by the scope and the integration switch as ListActiveAcross is.
+func (s *AgentSessionService) ListLatestAcross(ctx context.Context, scope *model.ProjectScope, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error) {
+	ids := scope.IDs()
+	if !s.Enabled() || len(ids) == 0 {
+		return []model.ActiveLoomSession{}, false, nil
+	}
+	rows, hasMore, err := s.sessions.LatestAcross(ctx, ids, cursor, limit)
+	if err != nil {
+		return nil, false, fmt.Errorf("listing latest agent sessions across projects: %w", err)
 	}
 	return rows, hasMore, nil
 }

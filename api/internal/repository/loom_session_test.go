@@ -64,6 +64,30 @@ func TestActiveAcrossQuery_Shape(t *testing.T) {
 	}
 }
 
+// TestLatestAcrossQuery_Shape pins the All-level graph's list: one latest
+// session per undeleted item (the active one, else the newest, as
+// latestForProjectQuery picks it), ended ones kept, so the outer WHERE must
+// not filter on ended_at.
+func TestLatestAcrossQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"DISTINCT ON (s.work_item_id)",
+		"(s.ended_at IS NULL) DESC",
+		"wi.deleted_at IS NULL",
+		"wi.project_id = ANY($1)",
+		"LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL",
+		"ORDER BY ls.created_at DESC, ls.id DESC",
+		"(ls.created_at, ls.id) < (",
+		"LIMIT $3",
+	} {
+		if !strings.Contains(latestAcrossQuery, want) {
+			t.Errorf("latestAcrossQuery lacks %q", want)
+		}
+	}
+	if strings.Contains(latestAcrossQuery, "ls.ended_at IS NULL AND") {
+		t.Error("latestAcrossQuery filters on ls.ended_at, which would drop ended sessions")
+	}
+}
+
 // TestNeedsYouForUserQuery_Shape pins what the Feed's Need yous rely on: active
 // sessions only, on the user's assigned, undeleted items in undeleted projects
 // they are a member of (any role that can read), only the sessions waiting on

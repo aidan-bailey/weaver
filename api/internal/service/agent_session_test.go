@@ -59,6 +59,7 @@ type asFakeSessions struct {
 	usageCalls                       int          // SetUsage calls
 	setBranchErr                     error        // returned by SetBranch when set
 	setBranchCalls                   []string     // the branch of each SetBranch call, in order
+	latestCalls                      int          // LatestAcross calls
 	setCloseErrorErr                 error        // returned by SetCloseError when set
 }
 
@@ -185,6 +186,14 @@ func (f *asFakeSessions) ActiveAcross(_ context.Context, ids []uuid.UUID, cursor
 		if r.EndedAt == nil {
 			out = append(out, model.ActiveLoomSession{LoomSession: *r, ItemNumber: 23, ItemTitle: "Fix login redirect"})
 		}
+	}
+	return out, false, nil
+}
+func (f *asFakeSessions) LatestAcross(context.Context, []uuid.UUID, *uuid.UUID, int) ([]model.ActiveLoomSession, bool, error) {
+	f.latestCalls++
+	var out []model.ActiveLoomSession
+	for _, r := range f.rows {
+		out = append(out, model.ActiveLoomSession{LoomSession: *r, ItemNumber: 23, ItemTitle: "Fix login redirect"})
 	}
 	return out, false, nil
 }
@@ -2224,6 +2233,35 @@ func TestAgentSessionService_ListActiveAcross_LoomDisabledSkipsRepo(t *testing.T
 	}
 	if e.sessions.acrossCalls != 0 {
 		t.Errorf("repo called %d times, want 0", e.sessions.acrossCalls)
+	}
+}
+
+func TestListLatestAcross_EmptyScopeNoQuery(t *testing.T) {
+	e := newASEnv(t)
+	e.start(t)
+	rows, hasMore, err := e.svc.ListLatestAcross(context.Background(), &model.ProjectScope{}, nil, 0)
+	if err != nil || len(rows) != 0 || hasMore || rows == nil {
+		t.Fatalf("rows = %#v, hasMore = %v, err = %v, want a non-nil empty list", rows, hasMore, err)
+	}
+
+	svc := NewAgentSessionService(e.deps(nil))
+	scope := &model.ProjectScope{Projects: []model.ScopedProject{{ProjectID: e.project.ID}}}
+	rows, hasMore, err = svc.ListLatestAcross(context.Background(), scope, nil, 0)
+	if err != nil || len(rows) != 0 || hasMore || rows == nil {
+		t.Fatalf("loom off: rows = %#v, hasMore = %v, err = %v, want a non-nil empty list", rows, hasMore, err)
+	}
+	if e.sessions.latestCalls != 0 {
+		t.Errorf("repo called %d times, want 0", e.sessions.latestCalls)
+	}
+}
+
+func TestAgentSessionService_ListLatestAcross(t *testing.T) {
+	e := newASEnv(t)
+	row := e.start(t)
+	scope := &model.ProjectScope{Projects: []model.ScopedProject{{ProjectID: e.project.ID}}}
+	rows, _, err := e.svc.ListLatestAcross(context.Background(), scope, nil, 5)
+	if err != nil || len(rows) != 1 || rows[0].ID != row.ID || e.sessions.latestCalls != 1 {
+		t.Fatalf("rows = %+v, err = %v, calls = %d, want the session from one repository call", rows, err, e.sessions.latestCalls)
 	}
 }
 

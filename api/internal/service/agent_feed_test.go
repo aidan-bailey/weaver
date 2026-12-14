@@ -424,6 +424,34 @@ func TestAgentFeed_SnapshotSignalsEverySubscribedItem(t *testing.T) {
 	}
 }
 
+func TestAgentFeed_SlowSubscriberCoalesces(t *testing.T) {
+	e := newFeedEnv(t)
+	sub := e.subscribe(t, e.itemA)
+	e.stream.waitOpen(t)
+
+	for _, status := range []string{"Working", "Waiting", "Ready"} {
+		e.stream.send(t, sessionEvent(42, status))
+		e.stream.send(t, loom.StreamEvent{Kind: loom.StreamTurns, Session: 42})
+	}
+	e.stream.send(t, loom.StreamEvent{Kind: loom.StreamTurns, Session: 42})
+	if n := len(sub.Wake()); n != 1 {
+		t.Fatalf("wakes held after six signals = %d, want 1", n)
+	}
+	<-sub.Wake()
+	if p := sub.Take(); p != (AgentFeedPending{Session: true, Turns: true}) {
+		t.Fatalf("Take() = %+v, want Session and Turns", p)
+	}
+	if p := sub.Take(); p != (AgentFeedPending{}) {
+		t.Fatalf("second Take() = %+v, want nothing", p)
+	}
+
+	e.stream.send(t, loom.StreamEvent{Kind: loom.StreamTurns, Session: 42})
+	waitWake(t, sub)
+	if p := sub.Take(); p != (AgentFeedPending{Turns: true}) {
+		t.Fatalf("Take() after a new turns = %+v, want Turns", p)
+	}
+}
+
 func TestAgentFeed_UnchangedStateIsNotStoredAgain(t *testing.T) {
 	e := newFeedEnv(t)
 	sub := e.subscribe(t, e.itemA)

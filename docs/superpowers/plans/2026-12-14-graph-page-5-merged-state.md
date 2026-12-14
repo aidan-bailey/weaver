@@ -79,7 +79,8 @@
   - "Ready to close: branch merged, agent finished"
   - "`<branch>` · Merged `<date>`" (date as `14 Dec 2026` in the UI language and the browser's timezone)
   - "`<branch>` · Not merged yet"
-  - Each shows in the tooltip, the selection card and the zoom card. A session with no branch shows no branch line.
+  - Each shows in the tooltip and the selection card. The zoom card keeps its 64 px height: it carries the rule in sr-only text and "Merged `<date>`" or "Not merged yet" at the end of its agent row.
+  - A session with no branch shows no branch line.
 - **E2E: a second fixture repository, `merged.git`.** The GitHub stub serves it for repositories named `merged-*`.
   - Its `main` ends in a `--no-ff` merge of `e2e/merged-work`, subject `[E2E-1] Merge branch 'e2e/merged-work'`, **committed 2099-01-01**. The fixture is built when the stack starts, before any session begins, so only a future-dated merge can be "after the session began".
   - The loom stub gains `PUT /__stub/branches {title_prefix, branch}`, so a spec chooses the branch of its own session.
@@ -487,6 +488,8 @@ return nil
     export function readyLine(rule: ReadyRule, t: Translate): string
     /** "<branch> · Merged <date>" or "<branch> · Not merged yet"; null for a session with no branch. */
     export function branchLine(session: AgentSession, t: Translate, formatDate: (iso: string) => string): string | null
+    /** "Merged <date>" or "Not merged yet", without the branch (the zoom card's short form); null for a session with no branch. */
+    export function mergeState(session: AgentSession, t: Translate, formatDate: (iso: string) => string): string | null
     ```
 
     - `mergedReady` is true when every one of these holds:
@@ -520,6 +523,11 @@ return nil
     - `"workitems.graph.ready.merged": "Ready to close: branch merged, agent finished"`
     - `"workitems.graph.branch.merged": "{{branch}} · Merged {{date}}"`
     - `"workitems.graph.branch.notMerged": "{{branch}} · Not merged yet"`
+    - `"workitems.graph.mergeState.merged": "Merged {{date}}"`
+    - `"workitems.graph.mergeState.notMerged": "Not merged yet"`
+  - **The zoom card keeps its three lines.** `ZOOM_CARD` (`web/src/utils/workItemGraphZoom.ts`) is `{ w: 224, h: 64 }`, and the cards-by-zoom rule judges spacing from it, so a taller card overlaps where the rule expects room.
+    - The rule's words go in the card's sr-only text: `readyLine(rule, t)`, replacing today's "Ready to close", with test ID `work-item-graph-zoom-card-ready`.
+    - The merge state ends the agent row as ` · <mergeState(...)>`, in a span with test ID `work-item-graph-zoom-card-branch`. The agent text truncates before the merge state does.
 
 - [ ] **Step 1: Write the failing unit tests**
   - **`workItemGraphAgents.test.ts`:**
@@ -540,6 +548,10 @@ return nil
       - merged gives `t('workitems.graph.branch.merged', {branch, date: formatDate(merged_at)})`.
       - Use a `t` that echoes the key and its options as JSON, and a `formatDate` that returns `'D:' + iso`.
     - `readyLine('merged', t)` gives the `workitems.graph.ready.merged` key's text.
+    - `mergeState`:
+      - `branch: null` gives `null`;
+      - not merged gives `t('workitems.graph.mergeState.notMerged')`;
+      - merged gives `t('workitems.graph.mergeState.merged', {date: formatDate(merged_at)})`.
   - **`workItemGraphPaint.test.ts`:**
     - `nodePaint(colors, openLeaf, 'finished', true)` gives `readyRule 'merged'` and `haloColor === colors.halo`.
     - `nodePaint(colors, openLeaf, 'finished', false)` gives `readyRule null` and `haloColor 'transparent'`.
@@ -568,12 +580,12 @@ return nil
     - The ready line (`work-item-graph-card-ready`, amber text).
     - The branch line inside the agent block (`work-item-graph-card-branch`, `MUTED`, `break-all` so a long branch wraps).
     - The early `return null` also requires no rule.
-  - Zoom card:
-    - The outline and `data-ready` follow `readyRule(node, agent)`.
-    - The sr-only "Ready to close" becomes a visible, truncated amber line, `readyLine(rule, t)` (`work-item-graph-zoom-card-ready`).
-    - The branch line goes under the agent row (`work-item-graph-zoom-card-branch`, truncated).
+  - Zoom card, keeping its three lines and `ZOOM_CARD`'s height:
+    - The outline, `data-ready` and `data-ready-rule` follow `readyRule(node, agent)`.
+    - The sr-only text becomes `readyLine(rule, t)` (`work-item-graph-zoom-card-ready`).
+    - The agent row ends with ` · ` and `mergeState(...)` in a `shrink-0` span (`work-item-graph-zoom-card-branch`), while the agent text keeps `truncate`.
   - Format dates with `localDateFormatter(i18n.language)`, memoised per language.
-  - Strings: the four keys in `en.json` and translated into the eight other locales. Keep `{{branch}}` and `{{date}}` in each. Keep the branch first only where the language reads naturally that way: placeholders can move, but both must stay.
+  - Strings: the six keys in `en.json` and translated into the eight other locales. Keep `{{branch}}` and `{{date}}` in each. Keep the branch first only where the language reads naturally that way: placeholders can move, but both must stay.
   - `test/e2e/lib/workItemGraph.ts`: `NodeState.readyRule: 'subItems' | 'merged' | null`.
 
 - [ ] **Step 4: Run the web checks**

@@ -1983,8 +1983,16 @@ func TestAgentSync_GoneKeepsLastUsage(t *testing.T) {
 	}
 }
 
+// trackMerges rebuilds the service with merge tracking on, as when the mirror is on.
+func (e *asEnv) trackMerges() {
+	d := e.deps(e.loom)
+	d.TrackMerges = true
+	e.svc = NewAgentSessionService(d)
+}
+
 func TestSync_StoresBranchOnce(t *testing.T) {
 	e := newASEnv(t)
+	e.trackMerges()
 	row := e.sessions.rows[e.start(t).ID]
 	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: "agent/7"}
 
@@ -2004,6 +2012,7 @@ func TestSync_StoresBranchOnce(t *testing.T) {
 
 func TestSync_EmptyBranchStoresNothing(t *testing.T) {
 	e := newASEnv(t)
+	e.trackMerges()
 	row := e.sessions.rows[e.start(t).ID]
 	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: ""}
 
@@ -2016,6 +2025,7 @@ func TestSync_EmptyBranchStoresNothing(t *testing.T) {
 
 func TestSync_BranchWriteFailureKeepsState(t *testing.T) {
 	e := newASEnv(t)
+	e.trackMerges()
 	row := e.sessions.rows[e.start(t).ID]
 	e.sessions.setBranchErr = errors.New("db down")
 	e.loom.states[closeLoomID] = loom.SessionState{Status: "Prompting", Branch: "agent/7"}
@@ -2024,6 +2034,35 @@ func TestSync_BranchWriteFailureKeepsState(t *testing.T) {
 
 	if row.Status != "Prompting" || row.Branch != nil || len(e.sessions.setBranchCalls) != 1 {
 		t.Fatalf("status %q branch %v after %d SetBranch calls, want Prompting, nil and one", row.Status, row.Branch, len(e.sessions.setBranchCalls))
+	}
+}
+
+func TestSync_NoMirrorStoresNoBranch(t *testing.T) {
+	e := newASEnv(t) // TrackMerges unset: the mirror is off
+	row := e.sessions.rows[e.start(t).ID]
+	if row.SourceRepositoryID == nil {
+		t.Fatal("the started row has no repository; the test would not isolate the mirror")
+	}
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: "agent/7"}
+
+	e.sync(t)
+
+	if len(e.sessions.setBranchCalls) != 0 || row.Branch != nil {
+		t.Fatalf("SetBranch calls %v, branch %v; want none while the mirror is off", e.sessions.setBranchCalls, row.Branch)
+	}
+}
+
+func TestSync_NoRepositoryStoresNoBranch(t *testing.T) {
+	e := newASEnv(t)
+	e.trackMerges()
+	row := e.sessions.rows[e.start(t).ID]
+	row.SourceRepositoryID = nil
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: "agent/7"}
+
+	e.sync(t)
+
+	if len(e.sessions.setBranchCalls) != 0 || row.Branch != nil {
+		t.Fatalf("SetBranch calls %v, branch %v; want none for a session with no repository", e.sessions.setBranchCalls, row.Branch)
 	}
 }
 

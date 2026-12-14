@@ -274,6 +274,9 @@ type AgentSessionDeps struct {
 	Log               ActivityRecorder           // optional: gets one server log entry per step of a session's life
 	BaseURL           string                     // Weaver's web URL, for the item link in the prompt
 	Now               func() time.Time           // defaults to time.Now
+	// TrackMerges: the mirror is on, so loom.merges can find a stored branch's merge. Off, no branch
+	// is stored and the session's merged state stays unknown.
+	TrackMerges bool
 }
 
 // AgentSessionService starts loom agent sessions for work items, relays
@@ -311,6 +314,7 @@ type AgentSessionService struct {
 	closeFailures     AgentCloseFailures
 	log               ActivityRecorder
 	now               func() time.Time
+	trackMerges       bool
 }
 
 // NewAgentSessionService creates an AgentSessionService.
@@ -324,7 +328,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 		repoLinks: d.RepoLinks, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
-		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, log: d.Log, now: now,
+		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, log: d.Log, now: now, trackMerges: d.TrackMerges,
 	}
 }
 
@@ -1760,9 +1764,11 @@ func (s *AgentSessionService) applyState(ctx context.Context, row *model.LoomSes
 }
 
 // storeBranch keeps the branch loom first reported for the session; a stored branch is never
-// overwritten (the write is WHERE branch IS NULL). Best-effort: a failure is logged, never returned.
+// overwritten (the write is WHERE branch IS NULL). It stores nothing where loom.merges cannot look
+// for the merge: with merge tracking off (no mirror) or for a session with no repository, whose
+// merged state then stays unknown. Best-effort: a failure is logged, never returned.
 func (s *AgentSessionService) storeBranch(ctx context.Context, row *model.LoomSession, branch string) {
-	if row.Branch != nil || branch == "" {
+	if !s.trackMerges || row.SourceRepositoryID == nil || row.Branch != nil || branch == "" {
 		return
 	}
 	if err := s.sessions.SetBranch(ctx, row.ID, branch); err != nil {

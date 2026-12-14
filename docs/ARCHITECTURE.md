@@ -47,7 +47,8 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   deliveries. A task that returns an error is nak'd and redelivered.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
   `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` when
-  `MIRROR_DIR` is set, `loom.merges` when loom and `MIRROR_DIR` are both set, `repository.issues` (always scheduled; it asks the issue sync setting
+  `MIRROR_DIR` is set, `loom.merges` when loom and `MIRROR_DIR` are both set, `repository.issues`
+  (always scheduled; it asks the issue sync setting
   before every claim), `item_check.run` (always scheduled; it asks the item checks switch before every
   claim), and
   `memory.ingest` and `memory.curate` when Graphiti is configured, plus `memory.embed` when
@@ -151,8 +152,8 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   `mirror_unavailable` when `MIRROR_DIR` is unset. Every response carries `ref`, `commit` and `synced_at`.
 - The reader's allowlist (`readAllowed`, `api/internal/vcs/gitmirror/reader.go`) is `for-each-ref`,
   `rev-parse`, `symbolic-ref`, `ls-tree`, `cat-file`, `grep` and `rev-list` (whose `--output`
-  option writes a file, so `readRunner.run` refuses it among `rev-list`'s options), separate from the fetcher's, so
-  it can neither write nor reach the network. Its git runs with a minimal environment (no token,
+  option writes a file, so `readRunner.run` refuses it among `rev-list`'s options), separate from the
+  fetcher's, so it can neither write nor reach the network. Its git runs with a minimal environment (no token,
   no `insteadOf`), a 10 s deadline per call and at most 8 concurrent git processes per API
   (`mirror_busy` beyond that). The API container therefore needs `git` and a read-only mount of
   the worker's mirrors.
@@ -722,7 +723,10 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `MIRROR_DIR` both set, its own task so a slow history read never delays `loom.sync`) records when
   each agent session's branch was merged (`loom_sessions.merged_at`, `merge_commit`) from the
   repository mirror, never from loom. Every read of loom's session stores the branch it reports
-  (`storeBranch`, `loom_sessions.branch`), once: a stored branch is never replaced. The pending set
+  (`storeBranch`, `loom_sessions.branch`), once: a stored branch is never replaced. A branch is
+  stored only while the mirror is on (`AgentSessionDeps.TrackMerges`, set in the server and the
+  worker) and for a session that has a repository; otherwise the session's merged state is
+  unknown, and the graph shows neither the branch nor a merge state. The pending set
   (`LoomSessionRepository.PendingMerges`) is the sessions with a branch, no `merged_at` and a live
   repository, either running or ended within 30 days. `AgentMergeService.Advance` runs one
   `git rev-list` per repository (`gitmirror.Reader.MergeCommits` on the default branch, since the
@@ -1561,6 +1565,13 @@ in a node layer of its own, `layerAgentMark` (`web/src/utils/workItemGraphAgentL
 that contrasts with the fill (`agentInk`). A session change restyles its node alone, with no layout.
 The tooltip and the selection card say the state in words, as the List's agent indicator does
 (`agentStateLines`, `web/src/utils/agentSession.ts`).
+
+The amber "ready to close" halo also fires for a merged session: the item's latest session's branch is
+merged, that session has ended or its agent reports done, and the item has no unfinished sub-items.
+`readyRule`, `mergedReadyNodes` and `nodeNeedsRestyle` (`web/src/utils/workItemGraphAgents.ts`,
+`web/src/utils/workItemGraphPaint.ts`) decide it, and the canvas restyles in place. The tooltip and
+the cards name the rule and show the branch line. The All-level Graph page, and the All-level Items
+page in Graph view, read the global list with `include_ended=true`, so an ended session still counts.
 
 A click on a node makes it the current item (drawn by the canvas as a `selected` Sigma state with a
 ring); a double-click opens the item, Escape or a click on the empty canvas clears the current item,

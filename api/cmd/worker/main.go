@@ -511,6 +511,7 @@ func main() {
 			AgentUserEmail:   loomCfg.AgentUser,
 		})
 		agentSessions := service.NewAgentSessionService(service.AgentSessionDeps{
+			TrackMerges:       mirrorCfg.Enabled(),
 			Sessions:          loomSessions,
 			Chats:             repository.NewLoomSessionChatRepository(db),
 			Documents:         repository.NewLoomSessionDocumentRepository(db),

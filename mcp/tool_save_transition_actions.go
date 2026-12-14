@@ -17,7 +17,7 @@ import (
 func saveTransitionActionsTool(string) mcp.Tool {
 	return rawTool("save_transition_actions",
 		"Create, change and reorder the agentic actions of one system-workflow transition (get_workflows shows them and the rules). An action with id changes it and keeps what it omits (an empty prompt or context_fields clears it, enabled: false switches it off); one without id is added last. "+
-			"action_type: start_session starts an agent session on the item with the prompt; prompt_session sends the prompt to its session; end_session ends it (prompt optional); run_assistant_skill runs skill_name (shared, no slash) unattended in the mover's item chat, then the prompt. "+
+			"action_type: start_session starts an agent session on the item with the prompt; prompt_session sends the prompt to its session; end_session ends it (prompt optional); run_assistant_skill runs skill_name (shared, no slash) unattended in the mover's item chat, then the prompt if any. "+
 			promptGrammarSentence+". Only one action per transition may post its output as a comment. order runs last. Needs a system admin. A failure does not stop the rest; nothing is rolled back.",
 		`{"type":"object","required":["workflow","transition"],"properties":{
 "workflow":{"type":"string","description":"Name or ID"},

@@ -40,6 +40,8 @@ export interface GraphHandle {
   highlightedNodes(): string[];
   /** The selected node's display ID, or null. */
   selectedNode(): string | null;
+  /** Display IDs of the nodes with a card (zoomed in), sorted; [] while dots show. */
+  cards(): string[];
 }
 
 type Handle = { workItemGraph?: GraphHandle };
@@ -79,6 +81,11 @@ export function highlightedNodes(page: Page) {
 
 export function selectedNode(page: Page) {
   return canvas(page).evaluate((el) => (el as unknown as Handle).workItemGraph!.selectedNode());
+}
+
+/** Display IDs of the nodes drawn as cards, sorted; [] while dots show. */
+export function cardIds(page: Page) {
+  return canvas(page).evaluate((el) => (el as unknown as Handle).workItemGraph!.cards());
 }
 
 /** The pointer is over a node: Sigma resolves the hover asynchronously and shows it through the canvas's cursor. */
@@ -154,6 +161,38 @@ export async function clickEmptyCanvas(page: Page, avoid: string[]) {
   await page.mouse.click(x, y);
 }
 
+/** How many wheel steps `zoomIntoCards` and `zoomOutOfCards` take at most. */
+const ZOOM_STEPS = 6;
+
+/**
+ * Zooms in on a node, one wheel step at a time over it, until it has a card. While the set is empty
+ * no card covers the canvas, so the wheel always lands on Sigma.
+ */
+export async function zoomIntoCards(page: Page, displayId: string) {
+  let seen = await cardIds(page);
+  for (let i = 0; i < ZOOM_STEPS && !seen.includes(displayId); i++) {
+    const { x, y } = await nodePagePoint(page, displayId);
+    await page.mouse.move(x, y);
+    await page.mouse.wheel(0, -100);
+    await waitReady(page);
+    seen = await cardIds(page);
+  }
+  expect(seen, `zooming in never gave ${displayId} a card`).toContain(displayId);
+}
+
+/** Zooms out, one wheel step at a time over the empty canvas away from `avoid`, until no node has a card. */
+export async function zoomOutOfCards(page: Page, avoid: string[]) {
+  let seen = await cardIds(page);
+  for (let i = 0; i < ZOOM_STEPS && seen.length > 0; i++) {
+    const { x, y } = await emptyCanvasPoint(page, avoid);
+    await page.mouse.move(x, y);
+    await page.mouse.wheel(0, 100);
+    await waitReady(page);
+    seen = await cardIds(page);
+  }
+  expect(seen, 'zooming out left cards').toEqual([]);
+}
+
 /** Transition a work item to done through valid workflow steps. */
 export async function completeWorkItem(request: APIRequestContext, token: string, projectKey: string, itemNumber: number) {
   await api.updateWorkItem(request, token, projectKey, itemNumber, { status: 'open' });
@@ -193,6 +232,11 @@ export function selectionCard(page: Page) {
 /** The card of an item, current or not, by display ID. */
 export function graphCard(page: Page, displayId: string) {
   return page.locator(`[data-testid="work-item-graph-card"][data-item="${displayId}"]`);
+}
+
+/** The small card on a node while cards show (zoomed in), by display ID. */
+export function zoomCard(page: Page, displayId: string) {
+  return page.locator(`[data-testid="work-item-graph-zoom-card"][data-item="${displayId}"]`);
 }
 
 /** The box that holds the canvas and its cards, and takes the focus back from a card that closes. */

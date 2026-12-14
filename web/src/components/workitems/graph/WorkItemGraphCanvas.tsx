@@ -3,13 +3,13 @@
 // the view loads it with React.lazy, so none of them reach the main bundle. The layout runs in the
 // memory graph's layout worker; this module imports only types from the layout module, so
 // ForceAtlas2, Louvain and Noverlap stay out of this chunk too.
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MultiDirectedGraph } from 'graphology'
 import Sigma from 'sigma'
 import { extremityArrow, layerDashed, layerPlain, pathCurved, pathLine } from 'sigma/rendering'
 import { layerBorder } from '@sigma/node-border'
-import { fitViewportToNodes } from '@sigma/utils'
+import { getCameraStateToFitViewportToNodes } from '@sigma/utils'
 import { Spinner } from '@/components/ui/Spinner'
 import type { LayoutRequest, LayoutResponse } from '@/utils/memoryGraphLayout'
 import { placeNear, placementScales, seedPosition, type Point } from '@/utils/memoryGraphModel'
@@ -29,8 +29,23 @@ import {
   type NodePaint,
   type WorkItemGraphColors,
 } from '@/utils/workItemGraphPaint'
+import { CARDS_CAP, cardsShow, DOUBLE_CLICK_SLOP_PX, DOUBLE_CLICK_WINDOW_MS, inView, needsInView } from '@/utils/workItemGraphZoom'
+
+/**
+ * What the card layer hands the canvas: a small card covers its node, so the wheel, a drag and a
+ * double-click that start on one reach Sigma through these.
+ */
+export interface GraphCanvasControls {
+  /** A wheel turn over a card: zooms as the same turn over the canvas would. */
+  wheel(e: WheelEvent): void
+  /** A left press over a card: Sigma's own press, so a drag from it pans the canvas. */
+  press(e: PointerEvent): void
+  /** A plain click on a node's card: a second click on the canvas within the double-click window opens that node. */
+  noteClick(nodeId: string, clientX: number, clientY: number): void
+}
 
 export interface WorkItemGraphCanvasProps {
+  ref?: Ref<GraphCanvasControls>
   graph: WorkItemGraph
   colors: WorkItemGraphColors
   /** Whether the nodes with no line show; the camera refits to what shows when it changes. */
@@ -55,9 +70,16 @@ export interface WorkItemGraphCanvasProps {
    * The canvas's frame: where any node is drawn now (`NodeLocator`, in pixels from the canvas's
    * top-left, with its full radius). Called synchronously, never through React state: with the locator
    * when the renderer starts, on every camera move, and after a resize, a merge, a visibility change and
-   * a selection change; with null when the renderer stops.
+   * a selection change; with null when the renderer stops. Only a camera move judges again whether cards
+   * show; every other frame keeps the answer, past the cap aside (`cardsShow`'s `hold`).
    */
   onFrame: (locate: NodeLocator | null) => void
+  /**
+   * The node IDs with a card, sorted: the nodes in view while the camera is zoomed in past the fit far
+   * enough for cards (`cardsShow`), else `[]`. Called only when the set changes, before that frame's
+   * `onFrame`, and with `[]` when the renderer stops.
+   */
+  onCards: (ids: readonly string[]) => void
   /** From `lg` up, take the parent's full height instead of 60% of the window; below `lg` nothing changes. */
   fill?: boolean
   /** The agent mark of each node that has one, by node ID; a change restyles only the nodes whose mark changed. */
@@ -94,6 +116,8 @@ export interface WorkItemGraphTestHandle {
   highlightedNodes(): string[]
   /** The selected node's display ID, or null when nothing drawn is selected. */
   selectedNode(): string | null
+  /** Display IDs of the nodes with a card (the last set `onCards` reported), sorted; [] while dots show. */
+  cards(): string[]
 }
 
 // Graphology's attribute types need index-signature-compatible object types, which interfaces are not.
@@ -116,7 +140,7 @@ interface EdgeExtras {
 type NodeAttrs = Flat<GraphNode & Point & NodePaint & NodeExtras>
 type EdgeAttrs = Flat<GraphEdge & EdgePaint & EdgeExtras>
 type Graph = MultiDirectedGraph<NodeAttrs, EdgeAttrs>
-type Handlers = Pick<WorkItemGraphCanvasProps, 'onHover' | 'onOpen' | 'onSelect' | 'onPinToggle' | 'onFrame'>
+type Handlers = Pick<WorkItemGraphCanvasProps, 'onHover' | 'onOpen' | 'onSelect' | 'onPinToggle' | 'onFrame' | 'onCards'>
 
 const NO_COLOR = 'transparent'
 
@@ -282,16 +306,34 @@ function createRenderer(graph: Graph, container: HTMLElement) {
 type Renderer = ReturnType<typeof createRenderer>
 
 /**
- * Frames the camera on the nodes (none: no move). `@sigma/utils` types its renderer parameter as a
- * bare `Sigma`, which a renderer with typed attributes and states is not assignable to. The fit is
- * async: `onError` takes its failure, and without one a failure is ignored (the camera just stays).
+ * Frames the camera on the nodes, as `fitViewportToNodes` does, and returns the camera ratio the fit
+ * aims for, which cards measure zoom against; null with no nodes (no move) or on a failure, which
+ * `onError` takes and is otherwise ignored (the camera just stays). `@sigma/utils` types its renderer
+ * parameter as a bare `Sigma`, which a renderer with typed attributes and states is not assignable to.
  */
-function fitTo(renderer: Renderer, nodes: string[], animate: boolean, onError?: (err: Error) => void) {
-  if (nodes.length === 0) return
-  fitViewportToNodes(renderer as unknown as Sigma, nodes, { animate }).catch((err: unknown) => {
+function fitTo(renderer: Renderer, nodes: string[], animate: boolean, onError?: (err: Error) => void): number | null {
+  if (nodes.length === 0) return null
+  let state: ReturnType<typeof getCameraStateToFitViewportToNodes>
+  try {
+    // It throws for a node with no display data yet (one a merge added before the next render).
+    state = getCameraStateToFitViewportToNodes(renderer as unknown as Sigma, nodes)
+  } catch (err) {
     onError?.(err instanceof Error ? err : new Error(String(err)))
-  })
+    return null
+  }
+  const camera = renderer.getCamera()
+  if (animate) void camera.animate(state)
+  else camera.setState(state)
+  return state.ratio
 }
+
+/** Whether two sorted ID lists hold the same IDs. */
+function sameIds(a: readonly string[], b: readonly string[]) {
+  return a.length === b.length && a.every((id, i) => id === b[i])
+}
+
+/** The set reported while dots show. */
+const NO_CARDS: readonly string[] = []
 
 /** The closest the camera zooms for a found node (a smaller ratio is closer); it never zooms back out. */
 const FOCUS_RATIO = 0.3
@@ -434,17 +476,13 @@ function mergeGraph(
 /** The canvas container: 60% of the window high, and never under 20rem. */
 const CONTAINER_CLASS = 'h-[60vh] min-h-80 w-full overflow-hidden rounded-lg'
 
-/** Sigma's double-click window: its `doubleClickTimeout` setting, left at its default. */
-const DOUBLE_CLICK_WINDOW_MS = 300
-/** How far from the first click, in screen pixels, the second click of a double-click may land. */
-const DOUBLE_CLICK_SLOP_PX = 5
-
 /**
  * Draws the graph. The first data is laid out once in a worker, with a spinner meanwhile; later data
  * is merged in place without a new layout or a camera move. The unlinked nodes are laid out with the
  * rest and hidden through state, so showing them moves nothing; the camera refits to what shows.
  */
 export default function WorkItemGraphCanvas({
+  ref,
   graph,
   colors,
   showUnlinked,
@@ -457,6 +495,7 @@ export default function WorkItemGraphCanvas({
   onSelect,
   onPinToggle,
   onFrame,
+  onCards,
   fill = false,
   agentMarks,
 }: WorkItemGraphCanvasProps) {
@@ -478,24 +517,77 @@ export default function WorkItemGraphCanvas({
   // (a Find on an unlinked item while nothing was drawn) is waiting for it.
   const focusSeqRef = useRef(0)
   // The latest props, for the handlers given to Sigma and the worker once.
-  const handlers = useRef<Handlers>({ onHover, onOpen, onSelect, onPinToggle, onFrame })
+  const handlers = useRef<Handlers>({ onHover, onOpen, onSelect, onPinToggle, onFrame, onCards })
   const colorsRef = useRef(colors)
   // The latest agent marks, which every paint of a node (first layout, merge, theme) reads.
   const marksRef = useRef(agentMarks)
   const showUnlinkedRef = useRef(showUnlinked)
   const shownUnlinkedRef = useRef(showUnlinked)
   const focusRef = useRef<FocusTracker>({ hovered: null, selected: null, lit: null })
-  // Gives the view the frame (`onFrame`); set while the renderer lives.
-  const reportFrameRef = useRef<(() => void) | null>(null)
+  // The camera ratio the last fit aimed for (the first layout's, the unlinked toggle's, Fit's), or
+  // null before the first: cards measure zoom against it.
+  const fitRatioRef = useRef<number | null>(null)
+  // Gives the view the frame (`onCards`, then `onFrame`); set while the renderer lives.
+  const reportFrameRef = useRef<((hold: boolean) => void) | null>(null)
+  // Records a card's plain click as the first half of a double-click; set while the renderer lives.
+  const noteClickRef = useRef<GraphCanvasControls['noteClick'] | null>(null)
   const [laidOut, setLaidOut] = useState(false)
   // A failed layout is rethrown during render, so the view's error boundary shows Retry.
   const [layoutError, setLayoutError] = useState<Error | null>(null)
   if (layoutError) throw layoutError
 
   useEffect(() => {
-    handlers.current = { onHover, onOpen, onSelect, onPinToggle, onFrame }
+    handlers.current = { onHover, onOpen, onSelect, onPinToggle, onFrame, onCards }
     showUnlinkedRef.current = showUnlinked
   })
+
+  // Copies of the card's events, dispatched on Sigma's mouse layer, where its own listeners take them.
+  useImperativeHandle(
+    ref,
+    () => ({
+      wheel: (e) => {
+        rendererRef.current?.getMouseCaptor().container.dispatchEvent(
+          new WheelEvent('wheel', {
+            clientX: e.clientX,
+            clientY: e.clientY,
+            screenX: e.screenX,
+            screenY: e.screenY,
+            deltaX: e.deltaX,
+            deltaY: e.deltaY,
+            deltaZ: e.deltaZ,
+            deltaMode: e.deltaMode,
+            ctrlKey: e.ctrlKey,
+            shiftKey: e.shiftKey,
+            altKey: e.altKey,
+            metaKey: e.metaKey,
+            bubbles: true,
+            cancelable: true,
+          }),
+        )
+      },
+      press: (e) => {
+        rendererRef.current?.getMouseCaptor().container.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            pointerId: e.pointerId,
+            pointerType: e.pointerType,
+            isPrimary: e.isPrimary,
+            button: e.button,
+            buttons: e.buttons,
+            clientX: e.clientX,
+            clientY: e.clientY,
+            screenX: e.screenX,
+            screenY: e.screenY,
+            ctrlKey: e.ctrlKey,
+            shiftKey: e.shiftKey,
+            altKey: e.altKey,
+            metaKey: e.metaKey,
+          }),
+        )
+      },
+      noteClick: (nodeId, clientX, clientY) => noteClickRef.current?.(nodeId, clientX, clientY),
+    }),
+    [],
+  )
 
   useEffect(() => {
     const container = containerRef.current
@@ -540,7 +632,7 @@ export default function WorkItemGraphCanvas({
           // outside it rescales the frame, and the whole picture shifts under a still camera.
           const { x, y } = renderer.getBBox()
           renderer.setCustomBBox({ x: [x[0], x[1]], y: [y[0], y[1]] })
-          fitTo(renderer, shownIds(model, showUnlinkedRef.current), false, fail)
+          fitRatioRef.current = fitTo(renderer, shownIds(model, showUnlinkedRef.current), false, fail) ?? fitRatioRef.current
           layoutCountRef.current += 1
           setLaidOut(true)
         } catch (err) {
@@ -586,22 +678,6 @@ export default function WorkItemGraphCanvas({
       }
     }
 
-    const locate: NodeLocator = (id) => {
-      const point = viewportOf(id)
-      return point ? { point, radius: g.getNodeAttribute(id, 'size') } : null
-    }
-    const reportFrame = () => handlers.current.onFrame(locate)
-    reportFrameRef.current = reportFrame
-
-    const camera = renderer.getCamera()
-    camera.on('updated', () => {
-      if (!live) return
-      reportFrame()
-      if (!hoverShown) return
-      hoverShown = false
-      handlers.current.onHover(null)
-    })
-
     // Sigma reports a move from one node to the next as a leave then an enter in one task: the focus
     // follows once, after both, so the move restyles only what differs between the two neighbourhoods
     // instead of clearing the focus and lighting it again.
@@ -615,7 +691,73 @@ export default function WorkItemGraphCanvas({
       focusQueued = true
       queueMicrotask(followFocus)
     }
+
+    const locate: NodeLocator = (id) => {
+      const point = viewportOf(id)
+      return point ? { point, radius: g.getNodeAttribute(id, 'size') } : null
+    }
+    const camera = renderer.getCamera()
+
+    // Whether cards show, and the set last reported through `onCards`.
+    let cardsShown = false
+    let reportedCards = NO_CARDS
+    /**
+     * Decides this frame's cards (`cardsShow`), switches Sigma's labels at a change of answer, and
+     * reports the set when it differs. Arithmetic and style writes only: the nodes in view are
+     * collected only when they could change the answer or the set (`needsInView`), and the canvas's
+     * size is Sigma's cached one.
+     */
+    const judgeCards = (hold: boolean) => {
+      const fit = fitRatioRef.current
+      const zoom = fit === null ? 0 : fit / camera.ratio
+      const ids: string[] = []
+      const points: Point[] = []
+      if (needsInView(cardsShown, zoom, hold)) {
+        const { width, height } = renderer.getDimensions()
+        const stage = { w: width, h: height }
+        // Past the cap the answer is no cards whatever the rest, so the walk stops there.
+        g.someNode((id) => {
+          const point = viewportOf(id)
+          if (!point || !inView(point, stage)) return false
+          ids.push(id)
+          points.push(point)
+          return points.length > CARDS_CAP
+        })
+      }
+      const showing = cardsShow({ showing: cardsShown, zoom, points, hold })
+      if (showing !== cardsShown) {
+        cardsShown = showing
+        renderer.setSetting('renderLabels', !showing)
+        if (showing) {
+          // A card replaces the hovered dot's tooltip and highlight.
+          focusRef.current.hovered = null
+          queueFocus()
+          showHover(null)
+        }
+      }
+      const next = showing ? ids.sort() : NO_CARDS
+      if (sameIds(next, reportedCards)) return
+      reportedCards = next
+      handlers.current.onCards(next)
+    }
+    /** `hold` on every frame but a camera move's: only a camera move judges the cards again. */
+    const reportFrame = (hold: boolean) => {
+      judgeCards(hold)
+      handlers.current.onFrame(locate)
+    }
+    reportFrameRef.current = reportFrame
+
+    camera.on('updated', () => {
+      if (!live) return
+      reportFrame(false)
+      if (!hoverShown) return
+      hoverShown = false
+      handlers.current.onHover(null)
+    })
+
     renderer.on('enterNode', ({ node }) => {
+      // A card stands over the dot while cards show: no tooltip, no highlight.
+      if (cardsShown) return
       focusRef.current.hovered = node
       queueFocus()
       showHover(node)
@@ -629,8 +771,12 @@ export default function WorkItemGraphCanvas({
     // The node a plain click selected, and where and when: the selection can open the dock, which
     // narrows the canvas and moves every node before the second click of a double-click lands, so
     // Sigma resolves that click against the new positions (empty canvas, or another node). A second
-    // click on the first one's screen point within the window opens the node the first one hit.
+    // click on the first one's screen point within the window opens the node the first one hit. A
+    // click on a node's card, which Sigma never sees, is recorded here too (`noteClick`).
     let lastClick: { node: string; x: number; y: number; at: number } | null = null
+    noteClickRef.current = (node, x, y) => {
+      lastClick = { node, x, y, at: performance.now() }
+    }
     const pointOf = (original: MouseEvent | TouchEvent) =>
       'clientX' in original ? { x: original.clientX, y: original.clientY } : null
     const firstClickNode = (original: MouseEvent | TouchEvent) => {
@@ -641,8 +787,16 @@ export default function WorkItemGraphCanvas({
       if (Math.hypot(point.x - first.x, point.y - first.y) > DOUBLE_CLICK_SLOP_PX) return null
       return nodeOf(first.node)
     }
-    renderer.on('clickStage', () => {
-      lastClick = null
+    // A click on the empty canvas clears the selection, unless it is the second half of a double-click
+    // on a card that moved away under it (a dot's own first click never arrives here within the window:
+    // Sigma reports the second as a double-click; Sigma never sees a card's).
+    renderer.on('clickStage', ({ event }) => {
+      const original = event.original
+      const item = firstClickNode(original)
+      if (item && !original.shiftKey && !original.ctrlKey && !original.metaKey) {
+        handlers.current.onOpen(item, false)
+        return
+      }
       handlers.current.onSelect(null)
     })
     // A click on the empty canvas within the double-click window of a node click arrives as this
@@ -660,13 +814,19 @@ export default function WorkItemGraphCanvas({
       if (!original.ctrlKey && !original.metaKey && !original.shiftKey) handlers.current.onOpen(item, false)
     })
     // The first click of a double-click arrives here and selects (or with Shift, toggles the node's
-    // pinned card); Sigma reports the second as a double-click only.
+    // pinned card); Sigma reports the second as a double-click only. A plain second click after a card's
+    // first arrives here too, on the node under the card: the full card that replaced the small one is
+    // hidden until it is measured, so the click can reach the canvas. It opens the card's node.
     renderer.on('clickNode', ({ node, event }) => {
       const original = event.original
-      lastClick = null
+      const first = firstClickNode(original)
       if ('button' in original && original.button !== 0) return
       const item = nodeOf(node)
       if (!item) return
+      if (first && !original.ctrlKey && !original.metaKey && !original.shiftKey) {
+        handlers.current.onOpen(first, false)
+        return
+      }
       if (original.ctrlKey || original.metaKey) {
         handlers.current.onOpen(item, true)
         return
@@ -698,7 +858,7 @@ export default function WorkItemGraphCanvas({
     const observer = new ResizeObserver(() => {
       renderer.resize()
       renderer.refresh({ skipIndexation: true })
-      reportFrame()
+      reportFrame(true)
     })
     observer.observe(container)
 
@@ -734,6 +894,7 @@ export default function WorkItemGraphCanvas({
         const id = focusRef.current.selected
         return id !== null && g.hasNode(id) ? g.getNodeAttribute(id, 'displayId') : null
       },
+      cards: () => reportedCards.flatMap((id) => (g.hasNode(id) ? [g.getNodeAttribute(id, 'displayId')] : [])).sort(),
     }
     const host = container as HTMLDivElement & { workItemGraph?: WorkItemGraphTestHandle }
     host.workItemGraph = handle
@@ -745,11 +906,14 @@ export default function WorkItemGraphCanvas({
     pendingRef.current = null
     layoutCountRef.current = 0
     focusRef.current = { hovered: null, selected: null, lit: null }
-    reportFrame()
+    fitRatioRef.current = null
+    reportFrame(true)
     return () => {
       live = false
       respawnRef.current = null
       reportFrameRef.current = null
+      noteClickRef.current = null
+      handlers.current.onCards(NO_CARDS)
       handlers.current.onFrame(null)
       worker.terminate()
       renderer.kill()
@@ -813,7 +977,7 @@ export default function WorkItemGraphCanvas({
     if (selected !== null && g.hasNode(selected)) renderer.setNodeState(selected, { selected: true })
     applyVisibility(g, renderer, graph, showUnlinkedRef.current)
     syncFocus(g, renderer, focusRef.current, true)
-    reportFrameRef.current?.()
+    reportFrameRef.current?.(true)
   }, [graph])
 
   useEffect(() => {
@@ -824,8 +988,8 @@ export default function WorkItemGraphCanvas({
     const model = drawnRef.current
     if (!g || !renderer || !model) return
     applyVisibility(g, renderer, model, showUnlinked)
-    reportFrameRef.current?.()
-    fitTo(renderer, shownIds(model, showUnlinked), true)
+    reportFrameRef.current?.(true)
+    fitRatioRef.current = fitTo(renderer, shownIds(model, showUnlinked), true) ?? fitRatioRef.current
   }, [showUnlinked])
 
   useEffect(() => {
@@ -834,7 +998,7 @@ export default function WorkItemGraphCanvas({
     const renderer = rendererRef.current
     const model = drawnRef.current
     if (!renderer || !model) return
-    fitTo(renderer, shownIds(model, showUnlinkedRef.current), true)
+    fitRatioRef.current = fitTo(renderer, shownIds(model, showUnlinkedRef.current), true) ?? fitRatioRef.current
   }, [fitSeq])
 
   useEffect(() => {
@@ -870,7 +1034,7 @@ export default function WorkItemGraphCanvas({
       tracker.selected = selectedId
       syncFocus(g, renderer, tracker)
     }
-    reportFrameRef.current?.()
+    reportFrameRef.current?.(true)
   }, [selectedId, laidOut])
 
   useEffect(() => {

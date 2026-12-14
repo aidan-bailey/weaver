@@ -173,11 +173,15 @@ export function priorityMark(priority: string | null): string {
   return ''
 }
 
+/** Whether a node is drawn faded: a stand-in, or an item in a done or cancelled status. */
+export function nodeFaded(node: GraphNode): boolean {
+  return node.standIn || node.category === 'done' || node.category === 'cancelled'
+}
+
 export function nodePaint(colors: WorkItemGraphColors, node: GraphNode, agentMark: AgentMark | null = null): NodePaint {
   const base = fillFor(colors, node.category)
   const mark = priorityMark(node.priority)
-  const faded = node.standIn || node.category === 'done' || node.category === 'cancelled'
-  const fill = faded ? fadeColor(colors, base) : base
+  const fill = nodeFaded(node) ? fadeColor(colors, base) : base
   const agent = node.standIn ? null : agentMark
   return {
     color: fill,

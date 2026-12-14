@@ -406,3 +406,217 @@ func TestUpdateItems_RefusesBadBatchesBeforeAnyRequest(t *testing.T) {
 		t.Errorf("a refused batch must make no request, made %v", reqs)
 	}
 }
+
+// findingJSON is an item-check finding as GET …/items/{n}/findings returns it
+// (findingResponse in api/internal/handler/workitem_findings.go).
+func findingJSON(kind, confidence, explanation, statement, otherStatement, otherID, otherTitle string) map[string]any {
+	return map[string]any{
+		"id": "f-" + kind, "kind": kind, "confidence": confidence, "explanation": explanation,
+		"statement": statement, "other_statement": otherStatement,
+		"other": map[string]any{
+			"display_id": otherID, "project_key": "TF", "item_number": 9, "title": otherTitle,
+			"status": "open", "status_category": "todo",
+		},
+		"dismissed_at": nil, "dismissed_by": nil,
+		"created_at": "2026-12-05T00:00:00Z", "updated_at": "2026-12-05T00:00:00Z",
+	}
+}
+
+// serveDefaultSections answers the default include's sections for item 7,
+// except its findings.
+func serveDefaultSections(api *fakeAPI) {
+	api.data("GET /api/v1/default/projects/TF/items/7/comments", []map[string]any{})
+	api.data("GET /api/v1/default/projects/TF/items/7/relations", []map[string]any{})
+	api.on("GET /api/v1/default/projects/TF/items/7/sub-items", func(w http.ResponseWriter, _ *http.Request) {
+		writeAPIData(w, []map[string]any{}, map[string]any{"total": 0, "completed": 0})
+	})
+	api.data("GET /api/v1/default/projects/TF/items/7/repositories", []map[string]any{})
+}
+
+func TestFormatProblems(t *testing.T) {
+	got := formatProblems("TF-7", []Finding{
+		findFinding(findingJSON("conflict", "high", "The two items set opposite deadlines.", `Ship on Friday`, `Ship on Monday`, "TF-9", "Rotate staging passwords")),
+		findFinding(findingJSON("self_stale", "medium", "The comments moved the deadline.", `Ship on Friday`, `We agreed on Monday`, "", "")),
+	})
+	want := `Found by Weaver's automatic item check, which can be wrong: read the other item before relying on a finding.
+
+- conflict with TF-9 (Rotate staging passwords): The two items set opposite deadlines.
+  TF-7: "Ship on Friday"
+  TF-9: "Ship on Monday"
+- self_stale, less certain: The comments moved the deadline.
+  Description: "Ship on Friday"
+  Comments: "We agreed on Monday"
+`
+	if got != want {
+		t.Errorf("formatProblems =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestFormatProblems_KindsAndConfidence(t *testing.T) {
+	for kind, lead := range map[string]string{
+		"duplicate": "duplicate of TF-9 (Other)", "overlap": "overlap with TF-9 (Other)",
+		"conflict": "conflict with TF-9 (Other)", "stale": "stale since TF-9 (Other)",
+	} {
+		high := formatProblems("TF-7", []Finding{findFinding(findingJSON(kind, "high", "Why.", "a", "b", "TF-9", "Other"))})
+		if !strings.Contains(high, "\n- "+lead+": Why.\n") {
+			t.Errorf("%s high: want %q:\n%s", kind, lead+": Why.", high)
+		}
+		medium := formatProblems("TF-7", []Finding{findFinding(findingJSON(kind, "medium", "Why.", "a", "b", "TF-9", "Other"))})
+		if !strings.Contains(medium, "\n- "+lead+", less certain: Why.\n") {
+			t.Errorf("%s medium: want %q:\n%s", kind, lead+", less certain: Why.", medium)
+		}
+	}
+}
+
+func TestFormatProblems_OneLinePerStatement(t *testing.T) {
+	got := formatProblems("TF-7", []Finding{
+		findFinding(findingJSON("conflict", "high", "It says\nthis and\r\nthat.", "Ship on\nFriday\r\nplease", "Ship on\n\nMonday", "TF-9", "Other")),
+	})
+	for _, want := range []string{
+		"conflict with TF-9 (Other): It says this and that.\n",
+		"  TF-7: \"Ship on Friday please\"\n",
+		"  TF-9: \"Ship on Monday\"\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "\r") {
+		t.Errorf("output holds a carriage return:\n%q", got)
+	}
+}
+
+func TestGetItems_ProblemsSectionWhenTheItemHasFindings(t *testing.T) {
+	api := newFakeAPI(t)
+	serveItems(api)
+	serveDefaultSections(api)
+	api.data("GET /api/v1/default/projects/TF/items/7", itemJSON("TF", 7, map[string]any{"open_findings_count": 1}))
+	api.data("GET /api/v1/default/projects/TF/items/7/findings", []map[string]any{
+		findingJSON("duplicate", "high", "Same ask in other words.", "Add login", "Build sign-in", "TF-9", "Sign-in page"),
+	})
+	text, isErr := runTool(t, handleGetItems, map[string]any{"items": []string{"TF-7"}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	for _, want := range []string{"### Problems", "- duplicate of TF-9 (Sign-in page): Same ask in other words.", `TF-7: "Add login"`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestGetItems_NoProblemsCallWhenCountIsZero(t *testing.T) {
+	api := newFakeAPI(t)
+	serveItems(api)
+	serveDefaultSections(api)
+	api.data("GET /api/v1/default/projects/TF/items/7", itemJSON("TF", 7, map[string]any{"open_findings_count": 0}))
+	text, isErr := runTool(t, handleGetItems, map[string]any{"items": []string{"TF-7"}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if strings.Contains(text, "### Problems") {
+		t.Errorf("an item with no findings must have no Problems section:\n%s", text)
+	}
+	if got := api.sent("GET /api/v1/default/projects/TF/items/7/findings"); len(got) != 0 {
+		t.Errorf("no findings request wanted, got %v", got)
+	}
+}
+
+func TestGetItems_NoProblemsSectionWhenTheFindingsListIsEmpty(t *testing.T) {
+	api := newFakeAPI(t)
+	serveItems(api)
+	serveDefaultSections(api)
+	api.data("GET /api/v1/default/projects/TF/items/7", itemJSON("TF", 7, map[string]any{"open_findings_count": 2}))
+	api.data("GET /api/v1/default/projects/TF/items/7/findings", []map[string]any{})
+	text, _ := runTool(t, handleGetItems, map[string]any{"items": []string{"TF-7"}})
+	if strings.Contains(text, "### Problems") {
+		t.Errorf("an empty findings list must print no section:\n%s", text)
+	}
+}
+
+func TestGetItems_ProblemsReadErrorIsShown(t *testing.T) {
+	api := newFakeAPI(t)
+	serveItems(api)
+	serveDefaultSections(api)
+	api.data("GET /api/v1/default/projects/TF/items/7", itemJSON("TF", 7, map[string]any{"open_findings_count": 1, "description": "The body."}))
+	api.fails("GET /api/v1/default/projects/TF/items/7/findings", http.StatusInternalServerError, "boom")
+	text, isErr := runTool(t, handleGetItems, map[string]any{"items": []string{"TF-7"}})
+	if isErr {
+		t.Fatalf("one failed section is not an error result: %s", text)
+	}
+	if !strings.Contains(text, "### Problems\n\nCould not be read:") || !strings.Contains(text, "The body.") || !strings.Contains(text, "### Relations") {
+		t.Errorf("want the Problems error and the rest of the item:\n%s", text)
+	}
+}
+
+func TestGetItems_ProblemsStayUnderTheLimit(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("default/TF")
+	api.data("GET /api/v1/default/projects/TF/members", []map[string]any{})
+	long := strings.Repeat("x", 500)
+	var findings []map[string]any
+	for i := 0; i < 5; i++ {
+		findings = append(findings, findingJSON("conflict", "high", long, long, long, fmt.Sprintf("TF-%d", 100+i), "Other"))
+	}
+	api.onPrefix("GET", "/api/v1/default/projects/TF/items/", func(w http.ResponseWriter, r *http.Request) {
+		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/default/projects/TF/items/")
+		switch {
+		case strings.HasSuffix(rest, "/findings"):
+			writeAPIData(w, findings, nil)
+		case strings.HasSuffix(rest, "/sub-items"):
+			writeAPIData(w, []map[string]any{}, map[string]any{"total": 0, "completed": 0})
+		case strings.Contains(rest, "/"):
+			writeAPIData(w, []map[string]any{}, nil)
+		default:
+			var n int
+			fmt.Sscanf(rest, "%d", &n)
+			writeAPIData(w, itemJSON("TF", n, map[string]any{"open_findings_count": 5}), nil)
+		}
+	})
+	refs := make([]string, 12)
+	for i := range refs {
+		refs[i] = fmt.Sprintf("TF-%d", i+1)
+	}
+	text, isErr := runTool(t, handleGetItems, map[string]any{"items": refs})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if len(text) > maxResultChars {
+		t.Fatalf("result is %d bytes, over the %d limit", len(text), maxResultChars)
+	}
+	if !strings.Contains(text, "Left out") || !strings.Contains(text, "get_items") {
+		t.Errorf("result must say what it left out and how to get it:\n%s", text[len(text)-600:])
+	}
+	trailer := text[strings.LastIndex(text, "Left out"):]
+	for _, ref := range refs {
+		head := "## " + ref + ":"
+		i := strings.Index(text, head)
+		if i < 0 {
+			if !strings.Contains(trailer, ref) {
+				t.Errorf("%s is neither shown nor named as left out", ref)
+			}
+			continue
+		}
+		block := text[i:]
+		if j := strings.Index(block[len(head):], "\n## "); j >= 0 {
+			block = block[:len(head)+j]
+		}
+		shown := strings.Contains(block, "### Problems")
+		if shown && strings.Count(block, "- conflict with") != 5 {
+			t.Errorf("%s: a cut Problems section: %d of 5 findings", ref, strings.Count(block, "- conflict with"))
+		}
+		if !shown && !strings.Contains(trailer, ref) {
+			t.Errorf("%s shows no Problems section and the trailer does not name it", ref)
+		}
+	}
+}
+
+// findFinding decodes a fake reply the way ListFindings does.
+func findFinding(m map[string]any) Finding {
+	raw, _ := json.Marshal(m)
+	var f Finding
+	if err := json.Unmarshal(raw, &f); err != nil {
+		panic(err)
+	}
+	return f
+}

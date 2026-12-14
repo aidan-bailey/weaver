@@ -676,9 +676,10 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   through one feed (`api/internal/service/agent_feed.go`, started by `AgentSessionService.RunFeed`):
   a single loom stream per API process, opened while a browser listens and kept 30 s after the last
   one leaves, with the state stored before each signal goes out. A loom 404 (`ErrStreamUnsupported`, an
-  older loom) turns the feed off, so the chat polls and the feed retries every 5 min; nothing the stream
-  says or answers ends a session row. The web keeps one stream per item per tab
-  (`web/src/hooks/agentLiveStore.ts`) and slows the chat's 5 s polls to 30 s while it is live.
+  older loom) or a 401 turns the feed off, so the chat polls and the feed retries every 5 min, counted
+  only while someone listens; nothing the stream says or answers ends a session row. The web keeps one
+  stream per item per tab (`web/src/hooks/agentLiveStore.ts`) and slows the chat's 5 s polls to 30 s
+  while it is live, unless a queued start or a close is pending (`agentStreamCovers`).
 - `…/agent-session/mockup` (`AgentSessionHandler.Mockup`) relays the brainstorm companion's current page
   and differs from the other routes in two ways: a loom 404 (an older loom without the route, or a session that isn't this token's; no screen is a 409) becomes
   `agent_mockup_unavailable` and never ends the row, and the web draws the HTML only from a string, in a sandboxed

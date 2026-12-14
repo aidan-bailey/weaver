@@ -67,6 +67,9 @@ async function setUpMove(request: APIRequestContext, skillName: string) {
     action_type: 'run_assistant_skill',
     skill_name: skillName,
   });
+  // The old type name is an alias: it is saved, and read back, as run_agent naming the Assistant.
+  expect(action.action_type).toBe('run_agent');
+  expect(action.agent).toBe('assistant');
   actionId = action.id;
   const item = await api.createWorkItem(request, specAdmin().token, proj().key, {
     title: `Run ${skillName}`,
@@ -234,7 +237,7 @@ test.describe('AI assistant: transition action runs a skill', () => {
 
     await page.getByRole('button', { name: 'Activity', exact: true }).click();
     await expect(
-      page.getByText('action 1 (Run assistant skill) failed on Backlog → Triaged: The assistant run failed (turn_failed)'),
+      page.getByText('action 1 (Run agent) failed on Backlog → Triaged: The assistant run failed (turn_failed)'),
     ).toBeVisible({ timeout: 15000 });
   });
 

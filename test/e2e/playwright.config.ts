@@ -34,7 +34,7 @@ export default defineConfig({
       // first so other tests that depend on that state don't race.
       name: 'admin',
       testMatch: /tests\/admin\//,
-      testIgnore: /assistant-agentic-workflow|assistant-runs|assistant-waiting|tests\/admin\/(item-checks|assistant-agents-dock)\.spec\.ts$/,
+      testIgnore: /assistant-agentic-workflow|assistant-runs|assistant-waiting|tests\/admin\/(item-checks|assistant-agents-dock|assistant-agent-runs)\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
     },
@@ -75,6 +75,15 @@ export default defineConfig({
       dependencies: ['admin-item-checks'],
     },
     {
+      // A transition action that runs a second agent (ADEVT-919): an agent is global, so a spec that makes one runs
+      // alone, after the dock spec that counts agents; its tests make the agent in beforeAll and run one after another.
+      name: 'admin-assistant-agent-runs',
+      testMatch: /tests\/admin\/assistant-agent-runs\.spec\.ts$/,
+      fullyParallel: false,
+      use: { ...devices['Desktop Chrome'] },
+      dependencies: ['admin-assistant-agents-dock'],
+    },
+    {
       // The Item checks card turns semantic search on, which semantic-search.spec.ts
       // (admin project) expects off, so it runs after the whole assistant chain.
       name: 'admin-item-checks',
@@ -87,7 +96,7 @@ export default defineConfig({
       // so chromium tests can use email registration without touching settings.
       name: 'chromium-setup',
       testMatch: /chromium\.setup\.ts/,
-      dependencies: ['admin', 'admin-assistant', 'admin-assistant-runs', 'admin-assistant-waiting', 'admin-item-checks', 'admin-assistant-agents-dock'],
+      dependencies: ['admin', 'admin-assistant', 'admin-assistant-runs', 'admin-assistant-waiting', 'admin-item-checks', 'admin-assistant-agents-dock', 'admin-assistant-agent-runs'],
     },
     {
       name: 'chromium',

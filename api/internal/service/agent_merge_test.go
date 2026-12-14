@@ -25,6 +25,7 @@ type amFakeStore struct {
 	pending      []model.PendingMerge
 	pendingErr   error
 	setErr       error
+	attempts     []uuid.UUID // the session of every SetMerged call, failed or not
 	endedAfter   time.Time
 	pendingCalls int
 	sets         []amSet
@@ -40,6 +41,7 @@ func (f *amFakeStore) PendingMerges(_ context.Context, endedAfter time.Time) ([]
 }
 
 func (f *amFakeStore) SetMerged(_ context.Context, id uuid.UUID, at time.Time, commit string) error {
+	f.attempts = append(f.attempts, id)
 	if f.setErr != nil {
 		return f.setErr
 	}
@@ -242,16 +244,17 @@ func TestAgentMerge_OneRepositoryFailingKeepsTheOthers(t *testing.T) {
 
 func TestAgentMerge_SetMergedErrorKeepsTheLoopGoing(t *testing.T) {
 	repo := uuid.New()
-	store := &amFakeStore{
-		setErr:  errors.New("db down"),
-		pending: []model.PendingMerge{amPending(repo, "a", amT), amPending(repo, "b", amT)},
-	}
+	pa, pb := amPending(repo, "a", amT), amPending(repo, "b", amT)
+	store := &amFakeStore{setErr: errors.New("db down"), pending: []model.PendingMerge{pa, pb}}
 	mirror := &amFakeMirror{lists: map[uuid.UUID]model.MergeCommitList{repo: {Commits: []model.MergeCommit{
 		{Hash: "hb", CommittedAt: amT.Add(2 * time.Hour), Subject: "Merge branch 'b'"},
 		{Hash: "ha", CommittedAt: amT.Add(time.Hour), Subject: "Merge branch 'a'"},
 	}}}}
 	if err := amService(store, mirror).Advance(context.Background()); err != nil {
 		t.Fatalf("Advance: %v", err)
+	}
+	if want := []uuid.UUID{pa.SessionID, pb.SessionID}; !slices.Equal(store.attempts, want) {
+		t.Fatalf("SetMerged attempts = %v, want both sessions tried, in order: %v", store.attempts, want)
 	}
 }
 

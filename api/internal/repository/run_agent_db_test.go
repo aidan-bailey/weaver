@@ -3,7 +3,7 @@ package repository
 // The test in this file needs Postgres: it is a TestDB_* test, which `go test`
 // skips without WEAVER_TEST_DATABASE_URL and `make test-db` runs. It runs the
 // agent join of the transition action reads, the in-use count and the run
-// columns migration 000103 added, which only the real schema decides.
+// columns migration 000104 added, which only the real schema decides.
 
 import (
 	"context"

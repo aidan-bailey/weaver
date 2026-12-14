@@ -1266,7 +1266,7 @@ a turn finds on the other value.
   - `assistant_runs` (migration `000093_create_assistant_runs`) is the queue. A run's `state` is
     `queued`, `running`, `done`, `failed` or `cancelled`, with an error key in `reason`, the calls the
     rule refused in `refused` (JSONB), and the mover, item, action, statuses and rendered `message`,
-    the agent (`agent_id` and a copy of its `agent_name`, migration `000103_run_agent`) and the rule the
+    the agent (`agent_id` and a copy of its `agent_name`, migration `000104_run_agent`) and the rule the
     run was judged by (`unattended_rule`, written as the row turns `running`, so a reattached run keeps
     the rule its agent had then).
     A partial unique index on `(work_item_id, action_id)` where the state is `queued` holds the
@@ -1772,7 +1772,7 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   `prompt_session` with `reuse` or `reuse_or_new`, `end_session` with `end`, and
   `run_agent` with `item_chat`; a CHECK holds the same pairs. Start and prompt actions need a prompt.
 - `run_agent` (migration `000092_transition_action_assistant_skill` added it as `run_assistant_skill`;
-  `000103_run_agent` renamed it) runs an assistant agent unattended, as the mover, in the mover's chat
+  `000104_run_agent` renamed it) runs an assistant agent unattended, as the mover, in the mover's chat
   with that agent on the item (see "AI assistant"). It names the agent in `agent_id` (a row id, as
   every reference to an agent is) and carries a shared skill in `skill_name`, a `prompt`, or both. A
   CHECK requires an agent and at least one of skill and prompt, `context_fields` empty (the item

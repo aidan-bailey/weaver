@@ -10,7 +10,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 )
 
-// TestDB_RunAgentMigration pins 000103: a run_assistant_skill action becomes a
+// TestDB_RunAgentMigration pins 000104: a run_assistant_skill action becomes a
 // run_agent action naming the Assistant, a run keeps its skill and gains the
 // Assistant's id and name, a started run ran under the 'standard' rule, and
 // the combination check refuses a run_agent action with no agent or with
@@ -20,8 +20,8 @@ func TestDB_RunAgentMigration(t *testing.T) {
 	ctx := context.Background()
 	db := dbtest.Open(t)
 
-	if err := database.MigrateTo(ctx, db, 102); err != nil {
-		t.Fatalf("migrating to 102: %v", err)
+	if err := database.MigrateTo(ctx, db, 103); err != nil {
+		t.Fatalf("migrating to 103: %v", err)
 	}
 
 	scan := func(query string, args ...any) string {
@@ -59,8 +59,8 @@ func TestDB_RunAgentMigration(t *testing.T) {
 	}
 	queuedRun, doneRun := insertRun("queued"), insertRun("done")
 
-	if err := database.MigrateTo(ctx, db, 103); err != nil {
-		t.Fatalf("migrating to 103: %v", err)
+	if err := database.MigrateTo(ctx, db, 104); err != nil {
+		t.Fatalf("migrating to 104: %v", err)
 	}
 
 	assistantID := scan(`SELECT id FROM assistant_agents WHERE key = 'assistant' AND builtin`)
@@ -113,8 +113,8 @@ func TestDB_RunAgentMigration(t *testing.T) {
 		VALUES (gen_random_uuid(), $1, 2, $2, $3, 'backlog', 'triage', 'Backlog', 'Triage', 'Look.', 'done', $4, 'Assistant')`,
 		promptOnly, item, user, assistantID)
 
-	if err := database.MigrateTo(ctx, db, 102); err != nil {
-		t.Fatalf("migrating back to 102: %v", err)
+	if err := database.MigrateTo(ctx, db, 103); err != nil {
+		t.Fatalf("migrating back to 103: %v", err)
 	}
 	if got := scan(`SELECT action_type FROM workflow_transition_actions WHERE id = $1`, skillAction); got != "run_assistant_skill" {
 		t.Errorf("the skill action is %s after the down migration, want run_assistant_skill", got)
@@ -140,7 +140,7 @@ func TestDB_RunAgentMigration(t *testing.T) {
 		t.Errorf("idx_workflow_transition_actions_agent survived the down migration")
 	}
 
-	if err := database.MigrateTo(ctx, db, 103); err != nil {
-		t.Fatalf("migrating to 103 again: %v", err)
+	if err := database.MigrateTo(ctx, db, 104); err != nil {
+		t.Fatalf("migrating to 104 again: %v", err)
 	}
 }

@@ -197,6 +197,18 @@ func (f *feedSessions) setLoomID(ctx context.Context, row uuid.UUID, loomID int6
 	_ = f.asFakeSessions.SetLoomSessionID(ctx, row, loomID)
 }
 
+// waitLists waits until ListActive has been called n times.
+func (f *feedSessions) waitLists(t *testing.T, n int) {
+	t.Helper()
+	deadline := time.Now().Add(feedWait)
+	for f.lists() < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("ListActive calls = %d after %v, want %d", f.lists(), feedWait, n)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 func (f *feedSessions) lists() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -414,6 +426,7 @@ func TestAgentFeed_UnknownSessionRefreshesMappingOnce(t *testing.T) {
 	if got := e.rows.lists(); got != base+1 {
 		t.Fatalf("ListActive calls after a second unknown ID within refreshEvery = %d, want %d", got, base+1)
 	}
+	e.rows.waitLists(t, base+2) // the deferred re-read, which still lacks 99
 	noWake(t, a)
 	noWake(t, c)
 
@@ -444,9 +457,6 @@ func TestAgentFeed_NewlyMappedSessionSignalsSession(t *testing.T) {
 	noWake(t, c)
 
 	e.rows.setLoomID(context.Background(), rowC, 99)
-	e.stream.send(t, loom.StreamEvent{Kind: loom.StreamTurns, Session: 99})
-	noWake(t, c) // within refreshEvery of the last re-read: still unmapped
-
 	e.clock.advance(feedTestTiming.refreshEvery + 5*time.Millisecond)
 	e.stream.send(t, loom.StreamEvent{Kind: loom.StreamTurns, Session: 99})
 	waitWake(t, c)
@@ -458,6 +468,104 @@ func TestAgentFeed_NewlyMappedSessionSignalsSession(t *testing.T) {
 	waitWake(t, c)
 	if p := c.Take(); p != (AgentFeedPending{Turns: true}) {
 		t.Fatalf("Take() after a turns for a mapped ID = %+v, want Turns", p)
+	}
+}
+
+// An event for an ID the mapping lacks, within refreshEvery of the last
+// re-read, waits for the next one instead of being dropped: loom sends each
+// turn's event once, and a waiting session's turns are never polled.
+func TestAgentFeed_DefersAnEventTheRefreshLimitHolds(t *testing.T) {
+	e := newFeedEnv(t)
+	itemC := uuid.New()
+	rowC := e.rows.addUnmapped(itemC, e.now.Add(2*time.Second))
+	a, c := e.subscribe(t, e.itemA), e.subscribe(t, itemC)
+	e.stream.waitOpen(t)
+
+	e.stream.send(t, sessionEvent(98, "Working")) // an unknown ID: its re-read uses up the refresh
+	base := e.rows.lists()
+	e.rows.setLoomID(context.Background(), rowC, 99)
+	wokenAtStore := -1
+	e.rows.mu.Lock()
+	e.rows.onStore = func() { wokenAtStore = len(c.Wake()) }
+	e.rows.mu.Unlock()
+	e.stream.send(t, sessionEvent(99, "Working"))
+	e.stream.send(t, sessionEvent(99, "Running")) // the deferred state kept is the latest
+	e.stream.send(t, loom.StreamEvent{Kind: loom.StreamTurns, Session: 99})
+	e.stream.send(t, loom.StreamEvent{Kind: loom.StreamTurns, Session: 555}) // an ID no row ever holds
+	noWake(t, c)
+	if got := e.rows.lists(); got != base {
+		t.Fatalf("ListActive calls within refreshEvery = %d, want %d", got, base)
+	}
+
+	waitWake(t, c)
+	if p := c.Take(); p != (AgentFeedPending{Session: true, Turns: true}) {
+		t.Fatalf("Take() after the deferred re-read = %+v, want Session and Turns", p)
+	}
+	// The list reads the row, not loom: the deferred state is stored, then signalled.
+	stored := e.rows.stores()
+	if len(stored) != 1 || stored[0] != (feedStore{row: rowC, status: "Running"}) {
+		t.Fatalf("stored %+v, want Running for row C alone", stored)
+	}
+	e.rows.mu.Lock()
+	woken := wokenAtStore
+	e.rows.mu.Unlock()
+	if woken != 0 {
+		t.Fatalf("wakes pending when the deferred state was stored = %d, want 0 (store, then signal)", woken)
+	}
+	if got := e.rows.lists(); got != base+1 {
+		t.Fatalf("ListActive calls after the deferred re-read = %d, want %d (one for both IDs)", got, base+1)
+	}
+	time.Sleep(3 * feedTestTiming.refreshEvery)
+	if got := e.rows.lists(); got != base+1 {
+		t.Fatalf("ListActive calls after an unmapped deferred ID = %d, want %d (it is discarded)", got, base+1)
+	}
+	noWake(t, a)
+	noWake(t, c)
+}
+
+// A session event that maps a deferred ID itself carries a newer state than
+// the deferred one, which must not be stored over it.
+func TestAgentFeed_ALaterStateWinsOverADeferredOne(t *testing.T) {
+	e := newFeedEnv(t)
+	itemC := uuid.New()
+	rowC := e.rows.addUnmapped(itemC, e.now.Add(2*time.Second))
+	c := e.subscribe(t, itemC)
+	e.stream.waitOpen(t)
+
+	e.stream.send(t, sessionEvent(98, "Working"))
+	e.rows.setLoomID(context.Background(), rowC, 99)
+	e.stream.send(t, sessionEvent(99, "Waiting")) // deferred
+	e.clock.advance(feedTestTiming.refreshEvery + 5*time.Millisecond)
+	e.stream.send(t, sessionEvent(99, "Running")) // maps 99 itself
+	takeUntil(t, c, AgentFeedPending{Session: true, Turns: true})
+	stored := e.rows.stores()
+	if len(stored) == 0 || stored[len(stored)-1] != (feedStore{row: rowC, status: "Running"}) {
+		t.Fatalf("stored %+v, want Running for row C last", stored)
+	}
+}
+
+// A connection that ends drops what it deferred: the next one's snapshot
+// re-reads the mapping and signals every item.
+func TestAgentFeed_StreamEndDropsDeferredEvents(t *testing.T) {
+	timing := feedTestTiming
+	timing.refreshEvery = 200 * time.Millisecond
+	e := newFeedEnvTimed(t, timing)
+	itemC := uuid.New()
+	rowC := e.rows.addUnmapped(itemC, e.now.Add(2*time.Second))
+	c := e.subscribe(t, itemC)
+	e.stream.waitOpen(t)
+
+	e.stream.send(t, sessionEvent(98, "Working"))
+	base := e.rows.lists()
+	e.rows.setLoomID(context.Background(), rowC, 99)
+	e.stream.send(t, loom.StreamEvent{Kind: loom.StreamTurns, Session: 99})
+	e.stream.end(t, errors.New("connection reset"))
+	e.stream.waitOpen(t)
+
+	time.Sleep(timing.refreshEvery + 100*time.Millisecond)
+	noWake(t, c)
+	if got := e.rows.lists(); got != base {
+		t.Fatalf("ListActive calls after the stream that deferred ended = %d, want %d", got, base)
 	}
 }
 

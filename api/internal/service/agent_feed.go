@@ -29,7 +29,8 @@ type agentFeedTiming struct {
 	// re-tokened under a running Weaver, but not every second.
 	retryRefused time.Duration
 	// refreshEvery is the least time between two re-reads of the active rows
-	// for a loom ID the mapping lacks.
+	// for a loom ID the mapping lacks; an event that comes sooner waits for
+	// the next re-read instead of being dropped.
 	refreshEvery time.Duration
 	// stable is how long a stream must stay open to count as healthy, so
 	// the next reconnect's wait starts over at retryMin.
@@ -139,10 +140,18 @@ type agentFeed struct {
 	count int
 	live  bool
 
-	// Owned by the goroutine running the stream (run, and onEvent under it).
+	// Owned by the run goroutine, which handles every event and the
+	// deferred re-read.
 	rows        map[int64]*model.LoomSession
 	lastStored  map[int64]loom.SessionState
 	lastRefresh time.Time
+	refreshes   int // re-reads so far, so handle can tell one happened
+	// deferred holds the loom IDs whose events came too soon after a re-read
+	// for one of their own, and deferredState the latest state their session
+	// events carried; deferTimer fires at the next allowed re-read.
+	deferred      map[int64]struct{}
+	deferredState map[int64]loom.SessionState
+	deferTimer    *time.Timer
 }
 
 func newAgentFeed(stream LoomStreamer, listActive func(context.Context) ([]model.LoomSession, error),
@@ -152,6 +161,7 @@ func newAgentFeed(stream LoomStreamer, listActive func(context.Context) ([]model
 		changed: make(chan struct{}, 1), done: make(chan struct{}),
 		subs: map[uuid.UUID]map[*AgentFeedSubscription]struct{}{},
 		rows: map[int64]*model.LoomSession{}, lastStored: map[int64]loom.SessionState{},
+		deferred: map[int64]struct{}{}, deferredState: map[int64]loom.SessionState{},
 	}
 }
 
@@ -203,17 +213,15 @@ func (f *agentFeed) run(ctx context.Context) {
 			f.closeAfterLinger(connCtx, cancel, lingered)
 		}()
 		openedAt := time.Now()
-		err := f.stream.Stream(connCtx, func(ev loom.StreamEvent) {
-			if ev.Kind == loom.StreamSnapshot {
-				if failure != "" {
-					log.Ctx(ctx).Info().Msg("loom integration stream connected")
-					failure = ""
-				}
+		err := f.serve(connCtx, func() {
+			if failure != "" {
+				log.Ctx(ctx).Info().Msg("loom integration stream connected")
+				failure = ""
 			}
-			f.handle(connCtx, ev)
 		})
 		cancel()
 		<-watched
+		f.dropDeferred()
 		f.setLive(false)
 		if ctx.Err() != nil {
 			return
@@ -253,6 +261,53 @@ func (f *agentFeed) run(ctx context.Context) {
 			}
 		}
 		retryAt = time.Now().Add(wait)
+	}
+}
+
+// serve runs one connection to loom's stream until it ends, and returns its
+// error. The stream reads on its own goroutine and hands each event here,
+// waiting until it is handled, so this goroutine alone owns the mapping and
+// can also run the deferred re-read when its timer fires. onSnapshot runs
+// before each snapshot is handled.
+func (f *agentFeed) serve(ctx context.Context, onSnapshot func()) error {
+	events := make(chan loom.StreamEvent)
+	handled := make(chan struct{})
+	ended := make(chan error, 1)
+	go func() {
+		ended <- f.stream.Stream(ctx, func(ev loom.StreamEvent) {
+			select {
+			case events <- ev:
+			case <-ctx.Done():
+				return
+			}
+			select {
+			case <-handled:
+			case <-ctx.Done():
+			}
+		})
+	}()
+	for {
+		var fire <-chan time.Time
+		if f.deferTimer != nil {
+			fire = f.deferTimer.C
+		}
+		select {
+		case ev := <-events:
+			if ev.Kind == loom.StreamSnapshot {
+				onSnapshot()
+			}
+			f.handle(ctx, ev)
+			select {
+			case handled <- struct{}{}:
+			case <-ctx.Done():
+			}
+		case <-fire:
+			f.deferTimer = nil
+			f.refresh(ctx)
+			f.settleDeferred(ctx, true)
+		case err := <-ended:
+			return err
+		}
 	}
 }
 
@@ -329,8 +384,16 @@ func (f *agentFeed) stop() {
 	close(f.done)
 }
 
-// handle applies one stream event: it stores state first, then signals.
+// handle applies one stream event: it stores state first, then signals. A
+// re-read of the mapping during it settles the deferred IDs after the event's
+// own signal; a snapshot has already signalled every item.
 func (f *agentFeed) handle(ctx context.Context, ev loom.StreamEvent) {
+	refreshes := f.refreshes
+	defer func() {
+		if f.refreshes != refreshes {
+			f.settleDeferred(ctx, ev.Kind != loom.StreamSnapshot)
+		}
+	}()
 	switch ev.Kind {
 	case loom.StreamSnapshot:
 		f.refresh(ctx)
@@ -350,10 +413,16 @@ func (f *agentFeed) handle(ctx context.Context, ev loom.StreamEvent) {
 		f.mu.Unlock()
 	case loom.StreamSessionChanged:
 		for _, ss := range ev.Sessions {
-			if row, _ := f.rowFor(ctx, ss.ID); row != nil {
-				f.storeState(ctx, row, ss.ID, ss.State)
-				f.signal(row.WorkItemID, true, false)
+			row, _ := f.rowFor(ctx, ss.ID)
+			if row == nil {
+				if _, ok := f.deferred[ss.ID]; ok {
+					f.deferredState[ss.ID] = ss.State
+				}
+				continue
 			}
+			delete(f.deferredState, ss.ID) // this state is newer
+			f.storeState(ctx, row, ss.ID, ss.State)
+			f.signal(row.WorkItemID, true, false)
 		}
 	case loom.StreamTurns:
 		// A newly mapped session's earlier session events were dropped,
@@ -370,7 +439,8 @@ func (f *agentFeed) handle(ctx context.Context, ev loom.StreamEvent) {
 
 // rowFor maps a loom session ID to its active row, re-reading the active rows
 // for an ID the mapping lacks at most once per refreshEvery. It is nil for 0
-// (a malformed frame) and for an ID no active row holds. mapped says this
+// (a malformed frame), for an ID no active row holds, and for an ID that came
+// too soon after the last re-read, which it defers to the next. mapped says this
 // call's re-read found an ID an earlier read lacked: loom answers Create only
 // once the session runs, so events for it may have been dropped before the
 // row held the ID.
@@ -381,7 +451,11 @@ func (f *agentFeed) rowFor(ctx context.Context, id int64) (row *model.LoomSessio
 	if row := f.rows[id]; row != nil {
 		return row, false
 	}
-	if f.now().Sub(f.lastRefresh) < f.timing.refreshEvery {
+	if since := f.now().Sub(f.lastRefresh); since < f.timing.refreshEvery {
+		f.deferred[id] = struct{}{}
+		if f.deferTimer == nil {
+			f.deferTimer = time.NewTimer(f.timing.refreshEvery - since)
+		}
 		return nil, false
 	}
 	readBefore := !f.lastRefresh.IsZero()
@@ -395,6 +469,7 @@ func (f *agentFeed) rowFor(ctx context.Context, id int64) (row *model.LoomSessio
 // asked again on every event.
 func (f *agentFeed) refresh(ctx context.Context) {
 	f.lastRefresh = f.now()
+	f.refreshes++
 	rows, err := f.listActive(ctx)
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Msg("listing active agent sessions for loom's stream")
@@ -412,6 +487,36 @@ func (f *agentFeed) refresh(ctx context.Context) {
 		}
 	}
 	f.rows = mapped
+}
+
+// settleDeferred ends the wait of the deferred IDs after a re-read. With
+// signal set, each one the mapping now holds stores the latest state its
+// session events carried, then signals its item's session and turns, since
+// what its turns events said is gone; the others are discarded (a foreign
+// session, or one already ended). A snapshot settles with signal unset: its
+// own states are newer, and it has signalled every item.
+func (f *agentFeed) settleDeferred(ctx context.Context, signal bool) {
+	for id := range f.deferred {
+		row := f.rows[id]
+		if row == nil || !signal {
+			continue
+		}
+		if st, ok := f.deferredState[id]; ok {
+			f.storeState(ctx, row, id, st)
+		}
+		f.signal(row.WorkItemID, true, true)
+	}
+	f.dropDeferred()
+}
+
+// dropDeferred forgets the deferred IDs and stops their timer.
+func (f *agentFeed) dropDeferred() {
+	clear(f.deferred)
+	clear(f.deferredState)
+	if f.deferTimer != nil {
+		f.deferTimer.Stop()
+		f.deferTimer = nil
+	}
 }
 
 // storeState stores st on row unless it is what the feed last stored for id.

@@ -7,6 +7,7 @@ import { useAuth } from '@/contexts/AuthContext'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useAgentArchives, useAgentSession, useLoomSettings } from '@/hooks/useAgentSession'
 import { useAgentCanManage } from '@/hooks/useAgentCanManage'
+import { useAgentLiveStream } from '@/hooks/useAgentLive'
 import { useDockActions } from '@/hooks/useDock'
 import { useWorkItem } from '@/hooks/useWorkItems'
 import { paneNamespace } from '@/utils/agentDock'
@@ -44,6 +45,8 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
   // The active namespace's requests share the item page's cache entries, so they pass no namespace.
   const ns = paneNamespace(namespace, activeNamespace?.slug)
   const { enabled: loomEnabled, webUrl } = useLoomSettings()
+  // The item's live stream: its signals refetch the view and the chat, and slow their polls.
+  useAgentLiveStream(loomEnabled ? { projectKey, itemNumber, namespace: ns } : null)
   const { data: view, isLoading, error } = useAgentSession(projectKey, itemNumber, { enabled: loomEnabled, tabOpen: true, namespace: ns })
   const { data: archives } = useAgentArchives(projectKey, itemNumber, loomEnabled, view?.session?.ended_at, ns)
   const { data: item } = useWorkItem(projectKey, itemNumber, ns)

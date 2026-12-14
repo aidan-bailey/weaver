@@ -1,5 +1,7 @@
 import { isAxiosError } from 'axios'
-import { api, nsPrefix } from './client'
+import { api, getToken, nsPrefix } from './client'
+import { AGENT_STREAM_IDLE_MS } from '@/utils/agentLive'
+import { createSSEParser, type SSEFrame } from '@/utils/sseParser'
 import type { AnswerBody, JobLog, Landed, MdNode, Patch, Pushed, Session, Turn, Turns, TurnsParams } from './loomTypes'
 import type { DocumentKind } from '@/utils/agentDocuments'
 import type { AgentEnvOption } from './agentEnvTypes'
@@ -338,6 +340,65 @@ export function archiveZipURL(projectKey: string, itemNumber: number, sessionId:
 export async function getAgentTurns(projectKey: string, itemNumber: number, params: TurnsParams, namespace?: string) {
   const res = await api.get<DataResponse<Turns>>(`${sessionPath(projectKey, itemNumber, namespace)}/turns`, { params })
   return res.data.data
+}
+
+/** A stream request that ended badly; status is the HTTP status, 0 when it went silent or the network failed. */
+export class AgentStreamError extends Error {
+  status: number
+  constructor(status: number) {
+    super(`agent stream failed with status ${status}`)
+    this.status = status
+  }
+}
+
+/**
+ * Streams the item's agent session signals until the server ends the stream (a clean return) or
+ * `signal` aborts (the abort error propagates). A stream that stays silent, pings included, for
+ * `AGENT_STREAM_IDLE_MS` is dropped. Uses fetch, since EventSource cannot send the bearer token.
+ * Throws `AgentStreamError`: the HTTP status of a refusal, else 0.
+ */
+export async function streamAgentSession(
+  projectKey: string,
+  itemNumber: number,
+  namespace: string | undefined,
+  onFrame: (f: SSEFrame) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  const ctl = new AbortController()
+  const chain = () => ctl.abort()
+  if (signal.aborted) ctl.abort()
+  else signal.addEventListener('abort', chain, { once: true })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const arm = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      ctl.abort()
+    }, AGENT_STREAM_IDLE_MS)
+  }
+  try {
+    arm()
+    const res = await fetch(`/api/v1${sessionPath(projectKey, itemNumber, namespace)}/stream`, {
+      headers: { Authorization: `Bearer ${getToken() ?? ''}`, Accept: 'text/event-stream' },
+      signal: ctl.signal,
+    })
+    if (!res.ok || !res.body) throw new AgentStreamError(res.status)
+    const feed = createSSEParser(onFrame)
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return
+      arm()
+      feed(decoder.decode(value, { stream: true }))
+    }
+  } catch (err) {
+    if (signal.aborted || err instanceof AgentStreamError) throw err
+    throw new AgentStreamError(0)
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', chain)
+    if (!signal.aborted) ctl.abort()
+  }
 }
 
 /** The page of the session's brainstorm companion: the screen's file, its change stamp and its HTML. */

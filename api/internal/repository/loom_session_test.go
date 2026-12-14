@@ -316,8 +316,8 @@ func TestSetClosePromptSent_Query(t *testing.T) {
 }
 
 func TestLoomSessionColumns_IncludeUsage(t *testing.T) {
-	if !strings.Contains(loomSessionColumns, "pending_key_ids, usage, created_at") {
-		t.Errorf("loomSessionColumns lacks usage between pending_key_ids and created_at: %s", loomSessionColumns)
+	if !strings.Contains(loomSessionColumns, "pending_key_ids, usage, branch") {
+		t.Errorf("loomSessionColumns lacks usage between pending_key_ids and branch: %s", loomSessionColumns)
 	}
 }
 
@@ -350,5 +350,34 @@ func TestDecodeUsage(t *testing.T) {
 	}
 	if _, err := decodeUsage([]byte(`{`)); err == nil {
 		t.Error("decodeUsage(bad JSON) returned no error")
+	}
+}
+
+func TestLoomSessionColumns_IncludeBranch(t *testing.T) {
+	for _, want := range []string{"branch", "head_commit", "ahead", "ahead_head", "pr_number", "pr_url",
+		"landed_base", "landed_head", "landed_at", "pushed_at", "pushed_head"} {
+		if !strings.Contains(loomSessionColumns, want) {
+			t.Errorf("loomSessionColumns lacks %q", want)
+		}
+	}
+}
+
+// The whereabouts writers run only against Postgres; this pins that none
+// touches an ended row.
+func TestSetBranchQuery_GuardsEnded(t *testing.T) {
+	if !strings.Contains(setBranchQuery, "ended_at IS NULL") {
+		t.Errorf("setBranchQuery lacks the ended_at guard: %s", setBranchQuery)
+	}
+}
+
+func TestSetLandedQuery_GuardsEnded(t *testing.T) {
+	if !strings.Contains(setLandedQuery, "ended_at IS NULL") {
+		t.Errorf("setLandedQuery lacks the ended_at guard: %s", setLandedQuery)
+	}
+}
+
+func TestSetPushedQuery_GuardsEnded(t *testing.T) {
+	if !strings.Contains(setPushedQuery, "ended_at IS NULL") {
+		t.Errorf("setPushedQuery lacks the ended_at guard: %s", setPushedQuery)
 	}
 }

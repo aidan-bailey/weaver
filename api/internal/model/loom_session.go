@@ -78,9 +78,51 @@ type LoomSession struct {
 	ArchiveZipBytes   *int64
 	ArchivedAt        *time.Time // when the copy and zip were stored, before the kill
 	// Usage is what the session has used, as loom last reported it; nil for none.
-	Usage     *LoomSessionUsage
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	Usage *LoomSessionUsage
+	// LoomSessionBranch is where the work is, from loom's reads; the Landed and
+	// Pushed fields are what Weaver's own Land and Push recorded.
+	LoomSessionBranch
+	LandedBase *string
+	LandedHead *string
+	LandedAt   *time.Time
+	PushedAt   *time.Time
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+// LoomBranchRead is what one read of loom's session said about its branch. "", a nil
+// Ahead (parity unknown) or a nil PR means "not reported" and never replaces a stored value.
+type LoomBranchRead struct {
+	Branch string
+	Head   string
+	Ahead  *int
+	PR     *LoomPullRequest
+}
+
+// LoomPullRequest is the branch's pull request as loom names it; URL is "" when loom sent none.
+type LoomPullRequest struct {
+	Number int
+	URL    string
+}
+
+// LoomSessionBranch is what a row records from loom's reads; nil is never reported.
+type LoomSessionBranch struct {
+	Branch     *string
+	HeadCommit *string
+	Ahead      *int
+	AheadHead  *string // the head Ahead was counted at
+	PRNumber   *int
+	PRURL      *string
+	PushedHead *string // the head a read showed pushHeadSettle after the last push
+}
+
+// UsableAhead is Ahead when it was counted at the recorded head (AheadHead and
+// HeadCommit both set and equal), else nil.
+func (b LoomSessionBranch) UsableAhead() *int {
+	if b.Ahead == nil || b.AheadHead == nil || b.HeadCommit == nil || *b.AheadHead != *b.HeadCommit {
+		return nil
+	}
+	return b.Ahead
 }
 
 // LoomSessionUsage is what a loom session has used, as loom last reported it

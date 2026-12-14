@@ -1,6 +1,6 @@
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { driveAgent, MERGED_BRANCH, setUpAgentItem, setUpMergedAgentItem, startAgentAndWait } from '../../lib/loom';
+import { driveAgent, killStubSession, loomSessionId, MERGED_BRANCH, setUpAgentItem, setUpMergedAgentItem, startAgentAndWait } from '../../lib/loom';
 import { hoverNode, nodeState, selectNode, selectionCard, waitReady, zoomCard, zoomIntoCards } from '../../lib/workItemGraph';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
@@ -70,13 +70,38 @@ test.describe('Work item graph: merged sessions', () => {
       await expect(card).toHaveAttribute('data-ready-rule', 'merged');
       await expect(card.getByTestId('work-item-graph-zoom-card-branch')).toContainText('Merged');
 
-      // The All level reads the global list with the ended sessions, and draws the same halo.
+      // Loom reports the session gone, and the item's session view (the read that sees loom's 404) ends the row.
+      await killStubSession(request, await loomSessionId(request, testUser, testProject.key, item.item_number));
+      await expect
+        .poll(
+          async () => {
+            const res = await request.get(
+              `${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/agent-session`,
+              { headers: { Authorization: `Bearer ${testUser.token}` } },
+            );
+            return res.ok() ? (await res.json()).data.session.ended_at !== null : false;
+          },
+          { timeout: 30_000 },
+        )
+        .toBe(true);
+
+      // The All level reads the global list with the ended sessions (each item's latest, in the largest pages), so the
+      // ended session still gives the node its halo, on the Graph page and in the Items page's Graph view.
       const asked = page.waitForRequest((r) => {
         const url = new URL(r.url());
-        return url.pathname === '/api/v1/agent-sessions' && url.search.includes('include_ended=true');
+        return url.pathname === '/api/v1/agent-sessions' && url.search.includes('include_ended=true') && url.search.includes('limit=100');
       });
       await page.goto('/d/graph');
       await asked;
+      await waitReady(page);
+      await expect.poll(() => nodeState(page, displayId), { timeout: 15_000 }).toMatchObject({ readyRule: 'merged' });
+
+      const askedFromItems = page.waitForRequest((r) => {
+        const url = new URL(r.url());
+        return url.pathname === '/api/v1/agent-sessions' && url.search.includes('include_ended=true');
+      });
+      await page.goto('/d/items?view=graph');
+      await askedFromItems;
       await waitReady(page);
       await expect.poll(() => nodeState(page, displayId), { timeout: 15_000 }).toMatchObject({ readyRule: 'merged' });
     } finally {

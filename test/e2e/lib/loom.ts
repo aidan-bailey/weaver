@@ -102,6 +102,17 @@ export async function pauseStubSession(request: APIRequestContext, id: number): 
   if (!res.ok()) throw new Error(`Stub pause failed (${res.status()}): ${await res.text()}`);
 }
 
+/**
+ * Kills the stub's session as loom's kill does (POST /api/v1/sessions/{id}/kill): loom then answers 404 for it, as it does
+ * for a session that is gone, and Weaver's next read of the session ends its row.
+ */
+export async function killStubSession(request: APIRequestContext, id: number): Promise<void> {
+  const res = await request.post(`${LOOM_STUB_URL}/api/v1/sessions/${id}/kill`, {
+    headers: { Authorization: `Bearer ${LOOM_STUB_TOKEN}` },
+  });
+  if (!res.ok()) throw new Error(`Stub kill failed (${res.status()}): ${await res.text()}`);
+}
+
 /** The memory sync connection Weaver last gave the stub (PUT /api/v1/weaver), nulls before the first. */
 export interface StubWeaver {
   url: string | null;

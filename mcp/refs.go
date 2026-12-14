@@ -82,6 +82,13 @@ func resetLookups() {
 	lookupStore = map[string]lookupEntry{}
 }
 
+// forgetLookup drops one cached value, after a write that changed it.
+func forgetLookup(key string) {
+	lookupMu.Lock()
+	defer lookupMu.Unlock()
+	delete(lookupStore, key)
+}
+
 // lookup returns the cached value for key, or fetches and caches it. With
 // refresh it always fetches: a name that missed the cache may be new.
 func lookup[T any](key string, refresh bool, fetch func() (T, error)) (T, error) {

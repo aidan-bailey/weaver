@@ -19,6 +19,7 @@
     {"name": "log_time", "kind": "write", "sets": ["full", "assistant", "agent"]},
     {"name": "update_project", "kind": "write", "sets": ["full", "assistant"]},
     {"name": "save_transition_actions", "kind": "write", "sets": ["full", "assistant"]},
+    {"name": "save_labels", "kind": "write", "sets": ["full", "assistant"]},
     {"name": "save_workflow", "kind": "write", "sets": ["full", "assistant"]},
     {"name": "delete", "kind": "delete", "sets": ["full", "assistant"]},
     {"name": "login", "kind": "local", "sets": ["full"]},

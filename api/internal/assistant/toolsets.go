@@ -125,7 +125,7 @@ var ToolSets = []ToolSet{
 		Tools: slices.Concat(readTools, []Tool{
 			{"create_items", ToolWrite}, {"update_items", ToolWrite}, {"add_comments", ToolWrite},
 			{"relate_items", ToolWrite}, {"split_item", ToolWrite}, {"log_time", ToolWrite},
-			{"update_project", ToolWrite}, {"save_transition_actions", ToolWrite},
+			{"update_project", ToolWrite}, {"save_transition_actions", ToolWrite}, {"save_labels", ToolWrite},
 			{"save_workflow", ToolWrite},
 			{"delete", ToolDelete},
 		}),

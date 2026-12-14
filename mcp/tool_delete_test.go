@@ -161,3 +161,73 @@ func TestDelete_WorkflowNonAdmin(t *testing.T) {
 		t.Errorf("got %v:\n%s", isErr, text)
 	}
 }
+
+func TestDelete_LabelAtEachScope(t *testing.T) {
+	cases := []struct {
+		scope  string
+		target map[string]any
+		list   string
+		name   string
+		count  int
+		suffix string
+	}{
+		{"global", map[string]any{}, "GET /api/v1/admin/labels", "global", 12, "removed from 12 items"},
+		{"namespace", map[string]any{"namespace": "acme"}, "GET /api/v1/namespaces/acme/labels", "namespace acme", 12, "removed from 12 items"},
+		{"project", map[string]any{"project": "TF"}, "GET /api/v1/default/projects/TF/labels", "project TF", 1, "removed from 1 item"},
+		{"repository", map[string]any{"repository": "weaver"}, "GET /api/v1/namespaces/acme/repositories/" + testRepoID + "/labels", "repository weaver", 0, "removed from 0 items"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.scope, func(t *testing.T) {
+			api := newFakeAPI(t)
+			api.projects("default/TF")
+			serveRepository(api)
+			api.data(tc.list, []map[string]any{fakeLabel("l1", "size/XS", tc.scope, tc.count)})
+			answerNoContent(api, "DELETE /api/v1/labels/l1")
+			target := map[string]any{"label": "size/XS"}
+			for k, v := range tc.target {
+				target[k] = v
+			}
+
+			text, isErr := runTool(t, handleDelete, map[string]any{"kind": "label", "targets": []any{target}})
+			line := fmt.Sprintf("- deleted %s label size/XS (id l1), %s", tc.name, tc.suffix)
+			if isErr || !strings.Contains(text, "Done: 1 of 1") || !strings.Contains(text, line) {
+				t.Errorf("want %q, got %v:\n%s", line, isErr, text)
+			}
+			if deletes := api.sent("DELETE "); len(deletes) != 1 || deletes[0].Path != "/api/v1/labels/l1" {
+				t.Errorf("deletes = %v, want only /api/v1/labels/l1", deletes)
+			}
+		})
+	}
+}
+
+func TestDelete_LabelInheritedIsNotDeleted(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("default/TF")
+	api.data("GET /api/v1/default/projects/TF/labels", []map[string]any{fakeLabel("g1", "bug", "global", 4)})
+
+	text, isErr := runTool(t, handleDelete, map[string]any{"kind": "label", "targets": []any{map[string]any{"label": "bug", "project": "TF"}}})
+	if !isErr || !strings.Contains(text, `no label "bug" of project TF`) {
+		t.Errorf("want an error naming the missing project label, got %v:\n%s", isErr, text)
+	}
+	if deletes := api.sent("DELETE "); len(deletes) != 0 {
+		t.Errorf("an inherited label must not be deleted, sent %v", deletes)
+	}
+}
+
+func TestDelete_LabelTargetShape(t *testing.T) {
+	api := newFakeAPI(t)
+	for i, target := range []map[string]any{
+		{"project": "TF"},
+		{"label": "x", "namespace": "acme", "project": "TF"},
+		{"label": "x", "item": "TF-1"},
+	} {
+		text, isErr := runTool(t, handleDelete, map[string]any{"kind": "label", "targets": []any{target}})
+		want := "targets[0]: a label target is {label}, with namespace, project or repository unless global"
+		if !isErr || !strings.Contains(text, want) {
+			t.Errorf("case %d: want an error starting %q, got %v: %s", i, want, isErr, text)
+		}
+	}
+	if reqs := api.requests(); len(reqs) != 0 {
+		t.Errorf("a refused target must make no request, made %v", reqs)
+	}
+}

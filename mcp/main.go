@@ -48,6 +48,7 @@ var toolImpls = map[string]toolImpl{
 	"log_time":                {logTimeTool, handleLogTime},
 	"update_project":          {updateProjectTool, handleUpdateProject},
 	"save_transition_actions": {saveTransitionActionsTool, handleSaveTransitionActions},
+	"save_labels":             {saveLabelsTool, handleSaveLabels},
 	"save_workflow":           {saveWorkflowTool, handleSaveWorkflow},
 	"delete":                  {deleteTool, handleDelete},
 	"login":                   {loginTool, handleLogin},

@@ -33,6 +33,12 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
 async function runLoop(qc: QueryClient, item: LiveItem, key: string, signal: AbortSignal): Promise<void> {
   const { projectKey, itemNumber, namespace } = item
   let failures = 0
+  const refetchSession = () => {
+    // Exact: the view's key prefixes the documents, archives and launch-options keys, which must not refetch per signal.
+    void qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber, namespace), exact: true })
+    void qc.invalidateQueries({ queryKey: MY_AGENTS_KEY })
+    void qc.invalidateQueries({ queryKey: NEEDS_YOU_KEY })
+  }
   while (!signal.aborted) {
     const openedAt = Date.now()
     let status = 0
@@ -45,12 +51,17 @@ async function runLoop(qc: QueryClient, item: LiveItem, key: string, signal: Abo
           const sig = parseAgentLiveFrame(frame)
           if (!sig) return
           if (sig.kind === 'ready' || sig.kind === 'live') {
+            // The server signals a change only when loom reports one, never on a subscribe, so a change
+            // in the gap before `ready` or across a reconnect is read here. `live` frames that do not
+            // open a session need nothing: the polls cover them.
+            const opened = sig.live && (sig.kind === 'ready' || !agentLive.get(key).live)
             agentLive.setLive(key, sig.live)
+            if (opened) {
+              refetchSession()
+              agentLive.bumpTurns(key)
+            }
           } else if (sig.kind === 'session') {
-            // Exact: the view's key prefixes the documents, archives and launch-options keys, which must not refetch per signal.
-            void qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber, namespace), exact: true })
-            void qc.invalidateQueries({ queryKey: MY_AGENTS_KEY })
-            void qc.invalidateQueries({ queryKey: NEEDS_YOU_KEY })
+            refetchSession()
           } else {
             agentLive.bumpTurns(key)
           }

@@ -67,6 +67,33 @@ type agentSessionResponse struct {
 	// Usage is what the session has used as loom last reported it; null when
 	// loom reported none. The key is always present.
 	Usage *model.LoomSessionUsage `json:"usage"`
+	// Where the session's work went. The keys are always present, null when unset.
+	// Ahead is the commits ahead of the base, null unless counted at Head.
+	Branch *string             `json:"branch"`
+	Head   *string             `json:"head"`
+	Ahead  *int                `json:"ahead"`
+	PR     *agentSessionPR     `json:"pr"`
+	Landed *agentSessionLanded `json:"landed"`
+	Pushed *agentSessionPushed `json:"pushed"`
+}
+
+// agentSessionPR is the session's pull request; URL is null when loom sent none.
+type agentSessionPR struct {
+	Number int     `json:"number"`
+	URL    *string `json:"url"`
+}
+
+// agentSessionLanded is where a confirmed land put the branch.
+type agentSessionLanded struct {
+	Base string    `json:"base"`
+	Head string    `json:"head"`
+	At   time.Time `json:"at"`
+}
+
+// agentSessionPushed is the last push; Head is null until a read after the push records it.
+type agentSessionPushed struct {
+	At   time.Time `json:"at"`
+	Head *string   `json:"head"`
 }
 
 func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
@@ -77,15 +104,26 @@ func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
 		u := t.UTC()
 		return &u
 	}
-	return agentSessionResponse{
+	out := agentSessionResponse{
 		ID: s.ID, WorkItemID: s.WorkItemID, SourceRepositoryID: s.SourceRepositoryID, LoomWorkspace: s.LoomWorkspace,
 		LoomSessionID: s.LoomSessionID, Title: s.Title, Model: s.Model, Effort: s.Effort, StartedBy: s.StartedBy, Status: s.Status,
 		SessionGroup: s.SessionGroup, Verdict: s.Verdict, WaitReason: s.WaitReason, SyncedAt: utc(s.SyncedAt),
 		SyncError: s.SyncError, EndedAt: utc(s.EndedAt), CreatedAt: s.CreatedAt.UTC(), UpdatedAt: s.UpdatedAt.UTC(),
 		CloseRequestedAt: utc(s.CloseRequestedAt), CloseStep: s.CloseStep, CloseError: s.CloseError,
 		CloseSkipJobs: s.CloseSkipJobs, CloseWrapUpSentAt: utc(s.CloseWrapUpSentAt), CloseSkipWrapUp: s.CloseSkipWrapUp, ArchivedAt: utc(s.ArchivedAt),
-		Usage: s.Usage,
+		Usage:  s.Usage,
+		Branch: s.Branch, Head: s.HeadCommit, Ahead: s.UsableAhead(),
 	}
+	if s.PRNumber != nil {
+		out.PR = &agentSessionPR{Number: *s.PRNumber, URL: s.PRURL}
+	}
+	if s.LandedBase != nil && s.LandedHead != nil && s.LandedAt != nil {
+		out.Landed = &agentSessionLanded{Base: *s.LandedBase, Head: *s.LandedHead, At: s.LandedAt.UTC()}
+	}
+	if s.PushedAt != nil {
+		out.Pushed = &agentSessionPushed{At: s.PushedAt.UTC(), Head: s.PushedHead}
+	}
+	return out
 }
 
 // activeAgentSessionResponse is a row of the Agents page: the session with

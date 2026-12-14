@@ -59,6 +59,8 @@ type asFakeSessions struct {
 	usageCalls                       int          // SetUsage calls
 	setCloseErrorErr                 error        // returned by SetCloseError when set
 	setBranchErr                     error        // returned by SetBranch when set
+	setLandedErr                     error        // returned by SetLanded when set
+	setPushedErr                     error        // returned by SetPushed when set
 	branchReads                      []model.LoomBranchRead
 	branchAts                        []time.Time
 }
@@ -149,6 +151,24 @@ func (f *asFakeSessions) SetBranch(_ context.Context, id uuid.UUID, b model.Loom
 	}
 	got := r.LoomSessionBranch
 	return &got, nil
+}
+func (f *asFakeSessions) SetLanded(_ context.Context, id uuid.UUID, base, head string, at time.Time) error {
+	if f.setLandedErr != nil {
+		return f.setLandedErr
+	}
+	if r := f.rows[id]; r != nil && r.EndedAt == nil {
+		r.LandedBase, r.LandedHead, r.LandedAt = &base, &head, &at
+	}
+	return nil
+}
+func (f *asFakeSessions) SetPushed(_ context.Context, id uuid.UUID, at time.Time) error {
+	if f.setPushedErr != nil {
+		return f.setPushedErr
+	}
+	if r := f.rows[id]; r != nil && r.EndedAt == nil {
+		r.PushedAt, r.PushedHead = &at, nil
+	}
+	return nil
 }
 func (f *asFakeSessions) End(_ context.Context, id uuid.UUID, at time.Time) error {
 	r := f.rows[id]

@@ -40,6 +40,10 @@ type ashSessions struct {
 	acrossLimit   int
 	needsYou      []model.NeedsYouLoomSession
 	mine          []model.NeedsYouLoomSession
+
+	// SetLanded and SetPushed return these, writing nothing, when set.
+	setLandedErr error
+	setPushedErr error
 }
 
 func (f *ashSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -79,6 +83,24 @@ func (f *ashSessions) SetBranch(_ context.Context, id uuid.UUID, _ model.LoomBra
 	}
 	got := r.LoomSessionBranch
 	return &got, nil
+}
+func (f *ashSessions) SetLanded(_ context.Context, id uuid.UUID, base, head string, at time.Time) error {
+	if f.setLandedErr != nil {
+		return f.setLandedErr
+	}
+	if r := f.rows[id]; r != nil && r.EndedAt == nil {
+		r.LandedBase, r.LandedHead, r.LandedAt = &base, &head, &at
+	}
+	return nil
+}
+func (f *ashSessions) SetPushed(_ context.Context, id uuid.UUID, at time.Time) error {
+	if f.setPushedErr != nil {
+		return f.setPushedErr
+	}
+	if r := f.rows[id]; r != nil && r.EndedAt == nil {
+		r.PushedAt, r.PushedHead = &at, nil
+	}
+	return nil
 }
 func (f *ashSessions) End(_ context.Context, id uuid.UUID, at time.Time) error {
 	f.rows[id].EndedAt = &at
@@ -3046,5 +3068,237 @@ func TestAgentSessionHandler_Push_ClosingSessionRefused(t *testing.T) {
 	}
 	if e.loom.pushCalls != 0 {
 		t.Fatalf("a refused push reached loom: %d calls", e.loom.pushCalls)
+	}
+}
+
+// --- where a session's work went: land and push results, and the branch keys ---
+
+func TestAgentSessionHandler_Land_RecordsTheLand(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.startAgent(t)
+	row := e.onlyRow(t)
+	resetLand := func() { row.LandedBase, row.LandedHead, row.LandedAt = nil, nil, nil }
+	notRecorded := func(what string) {
+		t.Helper()
+		if row.LandedBase != nil || row.LandedHead != nil || row.LandedAt != nil {
+			t.Fatalf("%s recorded a land: %v %v %v", what, row.LandedBase, row.LandedHead, row.LandedAt)
+		}
+	}
+
+	e.loom.landRaw = ashLanded
+	w := e.serve(http.MethodPost, ashBase+"/land", `{"head":"`+ashHead+`"}`, member)
+	if w.Code != http.StatusOK {
+		t.Fatalf("land: %d %s", w.Code, w.Body.String())
+	}
+	if row.LandedBase == nil || *row.LandedBase != "main" || row.LandedHead == nil || *row.LandedHead != ashHead || row.LandedAt == nil {
+		t.Fatalf("recorded land: %v %v %v", row.LandedBase, row.LandedHead, row.LandedAt)
+	}
+
+	w = e.serve(http.MethodGet, ashBase, "", e.user(model.ProjectRoleViewer))
+	var got struct {
+		Session struct {
+			Landed *struct {
+				Base string    `json:"base"`
+				Head string    `json:"head"`
+				At   time.Time `json:"at"`
+			} `json:"landed"`
+		} `json:"session"`
+	}
+	srData(t, w, &got)
+	if l := got.Session.Landed; l == nil || l.Base != "main" || l.Head != ashHead || !l.At.Equal(*row.LandedAt) {
+		t.Fatalf("GET landed: %s", w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"at":"`+row.LandedAt.UTC().Format(time.RFC3339Nano)+`"`) {
+		t.Fatalf("landed.at is not RFC 3339 UTC: %s", w.Body.String())
+	}
+
+	// A repeat land is a land too.
+	resetLand()
+	e.loom.landRaw = `{"base":"main","head":"` + ashHead + `","already":true,"notices":null}`
+	if w = e.serve(http.MethodPost, ashBase+"/land", "", member); w.Code != http.StatusOK {
+		t.Fatalf("repeat land: %d %s", w.Code, w.Body.String())
+	}
+	if row.LandedBase == nil || *row.LandedBase != "main" || row.LandedHead == nil || *row.LandedHead != ashHead || row.LandedAt == nil {
+		t.Fatalf("repeat land recorded: %v %v %v", row.LandedBase, row.LandedHead, row.LandedAt)
+	}
+
+	// A refusal records nothing.
+	resetLand()
+	e.loom.landErr = &loom.RejectedError{Status: 409, Message: "moved"}
+	if w = e.serve(http.MethodPost, ashBase+"/land", "", member); w.Code == http.StatusOK {
+		t.Fatalf("refused land answered %d", w.Code)
+	}
+	notRecorded("a refused land")
+
+	// An answer without base and head lands as loom answered, and records nothing.
+	e.loom.landErr, e.loom.landRaw = nil, "{}"
+	if w = e.serve(http.MethodPost, ashBase+"/land", "", member); w.Code != http.StatusOK {
+		t.Fatalf("land answering {}: %d %s", w.Code, w.Body.String())
+	}
+	notRecorded("an answer of {}")
+}
+
+func TestAgentSessionHandler_Land_StoreErrorStillLands(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.startAgent(t)
+	e.loom.landRaw = ashLanded
+	e.sessions.setLandedErr = errors.New("db down")
+
+	w := e.serve(http.MethodPost, ashBase+"/land", "", member)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), ashHead) {
+		t.Fatalf("land with a failing store: %d %s", w.Code, w.Body.String())
+	}
+	if row := e.onlyRow(t); row.LandedAt != nil {
+		t.Fatalf("a failed store left a land: %v", row.LandedAt)
+	}
+}
+
+func TestAgentSessionHandler_Push_RecordsThePush(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.startAgent(t)
+	row := e.onlyRow(t)
+	old := "old"
+	row.PushedHead = &old
+	e.loom.pushRaw = ashPushed
+
+	if w := e.serve(http.MethodPost, ashBase+"/push", "", member); w.Code != http.StatusOK {
+		t.Fatalf("push: %d %s", w.Code, w.Body.String())
+	}
+	if row.PushedAt == nil || row.PushedHead != nil {
+		t.Fatalf("recorded push: at %v head %v", row.PushedAt, row.PushedHead)
+	}
+	w := e.serve(http.MethodGet, ashBase, "", e.user(model.ProjectRoleViewer))
+	var got struct {
+		Session struct {
+			Pushed *struct {
+				At   time.Time `json:"at"`
+				Head *string   `json:"head"`
+			} `json:"pushed"`
+		} `json:"session"`
+	}
+	srData(t, w, &got)
+	if p := got.Session.Pushed; p == nil || !p.At.Equal(*row.PushedAt) || p.Head != nil {
+		t.Fatalf("GET pushed: %s", w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"pushed":{"at":"`+row.PushedAt.UTC().Format(time.RFC3339Nano)+`","head":null}`) {
+		t.Fatalf("pushed is not {at: RFC 3339 UTC, head: null}: %s", w.Body.String())
+	}
+
+	for name, err := range map[string]error{
+		"a refusal":   &loom.RejectedError{Status: 409, Message: "no"},
+		"unreachable": loom.ErrUnreachable,
+	} {
+		row.PushedAt = nil
+		e.loom.pushErr = err
+		if w = e.serve(http.MethodPost, ashBase+"/push", "", member); w.Code == http.StatusOK {
+			t.Fatalf("%s: push answered 200", name)
+		}
+		if row.PushedAt != nil {
+			t.Fatalf("%s recorded a push: %v", name, row.PushedAt)
+		}
+	}
+}
+
+func TestAgentSessionHandler_Push_StoreErrorStillPushes(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.startAgent(t)
+	e.loom.pushRaw = ashPushed
+	e.sessions.setPushedErr = errors.New("db down")
+
+	w := e.serve(http.MethodPost, ashBase+"/push", "", member)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "pushed agent/1") {
+		t.Fatalf("push with a failing store: %d %s", w.Code, w.Body.String())
+	}
+	if row := e.onlyRow(t); row.PushedAt != nil {
+		t.Fatalf("a failed store left a push: %v", row.PushedAt)
+	}
+}
+
+func TestAgentSessionHandler_Get_BranchFields(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.startAgent(t)
+	viewer := e.user(model.ProjectRoleViewer)
+	row := e.onlyRow(t)
+
+	// A row from before the fields: every key is there, null.
+	w := e.serve(http.MethodGet, ashBase, "", viewer)
+	for _, key := range []string{"branch", "head", "ahead", "pr", "landed", "pushed"} {
+		if !strings.Contains(w.Body.String(), `"`+key+`":null`) {
+			t.Fatalf("key %q is not present and null: %s", key, w.Body.String())
+		}
+	}
+
+	type answer struct {
+		Branch *string `json:"branch"`
+		Head   *string `json:"head"`
+		Ahead  *int    `json:"ahead"`
+		PR     *struct {
+			Number int     `json:"number"`
+			URL    *string `json:"url"`
+		} `json:"pr"`
+		Pushed *struct {
+			At   time.Time `json:"at"`
+			Head *string   `json:"head"`
+		} `json:"pushed"`
+	}
+	h, branch, pushedAt := "abc123", "agent/1", time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
+	two, pr := 2, 12
+	row.Branch, row.HeadCommit, row.Ahead, row.AheadHead = &branch, &h, &two, &h
+	row.PRNumber, row.PRURL = &pr, nil
+	row.PushedAt, row.PushedHead = &pushedAt, &h
+
+	w = e.serve(http.MethodGet, ashBase, "", viewer)
+	var wrapped struct {
+		Session answer `json:"session"`
+	}
+	srData(t, w, &wrapped)
+	got := wrapped.Session
+	if got.Branch == nil || *got.Branch != "agent/1" || got.Head == nil || *got.Head != h || got.Ahead == nil || *got.Ahead != 2 {
+		t.Fatalf("branch facts: %s", w.Body.String())
+	}
+	if got.PR == nil || got.PR.Number != 12 || got.PR.URL != nil {
+		t.Fatalf("pr: %s", w.Body.String())
+	}
+	if got.Pushed == nil || !got.Pushed.At.Equal(pushedAt) || got.Pushed.Head == nil || *got.Pushed.Head != h {
+		t.Fatalf("pushed: %s", w.Body.String())
+	}
+
+	// A count made at another head is not usable.
+	other := "other"
+	row.AheadHead = &other
+	w = e.serve(http.MethodGet, ashBase, "", viewer)
+	wrapped.Session = answer{}
+	srData(t, w, &wrapped)
+	got = wrapped.Session
+	if got.Ahead != nil || !strings.Contains(w.Body.String(), `"ahead":null`) {
+		t.Fatalf("ahead counted at another head: %s", w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_ListArchives_BranchFields(t *testing.T) {
+	e := newASHEnv(t, true)
+	row, _ := e.seedArchive("[PROJ-23] Fix login", nil)
+	branch, base, head := "agent/1", "main", ashHead
+	landedAt := time.Date(2026, 12, 4, 11, 0, 0, 0, time.UTC)
+	row.Branch, row.LandedBase, row.LandedHead, row.LandedAt = &branch, &base, &head, &landedAt
+
+	w := e.serve(http.MethodGet, ashBase+"/archives", "", e.user(model.ProjectRoleViewer))
+	var list []struct {
+		Session struct {
+			Branch *string `json:"branch"`
+			Landed *struct {
+				Base string    `json:"base"`
+				Head string    `json:"head"`
+				At   time.Time `json:"at"`
+			} `json:"landed"`
+		} `json:"session"`
+	}
+	srData(t, w, &list)
+	if w.Code != http.StatusOK || len(list) != 1 {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	s := list[0].Session
+	if s.Branch == nil || *s.Branch != "agent/1" || s.Landed == nil || s.Landed.Base != "main" || s.Landed.Head != ashHead || !s.Landed.At.Equal(landedAt) {
+		t.Fatalf("archive branch facts: %s", w.Body.String())
 	}
 }

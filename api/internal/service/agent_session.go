@@ -67,6 +67,8 @@ type AgentSessionRepository interface {
 	SetSyncError(ctx context.Context, id uuid.UUID, key string, at time.Time) error
 	SetUsage(ctx context.Context, id uuid.UUID, u *model.LoomSessionUsage) error
 	SetBranch(ctx context.Context, id uuid.UUID, b model.LoomBranchRead, at time.Time) (*model.LoomSessionBranch, error)
+	SetLanded(ctx context.Context, id uuid.UUID, base, head string, at time.Time) error
+	SetPushed(ctx context.Context, id uuid.UUID, at time.Time) error
 	End(ctx context.Context, id uuid.UUID, at time.Time) error
 	Delete(ctx context.Context, id uuid.UUID) error
 	LatestForItem(ctx context.Context, workItemID uuid.UUID) (*model.LoomSession, error)
@@ -1523,9 +1525,10 @@ func (s *AgentSessionService) JobLog(ctx context.Context, info *model.AuthInfo, 
 }
 
 // Land asks loom to land the active session's branch on its base and relays
-// loom's {base, head, already, notices} unchanged. head, when not empty, is the
-// commit the caller reviewed, and loom refuses a land whose branch has moved.
-// Requires owner/admin/member, and a session that is not closing.
+// loom's {base, head, already, notices} unchanged, after recording the base and head
+// on the row (recordLand). head, when not empty, is the commit the caller reviewed,
+// and loom refuses a land whose branch has moved. Requires owner/admin/member, and a
+// session that is not closing.
 //
 // It never ends the row, and does not use relayError, for Diff's reason: a 404
 // here may be a loom that lacks the land route while the session is live.
@@ -1552,12 +1555,14 @@ func (s *AgentSessionService) Land(ctx context.Context, info *model.AuthInfo, pr
 	case err != nil:
 		return nil, loomError(err)
 	}
+	s.recordLand(ctx, row, raw)
 	return raw, nil
 }
 
 // Push asks loom to commit the active session's uncommitted changes and push
-// its branch to origin, and relays loom's {notices} unchanged. Requires
-// owner/admin/member, and a session that is not closing.
+// its branch to origin, and relays loom's {notices} unchanged, after recording on
+// the row that a push ran (recordPush). Requires owner/admin/member, and a session
+// that is not closing.
 //
 // It never ends the row, and does not use relayError, for Diff's reason: a 404
 // here may be a loom that lacks the push route while the session is live.
@@ -1584,7 +1589,31 @@ func (s *AgentSessionService) Push(ctx context.Context, info *model.AuthInfo, pr
 	case err != nil:
 		return nil, loomError(err)
 	}
+	s.recordPush(ctx, row)
 	return raw, nil
+}
+
+// recordLand stores where a land loom confirmed put the branch, from loom's {base, head}; an
+// answer without both stores nothing (logged). A failed store is logged and never fails the land.
+func (s *AgentSessionService) recordLand(ctx context.Context, row *model.LoomSession, raw json.RawMessage) {
+	var landed struct {
+		Base string `json:"base"`
+		Head string `json:"head"`
+	}
+	if err := json.Unmarshal(raw, &landed); err != nil || landed.Base == "" || landed.Head == "" {
+		log.Ctx(ctx).Warn().Err(err).Str("loom_session_row", row.ID.String()).Msg("loom's land answer lacks a base and head; not recording the land")
+		return
+	}
+	if err := s.sessions.SetLanded(ctx, row.ID, landed.Base, landed.Head, s.now().UTC()); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("recording loom session land")
+	}
+}
+
+// recordPush stores that a push ran now. A failed store is logged and never fails the push.
+func (s *AgentSessionService) recordPush(ctx context.Context, row *model.LoomSession) {
+	if err := s.sessions.SetPushed(ctx, row.ID, s.now().UTC()); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("recording loom session push")
+	}
 }
 
 // Send relays body ({text}) to the active session. Requires owner/admin/member.

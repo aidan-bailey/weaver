@@ -91,6 +91,14 @@ Lessons from the memory graph on Sigma.js 4 (`web/src/components/repositories/me
 
 The test handle reads attributes, never pixels, so pin a layer with a pointer test on a node that carries it (`each agent state draws its mark, at project and All level` in `test/e2e/tests/workitems/graph-agents.spec.ts` hovers and clicks a marked node), and render it to look at it (A paint defect that every test passes).
 
+## A node shape whose fill vanishes
+
+**Symptom:** a node drawn with a shape other than the circle (`primitives.nodes.shapes`, picked per node by the `shape` style) shows its `layerBorder` bands and almost no fill, and an agent glyph overflows it.
+
+**Cause:** every shape is drawn in the same quad, but each built-in SDF reads `size` differently: the circle as its radius, `sdfSquare` as its half-side, `sdfDiamond` and `sdfTriangle` as their circumradius, `sdfRectangle` as its long half-side. So at one `size` a diamond is 0.71 as deep as the circle, a 1.6 rectangle 0.63, a triangle 0.5, and `pixels` bands of fixed width eat what is left. A shape's `inradiusFactor` doesn't tell you this: `sdfSquare` claims 0.71, but its depth equals the circle's.
+
+**Rule:** multiply a shape's `size` by the inverse of its real depth share, so it is as deep as the circle and keeps the circle's fill, and divide any box drawn as a share of the node by the same factor (`SHAPE_SCALE` and `agentBox` in `web/src/utils/workItemGraphPaint.ts`; the agent layer reads its box per node). A scaled shape still fits its quad, which scales with it. A triangle needs about twice the circle's footprint, which the work item graph rejected because node size already means "many sub-items". `layerBorder` follows any shape's outline, and picking runs the same shader, so hover and click follow the drawn shape. Under Vitest, `sigma/rendering` reads `WebGL2RenderingContext` at import: stub it first (`web/src/utils/workItemGraphShapes.test.ts`).
+
 ## A `whenState` list that never matches
 
 **Symptom:** a style written `{ whenState: ['highlighted', 'selected'], then: …, else: … }` to cover either state applies its `then` to almost nothing.

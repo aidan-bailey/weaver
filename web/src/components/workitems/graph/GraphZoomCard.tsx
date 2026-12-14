@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import type { WorkflowStatus } from '@/api/workflows'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
+import { TypeBadge } from '@/components/workitems/TypeBadge'
 import { agentStateLines } from '@/utils/agentSession'
 import { localDateFormatter } from '@/utils/localTime'
 import type { GraphNode } from '@/utils/workItemGraph'
@@ -81,7 +82,11 @@ export function GraphZoomCard({ node, agent, statuses, href, current, markInk, r
             ) : null}
           </span>
         </div>
-        <p className="truncate text-sm font-medium text-gray-900 dark:text-gray-100">{node.title}</p>
+        {/* The card hides its dot's shape, so it names the type, on the title's line: the header has no room to spare. */}
+        <div className="flex min-w-0 items-center gap-1.5">
+          {node.type && <TypeBadge type={node.type} className="shrink-0" />}
+          <p className="min-w-0 truncate text-sm font-medium text-gray-900 dark:text-gray-100">{node.title}</p>
+        </div>
         {agent && (
           <div className="flex min-w-0 items-center gap-1.5 text-gray-700 dark:text-gray-300">
             {agent.mark && <img alt="" src={agentMarkImage(agent.mark, markInk)} className="h-3 w-3 shrink-0" />}

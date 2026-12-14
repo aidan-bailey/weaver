@@ -319,6 +319,7 @@ func (s *WorkItemService) CreateInlineComment(ctx context.Context, info *model.A
 		Visibility:      visibility,
 		Anchor:          resolvedAnchor,
 		ParentCommentID: rootID,
+		ViaAgentID:      viaAgentID(info),
 	}
 
 	if err := s.comments.Create(ctx, comment); err != nil {

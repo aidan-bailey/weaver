@@ -26,6 +26,8 @@ type portalTestSetup struct {
 	otherInfo *model.AuthInfo
 	// Attachment repo, for seeding attachments uploaded by other users
 	attachRepo *mockAttachmentRepo
+	// Comment repo, for reading back what a portal comment stored
+	commentRepo *mockCommentRepo
 }
 
 func newPortalTestSetup(t *testing.T) *portalTestSetup {
@@ -120,6 +122,8 @@ func newPortalTestSetup(t *testing.T) *portalTestSetup {
 		queueID:    publicQueue.ID,
 		otherInfo:  otherInfo,
 		attachRepo: attachRepo,
+
+		commentRepo: commentRepo,
 	}
 }
 
@@ -408,6 +412,45 @@ func TestPortalHandler_AddComment(t *testing.T) {
 	json.Unmarshal(resp["data"], &data)
 	if data["body"] != "I need help with this" {
 		t.Fatalf("expected body 'I need help with this', got %v", data["body"])
+	}
+}
+
+// A portal comment shows its author and nothing else: even a request whose
+// context carries an agent mark writes and answers without one.
+func TestPortalHandler_AddComment_CarriesNoMark(t *testing.T) {
+	s := newPortalTestSetup(t)
+
+	body := fmt.Sprintf(`{"title":"Mark Test","queue_id":"%s"}`, s.queueID)
+	req, _ := portalRequest(http.MethodPost, "/api/v1/portal/default/projects/TEST/tickets", body, s.projectKey, s.info)
+	w := httptest.NewRecorder()
+	s.portal.CreateTicket(w, req)
+	var createResp map[string]json.RawMessage
+	json.Unmarshal(w.Body.Bytes(), &createResp)
+	var created map[string]interface{}
+	json.Unmarshal(createResp["data"], &created)
+	itemNumber := fmt.Sprintf("%.0f", created["item_number"].(float64))
+
+	marked := *s.info
+	marked.ViaAgent = &model.AssistantAgentRef{ID: uuid.New(), Key: "designer", Name: "Designer"}
+	req, rctx := portalRequest(http.MethodPost, "/api/v1/portal/default/projects/TEST/tickets/"+itemNumber+"/comments",
+		`{"body":"Any news?"}`, s.projectKey, &marked)
+	rctx.URLParams.Add("itemNumber", itemNumber)
+	w = httptest.NewRecorder()
+	s.portal.AddComment(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp map[string]json.RawMessage
+	json.Unmarshal(w.Body.Bytes(), &resp)
+	var data map[string]interface{}
+	json.Unmarshal(resp["data"], &data)
+	if _, ok := data["via_agent"]; ok {
+		t.Errorf("response has via_agent: %v", data["via_agent"])
+	}
+	id := uuid.MustParse(data["id"].(string))
+	if got := s.commentRepo.comments[id].ViaAgentID; got != nil {
+		t.Errorf("stored ViaAgentID = %v, want nil", got)
 	}
 }
 

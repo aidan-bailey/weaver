@@ -1018,6 +1018,21 @@ func TestAssistantRunEnded_UnstartedFailureNoteHasNoChatSentence(t *testing.T) {
 	}
 }
 
+// The failure note is the system's word, not an agent's: the run service
+// builds its AuthInfo from the mover alone, so it never carries a mark.
+func TestAssistantRun_FailureNoteCarriesNoMark(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	e.chats.off = true
+	e.queue(t)
+	e.svc.Pass(context.Background())
+	if len(e.comments.posted) != 1 {
+		t.Fatalf("comments = %+v", e.comments.posted)
+	}
+	if via := e.comments.posted[0].info.ViaAgent; via != nil {
+		t.Fatalf("failure note's info.ViaAgent = %+v, want nil", via)
+	}
+}
+
 func TestAssistantRunEnded_BusyChatIsLeftAlone(t *testing.T) {
 	e := newRunSvcEnv(t, 2)
 	r := e.runningRun()

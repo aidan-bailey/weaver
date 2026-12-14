@@ -1613,9 +1613,21 @@ func (s *WorkItemService) UpdatePortalTicket(ctx context.Context, info *model.Au
 	}, projectKey, itemNumber, updateInput)
 }
 
+// viaAgentID is the id of the assistant agent whose chat's key made the
+// request, or nil for a person, a JWT, a system key or no info at all.
+func viaAgentID(info *model.AuthInfo) *uuid.UUID {
+	if info == nil || info.ViaAgent == nil {
+		return nil
+	}
+	id := info.ViaAgent.ID
+	return &id
+}
+
 // CreatePortalComment creates a public comment on a work item in the portal context.
 // The caller must be a customer (or higher role) on the project.
 // Visibility is forced to "public".
+// It never takes a mark: a customer sees an author and nothing else, so the
+// comment leaves ViaAgentID unset whatever info.ViaAgent says.
 func (s *WorkItemService) CreatePortalComment(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, body string) (*model.Comment, error) {
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {
@@ -1703,6 +1715,7 @@ func (s *WorkItemService) CreateComment(ctx context.Context, info *model.AuthInf
 		AuthorID:   &info.UserID,
 		Body:       input.Body,
 		Visibility: input.Visibility,
+		ViaAgentID: viaAgentID(info),
 	}
 
 	if err := s.comments.Create(ctx, comment); err != nil {

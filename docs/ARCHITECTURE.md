@@ -669,6 +669,16 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   through the same key), and deleting the repository (`DeleteRepo` clears it in its transaction).
 - The relay (`…/items/{itemNumber}/agent-session`, `/turns`, `/send`, `/asks/{ask}/answer`) passes
   loom's JSON through unchanged; the frontend's `web/src/api/loomTypes.ts` copies loom's types.
+- `…/agent-session/stream` (`AgentSessionHandler.Stream`) is an SSE relay of loom's integration stream.
+  Its frames are `ready {live}` first, `live {live}` when the feed's live state changes, `session` and
+  `turns` (each carrying only `{namespace, project_key, item_number}`, so the browser re-reads through the
+  routes above) and a `: ping` comment every 15 s. Access is the session view's. The API reads loom
+  through one feed (`api/internal/service/agent_feed.go`, started by `AgentSessionService.RunFeed`):
+  a single loom stream per API process, opened while a browser listens and kept 30 s after the last
+  one leaves, with the state stored before each signal goes out. A loom 404 (`ErrStreamUnsupported`, an
+  older loom) turns the feed off, so the chat polls and the feed retries every 5 min; nothing the stream
+  says or answers ends a session row. The web keeps one stream per item per tab
+  (`web/src/hooks/agentLiveStore.ts`) and slows the chat's 5 s polls to 30 s while it is live.
 - `…/agent-session/mockup` (`AgentSessionHandler.Mockup`) relays the brainstorm companion's current page
   and differs from the other routes in two ways: a loom 404 (an older loom without the route, or a session that isn't this token's; no screen is a 409) becomes
   `agent_mockup_unavailable` and never ends the row, and the web draws the HTML only from a string, in a sandboxed

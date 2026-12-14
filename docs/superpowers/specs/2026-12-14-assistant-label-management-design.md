@@ -1,6 +1,6 @@
 # Assistant label management (ADEVT-703)
 
-Short design. Status: awaiting approval.
+Short design. Status: approved 2026-12-14; built on this branch (the prompt change was dropped: the plan's "Deviation from the spec" says why).
 
 ## Intent
 

@@ -39,7 +39,7 @@ export function Dock(): ReactElement {
   const halves = useDockHalves()
   const { listOpen, savedWidth } = useDockFrame()
   const { display, tabs, tabState, unread, agents, agentsError } = useDockLists()
-  const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, closeChat } = useDockActions()
+  const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, closeChats } = useDockActions()
   const { activeNamespace, namespaces } = useNamespaceContext()
   const labels = dockLabelKeys(halves)
   const { width, onResize, onCommit, onReset } = useDockWidth(DOCK_WIDTH_PREF, savedWidth)
@@ -132,7 +132,7 @@ export function Dock(): ReactElement {
     setClosing(null)
     setError(null)
     try {
-      await closeChat(id)
+      await closeChats([id])
     } catch (err) {
       setError(getLocalizedError(err, t, 'assistant.loadFailed'))
     }

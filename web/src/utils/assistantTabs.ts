@@ -184,12 +184,16 @@ function draftOf(s: TabState, draft: ChatDraft): TabState {
 /**
  * The tab row or the `+` menu chose `agent`'s chat on `item`, the one shown. An open chat (`chatId`)
  * shows at once, clearing the override. With none, the Assistant's is asked for, as a pick does (once
- * for an item already wanted), and any other agent's shows as an empty draft, which the first send
+ * for an item already wanted, and not at all while the Assistant's draft of the item shows), and any other agent's shows as an empty draft, which the first send
  * creates: opening it for another agent must not make a chat nobody wrote in.
  */
 export function onChooseChat(s: TabState, item: AssistantItemRef, agent: string, chatId: string | null): RouteStep {
   if (chatId !== null) return { state: showing(chatId), lookup: null }
   if (agent === ASSISTANT_AGENT_KEY) {
+    // The Assistant's own draft of this item already shows: nothing to ask for, as the switch never re-asks.
+    if (s.draft && sameItem(s.draft.item, item) && s.draft.agent === ASSISTANT_AGENT_KEY) {
+      return { state: s.override === null ? s : { ...s, override: null }, lookup: null }
+    }
     if (sameItem(s.want, item)) return { state: { ...s, wantFrom: 'pick', override: null }, lookup: null }
     return { state: wanting(s, item, 'pick'), lookup: item }
   }

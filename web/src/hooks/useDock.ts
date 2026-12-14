@@ -29,7 +29,8 @@ const closedActions: DockActions = {
   toggleList: () => {},
   pickGeneral: () => {},
   pickRow: () => Promise.resolve(),
-  closeChat: () => Promise.resolve(),
+  chooseChat: () => {},
+  closeChats: () => Promise.resolve(),
   adoptDraft: () => {},
   setExtras: () => {},
   retryTabs: () => {},
@@ -49,6 +50,7 @@ const closedFrame: DockFrame = {
   savedWidth: null,
   listOpen: false,
   pinFolded: false,
+  assistantAgents: undefined,
 }
 
 const closedLists: DockLists = {

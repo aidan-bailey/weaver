@@ -238,6 +238,16 @@ describe('chats by item and agent', () => {
     expect(again.state).toEqual(step.state)
   })
 
+  it("onChooseChat for the Assistant while its draft of the item shows only clears the override", () => {
+    const shown = st({ activeId: 'a', draft: draftOf(refA), draftFrom: 'pick' })
+    const step = onChooseChat(shown, refA, 'assistant', null)
+    expect(step).toEqual({ state: shown, lookup: null })
+    expect(step.state).toBe(shown)
+    const overridden = onChooseChat({ ...shown, override: 'agent' }, refA, 'assistant', null)
+    expect(overridden).toEqual({ state: shown, lookup: null })
+    expect(onChooseChat(shown, refB, 'assistant', null).lookup).toEqual(refB)
+  })
+
   it('onChooseChat for another agent with no chat shows its draft', () => {
     const step = onChooseChat(st({ activeId: 'a', override: 'assistant' }), refA, 'reader', null)
     expect(step.lookup).toBeNull()

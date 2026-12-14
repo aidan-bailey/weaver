@@ -7,12 +7,13 @@ import (
 )
 
 const (
-	gwEngineering = "0198f1a0-aaaa-7000-8000-0000000000e1"
-	gwSupport     = "0198f1a0-aaaa-7000-8000-0000000000e2"
-	gwTransOne    = "0198f1a0-bbbb-7000-8000-0000000000f1"
-	gwTransTwo    = "0198f1a0-bbbb-7000-8000-0000000000f2"
-	gwAction      = "0198f1a0-cccc-7000-8000-0000000000a1"
-	gwSkillAction = "0198f1a0-cccc-7000-8000-0000000000a2"
+	gwEngineering  = "0198f1a0-aaaa-7000-8000-0000000000e1"
+	gwSupport      = "0198f1a0-aaaa-7000-8000-0000000000e2"
+	gwTransOne     = "0198f1a0-bbbb-7000-8000-0000000000f1"
+	gwTransTwo     = "0198f1a0-bbbb-7000-8000-0000000000f2"
+	gwAction       = "0198f1a0-cccc-7000-8000-0000000000a1"
+	gwSkillAction  = "0198f1a0-cccc-7000-8000-0000000000a2"
+	gwPromptAction = "0198f1a0-cccc-7000-8000-0000000000a3"
 )
 
 var gwStatuses = []map[string]any{
@@ -25,9 +26,13 @@ var gwOptions = map[string]any{
 	"action_types": []map[string]any{
 		{"type": "start_session", "session_policies": []string{"new", "reuse_or_new"}, "prompt_required": true},
 		{"type": "end_session", "session_policies": []string{"end"}, "prompt_required": false},
-		{"type": "run_assistant_skill", "session_policies": []string{"item_chat"}, "prompt_required": false, "skill_required": true},
+		{"type": "run_agent", "session_policies": []string{"item_chat"}, "prompt_required": false, "agent_required": true},
 	},
 	"context_fields": []string{"title", "comments"}, "placeholders": []string{"title", "display_id"}, "prompt_max_length": 20000,
+	"agents": []map[string]any{
+		{"key": "assistant", "name": "Assistant", "unattended_rule": "standard"},
+		{"key": "designer", "name": "Designer", "unattended_rule": "read_only"},
+	},
 }
 
 // gwServe registers the workflow list, Engineering (a system workflow with two
@@ -51,8 +56,10 @@ func gwServe(api *fakeAPI, prompt string) {
 	api.data("GET /api/v1/admin/workflows/"+gwEngineering+"/transitions/"+gwTransOne+"/actions", []map[string]any{
 		{"id": gwAction, "transition_id": gwTransOne, "action_type": "start_session", "prompt": prompt, "context_fields": []string{"title"},
 			"session_policy": "reuse_or_new", "post_output_as_comment": true, "allow_home_repo": true, "enabled": true, "position": 0},
-		{"id": gwSkillAction, "transition_id": gwTransOne, "action_type": "run_assistant_skill", "prompt": nil, "context_fields": []string{},
+		{"id": gwSkillAction, "transition_id": gwTransOne, "action_type": "run_agent", "agent": "assistant", "prompt": nil, "context_fields": []string{},
 			"session_policy": "item_chat", "skill_name": "triage", "post_output_as_comment": false, "enabled": true, "position": 1},
+		{"id": gwPromptAction, "transition_id": gwTransOne, "action_type": "run_agent", "agent": "designer", "prompt": "Design {{title}}", "context_fields": []string{},
+			"session_policy": "item_chat", "skill_name": nil, "post_output_as_comment": false, "enabled": true, "position": 2},
 	})
 	api.data("GET /api/v1/admin/workflows/"+gwEngineering+"/transitions/"+gwTransTwo+"/actions", []map[string]any{})
 	api.data("GET /api/v1/admin/workflows/transition-action-options", gwOptions)
@@ -96,7 +103,11 @@ func TestGetWorkflows_ByNameReadsTransitionsActionsAndTheRulesOnce(t *testing.T)
 		"- Action " + gwAction + ": start_session, session policy reuse_or_new", "may run in the home repository: true", "````\n" + prompt + "\n````", "No actions",
 		"## Support", "A project workflow: actions can't attach to it",
 		"start_session: new, reuse_or_new", "end_session: end (prompt optional)",
-		"run_assistant_skill: item_chat (prompt optional) (skill required)", "skill /triage", "Action " + gwSkillAction + ": run_assistant_skill", "Prompt limit: 20000 characters",
+		"run_agent: item_chat (prompt optional) (agent required)",
+		"Action " + gwSkillAction + ": run_agent, agent assistant, skill /triage",
+		"Action " + gwPromptAction + ": run_agent, agent designer, enabled",
+		"Agents a move may run: assistant (Assistant, standard), designer (Designer, read_only)",
+		"Prompt limit: 20000 characters",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("result lacks %q:\n%s", want, text)

@@ -34,7 +34,7 @@ export default defineConfig({
       // first so other tests that depend on that state don't race.
       name: 'admin',
       testMatch: /tests\/admin\//,
-      testIgnore: /assistant-agentic-workflow|assistant-runs|assistant-waiting|tests\/admin\/(item-checks|item-findings|assistant-agents|assistant-agents-dock)\.spec\.ts$/,
+      testIgnore: /assistant-agentic-workflow|assistant-runs|assistant-waiting|tests\/admin\/(item-checks|item-findings|assistant-agents|assistant-agents-dock|assistant-agent-runs)\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
     },
@@ -75,6 +75,16 @@ export default defineConfig({
       dependencies: ['admin-item-findings'],
     },
     {
+      // A transition action that runs a second agent (ADEVT-919): an agent is global, so a spec that makes one runs
+      // alone, after the dock spec that counts agents and before admin-assistant-agents; its tests make the agent in
+      // beforeAll and run one after another.
+      name: 'admin-assistant-agent-runs',
+      testMatch: /tests\/admin\/assistant-agent-runs\.spec\.ts$/,
+      fullyParallel: false,
+      use: { ...devices['Desktop Chrome'] },
+      dependencies: ['admin-assistant-agents-dock'],
+    },
+    {
       // The Item checks card turns semantic search on, which semantic-search.spec.ts
       // (admin project) expects off, so it runs after the whole assistant chain.
       name: 'admin-item-checks',
@@ -93,12 +103,13 @@ export default defineConfig({
     {
       // Admin › Assistant agents (ADEVT-917): agents are global and the spec edits the built-in Assistant's
       // instructions, which every assistant spec's chats run with, so it runs alone, after the whole
-      // assistant chain and after admin-assistant-agents-dock, whose docks would list its agents.
+      // assistant chain: after admin-assistant-agents-dock, whose docks would list its agents, and
+      // admin-assistant-agent-runs, which makes an agent of its own.
       name: 'admin-assistant-agents',
       testMatch: /tests\/admin\/assistant-agents\.spec\.ts$/,
       fullyParallel: false,
       use: { ...devices['Desktop Chrome'] },
-      dependencies: ['admin-assistant-agents-dock'],
+      dependencies: ['admin-assistant-agent-runs'],
     },
     {
       // After admin tests: configure SMTP (Mailpit) and enable auth providers
@@ -113,6 +124,7 @@ export default defineConfig({
         'admin-item-checks',
         'admin-item-findings',
         'admin-assistant-agents-dock',
+        'admin-assistant-agent-runs',
         'admin-assistant-agents',
       ],
     },

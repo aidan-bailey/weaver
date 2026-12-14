@@ -280,7 +280,7 @@ func TestAssistant_NoAgentResolver(t *testing.T) {
 			t.Errorf("OpenItemConversation(create %v): err = %v, want assistant_agent_unknown", create, err)
 		}
 	}
-	if _, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, uuid.New()); errKey(err) != "assistant_agent_unknown" {
+	if _, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, uuid.New(), asvAssistantAgentID); errKey(err) != "assistant_agent_unknown" {
 		t.Errorf("EnsureRunChat: err = %v, want assistant_agent_unknown", err)
 	}
 	for name, call := range map[string]func() error{
@@ -719,6 +719,96 @@ func TestAssistantAgentDelete_CloseErrorAfterDelete(t *testing.T) {
 	if _, err := s.ResolveByKey(ctx, "critic"); errKey(err) != "assistant_agent_unknown" {
 		t.Fatalf("the delete did not stand: %v", err)
 	}
+}
+
+// aagCounter is an AgentActionCounter that reports a fixed count and records
+// the agents it was asked about.
+type aagCounter struct {
+	n     int
+	err   error
+	asked []uuid.UUID
+}
+
+func (c *aagCounter) CountByAgent(_ context.Context, id uuid.UUID) (int, error) {
+	c.asked = append(c.asked, id)
+	return c.n, c.err
+}
+
+func TestAssistantAgent_InUse(t *testing.T) {
+	ctx := context.Background()
+	newEnv := func(rule string, c *aagCounter) (*AssistantAgentService, model.AssistantAgent) {
+		custom := aagCustom("Critic", assistant.ToolSetReader, rule, "x")
+		d := AssistantAgentDeps{Repo: newAagRepo(aagBuiltinAssistant(uuid.New()), custom)}
+		if c != nil { // a nil *aagCounter in the interface would not be a nil counter
+			d.Actions = c
+		}
+		return NewAssistantAgentService(d), custom
+	}
+	off := assistant.UnattendedOff
+
+	t.Run("a delete and a turn-off name the count", func(t *testing.T) {
+		s, custom := newEnv(assistant.UnattendedStandard, &aagCounter{n: 3})
+		err := s.Delete(ctx, aagAdmin, "critic")
+		if !errors.Is(err, model.ErrConflict) || errKey(err) != "assistant_agent_in_use" {
+			t.Fatalf("delete: err = %v, want a keyed conflict", err)
+		}
+		if _, params := model.ErrorKey(err); params["count"] != "3" {
+			t.Errorf("delete params %v, want count 3", params)
+		}
+		_, err = s.Update(ctx, aagAdmin, "critic", AssistantAgentPatch{UnattendedRule: &off})
+		if !errors.Is(err, model.ErrConflict) || errKey(err) != "assistant_agent_in_use" {
+			t.Fatalf("update: err = %v, want a keyed conflict", err)
+		}
+		if got, _ := s.ResolveByID(ctx, custom.ID); got == nil || got.Rule != assistant.UnattendedStandard {
+			t.Errorf("after the refusals: %+v", got)
+		}
+	})
+
+	t.Run("a built-in is refused as a built-in without counting", func(t *testing.T) {
+		c := &aagCounter{n: 3}
+		s, _ := newEnv(assistant.UnattendedStandard, c)
+		if err := s.Delete(ctx, aagAdmin, assistant.AgentKeyAssistant); errKey(err) != "assistant_agent_builtin" {
+			t.Fatalf("err = %v, want assistant_agent_builtin", err)
+		}
+		if len(c.asked) != 0 {
+			t.Errorf("counted %v for a built-in", c.asked)
+		}
+	})
+
+	t.Run("no counter counts nothing", func(t *testing.T) {
+		s, _ := newEnv(assistant.UnattendedStandard, nil)
+		if _, err := s.Update(ctx, aagAdmin, "critic", AssistantAgentPatch{UnattendedRule: &off}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Delete(ctx, aagAdmin, "critic"); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("a counter error is returned and nothing changes", func(t *testing.T) {
+		c := &aagCounter{err: errors.New("db down")}
+		s, custom := newEnv(assistant.UnattendedStandard, c)
+		if err := s.Delete(ctx, aagAdmin, "critic"); !errors.Is(err, c.err) {
+			t.Fatalf("delete: err = %v, want the counter's", err)
+		}
+		if _, err := s.Update(ctx, aagAdmin, "critic", AssistantAgentPatch{UnattendedRule: &off}); !errors.Is(err, c.err) {
+			t.Fatalf("update: err = %v, want the counter's", err)
+		}
+		if got, err := s.ResolveByID(ctx, custom.ID); err != nil || got.Rule != assistant.UnattendedStandard {
+			t.Errorf("after the failures: %+v, %v", got, err)
+		}
+	})
+
+	t.Run("an agent already off is not counted", func(t *testing.T) {
+		c := &aagCounter{n: 3}
+		s, _ := newEnv(assistant.UnattendedOff, c)
+		if _, err := s.Update(ctx, aagAdmin, "critic", AssistantAgentPatch{UnattendedRule: &off}); err != nil {
+			t.Fatal(err)
+		}
+		if len(c.asked) != 0 {
+			t.Errorf("counted %v for an agent already off", c.asked)
+		}
+	})
 }
 
 func TestAssistantAgentReset_CustomRefused(t *testing.T) {

@@ -108,8 +108,58 @@ func (m *mockTransitionActionRepo) ActionsFor(context.Context, uuid.UUID, string
 	return nil, nil
 }
 
+// fakeActionAgents is the service.TransitionActionAgents of these tests: the
+// built-in Assistant (standard), reader-bot (read_only) and parked (off). A
+// deleted agent answers as the real service does, with assistant_agent_unknown.
+type fakeActionAgents struct {
+	agents []service.ResolvedAgent
+}
+
+func newFakeActionAgents() *fakeActionAgents {
+	mk := func(key, name, rule string, builtin bool) service.ResolvedAgent {
+		return service.ResolvedAgent{AssistantAgent: model.AssistantAgent{ID: uuid.New(), Key: key, Name: name, Builtin: builtin}, Rule: rule}
+	}
+	return &fakeActionAgents{agents: []service.ResolvedAgent{
+		mk("assistant", "Assistant", "standard", true),
+		mk("reader-bot", "Reader Bot", "read_only", false),
+		mk("parked", "Parked", "off", false),
+	}}
+}
+
+func (f *fakeActionAgents) byKey(key string) *service.ResolvedAgent {
+	for i := range f.agents {
+		if f.agents[i].Key == key && f.agents[i].DeletedAt == nil {
+			return &f.agents[i]
+		}
+	}
+	return nil
+}
+
+func (f *fakeActionAgents) find(match func(service.ResolvedAgent) bool) (*service.ResolvedAgent, error) {
+	for _, a := range f.agents {
+		if a.DeletedAt == nil && match(a) {
+			return &a, nil
+		}
+	}
+	return nil, model.NewKeyedError(model.ErrNotFound, "assistant_agent_unknown", "no such assistant agent", nil)
+}
+
+func (f *fakeActionAgents) ResolveByKey(_ context.Context, key string) (*service.ResolvedAgent, error) {
+	return f.find(func(a service.ResolvedAgent) bool { return a.Key == key })
+}
+
+func (f *fakeActionAgents) ResolveByID(_ context.Context, id uuid.UUID) (*service.ResolvedAgent, error) {
+	return f.find(func(a service.ResolvedAgent) bool { return a.ID == id })
+}
+
+func (f *fakeActionAgents) ListResolved(context.Context) ([]service.ResolvedAgent, error) {
+	return f.agents, nil
+}
+
 type transitionActionEnv struct {
 	repo         *mockTransitionActionRepo
+	agents       *fakeActionAgents
+	svc          *service.TransitionActionService
 	router       chi.Router
 	admin        *model.AuthInfo
 	user         *model.AuthInfo
@@ -122,10 +172,15 @@ type transitionActionEnv struct {
 func newTransitionActionEnv(t *testing.T) *transitionActionEnv {
 	t.Helper()
 	repo := newMockTransitionActionRepo()
-	h := NewTransitionActionHandler(service.NewTransitionActionService(repo))
+	agents := newFakeActionAgents()
+	svc := service.NewTransitionActionService(repo)
+	svc.SetAgents(agents)
+	h := NewTransitionActionHandler(svc)
 
 	env := &transitionActionEnv{
 		repo:         repo,
+		agents:       agents,
+		svc:          svc,
 		admin:        &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin},
 		user:         &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser},
 		workflowID:   uuid.New(),
@@ -214,44 +269,180 @@ func TestTransitionActionHandler_Create(t *testing.T) {
 	}
 }
 
-func TestTransitionActionHandler_CreateSkillAction(t *testing.T) {
-	e := newTransitionActionEnv(t)
-	w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"run_assistant_skill","skill_name":"triage"}`)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("expected 201, got %d: %s", w.Code, w.Body.String())
-	}
+// decodeData decodes a response's data object.
+func actionData(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
 	var resp struct {
 		Data map[string]any `json:"data"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	checks := map[string]any{
-		"action_type":            "run_assistant_skill",
-		"skill_name":             "triage",
-		"session_policy":         "item_chat",
-		"post_output_as_comment": false,
-	}
-	for k, want := range checks {
-		if resp.Data[k] != want {
-			t.Errorf("%s = %v, want %v", k, resp.Data[k], want)
+	return resp.Data
+}
+
+func TestTransitionActionHandler_CreateRunAgent(t *testing.T) {
+	t.Run("a skill", func(t *testing.T) {
+		e := newTransitionActionEnv(t)
+		w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"run_agent","agent":"reader-bot","skill_name":"triage"}`)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("expected 201, got %d: %s", w.Code, w.Body.String())
 		}
+		checks := map[string]any{
+			"action_type":            "run_agent",
+			"agent":                  "reader-bot",
+			"skill_name":             "triage",
+			"session_policy":         "item_chat",
+			"post_output_as_comment": false,
+		}
+		d := actionData(t, w)
+		for k, want := range checks {
+			if d[k] != want {
+				t.Errorf("%s = %v, want %v", k, d[k], want)
+			}
+		}
+		if stored := e.repo.actions[uuid.MustParse(d["id"].(string))]; stored.AgentID == nil || *stored.AgentID != e.agents.byKey("reader-bot").ID {
+			t.Errorf("stored agent id = %v, want reader-bot's row id", stored.AgentID)
+		}
+	})
+
+	t.Run("a prompt only", func(t *testing.T) {
+		e := newTransitionActionEnv(t)
+		w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"run_agent","agent":"reader-bot","prompt":"Look at {{title}}"}`)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("expected 201, got %d: %s", w.Code, w.Body.String())
+		}
+		if d := actionData(t, w); d["prompt"] != "Look at {{title}}" || d["skill_name"] != nil {
+			t.Errorf("prompt = %v, skill_name = %v", d["prompt"], d["skill_name"])
+		}
+	})
+
+	cases := map[string]struct{ body, key string }{
+		"neither skill nor prompt": {`{"action_type":"run_agent","agent":"reader-bot"}`, "transition_action_run_needs_skill_or_prompt"},
+		"no agent":                 {`{"action_type":"run_agent","skill_name":"triage"}`, "transition_action_agent_required"},
+		"unknown agent":            {`{"action_type":"run_agent","agent":"nobody","skill_name":"triage"}`, "transition_action_agent_unknown"},
+		"agent that is off":        {`{"action_type":"run_agent","agent":"parked","skill_name":"triage"}`, "transition_action_agent_not_unattended"},
+		"agent on start_session":   {`{"action_type":"start_session","agent":"assistant","prompt":"x"}`, "transition_action_agent_unsupported"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newTransitionActionEnv(t)
+			w := e.do(t, e.admin, http.MethodPost, e.base(), tc.body)
+			if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != tc.key {
+				t.Fatalf("expected 400 %s, got %d: %s", tc.key, w.Code, w.Body.String())
+			}
+			if len(e.repo.actions) != 0 {
+				t.Error("a refused action was stored")
+			}
+		})
 	}
 
-	// Every other type still reports the field, as null.
-	w = e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"end_session"}`)
-	var other struct {
-		Data map[string]any `json:"data"`
+	t.Run("an unknown agent's error names it", func(t *testing.T) {
+		e := newTransitionActionEnv(t)
+		w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"run_agent","agent":"nobody","skill_name":"triage"}`)
+		var resp struct {
+			Error struct {
+				Params map[string]string `json:"params"`
+			}
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		if resp.Error.Params["agent"] != "nobody" {
+			t.Errorf("params = %v, want agent=nobody", resp.Error.Params)
+		}
+	})
+
+	t.Run("every other type reports a null agent", func(t *testing.T) {
+		e := newTransitionActionEnv(t)
+		w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"end_session"}`)
+		if v, ok := actionData(t, w)["agent"]; !ok || v != nil {
+			t.Errorf("end_session agent = %v (present %v), want null", v, ok)
+		}
+	})
+}
+
+func TestTransitionActionHandler_AliasOnCreate(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"run_assistant_skill","skill_name":"triage"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", w.Code, w.Body.String())
 	}
-	_ = json.Unmarshal(w.Body.Bytes(), &other)
-	if v, ok := other.Data["skill_name"]; !ok || v != nil {
-		t.Errorf("end_session skill_name = %v (present %v), want null", v, ok)
+	d := actionData(t, w)
+	if d["action_type"] != "run_agent" || d["agent"] != "assistant" || d["skill_name"] != "triage" || d["session_policy"] != "item_chat" {
+		t.Errorf("created %v, want run_agent naming assistant", d)
+	}
+
+	w = e.do(t, e.admin, http.MethodGet, e.base(), "")
+	var list struct{ Data []transitionActionResponse }
+	_ = json.Unmarshal(w.Body.Bytes(), &list)
+	if len(list.Data) != 1 || list.Data[0].ActionType != "run_agent" || list.Data[0].Agent == nil || *list.Data[0].Agent != "assistant" {
+		t.Errorf("list = %+v, want one run_agent naming assistant", list.Data)
 	}
 }
 
-func TestTransitionActionHandler_UpdateSkillAction(t *testing.T) {
+func TestTransitionActionHandler_AliasWithAgentRefused(t *testing.T) {
 	e := newTransitionActionEnv(t)
-	created := e.create(t, `{"action_type":"run_assistant_skill","skill_name":"triage"}`)
+	w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"run_assistant_skill","agent":"assistant","skill_name":"triage"}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_type_deprecated_conflict" {
+		t.Fatalf("create: expected 400 transition_action_type_deprecated_conflict, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(e.repo.actions) != 0 {
+		t.Error("a refused create was stored")
+	}
+
+	created := e.create(t, `{"action_type":"run_agent","agent":"assistant","skill_name":"triage"}`)
+	w = e.do(t, e.admin, http.MethodPatch, e.base()+"/"+created.ID.String(), `{"action_type":"run_assistant_skill","agent":"assistant"}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_type_deprecated_conflict" {
+		t.Fatalf("update: expected 400 transition_action_type_deprecated_conflict, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestTransitionActionUpdate_AliasNeverRepointsAnAgent(t *testing.T) {
+	t.Run("another agent's action is refused and kept", func(t *testing.T) {
+		e := newTransitionActionEnv(t)
+		a := e.create(t, `{"action_type":"run_agent","agent":"reader-bot","skill_name":"triage"}`)
+		w := e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(), `{"action_type":"run_assistant_skill"}`)
+		if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_type_deprecated_conflict" {
+			t.Fatalf("expected 400 transition_action_type_deprecated_conflict, got %d: %s", w.Code, w.Body.String())
+		}
+		list := e.do(t, e.admin, http.MethodGet, e.base(), "")
+		var resp struct{ Data []transitionActionResponse }
+		_ = json.Unmarshal(list.Body.Bytes(), &resp)
+		if len(resp.Data) != 1 || resp.Data[0].Agent == nil || *resp.Data[0].Agent != "reader-bot" {
+			t.Errorf("list = %+v, want the action still naming reader-bot", resp.Data)
+		}
+	})
+
+	t.Run("an action naming the Assistant is saved as run_agent", func(t *testing.T) {
+		e := newTransitionActionEnv(t)
+		a := e.create(t, `{"action_type":"run_agent","agent":"assistant","skill_name":"triage"}`)
+		w := e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(), `{"action_type":"run_assistant_skill"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		if d := actionData(t, w); d["action_type"] != "run_agent" || d["agent"] != "assistant" {
+			t.Errorf("got %v", d)
+		}
+	})
+
+	t.Run("a start_session action becomes a run of the Assistant", func(t *testing.T) {
+		e := newTransitionActionEnv(t)
+		// A start_session action posts by default, which a run_agent action
+		// can't, so it is created not posting.
+		a := e.create(t, `{"action_type":"start_session","prompt":"Start {{display_id}}","post_output_as_comment":false}`)
+		w := e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(),
+			`{"action_type":"run_assistant_skill","session_policy":"item_chat","skill_name":"triage","context_fields":[]}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		if d := actionData(t, w); d["action_type"] != "run_agent" || d["agent"] != "assistant" || d["skill_name"] != "triage" {
+			t.Errorf("got %v", d)
+		}
+	})
+}
+
+func TestTransitionActionHandler_UpdateRunAgent(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	created := e.create(t, `{"action_type":"run_agent","agent":"assistant","skill_name":"triage"}`)
 	w := e.do(t, e.admin, http.MethodPatch, e.base()+"/"+created.ID.String(), `{"skill_name":"review"}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
@@ -262,6 +453,70 @@ func TestTransitionActionHandler_UpdateSkillAction(t *testing.T) {
 	}
 	if resp.Data.SkillName == nil || *resp.Data.SkillName != "review" {
 		t.Errorf("skill_name = %v, want review", resp.Data.SkillName)
+	}
+}
+
+func TestTransitionActionHandler_PatchWithoutTypeIsPartial(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	a := e.create(t, `{"action_type":"run_agent","agent":"reader-bot","skill_name":"triage"}`)
+	path := e.base() + "/" + a.ID.String()
+
+	w := e.do(t, e.admin, http.MethodPatch, path, `{"prompt":"x"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if d := actionData(t, w); d["agent"] != "reader-bot" || d["skill_name"] != "triage" || d["prompt"] != "x" {
+		t.Errorf("got %v, want the agent and skill kept", d)
+	}
+
+	w = e.do(t, e.admin, http.MethodPatch, path, `{"agent":"assistant"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if d := actionData(t, w); d["agent"] != "assistant" {
+		t.Errorf("agent = %v, want assistant", d["agent"])
+	}
+
+	w = e.do(t, e.admin, http.MethodPatch, path, `{"agent":"parked"}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_agent_not_unattended" {
+		t.Fatalf("expected 400 transition_action_agent_not_unattended, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestTransitionActionUpdate_KeptAgentResolvedByID(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	a := e.create(t, `{"action_type":"run_agent","agent":"reader-bot","skill_name":"triage"}`)
+	before := *e.repo.actions[a.ID].AgentID
+
+	// reader-bot is deleted and a new agent takes its key.
+	now := time.Now()
+	e.agents.agents[1].DeletedAt = &now
+	replacement := e.agents.agents[1]
+	replacement.ID, replacement.DeletedAt = uuid.New(), nil
+	e.agents.agents = append(e.agents.agents, replacement)
+
+	w := e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(), `{"enabled":false}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_agent_unknown" {
+		t.Fatalf("expected 400 transition_action_agent_unknown, got %d: %s", w.Code, w.Body.String())
+	}
+	if got := e.repo.actions[a.ID]; got.AgentID == nil || *got.AgentID != before || !got.Enabled {
+		t.Errorf("stored agent id = %v enabled = %v, want %s and true", got.AgentID, got.Enabled, before)
+	}
+}
+
+func TestTransitionActionHandler_TypeChangeAwayFromRunAgentClearsIt(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	a := e.create(t, `{"action_type":"run_agent","agent":"reader-bot","skill_name":"triage"}`)
+	w := e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(), `{"action_type":"end_session","session_policy":"end"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	d := actionData(t, w)
+	if d["action_type"] != "end_session" || d["agent"] != nil || d["skill_name"] != nil {
+		t.Errorf("got %v, want the agent and skill cleared", d)
+	}
+	if stored := e.repo.actions[a.ID]; stored.AgentID != nil {
+		t.Errorf("stored agent id = %v, want nil", stored.AgentID)
 	}
 }
 
@@ -552,7 +807,7 @@ func TestTransitionActionHandler_UpdateRejectsSecondPostingAction(t *testing.T) 
 
 // optionsRouter mounts the options route the way api/cmd/server/main.go does.
 func (e *transitionActionEnv) optionsRouter() chi.Router {
-	h := NewTransitionActionHandler(service.NewTransitionActionService(e.repo))
+	h := NewTransitionActionHandler(e.svc)
 	r := chi.NewRouter()
 	r.Route("/api/v1/admin", func(r chi.Router) {
 		r.Use(middleware.RequireAdmin)
@@ -578,7 +833,13 @@ func TestTransitionActionHandler_Options(t *testing.T) {
 				SessionPolicies []string `json:"session_policies"`
 				PromptRequired  bool     `json:"prompt_required"`
 				SkillRequired   bool     `json:"skill_required"`
+				AgentRequired   bool     `json:"agent_required"`
 			} `json:"action_types"`
+			Agents []struct {
+				Key            string `json:"key"`
+				Name           string `json:"name"`
+				UnattendedRule string `json:"unattended_rule"`
+			} `json:"agents"`
 			ContextFields   []string `json:"context_fields"`
 			Placeholders    []string `json:"placeholders"`
 			PromptMaxLength int      `json:"prompt_max_length"`
@@ -597,8 +858,12 @@ func TestTransitionActionHandler_Options(t *testing.T) {
 	if d.ActionTypes[2].PromptRequired {
 		t.Error("action_types[2].prompt_required = true, want false")
 	}
-	if last := d.ActionTypes[3]; last.Type != "run_assistant_skill" || !last.SkillRequired || last.PromptRequired {
+	if last := d.ActionTypes[3]; last.Type != "run_agent" || !last.AgentRequired || last.SkillRequired || last.PromptRequired {
 		t.Errorf("action_types[3] = %+v", last)
+	}
+	if len(d.Agents) != 2 || d.Agents[0].Key != "assistant" || d.Agents[0].Name != "Assistant" || d.Agents[0].UnattendedRule != "standard" ||
+		d.Agents[1].Key != "reader-bot" || d.Agents[1].Name != "Reader Bot" || d.Agents[1].UnattendedRule != "read_only" {
+		t.Errorf("agents = %+v, want assistant and reader-bot (not parked)", d.Agents)
 	}
 	if d.PromptMaxLength != 20000 {
 		t.Errorf("prompt_max_length = %d", d.PromptMaxLength)
@@ -630,7 +895,7 @@ func TestTransitionActionHandler_OptionsNonAdmin(t *testing.T) {
 // service's own admin check on the options route.
 func TestTransitionActionHandler_OptionsNonAdminWithoutMiddleware(t *testing.T) {
 	e := newTransitionActionEnv(t)
-	h := NewTransitionActionHandler(service.NewTransitionActionService(e.repo))
+	h := NewTransitionActionHandler(e.svc)
 	r := chi.NewRouter()
 	r.Get("/options", h.Options)
 	req := httptest.NewRequest(http.MethodGet, "/options", nil)

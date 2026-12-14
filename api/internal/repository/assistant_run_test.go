@@ -27,7 +27,7 @@ func TestAssistantRunQueries_Shape(t *testing.T) {
 			"WHERE id = $1 AND state = 'queued'",
 		}},
 		"requeue": {requeueAssistantRunQuery, []string{
-			"AND state = 'running'", "started_at = NULL",
+			"AND state = 'running'", "started_at = NULL", "unattended_rule = NULL",
 		}},
 		"end queued": {endQueuedAssistantRunQuery, []string{
 			"AND state = 'queued'",
@@ -44,6 +44,25 @@ func TestAssistantRunQueries_Shape(t *testing.T) {
 				t.Errorf("%s query lacks %q:\n%s", name, w, c.query)
 			}
 		}
+	}
+}
+
+// TestAssistantRunQueries_CarryTheAgentAndRule pins that a run is queued with
+// its agent's id and name and a nullable skill, and that its unattended rule
+// is written as it turns running and read back with every run.
+func TestAssistantRunQueries_CarryTheAgentAndRule(t *testing.T) {
+	for _, w := range []string{"agent_id", "agent_name", "unattended_rule"} {
+		if !strings.Contains(assistantRunColumns, w) {
+			t.Errorf("assistantRunColumns lacks %q", w)
+		}
+	}
+	if !strings.Contains(enqueueAssistantRunQuery, "agent_id, agent_name)") ||
+		!strings.Contains(enqueueAssistantRunQuery, "$12::jsonb, $13, $14)") {
+		t.Errorf("enqueueAssistantRunQuery does not write the agent:\n%s", enqueueAssistantRunQuery)
+	}
+	if !strings.Contains(markAssistantRunRunningQuery, "unattended_rule = $3") ||
+		!strings.Contains(markAssistantRunRunningQuery, "started_at = $4, updated_at = $4") {
+		t.Errorf("markAssistantRunRunningQuery does not write the rule:\n%s", markAssistantRunRunningQuery)
 	}
 }
 

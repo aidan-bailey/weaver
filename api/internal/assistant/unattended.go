@@ -21,6 +21,8 @@ const (
 	RunRefusedTool = "tool"
 	// RunRefusedInput: the input is missing or not the shape the rule checks. Params: tool.
 	RunRefusedInput = "input"
+	// RunRefusedReadOnly: the run's agent may only read. Params: tool.
+	RunRefusedReadOnly = "read_only"
 )
 
 // UnattendedDecision is the verdict on one tool call of an unattended run.
@@ -45,8 +47,8 @@ const (
 )
 
 // unattendedTools classifies every write or delete tool of every runner set
-// (ToolSets). A tool missing from it is refused, and a test fails until the
-// new tool has a row here.
+// (ToolSets, held equal to mcp/toolset.json). A tool missing from it is
+// refused, and a test fails until the new tool has a row here.
 var unattendedTools = map[string]unattendedKind{
 	"update_items":            unattendedInspected,
 	"create_items":            unattendedInspected,
@@ -77,11 +79,26 @@ var createItemsFields = []string{
 	"queue", "parent", "repositories", "relations", "ref",
 }
 
-// DecideUnattended decides one tool call of an unattended run. tool is the
-// short tool name; input is the call's JSON input, nil when the runner left it
-// out. The rule works on field allowlists, so a field added to a tool later is
-// refused until it is classified.
-func DecideUnattended(tool string, input json.RawMessage) UnattendedDecision {
+// DecideUnattended decides one tool call of an unattended run judged by rule,
+// one of the Unattended* names. tool is the short tool name; input is the
+// call's JSON input, nil when the runner left it out. UnattendedReadOnly
+// refuses every call it is asked about, and a rule that is not
+// UnattendedStandard or UnattendedReadOnly (off, empty, unknown) refuses every
+// call too.
+func DecideUnattended(rule, tool string, input json.RawMessage) UnattendedDecision {
+	switch rule {
+	case UnattendedStandard:
+		return decideStandard(tool, input)
+	case UnattendedReadOnly:
+		return refuseUnattended(RunRefusedReadOnly, "tool", tool)
+	default:
+		return refuseUnattended(RunRefusedTool, "tool", tool)
+	}
+}
+
+// decideStandard is the UnattendedStandard rule. It works on field allowlists,
+// so a field added to a tool later is refused until it is classified.
+func decideStandard(tool string, input json.RawMessage) UnattendedDecision {
 	switch unattendedTools[tool] {
 	case unattendedAllowed:
 		return UnattendedDecision{Allow: true}
@@ -198,6 +215,8 @@ func (d UnattendedDecision) Message() string {
 		return "An unattended run may add comments but not edit existing ones." + handOff
 	case RunRefusedTool:
 		return fmt.Sprintf("An unattended run may not use %s.%s", d.Params["tool"], handOff)
+	case RunRefusedReadOnly:
+		return fmt.Sprintf("This run's agent may only read, so it may not use %s.%s", d.Params["tool"], handOff)
 	case RunRefusedInput:
 		return fmt.Sprintf("The input of %s is missing or too large to check, so an unattended run may not make this call.%s",
 			d.Params["tool"], handOff)

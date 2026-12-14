@@ -21,6 +21,7 @@ const fieldLabel = (t: TFunction, v: string) => t(`admin.workflowActions.fields.
 
 const FIELD_LABEL_KEY: Record<SettingField, string> = {
   action_type: 'admin.workflowActions.actionType',
+  agent: 'assistant.actionCard.agent',
   skill_name: 'assistant.actionCard.skillName',
   session_policy: 'admin.workflowActions.sessionPolicy',
   context_fields: 'admin.workflowActions.contextFields',
@@ -29,10 +30,13 @@ const FIELD_LABEL_KEY: Record<SettingField, string> = {
   allow_home_repo: 'admin.workflowActions.allowHomeRepo',
 }
 
-function settingValue(t: TFunction, field: SettingField, value: unknown): string {
+function settingValue(t: TFunction, field: SettingField, value: unknown): ReactNode {
   switch (field) {
     case 'action_type':
       return typeLabel(t, String(value))
+    case 'agent':
+      // An agent shows by its key, as the model named it, in mono like an action ID.
+      return typeof value === 'string' && value !== '' ? <span className="font-mono">{value}</span> : t('assistant.actionCard.none')
     case 'skill_name':
       // A skill is named without its slash; show it as it is typed in the chat.
       return typeof value === 'string' && value !== '' ? `/${value}` : t('assistant.actionCard.none')
@@ -118,6 +122,9 @@ function ActionBlock({ edit }: { edit: ActionEdit }): ReactElement {
         <>
           <ActionHead>{t('assistant.actionCard.newAction')}</ActionHead>
           <Row label={t('admin.workflowActions.actionType')}>{typeLabel(t, f.action_type)}</Row>
+          {f.agent && (
+            <Row label={t('assistant.actionCard.agent')}>{settingValue(t, 'agent', f.agent)}</Row>
+          )}
           {f.skill_name && <Row label={t('assistant.actionCard.skillName')}>{settingValue(t, 'skill_name', f.skill_name)}</Row>}
           <Row label={t('admin.workflowActions.sessionPolicy')}>{policy}</Row>
           <Row label={t('admin.workflowActions.contextFields')}>{contextFields}</Row>

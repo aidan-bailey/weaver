@@ -47,6 +47,10 @@ function parseFields(input: Record<string, unknown>): TransitionActionPatch | nu
     if (typeof input.session_policy !== 'string') return null
     out.session_policy = input.session_policy
   }
+  if ('agent' in input) {
+    if (typeof input.agent !== 'string' && input.agent !== null) return null
+    out.agent = input.agent
+  }
   if ('skill_name' in input) {
     if (typeof input.skill_name !== 'string' && input.skill_name !== null) return null
     out.skill_name = input.skill_name
@@ -125,6 +129,7 @@ export function parseTransitionActionsSave(tool: string, input: unknown): Transi
 
 export type SettingField =
   | 'action_type'
+  | 'agent'
   | 'skill_name'
   | 'session_policy'
   | 'context_fields'
@@ -134,6 +139,7 @@ export type SettingField =
 
 const SETTING_FIELDS: SettingField[] = [
   'action_type',
+  'agent',
   'skill_name',
   'session_policy',
   'context_fields',

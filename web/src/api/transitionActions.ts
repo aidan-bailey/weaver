@@ -2,6 +2,7 @@ import { api } from './client'
 import type {
   TransitionAction,
   TransitionActionInput,
+  TransitionActionOptions,
   TransitionActionPatch,
 } from './transitionActionTypes'
 
@@ -12,6 +13,8 @@ export type {
   TransitionAction,
   TransitionActionInput,
   TransitionActionPatch,
+  TransitionActionAgentOption,
+  TransitionActionOptions,
 } from './transitionActionTypes'
 
 interface DataResponse<T> {
@@ -20,6 +23,11 @@ interface DataResponse<T> {
 
 function actionsPath(workflowId: string, transitionId: string) {
   return `/admin/workflows/${workflowId}/transitions/${transitionId}/actions`
+}
+
+export async function getTransitionActionOptions() {
+  const res = await api.get<DataResponse<TransitionActionOptions>>('/admin/workflows/transition-action-options')
+  return res.data.data
 }
 
 export async function listTransitionActions(workflowId: string, transitionId: string) {

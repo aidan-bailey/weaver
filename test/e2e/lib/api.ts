@@ -856,7 +856,9 @@ export async function createProjectWorkflow(
 export interface TransitionAction {
   id: string;
   transition_id: string;
-  action_type: 'start_session' | 'prompt_session' | 'end_session' | 'run_assistant_skill';
+  action_type: 'start_session' | 'prompt_session' | 'end_session' | 'run_agent';
+  /** The assistant agent's key; set on a run_agent action only. */
+  agent: string | null;
   prompt: string | null;
   skill_name: string | null;
   context_fields: string[];
@@ -885,18 +887,40 @@ export async function listTransitionActions(
   return (await res.json()).data;
 }
 
+/** What a save sends. `run_assistant_skill` is the old name of `run_agent`; the API saves it as `run_agent` naming the Assistant. */
+export type TransitionActionInput = Partial<Omit<TransitionAction, 'id' | 'transition_id' | 'position' | 'created_by' | 'action_type'>> & {
+  action_type?: TransitionAction['action_type'] | 'run_assistant_skill';
+};
+
 export async function createTransitionAction(
   request: APIRequestContext,
   adminToken: string,
   workflowId: string,
   transitionId: string,
-  input: Partial<Omit<TransitionAction, 'id' | 'transition_id' | 'position' | 'created_by'>>,
+  input: TransitionActionInput,
 ): Promise<TransitionAction> {
   const res = await request.post(transitionActionsUrl(workflowId, transitionId), {
     headers: { Authorization: `Bearer ${adminToken}` },
     data: input,
   });
   if (!res.ok()) throw new Error(`Create transition action failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
+/** Changes a transition action (PATCH .../actions/:id); only the fields in `patch` change. */
+export async function updateTransitionAction(
+  request: APIRequestContext,
+  adminToken: string,
+  workflowId: string,
+  transitionId: string,
+  actionId: string,
+  patch: TransitionActionInput,
+): Promise<TransitionAction> {
+  const res = await request.patch(`${transitionActionsUrl(workflowId, transitionId)}/${actionId}`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+    data: patch,
+  });
+  if (!res.ok()) throw new Error(`Update transition action failed (${res.status()}): ${await res.text()}`);
   return (await res.json()).data;
 }
 
@@ -2735,6 +2759,20 @@ export async function createAssistantAgent(
   });
   if (!res.ok()) throw new Error(`Create assistant agent failed (${res.status()}): ${await res.text()}`);
   return (await res.json()).data;
+}
+
+/** Changes the assistant agent `key` (PATCH /admin/assistant-agents/:key); only the fields in `patch` change. */
+export async function updateAssistantAgent(
+  request: APIRequestContext,
+  token: string,
+  key: string,
+  patch: Partial<AssistantAgentInput>,
+): Promise<void> {
+  const res = await request.patch(`${BASE_URL}/api/v1/admin/assistant-agents/${encodeURIComponent(key)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: patch,
+  });
+  if (!res.ok()) throw new Error(`Update assistant agent failed (${res.status()}): ${await res.text()}`);
 }
 
 /** Deletes the assistant agent `key`, closing its chats; one that is already gone is not an error. */

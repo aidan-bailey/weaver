@@ -521,14 +521,14 @@ func TestApplyTransitionAction_Validation(t *testing.T) {
 		}
 	})
 
-	t.Run("a run_assistant_skill action never starts a session", func(t *testing.T) {
+	t.Run("a run_agent action never starts a session", func(t *testing.T) {
 		skill := "triage"
 		_, err := run(t, same, model.TransitionAction{
-			ActionType: model.TransitionActionRunAssistantSkill, SessionPolicy: model.SessionPolicyItemChat, SkillName: &skill,
+			ActionType: model.TransitionActionRunAgent, SessionPolicy: model.SessionPolicyItemChat, SkillName: &skill,
 		}, startPrompt)
 		k, params := model.ErrorKey(err)
 		if k != "transition_action_invalid_type" || !errors.Is(err, model.ErrValidation) ||
-			params["type"] != model.TransitionActionRunAssistantSkill {
+			params["type"] != model.TransitionActionRunAgent {
 			t.Fatalf("err = %v, key %q, params %v", err, k, params)
 		}
 	})

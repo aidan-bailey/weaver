@@ -741,7 +741,7 @@ func TestAssistantHandler_ApprovalGone(t *testing.T) {
 func TestAssistantAnswer_RefusedDuringARunTurn(t *testing.T) {
 	e := newAhtEnv(t, true, time.Second)
 	ctx := context.Background()
-	conv, err := e.h.svc.EnsureRunChat(ctx, e.admin.UserID, ahtItemID(5))
+	conv, err := e.h.svc.EnsureRunChat(ctx, e.admin.UserID, ahtItemID(5), ahtAssistantAgentID)
 	if err != nil {
 		t.Fatal(err)
 	}

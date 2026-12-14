@@ -14,7 +14,12 @@ import (
 
 const transitionActionColumns = `a.id, a.transition_id, a.action_type, a.prompt, a.context_fields,
 	a.session_policy, a.post_output_as_comment, a.allow_home_repo, a.enabled, a.position, a.created_by,
-	a.created_at, a.updated_at, a.skill_name`
+	a.created_at, a.updated_at, a.skill_name, a.agent_id, ag.key`
+
+// transitionActionFrom joins the agent's key, with no deleted_at filter: a
+// deleted agent's action still shows what it names.
+const transitionActionFrom = `workflow_transition_actions a
+	LEFT JOIN assistant_agents ag ON ag.id = a.agent_id`
 
 // transitionScopeQuery finds a transition only within the given workflow.
 const transitionScopeQuery = `SELECT t.id, t.workflow_id, t.from_status, t.to_status, t.name, w.project_id
@@ -25,12 +30,12 @@ const transitionScopeQuery = `SELECT t.id, t.workflow_id, t.from_status, t.to_st
 // listTransitionActionsQuery lists a transition's actions, disabled ones
 // included, in run order.
 const listTransitionActionsQuery = `SELECT ` + transitionActionColumns + `
-	FROM workflow_transition_actions a
+	FROM ` + transitionActionFrom + `
 	WHERE a.transition_id = $1
 	ORDER BY a.position, a.created_at, a.id`
 
 const getTransitionActionQuery = `SELECT ` + transitionActionColumns + `
-	FROM workflow_transition_actions a
+	FROM ` + transitionActionFrom + `
 	WHERE a.id = $1 AND a.transition_id = $2`
 
 // lockTransitionQuery serializes creates and reorders on one transition, so
@@ -42,20 +47,24 @@ const nextTransitionActionPositionQuery = `SELECT COALESCE(MAX(position) + 1, 0)
 
 const insertTransitionActionQuery = `INSERT INTO workflow_transition_actions
 	(id, transition_id, action_type, prompt, context_fields, session_policy,
-	 post_output_as_comment, allow_home_repo, enabled, position, created_by, skill_name)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+	 post_output_as_comment, allow_home_repo, enabled, position, created_by, skill_name, agent_id)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 	RETURNING created_at, updated_at`
 
 const updateTransitionActionQuery = `UPDATE workflow_transition_actions
 	SET action_type = $1, prompt = $2, context_fields = $3, session_policy = $4,
-	    post_output_as_comment = $5, allow_home_repo = $6, enabled = $7, skill_name = $8, updated_at = now()
-	WHERE id = $9 AND transition_id = $10`
+	    post_output_as_comment = $5, allow_home_repo = $6, enabled = $7, skill_name = $8, agent_id = $9, updated_at = now()
+	WHERE id = $10 AND transition_id = $11`
 
 const deleteTransitionActionQuery = `DELETE FROM workflow_transition_actions WHERE id = $1 AND transition_id = $2`
 
 // countTransitionActionsQuery runs under the transition lock, so Reorder
 // can tell an order that misses an action created since the service's check.
 const countTransitionActionsQuery = `SELECT COUNT(*) FROM workflow_transition_actions WHERE transition_id = $1`
+
+// countTransitionActionsByAgentQuery counts every action naming the agent,
+// disabled ones too: a disabled action runs again once it is enabled.
+const countTransitionActionsByAgentQuery = `SELECT COUNT(*) FROM workflow_transition_actions WHERE agent_id = $1`
 
 const reorderTransitionActionQuery = `UPDATE workflow_transition_actions
 	SET position = $1, updated_at = now()
@@ -64,7 +73,7 @@ const reorderTransitionActionQuery = `UPDATE workflow_transition_actions
 // actionsForQuery is the trigger engine's lookup: the enabled actions on a
 // system-wide workflow's from→to transition, in run order.
 const actionsForQuery = `SELECT ` + transitionActionColumns + `
-	FROM workflow_transition_actions a
+	FROM ` + transitionActionFrom + `
 	JOIN workflow_transitions t ON t.id = a.transition_id
 	JOIN workflows w ON w.id = t.workflow_id
 	WHERE t.workflow_id = $1 AND t.from_status = $2 AND t.to_status = $3
@@ -141,7 +150,7 @@ func (r *TransitionActionRepository) Create(ctx context.Context, a *model.Transi
 	}
 	err = tx.QueryRowContext(ctx, insertTransitionActionQuery,
 		a.ID, a.TransitionID, a.ActionType, a.Prompt, pq.Array(a.ContextFields), a.SessionPolicy,
-		a.PostOutputAsComment, a.AllowHomeRepo, a.Enabled, a.Position, a.CreatedBy, a.SkillName,
+		a.PostOutputAsComment, a.AllowHomeRepo, a.Enabled, a.Position, a.CreatedBy, a.SkillName, a.AgentID,
 	).Scan(&a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("inserting transition action: %w", err)
@@ -156,7 +165,7 @@ func (r *TransitionActionRepository) Create(ctx context.Context, a *model.Transi
 func (r *TransitionActionRepository) Update(ctx context.Context, a *model.TransitionAction) error {
 	res, err := r.db.ExecContext(ctx, updateTransitionActionQuery,
 		a.ActionType, a.Prompt, pq.Array(a.ContextFields), a.SessionPolicy,
-		a.PostOutputAsComment, a.AllowHomeRepo, a.Enabled, a.SkillName, a.ID, a.TransitionID)
+		a.PostOutputAsComment, a.AllowHomeRepo, a.Enabled, a.SkillName, a.AgentID, a.ID, a.TransitionID)
 	if err != nil {
 		return fmt.Errorf("updating transition action: %w", err)
 	}
@@ -214,6 +223,15 @@ func (r *TransitionActionRepository) ActionsFor(ctx context.Context, workflowID 
 	return r.query(ctx, actionsForQuery, workflowID, from, to)
 }
 
+// CountByAgent counts the actions that name the agent, disabled ones included.
+func (r *TransitionActionRepository) CountByAgent(ctx context.Context, agentID uuid.UUID) (int, error) {
+	var n int
+	if err := r.db.QueryRowContext(ctx, countTransitionActionsByAgentQuery, agentID).Scan(&n); err != nil {
+		return 0, fmt.Errorf("counting the agent's transition actions: %w", err)
+	}
+	return n, nil
+}
+
 func (r *TransitionActionRepository) query(ctx context.Context, q string, args ...any) ([]model.TransitionAction, error) {
 	rows, err := r.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -260,10 +278,11 @@ func scanTransitionAction(row interface{ Scan(dest ...any) error }) (*model.Tran
 	var prompt sql.NullString
 	var fields pq.StringArray
 	var createdBy uuid.NullUUID
-	var skillName sql.NullString
+	var skillName, agentKey sql.NullString
+	var agentID uuid.NullUUID
 	if err := row.Scan(&a.ID, &a.TransitionID, &a.ActionType, &prompt, &fields,
 		&a.SessionPolicy, &a.PostOutputAsComment, &a.AllowHomeRepo, &a.Enabled, &a.Position, &createdBy,
-		&a.CreatedAt, &a.UpdatedAt, &skillName); err != nil {
+		&a.CreatedAt, &a.UpdatedAt, &skillName, &agentID, &agentKey); err != nil {
 		return nil, err
 	}
 	if prompt.Valid {
@@ -275,6 +294,12 @@ func scanTransitionAction(row interface{ Scan(dest ...any) error }) (*model.Tran
 	}
 	if skillName.Valid {
 		a.SkillName = &skillName.String
+	}
+	if agentID.Valid {
+		a.AgentID = &agentID.UUID
+	}
+	if agentKey.Valid {
+		a.Agent = &agentKey.String
 	}
 	if createdBy.Valid {
 		a.CreatedBy = &createdBy.UUID

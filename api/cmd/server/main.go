@@ -458,6 +458,8 @@ func main() {
 		// would not be nil.
 		loomClient := loom.New(loomCfg.URL, loomCfg.Token)
 		agentDeps.Loom = loomClient
+		// Only the API streams from loom; the worker's deps never set Stream.
+		agentDeps.Stream = loomClient
 		agentDeps.AgentUserEmail = loomCfg.AgentUser
 		agentDeps.AgentWeaverURL = loomCfg.AgentWeaverURL
 		agentDeps.AgentMCPCommand = loomCfg.AgentMCPCommand
@@ -1237,6 +1239,7 @@ func main() {
 									r.Get("/", agentSessions.Get)
 									r.Post("/", agentSessions.Start)
 									r.Get("/turns", agentSessions.Turns)
+									r.Get("/stream", agentSessions.Stream)
 									r.Get("/mockup", agentSessions.Mockup)
 									r.Get("/diff", agentSessions.Diff)
 									r.Get("/document", agentSessions.Document)
@@ -1422,6 +1425,9 @@ func main() {
 			assistantRuns.Wake()
 		}
 	}()
+	// Hold the live agent chat's one connection to loom's stream, open while a
+	// page is subscribed. ctx carries the logger the feed logs through.
+	go agentSessionService.RunFeed(ctx)
 	// Give loom its memory sync key, retrying until loom takes it.
 	if loomWeaver != nil {
 		go func() {

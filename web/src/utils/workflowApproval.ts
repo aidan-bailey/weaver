@@ -6,7 +6,10 @@
 // as the model named them, and no part of the input reaches a query or an API
 // path. A value is not checked against the rule lists (categories, name
 // pattern, limits): the server judges them, and the card shows what the model
-// sent.
+// sent. The parser reads the input as the tool binds it: a JSON null is absent
+// (Go binds it as a nil pointer, false or a nil slice), and a key the tool
+// doesn't take, in any case, makes the input unreadable (the tool refuses it,
+// and encoding/json would otherwise bind `Statuses` as `statuses`).
 import { bareToolName } from './assistantRefresh'
 
 /** The one tool that creates or edits a system workflow. Deleting one is `delete`'s, drawn by the batch list. */
@@ -36,9 +39,18 @@ function isName(v: unknown): v is string {
   return typeof v === 'string' && v.trim() !== ''
 }
 
-// An optional field: absent is fine, present must pass `ok`.
+// An optional field: absent or null is fine, present must pass `ok`.
 function optional(o: Record<string, unknown>, key: string, ok: (v: unknown) => boolean): boolean {
-  return !(key in o) || ok(o[key])
+  return !(key in o) || o[key] == null || ok(o[key])
+}
+
+// The keys the tool takes, exactly (mcp/tool_save_workflow.go's saveWorkflowKeys).
+const SAVE_KEYS = ['workflow', 'name', 'description', 'statuses', 'transitions', 'drops_actions_on']
+const STATUS_KEYS = ['name', 'display_name', 'category', 'position', 'remove']
+const TRANSITION_KEYS = ['from', 'to', 'name', 'remove']
+
+function onlyKeys(o: Record<string, unknown>, keys: string[]): boolean {
+  return Object.keys(o).every((k) => keys.includes(k))
 }
 
 const isString = (v: unknown) => typeof v === 'string'
@@ -46,32 +58,32 @@ const isBool = (v: unknown) => typeof v === 'boolean'
 const isPosition = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v >= 0
 
 function parseStatus(v: unknown): StatusChange | null {
-  if (!isRecord(v) || !isName(v.name)) return null
+  if (!isRecord(v) || !onlyKeys(v, STATUS_KEYS) || !isName(v.name)) return null
   if (!optional(v, 'display_name', isString) || !optional(v, 'category', isString)) return null
   if (!optional(v, 'position', isPosition) || !optional(v, 'remove', isBool)) return null
   return {
     name: v.name,
-    ...('display_name' in v && { display_name: v.display_name as string }),
-    ...('category' in v && { category: v.category as string }),
-    ...('position' in v && { position: v.position as number }),
+    ...(v.display_name != null && { display_name: v.display_name as string }),
+    ...(v.category != null && { category: v.category as string }),
+    ...(v.position != null && { position: v.position as number }),
     remove: v.remove === true,
   }
 }
 
 function parseTransition(v: unknown): TransitionChange | null {
-  if (!isRecord(v) || !isName(v.from) || !isName(v.to)) return null
+  if (!isRecord(v) || !onlyKeys(v, TRANSITION_KEYS) || !isName(v.from) || !isName(v.to)) return null
   if (!optional(v, 'name', isString) || !optional(v, 'remove', isBool)) return null
   return {
     from: v.from,
     to: v.to,
-    ...('name' in v && { name: v.name as string }),
+    ...(v.name != null && { name: v.name as string }),
     remove: v.remove === true,
   }
 }
 
 function parseList<T>(input: Record<string, unknown>, key: string, one: (v: unknown) => T | null): T[] | null {
-  if (!(key in input)) return []
   const raw = input[key]
+  if (raw == null) return []
   if (!Array.isArray(raw)) return null
   const out: T[] = []
   for (const el of raw) {
@@ -88,7 +100,7 @@ function parseList<T>(input: Record<string, unknown>, key: string, one: (v: unkn
  * line).
  */
 export function parseWorkflowSave(tool: string, input: unknown): WorkflowSave | null {
-  if (bareToolName(tool) !== SAVE_WORKFLOW || !isRecord(input)) return null
+  if (bareToolName(tool) !== SAVE_WORKFLOW || !isRecord(input) || !onlyKeys(input, SAVE_KEYS)) return null
   if (!optional(input, 'workflow', isString)) return null
   if (!optional(input, 'name', isName) || !optional(input, 'description', isString)) return null
 
@@ -123,4 +135,16 @@ export function parseWorkflowSave(tool: string, input: unknown): WorkflowSave | 
     dropsActionsOn: drops as string[],
     removesStatus: statuses.some((s) => s.remove),
   }
+}
+
+/**
+ * The drops_actions_on list of a save_workflow call, read from the exact key
+ * alone, or none when the tool is another one or the value is not a list of
+ * strings. The card shows it under the summary line when the rest of the input
+ * can't be parsed, so a call that deletes actions always names them.
+ */
+export function dropsOf(tool: string, input: unknown): string[] {
+  if (bareToolName(tool) !== SAVE_WORKFLOW || !isRecord(input)) return []
+  const drops = input.drops_actions_on
+  return Array.isArray(drops) && drops.every(isString) ? (drops as string[]) : []
 }

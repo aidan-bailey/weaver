@@ -71,6 +71,22 @@ function EditLists({ changes, removals }: { changes: string[]; removals: string[
 }
 
 /**
+ * The transitions whose actions a save_workflow call deletes, in red: in the
+ * card's body, or under the summary line when the rest of the input can't be
+ * parsed.
+ */
+export function WorkflowDrops({ drops }: { drops: string[] }): ReactElement {
+  const { t } = useTranslation()
+  return (
+    <div className={`space-y-0.5 ${RED}`} data-testid="assistant-workflow-drops">
+      <p className="text-xs font-semibold">⚠ {t('assistant.workflowCard.dropsTitle')}</p>
+      <Items items={drops} className={`text-xs ${RED}`} />
+      <p className="text-xs">{t('assistant.workflowCard.dropsCheck')}</p>
+    </div>
+  )
+}
+
+/**
  * The body of a pending approval card for save_workflow: what a create sets, or
  * what an edit adds, changes and removes, and above all the transitions whose
  * actions the call deletes. It renders from the tool input alone, showing the
@@ -125,13 +141,7 @@ export function WorkflowApproval({ save }: { save: WorkflowSave }): ReactElement
           )}
         </div>
       )}
-      {save.dropsActionsOn.length > 0 && (
-        <div className={`space-y-0.5 ${RED}`} data-testid="assistant-workflow-drops">
-          <p className="text-xs font-semibold">⚠ {t('assistant.workflowCard.dropsTitle')}</p>
-          <Items items={save.dropsActionsOn} className={`text-xs ${RED}`} />
-          <p className="text-xs">{t('assistant.workflowCard.dropsCheck')}</p>
-        </div>
-      )}
+      {save.dropsActionsOn.length > 0 && <WorkflowDrops drops={save.dropsActionsOn} />}
       {save.removesStatus && <p className={`text-xs ${MUTED}`}>{t('assistant.workflowCard.statusRemovalNote')}</p>}
     </div>
   )

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SAVE_WORKFLOW, parseWorkflowSave } from './workflowApproval'
+import { SAVE_WORKFLOW, dropsOf, parseWorkflowSave } from './workflowApproval'
 
 const parse = (input: unknown) => parseWorkflowSave(SAVE_WORKFLOW, input)
 
@@ -112,11 +112,86 @@ describe('parseWorkflowSave', () => {
       { ...edit, transitions: [{ from: 'a', to: 'b', name: 4 }] },
       { ...edit, transitions: [{ from: 'a', to: 'b', remove: 1 }] },
       { ...edit, name: 7 },
-      { ...edit, description: null },
       { ...edit, name: 'X', drops_actions_on: [1] },
       { ...edit, name: 'X', drops_actions_on: 'a -> b' },
       { workflow: 5, name: 'X' },
     ]
     for (const input of bad) expect(parse(input)).toBeNull()
+  })
+
+  // The tool binds null as absent (a nil pointer, false, a nil slice), so the
+  // card must too, or it falls back to the summary line on a call the tool runs.
+  describe('null is absent, as the tool binds it', () => {
+    it('reads a null description, name or drop list as absent', () => {
+      const save = parse({ workflow: 'Dev', name: 'Dev 2', description: null, drops_actions_on: null })
+      expect(save).toEqual({
+        mode: 'edit', workflow: 'Dev', name: 'Dev 2', statuses: [], transitions: [], dropsActionsOn: [], removesStatus: false,
+      })
+      expect(parse({ workflow: 'Dev', name: null, description: '' })?.description).toBe('')
+    })
+
+    it('reads null statuses or transitions as none', () => {
+      const save = parse({ workflow: 'Dev', statuses: null, transitions: [{ from: 'a', to: 'b', remove: true }], drops_actions_on: ['a -> b'] })
+      expect(save?.statuses).toEqual([])
+      expect(save?.transitions).toEqual([{ from: 'a', to: 'b', remove: true }])
+      expect(parse({ workflow: 'Dev', name: 'X', transitions: null })?.transitions).toEqual([])
+    })
+
+    it('reads a null position, display_name, category or remove as not given', () => {
+      const save = parse({ workflow: 'Dev', statuses: [{ name: 'review', position: null, display_name: null, category: null, remove: null }] })
+      expect(save?.statuses).toEqual([{ name: 'review', remove: false }])
+    })
+
+    it('reads a null remove on a status as no removal', () => {
+      const save = parse({ workflow: 'Dev', statuses: [{ name: 'review', category: 'done', remove: null }] })
+      expect(save?.statuses).toEqual([{ name: 'review', category: 'done', remove: false }])
+      expect(save?.removesStatus).toBe(false)
+    })
+
+    it('reads a null transition name as no rename', () => {
+      const save = parse({ workflow: 'Dev', transitions: [{ from: 'a', to: 'b', name: null }] })
+      expect(save?.transitions).toEqual([{ from: 'a', to: 'b', remove: false }])
+    })
+
+    it('reads a null workflow as a create', () => {
+      const save = parse({ ...create, workflow: null })
+      expect(save?.mode).toBe('create')
+      expect(save).not.toHaveProperty('workflow')
+    })
+  })
+
+  // encoding/json binds a key in any case; the tool refuses any key it
+  // doesn't take, and so does the card.
+  it('returns null for a key the tool does not take, in any case or place', () => {
+    const edit = { workflow: 'Dev', name: 'Dev 2' }
+    const bad: unknown[] = [
+      { ...edit, Statuses: [{ name: 'review', remove: true }] },
+      { ...edit, Drops_actions_on: ['review -> done'] },
+      { ...edit, foo: 1 },
+      { ...edit, transitions: [{ from: 'a', to: 'b', Remove: true }] },
+      { ...edit, statuses: [{ name: 'review', Position: 0 }] },
+      { ...edit, statuses: [{ name: 'review', colour: 'red' }] },
+    ]
+    for (const input of bad) expect(parse(input)).toBeNull()
+  })
+})
+
+describe('dropsOf', () => {
+  it('returns the drop list of a save_workflow call whose input the card cannot parse', () => {
+    const input = { workflow: 'Dev', statuses: 'x', drops_actions_on: ['review -> done', 'a -> review'] }
+    expect(parse(input)).toBeNull()
+    expect(dropsOf(SAVE_WORKFLOW, input)).toEqual(['review -> done', 'a -> review'])
+    expect(dropsOf('mcp__weaver__save_workflow', input)).toEqual(['review -> done', 'a -> review'])
+  })
+
+  it('reads only the exact key', () => {
+    expect(dropsOf(SAVE_WORKFLOW, { Drops_actions_on: ['a -> b'] })).toEqual([])
+  })
+
+  it('returns none for another tool, or a list that is not all strings', () => {
+    expect(dropsOf('update_items', { drops_actions_on: ['a -> b'] })).toEqual([])
+    for (const input of [null, 'x', ['a -> b'], {}, { drops_actions_on: null }, { drops_actions_on: 'a -> b' }, { drops_actions_on: ['a -> b', 1] }]) {
+      expect(dropsOf(SAVE_WORKFLOW, input)).toEqual([])
+    }
   })
 })

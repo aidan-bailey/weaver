@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { EdgeKind, GraphNode } from './workItemGraph'
 import { AGENT_GLYPH } from './workItemGraphAgentLayer'
 import {
+  AGENT_MARK_BOX,
   agentInk,
   edgePaint,
   fadeColor,
@@ -10,9 +11,11 @@ import {
   nodeFaded,
   nodeNeedsRestyle,
   nodePaint,
+  nodeShape,
   nodeSize,
   priorityMark,
   RING_PX,
+  TYPE_SHAPES,
   workItemGraphColors,
 } from './workItemGraphPaint'
 
@@ -165,6 +168,41 @@ describe('nodePaint', () => {
       nodePaint(colors, node()).size,
     )
     expect(nodePaint(colors, node()).size).toBe(nodeSize(0))
+  })
+})
+
+describe('nodePaint shape', () => {
+  it('gives each type its shape, and anything else a circle', () => {
+    expect(nodeShape('task')).toBe('circle')
+    expect(nodeShape('bug')).toBe('diamond')
+    expect(nodeShape('epic')).toBe('hexagon')
+    expect(nodeShape('ticket')).toBe('square')
+    expect(nodeShape('feedback')).toBe('rectangle')
+    expect(nodeShape(null)).toBe('circle')
+    expect(nodeShape('story')).toBe('circle')
+  })
+
+  it('scales size so every shape is as deep as the circle', () => {
+    const sub = { total: 4, completed: 0 }
+    expect(nodePaint(colors, node({ type: 'task', subItems: sub })).size).toBe(nodeSize(4))
+    expect(nodePaint(colors, node({ type: 'bug', subItems: sub })).size).toBeCloseTo(nodeSize(4) * Math.SQRT2)
+    expect(nodePaint(colors, node({ type: 'epic', subItems: sub })).size).toBeCloseTo((nodeSize(4) * 2) / Math.sqrt(3))
+    expect(nodePaint(colors, node({ type: 'ticket', subItems: sub })).size).toBe(nodeSize(4))
+    expect(nodePaint(colors, node({ type: 'feedback', subItems: sub })).size).toBeCloseTo(nodeSize(4) * 1.6)
+    const standIn = nodePaint(colors, node({ type: null, standIn: true }))
+    expect(standIn.shape).toBe('circle')
+    expect(standIn.size).toBe(nodeSize(0))
+  })
+
+  it('shrinks the agent box by the same scale, so the glyph keeps its pixel size', () => {
+    for (const type of ['task', 'bug', 'epic', 'ticket', 'feedback']) {
+      const p = nodePaint(colors, node({ type }), 'working')
+      expect(p.agentBox * p.size).toBeCloseTo(AGENT_MARK_BOX * nodeSize(0))
+    }
+  })
+
+  it('lists the five types in legend order', () => {
+    expect(TYPE_SHAPES.map((t) => t.type)).toEqual(['task', 'bug', 'epic', 'ticket', 'feedback'])
   })
 })
 

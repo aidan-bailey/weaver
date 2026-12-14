@@ -120,10 +120,42 @@ export const GAP_PX = 3
 export const RING_PX = 3
 
 /**
- * The half-width of the agent mark's glyph box, as a share of the node's radius (bands included):
- * the box spans 40% of the node, as wide as a leaf node's disc (6 of its 15 px radius).
+ * The half-width of the agent mark's glyph box on a circle, as a share of the node's radius (bands
+ * included): the box spans 40% of the node, as wide as a leaf node's disc (6 of its 15 px radius).
+ * Another shape's box is this divided by its `SHAPE_SCALE`, so the glyph keeps its pixel size.
  */
 export const AGENT_MARK_BOX = 0.4
+
+/** A node's shape, by Sigma's shape names (`rectangle` is the feedback pill). */
+export type NodeShape = 'circle' | 'diamond' | 'hexagon' | 'square' | 'rectangle'
+
+/** Each work item type and its shape, in the legend's order. */
+export const TYPE_SHAPES: readonly { type: string; shape: NodeShape }[] = [
+  { type: 'task', shape: 'circle' },
+  { type: 'bug', shape: 'diamond' },
+  { type: 'epic', shape: 'hexagon' },
+  { type: 'ticket', shape: 'square' },
+  { type: 'feedback', shape: 'rectangle' },
+]
+
+/** The shape of an item of `type`: a circle for a stand-in (no type) or a type the list doesn't name. */
+export function nodeShape(type: string | null): NodeShape {
+  return TYPE_SHAPES.find((t) => t.type === type)?.shape ?? 'circle'
+}
+
+/**
+ * What a shape's Sigma `size` is multiplied by so that it is as deep (centre to nearest edge) as the
+ * circle of the same size, and the fixed-pixel bands leave it the circle's fill. Sigma's shapes read
+ * `size` as the circle's radius, the square's half-side, the diamond's and hexagon's circumradius
+ * and the rectangle's long half-side; the pill is 1.6 times as wide as it is tall.
+ */
+export const SHAPE_SCALE: Readonly<Record<NodeShape, number>> = {
+  circle: 1,
+  square: 1,
+  diamond: Math.SQRT2,
+  hexagon: 2 / Math.sqrt(3),
+  rectangle: 1.6,
+}
 
 const BASE_RADIUS_PX = 6
 const MAX_RADIUS_PX = 18
@@ -142,6 +174,9 @@ export interface NodePaint {
   haloColor: string
   /** Which rule paints the halo, null for none; the merged one is the caller's `merged` flag. */
   readyRule: ReadyRule | null
+  /** The node's shape, from its type. */
+  shape: NodeShape
+  /** The Sigma size: the circle's `nodeSize` times the shape's `SHAPE_SCALE`. */
   size: number
   label: string
   labelColor: string
@@ -151,6 +186,8 @@ export interface NodePaint {
   agentGlyph: number
   /** The glyph's colour, transparent with no mark. */
   agentInk: string
+  /** The glyph box's half-width as a share of `size`: `AGENT_MARK_BOX` over the shape's scale. */
+  agentBox: number
 }
 
 const NONE = 'transparent'
@@ -201,18 +238,22 @@ export function nodePaint(
   const fill = nodeFaded(node) ? fadeColor(colors, base) : base
   const agent = node.standIn ? null : agentMark
   const rule: ReadyRule | null = node.readyToClose ? 'subItems' : merged && !node.standIn ? 'merged' : null
+  const shape = nodeShape(node.type)
+  const scale = SHAPE_SCALE[shape]
   return {
     color: fill,
     ringColor: node.blocked ? colors.blocked : node.canStart ? colors.canStart : NONE,
     gapColor: rule !== null ? colors.background : NONE,
     haloColor: rule !== null ? colors.halo : NONE,
     readyRule: rule,
-    size: nodeSize(node.subItems?.total ?? 0),
+    shape,
+    size: nodeSize(node.subItems?.total ?? 0) * scale,
     label: mark ? `${mark} ${node.displayId}` : node.displayId,
     labelColor: colors.label,
     agentMark: agent,
     agentGlyph: agent ? AGENT_GLYPH[agent] : 0,
     agentInk: agent ? agentInk(fill, agent === 'stalled') : NONE,
+    agentBox: AGENT_MARK_BOX / scale,
   }
 }
 

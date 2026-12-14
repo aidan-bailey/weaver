@@ -1851,6 +1851,7 @@
   "assistant.list.chats": "المحادثات",
   "assistant.list.noMatches": "لا شيء يطابق عامل التصفية.",
   "assistant.list.closeChat": "إغلاق محادثة {{item}}",
+  "assistant.list.closeChats": "إغلاق محادثات {{item}}",
   "assistant.context.pinned": "محادثة حول {{item}}",
   "assistant.context.workflowActions": "الإجراءات الوكيلية · {{name}}",
   "assistant.context.workflowActionsUnnamed": "الإجراءات الوكيلية",

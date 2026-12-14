@@ -1851,6 +1851,7 @@
   "assistant.list.chats": "채팅",
   "assistant.list.noMatches": "필터와 일치하는 항목이 없습니다.",
   "assistant.list.closeChat": "{{item}} 채팅 닫기",
+  "assistant.list.closeChats": "{{item}} 채팅 모두 닫기",
   "assistant.context.pinned": "{{item}}에 대한 채팅",
   "assistant.context.workflowActions": "에이전트 작업 · {{name}}",
   "assistant.context.workflowActionsUnnamed": "에이전트 작업",

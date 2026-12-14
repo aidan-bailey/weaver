@@ -1851,6 +1851,7 @@
   "assistant.list.chats": "聊天",
   "assistant.list.noMatches": "没有符合筛选条件的内容。",
   "assistant.list.closeChat": "关闭 {{item}} 的聊天",
+  "assistant.list.closeChats": "关闭 {{item}} 的所有聊天",
   "assistant.context.pinned": "关于 {{item}} 的聊天",
   "assistant.context.workflowActions": "智能体动作 · {{name}}",
   "assistant.context.workflowActionsUnnamed": "智能体动作",

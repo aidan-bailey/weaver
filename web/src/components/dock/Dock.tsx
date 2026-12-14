@@ -98,8 +98,8 @@ export function Dock(): ReactElement {
 
   const general = !halves.assistant ? 'none' : display.shown.kind === 'general' ? 'shown' : 'listed'
   const list = useMemo(
-    () => listModel(tabs, agents, tabState, unread, { live: liveBusy, general }),
-    [tabs, agents, tabState, unread, liveBusy, general],
+    () => listModel(tabs, agents, tabState, unread, { live: liveBusy, general, agents: assistantAgents }),
+    [tabs, agents, assistantAgents, tabState, unread, liveBusy, general],
   )
   const namespaceName = useCallback(
     (slug: string) => namespaces.find((ns) => ns.slug === slug)?.display_name ?? slug,
@@ -139,19 +139,19 @@ export function Dock(): ReactElement {
     }
   }
 
-  // An idle chat closes at once; one still replying (or waiting for an approval) asks first, since
-  // closing stops it.
-  const closeChatById = (id: string) => {
-    const open = tabs.find((x) => x.id === id)
-    if (!open) return
-    const busy =
-      liveBusy?.id === open.id ? liveBusy.turnInFlight || liveBusy.awaitingApproval : open.turn_in_flight || open.awaiting_approval
-    if (busy) setClosing([open.id])
-    else void closeNow([open.id])
+  // Idle chats close at once; if any is still replying (or waiting for an approval) it asks once
+  // first, since closing stops it.
+  const closeChatsById = (ids: string[]) => {
+    const open = tabs.filter((x) => ids.includes(x.id))
+    if (open.length === 0) return
+    const busy = open.some((x) =>
+      liveBusy?.id === x.id ? liveBusy.turnInFlight || liveBusy.awaitingApproval : x.turn_in_flight || x.awaiting_approval,
+    )
+    const openIds = open.map((x) => x.id)
+    if (busy) setClosing(openIds)
+    else void closeNow(openIds)
   }
-  const onCloseChat = (row: ListRow) => {
-    if (row.chatId) closeChatById(row.chatId)
-  }
+  const onCloseChat = (row: ListRow) => closeChatsById(row.chats.map((c) => c.id))
 
   // The tab row's chat side picks: a failed lookup shows under the top line, as a list pick's does.
   const onChooseChat = async (agent: string) => {
@@ -216,7 +216,7 @@ export function Dock(): ReactElement {
           badge={agentRow ? agentBadge(agentRow) : null}
           onChooseChat={(agent) => void onChooseChat(agent)}
           onChooseLoom={() => chooseView('agent')}
-          onCloseChat={closeChatById}
+          onCloseChat={(id) => closeChatsById([id])}
         />
       )}
       {error && (

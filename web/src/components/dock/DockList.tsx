@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Sparkles, X } from 'lucide-react'
+import { ASSISTANT_AGENT_KEY } from '@/api/assistantTypes'
+import { agentIcon, agentLabel } from '@/utils/agentIcons'
 import { AGENT_DOT } from '@/components/agent/styles'
 import { AGENT_BADGE_COLOR } from '@/utils/agentSession'
-import { filterList, type ChatMarker, type ListGroup, type ListModel, type ListRow } from '@/utils/assistantList'
+import { filterList, type ListGroup, type ListModel, type ListRow } from '@/utils/assistantList'
 import { MARKER_CLASS, MARKER_LABEL } from './chatMarkers'
 
 interface DockListProps {
@@ -38,22 +40,6 @@ function rowClass(active: boolean): string {
   return active
     ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300'
     : 'text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-800'
-}
-
-/** ✦ and the chat's marker: the item has an open chat. */
-function ChatMark({ marker }: { marker: ChatMarker | null }): ReactElement {
-  const { t } = useTranslation()
-  return (
-    <span className="flex shrink-0 items-center gap-0.5">
-      <Sparkles className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" aria-hidden />
-      {marker && (
-        <>
-          <span className={`h-2 w-2 rounded-full ${MARKER_CLASS[marker]}`} aria-hidden />
-          <span className="sr-only">{t(MARKER_LABEL[marker])}</span>
-        </>
-      )}
-    </span>
-  )
 }
 
 /**
@@ -162,7 +148,7 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
                       aria-current={row.active ? 'true' : undefined}
                       data-testid="dock-row"
                       data-row-key={row.key}
-                      className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 text-left text-sm ${row.chatId ? 'pr-8' : 'pr-2'} ${rowClass(row.active)}`}
+                      className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 text-left text-sm ${row.chats.length > 0 ? 'pr-8' : 'pr-2'} ${rowClass(row.active)}`}
                     >
                       {/* The ID and title lead the row's name; the dot's status follows them for screen readers. */}
                       <span
@@ -183,13 +169,35 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
                           <span className="sr-only">{t('agent.indicator.label', { status: t(`agent.status.${row.badge}`) })}</span>{' '}
                         </>
                       )}
-                      {row.chatId && <ChatMark marker={row.marker} />}
+                      {row.chats.length > 0 && (
+                        <span className="flex shrink-0 items-center gap-1">
+                          {row.chats.map((chat) => {
+                            // One mark per open chat of the item: its agent's icon and the chat's marker.
+                            // A non-Assistant agent is named for screen readers.
+                            const Icon = agentIcon(chat.agent.icon)
+                            return (
+                              <span key={chat.id} className="flex shrink-0 items-center gap-0.5">
+                                <Icon className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" aria-hidden />
+                                {chat.agent.key !== ASSISTANT_AGENT_KEY && (
+                                  <span className="sr-only">{agentLabel(chat.agent, t('assistant.title'))}</span>
+                                )}
+                                {chat.marker && (
+                                  <>
+                                    <span className={`h-2 w-2 rounded-full ${MARKER_CLASS[chat.marker]}`} aria-hidden />
+                                    <span className="sr-only">{t(MARKER_LABEL[chat.marker])}</span>
+                                  </>
+                                )}
+                              </span>
+                            )
+                          })}
+                        </span>
+                      )}
                     </button>
-                    {row.chatId && (
+                    {row.chats.length > 0 && (
                       <button
                         type="button"
                         onClick={() => onCloseChat(row)}
-                        aria-label={t('assistant.list.closeChat', { item: row.displayId })}
+                        aria-label={t(row.chats.length > 1 ? 'assistant.list.closeChats' : 'assistant.list.closeChat', { item: row.displayId })}
                         className={`absolute right-1 rounded p-1 text-gray-500 hover:bg-gray-200 focus:opacity-100 group-hover/row:opacity-100 dark:text-gray-400 dark:hover:bg-gray-700 ${row.active ? 'opacity-100' : 'opacity-0'}`}
                       >
                         <X className="h-3.5 w-3.5" />

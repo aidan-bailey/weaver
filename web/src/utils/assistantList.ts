@@ -21,7 +21,14 @@ export interface LiveTabState {
   awaitingApproval: boolean
 }
 
-/** One item of the list: its open chat, its active agent, or both. */
+/** One open chat of a list row's item. */
+export interface RowChat {
+  id: string
+  agent: AssistantAgentRef
+  marker: ChatMarker | null
+}
+
+/** One item of the list: its open chats, its active agent, or both. */
 export interface ListRow {
   /** itemKey: namespace slug, project key and number. */
   key: string
@@ -30,9 +37,8 @@ export interface ListRow {
   title: string
   /** The agent row's namespace name; null for a row with no agent, whose caller names it from the slug. */
   namespaceName: string | null
-  /** The item's open chat; null for an agent with none. */
-  chatId: string | null
-  marker: ChatMarker | null
+  /** The item's open chats, in compareAgents order; empty for an agent's item with none. */
+  chats: RowChat[]
   /** The agent's status; null with no active agent. */
   badge: AgentBadge | null
   /** The dock shows this item. */
@@ -84,14 +90,17 @@ function agentItem(a: MyAgentSession): AssistantItemRef {
 export interface ListOptions {
   /** What the open transcript knows about its own chat. */
   live?: LiveTabState | null
+  /** The assistant agents list, which orders a row's chats; without it the Assistant leads and the rest go by name. */
+  agents?: AssistantAgent[]
   /** General's row: none for a user without the assistant, else listed, and marked when the dock shows it. */
   general: 'none' | 'listed' | 'shown'
 }
 
 /**
  * listModel merges the open chats (GET /assistant/conversations) and the user's active agents
- * (GET /user/agent-sessions) into one row per item, keyed by namespace slug, project key and number.
- * Rows whose agent waits on the user (isWaitingOnUser) or whose chat waits (chatWaitsOnYou) come
+ * (GET /user/agent-sessions) into one row per item, keyed by namespace slug, project key and number;
+ * a row holds all of its item's chats, one per assistant agent, in compareAgents order.
+ * Rows whose agent waits on the user (isWaitingOnUser) or any of whose chats waits (chatWaitsOnYou) come
  * first, the agents' rows then the chats', then the other agents, then the other chats with no agent.
  * Each group keeps its list's order: the agents list's, then the chat list's inside Waiting; the agents
  * list's inside Agents; the chat list's inside Chats. An ended agent counts as none. `opts.live` overrides the busy flags of
@@ -112,8 +121,20 @@ export function listModel(
   }
   const shownItemRef = shownRef(s, tabs)
   const shown = shownItemRef ? itemKey(shownItemRef) : null
-  const chats = new Map<string, AssistantTab>()
-  for (const t of tabs) if (t.kind === 'item' && t.item) chats.set(itemKey(t.item), t)
+  // An item's chats, in the chat list's order; the first one's place orders a chat-only row.
+  const chats = new Map<string, AssistantTab[]>()
+  for (const t of tabs) {
+    if (t.kind !== 'item' || !t.item) continue
+    const key = itemKey(t.item)
+    const of = chats.get(key)
+    if (of) of.push(t)
+    else chats.set(key, [t])
+  }
+  const byAgent = compareAgents(opts.agents)
+  const rowChats = (of: AssistantTab[]): RowChat[] =>
+    of
+      .map((t) => ({ id: t.id, agent: t.agent, marker: markerOf(t, unread) }))
+      .sort((a, b) => byAgent(a.agent, b.agent))
 
   const waiting: ListRow[] = []
   const others: ListRow[] = []
@@ -124,34 +145,33 @@ export function listModel(
     const key = itemKey(item)
     if (withAgent.has(key)) continue
     withAgent.add(key)
-    const tab = chats.get(key)
+    const of = chats.get(key) ?? []
     const row: ListRow = {
       key,
       item,
       displayId: `${a.project_key}-${a.item_number}`,
       title: a.item_title,
       namespaceName: a.namespace_name,
-      chatId: tab?.id ?? null,
-      marker: tab ? markerOf(tab, unread) : null,
+      chats: rowChats(of),
       badge: agentBadge(a),
       active: key === shown,
     }
-    ;(isWaitingOnUser(a) || (tab !== undefined && chatWaitsOnYou(tab)) ? waiting : others).push(row)
+    ;(isWaitingOnUser(a) || of.some(chatWaitsOnYou) ? waiting : others).push(row)
   }
 
   const chatRows: ListRow[] = []
   const waitingChatRows: ListRow[] = []
-  for (const [key, tab] of chats) {
-    if (withAgent.has(key) || !tab.item) continue
-    const { display_id, title, namespace, project_key, number } = tab.item
-    ;(chatWaitsOnYou(tab) ? waitingChatRows : chatRows).push({
+  for (const [key, of] of chats) {
+    const first = of[0].item
+    if (withAgent.has(key) || !first) continue
+    const { display_id, title, namespace, project_key, number } = first
+    ;(of.some(chatWaitsOnYou) ? waitingChatRows : chatRows).push({
       key,
       item: { namespace, project_key, number },
       displayId: display_id,
       title,
       namespaceName: null,
-      chatId: tab.id,
-      marker: markerOf(tab, unread),
+      chats: rowChats(of),
       badge: null,
       active: key === shown,
     })

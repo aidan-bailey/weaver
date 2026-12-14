@@ -1851,6 +1851,7 @@
   "assistant.list.chats": "Conversas",
   "assistant.list.noMatches": "Nada corresponde ao filtro.",
   "assistant.list.closeChat": "Fechar o chat de {{item}}",
+  "assistant.list.closeChats": "Fechar os chats de {{item}}",
   "assistant.context.pinned": "Chat sobre {{item}}",
   "assistant.context.workflowActions": "Ações agênticas · {{name}}",
   "assistant.context.workflowActionsUnnamed": "Ações agênticas",

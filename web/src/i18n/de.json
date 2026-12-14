@@ -1851,6 +1851,7 @@
   "assistant.list.chats": "Unterhaltungen",
   "assistant.list.noMatches": "Nichts passt zum Filter.",
   "assistant.list.closeChat": "Chat zu {{item}} schließen",
+  "assistant.list.closeChats": "Chats zu {{item}} schließen",
   "assistant.context.pinned": "Chat zu {{item}}",
   "assistant.context.workflowActions": "Agentische Aktionen · {{name}}",
   "assistant.context.workflowActionsUnnamed": "Agentische Aktionen",

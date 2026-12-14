@@ -1851,6 +1851,7 @@
   "assistant.list.chats": "チャット",
   "assistant.list.noMatches": "条件に一致するものはありません。",
   "assistant.list.closeChat": "{{item}} のチャットを閉じる",
+  "assistant.list.closeChats": "{{item}} のチャットをすべて閉じる",
   "assistant.context.pinned": "{{item}} についてのチャット",
   "assistant.context.workflowActions": "エージェントアクション · {{name}}",
   "assistant.context.workflowActionsUnnamed": "エージェントアクション",

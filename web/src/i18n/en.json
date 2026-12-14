@@ -1351,6 +1351,7 @@
   "assistant.list.chats": "Chats",
   "assistant.list.noMatches": "Nothing matches the filter.",
   "assistant.list.closeChat": "Close the {{item}} chat",
+  "assistant.list.closeChats": "Close the {{item}} chats",
   "assistant.context.pinned": "Chat about {{item}}",
   "assistant.context.workflowActions": "Agentic actions · {{name}}",
   "assistant.context.workflowActionsUnnamed": "Agentic actions",

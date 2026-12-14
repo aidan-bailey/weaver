@@ -17,6 +17,7 @@ import type { GraphEdge, GraphNode, WorkItemGraph } from '@/utils/workItemGraph'
 import type { AgentMark, ReadyRule } from '@/utils/workItemGraphAgents'
 import type { NodeLocator } from '@/utils/workItemGraphCards'
 import { layerAgentMark } from '@/utils/workItemGraphAgentLayer'
+import { nodeShapes } from '@/utils/workItemGraphShapes'
 import {
   AGENT_MARK_BOX,
   agentInk,
@@ -28,6 +29,7 @@ import {
   RING_PX,
   type EdgePaint,
   type NodePaint,
+  type NodeShape,
   type WorkItemGraphColors,
 } from '@/utils/workItemGraphPaint'
 import { CARDS_CAP, cardsShow, DOUBLE_CLICK_SLOP_PX, DOUBLE_CLICK_WINDOW_MS, inView, needsInView } from '@/utils/workItemGraphZoom'
@@ -114,6 +116,10 @@ export interface WorkItemGraphTestHandle {
     labelForced: boolean
     /** The agent mark drawn inside the dot, or null. */
     agentMark: AgentMark | null
+    /** The node's shape, from its item type. */
+    shape: NodeShape
+    /** The node's drawn size in viewport pixels at the current camera; the pill's long half-extent. */
+    size: number
   } | null
   /** The node's position in pixels from the container's top-left, or null if unknown or hidden. */
   viewportPoint(displayId: string): Point | null
@@ -240,7 +246,10 @@ function createRenderer(graph: Graph, container: HTMLElement) {
           // The agent mark: its glyph code (0 draws nothing) and the colour the layer paints it in.
           agentGlyph: { type: 'number', default: 0 },
           agentInk: { type: 'color', default: NO_COLOR },
+          agentBox: { type: 'number', default: AGENT_MARK_BOX },
         },
+        // Each item type's shape (`nodeShape`); the bands below follow its outline.
+        shapes: nodeShapes(),
         layers: [
           layerBorder({
             borders: [
@@ -251,7 +260,7 @@ function createRenderer(graph: Graph, container: HTMLElement) {
             ],
           }),
           // Drawn over the disc, in `agentInk`. Not `@sigma/node-image`: its texture breaks picking.
-          layerAgentMark({ glyphAttribute: 'agentGlyph', inkAttribute: 'agentInk', box: AGENT_MARK_BOX }),
+          layerAgentMark({ glyphAttribute: 'agentGlyph', inkAttribute: 'agentInk', boxAttribute: 'agentBox' }),
         ],
       },
       edges: {
@@ -282,6 +291,8 @@ function createRenderer(graph: Graph, container: HTMLElement) {
         gapColor: { attribute: 'gapColor' },
         ringColor: { whenState: 'faded', then: { attribute: 'fadedRingColor' }, else: { attribute: 'ringColor' } },
         agentGlyph: { attribute: 'agentGlyph' },
+        agentBox: { attribute: 'agentBox' },
+        shape: { attribute: 'shape' },
         agentInk: { whenState: 'faded', then: { attribute: 'fadedAgentInk' }, else: { attribute: 'agentInk' } },
         // Highlighted or selected: an array `whenState` would need both states (Sigma ANDs its names).
         depth: { whenState: 'highlighted', then: 'topNodes', else: { whenState: 'selected', then: 'topNodes', else: 'nodes' } },
@@ -892,6 +903,9 @@ export default function WorkItemGraphCanvas({
           label: a.label,
           labelForced: renderer.getNodeState(id).selected,
           agentMark: a.agentMark,
+          // What Sigma draws (its `shape` style), not the attribute it reads, so a broken style shows.
+          shape: (renderer.getNodeDisplayData(id)?.shape ?? 'circle') as NodeShape,
+          size: renderer.scaleSize(a.size),
         }
       },
       viewportPoint: (displayId) => {

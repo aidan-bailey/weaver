@@ -44,7 +44,15 @@ import {
 } from '@/utils/workItemGraphAgents'
 import { clearCurrent, closePinned, NO_CARDS, selectCard, syncCards, type GraphCards } from '@/utils/workItemGraphCards'
 import type { GraphData, GraphItem } from '@/utils/workItemGraphData'
-import { agentInk, fadeColor, priorityMark, workItemGraphColors, type WorkItemGraphColors } from '@/utils/workItemGraphPaint'
+import {
+  agentInk,
+  fadeColor,
+  priorityMark,
+  TYPE_SHAPES,
+  workItemGraphColors,
+  type NodeShape,
+  type WorkItemGraphColors,
+} from '@/utils/workItemGraphPaint'
 import { GraphCardLayer, type GraphCardLayerHandle } from './GraphCardLayer'
 import type { GraphCanvasControls } from './WorkItemGraphCanvas'
 import { BlockedChip } from './GraphSelectionCard'
@@ -238,8 +246,24 @@ function LineSwatch({ color, dashed, arrow }: { color: string; dashed?: boolean;
   )
 }
 
+/** A node shape as a legend swatch, as big as a dot: the pill as wide, and 1.6 times as wide as tall. */
+function ShapeSwatch({ shape, color }: { shape: NodeShape; color: string }) {
+  const mark = {
+    circle: <circle cx="6" cy="6" r="6" />,
+    diamond: <polygon points="6,0 12,6 6,12 0,6" />,
+    hexagon: <polygon points="0,6 3,0.8 9,0.8 12,6 9,11.2 3,11.2" />,
+    square: <rect x="0" y="0" width="12" height="12" rx="1.5" />,
+    rectangle: <rect x="0" y="2.25" width="12" height="7.5" rx="3.75" />,
+  }[shape]
+  return (
+    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" className="shrink-0" fill={color}>
+      {mark}
+    </svg>
+  )
+}
+
 /**
- * What a node's fill, ring, halo and agent mark, and a line's style, mean. Sits over a corner of the
+ * What a node's fill, ring, halo, shape and agent mark, and a line's style, mean. Sits over a corner of the
  * canvas. The agent marks show only while loom is on (`showAgents`): the canvas draws none otherwise.
  */
 function Legend({ colors, showAgents }: { colors: WorkItemGraphColors; showAgents: boolean }) {
@@ -260,6 +284,11 @@ function Legend({ colors, showAgents }: { colors: WorkItemGraphColors; showAgent
       {fills.map((f) => (
         <LegendItem key={f.key} swatch={<span className={DOT} style={{ background: f.color }} />}>
           {t(`global.categories.${f.key}`)}
+        </LegendItem>
+      ))}
+      {TYPE_SHAPES.map(({ type, shape }) => (
+        <LegendItem key={type} swatch={<ShapeSwatch shape={shape} color={colors.todo} />}>
+          {t(`workitems.types.${type}`)}
         </LegendItem>
       ))}
       <LegendItem swatch={<span className={DOT} style={ring(colors.canStart)} />}>{t('workitems.graph.legend.canStart')}</LegendItem>
@@ -339,6 +368,7 @@ function NodeTooltip({ hover, graph, agent }: { hover: Hover; graph: WorkItemGra
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="font-mono font-semibold">{node.displayId}</span>
+        {node.type && <span className="text-gray-300">{t(`workitems.types.${node.type}`, { defaultValue: node.type })}</span>}
         <span className="text-gray-300">{status}</span>
         {priority && <span className="text-gray-300">{priority}</span>}
         {node.blocked && <BlockedChip />}

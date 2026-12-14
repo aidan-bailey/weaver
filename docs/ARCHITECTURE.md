@@ -1616,6 +1616,13 @@ The canvas (`web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`) draws 
 lazy-loaded behind an error boundary, and shares the memory graph's layout worker. One load gets
 one layout; a refetch with the same filters merges in place, keeping positions and the camera.
 
+A node's shape shows its item type: a task is a circle, a bug a diamond, an epic a hexagon, a ticket
+a rounded square and feedback a pill; a stand-in, which has no type, is a circle (`nodeShape` in
+`web/src/utils/workItemGraphPaint.ts`). The canvas draws them with Sigma's own shapes plus a hexagon
+of its own (`web/src/utils/workItemGraphShapes.ts`), each scaled to the circle's depth
+(`SHAPE_SCALE`) so its fill, bands and agent mark keep their size. The legend, the hover tooltip and
+the zoomed-in cards name the type.
+
 A node also shows its agent session's state as a mark inside the dot: working (starting, working,
 closing), waiting on you (needs you, your turn), finished (done) or stalled (paused, can't reach
 loom; drawn muted), and none for an ended session or a stand-in. Each page passes the sessions it

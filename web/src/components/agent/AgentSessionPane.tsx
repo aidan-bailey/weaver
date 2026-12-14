@@ -20,6 +20,7 @@ import { AgentQueuedStart } from './AgentQueuedStart'
 import { AgentStatusBadge } from './AgentStatusBadge'
 import { CloseAgentModal } from './CloseAgentModal'
 import { StartAgentModal } from './StartAgentModal'
+import { AgentBranchHead, AgentPR, AgentWhereabouts } from './AgentWhereabouts'
 import { ATTENTION, ERROR_TEXT, MUTED } from './styles'
 
 interface AgentSessionPaneProps {
@@ -122,7 +123,8 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
       <div className="flex flex-wrap items-center gap-2">
         <AgentStatusBadge session={session} />
         <span className="text-sm font-medium text-gray-900 dark:text-gray-100">{session.title}</span>
-        {loom?.branch && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.branch', { branch: loom.branch })}</span>}
+        <AgentBranchHead branch={session.branch ?? loom?.branch ?? null} head={session.head} />
+        {session.pr && <AgentPR pr={session.pr} />}
         {session.model && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.sessionModel', { model: agentLaunchValueLabel(session.model, t) })}</span>}
         {session.effort && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.sessionEffort', { effort: agentLaunchValueLabel(session.effort, t) })}</span>}
         {session.usage && <span className={`text-xs ${MUTED}`}><AgentCost usage={session.usage} /></span>}
@@ -141,6 +143,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
           </a>
         )}
       </div>
+      {live && <AgentWhereabouts session={session} />}
       {live && view.loom_error && (
         <p className={`rounded-md border p-2 text-sm ${ATTENTION}`}>
           {t('agent.loomError', { reason: t(`errors.${view.loom_error}`) })}
@@ -160,6 +163,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
             </p>
           )}
           <p className={`text-sm ${MUTED}`}>{t('agent.ended')}</p>
+          <AgentWhereabouts session={session} />
           {startControl(t('agent.startAgain'))}
           {archiveList}
         </div>

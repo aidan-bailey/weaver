@@ -419,6 +419,67 @@ func TestSession_NoUsage(t *testing.T) {
 	}
 }
 
+const sha40 = "0123456789abcdef0123456789abcdef01234567"
+
+func intPtr(n int) *int { return &n }
+
+func TestSession_DecodesWhereabouts(t *testing.T) {
+	s, c := newStub(t)
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","branch":"agent/7","head":"`+sha40+`",
+		"ahead":3,"behind":0,"parity_known":true,"pr":{"number":12,"state":"open","checks":"passing","url":"https://gh/pr/12"}}`)
+	_, st, err := c.Session(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := model.LoomWhereaboutsRead{Head: sha40, Ahead: intPtr(3), PR: &model.LoomPullRequest{Number: 12, URL: "https://gh/pr/12"}}
+	if st.Branch != "agent/7" || !reflect.DeepEqual(st.Whereabouts, want) {
+		t.Fatalf("branch %q whereabouts %+v, want agent/7 and %+v", st.Branch, st.Whereabouts, want)
+	}
+}
+
+// Zero commits ahead is a known count, distinct from the unknown the other bodies give.
+func TestSession_DecodesAheadZero(t *testing.T) {
+	s, c := newStub(t)
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","branch":"agent/7","head":"`+sha40+`","ahead":0,"behind":0,"parity_known":true}`)
+	_, st, err := c.Session(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Whereabouts.Ahead == nil || *st.Whereabouts.Ahead != 0 {
+		t.Fatalf("ahead %v, want non-nil 0", st.Whereabouts.Ahead)
+	}
+}
+
+func TestSession_WhereaboutsUnknowns(t *testing.T) {
+	for _, tc := range []struct{ body, branch string }{
+		{`{"id":7,"status":"Paused","branch":"agent/7","head":"","ahead":0,"parity_known":false,"pr":null}`, "agent/7"},
+		{`{"id":7,"status":"Running"}`, ""},                                  // a loom without these keys
+		{`{"id":7,"status":"Running","pr":{"number":0,"state":"open"}}`, ""}, // no number is no PR
+	} {
+		s, c := newStub(t)
+		s.on("GET", "/api/v1/sessions/7", 200, tc.body)
+		_, st, err := c.Session(context.Background(), 7)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.body, err)
+		}
+		if st.Whereabouts.Ahead != nil || st.Whereabouts.PR != nil || st.Whereabouts.Head != "" || st.Branch != tc.branch {
+			t.Fatalf("%s: branch %q whereabouts %+v", tc.body, st.Branch, st.Whereabouts)
+		}
+	}
+}
+
+func TestSession_PRWithoutURL(t *testing.T) {
+	s, c := newStub(t)
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","pr":{"number":12,"state":"draft","checks":"none"}}`)
+	_, st, err := c.Session(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (&model.LoomPullRequest{Number: 12}); !reflect.DeepEqual(st.Whereabouts.PR, want) {
+		t.Fatalf("pr %+v, want %+v", st.Whereabouts.PR, want)
+	}
+}
+
 func TestSession_MalformedUsageKeepsState(t *testing.T) {
 	for _, usage := range []string{`{"usd":"x"}`, `"x"`} {
 		s, c := newStub(t)

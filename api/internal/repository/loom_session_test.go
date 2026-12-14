@@ -340,8 +340,11 @@ func TestSetClosePromptSent_Query(t *testing.T) {
 }
 
 func TestLoomSessionColumns_IncludeUsage(t *testing.T) {
-	if !strings.Contains(loomSessionColumns, "pending_key_ids, usage, branch, merged_at, merge_commit, created_at") {
-		t.Errorf("loomSessionColumns lacks usage, then the merge columns, between pending_key_ids and created_at: %s", loomSessionColumns)
+	if !strings.Contains(loomSessionColumns, "pending_key_ids, usage, branch, merged_at, merge_commit,") {
+		t.Errorf("loomSessionColumns lacks usage, then the merge columns, after pending_key_ids: %s", loomSessionColumns)
+	}
+	if !strings.Contains(loomSessionColumns, "pushed_head, created_at") {
+		t.Errorf("loomSessionColumns lacks the whereabouts columns before created_at: %s", loomSessionColumns)
 	}
 }
 
@@ -404,5 +407,41 @@ func TestDecodeUsage(t *testing.T) {
 	}
 	if _, err := decodeUsage([]byte(`{`)); err == nil {
 		t.Error("decodeUsage(bad JSON) returned no error")
+	}
+}
+
+func TestLoomSessionColumns_IncludeBranch(t *testing.T) {
+	for _, want := range []string{"branch", "head_commit", "ahead", "ahead_head", "pr_number", "pr_url",
+		"landed_base", "landed_head", "landed_at", "pushed_at", "pushed_head"} {
+		if !strings.Contains(loomSessionColumns, want) {
+			t.Errorf("loomSessionColumns lacks %q", want)
+		}
+	}
+}
+
+// The whereabouts writers run only against Postgres; this pins that none
+// touches an ended row.
+func TestSetWhereaboutsQuery_GuardsEnded(t *testing.T) {
+	if !strings.Contains(setWhereaboutsQuery, "ended_at IS NULL") {
+		t.Errorf("setWhereaboutsQuery lacks the ended_at guard: %s", setWhereaboutsQuery)
+	}
+}
+
+// The branch is main's write-once column: the whereabouts write never touches it.
+func TestSetWhereaboutsQuery_LeavesBranch(t *testing.T) {
+	if strings.Contains(setWhereaboutsQuery, "branch") {
+		t.Errorf("setWhereaboutsQuery writes or returns branch: %s", setWhereaboutsQuery)
+	}
+}
+
+func TestSetLandedQuery_GuardsEnded(t *testing.T) {
+	if !strings.Contains(setLandedQuery, "ended_at IS NULL") {
+		t.Errorf("setLandedQuery lacks the ended_at guard: %s", setLandedQuery)
+	}
+}
+
+func TestSetPushedQuery_GuardsEnded(t *testing.T) {
+	if !strings.Contains(setPushedQuery, "ended_at IS NULL") {
+		t.Errorf("setPushedQuery lacks the ended_at guard: %s", setPushedQuery)
 	}
 }

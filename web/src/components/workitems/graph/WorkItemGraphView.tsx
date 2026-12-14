@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import type { AgentSession } from '@/api/agentSessions'
+import type { WorkflowStatus } from '@/api/workflows'
 import type { TFunction } from 'i18next'
 import { X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -34,6 +35,7 @@ import { clearCurrent, closePinned, NO_CARDS, selectCard, syncCards, type GraphC
 import type { GraphData, GraphItem } from '@/utils/workItemGraphData'
 import { agentInk, fadeColor, priorityMark, workItemGraphColors, type WorkItemGraphColors } from '@/utils/workItemGraphPaint'
 import { GraphCardLayer, type GraphCardLayerHandle } from './GraphCardLayer'
+import type { GraphCanvasControls } from './WorkItemGraphCanvas'
 import { BlockedChip } from './GraphSelectionCard'
 import { statusText } from '@/utils/workflowStatus'
 
@@ -66,6 +68,8 @@ export interface WorkItemGraphViewProps {
    * and let the canvas fill it, instead of the canvas's 60% of the window. Below `lg` nothing changes.
    */
   fill?: boolean
+  /** The project's statuses, which name and colour the small cards' badges; without them a badge reads the node's name and category. */
+  statuses?: WorkflowStatus[]
 }
 
 /** The root of a page whose graph fills the window from `lg` up; the view must be a direct child. */
@@ -280,6 +284,8 @@ function Legend({ colors, showAgents }: { colors: WorkItemGraphColors; showAgent
 }
 
 const NO_AGENTS: ReadonlyMap<string, NodeAgent> = new Map()
+/** No node drawn as a card: the dots show. */
+const NO_ZOOMED: readonly string[] = []
 
 const LINK_SECTIONS = ['parent', 'subItems', 'blockedBy', 'blocks', 'relatesTo', 'duplicates', 'duplicatedBy', 'causedBy', 'causes'] as const
 
@@ -389,6 +395,7 @@ export function WorkItemGraphView({
   onOpen,
   hrefFor,
   fill = false,
+  statuses,
 }: WorkItemGraphViewProps) {
   const { t, i18n } = useTranslation()
   const move = useGraphItemMove()
@@ -414,9 +421,13 @@ export function WorkItemGraphView({
   const [hover, setHover] = useState<Hover | null>(null)
   // The open cards and the current item. Synced to each load and to what is drawn below, at render.
   const [cards, setCards] = useState<GraphCards>(NO_CARDS)
+  // The node IDs the canvas draws as cards (zoomed in), sorted; it reports only a change of set.
+  const [zoomed, setZoomed] = useState<readonly string[]>(NO_ZOOMED)
   const stageRef = useRef<HTMLDivElement>(null)
   // The card layer, which the canvas's frames and Shift-clicks reach without a render.
   const layerRef = useRef<GraphCardLayerHandle>(null)
+  // The canvas, which the small cards hand the wheel turns, presses and clicks that land on them.
+  const canvasRef = useRef<GraphCanvasControls>(null)
   // Whether a new card opens with its Details: the user's preference, or the last toggle on this page,
   // which a new card follows at once, before the preference's save comes back.
   const { data: detailsPreference } = usePreference<boolean>('graphCardDetails')
@@ -514,6 +525,7 @@ export function WorkItemGraphView({
             }
           >
             <WorkItemGraphCanvas
+              ref={canvasRef}
               key={layoutKey}
               graph={graph}
               colors={colors}
@@ -543,6 +555,7 @@ export function WorkItemGraphView({
               onPinToggle={(node) => layerRef.current?.shiftToggle(node)}
               // Every camera frame: style and attribute writes only, never a render.
               onFrame={(locate) => layerRef.current?.place(locate)}
+              onCards={setZoomed}
             />
             <Legend colors={colors} showAgents={loomEnabled} />
           </Suspense>
@@ -551,6 +564,11 @@ export function WorkItemGraphView({
           ref={layerRef}
           graph={graph}
           cards={shown}
+          zoomed={zoomed}
+          statuses={statuses}
+          markInk={colors.label}
+          onSelect={select}
+          canvas={canvasRef}
           update={setCards}
           agents={agents}
           move={move}

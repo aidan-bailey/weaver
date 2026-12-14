@@ -1559,6 +1559,34 @@ shrinks. One `ResizeObserver` caches the cards' sizes and sets `--card-max-h`. T
 all** ("Close pinned (N)") closes the pinned cards, and a closing card hands focus back to the
 stage (`work-item-graph-stage`) when it held it.
 
+Zoomed in past the fitted view, the canvas draws cards instead of dots. The rule is `cardsShow`
+(`web/src/utils/workItemGraphZoom.ts`). Zoom is the camera ratio the last fit aimed for over the
+current one (the first layout's fit, **Fit** and the unlinked toggle's refit record it; Find zooms
+to an item and is not a fit). Cards enter at 1.5x zoom with at most `CARDS_ENTER_COUNT` nodes in
+view and a `spread` of at least `CARDS_ENTER_SPREAD` (the median distance from a node to its
+nearest neighbour, in units of the small card's box `ZOOM_CARD`, 224 by 64 px), and stay down to
+1.25x and `CARDS_LEAVE_SPREAD`, so a node at a threshold doesn't flicker. A node is in view within
+half a card of the canvas's edge (`inView`). More than `CARDS_CAP` nodes in view never show cards,
+showing or not. Only a camera frame judges the zoom and the spread again: every other frame (a
+resize, a selection change, a merge, a visibility change) is held (`hold`) and keeps the answer unless
+the cap is passed, because the dock opening beside the canvas shrinks the drawing, and the spread with
+it, at the same zoom. A camera frame with nothing in view keeps the answer too while the zoom clears
+its threshold. The canvas runs the rule on every frame it reports, turns Sigma's `renderLabels`
+off while cards show, and reports the nodes in view through its `onCards` prop (sorted node IDs,
+empty while dots show). `GraphCardLayer` takes them as `zoomed` and draws a `GraphZoomCard`
+(`web/src/components/workitems/graph/GraphZoomCard.tsx`, a link with the item's ID, title and
+badges) on each, centred on its node by `place(locate)`; the current item's full card stands in
+place of its small card at `inPlacePosition`, not beside the node as it does at dots, and pinned
+cards stay where they were left. The badges take the project's statuses, which `ProjectGraphPage`
+and `WorkItemListPage` pass; the All level passes none and a badge reads the node's own status name
+and category.
+
+A small card takes a dot's clicks: the first click selects, a second within the double-click window
+opens. Sigma never sees those events, so the layer hands them over through the canvas's
+`GraphCanvasControls` handle: `wheel` zooms, `press` starts a pan from Sigma's mouse layer, and
+`noteClick` records the click for the double-click. The test handle's `cards()` reports the set as
+display IDs.
+
 A loaded item's card (`GraphSelectionCard`, `web/src/components/workitems/graph/GraphSelectionCard.tsx`,
 sized by its `w-80` class and named by its ID and title) shows its type, status and priority badges, a Blocked chip,
 **Pin** or **Unpin**, **Open item** (through the view's `onOpen`, so the Items page saves its list filter first (ADEVT-694)),

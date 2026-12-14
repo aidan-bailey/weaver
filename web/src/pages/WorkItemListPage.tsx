@@ -473,6 +473,7 @@ export function WorkItemListPage() {
           layoutKey={graphLayoutKey(graphSource)}
           namespaceSlug={activeNamespace?.slug ?? 'default'}
           agentSessions={agentSessions}
+          statuses={allStatuses ?? statuses}
           hrefFor={nodeHref}
           onOpen={(node, newTab) => {
             const href = nodeHref(node)

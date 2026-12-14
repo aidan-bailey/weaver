@@ -729,6 +729,7 @@
   "errors.invalid_query": "검색어가 올바르지 않습니다",
   "errors.file_too_large": "이 파일은 너무 커서 읽을 수 없습니다",
   "errors.invalid_line_range": "줄 범위가 올바르지 않습니다",
+  "errors.no_merge_base": "두 커밋에 공통 기록이 없어 비교할 수 없습니다.",
   "errors.namespace_slug_invalid": "네임스페이스 슬러그는 2-30자의 소문자 영숫자 또는 하이픈이어야 하며 문자로 시작해야 합니다.",
   "errors.namespace_slug_reserved": "네임스페이스 슬러그 \"{{slug}}\"은(는) 예약되어 있습니다.",
   "errors.project_key_in_use": "프로젝트 키 \"{{key}}\"은(는) 이미 사용 중입니다.",

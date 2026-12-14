@@ -729,6 +729,7 @@
   "errors.invalid_query": "検索クエリが無効です",
   "errors.file_too_large": "このファイルは大きすぎて読み取れません",
   "errors.invalid_line_range": "行の範囲が無効です",
+  "errors.no_merge_base": "この 2 つのコミットには共通の履歴がないため、比較できません。",
   "errors.namespace_slug_invalid": "名前空間スラッグは2〜30文字の小文字英数字またはハイフンで、文字で始まる必要があります。",
   "errors.namespace_slug_reserved": "名前空間スラッグ「{{slug}}」は予約されています。",
   "errors.project_key_in_use": "プロジェクトキー「{{key}}」は既に使用されています。",

@@ -242,6 +242,11 @@ test.describe('Graph view', () => {
     const tooltip = page.getByRole('tooltip');
     await expect(tooltip).toBeVisible();
     await expect(tooltip).toContainText(pill);
+    // Straight below, at the same distance, is outside the pill (half as tall as it is wide over 1.6) but
+    // inside a circle of its size: the pointer is on no node there.
+    await page.mouse.move(centre.x, centre.y + 0.8 * size);
+    await expect.poll(() => pointerOnNode(page)).toBe(false);
+    await expect(tooltip).toBeHidden();
 
     // A theme switch repaints every node and keeps its shape.
     const fill = (await nodeState(page, pill))!.fill;

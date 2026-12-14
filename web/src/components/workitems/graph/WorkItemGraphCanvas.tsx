@@ -903,7 +903,8 @@ export default function WorkItemGraphCanvas({
           label: a.label,
           labelForced: renderer.getNodeState(id).selected,
           agentMark: a.agentMark,
-          shape: a.shape,
+          // What Sigma draws (its `shape` style), not the attribute it reads, so a broken style shows.
+          shape: (renderer.getNodeDisplayData(id)?.shape ?? 'circle') as NodeShape,
           size: renderer.scaleSize(a.size),
         }
       },

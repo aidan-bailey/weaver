@@ -69,8 +69,6 @@ export function GraphZoomCard({ node, agent, statuses, href, current, markInk, r
         <div className="flex min-w-0 items-center gap-1.5">
           {mark && <span className="shrink-0 font-bold text-gray-900 dark:text-gray-100">{mark}</span>}
           <span className="shrink-0 font-mono font-semibold text-gray-600 dark:text-gray-300">{node.displayId}</span>
-          {/* The card hides its dot's shape, so it names the type; a stand-in has none. */}
-          {node.type && <TypeBadge type={node.type} className="shrink-0" />}
           <span className="min-w-0 shrink overflow-hidden">
             <StatusBadge status={node.status} statuses={statuses} category={node.category} tooltip={false} />
           </span>
@@ -84,7 +82,11 @@ export function GraphZoomCard({ node, agent, statuses, href, current, markInk, r
             ) : null}
           </span>
         </div>
-        <p className="truncate text-sm font-medium text-gray-900 dark:text-gray-100">{node.title}</p>
+        {/* The card hides its dot's shape, so it names the type, on the title's line: the header has no room to spare. */}
+        <div className="flex min-w-0 items-center gap-1.5">
+          {node.type && <TypeBadge type={node.type} className="shrink-0" />}
+          <p className="min-w-0 truncate text-sm font-medium text-gray-900 dark:text-gray-100">{node.title}</p>
+        </div>
         {agent && (
           <div className="flex min-w-0 items-center gap-1.5 text-gray-700 dark:text-gray-300">
             {agent.mark && <img alt="" src={agentMarkImage(agent.mark, markInk)} className="h-3 w-3 shrink-0" />}

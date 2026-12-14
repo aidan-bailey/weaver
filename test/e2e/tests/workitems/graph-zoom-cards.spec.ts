@@ -219,6 +219,28 @@ test.describe('Graph cards by zoom', () => {
     await fit(page);
   });
 
+  test("a card's type badge leaves its header room for the status and the chip", async ({ request, testUser, testProject, page }) => {
+    const key = testProject.key;
+    // Feedback is the widest type badge, and Blocked the widest chip.
+    const blocker = await api.createWorkItem(request, testUser.token, key, { title: 'Zoom blocker', type: 'task' });
+    const blocked = await api.createWorkItem(request, testUser.token, key, { title: 'Zoom feedback', type: 'feedback' });
+    await api.createRelation(request, testUser.token, key, blocked.item_number, { target_display_id: blocker.display_id, relation_type: 'blocked_by' });
+
+    await page.goto(`/d/projects/${key}/items?view=graph`);
+    await waitReady(page);
+    await zoomIntoCards(page, blocked.display_id);
+
+    const card = zoomCard(page, blocked.display_id);
+    await expect(card.getByText('Feedback', { exact: true })).toBeVisible();
+    const cardBox = (await card.boundingBox())!;
+    const status = (await card.getByText('New', { exact: true }).boundingBox())!;
+    const chip = (await card.getByText('Blocked', { exact: true }).boundingBox())!;
+    // The status shows whole, clear of the chip (its box keeps its width even when its clipping
+    // container shrinks to nothing), and the chip ends inside the card.
+    expect(status.x + status.width).toBeLessThanOrEqual(chip.x);
+    expect(chip.x + chip.width).toBeLessThanOrEqual(cardBox.x + cardBox.width);
+  });
+
   test('a click on a card opens its full card in place, and its Mark done moves the item', async ({
     request,
     testUser,

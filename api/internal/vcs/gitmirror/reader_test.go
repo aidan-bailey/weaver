@@ -1607,6 +1607,13 @@ func TestReadRunner_RefusesOutputOption(t *testing.T) {
 		{"diff", "--output", "/tmp/x", "HEAD"},
 		{"diff", "--no-index", "/etc/passwd", "/dev/null"},
 		{"diff", "--no-color", "--no-index", "/etc/passwd", "/dev/null"},
+		// git diff looks for --no-index across its arguments before it parses
+		// any, so --end-of-options does not hide it.
+		{"diff", "--end-of-options", "--no-index", "/etc/passwd", "/dev/null"},
+		{"diff", "--end-of-options", "--output=/tmp/x"},
+		// -O<file> reads an order file, which may be anywhere.
+		{"diff", "-O/etc/passwd", "HEAD"},
+		{"diff", "-O", "/etc/passwd", "HEAD"},
 	} {
 		_, _, _, err := r.runner.run(context.Background(), t.TempDir(), 1024, args...)
 		if !errors.Is(err, ErrSubcommandNotAllowed) {
@@ -1617,11 +1624,11 @@ func TestReadRunner_RefusesOutputOption(t *testing.T) {
 			os.Remove(marker)
 		}
 	}
-	// After --end-of-options or -- an argument is a revision or a path, never
-	// an option, so the guard lets it through.
+	// After -- an argument is a path, never an option, so the guard lets it
+	// through.
 	for _, args := range [][]string{
-		{"diff", "--end-of-options", "--output=/tmp/x"},
 		{"diff", "--", "--no-index"},
+		{"diff", "--", "-O/etc/passwd"},
 	} {
 		os.Remove(marker)
 		if _, _, _, err := r.runner.run(context.Background(), t.TempDir(), 1024, args...); err != nil {

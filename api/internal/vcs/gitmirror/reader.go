@@ -76,8 +76,8 @@ var readAllowed = map[string]bool{
 	// among rev-list's options (readRefusedOptions).
 	"rev-list": true,
 	// diff compares two commits' trees and blobs. Its --output option writes
-	// a file and --no-index compares files outside the mirror, so
-	// readRunner.run refuses both among diff's options. External diff drivers
+	// a file, and --no-index and -O<file> read files outside the mirror, so
+	// readRunner.run refuses all three among diff's options. External diff drivers
 	// and textconv filters come only from config, which the reader's
 	// environment and the mirror's own config never set; Diff turns both off
 	// all the same.
@@ -89,12 +89,14 @@ var readAllowed = map[string]bool{
 
 // readRefusedOptions lists, for each allowed subcommand that has any, the
 // options readRunner.run refuses because they would write a file or read
-// outside the mirror. An option matches when an argument starts with it, so
-// both "--output=x" and "--output x" match "--output"; git takes no
-// abbreviation of either subcommand's long options.
+// outside the mirror. An option matches when an argument before "--" starts
+// with it, so "--output=x", "--output x", "-Ox" and "-O x" all match; git
+// takes no abbreviation of either subcommand's long options. --end-of-options
+// does not end the check: git diff looks for --no-index across its arguments
+// before it parses any.
 var readRefusedOptions = map[string][]string{
 	"rev-list": {"--output"},
-	"diff":     {"--output", "--no-index"},
+	"diff":     {"--output", "--no-index", "-O"},
 }
 
 // maxStderr bounds the stderr the reader keeps for an error message.
@@ -170,7 +172,7 @@ func NewReader(opts ReaderOptions) *Reader {
 		maxDiffOut:       8 << 20,
 		maxDiffIndexOut:  4 << 20,
 
-		root:         opts.Root,
+		root: opts.Root,
 		runner: &readRunner{
 			gitPath: opts.GitPath,
 			timeout: opts.Timeout,
@@ -894,12 +896,13 @@ func (r *readRunner) run(ctx context.Context, dir string, maxOut int, args ...st
 		}
 		return nil, false, -1, fmt.Errorf("%w: %q", ErrSubcommandNotAllowed, sub)
 	}
-	// Only a subcommand's options are checked, those before --end-of-options or
-	// --; what follows is a revision or a path, and other subcommands take user
-	// data (a grep query, a path) as arguments.
+	// Only the subcommands that have refused options are checked, and only
+	// their arguments before "--", which are options or the revisions the
+	// reader validated; other subcommands take user data (a grep query, a
+	// path) as arguments.
 	if refused := readRefusedOptions[args[0]]; len(refused) > 0 {
 		for _, a := range args[1:] {
-			if a == "--end-of-options" || a == "--" {
+			if a == "--" {
 				break
 			}
 			for _, opt := range refused {

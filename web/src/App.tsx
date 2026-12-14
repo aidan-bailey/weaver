@@ -18,6 +18,7 @@ import { SystemAuthenticationPage } from '@/pages/SystemAuthenticationPage'
 import { SystemFeaturesPage } from '@/pages/SystemFeaturesPage'
 import { SystemAPIKeysPage } from '@/pages/SystemAPIKeysPage'
 import { SystemAssistantSkillsPage } from '@/pages/SystemAssistantSkillsPage'
+import { SystemAssistantAgentsPage } from '@/pages/SystemAssistantAgentsPage'
 import { SystemLabelsPage } from '@/pages/SystemLabelsPage'
 import { SystemAgentEnvPage } from '@/pages/SystemAgentEnvPage'
 import { SystemLogsPage } from '@/pages/SystemLogsPage'
@@ -136,6 +137,7 @@ export default function App() {
             <Route path="labels" element={<SystemLabelsPage />} />
             <Route path="agent-env" element={<SystemAgentEnvPage />} />
             <Route path="assistant-skills" element={<SystemAssistantSkillsPage />} />
+            <Route path="assistant-agents" element={<SystemAssistantAgentsPage />} />
             <Route path="logs" element={<SystemLogsPage />} />
           </Route>
         </Route>

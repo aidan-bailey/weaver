@@ -729,6 +729,7 @@
   "errors.invalid_query": "Die Suchanfrage ist ungültig",
   "errors.file_too_large": "Diese Datei ist zu groß zum Lesen",
   "errors.invalid_line_range": "Der Zeilenbereich ist ungültig",
+  "errors.no_merge_base": "Diese beiden Commits haben keinen gemeinsamen Verlauf und lassen sich daher nicht vergleichen.",
   "errors.namespace_slug_invalid": "Der Namespace-Slug muss 2-30 kleingeschriebene alphanumerische Zeichen oder Bindestriche enthalten und mit einem Buchstaben beginnen.",
   "errors.namespace_slug_reserved": "Der Namespace-Slug \"{{slug}}\" ist reserviert.",
   "errors.project_key_in_use": "Der Projektschlüssel \"{{key}}\" wird bereits verwendet.",

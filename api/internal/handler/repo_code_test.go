@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -42,6 +43,15 @@ type fakeRepoCode struct {
 	overview   *model.CodeSymbolOverview
 	matches    *model.CodeSymbolMatches
 	references *model.CodeSymbolReferences
+
+	base, head string
+	compare    *service.RepoCodeCompare
+}
+
+func (f *fakeRepoCode) Compare(_ context.Context, info *model.AuthInfo, id uuid.UUID, base, head string) (*service.RepoCodeCompare, error) {
+	f.calls++
+	f.info, f.repo, f.base, f.head = info, id, base, head
+	return f.compare, f.err
 }
 
 func (f *fakeRepoCode) Branches(_ context.Context, info *model.AuthInfo, id uuid.UUID) (*service.RepoCodeBranches, error) {
@@ -108,6 +118,7 @@ func serveRepoCode(f *fakeRepoCode, info *model.AuthInfo, target string) *httpte
 		r.Get("/branches", h.Branches)
 		r.Get("/tree", h.Tree)
 		r.Get("/file", h.File)
+		r.Get("/compare", h.Compare)
 		r.Get("/search", h.Search)
 		r.Get("/symbols", h.Symbols)
 		r.Get("/symbols/find", h.FindSymbols)
@@ -393,6 +404,9 @@ func TestRepoCodeHandler_BadParams(t *testing.T) {
 		{"malformed uuid tree", "/api/v1/repositories/not-a-uuid/tree", 404, ""},
 		{"malformed uuid file", "/api/v1/repositories/not-a-uuid/file?path=a", 404, ""},
 		{"malformed uuid search", "/api/v1/repositories/not-a-uuid/search?q=a", 404, ""},
+		{"compare without head", repoCodeURL(id, "compare") + "?base=main", 400, "invalid_ref"},
+		{"compare with an empty head", repoCodeURL(id, "compare") + "?head=", 400, "invalid_ref"},
+		{"malformed uuid compare", "/api/v1/repositories/not-a-uuid/compare?head=x", 404, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -441,8 +455,9 @@ func TestRepoCodeHandler_StatusCodes(t *testing.T) {
 		{"mirror_not_ready", keyed(model.ErrConflict, "mirror_not_ready"), 409, true},
 		{"mirror_unavailable", keyed(model.ErrUnavailable, "mirror_unavailable"), 503, true},
 		{"mirror_busy", keyed(model.ErrUnavailable, "mirror_busy"), 503, true},
+		{"no_merge_base", keyed(model.ErrConflict, "no_merge_base"), 409, true},
 	}
-	routes := []string{"branches", "tree", "file?path=a", "search?q=a"}
+	routes := []string{"branches", "tree", "file?path=a", "search?q=a", "compare?head=x"}
 	for _, tt := range tests {
 		for _, route := range routes {
 			t.Run(tt.key+"/"+route, func(t *testing.T) {
@@ -478,7 +493,7 @@ func TestRepoCodeHandler_StatusCodes(t *testing.T) {
 // they may not read, or from a malformed ID: the three 404 bodies are the same.
 func TestRepoCodeHandler_NotFoundBodiesRevealNothing(t *testing.T) {
 	info := &model.AuthInfo{UserID: uuid.New()}
-	for _, route := range []string{"branches", "tree", "file?path=a", "search?q=a"} {
+	for _, route := range []string{"branches", "tree", "file?path=a", "search?q=a", "compare?head=x"} {
 		t.Run(route, func(t *testing.T) {
 			// What the service returns for a repository that is deleted or
 			// missing, and for one the caller cannot read.
@@ -508,5 +523,86 @@ func TestRepoCodeHandler_Tree_EchoesTheCleanedPath(t *testing.T) {
 	}
 	if f.path != "src/" {
 		t.Errorf("service got path %q, want the raw request path", f.path)
+	}
+}
+
+// repoCodeJSONEqual checks the response's data against want, a JSON object,
+// exactly: field names, values, and [] where want has it.
+func repoCodeJSONEqual(t *testing.T, w *httptest.ResponseRecorder, want string) {
+	t.Helper()
+	got := repoCodeData(t, w)
+	var wantData map[string]any
+	if err := json.Unmarshal([]byte(want), &wantData); err != nil {
+		t.Fatalf("bad want: %v", err)
+	}
+	if !reflect.DeepEqual(got, wantData) {
+		gotJSON, _ := json.Marshal(got)
+		t.Errorf("data = %s\nwant %s", gotJSON, want)
+	}
+}
+
+func TestRepoCodeHandler_Compare(t *testing.T) {
+	synced := time.Date(2026, 12, 3, 9, 30, 0, 0, time.FixedZone("x", 2*3600))
+	authored := time.Date(2026, 1, 2, 3, 0, 0, 0, time.FixedZone("y", 3*3600))
+	f := &fakeRepoCode{compare: &service.RepoCodeCompare{
+		Base:      service.RepoCodeRev{Ref: "main", Commit: "b1"},
+		Head:      service.RepoCodeRev{Commit: "h1"},
+		MergeBase: "m1",
+		Commits: model.CodeCommitList{Truncated: true, Commits: []model.CodeCommit{
+			{Hash: "h1", Author: "Ada", AuthoredAt: authored, Subject: "work"},
+		}},
+		Diff: model.CodeDiff{Truncated: true, Files: []model.CodeDiffFile{
+			{Path: "b.go", OldPath: "a.go", Status: "R", Added: 1, Removed: 2,
+				Hunks: []model.CodeDiffHunk{{Header: "@@ -1 +1 @@", Lines: []string{"-x", "+y"}, Cut: []int{1}}}},
+			{Path: "big.txt", Status: "A", Added: 9000, Omitted: model.CodeDiffOmittedLines},
+			{Path: "img.png", Status: "M", Binary: true},
+		}},
+		SyncedAt: &synced,
+	}}
+	info := &model.AuthInfo{UserID: uuid.New()}
+	id := uuid.New()
+	w := serveRepoCode(f, info, repoCodeURL(id, "compare")+"?base=main&head=h1")
+	repoCodeJSONEqual(t, w, `{
+		"base": {"ref": "main", "commit": "b1"},
+		"head": {"ref": "", "commit": "h1"},
+		"merge_base": "m1",
+		"commits": [{"hash": "h1", "author": "Ada", "authored_at": "2026-01-02T00:00:00Z", "subject": "work"}],
+		"commits_truncated": true,
+		"files": [
+			{"path": "b.go", "old_path": "a.go", "status": "R", "binary": false, "added": 1, "removed": 2,
+			 "hunks": [{"header": "@@ -1 +1 @@", "lines": ["-x", "+y"], "cut": [1]}], "omitted": ""},
+			{"path": "big.txt", "old_path": "", "status": "A", "binary": false, "added": 9000, "removed": 0,
+			 "hunks": [], "omitted": "lines"},
+			{"path": "img.png", "old_path": "", "status": "M", "binary": true, "added": 0, "removed": 0,
+			 "hunks": [], "omitted": ""}
+		],
+		"files_truncated": true,
+		"synced_at": "2026-12-03T07:30:00Z"
+	}`)
+	if f.calls != 1 || f.info != info || f.repo != id || f.base != "main" || f.head != "h1" {
+		t.Errorf("service got calls=%d repo=%v base=%q head=%q, want one call for main and h1", f.calls, f.repo, f.base, f.head)
+	}
+}
+
+// An empty list is [] on every level, never null, so a client can iterate
+// without a check.
+func TestRepoCodeHandler_Compare_EmptyListsAreArrays(t *testing.T) {
+	info := &model.AuthInfo{UserID: uuid.New()}
+	f := &fakeRepoCode{compare: &service.RepoCodeCompare{
+		Base: service.RepoCodeRev{Ref: "main", Commit: "b1"}, Head: service.RepoCodeRev{Ref: "main", Commit: "b1"}, MergeBase: "b1",
+	}}
+	repoCodeJSONEqual(t, serveRepoCode(f, info, repoCodeURL(uuid.New(), "compare")+"?head=main"), `{
+		"base": {"ref": "main", "commit": "b1"}, "head": {"ref": "main", "commit": "b1"}, "merge_base": "b1",
+		"commits": [], "commits_truncated": false, "files": [], "files_truncated": false, "synced_at": null
+	}`)
+	if f.base != "" {
+		t.Errorf("base = %q, want \"\" (the default branch) when the request leaves it out", f.base)
+	}
+
+	f.compare.Diff.Files = []model.CodeDiffFile{{Path: "a", Status: "M", Hunks: []model.CodeDiffHunk{{Header: "@@ -1 +1 @@"}}}}
+	data := repoCodeData(t, serveRepoCode(f, info, repoCodeURL(uuid.New(), "compare")+"?head=main"))
+	hunk := data["files"].([]any)[0].(map[string]any)["hunks"].([]any)[0].(map[string]any)
+	if fmt.Sprint(hunk["lines"]) != "[]" || fmt.Sprint(hunk["cut"]) != "[]" || hunk["lines"] == nil || hunk["cut"] == nil {
+		t.Errorf("hunk = %v, want lines and cut as []", hunk)
 	}
 }

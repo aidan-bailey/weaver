@@ -24,6 +24,7 @@ type RepoCodeServicer interface {
 	Symbols(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, path string) (*service.RepoCodeAt, *model.CodeSymbolOverview, error)
 	FindSymbols(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, q model.CodeSymbolQuery) (*service.RepoCodeAt, *model.CodeSymbolMatches, error)
 	SymbolReferences(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, name, path string) (*service.RepoCodeAt, *model.CodeSymbolReferences, error)
+	Compare(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, base, head string) (*service.RepoCodeCompare, error)
 }
 
 // RepoCodeHandler serves code read from a repository's mirror under
@@ -94,6 +95,50 @@ type repoCodeSearchResponse struct {
 	Matches   []repoCodeMatchJSON `json:"matches"`
 	Truncated bool                `json:"truncated"`
 	SyncedAt  *string             `json:"synced_at"`
+}
+
+// repoCodeRevJSON is one side of a comparison; ref is "" for a commit given
+// by hash.
+type repoCodeRevJSON struct {
+	Ref    string `json:"ref"`
+	Commit string `json:"commit"`
+}
+
+type repoCodeCommitJSON struct {
+	Hash       string `json:"hash"`
+	Author     string `json:"author"`
+	AuthoredAt string `json:"authored_at"`
+	Subject    string `json:"subject"`
+}
+
+// repoCodeHunkJSON and repoCodeDiffFileJSON are loom's diff shape, which the
+// Agents workspace's Changes view draws; their lists are [] when empty.
+type repoCodeHunkJSON struct {
+	Header string   `json:"header"`
+	Lines  []string `json:"lines"`
+	Cut    []int    `json:"cut"`
+}
+
+type repoCodeDiffFileJSON struct {
+	Path    string             `json:"path"`
+	OldPath string             `json:"old_path"`
+	Status  string             `json:"status"`
+	Binary  bool               `json:"binary"`
+	Added   int                `json:"added"`
+	Removed int                `json:"removed"`
+	Hunks   []repoCodeHunkJSON `json:"hunks"`
+	Omitted string             `json:"omitted"`
+}
+
+type repoCodeCompareResponse struct {
+	Base             repoCodeRevJSON        `json:"base"`
+	Head             repoCodeRevJSON        `json:"head"`
+	MergeBase        string                 `json:"merge_base"`
+	Commits          []repoCodeCommitJSON   `json:"commits"`
+	CommitsTruncated bool                   `json:"commits_truncated"`
+	Files            []repoCodeDiffFileJSON `json:"files"`
+	FilesTruncated   bool                   `json:"files_truncated"`
+	SyncedAt         *string                `json:"synced_at"`
 }
 
 type repoCodeSymbolJSON struct {
@@ -370,6 +415,58 @@ func (h *RepoCodeHandler) Search(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, repoCodeSearchResponse{
 		Ref: at.Ref, Commit: at.Commit,
 		Matches: matches, Truncated: res.Truncated, SyncedAt: repoCodeTime(at.SyncedAt),
+	})
+}
+
+// Compare handles GET /api/v1/repositories/{repoId}/compare?base=&head=. Each
+// of base and head is a branch or tag name or a full commit hash; base ""
+// is the default branch, and head is required.
+func (h *RepoCodeHandler) Compare(w http.ResponseWriter, r *http.Request) {
+	info, id, ok := h.begin(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	head := q.Get("head")
+	if head == "" {
+		writeErrorKeyed(w, http.StatusBadRequest, CodeValidationError, "invalid_ref", "head is required", nil)
+		return
+	}
+	res, err := h.svc.Compare(r.Context(), info, id, q.Get("base"), head)
+	if err != nil {
+		handleRepoCodeError(w, r, err, "repository compare")
+		return
+	}
+	commits := make([]repoCodeCommitJSON, 0, len(res.Commits.Commits))
+	for _, c := range res.Commits.Commits {
+		commits = append(commits, repoCodeCommitJSON{
+			Hash: c.Hash, Author: c.Author, AuthoredAt: c.AuthoredAt.UTC().Format(time.RFC3339), Subject: c.Subject,
+		})
+	}
+	files := make([]repoCodeDiffFileJSON, 0, len(res.Diff.Files))
+	for _, f := range res.Diff.Files {
+		hunks := make([]repoCodeHunkJSON, 0, len(f.Hunks))
+		for _, hk := range f.Hunks {
+			hunks = append(hunks, repoCodeHunkJSON{
+				Header: hk.Header,
+				Lines:  append([]string{}, hk.Lines...),
+				Cut:    append([]int{}, hk.Cut...),
+			})
+		}
+		files = append(files, repoCodeDiffFileJSON{
+			Path: f.Path, OldPath: f.OldPath, Status: f.Status, Binary: f.Binary,
+			Added: f.Added, Removed: f.Removed, Hunks: hunks, Omitted: f.Omitted,
+		})
+	}
+	writeData(w, http.StatusOK, repoCodeCompareResponse{
+		Base:             repoCodeRevJSON{Ref: res.Base.Ref, Commit: res.Base.Commit},
+		Head:             repoCodeRevJSON{Ref: res.Head.Ref, Commit: res.Head.Commit},
+		MergeBase:        res.MergeBase,
+		Commits:          commits,
+		CommitsTruncated: res.Commits.Truncated,
+		Files:            files,
+		FilesTruncated:   res.Diff.Truncated,
+		SyncedAt:         repoCodeTime(res.SyncedAt),
 	})
 }
 

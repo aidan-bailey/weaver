@@ -729,6 +729,7 @@
   "errors.invalid_query": "استعلام البحث غير صالح",
   "errors.file_too_large": "هذا الملف كبير جدًا بحيث لا يمكن قراءته",
   "errors.invalid_line_range": "نطاق الأسطر غير صالح",
+  "errors.no_merge_base": "لا يشترك هذان الإيداعان في أي سجل، لذا لا يمكن مقارنتهما.",
   "errors.namespace_slug_invalid": "يجب أن يتكون معرف مساحة الأسماء من 2-30 حرفًا أبجديًا رقميًا صغيرًا أو شرطات، ويبدأ بحرف.",
   "errors.namespace_slug_reserved": "معرف مساحة الأسماء \"{{slug}}\" محجوز.",
   "errors.project_key_in_use": "مفتاح المشروع \"{{key}}\" مستخدم بالفعل.",

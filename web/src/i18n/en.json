@@ -248,6 +248,7 @@
   "errors.invalid_query": "The search query is not valid",
   "errors.file_too_large": "This file is too large to read",
   "errors.invalid_line_range": "The line range is not valid",
+  "errors.no_merge_base": "These two commits share no history, so they can't be compared.",
   "errors.namespace_limit_reached": "Namespace ownership limit reached. Contact an administrator to increase your limit.",
   "errors.display_name_required": "Display name is required.",
   "errors.project_key_invalid": "Project key must be 2-5 uppercase alphanumeric characters starting with a letter.",

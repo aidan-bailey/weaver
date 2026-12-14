@@ -729,6 +729,7 @@
   "errors.invalid_query": "La requête de recherche n'est pas valide",
   "errors.file_too_large": "Ce fichier est trop volumineux pour être lu",
   "errors.invalid_line_range": "La plage de lignes n'est pas valide",
+  "errors.no_merge_base": "Ces deux commits n'ont aucun historique commun : impossible de les comparer.",
   "errors.namespace_slug_invalid": "Le slug du namespace doit contenir 2 à 30 caractères alphanumériques minuscules ou tirets, commençant par une lettre.",
   "errors.namespace_slug_reserved": "Le slug de namespace \"{{slug}}\" est réservé.",
   "errors.project_key_in_use": "La clé de projet \"{{key}}\" est déjà utilisée.",

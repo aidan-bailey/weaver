@@ -42,6 +42,36 @@ export interface AgentSession {
   effort: string | null
   /** What the session has used, as loom last reported it; null when loom reported no figures. */
   usage: AgentSessionUsage | null
+  /** The branch loom last reported; kept after the close. */
+  branch: string | null
+  /** The full SHA of the branch's head when last read; null when never read. */
+  head: string | null
+  /** Commits on the branch not on the base branch, null unless counted at `head`. */
+  ahead: number | null
+  pr: AgentSessionPR | null
+  /** The last Land through Weaver; null when there was none. */
+  landed: AgentSessionLanded | null
+  /** The last Push through Weaver; its `head` is null until the push's head is read. */
+  pushed: AgentSessionPushed | null
+}
+
+/** The session's pull request; `url` is null when loom sent none. */
+export interface AgentSessionPR {
+  number: number
+  url: string | null
+}
+
+/** What a Land through Weaver put on the base branch, with the time (UTC). */
+export interface AgentSessionLanded {
+  base: string
+  head: string
+  at: string
+}
+
+/** A Push through Weaver: the time (UTC) and the head it pushed, null when not yet known. */
+export interface AgentSessionPushed {
+  at: string
+  head: string | null
 }
 
 /** Tokens by kind, as loom counts them; `thinking` is estimated. */

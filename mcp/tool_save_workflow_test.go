@@ -121,6 +121,19 @@ func TestSaveWorkflow_RefusesBadCallsBeforeAnyRequest(t *testing.T) {
 		{"edit with an empty name", map[string]any{"workflow": "Default", "name": " "}, "name can't be empty"},
 		{"edit with only drops_actions_on", map[string]any{"workflow": "Default", "drops_actions_on": []any{"open -> done"}}, "nothing to do"},
 		{"201 statuses", map[string]any{"name": "Dev", "statuses": statusesN(201)}, "the limit is 200"},
+		// encoding/json binds keys case-insensitively, and the approval card
+		// reads exact keys only, so a key in another case is refused.
+		{"Statuses in another case", map[string]any{"workflow": "Dev", "name": "Dev 2",
+			"Statuses": []any{map[string]any{"name": "blocked", "remove": true}}}, `unknown key "Statuses"`},
+		{"Drops_actions_on in another case", map[string]any{"workflow": "Dev", "name": "Dev 2",
+			"Drops_actions_on": []any{"in_progress -> blocked"}}, `unknown key "Drops_actions_on"`},
+		{"an unknown key", map[string]any{"workflow": "Dev", "name": "Dev 2", "foo": 1}, `unknown key "foo"`},
+		{"a transition's Remove in another case", map[string]any{"workflow": "Dev",
+			"transitions": []any{map[string]any{"from": "open", "to": "in_progress", "Remove": true}}}, `transitions[0]: unknown key "Remove"`},
+		{"a status's Position in another case", map[string]any{"workflow": "Dev",
+			"statuses": []any{map[string]any{"name": "done", "Position": 0}}}, `statuses[0]: unknown key "Position"`},
+		{"a status's unknown key", map[string]any{"workflow": "Dev",
+			"statuses": []any{map[string]any{"name": "done", "colour": "red"}}}, `statuses[0]: unknown key "colour"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -411,6 +424,27 @@ func TestSaveWorkflow_DropsListMatchesDisplayNamesAndArrows(t *testing.T) {
 	onlyOne(t, api, "PATCH "+testWorkflowRoute)
 }
 
+// A transition ID in drops_actions_on is refused: the card shows the entries
+// as given, and an ID tells the user nothing about what loses its actions.
+func TestSaveWorkflow_DropsListRefusesATransitionID(t *testing.T) {
+	api := newFakeAPI(t)
+	serveEditWorkflow(api)
+	serveActions(api, "t2", 1)
+	text, isErr := runTool(t, handleSaveWorkflow, map[string]any{
+		"workflow":         "Dev",
+		"transitions":      []any{map[string]any{"from": "in_progress", "to": "done", "remove": true}},
+		"drops_actions_on": []any{"t2"},
+	})
+	for _, w := range []string{"nothing was saved", `"t2"`, `"from -> to"`} {
+		if !isErr || !strings.Contains(text, w) {
+			t.Errorf("want an error result containing %q, got (error %v): %s", w, isErr, text)
+		}
+	}
+	if got := writesOf(api); len(got) != 0 {
+		t.Errorf("writes = %v, want none", got)
+	}
+}
+
 func TestSaveWorkflow_RemovedStatusTakesItsActionedTransitions(t *testing.T) {
 	remove := func(extra map[string]any) map[string]any {
 		args := map[string]any{"workflow": "Dev", "statuses": []any{map[string]any{"name": "blocked", "remove": true}}}
@@ -507,6 +541,7 @@ func TestSaveWorkflow_EditRefusesBadChanges(t *testing.T) {
 	st := func(fields map[string]any) map[string]any {
 		return map[string]any{"workflow": "Dev", "statuses": []any{fields}}
 	}
+	st2 := func(sts ...any) map[string]any { return map[string]any{"workflow": "Dev", "statuses": sts} }
 	tr := func(trs ...any) map[string]any { return map[string]any{"workflow": "Dev", "transitions": trs} }
 	cases := []struct {
 		name string
@@ -523,6 +558,7 @@ func TestSaveWorkflow_EditRefusesBadChanges(t *testing.T) {
 			"transitions": []any{map[string]any{"from": "open", "to": "blocked"}}}, `to "blocked" is not a status`},
 		{"pair listed twice", tr(map[string]any{"from": "open", "to": "done"}, map[string]any{"from": "Open", "to": "Done"}), "open -> done is listed twice"},
 		{"nothing changes", map[string]any{"workflow": "Dev", "name": "Dev", "statuses": []any{map[string]any{"name": "done", "category": "done"}}}, "nothing to change"},
+		{"two moves to one position", st2(map[string]any{"name": "done", "position": 1}, map[string]any{"name": "blocked", "position": 1}), "position 1 is given twice"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -531,6 +567,34 @@ func TestSaveWorkflow_EditRefusesBadChanges(t *testing.T) {
 			text, isErr := runTool(t, handleSaveWorkflow, tc.args)
 			wantRefusedBeforeWriting(t, api, text, isErr, tc.want)
 		})
+	}
+}
+
+// Each moved status lands at the position it was given, whatever the order of
+// the moves: on [open, in_progress, blocked, done], done to 1 then open to 2
+// would, one after the other, leave done at 0.
+func TestSaveWorkflow_EditMovesLandAtTheirPositions(t *testing.T) {
+	api := newFakeAPI(t)
+	serveEditWorkflow(api)
+	text, isErr := runTool(t, handleSaveWorkflow, map[string]any{
+		"workflow": "Dev",
+		"statuses": []any{
+			map[string]any{"name": "done", "position": 1},
+			map[string]any{"name": "open", "position": 2},
+			map[string]any{"name": "in_progress", "category": "todo"},
+		},
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	patch := onlyOne(t, api, "PATCH "+testWorkflowRoute)
+	if got, want := strings.Join(statusNamesOf(t, patch), ", "), "in_progress, done, open, blocked"; got != want {
+		t.Errorf("statuses = %s, want %s", got, want)
+	}
+	for _, w := range []string{"changed status done: position 1", "changed status open: position 2"} {
+		if !strings.Contains(text, w) {
+			t.Errorf("result lacks %q:\n%s", w, text)
+		}
 	}
 }
 

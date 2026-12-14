@@ -17,7 +17,7 @@ import (
 
 func saveWorkflowTool(string) mcp.Tool {
 	return rawTool("save_workflow",
-		"Create a system workflow (omit workflow) or change one; an edit lists only what changes. Statuses match by name: a new name adds, remove: true removes it and its transitions. Transitions match by from and to (status name or display name): a new pair adds, remove: true removes. Removing a transition deletes its actions: list each that has actions in drops_actions_on, or nothing is saved. Needs a system admin.",
+		"Create a system workflow (omit workflow) or change one; an edit lists only changes. Statuses match by name: a new name adds, remove: true removes it and its transitions. Transitions match by from and to (name or display name): a new pair adds, remove: true removes. Removing a transition deletes its actions: list each with actions in drops_actions_on, or nothing is saved. Needs a system admin.",
 		`{"type":"object","properties":{
 "workflow":{"type":"string","description":"Name or ID to change; omit to create"},
 "name":{"type":"string"},
@@ -26,7 +26,7 @@ func saveWorkflowTool(string) mcp.Tool {
 "name":{"type":"string","description":"Lowercase key, e.g. in_review"},
 "display_name":{"type":"string"},
 "category":{"type":"string","enum":["todo","in_progress","done","cancelled"]},
-"position":{"type":"integer","description":"Edit only: 0-based place"},
+"position":{"type":"integer","description":"Edit only: 0-based, in the final list"},
 "remove":{"type":"boolean"}}}},
 "transitions":{"type":"array","items":{"type":"object","required":["from","to"],"properties":{
 "from":{"type":"string"},"to":{"type":"string"},
@@ -70,7 +70,55 @@ var workflowCategories = []string{"todo", "in_progress", "done", "cancelled"}
 // maxWorkflowStatuses is the API's limit (WorkflowService.Create).
 const maxWorkflowStatuses = 50
 
+// The keys save_workflow takes, exactly. encoding/json binds a key in any
+// case, and the approval card (web/src/utils/workflowApproval.ts) reads exact
+// keys only, so checkSaveWorkflowKeys refuses any other key before binding.
+var (
+	saveWorkflowKeys = []string{"workflow", "name", "description", "statuses", "transitions", "drops_actions_on"}
+	statusKeys       = []string{"name", "display_name", "category", "position", "remove"}
+	transitionKeys   = []string{"from", "to", "name", "remove"}
+)
+
+// checkSaveWorkflowKeys refuses a key the tool doesn't take, at the top level
+// or in a status or transition. A value of the wrong type is left to binding.
+func checkSaveWorkflowKeys(args map[string]any) error {
+	if err := checkKeys(args, saveWorkflowKeys, "", "save_workflow"); err != nil {
+		return err
+	}
+	for _, list := range []struct {
+		key, what string
+		keys      []string
+	}{{"statuses", "a status", statusKeys}, {"transitions", "a transition", transitionKeys}} {
+		elems, _ := args[list.key].([]any)
+		for i, el := range elems {
+			if obj, ok := el.(map[string]any); ok {
+				if err := checkKeys(obj, list.keys, fmt.Sprintf("%s[%d]: ", list.key, i), list.what); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func checkKeys(obj map[string]any, allowed []string, prefix, what string) error {
+	var unknown []string
+	for k := range obj {
+		if !slices.Contains(allowed, k) {
+			unknown = append(unknown, k)
+		}
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	slices.Sort(unknown)
+	return fmt.Errorf("%sunknown key %q: %s takes only %s (keys are case-sensitive)", prefix, unknown[0], what, strings.Join(allowed, ", "))
+}
+
 func handleSaveWorkflow(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if err := checkSaveWorkflowKeys(request.GetArguments()); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
 	var args saveWorkflowArgs
 	if err := request.BindArguments(&args); err != nil {
 		return mcp.NewToolResultError("invalid arguments: " + err.Error()), nil
@@ -335,8 +383,14 @@ func editWorkflow(args saveWorkflowArgs) (*mcp.CallToolResult, error) {
 		}
 	}
 	listed := map[string]bool{}
-	var missing, extra []string
+	var missing, extra, unpaired []string
 	for _, entry := range args.DropsActionsOn {
+		// The card shows each entry as given, so it must name the pair: a
+		// transition ID tells the user nothing.
+		if !strings.Contains(entry, "->") && !strings.Contains(entry, "→") {
+			unpaired = append(unpaired, fmt.Sprintf("%q", entry))
+			continue
+		}
 		t, ok := findTransition(cur, entry)
 		if !ok || !actioned[t.ID] {
 			extra = append(extra, fmt.Sprintf("%q", entry))
@@ -349,8 +403,11 @@ func editWorkflow(args saveWorkflowArgs) (*mcp.CallToolResult, error) {
 			missing = append(missing, fmt.Sprintf("%s -> %s (%d action%s)", t.FromStatus, t.ToStatus, counts[i].n, plural(counts[i].n)))
 		}
 	}
-	if len(missing) > 0 || len(extra) > 0 {
+	if len(missing) > 0 || len(extra) > 0 || len(unpaired) > 0 {
 		parts := []string{"nothing was saved"}
+		if len(unpaired) > 0 {
+			parts = append(parts, `give each drops_actions_on entry as "from -> to" (status names or display names), not a transition ID: `+strings.Join(unpaired, ", "))
+		}
 		if len(missing) > 0 {
 			parts = append(parts, "this edit removes transitions that have actions, and their actions are deleted with them; to go ahead, list each in drops_actions_on: "+strings.Join(missing, ", "))
 		}
@@ -451,7 +508,8 @@ func applyWorkflowChanges(cur *WorkflowDetail, args saveWorkflowArgs) (workflowE
 
 // applyStatusChanges applies the status changes to base, the workflow's
 // statuses in position order: removals, field changes and additions in input
-// order, then moves in input order, then re-numbering. It returns the new
+// order, then moves, each to its own position in the new list, then
+// re-numbering. It returns the new
 // list, the names of the removed statuses and the report's lines.
 func applyStatusChanges(base []workflowStatusBody, changes []statusChange) ([]workflowStatusBody, map[string]bool, []string, error) {
 	list := slices.Clone(base)
@@ -511,6 +569,15 @@ func applyStatusChanges(base []workflowStatusBody, changes []statusChange) ([]wo
 			}
 		}
 	}
+	// Every moved status comes out first, then goes back in ascending order of
+	// its position, so each lands exactly where it was put: one after the
+	// other, a later move would shift an earlier one.
+	type move struct {
+		to int
+		st workflowStatusBody
+	}
+	var moves []move
+	movedTo := map[int]int{} // position -> the change that takes it
 	for i, ch := range changes {
 		if ch.Position == nil {
 			continue
@@ -519,9 +586,19 @@ func applyStatusChanges(base []workflowStatusBody, changes []statusChange) ([]wo
 		if p >= len(list) {
 			return nil, nil, nil, fmt.Errorf("statuses[%d]: position %d is out of range: the workflow will have %d statuses, at positions 0 to %d", i, p, len(list), len(list)-1)
 		}
-		j := indexOf(resolved[i])
-		st := list[j]
-		list = slices.Insert(slices.Delete(list, j, j+1), p, st)
+		if first, taken := movedTo[p]; taken {
+			return nil, nil, nil, fmt.Errorf("statuses[%d]: position %d is given twice (statuses[%d] takes it too)", i, p, first)
+		}
+		movedTo[p] = i
+		moves = append(moves, move{p, list[indexOf(resolved[i])]})
+	}
+	for _, mv := range moves {
+		j := indexOf(mv.st.Name)
+		list = slices.Delete(list, j, j+1)
+	}
+	slices.SortFunc(moves, func(a, b move) int { return cmp.Compare(a.to, b.to) })
+	for _, mv := range moves {
+		list = slices.Insert(list, mv.to, mv.st)
 	}
 	if len(list) == 0 {
 		return nil, nil, nil, fmt.Errorf("a workflow needs at least one status, the first of category todo")

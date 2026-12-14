@@ -33,6 +33,7 @@ import {
   AGENT_POLL_IDLE_MS,
   AGENT_POLL_OPEN_MS,
   agentPollMs,
+  agentStreamCovers,
   agentStreamPollMs,
   agentSessionQueryKey,
   sessionsByItem,
@@ -57,8 +58,9 @@ export function useLoomSettings(): { enabled: boolean; webUrl: string } {
 
 /**
  * The item's agent session; polled fast while the Agents dock shows it (`tabOpen`), slowly otherwise, or
- * every `refetchMs` when set. While the item's live stream is open (see `useAgentLiveStream`) the poll
- * slows to the idle rate, since the stream refetches the view on each change.
+ * every `refetchMs` when set. While the item's live stream is connected (see `useAgentLiveStream`) and
+ * the stream sees every change to the view (`agentStreamCovers`), the poll slows to the idle rate,
+ * since the stream refetches the view on each change.
  */
 export function useAgentSession(
   projectKey: string,
@@ -70,7 +72,8 @@ export function useAgentSession(
     queryKey: agentSessionQueryKey(projectKey, itemNumber, opts.namespace),
     queryFn: () => getAgentSession(projectKey, itemNumber, opts.namespace),
     enabled: opts.enabled && !!projectKey && itemNumber > 0,
-    refetchInterval: (query) => agentStreamPollMs(opts.refetchMs ?? agentPollMs(query.state.data, opts.tabOpen), live),
+    refetchInterval: (query) =>
+      agentStreamPollMs(opts.refetchMs ?? agentPollMs(query.state.data, opts.tabOpen), live && agentStreamCovers(query.state.data)),
   })
 }
 

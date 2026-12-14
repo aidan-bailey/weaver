@@ -142,6 +142,17 @@ export function agentStreamPollMs(ms: number | false, streamLive: boolean): numb
   return Math.max(ms, AGENT_POLL_IDLE_MS)
 }
 
+/**
+ * agentStreamCovers says the item's live stream reports every change to the view, so its poll may
+ * slow: a live session that is not closing, with no queued start queued or starting. The worker moves
+ * a queued start, and a close completes, with no loom event for the stream to relay.
+ */
+export function agentStreamCovers(view: AgentSessionView | null | undefined): boolean {
+  if (!view || !isLive(view.session)) return false
+  if (view.queued_start?.state === 'queued' || view.queued_start?.state === 'starting') return false
+  return !isClosing(view.session)
+}
+
 /** What the Agent tab says about a pending start: an i18n key with its params, and how to draw it. */
 export interface QueuedStartLine {
   key: string

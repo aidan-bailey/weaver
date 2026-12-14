@@ -522,6 +522,7 @@
   "common.system": "시스템",
   "common.top": "맨 위",
   "common.unknown": "알 수 없음",
+  "common.viaAgent": "{{name}} 경유",
   "common.you": "나",
   "errors.display_name_required": "표시 이름은 필수입니다.",
   "errors.email_already_exists": "이 이메일의 사용자가 이미 존재합니다.",

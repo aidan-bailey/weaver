@@ -229,6 +229,12 @@ export interface CommentAnchor {
   status: AnchorStatus
 }
 
+/** The assistant agent whose request wrote a comment, under its current key and name. */
+export interface ViaAgent {
+  key: string
+  name: string
+}
+
 export interface Comment {
   id: string
   author_id: string | null
@@ -238,6 +244,8 @@ export interface Comment {
   anchor?: CommentAnchor | null
   // Set on threaded replies; points at the inline comment they answer.
   parent_comment_id?: string | null
+  // Set when an assistant agent wrote the comment; absent otherwise.
+  via_agent?: ViaAgent | null
   created_at: string
   updated_at: string
 }

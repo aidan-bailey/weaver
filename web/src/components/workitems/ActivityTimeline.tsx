@@ -8,6 +8,8 @@ import { useProjectLabels } from '@/hooks/useLabels'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { Spinner } from '@/components/ui/Spinner'
 import { LabelChip } from '@/components/labels/LabelChip'
+import { ViaAgentMark } from '@/components/workitems/ViaAgentMark'
+import { eventViaAgentName } from '@/utils/viaAgent'
 import { DiffPreviewModal } from '@/components/workitems/DiffPreviewModal'
 import type { DiffPreviewTarget } from '@/components/workitems/DiffPreviewModal'
 import type { WorkItemEvent } from '@/api/workitems'
@@ -94,6 +96,12 @@ export function ActivityTimeline({ projectKey, itemNumber, sortOrder = 'desc', o
             <div className="absolute -left-[21px] top-1.5 w-2.5 h-2.5 rounded-full bg-gray-300 dark:bg-gray-600 border-2 border-white dark:border-gray-900" />
             <div className="text-sm">
               <span className="font-medium text-gray-700 dark:text-gray-300">{event.actor?.display_name ?? t('common.system')}</span>
+              {eventViaAgentName(event.metadata) !== null && (
+                <>
+                  {' '}
+                  <ViaAgentMark name={eventViaAgentName(event.metadata) as string} />
+                </>
+              )}
               {' '}
               <span className="text-gray-500 dark:text-gray-400">{formatEventLabel(event, t, i18n.language)}</span>
               <CommentLink event={event} onClick={onCommentClick} t={t} />

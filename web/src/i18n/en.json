@@ -20,6 +20,7 @@
   "common.none": "None",
   "common.top": "Top",
   "common.unknown": "Unknown",
+  "common.viaAgent": "via {{name}}",
   "common.system": "System",
   "common.current": "Current",
   "common.showLess": "Show less",

@@ -155,6 +155,24 @@ func TestNewServer_ReaderRegistersTheReadTools(t *testing.T) {
 	}
 }
 
+// author is the runner set of agents that write documents: the reader's
+// tools, comments, and the inline attachment tools.
+func TestNewServer_AuthorRegistersItsTools(t *testing.T) {
+	s, err := newServer(env(map[string]string{"WEAVER_TOOLSET": setAuthor}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for name := range s.ListTools() {
+		got = append(got, name)
+	}
+	sort.Strings(got)
+	want := []string{"add_attachments", "add_comments", "find_items", "find_memories", "find_references", "find_symbols", "find_users", "get_items", "get_projects", "get_symbols", "get_workflows", "read_attachments", "read_code", "search_code"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("author tools %v, want %v", got, want)
+	}
+}
+
 func TestRunnerSets_AreToolSets(t *testing.T) {
 	for _, set := range runnerSets {
 		if !slices.Contains(toolSets, set) {

@@ -743,7 +743,7 @@ func TestAssistantAgentOptions(t *testing.T) {
 	for _, set := range o.ToolSets {
 		names = append(names, set.Name)
 	}
-	if !slices.Equal(names, []string{assistant.ToolSetAssistant, assistant.ToolSetReader}) {
+	if !slices.Equal(names, []string{assistant.ToolSetAssistant, assistant.ToolSetReader, assistant.ToolSetAuthor}) {
 		t.Fatalf("sets %q", names)
 	}
 	asks := func(set AssistantToolSetOption, tool string) (AssistantToolOption, bool) {

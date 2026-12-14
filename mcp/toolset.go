@@ -34,15 +34,16 @@ const (
 	setAssistant = "assistant" // Weaver's in-app assistant
 	setAgent     = "agent"     // loom agent sessions Weaver starts
 	setReader    = "reader"    // read-only agents of Weaver's assistant runner
+	setAuthor    = "author"    // writing agents of Weaver's assistant runner: the reader's tools, comments and attachments
 )
 
-var toolSets = []string{setFull, setAssistant, setAgent, setReader}
+var toolSets = []string{setFull, setAssistant, setAgent, setReader, setAuthor}
 
 // runnerSets are the sets Weaver's assistant runner starts
 // (api/internal/assistant/toolsets.go). find_items gets its query parameter in
 // them. TestToolSets_AreTheMCPRunnerSets in the API module reads this line, so
 // it stays one line in exactly this form.
-var runnerSets = []string{setAssistant, setReader}
+var runnerSets = []string{setAssistant, setReader, setAuthor}
 
 // readPrefixes are the name prefixes of read tools; no other tool may use one.
 var readPrefixes = []string{"get_", "find_", "read_", "search_"}

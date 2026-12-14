@@ -60,6 +60,10 @@ func TestUploadAttachment_ResolvesAQualifiedItem(t *testing.T) {
 			if string(body) != "hello" || header.Filename != "notes.txt" {
 				t.Errorf("uploaded %q as %q", body, header.Filename)
 			}
+			// The file-path tool sends what multipart.CreateFormFile always sent.
+			if ct := header.Header.Get("Content-Type"); ct != "application/octet-stream" {
+				t.Errorf("part Content-Type = %q, want application/octet-stream", ct)
+			}
 		}
 		if c := r.FormValue("comment"); c != "Meeting notes" {
 			t.Errorf("comment = %q", c)

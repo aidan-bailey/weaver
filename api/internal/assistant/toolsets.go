@@ -106,6 +106,7 @@ func (s ToolSet) Has(tool string) bool {
 const (
 	ToolSetAssistant = "assistant"
 	ToolSetReader    = "reader"
+	ToolSetAuthor    = "author"
 )
 
 // readTools are the read tools every runner set holds, in the order
@@ -118,7 +119,9 @@ var readTools = []Tool{
 }
 
 // ToolSets are the sets of mcp/toolset.json the runner can start: the
-// assistant's, then the read-only reader.
+// assistant's, the read-only reader, and author, for agents that write
+// documents (the Designer, the Planner): the reader's tools, comments, and
+// attachments moved inline.
 var ToolSets = []ToolSet{
 	{
 		Name: ToolSetAssistant,
@@ -133,6 +136,13 @@ var ToolSets = []ToolSet{
 	{
 		Name:  ToolSetReader,
 		Tools: slices.Clone(readTools),
+	},
+	{
+		Name: ToolSetAuthor,
+		Tools: slices.Concat(readTools, []Tool{
+			{"read_attachments", ToolRead},
+			{"add_comments", ToolWrite}, {"add_attachments", ToolWrite},
+		}),
 	},
 }
 

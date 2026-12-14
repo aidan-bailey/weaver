@@ -42,9 +42,12 @@ describe('mcp/toolset.json against the web app', () => {
     }
   })
 
-  it('every write and delete tool the assistant can call has an approval card, and no other tool does', () => {
+  // The sets the assistant runner starts chats on: runnerSets in mcp/toolset.go.
+  const runnerSets = ['assistant', 'reader', 'author']
+
+  it('every write and delete tool a runner set can call has an approval card, and no other tool does', () => {
     const asks = tools
-      .filter((t) => t.sets.includes('assistant') && (t.kind === 'write' || t.kind === 'delete'))
+      .filter((t) => t.sets.some((s) => runnerSets.includes(s)) && (t.kind === 'write' || t.kind === 'delete'))
       .map((t) => t.name)
       .sort()
     expect([SAVE_TRANSITION_ACTIONS, SAVE_WORKFLOW, ...BATCH_TOOLS].sort()).toEqual(asks)

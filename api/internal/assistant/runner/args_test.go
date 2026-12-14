@@ -267,26 +267,27 @@ func TestUserLine(t *testing.T) {
 	}
 }
 
-// Both sets run their no-approval tools unasked; the reader's are the
-// assistant's read tools, and Context7's two lookups follow either.
+// Every set runs its no-approval tools unasked: the reader's are the
+// assistant's read tools, the author's add read_attachments, and Context7's
+// two lookups follow any of them.
 func TestClaudeArgs_ToolSets(t *testing.T) {
 	const reads = "mcp__weaver__get_items,mcp__weaver__find_items,mcp__weaver__get_projects,mcp__weaver__read_code,mcp__weaver__search_code,mcp__weaver__get_symbols,mcp__weaver__find_symbols,mcp__weaver__find_references,mcp__weaver__find_memories,mcp__weaver__get_workflows,mcp__weaver__find_users"
 	const context7 = ",mcp__context7__resolve-library-id,mcp__context7__query-docs"
-	for _, name := range []string{"assistant", "reader"} {
+	for name, want := range map[string]string{"assistant": reads, "reader": reads, "author": reads + ",mcp__weaver__read_attachments"} {
 		t.Run(name, func(t *testing.T) {
 			set := toolSet(t, name)
-			if got := argAfter(ClaudeArgs(ProcessSpec{MCPConfigPath: "/w/mcp.json", ToolSet: set}), "--allowedTools"); got != reads {
-				t.Fatalf("--allowedTools\n got %q\nwant %q", got, reads)
+			if got := argAfter(ClaudeArgs(ProcessSpec{MCPConfigPath: "/w/mcp.json", ToolSet: set}), "--allowedTools"); got != want {
+				t.Fatalf("--allowedTools\n got %q\nwant %q", got, want)
 			}
-			if got := argAfter(ClaudeArgs(ProcessSpec{MCPConfigPath: "/w/mcp.json", ToolSet: set, Context7: true}), "--allowedTools"); got != reads+context7 {
-				t.Fatalf("--allowedTools with Context7\n got %q\nwant %q", got, reads+context7)
+			if got := argAfter(ClaudeArgs(ProcessSpec{MCPConfigPath: "/w/mcp.json", ToolSet: set, Context7: true}), "--allowedTools"); got != want+context7 {
+				t.Fatalf("--allowedTools with Context7\n got %q\nwant %q", got, want+context7)
 			}
 		})
 	}
 }
 
 func TestMCPConfigJSON_ToolSet(t *testing.T) {
-	for _, name := range []string{"reader", "assistant"} {
+	for _, name := range []string{"reader", "assistant", "author"} {
 		b, err := MCPConfigJSON(MCPConfigSpec{WeaverMCPPath: "weaver-mcp", ConversationID: uuid.New(), ToolSet: name})
 		if err != nil {
 			t.Fatal(err)

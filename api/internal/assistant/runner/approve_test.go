@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -164,5 +165,53 @@ func TestServeApprovalMCP_SocketDown(t *testing.T) {
 	_ = json.Unmarshal([]byte(text), &deny)
 	if deny["behavior"] != "deny" || deny["message"] != "assistant runner unavailable" {
 		t.Fatalf("reply %s", text)
+	}
+}
+
+// approveOverSocket posts an approval request carrying a content string of
+// n bytes to the socket handler and returns the status and decoded answer.
+func approveOverSocket(t *testing.T, n int) (int, approvalResponse) {
+	t.Helper()
+	input, err := json.Marshal(map[string]any{"attachments": []map[string]string{{"item": "TF-7", "filename": "spec.md", "content": strings.Repeat("a", n)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(approvalRequest{Conversation: uuid.New(), ToolName: "mcp__weaver__add_attachments", Input: input})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	NewApprovalSocketHandler(NewManager(Config{})).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/approve", strings.NewReader(string(body))))
+	var out approvalResponse
+	if rec.Code == http.StatusOK {
+		if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
+			t.Fatalf("decoding the answer: %v", err)
+		}
+	}
+	return rec.Code, out
+}
+
+// An add_attachments call carries up to 1 MiB of content, more once escaped
+// as JSON: the socket must take it to RequestApproval (which, with no
+// conversation, answers "no active conversation") rather than refuse it.
+func TestApprovalSocket_TakesAOneMiBAttachmentCall(t *testing.T) {
+	code, out := approveOverSocket(t, 3<<19) // 1.5 MiB
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", code)
+	}
+	if out.Allow || out.Message != "no active conversation" {
+		t.Errorf("answer = %+v, want the manager's deny for an unknown conversation", out)
+	}
+}
+
+// A request over the socket's cap is denied with a message the model can act
+// on, not a 400 that reaches it as "assistant runner unavailable".
+func TestApprovalSocket_OverTheCapIsDeniedAsTooLarge(t *testing.T) {
+	code, out := approveOverSocket(t, approvalRequestMaxBytes)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", code)
+	}
+	if out.Allow || out.Message != approvalTooLargeMessage {
+		t.Errorf("answer = %+v, want a deny with approvalTooLargeMessage", out)
 	}
 }

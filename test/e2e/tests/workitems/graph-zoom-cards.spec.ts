@@ -199,6 +199,8 @@ test.describe('Graph cards by zoom', () => {
 
     await zoomIntoCards(page, parent.display_id);
     await expect(zoomCard(page, parent.display_id)).toHaveAttribute('data-ready', 'true');
+    // A card hides its dot's shape, so it names the type.
+    await expect(zoomCard(page, parent.display_id).getByText('Epic', { exact: true })).toBeVisible();
     await fit(page);
 
     await zoomIntoCards(page, sub.display_id);
@@ -207,6 +209,9 @@ test.describe('Graph cards by zoom', () => {
 
     await zoomIntoCards(page, blocked.display_id);
     await expect(zoomCard(page, blocked.display_id)).toContainText('Blocked');
+    // The type badge shares the header with the status and the Blocked chip; all three still show.
+    await expect(zoomCard(page, blocked.display_id).getByText('Task', { exact: true })).toBeVisible();
+    await expect(zoomCard(page, blocked.display_id).getByText('Blocked', { exact: true })).toBeVisible();
     await fit(page);
 
     await zoomIntoCards(page, blocker.display_id);

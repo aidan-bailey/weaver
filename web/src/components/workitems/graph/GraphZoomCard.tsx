@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import type { WorkflowStatus } from '@/api/workflows'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
+import { TypeBadge } from '@/components/workitems/TypeBadge'
 import { agentStateLines } from '@/utils/agentSession'
 import { localDateFormatter } from '@/utils/localTime'
 import type { GraphNode } from '@/utils/workItemGraph'
@@ -68,6 +69,8 @@ export function GraphZoomCard({ node, agent, statuses, href, current, markInk, r
         <div className="flex min-w-0 items-center gap-1.5">
           {mark && <span className="shrink-0 font-bold text-gray-900 dark:text-gray-100">{mark}</span>}
           <span className="shrink-0 font-mono font-semibold text-gray-600 dark:text-gray-300">{node.displayId}</span>
+          {/* The card hides its dot's shape, so it names the type; a stand-in has none. */}
+          {node.type && <TypeBadge type={node.type} className="shrink-0" />}
           <span className="min-w-0 shrink overflow-hidden">
             <StatusBadge status={node.status} statuses={statuses} category={node.category} tooltip={false} />
           </span>

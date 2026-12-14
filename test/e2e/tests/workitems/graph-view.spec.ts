@@ -228,6 +228,12 @@ test.describe('Graph view', () => {
       expect(await nodeState(page, items[type].display_id), type).toMatchObject({ shape });
     }
 
+    // The legend names every type, and a node's tooltip names its own.
+    const legend = page.getByTestId('work-item-graph-legend');
+    for (const name of ['Task', 'Bug', 'Epic', 'Ticket', 'Feedback']) await expect(legend.getByText(name, { exact: true })).toBeVisible();
+    await hoverNode(page, items.bug.display_id);
+    await expect(page.getByRole('tooltip').getByText('Bug', { exact: true })).toBeVisible();
+
     // The pill takes the pointer across its width, not just within a circle of its height.
     const pill = items.feedback.display_id;
     const { size } = (await nodeState(page, pill))!;
@@ -409,7 +415,12 @@ test.describe('Graph view', () => {
     await page.goto(`/d/projects/${testProject.key}/items?view=graph&type=task`);
     await waitReady(page);
 
-    expect(await nodeState(page, epic.display_id)).toMatchObject({ standIn: true, visible: true });
+    expect(await nodeState(page, epic.display_id)).toMatchObject({ standIn: true, visible: true, shape: 'circle' });
+    // A stand-in carries no type, so its tooltip names none.
+    await hoverNode(page, epic.display_id);
+    const tooltip = page.getByRole('tooltip');
+    await expect(tooltip).toContainText(epic.display_id);
+    await expect(tooltip.getByText('Epic', { exact: true })).toHaveCount(0);
   });
 
   test('a refresh merges changes without a new layout', async ({ request, testUser, testProject, page }) => {

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 
+	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
@@ -39,17 +40,30 @@ type TransitionActionRepository interface {
 	ActionsFor(ctx context.Context, workflowID uuid.UUID, from, to string) ([]model.TransitionAction, error)
 }
 
+// TransitionActionAgents resolves the assistant agents a run_agent action
+// names. AssistantAgentService implements it.
+type TransitionActionAgents interface {
+	ResolveByKey(ctx context.Context, key string) (*ResolvedAgent, error)
+	ResolveByID(ctx context.Context, id uuid.UUID) (*ResolvedAgent, error)
+	ListResolved(ctx context.Context) ([]ResolvedAgent, error)
+}
+
 // TransitionActionService manages the agentic actions attached to workflow
 // transitions. Only system admins configure them, and only on system-wide
 // workflows.
 type TransitionActionService struct {
-	repo TransitionActionRepository
+	repo   TransitionActionRepository
+	agents TransitionActionAgents // nil: no run_agent action can be saved
 }
 
 // NewTransitionActionService creates a new TransitionActionService.
 func NewTransitionActionService(repo TransitionActionRepository) *TransitionActionService {
 	return &TransitionActionService{repo: repo}
 }
+
+// SetAgents sets what resolves a run_agent action's agent. It is set after
+// construction because the agent service is built later in main.
+func (s *TransitionActionService) SetAgents(a TransitionActionAgents) { s.agents = a }
 
 // CreateTransitionActionInput holds input for creating a transition action.
 // An empty SessionPolicy takes the action type's default; nil flags default
@@ -62,14 +76,18 @@ type CreateTransitionActionInput struct {
 	PostOutputAsComment *bool
 	AllowHomeRepo       *bool
 	Enabled             *bool
-	// SkillName names the assistant skill a run_assistant_skill action runs.
+	// SkillName names the assistant skill a run_agent action runs.
 	SkillName *string
+	// Agent is the key of the assistant agent a run_agent action runs. The
+	// deprecated type run_assistant_skill takes none: it means the Assistant.
+	Agent *string
 }
 
 // UpdateTransitionActionInput holds a partial update: nil fields are kept.
 // An empty Prompt or SkillName clears it, and a non-nil empty ContextFields
-// clears them. Changing a skill action to another type clears its skill unless
-// SkillName says otherwise.
+// clears them. Changing a run_agent action to another type clears its skill
+// unless SkillName says otherwise, and its agent unless Agent does. An Agent
+// that is sent is resolved again.
 type UpdateTransitionActionInput struct {
 	ActionType          *string
 	Prompt              *string
@@ -79,6 +97,7 @@ type UpdateTransitionActionInput struct {
 	AllowHomeRepo       *bool
 	Enabled             *bool
 	SkillName           *string
+	Agent               *string
 }
 
 // List returns a transition's actions in run order, disabled ones included.
@@ -98,19 +117,27 @@ func (s *TransitionActionService) Create(ctx context.Context, info *model.AuthIn
 	if err := s.authorize(ctx, info, workflowID, transitionID); err != nil {
 		return nil, err
 	}
+	if input.ActionType == model.TransitionActionRunAssistantSkill {
+		if input.Agent != nil {
+			return nil, errDeprecatedTypeConflict()
+		}
+		warnDeprecatedType(ctx, "")
+		input.ActionType = model.TransitionActionRunAgent
+		input.Agent = strPtr(assistant.AgentKeyAssistant)
+	}
 
 	taken, err := s.postOutputTaken(ctx, transitionID, uuid.Nil)
 	if err != nil {
 		return nil, err
 	}
-	// A skill action never posts: its run reports through the item chat. An
+	// A run_agent action never posts: its run reports through the item chat. An
 	// explicit true is refused by normalizeAndValidate, not as "taken".
-	skill := input.ActionType == model.TransitionActionRunAssistantSkill
-	post := !taken && !skill
+	runs := input.ActionType == model.TransitionActionRunAgent
+	post := !taken && !runs
 	if input.PostOutputAsComment != nil {
 		post = *input.PostOutputAsComment
 	}
-	if post && taken && !skill {
+	if post && taken && !runs {
 		return nil, errPostOutputTaken()
 	}
 
@@ -125,6 +152,7 @@ func (s *TransitionActionService) Create(ctx context.Context, info *model.AuthIn
 		AllowHomeRepo:       input.AllowHomeRepo != nil && *input.AllowHomeRepo,
 		Enabled:             input.Enabled == nil || *input.Enabled,
 		SkillName:           input.SkillName,
+		Agent:               input.Agent,
 	}
 	if a.SessionPolicy == "" {
 		a.SessionPolicy = defaultSessionPolicy(a.ActionType)
@@ -134,6 +162,9 @@ func (s *TransitionActionService) Create(ctx context.Context, info *model.AuthIn
 		a.CreatedBy = &uid
 	}
 	if err := normalizeAndValidate(a); err != nil {
+		return nil, err
+	}
+	if err := s.resolveActionAgent(ctx, a); err != nil {
 		return nil, err
 	}
 
@@ -159,14 +190,34 @@ func (s *TransitionActionService) Update(ctx context.Context, info *model.AuthIn
 		return nil, err
 	}
 
+	if input.ActionType != nil && *input.ActionType == model.TransitionActionRunAssistantSkill {
+		// The old type always means the Assistant: it can't re-point an action
+		// at it from another agent, nor name an agent itself. The key
+		// "assistant" is reserved, so no other agent's row holds it.
+		if input.Agent != nil || (a.ActionType == model.TransitionActionRunAgent && a.Agent != nil && *a.Agent != assistant.AgentKeyAssistant) {
+			return nil, errDeprecatedTypeConflict()
+		}
+		warnDeprecatedType(ctx, actionID.String())
+		input.ActionType = strPtr(model.TransitionActionRunAgent)
+		input.Agent = strPtr(assistant.AgentKeyAssistant)
+	}
 	if input.ActionType != nil {
-		if a.ActionType == model.TransitionActionRunAssistantSkill && *input.ActionType != a.ActionType && input.SkillName == nil {
-			a.SkillName = nil
+		if a.ActionType == model.TransitionActionRunAgent && *input.ActionType != a.ActionType {
+			if input.SkillName == nil {
+				a.SkillName = nil
+			}
+			if input.Agent == nil {
+				a.Agent, a.AgentID = nil, nil
+			}
 		}
 		a.ActionType = *input.ActionType
 	}
 	if input.SkillName != nil {
 		a.SkillName = input.SkillName
+	}
+	if input.Agent != nil {
+		// A new key is resolved again, as the stored row id no longer applies.
+		a.Agent, a.AgentID = input.Agent, nil
 	}
 	if input.Prompt != nil {
 		a.Prompt = input.Prompt
@@ -198,6 +249,9 @@ func (s *TransitionActionService) Update(ctx context.Context, info *model.AuthIn
 	if err := normalizeAndValidate(a); err != nil {
 		return nil, err
 	}
+	if err := s.resolveActionAgent(ctx, a); err != nil {
+		return nil, err
+	}
 
 	if err := s.repo.Update(ctx, a); err != nil {
 		if errors.Is(err, model.ErrNotFound) {
@@ -224,6 +278,65 @@ func (s *TransitionActionService) postOutputTaken(ctx context.Context, transitio
 func errPostOutputTaken() error {
 	return model.NewKeyedError(model.ErrValidation, "transition_action_post_output_taken",
 		"Another action on this transition already posts its output as a comment.", nil)
+}
+
+func errDeprecatedTypeConflict() error {
+	return model.NewKeyedError(model.ErrValidation, "transition_action_type_deprecated_conflict",
+		"The old type run_assistant_skill always runs the Assistant. Use run_agent to name another agent.", nil)
+}
+
+// warnDeprecatedType logs a save under run_assistant_skill. actionID is empty
+// on a create, whose action has no id yet.
+func warnDeprecatedType(ctx context.Context, actionID string) {
+	e := log.Ctx(ctx).Warn()
+	if actionID != "" {
+		e = e.Str("action_id", actionID)
+	}
+	e.Str("action_type", model.TransitionActionRunAssistantSkill).
+		Msg("the transition action type run_assistant_skill is deprecated and saved as run_agent naming the Assistant; use run_agent")
+}
+
+// resolveActionAgent checks a run_agent action's agent exists and may run
+// unattended, and sets the action's AgentID and Agent key from it. It resolves
+// by the stored row id when there is one, so a kept agent whose row was deleted
+// is unknown even if a new agent has taken its key. Other types pass.
+func (s *TransitionActionService) resolveActionAgent(ctx context.Context, a *model.TransitionAction) error {
+	if a.ActionType != model.TransitionActionRunAgent {
+		return nil
+	}
+	key := ""
+	if a.Agent != nil {
+		key = *a.Agent
+	}
+	unknown := func() error {
+		return model.NewKeyedError(model.ErrValidation, "transition_action_agent_unknown",
+			fmt.Sprintf("there is no assistant agent %q", key), map[string]string{"agent": key})
+	}
+	if s.agents == nil {
+		return unknown()
+	}
+	var (
+		r   *ResolvedAgent
+		err error
+	)
+	if a.AgentID != nil {
+		r, err = s.agents.ResolveByID(ctx, *a.AgentID)
+	} else {
+		r, err = s.agents.ResolveByKey(ctx, key)
+	}
+	if err != nil {
+		if k, _ := model.ErrorKey(err); k == errAssistantAgentUnknown.Key || k == errAssistantToolSetUnknown.Key {
+			return unknown()
+		}
+		return fmt.Errorf("resolving the action's agent: %w", err)
+	}
+	if r.Rule == assistant.UnattendedOff {
+		return model.NewKeyedError(model.ErrValidation, "transition_action_agent_not_unattended",
+			fmt.Sprintf("the agent %q can't run from a move: its unattended rule is off", r.Key), map[string]string{"agent": r.Key})
+	}
+	id := r.ID
+	a.AgentID, a.Agent = &id, &r.Key
+	return nil
 }
 
 // Delete removes an action.
@@ -281,7 +394,7 @@ func (s *TransitionActionService) ActionsFor(ctx context.Context, workflowID uui
 // their session policies, the context fields and placeholders a prompt can
 // use, and the prompt length limit. Only system admins can read them, as only
 // they configure actions.
-func (s *TransitionActionService) Options(_ context.Context, info *model.AuthInfo) (*model.TransitionActionOptions, error) {
+func (s *TransitionActionService) Options(ctx context.Context, info *model.AuthInfo) (*model.TransitionActionOptions, error) {
 	if info == nil || info.GlobalRole != model.RoleAdmin {
 		return nil, fmt.Errorf("only system admins can read transition action options: %w", model.ErrForbidden)
 	}
@@ -291,15 +404,40 @@ func (s *TransitionActionService) Options(_ context.Context, info *model.AuthInf
 			Type:            t,
 			SessionPolicies: slices.Clone(allowedSessionPolicies[t]),
 			PromptRequired:  promptRequired(t),
-			SkillRequired:   t == model.TransitionActionRunAssistantSkill,
+			AgentRequired:   t == model.TransitionActionRunAgent,
 		})
+	}
+	agents, err := s.runnableAgents(ctx)
+	if err != nil {
+		return nil, err
 	}
 	return &model.TransitionActionOptions{
 		ActionTypes:     types,
+		Agents:          agents,
 		ContextFields:   slices.Clone(model.TransitionActionContextFields),
 		Placeholders:    slices.Clone(model.TransitionActionPlaceholders),
 		PromptMaxLength: maxTransitionActionPromptLength,
 	}, nil
+}
+
+// runnableAgents lists the agents an action may name: those whose unattended
+// rule isn't off, in ListResolved's order.
+func (s *TransitionActionService) runnableAgents(ctx context.Context) ([]model.TransitionActionAgentOption, error) {
+	out := []model.TransitionActionAgentOption{}
+	if s.agents == nil {
+		return out, nil
+	}
+	all, err := s.agents.ListResolved(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing assistant agents: %w", err)
+	}
+	for _, a := range all {
+		if a.Rule == assistant.UnattendedOff {
+			continue
+		}
+		out = append(out, model.TransitionActionAgentOption{Key: a.Key, Name: a.Name, UnattendedRule: a.Rule})
+	}
+	return out, nil
 }
 
 // authorize checks the caller is a system admin, the transition belongs to
@@ -342,12 +480,12 @@ func actionNotFound() error {
 // defaultSessionPolicy is the policy an action takes when none is given:
 // reuse_or_new lets a start or prompt action pick up where an earlier
 // transition left off (a move back from In Review), and end is the only
-// policy an end_session can have, as item_chat is for a skill action.
+// policy an end_session can have, as item_chat is for a run_agent action.
 func defaultSessionPolicy(actionType string) string {
 	switch actionType {
 	case model.TransitionActionEndSession:
 		return model.SessionPolicyEnd
-	case model.TransitionActionRunAssistantSkill:
+	case model.TransitionActionRunAgent:
 		return model.SessionPolicyItemChat
 	}
 	return model.SessionPolicyReuseOrNew
@@ -359,7 +497,7 @@ var allowedSessionPolicies = map[string][]string{
 	model.TransitionActionPromptSession: {model.SessionPolicyReuse, model.SessionPolicyReuseOrNew},
 	model.TransitionActionEndSession:    {model.SessionPolicyEnd},
 
-	model.TransitionActionRunAssistantSkill: {model.SessionPolicyItemChat},
+	model.TransitionActionRunAgent: {model.SessionPolicyItemChat},
 }
 
 // transitionActionTypeOrder is the order Options lists the action types in.
@@ -367,17 +505,17 @@ var transitionActionTypeOrder = []string{
 	model.TransitionActionStartSession,
 	model.TransitionActionPromptSession,
 	model.TransitionActionEndSession,
-	model.TransitionActionRunAssistantSkill,
+	model.TransitionActionRunAgent,
 }
 
 // promptRequired reports whether an action of this type needs a prompt: the
 // start and prompt types. end_session's is an optional final message, and a
-// skill action's prompt is the skill itself.
+// run_agent action needs a skill or a prompt, not both.
 func promptRequired(actionType string) bool {
-	return actionType != model.TransitionActionEndSession && actionType != model.TransitionActionRunAssistantSkill
+	return actionType != model.TransitionActionEndSession && actionType != model.TransitionActionRunAgent
 }
 
-// normalizeAndValidate stores a blank prompt or skill as nil and a nil field
+// normalizeAndValidate stores a blank prompt, skill or agent as nil and a nil field
 // list as empty, then checks the action can run.
 func normalizeAndValidate(a *model.TransitionAction) error {
 	if a.Prompt != nil && strings.TrimSpace(*a.Prompt) == "" {
@@ -385,6 +523,9 @@ func normalizeAndValidate(a *model.TransitionAction) error {
 	}
 	if a.SkillName != nil && strings.TrimSpace(*a.SkillName) == "" {
 		a.SkillName = nil
+	}
+	if a.Agent != nil && strings.TrimSpace(*a.Agent) == "" {
+		a.Agent = nil
 	}
 	if a.ContextFields == nil {
 		a.ContextFields = []string{}
@@ -402,7 +543,7 @@ func normalizeAndValidate(a *model.TransitionAction) error {
 	if !slices.Contains(policies, a.SessionPolicy) {
 		return errTransitionPolicyMismatch(a.ActionType, a.SessionPolicy)
 	}
-	if err := validateTransitionActionSkill(a); err != nil {
+	if err := validateTransitionActionRun(a); err != nil {
 		return err
 	}
 	if a.AllowHomeRepo && a.ActionType != model.TransitionActionStartSession {
@@ -438,23 +579,32 @@ func normalizeAndValidate(a *model.TransitionAction) error {
 	return nil
 }
 
-// validateTransitionActionSkill checks the skill-related rules: a skill action
-// names a valid skill and sends no context fields and posts nothing, and no
-// other type names a skill.
-func validateTransitionActionSkill(a *model.TransitionAction) error {
+// validateTransitionActionRun checks the rules of running an agent: a run_agent
+// action names an agent, runs a valid skill, a prompt or both, and sends no
+// context fields and posts nothing; no other type names an agent or a skill.
+// Whether the agent exists is resolveActionAgent's check.
+func validateTransitionActionRun(a *model.TransitionAction) error {
 	typeParam := map[string]string{"type": a.ActionType}
-	if a.ActionType != model.TransitionActionRunAssistantSkill {
+	if a.ActionType != model.TransitionActionRunAgent {
 		if a.SkillName != nil {
 			return model.NewKeyedError(model.ErrValidation, "transition_action_skill_unsupported",
 				fmt.Sprintf("a %s action does not run a skill", a.ActionType), typeParam)
 		}
+		if a.Agent != nil {
+			return model.NewKeyedError(model.ErrValidation, "transition_action_agent_unsupported",
+				fmt.Sprintf("a %s action does not run an agent", a.ActionType), typeParam)
+		}
 		return nil
 	}
-	if a.SkillName == nil {
-		return model.NewKeyedError(model.ErrValidation, "transition_action_skill_required",
-			"a run_assistant_skill action needs a skill", nil)
+	if a.Agent == nil {
+		return model.NewKeyedError(model.ErrValidation, "transition_action_agent_required",
+			"a run_agent action needs an agent", nil)
 	}
-	if !assistantSkillNamePattern.MatchString(*a.SkillName) {
+	if a.SkillName == nil && a.Prompt == nil {
+		return model.NewKeyedError(model.ErrValidation, "transition_action_run_needs_skill_or_prompt",
+			"a run_agent action needs a skill, a prompt, or both", nil)
+	}
+	if a.SkillName != nil && !assistantSkillNamePattern.MatchString(*a.SkillName) {
 		return model.NewKeyedError(model.ErrValidation, "transition_action_skill_invalid",
 			fmt.Sprintf("%q is not a valid skill name", *a.SkillName), map[string]string{"skill": *a.SkillName})
 	}

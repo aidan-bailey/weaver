@@ -15,8 +15,8 @@ const (
 	// unattended, in the item's chat with that agent: a skill, a prompt or both.
 	TransitionActionRunAgent = "run_agent"
 	// TransitionActionRunAssistantSkill is the deprecated name of
-	// run_agent naming the Assistant. A save that says it is stored as
-	// run_agent, and no read returns it.
+	// run_agent naming the Assistant. TransitionActionService saves an action
+	// that says it as run_agent, and no read returns it.
 	TransitionActionRunAssistantSkill = "run_assistant_skill"
 )
 
@@ -84,21 +84,33 @@ type TransitionAction struct {
 }
 
 // TransitionActionTypeRule is what one action type allows: the session
-// policies it can run with, and whether it needs a prompt or a skill.
+// policies it can run with, and whether it needs a prompt or an agent.
+// SkillRequired is kept for old clients and is always false: a run_agent
+// action needs a skill or a prompt, not a skill.
 type TransitionActionTypeRule struct {
 	Type            string   `json:"type"`
 	SessionPolicies []string `json:"session_policies"`
 	PromptRequired  bool     `json:"prompt_required"`
 	SkillRequired   bool     `json:"skill_required"`
+	AgentRequired   bool     `json:"agent_required"`
+}
+
+// TransitionActionAgentOption is an agent a run_agent action may name: one
+// whose unattended rule isn't off.
+type TransitionActionAgentOption struct {
+	Key            string `json:"key"`
+	Name           string `json:"name"`
+	UnattendedRule string `json:"unattended_rule"`
 }
 
 // TransitionActionOptions is the rule set that validates a transition action,
 // served to admin clients so none keeps its own copy.
 type TransitionActionOptions struct {
-	ActionTypes     []TransitionActionTypeRule `json:"action_types"`
-	ContextFields   []string                   `json:"context_fields"`
-	Placeholders    []string                   `json:"placeholders"`
-	PromptMaxLength int                        `json:"prompt_max_length"`
+	ActionTypes     []TransitionActionTypeRule    `json:"action_types"`
+	Agents          []TransitionActionAgentOption `json:"agents"`
+	ContextFields   []string                      `json:"context_fields"`
+	Placeholders    []string                      `json:"placeholders"`
+	PromptMaxLength int                           `json:"prompt_max_length"`
 }
 
 // TransitionScope is a transition together with its workflow's scope, which

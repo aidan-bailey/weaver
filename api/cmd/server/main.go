@@ -608,6 +608,7 @@ func main() {
 	assistantService := service.NewAssistantService(assistantDeps)
 	defer assistantService.Close()
 	assistantAgents.SetChats(assistantService)
+	transitionActionService.SetAgents(assistantAgents)
 	assistantAgentHandler := handler.NewAssistantAgentHandler(assistantAgents)
 	// Unattended assistant runs (a transition's run_assistant_skill action):
 	// the queue and dispatcher exist only while the assistant is configured.

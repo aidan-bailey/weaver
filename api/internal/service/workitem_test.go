@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -4501,4 +4502,39 @@ func TestDelete_EndsAgentSession(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEventActorFromAuthInfo_ViaAgent(t *testing.T) {
+	uid := uuid.New()
+	agent := &model.AssistantAgentRef{ID: uuid.New(), Key: "designer", Name: "Designer"}
+
+	t.Run("a user key an agent's chat holds carries the agent", func(t *testing.T) {
+		id, typ, md := eventActorFromAuthInfo(&model.AuthInfo{UserID: uid, KeyType: model.KeyTypeUser, ViaAgent: agent})
+		if typ != model.ActorTypeUser || id == nil || *id != uid {
+			t.Errorf("actor = %v %q, want user %s", id, typ, uid)
+		}
+		want := map[string]interface{}{"via_agent_key": "designer", "via_agent_name": "Designer"}
+		if !reflect.DeepEqual(md, want) {
+			t.Errorf("metadata = %v, want %v", md, want)
+		}
+	})
+
+	t.Run("a user without an agent has no metadata", func(t *testing.T) {
+		_, typ, md := eventActorFromAuthInfo(&model.AuthInfo{UserID: uid})
+		if typ != model.ActorTypeUser || md != nil {
+			t.Errorf("got %q %v, want user and nil metadata", typ, md)
+		}
+	})
+
+	t.Run("a system key keeps its key metadata and no agent keys", func(t *testing.T) {
+		keyID := uuid.New()
+		id, typ, md := eventActorFromAuthInfo(&model.AuthInfo{KeyType: model.KeyTypeSystem, KeyID: keyID, KeyName: "ci"})
+		if typ != model.ActorTypeSystemKey || id != nil {
+			t.Errorf("actor = %v %q, want system_key and no id", id, typ)
+		}
+		want := map[string]interface{}{"key_id": keyID.String(), "key_name": "ci"}
+		if !reflect.DeepEqual(md, want) {
+			t.Errorf("metadata = %v, want %v", md, want)
+		}
+	})
 }

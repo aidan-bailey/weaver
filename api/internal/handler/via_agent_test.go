@@ -193,6 +193,56 @@ func assertViaAgent(t *testing.T, m map[string]any, marked bool) {
 	}
 }
 
+// events lists the item's events through GET .../events with token.
+func (v *viaAgentEnv) events(token string) []map[string]any {
+	v.t.Helper()
+	w := v.do(http.MethodGet, v.itemPath("/events"), token, "")
+	if w.Code != http.StatusOK {
+		v.t.Fatalf("listing events: %d %s", w.Code, w.Body.String())
+	}
+	var list struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		v.t.Fatalf("decoding %s: %v", w.Body.String(), err)
+	}
+	return list.Data
+}
+
+// eventsOfType is the listed events of one type, their metadata decoded.
+func (v *viaAgentEnv) eventsOfType(token, eventType string) []map[string]any {
+	v.t.Helper()
+	var out []map[string]any
+	for _, e := range v.events(token) {
+		if e["event_type"] != eventType {
+			continue
+		}
+		md, _ := e["metadata"].(map[string]any)
+		if md == nil {
+			md = map[string]any{}
+		}
+		out = append(out, md)
+	}
+	return out
+}
+
+// assertEventMark fails unless md carries the designer's key and name, or,
+// when marked is false, neither.
+func assertEventMark(t *testing.T, md map[string]any, marked bool) {
+	t.Helper()
+	key, hasKey := md["via_agent_key"]
+	name, hasName := md["via_agent_name"]
+	if !marked {
+		if hasKey || hasName {
+			t.Errorf("event metadata = %v, want neither via_agent_key nor via_agent_name", md)
+		}
+		return
+	}
+	if key != "designer" || name != "Designer" {
+		t.Errorf("event metadata = %v, want via_agent_key designer and via_agent_name Designer", md)
+	}
+}
+
 func TestCreateComment_ChatKeyCarriesItsAgent(t *testing.T) {
 	v := newViaAgentEnv(t)
 
@@ -214,6 +264,12 @@ func TestCreateComment_ChatKeyCarriesItsAgent(t *testing.T) {
 		t.Fatalf("listed %d comments, want 1", len(list.Data))
 	}
 	assertViaAgent(t, list.Data[0], true)
+
+	added := v.eventsOfType(v.chatKey, "comment_added")
+	if len(added) != 1 {
+		t.Fatalf("%d comment_added events, want 1", len(added))
+	}
+	assertEventMark(t, added[0], true)
 }
 
 func TestCreateComment_PersonalKeyCarriesNoMark(t *testing.T) {
@@ -286,4 +342,39 @@ func TestUpdateComment_KeepsItsMark(t *testing.T) {
 			t.Errorf("stored ViaAgentID = %v, want nil", got)
 		}
 	})
+}
+
+func TestUpdateItem_ChatKeyMarksTheEvent(t *testing.T) {
+	v := newViaAgentEnv(t)
+	body := `{"priority":"high"}`
+
+	v.data(v.do(http.MethodPatch, v.itemPath("/"), v.chatKey, body), http.StatusOK)
+	changed := v.eventsOfType(v.chatKey, "priority_changed")
+	if len(changed) != 1 {
+		t.Fatalf("%d priority_changed events, want 1", len(changed))
+	}
+	assertEventMark(t, changed[0], true)
+
+	t.Run("a personal key writes an unmarked event", func(t *testing.T) {
+		v := newViaAgentEnv(t)
+		v.data(v.do(http.MethodPatch, v.itemPath("/"), v.personalKey, body), http.StatusOK)
+		changed := v.eventsOfType(v.personalKey, "priority_changed")
+		if len(changed) != 1 {
+			t.Fatalf("%d priority_changed events, want 1", len(changed))
+		}
+		assertEventMark(t, changed[0], false)
+	})
+}
+
+func TestUpdateItem_BodyCannotSetTheMark(t *testing.T) {
+	v := newViaAgentEnv(t)
+
+	body := `{"priority":"high","via_agent_key":"designer","via_agent_name":"Designer"}`
+	v.data(v.do(http.MethodPatch, v.itemPath("/"), v.personalKey, body), http.StatusOK)
+
+	changed := v.eventsOfType(v.personalKey, "priority_changed")
+	if len(changed) != 1 {
+		t.Fatalf("%d priority_changed events, want 1", len(changed))
+	}
+	assertEventMark(t, changed[0], false)
 }

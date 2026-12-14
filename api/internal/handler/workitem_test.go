@@ -903,7 +903,7 @@ func (m *mockCommentRepo) ListInlineByWorkItem(_ context.Context, workItemID uui
 	var result []model.Comment
 	for _, c := range m.comments {
 		if c.WorkItemID == workItemID && c.Anchor != nil {
-			result = append(result, *c)
+			result = append(result, *m.withAgent(c))
 		}
 	}
 	return result, nil

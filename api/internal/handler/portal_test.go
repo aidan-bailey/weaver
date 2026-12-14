@@ -122,7 +122,6 @@ func newPortalTestSetup(t *testing.T) *portalTestSetup {
 		queueID:    publicQueue.ID,
 		otherInfo:  otherInfo,
 		attachRepo: attachRepo,
-
 		commentRepo: commentRepo,
 	}
 }
@@ -649,5 +648,26 @@ func TestPortalHandler_UpdateAttachmentComment_StaffUploadForbidden(t *testing.T
 	}
 	if got := s.attachRepo.attachments[staffAttID].Comment; got != "staff note" {
 		t.Fatalf("staff attachment comment changed to %q", got)
+	}
+}
+
+func TestToPortalEventResponse_DropsTheAgentMark(t *testing.T) {
+	e := &model.WorkItemEventWithActor{WorkItemEvent: model.WorkItemEvent{
+		ID:        uuid.New(),
+		EventType: "comment_added",
+		Metadata: map[string]interface{}{
+			"via_agent_key":  "designer",
+			"via_agent_name": "Designer",
+			"preview":        "hello",
+		},
+	}}
+
+	got := toPortalEventResponse(e)
+
+	if len(got.Metadata) != 1 || got.Metadata["preview"] != "hello" {
+		t.Errorf("response metadata = %v, want only preview", got.Metadata)
+	}
+	if len(e.Metadata) != 3 {
+		t.Errorf("the event's own metadata = %v, want it unchanged", e.Metadata)
 	}
 }

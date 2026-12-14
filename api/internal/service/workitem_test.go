@@ -249,6 +249,7 @@ type mockWorkItemRepo struct {
 	afterCreate        func() // when set, runs after each successful Create
 	honorCtx           bool   // when set, GetByProjectAndNumber fails on a cancelled context
 	labels             *itemLabelFake // when set, reads fill each item's label fields from it
+	listFilters        []model.WorkItemFilter // the filter of each List call, in order
 }
 
 // fillLabels sets an item's label fields from the label fake, as the real
@@ -365,6 +366,7 @@ func (m *mockWorkItemRepo) GetByProjectAndNumber(ctx context.Context, projectID 
 }
 
 func (m *mockWorkItemRepo) List(_ context.Context, projectID uuid.UUID, filter *model.WorkItemFilter) (*model.WorkItemList, error) {
+	m.listFilters = append(m.listFilters, *filter)
 	var matched []model.WorkItem
 	for _, item := range m.items {
 		if item.DeletedAt != nil {

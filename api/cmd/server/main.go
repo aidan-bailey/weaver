@@ -422,12 +422,16 @@ func main() {
 		go runServerLogTrim(ctx, trimmer, activityLog, service.ServerLogTrimInterval)
 	}
 
+	itemCheckRepo := repository.NewItemCheckRepository(db)
+	itemCheckCache := service.NewFeatureFlagCache(model.SettingFeatureItemChecks, 60*time.Second, systemSettingRepo)
+
 	// Chats and Storage are set even when loom is off: archives stay readable.
 	agentDeps := service.AgentSessionDeps{
 		TrackMerges:       mirrorCfg.Enabled(),
 		Sessions:          repository.NewLoomSessionRepository(db),
 		Chats:             repository.NewLoomSessionChatRepository(db),
 		Documents:         repository.NewLoomSessionDocumentRepository(db),
+		Findings:          service.NewItemFindingsReader(itemCheckRepo, itemCheckCache),
 		Storage:           store,
 		Projects:          projectRepo,
 		Members:           projectMemberRepo,
@@ -630,8 +634,6 @@ func main() {
 		assistantService.SetRunHooks(assistantRuns)
 		transitionTrigger.SetAssistantRuns(assistantRuns)
 	}
-	itemCheckRepo := repository.NewItemCheckRepository(db)
-	itemCheckCache := service.NewFeatureFlagCache(model.SettingFeatureItemChecks, 60*time.Second, systemSettingRepo)
 	workItemService.SetItemCheckCache(itemCheckCache)
 	workItemService.SetItemFindings(itemCheckRepo)
 	systemSettingService.SetItemChecks(itemCheckRepo)

@@ -1456,7 +1456,26 @@ beside `feature_semantic_search`. The API reads it through its own `FeatureFlagC
 change hook empties with `Invalidate` so the replica that took the change serves or hides findings at once. The card
 is on System Settings, Features (`web/src/components/itemChecks/ItemChecksCard.tsx`). `ITEM_CHECK_INTERVAL` and
 `ITEM_CHECK_DELAY` are read by the worker (`api/internal/config/config.go`), and the E2E stack sets them to 5 s and 1
-s. The item page, the list filter, the MCP tools and the assistant's prompt do not show findings yet (ADEVT-629).
+s.
+
+Five readers show the findings an item shows, each gated by the switch. The list filter `has_problems=true` (a query
+param, a saved-search field and the `has_problems` URL key) is the SQL fragment `hasOpenFindingsSQL`
+(`api/internal/repository/workitem.go`), which must agree with `itemFindingShownQuery`, the query behind the open
+count and the findings list (`TestDB_WorkItemList_HasProblemsAgreesWithCountOpen` pins it); `WorkItemService.List` and `ListAcross` answer an empty list for it while
+the switch is off. The item page's **Possible problems** section is `ItemProblems`
+(`web/src/components/itemChecks/ItemProblems.tsx`), one read of the findings route with `include_dismissed=true`, which
+the section splits into open and dismissed findings. The list row's
+mark is `ProblemsBadge` (`web/src/components/workitems/ProblemsBadge.tsx`), in the table and the mobile card from
+`open_findings_count`. The filter control (`showProblemsFilter` on `WorkItemFilters`) shows on the project and global
+Items pages and on both graph pages, which share the Items pages' filter state and load through the same list
+endpoints, while item checks are on (`useItemChecksOn`) or the filter is already set; a project and global scope switch
+carries `has_problems` (`ALWAYS_CARRIED` in `web/src/utils/scope.ts`). The MCP `get_items` tool has a default `problems`
+section that calls the findings route only for an item whose `open_findings_count` is above zero, and `find_items`
+takes `has_problems`. An agent session's starting prompt lists at most five open findings, high confidence first, each
+line neutralised like other item text (`agentPromptFindingLines` in `api/internal/service/agent_prompt.go`); the
+session service reads them through `ItemFindingsReader` (`api/internal/service/item_findings_reader.go`), which
+answers with none and no query while the switch is off, and the server and the worker both wire it
+(`api/cmd/server/main.go`, `api/cmd/worker/main.go`).
 
 ### Agent chats waiting on you
 

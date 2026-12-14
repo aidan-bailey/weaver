@@ -452,3 +452,88 @@ func TestEnrich_OpenFindingsCount(t *testing.T) {
 		}
 	})
 }
+
+// has_problems matches nothing with the feature off, and the repository is not
+// asked: its query would still run against item_findings.
+func TestWorkItemService_List_HasProblemsWithChecksOffIsEmpty(t *testing.T) {
+	for name, setup := range map[string]func(*testWorkItemSetup){
+		"flag false": func(s *testWorkItemSetup) {
+			s.svc.SetItemFindings(&fakeItemFindingStore{})
+			s.svc.SetItemCheckCache(itemChecksFlag(false))
+		},
+		"no cache": func(s *testWorkItemSetup) {
+			s.svc.SetItemFindings(&fakeItemFindingStore{})
+			s.svc.SetItemCheckCache(nil)
+		},
+		"no store": func(s *testWorkItemSetup) {
+			s.svc.SetItemFindings(nil)
+			s.svc.SetItemCheckCache(itemChecksFlag(true))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, info, _, _ := findingsSetup(t, model.ProjectRoleMember, false)
+			setup(s)
+			s.itemRepo.listFilters = nil
+			got, err := s.svc.List(context.Background(), info, "TEST", &model.WorkItemFilter{HasProblems: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got == nil || got.Items == nil || len(got.Items) != 0 {
+				t.Fatalf("got %#v, want an empty list with non-nil Items", got)
+			}
+			if len(s.itemRepo.listFilters) != 0 {
+				t.Fatalf("the repository was listed %d times", len(s.itemRepo.listFilters))
+			}
+		})
+	}
+}
+
+func TestWorkItemService_List_HasProblemsWithChecksOnReachesRepository(t *testing.T) {
+	s, info, _, _ := findingsSetup(t, model.ProjectRoleMember, true)
+	s.itemRepo.listFilters = nil
+	if _, err := s.svc.List(context.Background(), info, "TEST", &model.WorkItemFilter{HasProblems: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.itemRepo.listFilters) != 1 || !s.itemRepo.listFilters[0].HasProblems {
+		t.Fatalf("repository filters = %+v, want one with HasProblems", s.itemRepo.listFilters)
+	}
+}
+
+func TestWorkItemService_List_WithoutHasProblemsIgnoresTheFlag(t *testing.T) {
+	s, info, _, _ := findingsSetup(t, model.ProjectRoleMember, false)
+	s.itemRepo.listFilters = nil
+	if _, err := s.svc.List(context.Background(), info, "TEST", &model.WorkItemFilter{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.itemRepo.listFilters) != 1 {
+		t.Fatalf("repository listed %d times, want 1", len(s.itemRepo.listFilters))
+	}
+}
+
+func TestWorkItemService_ListAcross_HasProblemsWithChecksOffIsEmpty(t *testing.T) {
+	s, info, _, _ := findingsSetup(t, model.ProjectRoleMember, false)
+	s.itemRepo.listFilters = nil
+	scope := &model.ProjectScope{Projects: []model.ScopedProject{{ProjectID: uuid.New(), ProjectKey: "TEST"}}}
+	got, err := s.svc.ListAcross(context.Background(), info, scope, &model.WorkItemFilter{HasProblems: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.Items == nil || len(got.Items) != 0 {
+		t.Fatalf("got %#v, want an empty list with non-nil Items", got)
+	}
+	if len(s.itemRepo.listFilters) != 0 {
+		t.Fatalf("the repository was listed %d times", len(s.itemRepo.listFilters))
+	}
+}
+
+func TestWorkItemService_ListAcross_HasProblemsWithChecksOnReachesRepository(t *testing.T) {
+	s, info, _, _ := findingsSetup(t, model.ProjectRoleMember, true)
+	s.itemRepo.listFilters = nil
+	scope := &model.ProjectScope{Projects: []model.ScopedProject{{ProjectID: uuid.New(), ProjectKey: "TEST"}}}
+	if _, err := s.svc.ListAcross(context.Background(), info, scope, &model.WorkItemFilter{HasProblems: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.itemRepo.listFilters) != 1 || !s.itemRepo.listFilters[0].HasProblems {
+		t.Fatalf("repository filters = %+v, want one with HasProblems", s.itemRepo.listFilters)
+	}
+}

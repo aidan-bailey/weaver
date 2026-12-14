@@ -34,7 +34,7 @@ export default defineConfig({
       // first so other tests that depend on that state don't race.
       name: 'admin',
       testMatch: /tests\/admin\//,
-      testIgnore: /assistant-agentic-workflow|assistant-runs|assistant-waiting|tests\/admin\/(item-checks|assistant-agents|assistant-agents-dock)\.spec\.ts$/,
+      testIgnore: /assistant-agentic-workflow|assistant-runs|assistant-waiting|tests\/admin\/(item-checks|item-findings|assistant-agents|assistant-agents-dock)\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
     },
@@ -67,12 +67,12 @@ export default defineConfig({
       // An agent is global, so while a test holds a second one every admin's dock changes: a + appears and the
       // tab row shows for an Assistant-only admin, which assistant.spec.ts's loom-off check (admin project)
       // counts at zero. The spec's tests make and delete their own agent, so they run one after another, and
-      // after the chain that switches assistant_enabled.
+      // after the chain that switches assistant_enabled, the model provider and the item-check settings.
       name: 'admin-assistant-agents-dock',
       testMatch: /tests\/admin\/assistant-agents-dock\.spec\.ts$/,
       fullyParallel: false,
       use: { ...devices['Desktop Chrome'] },
-      dependencies: ['admin-item-checks'],
+      dependencies: ['admin-item-findings'],
     },
     {
       // The Item checks card turns semantic search on, which semantic-search.spec.ts
@@ -81,6 +81,14 @@ export default defineConfig({
       testMatch: /tests\/admin\/item-checks\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['admin-assistant-waiting'],
+    },
+    {
+      // A finding shown on an item, dismissed and restored, and the list filter (ADEVT-629): the spec
+      // switches the same global settings as item-checks.spec.ts, so it runs after that project.
+      name: 'admin-item-findings',
+      testMatch: /tests\/admin\/item-findings\.spec\.ts$/,
+      use: { ...devices['Desktop Chrome'] },
+      dependencies: ['admin-item-checks'],
     },
     {
       // Admin › Assistant agents (ADEVT-917): agents are global and the spec edits the built-in Assistant's
@@ -103,6 +111,7 @@ export default defineConfig({
         'admin-assistant-runs',
         'admin-assistant-waiting',
         'admin-item-checks',
+        'admin-item-findings',
         'admin-assistant-agents-dock',
         'admin-assistant-agents',
       ],

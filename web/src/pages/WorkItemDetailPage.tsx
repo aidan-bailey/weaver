@@ -25,6 +25,7 @@ import type { UpdateWorkItemInput } from '@/api/workitems'
 import { localTimeFormatter } from '@/utils/localTime'
 import { formatTransitionWarning, transitionActionWarnings } from '@/utils/transitionWarnings'
 import { ParentBreadcrumb } from '@/components/workitems/ParentBreadcrumb'
+import { ItemProblems } from '@/components/itemChecks/ItemProblems'
 import { SubItemList } from '@/components/workitems/SubItemList'
 import { CommentList } from '@/components/workitems/CommentList'
 import { DescriptionWithInlineComments } from '@/components/workitems/DescriptionWithInlineComments'
@@ -748,6 +749,9 @@ export function WorkItemDetailPage() {
               readOnly={readOnly}
               summary={item.sub_item_summary}
             />
+
+            {/* Possible problems */}
+            <ItemProblems key={currentDisplayId} projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />
 
             {/* Tabs */}
             <div>

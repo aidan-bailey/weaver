@@ -164,6 +164,9 @@ type WorkItem struct {
 	Parent         *ParentSummary  `json:"parent,omitempty"`
 	SubItemSummary *SubItemSummary `json:"sub_item_summary,omitempty"`
 	BlockerSummary *BlockerSummary `json:"blocker_summary,omitempty"`
+	// OpenFindingsCount is how many open item-check findings the item shows;
+	// zero when the feature is off.
+	OpenFindingsCount int `json:"open_findings_count"`
 	// Repositories is set on list rows only; one item's links come from ListItemRepos.
 	Repositories     []ItemRepoSummary `json:"repositories,omitempty"`
 	EstimatedSeconds *int              `json:"estimated_seconds,omitempty"`
@@ -651,6 +654,41 @@ func (c *Client) CreateRelation(projectKey string, itemNumber int, targetDisplay
 		return nil, fmt.Errorf("decode relation: %w", err)
 	}
 	return &relation, nil
+}
+
+// Finding is an item-check finding as the item asked about shows it:
+// Statement is that item's side, OtherStatement the other item's
+// (findingResponse in api/internal/handler/workitem_findings.go).
+type Finding struct {
+	ID             string `json:"id"`
+	Kind           string `json:"kind"`
+	Confidence     string `json:"confidence"`
+	Explanation    string `json:"explanation"`
+	Statement      string `json:"statement"`
+	OtherStatement string `json:"other_statement"`
+	Other          struct {
+		DisplayID string `json:"display_id"`
+		Title     string `json:"title"`
+		Status    string `json:"status"`
+	} `json:"other"`
+}
+
+// ListFindings lists the item's open findings (no include_dismissed).
+func (c *Client) ListFindings(projectKey string, itemNumber int) ([]Finding, error) {
+	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/findings", url.PathEscape(projectKey), itemNumber)
+	data, err := c.doRequest("GET", path, nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var findings []Finding
+	if err := json.Unmarshal(resp.Data, &findings); err != nil {
+		return nil, fmt.Errorf("decode findings: %w", err)
+	}
+	return findings, nil
 }
 
 func (c *Client) ListRelations(projectKey string, itemNumber int) ([]Relation, error) {

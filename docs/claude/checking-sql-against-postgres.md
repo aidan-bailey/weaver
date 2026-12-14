@@ -28,6 +28,7 @@ Copy the query out of its Go constant, write each parameter as `$N` with an expl
 - **The script uses the worktree's migrations.** A migration you are still writing is applied as it stands, so a mistake in it fails here as `MIGRATION FAILED: <file>`.
 - **Docker must be able to pull `pgvector/pgvector:pg16`.** The E2E stack and the dev services use the same image, so it is normally cached.
 - **To check what a query returns, a `TestDB_*` test beats an E2E build, but its database holds the schema only.** `dbtest.Migrated(t)` gives each test its own migrated database (`make test-db` runs them), and the rows the services seed at startup are missing: the built-in Task and Ticket workflows come from `WorkflowService.SeedDefaultWorkflows`, not a migration. A test that needs them calls the seed itself; model: `TestDB_ListAllStatuses_EverySystemWorkflowBuiltInWins` (`api/internal/repository/workflow_db_test.go`).
+- **A both-ways item finding is stored in UUID order.** `item_findings` keeps a `duplicate`, `overlap` or `conflict` with its two items as `item_a_id < item_b_id`, so a test or query that finds one by `item_a_id` (or `row.A`) equal to the reporting item misses it whenever the other item's UUID is lower: a `TestDB_*` test that dismissed a duplicate that way passed or failed by UUID order. Select it by kind and both sides.
 
 ## What the gates won't tell you
 

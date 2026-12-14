@@ -1,4 +1,4 @@
-# Adding a tool set or a built-in assistant agent
+# Adding a tool set, a built-in assistant agent or an unattended rule
 
 **Symptom:** an agent whose process starts on the wrong tools; a runner that answers a turn on the assistant's tools when the agent named another set; an agent's edited instructions that a running chat ignores; an upsert on `assistant_conversations` that fails with "there is no unique or exclusion constraint matching the ON CONFLICT specification"; a General or temp chat that shows another agent.
 
@@ -21,6 +21,15 @@
 3. **The prompt-tools test** checks the instructions against the set: `TestPromptTools_BuiltinInstructionsNameTheirSetsTools` fails on a tool the set lacks.
 4. **The web needs no change**: the new agent's tab, its `+` entry and its list mark come from `GET /assistant/agents` and the chat list. Its default name reaches the UI as typed, since only the Assistant's default name is translated (`agentLabel`, `web/src/utils/agentIcons.ts`).
 
+## Adding an unattended rule
+
+An agent's unattended rule says what a run of it may do with nobody to approve (`off`, `read_only`, `standard`); a transition action's run is judged by the rule its agent had when it started. Nothing compiles between the pieces below, so a new rule that misses one passes the build and fails at run time.
+
+1. **The constant and the list** (`api/internal/assistant/agents.go`): add it to `UnattendedRules`, the names the agent API and `ValidUnattendedRule` accept.
+2. **A case in `DecideUnattended`** (`api/internal/assistant/unattended.go`). A name the switch lacks falls to the default and refuses every call, so a rule with no case runs as `off` with no error. Add a row for it to the table in `api/internal/assistant/unattended_test.go`.
+3. **A new refusal reason**, if the rule has one: a `RunRefused*` constant beside the others, its name in `AUTO_REASONS` (`web/src/components/assistant/ApprovalCard.tsx`) and `assistant.autoApproval.reasons.<reason>` in every locale. A reason missing from `AUTO_REASONS` shows the card the plain outcome line with no reason, and one missing from a locale shows the key.
+4. **The docs**: `docs/ARCHITECTURE.md`'s "Unattended runs" bullet and `docs/claude/assistant-unattended-runs.md` say what each rule does.
+
 ## Traps
 
 - **Instructions are data.** They go into the prompt as a value, between `[Instructions]` and `[End instructions]`, and are never template source: an admin's text with `{{` in it must render as written. **Enforced** by `TestRenderAssistantPrompt_InstructionsAreData`.
@@ -28,6 +37,7 @@
 - **General and temp chats are always the Assistant's**, and a General chat's id is its user's id. A route that takes an agent applies it to item chats; don't give General or a temp chat an agent, and don't treat its id as a fresh one.
 - **Every `ON CONFLICT` on the conversations' unique index names `(user_id, work_item_id, agent_id) WHERE NOT temporary`.** The index is partial, so an arbiter without the predicate fails at the first upsert, after the migration applied cleanly. **Enforced** for the item-chat upsert by `TestEnsureItemConversationQuery_Shape`; any other statement is **Convention**.
 - **An older runner is never sent another set** (`runnerKnows`, `api/internal/service/assistant.go`). It ignores the turn's `toolset` and runs the assistant's tools, so a read-only agent would be given writes. The API reads the status's `tool_sets` before a turn that would start a process on a set other than the assistant's, and answers `assistant_runner_outdated`. **Enforced** by `TestAssistantSend_OldRunnerIsNotSentAnotherToolSet`.
+- **An agent a transition action names can't be deleted or have its rule turned `off`** (`assistant_agent_in_use`, 409, with the count of actions, disabled ones too), so a move never finds its agent gone. The count and the write are not one transaction, and an action can be saved between them: `Enqueue` and a run's start therefore check the agent again (`transition_action_agent_unknown`, `transition_action_agent_not_unattended`) and fail the run with that key. A change that removes the in-use check, or the runs' own, leaves actions that fail on every move. **Enforced** by `TestAssistantAgent_InUse`, `TestAssistantRunEnqueue_AgentRefusals` and `TestAssistantRun_AgentTurnedOffFailsAtStart`.
 - **An agent is global, so an E2E spec that creates one runs in the `admin-assistant-agents-dock` project** (`test/e2e/playwright.config.ts`; `admin-assistant-agent-runs`, after it, when a transition action names the agent), serially, after every other admin spec. Every admin's dock shows the agent in its `+` menu, so a spec running beside it sees a tab row it didn't expect. **Convention** — dock specs that fail only in the full suite.
 - **`web/src/utils/agentIcons.ts`'s map is held to `AgentIcons` by `web/src/utils/agentIcons.test.ts`**, so a new icon name lands in `AgentIcons` (`api/internal/assistant/agents.go`) and the web map together. **Enforced** by `web/src/utils/agentIcons.test.ts`.
 - **A dock decision taken before the chat list has answered sees no open chats.** The lookup then asks the server for the item's chat with no agent, which opens or reopens the Assistant's chat: on a reload that drops the chat last chosen on the item, and it reopens a closed Assistant chat when the item's only open chat is another agent's. `lookUp` (`web/src/contexts/DockContext.tsx`) therefore waits for the list (`qc.ensureQueryData` on `ASSISTANT_TABS_KEY`) before deciding and resolves the chat with `chatToShow`; a new entry point that picks a chat goes through `lookUp`, or waits for the list itself. **Enforced** by the two reload tests in `test/e2e/tests/admin/assistant-agents-dock.spec.ts`, `the item keeps the chat last chosen on it across a reload` and `a reload of an item whose only open chat is the Reader's shows it, and leaves the Assistant's closed`.

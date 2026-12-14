@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -901,6 +902,54 @@ func TestAgentClose_StoresUsageOnKillingRun(t *testing.T) {
 	}
 	if !reflect.DeepEqual(row.Usage, testUsage(2)) {
 		t.Fatalf("usage %+v, want %+v stored before the kill ended the row", row.Usage, testUsage(2))
+	}
+}
+
+func TestAgentClose_StoresBranchBeforeAdvancing(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepPausing)
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: model.LoomBranchRead{Head: "h1", Ahead: intp(0)}}
+
+	e.advance(t)
+
+	if strVal(row.HeadCommit) != "h1" {
+		t.Fatalf("head %s, want h1", strVal(row.HeadCommit))
+	}
+	if a := row.UsableAhead(); a == nil || *a != 0 {
+		t.Fatalf("usable ahead %v, want 0", a)
+	}
+}
+
+// The close reads loom once more right before the kill, so the head it stores is the
+// last one loom had.
+func TestAgentClose_ReadsBeforeKill(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepKilling)
+	e.loom.sessions = []loom.SessionState{
+		{Status: "Paused", Branch: model.LoomBranchRead{Head: "h1"}},
+		{Status: "Paused", Branch: model.LoomBranchRead{Head: "h2"}},
+	}
+
+	e.advance(t)
+
+	if strVal(row.CloseStep) != "closed" || row.EndedAt == nil || strVal(row.HeadCommit) != "h2" {
+		t.Fatalf("step %s ended %v head %s, want closed, ended and h2", strVal(row.CloseStep), row.EndedAt, strVal(row.HeadCommit))
+	}
+	k := slices.Index(e.loom.calls, "kill")
+	if k < 1 || e.loom.calls[k-1] != "session" {
+		t.Fatalf("calls %v, want a session read just before the kill", e.loom.calls)
+	}
+}
+
+func TestAgentClose_KillsWhenThePreKillReadFails(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepKilling)
+	e.loom.sessionErrs = []error{nil, loom.ErrUnreachable}
+
+	e.advance(t)
+
+	if len(e.loom.killed) != 1 || strVal(row.CloseStep) != "closed" {
+		t.Fatalf("killed %v step %s, want one kill and closed", e.loom.killed, strVal(row.CloseStep))
 	}
 }
 

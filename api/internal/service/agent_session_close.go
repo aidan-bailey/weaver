@@ -178,6 +178,7 @@ func (s *AgentSessionService) AdvanceCloses(ctx context.Context) error {
 			// Stored before advanceClose, which may end the row, after which
 			// its figures no longer change.
 			s.storeUsage(ctx, row, st.Usage)
+			s.storeBranch(ctx, row, st.Branch)
 		case errors.Is(err, loom.ErrNotFound):
 			if gerr := s.closeGone(ctx, row); gerr != nil {
 				log.Ctx(ctx).Error().Err(gerr).Str("loom_session_row", row.ID.String()).Msg("ending a gone closing agent session")
@@ -499,6 +500,14 @@ func (s *AgentSessionService) closeKilling(ctx context.Context, r *closeRun) boo
 		log.Ctx(ctx).Error().Str("loom_session_row", r.row.ID.String()).Msg("closing an agent session reached killing without an archive; going back to archiving")
 		s.moveTo(ctx, r.row, model.LoomCloseStepArchiving)
 		return false
+	}
+	// One more read, so the branch facts stored are the last loom had: the kill removes
+	// the worktree. A failed read never holds the close back.
+	if _, st, rerr := s.loom.Session(ctx, *r.row.LoomSessionID); rerr != nil {
+		log.Ctx(ctx).Warn().Err(rerr).Str("loom_session_row", r.row.ID.String()).Msg("closing an agent session: reading loom before the kill failed; killing with what is stored")
+	} else {
+		s.storeUsage(ctx, r.row, st.Usage)
+		s.storeBranch(ctx, r.row, st.Branch)
 	}
 	err := s.loom.Kill(ctx, *r.row.LoomSessionID)
 	switch {

@@ -58,6 +58,9 @@ type asFakeSessions struct {
 	setUsageErr                      error        // returned by SetUsage when set
 	usageCalls                       int          // SetUsage calls
 	setCloseErrorErr                 error        // returned by SetCloseError when set
+	setBranchErr                     error        // returned by SetBranch when set
+	branchReads                      []model.LoomBranchRead
+	branchAts                        []time.Time
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -115,6 +118,37 @@ func (f *asFakeSessions) SetUsage(_ context.Context, id uuid.UUID, u *model.Loom
 		r.Usage = u
 	}
 	return nil
+}
+
+// SetBranch applies the SQL's keep rules to the row's branch facts: a value the read
+// lacks keeps the stored one, and ahead is counted at the read's head. pushed_head is left
+// to the repository's DB test.
+func (f *asFakeSessions) SetBranch(_ context.Context, id uuid.UUID, b model.LoomBranchRead, at time.Time) (*model.LoomSessionBranch, error) {
+	f.branchReads = append(f.branchReads, b)
+	f.branchAts = append(f.branchAts, at)
+	if f.setBranchErr != nil {
+		return nil, f.setBranchErr
+	}
+	r := f.rows[id]
+	if r == nil || r.EndedAt != nil {
+		return nil, nil
+	}
+	if b.Branch != "" {
+		r.Branch = &b.Branch
+	}
+	if b.Head != "" {
+		r.HeadCommit = &b.Head
+	}
+	if b.Ahead != nil {
+		r.Ahead = b.Ahead
+		r.AheadHead = asNilIfEmpty(b.Head)
+	}
+	if b.PR != nil {
+		n := b.PR.Number
+		r.PRNumber, r.PRURL = &n, asNilIfEmpty(b.PR.URL)
+	}
+	got := r.LoomSessionBranch
+	return &got, nil
 }
 func (f *asFakeSessions) End(_ context.Context, id uuid.UUID, at time.Time) error {
 	r := f.rows[id]
@@ -559,6 +593,7 @@ type asFakeLoom struct {
 	raw           map[int64]string
 	states        map[int64]loom.SessionState
 	sessionErr    map[int64]error
+	sessionErrs   []error // one popped per Session call, returned when non-nil, before the other answers
 	sessionCalls  int
 	turnsQuery    url.Values
 	sendErr       error
@@ -637,6 +672,13 @@ func (f *asFakeLoom) Create(_ context.Context, req loom.CreateRequest) (int64, e
 func (f *asFakeLoom) Session(_ context.Context, id int64) (json.RawMessage, loom.SessionState, error) {
 	f.sessionCalls++
 	f.calls = append(f.calls, "session")
+	if len(f.sessionErrs) > 0 {
+		err := f.sessionErrs[0]
+		f.sessionErrs = f.sessionErrs[1:]
+		if err != nil {
+			return nil, loom.SessionState{}, err
+		}
+	}
 	if err := f.sessionErr[id]; err != nil {
 		return nil, loom.SessionState{}, err
 	}
@@ -1946,6 +1988,57 @@ func TestAgentSync_UsageStoreErrorKeepsState(t *testing.T) {
 
 	if row.Status != "Prompting" || row.Usage != nil {
 		t.Fatalf("status %q usage %+v, want Prompting and nil", row.Status, row.Usage)
+	}
+}
+
+func intp(n int) *int { return &n }
+
+func TestAgentSync_StoresBranch(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: model.LoomBranchRead{
+		Branch: "agent/1", Head: "h1", Ahead: intp(2), PR: &model.LoomPullRequest{Number: 12, URL: "u"}}}
+
+	e.sync(t)
+
+	if strVal(row.Branch) != "agent/1" || strVal(row.HeadCommit) != "h1" {
+		t.Fatalf("branch %s head %s, want agent/1 and h1", strVal(row.Branch), strVal(row.HeadCommit))
+	}
+	if a := row.UsableAhead(); a == nil || *a != 2 {
+		t.Fatalf("usable ahead %v, want 2", a)
+	}
+	if row.PRNumber == nil || *row.PRNumber != 12 {
+		t.Fatalf("pr number %v, want 12", row.PRNumber)
+	}
+	if len(e.sessions.branchAts) == 0 || !e.sessions.branchAts[0].Equal(e.now.UTC()) || e.sessions.branchAts[0].Location() != time.UTC {
+		t.Fatalf("branch read at %v, want %v in UTC", e.sessions.branchAts, e.now.UTC())
+	}
+}
+
+func TestAgentSync_EmptyBranchReadKeepsStored(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	h := "h1"
+	row.HeadCommit = &h
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: model.LoomBranchRead{}}
+
+	e.sync(t)
+
+	if strVal(row.HeadCommit) != "h1" {
+		t.Fatalf("head %s, want the stored h1", strVal(row.HeadCommit))
+	}
+}
+
+func TestAgentSync_BranchStoreErrorKeepsState(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	e.sessions.setBranchErr = errors.New("db down")
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Prompting", Branch: model.LoomBranchRead{Head: "h1"}}
+
+	e.sync(t) // fails the test on an error
+
+	if row.Status != "Prompting" || row.HeadCommit != nil {
+		t.Fatalf("status %q head %v, want Prompting and nil", row.Status, row.HeadCommit)
 	}
 }
 

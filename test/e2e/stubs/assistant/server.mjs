@@ -9,6 +9,10 @@
 //   context names one, else with no input, as for an input too large to send) and
 //   waits; a message containing "ask me" replies "Which do you want, A or B?"; otherwise it
 //   replies "Stub reply.". turn_done ends it.
+//   A message containing "label set" asks approval of save_labels creating global size/XS and
+//   editing size/S, and replies "Saved them." or "Left them."; one containing "drop label" asks
+//   approval of delete kind label for size/XL, and replies "Deleted it." or "Left it.". Neither
+//   calls the API: the card is what the spec checks.
 //   A message containing "draft action" or "improve prompt" plays an agentic-workflow turn
 //   against the workflow named in the turn's "Page: agentic actions for workflow" line,
 //   acting with the conversation's key:
@@ -290,6 +294,24 @@ async function playTurn(c, proc, record) {
     const outcome = await askApproval(c, proc, 'update_items', summary, input)
     if (outcome === 'cancelled' || !alive()) return
     reply = outcome === 'allowed' ? 'Done, closed it.' : 'OK, left it.'
+  }
+  // The summaries the runner gives these calls (Summarize, api/internal/assistant/runner/summary.go).
+  if (/label set/i.test(userText)) {
+    const input = {
+      labels: [
+        { name: 'size/XS', color: '#22c55e', description: 'One file, a few lines' },
+        { label: 'size/S', color: '#84cc16' },
+      ],
+    }
+    const outcome = await askApproval(c, proc, 'save_labels', 'save_labels: 2 labels, color, description, name', input)
+    if (outcome === 'cancelled' || !alive()) return
+    reply = outcome === 'allowed' ? 'Saved them.' : 'Left them.'
+  }
+  if (/drop label/i.test(userText)) {
+    const input = { kind: 'label', targets: [{ label: 'size/XL' }] }
+    const outcome = await askApproval(c, proc, 'delete', 'delete label: label → size/XL', input)
+    if (outcome === 'cancelled' || !alive()) return
+    reply = outcome === 'allowed' ? 'Deleted it.' : 'Left it.'
   }
   const draft = /draft action/i.test(userText)
   if (draft || /improve prompt/i.test(userText)) {

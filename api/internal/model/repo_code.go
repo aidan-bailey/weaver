@@ -1,5 +1,7 @@
 package model
 
+import "time"
+
 // The Code* types describe what the assistant reads from a repository's bare
 // git mirror. They carry no JSON tags: the handler shapes the response.
 
@@ -24,6 +26,21 @@ type CodeRefList struct {
 	Branches      []CodeBranch
 	Tags          []CodeBranch
 	Truncated     bool
+}
+
+// MergeCommit is a merge commit on a branch's first-parent line: its full
+// hash, committer time (UTC) and subject.
+type MergeCommit struct {
+	Hash        string
+	CommittedAt time.Time
+	Subject     string
+}
+
+// MergeCommitList holds merges newest first. Truncated is set when git's
+// output hit the reader's cap, so the oldest are missing.
+type MergeCommitList struct {
+	Commits   []MergeCommit
+	Truncated bool
 }
 
 // CodeRef is a branch or tag read from a mirror, resolved to a commit.

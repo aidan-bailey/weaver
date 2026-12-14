@@ -15,7 +15,7 @@ import (
 
 func createItemsTool(string) mcp.Tool {
 	return rawTool("create_items",
-		"Create work items, each with any field. Give an item a ref and a later item's parent or relation target can name it as $ref, so a parent and its children, or items that block each other, are made in one call. Runs in order; an item whose $ref parent was not created is skipped, a failure does not stop the rest, and nothing is rolled back.",
+		"Create work items. An item's ref (say a) lets later items' parent or relation target name it as $a, so linked items are made in one call. An item whose $ref parent was not created is skipped.",
 		`{"type":"object","required":["items"],"properties":{"items":{"type":"array","items":{"type":"object","required":["project","title"],"properties":{
 "project":{"type":"string","description":"KEY or namespace/KEY"},
 "title":{"type":"string"},
@@ -25,15 +25,15 @@ func createItemsTool(string) mcp.Tool {
 "labels":{"type":"array","items":{"type":"string"}},
 "due_date":{"type":"string","description":"YYYY-MM-DD"},
 "assignee":{"type":"string","description":"Email, exact name or 'me'"},
-"status":{"type":"string","description":"An open status of the item's workflow; default its first"},
-"milestone":{"type":"string","description":"Milestone name"},
-"queue":{"type":"string","description":"Queue name"},
-"parent":{"type":"string","description":"Item reference (KEY-N or namespace/KEY-N), or $ref of an earlier item"},
-"repositories":{"type":"array","items":{"type":"string"},"description":"Repository names to link; each must be assigned to the project"},
+"status":{"type":"string","description":"Open status of its workflow; default the first"},
+"milestone":{"type":"string","description":"Name"},
+"queue":{"type":"string","description":"Name"},
+"parent":{"type":"string","description":"Item reference or earlier $ref"},
+"repositories":{"type":"array","items":{"type":"string"},"description":"Repository names, assigned to the project"},
 "relations":{"type":"array","items":{"type":"object","required":["type","target"],"properties":{
 "type":{"type":"string","enum":["blocks","blocked_by","relates_to","duplicates","caused_by"]},
-"target":{"type":"string","description":"Item reference, or $ref of an earlier item"}}},"description":"Relations from the new item"},
-"ref":{"type":"string","description":"A label later items name as $label"}}}}}}`)
+"target":{"type":"string","description":"Item reference or earlier $ref"}}},"description":"From the new item"},
+"ref":{"type":"string"}}}}}}`)
 }
 
 type newItemArg struct {

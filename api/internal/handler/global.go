@@ -381,8 +381,10 @@ type globalAgentSessionResponse struct {
 }
 
 // AgentSessions handles GET /api/v1/agent-sessions: active agent sessions
-// across the caller's projects, newest first, paginated by cursor. The list is
-// empty when the loom integration is off.
+// across the caller's projects, newest first, paginated by cursor. With
+// include_ended=true (any other value is ignored) it lists each item's latest
+// session instead, ended ones included, in the same shape. The list is empty
+// when the loom integration is off.
 func (h *GlobalHandler) AgentSessions(w http.ResponseWriter, r *http.Request) {
 	info := model.AuthInfoFromContext(r.Context())
 	if info == nil {
@@ -403,9 +405,13 @@ func (h *GlobalHandler) AgentSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sessions, hasMore, err := h.agents.ListActiveAcross(r.Context(), scope, cursor, limit)
+	list := h.agents.ListActiveAcross
+	if q.Get("include_ended") == "true" {
+		list = h.agents.ListLatestAcross
+	}
+	sessions, hasMore, err := list(r.Context(), scope, cursor, limit)
 	if err != nil {
-		handleAgentSessionError(w, r, err, "failed to list active agent sessions")
+		handleAgentSessionError(w, r, err, "failed to list agent sessions")
 		return
 	}
 

@@ -1,6 +1,6 @@
 import type { AgentSession } from '@/api/agentSessions'
 import { agentBadge, type AgentBadge } from './agentSession'
-import type { WorkItemGraph } from './workItemGraph'
+import type { GraphNode, WorkItemGraph } from './workItemGraph'
 
 /** What a node's agent mark says: its agent works, waits on the user, has finished, or is stalled. */
 export type AgentMark = 'working' | 'waiting' | 'finished' | 'stalled'
@@ -47,6 +47,62 @@ export function nodeAgents(graph: WorkItemGraph, sessions: ReadonlyMap<string, A
     out.set(node.id, { session, badge, mark: agentMark(badge) })
   }
   return out
+}
+
+/** Which rule makes a node ready to close: all its sub-items done, or its agent's branch merged and the agent finished. */
+export type ReadyRule = 'subItems' | 'merged'
+
+type Translate = (key: string, opts?: Record<string, unknown>) => string
+
+/**
+ * The merged rule: an open, loaded item whose session's branch is merged, whose session has ended or whose
+ * agent reports done, with no unfinished sub-items. It reads the session, not the badge: the badge shows a
+ * close in progress or a sync error ahead of done, and neither undoes a finished, merged session.
+ */
+export function mergedReady(node: GraphNode, agent: NodeAgent | undefined): boolean {
+  if (node.standIn || (node.category !== 'todo' && node.category !== 'in_progress')) return false
+  const session = agent?.session
+  if (!session?.merged_at) return false
+  const finished = !!session.ended_at || (session.session_group === 'your_turn' && session.verdict === 'done')
+  if (!finished) return false
+  return node.subItems === null || node.subItems.completed === node.subItems.total
+}
+
+/** Which rule makes a node ready to close: the sub-items rule first, else the merged rule; null for neither. */
+export function readyRule(node: GraphNode, agent: NodeAgent | undefined): ReadyRule | null {
+  if (node.readyToClose) return 'subItems'
+  return mergedReady(node, agent) ? 'merged' : null
+}
+
+/** The nodes only the merged rule makes ready, by ID: the canvas's input beside the marks. */
+export function mergedReadyNodes(graph: WorkItemGraph, agents: ReadonlyMap<string, NodeAgent>): Set<string> {
+  const out = new Set<string>()
+  for (const [id, agent] of agents) {
+    const node = graph.nodes.get(id)
+    if (node && readyRule(node, agent) === 'merged') out.add(id)
+  }
+  return out
+}
+
+/** The words for the rule that made a node ready to close. */
+export function readyLine(rule: ReadyRule, t: Translate): string {
+  return t(`workitems.graph.ready.${rule}`)
+}
+
+/** "<branch> · Merged <date>" or "<branch> · Not merged yet"; null for a session with no branch. */
+export function branchLine(session: AgentSession, t: Translate, formatDate: (iso: string) => string): string | null {
+  if (!session.branch) return null
+  return session.merged_at
+    ? t('workitems.graph.branch.merged', { branch: session.branch, date: formatDate(session.merged_at) })
+    : t('workitems.graph.branch.notMerged', { branch: session.branch })
+}
+
+/** "Merged <date>" or "Not merged yet", without the branch (the zoom card's short form); null for a session with no branch. */
+export function mergeState(session: AgentSession, t: Translate, formatDate: (iso: string) => string): string | null {
+  if (!session.branch) return null
+  return session.merged_at
+    ? t('workitems.graph.mergeState.merged', { date: formatDate(session.merged_at) })
+    : t('workitems.graph.mergeState.notMerged')
 }
 
 /** The marked nodes' marks, by node ID. */

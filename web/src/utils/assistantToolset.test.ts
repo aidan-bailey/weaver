@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { isReadTool } from './assistantRefresh'
 import { BATCH_TOOLS } from './approvalBatch'
 import { SAVE_TRANSITION_ACTIONS } from './transitionActionApproval'
+import { SAVE_WORKFLOW } from './workflowApproval'
 
 type Tool = { name: string; kind: string; sets: string[] }
 
@@ -36,7 +37,7 @@ describe('mcp/toolset.json against the web app', () => {
   })
 
   it('every tool name an approval card keys on exists', () => {
-    for (const name of [SAVE_TRANSITION_ACTIONS, ...BATCH_TOOLS]) {
+    for (const name of [SAVE_TRANSITION_ACTIONS, SAVE_WORKFLOW, ...BATCH_TOOLS]) {
       expect(names, name).toContain(name)
     }
   })
@@ -46,6 +47,6 @@ describe('mcp/toolset.json against the web app', () => {
       .filter((t) => t.sets.includes('assistant') && (t.kind === 'write' || t.kind === 'delete'))
       .map((t) => t.name)
       .sort()
-    expect([SAVE_TRANSITION_ACTIONS, ...BATCH_TOOLS].sort()).toEqual(asks)
+    expect([SAVE_TRANSITION_ACTIONS, SAVE_WORKFLOW, ...BATCH_TOOLS].sort()).toEqual(asks)
   })
 })

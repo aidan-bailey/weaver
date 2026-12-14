@@ -455,14 +455,22 @@ func (m *Manager) RequestApproval(ctx context.Context, conv uuid.UUID, tool stri
 		return false, "no active conversation"
 	}
 	short := shortTool(tool)
-	// "Approve for this chat" never covers a tool that destroys content.
-	if c.approveAll && !slices.Contains(c.proc.toolSet.AlwaysAsk(), short) {
+	// "Approve for this chat" never covers a tool that destroys content, nor a
+	// save_workflow call that drops transition actions.
+	if c.approveAll && !c.proc.toolSet.AlwaysAsksFor(short, input) {
 		m.mu.Unlock()
 		return true, ""
 	}
 	// A card with no input shows the summary alone, which names one target at
-	// most: a call that changes several things is never approved from it.
+	// most: a call that changes several things is never approved from it, nor
+	// one that asks for what its input holds (a save_workflow call that drops
+	// actions), as the summary cuts the drops the card must name.
 	if len(input) > approvalInputMaxBytes && TargetCount(short, input) > 1 {
+		m.mu.Unlock()
+		return false, approvalTooLargeMessage
+	}
+	ts := c.proc.toolSet
+	if approvalInput(input) == nil && !slices.Contains(ts.AlwaysAsk(), short) && ts.AlwaysAsksFor(short, input) {
 		m.mu.Unlock()
 		return false, approvalTooLargeMessage
 	}

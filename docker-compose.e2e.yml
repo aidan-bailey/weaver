@@ -317,6 +317,7 @@ services:
       GRAPHITI_CURATION_DEBOUNCE: "1s"
       MIRROR_DIR: "/var/lib/weaver/mirrors"
       MIRROR_POLL_INTERVAL: "2s"
+      LOOM_MERGE_INTERVAL: "2s"
       ISSUE_SYNC_POLL_INTERVAL: "2s"
       # Item checks tick every few seconds, and an item is due a second after its
       # last change, so a spec sees a check run without waiting minutes.

@@ -7,6 +7,7 @@ const (
 	PathComments         = "comments"
 	PathAttachments      = "attachments"
 	PathRelations        = "relations"
+	PathFindings         = "findings"
 	PathBlockers         = "blockers"
 	PathSplit            = "split"
 	PathSubItems         = "sub-items"

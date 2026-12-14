@@ -5,6 +5,7 @@ import { useModelProvider, usePublicSettings, useSetSystemSetting } from '@/hook
 import { Toggle } from '@/components/ui/Toggle'
 import { Spinner } from '@/components/ui/Spinner'
 import { AssistantCard } from '@/components/assistant/AssistantCard'
+import { ItemChecksCard } from '@/components/itemChecks/ItemChecksCard'
 
 export function SystemFeaturesPage() {
   const { t } = useTranslation()
@@ -98,6 +99,9 @@ export function SystemFeaturesPage() {
           />
         </div>
       </div>
+
+      {/* Item checks: below Semantic Search, which it needs; feature specs find the first two switches by position */}
+      <ItemChecksCard />
 
       {/* Agent chats waiting on you */}
       <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-6" data-testid="assistant-waiting-card">

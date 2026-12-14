@@ -26,6 +26,13 @@ func NewFeatureFlagCache(key string, ttl time.Duration, settings SystemSettingRe
 	return &FeatureFlagCache{key: key, ttl: ttl, settings: settings}
 }
 
+// Invalidate drops the cached value, so the next read asks the settings again.
+func (c *FeatureFlagCache) Invalidate() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.expiry = time.Time{}
+}
+
 func (c *FeatureFlagCache) isEnabled(ctx context.Context) bool {
 	c.mu.RLock()
 	if time.Now().Before(c.expiry) {

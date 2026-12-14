@@ -1,0 +1,49 @@
+<item>
+P1-12 (task, status: In Progress [in_progress], created 2026-12-01)
+Title: Add retry to the importer
+Parent: P1-3
+Relations: P1-12 blocks P1-14, P1-9 relates_to P1-12
+
+Description:
+Retry the import three times.
+Back off between tries.
+
+Comments, oldest first:
+
+--- 2026-12-02 Ana:
+We decided on five tries.
+
+--- 2026-12-03 Ben:
+Agreed, five.
+</item>
+
+<candidate>
+P1-14 (bug, status: Done [done], created 2026-12-04, resolved 2026-12-05)
+Title: Importer gives up too early
+Parent: none
+Relations: none
+
+Description:
+The importer stops after one failure.
+
+Comments, oldest first:
+
+--- 2026-12-05 Ana:
+Fixed: five tries now.
+</candidate>
+
+<candidate>
+P1-9 (story, status: To Do [todo], created 2026-12-01)
+Title: Importer overview
+Parent: none
+Relations: none
+
+Description:
+
+
+Comments, oldest first:
+(1 earlier comment left out)
+
+--- 2026-12-03 Ana:
+Short note.
+</candidate>

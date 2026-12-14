@@ -97,6 +97,10 @@ type Config struct {
 	// SLA Monitor
 	SLAMonitorInterval time.Duration // How often to scan for SLA breaches (default: 60s)
 
+	// Item checks
+	ItemCheckInterval time.Duration // How often the worker looks for due item checks (default: 30s)
+	ItemCheckDelay    time.Duration // How long after an item's latest change its check is due (default: 2m)
+
 	// Token cleanup
 	TokenCleanupInterval time.Duration // How often to purge expired verification tokens (default: 1h)
 	RepoSyncInterval     time.Duration // How often the worker re-syncs stale source repositories (default: 1h)
@@ -197,6 +201,20 @@ func Load() (*Config, error) {
 		}
 	}
 
+	itemCheckInterval := 30 * time.Second
+	if v := os.Getenv("ITEM_CHECK_INTERVAL"); v != "" {
+		if parsed, err := time.ParseDuration(v); err == nil && parsed > 0 {
+			itemCheckInterval = parsed
+		}
+	}
+
+	itemCheckDelay := 2 * time.Minute
+	if v := os.Getenv("ITEM_CHECK_DELAY"); v != "" {
+		if parsed, err := time.ParseDuration(v); err == nil && parsed > 0 {
+			itemCheckDelay = parsed
+		}
+	}
+
 	tokenCleanupInterval := 1 * time.Hour
 	if v := os.Getenv("TOKEN_CLEANUP_INTERVAL"); v != "" {
 		if parsed, err := time.ParseDuration(v); err == nil && parsed > 0 {
@@ -249,6 +267,8 @@ func Load() (*Config, error) {
 		WorkerDBPool:        workerDBPool,
 		BackfillStats:       envOrDefault("BACKFILL_STATS", "") == "true",
 		SLAMonitorInterval:   slaMonitorInterval,
+		ItemCheckInterval:    itemCheckInterval,
+		ItemCheckDelay:       itemCheckDelay,
 		TokenCleanupInterval: tokenCleanupInterval,
 		RepoSyncInterval:     repoSyncInterval,
 		OllamaURL:           envOrDefault("OLLAMA_URL", ""),

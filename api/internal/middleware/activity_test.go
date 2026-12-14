@@ -684,7 +684,7 @@ func TestSafePathParams_CoverEveryRouterParamExceptCode(t *testing.T) {
 	if safePathParams["*"] {
 		t.Error(`"*" (a wildcard's match) must not be safe`)
 	}
-	for _, name := range []string{"namespace", "slug", "projectKey", "itemNumber", "logId", "keyId", "accountId", "documentId", "job"} {
+	for _, name := range []string{"namespace", "slug", "projectKey", "itemNumber", "logId", "keyId", "accountId", "documentId", "job", "findingId"} {
 		if !safePathParams[name] {
 			t.Errorf("%q should be safe", name)
 		}

@@ -45,7 +45,7 @@
 |---|---|
 | `api/internal/model/server_log.go` | `ServerLogEntry`, its constants, `Normalize`, the filter, page and stats types, the retention setting |
 | `api/internal/config/server_log.go` | `LoadServerLog`: the three env vars |
-| `api/internal/database/migrations/000099_create_server_logs.{up,down}.sql` | The table and its indexes |
+| `api/internal/database/migrations/000100_create_server_logs.{up,down}.sql` | The table and its indexes |
 | `api/internal/repository/server_log.go` | Batch write, list, get, stats, trim deletes |
 | `api/internal/repository/server_log_lookup.go` | The resolver's five batched lookups |
 | `api/internal/serverlog/sink.go` | `LogSink` |
@@ -232,7 +232,7 @@ Metadata is "oversized" when its JSON encoding exceeds 4096 bytes; it is then re
 ### Task 2: The table and the write path
 
 **Files:**
-- Create: `api/internal/database/migrations/000099_create_server_logs.up.sql`, `…down.sql` (run `make migrate-new name=create_server_logs`; if the number it gives is not 000099, use what it gives everywhere)
+- Create: `api/internal/database/migrations/000100_create_server_logs.up.sql`, `…down.sql` (run `make migrate-new name=create_server_logs`; if the number it gives is not 000099, use what it gives everywhere)
 - Create: `api/internal/repository/server_log.go`, `server_log_test.go`, `server_log_db_test.go`
 
 **Interfaces:**

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
@@ -29,7 +30,16 @@ type SystemSettingService struct {
 	signInGuard   SignInGuard
 	issueSync     *IssueSyncSettingsReader
 	serverLog     *ServerLogRetentionReader
+	itemChecks    ItemCheckQueue
 	providerCheck func(ctx context.Context) error
+}
+
+// ItemCheckQueue is what the item checks switch needs from the check queue:
+// the backfill that puts every open item up for a check, and the count of
+// items still waiting for one.
+type ItemCheckQueue interface {
+	MarkAllOpenDue(ctx context.Context, now time.Time) (int64, error)
+	CountWaiting(ctx context.Context) (int, error)
 }
 
 // SignInGuard vets a change to a setting before it is saved: value is the new
@@ -46,7 +56,15 @@ func (s *SystemSettingService) SetPublisher(p EventPublisher) {
 	s.publisher = p
 }
 
-// SetOnChange configures a callback invoked after every successful Set.
+// SetItemChecks configures the check queue the item checks switch backfills
+// and reports on. Without one the backfill is skipped and nothing waits.
+func (s *SystemSettingService) SetItemChecks(q ItemCheckQueue) {
+	s.itemChecks = q
+}
+
+// SetOnChange configures a callback invoked after every successful Set. A
+// delete calls it only for the keys the item checks switch follows
+// (feature_semantic_search and feature_item_checks), with a nil value.
 func (s *SystemSettingService) SetOnChange(fn func(ctx context.Context, key string, value json.RawMessage)) {
 	s.onChange = fn
 }
@@ -176,8 +194,26 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 		}
 	}
 
+	// Item checks is a JSON boolean, and turning it on has prerequisites.
+	turningOnItemChecks := false
+	if key == model.SettingFeatureItemChecks {
+		on, err := s.checkItemChecksValue(ctx, value)
+		if err != nil {
+			return nil, err
+		}
+		turningOnItemChecks = on && !itemChecksEnabled(ctx, s.settings)
+	}
+
 	if err := s.checkSignInKept(ctx, info, key, value); err != nil {
 		return nil, err
+	}
+
+	// A switch that turns on starts with every open item due and no stale
+	// pause; a backfill that fails leaves it off.
+	if turningOnItemChecks {
+		if err := s.startItemChecks(ctx); err != nil {
+			return nil, err
+		}
 	}
 
 	setting := &model.SystemSetting{
@@ -195,6 +231,13 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 
 	if s.onChange != nil {
 		s.onChange(ctx, key, value)
+	}
+
+	// Item checks needs semantic search: it goes off with it.
+	if key == model.SettingFeatureSemanticSearch && !settingIsTrue(value) {
+		if err := s.turnItemChecksOffWithSemanticSearch(ctx); err != nil {
+			return nil, err
+		}
 	}
 
 	// Trigger backfill when semantic search is enabled
@@ -247,7 +290,157 @@ func (s *SystemSettingService) Delete(ctx context.Context, info *model.AuthInfo,
 	if err := s.checkSignInKept(ctx, info, key, nil); err != nil {
 		return err
 	}
-	return s.settings.Delete(ctx, key)
+	if err := s.settings.Delete(ctx, key); err != nil {
+		return err
+	}
+	// A delete reaches the change hook only for the two keys item checks
+	// follows: the hook otherwise runs on Set only.
+	switch key {
+	case model.SettingFeatureItemChecks:
+		if s.onChange != nil {
+			s.onChange(ctx, key, nil)
+		}
+	case model.SettingFeatureSemanticSearch:
+		if s.onChange != nil {
+			s.onChange(ctx, key, nil)
+		}
+		return s.turnItemChecksOffWithSemanticSearch(ctx)
+	}
+	return nil
+}
+
+// checkItemChecksValue reports whether value turns item checks on, and refuses
+// a value that is not a JSON boolean or turns it on without its prerequisites:
+// semantic search stored as true, and a model provider holding a key.
+func (s *SystemSettingService) checkItemChecksValue(ctx context.Context, value json.RawMessage) (bool, error) {
+	var on *bool
+	if err := json.Unmarshal(value, &on); err != nil || on == nil {
+		return false, model.NewKeyedError(model.ErrValidation, "item_checks_value_invalid",
+			"The item checks setting is either on or off.", nil)
+	}
+	if !*on {
+		return false, nil
+	}
+	if !s.storedTrue(ctx, model.SettingFeatureSemanticSearch) {
+		return false, model.NewKeyedError(model.ErrValidation, "item_checks_needs_semantic_search",
+			"Turn on semantic search before turning on item checks.", nil)
+	}
+	// The key is ciphertext here: this service has no encryptor, and only
+	// needs to know that one is saved.
+	var cfg model.ModelProviderConfig
+	setting, err := s.settings.Get(ctx, model.SettingModelProvider)
+	if err == nil {
+		err = json.Unmarshal(setting.Value, &cfg)
+	}
+	if err != nil || cfg.APIKey == "" {
+		return false, model.NewKeyedError(model.ErrValidation, "item_checks_needs_model_key",
+			"Save a model provider key before turning on item checks.", nil)
+	}
+	return true, nil
+}
+
+// startItemChecks runs before the write that turns item checks on: it puts
+// every open item up for a check and drops a pause left from an earlier run.
+// A failing backfill stops the switch; a failing clear is only logged.
+func (s *SystemSettingService) startItemChecks(ctx context.Context) error {
+	if s.itemChecks != nil {
+		if _, err := s.itemChecks.MarkAllOpenDue(ctx, time.Now().UTC()); err != nil {
+			return fmt.Errorf("marking open items for a check: %w", err)
+		}
+	}
+	s.clearPause(ctx)
+	return nil
+}
+
+// clearPause drops the worker's paused state so it tries the model at once;
+// a failure is logged, not returned.
+func (s *SystemSettingService) clearPause(ctx context.Context) {
+	if err := clearItemChecksPause(ctx, s.settings); err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("failed to clear the item checks pause")
+	}
+}
+
+// turnItemChecksOffWithSemanticSearch stores item checks as off after
+// semantic search went off, when it was on. Its error is the admin's to see,
+// including a failed read of the switch: reading it as off would leave item
+// checks on with semantic search off.
+func (s *SystemSettingService) turnItemChecksOffWithSemanticSearch(ctx context.Context) error {
+	on, err := itemChecksStored(ctx, s.settings)
+	if err != nil {
+		return fmt.Errorf("turning item checks off with semantic search: %w", err)
+	}
+	if !on {
+		return nil
+	}
+	off := json.RawMessage(`false`)
+	if err := s.settings.Upsert(ctx, &model.SystemSetting{Key: model.SettingFeatureItemChecks, Value: off}); err != nil {
+		return fmt.Errorf("turning item checks off with semantic search: %w", err)
+	}
+	log.Ctx(ctx).Info().Str("key", model.SettingFeatureItemChecks).Msg("system setting saved: item checks off with semantic search")
+	if s.onChange != nil {
+		s.onChange(ctx, model.SettingFeatureItemChecks, off)
+	}
+	return nil
+}
+
+// storedTrue reports whether the setting is stored as the JSON boolean true.
+func (s *SystemSettingService) storedTrue(ctx context.Context, key string) bool {
+	setting, err := s.settings.Get(ctx, key)
+	return err == nil && settingIsTrue(setting.Value)
+}
+
+func settingIsTrue(value json.RawMessage) bool {
+	var on bool
+	return json.Unmarshal(value, &on) == nil && on
+}
+
+// ItemChecksStatus reports whether item checks is on, how many items wait for
+// a check and whether the worker is paused. While it is off nothing waits and
+// nothing is paused. Requires admin role.
+func (s *SystemSettingService) ItemChecksStatus(ctx context.Context, info *model.AuthInfo) (model.ItemChecksStatus, error) {
+	if err := requireAdmin(info); err != nil {
+		return model.ItemChecksStatus{}, err
+	}
+	return s.itemChecksStatus(ctx)
+}
+
+func (s *SystemSettingService) itemChecksStatus(ctx context.Context) (model.ItemChecksStatus, error) {
+	if !itemChecksEnabled(ctx, s.settings) {
+		return model.ItemChecksStatus{}, nil
+	}
+	status := model.ItemChecksStatus{Enabled: true}
+	if s.itemChecks != nil {
+		waiting, err := s.itemChecks.CountWaiting(ctx)
+		if err != nil {
+			return model.ItemChecksStatus{}, fmt.Errorf("counting items waiting for a check: %w", err)
+		}
+		status.Waiting = waiting
+	}
+	paused, err := readItemChecksPause(ctx, s.settings)
+	if err != nil {
+		return model.ItemChecksStatus{}, err
+	}
+	status.Paused = paused
+	return status, nil
+}
+
+// RecheckAllItems puts every open item up for a check again and clears a
+// pause, so the worker tries the model at once. Item checks must be on.
+// Requires admin role.
+func (s *SystemSettingService) RecheckAllItems(ctx context.Context, info *model.AuthInfo) (model.ItemChecksStatus, error) {
+	if err := requireAdmin(info); err != nil {
+		return model.ItemChecksStatus{}, err
+	}
+	if !itemChecksEnabled(ctx, s.settings) {
+		return model.ItemChecksStatus{}, model.NewKeyedError(model.ErrValidation, "item_checks_off", "Item checks are off.", nil)
+	}
+	if s.itemChecks != nil {
+		if _, err := s.itemChecks.MarkAllOpenDue(ctx, time.Now().UTC()); err != nil {
+			return model.ItemChecksStatus{}, fmt.Errorf("marking open items for a check: %w", err)
+		}
+	}
+	s.clearPause(ctx)
+	return s.itemChecksStatus(ctx)
 }
 
 // GetIssueSync returns the issue sync settings in force: the saved ones, or
@@ -378,14 +571,25 @@ func (s *SystemSettingService) SetModelProvider(ctx context.Context, info *model
 		return model.ModelProviderConfig{}, fmt.Errorf("saving model provider setting: %w", err)
 	}
 	log.Ctx(ctx).Info().Str("key", model.SettingModelProvider).Msg("system setting saved")
+	// A new key or model deserves a try at once, not after the pause's retry.
+	s.clearPause(ctx)
 	return cfg, nil
 }
 
 // DeleteModelProvider removes the model provider config. Deleting one that is
-// not stored is not an error. Requires admin role.
+// not stored is not an error; deleting it while item checks is on is refused,
+// since the checks would have no key. Requires admin role.
 func (s *SystemSettingService) DeleteModelProvider(ctx context.Context, info *model.AuthInfo) error {
 	if err := requireAdmin(info); err != nil {
 		return err
+	}
+	on, err := itemChecksStored(ctx, s.settings)
+	if err != nil {
+		return fmt.Errorf("checking that item checks is off before deleting the model provider: %w", err)
+	}
+	if on {
+		return model.NewKeyedError(model.ErrValidation, "model_provider_in_use",
+			"Turn item checks off before removing the model provider key.", nil)
 	}
 	if err := s.settings.Delete(ctx, model.SettingModelProvider); err != nil && !errors.Is(err, model.ErrNotFound) {
 		return fmt.Errorf("deleting model provider setting: %w", err)
@@ -420,6 +624,7 @@ func (s *SystemSettingService) GetPublic(ctx context.Context) (map[string]json.R
 		model.SettingOAuthProviderOrder,
 		model.SettingFeatureStatsTimeline,
 		model.SettingFeatureSemanticSearch,
+		model.SettingFeatureItemChecks,
 		model.SettingFeatureAssistantWaiting,
 		model.SettingOllamaAvailable,
 		model.SettingNamespacesEnabled,

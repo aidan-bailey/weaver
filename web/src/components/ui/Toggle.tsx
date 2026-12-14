@@ -3,15 +3,18 @@ interface ToggleProps {
   onChange: (enabled: boolean) => void
   disabled?: boolean
   label?: string
+  /** The id of text that explains the switch, such as why it is disabled. */
+  describedBy?: string
 }
 
-export function Toggle({ enabled, onChange, disabled = false, label }: ToggleProps) {
+export function Toggle({ enabled, onChange, disabled = false, label, describedBy }: ToggleProps) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={enabled}
       aria-label={label}
+      aria-describedby={describedBy}
       disabled={disabled}
       onClick={() => onChange(!enabled)}
       className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 dark:focus:ring-offset-gray-900 ${

@@ -150,6 +150,21 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   `repo_not_mirrored`/`mirror_not_ready` until its first successful sync (a mirror that synced
   once is still served from that sync when it is now `error` or `syncing`), and 503
   `mirror_unavailable` when `MIRROR_DIR` is unset. Every response carries `ref`, `commit` and `synced_at`.
+- **Comparing two revisions** (`GET /api/v1/repositories/{repoId}/compare?base=&head=`, the
+  pull requests' diff): `base` (default: the default branch) and `head` (required) each take a
+  branch or tag name or a full commit hash (`gitmirror.Reader.ResolveRev`), and a hash reads after
+  its branch was deleted and pruned. It answers:
+  - `base` and `head` as `{ref, commit}` (`ref` "" for a hash), and `merge_base`;
+  - the `commits` in `head ^base`, newest first, at most 250 (`commits_truncated`);
+  - the `files` of the diff from the merge base to head, in loom's diff shape (`{path, old_path,
+    status, binary, added, removed, hunks, omitted}`) and limits (1 MiB of kept lines, 5,000 hunk
+    lines a file, 2,000 bytes a line; `omitted` is `lines` or `budget`), at most 3,000 files
+    (`files_truncated`).
+
+  `Reader.Diff` reads the patch under an 8 MiB cap. When it hits the cap, the files the patch didn't
+  read whole come from `diff --raw --numstat -z`, with exact counts and `omitted: budget`. Two
+  revisions with no common history answer 409 `no_merge_base`; access and readiness are as for
+  `/tree`.
 - The reader's allowlist (`readAllowed`, `api/internal/vcs/gitmirror/reader.go`) is `for-each-ref`,
   `rev-parse`, `symbolic-ref`, `ls-tree`, `cat-file`, `grep`, `rev-list`, `diff` and `merge-base`,
   separate from the fetcher's, so it can neither write nor reach the network. `readRunner.run`

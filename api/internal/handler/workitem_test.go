@@ -3203,22 +3203,26 @@ func listWithItemChecks(t *testing.T, query string) (*mockWorkItemRepo, *httptes
 
 func TestListWorkItems_HasProblemsFilter(t *testing.T) {
 	for query, want := range map[string]bool{"has_problems=true": true, "has_problems=false": false, "": false} {
-		itemRepo, w := listWithItemChecks(t, query)
-		if w.Code != http.StatusOK {
-			t.Fatalf("%q: status %d: %s", query, w.Code, w.Body.String())
-		}
-		if itemRepo.lastFilter == nil || itemRepo.lastFilter.HasProblems != want {
-			t.Errorf("%q: filter = %+v, want HasProblems %v", query, itemRepo.lastFilter, want)
-		}
+		t.Run("accepts "+query, func(t *testing.T) {
+			itemRepo, w := listWithItemChecks(t, query)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", w.Code, w.Body.String())
+			}
+			if itemRepo.lastFilter == nil || itemRepo.lastFilter.HasProblems != want {
+				t.Errorf("filter = %+v, want HasProblems %v", itemRepo.lastFilter, want)
+			}
+		})
 	}
 	for _, v := range []string{"1", "yes"} {
-		itemRepo, w := listWithItemChecks(t, "has_problems="+v)
-		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid has_problems parameter") {
-			t.Errorf("has_problems=%s: status %d, body %s, want 400 invalid has_problems parameter", v, w.Code, w.Body.String())
-		}
-		if itemRepo.lastFilter != nil {
-			t.Errorf("has_problems=%s reached the repository", v)
-		}
+		t.Run("rejects "+v, func(t *testing.T) {
+			itemRepo, w := listWithItemChecks(t, "has_problems="+v)
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid has_problems parameter") {
+				t.Errorf("status %d, body %s, want 400 invalid has_problems parameter", w.Code, w.Body.String())
+			}
+			if itemRepo.lastFilter != nil {
+				t.Error("the request reached the repository")
+			}
+		})
 	}
 }
 

@@ -897,17 +897,25 @@ func TestDB_ItemCheck_MarkAllOpenDue(t *testing.T) {
 func TestDB_WorkItemList_HasProblemsAgreesWithCountOpen(t *testing.T) {
 	e := newFindingEnv(t)
 	ids := e.items(7)
-	a, b, c, d, ee, f, g := ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], ids[6]
+	a, b, c, d, self, f, g := ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], ids[6]
 	e.apply(a, finding(model.FindingConflict, b, "a", "b", "why"))
 	e.apply(c, finding(model.FindingStale, d, "c", "d", "why"))
-	e.apply(ee, finding(model.FindingSelfStale, ee, "e", "e", "why"))
+	e.apply(self, finding(model.FindingSelfStale, self, "e", "e", "why"))
 	e.apply(f, finding(model.FindingDuplicate, g, "f", "g", "why"))
+	// A both-ways finding is stored with its items in UUID order, so f may be
+	// item a or item b of its row: pick the row by kind, and require exactly one.
+	dismissed := 0
 	for _, row := range e.rows() {
-		if row.A == f {
-			if changed, err := e.r.Dismiss(context.Background(), row.ID, &e.User, e.now); err != nil || !changed {
-				t.Fatalf("Dismiss = %v, %v", changed, err)
-			}
+		if row.Kind != model.FindingDuplicate {
+			continue
 		}
+		if changed, err := e.r.Dismiss(context.Background(), row.ID, &e.User, e.now); err != nil || !changed {
+			t.Fatalf("Dismiss = %v, %v", changed, err)
+		}
+		dismissed++
+	}
+	if dismissed != 1 {
+		t.Fatalf("dismissed %d duplicate findings, want exactly 1", dismissed)
 	}
 
 	items := NewWorkItemRepository(e.db)
@@ -946,11 +954,11 @@ func TestDB_WorkItemList_HasProblemsAgreesWithCountOpen(t *testing.T) {
 		}
 	}
 
-	same("open findings", a, b, c, ee)
+	same("open findings", a, b, c, self)
 
 	e.exec(`UPDATE work_items SET deleted_at = now() WHERE id = $1`, b)
-	same("b deleted", c, ee)
+	same("b deleted", c, self)
 
 	e.exec(`UPDATE work_items SET status = 'done' WHERE id = $1`, c)
-	same("c done", ee)
+	same("c done", self)
 }

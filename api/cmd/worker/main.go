@@ -8,6 +8,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog/log"
 
@@ -20,6 +21,7 @@ import (
 	applog "github.com/aidan-bailey/weaver/internal/log"
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/modelprovider"
 	"github.com/aidan-bailey/weaver/internal/repository"
 	"github.com/aidan-bailey/weaver/internal/service"
 	"github.com/aidan-bailey/weaver/internal/storage"
@@ -221,7 +223,29 @@ func main() {
 	embedDelete := workers.NewEmbedDeleteTask(indexerService, systemSettingRepo, log.Logger)
 	dispatcher.Register(embedDelete)
 
+	// Item checks: relation and parent changes arrive as item_check.mark, and a
+	// work item or comment that was just indexed or deleted is marked from the
+	// embedding tasks, once its embedding is current. item_check.run (below)
+	// runs the due checks.
+	itemCheckRepo := repository.NewItemCheckRepository(db)
+	itemChecks := service.NewItemCheckService(service.ItemCheckDeps{
+		Store:    itemCheckRepo,
+		Settings: systemSettingRepo,
+		Model: func(ctx context.Context) (service.ItemCheckModel, string, error) {
+			mpCfg, err := modelprovider.LoadConfig(ctx, systemSettingRepo, encryptor)
+			if err != nil {
+				return nil, "", err
+			}
+			return modelprovider.New(mpCfg, option.WithMaxRetries(1), option.WithHTTPClient(modelprovider.NoRedirectHTTPClient())), mpCfg.Model, nil
+		},
+		Delay: cfg.ItemCheckDelay,
+	})
+	embedIndex.SetItemChecks(itemChecks)
+	embedDelete.SetItemChecks(itemChecks)
+	dispatcher.Register(workers.NewItemCheckMarkTask(itemChecks, log.Logger))
+
 	embedBackfill := workers.NewEmbedBackfillTask(indexerService, systemSettingRepo, log.Logger)
+	embedBackfill.SetItemChecks(itemChecks)
 	dispatcher.Register(embedBackfill)
 
 	// Source repository metadata sync
@@ -294,6 +318,15 @@ func main() {
 		Name:     "sla.monitor",
 		Interval: cfg.SLAMonitorInterval,
 		Fn:       slaMonitor.Run,
+	})
+
+	// Item checks: run the due checks. Its own task, never folded into another's
+	// Fn: a tick is time-budgeted and must not overlap itself. Advance returns at
+	// once while the feature switch is off.
+	scheduler.Add(workers.PeriodicTask{
+		Name:     "item_check.run",
+		Interval: cfg.ItemCheckInterval,
+		Fn:       itemChecks.Advance,
 	})
 
 	// On-call rotation: periodic scan for due rotations
@@ -402,6 +435,7 @@ func main() {
 		milestoneService.SetPublisher(eventPublisher)
 		embedCache := service.NewFeatureFlagCache(model.SettingFeatureSemanticSearch, 60*time.Second, systemSettingRepo)
 		milestoneService.SetEmbedCache(embedCache)
+		itemCheckCache := service.NewFeatureFlagCache(model.SettingFeatureItemChecks, 60*time.Second, systemSettingRepo)
 		loomClient := loom.New(loomCfg.URL, loomCfg.Token)
 		loomSessions := repository.NewLoomSessionRepository(db)
 		namespaceRepo := repository.NewNamespaceRepository(db)
@@ -477,6 +511,7 @@ func main() {
 		)
 		commentPoster.SetPublisher(eventPublisher)
 		commentPoster.SetEmbedCache(embedCache)
+		commentPoster.SetItemCheckCache(itemCheckCache)
 		transitionOutputs := service.NewTransitionOutputService(service.TransitionOutputDeps{
 			Runs:           transitionRuns,
 			Sessions:       loomSessions,

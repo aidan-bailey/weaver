@@ -1083,6 +1083,43 @@ export async function getSystemSettingRaw(
   return { value: rows.find((r) => r.key === key)?.value, text };
 }
 
+export interface ItemChecksStatus {
+  enabled: boolean;
+  waiting: number;
+  paused: { reason: string; message: string; since: string; retry_at: string } | null;
+}
+
+/** The Features card's state as the admin route answers it. */
+export async function getItemChecksStatus(
+  request: APIRequestContext,
+  adminToken: string,
+): Promise<ItemChecksStatus> {
+  const res = await request.get(`${BASE_URL}/api/v1/admin/item-checks`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  if (!res.ok()) throw new Error(`Get item checks status failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
+/** Marks every open item due again; it answers 400 `item_checks_off` while the switch is off. */
+export async function recheckItemChecks(
+  request: APIRequestContext,
+  adminToken: string,
+): Promise<ItemChecksStatus> {
+  const res = await request.post(`${BASE_URL}/api/v1/admin/item-checks/recheck`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  if (!res.ok()) throw new Error(`Recheck item checks failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
+/** The unauthenticated settings the web app reads at load (`feature_*` switches among them). */
+export async function getPublicSettings(request: APIRequestContext): Promise<Record<string, unknown>> {
+  const res = await request.get(`${BASE_URL}/api/v1/settings/public`);
+  if (!res.ok()) throw new Error(`Get public settings failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
 /** Configure SMTP to use Mailpit (for E2E email tests). */
 export async function configureMailpitSMTP(
   request: APIRequestContext,

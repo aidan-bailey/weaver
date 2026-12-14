@@ -2,7 +2,7 @@ import type { SSEFrame } from '@/utils/sseParser'
 
 /**
  * What an item's agent stream tells the page. `ready` opens the stream and `live` follows a change of
- * whether a session is open; both carry that. `session` says the item's session row changed and
+ * whether Weaver's feed is connected to loom's stream; both carry that. `session` says the item's session row changed and
  * `turns` that its transcript grew, so the page refetches the one it names.
  */
 export type AgentLiveSignal = { kind: 'ready' | 'live'; live: boolean } | { kind: 'session' } | { kind: 'turns' }
@@ -52,7 +52,7 @@ export function agentLiveKey(projectKey: string, itemNumber: number, namespace =
   return `${namespace}/${projectKey}/${itemNumber}`
 }
 
-/** What the page knows from an item's stream: whether a session is open, and a count of transcript changes. */
+/** What the page knows from an item's stream: whether Weaver's feed is connected to loom's stream, and a count of transcript changes. */
 export interface AgentLiveState {
   live: boolean
   turns: number
@@ -70,7 +70,7 @@ export interface AgentLiveRegistry {
   /** acquire holds the key's stream, starting it with `start` for the first holder; the returned release is safe to call twice. */
   acquire(key: string, start: () => () => void): () => void
   get(key: string): AgentLiveState
-  /** setLive records whether a session is open; it does nothing for a key nobody holds. */
+  /** setLive records whether Weaver's feed is connected to loom's stream; it does nothing for a key nobody holds. */
   setLive(key: string, live: boolean): void
   /** bumpTurns records that the transcript changed; it does nothing for a key nobody holds. */
   bumpTurns(key: string): void
@@ -132,6 +132,62 @@ export function createAgentLiveRegistry(): AgentLiveRegistry {
       return () => {
         listeners.delete(listener)
       }
+    },
+  }
+}
+
+/** The least time between the end of one signalled refetch of an item's session and the start of the next. */
+export const AGENT_REFETCH_GAP_MS = 300
+
+/**
+ * A refetch throttle keeps one refetch cycle in flight. A signal while idle starts one at once; signals
+ * during a cycle, or within `gapMs` after it ended, fold into one more, which starts `gapMs` after the
+ * previous one ended. A run that rejects still ends its cycle. After `stop`, nothing more runs.
+ */
+export interface RefetchThrottle {
+  signal(): void
+  stop(): void
+}
+
+export function createRefetchThrottle(run: () => Promise<unknown>, gapMs: number): RefetchThrottle {
+  let phase: 'idle' | 'running' | 'gap' = 'idle'
+  let owed = false
+  let stopped = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const start = () => {
+    phase = 'running'
+    let cycle: Promise<unknown>
+    try {
+      cycle = run()
+    } catch (err) {
+      cycle = Promise.reject(err)
+    }
+    cycle.then(end, end)
+  }
+  const end = () => {
+    if (stopped) return
+    phase = 'gap'
+    timer = setTimeout(() => {
+      timer = null
+      if (owed) {
+        owed = false
+        start()
+      } else {
+        phase = 'idle'
+      }
+    }, gapMs)
+  }
+  return {
+    signal() {
+      if (stopped) return
+      if (phase === 'idle') start()
+      else owed = true
+    },
+    stop() {
+      stopped = true
+      owed = false
+      if (timer !== null) clearTimeout(timer)
+      timer = null
     },
   }
 }

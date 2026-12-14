@@ -4,7 +4,14 @@ import { AgentStreamError, streamAgentSession } from '@/api/agentSessions'
 import { agentLive } from '@/hooks/agentLiveStore'
 import { MY_AGENTS_KEY, NEEDS_YOU_KEY } from '@/hooks/useAgentSession'
 import { agentSessionQueryKey } from '@/utils/agentSession'
-import { AGENT_STREAM_STABLE_MS, agentLiveKey, agentStreamDelay, parseAgentLiveFrame } from '@/utils/agentLive'
+import {
+  AGENT_REFETCH_GAP_MS,
+  AGENT_STREAM_STABLE_MS,
+  agentLiveKey,
+  agentStreamDelay,
+  createRefetchThrottle,
+  parseAgentLiveFrame,
+} from '@/utils/agentLive'
 
 interface LiveItem {
   projectKey: string
@@ -33,12 +40,19 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
 async function runLoop(qc: QueryClient, item: LiveItem, key: string, signal: AbortSignal): Promise<void> {
   const { projectKey, itemNumber, namespace } = item
   let failures = 0
-  const refetchSession = () => {
-    // Exact: the view's key prefixes the documents, archives and launch-options keys, which must not refetch per signal.
-    void qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber, namespace), exact: true })
-    void qc.invalidateQueries({ queryKey: MY_AGENTS_KEY })
-    void qc.invalidateQueries({ queryKey: NEEDS_YOU_KEY })
-  }
+  // Throttled: an invalidation cancels the query's fetch in flight and starts another, and loom signals
+  // a working session several times a second, so unthrottled signals could keep the view from landing.
+  const refetch = createRefetchThrottle(
+    () =>
+      Promise.all([
+        // Exact: the view's key prefixes the documents, archives and launch-options keys, which must not refetch per signal.
+        qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber, namespace), exact: true }),
+        qc.invalidateQueries({ queryKey: MY_AGENTS_KEY }),
+        qc.invalidateQueries({ queryKey: NEEDS_YOU_KEY }),
+      ]),
+    AGENT_REFETCH_GAP_MS,
+  )
+  signal.addEventListener('abort', () => refetch.stop(), { once: true })
   while (!signal.aborted) {
     const openedAt = Date.now()
     let status = 0
@@ -53,15 +67,15 @@ async function runLoop(qc: QueryClient, item: LiveItem, key: string, signal: Abo
           if (sig.kind === 'ready' || sig.kind === 'live') {
             // The server signals a change only when loom reports one, never on a subscribe, so a change
             // in the gap before `ready` or across a reconnect is read here. `live` frames that do not
-            // open a session need nothing: the polls cover them.
+            // connect the feed need nothing: the polls cover them.
             const opened = sig.live && (sig.kind === 'ready' || !agentLive.get(key).live)
             agentLive.setLive(key, sig.live)
             if (opened) {
-              refetchSession()
+              refetch.signal()
               agentLive.bumpTurns(key)
             }
           } else if (sig.kind === 'session') {
-            refetchSession()
+            refetch.signal()
           } else {
             agentLive.bumpTurns(key)
           }

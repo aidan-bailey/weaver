@@ -7,7 +7,7 @@ import { agentLiveKey, createAgentLiveRegistry, type AgentLiveState } from '@/ut
  */
 export const agentLive = createAgentLiveRegistry()
 
-/** useAgentLiveState reads what the item's stream told the page: whether a session is open, and a count of transcript changes. */
+/** useAgentLiveState reads what the item's stream told the page: whether Weaver's feed is connected to loom's stream, and a count of transcript changes. */
 export function useAgentLiveState(projectKey: string, itemNumber: number, namespace?: string) {
   const key = agentLiveKey(projectKey, itemNumber, namespace)
   return useSyncExternalStore(agentLive.subscribe, (): AgentLiveState => agentLive.get(key))

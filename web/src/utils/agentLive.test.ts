@@ -1,11 +1,13 @@
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import {
+  AGENT_REFETCH_GAP_MS,
   AGENT_STREAM_RETRY_MAX_MS,
   NO_AGENT_LIVE,
   agentLiveKey,
   agentStreamDelay,
   createAgentLiveRegistry,
   createLoadGate,
+  createRefetchThrottle,
   parseAgentLiveFrame,
 } from '@/utils/agentLive'
 
@@ -172,5 +174,93 @@ describe('createLoadGate', () => {
     expect(gate.end()).toBe(true)
     expect(gate.begin(false)).toBe(true)
     expect(gate.end()).toBe(false)
+  })
+})
+
+describe('createRefetchThrottle', () => {
+  const gap = AGENT_REFETCH_GAP_MS
+  // Each call of run returns a promise the test settles.
+  const runs = () => {
+    const settle: Array<{ resolve: () => void; reject: (e: unknown) => void }> = []
+    const run = vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          settle.push({ resolve, reject })
+        }),
+    )
+    return { run, settle }
+  }
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('runs an idle signal at once', () => {
+    const { run } = runs()
+    createRefetchThrottle(run, gap).signal()
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+  it('folds signals during a cycle into one more, gapMs after the first ends', async () => {
+    const { run, settle } = runs()
+    const th = createRefetchThrottle(run, gap)
+    th.signal()
+    for (let i = 0; i < 5; i++) th.signal()
+    await vi.advanceTimersByTimeAsync(gap * 3)
+    expect(run).toHaveBeenCalledTimes(1)
+    settle[0].resolve()
+    await vi.advanceTimersByTimeAsync(gap - 1)
+    expect(run).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run).toHaveBeenCalledTimes(2)
+    settle[1].resolve()
+    await vi.advanceTimersByTimeAsync(gap * 3)
+    expect(run).toHaveBeenCalledTimes(2)
+  })
+  it('defers a signal within gapMs of a cycle to its end, and runs one after the gap at once', async () => {
+    const { run, settle } = runs()
+    const th = createRefetchThrottle(run, gap)
+    th.signal()
+    settle[0].resolve()
+    await vi.advanceTimersByTimeAsync(gap / 2)
+    th.signal()
+    expect(run).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(gap / 2)
+    expect(run).toHaveBeenCalledTimes(2)
+    settle[1].resolve()
+    await vi.advanceTimersByTimeAsync(gap)
+    th.signal()
+    expect(run).toHaveBeenCalledTimes(3)
+  })
+  it('ends a cycle whose run rejects or throws', async () => {
+    const { run, settle } = runs()
+    const th = createRefetchThrottle(run, gap)
+    th.signal()
+    settle[0].reject(new Error('network'))
+    await vi.advanceTimersByTimeAsync(gap)
+    th.signal()
+    expect(run).toHaveBeenCalledTimes(2)
+
+    const throwing = vi.fn(() => {
+      throw new Error('sync')
+    })
+    const th2 = createRefetchThrottle(throwing, gap)
+    th2.signal()
+    await vi.advanceTimersByTimeAsync(gap)
+    th2.signal()
+    expect(throwing).toHaveBeenCalledTimes(2)
+  })
+  it('stop cancels the pending cycle and ignores later signals', async () => {
+    const { run, settle } = runs()
+    const th = createRefetchThrottle(run, gap)
+    th.signal()
+    th.signal()
+    settle[0].resolve()
+    th.stop()
+    await vi.advanceTimersByTimeAsync(gap * 3)
+    th.signal()
+    await vi.advanceTimersByTimeAsync(gap * 3)
+    expect(run).toHaveBeenCalledTimes(1)
   })
 })

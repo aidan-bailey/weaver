@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -32,6 +33,12 @@ type approvalResponse struct {
 // approvalWait bounds how long the MCP server waits on the runner; it must
 // outlast the manager's ApprovalTimeout.
 const approvalWait = 30 * time.Minute
+
+// approvalRequestMaxBytes caps an approval request on the socket. It matches
+// the stream-json line cap (Manager.read), so a call Claude Code could send
+// reaches RequestApproval: add_attachments carries up to 1 MiB of content,
+// which JSON escaping and base64 make larger.
+const approvalRequestMaxBytes = 4 << 20
 
 // requestApproval asks the runner, over the unix socket at socketPath.
 func requestApproval(ctx context.Context, socketPath string, req approvalRequest) (approvalResponse, error) {
@@ -72,13 +79,22 @@ func NewApprovalSocketHandler(m *Manager) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /approve", func(w http.ResponseWriter, r *http.Request) {
 		var req approvalRequest
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		answer := func(allow bool, msg string) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(approvalResponse{Allow: allow, Message: msg})
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, approvalRequestMaxBytes)).Decode(&req); err != nil {
+			// A 400 reaches the model as "assistant runner unavailable"; a call
+			// over the cap gets a deny it can act on.
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				answer(false, approvalTooLargeMessage)
+				return
+			}
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		allow, msg := m.RequestApproval(r.Context(), req.Conversation, req.ToolName, req.Input)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(approvalResponse{Allow: allow, Message: msg})
+		answer(m.RequestApproval(r.Context(), req.Conversation, req.ToolName, req.Input))
 	})
 	return mux
 }

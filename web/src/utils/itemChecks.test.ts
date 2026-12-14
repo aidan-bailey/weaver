@@ -1,6 +1,16 @@
 import { describe, it, expect } from 'vitest'
 import en from '@/i18n/en.json'
-import { PAUSED_REASONS, clipPausedMessage, itemChecksBlocker, pausedReasonKey } from './itemChecks'
+import type { ItemFinding } from '@/api/itemChecks'
+import {
+  FINDING_KINDS,
+  PAUSED_REASONS,
+  clipPausedMessage,
+  findingKindKey,
+  findingStatementKeys,
+  itemChecksBlocker,
+  pausedReasonKey,
+  splitFindings,
+} from './itemChecks'
 
 const enKeys = en as Record<string, string>
 
@@ -77,5 +87,71 @@ describe('clipPausedMessage', () => {
     const clipped = clipPausedMessage('😀'.repeat(301))
     expect(clipped).toBe(`${'😀'.repeat(300)}…`)
     expect(Array.from(clipped)).toHaveLength(301)
+  })
+})
+
+function finding(id: string, dismissedAt: string | null): ItemFinding {
+  return {
+    id,
+    kind: 'conflict',
+    confidence: 'high',
+    explanation: '',
+    statement: '',
+    other_statement: '',
+    other: { display_id: 'P-1', project_key: 'P', item_number: 1, title: 't', status: 'open', status_category: 'todo' },
+    dismissed_at: dismissedAt,
+    dismissed_by: null,
+    created_at: '2026-12-14T00:00:00Z',
+    updated_at: '2026-12-14T00:00:00Z',
+  }
+}
+
+describe('splitFindings', () => {
+  it('splits on dismissed_at and keeps each side in the order given', () => {
+    const list = [
+      finding('a', null),
+      finding('b', '2026-12-14T01:00:00Z'),
+      finding('c', null),
+      finding('d', '2026-12-14T02:00:00Z'),
+      finding('e', null),
+    ]
+    const { open, dismissed } = splitFindings(list)
+    expect(open.map((f) => f.id)).toEqual(['a', 'c', 'e'])
+    expect(dismissed.map((f) => f.id)).toEqual(['b', 'd'])
+  })
+
+  it('returns two empty lists for none', () => {
+    expect(splitFindings([])).toEqual({ open: [], dismissed: [] })
+  })
+})
+
+describe('findingKindKey', () => {
+  it('lists the five kinds', () => {
+    expect([...FINDING_KINDS]).toEqual(['duplicate', 'overlap', 'conflict', 'stale', 'self_stale'])
+  })
+
+  it('names a key for each kind that exists in en.json', () => {
+    for (const kind of FINDING_KINDS) {
+      expect(findingKindKey(kind)).toBe(`itemChecks.problems.kind.${kind}`)
+      expect(enKeys[findingKindKey(kind)], kind).toBeTruthy()
+    }
+  })
+})
+
+describe('findingStatementKeys', () => {
+  it('labels a self-stale finding by description and comments', () => {
+    expect(findingStatementKeys('self_stale')).toEqual(['itemChecks.problems.description', 'itemChecks.problems.comments'])
+  })
+
+  it('labels every other kind here and there', () => {
+    for (const kind of FINDING_KINDS.filter((k) => k !== 'self_stale')) {
+      expect(findingStatementKeys(kind), kind).toEqual(['itemChecks.problems.here', 'itemChecks.problems.there'])
+    }
+  })
+
+  it('only returns keys that exist in en.json', () => {
+    for (const kind of FINDING_KINDS) {
+      for (const key of findingStatementKeys(kind)) expect(enKeys[key], key).toBeTruthy()
+    }
   })
 })

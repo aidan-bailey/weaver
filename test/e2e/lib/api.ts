@@ -1139,6 +1139,53 @@ export async function recheckItemChecks(
   return (await res.json()).data;
 }
 
+/**
+ * The Ollama stub answers no /api/tags, so the server keeps `ollama_available` false and rewrites
+ * it every 60 s, and semantic search refuses to turn on without it. Set the flag and turn the
+ * switch on straight after; a probe that lands between the two makes the second call answer 400,
+ * so the pair is tried up to three times.
+ */
+export async function enableSemanticSearch(request: APIRequestContext, adminToken: string): Promise<void> {
+  let last = '';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await setSystemSetting(request, adminToken, 'ollama_available', true);
+    const res = await request.put(`${BASE_URL}/api/v1/admin/settings/feature_semantic_search`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      data: { value: true },
+    });
+    if (res.ok()) return;
+    last = `${res.status()}: ${await res.text()}`;
+    if (res.status() !== 400) break;
+  }
+  throw new Error(`Enable semantic search failed (${last})`);
+}
+
+export interface ItemFindingE2E {
+  id: string;
+  kind: string;
+  confidence: string;
+  dismissed_at: string | null;
+  other: { display_id: string };
+}
+
+/** An item's item check findings as the item page reads them; `includeDismissed` adds the dismissed ones. */
+export async function listFindings(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  opts: { includeDismissed?: boolean; namespace?: string } = {},
+): Promise<ItemFindingE2E[]> {
+  const namespace = opts.namespace ?? 'default';
+  const query = opts.includeDismissed ? '?include_dismissed=true' : '';
+  const res = await request.get(
+    `${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/findings${query}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (!res.ok()) throw new Error(`List findings failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
 /** The unauthenticated settings the web app reads at load (`feature_*` switches among them). */
 export async function getPublicSettings(request: APIRequestContext): Promise<Record<string, unknown>> {
   const res = await request.get(`${BASE_URL}/api/v1/settings/public`);
@@ -2734,6 +2781,44 @@ export async function deleteAssistantAgent(request: APIRequestContext, token: st
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok() && res.status() !== 404) throw new Error(`Delete assistant agent failed (${res.status()}): ${await res.text()}`);
+}
+
+/** One assistant agent as the admin API reads it (GET /admin/assistant-agents/{key}). */
+export interface AssistantAgentDetail {
+  key: string;
+  name: string;
+  description: string;
+  icon: string;
+  builtin: boolean;
+  tool_set: string;
+  unattended_rule: string;
+  model: string | null;
+  effort: string | null;
+  instructions: string;
+  instructions_default: boolean;
+  default_instructions?: string;
+}
+
+/** Reads the assistant agent `key`; null when there is none (404). */
+export async function getAssistantAgent(
+  request: APIRequestContext,
+  token: string,
+  key: string,
+): Promise<AssistantAgentDetail | null> {
+  const res = await request.get(`${BASE_URL}/api/v1/admin/assistant-agents/${encodeURIComponent(key)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (res.status() === 404) return null;
+  if (!res.ok()) throw new Error(`Get assistant agent failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
+/** Drops a built-in agent's edited instructions (POST /admin/assistant-agents/{key}/reset-instructions). */
+export async function resetAssistantAgentInstructions(request: APIRequestContext, token: string, key: string): Promise<void> {
+  const res = await request.post(`${BASE_URL}/api/v1/admin/assistant-agents/${encodeURIComponent(key)}/reset-instructions`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`Reset assistant agent instructions failed (${res.status()}): ${await res.text()}`);
 }
 
 // --- Labels ---

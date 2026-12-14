@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useAuth } from '@/contexts/AuthContext'
 import { useGlobalItemsFilters } from '@/hooks/useGlobalItemsFilters'
 import { useGlobalScope } from '@/hooks/useGlobalScope'
+import { useItemChecksOn } from '@/hooks/useItemChecks'
 import { useGlobalAgentSessionsByItem, useGlobalItems } from '@/hooks/useGlobal'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { useInboxItems } from '@/hooks/useInbox'
@@ -40,6 +41,7 @@ export function GlobalItemsPage() {
   const { isGlobal, activeSlug, scope, scopeLabel, namespaces } = useGlobalScope()
   const { params, updateParams, search, setSearch, filter, setFilter, itemFilter, clear, toggleSort, categoryStatuses, milestones, repositories } =
     useGlobalItemsFilters()
+  const itemChecksOn = useItemChecksOn()
   const [showCreate, setShowCreate] = useState(false)
 
   const { refreshInterval, setRefreshInterval } = useRefreshInterval()
@@ -180,6 +182,7 @@ export function GlobalItemsPage() {
         onSort={toggleSort}
         onOrderChange={(order) => updateParams((p) => ({ ...p, order }))}
         onClearFilters={clear}
+        showProblemsFilter={itemChecksOn || !!filter.has_problems}
         leadingContent={namespaceFilter}
         leadingContentMobileButton={namespaceFilter && <div className="w-36">{namespaceFilter}</div>}
         showDates={showDates}

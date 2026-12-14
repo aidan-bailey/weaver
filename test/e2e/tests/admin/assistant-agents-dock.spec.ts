@@ -534,6 +534,46 @@ test.describe('AI assistant: the dock with two agents', () => {
     }
   });
 
+  test('an agent on the author set starts its process on author, with the approval rules', async ({ request }) => {
+    await freshChat(request);
+    const a = await itemIn(request, 'Written by an agent');
+    const token = specAdmin().token;
+    const headers = { Authorization: `Bearer ${token}` };
+    const key = `author-${Date.now()}`;
+
+    await api.createAssistantAgent(request, token, {
+      key,
+      name: 'Author',
+      description: 'Writes specs and plans',
+      icon: 'search',
+      instructions: 'Write what you are asked. Marker 7c2e.',
+      tool_set: 'author',
+    });
+    try {
+      const res = await request.post(`${BASE_URL}/api/v1/assistant/conversations/items`, {
+        headers,
+        data: { namespace: 'default', project_key: a.key, item_number: a.number, agent: key },
+      });
+      expect(res.ok(), await res.text()).toBe(true);
+      const chat = (await res.json()).data as { id: string };
+
+      await resetStub(request);
+      const sent = await request.post(`${BASE_URL}/api/v1/assistant/conversations/${chat.id}/messages`, { headers, data: { text: 'hello' } });
+      expect(sent.status()).toBe(201);
+      await expect.poll(async () => (await stubTurns(request)).filter((t) => t.conversation_id === chat.id).length, { timeout: 10000 }).toBe(1);
+      const [turn] = (await stubTurns(request)).filter((t) => t.conversation_id === chat.id);
+      expect(turn.toolset).toBe('author');
+      expect(turn.started).toBe(true);
+      expect(turn.system_prompt).toContain('You are Author,');
+      expect(turn.system_prompt).toContain('Marker 7c2e.');
+      // It asks before an upload or a comment, and has no delete tool.
+      expect(turn.system_prompt).toContain('approval card');
+      expect(turn.system_prompt).not.toContain('The delete tool asks every time');
+    } finally {
+      await api.deleteAssistantAgent(request, token, key);
+    }
+  });
+
   test('an agent made through the admin API gets its own chat on an item, and its process starts with its tool set and instructions', async ({ request }) => {
     await freshChat(request);
     const a = await itemIn(request, 'Read by an agent');

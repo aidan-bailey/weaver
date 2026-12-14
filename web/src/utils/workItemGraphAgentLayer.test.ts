@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { AGENT_MARKS } from './workItemGraphAgents'
 import { AGENT_GLYPH, layerAgentMark } from './workItemGraphAgentLayer'
 
-const layer = layerAgentMark({ glyphAttribute: 'agentGlyph', inkAttribute: 'agentInk', box: 0.4 })
+const layer = layerAgentMark({ glyphAttribute: 'agentGlyph', inkAttribute: 'agentInk', boxAttribute: 'agentBox' })
 
 describe('layerAgentMark', () => {
   it("samples no texture, so Sigma's picking pass has nothing to read back from its own framebuffer", () => {
@@ -15,13 +15,14 @@ describe('layerAgentMark', () => {
     expect(layer.attributes.map((a) => [a.name, a.source, a.size])).toEqual([
       ['agentMarkGlyph', 'agentGlyph', 1],
       ['agentMarkInk', 'agentInk', 4],
+      ['agentMarkBox', 'agentBox', 1],
     ])
     expect(layer.attributes[1].normalized).toBe(true)
   })
 
   it("names its function and parameters as Sigma's generator calls them", () => {
     expect(layer.name).toBe('agentMark')
-    expect(layer.glsl).toContain('vec4 layer_agentMark(float v_agentMarkGlyph, vec4 v_agentMarkInk)')
+    expect(layer.glsl).toContain('vec4 layer_agentMark(float v_agentMarkGlyph, vec4 v_agentMarkInk, float v_agentMarkBox)')
   })
 
   it('draws each mark with a glyph of its own, and glyph 0 draws none', () => {
@@ -31,8 +32,7 @@ describe('layerAgentMark', () => {
     for (const code of codes) expect(layer.glsl).toContain(`glyph == ${code}`)
   })
 
-  it("sizes the glyph's box by its share of the node's radius", () => {
-    expect(layer.glsl).toContain('2.5000')
-    expect(layerAgentMark({ glyphAttribute: 'g', inkAttribute: 'i', box: 0.5 }).glsl).toContain('2.0000')
+  it("sizes the glyph's box by each node's own share of its radius, so a scaled shape keeps the glyph's pixel size", () => {
+    expect(layer.glsl).toContain('32.0 / v_agentMarkBox')
   })
 })

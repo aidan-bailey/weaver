@@ -46,6 +46,10 @@ type RepoCodeReader interface {
 	Tree(ctx context.Context, repoID uuid.UUID, commit, path string, recursive bool) (model.CodeTree, error)
 	File(ctx context.Context, repoID uuid.UUID, commit, path string, rng model.CodeFileRange) (model.CodeFile, error)
 	Search(ctx context.Context, repoID uuid.UUID, commit, query string, opts model.CodeSearchOptions) (model.CodeSearchResult, error)
+	ResolveRev(ctx context.Context, repoID uuid.UUID, rev string) (model.CodeRef, error)
+	MergeBase(ctx context.Context, repoID uuid.UUID, a, b string) (string, error)
+	Commits(ctx context.Context, repoID uuid.UUID, base, head string) (model.CodeCommitList, error)
+	Diff(ctx context.Context, repoID uuid.UUID, from, to string) (model.CodeDiff, error)
 }
 
 // RepoCodeSymbols answers symbol queries from a repository's code intelligence
@@ -172,6 +176,64 @@ func (s *RepoCodeService) Search(ctx context.Context, info *model.AuthInfo, repo
 		return nil, nil, mapRepoCodeError(fmt.Errorf("searching mirror: %w", err))
 	}
 	return at, &res, nil
+}
+
+// RepoCodeRev is one side of a comparison: the branch or tag it was read from
+// ("" when it was given as a commit hash) and its commit.
+type RepoCodeRev struct {
+	Ref, Commit string
+}
+
+// RepoCodeCompare is a comparison of two revisions, as a pull request shows
+// them: their merge base, the commits head adds (head ^base, newest first) and
+// the diff from the merge base to head.
+type RepoCodeCompare struct {
+	Base, Head RepoCodeRev
+	MergeBase  string
+	Commits    model.CodeCommitList
+	Diff       model.CodeDiff
+	SyncedAt   *time.Time
+}
+
+// Compare compares head with base. Each is a branch or tag name or a full
+// commit hash, which reads after its branch is gone; "" is the default branch.
+// Two revisions that share no history give 409 no_merge_base.
+func (s *RepoCodeService) Compare(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, base, head string) (*RepoCodeCompare, error) {
+	syncedAt, err := s.ready(ctx, info, repoID)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.reader.ResolveRev(ctx, repoID, base)
+	if err != nil {
+		return nil, mapRepoCodeError(fmt.Errorf("resolving the base: %w", err))
+	}
+	h, err := s.reader.ResolveRev(ctx, repoID, head)
+	if err != nil {
+		return nil, mapRepoCodeError(fmt.Errorf("resolving the head: %w", err))
+	}
+	mergeBase, err := s.reader.MergeBase(ctx, repoID, b.Commit, h.Commit)
+	if err != nil {
+		return nil, mapRepoCodeError(fmt.Errorf("finding the merge base: %w", err))
+	}
+	if mergeBase == "" {
+		return nil, model.NewKeyedError(model.ErrConflict, "no_merge_base", "the two commits share no history", nil)
+	}
+	commits, err := s.reader.Commits(ctx, repoID, b.Commit, h.Commit)
+	if err != nil {
+		return nil, mapRepoCodeError(fmt.Errorf("listing the commits: %w", err))
+	}
+	diff, err := s.reader.Diff(ctx, repoID, mergeBase, h.Commit)
+	if err != nil {
+		return nil, mapRepoCodeError(fmt.Errorf("reading the diff: %w", err))
+	}
+	return &RepoCodeCompare{
+		Base:      RepoCodeRev{Ref: b.Name, Commit: b.Commit},
+		Head:      RepoCodeRev{Ref: h.Name, Commit: h.Commit},
+		MergeBase: mergeBase,
+		Commits:   commits,
+		Diff:      diff,
+		SyncedAt:  syncedAt,
+	}, nil
 }
 
 // at checks access and readiness, then resolves ref to the commit every read

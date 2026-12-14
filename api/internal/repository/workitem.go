@@ -123,6 +123,21 @@ func labelListArgs(l model.LabelFilterList) (ids, names any) {
 	return pq.Array(i), pq.Array(n)
 }
 
+// hasOpenFindingsSQL is true when the work item aliased wi shows at least one
+// open item check finding: it is open, and a finding names it as item a, or as
+// item b of a both-ways kind, with the other item not deleted. It must agree
+// with itemFindingShownQuery (item_finding.go), which the open count and the
+// findings list use; TestDB_WorkItemList_HasProblemsAgreesWithCountOpen pins
+// the agreement. Two EXISTS, so each can use idx_item_findings_a or _b.
+const hasOpenFindingsSQL = `EXISTS (SELECT 1 FROM work_item_categories fc
+		WHERE fc.work_item_id = wi.id AND fc.category IN ('todo', 'in_progress'))
+	AND (EXISTS (SELECT 1 FROM item_findings f
+			JOIN work_items o ON o.id = f.item_b_id AND o.deleted_at IS NULL
+			WHERE f.item_a_id = wi.id AND f.dismissed_at IS NULL)
+		OR EXISTS (SELECT 1 FROM item_findings f
+			JOIN work_items o ON o.id = f.item_a_id AND o.deleted_at IS NULL
+			WHERE f.item_b_id = wi.id AND f.kind IN ('duplicate', 'overlap', 'conflict') AND f.dismissed_at IS NULL))`
+
 // buildWorkItemListFilter translates a WorkItemFilter into a parameterized queryBuilder.
 func buildWorkItemListFilter(projectID uuid.UUID, filter *model.WorkItemFilter) *queryBuilder {
 	qb := &queryBuilder{argIndex: 0}
@@ -261,6 +276,11 @@ func buildWorkItemListFilter(projectID uuid.UUID, filter *model.WorkItemFilter) 
 		qb.addRaw(`EXISTS (SELECT 1 FROM work_item_categories sc
 			WHERE sc.work_item_id = wi.id AND sc.category = 'todo')`)
 		qb.addRaw("NOT " + openBlockerExistsSQL)
+	}
+
+	// HasProblems filter: items that show at least one open item check finding.
+	if filter.HasProblems {
+		qb.addRaw("(" + hasOpenFindingsSQL + ")")
 	}
 
 	// Label filters: every label of LabelsAll, at least one of LabelsAny, none of

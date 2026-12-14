@@ -70,7 +70,7 @@ func TestFindItems_ProjectFiltersResolveNamesAndRowsPrintNames(t *testing.T) {
 	text, isErr := runTool(t, handleFindItems, map[string]any{
 		"project": "TF", "status": []string{"in progress"}, "assignee": "ann@x.io", "milestone": []string{"v1"},
 		"repositories": []string{"acme/weaver"}, "label": []string{"ui", "api"}, "queue": []string{"support"},
-		"parent": "TF-1", "has_parent": true, "has_sub_items": false, "dependency": "blocked", "text": "login",
+		"parent": "TF-1", "has_parent": true, "has_sub_items": false, "has_problems": true, "dependency": "blocked", "text": "login",
 		"sort": "priority", "order": "asc", "limit": 2, "cursor": "c-1", "type": []string{"bug", "task"}, "priority": []string{"high"},
 	})
 	if isErr {
@@ -79,7 +79,7 @@ func TestFindItems_ProjectFiltersResolveNamesAndRowsPrintNames(t *testing.T) {
 	q := findItemsQuery(t, api, "/api/v1/default/projects/TF/items")
 	for k, want := range map[string]string{
 		"status": "in_progress", "assignees": "u1", "milestones": "m1", "repositories": "repo1", "labels_all": "ui,api",
-		"queue": "q1", "parent": "uuid-TF-1", "has_parent": "true", "has_sub_items": "false", "dependency": "blocked",
+		"queue": "q1", "parent": "uuid-TF-1", "has_parent": "true", "has_sub_items": "false", "has_problems": "true", "dependency": "blocked",
 		"q": "login", "sort": "priority", "order": "asc", "limit": "2", "cursor": "c-1", "type": "bug,task", "priority": "high",
 	} {
 		if got := q.Get(k); got != want {
@@ -114,13 +114,13 @@ func TestFindItems_WithoutProjectUsesTheGlobalRouteAndQualifiesAmbiguousKeys(t *
 	}, 2, ""))
 
 	text, isErr := runTool(t, handleFindItems, map[string]any{
-		"namespace": "d", "status_category": []string{"todo", "in_progress"}, "assignee": "me", "repositories": []string{"weaver"},
+		"namespace": "d", "status_category": []string{"todo", "in_progress"}, "assignee": "me", "repositories": []string{"weaver"}, "has_problems": true,
 	})
 	if isErr {
 		t.Fatalf("error result: %s", text)
 	}
 	q := findItemsQuery(t, api, "/api/v1/items")
-	for k, want := range map[string]string{"namespace": "default", "status_category": "todo,in_progress", "assignees": "me", "repositories": "repo1", "limit": "50"} {
+	for k, want := range map[string]string{"namespace": "default", "status_category": "todo,in_progress", "assignees": "me", "repositories": "repo1", "has_problems": "true", "limit": "50"} {
 		if got := q.Get(k); got != want {
 			t.Errorf("query %s = %q, want %q", k, got, want)
 		}
@@ -195,6 +195,8 @@ func TestFindItems_RefusesBadCombinationsBeforeAnyRequest(t *testing.T) {
 		{map[string]any{"query": "x", "kinds": []string{"ticket"}}, "unknown kind"},
 		{map[string]any{"inbox": true, "project": "TF"}, "inbox combines only with text"},
 		{map[string]any{"inbox": true, "cursor": "c"}, "inbox combines only with text"},
+		{map[string]any{"query": "login", "has_problems": true}, "use text"},
+		{map[string]any{"inbox": true, "has_problems": true}, "inbox combines only with text"},
 		{map[string]any{"limit": -1}, "limit"},
 	}
 	for i, tc := range cases {

@@ -150,10 +150,29 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   `repo_not_mirrored`/`mirror_not_ready` until its first successful sync (a mirror that synced
   once is still served from that sync when it is now `error` or `syncing`), and 503
   `mirror_unavailable` when `MIRROR_DIR` is unset. Every response carries `ref`, `commit` and `synced_at`.
+- **Comparing two revisions** (`GET /api/v1/repositories/{repoId}/compare?base=&head=`, the
+  pull requests' diff): `base` (default: the default branch) and `head` (required) each take a
+  branch or tag name or a full commit hash (`gitmirror.Reader.ResolveRev`), and a hash reads after
+  its branch was deleted and pruned while a kept branch reaches it (one it was merged into with a
+  merge commit or a fast-forward); gc may prune a commit no ref reaches. It answers:
+  - `base` and `head` as `{ref, commit}` (`ref` "" for a hash), and `merge_base`;
+  - the `commits` in `head ^base`, newest first, at most 250 (`commits_truncated`);
+  - the `files` of the diff from the merge base to head, in loom's diff shape (`{path, old_path,
+    status, binary, added, removed, hunks, omitted}`) and limits (1 MiB of kept lines, 5,000 hunk
+    lines a file, 2,000 bytes a line; `omitted` is `lines` or `budget`), at most 3,000 files
+    (`files_truncated`).
+
+  `Reader.Diff` reads the patch under an 8 MiB cap. When it hits the cap, the files the patch didn't
+  read whole come from `diff --raw --numstat -z`, with exact counts and `omitted: budget`. Two
+  revisions with no common history answer 409 `no_merge_base`; access and readiness are as for
+  `/tree`.
 - The reader's allowlist (`readAllowed`, `api/internal/vcs/gitmirror/reader.go`) is `for-each-ref`,
-  `rev-parse`, `symbolic-ref`, `ls-tree`, `cat-file`, `grep` and `rev-list` (whose `--output`
-  option writes a file, so `readRunner.run` refuses it among `rev-list`'s options), separate from the
-  fetcher's, so it can neither write nor reach the network. Its git runs with a minimal environment (no token,
+  `rev-parse`, `symbolic-ref`, `ls-tree`, `cat-file`, `grep`, `rev-list`, `diff` and `merge-base`,
+  separate from the fetcher's, so it can neither write nor reach the network. `readRunner.run`
+  refuses, among a subcommand's arguments before `--` (`--end-of-options` included, since `git diff`
+  looks for `--no-index` past it), those in `readRefusedOptions`: `rev-list --output` and
+  `diff --output` (each writes a file), and `diff --no-index` and `diff -O<file>` (each reads a file
+  outside the mirror). Its git runs with a minimal environment (no token,
   no `insteadOf`), a 10 s deadline per call and at most 8 concurrent git processes per API
   (`mirror_busy` beyond that). The API container therefore needs `git` and a read-only mount of
   the worker's mirrors.
@@ -696,14 +715,19 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   becomes `agent_land_unavailable` and never ends the row; an answer that never arrived or can't be trusted
   (the connection dropped or timed out after the request left, any loom 5xx, above all the 503 loom answers once
   a land has run 30 s while it carries on, or a body that wasn't JSON) becomes `agent_land_unconfirmed`, and a
-  repeat is safe because a landed branch answers `already`. Nothing is stored.
+  repeat is safe because a landed branch answers `already`. A land loom confirmed (a repeat that answers
+  `already` included) stores the `base` and `head` it answered and the time on the row (`recordLand`, `landed` in
+  the session JSON); a refusal or an answer lacking either stores nothing, and a failed store is logged and
+  never fails the land.
 - `…/agent-session/push` (`AgentSessionHandler.Push`) relays loom's `POST /sessions/{id}/push` and answers
   `{notices}` unchanged. It takes no body. Loom commits every uncommitted change in the session's worktree
   (`git add .`, commit hooks skipped) and pushes the session's branch to origin. The call has its own 45 s
   `loom.PushTimeout`. A loom 404 becomes `agent_push_unavailable` and never ends the row; an answer that never
   arrived or can't be trusted (the connection dropped or timed out after the request left, any loom 5xx, above
   all the 503 loom answers once a push has run 30 s while it carries on, or a body that wasn't JSON) becomes
-  `agent_push_unconfirmed`, since the push may still be running. Nothing is stored. The wait for the agent's turn is
+  `agent_push_unconfirmed`, since the push may still be running. A push loom confirmed stores the time it ran
+  and forgets the head of an earlier push (`recordPush`, `pushed` in the session JSON); a failed store is logged
+  and never fails the push. The wait for the agent's turn is
   the web's gate alone; the API relays a push whenever it is asked.
 - `…/agent-session/jobs/{job}/log` (`AgentSessionHandler.JobLog`) relays loom's
   `GET /sessions/{id}/jobs/{job}/log` (`{text, start, end, cut, reset}`, from `after` or the tail) unchanged.
@@ -717,7 +741,14 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `applyState` and `storeUsage`: `loom.sync`, the item view's live read, the prompt read and
   `loom.close` (so a session closed through Weaver keeps the figure from the read that preceded
   its kill). A read with no block keeps the stored figures, and an ended row's figures never
-  change (the write is `WHERE ended_at IS NULL`), so they are its final cost. Every relay but
+  change (the write is `WHERE ended_at IS NULL`), so they are its final cost. Every such read
+  also stores where the session's work went (`storeWhereabouts`, `SetWhereabouts`): the branch's
+  head, `ahead` (the commits ahead of the base, with the head they were counted at, so a count made
+  at another head is not sent) and the pull request, on every read until the row ends. A read that
+  lacks one of these keeps the stored value. After a push, the first read at least 4 s later
+  (`pushHeadSettle`) records the head it sent. The branch itself is stored once, and only while
+  merge tracking is on (`storeBranch`, below). The session JSON always carries `branch`, `head`,
+  `ahead`, `pr`, `landed` and `pushed`, null when unset. Every relay but
   the mockup, the diff, the document, the land, the push and the job log ends the row at once on a 404.
 - The worker's `loom.merges` periodic task (`LOOM_MERGE_INTERVAL`, 5 min; only with loom and
   `MIRROR_DIR` both set, its own task so a slow history read never delays `loom.sync`) records when
@@ -785,7 +816,9 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   must go out within the first 8 minutes (`agentWrapUpTimeout - agentWrapUpMinWindow`). The close then pauses
   the session, waits for its running jobs (or until the user chooses Copy now), copies every
   conversation and subagent transcript from loom's `/turns?of=` pages, stores loom's chats zip,
-  and kills the loom session. Each step is safe to re-run. The files live in object storage under
+  and kills the loom session; the `killing` step reads loom once more first, so the row keeps the last
+  head, ahead count and pull request (and the branch, if none was stored yet and merge tracking is on).
+  Each step is safe to re-run. The files live in object storage under
   `loom-archives/<loom_sessions row id>/` (`session.json`, `conversations/<id>.json`,
   `agents/<conversation>/<agent>.json`, `chats.zip`), and one `loom_session_chats` row per copied
   chat records its kind, loom id, agent type, turn count and storage key. The archived chats are
@@ -1088,7 +1121,11 @@ a turn finds on the other value.
   tool set and unattended rule come from code, and its instructions are code's default until an
   admin edits them. `ResolvedAgent` (`api/internal/service/assistant_agent.go`) is the stored row
   overlaid with what code fixes, and it is what a turn is built from. System admins manage agents
-  under `/admin/assistant-agents` (`AssistantAgentHandler`); `GET /assistant/agents` lists the
+  on Admin › Assistant agents (`web/src/pages/SystemAssistantAgentsPage.tsx`, the list, and
+  `web/src/pages/SystemAssistantAgentPage.tsx` with `AssistantAgentEditor`, the form), over the
+  admin API under `/admin/assistant-agents` (`AssistantAgentHandler`); the form checks each field
+  with a client copy of the server's rules (`web/src/utils/assistantAgents.ts`) before it sends,
+  and the server stays the authority. `GET /assistant/agents` lists the
   agents a chat can talk to. A chat on an item names its agent in `POST
   /assistant/conversations/items` (none means the Assistant); General and temp chats are always
   the Assistant's. Guide: [`docs/claude/assistant-agents.md`](claude/assistant-agents.md).
@@ -1430,7 +1467,26 @@ beside `feature_semantic_search`. The API reads it through its own `FeatureFlagC
 change hook empties with `Invalidate` so the replica that took the change serves or hides findings at once. The card
 is on System Settings, Features (`web/src/components/itemChecks/ItemChecksCard.tsx`). `ITEM_CHECK_INTERVAL` and
 `ITEM_CHECK_DELAY` are read by the worker (`api/internal/config/config.go`), and the E2E stack sets them to 5 s and 1
-s. The item page, the list filter, the MCP tools and the assistant's prompt do not show findings yet (ADEVT-629).
+s.
+
+Five readers show the findings an item shows, each gated by the switch. The list filter `has_problems=true` (a query
+param, a saved-search field and the `has_problems` URL key) is the SQL fragment `hasOpenFindingsSQL`
+(`api/internal/repository/workitem.go`), which must agree with `itemFindingShownQuery`, the query behind the open
+count and the findings list (`TestDB_WorkItemList_HasProblemsAgreesWithCountOpen` pins it); `WorkItemService.List` and `ListAcross` answer an empty list for it while
+the switch is off. The item page's **Possible problems** section is `ItemProblems`
+(`web/src/components/itemChecks/ItemProblems.tsx`), one read of the findings route with `include_dismissed=true`, which
+the section splits into open and dismissed findings. The list row's
+mark is `ProblemsBadge` (`web/src/components/workitems/ProblemsBadge.tsx`), in the table and the mobile card from
+`open_findings_count`. The filter control (`showProblemsFilter` on `WorkItemFilters`) shows on the project and global
+Items pages and on both graph pages, which share the Items pages' filter state and load through the same list
+endpoints, while item checks are on (`useItemChecksOn`) or the filter is already set; a project and global scope switch
+carries `has_problems` (`ALWAYS_CARRIED` in `web/src/utils/scope.ts`). The MCP `get_items` tool has a default `problems`
+section that calls the findings route only for an item whose `open_findings_count` is above zero, and `find_items`
+takes `has_problems`. An agent session's starting prompt lists at most five open findings, high confidence first, each
+line neutralised like other item text (`agentPromptFindingLines` in `api/internal/service/agent_prompt.go`); the
+session service reads them through `ItemFindingsReader` (`api/internal/service/item_findings_reader.go`), which
+answers with none and no query while the switch is off, and the server and the worker both wire it
+(`api/cmd/server/main.go`, `api/cmd/worker/main.go`).
 
 ### Agent chats waiting on you
 
@@ -1589,6 +1645,13 @@ edges, states (can start, blocked, ready to close) and stand-ins for parents a f
 The canvas (`web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`) draws it with Sigma.js,
 lazy-loaded behind an error boundary, and shares the memory graph's layout worker. One load gets
 one layout; a refetch with the same filters merges in place, keeping positions and the camera.
+
+A node's shape shows its item type: a task is a circle, a bug a diamond, an epic a hexagon, a ticket
+a rounded square and feedback a pill; a stand-in, which has no type, is a circle (`nodeShape` in
+`web/src/utils/workItemGraphPaint.ts`). The canvas draws them with Sigma's own shapes plus a hexagon
+of its own (`web/src/utils/workItemGraphShapes.ts`), each scaled to the circle's depth
+(`SHAPE_SCALE`) so its fill, bands and agent mark keep their size. The legend, the hover tooltip and
+the zoomed-in cards name the type.
 
 A node also shows its agent session's state as a mark inside the dot: working (starting, working,
 closing), waiting on you (needs you, your turn), finished (done) or stalled (paused, can't reach
@@ -2000,6 +2063,7 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   | `full` (default) | Claude Code sessions, the Desktop bundle | all |
   | `assistant` | the assistant runner (`MCPConfigJSON`, `api/internal/assistant/runner/args.go`) | no `login`, `logout`, `upload_attachment`, `download_attachment`; `find_items` gains `query` |
   | `reader` | the assistant runner, for a read-only agent | the read tools of `assistant`: `get_items`, `find_items` (with `query`), `get_projects`, `read_code`, `search_code`, `get_symbols`, `find_symbols`, `find_references`, `find_memories`, `get_workflows`, `find_users` |
+  | `author` | the assistant runner, for agents that write documents (the Designer, the Planner) | the reader's tools, `add_comments`, and the inline attachment tools: `add_attachments` (the content in the call, at most 1 MiB a file) and `read_attachments` (paged text with line numbers) |
   | `agent` | loom agent sessions (`AgentSessionService.Start`, `api/internal/service/agent_session.go`) | no `delete`, `update_project`, `save_transition_actions`, `save_labels`, `save_workflow`, `get_workflows`, `login`, `logout` |
 
 - **Read tools** start `get_`, `find_`, `read_` or `search_`, and no other tool does. The
@@ -2088,8 +2152,11 @@ web, Playwright, a GitHub API stub, `test/e2e/stubs/github/server.mjs` (apps, re
 `admin-assistant` (`test/e2e/tests/admin/assistant-agentic-workflow.spec.ts`, kept out of `admin` because it and `test/e2e/tests/admin/assistant.spec.ts` both switch the global `assistant_enabled` setting) →
 `admin-assistant-runs` (`test/e2e/tests/admin/assistant-runs.spec.ts`, which switches it too) →
 `admin-assistant-waiting` (`test/e2e/tests/admin/assistant-waiting.spec.ts`, which switches it too and points the model provider at a model stub, `test/e2e/stubs/model/server.mjs`, whose `/__stub/calls` shows what the judge asked) →
-`admin-assistant-agents-dock` (`test/e2e/tests/admin/assistant-agents-dock.spec.ts`, after `admin-item-checks`, whose tests make a second assistant agent, which changes every admin's dock while it exists) →
+`admin-item-checks` (`test/e2e/tests/admin/item-checks.spec.ts`, which turns semantic search on) →
+`admin-item-findings` (`test/e2e/tests/admin/item-findings.spec.ts`, which switches the same settings) →
+`admin-assistant-agents-dock` (`test/e2e/tests/admin/assistant-agents-dock.spec.ts`, whose tests make a second assistant agent, which changes every admin's dock while it exists) →
 `admin-assistant-agent-runs` (`test/e2e/tests/admin/assistant-agent-runs.spec.ts`, whose agent a transition action names and whose runs the stub's `stub-run-prompt` script plays) →
+`admin-assistant-agents` (`test/e2e/tests/admin/assistant-agents.spec.ts`, which edits the global agents and the built-in Assistant's instructions, after the dock and agent-run specs, which make agents of their own) →
 `chromium-setup` (`test/e2e/tests/chromium.setup.ts`) → `chromium` and `namespace` →
 `namespace-toggle` → `cleanup` (`test/e2e/tests/cleanup.teardown.ts`), as
 `test/e2e/playwright.config.ts` declares. Fixtures (`test/e2e/lib/fixtures.ts`) give each test

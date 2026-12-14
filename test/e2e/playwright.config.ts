@@ -34,7 +34,7 @@ export default defineConfig({
       // first so other tests that depend on that state don't race.
       name: 'admin',
       testMatch: /tests\/admin\//,
-      testIgnore: /assistant-agentic-workflow|assistant-runs|assistant-waiting|tests\/admin\/(item-checks|assistant-agents-dock|assistant-agent-runs)\.spec\.ts$/,
+      testIgnore: /assistant-agentic-workflow|assistant-runs|assistant-waiting|tests\/admin\/(item-checks|item-findings|assistant-agents|assistant-agents-dock|assistant-agent-runs)\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
     },
@@ -67,16 +67,17 @@ export default defineConfig({
       // An agent is global, so while a test holds a second one every admin's dock changes: a + appears and the
       // tab row shows for an Assistant-only admin, which assistant.spec.ts's loom-off check (admin project)
       // counts at zero. The spec's tests make and delete their own agent, so they run one after another, and
-      // after the chain that switches assistant_enabled.
+      // after the chain that switches assistant_enabled, the model provider and the item-check settings.
       name: 'admin-assistant-agents-dock',
       testMatch: /tests\/admin\/assistant-agents-dock\.spec\.ts$/,
       fullyParallel: false,
       use: { ...devices['Desktop Chrome'] },
-      dependencies: ['admin-item-checks'],
+      dependencies: ['admin-item-findings'],
     },
     {
       // A transition action that runs a second agent (ADEVT-919): an agent is global, so a spec that makes one runs
-      // alone, after the dock spec that counts agents; its tests make the agent in beforeAll and run one after another.
+      // alone, after the dock spec that counts agents and before admin-assistant-agents; its tests make the agent in
+      // beforeAll and run one after another.
       name: 'admin-assistant-agent-runs',
       testMatch: /tests\/admin\/assistant-agent-runs\.spec\.ts$/,
       fullyParallel: false,
@@ -92,11 +93,40 @@ export default defineConfig({
       dependencies: ['admin-assistant-waiting'],
     },
     {
+      // A finding shown on an item, dismissed and restored, and the list filter (ADEVT-629): the spec
+      // switches the same global settings as item-checks.spec.ts, so it runs after that project.
+      name: 'admin-item-findings',
+      testMatch: /tests\/admin\/item-findings\.spec\.ts$/,
+      use: { ...devices['Desktop Chrome'] },
+      dependencies: ['admin-item-checks'],
+    },
+    {
+      // Admin › Assistant agents (ADEVT-917): agents are global and the spec edits the built-in Assistant's
+      // instructions, which every assistant spec's chats run with, so it runs alone, after the whole
+      // assistant chain: after admin-assistant-agents-dock, whose docks would list its agents, and
+      // admin-assistant-agent-runs, which makes an agent of its own.
+      name: 'admin-assistant-agents',
+      testMatch: /tests\/admin\/assistant-agents\.spec\.ts$/,
+      fullyParallel: false,
+      use: { ...devices['Desktop Chrome'] },
+      dependencies: ['admin-assistant-agent-runs'],
+    },
+    {
       // After admin tests: configure SMTP (Mailpit) and enable auth providers
       // so chromium tests can use email registration without touching settings.
       name: 'chromium-setup',
       testMatch: /chromium\.setup\.ts/,
-      dependencies: ['admin', 'admin-assistant', 'admin-assistant-runs', 'admin-assistant-waiting', 'admin-item-checks', 'admin-assistant-agents-dock', 'admin-assistant-agent-runs'],
+      dependencies: [
+        'admin',
+        'admin-assistant',
+        'admin-assistant-runs',
+        'admin-assistant-waiting',
+        'admin-item-checks',
+        'admin-item-findings',
+        'admin-assistant-agents-dock',
+        'admin-assistant-agent-runs',
+        'admin-assistant-agents',
+      ],
     },
     {
       name: 'chromium',

@@ -502,7 +502,7 @@ const server = http.createServer(async (req, res) => {
         effort: process.env.ASSISTANT_EFFORT || 'medium',
         api_key_set: true,
         context7_key_set: true,
-        tool_sets: ['assistant', 'reader'],
+        tool_sets: ['assistant', 'reader', 'author'],
       })
     }
     if (req.method === 'GET' && path === '/v1/conversations') {

@@ -10,6 +10,7 @@ import { useArchivedChat } from '@/hooks/useAgentSession'
 import { groupArchiveChats } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { AgentCost } from './AgentCost'
+import { AgentBranchHead, AgentPR, AgentWhereabouts } from './AgentWhereabouts'
 import { TurnList } from './TurnList'
 import { BORDER, ERROR_TEXT, MUTED } from './styles'
 
@@ -90,7 +91,7 @@ export function AgentArchives({ projectKey, itemNumber, namespace, archives }: A
         </Select>
       )}
       {archives.length === 1 && <p className={`text-sm ${MUTED}`}>{sessionLabel(archive)}</p>}
-      {(archive.zip || archive.session.usage) && (
+      {(archive.zip || archive.session.usage || archive.session.branch || archive.session.head || archive.session.pr) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           {archive.zip && (
             <>
@@ -98,6 +99,8 @@ export function AgentArchives({ projectKey, itemNumber, namespace, archives }: A
               {downloadFailed && <span className={`text-sm ${ERROR_TEXT}`}>{t('agent.archives.downloadFailed')}</span>}
             </>
           )}
+          <AgentBranchHead branch={archive.session.branch} head={archive.session.head} />
+          {archive.session.pr && <AgentPR pr={archive.session.pr} />}
           {archive.session.usage && (
             <span data-testid="agent-final-cost" className={`text-sm ${MUTED}`}>
               <AgentCost usage={archive.session.usage} label={(cost) => t('agent.archives.finalCost', { cost })} />
@@ -105,6 +108,7 @@ export function AgentArchives({ projectKey, itemNumber, namespace, archives }: A
           )}
         </div>
       )}
+      <AgentWhereabouts session={archive.session} testId="agent-archive-whereabouts" />
       {groups.length === 0 ? (
         <p className={`text-sm ${MUTED}`}>{t('agent.archives.empty')}</p>
       ) : (

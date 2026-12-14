@@ -11,6 +11,7 @@ import { useProjectLabels } from '@/hooks/useLabels'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import { useDebounce } from '@/hooks/useDebounce'
 import { useProjectItemsView } from '@/hooks/useProjectItemsView'
+import { useItemChecksOn } from '@/hooks/useItemChecks'
 import { useProjectRole } from '@/hooks/useProjectRole'
 import { useRefreshInterval } from '@/hooks/useRefreshInterval'
 import { useAssistantPageExtras } from '@/hooks/useDock'
@@ -63,6 +64,7 @@ export function ProjectGraphPage() {
 
   const view = useProjectItemsView({ projectKey, settingsKey: 'graph_view_state', fixedView: 'graph' })
   const { filter, search, sort, order } = view
+  const itemChecksOn = useItemChecksOn()
   useAssistantPageExtras({ savedSearchId: view.activeSearchId })
 
   const [showCreate, setShowCreate] = useState(false)
@@ -123,6 +125,7 @@ export function ProjectGraphPage() {
         members={members ?? []}
         showHierarchyFilter
         showDependencyFilter
+        showProblemsFilter={itemChecksOn || !!filter.has_problems}
         search={search}
         onSearchChange={view.setSearch}
         sort={sort}

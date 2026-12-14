@@ -135,6 +135,33 @@ func TestSavedSearchHandler_Create(t *testing.T) {
 	}
 }
 
+// SavedSearchFilters is typed, so a filter missing from it is dropped on the way
+// in; has_problems must come back as it went in.
+func TestSavedSearchHandler_KeepsHasProblems(t *testing.T) {
+	h, info, pk := savedSearchTestSetup(t)
+
+	body := `{"name":"Problems","filters":{"has_problems":true},"view_mode":"list"}`
+	req, w := ssRequest(http.MethodPost, "/api/v1/default/projects/"+pk+"/saved-searches", body, pk, info)
+	h.Create(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d: %s", w.Code, w.Body.String())
+	}
+
+	req, w = ssRequest(http.MethodGet, "/api/v1/default/projects/"+pk+"/saved-searches", "", pk, info)
+	h.List(w, req)
+	var resp struct {
+		Data []struct {
+			Filters map[string]any `json:"filters"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || len(resp.Data) != 1 {
+		t.Fatalf("list: %v, %s", err, w.Body.String())
+	}
+	if got := resp.Data[0].Filters["has_problems"]; got != true {
+		t.Errorf("filters.has_problems = %v, want true: %s", got, w.Body.String())
+	}
+}
+
 func TestSavedSearchHandler_Create_MissingName(t *testing.T) {
 	h, info, pk := savedSearchTestSetup(t)
 

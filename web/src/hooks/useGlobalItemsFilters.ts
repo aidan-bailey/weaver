@@ -160,6 +160,7 @@ export function useGlobalItemsFilters(opts?: { defaultStatus?: StatusCategory[] 
     labels_all: params.labels_all.length ? params.labels_all : undefined,
     labels_any: params.labels_any.length ? params.labels_any : undefined,
     labels_none: params.labels_none.length ? params.labels_none : undefined,
+    has_problems: params.has_problems || undefined,
   }
 
   function setFilter(next: WorkItemFilter) {
@@ -174,6 +175,7 @@ export function useGlobalItemsFilters(opts?: { defaultStatus?: StatusCategory[] 
       labels_all: next.labels_all ?? [],
       labels_any: next.labels_any ?? [],
       labels_none: next.labels_none ?? [],
+      has_problems: next.has_problems ?? false,
     }))
   }
 
@@ -181,7 +183,7 @@ export function useGlobalItemsFilters(opts?: { defaultStatus?: StatusCategory[] 
     clearTimeout(searchTimer.current)
     writtenQ.current = ''
     setSearch('')
-    updateParams((p) => ({ ...p, namespace: [], status: defaultStatus ?? [], type: [], priority: [], assignee: [], milestone: [], repositories: [], labels_all: [], labels_any: [], labels_none: [], q: '' }))
+    updateParams((p) => ({ ...p, namespace: [], status: defaultStatus ?? [], type: [], priority: [], assignee: [], milestone: [], repositories: [], labels_all: [], labels_any: [], labels_none: [], has_problems: false, q: '' }))
   }
 
   function toggleSort(sortKey: string) {

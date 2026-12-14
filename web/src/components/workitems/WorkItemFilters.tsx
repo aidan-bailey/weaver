@@ -57,12 +57,14 @@ interface WorkItemFiltersProps {
   showHierarchyFilter?: boolean
   /** Show the Dependencies (blocked / ready) filter (default: false) */
   showDependencyFilter?: boolean
+  /** Show the Possible problems filter (default: false) */
+  showProblemsFilter?: boolean
 }
 
 const NO_LABELS: Label[] = []
 const closedCategories = new Set(['done', 'cancelled'])
 
-export function WorkItemFilters({ filter, onFilterChange, statuses, milestones = [], repositories = [], labels, members = [], search, onSearchChange, sort, order, onSort, onOrderChange, showDates, onShowDatesChange, onSave, onClearFilters, hasUnsavedChanges, hasActiveSearch, savedSearchSelector, savedSearchMobileButton, leadingContent, leadingContentMobileButton, trailingContent, trailingContentMobileButton, hideTypeFilter, showHierarchyFilter = false, showDependencyFilter = false }: WorkItemFiltersProps) {
+export function WorkItemFilters({ filter, onFilterChange, statuses, milestones = [], repositories = [], labels, members = [], search, onSearchChange, sort, order, onSort, onOrderChange, showDates, onShowDatesChange, onSave, onClearFilters, hasUnsavedChanges, hasActiveSearch, savedSearchSelector, savedSearchMobileButton, leadingContent, leadingContentMobileButton, trailingContent, trailingContentMobileButton, hideTypeFilter, showHierarchyFilter = false, showDependencyFilter = false, showProblemsFilter = false }: WorkItemFiltersProps) {
   const { t } = useTranslation()
   const { user } = useAuth()
   const [filtersOpen, setFiltersOpen] = useState(false)
@@ -153,7 +155,8 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
     (filter.repositories?.length ? 1 : 0) +
     (labelFilterCount(filter) > 0 ? 1 : 0) +
     (showHierarchyFilter && filter.hierarchy?.length ? 1 : 0) +
-    (showDependencyFilter && filter.dependency ? 1 : 0)
+    (showDependencyFilter && filter.dependency ? 1 : 0) +
+    (showProblemsFilter && filter.has_problems ? 1 : 0)
 
   function dependencySelect(id: string) {
     return (
@@ -167,6 +170,21 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
         <option value="">{t('workitems.filters.dependencyAll')}</option>
         <option value="blocked">{t('workitems.filters.dependencyBlocked')}</option>
         <option value="ready">{t('workitems.filters.dependencyReady')}</option>
+      </Select>
+    )
+  }
+
+  function problemsSelect(id: string) {
+    return (
+      <Select
+        id={id}
+        aria-label={t('workitems.filters.problems')}
+        value={filter.has_problems ? 'true' : ''}
+        onChange={(e) => onFilterChange({ ...filter, has_problems: e.target.value === 'true' || undefined, cursor: undefined })}
+        className="py-1.5"
+      >
+        <option value="">{t('workitems.filters.problemsAll')}</option>
+        <option value="true">{t('workitems.filters.problemsOnly')}</option>
       </Select>
     )
   }
@@ -230,6 +248,9 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
         )}
         {showDependencyFilter && (
           <div className="shrink-0">{dependencySelect('dependency-filter')}</div>
+        )}
+        {showProblemsFilter && (
+          <div className="shrink-0">{problemsSelect('problems-filter')}</div>
         )}
         {(onSave || onClearFilters || trailingContent) && (
           <div className="ml-auto flex items-center gap-2 shrink-0">
@@ -490,6 +511,12 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
             <div>
               <label htmlFor="dependency-filter-mobile" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('workitems.filters.dependency')}</label>
               {dependencySelect('dependency-filter-mobile')}
+            </div>
+          )}
+          {showProblemsFilter && (
+            <div>
+              <label htmlFor="problems-filter-mobile" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('workitems.filters.problems')}</label>
+              {problemsSelect('problems-filter-mobile')}
             </div>
           )}
         </div>

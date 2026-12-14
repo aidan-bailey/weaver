@@ -36,6 +36,7 @@ func TestDecideUnattended(t *testing.T) {
 			`{"items":[{"project":"A","title":"t"}],"ITEMS":[{"project":"A","title":"t","assignee":"me"}]}`, false, RunRefusedUnknownField},
 		{"create_items unknown top-level key", "create_items", `{"items":[{"project":"A","title":"t"}],"dry_run":true}`, false, RunRefusedUnknownField},
 		{"split_item allowed", "split_item", `{"anything":1}`, true, ""},
+		{"add_attachments allowed", "add_attachments", `{"attachments":[{"item":"A-1","filename":"plan.md","content":"# Plan"}]}`, true, ""},
 		{"split_item allowed without input", "split_item", ``, true, ""},
 		{"relate_items allowed", "relate_items", `not json`, true, ""},
 		{"add_comments allowed", "add_comments", `{"comments":[{"item":"A-1","body":"x"}]}`, true, ""},
@@ -136,27 +137,29 @@ func TestDecideUnattended_OtherToolsRefused(t *testing.T) {
 // new field fails a test instead of being silently refused.
 const mcpDir = "../../../mcp/"
 
-func TestDecideUnattended_ClassifiesEveryAssistantWriteTool(t *testing.T) {
-	// toolsets_test.go holds ToolSets equal to mcp/toolset.json.
-	inSets := map[string]bool{}
+// Every write or delete tool of every runner set has a row, and every row is
+// such a tool of some set. ToolSets is held to mcp/toolset.json by
+// TestToolSets_MatchTheMCPSets.
+func TestDecideUnattended_ClassifiesEveryRunnerWriteTool(t *testing.T) {
+	asking := map[string]bool{}
 	for _, set := range ToolSets {
 		for _, tool := range set.Tools {
 			if tool.Kind != ToolWrite && tool.Kind != ToolDelete {
 				continue
 			}
-			inSets[tool.Name] = true
+			asking[tool.Name] = true
 			if _, ok := unattendedTools[tool.Name]; !ok {
 				t.Errorf("%s (%s tool of the %s set) is not in unattendedTools: classify it as allowed, refused or inspected", tool.Name, tool.Kind, set.Name)
 			}
 		}
 	}
-	if len(inSets) == 0 {
-		t.Fatal("ToolSets has no write or delete tool")
+	if len(asking) == 0 {
+		t.Fatal("no runner set has a write or delete tool")
 	}
 	// Every row is a tool that still exists, so a removed tool leaves no stale row.
 	for name := range unattendedTools {
-		if !inSets[name] {
-			t.Errorf("unattendedTools names %s, which is no write or delete tool of any set in ToolSets", name)
+		if !asking[name] {
+			t.Errorf("unattendedTools names %s, which no runner set has as a write or delete tool", name)
 		}
 	}
 }
@@ -210,8 +213,21 @@ func TestDecideUnattended_ExtraTopLevelKeyNamed(t *testing.T) {
 	}
 }
 
+// read_only refuses every call that asks: every write or delete tool of every
+// runner set (the author set's add_attachments too), and a tool no set has.
 func TestDecideUnattended_ReadOnlyRefusesEveryCall(t *testing.T) {
-	for _, tool := range []string{"update_items", "create_items", "add_comments", "split_item", "relate_items", "delete", "query-docs"} {
+	tools := []string{"query-docs"}
+	for _, set := range ToolSets {
+		for _, tool := range set.Tools {
+			if (tool.Kind == ToolWrite || tool.Kind == ToolDelete) && !slices.Contains(tools, tool.Name) {
+				tools = append(tools, tool.Name)
+			}
+		}
+	}
+	if !slices.Contains(tools, "add_attachments") {
+		t.Fatalf("no runner set has add_attachments as a write tool: %v", tools)
+	}
+	for _, tool := range tools {
 		got := DecideUnattended(UnattendedReadOnly, tool, json.RawMessage(`{"comments":[{"item":"A-1","body":"x"}]}`))
 		if got.Allow || got.Reason != RunRefusedReadOnly || got.Params["tool"] != tool {
 			t.Errorf("%s: got %+v, want a %q refusal naming the tool", tool, got, RunRefusedReadOnly)

@@ -254,6 +254,8 @@ Every stdio tool is registered in serve mode, with these differences. The stdio 
 | `download_attachment` | Takes no `file_path`; returns the file inline (below) |
 | everything else | Unchanged, apart from the optional `namespace` argument below |
 
+Since this was written, `add_attachments` and `read_attachments` (ADEVT-876, the assistant runner's `author` set) take and return a file's content inline; serve mode can register them in place of the two variants above.
+
 **What a tool may do is decided by the user who consented**, under the same RBAC as their web session, minus `oauth.md`'s deny-list.
 
 ### Namespaces

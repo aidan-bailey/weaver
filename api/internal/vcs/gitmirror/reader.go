@@ -73,8 +73,30 @@ var readAllowed = map[string]bool{
 	// rev-list reads the object database's history: no pager, and no network
 	// (GIT_NO_LAZY_FETCH=1 keeps a partial mirror from fetching a missing
 	// object). Its --output option writes a file, so readRunner.run refuses it
-	// among rev-list's options.
+	// among rev-list's options (readRefusedOptions).
 	"rev-list": true,
+	// diff compares two commits' trees and blobs. Its --output option writes
+	// a file, and --no-index and -O<file> read files outside the mirror, so
+	// readRunner.run refuses all three among diff's options. External diff drivers
+	// and textconv filters come only from config, which the reader's
+	// environment and the mirror's own config never set; Diff turns both off
+	// all the same.
+	"diff": true,
+	// merge-base finds the common ancestor of commits. It has no option that
+	// writes or reaches the network.
+	"merge-base": true,
+}
+
+// readRefusedOptions lists, for each allowed subcommand that has any, the
+// options readRunner.run refuses because they would write a file or read
+// outside the mirror. An option matches when an argument before "--" starts
+// with it, so "--output=x", "--output x", "-Ox" and "-O x" all match; git
+// takes no abbreviation of either subcommand's long options. --end-of-options
+// does not end the check: git diff looks for --no-index across its arguments
+// before it parses any.
+var readRefusedOptions = map[string][]string{
+	"rev-list": {"--output"},
+	"diff":     {"--output", "--no-index", "-O"},
 }
 
 // maxStderr bounds the stderr the reader keeps for an error message.
@@ -96,6 +118,16 @@ type Reader struct {
 	maxRefsOut   int // bytes of for-each-ref output read, for each of the branch and tag lists
 	maxSearchOut int // bytes of grep output read
 	maxLogOut    int // bytes of rev-list output read
+	maxCommits   int // commits a range returns
+
+	// A diff's limits, loom's: kept lines in all, hunk lines a file and bytes
+	// a line; then the files listed and the bytes read of each diff call.
+	maxDiffBytes     int
+	maxDiffFileLines int
+	maxDiffLineBytes int
+	maxDiffFiles     int
+	maxDiffOut       int
+	maxDiffIndexOut  int
 }
 
 // ReaderOptions configures a Reader. Zero values take the defaults.
@@ -131,7 +163,16 @@ func NewReader(opts ReaderOptions) *Reader {
 		maxRefsOut:   4 << 20,
 		maxSearchOut: 1 << 20,
 		maxLogOut:    1 << 20,
-		root:         opts.Root,
+		maxCommits:   250,
+
+		maxDiffBytes:     1 << 20,
+		maxDiffFileLines: 5000,
+		maxDiffLineBytes: 2000,
+		maxDiffFiles:     3000,
+		maxDiffOut:       8 << 20,
+		maxDiffIndexOut:  4 << 20,
+
+		root: opts.Root,
 		runner: &readRunner{
 			gitPath: opts.GitPath,
 			timeout: opts.Timeout,
@@ -855,17 +896,19 @@ func (r *readRunner) run(ctx context.Context, dir string, maxOut int, args ...st
 		}
 		return nil, false, -1, fmt.Errorf("%w: %q", ErrSubcommandNotAllowed, sub)
 	}
-	// rev-list's one option that writes: --output=<file> creates the file. Only
-	// its options are checked, those before --end-of-options or --; what
-	// follows is a revision, and other subcommands take user data (a grep
-	// query, a path) as arguments.
-	if args[0] == "rev-list" {
+	// Only the subcommands that have refused options are checked, and only
+	// their arguments before "--", which are options or the revisions the
+	// reader validated; other subcommands take user data (a grep query, a
+	// path) as arguments.
+	if refused := readRefusedOptions[args[0]]; len(refused) > 0 {
 		for _, a := range args[1:] {
-			if a == "--end-of-options" || a == "--" {
+			if a == "--" {
 				break
 			}
-			if strings.HasPrefix(a, "--output") {
-				return nil, false, -1, fmt.Errorf("%w: git rev-list --output", ErrSubcommandNotAllowed)
+			for _, opt := range refused {
+				if strings.HasPrefix(a, opt) {
+					return nil, false, -1, fmt.Errorf("%w: git %s %s", ErrSubcommandNotAllowed, args[0], opt)
+				}
 			}
 		}
 	}

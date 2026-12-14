@@ -38,6 +38,8 @@ var toolTargets = map[string][]targetList{
 	"create_items":            {{key: "items", one: "item", many: "items"}},
 	"update_items":            {{key: "updates", one: "item", many: "items", inner: "items"}},
 	"add_comments":            {{key: "comments", one: "comment", many: "comments"}, {key: "edits", one: "edit", many: "edits"}},
+	"add_attachments":         {{key: "attachments", one: "attachment", many: "attachments"}},
+	"read_attachments":        {{key: "attachments", one: "attachment", many: "attachments"}},
 	"relate_items":            {{key: "add", one: "relation to add", many: "relations to add"}, {key: "remove", one: "relation to remove", many: "relations to remove"}},
 	"log_time":                {{key: "entries", one: "entry", many: "entries"}, {key: "edits", one: "edit", many: "edits"}},
 	"update_project":          {{key: "members", one: "member", many: "members"}, {key: "milestones", one: "milestone", many: "milestones"}, {key: "queues", one: "queue", many: "queues"}},

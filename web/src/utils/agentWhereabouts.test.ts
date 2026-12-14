@@ -78,4 +78,33 @@ describe('whereaboutsParts', () => {
       { key: 'agent.where.landed', params: { base: 'main', head: 'abcdef0' } },
     ])
   })
+
+  it('says pushed, never lost, for an ended session whose pushed head is the head and is ahead', () => {
+    expect(whereaboutsParts(row({ ahead: 2, pushed: { at: AT, head: H } }), fmt)).toEqual([
+      { key: 'agent.where.pushed', params: { head: 'abcdef0' } },
+    ])
+  })
+
+  it('counts later commits after a land on a live session', () => {
+    expect(whereaboutsParts(row({ ...live, ahead: 2, landed: land(P) }), fmt)).toEqual([
+      { key: 'agent.where.landedBehind', params: { base: 'main', head: '1111111', count: 2 } },
+    ])
+  })
+
+  it('gives the date of a push with an unknown head on a live session', () => {
+    expect(whereaboutsParts(row({ ...live, ahead: 2, pushed: { at: AT, head: null } }), fmt)).toEqual([
+      { key: 'agent.where.pushedOn', params: { date: `D(${AT})` } },
+    ])
+  })
+
+  it('joins a land and a push in that order when ahead is unknown', () => {
+    expect(whereaboutsParts(row({ ahead: null, landed: land(P), pushed: { at: AT, head: H } }), fmt)).toEqual([
+      { key: 'agent.where.landed', params: { base: 'main', head: '1111111' } },
+      { key: 'agent.where.pushed', params: { head: 'abcdef0' } },
+    ])
+  })
+
+  it('says nothing for an ended session at ahead 0 with no head and no land', () => {
+    expect(whereaboutsParts(row({ ahead: 0, head: null }), fmt)).toEqual([])
+  })
 })

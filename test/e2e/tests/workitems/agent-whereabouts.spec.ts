@@ -58,8 +58,9 @@ test.describe('Where a closed agent session left its work', () => {
       await expect(page.getByTestId('agent-whereabouts').filter({ visible: true })).toHaveText(line);
       await expect(archives.getByTestId('agent-archive-whereabouts')).toHaveText(line);
       // The stub names the branch agent/<id>, and loom no longer has the session: the branch came from the row.
-      // The short head beside it has a tooltip holding the full SHA, so it is not asserted by exact text.
+      // The short head beside it has a tooltip child holding the full SHA, so it is matched by containment.
       await expect(page.getByText(`Branch agent/${a.sessionId}`, { exact: true }).filter({ visible: true }).first()).toBeVisible();
+      await expect(page.getByTestId('agent-head').filter({ visible: true }).first()).toContainText(STUB_HEAD.slice(0, 7));
     });
   });
 

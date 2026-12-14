@@ -3263,6 +3263,16 @@ func TestAgentSessionHandler_Get_BranchFields(t *testing.T) {
 		t.Fatalf("pushed: %s", w.Body.String())
 	}
 
+	// A pull request with a URL sends it.
+	prURL := "https://github.com/acme/repo/pull/12"
+	row.PRURL = &prURL
+	w = e.serve(http.MethodGet, ashBase, "", viewer)
+	wrapped.Session = answer{}
+	srData(t, w, &wrapped)
+	if got := wrapped.Session; got.PR == nil || got.PR.Number != 12 || got.PR.URL == nil || *got.PR.URL != prURL {
+		t.Fatalf("pr with a url: %s", w.Body.String())
+	}
+
 	// A count made at another head is not usable.
 	other := "other"
 	row.AheadHead = &other

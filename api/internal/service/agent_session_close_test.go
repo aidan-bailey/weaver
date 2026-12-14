@@ -905,10 +905,16 @@ func TestAgentClose_StoresUsageOnKillingRun(t *testing.T) {
 	}
 }
 
+// The close stores the branch the first read answered before it advances the step.
 func TestAgentClose_StoresBranchBeforeAdvancing(t *testing.T) {
 	e := newASEnv(t)
 	row := e.closingRow(t, model.LoomCloseStepPausing)
-	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: model.LoomBranchRead{Head: "h1", Ahead: intp(0)}}
+	// Only the first read (AdvanceCloses' own, before the step runs) carries the count; the
+	// pause step's read after it answers an empty branch, so it cannot supply the stored values.
+	e.loom.sessions = []loom.SessionState{
+		{Status: "Running", Branch: model.LoomBranchRead{Head: "h1", Ahead: intp(0)}},
+		{Status: "Paused"},
+	}
 
 	e.advance(t)
 

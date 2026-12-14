@@ -425,6 +425,19 @@ func TestSession_DecodesBranch(t *testing.T) {
 	}
 }
 
+// Zero commits ahead is a known count, distinct from the unknown the other bodies give.
+func TestSession_DecodesAheadZero(t *testing.T) {
+	s, c := newStub(t)
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","branch":"agent/7","head":"`+sha40+`","ahead":0,"behind":0,"parity_known":true}`)
+	_, st, err := c.Session(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Branch.Ahead == nil || *st.Branch.Ahead != 0 {
+		t.Fatalf("ahead %v, want non-nil 0", st.Branch.Ahead)
+	}
+}
+
 func TestSession_BranchUnknowns(t *testing.T) {
 	for _, tc := range []struct{ body, branch string }{
 		{`{"id":7,"status":"Paused","branch":"agent/7","head":"","ahead":0,"parity_known":false,"pr":null}`, "agent/7"},

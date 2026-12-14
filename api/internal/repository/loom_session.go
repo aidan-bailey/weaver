@@ -226,9 +226,12 @@ func (r *LoomSessionRepository) SetUsage(ctx context.Context, id uuid.UUID, u *m
 	return r.exec(ctx, "storing loom session usage", setUsageQuery, id, string(b))
 }
 
-// pushHeadSettle is how long after a push a read of loom's session must come before its
-// head is taken as the head the push sent: loom's 3 s tick plus a margin, so a read that
-// began before the push finished (and still shows the old head) is not recorded as pushed.
+// pushHeadSettle is how long after a push a read of loom's session must be stored before
+// its head is taken as the head the push sent: loom's 3 s tick plus a margin. It is
+// measured from when Weaver stores the read (SetBranch's at), not from when loom answered
+// it, so a read whose HTTP call straddles the push and takes over 4 s could still record
+// the old head. That errs toward "later commits weren't pushed", never toward a false
+// "pushed".
 const pushHeadSettle = 4 * time.Second
 
 // setBranchQuery stores what one read of loom's session said about its branch, to an active

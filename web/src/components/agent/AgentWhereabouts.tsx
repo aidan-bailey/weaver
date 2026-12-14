@@ -22,7 +22,7 @@ export function AgentWhereabouts({ session, testId = 'agent-whereabouts' }: Agen
   )
 }
 
-/** The branch name and the short head after it, with the full head in a styled tooltip; nothing when both are null. */
+/** The branch name and the short head after it, with the full head in a styled tooltip below it (the dock's scrolling box would clip one above the header); nothing when both are null. */
 export function AgentBranchHead({ branch, head }: { branch: string | null; head: string | null }): ReactElement | null {
   const { t } = useTranslation()
   if (!branch && !head) return null
@@ -30,9 +30,9 @@ export function AgentBranchHead({ branch, head }: { branch: string | null; head:
     <>
       {branch && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.branch', { branch })}</span>}
       {head && (
-        <span className={`relative group/head font-mono text-xs ${MUTED}`}>
+        <span data-testid="agent-head" className={`relative group/head font-mono text-xs ${MUTED}`}>
           {t('agent.branchHead', { head: shortBase(head) })}
-          <span className="pointer-events-none absolute z-30 bottom-full left-1/2 -translate-x-1/2 mb-1.5 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/head:opacity-100 transition-opacity">
+          <span className="pointer-events-none absolute z-30 top-full left-1/2 -translate-x-1/2 mt-1.5 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/head:opacity-100 transition-opacity">
             {head}
           </span>
         </span>

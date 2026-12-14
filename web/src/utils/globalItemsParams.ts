@@ -27,6 +27,7 @@ export interface GlobalItemsParams {
   labels_all: string[]
   labels_any: string[]
   labels_none: string[]
+  has_problems: boolean
   q: string
   sort: string
   order: SortOrder
@@ -66,6 +67,7 @@ export function parseGlobalItemsParams(sp: URLSearchParams): GlobalItemsParams {
   const params: GlobalItemsParams = {
     namespace: [], status: [], type: [], priority: [], assignee: [], milestone: [], repositories: [],
     labels_all: [], labels_any: [], labels_none: [],
+    has_problems: sp.get('has_problems') === 'true',
     q: sp.get('q') ?? '',
     sort: sp.get('sort') || DEFAULT_SORT,
     order: sp.get('order') === 'asc' ? 'asc' : sp.get('order') === 'desc' ? 'desc' : DEFAULT_ORDER,
@@ -118,6 +120,7 @@ export function buildGlobalItemsParams(params: GlobalItemsParams): URLSearchPara
   for (const field of LIST_FIELDS) {
     if (params[field].length) sp.set(LIST_PARAMS[field], params[field].join(','))
   }
+  if (params.has_problems) sp.set('has_problems', 'true')
   if (params.q) sp.set('q', params.q)
   if (params.view !== 'list') sp.set('view', params.view)
   if (params.sort !== DEFAULT_SORT || params.order !== DEFAULT_ORDER) {
@@ -146,6 +149,7 @@ export function toGlobalItemFilter(params: GlobalItemsParams): GlobalItemFilter 
     labels_any: list(params.labels_any),
     labels_none: list(params.labels_none),
     status_category: categories.length ? categories : undefined,
+    has_problems: params.has_problems || undefined,
     sort: params.sort,
     order: params.order,
     // The API clamps limit to 100, as it does for the project board.

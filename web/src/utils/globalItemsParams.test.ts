@@ -23,7 +23,7 @@ describe('parseGlobalItemsParams', () => {
     ))
     expect(p).toEqual({
       namespace: ['a', 'b'], status: ['todo', 'done'], type: ['bug'], priority: ['high'], assignee: ['me'],
-      milestone: ['m1'], repositories: ['r1'], labels_all: ['x'], labels_any: ['y', 'z'], labels_none: ['w'], q: 'hi', sort: 'title', order: 'asc', view: 'board',
+      milestone: ['m1'], repositories: ['r1'], labels_all: ['x'], labels_any: ['y', 'z'], labels_none: ['w'], q: 'hi', sort: 'title', order: 'asc', view: 'board', has_problems: false,
     })
   })
 
@@ -63,6 +63,33 @@ describe('legacy label parameter', () => {
     const sp = buildGlobalItemsParams(parseGlobalItemsParams(new URLSearchParams('label=a,b')))
     expect(sp.get('labels_all')).toBe('a,b')
     expect(sp.has('label')).toBe(false)
+  })
+})
+
+describe('has_problems', () => {
+  it('is true only for exactly true', () => {
+    expect(parseGlobalItemsParams(new URLSearchParams('has_problems=true')).has_problems).toBe(true)
+    for (const v of ['1', 'yes', 'false', '']) {
+      expect(parseGlobalItemsParams(new URLSearchParams(`has_problems=${v}`)).has_problems).toBe(false)
+    }
+    expect(parseGlobalItemsParams(new URLSearchParams()).has_problems).toBe(false)
+  })
+
+  it('counts as a URL param', () => {
+    expect(urlHasGlobalItemsParams(new URLSearchParams('has_problems=true'), false)).toBe(true)
+  })
+
+  it('round-trips through the URL and is left out when false', () => {
+    const p = parseGlobalItemsParams(new URLSearchParams('has_problems=true'))
+    expect(buildGlobalItemsParams(p).toString()).toBe('has_problems=true')
+    expect(parseGlobalItemsParams(buildGlobalItemsParams(p))).toEqual(p)
+    expect(buildGlobalItemsParams({ ...p, has_problems: false }).has('has_problems')).toBe(false)
+  })
+
+  it('reaches the API filter only when true', () => {
+    const defaults = parseGlobalItemsParams(new URLSearchParams())
+    expect(toGlobalItemFilter({ ...defaults, has_problems: true }).has_problems).toBe(true)
+    expect(toGlobalItemFilter({ ...defaults, has_problems: false }).has_problems).toBeUndefined()
   })
 })
 

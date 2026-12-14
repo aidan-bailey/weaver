@@ -11,6 +11,7 @@ import { useProjectLabels } from '@/hooks/useLabels'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import { useDebounce } from '@/hooks/useDebounce'
 import { useProjectItemsView } from '@/hooks/useProjectItemsView'
+import { useItemChecksOn } from '@/hooks/useItemChecks'
 import { useProjectRole } from '@/hooks/useProjectRole'
 import { useRefreshInterval } from '@/hooks/useRefreshInterval'
 import { DataTable } from '@/components/ui/DataTable'
@@ -94,6 +95,7 @@ export function WorkItemListPage() {
 
   const view = useProjectItemsView({ projectKey: projectKey ?? '', settingsKey: 'workitem_view_state', legacySettingsKey: 'workitem_filters' })
   const { filter, search, viewMode, sort, order } = view
+  const itemChecksOn = useItemChecksOn()
   useAssistantPageExtras({ savedSearchId: view.activeSearchId })
 
   const [showCreate, setShowCreate] = useState(false)
@@ -353,6 +355,7 @@ export function WorkItemListPage() {
         members={members ?? []}
         showHierarchyFilter
         showDependencyFilter
+        showProblemsFilter={itemChecksOn || !!filter.has_problems}
         search={search}
         onSearchChange={view.setSearch}
         sort={sort}

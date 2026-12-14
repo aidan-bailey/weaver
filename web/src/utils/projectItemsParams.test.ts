@@ -66,7 +66,31 @@ describe('pickSavedFilter', () => {
   it('keeps only the saved keys', () => {
     expect(pickSavedFilter({ type: ['bug'], q: 'x', sort: 'title', limit: 50 })).toEqual({
       type: ['bug'], status: undefined, priority: undefined, assignee: undefined, milestone: undefined, repositories: undefined,
-      hierarchy: undefined, labels_all: undefined, labels_any: undefined, labels_none: undefined, dependency: undefined,
+      hierarchy: undefined, labels_all: undefined, labels_any: undefined, labels_none: undefined, dependency: undefined, has_problems: undefined,
     })
+  })
+  it('keeps has_problems', () => {
+    expect(pickSavedFilter({ has_problems: true }).has_problems).toBe(true)
+  })
+})
+
+describe('has_problems', () => {
+  it('is read from the URL only as exactly true', () => {
+    expect(parseUrlFilter(new URLSearchParams('has_problems=true')).has_problems).toBe(true)
+    for (const v of ['1', 'yes', 'false', '']) {
+      expect(parseUrlFilter(new URLSearchParams(`has_problems=${v}`))).not.toHaveProperty('has_problems')
+    }
+  })
+  it('counts as a filter param in the URL', () => {
+    expect(urlHasFilterParams(new URLSearchParams('has_problems=true'))).toBe(true)
+  })
+  it('is written to the URL when set, and not otherwise', () => {
+    expect(buildUrlParams({ has_problems: true }, '', 'list', 'created_at', 'desc').get('has_problems')).toBe('true')
+    expect(buildUrlParams({}, '', 'list', 'created_at', 'desc').has('has_problems')).toBe(false)
+  })
+  it('survives a saved search', () => {
+    expect(savedSearchFilter({ has_problems: true }).has_problems).toBe(true)
+    expect(savedSearchFilter({})).not.toHaveProperty('has_problems')
+    expect(savedSearchFilter({ has_problems: false })).not.toHaveProperty('has_problems')
   })
 })

@@ -33,6 +33,11 @@ func TestSummarize(t *testing.T) {
 		{"delete", `{"kind":"item","targets":[{"item":"TF-1"},{"item":"TF-2"},{"item":"TF-3"}]}`, "delete item: 3 targets"},
 		{"update_project", `{"project":"TF","name":"New","members":[{"user":"a@x.io"},{"user":"b@x.io","remove":true}]}`, "update_project TF: 2 members, remove, name"},
 		{"save_transition_actions", `{"workflow":"Default","transition":"Open -> Done","actions":[{"action_type":"prompt_session","prompt":"x"},{"id":"a1","enabled":false}]}`, "save_transition_actions Default: 2 actions, action_type, enabled, prompt, transition"},
+		{"save_labels", `{"labels":[{"name":"size/XS","color":"#22c55e"}]}`, "save_labels: color → #22c55e, name → size/XS"},
+		{"save_labels", `{"labels":[{"project":"TF","label":"bug","color":"#112233"}]}`, "save_labels TF: color → #112233, label → bug"},
+		{"save_labels", `{"labels":[{"name":"size/XS","color":"#22c55e","description":"One file, a few lines"},{"label":"size/S","color":"#84cc16"}]}`, "save_labels: 2 labels, color, description, name"},
+		{"delete", `{"kind":"label","targets":[{"label":"size/XL"}]}`, "delete label: label → size/XL"},
+		{"delete", `{"kind":"label","targets":[{"label":"size/XL"},{"label":"bug","namespace":"acme"}]}`, "delete label: 2 targets"},
 		// No target list: the fields as given.
 		{"split_item", `{"item":"TF-7"}`, "split_item TF-7"},
 		{"find_items", `{"project":"TF","status":["Open"]}`, `find_items TF: status → ["Open"]`},

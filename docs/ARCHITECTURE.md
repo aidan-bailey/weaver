@@ -1117,7 +1117,10 @@ a turn finds on the other value.
   `--permission-prompt-tool` to the approval MCP server (`assistant mcp-approve`), which asks the
   runner over a unix socket; the runner emits `approval_requested` and waits up to 10 minutes for
   the panel's answer. "Approve for this chat" answers every later request of the process except
-  a `delete` (`ToolSet.AlwaysAsk()`), which shows its card each time. A process runs on one set,
+  a `delete` (`ToolSet.AlwaysAsk()`) and a `save_workflow` call whose `drops_actions_on` is not
+  empty (`ToolSet.AlwaysAsksFor`, which reads the call's input): such a call deletes transition
+  actions, and its card, which names the transitions, is where the person sees which. Both show
+  their card each time. A process runs on one set,
   so the runner restarts an idle process a turn finds on another, and refuses a set it doesn't
   know. Its status lists the sets it starts (`tool_sets`), and the API answers
   `assistant_runner_outdated` rather than send a turn to an older runner, which would ignore the
@@ -1185,8 +1188,9 @@ a turn finds on the other value.
   128 KiB), and the API stores it with the approval message. Under the one-line summary
   (`Summarize`, `api/internal/assistant/runner/summary.go`: the one thing a call changes, or how
   many and which fields) the panel lists what the call changes, one row per element
-  (`web/src/utils/approvalBatch.ts`, `web/src/components/assistant/BatchApproval.tsx`), and
-  draws `save_transition_actions` as its own card
+  (`web/src/utils/approvalBatch.ts`, `web/src/components/assistant/BatchApproval.tsx`; a
+  `save_labels` or label `delete` row names its label by scope, `global · size/XS` or
+  `project TF · bug`), and draws `save_transition_actions` as its own card
   (`web/src/components/assistant/TransitionActionApproval.tsx`). A call on more than one thing
   whose input is too large to send is denied without asking, with a message telling the model to
   split it: a batch is never approved from its summary alone. See "Transition actions" for what
@@ -1247,7 +1251,7 @@ a turn finds on the other value.
     allows `add_comments` without `edits` or any other top-level key; and refuses a call of these
     three whose input is missing or not a JSON object. It allows `split_item` and `relate_items`
     whatever the input, and refuses every other tool (`log_time`, `update_project`,
-    `save_transition_actions`, `delete`). It works on field allowlists, so a field added to a tool
+    `save_transition_actions`, `save_labels`, `delete`). It works on field allowlists, so a field added to a tool
     later is refused until it is classified. The panel cannot answer a run's approval:
     `AssistantService.Answer` answers `assistant_approval_gone` while the chat carries a run's mark
     (a reattached run has one before its consumer resumes), since a click on "Approve for this chat"
@@ -1951,7 +1955,7 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   | `full` (default) | Claude Code sessions, the Desktop bundle | all |
   | `assistant` | the assistant runner (`MCPConfigJSON`, `api/internal/assistant/runner/args.go`) | no `login`, `logout`, `upload_attachment`, `download_attachment`; `find_items` gains `query` |
   | `reader` | the assistant runner, for a read-only agent | the read tools of `assistant`: `get_items`, `find_items` (with `query`), `get_projects`, `read_code`, `search_code`, `get_symbols`, `find_symbols`, `find_references`, `find_memories`, `get_workflows`, `find_users` |
-  | `agent` | loom agent sessions (`AgentSessionService.Start`, `api/internal/service/agent_session.go`) | no `delete`, `update_project`, `save_transition_actions`, `get_workflows`, `login`, `logout` |
+  | `agent` | loom agent sessions (`AgentSessionService.Start`, `api/internal/service/agent_session.go`) | no `delete`, `update_project`, `save_transition_actions`, `save_labels`, `save_workflow`, `get_workflows`, `login`, `logout` |
 
 - **Read tools** start `get_`, `find_`, `read_` or `search_`, and no other tool does. The
   assistant's permission list, the prompts that name tools and the web app's refresh rule
@@ -1968,7 +1972,25 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
 - **Results stay under 40,000 characters** (`maxResultChars`, `mcp/budget.go`) and end with
   what was left out and the call that returns it: Claude Code saves a longer result to a file,
   which the assistant has no tool to read.
-- **Every destructive call is `delete`**, one kind of target per call.
+- **Every destructive call is `delete`**, one kind of target per call. Its kinds include
+  `workflow` (a system workflow, by name or ID; the API refuses a default workflow, one a project
+  uses and a project workflow), whose card adds that it deletes the workflow's statuses,
+  transitions and every action on them.
+- **`save_workflow`** (`mcp/tool_save_workflow.go`, kind `write`, sets `full` and `assistant`)
+  creates or edits one system workflow per call (`workflow` omitted creates). An edit lists only
+  what changes (statuses and transitions to add, change or remove), and the tool reads the
+  workflow, applies the list and sends the full lists to `PATCH /api/v1/admin/workflows/{id}`.
+  Every removed transition that has actions must be named in `drops_actions_on`; after approval the
+  tool checks that list against Weaver and saves nothing when it differs. The assistant's card
+  (`web/src/components/assistant/WorkflowApproval.tsx`) draws from the input alone, and the runner
+  asks again after "Approve for this chat" for a call that drops actions. Design:
+  [the assistant edits workflows](superpowers/specs/2026-12-14-assistant-workflow-editing-design.md).
+- **Labels** are created and edited by `save_labels` (`mcp/tool_save_labels.go`) and deleted by
+  `delete` with kind `label`, at the global, namespace, project and repository scopes. An entry
+  names its scope with at most one of `namespace`, `project` or `repository` (none is global)
+  and the label by name or ID; `mcp/labels.go` resolves both, matching only the labels the
+  scope owns, since a scope's list also holds the labels it inherits. The API decides who may
+  (`LabelService.check`); the tools only say who may when it answers 403.
 - **`write_env_file`** (kind `local`, `agent` set only) rewrites the session's `.env` block, and
   the server also writes it before serving when `WEAVER_ENV_FILE` is set (see "Agent environment
   variables" under Loom agent sessions).

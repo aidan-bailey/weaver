@@ -103,6 +103,9 @@ export function BatchApproval({ batch }: { batch: ApprovalBatch }): ReactElement
           <RowView key={i} row={row} />
         ))}
       </ul>
+      {batch.note === 'workflow_delete' && (
+        <p className="text-xs text-red-700 dark:text-red-300">{t('assistant.batch.workflowDeleteNote')}</p>
+      )}
       {batch.rows.length > ROW_LIMIT && (
         <button
           type="button"

@@ -283,6 +283,72 @@ describe('parseApprovalBatch', () => {
     })
   })
 
+  describe('save_labels', () => {
+    it('marks new labels and edits, each named by scope and label', () => {
+      expect(
+        parseApprovalBatch('save_labels', {
+          labels: [
+            { name: 'size/XS', color: '#22c55e', description: 'One file' },
+            { project: 'TF', label: 'bug', color: '#112233' },
+            { namespace: 'acme', label: 'old', name: 'new', description: '' },
+            { repository: 'weaver', name: 'r', color: '#000000' },
+          ],
+        }),
+      ).toEqual({
+        tool: 'save_labels',
+        head: [],
+        rows: [
+          {
+            marks: ['new'],
+            tone: 'add',
+            target: 'global · size/XS',
+            fields: [
+              { name: 'color', value: text('#22c55e') },
+              { name: 'description', value: text('One file') },
+            ],
+          },
+          { marks: ['edit'], tone: 'change', target: 'project TF · bug', fields: [{ name: 'color', value: text('#112233') }] },
+          {
+            marks: ['edit'],
+            tone: 'change',
+            target: 'namespace acme · old',
+            fields: [
+              { name: 'name', value: text('new') },
+              { name: 'description', value: cleared },
+            ],
+          },
+          { marks: ['new'], tone: 'add', target: 'repository weaver · r', fields: [{ name: 'color', value: text('#000000') }] },
+        ],
+      })
+    })
+
+    it('returns null for two scopes, a new label without a name, a non-string label, or no labels', () => {
+      expect(rows('save_labels', { labels: [{ namespace: 'a', project: 'B', name: 'x' }] })).toBeUndefined()
+      expect(rows('save_labels', { labels: [{ color: '#000000' }] })).toBeUndefined()
+      expect(rows('save_labels', { labels: [{ label: 7 }] })).toBeUndefined()
+      expect(rows('save_labels', { labels: [] })).toBeUndefined()
+      expect(rows('save_labels', {})).toBeUndefined()
+    })
+  })
+
+  describe('delete kind label', () => {
+    it('names each label by its scope', () => {
+      expect(parseApprovalBatch('delete', { kind: 'label', targets: [{ label: 'size/XL' }, { label: 'bug', project: 'TF' }] })).toEqual({
+        tool: 'delete',
+        head: [{ name: 'kind', value: text('label') }],
+        rows: [
+          { marks: ['delete'], tone: 'remove', target: 'global · size/XL', fields: [] },
+          { marks: ['delete'], tone: 'remove', target: 'project TF · bug', fields: [] },
+        ],
+      })
+    })
+
+    it('returns null for a target without a label or with two scopes', () => {
+      expect(rows('delete', { kind: 'label', targets: [{ project: 'TF' }] })).toBeUndefined()
+      expect(rows('delete', { kind: 'label', targets: [{ label: 'x', namespace: 'a', repository: 'b' }] })).toBeUndefined()
+    })
+  })
+
   describe('delete', () => {
     it('names the kind once and each target on its row, marked as a deletion', () => {
       expect(parseApprovalBatch('delete', { kind: 'comment', targets: [{ item: 'TF-1', id: 'c1' }, { item: 'TF-2', id: 'c2' }] })).toEqual({
@@ -310,8 +376,15 @@ describe('parseApprovalBatch', () => {
       }
     })
 
+    it('notes that deleting a workflow takes its statuses, transitions and actions, and no other kind has a note', () => {
+      const batch = parseApprovalBatch('delete', { kind: 'workflow', targets: [{ workflow: 'Old' }] })
+      expect(batch?.rows).toEqual([{ marks: ['delete'], tone: 'remove', target: 'Old', fields: [] }])
+      expect(batch?.note).toBe('workflow_delete')
+      expect(parseApprovalBatch('delete', { kind: 'project', targets: [{ project: 'TF' }] })).not.toHaveProperty('note')
+    })
+
     it('returns null for an unknown kind, a target missing a key, or no targets', () => {
-      expect(rows('delete', { kind: 'workflow', targets: [{ workflow: 'x' }] })).toBeUndefined()
+      expect(rows('delete', { kind: 'workflow', targets: [{ name: 'x' }] })).toBeUndefined()
       expect(rows('delete', { kind: 'toString', targets: [{}] })).toBeUndefined()
       expect(rows('delete', { kind: 'comment', targets: [{ item: 'TF-1' }] })).toBeUndefined()
       expect(rows('delete', { kind: 'item', targets: [] })).toBeUndefined()

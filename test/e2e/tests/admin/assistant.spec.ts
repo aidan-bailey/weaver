@@ -550,6 +550,40 @@ test.describe('AI assistant (admin)', () => {
     await expect(reloaded.getByTestId('assistant-approval-resolved')).toContainText('Approved');
   });
 
+  test('label changes show their card first: save_labels lists each label, a label delete names it', async ({ page, request }) => {
+    await freshChat(request);
+    const a = await itemIn(request, 'Label set');
+    await page.goto(a.url);
+    const panel = await openPanel(page);
+    const input = panel.getByTestId('assistant-input');
+
+    await input.fill('label set');
+    await panel.getByTestId('assistant-send').click();
+    const approval = panel.getByTestId('assistant-approval');
+    await expect(approval).toContainText('save_labels: 2 labels, color, description, name', { timeout: 15000 });
+    // One row per entry: a new label, then an edit, each named by its scope.
+    const rows = approval.getByTestId('assistant-batch-row');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toContainText('New');
+    await expect(rows.nth(0)).toContainText('global · size/XS');
+    await expect(rows.nth(0)).toContainText('color: #22c55e');
+    await expect(rows.nth(1)).toContainText('Edit');
+    await expect(rows.nth(1)).toContainText('global · size/S');
+    await expect(rows.nth(1)).toContainText('color: #84cc16');
+    await approval.getByRole('button', { name: 'Approve', exact: true }).click();
+    await expect(panel.getByText('Saved them.', { exact: true })).toBeVisible({ timeout: 15000 });
+
+    await expect(input).toBeEnabled({ timeout: 15000 });
+    await input.fill('drop label');
+    await panel.getByTestId('assistant-send').click();
+    await expect(approval).toContainText('delete label: label → size/XL', { timeout: 15000 });
+    await expect(rows).toHaveCount(1);
+    await expect(rows.nth(0)).toContainText('Delete');
+    await expect(rows.nth(0)).toContainText('global · size/XL');
+    await approval.getByRole('button', { name: 'Deny', exact: true }).click();
+    await expect(panel.getByText('Left it.', { exact: true })).toBeVisible({ timeout: 15000 });
+  });
+
   test('visiting an item shows a draft, named by the item, that goes if nothing is sent', async ({ page, request }) => {
     await freshChat(request);
     const a = await itemIn(request, 'Draft A');

@@ -12,28 +12,28 @@ import (
 
 func updateItemsTool(string) mcp.Tool {
 	return rawTool("update_items",
-		"Change work items. Each update applies its fields to every item it lists, so one update covers the same change to many items and several updates cover different changes. Runs in order; a failure does not stop the rest and nothing is rolled back.",
+		"Change work items. Each update applies its fields to every item it lists.",
 		`{"type":"object","required":["updates"],"properties":{"updates":{"type":"array","items":{"type":"object","required":["items"],"properties":{
-"items":{"type":"array","items":{"type":"string"},"description":"Item references (KEY-N or namespace/KEY-N)"},
+"items":{"type":"array","items":{"type":"string"},"description":"KEY-N or namespace/KEY-N"},
 "title":{"type":"string"},
 "type":{"type":"string","description":"task, ticket, bug, feedback or epic"},
-"status":{"type":"string","description":"Status name; get_projects lists a project's statuses"},
+"status":{"type":"string","description":"Status name (get_projects lists them)"},
 "priority":{"type":"string","description":"critical, high, medium or low"},
 "description":{"type":"string","description":"Markdown; an empty string clears it"},
-"assignee":{"type":"string","description":"Email, exact name, 'me', or 'none' to unassign"},
+"assignee":{"type":"string","description":"Email, exact name, 'me' or 'none'"},
 "labels":{"type":"array","items":{"type":"string"},"description":"Replaces every label"},
 "add_labels":{"type":"array","items":{"type":"string"}},
 "remove_labels":{"type":"array","items":{"type":"string"}},
 "due_date":{"type":"string","description":"YYYY-MM-DD, or 'none'"},
-"milestone":{"type":"string","description":"Milestone name, or 'none'"},
-"queue":{"type":"string","description":"Queue name, or 'none'"},
+"milestone":{"type":"string","description":"Name, or 'none'"},
+"queue":{"type":"string","description":"Name, or 'none'"},
 "estimate_minutes":{"type":"integer","description":"0 clears it"},
-"parent":{"type":"string","description":"Item reference of the new parent (replaces any current one), or 'none'"},
-"add_repositories":{"type":"array","items":{"type":"string"},"description":"Repository names to link; each must be assigned to the project"},
+"parent":{"type":"string","description":"Parent item reference, or 'none'"},
+"add_repositories":{"type":"array","items":{"type":"string"},"description":"Repository names, assigned to the project"},
 "remove_repositories":{"type":"array","items":{"type":"string"}},
-"sub_item_order":{"type":"array","items":{"type":"string"},"description":"The item's sub-items, every one, in their new order"},
-"inbox":{"type":"string","enum":["add","remove"],"description":"Add to or remove from your inbox"},
-"inbox_position":{"type":"integer","description":"0-based position in your inbox"}}}}}}`)
+"sub_item_order":{"type":"array","items":{"type":"string"},"description":"Every sub-item, in the new order"},
+"inbox":{"type":"string","enum":["add","remove"]},
+"inbox_position":{"type":"integer","description":"0-based position"}}}}}}`)
 }
 
 type itemUpdate struct {

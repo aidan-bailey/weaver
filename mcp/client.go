@@ -674,7 +674,8 @@ type SourceRepo struct {
 	Visibility    *string `json:"visibility"`
 	Archived      *bool   `json:"archived"`
 	SyncStatus    string  `json:"sync_status"`
-	Assigned      *bool   `json:"assigned,omitempty"` // set on a work item's links only
+	NamespaceSlug string  `json:"namespace_slug,omitempty"` // set on the cross-namespace list
+	Assigned      *bool   `json:"assigned,omitempty"`       // set on a work item's links only
 	// CodeIntelligence is the repository's switch for the symbol tools.
 	CodeIntelligence bool `json:"code_intelligence"`
 }
@@ -775,6 +776,7 @@ type Label struct {
 	Description    string `json:"description"`
 	Scope          string `json:"scope"` // global, namespace, project or repository
 	RepositoryName string `json:"repository_name,omitempty"`
+	ItemCount      int    `json:"item_count"`
 }
 
 // QualifiedName is the name a request accepts and a work item lists: a
@@ -794,6 +796,49 @@ func (c *Client) ListProjectLabels(projectKey string) ([]Label, error) {
 		return nil, err
 	}
 	return labels, nil
+}
+
+// ListScopeLabels lists the labels a scope's collection route returns (path,
+// as labelScope.Path gives it): the scope's own and those it inherits.
+func (c *Client) ListScopeLabels(path string) ([]Label, error) {
+	var labels []Label
+	if err := c.getData(path, "labels", &labels); err != nil {
+		return nil, err
+	}
+	return labels, nil
+}
+
+// CreateLabel adds a label to the scope whose collection route is path.
+func (c *Client) CreateLabel(path, name, color, description string) (*Label, error) {
+	body := map[string]string{"name": name, "color": color, "description": description}
+	return c.labelWrite("POST", path, body)
+}
+
+// UpdateLabel edits a label, sending exactly the fields of patch.
+func (c *Client) UpdateLabel(id string, patch map[string]string) (*Label, error) {
+	return c.labelWrite("PATCH", "/api/v1/labels/"+url.PathEscape(id), patch)
+}
+
+// DeleteLabel deletes a label, which comes off every item that carries it.
+func (c *Client) DeleteLabel(id string) error {
+	_, err := c.doRequest("DELETE", "/api/v1/labels/"+url.PathEscape(id), nil)
+	return err
+}
+
+func (c *Client) labelWrite(method, path string, body map[string]string) (*Label, error) {
+	data, err := c.doRequest(method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var l Label
+	if err := json.Unmarshal(resp.Data, &l); err != nil {
+		return nil, fmt.Errorf("decode label: %w", err)
+	}
+	return &l, nil
 }
 
 // ChangeItemLabels adds and removes labels (names or ids) on a work item in

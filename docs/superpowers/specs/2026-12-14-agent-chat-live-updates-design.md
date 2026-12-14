@@ -60,7 +60,7 @@ Within approach 1, the relay could send data (the session JSON) or bare signals.
 - **Lazy upstream.** The first subscriber opens the loom stream. It closes about 30 s after the last subscriber leaves, so switching items doesn't churn it. While anyone is subscribed it reconnects with backoff: quick after a drop or a `bye`, slow (minutes) after a 404 or a 401, since loom can be upgraded or re-tokened under a running Weaver.
 - **Watchdog.** No bytes for about three of loom's ping intervals counts as a drop.
 - **`live`.** The feed tracks whether loom's stream is connected and tells every subscriber when that changes.
-- **Mapping.** It maps a loom session ID to its Weaver row (work item ID, row ID) from the active rows (`ListActive`, as `Sync` reads them), refreshed when an unknown loom ID arrives, at most once per few seconds. An event for a loom ID the mapping lacks is deferred to the next mapping re-read (at most one per second), and signals its item if the re-read maps it.
+- **Mapping.** It maps a loom session ID to its Weaver row (work item ID, row ID) from the active rows (`ListActive`, as `Sync` reads them), refreshed when an unknown loom ID arrives, at most once a second. An event for a loom ID the mapping lacks is deferred to the next re-read, and signals its item if the re-read maps it.
 - **On `snapshot`.** For each session Weaver holds, store its state (`applyState`), then signal `session` and `turns` to every subscribed item. Anything may have changed while the feed was disconnected.
 - **On `session`.** Store the state, then signal `session` to that item. The store comes first, so the lists the browser refetches already hold the new state.
 - **On `turns`.** Signal `turns` to that item.

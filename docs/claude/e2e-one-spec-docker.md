@@ -51,4 +51,4 @@ Run it through `loom job run`; the build takes a few minutes, each spec run seco
 
 ## What the gates won't tell you
 
-A green targeted run says nothing about specs that run beside it in parallel; `make test-e2e` is still the gate.
+A green targeted run says nothing about specs that run beside it in parallel; `make test-e2e` is still the gate. That gate retries a failed test twice in Docker (`retries` in `test/e2e/playwright.config.ts`), so a spec that fails only beside others passes it as flaky. Before trusting a new spec, run it beside the specs that share its state, with `--workers=2 --retries=0 --repeat-each=3`: for an agent live-update spec, `agents-dock` and `agent-session`, since every spec shares the API's one loom stream.

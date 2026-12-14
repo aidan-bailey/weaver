@@ -10,9 +10,9 @@ const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 // agent in the mover's chat with that agent on the item, and the stub runner plays its stub-run-prompt script
 // (the same four calls as stub-run, for an action with a prompt and no skill). The agent's unattended rule
 // judges the run: read_only refuses every call that would ask, standard answers as a skill run's rules do.
-// An agent is global, so playwright.config.ts runs the spec alone, after the dock spec that counts agents. The
-// run belongs to the mover, who must be a system admin and the item's assignee, so the spec runs as an admin
-// of its own (see createAssistantAdmin).
+// An agent is global, so playwright.config.ts runs the spec alone, after the dock spec that counts agents and
+// before the agents admin page's spec. The run belongs to the mover, who must be a system admin and the item's
+// assignee, so the spec runs as an admin of its own (see createAssistantAdmin).
 let admin: { id: string; email: string; token: string } | undefined;
 
 const test = base.extend({
@@ -213,5 +213,51 @@ test.describe('AI assistant: transition action runs a second agent', () => {
     const del = await request.delete(url, { headers });
     expect(del.status()).toBe(409);
     expect((await del.json()).error.error_key).toBe('assistant_agent_in_use');
+  });
+
+  test('the actions page saves a prompt-only run_agent action naming the second agent', async ({ page, request }) => {
+    // The Untriage transition, which no test moves, so the action this test saves never runs.
+    const back = wf().transitions.find((t) => t.from_status === 'open' && t.to_status === 'backlog');
+    if (!back) throw new Error('workflow has no open->backlog transition');
+    const prompt = `Check ${PROMPT_MARK} {{display_id}} by hand`;
+    let savedId: string | undefined;
+    try {
+      await page.goto(`${BASE_URL}/admin/workflows/${wf().id}/actions`);
+      const s = page.getByRole('region', { name: 'Triaged → Backlog', exact: true });
+      await s.locator('button[aria-expanded]').click();
+      await s.getByRole('button', { name: 'Add action' }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: 'Add action', exact: true })).toBeVisible();
+      await dialog.getByLabel('Action type', { exact: true }).selectOption('run_agent');
+      const agent = dialog.getByRole('combobox', { name: 'Agent', exact: true });
+      await expect(agent.locator('option', { hasText: AGENT_NAME })).toHaveCount(1);
+      await agent.selectOption({ label: AGENT_NAME });
+      await expect(agent).toHaveValue(AGENT_KEY);
+      await expect(dialog.getByLabel('Skill (optional)', { exact: true })).toHaveValue('');
+      await dialog.getByRole('textbox', { name: 'Final prompt (optional)', exact: true }).fill(prompt);
+      const saved = page.waitForResponse(
+        (r) => r.url().includes(`/transitions/${back.id}/actions`) && r.request().method() === 'POST',
+      );
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+      const res = await saved;
+      expect(res.ok()).toBe(true);
+      savedId = (await res.json()).data.id;
+      await expect(dialog).toBeHidden();
+
+      // The row names the agent, not the Assistant, and shows no skill.
+      const row = s.getByRole('listitem');
+      await expect(row).toHaveCount(1);
+      await expect(row.getByText('Run agent', { exact: true })).toBeVisible();
+      await expect(row.getByText(AGENT_NAME, { exact: true })).toBeVisible();
+      await expect(row.getByText('Assistant', { exact: true })).toHaveCount(0);
+      await expect(row.getByText(/^\//)).toHaveCount(0);
+
+      // The API reads back what the form sent.
+      const actions = await api.listTransitionActions(request, getAdminToken(), wf().id, back.id);
+      expect(actions).toHaveLength(1);
+      expect(actions[0]).toMatchObject({ id: savedId, action_type: 'run_agent', agent: AGENT_KEY, skill_name: null, prompt });
+    } finally {
+      if (savedId) await api.deleteTransitionAction(request, getAdminToken(), wf().id, back.id, savedId).catch(() => {});
+    }
   });
 });

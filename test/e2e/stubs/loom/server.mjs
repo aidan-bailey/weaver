@@ -203,13 +203,15 @@ function addTurn(s, text, claudeSays) {
 }
 
 // usage is the session's usage block (loom's Session.usage). It grows with each reply, so a test can watch it change.
+// Its `at` is when the figures last changed (loom's measurement time), never the time of the read: a fresh `at` on
+// every flush would make every session's view change ten times a second, and the stream send a frame for each.
 function usage(s) {
   const n = s.replies.length
   const tokens = { input: 1200 + 300 * n, output: 800 + 200 * n, cache_read: 50000, cache_write: 4000, thinking: 600 }
   return {
     account: 'default', usd: 1 + 0.5 * n, usd_thinking: 0.25, unpriced: [], tokens,
     by_model: [{ model: 'claude-opus-5-5', usd: 1 + 0.5 * n, usd_thinking: 0.25, ...tokens }],
-    plan: { five_hour: 3 + n, seven_day: 0.4 }, at: now(),
+    plan: { five_hour: 3 + n, seven_day: 0.4 }, at: s.usageAt,
   }
 }
 
@@ -580,7 +582,7 @@ function create(req, res, body) {
     since: now(), lastMessage: 'Claude asked a question',
     asks: [{ id: 'ask-1', kind: 'question', agent: '', opened: now(), answering: false, questions: [QUESTION] }],
     turns: [], nextTurn: 100, created: body, answers: [], replies: [],
-    convId: crypto.randomUUID(), paused: false, resumes: 0, createdAt: now(),
+    convId: crypto.randomUUID(), paused: false, resumes: 0, createdAt: now(), usageAt: now(),
   }
   addTurn(s, body.prompt.split('\n')[0], 'I read the item and have a question before I start.')
   sessions.set(id, s)
@@ -670,6 +672,7 @@ function answer(res, s, ask, body) {
 function reply(res, s, body) {
   if (!body || typeof body.text !== 'string' || body.text.trim() === '') return send(res, 400, { error: 'text is required' })
   s.replies.push(body.text)
+  s.usageAt = now()
   if (body.text.trim() === '[e2e] finish') {
     addTurn(s, body.text, 'Finished: PR is up')
     s.status = 'Ready'

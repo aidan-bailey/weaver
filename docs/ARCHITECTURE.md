@@ -715,14 +715,19 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   becomes `agent_land_unavailable` and never ends the row; an answer that never arrived or can't be trusted
   (the connection dropped or timed out after the request left, any loom 5xx, above all the 503 loom answers once
   a land has run 30 s while it carries on, or a body that wasn't JSON) becomes `agent_land_unconfirmed`, and a
-  repeat is safe because a landed branch answers `already`. Nothing is stored.
+  repeat is safe because a landed branch answers `already`. A land loom confirmed (a repeat that answers
+  `already` included) stores the `base` and `head` it answered and the time on the row (`recordLand`, `landed` in
+  the session JSON); a refusal or an answer lacking either stores nothing, and a failed store is logged and
+  never fails the land.
 - `…/agent-session/push` (`AgentSessionHandler.Push`) relays loom's `POST /sessions/{id}/push` and answers
   `{notices}` unchanged. It takes no body. Loom commits every uncommitted change in the session's worktree
   (`git add .`, commit hooks skipped) and pushes the session's branch to origin. The call has its own 45 s
   `loom.PushTimeout`. A loom 404 becomes `agent_push_unavailable` and never ends the row; an answer that never
   arrived or can't be trusted (the connection dropped or timed out after the request left, any loom 5xx, above
   all the 503 loom answers once a push has run 30 s while it carries on, or a body that wasn't JSON) becomes
-  `agent_push_unconfirmed`, since the push may still be running. Nothing is stored. The wait for the agent's turn is
+  `agent_push_unconfirmed`, since the push may still be running. A push loom confirmed stores the time it ran
+  and forgets the head of an earlier push (`recordPush`, `pushed` in the session JSON); a failed store is logged
+  and never fails the push. The wait for the agent's turn is
   the web's gate alone; the API relays a push whenever it is asked.
 - `…/agent-session/jobs/{job}/log` (`AgentSessionHandler.JobLog`) relays loom's
   `GET /sessions/{id}/jobs/{job}/log` (`{text, start, end, cut, reset}`, from `after` or the tail) unchanged.
@@ -736,7 +741,14 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `applyState` and `storeUsage`: `loom.sync`, the item view's live read, the prompt read and
   `loom.close` (so a session closed through Weaver keeps the figure from the read that preceded
   its kill). A read with no block keeps the stored figures, and an ended row's figures never
-  change (the write is `WHERE ended_at IS NULL`), so they are its final cost. Every relay but
+  change (the write is `WHERE ended_at IS NULL`), so they are its final cost. Every such read
+  also stores where the session's work went (`storeWhereabouts`, `SetWhereabouts`): the branch's
+  head, `ahead` (the commits ahead of the base, with the head they were counted at, so a count made
+  at another head is not sent) and the pull request, on every read until the row ends. A read that
+  lacks one of these keeps the stored value. After a push, the first read at least 4 s later
+  (`pushHeadSettle`) records the head it sent. The branch itself is stored once, and only while
+  merge tracking is on (`storeBranch`, below). The session JSON always carries `branch`, `head`,
+  `ahead`, `pr`, `landed` and `pushed`, null when unset. Every relay but
   the mockup, the diff, the document, the land, the push and the job log ends the row at once on a 404.
 - The worker's `loom.merges` periodic task (`LOOM_MERGE_INTERVAL`, 5 min; only with loom and
   `MIRROR_DIR` both set, its own task so a slow history read never delays `loom.sync`) records when
@@ -804,7 +816,9 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   must go out within the first 8 minutes (`agentWrapUpTimeout - agentWrapUpMinWindow`). The close then pauses
   the session, waits for its running jobs (or until the user chooses Copy now), copies every
   conversation and subagent transcript from loom's `/turns?of=` pages, stores loom's chats zip,
-  and kills the loom session. Each step is safe to re-run. The files live in object storage under
+  and kills the loom session; the `killing` step reads loom once more first, so the row keeps the last
+  head, ahead count and pull request (and the branch, if none was stored yet and merge tracking is on).
+  Each step is safe to re-run. The files live in object storage under
   `loom-archives/<loom_sessions row id>/` (`session.json`, `conversations/<id>.json`,
   `agents/<conversation>/<agent>.json`, `chats.zip`), and one `loom_session_chats` row per copied
   chat records its kind, loom id, agent type, turn count and storage key. The archived chats are

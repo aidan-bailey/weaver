@@ -61,6 +61,11 @@ type asFakeSessions struct {
 	setBranchCalls                   []string     // the branch of each SetBranch call, in order
 	latestCalls                      int          // LatestAcross calls
 	setCloseErrorErr                 error        // returned by SetCloseError when set
+	setWhereaboutsErr                error        // returned by SetWhereabouts when set
+	setLandedErr                     error        // returned by SetLanded when set
+	setPushedErr                     error        // returned by SetPushed when set
+	whereaboutsReads                 []model.LoomWhereaboutsRead
+	whereaboutsAts                   []time.Time
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -126,6 +131,52 @@ func (f *asFakeSessions) SetBranch(_ context.Context, id uuid.UUID, branch strin
 	}
 	if r := f.rows[id]; r.Branch == nil { // the statement's WHERE branch IS NULL
 		r.Branch = &branch
+	}
+	return nil
+}
+
+// SetWhereabouts applies the SQL's keep rules to the row's whereabouts: a value the read
+// lacks keeps the stored one, and ahead is counted at the read's head. pushed_head is left
+// to the repository's DB test.
+func (f *asFakeSessions) SetWhereabouts(_ context.Context, id uuid.UUID, b model.LoomWhereaboutsRead, at time.Time) (*model.LoomSessionWhereabouts, error) {
+	f.whereaboutsReads = append(f.whereaboutsReads, b)
+	f.whereaboutsAts = append(f.whereaboutsAts, at)
+	if f.setWhereaboutsErr != nil {
+		return nil, f.setWhereaboutsErr
+	}
+	r := f.rows[id]
+	if r == nil || r.EndedAt != nil {
+		return nil, nil
+	}
+	if b.Head != "" {
+		r.HeadCommit = &b.Head
+	}
+	if b.Ahead != nil {
+		r.Ahead = b.Ahead
+		r.AheadHead = asNilIfEmpty(b.Head)
+	}
+	if b.PR != nil {
+		n := b.PR.Number
+		r.PRNumber, r.PRURL = &n, asNilIfEmpty(b.PR.URL)
+	}
+	got := r.LoomSessionWhereabouts
+	return &got, nil
+}
+func (f *asFakeSessions) SetLanded(_ context.Context, id uuid.UUID, base, head string, at time.Time) error {
+	if f.setLandedErr != nil {
+		return f.setLandedErr
+	}
+	if r := f.rows[id]; r != nil && r.EndedAt == nil {
+		r.LandedBase, r.LandedHead, r.LandedAt = &base, &head, &at
+	}
+	return nil
+}
+func (f *asFakeSessions) SetPushed(_ context.Context, id uuid.UUID, at time.Time) error {
+	if f.setPushedErr != nil {
+		return f.setPushedErr
+	}
+	if r := f.rows[id]; r != nil && r.EndedAt == nil {
+		r.PushedAt, r.PushedHead = &at, nil
 	}
 	return nil
 }
@@ -580,6 +631,7 @@ type asFakeLoom struct {
 	raw           map[int64]string
 	states        map[int64]loom.SessionState
 	sessionErr    map[int64]error
+	sessionErrs   []error // one popped per Session call, returned when non-nil, before the other answers
 	sessionCalls  int
 	turnsQuery    url.Values
 	sendErr       error
@@ -658,6 +710,13 @@ func (f *asFakeLoom) Create(_ context.Context, req loom.CreateRequest) (int64, e
 func (f *asFakeLoom) Session(_ context.Context, id int64) (json.RawMessage, loom.SessionState, error) {
 	f.sessionCalls++
 	f.calls = append(f.calls, "session")
+	if len(f.sessionErrs) > 0 {
+		err := f.sessionErrs[0]
+		f.sessionErrs = f.sessionErrs[1:]
+		if err != nil {
+			return nil, loom.SessionState{}, err
+		}
+	}
 	if err := f.sessionErr[id]; err != nil {
 		return nil, loom.SessionState{}, err
 	}
@@ -1967,6 +2026,57 @@ func TestAgentSync_UsageStoreErrorKeepsState(t *testing.T) {
 
 	if row.Status != "Prompting" || row.Usage != nil {
 		t.Fatalf("status %q usage %+v, want Prompting and nil", row.Status, row.Usage)
+	}
+}
+
+func intp(n int) *int { return &n }
+
+func TestAgentSync_StoresWhereabouts(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: "agent/1", Whereabouts: model.LoomWhereaboutsRead{
+		Head: "h1", Ahead: intp(2), PR: &model.LoomPullRequest{Number: 12, URL: "u"}}}
+
+	e.sync(t)
+
+	if strVal(row.HeadCommit) != "h1" {
+		t.Fatalf("head %s, want h1", strVal(row.HeadCommit))
+	}
+	if a := row.UsableAhead(); a == nil || *a != 2 {
+		t.Fatalf("usable ahead %v, want 2", a)
+	}
+	if row.PRNumber == nil || *row.PRNumber != 12 {
+		t.Fatalf("pr number %v, want 12", row.PRNumber)
+	}
+	if len(e.sessions.whereaboutsAts) == 0 || !e.sessions.whereaboutsAts[0].Equal(e.now.UTC()) || e.sessions.whereaboutsAts[0].Location() != time.UTC {
+		t.Fatalf("whereabouts read at %v, want %v in UTC", e.sessions.whereaboutsAts, e.now.UTC())
+	}
+}
+
+func TestAgentSync_EmptyWhereaboutsReadKeepsStored(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	h := "h1"
+	row.HeadCommit = &h
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Whereabouts: model.LoomWhereaboutsRead{}}
+
+	e.sync(t)
+
+	if strVal(row.HeadCommit) != "h1" {
+		t.Fatalf("head %s, want the stored h1", strVal(row.HeadCommit))
+	}
+}
+
+func TestAgentSync_WhereaboutsStoreErrorKeepsState(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	e.sessions.setWhereaboutsErr = errors.New("db down")
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Prompting", Whereabouts: model.LoomWhereaboutsRead{Head: "h1"}}
+
+	e.sync(t) // fails the test on an error
+
+	if row.Status != "Prompting" || row.HeadCommit != nil {
+		t.Fatalf("status %q head %v, want Prompting and nil", row.Status, row.HeadCommit)
 	}
 }
 

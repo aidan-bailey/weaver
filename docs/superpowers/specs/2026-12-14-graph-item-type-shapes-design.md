@@ -23,8 +23,7 @@ The memory graph is out of scope.
 ## Approaches
 
 1. **A shape per type (chosen).** Shape is the one visual channel the nodes don't use yet. It reads
-   without zooming in and doesn't depend on the theme. It costs a custom WebGL node layer in place
-   of `@sigma/node-border`.
+   without zooming in and doesn't depend on the theme.
 2. **A type letter in the label.** Cheap, but labels drop out when zoomed out or faded, so it doesn't
    read at a glance.
 3. **A type-coloured pip on the node's edge.** Clashes with the status colours (a red bug pip beside a
@@ -35,13 +34,18 @@ The user picked 1.
 ## Design
 
 - **Shapes:** task a circle (the commonest type, so most graphs look as they do today), bug a
-  diamond, epic a hexagon, ticket a rounded square, feedback a triangle. A node with no type (a
-  stand-in) is a circle.
-- **Layer:** the work item graph's node program swaps `layerBorder` for a shape-aware fragment layer
-  that draws the same bands as today (halo, gap, ring, fill, at `HALO_PX`, `GAP_PX`, `RING_PX`),
-  following the shape's outline, from a signed-distance function per shape, picked by a numeric
-  node variable that `nodePaint` sets from the type. The agent mark stays centred and drawn over the
-  fill. The memory graph keeps `layerBorder`.
+  diamond, epic a hexagon, ticket a rounded square, feedback a wide pill (a stadium about 1.6 times
+  as wide as it is tall). A node with no type (a stand-in), or a type this list doesn't name, is a
+  circle. Feedback was a triangle until planning showed that a triangle deep enough for the fixed
+  3 px bands and the agent glyph is about twice the circle's footprint, and node size already means
+  "many sub-items"; the user chose the pill instead.
+- **Drawing:** Sigma 4 draws node shapes natively (`primitives.nodes.shapes`, picked per node by the
+  `shape` style), and `layerBorder` already follows the shape's outline, so the halo, gap, ring and
+  fill bands stay as they are. The hexagon is a custom SDF shape. Every shape is as deep (centre to
+  nearest edge) as the circle of the same sub-item count, so the fill and agent glyph keep their
+  size: a shape's Sigma `size` is the circle's divided by its inradius share, and the agent glyph's
+  box is scaled back by the same factor. Picking runs the same shader, so hover and click follow the
+  drawn shape. The memory graph is untouched.
 - **Legend:** one entry per type, its swatch the shape as a small SVG in the to-do fill, named with
   the existing `workitems.types.*` strings. All five always show.
 - **Tooltip:** the hovered node's tooltip names its type beside the display ID (none for a stand-in).
@@ -50,10 +54,8 @@ The user picked 1.
 
 ## Left to the builder
 
-- Each shape's size: about the same visual weight as the circle, and the agent glyph must sit wholly
-  inside every shape's fill (the triangle is the tight one).
-- Hover and click must follow the drawn shape, not a circle or a square around it (check Sigma 4's
-  picking pass, which the agent mark layer's comment warns about).
+- Confirm by screenshot, in both themes, that each shape is unclipped and its fill and glyph read
+  like the circle's.
 - Tests: Vitest for the type-to-shape mapping in `nodePaint`, including null; E2E in the graph view
   spec for the legend's type entries, the tooltip's type and the zoom card's badge.
 - Update any doc that describes the node encoding (`docs/ARCHITECTURE.md`, `docs/claude/`).

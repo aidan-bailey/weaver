@@ -33,7 +33,7 @@ export interface GraphZoomCardProps {
  * Can start chip, its title on one line, and its agent's mark and state. It makes no request.
  * A done, cancelled or stand-in item's content fades while the background stays opaque, so the card
  * still hides what is behind it; a ready-to-close item (by either rule) has an amber outline, and its words are screen-reader text.
- * The agent row ends with the branch's merge state, in the card's three lines. `GraphCardLayer` centres
+ * The agent row ends with the branch's merge state, inside the one truncating span so the agent state keeps priority, in the card's three lines. `GraphCardLayer` centres
  * it on its node with a `transform` and stacks it (`z-[1]`, raised on hover and focus).
  */
 export function GraphZoomCard({ node, agent, statuses, href, current, markInk, ref, onClick, onPointerDown }: GraphZoomCardProps) {
@@ -85,13 +85,15 @@ export function GraphZoomCard({ node, agent, statuses, href, current, markInk, r
         {agent && (
           <div className="flex min-w-0 items-center gap-1.5 text-gray-700 dark:text-gray-300">
             {agent.mark && <img alt="" src={agentMarkImage(agent.mark, markInk)} className="h-3 w-3 shrink-0" />}
-            <span className="min-w-0 truncate">{agentStateLines(agent.session, t)[0]}</span>
-            {merge && (
-              <span data-testid="work-item-graph-zoom-card-branch" className="min-w-0 truncate">
-                {' · '}
-                {merge}
-              </span>
-            )}
+            <span className="min-w-0 truncate">
+              {agentStateLines(agent.session, t)[0]}
+              {merge && (
+                <span data-testid="work-item-graph-zoom-card-branch">
+                  {' · '}
+                  {merge}
+                </span>
+              )}
+            </span>
           </div>
         )}
       </div>

@@ -116,6 +116,7 @@ type Reader struct {
 	maxRefsOut   int // bytes of for-each-ref output read, for each of the branch and tag lists
 	maxSearchOut int // bytes of grep output read
 	maxLogOut    int // bytes of rev-list output read
+	maxCommits   int // commits a range returns
 }
 
 // ReaderOptions configures a Reader. Zero values take the defaults.
@@ -151,6 +152,7 @@ func NewReader(opts ReaderOptions) *Reader {
 		maxRefsOut:   4 << 20,
 		maxSearchOut: 1 << 20,
 		maxLogOut:    1 << 20,
+		maxCommits:   250,
 		root:         opts.Root,
 		runner: &readRunner{
 			gitPath: opts.GitPath,

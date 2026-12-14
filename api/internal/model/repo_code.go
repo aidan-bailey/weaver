@@ -43,7 +43,24 @@ type MergeCommitList struct {
 	Truncated bool
 }
 
-// CodeRef is a branch or tag read from a mirror, resolved to a commit.
+// CodeCommit is one commit of a range: its full hash, its author's name, when
+// it was authored (UTC) and its subject.
+type CodeCommit struct {
+	Hash       string
+	Author     string
+	AuthoredAt time.Time
+	Subject    string
+}
+
+// CodeCommitList holds a range's commits newest first. Truncated is set when
+// the range has more than the reader returns.
+type CodeCommitList struct {
+	Commits   []CodeCommit
+	Truncated bool
+}
+
+// CodeRef is a branch or tag read from a mirror, resolved to a commit. Name is
+// "" when the commit was given by its hash.
 type CodeRef struct {
 	Name   string // the branch or tag read
 	Commit string

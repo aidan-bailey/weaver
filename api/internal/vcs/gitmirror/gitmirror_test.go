@@ -196,8 +196,16 @@ func refs(t *testing.T, dir string) string {
 	return gitT(t, dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/tags")
 }
 
+// upstreamRefs lists refs/upstream/heads as refs lists refs/heads and tags, so
+// the two read alike.
+func upstreamRefs(t *testing.T, dir string) string {
+	t.Helper()
+	heads := gitT(t, dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/upstream/heads")
+	tags := gitT(t, dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/tags")
+	return strings.TrimSpace(strings.ReplaceAll(heads, "refs/upstream/heads/", "refs/heads/") + "\n" + tags)
+}
+
 func TestFetch_FollowsUpstream(t *testing.T) {
-	t.Skip("needs the follow step: ADEVT-1406 plan, Task 2")
 	ctx := context.Background()
 	up := newUpstream(t)
 	dir := mirrorDir(t)
@@ -210,6 +218,12 @@ func TestFetch_FollowsUpstream(t *testing.T) {
 	}
 	if got, want := refs(t, dir), refs(t, up); got != want {
 		t.Fatalf("after first fetch refs = %q, want %q", got, want)
+	}
+	if got, want := upstreamRefs(t, dir), refs(t, up); got != want {
+		t.Fatalf("after first fetch refs/upstream/heads = %q, want upstream's %q", got, want)
+	}
+	if got := symrefT(t, dir); got != "refs/heads/main" {
+		t.Errorf("HEAD -> %s, want refs/heads/main", got)
 	}
 	info, err := m.Inspect(ctx, dir)
 	if err != nil {
@@ -232,6 +246,9 @@ func TestFetch_FollowsUpstream(t *testing.T) {
 	}
 	if got, want := refs(t, dir), refs(t, up); got != want {
 		t.Errorf("after second fetch refs = %q, want %q", got, want)
+	}
+	if got, want := upstreamRefs(t, dir), refs(t, up); got != want {
+		t.Errorf("after second fetch refs/upstream/heads = %q, want upstream's %q", got, want)
 	}
 	info, err = m.Inspect(ctx, dir)
 	if err != nil {

@@ -57,7 +57,9 @@ type runOpts struct {
 
 // run starts git with args in o.dir and returns its stdout. The error wraps
 // ErrSubcommandNotAllowed, ErrTimeout, vcs.ErrNotFound or vcs.ErrAuth where
-// one applies, and never contains the token.
+// one applies, and otherwise the *exec.ExitError (for a command whose exit
+// status carries an answer, as merge-base --is-ancestor's does). It never
+// contains the token.
 func (r *runner) run(ctx context.Context, o runOpts, args ...string) (string, error) {
 	if len(args) == 0 || !allowedSubcommands[args[0]] {
 		sub := ""
@@ -88,7 +90,7 @@ func (r *runner) run(ctx context.Context, o runOpts, args ...string) (string, er
 	if sentinel := classify(msg); sentinel != nil {
 		return "", fmt.Errorf("git %s: %w: %s", args[0], sentinel, msg)
 	}
-	return "", fmt.Errorf("git %s: %v: %s", args[0], err, msg)
+	return "", fmt.Errorf("git %s: %w: %s", args[0], err, msg)
 }
 
 // env builds git's environment from scratch, so nothing from the worker's

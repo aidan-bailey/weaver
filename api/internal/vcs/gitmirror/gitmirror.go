@@ -71,6 +71,9 @@ type Mirror struct {
 	// hostCheck is checkHost; in-package tests replace it to reach an
 	// httptest server on loopback.
 	hostCheck func(ctx context.Context, rawURL string, resolve Resolver) (string, error)
+	// afterFollowRead is a test hook, nil in production: follow calls it
+	// after reading the refs and before its first write.
+	afterFollowRead func()
 }
 
 // New creates a Mirror.
@@ -223,15 +226,22 @@ func (m *Mirror) convert(ctx context.Context, dir string) error {
 	return writeLayout(dir)
 }
 
-// Fetch brings the mirror at dir up to date with its upstream: branches and
-// tags, pruned, with HEAD following upstream's default branch. token may be
-// empty. The upstream's host (after any insteadOf rewrite) must pass
-// checkHost before git connects. An upstream that redirects a URL without
-// .git (GitLab does) is retried once with .git appended, and the mirror
-// keeps that URL when it works. A mirror made with a narrower mode than
-// mirrorDirMode is opened first.
+// Fetch brings the mirror at dir up to date with its upstream. It reads
+// upstream's branches (refs/upstream/heads/*), fetches them and the tags
+// (pruned), then moves Weaver's branches (refs/heads/*) to follow upstream's
+// wherever they hold nothing upstream lacks (see follow), and points HEAD at
+// Weaver's branch named as upstream's default. token may be empty. The
+// upstream's host (after any insteadOf rewrite) must pass checkHost before
+// git connects. An upstream that redirects a URL without .git (GitLab does)
+// is retried once with .git appended, and the mirror keeps that URL when it
+// works. A mirror made with a narrower mode than mirrorDirMode is opened
+// first.
 func (m *Mirror) Fetch(ctx context.Context, dir, token string) error {
 	if err := openToReaders(dir); err != nil {
+		return err
+	}
+	old, err := m.refs(ctx, dir, upstreamHeadsPrefix)
+	if err != nil {
 		return err
 	}
 	o, err := m.fetchRefs(ctx, dir, token)
@@ -246,13 +256,16 @@ func (m *Mirror) Fetch(ctx context.Context, dir, token string) error {
 		return fmt.Errorf("reading upstream HEAD: %w", err)
 	}
 	branch := parseSymref(out)
+	if err := m.follow(ctx, dir, old, branch); err != nil {
+		return err
+	}
 	if branch == "" {
 		branch, err = m.fallbackHead(ctx, dir)
 		if err != nil || branch == "" {
 			return err
 		}
 	}
-	if _, err := m.r.run(ctx, runOpts{dir: dir}, "symbolic-ref", "HEAD", "refs/heads/"+branch); err != nil {
+	if _, err := m.r.run(ctx, runOpts{dir: dir}, "symbolic-ref", "HEAD", localHeadsPrefix+branch); err != nil {
 		return fmt.Errorf("pointing HEAD at %s: %w", branch, err)
 	}
 	return nil

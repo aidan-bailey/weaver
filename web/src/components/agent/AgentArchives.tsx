@@ -76,6 +76,9 @@ export function AgentArchives({ projectKey, itemNumber, namespace, archives }: A
   const agentLabel = (c: AgentChat) =>
     [t('agent.archives.subagent', { type: c.agent_type ?? c.loom_chat_id.slice(0, 8) }), c.description].filter(Boolean).join(': ')
 
+  // The row under the session's name: its archive download, usage, branch, head and pull request.
+  const hasInfo = Boolean(archive.zip || archive.session.usage || archive.session.branch || archive.session.head || archive.session.pr)
+
   return (
     <section aria-label={t('agent.archives.title')} className={`space-y-3 border-t pt-4 ${BORDER}`}>
       <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">{t('agent.archives.title')}</h3>
@@ -91,7 +94,7 @@ export function AgentArchives({ projectKey, itemNumber, namespace, archives }: A
         </Select>
       )}
       {archives.length === 1 && <p className={`text-sm ${MUTED}`}>{sessionLabel(archive)}</p>}
-      {(archive.zip || archive.session.usage || archive.session.branch || archive.session.head || archive.session.pr) && (
+      {hasInfo && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           {archive.zip && (
             <>

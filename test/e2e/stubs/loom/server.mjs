@@ -68,9 +68,11 @@
 // GET on the same path answers {calls: [{head}]}, every land the session received in order (`head` is null for a body
 // with none; a land refused for its body is not recorded). POST /api/v1/sessions/{id}/land is loom's land: a body with a
 // `head` while the diff has none is 400 (`invalid body: unknown field "head"`, as a loom that predates it answers); then
-// the call is recorded, `delay_ms` passes, and a stored `refuse` is 409 with it as the error, a `head` unlike the diff's
-// is 409 `land <title>: the branch moved since it was reviewed`, else 200 {base (default "main"), head (the diff's, else
-// STUB_HEAD), already (true from the second success on), notices (stored, else null)}.
+// the call is recorded, `delay_ms` passes, and a stored `refuse` is 409 with it as the error, a diff whose `uncommitted`
+// list has files is 409 `land <title>: the worktree has <n> uncommitted files: commit them first` (loom refuses a land
+// over a dirty worktree), a `head` unlike the diff's is 409 `land <title>: the branch moved since it was reviewed`, else
+// 200 {base (default "main"), head (the diff's, else STUB_HEAD), already (true from the second success on), notices
+// (stored, else null)}.
 // PUT /__stub/sessions/{id}/push (no auth) with {refuse?, status?, delay_ms?, notices?} sets how the session's push answers;
 // GET on the same path answers {calls: n}, how many pushes the session received. POST /api/v1/sessions/{id}/push is loom's
 // push: the call is counted, `delay_ms` passes, and a stored `status` answers that status with `the push is still running`
@@ -473,6 +475,8 @@ async function land(res, s, body) {
   const cfg = s.land ?? { refuse: '', base: 'main', delay_ms: 0, notices: null }
   if (cfg.delay_ms > 0) await new Promise((resolve) => setTimeout(resolve, cfg.delay_ms))
   if (cfg.refuse) return send(res, 409, { error: cfg.refuse })
+  const dirty = s.diff?.uncommitted?.length ?? 0
+  if (dirty > 0) return send(res, 409, { error: `land ${s.title}: the worktree has ${dirty} uncommitted files: commit them first` })
   if (head !== null && head !== s.diff.head) return send(res, 409, { error: `land ${s.title}: the branch moved since it was reviewed` })
   const already = s.landed === true
   s.landed = true

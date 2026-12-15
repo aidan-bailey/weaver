@@ -51,6 +51,15 @@ export function landable(patch: Patch, ahead: number | null): boolean {
   return (patch.files?.length ?? 0) > 0
 }
 
+/**
+ * landWaitsFor is the uncommitted files a land waits for: loom refuses a land while the session's worktree has any, so
+ * in the uncommitted view Land waits until the agent commits the files the tab lists. In an older loom's diff against
+ * the base the files mix commits with the worktree, so it is 0 and loom's answer decides, as before.
+ */
+export function landWaitsFor(patch: Patch): number {
+  return patch.against === 'head' ? (patch.files?.length ?? 0) : 0
+}
+
 /** landOffered: the Land button shows for a branch with work to land (`landable`), no close under way, and a user who manages the agent (role known). */
 export function landOffered(facts: { landable: boolean; closing: boolean; canManage: boolean; roleKnown: boolean }): boolean {
   return facts.landable && !facts.closing && facts.canManage && facts.roleKnown

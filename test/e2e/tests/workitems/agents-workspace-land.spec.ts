@@ -17,6 +17,8 @@ import {
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 const SHORT_HEAD = STUB_HEAD.slice(0, 7);
 const NOTHING_UNCOMMITTED = `Nothing uncommitted on ${SHORT_HEAD}.`;
+// The head a commit moves the branch to.
+const NEXT_HEAD = '2222222222222222222222222222222222222222';
 const REFUSAL = 'land x: the worktree has 2 uncommitted files: commit or push them first';
 
 const panelOf = (page: Page) => page.getByRole('region', { name: 'Agent panel', exact: true });
@@ -207,7 +209,6 @@ test.describe('Agents workspace land', () => {
       await landButtonOf(page).click();
       const dialog = page.getByRole('dialog');
       await expect(dialog).toContainText(`Only ${SHORT_HEAD}, the commit the Changes tab names, lands.`);
-      await expect(dialog).not.toContainText("won't be landed");
       await confirmButtonOf(page).click();
 
       await expect(page.getByRole('status').filter({ hasText: `Landed on main at ${SHORT_HEAD}.` })).toBeVisible({ timeout: 15000 });
@@ -215,18 +216,29 @@ test.describe('Agents workspace land', () => {
     });
   });
 
-  test('uncommitted files are named as not landing', async ({ page, request, testUser, testProject }) => {
+  test('uncommitted files hold Land back until the agent commits them', async ({ page, request, testUser, testProject }) => {
     test.setTimeout(90_000);
     await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      // Loom refuses a land while the worktree has uncommitted files, so Land waits and says why.
       await setStubWhereabouts(request, sessionId, { head: STUB_HEAD, ahead: 2 });
       await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [oneFile()], uncommitted: [oneFile()] });
       await page.goto(path);
       await expect(panelOf(page).getByText(`uncommitted on ${SHORT_HEAD}`, { exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(landButtonOf(page)).toBeDisabled();
+      // The disabled button takes no pointer events: the tooltip belongs to its wrapper.
+      await landButtonOf(page).locator('..').hover();
+      await expect(page.getByRole('tooltip')).toContainText('Land waits until the agent commits 1 file: loom lands only a clean worktree.');
+      await page.mouse.move(0, 0);
 
+      // The agent commits it: the head moves, the worktree is clean, and Land lands the new head.
+      await setStubDiff(request, sessionId, { head: NEXT_HEAD, files: [oneFile()], uncommitted: [] });
+      await setStubWhereabouts(request, sessionId, { head: NEXT_HEAD, ahead: 3 });
+      await expect(landButtonOf(page)).toBeEnabled({ timeout: 20000 });
       await landButtonOf(page).click();
-      const dialog = page.getByRole('dialog');
-      await expect(dialog).toContainText(`Only ${SHORT_HEAD}, the commit the Changes tab names, lands.`);
-      await expect(dialog).toContainText("1 uncommitted file won't be landed: only commits land.");
+      await expect(page.getByRole('dialog')).toContainText(`Only ${NEXT_HEAD.slice(0, 7)}, the commit the Changes tab names, lands.`);
+      await confirmButtonOf(page).click();
+      await expect(page.getByRole('status').filter({ hasText: `Landed on main at ${NEXT_HEAD.slice(0, 7)}.` })).toBeVisible({ timeout: 15000 });
+      expect(await stubLandCalls(request, sessionId)).toEqual([{ head: NEXT_HEAD }]);
     });
   });
 

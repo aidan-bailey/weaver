@@ -79,8 +79,10 @@ The owner picked 1.
   paused), Land shows and loom's answer decides.
 - Land still sends the diff's `head`. Loom refuses if the branch has moved since, so what lands is
   the commit the tab names.
-- **Uncommitted work warning (my call).** When the tab lists uncommitted files, the Land dialog
-  says that they won't be landed.
+- **Uncommitted files hold Land back (corrected in the final review).** Loom refuses a land while
+  the session's worktree has uncommitted files, so when the tab lists any, Land is disabled with a
+  tooltip saying it waits until the agent commits them. (The first version of this design warned in
+  the dialog that they "won't be landed", which assumed a land over a dirty worktree goes ahead.)
 
 ### Push status
 
@@ -119,7 +121,7 @@ own item if the owner would rather keep it out.
   to the session's head.
 - E2E: the changes spec (the uncommitted view, its empty state and an older loom); the push spec
   (each status case, "Push now", and an older loom's dialog); the land spec (Land with nothing
-  uncommitted, the uncommitted warning); the whereabouts spec (a closed session pushed
+  uncommitted, Land held back by uncommitted files); the whereabouts spec (a closed session pushed
   automatically).
 - Go: handler tests for `against` (relayed, absent, 400), loom client tests for the query, decode
   and store tests for the `push` block, with the SQL run through `scripts/pg-scratch.sh`. Vitest for

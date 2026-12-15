@@ -23,7 +23,7 @@ import {
   type LineKind,
 } from '@/utils/agentChanges'
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
-import { landable, landOffered, reviewedHead, type LandState } from '@/utils/agentLand'
+import { landable, landOffered, landWaitsFor, reviewedHead, type LandState } from '@/utils/agentLand'
 import { pushStatus, type BranchFacts, type PushState } from '@/utils/agentPush'
 import { getLocalizedError } from '@/utils/apiError'
 import { AgentLandOutcome } from './AgentLandOutcome'
@@ -147,9 +147,9 @@ export function AgentChanges({
   const ns = paneNamespace(item.namespace, activeNamespace?.slug)
   const { data, error, isFetching, refetch } = useAgentDiff(item.projectKey, item.itemNumber, ns)
   const { canManage, roleKnown } = useAgentCanManage(item.projectKey, ns)
-  // The land being confirmed, with the head of the diff on screen when the button was clicked and the uncommitted
-  // files it listed (null for an older loom's whole diff).
-  const [confirm, setConfirm] = useState<{ head: string | null; uncommitted: number | null } | null>(null)
+  // The land being confirmed, with the head of the diff on screen when the button was clicked and whether that diff
+  // was the uncommitted view.
+  const [confirm, setConfirm] = useState<{ head: string | null; uncommittedView: boolean } | null>(null)
   const [pushConfirm, setPushConfirm] = useState(false)
   // A land and a push both move the session's repository, so one runs at a time.
   const busy = land.running || push.running
@@ -202,15 +202,21 @@ export function AgentChanges({
   }
   const scope = patchScope(data)
   const offered = landOffered({ landable: landable(data, facts.ahead), closing, canManage, roleKnown })
+  // Loom refuses a land while the worktree has uncommitted files, so in the uncommitted view Land waits for the agent
+  // to commit the ones listed, and says so.
+  const waits = landWaitsFor(data)
   const landButton = (
-    <Button
-      type="button"
-      size="sm"
-      disabled={busy}
-      onClick={() => setConfirm({ head: reviewedHead(data), uncommitted: scope.kind === 'uncommitted' ? files.length : null })}
-    >
-      {t('agentLand.button')}
-    </Button>
+    <Tooltip content={waits > 0 ? t('agentLand.uncommitted', { count: waits }) : undefined}>
+      <Button
+        type="button"
+        size="sm"
+        className={waits > 0 ? 'pointer-events-none' : undefined}
+        disabled={busy || waits > 0}
+        onClick={() => setConfirm({ head: reviewedHead(data), uncommittedView: scope.kind === 'uncommitted' })}
+      >
+        {t('agentLand.button')}
+      </Button>
+    </Tooltip>
   )
   // A loom without push state: its Push commits what is uncommitted first, so it waits for the turn and asks first.
   const legacyControls = facts.push === null && offered && (
@@ -306,7 +312,7 @@ export function AgentChanges({
       {confirm && (
         <LandAgentModal
           head={confirm.head}
-          uncommitted={confirm.uncommitted}
+          uncommittedView={confirm.uncommittedView}
           running={land.running}
           onConfirm={() => void onLand(confirm.head).then(() => setConfirm(null))}
           onClose={() => setConfirm(null)}

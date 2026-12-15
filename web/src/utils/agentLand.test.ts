@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { Landed, Notice, Patch } from '@/api/loomTypes'
-import { landable, landOffered, landOutcome, reviewedHead } from './agentLand'
+import { landable, landOffered, landOutcome, landWaitsFor, reviewedHead } from './agentLand'
 
 const H40 = 'a'.repeat(39) + '1'
 const H64 = 'b'.repeat(63) + '2'
@@ -100,5 +100,21 @@ describe('landable', () => {
     expect(landable(full(null), null)).toBe(false)
     expect(landable(full([file]), 0)).toBe(true)
     expect(landable({ ...full([file]), against: 'base' }, 0)).toBe(true)
+  })
+})
+
+describe('landWaitsFor', () => {
+  const file = (path: string) => ({ path, old_path: '', status: 'M', binary: false, added: 1, removed: 0, hunks: null, omitted: '' })
+  const uncommitted = (files: Patch['files']): Patch => ({ base: 'base', head: H40, against: 'head', files })
+
+  it('in the uncommitted view, is the files listed: loom refuses a land while the worktree has any', () => {
+    expect(landWaitsFor(uncommitted([file('a.go'), file('b.go')]))).toBe(2)
+    expect(landWaitsFor(uncommitted([]))).toBe(0)
+    expect(landWaitsFor(uncommitted(null))).toBe(0)
+  })
+
+  it("in an older loom's full diff, is 0: its files mix commits with the worktree, so loom's answer decides", () => {
+    expect(landWaitsFor({ base: 'base', files: [file('a.go')] })).toBe(0)
+    expect(landWaitsFor({ base: 'base', against: 'base', files: [file('a.go')] })).toBe(0)
   })
 })

@@ -41,7 +41,7 @@ type continuedBranch struct {
 func (s *AgentSessionService) continueBranch(ctx context.Context, itemID, repoID uuid.UUID) (*continuedBranch, error) {
 	sessions, err := s.sessions.ListBranchedForItem(ctx, itemID)
 	if err != nil {
-		return nil, fmt.Errorf("listing the item's branched sessions: %w", err)
+		return nil, fmt.Errorf("picking the branch to continue: %w", err)
 	}
 	var cont *continuedBranch
 	for i := range sessions {
@@ -57,7 +57,7 @@ func (s *AgentSessionService) continueBranch(ctx context.Context, itemID, repoID
 	if s.pullRequests != nil {
 		prs, err := s.pullRequests.ListForBranch(ctx, repoID, cont.Branch)
 		if err != nil {
-			return nil, fmt.Errorf("listing the branch's pull requests: %w", err)
+			return nil, fmt.Errorf("checking the continued branch's pull requests: %w", err)
 		}
 		closed := false
 		for i := range prs {
@@ -82,7 +82,7 @@ func (s *AgentSessionService) continueBranch(ctx context.Context, itemID, repoID
 			if errors.Is(err, gitmirror.ErrRefNotFound) {
 				return nil, nil
 			}
-			log.Ctx(ctx).Warn().Err(err).Str("branch", cont.Branch).
+			log.Ctx(ctx).Warn().Err(err).Str("repository_id", repoID.String()).Str("branch", cont.Branch).
 				Msg("checking the continued branch in the mirror; sending it to loom unchecked")
 		}
 	}

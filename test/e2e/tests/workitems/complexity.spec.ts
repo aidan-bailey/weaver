@@ -86,7 +86,7 @@ test.describe('Complexity levels', () => {
     // Not set shows only the unset item.
     await page.goto(`/d/projects/${key}/items`);
     await expect(table.getByText('Item low', { exact: true })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: 'All complexities', exact: true }).click();
+    await page.getByRole('button', { name: 'Complexity', exact: true }).click();
     const filtered = page.waitForResponse((r) => r.url().includes('/items') && r.url().includes('complexity=none'));
     await page.getByRole('checkbox', { name: 'Not set', exact: true }).check();
     await filtered;
@@ -109,7 +109,7 @@ test.describe('Complexity levels', () => {
     await expect(table.getByText('Easy one', { exact: true })).toBeVisible({ timeout: 10000 });
 
     // Filter on High, then save the search.
-    await page.getByRole('button', { name: 'All complexities', exact: true }).click();
+    await page.getByRole('button', { name: 'Complexity', exact: true }).click();
     await page.getByRole('checkbox', { name: 'High', exact: true }).check();
     await expect(page).toHaveURL(/complexity=high/);
     await expect(table.getByText('Easy one', { exact: true })).toHaveCount(0, { timeout: 10000 });
@@ -140,7 +140,7 @@ test.describe('Complexity levels', () => {
     await expect(table.getByText('Easy one', { exact: true })).toHaveCount(0);
     await expect(table.getByText('Unrated one', { exact: true })).toHaveCount(0);
     // The filter control shows one selection, and it is High.
-    await page.getByRole('button', { name: /^All complexities/ }).click();
+    await page.getByRole('button', { name: /^Complexity/ }).click();
     await expect(page.getByRole('checkbox', { name: 'High', exact: true })).toBeChecked();
     await expect(page.getByRole('checkbox', { name: 'Low', exact: true })).not.toBeChecked();
   });

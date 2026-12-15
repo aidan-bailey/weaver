@@ -6,25 +6,27 @@ ADEVT-1140, a sub-item of ADEVT-1126 (Weaver: pull requests). Written 2026-12-15
 
 Today an agent's finished work reaches its item as free text: the prompt says to finish with "a summary, your branch and any pull request" (`api/internal/service/agent_prompt.tmpl`). ADEVT-1126 makes Weaver's own pull request the record and the review of a session's work. This item gives a session two ways to get one, and shows it where the session is watched:
 
-1. A person opens one from the Agents workspace.
-2. The agent opens one itself, through an MCP tool, **when asked**.
+1. **The agent opens its own** through an MCP tool, when it finishes implementing.
+2. **A person opens one** from the Agents workspace, for a session that didn't.
 
-**When a pull request opens (decided by Aidan).** A pull request opens when Aidan moves the item from Implementing to Review. That move means the work is ready to review. The agent does not open one on its own when it finishes.
+**When a pull request opens (decided by Aidan).** The session opens its own pull request at the end of implementation: after its last commit and before its summary.
+- A session that only triages, designs, plans or answers a question opens none.
+- The agent judges from its own work whether it has finished implementing.
+- A session paused for an approval hasn't finished.
 
 ## Goals
 
-- From the Agents workspace's Changes tab, open a pull request for the session's branch, with the session already chosen.
+- Have the prompt tell the agent to open a pull request with the tool when it finishes implementing, and to name it in its summary.
 - Give the agent an MCP tool that opens a pull request for its own session's branch, with a title and description it writes.
-- Have the prompt name the tool, and tell the agent to open a pull request only when asked.
+- From the Agents workspace's Changes tab, open a pull request for the session's branch, with the session already chosen.
 - Show the session's pull request in the Agents workspace, beside loom's "GitHub PR #N".
-- Make "move to Review opens a pull request" possible with today's transition actions: a `prompt_session` action on that transition asks the live session to use the tool.
 
 ## Non-goals
 
 - Review (ADEVT-1145), merge (ADEVT-1141), and continuing a pull request whose session closed (ADEVT-1144).
 - Branches without a session, and GitHub pull requests (ADEVT-1126's Out of scope).
-- A new transition action type. See Approaches.
-- Configuring the transition action itself. That is workflow data Aidan sets in the admin UI (see "The Review transition" below), not code.
+- Any change to transition actions, including a new action type. See Approaches.
+- A safety net for an agent that forgets, such as the close-time wrap-up asking for a pull request. The Changes tab's button covers that case.
 - Showing pull requests on the earlier-sessions list (`AgentArchives`). It keeps showing loom's GitHub PR only.
 
 ## Anti-goals
@@ -35,15 +37,14 @@ Today an agent's finished work reaches its item as free text: the prompt says to
 
 ## Approaches
 
-The trigger is the Implementing → Review move. Two ways to act on it were considered:
+The question was when a pull request opens. Aidan settled it in this session, changing his mind once:
 
-- **A. A `prompt_session` action plus the new MCP tool (chosen by Aidan).** The workflow's Implementing → Review transition gets a `prompt_session` action with the `reuse` policy. It asks the live session to open a pull request with `open_pull_request`. The agent writes the title and a description of what changed and how it was tested, which is what makes the pull request worth reviewing. The action machinery doesn't change.
-  - The pull request appears after the agent's turn, not at the moment of the move.
-  - The action only works while the session is live. With `reuse_or_new` it would start a new session on a new branch, so the action must use `reuse`.
-  - A session that has already ended is covered by the Changes tab's button and the item's Pull requests tab.
-- **B. A new `open_pull_request` transition action type.** Weaver would open the pull request itself on the move, for the item's newest session with a branch, titled from the item. It is immediate and works after the session has ended, but the description would be empty because nothing wrote one. It would also need changes to the admin form, `promptGrammarSentence` (`mcp/workflow_actions.go`), `web/src/utils/transitionActions.ts` and the unattended-run classification.
-
-Two earlier options are superseded by the Review trigger: the agent opening a pull request on its own whenever it finishes with commits, and opening one only when asked with no trigger.
+- **The agent opens its own at the end of implementation (chosen).** The prompt says so, and the agent writes a title and a description of what changed and how it was tested, which is what makes the pull request worth reviewing.
+  - The pull request exists as soon as the work is done, with nothing for a person to do.
+  - The costs: it rests on the agent following its prompt, and on the agent judging that it has finished implementing. A session that forgets is covered by the Changes tab's button.
+- **The Implementing → Review move, through a `prompt_session` action with the `reuse` policy (chosen first, then replaced).** It is the person's signal that the work is ready. But the pull request waits on a status move and on the agent's next turn, it fails once the session has ended, and it needs workflow configuration.
+- **The Review move, through a new `open_pull_request` action type that opens it in Weaver.** It is immediate and works after the session has ended. But the description is empty because nothing wrote one, and the admin form, `promptGrammarSentence` (`mcp/workflow_actions.go`), `web/src/utils/transitionActions.ts` and the unattended-run classification would all change.
+- **Only when asked.** It opens no stray pull requests, but most work keeps arriving as free text.
 
 ## Design
 
@@ -87,7 +88,7 @@ The detail already carries `head_commit`, the mirror's tip, and `session.head`, 
 - **Registration.** In `mcp/toolset.json` first: kind `write`, sets `["agent"]` only. Keys in the other sets don't belong to a session, so the tool could only fail there. It is in no runner set, so `DecideUnattended` is unaffected. Follow `docs/claude/adding-an-mcp-tool.md`.
 - **Parameters.** `title` (required) and `description` (Markdown). No reference argument: the target is the server's choice.
 - **Single target.** `mcp/CLAUDE.md`'s rule on lists says `show_screen` is "the one deliberate exception". Change that rule to name `open_pull_request` as well, with the reason: one session, one branch, no target to list.
-- **Description.** Within `maxDefinitionBytes` (`mcp/server_test.go`); shorten other descriptions if needed. It says the tool opens a pull request for this session's branch onto the repository's default branch, and is to be used only when asked. Commit everything first. The description should say what changed and how it was tested. If one is already open, the tool returns it unchanged.
+- **Description.** Within `maxDefinitionBytes` (`mcp/server_test.go`); shorten other descriptions if needed. It says the tool opens a pull request for this session's branch onto the repository's default branch, for use when the agent finishes implementing, or when asked. Commit everything first. The description should say what changed and how it was tested. If one is already open, the tool returns it unchanged.
 - **Local check (my call).** Before the request, the tool reads the worktree's git state the way `mcp/agent_env.go` runs git: `git status --porcelain --untracked-files=no` and `git rev-parse HEAD`, bounded by a context. Failing to read either is not an error, and the tool says nothing about it.
 - **Result text.** One of "Opened pull request #N: <title>" or "Pull request #N is already open (left unchanged): <title>", then:
   - the link;
@@ -100,7 +101,11 @@ The detail already carries `head_commit`, the mirror's tip, and `session.head`, 
 
 ### 3. The agent prompt
 
-In `api/internal/service/agent_prompt.tmpl`, both finish lines (the `PostOutput` branch and the other one) change "any pull request" to "your pull request if you opened one". A new line in the "How to work" list says: "Open a pull request only when asked to, with open_pull_request." The exact words are the builder's. The prompt must name `open_pull_request` and keep both branches in step.
+In `api/internal/service/agent_prompt.tmpl`, a new line in the "How to work" list comes just before the finish lines, so the agent opens the pull request before it writes its summary. It says, in words the builder may polish:
+
+> When you finish implementing, commit everything, then open a pull request for your branch with open_pull_request: a short title, and a description of what changed and how you tested it. Open none when you changed no code: triage, a design or plan waiting for approval, or an answered question.
+
+Both finish lines, the `PostOutput` branch and the other one, change "any pull request" to "your pull request, if you opened one". In the `PostOutput` branch the reply is the output Weaver posts, so the pull request must already be open when the agent replies, and the line order gives that. The prompt must name `open_pull_request` and keep both branches in step.
 
 Update `api/internal/service/testdata/agent_prompt.golden` and the assertions in `agent_prompt_test.go` that check both lines. `TestPromptTools_AgentTextsNameAgentTools` passes once the tool is in the agent set.
 
@@ -132,14 +137,9 @@ Update `api/internal/service/testdata/agent_prompt.golden` and the assertions in
 - **Namespaces.** The workspace can show another namespace's item, so the dialog's requests and its invalidations must carry the item's real slug through `paneNamespace` (`web/CLAUDE.md`). The pull request hooks in `web/src/hooks/usePullRequests.ts` take no namespace today. Give the ones the dialog uses an optional namespace, as `useAgentSession` takes one. When it is omitted they fall back to the active namespace, so the item page's dialog behaves as it does today.
 - **Busy state.** While an open is in flight the button is disabled, and the dialog can't be dismissed, as the dialog already does.
 
-### 6. The Review transition (configuration, after the build)
+### 6. Sessions already running
 
-Aidan adds this action to the project workflow's Implementing → Review transition:
-- type `prompt_session`;
-- policy `reuse`;
-- a prompt such as: "{{display_id}} is moving to review. Commit everything, then open a pull request for your branch with open_pull_request: a short title, and a description of what changed and how you tested it. Reply with its link."
-
-With no live session, `reuse` fails the action, as it does today. The person then opens the pull request from the item's Pull requests tab. The build changes nothing here. The final summary on ADEVT-1140 gives the suggested prompt.
+The prompt is rendered when a session starts, so sessions running at deploy keep the old text and open no pull request on their own. Their pull requests are opened from the Changes tab. Once the host's `weaver-mcp` binary is updated, a running session's server picks up the new tool only when loom restarts it. Nothing is built for these sessions.
 
 ## Tests
 
@@ -170,12 +170,13 @@ With no live session, `reuse` fails the action, as it does today. The person the
 
 ## My calls, for Aidan to check
 
-1. The bot is the author of a pull request the agent opens, not the person who started the session.
-2. The tool finds its session from its key, through a new `/user/` route. No session ID is passed to the MCP server.
-3. Already open: return it unchanged, never refuse and never overwrite.
-4. When the mirror is behind, open anyway. The tool's answer says when the local `HEAD` or uncommitted files aren't in the pull request yet.
-5. The tool is in the `agent` set only.
-6. The workspace dialog prefills the item's title and an empty description, and stays in the workspace after opening.
-7. The session's pull request shows in the session header next to "GitHub PR #N", and as the Changes tab's link once open. It is not shown on the earlier-sessions list.
-8. In the workspace dialog, a 409 "already open" counts as success: the dialog closes, and the link shows.
-9. `PullRequestService` finds the key's session itself and resolves the link's namespace and base URL through new dependencies. `access` splits into a key lookup and a by-project check.
+1. "The end of implementation" is the agent's judgement. A session that only triages, designs, plans or answers a question opens none, and a session paused for an approval hasn't finished.
+2. The bot is the author of a pull request the agent opens, not the person who started the session.
+3. The tool finds its session from its key, through a new `/user/` route. No session ID is passed to the MCP server.
+4. Already open: return it unchanged, never refuse and never overwrite.
+5. When the mirror is behind, open anyway. The tool's answer says when the local `HEAD` or uncommitted files aren't in the pull request yet.
+6. The tool is in the `agent` set only.
+7. The workspace dialog prefills the item's title and an empty description, and stays in the workspace after opening.
+8. The session's pull request shows in the session header next to "GitHub PR #N", and as the Changes tab's link once open. It is not shown on the earlier-sessions list.
+9. In the workspace dialog, a 409 "already open" counts as success: the dialog closes, and the link shows.
+10. `PullRequestService` finds the key's session itself and resolves the link's namespace and base URL through new dependencies. `access` splits into a key lookup and a by-project check.

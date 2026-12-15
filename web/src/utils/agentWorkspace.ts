@@ -80,15 +80,17 @@ export function currentEntryKey(entries: RailEntry[], current: DockItem | null):
 
 /**
  * workspaceMiddle: what the middle column shows: 'item' with loom off, or with loom on, the item's loom rows loaded,
- * none of them its, and an agent chat on it; else 'loom' (today's pane).
+ * none of them its, and an agent chat on it, or the chat list still loading (`chats` undefined: the item header
+ * stands in, so a reload of a chat-only item never mounts the loom pane); else 'loom' (today's pane).
  */
 export function workspaceMiddle(
   loom: boolean,
   shown: DockItem,
   rows: MyAgentSession[] | undefined,
-  chats: AssistantTab[],
+  chats: AssistantTab[] | undefined,
 ): 'loom' | 'item' {
   if (!loom) return 'item'
   if (!rows || rows.some((r) => sameDockItem(dockItemOfRow(r), shown))) return 'loom'
+  if (!chats) return 'item'
   return chats.some((c) => c.item && sameDockItem(dockItemOf(c.item), shown)) ? 'item' : 'loom'
 }

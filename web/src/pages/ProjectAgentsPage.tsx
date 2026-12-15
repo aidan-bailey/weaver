@@ -28,7 +28,7 @@ export function ProjectAgentsPage() {
   const { activeNamespace } = useNamespaceContext()
   const { data: sessions, isLoading, error } = useActiveAgentSessions(projectKey)
   const { assistant } = useDockHalves()
-  const { data: chats, isLoading: chatsLoading } = useAgentChats(assistant)
+  const { data: chats, isLoading: chatsLoading, error: chatsError } = useAgentChats(assistant)
   const namespaceSlug = activeNamespace?.slug ?? 'default'
   const chatRows = useMemo(() => chatsInProject(chats ?? [], namespaceSlug, projectKey), [chats, namespaceSlug, projectKey])
   const loomRows = sessions ?? []
@@ -56,6 +56,8 @@ export function ProjectAgentsPage() {
         </div>
       ) : error && chatRows.length === 0 ? (
         errorLine
+      ) : assistant && chatsError && chatRows.length === 0 && loomRows.length === 0 ? (
+        <p className="text-sm text-red-600 dark:text-red-400">{getLocalizedError(chatsError, t, 'agents.loadFailed')}</p>
       ) : chatRows.length === 0 && loomRows.length === 0 ? (
         <p className="text-sm text-gray-500 dark:text-gray-400">{t('agents.empty')}</p>
       ) : (

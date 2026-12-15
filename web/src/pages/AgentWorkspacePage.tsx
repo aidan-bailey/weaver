@@ -40,6 +40,8 @@ export function AgentWorkspacePage() {
   const { isPending: settingsPending } = usePublicSettings()
   const { data: rows, error } = useMyAgentSessions(loom)
   const { data: chats, error: chatsError } = useAgentChats(assistant)
+  // undefined only while the assistant's list loads: the rail waits on it and the middle column holds the item header.
+  const chatList = assistant ? (chats ?? (chatsError ? [] : undefined)) : []
   const selection = useMemo(() => workspaceItemFromPath(pathname), [pathname])
   const [kept, setKept] = useState<DockItem | null>(null)
   const nextKept = keptWorkspaceItem(selection, kept, rows)
@@ -52,7 +54,7 @@ export function AgentWorkspacePage() {
   // takes the rail's place, so with nothing selected it isn't rendered at all: no hidden chat polls its session.
   const chatColumn = !!selection || (isLg && (!!shown || (loom && rows === undefined && !error)))
   // 'item' when the shown item has agent chats but no loom session: its header stands where the loom pane would.
-  const middle = shown ? workspaceMiddle(loom, shown, rows, chats ?? []) : 'loom'
+  const middle = shown ? workspaceMiddle(loom, shown, rows, chatList) : 'loom'
   // The hook polls the shown agent's session, so it runs only while that chat shows: not while the page is off
   // (loom off, a customer-only user, settings still loading), nor below lg with nothing selected.
   // It returns that view, so the side panel below reads it from the same query as the pane: no second request.
@@ -63,7 +65,9 @@ export function AgentWorkspacePage() {
   const agentLand = useAgentLand()
   const agentPush = useAgentPush()
   const [descriptionOpen, setDescriptionOpen] = useState(false)
-  const [itemDescriptionOpen, setItemDescriptionOpen] = useState(true)
+  // The chat-only header shows its description open for each item: the item a user collapsed it on is the one remembered.
+  const [collapsedItemKey, setCollapsedItemKey] = useState<string | null>(null)
+  const itemDescriptionOpen = collapsedItemKey !== itemKey
 
   const heading = <h1 className="sr-only">{t('agentWorkspace.title')}</h1>
 
@@ -101,7 +105,7 @@ export function AgentWorkspacePage() {
       <div className="flex h-(--app-fill-h) min-h-0 gap-4">
         <AgentRail
           rows={loom ? rows : []}
-          chats={assistant ? (chats ?? (chatsError ? [] : undefined)) : []}
+          chats={chatList}
           loom={loom}
           error={error}
           current={shown}
@@ -126,7 +130,9 @@ export function AgentWorkspacePage() {
                       : rows?.find((r) => sameDockItem(dockItemOfRow(r), shown))?.item_title
                   }
                   descriptionOpen={middle === 'item' ? itemDescriptionOpen : descriptionOpen}
-                  onToggleDescription={() => (middle === 'item' ? setItemDescriptionOpen : setDescriptionOpen)((o) => !o)}
+                  onToggleDescription={() =>
+                    middle === 'item' ? setCollapsedItemKey(itemDescriptionOpen ? itemKey : null) : setDescriptionOpen((o) => !o)
+                  }
                   panelButtons={
                     middle === 'loom' && panel.form === 'buttons'
                       ? {

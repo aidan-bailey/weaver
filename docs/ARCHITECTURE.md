@@ -704,8 +704,9 @@ page, in its agent view; the Agents workspace (`web/src/pages/AgentWorkspacePage
 your agents in a rail beside the chosen one's chat. Loom runs on the same machine; the API and worker reach its integration listener
 at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.internal` in Compose.
 The two Agents pages and the workspace also list your open Weaver agent chats (any assistant agent but the
-Assistant, told apart by key, from `GET /assistant/conversations` through `web/src/utils/agentChats.ts`)
-above the loom rows, while loom is on or you have the assistant; with loom off they show those chats alone
+Assistant, told apart by key, from `GET /assistant/conversations` through `web/src/utils/agentChats.ts`),
+the pages' tables above the loom rows and the workspace's rail with its waiting rows first (loom, then chats),
+while loom is on or you have the assistant; with loom off they show those chats alone
 and ask loom nothing, and their sidebar entry, palette entries and workspace link show for that user too.
 
 - `AgentSessionService` (`api/internal/service/agent_session.go`) owns the rules. A start

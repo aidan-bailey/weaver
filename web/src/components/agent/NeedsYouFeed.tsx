@@ -1,4 +1,4 @@
-import { createElement, useEffect, type ReactElement } from 'react'
+import { useEffect, type ReactElement } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
@@ -11,9 +11,9 @@ import { useDockHalves } from '@/hooks/useDock'
 import { useNamespaces } from '@/hooks/useNamespaces'
 import { getLocalizedError } from '@/utils/apiError'
 import { formatDuration } from '@/utils/duration'
-import { agentIcon, agentLabel } from '@/utils/agentIcons'
 import { AGENT_POLL_OPEN_MS } from '@/utils/agentSession'
 import { itemAgentTabPath, itemChatPath, stillWaiting } from '@/utils/needsYou'
+import { AgentMark } from './AgentMark'
 import { AgentStatusBadge } from './AgentStatusBadge'
 import { NeedsYouAnswer } from './NeedsYouAnswer'
 
@@ -92,12 +92,6 @@ export function NeedsYouFeedEntry({ row }: { row: NeedsYouSession }): ReactEleme
   )
 }
 
-/** AgentMark is an agent's icon, as its dock tab draws it. */
-function AgentMark({ icon }: { icon: string | undefined }): ReactElement {
-  // createElement, not <Icon />: the icon is a lookup's result, which the compiler lint takes for a component made during render.
-  return createElement(agentIcon(icon), { className: 'h-3.5 w-3.5', 'aria-hidden': true })
-}
-
 /** WaitingChatFeedEntry is one item chat waiting on the user: why it waits and the way into the chat. */
 export function WaitingChatFeedEntry({ tab }: { tab: AssistantTab }): ReactElement | null {
   const { t, i18n } = useTranslation()
@@ -127,10 +121,10 @@ export function WaitingChatFeedEntry({ tab }: { tab: AssistantTab }): ReactEleme
           >
             {item.display_id} {item.title}
           </Link>
-          <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300">
-            <AgentMark icon={tab.agent.icon} />
-            {agentLabel(tab.agent, t('assistant.title'))}
-          </span>
+          <AgentMark
+            agent={tab.agent}
+            className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+          />
         </div>
         <p className="text-sm text-gray-700 dark:text-gray-300">{reason}</p>
         {verdict && (

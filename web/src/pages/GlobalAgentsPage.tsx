@@ -31,8 +31,10 @@ export function GlobalAgentsPage() {
   const query = useGlobalAgentSessions(scope, enabled)
   const sessions = useMemo(() => query.data?.pages.flatMap((page) => page.data) ?? [], [query.data])
   const { assistant } = useDockHalves()
-  const { data: chats, isLoading: chatsLoading } = useAgentChats(assistant)
+  const { data: chats, isLoading: chatsLoading, error: chatsError } = useAgentChats(assistant)
   const chatRows = useMemo(() => chatsInScope(chats ?? [], scope), [chats, scope])
+  // A chat list that failed shows as the page's error only when nothing else lists, so it never hides loom rows.
+  const chatsFailure = assistant && chatRows.length === 0 && sessions.length === 0 ? chatsError : null
 
   return (
     <div className="space-y-4">
@@ -60,7 +62,7 @@ export function GlobalAgentsPage() {
           )}
           <GlobalPageBody
             isLoading={(enabled && query.isLoading) || (assistant && chatsLoading)}
-            error={chatRows.length ? null : enabled ? query.error : null}
+            error={chatRows.length ? null : ((enabled ? query.error : null) ?? chatsFailure)}
             errorKey="agents.loadFailed"
             isEmpty={sessions.length === 0 && chatRows.length === 0}
             emptyMessage={t('global.agents.empty')}

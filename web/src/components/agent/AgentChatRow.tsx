@@ -1,12 +1,11 @@
-import { createElement } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import type { AssistantTab } from '@/api/assistantTypes'
+import { AgentMark } from '@/components/agent/AgentMark'
 import { NamespaceBadge } from '@/components/NamespaceBadge'
 import { Badge } from '@/components/ui/Badge'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
-import { agentIcon, agentLabel } from '@/utils/agentIcons'
 import { AGENT_CHAT_COLOR, AGENT_CHAT_LABEL, agentChatStatus } from '@/utils/agentChats'
 import { formatRelativeTime } from '@/utils/duration'
 import { itemChatPath } from '@/utils/needsYou'
@@ -44,10 +43,7 @@ export function AgentChatRow({ tab, global }: { tab: AssistantTab; global: boole
             </span>
           )}
           {global && <span className="block truncate">{item.title}</span>}
-          <span className="flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400">
-            {createElement(agentIcon(tab.agent.icon), { className: 'h-3 w-3 shrink-0', 'aria-hidden': true })}
-            {agentLabel(tab.agent, t('assistant.title'))}
-          </span>
+          <AgentMark agent={tab.agent} className="text-xs text-gray-500 dark:text-gray-400" />
         </Link>
       </td>
       <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300`}>—</td>

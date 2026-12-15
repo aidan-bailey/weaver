@@ -1,15 +1,15 @@
-import { createElement, type ReactElement } from 'react'
+import type { ReactElement } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import type { MyAgentSession } from '@/api/agentSessions'
 import type { AssistantTab } from '@/api/assistantTypes'
+import { AgentMark } from '@/components/agent/AgentMark'
 import { NamespaceBadge } from '@/components/NamespaceBadge'
 import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useDockActions } from '@/hooks/useDock'
 import { AGENT_CHAT_COLOR, AGENT_CHAT_LABEL, agentChatStatus } from '@/utils/agentChats'
 import { spansNamespaces, type DockItem } from '@/utils/agentDock'
-import { agentIcon, agentLabel } from '@/utils/agentIcons'
 import { AGENT_BADGE_COLOR, agentBadge } from '@/utils/agentSession'
 import { currentEntryKey, railEntries, workspacePath } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
@@ -91,10 +91,7 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
                         <span className={MUTED}>{t(AGENT_CHAT_LABEL[status])}</span>
                       </span>
                       <span className="line-clamp-2 block break-words font-medium">{item.title}</span>
-                      <span className={`flex items-center gap-1 text-xs ${MUTED}`}>
-                        {createElement(agentIcon(tab.agent.icon), { className: 'h-3 w-3 shrink-0', 'aria-hidden': true })}
-                        {agentLabel(tab.agent, t('assistant.title'))}
-                      </span>
+                      <AgentMark agent={tab.agent} className={`text-xs ${MUTED}`} />
                       {status === 'needs_you' && tab.attention?.gist && (
                         <span className={`line-clamp-2 block break-words text-xs ${MUTED}`}>{tab.attention.gist}</span>
                       )}

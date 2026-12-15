@@ -123,5 +123,10 @@ describe('workspaceMiddle', () => {
   it('keeps the loom pane for an item with a loom row', () =>
     expect(workspaceMiddle(true, item(1), [loomWorking('l', 1)], [chatIdle('c', 1)])).toBe('loom'))
   it('shows the item for a chat-only item', () => expect(workspaceMiddle(true, item(1), [], [chatIdle('c', 1)])).toBe('item'))
+  it("shows the item while chats load and no loom row is the item's", () =>
+    expect(workspaceMiddle(true, item(1), [loomWorking('l', 2)], undefined)).toBe('item'))
+  it("keeps the loom pane while chats load and the item's loom row exists", () =>
+    expect(workspaceMiddle(true, item(1), [loomWorking('l', 1)], undefined)).toBe('loom'))
+  it('keeps the loom pane while both lists load', () => expect(workspaceMiddle(true, item(1), undefined, undefined)).toBe('loom'))
   it("keeps today's pane for an item with neither", () => expect(workspaceMiddle(true, item(1), [], [])).toBe('loom'))
 })

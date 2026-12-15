@@ -382,7 +382,7 @@ func TestReattachRun_MarksTheCurrentTurn(t *testing.T) {
 	if in, err := e.svc.RunInFlight(ctx, e.conv); err != nil || !in {
 		t.Fatalf("RunInFlight %v %v", in, err)
 	}
-	e.svc.ReattachRun(e.conv, e.turn.RunID, assistant.UnattendedReadOnly)
+	e.svc.ReattachRun(context.Background(), e.conv, e.turn.RunID, assistant.UnattendedReadOnly)
 	if err := e.svc.ResumeConsumers(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -401,6 +401,62 @@ func TestReattachRun_MarksTheCurrentTurn(t *testing.T) {
 	eventually(t, "hook", func() bool { return len(e.hooks.endedCopy()) == 1 })
 	if got := e.hooks.endedCopy()[0]; got != (runEnd{e.turn.RunID, e.conv, ""}) {
 		t.Fatalf("hook %+v", got)
+	}
+}
+
+// reattachOwnItem reattaches the run under the own_item rule and feeds the
+// approvals of add_comments on ADEVT-5 (the chat's item) and on ADEVT-6,
+// checking the first is allowed and the second refused with other_item.
+func (e *runEnv) reattachOwnItem(t *testing.T, ownAllowed bool) {
+	t.Helper()
+	ctx := context.Background()
+	k := uuid.New()
+	_ = e.repo.SetAPIKey(ctx, e.conv, &k)
+	_ = e.repo.SetProgress(ctx, e.conv, "e1", 7)
+	e.runner.live[e.conv] = true
+	e.runner.inFlight[e.conv] = true
+	e.svc.ReattachRun(ctx, e.conv, e.turn.RunID, assistant.UnattendedOwnItem)
+	if err := e.svc.ResumeConsumers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.feed(assistant.Event{Seq: 8, Type: assistant.EventApprovalRequested, ApprovalID: "ap-1", Tool: "add_comments",
+		Summary: "s", Input: json.RawMessage(`{"comments":[{"item":"ADEVT-5","body":"x"}]}`)})
+	eventually(t, "the first call answered", func() bool { return len(e.runner.answersCopy()) == 1 })
+	if got := e.runner.answersCopy()[0].answer; got.Allow != ownAllowed {
+		t.Fatalf("own item answered %+v, want allow %v", got, ownAllowed)
+	}
+	e.feed(assistant.Event{Seq: 9, Type: assistant.EventApprovalRequested, ApprovalID: "ap-2", Tool: "add_comments",
+		Summary: "s", Input: json.RawMessage(`{"comments":[{"item":"ADEVT-6","body":"x"}]}`)})
+	eventually(t, "the second call answered", func() bool { return len(e.runner.answersCopy()) == 2 })
+	if got := e.runner.answersCopy()[1].answer; got.Allow {
+		t.Fatalf("other item answered %+v, want a refusal", got)
+	}
+}
+
+// ReattachRun reads the chat's item itself, so a restarted API judges an
+// own_item run's writes by it.
+func TestReattachRun_OwnItemJudgesByTheChatsItem(t *testing.T) {
+	e := newRunEnv(t)
+	e.reattachOwnItem(t, true)
+	eventually(t, "the refusal reported", func() bool { return len(e.hooks.refusedCopy()) == 1 })
+	if r := e.hooks.refusedCopy()[0]; r.refusal.Reason != assistant.RunRefusedOtherItem || r.refusal.Params["item"] != "ADEVT-5" {
+		t.Fatalf("refused %+v", r)
+	}
+}
+
+// A chat whose item cannot be read keeps no item, which matches nothing: the
+// run's every write is refused rather than allowed.
+func TestReattachRun_ItemLookupFailureRefusesEveryWrite(t *testing.T) {
+	e := newRunEnv(t)
+	e.repo.mu.Lock()
+	e.repo.deleted[*e.repo.convs[e.conv].WorkItemID] = true
+	e.repo.mu.Unlock()
+	e.reattachOwnItem(t, false)
+	eventually(t, "both refusals reported", func() bool { return len(e.hooks.refusedCopy()) == 2 })
+	for _, r := range e.hooks.refusedCopy() {
+		if r.refusal.Reason != assistant.RunRefusedOtherItem {
+			t.Fatalf("refused %+v", r)
+		}
 	}
 }
 
@@ -561,7 +617,7 @@ func TestRunTurn_StopIdleChatEndsAMarkedIdleChat(t *testing.T) {
 	e := newRunEnv(t)
 	ctx := context.Background()
 	e.liveIdle(e.conv, e.now)
-	e.svc.ReattachRun(e.conv, e.turn.RunID, assistant.UnattendedStandard)
+	e.svc.ReattachRun(context.Background(), e.conv, e.turn.RunID, assistant.UnattendedStandard)
 	if !e.svc.StopIdleChat(ctx, e.conv) {
 		t.Fatal("idle chat not stopped")
 	}
@@ -573,7 +629,7 @@ func TestRunTurn_StopIdleChatEndsAMarkedIdleChat(t *testing.T) {
 func TestRunTurn_SendOverAStaleMarkEndsThatRun(t *testing.T) {
 	e := newRunEnv(t)
 	ctx := context.Background()
-	e.svc.ReattachRun(e.conv, e.turn.RunID, assistant.UnattendedStandard)
+	e.svc.ReattachRun(context.Background(), e.conv, e.turn.RunID, assistant.UnattendedStandard)
 	if _, err := e.svc.Send(ctx, e.admin, e.conv, "hello", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -595,7 +651,7 @@ func TestStartRun_OverAStaleMarkEndsThatRun(t *testing.T) {
 	e := newRunEnv(t)
 	ctx := context.Background()
 	stale := uuid.New()
-	e.svc.ReattachRun(e.conv, stale, assistant.UnattendedStandard)
+	e.svc.ReattachRun(context.Background(), e.conv, stale, assistant.UnattendedStandard)
 	if err := e.svc.StartRun(ctx, e.conv, e.turn); err != nil {
 		t.Fatal(err)
 	}
@@ -623,9 +679,9 @@ func TestReattachRun_OverAnotherRunsMarkEndsIt(t *testing.T) {
 	e.runner.live[e.conv] = true
 	e.runner.inFlight[e.conv] = true
 	old := uuid.New()
-	e.svc.ReattachRun(e.conv, old, assistant.UnattendedStandard)
-	e.svc.ReattachRun(e.conv, e.turn.RunID, assistant.UnattendedStandard)
-	e.svc.ReattachRun(e.conv, e.turn.RunID, assistant.UnattendedStandard)
+	e.svc.ReattachRun(context.Background(), e.conv, old, assistant.UnattendedStandard)
+	e.svc.ReattachRun(context.Background(), e.conv, e.turn.RunID, assistant.UnattendedStandard)
+	e.svc.ReattachRun(context.Background(), e.conv, e.turn.RunID, assistant.UnattendedStandard)
 	eventually(t, "old run ended", func() bool { return len(e.hooks.endedCopy()) == 1 })
 	if got := e.hooks.endedCopy()[0]; got != (runEnd{old, e.conv, "chat_stopped"}) {
 		t.Fatalf("hook %+v", got)
@@ -665,6 +721,43 @@ func (e *runEnv) pendingApprovals(t *testing.T) int {
 		t.Fatal(err)
 	}
 	return len(v.PendingApprovals)
+}
+
+func TestRunApproval_OwnItemAllowsItsItemAndRefusesAnother(t *testing.T) {
+	e := newRunEnv(t)
+	e.turn.Rule = assistant.UnattendedOwnItem
+	if err := e.svc.StartRun(context.Background(), e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	e.feed(assistant.Event{Seq: 1, Type: assistant.EventApprovalRequested, ApprovalID: "ap-1", Tool: "add_comments",
+		Summary: "s", Input: json.RawMessage(`{"comments":[{"item":"acme/ADEVT-5","body":"x"}]}`)})
+	eventually(t, "the first call answered", func() bool { return len(e.runner.answersCopy()) == 1 })
+	if got := e.runner.answersCopy()[0].answer; !got.Allow {
+		t.Fatalf("own item answered %+v, want allowed", got)
+	}
+	e.feed(assistant.Event{Seq: 2, Type: assistant.EventApprovalRequested, ApprovalID: "ap-2", Tool: "add_comments",
+		Summary: "s", Input: json.RawMessage(`{"comments":[{"item":"ADEVT-6","body":"x"}]}`)})
+	eventually(t, "the second call answered", func() bool { return len(e.runner.answersCopy()) == 2 })
+	got := e.runner.answersCopy()[1].answer
+	if got.Allow || !strings.Contains(got.Message, "ADEVT-5") {
+		t.Fatalf("other item answered %+v, want a refusal naming ADEVT-5", got)
+	}
+	eventually(t, "the refusal reported", func() bool { return len(e.hooks.refusedCopy()) == 1 })
+	if r := e.hooks.refusedCopy()[0]; r.refusal.Reason != assistant.RunRefusedOtherItem || r.refusal.Params["item"] != "ADEVT-5" {
+		t.Fatalf("refused %+v", r)
+	}
+	eventually(t, "both approvals stored", func() bool { return len(e.repo.messages()) == 3 })
+	var second map[string]any
+	for _, m := range e.repo.messages() {
+		if m.Role == model.AssistantRoleApproval {
+			if c := content(t, m); c["approval_id"] == "ap-2" {
+				second = c
+			}
+		}
+	}
+	if second == nil || second["auto"] != true || second["reason"] != "other_item" {
+		t.Fatalf("stored %v", second)
+	}
 }
 
 func TestRunApproval_AllowedCallAnsweredAndStoredAuto(t *testing.T) {
@@ -799,7 +892,7 @@ func TestRunApproval_AnswerRefusedDuringARunTurn(t *testing.T) {
 // turn in flight: the mark alone makes the approvals the run's.
 func TestRunApproval_AnswerRefusedOnAReattachedRunBeforeResume(t *testing.T) {
 	e := newRunEnv(t)
-	e.svc.ReattachRun(e.conv, e.turn.RunID, assistant.UnattendedStandard)
+	e.svc.ReattachRun(context.Background(), e.conv, e.turn.RunID, assistant.UnattendedStandard)
 	for _, a := range []assistant.ApprovalAnswer{{Allow: true}, {Allow: true, ForChat: true}} {
 		err := e.svc.Answer(context.Background(), e.admin, e.conv, "ap-1", a)
 		if errKey(err) != "assistant_approval_gone" {

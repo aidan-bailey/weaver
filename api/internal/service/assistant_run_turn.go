@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -49,6 +50,7 @@ type assistantRunMark struct {
 	errCode string
 	ref     model.AssistantRunRef // stored on the run's user message
 	rule    string                // the unattended rule its approvals are judged by
+	item    assistant.RunItem     // the item a run's approvals are judged against
 	// plain: the text is sent as typed, never parsed for a skill. A reattached
 	// mark never sets it, because send never runs for a reattached turn.
 	plain bool
@@ -159,7 +161,8 @@ func (s *AssistantService) StartRun(ctx context.Context, conv uuid.UUID, t Assis
 	}
 	run := &assistantRunMark{id: t.RunID, ref: model.AssistantRunRef{ID: t.RunID, ActionID: t.ActionID,
 		From: t.From, To: t.To, FromName: t.FromName, ToName: t.ToName},
-		rule: t.Rule, plain: t.SkillName == nil}
+		rule: t.Rule, plain: t.SkillName == nil,
+		item: assistant.RunItem{Namespace: c.item.Namespace, ProjectKey: c.item.ProjectKey, Number: c.item.Number}}
 	if _, err := s.send(ctx, t.User, c, text, nil, nil, nil, run); err != nil {
 		return err
 	}
@@ -240,19 +243,29 @@ func (s *AssistantService) RunInFlight(ctx context.Context, conv uuid.UUID) (boo
 // ReattachRun marks conv's current turn as runID's, for a run whose turn
 // outlived an API restart. Call it before ResumeConsumers, which keeps the
 // state's turn generation. rule is the unattended rule the run's approvals are
-// judged by. Another run's mark already there is stale: that run ends with
-// chat_stopped.
-func (s *AssistantService) ReattachRun(conv, runID uuid.UUID, rule string) {
+// judged by, and the chat's item is what the own_item rule judges them
+// against: when the chat's item cannot be read the mark keeps no item, which
+// matches nothing, so every write the run asks for is refused. Another run's
+// mark already there is stale: that run ends with chat_stopped.
+func (s *AssistantService) ReattachRun(ctx context.Context, conv, runID uuid.UUID, rule string) {
+	var item assistant.RunItem
+	if ref, err := s.repo.GetItemRef(ctx, conv); err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("run", runID.String()).Str("conversation", conv.String()).
+			Msg("assistant runs: loading a reattached run's item; its writes are refused")
+	} else {
+		item = assistant.RunItem{Namespace: ref.Namespace, ProjectKey: ref.ProjectKey, Number: ref.Number}
+	}
 	s.mu.Lock()
 	st := s.state(conv)
 	if st.run != nil && st.run.id == runID {
 		st.run.turnGen = st.turnGen
 		st.run.rule = rule
+		st.run.item = item
 		s.mu.Unlock()
 		return
 	}
 	stale := takeRun(st)
-	st.run = &assistantRunMark{id: runID, turnGen: st.turnGen, rule: rule}
+	st.run = &assistantRunMark{id: runID, turnGen: st.turnGen, rule: rule, item: item}
 	s.mu.Unlock()
 	s.runChatStopped(conv, stale)
 }

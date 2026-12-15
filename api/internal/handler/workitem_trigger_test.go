@@ -133,7 +133,7 @@ func (skillRunChats) StartRun(context.Context, uuid.UUID, service.AssistantRunTu
 func (skillRunChats) StopRun(context.Context, uuid.UUID) error                            { return nil }
 func (skillRunChats) StopIdleChat(context.Context, uuid.UUID) bool                        { return false }
 func (skillRunChats) RunInFlight(context.Context, uuid.UUID) (bool, error)                { return false, nil }
-func (skillRunChats) ReattachRun(uuid.UUID, uuid.UUID, string)                            {}
+func (skillRunChats) ReattachRun(context.Context, uuid.UUID, uuid.UUID, string)           {}
 
 // skillRunAgents resolves every agent id to one agent with the rule.
 type skillRunAgents struct{ rule string }

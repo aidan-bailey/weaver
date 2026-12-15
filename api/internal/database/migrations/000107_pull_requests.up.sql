@@ -2,9 +2,9 @@ ALTER TABLE source_repositories ADD COLUMN pull_request_counter INTEGER NOT NULL
 
 CREATE TABLE pull_requests (
     id                   UUID PRIMARY KEY,
-    source_repository_id UUID NOT NULL REFERENCES source_repositories(id),
+    source_repository_id UUID NOT NULL REFERENCES source_repositories(id) ON DELETE CASCADE,
     number               INTEGER NOT NULL,
-    project_id           UUID NOT NULL REFERENCES projects(id),
+    project_id           UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     session_id           UUID REFERENCES loom_sessions(id) ON DELETE SET NULL,
     head_branch          TEXT NOT NULL,
     base_branch          TEXT NOT NULL,

@@ -580,3 +580,47 @@ func TestDB_PullRequest_ClearBranchDeleted(t *testing.T) {
 		t.Errorf("ClearBranchDeleted on a closed pull request = %v, %v; want false", ok, err)
 	}
 }
+
+// Deleting a namespace cascades to its repositories, and a pull request on one
+// (with its comments, events and linked items) goes with it rather than
+// blocking the delete. The namespace's projects are soft-deleted and detached
+// first, as NamespaceService.DeleteNamespace does.
+func TestDB_PullRequest_NamespaceDeleteTakesItsPullRequests(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+	pr := createPR(t, ctx, db, r, w, w.R1)
+	by := w.User
+	if ok, err := r.LinkItem(ctx, pr.ID, w.I2, &by, eventOf(pr.ID, model.PullRequestEventItemLinked, nil)); err != nil || !ok {
+		t.Fatalf("LinkItem = %v, %v", ok, err)
+	}
+	comment := &model.PullRequestComment{ID: uuid.Must(uuid.NewV7()), PullRequestID: pr.ID, AuthorID: &by, Body: "a comment"}
+	if err := NewPullRequestCommentRepository(db).Create(ctx, comment); err != nil {
+		t.Fatalf("creating a comment: %v", err)
+	}
+
+	if _, err := db.Exec(`UPDATE projects SET deleted_at = now() WHERE namespace_id = $1 AND deleted_at IS NULL`, w.N1); err != nil {
+		t.Fatalf("soft-deleting the namespace's projects: %v", err)
+	}
+	namespaces := NewNamespaceRepository(db)
+	if err := namespaces.DetachDeletedProjects(ctx, w.N1); err != nil {
+		t.Fatalf("DetachDeletedProjects: %v", err)
+	}
+	if _, err := db.Exec(`DELETE FROM namespace_members WHERE namespace_id = $1`, w.N1); err != nil {
+		t.Fatalf("removing members: %v", err)
+	}
+	if err := namespaces.Delete(ctx, w.N1); err != nil {
+		t.Fatalf("Delete of a namespace holding a pull request: %v", err)
+	}
+
+	for _, table := range []string{"pull_requests", "pull_request_comments", "pull_request_events", "pull_request_work_items"} {
+		var n int
+		if err := db.QueryRow(`SELECT count(*) FROM ` + table).Scan(&n); err != nil {
+			t.Fatalf("counting %s: %v", table, err)
+		}
+		if n != 0 {
+			t.Errorf("%s rows after the delete = %d; want 0", table, n)
+		}
+	}
+}

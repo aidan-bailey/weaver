@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import type { AgentSession } from '@/api/agentSessions'
 import type { WorkflowStatus } from '@/api/workflows'
@@ -530,6 +530,12 @@ export function WorkItemGraphView({
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [hasSelection])
 
+  const onShowUnlinkedChange = (e: ChangeEvent<HTMLInputElement>) => {
+    setShowUnlinked(e.target.checked)
+    // A canvas mounted again by the toggle must not serve an old Find request.
+    if (!e.target.checked) setFocusRequest(null)
+  }
+
   const state = graphViewState({ graph, isError: query.isError, showUnlinked })
   const toolbar = graph !== null && (state === 'graph' || state === 'nothingLinked')
 
@@ -691,11 +697,7 @@ export function WorkItemGraphView({
             }}
           />
           <label className="flex cursor-pointer items-center gap-2 py-2 text-sm text-gray-700 dark:text-gray-300">
-            <input type="checkbox" checked={showUnlinked} onChange={(e) => {
-                setShowUnlinked(e.target.checked)
-                // A canvas mounted again by the toggle must not serve an old Find request.
-                if (!e.target.checked) setFocusRequest(null)
-              }} className={CHECKBOX} />
+            <input type="checkbox" checked={showUnlinked} onChange={onShowUnlinkedChange} className={CHECKBOX} />
             {t('workitems.graph.showUnlinked', { count: graph.unlinked.size })}
           </label>
           <Button size="sm" variant="secondary" onClick={() => setFitSeq((n) => n + 1)} className="mb-1.5">

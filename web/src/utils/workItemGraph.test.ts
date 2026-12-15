@@ -10,11 +10,11 @@ import {
   type WorkItemGraph,
 } from './workItemGraph'
 
-const item = (n: number | string, over: Partial<GraphItem> = {}): GraphItem => ({
+const item = (n: number, over: Partial<GraphItem> = {}): GraphItem => ({
   id: `i${n}`,
   display_id: `P-${n}`,
   project_key: 'P',
-  item_number: typeof n === 'number' ? n : 0,
+  item_number: n,
   type: 'task',
   title: `Item ${n}`,
   status: 'Open',
@@ -290,7 +290,7 @@ describe('buildWorkItemGraph', () => {
     expect(g.edges).toEqual([{ key: 'x', kind: 'blocks', source: 'i2', target: 'i1' }])
   })
 
-  it('points duplicates and caused by from source to target, and relates to has no direction kind of its own', () => {
+  it("keeps each relation's source and target, under a kind per relation type", () => {
     const g = build(
       [item(1), item(2), item(3), item(4)],
       [

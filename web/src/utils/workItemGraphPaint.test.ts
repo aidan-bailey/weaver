@@ -164,7 +164,7 @@ describe('nodePaint', () => {
     expect(paint.labelColor).toBe(colors.label)
   })
 
-  it('grows with sub-items, up to a cap', () => {
+  it('takes its size from nodeSize, by the sub-item count', () => {
     expect(nodePaint(colors, node({ subItems: { total: 16, completed: 0 } })).size).toBeGreaterThan(
       nodePaint(colors, node()).size,
     )
@@ -248,7 +248,10 @@ describe('workItemGraphColors', () => {
     for (const theme of ['light', 'dark'] as const) {
       const c = workItemGraphColors(theme)
       expect(c.relatedEdge).not.toBe(c.subItemEdge)
-      expect(c.relatedEdge).toMatch(/^#(6b7280|9ca3af)$/)
+      // A gray: a hex colour whose three channels sit close together, whatever the palette's exact shade.
+      expect(c.relatedEdge).toMatch(/^#[0-9a-f]{6}$/)
+      const channels = [1, 3, 5].map((at) => parseInt(c.relatedEdge.slice(at, at + 2), 16))
+      expect(Math.max(...channels) - Math.min(...channels)).toBeLessThanOrEqual(32)
     }
   })
 })

@@ -187,7 +187,7 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
 Weaver's own pull requests over a session's branch, read from the mirror (design:
 `docs/superpowers/specs/2026-12-15-pull-requests-design.md`). Merging is a later item's.
 
-- **Tables** (migration `000105`): `pull_requests` (state `open`, `closed` or `merged`; head and base
+- **Tables** (migration `000107`): `pull_requests` (state `open`, `closed` or `merged`; head and base
   branch; the stored `opened_commit`, `head_commit` and `merge_base`; `branch_deleted_at`; the
   opening `session_id`, which is `SET NULL` when the session row goes), `pull_request_work_items`
   (the linked items; `session_item` marks the opening session's item, which stays unremovable once

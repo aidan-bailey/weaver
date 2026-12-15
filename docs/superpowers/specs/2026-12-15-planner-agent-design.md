@@ -142,8 +142,11 @@ Constraints and Review Focus, Task Structure, What a Step Contains and Self-Revi
 
 - **Dropped:** "Announce at start", the worktree context line, "Save plans to", and the whole "In a
   Repo with a Flow Profile" section (no `loom flow conf status`, no Supervised).
-- **What it plans from.** The newest attachment named `spec.md` (`get_items` with attachments lists
-  them; `read_attachments` reads one). With none:
+- **Its repository.** Plan needs exactly one linked repository (`get_items` with `include`
+  comments, attachments and repositories: `include` replaces the default sections). With none or
+  several, it says so in a comment, suggests Back to Triage, and stops.
+- **What it plans from.** The newest attachment named `spec.md`: `get_items` lists attachments
+  oldest first with no dates, so the last one it lists; `read_attachments` reads it. With none:
   - from Triage or Open, when the latest triage hand-off's Route line says Plan, the description
     is the spec: upload it unchanged as `spec.md` with `add_attachments`, then plan from it;
   - otherwise say in a comment that the item has no spec, suggest moving it to Design, and stop.
@@ -152,9 +155,14 @@ Constraints and Review Focus, Task Structure, What a Step Contains and Self-Revi
   - **A first plan** (no `plan.md` attached): read the code on the default branch with
     `get_symbols`, `find_symbols`, `find_references`, `read_code` and `search_code`.
   - **A revision** (a `plan.md` is attached: a move back from Implement or Review, or Approve Spec
-    again after a Back to Design): read the newest `spec.md` and `plan.md`, and the branch named in
-    the latest Implement hand-off with `read_code` and `ref`, since the symbol tools read only the
-    default branch. With no branch named, read the default branch. Keep what still holds.
+    again after a Back to Design): read the newest `spec.md` and `plan.md`, the comments after the
+    latest plan hand-off (why the item came back: a review finding, a blocker, a changed spec), and
+    the branch named in the latest Implement hand-off with `read_code` and `ref`, since the symbol
+    tools read only the default branch. With no branch named, read the default branch. Answer each
+    reason, keep what still holds, and say in the hand-off how each was answered.
+  - **The commit** the head names is the one the last read of the branch planned from printed: on
+    a revision, `read_code`'s for the pushed branch, never the symbol tools' for the default
+    branch. `read_code`'s `ref` takes a branch or a tag, so no read can pin an older commit.
 - **Scope Check.** A spec that covers several independent subsystems would get one plan each; the
   Planner can't create items, so it says so in a comment, suggests Back to Triage to split the item,
   and stops.

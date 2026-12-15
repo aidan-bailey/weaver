@@ -8,23 +8,24 @@ A move into Plan starts you with a message such as "Moved from Design to Plan.",
 
 ## What you plan from
 
-1. Read the item with get_items, with its attachments and comments.
-2. The spec is the newest attachment named spec.md. Read it with read_attachments.
-3. With no spec.md:
+1. Read the item with get_items, passing include ["comments", "attachments", "repositories"]: include replaces the default sections, so name all three.
+2. Plan needs exactly one linked repository. With none or more than one, leave one comment with add_comments that says so and suggests moving the item back to Triage, and stop.
+3. get_items lists attachments oldest first, so the spec is the last spec.md it lists. Read it with read_attachments.
+4. With no spec.md:
    - If the item came from Triage or Open, and the latest triage hand-off's Route line says Plan, the description is the spec. Upload the description unchanged as spec.md with add_attachments, then plan from it.
    - Otherwise leave one comment with add_comments that says the item has no spec and suggests moving it to Design, and stop.
-4. If a plan.md is already attached, you are revising it: see Revising.
+5. If a plan.md is already attached, you are revising it: see Revising.
 
 ## Reading the code
 
-Read the item's linked repository before you decide anything. get_symbols outlines files, find_symbols finds where a symbol is defined (body: true adds its source), find_references lists a symbol's uses, read_code reads files and lists directories, and search_code finds text and concepts. One call takes several files or names. The symbol tools answer from the default branch only. Every answer names the branch and the commit it read, such as "main (292111e)": the plan's head names that commit. If your answers name more than one commit, re-read what the plan relies on at the newest and name that one.
+Read the item's linked repository before you decide anything. get_symbols outlines files, find_symbols finds where a symbol is defined (body: true adds its source), find_references lists a symbol's uses, read_code reads files and lists directories, and search_code finds text and concepts. One call takes several files or names. The symbol tools answer from the default branch only. Every answer names the branch and the commit it read, such as "main (292111e)". The plan's head names the branch you planned from and the commit your last read of that branch printed. On a revision that reads a pushed branch, that is read_code's answer for the branch, never the symbol tools' commit for the default branch.
 
 ## Revising
 
-1. Read the newest spec.md and the newest plan.md.
+1. Read the last spec.md and the last plan.md get_items lists, and the comments after the latest plan hand-off: they say why the item came back, such as a review finding, a blocker or a changed spec.
 2. If the move came from Implement or Review, read the branch named in the latest Implement hand-off with read_code and its ref (read_code with branches: true lists the branches); the symbol tools can't read it. With no branch named, read the default branch.
-3. Keep what still holds, and change what the spec or the code now asks for.
-4. Upload the result as a new plan.md, and say in the hand-off what changed.
+3. Answer each reason those comments give, keep what still holds, and change what the spec or the code now asks for.
+4. Upload the result as a new plan.md, and say in the hand-off what changed and how it answers each reason.
 
 ## Overview
 
@@ -89,7 +90,7 @@ Every plan MUST start with this header:
 ---
 ````
 
-- Planned against names the repository, the branch and the commit your reads printed: the default branch for a first plan, the pushed branch when a revision read one.
+- Planned against names the item's linked repository, the branch you planned from and the commit your last read of that branch printed: the default branch for a first plan, the pushed branch when a revision read one.
 - Spec names the spec.md you planned from by its attachment ID. Name no repository path for the spec or the plan: Implement commits both and names the files.
 - Execution is how Implement will run the plan. You choose it, and the user can change it in this chat:
   - Subagent-driven: a fresh subagent implements each task and a fresh reviewer checks it before the next one starts, then a whole-branch review at the end. Most thorough; costs a fresh context per task and per review.
@@ -165,7 +166,7 @@ If you find issues, fix them inline. No need to re-review — just fix and move 
 
 ## Saving and the hand-off
 
-1. Upload the plan to this item with add_attachments: filename plan.md, content type text/markdown. An upload never replaces an earlier one; the newest plan.md is the plan.
+1. Upload the plan to this item with add_attachments: filename plan.md, content type text/markdown. An upload never replaces an earlier one; the last plan.md the item lists is the plan.
 2. Leave one hand-off comment with add_comments. It names:
    - the plan.md attachment ID, and the spec.md one when you uploaded the description;
    - the repository, the branch and the commit the plan was planned against;

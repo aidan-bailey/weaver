@@ -123,6 +123,33 @@ func TestBuiltinAgents_PlannerInstructions(t *testing.T) {
 	}
 }
 
+// What the tools really do: get_items' include replaces its default
+// sections, attachments come oldest first with no dates, read_code's ref
+// takes a branch or a tag (never a commit), and an item may arrive with no
+// linked repository or several. A revision answers the comments that sent
+// the item back.
+func TestBuiltinAgents_PlannerInstructionsFitTheTools(t *testing.T) {
+	b, _ := BuiltinAgentByKey(AgentKeyPlanner)
+	for _, s := range []string{
+		`include ["comments", "attachments", "repositories"]`,
+		"oldest first",
+		"the last spec.md",
+		"the last plan.md",
+		"exactly one linked repository",
+		"the comments after the latest plan hand-off",
+		"your last read of that branch",
+	} {
+		if !strings.Contains(b.Instructions, s) {
+			t.Errorf("the planner's instructions lack %q", s)
+		}
+	}
+	for _, s := range []string{"at the newest", "the newest spec.md", "the newest plan.md", "with its attachments and comments"} {
+		if strings.Contains(b.Instructions, s) {
+			t.Errorf("the planner's instructions still say %q", s)
+		}
+	}
+}
+
 func TestAgentIcons_LeaveOutTheLoomAgentsBot(t *testing.T) {
 	seen := map[string]bool{}
 	for _, icon := range AgentIcons {

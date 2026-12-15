@@ -1,5 +1,5 @@
 import { api, nsPrefix } from './client'
-import type { PatchFile } from './loomTypes'
+import type { Landed, PatchFile } from './loomTypes'
 
 interface DataResponse<T> {
   data: T
@@ -71,9 +71,14 @@ export interface PullRequestDetail extends PullRequestBase {
   session: PullRequestSession | null
 }
 
+/** The merge's answer: the pull request as the detail has it, and loom's Land (null when it was already merged). */
+export interface MergedPullRequest extends PullRequestDetail {
+  land: Landed | null
+}
+
 export interface PullRequestEvent {
   id: string
-  /** opened, edited, closed, reopened, item_linked, item_unlinked, pushed or branch_deleted. */
+  /** opened, edited, closed, reopened, item_linked, item_unlinked, pushed, branch_deleted or merged (metadata `commit`, `base`, `already`). */
   event_type: string
   actor: PullRequestAuthor | null
   metadata: Record<string, unknown>
@@ -113,6 +118,8 @@ export interface PullRequestCompare {
   synced_at: string | null
   /** The commits were already on the base branch, so the diff is empty. */
   already_in_base: boolean
+  /** Whether a merged pull request's commit is on the mirror's base branch; null when it is not merged or the mirror cannot check. */
+  landed_in_base: boolean | null
 }
 
 /** A session of an item that has a branch and a repository, as the Open dialog lists it. */
@@ -185,6 +192,12 @@ export async function closePullRequest(projectKey: string, repoId: string, numbe
 
 export async function reopenPullRequest(projectKey: string, repoId: string, number: number) {
   const res = await api.post<DataResponse<PullRequestDetail>>(`${pullPath(projectKey, repoId, number)}/reopen`)
+  return res.data.data
+}
+
+/** Merges the pull request's session into its base through loom; `head` is the full commit the page reviewed. */
+export async function mergePullRequest(projectKey: string, repoId: string, number: number, head: string) {
+  const res = await api.post<DataResponse<MergedPullRequest>>(`${pullPath(projectKey, repoId, number)}/merge`, { head })
   return res.data.data
 }
 

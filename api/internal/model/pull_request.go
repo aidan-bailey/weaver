@@ -24,6 +24,7 @@ const (
 	PullRequestEventItemUnlinked  = "item_unlinked"
 	PullRequestEventPushed        = "pushed"
 	PullRequestEventBranchDeleted = "branch_deleted"
+	PullRequestEventMerged        = "merged"
 )
 
 // Work item event types a pull request writes to a linked item's Activity.

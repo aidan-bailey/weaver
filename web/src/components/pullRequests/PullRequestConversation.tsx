@@ -198,7 +198,7 @@ export function PullRequestConversation(props: PullRequestConversationProps) {
   }
 
   function renderEvent(event: PullRequestEvent) {
-    const line = eventLine(event, projectKey)
+    const line = eventLine(event, projectKey, pr.base_branch)
     return (
       <li key={event.id} data-testid="pull-request-event" className={`flex flex-wrap items-center gap-x-1.5 px-1 text-sm ${MUTED}`}>
         <span className="font-medium text-gray-700 dark:text-gray-300">{event.actor?.display_name ?? t('common.system')}</span>

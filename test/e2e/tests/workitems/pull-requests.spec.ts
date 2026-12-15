@@ -7,8 +7,11 @@ import {
   createLoggedInUser,
   killStubSession,
   loomSessionId,
+  setStubDiff,
+  setStubLand,
   setUpPullRequestItem,
   startAgentAndWait,
+  stubLandCalls,
 } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
@@ -48,6 +51,13 @@ async function waitForHead(request: APIRequestContext, testUser: TestUser, proje
     .not.toBeNull();
 }
 
+/** The head commit the pull request records, which a merge names. */
+async function pullHead(request: APIRequestContext, testUser: TestUser, projectKey: string, repoId: string, number: number): Promise<string> {
+  const res = await request.get(`${pullsUrl(projectKey)}/${repoId}/${number}`, { headers: { Authorization: `Bearer ${testUser.token}` } });
+  if (!res.ok()) throw new Error(`Get pull request failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data.head_commit;
+}
+
 /** Opens the item's session as a pull request through the API, and waits for its head. The path is the page's. */
 async function openThroughApi(request: APIRequestContext, testUser: TestUser, testProject: TestProject, item: Item, title: string) {
   const headers = { Authorization: `Bearer ${testUser.token}` };
@@ -60,6 +70,8 @@ async function openThroughApi(request: APIRequestContext, testUser: TestUser, te
   await waitForHead(request, testUser, testProject.key, pr.repository.id, pr.number);
   return { repoId: pr.repository.id as string, number: pr.number as number, path: `/d/projects/${testProject.key}/pull-requests/${pr.repository.id}/${pr.number}` };
 }
+
+const REFUSAL = 'land e2e: the branch is behind main: merge main into the session first';
 
 test.describe('Pull requests', () => {
   test('open one from the item, over the session branch', async ({ page, request, testUser, testProject }) => {
@@ -280,10 +292,56 @@ test.describe('Pull requests', () => {
       .toBe(true);
 
     await page.goto(`${path}?tab=commits`);
+    await expect(page.getByTestId('pull-request-merge')).toBeDisabled();
+    await expect(page.getByTestId('pull-request-merge')).toHaveAccessibleDescription("This pull request's session has ended. Merge needs a live session.");
     await expect(page.getByText('pull work', { exact: true })).toBeVisible({ timeout: 15_000 });
     await page.goto(`${path}?tab=files`);
     await expect(page.getByRole('button', { name: /pull\.go/ })).toBeVisible();
     await expect(page.getByText('func pull() {}')).toBeVisible();
+  });
+
+  test('merge: a refusal in loom\'s words, then the page\'s head lands', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { item, ref } = await setUpStartedItem(request, testUser, testProject);
+    const { repoId, number, path } = await openThroughApi(request, testUser, testProject, item, 'Merge me');
+    const head = await pullHead(request, testUser, testProject.key, repoId, number);
+    const loomId = await loomSessionId(request, testUser, testProject.key, item.item_number);
+    // The stub refuses a land that names a head unless its diff carries one, and checks the head against it.
+    await setStubDiff(request, loomId, { head });
+    await setStubLand(request, loomId, { refuse: REFUSAL });
+    await page.goto(path);
+    const merge = page.getByTestId('pull-request-merge');
+    const dialog = page.getByRole('dialog');
+
+    await merge.click();
+    await expect(dialog.getByRole('heading', { name: `Merge ${ref}?`, exact: true })).toBeVisible();
+    await expect(dialog).toContainText(`Fast-forwards your local main to ${head.slice(0, 7)}`);
+    await dialog.getByRole('button', { name: 'Merge', exact: true }).click();
+    await expect(page.getByText(`Loom refused the request: ${REFUSAL}`)).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText('Open', { exact: true }).first()).toBeVisible();
+
+    // The dialog can be dismissed while the merge runs; the merge carries on and the page shows its outcome.
+    await setStubLand(request, loomId, {});
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(`**/pull-requests/${repoId}/${number}/merge`, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await merge.click();
+    await dialog.getByRole('button', { name: 'Merge', exact: true }).click();
+    await expect(dialog.getByRole('button', { name: 'Merge', exact: true })).toBeDisabled();
+    await expect(dialog).toContainText('This can take up to a minute.');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    release();
+
+    await expect(page.getByText('Merged', { exact: true })).toBeVisible();
+    await expect(page.getByText(`merged ${head.slice(0, 7)} into main`, { exact: true })).toBeVisible();
+    await expect(page.getByText(/Merged into your local main only/)).toBeVisible();
+    await expect(merge).toHaveCount(0);
+    expect(await stubLandCalls(request, loomId)).toEqual([{ head }, { head }]);
   });
 
   test('a viewer reads the page and changes nothing', async ({ page, browser, request, testUser, testProject }) => {
@@ -307,6 +365,7 @@ test.describe('Pull requests', () => {
         await expect(viewerPage.getByText('Open', { exact: true }).first()).toBeVisible();
         await expect(viewerPage.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
         await expect(viewerPage.getByRole('button', { name: 'Close', exact: true })).toHaveCount(0);
+        await expect(viewerPage.getByTestId('pull-request-merge')).toHaveCount(0);
         await expect(viewerPage.getByLabel('Add a comment', { exact: true })).toHaveCount(0);
       } finally {
         await context.close();
@@ -317,6 +376,7 @@ test.describe('Pull requests', () => {
     // Control: the owner's page of the same pull request offers them.
     await page.goto(path);
     await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
+    await expect(page.getByTestId('pull-request-merge')).toBeEnabled();
     await expect(page.getByLabel('Add a comment', { exact: true })).toBeVisible();
   });
 });

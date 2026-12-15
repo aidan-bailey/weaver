@@ -674,3 +674,45 @@ func TestDB_PullRequest_RecordMergeBaseFillsOnlyAMissingOne(t *testing.T) {
 		t.Errorf("RecordMergeBase on a closed pull request = %v, %v; want false", ok, err)
 	}
 }
+
+func TestDB_PullRequest_SetMerged(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+	const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	merged := func(id uuid.UUID) *model.PullRequestEvent {
+		return eventOf(id, model.PullRequestEventMerged, map[string]any{"commit": commit, "base": "main", "already": false})
+	}
+
+	pr := createPR(t, ctx, db, r, w, w.R1)
+	if moved, err := r.SetMerged(ctx, pr.ID, commit, merged(pr.ID)); err != nil || !moved {
+		t.Fatalf("SetMerged = %v, %v; want true", moved, err)
+	}
+	got, err := r.GetByNumber(ctx, w.R1, pr.Number)
+	if err != nil || got.State != model.PullRequestMerged || got.LandedCommit == nil || *got.LandedCommit != commit ||
+		got.MergedAt == nil || got.ClosedAt != nil {
+		t.Fatalf("merged pull request = %+v, %v; want merged with landed_commit and merged_at", got, err)
+	}
+	// A second call moves nothing and records nothing.
+	if moved, err := r.SetMerged(ctx, pr.ID, commit, merged(pr.ID)); err != nil || moved {
+		t.Errorf("SetMerged again = %v, %v; want false", moved, err)
+	}
+	evs, err := r.Events(ctx, pr.ID)
+	if err != nil || len(evs) != 2 || evs[1].EventType != model.PullRequestEventMerged || evs[1].Metadata["commit"] != commit {
+		t.Errorf("events = %+v, %v; want opened and one merged", evs, err)
+	}
+
+	// A closed pull request is never merged.
+	closed := createPR(t, ctx, db, r, w, w.R1)
+	by := w.User
+	if _, err := r.SetState(ctx, closed.ID, model.PullRequestOpen, model.PullRequestClosed, &by, nil); err != nil {
+		t.Fatal(err)
+	}
+	if moved, err := r.SetMerged(ctx, closed.ID, commit, merged(closed.ID)); err != nil || moved {
+		t.Errorf("SetMerged of a closed one = %v, %v; want false", moved, err)
+	}
+	if got, _ := r.GetByNumber(ctx, w.R1, closed.Number); got.State != model.PullRequestClosed || got.LandedCommit != nil || got.MergedAt != nil {
+		t.Errorf("closed pull request = %+v; want it untouched", got)
+	}
+}

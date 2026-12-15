@@ -185,20 +185,21 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
 #### Pull requests
 
 Weaver's own pull requests over a session's branch, read from the mirror (design:
-`docs/superpowers/specs/2026-12-15-pull-requests-design.md`). Merging is a later item's.
+`docs/superpowers/specs/2026-12-15-pull-requests-design.md`). Merge lands an open pull request through
+its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-request-through-land-design.md`).
 
 - **Tables** (migration `000107`): `pull_requests` (state `open`, `closed` or `merged`; head and base
   branch; the stored `opened_commit`, `head_commit` and `merge_base`; `branch_deleted_at`; the
-  opening `session_id`, which is `SET NULL` when the session row goes), `pull_request_work_items`
+  opening `session_id`, which is `SET NULL` when the session row goes; `landed_commit` and `merged_at`, set by Merge), `pull_request_work_items`
   (the linked items; `session_item` marks the opening session's item, which stays unremovable once
   the session row is gone), `pull_request_comments` (soft-deleted) and `pull_request_events` (the
   timeline: `opened`, `edited`, `closed`, `reopened`, `item_linked`, `item_unlinked`, `pushed`,
-  `branch_deleted`). A pull request's number is per repository: `source_repositories.pull_request_counter`
+  `branch_deleted`, `merged`). A pull request's number is per repository: `source_repositories.pull_request_counter`
   is bumped in the insert's transaction. One open pull request per session (a partial unique index).
   An item's Activity records `pull_request_linked` and `pull_request_unlinked`.
 - **Routes** sit under `/api/v1/{namespace}/projects/{projectKey}/pull-requests` (`PullRequestHandler`,
   `PullRequestService`, `PullRequestRepository`): the project's list (cursor-paged by ID, filtered by
-  state and repository), open, get, patch, close and reopen, comments, `items` links, and
+  state and repository), open, get, patch, close and reopen, `merge`, comments, `items` links, and
   `…/{repoId}/{number}/compare` and `/events`. The item side is `items/{itemNumber}/pull-requests` and
   its `/sessions` (the sessions the Open dialog offers). Reads need a project role; writes need
   more than viewer; a system API key is refused. A repository is always rendered as `{id, name,
@@ -208,6 +209,17 @@ Weaver's own pull requests over a session's branch, read from the mirror (design
   ended session gets 404 `agent_env_session_not_found`; 201 when it opened one, 200 with
   `already_open` when one was open), and the item's agent-session view carries that session's
   `pull_request`.
+- **Merge** (`POST …/{repoId}/{number}/merge`, `PullRequestService.Merge`) takes a required body
+  `{"head"}`, the commit the person reviewed. It checks in this order: already merged answers 200
+  unchanged with `land: null`; closed is 409 `pull_request_closed`; no stored head is 409
+  `pull_request_not_in_mirror`; a `head` other than the stored one is 409 `pull_request_head_moved`;
+  no, ended or missing session, or one with no loom session ID, is 409 `pull_request_session_ended`;
+  a closing session is 409 `agent_session_closing`; then loom's answers as `Land` maps them. It lands
+  through the pull request's own live session (`AgentSessionService.LandSession`), never another
+  session. Only a 200 marks the pull request merged: `SetMerged` stores `landed_commit` (the sent
+  `head`) and `merged_at` and records one `merged` event (metadata `commit`, `base`, `already`). The
+  answer is `{"data": <pull request + "land": loom's answer>}`, where `land` is `null` when it was
+  already merged. Merge lands on the owner's local base and pushes nothing.
 - **Open** stores the session's branch as the head branch and the mirror's default branch (else the
   catalog's) as the base, and requests a mirror sync. If the mirror already has the branch it stores
   the tip as `opened_commit` and `head_commit`, with the merge base; otherwise those stay null and the
@@ -233,7 +245,10 @@ Weaver's own pull requests over a session's branch, read from the mirror (design
   branch is 409 `pull_request_base_missing`, and a stored commit the mirror has pruned is 404
   `pull_request_commits_gone`. The page therefore still shows the commits and files after the session
   ends, from the stored commits. With `already_in_base: true` the page says the commits landed on the base
-  (a stored `merge_base`, so the diff is against it) or were on it from the start (none stored, so no diff).
+  (a stored `merge_base`, so the diff is against it) or were on it from the start (none stored, so no diff). For a merged pull request with a `landed_commit`, and only when the mirror
+  is on and holds the repository, the compare also carries `landed_in_base`: `true` when the landed commit
+  is on the mirror's base branch, `false` when Merge's local land has not been pushed there yet. It is
+  `null` for any other state and on any failure, which never fails the compare.
 - **Merge-base guard.** Once a branch is merged, `merge-base(base, head)` is the head itself. The open
   and the worker never store a merge base equal to the head: they keep the previous one, or the
   compare reads the base branch by name, so a merged pull request does not store an empty diff.

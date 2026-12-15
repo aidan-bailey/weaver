@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -23,6 +24,7 @@ type PullRequestStore interface {
 	List(ctx context.Context, f model.PullRequestFilter) ([]model.PullRequest, bool, error)
 	Update(ctx context.Context, id uuid.UUID, title, description *string, ev *model.PullRequestEvent) error
 	SetState(ctx context.Context, id uuid.UUID, from, to string, by *uuid.UUID, ev *model.PullRequestEvent) (bool, error)
+	SetMerged(ctx context.Context, id uuid.UUID, landedCommit string, ev *model.PullRequestEvent) (bool, error)
 	Items(ctx context.Context, prID uuid.UUID) ([]model.PullRequestItem, error)
 	LinkItem(ctx context.Context, prID, workItemID uuid.UUID, by *uuid.UUID, ev *model.PullRequestEvent) (bool, error)
 	UnlinkItem(ctx context.Context, prID, workItemID uuid.UUID, ev *model.PullRequestEvent) (bool, error)
@@ -84,10 +86,20 @@ type PullRequestMirror interface {
 	MergeBase(ctx context.Context, repoID uuid.UUID, a, b string) (string, error)
 }
 
+// PullRequestLander lands a session's branch through loom
+// (AgentSessionService.LandSession), which answers loom_not_configured itself
+// when loom is off, so the server always sets it. A service built without one
+// (as in tests) answers loom_not_configured from Merge.
+type PullRequestLander interface {
+	LandSession(ctx context.Context, row *model.LoomSession, head string) (json.RawMessage, error)
+}
+
 // PullRequestDeps groups PullRequestService's dependencies. Mirror is nil
-// when mirroring is off. Code is the repository code service, which reads the
-// compare. BaseURL is Weaver's web URL, for the link an agent's open returns;
-// "" leaves the link out.
+// when mirroring is off. Lander is the agent session service, set whether or
+// not loom is configured (LandSession answers loom_not_configured itself).
+// Code is the repository code service, which reads the compare. BaseURL is
+// Weaver's web URL, for the link an agent's open returns; "" leaves the link
+// out.
 type PullRequestDeps struct {
 	PullRequests PullRequestStore
 	Comments     PullRequestCommentStore
@@ -100,6 +112,7 @@ type PullRequestDeps struct {
 	ItemEvents   PullRequestItemEvents
 	MirrorSync   PullRequestMirrorSync
 	Mirror       PullRequestMirror
+	Lander       PullRequestLander
 	Code         PullRequestCode
 	BaseURL      string
 }
@@ -119,6 +132,7 @@ type PullRequestService struct {
 	itemEvents   PullRequestItemEvents
 	mirrorSync   PullRequestMirrorSync
 	mirror       PullRequestMirror
+	lander       PullRequestLander
 	code         PullRequestCode
 	baseURL      string
 }
@@ -137,6 +151,7 @@ func NewPullRequestService(d PullRequestDeps) *PullRequestService {
 		itemEvents:   d.ItemEvents,
 		mirrorSync:   d.MirrorSync,
 		mirror:       d.Mirror,
+		lander:       d.Lander,
 		code:         d.Code,
 		baseURL:      d.BaseURL,
 	}

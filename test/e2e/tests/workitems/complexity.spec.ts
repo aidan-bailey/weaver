@@ -159,4 +159,23 @@ test.describe('Complexity levels', () => {
     await expect(card('Card high').locator(badge('high'))).toHaveCount(1);
     await expect(card('Card unset').locator(badge())).toHaveCount(0);
   });
+
+  test('at 1600px the column has its width and the columns after it keep theirs', async ({ page, request, testUser, testProject }) => {
+    const { token } = testUser;
+    const key = testProject.key;
+    await api.createWorkItem(request, token, key, { title: 'Wide row', type: 'task', complexity: 'medium' });
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.goto(`/d/projects/${key}/items`);
+    const table = page.getByRole('table');
+    await expect(table.getByText('Wide row', { exact: true })).toBeVisible({ timeout: 10000 });
+
+    const width = (name: string) => table.locator('th').filter({ hasText: new RegExp(`^${name}`) }).evaluate((el) => el.getBoundingClientRect().width);
+    const complexity = await width('Complexity');
+    expect(complexity).toBeGreaterThanOrEqual(100);
+    // Title is the flexible column; the fixed ones after Complexity keep their `w-*` widths (a `<col>` that
+    // stops counting at its breakpoint shifts every width after it one column to the left).
+    expect(await width('Title')).toBeGreaterThan(complexity);
+    expect(await width('SLA')).toBeCloseTo(110, -1);
+    expect(await width('Updated')).toBeCloseTo(130, -1);
+  });
 });

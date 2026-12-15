@@ -131,6 +131,13 @@ type LoomSessionWhereabouts struct {
 	PRNumber   *int
 	PRURL      *string
 	PushedHead *string // the head a read showed pushHeadSettle after the last push
+	// Loom's own push report (its push block): the last head it pushed and when, and its latest
+	// push failure and when, nil once a later push succeeded. A new LoomPushHead requests a
+	// mirror sync of the session's repository.
+	LoomPushHead    *string
+	LoomPushAt      *time.Time
+	LoomPushError   *string
+	LoomPushErrorAt *time.Time
 }
 
 // UsableAhead is Ahead when it was counted at the recorded head (AheadHead and

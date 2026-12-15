@@ -58,6 +58,11 @@ const SAME_VALUE_ALLOWED = new Set([
   'workflows.newStatus.name', // de: "Name" is the word there too, as in labels.form.name
   'agent.indicator.label', // "Agent: {{status}}": "Agent" is the German word too
   'sidebar.agents', // "Agents" is the French word too
+  'sidebar.pullRequests', // pt: "Pull requests", the locale term for "pull request" is the English one
+  'pullRequests.filter.repository', // de: the loanword "Repository", as in issues.filter.repository
+  'pullRequests.title', // pt: as in sidebar.pullRequests
+  'pullRequests.column.pullRequest', // pt: "Pull request", as in sidebar.pullRequests
+  'pullRequests.column.branches', // de, fr, pt: "Branches" is the loanword there too
   'agentDock.title', // "Agents" is the French word too
   'agents.title',
   'agents.column.repository', // "Repository" in German

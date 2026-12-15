@@ -16,6 +16,8 @@ import { RepositoryMemoriesPage } from '@/pages/RepositoryMemoriesPage'
 import { ProjectRepositoriesPage } from './ProjectRepositoriesPage'
 import { GitHubIssuesPage } from './GitHubIssuesPage'
 import { GitHubIssuePage } from './GitHubIssuePage'
+import { PullRequestsPage } from './PullRequestsPage'
+import { RepositoryPullRequestsPage } from './RepositoryPullRequestsPage'
 import { ProjectAgentsPage } from './ProjectAgentsPage'
 import { QueuesPage } from './QueuesPage'
 import { QueueSettingsPage } from './QueueSettingsPage'
@@ -84,7 +86,9 @@ export function ProjectDetailPage() {
       <Route path="milestones/:milestoneId" element={<MilestoneDashboardPage />} />
       <Route path="issues" element={<GitHubIssuesPage />} />
       <Route path="issues/:repoId/:number" element={<GitHubIssuePage />} />
+      <Route path="pull-requests" element={<PullRequestsPage />} />
       <Route path="repositories" element={<ProjectRepositoriesPage />} />
+      <Route path="repositories/:repoId/pull-requests" element={<RepositoryPullRequestsPage />} />
       <Route path="repositories/:repoId/memories/*" element={<RepositoryMemoriesPage />} />
       <Route path="repositories/:repoId/*" element={<RepositoryPage />} />
       <Route path="agents" element={<ProjectAgentsPage />} />

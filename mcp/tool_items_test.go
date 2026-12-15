@@ -275,6 +275,33 @@ func TestUpdateItems_ResolvesNamesAndClears(t *testing.T) {
 	}
 }
 
+func TestUpdateItems_SetsAndClearsComplexity(t *testing.T) {
+	api := newFakeAPI(t)
+	serveItems(api)
+	text, isErr := runTool(t, handleUpdateItems, map[string]any{
+		"updates": []map[string]any{
+			{"items": []string{"TF-1"}, "complexity": "medium"},
+			{"items": []string{"TF-2"}, "complexity": "none"},
+		},
+	})
+	if isErr {
+		t.Fatalf("error result (an update with only complexity is not empty): %s", text)
+	}
+	first := bodyOf(t, api.sent("PATCH /api/v1/default/projects/TF/items/1")[0])
+	if len(first) != 1 || first["complexity"] != "medium" {
+		t.Errorf("PATCH body = %v, want only complexity medium", first)
+	}
+	second := bodyOf(t, api.sent("PATCH /api/v1/default/projects/TF/items/2")[0])
+	if v, ok := second["complexity"]; len(second) != 1 || !ok || v != nil {
+		t.Errorf("PATCH body = %v, want only complexity null", second)
+	}
+	for _, want := range []string{"TF-1: complexity → medium", "TF-2: complexity cleared"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+}
+
 // writeValidationError answers like the API's writeErrorKeyed
 // (api/internal/handler/response.go): a message with its error_key and params.
 func writeValidationError(w http.ResponseWriter, status int, key, message string, params map[string]string) {

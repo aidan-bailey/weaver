@@ -69,13 +69,13 @@ var unattendedTools = map[string]unattendedKind{
 var unattendedForbiddenFields = []string{"status", "assignee", "due_date"}
 
 var updateItemsFields = []string{
-	"items", "title", "type", "priority", "description", "labels", "add_labels",
+	"items", "title", "type", "priority", "complexity", "description", "labels", "add_labels",
 	"remove_labels", "milestone", "queue", "estimate_minutes", "parent",
 	"add_repositories", "remove_repositories", "sub_item_order", "inbox", "inbox_position",
 }
 
 var createItemsFields = []string{
-	"project", "title", "type", "priority", "description", "labels", "milestone",
+	"project", "title", "type", "priority", "complexity", "description", "labels", "milestone",
 	"queue", "parent", "repositories", "relations", "ref",
 }
 

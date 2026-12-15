@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { EdgeKind, GraphNode } from './workItemGraph'
-import { AGENT_GLYPH } from './workItemGraphAgentLayer'
+import { AGENT_GLYPH } from './workItemGraphAgents'
 import {
   AGENT_MARK_BOX,
   agentInk,

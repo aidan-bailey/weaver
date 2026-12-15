@@ -64,7 +64,8 @@ describe('openStatusNames', () => {
 
 describe('pickSavedFilter', () => {
   it('keeps only the saved keys', () => {
-    expect(pickSavedFilter({ type: ['bug'], q: 'x', sort: 'title', limit: 50 })).toEqual({
+    // toStrictEqual, so the undefined keys count: toEqual would take any of them for absent.
+    expect(pickSavedFilter({ type: ['bug'], q: 'x', sort: 'title', limit: 50 })).toStrictEqual({
       type: ['bug'], status: undefined, priority: undefined, assignee: undefined, milestone: undefined, repositories: undefined,
       hierarchy: undefined, labels_all: undefined, labels_any: undefined, labels_none: undefined, complexity: undefined, dependency: undefined, has_problems: undefined,
     })

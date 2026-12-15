@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { autoReason, stringParams } from './autoApproval'
+import { autoReason, autoRefusalReason, stringParams } from './autoApproval'
 
 describe('autoReason', () => {
   it('keeps a reason the card has a line for', () => {
@@ -13,6 +13,21 @@ describe('autoReason', () => {
     expect(autoReason(undefined)).toBe('')
     expect(autoReason(7)).toBe('')
     expect(autoReason({ toString: () => 'fields' })).toBe('')
+  })
+})
+
+describe('autoRefusalReason', () => {
+  it("shows a denied approval's reason", () => {
+    expect(autoRefusalReason('denied', 'fields')).toBe('fields')
+    expect(autoRefusalReason('', 'tool')).toBe('tool')
+    expect(autoRefusalReason(undefined, 'tool')).toBe('tool')
+    expect(autoRefusalReason('denied', 'brand_new_reason')).toBe('')
+  })
+
+  it('shows none for an approval that timed out, was cancelled or was allowed', () => {
+    expect(autoRefusalReason('timed_out', 'fields')).toBe('')
+    expect(autoRefusalReason('cancelled', 'fields')).toBe('')
+    expect(autoRefusalReason('allowed', 'fields')).toBe('')
   })
 })
 

@@ -1,8 +1,5 @@
 import type { FragmentLayer } from 'sigma/rendering'
-import type { AgentMark } from './workItemGraphAgents'
-
-/** Each mark's glyph code in the canvas's `agentGlyph` variable; 0 draws none. */
-export const AGENT_GLYPH: Readonly<Record<AgentMark, number>> = { working: 1, waiting: 2, finished: 3, stalled: 4 }
+import { AGENT_GLYPH } from './workItemGraphAgents'
 
 // WebGL's type enums, literal so the module loads where WebGL2RenderingContext doesn't exist (Vitest).
 const FLOAT = 0x1406

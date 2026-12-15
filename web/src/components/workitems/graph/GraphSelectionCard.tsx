@@ -532,7 +532,7 @@ function MoveMenu({
         variant="secondary"
         aria-haspopup="menu"
         aria-expanded={shown}
-        aria-controls={menuId}
+        aria-controls={shown ? menuId : undefined}
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
       >

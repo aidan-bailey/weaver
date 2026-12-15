@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { ShieldQuestion } from 'lucide-react'
 import type { TranscriptItem } from '@/utils/assistantTranscript'
 import { parseApprovalBatch } from '@/utils/approvalBatch'
-import { autoReason, stringParams } from '@/utils/autoApproval'
+import { autoRefusalReason, stringParams } from '@/utils/autoApproval'
 import { parseTransitionActionsSave } from '@/utils/transitionActionApproval'
 import { dropsOf, parseWorkflowSave } from '@/utils/workflowApproval'
 import { BatchApproval } from './BatchApproval'
@@ -20,9 +20,10 @@ interface ApprovalCardProps {
 export function ApprovalCard({ item, busy, onAnswer }: ApprovalCardProps): ReactElement {
   const { t } = useTranslation()
   if (item.auto) {
-    // Decided by the run's rule: a line, never buttons. An unknown reason shows the outcome alone.
+    // Decided by the run's rule: a line, never buttons. An unknown reason shows the outcome alone, and so does
+    // an approval that timed out or was cancelled.
     const refused = item.outcome !== 'allowed'
-    const reason = autoReason(item.reason)
+    const reason = autoRefusalReason(item.outcome, item.reason)
     const text = refused
       ? reason
         ? t('assistant.autoApproval.refused', { reason: t(`assistant.autoApproval.reasons.${reason}`, stringParams(item.reasonParams)) })

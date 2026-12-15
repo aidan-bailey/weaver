@@ -50,7 +50,7 @@ export interface GlobalItemsFilters {
  * begins with every navigation the hook did not make itself, so a link or a scope
  * switch to the bare URL starts on the default again.
  */
-export function useGlobalItemsFilters(opts?: { defaultStatus?: StatusCategory[] }): GlobalItemsFilters {
+export function useGlobalItemsFilters(opts?: { defaultStatus?: readonly StatusCategory[] }): GlobalItemsFilters {
   const { t } = useTranslation()
   const { isGlobal, scope } = useGlobalScope()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -90,7 +90,7 @@ export function useGlobalItemsFilters(opts?: { defaultStatus?: StatusCategory[] 
     const options = { replace: true, state: filterWriteState(visit) }
     if (settledVisit !== visit) {
       if (!hasParams) {
-        setSearchParams((prev) => buildGlobalItemsParams({ ...parseGlobalItemsParams(prev), status: defaultStatus ?? [], view: 'list' }), options)
+        setSearchParams((prev) => buildGlobalItemsParams({ ...parseGlobalItemsParams(prev), status: [...(defaultStatus ?? [])], view: 'list' }), options)
         return
       }
       setSettledVisit(visit)
@@ -185,7 +185,7 @@ export function useGlobalItemsFilters(opts?: { defaultStatus?: StatusCategory[] 
     clearTimeout(searchTimer.current)
     writtenQ.current = ''
     setSearch('')
-    updateParams((p) => ({ ...p, namespace: [], status: defaultStatus ?? [], type: [], priority: [], complexity: [], assignee: [], milestone: [], repositories: [], labels_all: [], labels_any: [], labels_none: [], has_problems: false, q: '' }))
+    updateParams((p) => ({ ...p, namespace: [], status: [...(defaultStatus ?? [])], type: [], priority: [], complexity: [], assignee: [], milestone: [], repositories: [], labels_all: [], labels_any: [], labels_none: [], has_problems: false, q: '' }))
   }
 
   function toggleSort(sortKey: string) {

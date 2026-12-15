@@ -201,7 +201,7 @@ describe('filterVisit', () => {
 
 describe('OPEN_CATEGORIES', () => {
   it('filters to work that is not finished', () => {
-    const params = { ...parseGlobalItemsParams(new URLSearchParams('')), status: OPEN_CATEGORIES }
+    const params = { ...parseGlobalItemsParams(new URLSearchParams('')), status: [...OPEN_CATEGORIES] }
     expect(toGlobalItemFilter(params).status_category).toEqual(['todo', 'in_progress'])
     expect(buildGlobalItemsParams(params).get('status_category')).toBe('todo,in_progress')
   })

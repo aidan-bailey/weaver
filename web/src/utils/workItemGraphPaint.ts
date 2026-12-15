@@ -1,6 +1,5 @@
 import type { EdgeKind, GraphNode } from './workItemGraph'
-import { AGENT_GLYPH } from './workItemGraphAgentLayer'
-import type { AgentMark, ReadyRule } from './workItemGraphAgents'
+import { AGENT_GLYPH, type AgentMark, type ReadyRule } from './workItemGraphAgents'
 
 /** The graph's colours for one theme. The canvas and labels match the memory graph's, so both sit on one surface. */
 export interface WorkItemGraphColors {

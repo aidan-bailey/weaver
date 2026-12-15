@@ -8,6 +8,12 @@ export type AgentMark = 'working' | 'waiting' | 'finished' | 'stalled'
 /** Every mark, in the legend's order. */
 export const AGENT_MARKS: readonly AgentMark[] = ['working', 'waiting', 'finished', 'stalled']
 
+/**
+ * Each mark's glyph code in the canvas's `agentGlyph` variable; 0 draws none. It lives here, not beside the
+ * shader in `workItemGraphAgentLayer`, so the page chunk (which paints nodes) doesn't carry the shader's source.
+ */
+export const AGENT_GLYPH: Readonly<Record<AgentMark, number>> = { working: 1, waiting: 2, finished: 3, stalled: 4 }
+
 const MARKS: Record<AgentBadge, AgentMark | null> = {
   starting: 'working',
   working: 'working',

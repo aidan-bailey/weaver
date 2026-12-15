@@ -67,9 +67,12 @@ export function TransitionActionRow({
           {action.allow_home_repo && <Badge>{t('admin.workflowActions.homeRepoBadge')}</Badge>}
           {!action.enabled && <Badge color="yellow">{t('admin.workflowActions.off')}</Badge>}
         </div>
-        <p className="mt-0.5 truncate text-xs text-gray-500 dark:text-gray-400">
-          {summary || t('admin.workflowActions.noPrompt')}
-        </p>
+        {/* A skill with no prompt still runs its skill: "No prompt" there would read as nothing to run. */}
+        {(summary || !action.skill_name) && (
+          <p className="mt-0.5 truncate text-xs text-gray-500 dark:text-gray-400">
+            {summary || t('admin.workflowActions.noPrompt')}
+          </p>
+        )}
         {(fieldCount > 0 || action.post_output_as_comment) && (
           <p className="mt-0.5 text-xs text-gray-400 dark:text-gray-500">
             {fieldCount > 0 && t('admin.workflowActions.fieldCount', { count: fieldCount })}

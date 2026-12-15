@@ -649,6 +649,7 @@
   "errors.agent_session_gone": "loom にこのエージェントセッションはもうありません。",
   "errors.agent_mockup_unavailable": "loom はこのセッションのモックアップを提供できません。",
   "errors.agent_diff_unavailable": "loom はこのセッションの変更を提供できません。",
+  "errors.agent_diff_against_invalid": "変更はベースまたは head に対してのみ読み取れます。",
   "errors.agent_land_unavailable": "loom はこのセッションを取り込めません。",
   "errors.agent_land_unconfirmed": "loom から取り込みの確認が取れませんでした。もう一度お試しください。繰り返しても安全です。",
   "errors.agent_push_unavailable": "loom はこのセッションをプッシュできません。",

@@ -649,6 +649,7 @@
   "errors.agent_session_gone": "loom 中已不存在此代理会话。",
   "errors.agent_mockup_unavailable": "loom 无法提供此会话的原型。",
   "errors.agent_diff_unavailable": "loom 无法提供此会话的更改。",
+  "errors.agent_diff_against_invalid": "只能相对于基准或 head 读取更改。",
   "errors.agent_land_unavailable": "loom 无法合入此会话。",
   "errors.agent_land_unconfirmed": "loom 未确认合入。请重试：重复操作是安全的。",
   "errors.agent_push_unavailable": "loom 无法推送此会话。",

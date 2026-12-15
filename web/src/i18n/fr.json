@@ -649,6 +649,7 @@
   "errors.agent_session_gone": "Loom n'a plus cette session d'agent.",
   "errors.agent_mockup_unavailable": "Loom ne peut pas fournir la maquette de cette session.",
   "errors.agent_diff_unavailable": "Loom ne peut pas fournir les modifications de cette session.",
+  "errors.agent_diff_against_invalid": "Les modifications ne peuvent être lues que par rapport à la base ou au head.",
   "errors.agent_land_unavailable": "Loom ne peut pas intégrer cette session.",
   "errors.agent_land_unconfirmed": "Loom n'a pas confirmé l'intégration. Réessayez : une répétition est sans risque.",
   "errors.agent_push_unavailable": "Loom ne peut pas pousser cette session.",

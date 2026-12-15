@@ -422,11 +422,19 @@ func (c *Client) Mockup(ctx context.Context, id int64) (json.RawMessage, error) 
 // different one is changed here alone.
 const diffPath = "/diff"
 
-// Diff returns the session's changes as loom answers them ({base, files}),
-// unchanged. A body that is not valid JSON, which is what one cut at maxBody
-// is, is ErrInvalidBody and is never relayed.
-func (c *Client) Diff(ctx context.Context, id int64) (json.RawMessage, error) {
-	data, err := c.do(ctx, c.http, http.MethodGet, sessionPath(id, diffPath), nil, nil)
+// Diff returns the session's changes as loom answers them ({base, head,
+// against, files}), unchanged. against, when set, is loom's mode (base: the
+// work against the session's base commit; head: only what is not committed)
+// and is sent as its query parameter; empty sends none, which loom reads as
+// base. A loom older than the mode ignores it and answers without against. A
+// body that is not valid JSON, which is what one cut at maxBody is, is
+// ErrInvalidBody and is never relayed.
+func (c *Client) Diff(ctx context.Context, id int64, against string) (json.RawMessage, error) {
+	var query url.Values
+	if against != "" {
+		query = url.Values{"against": {against}}
+	}
+	data, err := c.do(ctx, c.http, http.MethodGet, sessionPath(id, diffPath), query, nil)
 	if err != nil {
 		return nil, err
 	}

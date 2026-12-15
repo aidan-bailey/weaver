@@ -649,6 +649,7 @@
   "errors.agent_session_gone": "O loom não tem mais esta sessão de agente.",
   "errors.agent_mockup_unavailable": "O loom não consegue fornecer o mockup desta sessão.",
   "errors.agent_diff_unavailable": "O loom não consegue fornecer as alterações desta sessão.",
+  "errors.agent_diff_against_invalid": "As alterações só podem ser lidas em relação à base ou ao head.",
   "errors.agent_land_unavailable": "O loom não consegue integrar esta sessão.",
   "errors.agent_land_unconfirmed": "O loom não confirmou a integração. Tente novamente: repetir é seguro.",
   "errors.agent_push_unavailable": "O loom não consegue fazer push desta sessão.",

@@ -649,6 +649,7 @@
   "errors.agent_session_gone": "لم تعد جلسة الوكيل هذه موجودة في loom.",
   "errors.agent_mockup_unavailable": "لا يستطيع loom تقديم النموذج الأولي لهذه الجلسة.",
   "errors.agent_diff_unavailable": "لا يستطيع loom تقديم تغييرات هذه الجلسة.",
+  "errors.agent_diff_against_invalid": "لا يمكن قراءة التغييرات إلا مقارنةً بالأساس أو بـ head.",
   "errors.agent_land_unavailable": "لا يستطيع loom دمج هذه الجلسة.",
   "errors.agent_land_unconfirmed": "لم يؤكد loom عملية الدمج. حاول مرة أخرى: التكرار آمن.",
   "errors.agent_push_unavailable": "لا يستطيع loom دفع هذه الجلسة.",

@@ -658,7 +658,7 @@ func (h *AgentSessionHandler) Diff(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	raw, err := h.svc.Diff(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	raw, err := h.svc.Diff(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, r.URL.Query().Get("against"))
 	if err != nil {
 		handleAgentSessionError(w, r, err, "failed to read agent session diff")
 		return

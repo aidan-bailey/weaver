@@ -448,6 +448,8 @@ type ashLoom struct {
 	mockupErr   error
 	diffRaw     string
 	diffErr     error
+	diffAgainst string // the against of the last Diff call
+	diffCalls   int
 	docRaw      string
 	docErr      error
 	docArgs     []string // plan + "|" + doc per FlowDoc call
@@ -496,7 +498,9 @@ func (f *ashLoom) Mockup(context.Context, int64) (json.RawMessage, error) {
 	}
 	return json.RawMessage(f.mockupRaw), nil
 }
-func (f *ashLoom) Diff(context.Context, int64) (json.RawMessage, error) {
+func (f *ashLoom) Diff(_ context.Context, _ int64, against string) (json.RawMessage, error) {
+	f.diffCalls++
+	f.diffAgainst = against
 	if f.diffErr != nil {
 		return nil, f.diffErr
 	}
@@ -2319,6 +2323,47 @@ func TestAgentSessionHandler_Diff_LoomErrors(t *testing.T) {
 				t.Fatalf("body lacks loom's reason: %s", w.Body.String())
 			}
 		})
+	}
+}
+
+// The page's against reaches loom as it was sent, and a read without one asks loom
+// for the full diff as before.
+func TestAgentSessionHandler_Diff_RelaysAgainst(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	e.startAgent(t)
+	e.loom.diffRaw = `{"base":"6aebaa2","head":"","against":"head","files":[]}`
+
+	w := e.serve(http.MethodGet, ashBase+"/diff?against=head", "", viewer)
+	if w.Code != http.StatusOK || e.loom.diffAgainst != "head" {
+		t.Fatalf("against=head: %d %s, loom asked %q", w.Code, w.Body.String(), e.loom.diffAgainst)
+	}
+	if !strings.Contains(w.Body.String(), `"against":"head"`) {
+		t.Fatalf("loom's against not relayed: %s", w.Body.String())
+	}
+	w = e.serve(http.MethodGet, ashBase+"/diff", "", viewer)
+	if w.Code != http.StatusOK || e.loom.diffAgainst != "" {
+		t.Fatalf("plain diff: %d %s, loom asked %q", w.Code, w.Body.String(), e.loom.diffAgainst)
+	}
+}
+
+// An against loom doesn't know is refused before loom is asked, and only once the
+// caller may read the session, so it tells a stranger nothing.
+func TestAgentSessionHandler_Diff_BadAgainst(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+
+	w := e.serve(http.MethodGet, ashBase+"/diff?against=tip", "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_session_not_found" {
+		t.Fatalf("before start: %d %s", w.Code, w.Body.String())
+	}
+	e.startAgent(t)
+	w = e.serve(http.MethodGet, ashBase+"/diff?against=tip", "", viewer)
+	if w.Code != http.StatusBadRequest || ashErrorKey(t, w) != "agent_diff_against_invalid" {
+		t.Fatalf("against=tip: %d %s", w.Code, w.Body.String())
+	}
+	if e.loom.diffCalls != 0 {
+		t.Fatalf("loom was asked %d times", e.loom.diffCalls)
 	}
 }
 

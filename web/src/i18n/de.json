@@ -649,6 +649,7 @@
   "errors.agent_session_gone": "Loom hat diese Agentensitzung nicht mehr.",
   "errors.agent_mockup_unavailable": "Loom kann das Mockup dieser Sitzung nicht bereitstellen.",
   "errors.agent_diff_unavailable": "Loom kann die Änderungen dieser Sitzung nicht bereitstellen.",
+  "errors.agent_diff_against_invalid": "Änderungen lassen sich nur gegen die Basis oder den Head lesen.",
   "errors.agent_land_unavailable": "Loom kann diese Sitzung nicht übernehmen.",
   "errors.agent_land_unconfirmed": "Loom hat die Übernahme nicht bestätigt. Versuche es erneut: Eine Wiederholung ist sicher.",
   "errors.agent_push_unavailable": "Loom kann diese Sitzung nicht pushen.",

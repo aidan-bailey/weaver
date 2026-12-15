@@ -707,9 +707,13 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   Mockup, Design, Plan, Changes and Jobs tabs (Mockup, Design and Plan show only while the session has one; Design and
   Plan are its flows' documents), which widens over the turn list and sits behind header buttons below the `xl`
   breakpoint; its rules live in `web/src/utils/agentPanel.ts`.
-- `…/agent-session/diff` (`AgentSessionHandler.Diff`) relays loom's `GET /sessions/{id}/diff` (`{base, files}`)
-  unchanged. As with the mockup, a loom 404 becomes `agent_diff_unavailable` and never ends the row; a body
-  that isn't valid JSON (cut at the client's 8 MiB cap) becomes `agent_diff_unreadable`.
+- `…/agent-session/diff?against=` (`AgentSessionHandler.Diff`) relays loom's `GET /sessions/{id}/diff`
+  (`{base, head, against, files}`) unchanged. `against` is optional: `base` (the work against the session's base
+  commit, what a request without it gets) or `head` (only what isn't committed, which the Changes tab asks for);
+  any other value is 400 `agent_diff_against_invalid`. A loom older than the mode ignores it and answers without
+  `against`, which the Changes tab reads as the full diff. As with the mockup, a loom 404 becomes
+  `agent_diff_unavailable` and never ends the row; a body that isn't valid JSON (cut at the client's 8 MiB cap)
+  becomes `agent_diff_unreadable`.
 - `…/agent-session/document?plan=&doc=` (`AgentSessionHandler.Document`) relays loom's
   `GET /sessions/{id}/flow/doc` (`{path, blocks, cut}`) for `doc` `spec` or `plan` of the flow whose plan file
   is `plan`, unchanged. A loom 404 (an older loom without the route) becomes

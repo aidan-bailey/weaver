@@ -298,7 +298,7 @@ func TestDB_LoomSessionSetLanded_ReplacesAndScans(t *testing.T) {
 }
 
 // GetByID reads any session by its ID, and ListBranchedForItem lists the item's
-// sessions that have both a branch and a repository, newest first.
+// sessions that have both a (non-empty) branch and a repository, newest first.
 func TestDB_LoomSession_GetByIDAndListBranchedForItem(t *testing.T) {
 	db := dbtest.Migrated(t)
 	w := seedLabelWorld(t, db)
@@ -319,6 +319,8 @@ func TestDB_LoomSession_GetByIDAndListBranchedForItem(t *testing.T) {
 	oldest := seed(w.I1, &branch, &w.R1, "2026-01-01T00:00:00Z")
 	newest := seed(w.I1, &branch, &w.R1, "2026-03-01T00:00:00Z")
 	seed(w.I1, nil, &w.R1, "2026-02-01T00:00:00Z")   // no branch
+	empty := ""
+	seed(w.I1, &empty, &w.R1, "2026-02-01T12:00:00Z") // an empty branch, which Open refuses
 	seed(w.I1, &branch, nil, "2026-02-02T00:00:00Z") // no repository
 	seed(w.I2, &branch, &w.R1, "2026-02-03T00:00:00Z")
 

@@ -702,11 +702,12 @@ func (r *LoomSessionRepository) GetByID(ctx context.Context, id uuid.UUID) (*mod
 	return &s, nil
 }
 
-// listBranchedForItemQuery lists the item's ($1) sessions that have a branch
-// and a repository, which a pull request needs, newest first.
+// listBranchedForItemQuery lists the item's ($1) sessions that have a
+// non-empty branch and a repository, which a pull request needs (Open refuses
+// an empty branch), newest first.
 const listBranchedForItemQuery = `SELECT ` + loomSessionColumns + `
 	FROM loom_sessions
-	WHERE work_item_id = $1 AND branch IS NOT NULL AND source_repository_id IS NOT NULL
+	WHERE work_item_id = $1 AND branch IS NOT NULL AND branch <> '' AND source_repository_id IS NOT NULL
 	ORDER BY created_at DESC`
 
 // ListBranchedForItem returns the work item's sessions that have a branch and a

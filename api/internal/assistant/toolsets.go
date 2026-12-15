@@ -123,8 +123,8 @@ var readTools = []Tool{
 
 // ToolSets are the sets of mcp/toolset.json the runner can start: the
 // assistant's, the read-only reader, and author, for agents that write
-// documents (the Designer, the Planner): the reader's tools, comments, and
-// attachments moved inline.
+// documents (the Designer, the Planner): the reader's tools, comments,
+// attachments moved inline, and show_screen.
 var ToolSets = []ToolSet{
 	{
 		Name: ToolSetAssistant,
@@ -145,7 +145,10 @@ var ToolSets = []ToolSet{
 		Tools: slices.Concat(readTools, []Tool{
 			{"read_attachments", ToolRead},
 			{"add_comments", ToolWrite}, {"add_attachments", ToolWrite},
+			{"show_screen", ToolWrite},
 		}),
+		// show_screen stores a screen on the chat and changes no Weaver data.
+		ExtraNoAsk: []string{ToolShowScreen},
 	},
 }
 

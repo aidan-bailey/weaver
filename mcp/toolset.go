@@ -53,6 +53,10 @@ type toolSpec struct {
 	Name string   `json:"name"`
 	Kind string   `json:"kind"`
 	Sets []string `json:"sets"`
+	// NoAsk marks a write tool the assistant runner sets run without asking
+	// (ExtraNoAsk in api/internal/assistant/toolsets.go). Only a write tool
+	// carries it.
+	NoAsk bool `json:"no_ask,omitempty"`
 }
 
 // toolImpl is a tool's definition and handler. define takes the tool set

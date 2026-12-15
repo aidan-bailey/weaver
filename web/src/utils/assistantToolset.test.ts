@@ -2,12 +2,12 @@
 // MCP server's tools (each with its kind and the sets it belongs to). mcp/ is
 // its own Go module, outside this package.
 import { describe, expect, it } from 'vitest'
-import { isReadTool } from './assistantRefresh'
+import { isReadTool, NO_ASK_WRITE_TOOLS } from './assistantRefresh'
 import { BATCH_TOOLS } from './approvalBatch'
 import { SAVE_TRANSITION_ACTIONS } from './transitionActionApproval'
 import { SAVE_WORKFLOW } from './workflowApproval'
 
-type Tool = { name: string; kind: string; sets: string[] }
+type Tool = { name: string; kind: string; sets: string[]; no_ask?: boolean }
 
 // Read with import.meta.glob, never an import statement: the web image build
 // (docker/Dockerfile.web) type-checks this file with only web/ in its build
@@ -45,11 +45,17 @@ describe('mcp/toolset.json against the web app', () => {
   // The sets the assistant runner starts chats on: runnerSets in mcp/toolset.go.
   const runnerSets = ['assistant', 'reader', 'author']
 
-  it('every write and delete tool a runner set can call has an approval card, and no other tool does', () => {
+  it('every write and delete tool a runner set can call, bar the no-ask ones, has an approval card, and no other tool does', () => {
     const asks = tools
-      .filter((t) => t.sets.some((s) => runnerSets.includes(s)) && (t.kind === 'write' || t.kind === 'delete'))
+      .filter((t) => t.sets.some((s) => runnerSets.includes(s)) && (t.kind === 'write' || t.kind === 'delete') && !t.no_ask)
       .map((t) => t.name)
       .sort()
     expect([SAVE_TRANSITION_ACTIONS, SAVE_WORKFLOW, ...BATCH_TOOLS].sort()).toEqual(asks)
+  })
+
+  it('the no-ask write tools of the file are the ones the web app knows, and only write tools carry the mark', () => {
+    const noAsk = tools.filter((t) => t.no_ask)
+    for (const tool of noAsk) expect(tool.kind, tool.name).toBe('write')
+    expect(noAsk.map((t) => t.name).sort()).toEqual([...NO_ASK_WRITE_TOOLS].sort())
   })
 })

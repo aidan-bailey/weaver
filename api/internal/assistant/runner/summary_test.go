@@ -65,6 +65,21 @@ func TestSummarize_CutsLongValues(t *testing.T) {
 	}
 }
 
+// A screen's summary is its title: the html is a page, never a line.
+func TestSummarize_ShowScreenIsItsTitle(t *testing.T) {
+	if got := Summarize("show_screen", []byte(`{"title":"Layouts","html":"<h2>Pick</h2>"}`)); got != "Layouts" {
+		t.Errorf("got %q, want Layouts", got)
+	}
+	long := strings.Repeat("é", 70)
+	got := Summarize("show_screen", []byte(`{"title":"`+long+`","html":"<p>x</p>"}`))
+	if want := strings.Repeat("é", summaryValueRunes) + "…"; got != want {
+		t.Errorf("long title: got %q, want %q", got, want)
+	}
+	if got := Summarize("show_screen", []byte(`{"html":"<p>x</p>"}`)); got != "show_screen" {
+		t.Errorf("no title: got %q, want the tool's name", got)
+	}
+}
+
 func TestSummarize_CapsTotal(t *testing.T) {
 	input := `{"a":"` + strings.Repeat("x", 59) + `","b":"` + strings.Repeat("y", 59) + `","c":"` + strings.Repeat("z", 59) + `","d":"` + strings.Repeat("w", 59) + `"}`
 	got := Summarize("update_project", []byte(input))

@@ -6,6 +6,14 @@ import type { AssistantEvent } from '@/api/assistantTypes'
  */
 export const READ_PREFIXES: readonly string[] = ['get_', 'find_', 'read_', 'search_']
 
+/**
+ * The write tools that run without asking and change no Weaver data: they have
+ * no approval card, and their finish refetches nothing. `mcp/toolset.json`
+ * marks them `no_ask`, and `assistantToolset.test.ts` holds this list to it.
+ * `show_screen` stores a screen on the chat.
+ */
+export const NO_ASK_WRITE_TOOLS: readonly string[] = ['show_screen']
+
 /** A tool's bare name, without Claude Code's `mcp__<server>__` prefix. */
 export function bareToolName(tool: string): string {
   return tool.replace(/^mcp__.+?__/, '')
@@ -19,11 +27,12 @@ export function isReadTool(tool: string): boolean {
 
 /**
  * Whether an assistant event may have changed Weaver data the open pages show,
- * so their cached queries must refetch: a tool that writes finishing without an
- * error, or the end of a turn (a catch-all for anything the first missed).
+ * so their cached queries must refetch: a tool that writes (a no-ask write tool
+ * such as show_screen aside) finishing without an error, or the end of a turn (a catch-all for anything the first missed).
  */
 export function assistantEventChangesData(e: AssistantEvent): boolean {
   if (e.type === 'turn_done') return true
   if (e.type !== 'tool_finished' || e.is_error || !e.tool) return false
-  return !isReadTool(e.tool)
+  const name = bareToolName(e.tool)
+  return !isReadTool(name) && !NO_ASK_WRITE_TOOLS.includes(name)
 }

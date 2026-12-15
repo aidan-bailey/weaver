@@ -110,6 +110,13 @@ func Summarize(tool string, input json.RawMessage) string {
 	if len(input) == 0 || json.Unmarshal(input, &fields) != nil || len(fields) == 0 {
 		return tool
 	}
+	// A screen's summary is its title; its html is a page, not a line.
+	if tool == "show_screen" {
+		if title, ok := fields["title"]; ok {
+			return cutRunes(valueString(title), summaryValueRunes)
+		}
+		return tool
+	}
 	head := tool
 	// delete's kind says what a target is, so it reads best beside the tool.
 	if kind, ok := fields["kind"]; ok && tool == "delete" {

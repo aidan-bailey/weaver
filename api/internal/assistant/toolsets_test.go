@@ -48,6 +48,34 @@ func loadToolSet(t *testing.T, set string) map[string]string {
 	return out
 }
 
+// noAskTools returns the tools of one set of mcp/toolset.json that carry
+// "no_ask", sorted.
+func noAskTools(t *testing.T, set string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(toolsetPath)
+	if err != nil {
+		t.Fatalf("reading %s: %v", toolsetPath, err)
+	}
+	var f struct {
+		Tools []struct {
+			Name  string   `json:"name"`
+			Sets  []string `json:"sets"`
+			NoAsk bool     `json:"no_ask"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatalf("parsing %s: %v", toolsetPath, err)
+	}
+	var out []string
+	for _, tool := range f.Tools {
+		if tool.NoAsk && slices.Contains(tool.Sets, set) {
+			out = append(out, tool.Name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func ofKind(set map[string]string, kind string) []string {
 	var out []string
 	for name, k := range set {
@@ -114,6 +142,18 @@ func TestToolSets_NoAskIsReadPlusExtras(t *testing.T) {
 			if kind != ToolWrite {
 				t.Errorf("%s: extra no-ask tool %q has kind %q; an extra is a write tool of the set", s.Name, extra, kind)
 			}
+		}
+	}
+}
+
+// A write tool runs without asking in a set exactly when mcp/toolset.json
+// marks it "no_ask" there.
+func TestToolSets_ExtraNoAskIsTheJSONsNoAskTools(t *testing.T) {
+	for _, s := range ToolSets {
+		got := slices.Clone(s.ExtraNoAsk)
+		sort.Strings(got)
+		if want := noAskTools(t, s.Name); !slices.Equal(got, want) {
+			t.Errorf("%s ExtraNoAsk = %v, mcp/toolset.json's no_ask tools = %v", s.Name, got, want)
 		}
 	}
 }
@@ -273,7 +313,7 @@ func TestToolSetNames_FollowTheTable(t *testing.T) {
 }
 
 // author's uploads and comments ask; its reads, read_attachments among them,
-// don't; and it has nothing that asks every time.
+// and show_screen don't; and it has nothing that asks every time.
 func TestToolSet_AuthorAsksForItsWrites(t *testing.T) {
 	set, ok := ToolSetByName(ToolSetAuthor)
 	if !ok {
@@ -283,7 +323,7 @@ func TestToolSet_AuthorAsksForItsWrites(t *testing.T) {
 	for _, tool := range readTools {
 		want = append(want, tool.Name)
 	}
-	want = append(want, "read_attachments")
+	want = append(want, "read_attachments", "show_screen")
 	if got := set.NoAsk(); !slices.Equal(got, want) {
 		t.Errorf("NoAsk() = %v, want %v", got, want)
 	}

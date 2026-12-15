@@ -49,6 +49,12 @@
 //   A skill block named "stub-run-fail" ends the turn with an error event (turn_failed) instead.
 //   A skill block named "stub-run-hold" holds the turn (a running run) until POST /__stub/release,
 //   then replies "Run done.".
+//   A message containing "show screen" plays show_screen (ADEVT-875): it posts a screen to
+//   POST /assistant/screens with the conversation's key, emits tool_started and tool_finished for
+//   show_screen (summary: the title) and replies "Showed it."; if the API refuses the screen it
+//   emits tool_finished with is_error and replies "Screen failed.". The screen is the title
+//   "Pick a layout" with a fragment of two .option elements (data-choice a and b), unless
+//   POST /__stub/next-screen {title, html} (no auth) set the next one: it is used once.
 // The stub never sets the approval fields "auto", "reason" or "reason_params", which the API
 // adds to the approvals of a run's turn.
 // GET /__stub/turns (no auth) returns what Weaver sent, each turn with whether it started
@@ -259,6 +265,40 @@ const RUN_COMMENT = 'Stub run hand-off.'
 // A work item's display ID, optionally namespace-qualified, split into the API path's parts.
 const DISPLAY_ID = /^(?:([a-z0-9-]+)\/)?([A-Z][A-Z0-9]*)-(\d+)$/
 
+// The screen the "show screen" script posts: a fragment in the frame's own classes, two choices to click.
+const DEFAULT_SCREEN = {
+  title: 'Pick a layout',
+  html: [
+    '<h2>Pick a layout</h2>',
+    '<div class="options">',
+    '  <div class="option" data-choice="a" onclick="toggleSelect(this)"><div class="letter">A</div><div class="content"><h3>A · Inside</h3></div></div>',
+    '  <div class="option" data-choice="b" onclick="toggleSelect(this)"><div class="letter">B</div><div class="content"><h3>B · Over</h3></div></div>',
+    '</div>',
+  ].join('\n'),
+}
+// What POST /__stub/next-screen set for the next "show screen" turn, once.
+let nextScreen = null
+
+// showScreenTurn plays the "show screen" script; it resolves to the reply, or null when the turn was cancelled.
+async function showScreenTurn(c, proc, alive) {
+  const screen = nextScreen ?? DEFAULT_SCREEN
+  nextScreen = null
+  const toolUse = `tu-${nextToolUse++}`
+  // The summary the runner gives a screen (Summarize, api/internal/assistant/runner/summary.go) is its title.
+  emit(c, { type: 'tool_started', tool_use_id: toolUse, tool: 'show_screen', summary: screen.title })
+  let reply = 'Showed it.'
+  let failed = false
+  try {
+    await weaverCall(proc, 'POST', '/assistant/screens', { title: screen.title, html: screen.html })
+  } catch {
+    failed = true
+    reply = 'Screen failed.'
+  }
+  if (!alive()) return null
+  emit(c, { type: 'tool_finished', tool_use_id: toolUse, tool: 'show_screen', summary: screen.title, ...(failed && { is_error: true }) })
+  return reply
+}
+
 // The held "stub-run-hold" turns' resolvers, which POST /__stub/release calls.
 let held = []
 
@@ -356,6 +396,11 @@ async function playTurn(c, proc, record) {
     const outcome = await askApproval(c, proc, 'update_items', summary, input)
     if (outcome === 'cancelled' || !alive()) return
     reply = outcome === 'allowed' ? 'Done, closed it.' : 'OK, left it.'
+  }
+  if (/show screen/i.test(userText)) {
+    const done = await showScreenTurn(c, proc, alive)
+    if (done === null) return
+    reply = done
   }
   const createdName = userText.match(/create workflow (.+)/i)?.[1].trim()
   if (createdName !== undefined || /drop transition/i.test(userText)) {
@@ -486,6 +531,12 @@ const server = http.createServer(async (req, res) => {
       const released = held.splice(0)
       for (const resolve of released) resolve()
       return send(res, 200, { released: released.length })
+    }
+    if (req.method === 'POST' && path === '/__stub/next-screen') {
+      const body = await readBody(req)
+      if (typeof body?.title !== 'string' || typeof body?.html !== 'string') return send(res, 400, { error: 'bad_body' })
+      nextScreen = { title: body.title, html: body.html }
+      return send(res, 200, { ok: true })
     }
     if (req.method === 'POST' && path === '/__stub/reset') {
       turns = []

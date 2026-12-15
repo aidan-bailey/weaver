@@ -53,6 +53,15 @@ export async function releaseStubRuns(request: APIRequestContext): Promise<numbe
   return (await res.json()).released;
 }
 
+/**
+ * Sets the screen the stub's next "show screen" turn posts to the chat, once.
+ * Without it the turn shows "Pick a layout" with two choices, a and b.
+ */
+export async function setStubScreen(request: APIRequestContext, screen: { title: string; html: string }): Promise<void> {
+  const res = await request.post(`${ASSISTANT_STUB_URL}/__stub/next-screen`, { data: screen });
+  if (!res.ok()) throw new Error(`Assistant stub next-screen failed (${res.status()})`);
+}
+
 /** Turns the assistant panel on or off for the instance. */
 export async function setAssistantEnabled(request: APIRequestContext, adminToken: string, on: boolean): Promise<void> {
   await api.setSystemSetting(request, adminToken, 'assistant_enabled', on);

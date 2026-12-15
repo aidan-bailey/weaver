@@ -1,0 +1,302 @@
+package service
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
+)
+
+type gitKeysFake struct {
+	keys  map[string]*model.AuthInfo
+	calls []string
+}
+
+func (f *gitKeysFake) ValidateAPIKey(_ context.Context, key string) (*model.AuthInfo, error) {
+	f.calls = append(f.calls, key)
+	if info, ok := f.keys[key]; ok {
+		return info, nil
+	}
+	return nil, model.ErrUnauthorized
+}
+
+type gitMirrorFake struct {
+	exists, layout, writable bool
+	serveErr                 error
+	served                   []gitmirror.ServeRequest
+}
+
+func (f *gitMirrorFake) Exists(uuid.UUID) bool    { return f.exists }
+func (f *gitMirrorFake) HasLayout(uuid.UUID) bool { return f.layout }
+func (f *gitMirrorFake) Writable(uuid.UUID) bool  { return f.writable }
+func (f *gitMirrorFake) Serve(_ context.Context, req gitmirror.ServeRequest) error {
+	f.served = append(f.served, req)
+	return f.serveErr
+}
+
+func basic(userPass string) string {
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(userPass))
+}
+
+func wantGitError(t *testing.T, err error, status int, msg string) *GitError {
+	t.Helper()
+	var ge *GitError
+	if !errors.As(err, &ge) {
+		t.Fatalf("err = %v, want a *GitError", err)
+	}
+	if ge.Status != status || ge.Message != msg {
+		t.Errorf("got %d %q, want %d %q", ge.Status, ge.Message, status, msg)
+	}
+	return ge
+}
+
+func TestGitService_Authenticate(t *testing.T) {
+	good := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser, KeyType: model.KeyTypeUser}
+	tests := []struct {
+		name       string
+		header     string
+		want       *model.AuthInfo
+		badKey     bool
+		wantLookup bool
+	}{
+		{name: "no header", header: ""},
+		{name: "basic", header: basic("x:wvk_good"), want: good, wantLookup: true},
+		{name: "basic empty username", header: basic(":wvk_good"), want: good, wantLookup: true},
+		{name: "basic scheme in lower case", header: "basic " + base64.StdEncoding.EncodeToString([]byte("x:wvk_good")), want: good, wantLookup: true},
+		{name: "bearer", header: "Bearer wvk_good", want: good, wantLookup: true},
+		{name: "bearer scheme in upper case", header: "BEARER wvk_good", want: good, wantLookup: true},
+		{name: "unknown key", header: basic("x:wvk_bad"), badKey: true, wantLookup: true},
+		{name: "bad base64", header: "Basic !!!", badKey: true},
+		{name: "no colon", header: basic("nocolon"), badKey: true},
+		{name: "no credentials", header: "Basic ", badKey: true},
+		{name: "empty key", header: basic("x:"), badKey: true},
+		{name: "system key bearer", header: "Bearer wvks_system", badKey: true},
+		{name: "system key basic", header: basic("x:wvks_system"), badKey: true},
+		{name: "jwt", header: "Bearer eyJhbGciOiJIUzI1NiJ9.e30.sig", badKey: true},
+		{name: "other scheme", header: "Digest abc", badKey: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			keys := &gitKeysFake{keys: map[string]*model.AuthInfo{"wvk_good": good}}
+			svc := NewGitService(GitDeps{Keys: keys})
+			info, err := svc.Authenticate(context.Background(), tt.header)
+			if tt.want != nil {
+				if err != nil || info != tt.want {
+					t.Fatalf("got %v, %v; want the key's AuthInfo", info, err)
+				}
+			} else {
+				ge := wantGitError(t, err, http.StatusUnauthorized, "authentication required")
+				if !ge.Challenge || ge.BadKey != tt.badKey {
+					t.Errorf("Challenge = %v, BadKey = %v; want true, %v", ge.Challenge, ge.BadKey, tt.badKey)
+				}
+				if info != nil {
+					t.Errorf("info = %v, want nil", info)
+				}
+				// The message and the error text never carry what was sent.
+				for _, secret := range []string{"wvk_", "wvks_", "eyJ", "nocolon", "Digest"} {
+					if strings.Contains(err.Error(), secret) {
+						t.Errorf("error %q contains %q", err.Error(), secret)
+					}
+				}
+			}
+			if got := len(keys.calls) > 0; got != tt.wantLookup {
+				t.Errorf("ValidateAPIKey called = %v (%v), want %v", got, keys.calls, tt.wantLookup)
+			}
+		})
+	}
+}
+
+// gitFixture is a service over fakes where a plain user is a namespace member
+// of the repository "My Repo", whose mirror is ready.
+type gitFixture struct {
+	svc     *GitService
+	repo    *model.SourceRepo
+	repos   *rcRepos
+	members *rcMembers
+	access  *writeAccessFake
+	mirrors *rcMirrors
+	mirror  *gitMirrorFake
+	deps    GitDeps
+}
+
+func newGitFixture() *gitFixture {
+	repo := &model.SourceRepo{ID: uuid.New(), NamespaceID: uuid.New(), Name: "My Repo"}
+	synced := time.Now()
+	f := &gitFixture{
+		repo:    repo,
+		repos:   &rcRepos{repo: repo},
+		members: &rcMembers{member: &model.NamespaceMember{}},
+		access:  &writeAccessFake{},
+		mirrors: &rcMirrors{status: map[uuid.UUID]model.SourceRepoMirror{
+			repo.ID: {Status: model.MirrorStatusOK, LastSyncedAt: &synced},
+		}},
+		mirror: &gitMirrorFake{exists: true, layout: true, writable: true},
+	}
+	f.deps = GitDeps{
+		Repos: f.repos, NamespaceMembers: f.members, ProjectAccess: f.access,
+		Mirrors: f.mirrors, Mirror: f.mirror,
+	}
+	f.svc = NewGitService(f.deps)
+	return f
+}
+
+func TestGitService_Open(t *testing.T) {
+	const (
+		notFound = "repository not found"
+		readOnly = "this API key is read-only"
+		viewer   = "you can read this repository but not push to it"
+	)
+	tests := []struct {
+		name    string
+		mutate  func(f *gitFixture) // runs before the service is built
+		info    *model.AuthInfo
+		repoNm  string
+		push    bool
+		status  int // 0 = nil error
+		message string
+	}{
+		{name: "member clones", info: plainUser(), repoNm: "My Repo"},
+		{name: "member pushes", info: plainUser(), repoNm: "My Repo", push: true},
+		{name: "stranger", info: plainUser(), repoNm: "My Repo", status: 404, message: notFound,
+			mutate: func(f *gitFixture) { f.members.member, f.members.err = nil, model.ErrNotFound }},
+		{name: "wrong name", info: plainUser(), repoNm: "other", status: 404, message: notFound},
+		{name: "name is compared exactly", info: plainUser(), repoNm: "my repo", status: 404, message: notFound},
+		{name: "viewer pushes", info: plainUser(), repoNm: "My Repo", push: true, status: 403, message: viewer,
+			mutate: func(f *gitFixture) {
+				f.members.member, f.members.err = nil, model.ErrNotFound
+				f.access.ok, f.access.write = true, false
+			}},
+		{name: "viewer clones", info: plainUser(), repoNm: "My Repo",
+			mutate: func(f *gitFixture) {
+				f.members.member, f.members.err = nil, model.ErrNotFound
+				f.access.ok, f.access.write = true, false
+			}},
+		{name: "read-only key pushes", info: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser, Permissions: []string{model.PermissionRead}},
+			repoNm: "My Repo", push: true, status: 403, message: readOnly},
+		{name: "read-only key clones", info: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser, Permissions: []string{model.PermissionRead}},
+			repoNm: "My Repo"},
+		{name: "read-only key of a viewer is told about the key first",
+			info:   &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser, Permissions: []string{model.PermissionRead}},
+			repoNm: "My Repo", push: true, status: 403, message: readOnly,
+			mutate: func(f *gitFixture) {
+				f.members.member, f.members.err = nil, model.ErrNotFound
+				f.access.ok, f.access.write = true, false
+			}},
+		{name: "hosting off", info: plainUser(), repoNm: "My Repo", status: 503, message: "repository hosting is not available",
+			mutate: func(f *gitFixture) { f.deps.Mirror = nil }},
+		{name: "stranger while hosting is off", info: plainUser(), repoNm: "My Repo", status: 404, message: notFound,
+			mutate: func(f *gitFixture) {
+				f.deps.Mirror = nil
+				f.members.member, f.members.err = nil, model.ErrNotFound
+			}},
+		{name: "status none", info: plainUser(), repoNm: "My Repo", status: 409,
+			message: "this repository is not used by any project, so Weaver holds no copy of it",
+			mutate: func(f *gitFixture) {
+				f.mirrors.status[f.repo.ID] = model.SourceRepoMirror{Status: model.MirrorStatusNone}
+			}},
+		{name: "status absent", info: plainUser(), repoNm: "My Repo", status: 409,
+			message: "this repository is not used by any project, so Weaver holds no copy of it",
+			mutate:  func(f *gitFixture) { f.mirrors.status = map[uuid.UUID]model.SourceRepoMirror{} }},
+		{name: "never synced", info: plainUser(), repoNm: "My Repo", status: 409, message: "Weaver's copy is not ready yet",
+			mutate: func(f *gitFixture) {
+				f.mirrors.status[f.repo.ID] = model.SourceRepoMirror{Status: model.MirrorStatusPending}
+			}},
+		{name: "copy missing on disk", info: plainUser(), repoNm: "My Repo", status: 409, message: "Weaver's copy is not ready yet",
+			mutate: func(f *gitFixture) { f.mirror.exists = false }},
+		{name: "no layout, push", info: plainUser(), repoNm: "My Repo", push: true, status: 409,
+			message: "Weaver's copy is not ready for pushes yet; it converts at its next sync",
+			mutate:  func(f *gitFixture) { f.mirror.layout = false }},
+		{name: "no layout, clone", info: plainUser(), repoNm: "My Repo",
+			mutate: func(f *gitFixture) { f.mirror.layout = false }},
+		{name: "read-only mount, push", info: plainUser(), repoNm: "My Repo", push: true, status: 503,
+			message: "the API's mirror mount is read-only",
+			mutate:  func(f *gitFixture) { f.mirror.writable = false }},
+		{name: "read-only mount, clone", info: plainUser(), repoNm: "My Repo",
+			mutate: func(f *gitFixture) { f.mirror.writable = false }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newGitFixture()
+			if tt.mutate != nil {
+				tt.mutate(f)
+			}
+			svc := NewGitService(f.deps)
+			err := svc.Open(context.Background(), tt.info, f.repo.ID, tt.repoNm, tt.push)
+			if tt.status == 0 {
+				if err != nil {
+					t.Fatalf("err = %v, want nil", err)
+				}
+				return
+			}
+			ge := wantGitError(t, err, tt.status, tt.message)
+			if ge.Challenge || ge.BadKey {
+				t.Errorf("Challenge = %v, BadKey = %v; want both false", ge.Challenge, ge.BadKey)
+			}
+		})
+	}
+}
+
+func TestGitService_Open_DependencyErrorsAreNotGitErrors(t *testing.T) {
+	boom := errors.New("boom")
+	tests := []struct {
+		name   string
+		mutate func(f *gitFixture)
+	}{
+		{"repository lookup", func(f *gitFixture) { f.repos.repo, f.repos.err = nil, boom }},
+		{"mirror status", func(f *gitFixture) { f.mirrors.err = boom }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newGitFixture()
+			tt.mutate(f)
+			err := NewGitService(f.deps).Open(context.Background(), plainUser(), f.repo.ID, "My Repo", false)
+			var ge *GitError
+			if !errors.Is(err, boom) || errors.As(err, &ge) {
+				t.Fatalf("err = %v, want boom wrapped and no GitError", err)
+			}
+		})
+	}
+}
+
+func TestGitService_Serve_MapsBusy(t *testing.T) {
+	f := newGitFixture()
+	f.mirror.serveErr = gitmirror.ErrServeBusy
+	err := f.svc.Serve(context.Background(), gitmirror.ServeRequest{RepoID: f.repo.ID, Service: gitmirror.ServiceUploadPack})
+	wantGitError(t, err, http.StatusServiceUnavailable, "Weaver's copy is busy, try again")
+	if len(f.mirror.served) != 1 || f.mirror.served[0].RepoID != f.repo.ID {
+		t.Errorf("mirror served %v, want the one request", f.mirror.served)
+	}
+}
+
+func TestGitService_Serve_PassesOtherErrorsThroughWrapped(t *testing.T) {
+	f := newGitFixture()
+	boom := errors.New("git died")
+	f.mirror.serveErr = boom
+	err := f.svc.Serve(context.Background(), gitmirror.ServeRequest{RepoID: f.repo.ID})
+	var ge *GitError
+	if !errors.Is(err, boom) || errors.As(err, &ge) {
+		t.Fatalf("err = %v, want boom wrapped and no GitError", err)
+	}
+}
+
+func TestGitService_Serve_Success(t *testing.T) {
+	f := newGitFixture()
+	if err := f.svc.Serve(context.Background(), gitmirror.ServeRequest{RepoID: f.repo.ID}); err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+}
+
+func TestGitError_Error(t *testing.T) {
+	e := &GitError{Status: 404, Message: "repository not found"}
+	if e.Error() != "repository not found" {
+		t.Errorf("Error() = %q", e.Error())
+	}
+}

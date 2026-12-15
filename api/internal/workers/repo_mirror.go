@@ -34,6 +34,7 @@ type mirrorGit interface {
 	Ensure(ctx context.Context, dir, url string) error
 	Fetch(ctx context.Context, dir, token string) error
 	Inspect(ctx context.Context, dir string) (model.MirrorInfo, error)
+	HasOwnWork(ctx context.Context, dir string) (bool, error)
 }
 
 // credentialResolver picks a repository's token (*RepoCredentials).
@@ -49,8 +50,10 @@ type MirrorConfig struct {
 	Concurrency  int
 }
 
-// MirrorTask is the repository.mirror periodic task: it keeps a read-only
-// mirror of every repository linked to a project. Run never waits on a
+// MirrorTask is the repository.mirror periodic task: it keeps a copy Weaver
+// hosts of every repository linked to a project, following its upstream. Its
+// cleanup never deletes a copy that holds commits upstream lacks (see
+// holdsOwnWork). Run never waits on a
 // fetch, because the scheduler runs it synchronously: syncs run in a pool of
 // Concurrency goroutines, each under a database lease so that other worker
 // replicas skip the repository.
@@ -272,10 +275,28 @@ func (t *MirrorTask) writeList(ctx context.Context) error {
 	return nil
 }
 
+// holdsOwnWork reports whether the mirror at dir holds commits no upstream
+// has, which only Weaver's copy keeps. A directory that does not exist, or a
+// mirror still in the old layout (no refs/upstream/*, so every branch would
+// look like own work, and it never took a push), holds none.
+func (t *MirrorTask) holdsOwnWork(ctx context.Context, dir string) (bool, error) {
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("checking %s: %w", dir, err)
+	}
+	if !gitmirror.HasLayout(dir) {
+		return false, nil
+	}
+	return t.git.HasOwnWork(ctx, dir)
+}
+
 // prune removes mirrors no project links any more (skipping any with a live
 // lease, or in flight here), mirror directories with no row (a repository
 // hard-deleted with its namespace), and temp directories a crashed Ensure
-// left behind.
+// left behind. It keeps a mirror that holds commits upstream lacks, and one
+// whose check fails, since deleting either could lose pushed work; a kept
+// mirror's row stays too.
 func (t *MirrorTask) prune(ctx context.Context) error {
 	var errs []error
 	ids, err := t.store.ListPrunable(ctx)
@@ -284,6 +305,15 @@ func (t *MirrorTask) prune(ctx context.Context) error {
 	}
 	for _, id := range ids {
 		if t.isInFlight(id) {
+			continue
+		}
+		keep, err := t.holdsOwnWork(ctx, t.dir(id))
+		if err != nil {
+			errs = append(errs, fmt.Errorf("checking mirror %s for own work: %w", id, err))
+			continue
+		}
+		if keep {
+			t.logger.Info().Str("repository_id", id.String()).Msg("mirror kept: it holds commits its upstream lacks")
 			continue
 		}
 		if err := os.RemoveAll(t.dir(id)); err != nil {
@@ -320,6 +350,15 @@ func (t *MirrorTask) prune(ctx context.Context) error {
 		}
 		id, err := uuid.Parse(strings.TrimSuffix(name, ".git"))
 		if err != nil || !strings.HasSuffix(name, ".git") || known[id] || t.isInFlight(id) {
+			continue
+		}
+		keep, err := t.holdsOwnWork(ctx, path)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("checking orphan mirror %s for own work: %w", name, err))
+			continue
+		}
+		if keep {
+			t.logger.Info().Str("repository_id", id.String()).Msg("orphan mirror kept: it holds commits its upstream lacks")
 			continue
 		}
 		if err := os.RemoveAll(path); err != nil {

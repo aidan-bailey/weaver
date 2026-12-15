@@ -1,7 +1,10 @@
 import type { ReactElement } from 'react'
+import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import type { AgentSession, AgentSessionPR } from '@/api/agentSessions'
+import type { AgentSession, AgentSessionPR, AgentSessionPullRequest } from '@/api/agentSessions'
 import { shortBase } from '@/utils/agentChanges'
+import { pullRequestLabelKey } from '@/utils/agentPullRequest'
+import { pullRequestPath } from '@/utils/pullRequests'
 import { whereaboutsParts } from '@/utils/agentWhereabouts'
 import { MUTED } from './styles'
 
@@ -51,5 +54,18 @@ export function AgentPR({ pr }: { pr: AgentSessionPR }): ReactElement {
     </a>
   ) : (
     <span className={`text-xs ${MUTED}`}>{label}</span>
+  )
+}
+
+/** The session's Weaver pull request: a link to its page ("(closed)" or "(merged)" after its state). `projectBase` is the project's URL path, in its own namespace. */
+export function AgentPullRequestLink({ pr, projectBase }: { pr: AgentSessionPullRequest; projectBase: string }): ReactElement {
+  const { t } = useTranslation()
+  return (
+    <Link
+      to={pullRequestPath(projectBase, pr.repository_id, pr.number)}
+      className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline"
+    >
+      {t(pullRequestLabelKey(pr.state), { number: pr.number })}
+    </Link>
   )
 }

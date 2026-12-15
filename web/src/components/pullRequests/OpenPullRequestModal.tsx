@@ -9,7 +9,8 @@ import { Spinner } from '@/components/ui/Spinner'
 import { ERROR_TEXT, MUTED, TEXT_INPUT } from '@/components/agent/styles'
 import { useOpenableSessions, useOpenPullRequest } from '@/hooks/usePullRequests'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
-import { getLocalizedError } from '@/utils/apiError'
+import { getErrorKey, getLocalizedError } from '@/utils/apiError'
+import { toUrlSegment } from '@/utils/namespaceUrl'
 import { newestFreeSession, pullRef, pullRequestPath, sessionsNewestFirst } from '@/utils/pullRequests'
 
 interface OpenPullRequestModalProps {
@@ -17,26 +18,32 @@ interface OpenPullRequestModalProps {
   itemNumber: number
   defaultTitle: string
   onClose: () => void
+  /** Opens this session's pull request: no session list is read or offered, and `label` (its branch) names it. */
+  session?: { id: string; label: string }
+  /** The project's namespace slug when it is not the active one; the requests, keys and the new pull request's link follow it. */
+  namespace?: string
+  /** Called after the pull request is opened, or was already open, instead of going to its page; the dialog then closes. */
+  onOpened?: () => void
 }
 
-/** Opens a pull request from one of the item's sessions, then goes to the new pull request's page. */
-export function OpenPullRequestModal({ projectKey, itemNumber, defaultTitle, onClose }: OpenPullRequestModalProps) {
+/** Opens a pull request from one of the item's sessions, then goes to the new pull request's page (or calls `onOpened`). */
+export function OpenPullRequestModal({ projectKey, itemNumber, defaultTitle, onClose, session, namespace, onOpened }: OpenPullRequestModalProps) {
   const { t } = useTranslation()
   const { p } = useNamespacePath()
   const navigate = useNavigate()
-  const sessionsQuery = useOpenableSessions(projectKey, itemNumber)
-  const openMutation = useOpenPullRequest(projectKey, itemNumber)
+  const sessionsQuery = useOpenableSessions(projectKey, itemNumber, { enabled: !session, namespace })
+  const openMutation = useOpenPullRequest(projectKey, itemNumber, namespace)
   const [choice, setChoice] = useState('')
   const [title, setTitle] = useState(defaultTitle)
   const [description, setDescription] = useState('')
   const [error, setError] = useState('')
-  const projectBase = p(`/projects/${projectKey}`)
+  const projectBase = namespace ? `/${toUrlSegment(namespace)}/projects/${projectKey}` : p(`/projects/${projectKey}`)
 
   const sessions = sessionsQuery.data ? sessionsNewestFirst(sessionsQuery.data) : []
   const free = sessionsQuery.data ? newestFreeSession(sessionsQuery.data) : null
   // The user's pick holds while that session is still offered and free; otherwise the newest free one is selected.
   const picked = sessions.find((s) => s.id === choice && s.open_pull_request === null)
-  const sessionId = picked?.id ?? free?.id ?? ''
+  const sessionId = session?.id ?? picked?.id ?? free?.id ?? ''
 
   async function submit(e: FormEvent) {
     e.preventDefault()
@@ -48,15 +55,58 @@ export function OpenPullRequestModal({ projectKey, itemNumber, defaultTitle, onC
     setError('')
     try {
       const created = await openMutation.mutateAsync({ session_id: sessionId, title, description })
+      if (onOpened) {
+        onOpened()
+        onClose()
+        return
+      }
       // Close first; the navigation then unmounts the item page, so nothing here updates state afterwards.
       onClose()
       navigate(pullRequestPath(projectBase, created.repository.id, created.number))
     } catch (err) {
+      // The session's pull request was opened meanwhile (by the agent, or another person): the caller's refetch shows it.
+      if (onOpened && getErrorKey(err) === 'pull_request_already_open') {
+        onOpened()
+        onClose()
+        return
+      }
       setError(getLocalizedError(err, t, 'pullRequests.openFailed'))
     }
   }
 
+  const fields = (
+    <>
+      <Input
+        id="open-pull-request-title"
+        label={t('pullRequests.open.titleLabel')}
+        requiredMarker
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+      />
+      <div className="space-y-1">
+        <label htmlFor="open-pull-request-description" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+          {t('pullRequests.open.description')}
+        </label>
+        <textarea
+          id="open-pull-request-description"
+          rows={5}
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          className={TEXT_INPUT}
+        />
+      </div>
+    </>
+  )
+
   function renderBody() {
+    if (session) {
+      return (
+        <>
+          <p className={`font-mono text-xs ${MUTED}`}>{session.label}</p>
+          {fields}
+        </>
+      )
+    }
     if (sessionsQuery.error && !sessionsQuery.data) {
       return <p role="alert" className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(sessionsQuery.error, t, 'pullRequests.open.sessionsFailed')}</p>
     }
@@ -102,25 +152,7 @@ export function OpenPullRequestModal({ projectKey, itemNumber, defaultTitle, onC
             </option>
           ))}
         </Select>
-        <Input
-          id="open-pull-request-title"
-          label={t('pullRequests.open.titleLabel')}
-          requiredMarker
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-        />
-        <div className="space-y-1">
-          <label htmlFor="open-pull-request-description" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-            {t('pullRequests.open.description')}
-          </label>
-          <textarea
-            id="open-pull-request-description"
-            rows={5}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            className={TEXT_INPUT}
-          />
-        </div>
+        {fields}
       </>
     )
   }

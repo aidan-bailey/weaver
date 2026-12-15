@@ -1974,6 +1974,20 @@ func TestAgentRelay_NoSession(t *testing.T) {
 	}
 }
 
+func TestAgentSessionService_LandSession_Refusals(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	row := e.start(t)
+	if _, err := NewAgentSessionService(e.deps(nil)).LandSession(ctx, row, ""); asKey(err) != "loom_not_configured" {
+		t.Errorf("without loom: %v, want loom_not_configured", err)
+	}
+	now := time.Now().UTC()
+	row.CloseRequestedAt = &now
+	if _, err := e.svc.LandSession(ctx, row, ""); asKey(err) != "agent_session_closing" {
+		t.Errorf("closing: %v, want agent_session_closing", err)
+	}
+}
+
 func TestAgentEndForItem(t *testing.T) {
 	ctx := context.Background()
 	e := newASEnv(t)

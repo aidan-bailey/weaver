@@ -163,7 +163,7 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 			return nil, err
 		}
 	}
-	// Context7 is the assistant's one way out of Weaver: only on or off.
+	// Context7 is the assistant's only tool that reaches outside Weaver: only on or off.
 	if key == model.SettingAssistantContext7 {
 		if _, err := assistantContext7Setting(value); err != nil {
 			return nil, err

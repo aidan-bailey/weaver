@@ -1,0 +1,157 @@
+package database_test
+
+// Coverage: like TestDB_AssistantAgentsMigration, this runs only under `make test-db`.
+
+import (
+	"context"
+	"database/sql"
+	"testing"
+
+	"github.com/aidan-bailey/weaver/internal/assistant"
+	"github.com/aidan-bailey/weaver/internal/database"
+	"github.com/aidan-bailey/weaver/internal/database/dbtest"
+)
+
+// plannerPrev is the migration before 000111_create_planner_agent on this
+// branch's main.
+const plannerPrev = 108
+
+// TestDB_PlannerAgentMigration pins 000111: the built-in Planner's row matches
+// code, with opus at xhigh and no stored instructions; a live custom agent that
+// held the key keeps its row and chats under a new key, and a deleted one keeps
+// its key; the down migration removes the Planner, everything that pointed at
+// it and its chats' API keys, and moves its runs to the Assistant, while the
+// Designer and the own_item rule it uses stay; and the up applies again.
+func TestDB_PlannerAgentMigration(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Open(t)
+
+	if err := database.MigrateTo(ctx, db, plannerPrev); err != nil {
+		t.Fatalf("migrating to %d: %v", plannerPrev, err)
+	}
+
+	scan := func(query string, args ...any) string {
+		t.Helper()
+		var s string
+		if err := db.QueryRow(query, args...).Scan(&s); err != nil {
+			t.Fatalf("querying (%s): %v", query, err)
+		}
+		return s
+	}
+	runSQL := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(query, args...); err != nil {
+			t.Fatalf("executing (%s): %v", query, err)
+		}
+	}
+
+	user := scan(`INSERT INTO users (email, display_name) VALUES ('seed@example.com', 'Seed') RETURNING id`)
+	project := scan(`INSERT INTO projects (name, key) VALUES ('P1', 'P1') RETURNING id`)
+	item := scan(`INSERT INTO work_items (project_id, item_number, display_id, type, title, reporter_id)
+		VALUES ($1, 1, 'P1-1', 'task', 'seed', $2) RETURNING id`, project, user)
+	// A deleted custom agent may hold the key beside a live one: the unique
+	// index covers live rows only.
+	deletedPlanner := scan(`INSERT INTO assistant_agents (key, name, description, icon, instructions, tool_set, unattended_rule, deleted_at)
+		VALUES ('planner', 'Gone planner', 'd', 'search', 'Plan.', 'reader', 'off', now()) RETURNING id`)
+	oldPlanner := scan(`INSERT INTO assistant_agents (key, name, description, icon, instructions, tool_set, unattended_rule)
+		VALUES ('planner', 'Old planner', 'd', 'search', 'Plan.', 'reader', 'off') RETURNING id`)
+	oldChat := scan(`INSERT INTO assistant_conversations (id, user_id, work_item_id, agent_id) VALUES (gen_random_uuid(), $1, $2, $3) RETURNING id`,
+		user, item, oldPlanner)
+	checker := scan(`INSERT INTO assistant_agents (key, name, description, icon, instructions, tool_set, unattended_rule)
+		VALUES ('checker', 'Checker', 'd', 'search', 'Check.', 'reader', 'own_item') RETURNING id`)
+	designerID := scan(`SELECT id FROM assistant_agents WHERE key = 'designer' AND builtin`)
+
+	if err := database.MigrateTo(ctx, db, 111); err != nil {
+		t.Fatalf("migrating to 111: %v", err)
+	}
+
+	b, ok := assistant.BuiltinAgentByKey(assistant.AgentKeyPlanner)
+	if !ok {
+		t.Fatal("code has no built-in Planner")
+	}
+	var (
+		plannerID, name, description, icon, toolSet, rule, modelName, effort string
+		instructions                                                        sql.NullString
+	)
+	if err := db.QueryRow(`SELECT id, name, description, icon, instructions, tool_set, unattended_rule, model, effort
+		FROM assistant_agents WHERE key = 'planner' AND builtin`).Scan(&plannerID, &name, &description, &icon, &instructions, &toolSet, &rule, &modelName, &effort); err != nil {
+		t.Fatalf("reading the planner row: %v", err)
+	}
+	if name != b.Name || description != b.Description || icon != b.Icon || toolSet != b.ToolSet || rule != b.UnattendedRule ||
+		modelName != "opus" || effort != "xhigh" || instructions.Valid {
+		t.Errorf("planner row = %q, %q, %q, set %q, rule %q, model %q, effort %q, instructions %v; want code's %q, %q, %q, set %q, rule %q with opus, xhigh and NULL instructions",
+			name, description, icon, toolSet, rule, modelName, effort, instructions, b.Name, b.Description, b.Icon, b.ToolSet, b.UnattendedRule)
+	}
+	renamed := "planner-" + oldPlanner[:8]
+	if got := scan(`SELECT key FROM assistant_agents WHERE id = $1`, oldPlanner); got != renamed {
+		t.Errorf("the custom agent's key = %s, want %s", got, renamed)
+	}
+	if got := scan(`SELECT agent_id FROM assistant_conversations WHERE id = $1`, oldChat); got != oldPlanner {
+		t.Errorf("the custom agent's chat points at %s, want %s", got, oldPlanner)
+	}
+	if got := scan(`SELECT key FROM assistant_agents WHERE id = $1`, deletedPlanner); got != "planner" {
+		t.Errorf("the deleted custom agent's key = %s, want it left as planner", got)
+	}
+
+	// Everything that can point at the Planner. Both chats hold a key; only
+	// the Planner's goes with its chat.
+	plannerKey := scan(`INSERT INTO api_keys (user_id, name, key_hash, key_prefix) VALUES ($1, 'planner chat', 'hash-planner', 'wvr_p') RETURNING id`, user)
+	customKey := scan(`INSERT INTO api_keys (user_id, name, key_hash, key_prefix) VALUES ($1, 'custom chat', 'hash-custom', 'wvr_c') RETURNING id`, user)
+	runSQL(`UPDATE assistant_conversations SET api_key_id = $2 WHERE id = $1`, oldChat, customKey)
+	plannerChat := scan(`INSERT INTO assistant_conversations (id, user_id, work_item_id, agent_id, api_key_id) VALUES (gen_random_uuid(), $1, $2, $3, $4) RETURNING id`,
+		user, item, plannerID, plannerKey)
+	comment := scan(`INSERT INTO comments (work_item_id, author_id, body, via_agent_id) VALUES ($1, $2, 'hand-off', $3) RETURNING id`,
+		item, user, plannerID)
+	workflow := scan(`INSERT INTO workflows (name, project_id) VALUES ('wf', $1) RETURNING id`, project)
+	transition := scan(`INSERT INTO workflow_transitions (workflow_id, from_status, to_status)
+		VALUES ($1, 'design', 'plan') RETURNING id`, workflow)
+	action := scan(`INSERT INTO workflow_transition_actions (transition_id, action_type, session_policy, prompt, agent_id, post_output_as_comment)
+		VALUES ($1, 'run_agent', 'item_chat', 'Moved from {{from_status}} to {{to_status}}.', $2, false) RETURNING id`, transition, plannerID)
+	run := scan(`INSERT INTO assistant_runs (id, action_id, action_number, work_item_id, user_id, conversation_id, from_status, to_status, from_name, to_name,
+			message, state, agent_id, agent_name)
+		VALUES (gen_random_uuid(), $1, 1, $2, $3, $4, 'design', 'plan', 'Design', 'Plan', 'Moved from Design to Plan.', 'done', $5, 'Planner') RETURNING id`,
+		action, item, user, plannerChat, plannerID)
+
+	if err := database.MigrateTo(ctx, db, plannerPrev); err != nil {
+		t.Fatalf("migrating back to %d: %v", plannerPrev, err)
+	}
+
+	if n := scan(`SELECT count(*) FROM assistant_agents WHERE key = 'planner' AND builtin`); n != "0" {
+		t.Errorf("%s built-in planner rows remain after the down migration, want 0", n)
+	}
+	if got := scan(`SELECT coalesce(via_agent_id::text, 'NULL') FROM comments WHERE id = $1`, comment); got != "NULL" {
+		t.Errorf("the comment's via_agent_id = %s after the down migration, want NULL", got)
+	}
+	assistantID := scan(`SELECT id FROM assistant_agents WHERE key = 'assistant' AND builtin`)
+	if got := scan(`SELECT agent_id::text || '/' || agent_name || '/' || coalesce(conversation_id::text, 'NULL') FROM assistant_runs WHERE id = $1`, run); got != assistantID+"/Planner/NULL" {
+		t.Errorf("the run = %s, want the Assistant's id, the name Planner and no conversation", got)
+	}
+	if n := scan(`SELECT count(*) FROM workflow_transition_actions WHERE id = $1`, action); n != "0" {
+		t.Errorf("the planner's transition action survived the down migration")
+	}
+	if n := scan(`SELECT count(*) FROM assistant_conversations WHERE id = $1`, plannerChat); n != "0" {
+		t.Errorf("the planner's chat survived the down migration")
+	}
+	if n := scan(`SELECT count(*) FROM api_keys WHERE id = $1`, plannerKey); n != "0" {
+		t.Errorf("the planner chat's API key survived the down migration")
+	}
+	if n := scan(`SELECT count(*) FROM api_keys WHERE id = $1`, customKey); n != "1" {
+		t.Errorf("the custom agent chat's API key was removed by the down migration")
+	}
+	if got := scan(`SELECT unattended_rule FROM assistant_agents WHERE id = $1`, checker); got != "own_item" {
+		t.Errorf("checker's rule = %s after the down migration, want own_item: the Designer still uses it", got)
+	}
+	if got := scan(`SELECT id FROM assistant_agents WHERE key = 'designer' AND builtin`); got != designerID {
+		t.Errorf("the built-in designer is %s after the down migration, want %s", got, designerID)
+	}
+	if got := scan(`SELECT key FROM assistant_agents WHERE id = $1`, oldPlanner); got != renamed {
+		t.Errorf("the custom agent's key = %s after the down migration, want it to keep %s", got, renamed)
+	}
+	if got := scan(`SELECT agent_id FROM assistant_conversations WHERE id = $1`, oldChat); got != oldPlanner {
+		t.Errorf("the custom agent's chat points at %s after the down migration, want %s", got, oldPlanner)
+	}
+
+	if err := database.MigrateTo(ctx, db, 111); err != nil {
+		t.Fatalf("migrating to 111 again: %v", err)
+	}
+}

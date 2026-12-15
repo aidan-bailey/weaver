@@ -365,7 +365,10 @@ func main() {
 	if serenaCfg != nil {
 		repoCodeDeps.Symbols = serenaclient.New(serenaclient.Options{URL: serenaCfg.URL, Token: serenaCfg.Token})
 	}
-	repoCodeHandler := handler.NewRepoCodeHandler(service.NewRepoCodeService(repoCodeDeps))
+	// One service for the code routes and the pull requests' compare.
+	repoCodeService := service.NewRepoCodeService(repoCodeDeps)
+	pullRequestDeps.Code = repoCodeService
+	repoCodeHandler := handler.NewRepoCodeHandler(repoCodeService)
 
 	// Loom agent sessions (optional): start loom sessions from work items.
 	loomCfg, err := config.LoadLoom(os.Getenv, os.ReadFile)
@@ -1200,6 +1203,7 @@ func main() {
 								r.Post("/close", pullRequests.Close)
 								r.Post("/reopen", pullRequests.Reopen)
 								r.Get("/events", pullRequests.Events)
+								r.Get("/compare", pullRequests.Compare)
 								r.Post("/items", pullRequests.LinkItem)
 								r.Delete("/items/{itemNumber}", pullRequests.UnlinkItem)
 							})

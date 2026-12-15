@@ -72,7 +72,8 @@ type PullRequestMirror interface {
 }
 
 // PullRequestDeps groups PullRequestService's dependencies. Mirror is nil
-// when mirroring is off.
+// when mirroring is off. Code is the repository code service, which reads the
+// compare.
 type PullRequestDeps struct {
 	PullRequests PullRequestStore
 	Sessions     PullRequestSessions
@@ -84,6 +85,7 @@ type PullRequestDeps struct {
 	ItemEvents   PullRequestItemEvents
 	MirrorSync   PullRequestMirrorSync
 	Mirror       PullRequestMirror
+	Code         PullRequestCode
 }
 
 // PullRequestService serves pull requests: a session branch's request to land
@@ -100,6 +102,7 @@ type PullRequestService struct {
 	itemEvents   PullRequestItemEvents
 	mirrorSync   PullRequestMirrorSync
 	mirror       PullRequestMirror
+	code         PullRequestCode
 }
 
 // NewPullRequestService creates a PullRequestService.
@@ -115,6 +118,7 @@ func NewPullRequestService(d PullRequestDeps) *PullRequestService {
 		itemEvents:   d.ItemEvents,
 		mirrorSync:   d.MirrorSync,
 		mirror:       d.Mirror,
+		code:         d.Code,
 	}
 }
 

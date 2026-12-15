@@ -333,6 +333,35 @@ func (h *PullRequestHandler) Get(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, toPullRequestResponse(detail))
 }
 
+// pullRequestCompareResponse is a pull request's compare: the repository
+// compare's fields, and whether the commits were already on the base.
+type pullRequestCompareResponse struct {
+	repoCodeCompareResponse
+	AlreadyInBase bool `json:"already_in_base"`
+}
+
+// Compare handles GET /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/compare
+func (h *PullRequestHandler) Compare(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	repoID, number, ok := parsePullRequestRoute(w, r)
+	if !ok {
+		return
+	}
+	res, err := h.svc.Compare(r.Context(), info, chi.URLParam(r, "projectKey"), repoID, number)
+	if err != nil {
+		handlePullRequestError(w, r, err, "failed to compare pull request")
+		return
+	}
+	writeData(w, http.StatusOK, pullRequestCompareResponse{
+		repoCodeCompareResponse: newRepoCodeCompareResponse(&res.RepoCodeCompare),
+		AlreadyInBase:           res.AlreadyInBase,
+	})
+}
+
 // ListForItem handles GET /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/pull-requests
 func (h *PullRequestHandler) ListForItem(w http.ResponseWriter, r *http.Request) {
 	info := model.AuthInfoFromContext(r.Context())

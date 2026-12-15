@@ -238,7 +238,17 @@ const (
 	prhToken = "enc-token-do-not-leak"
 )
 
+// prhCode is a service.PullRequestCode that answers from fn.
+type prhCode struct {
+	fn func() (*service.RepoCodeCompare, error)
+}
+
+func (c *prhCode) Compare(context.Context, *model.AuthInfo, uuid.UUID, string, string) (*service.RepoCodeCompare, error) {
+	return c.fn()
+}
+
 type prhEnv struct {
+	code     *prhCode
 	store    *prhStore
 	sessions *prhSessions
 	assigned *prhAssigned
@@ -265,6 +275,7 @@ func newPRHEnv(t *testing.T) *prhEnv {
 		members:  newMockProjectMemberRepo(),
 		project:  &model.Project{ID: uuid.New(), Key: "TEST", Name: "Test"},
 		repo:     &model.SourceRepo{ID: uuid.New(), Name: "api", FullName: &fullName, TokenEnc: &token, DefaultBranch: &branchName},
+		code:     &prhCode{},
 		mirror:   &prhMirror{refs: map[string]string{"main": prhBase, branch: prhHead}, mergeBase: prhMerge},
 	}
 	e.item = &model.WorkItem{ID: uuid.New(), ProjectID: e.project.ID, ItemNumber: 7}
@@ -282,7 +293,7 @@ func newPRHEnv(t *testing.T) *prhEnv {
 	h := NewPullRequestHandler(service.NewPullRequestService(service.PullRequestDeps{
 		PullRequests: e.store, Sessions: e.sessions, Projects: projects, Members: e.members,
 		Items: &prhItems{items: []*model.WorkItem{e.item, e.other}}, Repos: e.repos, ProjectRepos: e.assigned,
-		ItemEvents: &prhItemEvents{}, MirrorSync: &prhMirrorSync{}, Mirror: e.mirror,
+		ItemEvents: &prhItemEvents{}, MirrorSync: &prhMirrorSync{}, Mirror: e.mirror, Code: e.code,
 	}))
 	r := chi.NewRouter()
 	r.Route("/api/v1/{namespace}/projects/{projectKey}", func(r chi.Router) {
@@ -295,6 +306,7 @@ func newPRHEnv(t *testing.T) *prhEnv {
 				r.Post("/close", h.Close)
 				r.Post("/reopen", h.Reopen)
 				r.Get("/events", h.Events)
+				r.Get("/compare", h.Compare)
 				r.Post("/items", h.LinkItem)
 				r.Delete("/items/{itemNumber}", h.UnlinkItem)
 			})
@@ -655,7 +667,7 @@ func TestHandlePullRequestError(t *testing.T) {
 		{"validation", model.NewKeyedError(model.ErrValidation, "k", "m", nil), 400, "k", ""},
 		{"conflict", model.NewKeyedError(model.ErrConflict, "pull_request_merged", "m", nil), 409, "pull_request_merged", ""},
 		{"already exists", model.ErrAlreadyExists, 409, "", ""},
-		{"unavailable", model.NewKeyedError(model.ErrUnavailable, "code_intelligence_busy", "busy", nil), 503, "code_intelligence_busy", "10"},
+		{"unavailable", model.NewKeyedError(model.ErrUnavailable, "mirror_busy", "busy", nil), 503, "mirror_busy", "10"},
 		{"other", fmt.Errorf("boom"), 500, "", ""},
 	}
 	for _, tt := range tests {
@@ -865,4 +877,119 @@ func TestPullRequestHandler_WritesRefuseAViewer(t *testing.T) {
 	if len(e.store.events) != 0 {
 		t.Errorf("a refused write recorded %d events", len(e.store.events))
 	}
+}
+
+func TestPullRequestHandler_Compare(t *testing.T) {
+	at := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	synced := at.Add(time.Hour)
+	ok := func() (*service.RepoCodeCompare, error) {
+		return &service.RepoCodeCompare{
+			Base:      service.RepoCodeRev{Ref: "main", Commit: prhBase},
+			Head:      service.RepoCodeRev{Commit: prhHead},
+			MergeBase: prhMerge,
+			Commits: model.CodeCommitList{Commits: []model.CodeCommit{
+				{Hash: prhHead, Author: "Ada", AuthoredAt: at, Subject: "work"},
+			}},
+			Diff: model.CodeDiff{Files: []model.CodeDiffFile{
+				{Path: "a.go", Status: model.CodeDiffModified, Added: 2, Hunks: []model.CodeDiffHunk{{Header: "@@ -1 +1,2 @@", Lines: []string{"+x"}}}},
+			}},
+			SyncedAt: &synced,
+		}, nil
+	}
+
+	t.Run("200", func(t *testing.T) {
+		e := newPRHEnv(t)
+		path := e.openedPullRequest(t)
+		e.code.fn = ok
+		w := e.do(http.MethodGet, path+"/compare", nil, e.user(model.ProjectRoleViewer))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+		data := decodeMap(t, w)["data"].(map[string]any)
+		if data["merge_base"] != prhMerge || data["already_in_base"] != false {
+			t.Errorf("merge_base = %v, already_in_base = %v", data["merge_base"], data["already_in_base"])
+		}
+		commits := data["commits"].([]any)
+		if len(commits) != 1 || commits[0].(map[string]any)["hash"] != prhHead || commits[0].(map[string]any)["authored_at"] != "2026-12-15T10:00:00Z" {
+			t.Errorf("commits = %v", commits)
+		}
+		files := data["files"].([]any)
+		if len(files) != 1 || files[0].(map[string]any)["path"] != "a.go" {
+			t.Errorf("files = %v", files)
+		}
+		if data["base"].(map[string]any)["ref"] != "main" || data["synced_at"] != "2026-12-15T11:00:00Z" {
+			t.Errorf("base = %v, synced_at = %v", data["base"], data["synced_at"])
+		}
+	})
+
+	t.Run("already in base", func(t *testing.T) {
+		e := newPRHEnv(t)
+		path := e.openedPullRequest(t)
+		e.code.fn = func() (*service.RepoCodeCompare, error) {
+			res, _ := ok()
+			res.MergeBase = prhHead
+			return res, nil
+		}
+		e.store.prs[0].MergeBase = nil
+		w := e.do(http.MethodGet, path+"/compare", nil, e.user(model.ProjectRoleMember))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+		if v := decodeMap(t, w)["data"].(map[string]any)["already_in_base"]; v != true {
+			t.Errorf("already_in_base = %v, want true", v)
+		}
+	})
+
+	t.Run("not in mirror", func(t *testing.T) {
+		e := newPRHEnv(t)
+		path := e.openedPullRequest(t)
+		e.store.prs[0].HeadCommit = nil
+		e.code.fn = func() (*service.RepoCodeCompare, error) { t.Fatal("compared"); return nil, nil }
+		w := e.do(http.MethodGet, path+"/compare", nil, e.user(model.ProjectRoleMember))
+		if w.Code != http.StatusConflict {
+			t.Fatalf("status %d, want 409: %s", w.Code, w.Body.String())
+		}
+		if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != "pull_request_not_in_mirror" {
+			t.Errorf("error_key = %v", k)
+		}
+	})
+
+	t.Run("commits gone", func(t *testing.T) {
+		e := newPRHEnv(t)
+		path := e.openedPullRequest(t)
+		e.code.fn = func() (*service.RepoCodeCompare, error) {
+			return nil, model.NewKeyedError(model.ErrNotFound, "ref_not_found", "gone", map[string]string{"revision": "head"})
+		}
+		w := e.do(http.MethodGet, path+"/compare", nil, e.user(model.ProjectRoleMember))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("status %d, want 404: %s", w.Code, w.Body.String())
+		}
+		if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != "pull_request_commits_gone" {
+			t.Errorf("error_key = %v", k)
+		}
+	})
+
+	t.Run("mirror busy", func(t *testing.T) {
+		e := newPRHEnv(t)
+		path := e.openedPullRequest(t)
+		e.code.fn = func() (*service.RepoCodeCompare, error) {
+			return nil, model.NewKeyedError(model.ErrUnavailable, "mirror_busy", "busy", nil)
+		}
+		w := e.do(http.MethodGet, path+"/compare", nil, e.user(model.ProjectRoleMember))
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "10" {
+			t.Fatalf("status %d, Retry-After %q; want 503 and 10: %s", w.Code, w.Header().Get("Retry-After"), w.Body.String())
+		}
+	})
+
+	t.Run("customer and anonymous", func(t *testing.T) {
+		e := newPRHEnv(t)
+		path := e.openedPullRequest(t)
+		e.code.fn = ok
+		if w := e.do(http.MethodGet, path+"/compare", nil, e.user(model.ProjectRoleCustomer)); w.Code == http.StatusOK {
+			t.Errorf("customer: status %d, want a refusal", w.Code)
+		}
+		if w := e.do(http.MethodGet, path+"/compare", nil, nil); w.Code != http.StatusUnauthorized {
+			t.Errorf("anonymous: status %d, want 401", w.Code)
+		}
+	})
 }

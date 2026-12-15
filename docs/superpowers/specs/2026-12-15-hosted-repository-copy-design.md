@@ -177,7 +177,10 @@ at upstream's default branch as today, after the creates below. For each branch 
   whatever O says, so `HEAD` never points at nothing. `fallbackHead` keeps its role for an
   upstream that reports no default.
 - A branch that only Weaver has (a session's) is in neither O nor U, so the sync never touches it.
-- A failed follow step fails the sync with the fetch's error handling (the last good state is kept).
+- Reading the refs failing fails the sync with the fetch's error handling (the last good state is
+  kept). One branch's write failing for another reason than a lost race (Weaver has `feat` and
+  upstream creates `feat/x`, which git can't hold together) is logged as a warning and skipped, so
+  one branch never fails every sync of its repository.
 - The fetcher's `allowedSubcommands` gains `update-ref`, `merge-base` and `rev-list` (for 4). None
   writes to a remote. The runner's comment and `api/internal/workers/CLAUDE.md`'s rule say so.
 
@@ -289,8 +292,9 @@ any output means some branch of Weaver's reaches a commit no upstream branch doe
 
 ### 6. The clone URL
 
-- `toSourceRepoResponse` gains `clone_url`: `<BASE_URL>/git/<id>/<name>.git`, or `null` when
-  mirroring is off. Adding a field is not a breaking change. Project 2's loom can match a
+- `toSourceRepoResponse` gains `clone_url`: `<BASE_URL>/git/<id>/<name>.git` with the name
+  path-escaped, on the responses that carry `mirror` (catalog and project, not work item), or
+  `null` when mirroring is off. Adding a field is not a breaking change. Project 2's loom can match a
   workspace's remote against it.
 - The Repositories UI (`web/src/components/repositories/`) shows the clone URL with a copy button
   where it shows a repository's mirror status, with one line saying the password is an API key.

@@ -188,15 +188,16 @@ Weaver's own pull requests over a session's branch, read from the mirror (design
 `docs/superpowers/specs/2026-12-15-pull-requests-design.md`). Merge lands an open pull request through
 its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-request-through-land-design.md`).
 
-- **Tables** (migration `000107`): `pull_requests` (state `open`, `closed` or `merged`; head and base
-  branch; the stored `opened_commit`, `head_commit` and `merge_base`; `branch_deleted_at`; the
-  opening `session_id`, which is `SET NULL` when the session row goes; `landed_commit` and `merged_at`, set by Merge), `pull_request_work_items`
-  (the linked items; `session_item` marks the opening session's item, which stays unremovable once
-  the session row is gone), `pull_request_comments` (soft-deleted) and `pull_request_events` (the
-  timeline: `opened`, `edited`, `closed`, `reopened`, `item_linked`, `item_unlinked`, `pushed`,
-  `branch_deleted`, `merged`). A pull request's number is per repository: `source_repositories.pull_request_counter`
-  is bumped in the insert's transaction. One open pull request per session (a partial unique index).
-  An item's Activity records `pull_request_linked` and `pull_request_unlinked`.
+- **Tables** (migration `000107`): `pull_requests` (state `open`, `closed` or `merged`; head and
+  base branch; the stored `opened_commit`, `head_commit` and `merge_base`; `branch_deleted_at`;
+  the opening `session_id`, which is `SET NULL` when the session row goes; `landed_commit` and
+  `merged_at`, set by Merge), `pull_request_work_items` (the linked items; `session_item` marks
+  the opening session's item, which stays unremovable once the session row is gone),
+  `pull_request_comments` (soft-deleted) and `pull_request_events` (the timeline: `opened`,
+  `edited`, `closed`, `reopened`, `item_linked`, `item_unlinked`, `pushed`, `branch_deleted`,
+  `merged`). A pull request's number is per repository: `source_repositories.pull_request_counter`
+  is bumped in the insert's transaction. One open pull request per session (a partial unique
+  index). An item's Activity records `pull_request_linked` and `pull_request_unlinked`.
 - **Routes** sit under `/api/v1/{namespace}/projects/{projectKey}/pull-requests` (`PullRequestHandler`,
   `PullRequestService`, `PullRequestRepository`): the project's list (cursor-paged by ID, filtered by
   state and repository), open, get, patch, close and reopen, `merge`, comments, `items` links, and
@@ -241,14 +242,16 @@ its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-reques
   | open, and the answer's merge base equals the head | the stored `merge_base` (`already_in_base: true`) | the stored `head_commit` |
   | closed, merged | the stored `merge_base` | the stored `head_commit` |
 
-  Without a stored `head_commit` the route answers 409 `pull_request_not_in_mirror`; a missing base
-  branch is 409 `pull_request_base_missing`, and a stored commit the mirror has pruned is 404
-  `pull_request_commits_gone`. The page therefore still shows the commits and files after the session
-  ends, from the stored commits. With `already_in_base: true` the page says the commits landed on the base
-  (a stored `merge_base`, so the diff is against it) or were on it from the start (none stored, so no diff). For a merged pull request with a `landed_commit`, and only when the mirror
-  is on and holds the repository, the compare also carries `landed_in_base`: `true` when the landed commit
-  is on the mirror's base branch, `false` when Merge's local land has not been pushed there yet. It is
-  `null` for any other state and on any failure, which never fails the compare.
+  Without a stored `head_commit` the route answers 409 `pull_request_not_in_mirror`; a missing
+  base branch is 409 `pull_request_base_missing`, and a stored commit the mirror has pruned is 404
+  `pull_request_commits_gone`. The page therefore still shows the commits and files after the
+  session ends, from the stored commits. With `already_in_base: true` the page says the commits
+  landed on the base (a stored `merge_base`, so the diff is against it) or were on it from the
+  start (none stored, so no diff). For a merged pull request with a `landed_commit`, and only when
+  the mirror is on and holds the repository, the compare also carries `landed_in_base`: `true`
+  when the landed commit is on the mirror's base branch, `false` when Merge's local land has not
+  been pushed there yet. It is `null` for any other state and on any failure, which never fails
+  the compare.
 - **Merge-base guard.** Once a branch is merged, `merge-base(base, head)` is the head itself. The open
   and the worker never store a merge base equal to the head: they keep the previous one, or the
   compare reads the base branch by name, so a merged pull request does not store an empty diff.
@@ -843,27 +846,28 @@ and ask loom nothing, and their sidebar entry, palette entries and workspace lin
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
   verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
   revokes the ended session's key. Every read of loom's session stores its usage block
-  (`loom_sessions.usage`: cost at API list prices, tokens and the plan share) through
-  `applyState` and `storeUsage`: `loom.sync`, the item view's live read, the prompt read and
-  `loom.close` (so a session closed through Weaver keeps the figure from the read that preceded
-  its kill). A read with no block keeps the stored figures, and an ended row's figures never
-  change (the write is `WHERE ended_at IS NULL`), so they are its final cost. Every such read
-  also stores where the session's work went (`storeWhereabouts`, `SetWhereabouts`): the branch's
-  head, `ahead` (the commits ahead of the base, with the head they were counted at, so a count made
-  at another head is not sent) and the pull request, on every read until the row ends. A read that
-  lacks one of these keeps the stored value. After a push, the first read at least 4 s later
-  (`pushHeadSettle`) records the head it sent. The same write stores loom's `push` block
-  (`loom_push_head`, `loom_push_at`, `loom_push_error`, `loom_push_error_at`) under the same keep
-  and freeze rules, and a reported head with no error clears a stored error. A pushed head that
-  differs from the stored one requests a mirror sync of the session's repository
-  (`requestMirrorSync` through `AgentSessionDeps.Mirrors`, set in the server and the worker only
-  with the mirror on), with no metadata sync, so a pushed commit reaches the mirror within one read
-  plus `MIRROR_POLL_INTERVAL`. Loom's `head` is not the trigger: it moves before the push finishes. The branch itself is stored once, and only while
-  merge tracking is on (`storeBranch`, below). The session JSON always carries `branch`, `head`,
-  `ahead`, `pr`, `landed` and `pushed`, null when unset; `pushed` is the later of Weaver's own Push
-  (`pushed_at`, with the head the settle read recorded) and loom's (`loom_push_head` and
-  `loom_push_at`), so the where-the-work-went line covers loom's push-on-commit. Every relay but
-  the mockup, the diff, the document, the land, the push and the job log ends the row at once on a 404.
+  (`loom_sessions.usage`: cost at API list prices, tokens and the plan share) through `applyState`
+  and `storeUsage`: `loom.sync`, the item view's live read, the prompt read and `loom.close` (so a
+  session closed through Weaver keeps the figure from the read that preceded its kill). A read
+  with no block keeps the stored figures, and an ended row's figures never change (the write is
+  `WHERE ended_at IS NULL`), so they are its final cost. Every such read also stores where the
+  session's work went (`storeWhereabouts`, `SetWhereabouts`): the branch's head, `ahead` (the
+  commits ahead of the base, with the head they were counted at, so a count made at another head
+  is not sent) and the pull request, on every read until the row ends. A read that lacks one of
+  these keeps the stored value. After a push, the first read at least 4 s later (`pushHeadSettle`)
+  records the head it sent. The same write stores loom's `push` block (`loom_push_head`,
+  `loom_push_at`, `loom_push_error`, `loom_push_error_at`) under the same keep and freeze rules,
+  and a reported head with no error clears a stored error. A pushed head that differs from the
+  stored one requests a mirror sync of the session's repository (`requestMirrorSync` through
+  `AgentSessionDeps.Mirrors`, set in the server and the worker only with the mirror on), with no
+  metadata sync, so a pushed commit reaches the mirror within one read plus
+  `MIRROR_POLL_INTERVAL`. Loom's `head` is not the trigger: it moves before the push finishes. The
+  branch itself is stored once, and only while merge tracking is on (`storeBranch`, below). The
+  session JSON always carries `branch`, `head`, `ahead`, `pr`, `landed` and `pushed`, null when
+  unset; `pushed` is the later of Weaver's own Push (`pushed_at`, with the head the settle read
+  recorded) and loom's (`loom_push_head` and `loom_push_at`), so the where-the-work-went line
+  covers loom's push-on-commit. Every relay but the mockup, the diff, the document, the land, the
+  push and the job log ends the row at once on a 404.
 - The worker's `loom.merges` periodic task (`LOOM_MERGE_INTERVAL`, 5 min; only with loom and
   `MIRROR_DIR` both set, its own task so a slow history read never delays `loom.sync`) records when
   each agent session's branch was merged (`loom_sessions.merged_at`, `merge_commit`) from the
@@ -1243,15 +1247,16 @@ a turn finds on the other value.
   agents a chat can talk to. A chat on an item names its agent in `POST
   /assistant/conversations/items` (none means the Assistant); General and temp chats are always
   the Assistant's. Guide: [`docs/claude/assistant-agents.md`](claude/assistant-agents.md).
-- What an agent writes is marked "via <agent>" (migration `000102_via_agent`). `ValidateAPIKey` looks up the
-  chat key it authenticated (`AssistantRepository.AgentByAPIKey`, an indexed read through
-  `AgentKeyLookup`) and sets `AuthInfo.ViaAgent`; nothing in a request body can set it, and a failed lookup
-  logs a warning and carries no mark. A comment stores `comments.via_agent_id` (the agent's row id) and
-  responses read back the agent's current key and name as `via_agent`; an event stores `via_agent_key` and
-  `via_agent_name` in its metadata as they were then (`eventActorFromAuthInfo`). `get_items` prints
-  `via <name>` on comment and history lines, and the item page shows it beside the author. Never marked:
-  JWTs and system keys, the portal's comment and event responses (`toPortalEventResponse`), anything
-  written with `portalElevatedInfo`, an assistant run's failure note, and anything written before the
+- What an agent writes is marked "via <agent>" (migration `000102_via_agent`). `ValidateAPIKey`
+  looks up the chat key it authenticated (`AssistantRepository.AgentByAPIKey`, an indexed read
+  through `AgentKeyLookup`) and sets `AuthInfo.ViaAgent`; nothing in a request body can set it,
+  and a failed lookup logs a warning and carries no mark. A comment stores `comments.via_agent_id`
+  (the agent's row id) and responses read back the agent's current key and name as `via_agent`; an
+  event stores `via_agent_key` and `via_agent_name` in its metadata as they were then
+  (`eventActorFromAuthInfo`). `get_items` prints `via <name>` on comment and history lines, and
+  the item page shows it beside the author. Never marked: JWTs and system keys, the portal's
+  comment and event responses (`toPortalEventResponse`), anything written with
+  `portalElevatedInfo`, an assistant run's failure note, and anything written before the
   migration. Editing a comment keeps its mark.
 - **Screens** (migration `000106_create_assistant_screens`, design:
   [`docs/superpowers/specs/2026-12-15-assistant-screens-design.md`](superpowers/specs/2026-12-15-assistant-screens-design.md)):

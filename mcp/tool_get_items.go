@@ -404,7 +404,7 @@ func formatItemHead(c *Client, ref string, item *WorkItem, names map[string]stri
 		field("Estimate", formatMinutes(*item.EstimatedSeconds))
 	}
 	if item.Complexity != nil {
-		field("Complexity", fmt.Sprint(*item.Complexity))
+		field("Complexity", *item.Complexity)
 	}
 	field("Visibility", item.Visibility)
 	field("Resolved", deref(item.ResolvedAt, ""))

@@ -814,6 +814,29 @@ func (r *LoomSessionRepository) LatestForProject(ctx context.Context, projectID 
 	return out, nil
 }
 
+// activeByAPIKeyQuery finds the running session an API key was minted for. The
+// columns are unprefixed, so the live-item check is a subquery rather than a
+// join. A session whose item or project was deleted counts as gone.
+const activeByAPIKeyQuery = `SELECT ` + loomSessionColumns + `
+	FROM loom_sessions
+	WHERE api_key_id = $1 AND ended_at IS NULL
+	AND EXISTS (SELECT 1 FROM work_items w
+		JOIN projects p ON p.id = w.project_id AND p.deleted_at IS NULL
+		WHERE w.id = loom_sessions.work_item_id AND w.deleted_at IS NULL)`
+
+// ActiveByAPIKey returns the active session the API key keyID belongs to, in a
+// project that is not deleted. It returns model.ErrNotFound when there is none.
+func (r *LoomSessionRepository) ActiveByAPIKey(ctx context.Context, keyID uuid.UUID) (*model.LoomSession, error) {
+	var s model.LoomSession
+	if err := scanLoomSession(r.db.QueryRowContext(ctx, activeByAPIKeyQuery, keyID), &s); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("finding the loom session of an API key: %w", err)
+	}
+	return &s, nil
+}
+
 // qualifiedLoomSessionColumns is loomSessionColumns with each column prefixed
 // "ls.", for queries that join loom_sessions to tables sharing column names.
 var qualifiedLoomSessionColumns = func() string {

@@ -44,3 +44,15 @@ func TestExtractWorkItemText_QualifiedLabels(t *testing.T) {
 		t.Errorf("got %q, want the line %q", got, "Labels: bug, weaver/api")
 	}
 }
+
+func TestExtractWorkItemText_Complexity(t *testing.T) {
+	level := "high"
+	item := &model.WorkItem{Type: "task", Title: "Fix", Priority: "high", Complexity: &level}
+	if got := extractWorkItemText(item); !strings.Contains(got, "\nComplexity: high") {
+		t.Errorf("got %q, want the line %q", got, "Complexity: high")
+	}
+	item.Complexity = nil
+	if got := extractWorkItemText(item); strings.Contains(got, "Complexity:") {
+		t.Errorf("an unset complexity appears in %q", got)
+	}
+}

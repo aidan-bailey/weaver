@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -579,9 +580,23 @@ type ashEnv struct {
 	minted    int // API keys minted
 	// queued is the queued starts the service reads, by work item.
 	queued *ashQueuedStarts
+	// pulls is the pull requests the item's GET reads, by session.
+	pulls *ashPulls
 	// deps are the dependencies the handler's service was built from, for a
 	// test that rebuilds it without one.
 	deps service.AgentSessionDeps
+}
+
+// ashPulls answers the view's pull request lookup from bySession.
+type ashPulls struct {
+	bySession map[uuid.UUID]*model.PullRequest
+}
+
+func (f *ashPulls) LatestForSession(_ context.Context, id uuid.UUID) (*model.PullRequest, error) {
+	if pr := f.bySession[id]; pr != nil {
+		return pr, nil
+	}
+	return nil, model.ErrNotFound
 }
 
 // ashQueuedStarts is the one method of the queued-start repository that the
@@ -622,6 +637,7 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 	e.store = &ashStorage{objects: map[string][]byte{}}
 	e.item = item
 	e.queued = &ashQueuedStarts{rows: map[uuid.UUID]*model.AgentQueuedStart{}}
+	e.pulls = &ashPulls{bySession: map[uuid.UUID]*model.PullRequest{}}
 	e.envStore, e.nsID, e.projectID = newFakeAgentEnvStore(), ns.ID, project.ID
 	cipher, err := crypto.NewEncryptor(bytes.Repeat([]byte("k"), 32))
 	if err != nil {
@@ -635,7 +651,7 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 		KeyMinter: ashKeys{minted: &e.minted}, KeyRevoker: ashKeys{}, AgentUserEmail: bot.Email,
 		Env:            service.NewAgentEnvService(service.AgentEnvDeps{Store: e.envStore, Cipher: cipher}),
 		AgentWeaverURL: "http://localhost:8080", AgentMCPCommand: "weaver-mcp", BaseURL: "http://weaver.test",
-		QueuedStarts: e.queued,
+		QueuedStarts: e.queued, PullRequests: e.pulls,
 	}
 	if withLoom {
 		deps.Loom = e.loom
@@ -926,6 +942,41 @@ func TestAgentSessionHandler_Get_QueuedStartFields(t *testing.T) {
 		if raw, ok := qs[k]; !ok || string(raw) != "null" {
 			t.Errorf("%s = %q, present %v; want null", k, raw, ok)
 		}
+	}
+}
+
+// The GET always carries pull_request: null without one, and with one the
+// repository, number, state and title the Agent tab links.
+func TestAgentSessionHandler_Get_PullRequestField(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.startAgent(t)
+	get := func() map[string]json.RawMessage {
+		t.Helper()
+		w := e.serve(http.MethodGet, ashBase+"/", "", member)
+		if w.Code != http.StatusOK {
+			t.Fatalf("get: %d %s", w.Code, w.Body.String())
+		}
+		var view map[string]json.RawMessage
+		srData(t, w, &view)
+		return view
+	}
+	if raw, ok := get()["pull_request"]; !ok || string(raw) != "null" {
+		t.Fatalf("pull_request with none: %q, present %v", raw, ok)
+	}
+
+	var sessionID uuid.UUID
+	for id := range e.sessions.rows {
+		sessionID = id
+	}
+	repoID := uuid.New()
+	e.pulls.bySession[sessionID] = &model.PullRequest{RepositoryID: repoID, RepositoryName: "weaver", Number: 12, State: model.PullRequestClosed, Title: "Fix login"}
+	var pr map[string]any
+	if err := json.Unmarshal(get()["pull_request"], &pr); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"repository_id": repoID.String(), "repository_name": "weaver", "number": float64(12), "state": "closed", "title": "Fix login"}
+	if !reflect.DeepEqual(pr, want) {
+		t.Fatalf("pull_request %v, want %v", pr, want)
 	}
 }
 

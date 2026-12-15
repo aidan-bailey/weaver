@@ -20,6 +20,7 @@ func TestDecideUnattended(t *testing.T) {
 	}{
 		{"update_items allowed fields", "update_items",
 			`{"updates":[{"items":["A-1"],"title":"t","priority":"high","add_labels":["x"],"inbox":"add","inbox_position":0}]}`, true, ""},
+		{"update_items complexity allowed", "update_items", `{"updates":[{"items":["A-1"],"complexity":"high"}]}`, true, ""},
 		{"update_items forbidden status", "update_items", `{"updates":[{"items":["A-1"],"status":"done"}]}`, false, RunRefusedFields},
 		{"update_items forbidden due_date", "update_items", `{"updates":[{"items":["A-1"],"due_date":"none"}]}`, false, RunRefusedFields},
 		{"update_items unknown field", "update_items", `{"updates":[{"items":["A-1"],"colour":"red"}]}`, false, RunRefusedUnknownField},

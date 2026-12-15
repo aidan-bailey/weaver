@@ -174,7 +174,7 @@ type WorkItem struct {
 	Warnings         []WorkItemWarning `json:"warnings,omitempty"` // PATCH responses only
 	Visibility       string            `json:"visibility"`
 	Labels           []string          `json:"labels"`
-	Complexity       *int              `json:"complexity,omitempty"`
+	Complexity       *string           `json:"complexity,omitempty"`
 	DueDate          *string           `json:"due_date,omitempty"`
 	ResolvedAt       *string           `json:"resolved_at,omitempty"`
 	CreatedAt        string            `json:"created_at"`
@@ -843,6 +843,37 @@ func (c *Client) ShowScreen(title, html string) (*Screen, error) {
 	var out Screen
 	if err := json.Unmarshal(resp.Data, &out); err != nil {
 		return nil, fmt.Errorf("decode screen: %w", err)
+	}
+	return &out, nil
+}
+
+// AgentPullRequest is the part of the API's reply to an agent's pull request
+// that the tool names (agentPullRequestResponse in
+// api/internal/handler/pull_request.go): the pull request detail's fields it
+// prints, plus already_open and url.
+type AgentPullRequest struct {
+	Number       int     `json:"number"`
+	Title        string  `json:"title"`
+	HeadCommit   *string `json:"head_commit"`
+	OpenedCommit *string `json:"opened_commit"`
+	AlreadyOpen  bool    `json:"already_open"`
+	URL          string  `json:"url"`
+}
+
+// OpenAgentPullRequest opens a pull request for the session the client's key
+// belongs to, or returns the one it already has open.
+func (c *Client) OpenAgentPullRequest(ctx context.Context, title, description string) (*AgentPullRequest, error) {
+	data, err := c.doRequestContext(ctx, "POST", "/api/v1/user/agent-pull-request", map[string]string{"title": title, "description": description})
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var out AgentPullRequest
+	if err := json.Unmarshal(resp.Data, &out); err != nil {
+		return nil, fmt.Errorf("decode pull request: %w", err)
 	}
 	return &out, nil
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import type { AgentSession, AgentSessionView } from '@/api/agentSessions'
+import type { AgentSession, AgentSessionPullRequest, AgentSessionView } from '@/api/agentSessions'
 import type { FlowSummary, Job, Mockup, Session } from '@/api/loomTypes'
 import {
   NO_CHOICE, afterMockupAppeared, holdView, jobsButton, keepWidened, mockupAppeared, mockupWent, panelFacts, panelForm, panelOpen, panelTabs, selectedTab,
@@ -43,9 +43,10 @@ const job = (id: number, state: Job['state'] = 'running'): Job => ({
   cancel_reason: '', waiting: '', parked: false, paused: false, pause_reclaimed: false, forced: false, control: '', control_error: '',
 })
 const facts = (over: Partial<PanelFacts> = {}): PanelFacts => ({
-  loom: loom(), mockup: null, added: 0, removed: 0, jobs: [], liveJobs: 0, focus: undefined, closing: false, documents: [], ...over,
+  loom: loom(), mockup: null, added: 0, removed: 0, jobs: [], liveJobs: 0, focus: undefined, closing: false, documents: [],
+  sessionId: null, pullRequest: null, ...over,
 })
-const NONE = { loom: null, mockup: null, added: 0, removed: 0, jobs: [], liveJobs: 0, focus: undefined, closing: false, documents: [] }
+const NONE = { loom: null, mockup: null, added: 0, removed: 0, jobs: [], liveJobs: 0, focus: undefined, closing: false, documents: [], sessionId: null, pullRequest: null }
 
 describe('holdView', () => {
   it('is null without an item', () => {
@@ -86,7 +87,7 @@ describe('holdView', () => {
     const prev = held(v({ mockup: M, diff: { added: 3, removed: 1 } }))
     const next = holdView(prev, 'd/A-1', v({ ended: true }))
     expect(next).not.toBe(prev)
-    expect(panelFacts(next)).toEqual(NONE)
+    expect(panelFacts(next)).toEqual({ ...NONE, sessionId: 'r1' })
   })
 })
 
@@ -97,7 +98,7 @@ describe('panelFacts', () => {
 
   it('reads the mockup and the counts of a live view', () => {
     const view = v({ mockup: M, diff: { added: 3, removed: 1 } })
-    expect(panelFacts(held(view))).toEqual({ loom: view.loom, mockup: M, added: 3, removed: 1, jobs: [], liveJobs: 0, focus: undefined, closing: false, documents: [] })
+    expect(panelFacts(held(view))).toEqual({ loom: view.loom, mockup: M, added: 3, removed: 1, jobs: [], liveJobs: 0, focus: undefined, closing: false, documents: [], sessionId: 'r1', pullRequest: null })
   })
 
   it('reads the jobs, the live count and the focus', () => {
@@ -120,6 +121,16 @@ describe('panelFacts', () => {
     const f = panelFacts(held(v()))
     expect(f.loom).not.toBeNull()
     expect([f.added, f.removed]).toEqual([0, 0])
+  })
+
+  it('reads the session and its pull request from the held view, and null for both when nothing is held', () => {
+    const pr: AgentSessionPullRequest = { repository_id: 'r1', repository_name: 'weaver', number: 4, state: 'open', title: 't' }
+    const f = panelFacts(held({ ...v(), pull_request: pr }))
+    expect(f.sessionId).toBe('r1')
+    expect(f.pullRequest).toEqual(pr)
+    expect(panelFacts(held(v())).pullRequest).toBeNull()
+    const none = panelFacts(null)
+    expect([none.sessionId, none.pullRequest]).toEqual([null, null])
   })
 
   it('is closing only for a live session with a close requested', () => {

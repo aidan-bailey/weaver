@@ -995,6 +995,7 @@ type asEnv struct {
 	milestones *asFakeMilestones
 	queue      *asFakeQueue
 	mirrors    *asFakeMirrors
+	pulls      *asFakePulls
 	ns         *model.Namespace
 	project    *model.Project
 	item       *model.WorkItem
@@ -1029,6 +1030,7 @@ func newASEnv(t *testing.T) *asEnv {
 	e.milestones = &asFakeMilestones{}
 	e.queue = &asFakeQueue{rows: map[uuid.UUID]*model.AgentQueuedStart{}}
 	e.mirrors = &asFakeMirrors{requested: true}
+	e.pulls = &asFakePulls{bySession: map[uuid.UUID]*model.PullRequest{}}
 	e.svc = NewAgentSessionService(e.deps(e.loom))
 	return e
 }
@@ -1062,12 +1064,29 @@ func (e *asEnv) deps(client LoomClient) AgentSessionDeps {
 		WrapUpProjects:    projects,
 		QueuedStarts:      e.queue,
 		Mirrors:           e.mirrors,
+		PullRequests:      e.pulls,
 		Now:               func() time.Time { return e.now },
 	}
 	if client != nil {
 		d.Loom = client
 	}
 	return d
+}
+
+// asFakePulls answers LatestForSession from bySession, or with err when set.
+type asFakePulls struct {
+	bySession map[uuid.UUID]*model.PullRequest
+	err       error
+}
+
+func (f *asFakePulls) LatestForSession(_ context.Context, sessionID uuid.UUID) (*model.PullRequest, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if pr := f.bySession[sessionID]; pr != nil {
+		return pr, nil
+	}
+	return nil, model.ErrNotFound
 }
 
 // asFakeWorkspaces answers LoomWorkspaceForProjects with ws, recording the
@@ -3613,5 +3632,64 @@ func TestAgentStart_PromptNamesSymbolRepos(t *testing.T) {
 	if want := "answer for acme/home, " + agentRepoName(&linked[1]) + ";"; !strings.Contains(e.loom.created[0].Prompt, want) ||
 		!strings.Contains(e.loom.created[0].Prompt, "For acme/home that is not your worktree") {
 		t.Errorf("home and linked on: lacks %q:\n%s", want, e.loom.created[0].Prompt)
+	}
+}
+
+// --- the view's pull request ---
+
+func TestAgentSessionService_Get_CarriesThePullRequest(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	row := e.start(t)
+	e.loom.raw[7001] = `{"id":7001,"status":"Running"}`
+	e.loom.states[7001] = loom.SessionState{Status: "Running"}
+	viewer := e.user(model.ProjectRoleViewer)
+
+	view, err := e.svc.Get(ctx, viewer, "PROJ", 23)
+	if err != nil || view.PullRequest != nil {
+		t.Fatalf("with no pull request: %+v, %v", view.PullRequest, err)
+	}
+
+	e.pulls.bySession[row.ID] = &model.PullRequest{Number: 7, State: model.PullRequestOpen, Title: "Fix it", RepositoryName: "weaver"}
+	view, err = e.svc.Get(ctx, viewer, "PROJ", 23)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.PullRequest == nil || view.PullRequest.Number != 7 || view.PullRequest.RepositoryName != "weaver" {
+		t.Fatalf("pull request %+v", view.PullRequest)
+	}
+}
+
+func TestAgentSessionService_Get_PullRequestReadFailureLeavesItNil(t *testing.T) {
+	e := newASEnv(t)
+	row := e.start(t)
+	e.loom.raw[7001] = `{"id":7001,"status":"Running"}`
+	e.loom.states[7001] = loom.SessionState{Status: "Running"}
+	e.pulls.bySession[row.ID] = &model.PullRequest{Number: 7}
+	e.pulls.err = errors.New("db down")
+
+	view, err := e.svc.Get(context.Background(), e.user(model.ProjectRoleViewer), "PROJ", 23)
+	if err != nil {
+		t.Fatalf("a failed pull request read must not fail Get: %v", err)
+	}
+	if view.PullRequest != nil || view.Session == nil {
+		t.Fatalf("view %+v", view)
+	}
+}
+
+func TestAgentSessionService_Close_CarriesThePullRequest(t *testing.T) {
+	e := newASEnv(t)
+	row := e.start(t)
+	e.pulls.bySession[row.ID] = &model.PullRequest{Number: 9, State: model.PullRequestOpen}
+	member := e.user(model.ProjectRoleMember)
+
+	view, err := e.svc.Close(context.Background(), member, "PROJ", 23)
+	if err != nil || view.PullRequest == nil || view.PullRequest.Number != 9 {
+		t.Fatalf("close view %+v, %v", view, err)
+	}
+	// The same session already closing takes the other return.
+	view, err = e.svc.Close(context.Background(), member, "PROJ", 23)
+	if err != nil || view.PullRequest == nil || view.PullRequest.Number != 9 {
+		t.Fatalf("repeated close view %+v, %v", view, err)
 	}
 }

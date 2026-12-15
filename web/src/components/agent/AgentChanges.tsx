@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useQueryClient } from '@tanstack/react-query'
+import type { AgentSessionPullRequest } from '@/api/agentSessions'
 import { PatchFileList } from '@/components/diff/PatchFileList'
+import { OpenPullRequestModal } from '@/components/pullRequests/OpenPullRequestModal'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -15,12 +18,16 @@ import {
 } from '@/utils/agentChanges'
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
 import { landable, landOffered, landWaitsFor, reviewedHead, type LandState } from '@/utils/agentLand'
+import { openPullOffered } from '@/utils/agentPullRequest'
+import { agentSessionQueryKey } from '@/utils/agentSession'
+import { toUrlSegment } from '@/utils/namespaceUrl'
 import { pushStatus, type BranchFacts, type PushState } from '@/utils/agentPush'
 import { getLocalizedError } from '@/utils/apiError'
 import { initialOpenKeys } from '@/utils/patchKeys'
 import { AgentLandOutcome } from './AgentLandOutcome'
 import { AgentPushOutcome } from './AgentPushOutcome'
 import { AgentPushStatus } from './AgentPushStatus'
+import { AgentPullRequestLink } from './AgentWhereabouts'
 import { ChangeCounts } from './ChangeCounts'
 import { LandAgentModal } from './LandAgentModal'
 import { PushAgentModal } from './PushAgentModal'
@@ -47,6 +54,9 @@ export function AgentChanges({
   push,
   onPush,
   facts,
+  sessionId,
+  pullRequest,
+  itemTitle,
 }: {
   item: DockItem
   signal: DiffSignal
@@ -66,8 +76,15 @@ export function AgentChanges({
   onPush: () => Promise<void>
   /** The session's branch head, commits ahead and push state, as loom reports them. */
   facts: BranchFacts
+  /** The session's row ID; null when there is none, so there is nothing to open a pull request from. */
+  sessionId: string | null
+  /** The session's pull request (its open one, else its newest of any state), or null. */
+  pullRequest: AgentSessionPullRequest | null
+  /** The item's title, which the Open pull request dialog starts its title from. */
+  itemTitle: string
 }) {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
   const { activeNamespace } = useNamespaceContext()
   const ns = paneNamespace(item.namespace, activeNamespace?.slug)
   const { data, error, isFetching, refetch } = useAgentDiff(item.projectKey, item.itemNumber, ns)
@@ -76,6 +93,7 @@ export function AgentChanges({
   // was the uncommitted view.
   const [confirm, setConfirm] = useState<{ head: string | null; uncommittedView: boolean } | null>(null)
   const [pushConfirm, setPushConfirm] = useState(false)
+  const [openingPull, setOpeningPull] = useState(false)
   // A land and a push both move the session's repository, so one runs at a time.
   const busy = land.running || push.running
 
@@ -143,22 +161,36 @@ export function AgentChanges({
       </Button>
     </Tooltip>
   )
+  // The session's pull request: a link to its open one, else Open pull request while one may be opened (a closed or
+  // merged one doesn't stop it). The session's own row opens it, so a view without one offers nothing.
+  const projectBase = `/${toUrlSegment(item.namespace)}/projects/${item.projectKey}`
+  const pullControl =
+    pullRequest?.state === 'open' ? (
+      <AgentPullRequestLink pr={pullRequest} projectBase={projectBase} />
+    ) : sessionId !== null && openPullOffered({ canManage, roleKnown, closing, branch, ahead: facts.ahead, pullRequest }) ? (
+      <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => setOpeningPull(true)}>
+        {t('agentChanges.openPullRequest')}
+      </Button>
+    ) : null
   // A loom without push state: its Push commits what is uncommitted first, so it waits for the turn and asks first.
-  const legacyControls = facts.push === null && offered && (
+  const legacyControls = facts.push === null && (offered || pullControl !== null) && (
     <span className="ml-auto flex items-center gap-2">
-      <Tooltip content={working ? t('agentPush.waits') : undefined}>
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          className={working ? 'pointer-events-none' : undefined}
-          disabled={busy || working}
-          onClick={() => setPushConfirm(true)}
-        >
-          {t('agentPush.button')}
-        </Button>
-      </Tooltip>
-      {landButton}
+      {offered && (
+        <Tooltip content={working ? t('agentPush.waits') : undefined}>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className={working ? 'pointer-events-none' : undefined}
+            disabled={busy || working}
+            onClick={() => setPushConfirm(true)}
+          >
+            {t('agentPush.button')}
+          </Button>
+        </Tooltip>
+      )}
+      {pullControl}
+      {offered && landButton}
     </span>
   )
   const pushLine = facts.push !== null ? pushStatus(facts.push, facts.head, facts.ahead) : null
@@ -193,10 +225,15 @@ export function AgentChanges({
           {legacyControls}
         </p>
       )}
-      {pushLine !== null && (pushLine.kind !== 'none' || offered) && (
+      {pushLine !== null && (pushLine.kind !== 'none' || offered || pullControl !== null) && (
         <div className="flex flex-wrap items-center gap-2">
           <AgentPushStatus status={pushLine} offerPushNow={canManage && roleKnown && !closing} busy={busy} onPushNow={() => void onPush()} />
-          {offered && <span className="ml-auto">{landButton}</span>}
+          {(offered || pullControl !== null) && (
+            <span className="ml-auto flex items-center gap-2">
+              {pullControl}
+              {offered && landButton}
+            </span>
+          )}
         </div>
       )}
       {files.length > 0 && (
@@ -209,6 +246,17 @@ export function AgentChanges({
           running={land.running}
           onConfirm={() => void onLand(confirm.head).then(() => setConfirm(null))}
           onClose={() => setConfirm(null)}
+        />
+      )}
+      {openingPull && sessionId !== null && (
+        <OpenPullRequestModal
+          projectKey={item.projectKey}
+          itemNumber={item.itemNumber}
+          defaultTitle={itemTitle}
+          namespace={ns}
+          session={{ id: sessionId, label: branch }}
+          onOpened={() => void queryClient.invalidateQueries({ queryKey: agentSessionQueryKey(item.projectKey, item.itemNumber, ns) })}
+          onClose={() => setOpeningPull(false)}
         />
       )}
       {pushConfirm && (

@@ -7,6 +7,8 @@ package weburl
 import (
 	"fmt"
 
+	"github.com/google/uuid"
+
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
@@ -31,6 +33,12 @@ func WorkItem(baseURL, namespaceSlug, projectKey string, itemNumber int) string 
 // Project returns the absolute URL to a project's main page.
 func Project(baseURL, namespaceSlug, projectKey string) string {
 	return fmt.Sprintf("%s/%s/projects/%s", baseURL, Segment(namespaceSlug), projectKey)
+}
+
+// PullRequest returns the absolute URL to a pull request page: the project's
+// pull-requests route, then the repository and the number within it.
+func PullRequest(baseURL, namespaceSlug, projectKey string, repoID uuid.UUID, number int) string {
+	return fmt.Sprintf("%s/pull-requests/%s/%d", Project(baseURL, namespaceSlug, projectKey), repoID, number)
 }
 
 // SupportTicket returns the customer portal URL of a work item, the page a

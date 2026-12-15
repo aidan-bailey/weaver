@@ -29,6 +29,7 @@ const node = (over: Partial<GraphNode> = {}): GraphNode => ({
   category: 'todo',
   type: 'task',
   priority: 'medium',
+  complexity: null,
   assigneeId: null,
   subItems: null,
   namespaceSlug: 'ns',

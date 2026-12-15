@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Ban, Bot, Check, ChevronDown, Pin, X } from 'lucide-react'
 import { AgentButton } from '@/components/agent/AgentButton'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
+import { ComplexityBadge } from '@/components/workitems/ComplexityBadge'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
 import { TypeBadge } from '@/components/workitems/TypeBadge'
 import { Button, buttonClass } from '@/components/ui/Button'
@@ -204,6 +205,7 @@ function CardHeader({
           </span>
         )}
         {node.priority && <PriorityBadge priority={node.priority} />}
+        <ComplexityBadge complexity={node.complexity} />
       </div>
       <button
         type="button"

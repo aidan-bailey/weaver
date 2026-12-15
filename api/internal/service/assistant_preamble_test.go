@@ -67,6 +67,20 @@ func TestBuildPreamble(t *testing.T) {
 				"[End page context]",
 		},
 		{
+			name: "complexity filters follow priority",
+			pc: &model.AssistantPageContext{Namespace: "acme", ProjectKey: "TF", Page: "items",
+				Filters: map[string][]string{"complexity": {"low", "none"}, "priority": {"high"}, "assignee": {"me"}}},
+			refs: PreambleRefs{SavedSearch: &model.SavedSearch{Name: "Hard ones",
+				Filters: model.SavedSearchFilters{Priority: []string{"high"}, Complexity: []string{"high"}}}},
+			want: "[Weaver page context: what the user is looking at]\n" +
+				"Namespace: acme\n" +
+				"Project: acme/TF\n" +
+				"Page: work item list\n" +
+				"Saved search: \"Hard ones\" (priority=high; complexity=high)\n" +
+				"Filters: priority=high; complexity=low,none; assignee=me\n" +
+				"[End page context]",
+		},
+		{
 			name: "list page in the default namespace",
 			pc:   &model.AssistantPageContext{Namespace: "default", ProjectKey: "TF", Page: "items"},
 			want: "[Weaver page context: what the user is looking at]\nNamespace: default\nProject: default/TF\nPage: work item list\n[End page context]",

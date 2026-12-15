@@ -129,6 +129,14 @@ export function DataTable<T>({
     return col.hiddenOnMobile ? 'hidden sm:table-cell' : ''
   }
 
+  // The same classes for the `<col>`, which is `table-column`, not `table-cell`. Whole literals: Tailwind
+  // generates only classes it finds spelled out, so a class built by replacing `table-cell` is never emitted.
+  function colHideClass(col: Column<T>): string {
+    if (col.hiddenBelow === 'xl') return 'hidden xl:table-column'
+    if (col.hiddenBelow === '2xl') return 'hidden 2xl:table-column'
+    return col.hiddenOnMobile ? 'hidden sm:table-column' : ''
+  }
+
   function getColStyle(col: Column<T>): React.CSSProperties | undefined {
     if (columnWidths?.[col.key]) return { width: columnWidths[col.key] }
     if (col.width) return { width: col.width }
@@ -146,7 +154,7 @@ export function DataTable<T>({
           {columns.map((col) => (
             <col
               key={col.key}
-              className={`${columnWidths?.[col.key] ? '' : (col.className ?? '')} ${mobileHideClass(col)}`}
+              className={`${columnWidths?.[col.key] ? '' : (col.className ?? '')} ${colHideClass(col)}`}
               style={getColStyle(col)}
             />
           ))}

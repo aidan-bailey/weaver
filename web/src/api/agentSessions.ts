@@ -5,6 +5,7 @@ import { createSSEParser, type SSEFrame } from '@/utils/sseParser'
 import type { AnswerBody, JobLog, Landed, MdNode, Patch, Pushed, Session, Turn, Turns, TurnsParams } from './loomTypes'
 import type { DocumentKind } from '@/utils/agentDocuments'
 import type { AgentEnvOption } from './agentEnvTypes'
+import type { PullRequestState } from './pullRequests'
 
 interface DataResponse<T> {
   data: T
@@ -182,6 +183,15 @@ export interface AgentQueuedStart {
   retry_until: string | null
 }
 
+/** The session's pull request: its open one, else its newest of any state. */
+export interface AgentSessionPullRequest {
+  repository_id: string
+  repository_name: string
+  number: number
+  state: PullRequestState
+  title: string
+}
+
 /** GET …/agent-session: Weaver's row and, for an active session, loom's Session. */
 export interface AgentSessionView {
   /** Null when the item has no session but a pending start (a queued start waiting for loom, or its first try). */
@@ -191,6 +201,8 @@ export interface AgentSessionView {
   loom_error?: string
   /** The next session's start, when a status move queued one. Absent from the close responses. */
   queued_start?: AgentQueuedStart | null
+  /** The session's pull request; null when it has none. Absent from an older API. */
+  pull_request?: AgentSessionPullRequest | null
 }
 
 export interface LoomWorkspace {

@@ -34,6 +34,8 @@ export interface GraphNode extends NodeStates {
   type: string | null
   /** Null on a stand-in, which carries no priority. */
   priority: string | null
+  /** Null when unset, and on a stand-in, which carries no complexity. */
+  complexity: string | null
   /** The assignee's user ID; null when unassigned, and on a stand-in. */
   assigneeId: string | null
   /** The sub-item rollup; null on a stand-in, which isn't loaded. */
@@ -111,6 +113,7 @@ function itemNode(item: GraphItem, home: string): GraphNode {
     category,
     type: item.type,
     priority: item.priority,
+    complexity: item.complexity ?? null,
     assigneeId: item.assignee_id ?? null,
     subItems,
     namespaceSlug: item.namespace_slug ?? home,
@@ -139,6 +142,7 @@ function relatedNode(r: RelatedItem): GraphNode {
     category: r.status_category,
     type: r.type,
     priority: null,
+    complexity: null,
     assigneeId: null,
     subItems: null,
     namespaceSlug: r.namespace_slug,
@@ -159,6 +163,7 @@ function parentNode(parent: NonNullable<GraphItem['parent']>, child: GraphNode):
     category: parent.status_category,
     type: null,
     priority: null,
+    complexity: null,
     assigneeId: null,
     subItems: null,
     namespaceSlug: child.namespaceSlug,

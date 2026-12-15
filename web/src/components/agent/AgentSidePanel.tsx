@@ -46,6 +46,8 @@ interface AgentSidePanelProps {
   /** The item's push state and the action that pushes its branch (see `useAgentPush`). */
   push: PushState
   onPush: () => Promise<void>
+  /** The item's title: the Changes tab's Open pull request dialog starts its title from it. */
+  itemTitle: string
   className?: string
 }
 
@@ -69,7 +71,7 @@ function IconButton({ label, onClick, children }: { label: string; onClick: () =
  * the diff isn't read while the mockup shows, and each comes back from its query's cache. Mount it under a `key` of
  * the item. The Changes tab's open files are held above it, so they outlive the body's mounts.
  */
-export function AgentSidePanel({ item, facts, tabs, tab, onSelectTab, widened, onToggleWidened, onHide, changesOpen, onChangesOpenChange, jobPick, lastJob, onJobPick, onJobShown, land, onLand, push, onPush, className }: AgentSidePanelProps) {
+export function AgentSidePanel({ item, facts, tabs, tab, onSelectTab, widened, onToggleWidened, onHide, changesOpen, onChangesOpenChange, jobPick, lastJob, onJobPick, onJobShown, land, onLand, push, onPush, itemTitle, className }: AgentSidePanelProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const { activeNamespace } = useNamespaceContext()
@@ -199,7 +201,7 @@ export function AgentSidePanel({ item, facts, tabs, tab, onSelectTab, widened, o
           <AgentDocumentBody key={tab} item={item} documents={documentsOfKind(facts.documents, tab)} />
         ) : tab === 'changes' && facts.loom ? (
           <div className="h-full overflow-y-auto overscroll-contain">
-            <AgentChanges item={item} signal={diffSignal(facts.loom)} open={changesOpen} onOpenChange={onChangesOpenChange} closing={facts.closing} land={land} onLand={onLand} working={pushWaitsForTurn(facts.loom)} branch={facts.loom.branch} push={push} onPush={onPush} facts={branchFacts(facts.loom)} />
+            <AgentChanges item={item} signal={diffSignal(facts.loom)} open={changesOpen} onOpenChange={onChangesOpenChange} closing={facts.closing} land={land} onLand={onLand} working={pushWaitsForTurn(facts.loom)} branch={facts.loom.branch} push={push} onPush={onPush} facts={branchFacts(facts.loom)} sessionId={facts.sessionId} pullRequest={facts.pullRequest} itemTitle={itemTitle} />
           </div>
         ) : tab === 'jobs' && facts.loom ? (
           <AgentJobs

@@ -23,7 +23,7 @@ const (
 
 // preambleFilterKeys are the filters the preamble passes on, in the order it
 // prints them.
-var preambleFilterKeys = []string{"status", "type", "priority", "assignee", "milestone", "repositories", "hierarchy", "labels_all", "labels_any", "labels_none", "q", "sort", "order", "view"}
+var preambleFilterKeys = []string{"status", "type", "priority", "complexity", "assignee", "milestone", "repositories", "hierarchy", "labels_all", "labels_any", "labels_none", "q", "sort", "order", "view"}
 
 var preambleSlug = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
@@ -128,7 +128,7 @@ func filterText(f map[string][]string) string {
 
 func savedSearchFilterText(f model.SavedSearchFilters) string {
 	m := map[string][]string{
-		"status": f.Status, "type": f.Type, "priority": f.Priority, "assignee": f.Assignee,
+		"status": f.Status, "type": f.Type, "priority": f.Priority, "complexity": f.Complexity, "assignee": f.Assignee,
 		"milestone": f.Milestone, "repositories": f.Repositories, "hierarchy": f.Hierarchy,
 		"labels_all": f.LabelsAll, "labels_any": f.LabelsAny, "labels_none": f.LabelsNone,
 	}

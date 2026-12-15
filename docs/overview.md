@@ -10,7 +10,7 @@ The project overview gives you a quick snapshot of your project: open items by t
 
 ## Work Items
 
-List all work items with filters for milestone, type, priority, status, and assignee. Sortable columns and cursor-based pagination keep large backlogs manageable.
+List all work items with filters for milestone, type, priority, complexity, status, and assignee. Sortable columns and cursor-based pagination keep large backlogs manageable.
 
 ![Work Items](screenshots/weaver-workitems.png)
 

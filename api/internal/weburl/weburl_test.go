@@ -1,6 +1,10 @@
 package weburl
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/google/uuid"
+)
 
 func TestSegment(t *testing.T) {
 	tests := []struct {
@@ -74,5 +78,15 @@ func TestSupportTicket(t *testing.T) {
 		if got := SupportTicket("https://w.example.com", tt.namespaceSlug, "TF", 7); got != tt.want {
 			t.Errorf("SupportTicket(%q) = %q, want %q", tt.namespaceSlug, got, tt.want)
 		}
+	}
+}
+
+func TestPullRequest(t *testing.T) {
+	id := uuid.New()
+	if got, want := PullRequest("https://w.example", "", "PROJ", id, 3), "https://w.example/d/projects/PROJ/pull-requests/"+id.String()+"/3"; got != want {
+		t.Errorf("default namespace: got %q, want %q", got, want)
+	}
+	if got, want := PullRequest("https://w.example", "acme", "PROJ", id, 3), "https://w.example/acme/projects/PROJ/pull-requests/"+id.String()+"/3"; got != want {
+		t.Errorf("acme: got %q, want %q", got, want)
 	}
 }

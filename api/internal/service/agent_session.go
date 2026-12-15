@@ -249,6 +249,13 @@ type AgentLaunchOptions struct {
 	HomeRepo bool
 }
 
+// AgentSessionPullRequests reads the pull request a session shows on its view
+// (*repository.PullRequestRepository): its open one, else its newest, or
+// model.ErrNotFound.
+type AgentSessionPullRequests interface {
+	LatestForSession(ctx context.Context, sessionID uuid.UUID) (*model.PullRequest, error)
+}
+
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
 // (and Stream) unset when the integration is off: a nil *loom.Client stored in the
 // interface would not compare equal to nil. The worker sets every field except
@@ -270,7 +277,8 @@ type AgentSessionDeps struct {
 	Members           AgentProjectMembers
 	Items             AgentWorkItems
 	RepoLinks         AgentRepoLinks
-	Findings          AgentItemFindings // optional: unset, the prompt has no findings section
+	Findings          AgentItemFindings        // optional: unset, the prompt has no findings section
+	PullRequests      AgentSessionPullRequests // optional: unset, a view carries no pull request
 	HomeRepos         AgentHomeRepos
 	Workspaces        AgentLoomWorkspaces // the server sets it; the worker leaves it nil, and AccountUsage then returns no accounts
 	ProjectNamespaces AgentNamespaceResolver
@@ -321,6 +329,7 @@ type AgentSessionService struct {
 	items             AgentWorkItems
 	repoLinks         AgentRepoLinks
 	findings          AgentItemFindings
+	pullRequests      AgentSessionPullRequests
 	homeRepos         AgentHomeRepos
 	workspaces        AgentLoomWorkspaces
 	projectNamespaces AgentNamespaceResolver
@@ -354,7 +363,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 	}
 	s := &AgentSessionService{
 		sessions: d.Sessions, chats: d.Chats, documents: d.Documents, docSkips: newDocSkips(), docInflight: newDocInflight(), storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
-		repoLinks: d.RepoLinks, findings: d.Findings, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
+		repoLinks: d.RepoLinks, findings: d.Findings, pullRequests: d.PullRequests, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
 		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, log: d.Log, now: now, trackMerges: d.TrackMerges,
@@ -1272,6 +1281,27 @@ type AgentSessionView struct {
 	// QueuedWaitingFor is what QueuedStart waits on (queuedWaitingFor); empty
 	// for a failed one.
 	QueuedWaitingFor string
+	// PullRequest is the session's pull request: its open one, else its newest.
+	// Nil when it has none or it could not be read.
+	PullRequest *model.PullRequest
+}
+
+// withPullRequest fills view.PullRequest from the view's session and returns
+// view. A view with no session, or a service without the dependency, is left
+// as it is, and so is one whose read failed: the view then shows no pull
+// request rather than fail the route.
+func (s *AgentSessionService) withPullRequest(ctx context.Context, view *AgentSessionView) *AgentSessionView {
+	if view.Session == nil || s.pullRequests == nil {
+		return view
+	}
+	pr, err := s.pullRequests.LatestForSession(ctx, view.Session.ID)
+	switch {
+	case err == nil:
+		view.PullRequest = pr
+	case !errors.Is(err, model.ErrNotFound):
+		log.Ctx(ctx).Warn().Err(err).Str("session_id", view.Session.ID.String()).Msg("reading an agent session's pull request")
+	}
+	return view
 }
 
 // Get returns the item's active session, else its latest ended one, reading
@@ -1298,14 +1328,14 @@ func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, pro
 		if view.QueuedStart == nil {
 			return nil, errAgentSessionNotFound()
 		}
-		return view, nil
+		return s.withPullRequest(ctx, view), nil
 	}
 	if row.EndedAt != nil || row.LoomSessionID == nil {
-		return view, nil
+		return s.withPullRequest(ctx, view), nil
 	}
 	if !s.Enabled() {
 		view.LoomError = "loom_not_configured"
-		return view, nil
+		return s.withPullRequest(ctx, view), nil
 	}
 	raw, st, err := s.loom.Session(ctx, *row.LoomSessionID)
 	switch {
@@ -1320,7 +1350,7 @@ func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, pro
 		view.LoomError = syncErrorKey(err)
 		log.Ctx(ctx).Warn().Err(err).Int64("loom_session_id", *row.LoomSessionID).Msg("reading a loom session")
 	}
-	return view, nil
+	return s.withPullRequest(ctx, view), nil
 }
 
 // queuedStartFor is the item's queued start as the Agent tab shows it; latest

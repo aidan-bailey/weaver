@@ -2,7 +2,7 @@ import type { AssistantPage, AssistantPageContext } from '@/api/assistantTypes'
 import { fromUrlSegment } from './namespaceUrl'
 
 /** Query parameters of the work item list that the assistant is told about. */
-const LIST_FILTERS = ['type', 'status', 'priority', 'assignee', 'milestone', 'repositories', 'hierarchy'] as const
+const LIST_FILTERS = ['type', 'status', 'priority', 'complexity', 'assignee', 'milestone', 'repositories', 'hierarchy'] as const
 const SINGLE_FILTERS = ['q', 'sort', 'order', 'view'] as const
 
 /** Top-level app sections that are not namespaces. */

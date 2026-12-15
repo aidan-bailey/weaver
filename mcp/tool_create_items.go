@@ -21,6 +21,7 @@ func createItemsTool(string) mcp.Tool {
 "title":{"type":"string"},
 "type":{"type":"string","description":"task (default), ticket, bug, feedback or epic"},
 "priority":{"type":"string","description":"critical, high, medium or low; a sub-item defaults to its parent's"},
+"complexity":{"type":"string","enum":["low","medium","high","xhigh"]},
 "description":{"type":"string","description":"Markdown"},
 "labels":{"type":"array","items":{"type":"string"}},
 "due_date":{"type":"string","description":"YYYY-MM-DD"},
@@ -41,6 +42,7 @@ type newItemArg struct {
 	Title        string           `json:"title"`
 	Type         string           `json:"type"`
 	Priority     string           `json:"priority"`
+	Complexity   string           `json:"complexity"`
 	Description  *string          `json:"description"`
 	Labels       []string         `json:"labels"`
 	DueDate      *string          `json:"due_date"`
@@ -192,6 +194,7 @@ func (r *createRun) create(it newItemArg) (createdItem, error) {
 		Title:       it.Title,
 		Description: it.Description,
 		Priority:    strings.TrimSpace(it.Priority),
+		Complexity:  strings.TrimSpace(it.Complexity),
 		Status:      strings.TrimSpace(it.Status),
 		Labels:      it.Labels,
 		DueDate:     it.DueDate,
@@ -303,6 +306,7 @@ type CreateItemParams struct {
 	Title         string   `json:"title"`
 	Description   *string  `json:"description,omitempty"`
 	Priority      string   `json:"priority,omitempty"`
+	Complexity    string   `json:"complexity,omitempty"`
 	Status        string   `json:"status,omitempty"`
 	AssigneeID    *string  `json:"assignee_id,omitempty"`
 	Labels        []string `json:"labels,omitempty"`

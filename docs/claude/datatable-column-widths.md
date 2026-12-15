@@ -12,6 +12,10 @@ A badge in the Title cell should collapse by a container query on the cell, not 
 
 Lint, typecheck and Vitest pass whatever the widths, since Vitest has no DOM. Only a screenshot at the narrow desktop width, or an E2E assertion that the title link is visible at 1280px, shows the squeeze.
 
-## A hidden column that shifts the widths after it
+## A hidden column
 
-`DataTable` puts the hide class of `hiddenBelow` and `hiddenOnMobile` (`hidden xl:table-cell`, `hidden sm:table-cell`) on the column's `<col>` as well as its cells. Once the breakpoint is reached the `<col>` is `display: table-cell`, which no longer counts as a column, so every `w-*` after it lands one column to the left and the flexible column is squeezed (seen at 1280px with a `hiddenBelow: 'xl'` column). The server log table (`web/src/components/logs/ServerLogsView.tsx`) avoids it: it leaves the column out of `columns` by the table's measured width (`logColumnLayout` in `web/src/utils/serverLogs.ts`) instead of using either option.
+`DataTable` puts the hide class of `hiddenBelow` and `hiddenOnMobile` on a column's cells as `hidden xl:table-cell` (or `2xl:`, or `sm:`), and on its `<col>` as `hidden xl:table-column`. A `<col>` that became `display: table-cell` at the breakpoint stops counting as a column, and every `w-*` after it lands one column to the left and squeezes the flexible column (seen at 1280px with a `hiddenBelow: 'xl'` column).
+
+**Write the `<col>` classes as whole literals** (`colHideClass` in `web/src/components/ui/DataTable.tsx`). Tailwind v4 emits only classes it finds spelled out in the source, so `mobileHideClass(col).replace('table-cell', 'table-column')` builds `2xl:table-column` at runtime and the stylesheet never holds it: the `<col>` stays `hidden` at every width, which is the same shift as before. Check a change here in the built CSS or at 1600px: `test/e2e/tests/workitems/complexity.spec.ts` (`at 1600px the column has its width and the columns after it keep theirs`) reads the SLA and Updated header widths there.
+
+The Complexity column is the worked example of the Rule: its header and badge need about 140px, so it carries `hiddenBelow: '2xl'` and a list at 1280px with the sidebar open shows none. `test/e2e/tests/workitems/labels.spec.ts` (the narrow Title cell) and `test/e2e/tests/navigation/global-view-namespaces.spec.ts` (a click on a title that no other badge covers) failed in the full suite when it was always shown. An E2E spec that looks for the column sets a 1600px viewport first.

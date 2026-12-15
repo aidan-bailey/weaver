@@ -5,9 +5,10 @@ import type { WorkItemFilter } from '@/api/workitems'
 import type { SavedSearchFilters } from '@/api/savedSearches'
 import type { ItemsViewMode } from '@/utils/globalItemsParams'
 import { parseDependency } from '@/utils/dependencies'
+import { parseComplexityFilter } from '@/utils/complexity'
 
 /** Filter keys synced to URL and persisted. */
-export const FILTER_PARAMS = ['type', 'status', 'priority', 'assignee', 'milestone', 'repositories', 'hierarchy', 'labels_all', 'labels_any', 'labels_none'] as const
+export const FILTER_PARAMS = ['type', 'status', 'priority', 'assignee', 'milestone', 'repositories', 'hierarchy', 'labels_all', 'labels_any', 'labels_none', 'complexity'] as const
 export type FilterParam = typeof FILTER_PARAMS[number]
 
 export type SavedFilter = Pick<WorkItemFilter, FilterParam | 'dependency' | 'has_problems'>
@@ -24,7 +25,7 @@ export interface ProjectViewState {
 }
 
 export function pickSavedFilter(f: WorkItemFilter): SavedFilter {
-  return { type: f.type, status: f.status, priority: f.priority, assignee: f.assignee, milestone: f.milestone, repositories: f.repositories, hierarchy: f.hierarchy, labels_all: f.labels_all, labels_any: f.labels_any, labels_none: f.labels_none, dependency: f.dependency, has_problems: f.has_problems }
+  return { type: f.type, status: f.status, priority: f.priority, assignee: f.assignee, milestone: f.milestone, repositories: f.repositories, hierarchy: f.hierarchy, labels_all: f.labels_all, labels_any: f.labels_any, labels_none: f.labels_none, complexity: f.complexity, dependency: f.dependency, has_problems: f.has_problems }
 }
 
 /**
@@ -43,7 +44,14 @@ export function parseUrlFilter(sp: URLSearchParams): SavedFilter {
   const filter: SavedFilter = {}
   for (const key of FILTER_PARAMS) {
     const val = sp.get(key)
-    if (val) filter[key] = val.split(',')
+    if (!val) continue
+    // A hand-edited or stale complexity value is dropped, so the API never sees it.
+    if (key === 'complexity') {
+      const complexity = parseComplexityFilter(val.split(','))
+      if (complexity) filter.complexity = complexity
+    } else {
+      filter[key] = val.split(',')
+    }
   }
   const dependency = parseDependency(sp.get('dependency'))
   if (dependency) filter.dependency = dependency
@@ -73,7 +81,7 @@ export function buildUrlParams(filter: WorkItemFilter, search: string, view: Ite
 }
 
 /**
- * The work item filter a saved search holds: each non-empty list copied, the
+ * The work item filter a saved search holds: each non-empty list copied (complexity through `parseComplexityFilter`), the
  * dependency through `parseDependency`, `has_problems` only when true, nothing else (not `q`). Pruning stale
  * label ids stays with the caller.
  */
@@ -89,6 +97,8 @@ export function savedSearchFilter(filters: SavedSearchFilters): WorkItemFilter {
   if (filters.labels_all?.length) f.labels_all = filters.labels_all
   if (filters.labels_any?.length) f.labels_any = filters.labels_any
   if (filters.labels_none?.length) f.labels_none = filters.labels_none
+  const complexity = parseComplexityFilter(filters.complexity)
+  if (complexity) f.complexity = complexity
   const dependency = parseDependency(filters.dependency)
   if (dependency) f.dependency = dependency
   if (filters.has_problems === true) f.has_problems = true

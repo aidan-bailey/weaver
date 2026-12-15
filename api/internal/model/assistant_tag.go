@@ -80,6 +80,7 @@ type TagMilestoneHit struct {
 // TagWorkItemDetail is what a work item's tag block reports.
 type TagWorkItemDetail struct {
 	Title, Type, Status, StatusCategory, Priority string
+	Complexity                                    *string
 	AssigneeName, MilestoneName                   *string
 	Labels                                        []string
 	DueDate                                       *time.Time

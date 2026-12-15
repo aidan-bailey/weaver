@@ -13,6 +13,7 @@ import { useWorkItem } from '@/hooks/useWorkItems'
 import { paneNamespace } from '@/utils/agentDock'
 import { agentLaunchValueLabel, agentStartableBy, isCloseFailed, isClosing, isLive, loomSessionUrl } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
+import { toUrlSegment } from '@/utils/namespaceUrl'
 import { AgentCost } from './AgentCost'
 import { AgentArchives } from './AgentArchives'
 import { AgentClosing } from './AgentClosing'
@@ -21,7 +22,7 @@ import { AgentQueuedStart } from './AgentQueuedStart'
 import { AgentStatusBadge } from './AgentStatusBadge'
 import { CloseAgentModal } from './CloseAgentModal'
 import { StartAgentModal } from './StartAgentModal'
-import { AgentBranchHead, AgentPR, AgentWhereabouts } from './AgentWhereabouts'
+import { AgentBranchHead, AgentPR, AgentPullRequestLink, AgentWhereabouts } from './AgentWhereabouts'
 import { ATTENTION, ERROR_TEXT, MUTED } from './styles'
 
 interface AgentSessionPaneProps {
@@ -128,6 +129,9 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
         <span className="text-sm font-medium text-gray-900 dark:text-gray-100">{session.title}</span>
         <AgentBranchHead branch={session.branch ?? loom?.branch ?? null} head={session.head} />
         {session.pr && <AgentPR pr={session.pr} />}
+        {view.pull_request && (
+          <AgentPullRequestLink pr={view.pull_request} projectBase={`/${toUrlSegment(namespace)}/projects/${projectKey}`} />
+        )}
         {session.model && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.sessionModel', { model: agentLaunchValueLabel(session.model, t) })}</span>}
         {session.effort && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.sessionEffort', { effort: agentLaunchValueLabel(session.effort, t) })}</span>}
         {session.usage && <span className={`text-xs ${MUTED}`}><AgentCost usage={session.usage} /></span>}

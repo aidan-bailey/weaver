@@ -66,7 +66,7 @@ describe('pickSavedFilter', () => {
   it('keeps only the saved keys', () => {
     expect(pickSavedFilter({ type: ['bug'], q: 'x', sort: 'title', limit: 50 })).toEqual({
       type: ['bug'], status: undefined, priority: undefined, assignee: undefined, milestone: undefined, repositories: undefined,
-      hierarchy: undefined, labels_all: undefined, labels_any: undefined, labels_none: undefined, dependency: undefined, has_problems: undefined,
+      hierarchy: undefined, labels_all: undefined, labels_any: undefined, labels_none: undefined, complexity: undefined, dependency: undefined, has_problems: undefined,
     })
   })
   it('keeps has_problems', () => {
@@ -92,5 +92,27 @@ describe('has_problems', () => {
     expect(savedSearchFilter({ has_problems: true }).has_problems).toBe(true)
     expect(savedSearchFilter({})).not.toHaveProperty('has_problems')
     expect(savedSearchFilter({ has_problems: false })).not.toHaveProperty('has_problems')
+  })
+})
+
+describe('complexity', () => {
+  it('is read from the URL, dropping a value the API would reject', () => {
+    expect(parseUrlFilter(new URLSearchParams('complexity=low,bogus,none')).complexity).toEqual(['low', 'none'])
+    expect(parseUrlFilter(new URLSearchParams('complexity=bogus'))).not.toHaveProperty('complexity')
+  })
+  it('counts as a filter param in the URL', () => {
+    expect(urlHasFilterParams(new URLSearchParams('complexity=high'))).toBe(true)
+  })
+  it('is written to the URL when set, and not otherwise', () => {
+    expect(buildUrlParams({ complexity: ['high'] }, '', 'list', 'created_at', 'desc').get('complexity')).toBe('high')
+    expect(buildUrlParams({}, '', 'list', 'created_at', 'desc').has('complexity')).toBe(false)
+  })
+  it('survives a saved search, minus a bad value', () => {
+    expect(savedSearchFilter({ complexity: ['xhigh', 'bogus'] }).complexity).toEqual(['xhigh'])
+    expect(savedSearchFilter({ complexity: ['bogus'] })).not.toHaveProperty('complexity')
+    expect(savedSearchFilter({})).not.toHaveProperty('complexity')
+  })
+  it('is kept by pickSavedFilter', () => {
+    expect(pickSavedFilter({ complexity: ['low', 'none'] }).complexity).toEqual(['low', 'none'])
   })
 })

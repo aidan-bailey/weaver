@@ -67,6 +67,29 @@ test.describe('On a phone', () => {
     await expect(dialog.getByText(testProject.key, { exact: true })).toBeInViewport({ ratio: 1 });
   });
 
+  test('the preferences strip brings the current section into view and shows there is more', async ({ page }) => {
+    const strip = page.getByRole('main').getByRole('navigation');
+    const last = strip.getByRole('link', { name: 'Authentication', exact: true });
+
+    // Loaded on a section that sits past the screen's edge, the strip has already scrolled to it.
+    await page.goto('/preferences/authentication');
+    await expect(last).toBeVisible({ timeout: 15000 });
+    await expect(last).toBeInViewport({ ratio: 1 });
+    await expect(last).toHaveAttribute('aria-current', 'page');
+
+    // On the first section the last one is off the edge, and an arrow says the strip goes on.
+    await strip.getByRole('link', { name: 'Profile', exact: true }).click();
+    await expect(page).toHaveURL(/\/preferences\/profile$/);
+    await expect(strip.getByRole('link', { name: 'Profile', exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(last).not.toBeInViewport({ ratio: 1 });
+    const more = await strip.evaluate((nav) => {
+      const arrow = nav.querySelector('svg.lucide-chevron-right');
+      return arrow !== null && arrow.getBoundingClientRect().width > 0;
+    });
+    expect(more).toBe(true);
+    expect(await sidewaysRange(page)).toBeLessThanOrEqual(0);
+  });
+
   test('a card\'s scroll arrows pass under the pinned title row', async ({ page, request, testUser, testProject }) => {
     for (let i = 0; i < 12; i++) {
       await api.createWorkItem(request, testUser.token, testProject.key, {

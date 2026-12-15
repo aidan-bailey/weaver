@@ -56,6 +56,7 @@ var unattendedTools = map[string]unattendedKind{
 	"split_item":              unattendedAllowed,
 	"relate_items":            unattendedAllowed,
 	"add_attachments":         unattendedAllowed, // adds a file; sets no status, assignee or due date
+	"show_screen":             unattendedAllowed, // no-ask, so a run never asks; stores a screen, changes no Weaver data
 	"log_time":                unattendedRefused,
 	"update_project":          unattendedRefused,
 	"save_transition_actions": unattendedRefused,

@@ -61,7 +61,8 @@ export function SystemSettingsSidebar() {
     <>
       {/* Desktop sidebar */}
       <nav
-        className={`hidden sm:block shrink-0 sticky-below-header transition-all duration-200 ${
+        data-app-sidebar
+        className={`hidden sm:block shrink-0 sticky-below-header z-36 transition-all duration-200 ${
           collapsed ? 'w-14' : 'w-48'
         }`}
       >

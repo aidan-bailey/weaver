@@ -25,6 +25,7 @@ import { useInboxCount } from '@/hooks/useInbox'
 import { PoweredByFooter } from '@/components/PoweredByFooter'
 import { AppSidebar } from '@/components/AppSidebar'
 import { DockProvider } from '@/contexts/DockContext'
+import { ScreensProvider } from '@/contexts/ScreensContext'
 import { useDockActions, useDockFrame, useDockHalves } from '@/hooks/useDock'
 import { useNeedsYouCount } from '@/hooks/useAgentSession'
 import { useWaitingChatCount } from '@/hooks/useAssistant'
@@ -33,7 +34,9 @@ import { Dock } from '@/components/dock/Dock'
 export function AppShell() {
   return (
     <DockProvider>
-      <AppShellContent />
+      <ScreensProvider>
+        <AppShellContent />
+      </ScreensProvider>
     </DockProvider>
   )
 }

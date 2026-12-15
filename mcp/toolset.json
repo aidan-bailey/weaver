@@ -16,6 +16,7 @@
     {"name": "update_items", "kind": "write", "sets": ["full", "assistant", "agent"]},
     {"name": "add_comments", "kind": "write", "sets": ["full", "assistant", "agent", "author"]},
     {"name": "add_attachments", "kind": "write", "sets": ["author"]},
+    {"name": "show_screen", "kind": "write", "sets": ["author"], "no_ask": true},
     {"name": "relate_items", "kind": "write", "sets": ["full", "assistant", "agent"]},
     {"name": "split_item", "kind": "write", "sets": ["full", "assistant", "agent"]},
     {"name": "log_time", "kind": "write", "sets": ["full", "assistant", "agent"]},

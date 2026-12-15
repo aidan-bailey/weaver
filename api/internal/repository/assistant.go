@@ -478,15 +478,23 @@ func (r *AssistantRepository) DeleteStaleTemp(ctx context.Context, idleBefore ti
 }
 
 // ResetConversation clears the session and progress and deletes the
-// transcript, in one transaction (New chat).
+// transcript and the chat's screens, in one transaction (New chat). It locks
+// the chat's row first, as CreateScreen does, so a screen being created waits
+// for the reset or is deleted by it, never left behind.
 func (r *AssistantRepository) ResetConversation(ctx context.Context, id uuid.UUID) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("starting assistant reset: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, lockScreenChatQuery, id); err != nil {
+		return fmt.Errorf("locking the assistant conversation: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM assistant_messages WHERE conversation_id = $1`, id); err != nil {
 		return fmt.Errorf("deleting assistant messages: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, deleteScreensQuery, id); err != nil {
+		return fmt.Errorf("deleting assistant screens: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE assistant_conversations SET claude_session_id = NULL, runner_epoch = NULL, last_seq = 0, updated_at = now()

@@ -16,13 +16,16 @@ import type {
   AssistantAgent,
   AssistantItemRef,
   AssistantPageContext,
+  AssistantPickRef,
+  AssistantStoredPick,
   AssistantStoredTag,
   AssistantTab,
   AssistantTagRef,
 } from '@/api/assistantTypes'
 import { AGENT_POLL_IDLE_MS } from '@/utils/agentSession'
 import { waitingChats } from '@/utils/needsYou'
-import { assistantEventChangesData } from '@/utils/assistantRefresh'
+import { assistantScreensKey } from '@/hooks/useAssistantScreens'
+import { assistantEventChangesData, bareToolName } from '@/utils/assistantRefresh'
 import {
   applyAssistantEvent,
   drawSend,
@@ -151,11 +154,17 @@ export function useAssistantConversation(open: boolean, conversationId: string |
     const id = conversationId
     const ctrl = new AbortController()
     void (async () => {
+      let reconnecting = false
       while (!ctrl.signal.aborted) {
         let wait = RECONNECT_MS
         try {
           const view = await getAssistantConversation(id)
           if (ctrl.signal.aborted) return
+          // A stream that ended and came back (a new chat, a runner restart) may have missed a show_screen
+          // finish, which is what refetches the chat's screens, so they are read again. Only an active
+          // list is refetched: a chat whose agent shows no screens still makes no request.
+          if (reconnecting) void qc.invalidateQueries({ queryKey: assistantScreensKey(id) })
+          reconnecting = true
           const page = transcriptFromView(view)
           const mine = sendsRef.current.filter((x) => x.chat === id)
           // The view holds the newest page only: keep the earlier messages already loaded, or a
@@ -175,6 +184,10 @@ export function useAssistantConversation(open: boolean, conversationId: string |
               // The strip's busy and approval markers follow the stream.
               if (e.type === 'turn_done' || e.type === 'approval_requested' || e.type === 'approval_resolved') {
                 void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
+              }
+              // A screen shown: only the chat's list refetches; whether it is new is decided from the list.
+              if (e.type === 'tool_finished' && !e.is_error && e.tool && bareToolName(e.tool) === 'show_screen') {
+                void qc.invalidateQueries({ queryKey: assistantScreensKey(id) })
               }
               // The assistant edits Weaver through the API, behind React
               // Query's back: refetch what the open pages show.
@@ -209,8 +222,8 @@ export function useAssistantConversation(open: boolean, conversationId: string |
 
   /** Records a send to `chat` and draws it at once if that chat's transcript is loaded; returns its key. */
   const beginSend = useCallback(
-    (chat: string, text: string, tags: AssistantStoredTag[]) => {
-      const send: PendingSend = { key: newSendKey(), chat, text, tags }
+    (chat: string, text: string, tags: AssistantStoredTag[], picks: AssistantStoredPick[] = []) => {
+      const send: PendingSend = { key: newSendKey(), chat, text, tags, picks }
       updateSends((l) => [...l, send])
       setLoaded((l) => (l && l.id === chat ? { id: chat, state: drawSend(l.state, send) } : l))
       return send.key
@@ -282,12 +295,14 @@ export function useSendAssistantMessage() {
       text,
       context,
       tags,
+      picks,
     }: {
       conversationId: string
       text: string
       context: AssistantPageContext | null
       tags: AssistantTagRef[]
-    }) => sendAssistantMessage(conversationId, text, context, tags),
+      picks?: AssistantPickRef[]
+    }) => sendAssistantMessage(conversationId, text, context, tags, picks),
     // Not awaited: the send's own answer never waits on the tab list's refetch.
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
@@ -306,7 +321,12 @@ export function useNewAssistantChat() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (conversationId: string) => newAssistantChat(conversationId),
-    onSettled: () => qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY }),
+    // New chat deletes the chat's screens too, so the page's list of them is stale.
+    onSettled: (_data, _err, conversationId) =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY }),
+        qc.invalidateQueries({ queryKey: assistantScreensKey(conversationId) }),
+      ]),
   })
 }
 

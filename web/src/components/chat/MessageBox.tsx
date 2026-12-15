@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent, ReactElement } from 'react'
+import type { KeyboardEvent, ReactElement, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SendHorizontal } from 'lucide-react'
 import type { AssistantSkillsInEffect } from '@/api/assistantSkillTypes'
@@ -97,6 +97,10 @@ interface MessageBoxProps {
    * its picks back, unless the box was typed in since.
    */
   clearOnSend?: boolean
+  /** Chips the host keeps (the assistant's held screen picks), drawn beside the tag chips above the field. */
+  extraChips?: ReactNode
+  /** The host has something to send besides text (held picks): Send and Enter accept an empty text. */
+  allowEmpty?: boolean
 }
 
 /**
@@ -120,6 +124,8 @@ export function MessageBox({
   prefill,
   onPrefillApplied,
   clearOnSend = false,
+  extraChips,
+  allowEmpty = false,
 }: MessageBoxProps): ReactElement {
   const { t } = useTranslation()
   const styles: Look = LOOKS[look]
@@ -232,12 +238,12 @@ export function MessageBox({
   }, [blocked, focusRequest])
 
   const over = limit !== undefined && utf8Length(text.trim()) > limit.bytes
-  const sendOff = blocked || sending || over || !text.trim()
+  const sendOff = blocked || sending || over || (!text.trim() && !allowEmpty)
 
   const submit = async () => {
     const raw = text
     const trimmed = raw.trim()
-    if (!trimmed || blocked || over || sendingNow.current) return
+    if ((!trimmed && !allowEmpty) || blocked || over || sendingNow.current) return
     sendingNow.current = true
     setSending(true)
     const sentPicks = picks
@@ -356,6 +362,7 @@ export function MessageBox({
   return (
     <div className={styles.box}>
       <TagChips tags={countedTags(text, picks)} />
+      {extraChips}
       <div className="relative flex items-end gap-2">
         {anyOpen && (
           <div ref={pickerBox} className="contents">

@@ -156,7 +156,7 @@ func TestNewServer_ReaderRegistersTheReadTools(t *testing.T) {
 }
 
 // author is the runner set of agents that write documents: the reader's
-// tools, comments, and the inline attachment tools.
+// tools, comments, the inline attachment tools and show_screen.
 func TestNewServer_AuthorRegistersItsTools(t *testing.T) {
 	s, err := newServer(env(map[string]string{"WEAVER_TOOLSET": setAuthor}))
 	if err != nil {
@@ -167,7 +167,7 @@ func TestNewServer_AuthorRegistersItsTools(t *testing.T) {
 		got = append(got, name)
 	}
 	sort.Strings(got)
-	want := []string{"add_attachments", "add_comments", "find_items", "find_memories", "find_references", "find_symbols", "find_users", "get_items", "get_projects", "get_symbols", "get_workflows", "read_attachments", "read_code", "search_code"}
+	want := []string{"add_attachments", "add_comments", "find_items", "find_memories", "find_references", "find_symbols", "find_users", "get_items", "get_projects", "get_symbols", "get_workflows", "read_attachments", "read_code", "search_code", "show_screen"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("author tools %v, want %v", got, want)
 	}

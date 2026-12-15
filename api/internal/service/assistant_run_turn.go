@@ -146,7 +146,7 @@ func (s *AssistantService) StartRun(ctx context.Context, conv uuid.UUID, t Assis
 	if err := s.gate(ctx, t.User); err != nil {
 		return err
 	}
-	text, err := assistantTurnText(t.Text)
+	text, err := assistantTurnText(t.Text, false)
 	if err != nil {
 		return err
 	}
@@ -160,7 +160,7 @@ func (s *AssistantService) StartRun(ctx context.Context, conv uuid.UUID, t Assis
 	run := &assistantRunMark{id: t.RunID, ref: model.AssistantRunRef{ID: t.RunID, ActionID: t.ActionID,
 		From: t.From, To: t.To, FromName: t.FromName, ToName: t.ToName},
 		rule: t.Rule, plain: t.SkillName == nil}
-	if _, err := s.send(ctx, t.User, c, text, nil, nil, run); err != nil {
+	if _, err := s.send(ctx, t.User, c, text, nil, nil, nil, run); err != nil {
 		return err
 	}
 	return nil

@@ -4,6 +4,7 @@ import type {
   AssistantInvokedSkill,
   AssistantMessage,
   AssistantRunRef,
+  AssistantStoredPick,
   AssistantStoredTag,
 } from '@/api/assistantTypes'
 
@@ -24,6 +25,8 @@ export interface TranscriptItem {
   skill?: AssistantInvokedSkill
   /** The @ tags a user message carried; their labels in the text become links. */
   tags?: AssistantStoredTag[]
+  /** The screen picks a user message carried, drawn as chips under its text. */
+  picks?: AssistantStoredPick[]
   /** On an approval: the unattended rule of a transition action's run decided it, so it never shows buttons. */
   auto?: boolean
   /** Why the rule refused the call (a key under assistant.autoApproval.reasons); empty when it allowed it. */
@@ -65,6 +68,7 @@ function itemFromMessage(m: AssistantMessage): TranscriptItem {
         text: c.text ?? '',
         ...(c.skill ? { skill: c.skill } : {}),
         ...(c.tags?.length ? { tags: c.tags } : {}),
+        ...(c.picks?.length ? { picks: c.picks } : {}),
         ...(c.run ? { run: c.run } : {}),
       }
     case 'assistant':
@@ -193,6 +197,8 @@ export interface PendingSend {
   chat: string
   text: string
   tags: AssistantStoredTag[]
+  /** The screen picks it carried. */
+  picks?: AssistantStoredPick[]
   /** The stored message's id, once the send returned. */
   id?: string
 }
@@ -206,8 +212,14 @@ export function newSendKey(): string {
 }
 
 /** Draws a send at the end of the transcript and marks the turn in flight. */
-export function drawSend(s: TranscriptState, send: Pick<PendingSend, 'key' | 'text' | 'tags'>): TranscriptState {
-  const item: TranscriptItem = { key: send.key, role: 'user', text: send.text, ...(send.tags.length ? { tags: send.tags } : {}) }
+export function drawSend(s: TranscriptState, send: Pick<PendingSend, 'key' | 'text' | 'tags' | 'picks'>): TranscriptState {
+  const item: TranscriptItem = {
+    key: send.key,
+    role: 'user',
+    text: send.text,
+    ...(send.tags.length ? { tags: send.tags } : {}),
+    ...(send.picks?.length ? { picks: send.picks } : {}),
+  }
   return { ...s, turnInFlight: true, items: [...s.items, item] }
 }
 

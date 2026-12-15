@@ -35,7 +35,8 @@ func NewAssistantHandler(svc *service.AssistantService, heartbeat time.Duration)
 }
 
 // Routes mounts the handler under /api/v1/assistant; the caller adds
-// middleware.RequireAdmin.
+// middleware.RequireAdmin, and mounts ShowScreen (POST /screens) itself, with
+// middleware.MaxBodySize(AssistantScreenMaxBody).
 func (h *AssistantHandler) Routes(r chi.Router) {
 	r.Get("/status", h.Status)
 	r.Get("/conversation", h.Conversation)
@@ -55,6 +56,8 @@ func (h *AssistantHandler) Routes(r chi.Router) {
 	r.Post("/conversations/items", h.CreateItem)
 	r.Post("/conversations/temp", h.CreateTemp)
 	r.Get("/conversations/{conversationId}", h.ConversationByID)
+	r.Get("/conversations/{conversationId}/screens", h.ListScreens)
+	r.Get("/conversations/{conversationId}/screens/{screenId}", h.Screen)
 	r.Delete("/conversations/{conversationId}", h.NewChatByID)
 	r.Post("/conversations/{conversationId}/messages", h.SendByID)
 	r.Get("/conversations/{conversationId}/stream", h.StreamByID)
@@ -214,26 +217,34 @@ type assistantSendRequest struct {
 	Text    string                      `json:"text"`
 	Context *model.AssistantPageContext `json:"context,omitempty"`
 	Tags    []model.AssistantTagRef     `json:"tags,omitempty"`
+	Picks   []model.AssistantPick       `json:"picks,omitempty"`
 }
 
 // Send handles POST /api/v1/assistant/conversation/messages.
 func (h *AssistantHandler) Send(w http.ResponseWriter, r *http.Request) {
-	h.withGeneral(h.send)(w, r)
+	h.withGeneral(func(w http.ResponseWriter, r *http.Request, conv uuid.UUID) { h.send(w, r, conv, false) })(w, r)
 }
 
 // SendByID handles POST /api/v1/assistant/conversations/{conversationId}/messages.
 func (h *AssistantHandler) SendByID(w http.ResponseWriter, r *http.Request) {
-	withConversationID(h.send)(w, r)
+	withConversationID(func(w http.ResponseWriter, r *http.Request, conv uuid.UUID) { h.send(w, r, conv, true) })(w, r)
 }
 
-func (h *AssistantHandler) send(w http.ResponseWriter, r *http.Request, conv uuid.UUID) {
+// send decodes a send. Picks are read only when withPicks is set: the General
+// route's chat is the Assistant's and never has screens, so a body's picks
+// there are dropped.
+func (h *AssistantHandler) send(w http.ResponseWriter, r *http.Request, conv uuid.UUID, withPicks bool) {
 	var req assistantSendRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, assistantMaxBody)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
 		return
 	}
 	info := model.AuthInfoFromContext(r.Context())
-	m, err := h.svc.Send(r.Context(), info, conv, req.Text, req.Context, req.Tags...)
+	in := service.AssistantSendInput{Text: req.Text, Context: req.Context, Tags: req.Tags}
+	if withPicks {
+		in.Picks = req.Picks
+	}
+	m, err := h.svc.SendMessage(r.Context(), info, conv, in)
 	if err != nil {
 		handleAssistantError(w, r, err, "assistant send")
 		return

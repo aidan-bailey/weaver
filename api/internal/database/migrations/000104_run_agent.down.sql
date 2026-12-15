@@ -7,7 +7,7 @@ WHERE action_type = 'run_agent'
        OR agent_id IS DISTINCT FROM (SELECT id FROM assistant_agents WHERE key = 'assistant' AND builtin));
 DELETE FROM assistant_runs
 WHERE skill_name IS NULL
-   OR agent_id <> (SELECT id FROM assistant_agents WHERE key = 'assistant' AND builtin);
+   OR agent_id IS DISTINCT FROM (SELECT id FROM assistant_agents WHERE key = 'assistant' AND builtin);
 
 ALTER TABLE assistant_runs ALTER COLUMN skill_name SET NOT NULL;
 ALTER TABLE assistant_runs DROP COLUMN unattended_rule;

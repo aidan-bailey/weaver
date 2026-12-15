@@ -33,6 +33,11 @@ var (
 // Config is the stored setting with the key in clear. It prints, formats and
 // marshals with the key redacted, so a stray %v or a logger's Interface() call
 // cannot leak it; read APIKey directly where the key is needed.
+//
+// fmt cannot call a method on an unexported struct field, so a struct that
+// holds a Config (or a Client by value) in one prints the key under %v, %+v
+// and %#v. A long-lived struct holds a *Client instead, which prints there as
+// an address.
 type Config struct{ Provider, Model, BaseURL, APIKey string }
 
 const redactedKey = "[redacted]"

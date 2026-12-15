@@ -26,11 +26,12 @@ type Client struct {
 }
 
 // String names the client's model and never prints the key, which the struct
-// holds in clear and in the SDK client's headers.
-func (c *Client) String() string { return fmt.Sprintf("modelprovider.Client{Model:%q}", c.model) }
+// holds in clear and in the SDK client's headers. It has a value receiver, so
+// a Client printed by value is covered as a *Client is.
+func (c Client) String() string { return fmt.Sprintf("modelprovider.Client{Model:%q}", c.model) }
 
 // GoString is String, for %#v.
-func (c *Client) GoString() string { return c.String() }
+func (c Client) GoString() string { return c.String() }
 
 // New builds a client for cfg. The SDK's environment defaults are off:
 // ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL and the like never change which key or

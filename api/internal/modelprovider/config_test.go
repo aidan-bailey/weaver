@@ -141,7 +141,7 @@ func TestConfigAndClient_NeverPrintTheKey(t *testing.T) {
 	cfg := Config{Provider: "anthropic", Model: "claude-haiku-5-5", BaseURL: "https://gw.example", APIKey: testKey}
 	client := New(cfg)
 
-	for name, v := range map[string]any{"Config": cfg, "*Config": &cfg, "*Client": client} {
+	for name, v := range map[string]any{"Config": cfg, "*Config": &cfg, "*Client": client, "Client": *client} {
 		t.Run(name, func(t *testing.T) {
 			text := fmt.Sprintf("%v %+v %#v %s", v, v, v, v)
 			if strings.Contains(text, testKey) {

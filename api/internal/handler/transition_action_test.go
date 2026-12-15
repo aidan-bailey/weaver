@@ -951,6 +951,15 @@ func TestTransitionActionHandler_HomeRepoSwitch(t *testing.T) {
 		t.Fatalf("expected 400 transition_action_home_repo_type, got %d: %s", w.Code, w.Body.String())
 	}
 
+	// Nor can the action's own type change while its switch stays on.
+	w = e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(), `{"action_type":"prompt_session"}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_home_repo_type" {
+		t.Fatalf("type change: expected 400 transition_action_home_repo_type, got %d: %s", w.Code, w.Body.String())
+	}
+	if kept := e.repo.actions[a.ID]; kept == nil || kept.ActionType != model.TransitionActionStartSession || !kept.AllowHomeRepo {
+		t.Fatalf("a refused type change altered the action: %+v", kept)
+	}
+
 	// A patch switches it off.
 	w = e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(), `{"allow_home_repo":false}`)
 	var upd struct{ Data transitionActionResponse }

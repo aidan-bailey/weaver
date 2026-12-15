@@ -90,6 +90,25 @@ test.describe('On a phone', () => {
     expect(await sidewaysRange(page)).toBeLessThanOrEqual(0);
   });
 
+  test('the menu\'s project list hides the menu rows it opens over', async ({ page, testProject }) => {
+    await page.goto(`/d/projects/${testProject.key}/items`);
+    await page.getByRole('button', { name: 'Menu', exact: true }).click();
+    await page.getByTestId('project-switcher-badge').filter({ visible: true }).click();
+    const list = page.getByTestId('scope-project-list');
+    await expect(list).toBeVisible();
+
+    // The list covers the menu's first rows, so a see-through panel draws their text behind its own.
+    // Chromium reports the colour as rgb(), rgba() or a "… / alpha" form; no alpha means solid.
+    const alpha = await list.evaluate((el) => {
+      const colour = getComputedStyle(el).backgroundColor;
+      const slash = colour.match(/\/\s*([\d.]+)\s*\)/);
+      if (slash) return parseFloat(slash[1]);
+      const rgba = colour.match(/^rgba\((?:[^,]+,){3}\s*([\d.]+)\)/);
+      return rgba ? parseFloat(rgba[1]) : 1;
+    });
+    expect(alpha).toBeGreaterThanOrEqual(0.9);
+  });
+
   test('a card\'s scroll arrows pass under the pinned title row', async ({ page, request, testUser, testProject }) => {
     for (let i = 0; i < 12; i++) {
       await api.createWorkItem(request, testUser.token, testProject.key, {

@@ -1,4 +1,4 @@
-import type { PatchFile, Session } from '@/api/loomTypes'
+import type { Patch, PatchFile, Session } from '@/api/loomTypes'
 import { namespacedKey } from '@/utils/namespacedKey'
 
 /**

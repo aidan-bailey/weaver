@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -118,6 +119,14 @@ func (h *GitHandler) serve(w http.ResponseWriter, r *http.Request, svcName strin
 		return
 	}
 
+	// A POST is what git sends and a browser form cannot: a ref delete needs
+	// no pack, so a cross-site form post could otherwise reach receive-pack
+	// on credentials the browser cached. It is refused before anything else.
+	if !advertise && !isGitRequestType(r.Header.Get("Content-Type"), svcName) {
+		writeGitText(w, http.StatusUnsupportedMediaType, "unsupported media type")
+		return
+	}
+
 	authorization := r.Header.Get("Authorization")
 	if authorization != "" && h.limiter.Blocked(r) {
 		w.Header().Set("Retry-After", "60")
@@ -133,6 +142,9 @@ func (h *GitHandler) serve(w http.ResponseWriter, r *http.Request, svcName strin
 		writeGitError(r.Context(), w, err, false)
 		return
 	}
+	// The server log records who made the request; a refused credential
+	// recorded nobody.
+	middleware.NoteAuth(r.Context(), info)
 	push := svcName == gitmirror.ServiceReceivePack
 	if err := h.svc.Open(r.Context(), info, repoID, name, push); err != nil {
 		writeGitError(r.Context(), w, err, false)
@@ -173,14 +185,14 @@ func (h *GitHandler) serve(w http.ResponseWriter, r *http.Request, svcName strin
 
 	req := gitmirror.ServeRequest{RepoID: repoID, Service: svcName, AdvertiseRefs: advertise}
 	if svcName == gitmirror.ServiceUploadPack {
-		req.Protocol = r.Header.Get("Git-Protocol")
+		req.Protocol = gitmirror.CleanProtocol(r.Header.Get("Git-Protocol"))
 	}
 
 	kind := "result"
 	var prefix []byte
 	if advertise {
 		kind = "advertisement"
-		if !(svcName == gitmirror.ServiceUploadPack && strings.Contains(r.Header.Get("Git-Protocol"), "version=2")) {
+		if !(svcName == gitmirror.ServiceUploadPack && strings.Contains(req.Protocol, "version=2")) {
 			prefix = pktLine("# service=git-"+svcName+"\n", true)
 		}
 	}
@@ -237,6 +249,14 @@ func setConnDeadlines(ctx context.Context, rc *http.ResponseController, t time.T
 			log.Ctx(ctx).Warn().Err(err).Str("deadline", name).Msg("git: setting a connection deadline failed")
 		}
 	}
+}
+
+// isGitRequestType reports whether contentType is the media type a git client
+// sends with a POST to service: application/x-git-<service>-request, with no
+// parameters (git sends none). The comparison ignores case.
+func isGitRequestType(contentType, service string) bool {
+	mt, params, err := mime.ParseMediaType(contentType)
+	return err == nil && len(params) == 0 && mt == "application/x-git-"+service+"-request"
 }
 
 // repoNameFromParam returns the {name} segment without its .git suffix. chi

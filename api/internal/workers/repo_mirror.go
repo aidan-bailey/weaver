@@ -68,9 +68,13 @@ type MirrorTask struct {
 	slots    chan struct{}
 	mu       sync.Mutex
 	inFlight map[uuid.UUID]bool
-	wg       sync.WaitGroup
-	baseCtx  context.Context
-	cancel   context.CancelFunc
+	// keptLogged holds the IDs whose "mirror kept" line this process has
+	// logged, so a copy kept for good is logged once, not on every prune. An
+	// ID leaves it when its mirror is removed or is no longer kept.
+	keptLogged map[uuid.UUID]bool
+	wg         sync.WaitGroup
+	baseCtx    context.Context
+	cancel     context.CancelFunc
 }
 
 // NewMirrorTask creates a MirrorTask. Call Shutdown when the worker stops.
@@ -81,7 +85,7 @@ func NewMirrorTask(store mirrorStore, git mirrorGit, creds credentialResolver, c
 	ctx, cancel := context.WithCancel(context.Background())
 	return &MirrorTask{
 		store: store, git: git, creds: creds, cfg: cfg, logger: logger, now: time.Now,
-		slots: make(chan struct{}, cfg.Concurrency), inFlight: map[uuid.UUID]bool{},
+		slots: make(chan struct{}, cfg.Concurrency), inFlight: map[uuid.UUID]bool{}, keptLogged: map[uuid.UUID]bool{},
 		baseCtx: ctx, cancel: cancel,
 	}
 }
@@ -299,21 +303,25 @@ func (t *MirrorTask) holdsOwnWork(ctx context.Context, dir string) (bool, error)
 // mirror's row stays too.
 func (t *MirrorTask) prune(ctx context.Context) error {
 	var errs []error
+	kept := map[uuid.UUID]bool{}   // kept this pass: remembered in keptLogged
+	unsure := map[uuid.UUID]bool{} // not looked at this pass: left as they are
 	ids, err := t.store.ListPrunable(ctx)
 	if err != nil {
 		return fmt.Errorf("listing prunable mirrors: %w", err)
 	}
 	for _, id := range ids {
 		if t.isInFlight(id) {
+			unsure[id] = true
 			continue
 		}
 		keep, err := t.holdsOwnWork(ctx, t.dir(id))
 		if err != nil {
+			unsure[id] = true
 			errs = append(errs, fmt.Errorf("checking mirror %s for own work: %w", id, err))
 			continue
 		}
 		if keep {
-			t.logger.Info().Str("repository_id", id.String()).Msg("mirror kept: it holds commits its upstream lacks")
+			t.noteKept(id, kept, "mirror kept: it holds commits its upstream lacks")
 			continue
 		}
 		if err := os.RemoveAll(t.dir(id)); err != nil {
@@ -349,21 +357,53 @@ func (t *MirrorTask) prune(ctx context.Context) error {
 			continue
 		}
 		id, err := uuid.Parse(strings.TrimSuffix(name, ".git"))
-		if err != nil || !strings.HasSuffix(name, ".git") || known[id] || t.isInFlight(id) {
+		if err != nil || !strings.HasSuffix(name, ".git") || known[id] {
+			continue
+		}
+		if t.isInFlight(id) {
+			unsure[id] = true
 			continue
 		}
 		keep, err := t.holdsOwnWork(ctx, path)
 		if err != nil {
+			unsure[id] = true
 			errs = append(errs, fmt.Errorf("checking orphan mirror %s for own work: %w", name, err))
 			continue
 		}
 		if keep {
-			t.logger.Info().Str("repository_id", id.String()).Msg("orphan mirror kept: it holds commits its upstream lacks")
+			t.noteKept(id, kept, "orphan mirror kept: it holds commits its upstream lacks")
 			continue
 		}
 		if err := os.RemoveAll(path); err != nil {
 			errs = append(errs, fmt.Errorf("removing orphan mirror %s: %w", name, err))
 		}
 	}
+	t.forgetKept(kept, unsure)
 	return errors.Join(errs...)
+}
+
+// noteKept records that the pass kept id's mirror and logs it, unless this
+// process has already logged it.
+func (t *MirrorTask) noteKept(id uuid.UUID, kept map[uuid.UUID]bool, msg string) {
+	kept[id] = true
+	t.mu.Lock()
+	seen := t.keptLogged[id]
+	t.keptLogged[id] = true
+	t.mu.Unlock()
+	if !seen {
+		t.logger.Info().Str("repository_id", id.String()).Msg(msg)
+	}
+}
+
+// forgetKept drops every remembered ID a finished pass neither kept nor left
+// unexamined: its mirror was removed or is no longer kept, so keeping it later
+// is news again, and the memory stays as small as the set of kept copies.
+func (t *MirrorTask) forgetKept(kept, unsure map[uuid.UUID]bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for id := range t.keptLogged {
+		if !kept[id] && !unsure[id] {
+			delete(t.keptLogged, id)
+		}
+	}
 }

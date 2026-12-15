@@ -26,6 +26,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/middleware"
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -74,12 +75,18 @@ func (a *gitTestAccess) UserHasProjectWriteAccess(_ context.Context, userID, _ u
 	return a.write[userID], nil
 }
 
-type gitTestMirrors struct{}
+// gitTestMirrors reports every repository as synced, or as used by no
+// project when unmirrored is set.
+type gitTestMirrors struct{ unmirrored bool }
 
-func (gitTestMirrors) Statuses(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]model.SourceRepoMirror, error) {
+func (g gitTestMirrors) Statuses(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]model.SourceRepoMirror, error) {
 	now := time.Now()
 	out := make(map[uuid.UUID]model.SourceRepoMirror, len(ids))
 	for _, id := range ids {
+		if g.unmirrored {
+			out[id] = model.SourceRepoMirror{Status: model.MirrorStatusNone}
+			continue
+		}
 		out[id] = model.SourceRepoMirror{Status: model.MirrorStatusOK, LastSyncedAt: &now}
 	}
 	return out, nil
@@ -101,6 +108,10 @@ type gitEnvConfig struct {
 	uploadMax     int64
 	pushMax       int64
 	failBurst     int
+	unmirrored    bool // no project uses the repository, so there is no copy
+	noLayout      bool // the copy has not been converted to the hosted layout
+	hostingOff    bool // MIRROR_DIR is unset: the service has no mirror server
+	readOnlyDir   bool // the copy's directory is not writable (skips as root)
 }
 
 // gitEnv is a running API router with the git routes, over a real mirror.
@@ -201,6 +212,21 @@ func newGitTestServer(t *testing.T, mod ...func(*gitEnvConfig)) *gitEnv {
 		}
 	}
 
+	if cfg.noLayout {
+		if err := os.Remove(filepath.Join(mirrorDir, gitmirror.LayoutFile)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cfg.readOnlyDir {
+		if os.Geteuid() == 0 {
+			t.Skip("root writes through a 0555 directory")
+		}
+		if err := os.Chmod(mirrorDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(mirrorDir, 0o755) })
+	}
+
 	ownerID, readOnlyID, viewerID, strangerID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	keys := &gitTestKeys{byKey: map[string]*model.AuthInfo{
 		keyOwner:    {UserID: ownerID, GlobalRole: model.RoleUser, KeyType: model.KeyTypeUser},
@@ -209,23 +235,30 @@ func newGitTestServer(t *testing.T, mod ...func(*gitEnvConfig)) *gitEnv {
 		keyStranger: {UserID: strangerID, GlobalRole: model.RoleUser, KeyType: model.KeyTypeUser},
 	}}
 	srvOpts := gitmirror.ServerOptions{Root: root, GitPath: cfg.gitPath, MaxConcurrent: cfg.maxConcurrent, PushMaxBytes: cfg.pushMax}
-	svc := service.NewGitService(service.GitDeps{
+	deps := service.GitDeps{
 		Keys:             keys,
 		Repos:            &gitTestRepos{repo: repo},
 		NamespaceMembers: &gitTestMembers{members: map[uuid.UUID]bool{ownerID: true, readOnlyID: true}},
 		ProjectAccess:    &gitTestAccess{read: map[uuid.UUID]bool{viewerID: true}, write: map[uuid.UUID]bool{}},
-		Mirrors:          gitTestMirrors{},
+		Mirrors:          gitTestMirrors{unmirrored: cfg.unmirrored},
 		Mirror:           gitmirror.NewServer(srvOpts),
-	})
+	}
+	if cfg.hostingOff {
+		deps.Mirror = nil
+	}
+	svc := service.NewGitService(deps)
 	limiter := middleware.NewFailureLimiter(0.0001, cfg.failBurst, nil)
 	return startGitRouter(t, svc, limiter, GitHandlerOptions{Timeout: time.Minute, UploadMaxBytes: cfg.uploadMax, PushMaxBytes: cfg.pushMax}, repo, mirrorDir, upstream)
 }
 
-func startGitRouter(t *testing.T, svc gitService, limiter *middleware.FailureLimiter, o GitHandlerOptions, repo *model.SourceRepo, mirrorDir, upstream string) *gitEnv {
+func startGitRouter(t *testing.T, svc gitService, limiter *middleware.FailureLimiter, o GitHandlerOptions, repo *model.SourceRepo, mirrorDir, upstream string, outer ...func(http.Handler) http.Handler) *gitEnv {
 	t.Helper()
 	env := &gitEnv{t: t, repo: repo, mirrorDir: mirrorDir, upstream: upstream, taps: &gitTaps{}}
 	h := NewGitHandler(svc, limiter, o)
 	r := chi.NewRouter()
+	for _, mw := range outer {
+		r.Use(mw)
+	}
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			env.inflight.Add(1)
@@ -319,7 +352,16 @@ func (e *gitEnv) get(rest, key string) (*http.Response, string) {
 	return e.do(rawReq{method: http.MethodGet, path: e.repoPath(e.repo.Name+".git", rest), key: key})
 }
 
+// post sends a POST to a git route with the Content-Type a git client sends
+// for it, unless hdr names another.
 func (e *gitEnv) post(rest, key string, body io.Reader, hdr map[string]string) (*http.Response, string) {
+	if _, set := hdr["Content-Type"]; !set {
+		withType := map[string]string{"Content-Type": "application/x-" + strings.TrimPrefix(rest, "/") + "-request"}
+		for k, v := range hdr {
+			withType[k] = v
+		}
+		hdr = withType
+	}
 	return e.do(rawReq{method: http.MethodPost, path: e.repoPath(e.repo.Name+".git", rest), key: key, body: body, header: hdr})
 }
 
@@ -587,6 +629,130 @@ func TestGit_AccessAnswers(t *testing.T) {
 	}
 }
 
+func TestGit_ReadinessRefusals(t *testing.T) {
+	const upload = "/info/refs?service=git-upload-pack"
+	const receive = "/info/refs?service=git-receive-pack"
+	tests := []struct {
+		name      string
+		mod       func(*gitEnvConfig)
+		cloneable bool   // a clone works, so only a push is refused
+		status    int    // the refusal's status
+		message   string // and what it says
+	}{
+		{"a repository no project uses", func(c *gitEnvConfig) { c.unmirrored = true }, false, 409,
+			"this repository is not used by any project, so Weaver holds no copy of it"},
+		{"a copy not yet converted to the hosted layout", func(c *gitEnvConfig) { c.noLayout = true }, true, 409,
+			"Weaver's copy is not ready for pushes yet; it converts at its next sync"},
+		{"MIRROR_DIR unset", func(c *gitEnvConfig) { c.hostingOff = true }, false, 503,
+			"repository hosting is not available"},
+		{"a read-only mirror directory", func(c *gitEnvConfig) { c.readOnlyDir = true }, true, 503,
+			"the API's mirror mount is read-only"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newGitTestServer(t, tt.mod)
+			code := strconv.Itoa(tt.status)
+
+			// The raw answers: the status, the plain-text message and the
+			// retry hint only a busy server sends.
+			path := receive
+			if !tt.cloneable {
+				path = upload
+			}
+			resp, body := env.get(path, keyOwner)
+			if resp.StatusCode != tt.status || !strings.Contains(body, tt.message) {
+				t.Errorf("GET %s = %d %q, want %d %q", path, resp.StatusCode, body, tt.status, tt.message)
+			}
+			if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/plain") {
+				t.Errorf("Content-Type = %q, want plain text", resp.Header.Get("Content-Type"))
+			}
+
+			if !tt.cloneable {
+				out, err := gitClient(t, t.TempDir(), "clone", "--quiet", env.url(keyOwner), filepath.Join(t.TempDir(), "c"))
+				if err == nil || !strings.Contains(out, code) {
+					t.Errorf("clone: err = %v, output %q, want a failure that names %s", err, out, code)
+				}
+				return
+			}
+			// Reading still works; only the push is refused.
+			dir := env.clone(keyOwner)
+			gitOK(t, dir, "checkout", "--quiet", "-b", "work")
+			commitFile(t, dir, "one", "1\n")
+			out, err := gitClient(t, dir, "push", "origin", "work")
+			if err == nil || !strings.Contains(out, code) {
+				t.Errorf("push: err = %v, output %q, want a failure that names %s", err, out, code)
+			}
+			if got, ok := env.mirrorRef("refs/heads/work"); ok {
+				t.Errorf("the refused push moved refs/heads/work to %s", got)
+			}
+		})
+	}
+}
+
+func TestGit_PostNeedsGitsMediaType(t *testing.T) {
+	body := func() io.Reader { return strings.NewReader("0000") }
+	tests := []struct {
+		name string
+		rest string
+		ct   string // "" = send none
+		want int
+	}{
+		{"upload-pack, its type", "/git-upload-pack", "application/x-git-upload-pack-request", 200},
+		{"receive-pack, its type", "/git-receive-pack", "application/x-git-receive-pack-request", 200},
+		{"the type is not case-sensitive", "/git-receive-pack", "Application/X-Git-Receive-Pack-Request", 200},
+		{"a form post (the cross-site case)", "/git-receive-pack", "text/plain", 415},
+		{"a urlencoded form", "/git-receive-pack", "application/x-www-form-urlencoded", 415},
+		{"no type", "/git-receive-pack", "", 415},
+		{"upload-pack's type on receive-pack", "/git-receive-pack", "application/x-git-upload-pack-request", 415},
+		{"receive-pack's type on upload-pack", "/git-upload-pack", "application/x-git-receive-pack-request", 415},
+		{"a parameter git never sends", "/git-upload-pack", "application/x-git-upload-pack-request; charset=utf-8", 415},
+		{"the advertisement's type", "/git-upload-pack", "application/x-git-upload-pack-advertisement", 415},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := &stubGitService{}
+			env := newStubEnv(t, svc)
+			hdr := map[string]string{"Content-Type": tt.ct}
+			// A header set to "" is sent empty, which Go's server reads as absent.
+			resp, text := env.post(tt.rest, keyOwner, body(), hdr)
+			if resp.StatusCode != tt.want {
+				t.Fatalf("status = %d (%q), want %d", resp.StatusCode, text, tt.want)
+			}
+			if tt.want == 415 {
+				if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/plain") {
+					t.Errorf("Content-Type = %q, want a plain-text answer", resp.Header.Get("Content-Type"))
+				}
+				if svc.lastServe.Service != "" {
+					t.Errorf("git ran for a request of the wrong media type: %+v", svc.lastServe)
+				}
+			}
+		})
+	}
+
+	t.Run("info/refs needs none", func(t *testing.T) {
+		env := newStubEnv(t, &stubGitService{})
+		resp, _ := env.get("/info/refs?service=git-upload-pack", keyOwner)
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("status = %d, want 200", resp.StatusCode)
+		}
+	})
+
+	t.Run("a refused media type is checked before the credential", func(t *testing.T) {
+		// A cross-site form post must not reach authentication, whose
+		// answers (and failure count) a page could provoke.
+		authed := false
+		svc := &stubGitService{auth: func(string) (*model.AuthInfo, error) {
+			authed = true
+			return &model.AuthInfo{UserID: uuid.New()}, nil
+		}}
+		env := newStubEnv(t, svc)
+		env.post("/git-receive-pack", keyOwner, body(), map[string]string{"Content-Type": "text/plain"})
+		if authed {
+			t.Error("a request of the wrong media type reached authentication")
+		}
+	})
+}
+
 func TestGit_RouteShape(t *testing.T) {
 	env := newGitTestServer(t)
 	id := env.repo.ID.String()
@@ -679,6 +845,56 @@ func newStubEnv(t *testing.T, svc gitService) *gitEnv {
 	return startGitRouter(t, svc, middleware.NewFailureLimiter(1, 5, nil), GitHandlerOptions{}, repo, "", "")
 }
 
+// gitLogRecorder keeps the server log entries Logging records.
+type gitLogRecorder struct {
+	mu      sync.Mutex
+	entries []model.ServerLogEntry
+}
+
+func (g *gitLogRecorder) Record(_ context.Context, e model.ServerLogEntry) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.entries = append(g.entries, e)
+}
+
+func (g *gitLogRecorder) all() []model.ServerLogEntry {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]model.ServerLogEntry(nil), g.entries...)
+}
+
+func TestGit_ServerLogNamesTheCaller(t *testing.T) {
+	caller := &model.AuthInfo{UserID: uuid.New(), Email: "ada@example.test", KeyType: model.KeyTypeUser, KeyID: uuid.New(), KeyName: "laptop"}
+	svc := &stubGitService{auth: func(authorization string) (*model.AuthInfo, error) {
+		if authorization == "" {
+			return nil, &service.GitError{Status: http.StatusUnauthorized, Message: "authentication required", Challenge: true}
+		}
+		return caller, nil
+	}}
+	rec := &gitLogRecorder{}
+	repo := &model.SourceRepo{ID: uuid.New(), Name: "demo"}
+	env := startGitRouter(t, svc, middleware.NewFailureLimiter(1, 5, nil), GitHandlerOptions{}, repo, "", "",
+		middleware.Logging(zerolog.Nop(), rec, nil))
+
+	env.get("/info/refs?service=git-upload-pack", "")
+	env.get("/info/refs?service=git-upload-pack", keyOwner)
+
+	got := rec.all()
+	if len(got) != 2 {
+		t.Fatalf("recorded %d entries, want 2: %+v", len(got), got)
+	}
+	if anon := got[0]; anon.ActorType != model.ServerLogActorAnonymous || anon.UserID != nil || anon.UserEmail != "" {
+		t.Errorf("a refused request recorded a caller: %+v", anon)
+	}
+	e := got[1]
+	if e.ActorType != model.ServerLogActorAPIKey || e.UserID == nil || *e.UserID != caller.UserID || e.UserEmail != caller.Email {
+		t.Errorf("actor = %q %v %q, want the API key's user", e.ActorType, e.UserID, e.UserEmail)
+	}
+	if e.KeyID == nil || *e.KeyID != caller.KeyID || e.KeyName != "laptop" {
+		t.Errorf("key = %v %q, want the key the caller used", e.KeyID, e.KeyName)
+	}
+}
+
 func TestGit_Busy(t *testing.T) {
 	// A fake service stands in for a server whose slots are all taken.
 	svc := &stubGitService{serve: func(gitmirror.ServeRequest) error {
@@ -725,6 +941,45 @@ func TestGit_ServiceFailuresAreNotSentToTheClient(t *testing.T) {
 			t.Errorf("status = %d, body = %q, want 500 without the cause", resp.StatusCode, body)
 		}
 	})
+}
+
+func TestGit_ProtocolHeaderDecidesBothTogether(t *testing.T) {
+	const serviceLine = "001e# service=git-upload-pack\n0000"
+	tests := []struct {
+		name        string
+		header      string
+		wantEnv     string // what reaches git as the Git-Protocol
+		wantService bool   // the advertisement starts with the # service line
+	}{
+		{"no header", "", "", true},
+		{"version 2", "version=2", "version=2", false},
+		{"version 2 or 1", "version=2:version=1", "version=2:version=1", false},
+		{"version 1", "version=1", "version=1", true},
+		{"version 2 beside something git would drop", "version=2 extra", "", true},
+		{"version 2 in capitals", "VERSION=2", "", true},
+		{"version 2 too long", "version=2" + strings.Repeat(":a", 40), "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := &stubGitService{serve: func(req gitmirror.ServeRequest) error {
+				_, err := req.Out.Write([]byte("0008ADV\n"))
+				return err
+			}}
+			env := newStubEnv(t, svc)
+			hdr := map[string]string{}
+			if tt.header != "" {
+				hdr["Git-Protocol"] = tt.header
+			}
+			env.do(rawReq{method: "GET", path: env.repoPath("demo.git", "/info/refs?service=git-upload-pack"), key: keyOwner, header: hdr})
+			if svc.lastServe.Protocol != tt.wantEnv {
+				t.Errorf("git was handed Protocol %q, want %q", svc.lastServe.Protocol, tt.wantEnv)
+			}
+			body, _ := env.taps.last()
+			if got := strings.HasPrefix(body, serviceLine); got != tt.wantService {
+				t.Errorf("advertisement %q: service line present = %v, want %v", body, got, tt.wantService)
+			}
+		})
+	}
 }
 
 func TestGit_ProtocolReachesUploadPackOnly(t *testing.T) {
@@ -941,7 +1196,7 @@ func TestGit_StalledBodyDoesNotHoldTheConnection(t *testing.T) {
 	auth := base64.StdEncoding.EncodeToString([]byte("x:" + keyOwner))
 	// 100 KiB promised, 10 bytes sent. net/http drains an unread body of under
 	// 256 KiB; a bigger one it just closes the connection on.
-	fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nAuthorization: Basic %s\r\nContent-Length: %d\r\n\r\n0123456789",
+	fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nAuthorization: Basic %s\r\nContent-Type: application/x-git-upload-pack-request\r\nContent-Length: %d\r\n\r\n0123456789",
 		env.repoPath("demo.git", "/git-upload-pack"), auth, 100<<10)
 
 	// The response goes out at once; the connection is the server's again

@@ -43,6 +43,17 @@ const serveStderrCap = 8 << 10
 // so a client cannot put a newline or a second variable into the environment.
 var protocolHeader = regexp.MustCompile(`^[a-z0-9=:]{1,64}$`)
 
+// CleanProtocol returns a Git-Protocol header as git will see it: the header
+// itself when it is well formed, else "". A caller that must decide anything
+// from the header (whether the response carries a "# service" line) decides
+// from this value, the one Serve passes on, never from the raw header.
+func CleanProtocol(header string) string {
+	if protocolHeader.MatchString(header) {
+		return header
+	}
+	return ""
+}
+
 // ServerOptions configures a Server.
 type ServerOptions struct {
 	Root          string // directory holding <repo id>.git
@@ -148,7 +159,7 @@ func (s *Server) env(protocol string) []string {
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_TERMINAL_PROMPT=0",
 	}
-	if protocolHeader.MatchString(protocol) {
+	if protocol = CleanProtocol(protocol); protocol != "" {
 		env = append(env, "GIT_PROTOCOL="+protocol)
 	}
 	// An ordered list, not a map: for receive.hideRefs git applies the entries

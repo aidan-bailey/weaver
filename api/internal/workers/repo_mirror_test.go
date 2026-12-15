@@ -557,6 +557,87 @@ func TestMirrorTask_Prune_KeepsMirrorWithOwnWork(t *testing.T) {
 	}
 }
 
+// keptLines counts the "kept" lines in the task's log.
+func keptLines(buf *bytes.Buffer) int { return strings.Count(buf.String(), "mirror kept") }
+
+func TestMirrorTask_Prune_LogsAKeptMirrorOncePerProcess(t *testing.T) {
+	dir, id, mirrorDir := pruneFixture(t, true)
+	orphanID := uuid.New()
+	orphanDir := filepath.Join(dir, orphanID.String()+".git")
+	if err := os.Mkdir(orphanDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(orphanDir, gitmirror.LayoutFile), []byte("2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := newFakeMirrorStore()
+	store.prunable = []uuid.UUID{id}
+	store.ids = map[uuid.UUID]bool{id: true}
+	git := &fakeMirrorGit{hasOwnWork: map[string]bool{mirrorDir: true, orphanDir: true}}
+	var buf bytes.Buffer
+	task := newTestMirrorTask(store, git, fakeCreds{}, testMirrorCfg(dir), zerolog.New(&buf))
+
+	for range 3 { // three prune ticks
+		if err := task.prune(context.Background()); err != nil {
+			t.Fatalf("prune: %v", err)
+		}
+	}
+	// One line for the kept mirror and one for the orphan, not three each.
+	if got := keptLines(&buf); got != 2 {
+		t.Errorf("%d kept lines over three prunes, want 2:\n%s", got, buf.String())
+	}
+	if git.ownWorkChecks() != 6 {
+		t.Errorf("%d own-work checks, want 6: a kept mirror is still checked on every prune", git.ownWorkChecks())
+	}
+}
+
+func TestMirrorTask_Prune_ForgetsAKeptMirrorThatIsNoLongerKept(t *testing.T) {
+	dir, id, mirrorDir := pruneFixture(t, true)
+	store := newFakeMirrorStore()
+	store.prunable = []uuid.UUID{id}
+	store.ids = map[uuid.UUID]bool{id: true}
+	git := &fakeMirrorGit{hasOwnWork: map[string]bool{mirrorDir: true}}
+	var buf bytes.Buffer
+	task := newTestMirrorTask(store, git, fakeCreds{}, testMirrorCfg(dir), zerolog.New(&buf))
+	prune := func() {
+		t.Helper()
+		if err := task.prune(context.Background()); err != nil {
+			t.Fatalf("prune: %v", err)
+		}
+	}
+	remembered := func() int {
+		task.mu.Lock()
+		defer task.mu.Unlock()
+		return len(task.keptLogged)
+	}
+
+	prune()
+	if remembered() != 1 || keptLines(&buf) != 1 {
+		t.Fatalf("after the first prune: remembered %d, %d lines; want 1 and 1", remembered(), keptLines(&buf))
+	}
+
+	// A project links the repository again: it is no longer prunable.
+	store.prunable = nil
+	prune()
+	if remembered() != 0 {
+		t.Errorf("remembered %d IDs after the mirror was relinked, want 0", remembered())
+	}
+
+	// Unlinked again, it is a new case and is logged again.
+	store.prunable = []uuid.UUID{id}
+	prune()
+	if keptLines(&buf) != 2 {
+		t.Errorf("%d kept lines after it was unlinked again, want 2", keptLines(&buf))
+	}
+
+	// Its work is gone upstream (the copy now holds nothing of its own): it is removed.
+	git.hasOwnWork[mirrorDir] = false
+	prune()
+	if dirExists(mirrorDir) || remembered() != 0 {
+		t.Errorf("removed = %v, remembered %d; want the mirror gone and no memory of it", !dirExists(mirrorDir), remembered())
+	}
+}
+
 func TestMirrorTask_Prune_RemovesMirrorWithoutOwnWork(t *testing.T) {
 	dir, id, mirrorDir := pruneFixture(t, true)
 	store := newFakeMirrorStore()

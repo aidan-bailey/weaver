@@ -68,7 +68,7 @@ func newActivityRouter(rec ActivityRecorder) *chi.Mux {
 func authStub(info *model.AuthInfo) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			noteAuth(r.Context(), info)
+			NoteAuth(r.Context(), info)
 			next.ServeHTTP(w, r)
 		})
 	}
@@ -328,7 +328,7 @@ func TestLogging_RefusedRequestKeepsURLNamespace(t *testing.T) {
 	rec := &fakeRecorder{}
 	r := newActivityRouter(rec)
 	r.Get("/api/v1/{namespace}/projects", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusForbidden) // answered before any noteAuth
+		w.WriteHeader(http.StatusForbidden) // answered before any NoteAuth
 	})
 
 	serve(r, http.MethodGet, "/api/v1/acme/projects")
@@ -590,7 +590,7 @@ func TestAuth_FillsActivityHolder(t *testing.T) {
 }
 
 func TestNoteAuth_WithoutHolderIsANoOp(t *testing.T) {
-	noteAuth(context.Background(), &model.AuthInfo{Email: "x@example.test"}) // must not panic
+	NoteAuth(context.Background(), &model.AuthInfo{Email: "x@example.test"}) // must not panic
 }
 
 func TestLoggedPath(t *testing.T) {

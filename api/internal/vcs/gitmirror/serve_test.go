@@ -212,6 +212,21 @@ func TestServer_ProtocolHeader(t *testing.T) {
 	}
 }
 
+func TestCleanProtocol(t *testing.T) {
+	for in, want := range map[string]string{
+		"version=2":           "version=2",
+		"version=2:version=1": "version=2:version=1",
+		"version=2 extra":     "",
+		"VERSION=2":           "",
+		"version=2\nA=b":      "",
+		"":                    "",
+	} {
+		if got := CleanProtocol(in); got != want {
+			t.Errorf("CleanProtocol(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestServer_BusyBeyondConcurrency(t *testing.T) {
 	s, _ := newServerT(t, "echo up\nsleep 60", func(o *ServerOptions) { o.MaxConcurrent = 1 })
 	ctx, cancel := context.WithCancel(context.Background())

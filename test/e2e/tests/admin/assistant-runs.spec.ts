@@ -226,6 +226,8 @@ test.describe('AI assistant: transition action runs a skill', () => {
     expect(note).toBeDefined();
     expect(note?.via_agent).toBeUndefined();
 
+    // The page loaded before the run wrote its note and its failure event; a reload reads both as they are now,
+    // and the absence checks below are judged after the comments response.
     const commentsLoaded = page.waitForResponse(
       (r) => new URL(r.url()).pathname === `/api/v1/default/projects/${proj().key}/items/${item.item_number}/comments` && r.request().method() === 'GET',
     );

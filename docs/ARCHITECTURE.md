@@ -718,8 +718,10 @@ calls the service, and MEMORY.md and `curation` versions are never fed back in.
 Optional (`LOOM_*`, `api/internal/config/loom.go`): a member starts a [loom](https://github.com/aidan-bailey/loom)
 session from a work item, and the dock (`web/src/components/dock/Dock.tsx`) shows it beside any
 page, in its agent view; the Agents workspace (`web/src/pages/AgentWorkspacePage.tsx`, `/user/agents`) shows
-your agents in a rail beside the chosen one's chat. Loom runs on the same machine; the API and worker reach its integration listener
-at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.internal` in Compose.
+your agents in a rail beside the chosen one's chat, and a live agent's side panel (its Mockup, Design, Plan,
+Changes and Jobs tabs) as a third column that can widen over the chat. Loom runs on the same machine; the API
+and worker reach its integration listener at `LOOM_URL` with a bearer token (`api/internal/loom`), through
+`host.docker.internal` in Compose.
 The two Agents pages and the workspace also list your open Weaver agent chats (any assistant agent but the
 Assistant, told apart by key, from `GET /assistant/conversations` through `web/src/utils/agentChats.ts`),
 the pages' tables above the loom rows and the workspace's rail with its waiting rows first (loom, then chats),
@@ -736,10 +738,10 @@ and ask loom nothing, and their sidebar entry, palette entries and workspace lin
   plan usage, and model and effort choices with their defaults through
   `…/agent-session/launch-options` (loom's `launch-defaults` for the repository's workspace, plus
   the resolved `repository` a start would run in, with `home` true when it is the project's home
-  repository), and a start may name an `account`, `model` and `effort`. Weaver stores the model and effort on the
-  row (`loom_sessions.model`, `.effort`), since loom's session reports neither; workflow starts
-  set none of the three, so they run on the workspace's settings. A start, by hand or by a
-  transition, leaves the item's status as it is.
+  repository), and a start may name an `account`, `model` and `effort`. Weaver stores the model and
+  effort on the row (`loom_sessions.model`, `.effort`), since loom's session reports neither;
+  workflow starts set none of the three, so they run on the workspace's settings. A start, by hand
+  or by a transition, leaves the item's status as it is.
 - The prompt gains a "Finding code" section when the session's repository or a linked one has code
   intelligence on (`agentSymbolRepos`, `api/internal/service/agent_session.go`). It names those
   repositories and tells the agent to use the symbol tools before grep; for the session's own

@@ -1006,15 +1006,17 @@ func (s *AgentSessionService) createInLoom(ctx context.Context, plan *startPlan,
 	})
 }
 
-// LaunchOptions returns loom's accounts, default account and plan usage for
-// the loom workspace of the repository a hand start would run in (repoID,
-// optional, as for Start, with the home repository allowed), and that
-// repository, for the Start dialog's account picker, and in Env the variables in
+// LaunchOptions returns what the Start dialog offers for a hand start of the
+// item. The repository is the one that start would run in (repoID, optional,
+// as for Start, with the home repository allowed), and it is returned too.
+// From loom come the accounts, default account and plan usage of that
+// repository's workspace, for the account picker. Env lists the variables in
 // reach of a session there: the effective list (a repository's variable over
 // a project's over a namespace's of one name), each marked Default when the
-// session gets it without a pick. Requires project owner/admin/member; unlike
-// Start, the caller need not be the assignee, since reading the options
-// starts nothing.
+// session gets it without a pick.
+//
+// Requires project owner/admin/member; unlike Start, the caller need not be
+// the assignee, since reading the options starts nothing.
 func (s *AgentSessionService) LaunchOptions(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, repoID *uuid.UUID) (*AgentLaunchOptions, error) {
 	if !s.Enabled() {
 		return nil, errLoomNotConfigured()

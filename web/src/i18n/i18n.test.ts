@@ -61,6 +61,9 @@ const SAME_VALUE_ALLOWED = new Set([
   'sidebar.pullRequests', // pt: "Pull requests", the locale term for "pull request" is the English one
   'pullRequests.filter.repository', // de: the loanword "Repository", as in issues.filter.repository
   'pullRequests.title', // pt: as in sidebar.pullRequests
+  'tabs.pullRequests', // pt: as in sidebar.pullRequests
+  'pullRequests.open.session', // fr: "Session" is the French word too
+  'pullRequests.open.description', // fr: "Description" is the French word too
   'pullRequests.column.pullRequest', // pt: "Pull request", as in sidebar.pullRequests
   'pullRequests.column.branches', // de, fr, pt: "Branches" is the loanword there too
   'agentDock.title', // "Agents" is the French word too

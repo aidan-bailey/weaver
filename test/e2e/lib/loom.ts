@@ -261,12 +261,25 @@ export async function stubPushCalls(request: APIRequestContext, id: number): Pro
   return (await res.json()).calls;
 }
 
-/** The branch facts loom reports on a session (ADEVT-688); a field left out takes the stub's default (head '', ahead 0, parity known, no PR). */
+/** Loom's push block (ADEVT-1168): whether the workspace pushes on commit, the last head pushed and when, the latest failure and when. */
+export interface StubPush {
+  auto: boolean;
+  head: string;
+  at: string;
+  error: string;
+  error_at: string;
+}
+
+/**
+ * The branch facts loom reports on a session (ADEVT-688); a field left out takes the stub's default (head '', ahead 0,
+ * parity known, no PR, an empty push block, whose own fields left out are false or '').
+ */
 export interface StubWhereabouts {
   head?: string;
   ahead?: number;
   parity_known?: boolean;
   pr?: { number: number; state: string; checks: string; url?: string } | null;
+  push?: Partial<StubPush>;
 }
 
 /**

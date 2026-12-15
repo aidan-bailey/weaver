@@ -158,7 +158,9 @@ func (s *AgentSessionService) adopt(ctx context.Context, row *model.LoomSession,
 // continuing start runs on to row's session. The adopted session was created
 // by an earlier try, whose branch pick isn't kept, so it is picked again from
 // the row's repository. A failed pick is logged: the session is adopted
-// either way.
+// either way. When the row's branch is known and isn't the picked one (a newer
+// session of the item pushed another), nothing moves: the pull request would
+// go to a session on another branch.
 func (s *AgentSessionService) takeAdoptedPullRequest(ctx context.Context, row *model.LoomSession) {
 	if row.SourceRepositoryID == nil {
 		return
@@ -167,6 +169,12 @@ func (s *AgentSessionService) takeAdoptedPullRequest(ctx context.Context, row *m
 	if err != nil {
 		log.Ctx(ctx).Warn().Err(err).Str("loom_session_row", row.ID.String()).
 			Msg("finding the adopted start's pull request to move to its session")
+		return
+	}
+	if cont != nil && cont.PullRequest != nil && row.Branch != nil && *row.Branch != "" && *row.Branch != cont.Branch {
+		log.Ctx(ctx).Warn().Str("loom_session_row", row.ID.String()).Str("branch", *row.Branch).
+			Str("continued_branch", cont.Branch).Str("pull_request_id", cont.PullRequest.ID.String()).
+			Msg("the adopted start runs on another branch; leaving the continued branch's pull request where it is")
 		return
 	}
 	s.takePullRequest(ctx, row, cont)

@@ -31,10 +31,13 @@ type continuedBranch struct {
 // item's newest session's branch in repoID. It returns nil, so the start cuts
 // a new branch, when the item has no such session, when any pull request from
 // the branch is merged, when one is closed and none is open (closing the pull
-// request is how the user starts fresh), or when the mirror is on, has the
-// repository, and lacks the branch. A mirror that fails otherwise (busy, timing
-// out) keeps the branch: loom checks it anyway, and refuses one it can't use.
-// With several open pull requests, the newest is the one that moves.
+// request is how the user starts fresh), or when the branch has no open pull
+// request and the mirror is on, has the repository, and lacks the branch. A
+// mirror that fails otherwise (busy, timing out) keeps the branch: loom checks
+// it anyway, and refuses one it can't use. An open pull request skips the
+// mirror check, since a new branch would leave it open beside the new
+// session's: loom decides, and its refusal fails the start. With several open
+// pull requests, the newest is the one that moves.
 func (s *AgentSessionService) continueBranch(ctx context.Context, itemID, repoID uuid.UUID) (*continuedBranch, error) {
 	sessions, err := s.sessions.ListBranchedForItem(ctx, itemID)
 	if err != nil {
@@ -74,7 +77,7 @@ func (s *AgentSessionService) continueBranch(ctx context.Context, itemID, repoID
 		}
 	}
 
-	if s.branchMirror != nil && s.branchMirror.Exists(repoID) {
+	if cont.PullRequest == nil && s.branchMirror != nil && s.branchMirror.Exists(repoID) {
 		if _, err := s.branchMirror.Resolve(ctx, repoID, cont.Branch); err != nil {
 			if errors.Is(err, gitmirror.ErrRefNotFound) {
 				return nil, nil

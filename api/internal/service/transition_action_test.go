@@ -1084,6 +1084,35 @@ func TestTransitionAction_StartSessionSkill(t *testing.T) {
 	}
 }
 
+// Turning a start_session action with a skill into a prompt_session is
+// refused while the skill stays, and accepted when the same patch clears it
+// (SkillName ""), as the web form sends it.
+func TestTransitionAction_TypeChangeClearsTheSkill(t *testing.T) {
+	ctx := context.Background()
+	f := newTransitionActionFixture()
+	a := f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, SessionPolicy: model.SessionPolicyNew,
+		Prompt: strPtr("Moved."), SkillName: strPtr("implement")})
+
+	_, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{
+		ActionType: ptr(model.TransitionActionPromptSession), SessionPolicy: ptr(model.SessionPolicyReuse)})
+	wantKey(t, err, model.ErrValidation, "transition_action_skill_unsupported")
+	if stored := f.repo.actions[a.ID]; stored.ActionType != model.TransitionActionStartSession || stored.SkillName == nil {
+		t.Errorf("a refused update changed the stored action: %+v", stored)
+	}
+
+	got, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{
+		ActionType: ptr(model.TransitionActionPromptSession), SessionPolicy: ptr(model.SessionPolicyReuse), SkillName: ptr("")})
+	if err != nil {
+		t.Fatalf("update clearing the skill: %v", err)
+	}
+	if got.ActionType != model.TransitionActionPromptSession || got.SkillName != nil {
+		t.Errorf("got type %q, skill %v; want prompt_session and no skill", got.ActionType, got.SkillName)
+	}
+	if stored := f.repo.actions[a.ID]; stored.SkillName != nil {
+		t.Errorf("stored skill = %v, want nil", stored.SkillName)
+	}
+}
+
 func TestTransitionActionService_OptionsListsAgentsThatMayRun(t *testing.T) {
 	f := newTransitionActionFixture()
 	opts, err := f.svc.Options(context.Background(), f.admin)

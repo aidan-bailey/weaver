@@ -138,6 +138,23 @@ func TestStart_ContinueBranchMirrorOffSendsBranch(t *testing.T) {
 	})
 }
 
+// An open pull request outranks the mirror: a branch the mirror never fetched
+// is still sent and its pull request moves, rather than a new branch leaving
+// that pull request open beside the new session's.
+func TestStart_ContinueBranchOpenPullRequestOutranksTheMirror(t *testing.T) {
+	e := newASEnv(t)
+	s1 := e.seedBranched(e.repo.ID, "agent/1", 2*time.Hour)
+	pr := e.seedPull("agent/1", model.PullRequestOpen, 3, s1.ID, time.Hour)
+	e.branches.resolveErr = fmt.Errorf("x: %w", gitmirror.ErrRefNotFound)
+	row, req := e.mustStartContinuing(t)
+	if req.Branch != "agent/1" {
+		t.Fatalf("branch %q, want agent/1: the open pull request's branch goes to loom unchecked", req.Branch)
+	}
+	if len(e.pulls.moves) != 1 || e.pulls.moves[pr.ID] != row.ID {
+		t.Fatalf("moves %v, want %s → %s", e.pulls.moves, pr.ID, row.ID)
+	}
+}
+
 func TestStart_ContinueBranchMirrorBusySendsBranch(t *testing.T) {
 	e := newASEnv(t)
 	e.seedBranched(e.repo.ID, "agent/1", 2*time.Hour)

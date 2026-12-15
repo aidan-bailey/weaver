@@ -577,6 +577,25 @@ func TestConfirmStart_AdoptedContinuingStartMovesPullRequest(t *testing.T) {
 	}
 }
 
+// An adopted row whose branch is known and isn't the branch the pick would
+// continue (a newer session of the item pushed another) takes no pull request:
+// it would leave the pull request with a session on another branch.
+func TestConfirmStart_AdoptedOnAnotherBranchMovesNothing(t *testing.T) {
+	e := newConfirmEnv(t)
+	newer := e.seedBranched(e.repo.ID, "agent/1", -time.Hour) // started after the row
+	e.seedPull("agent/1", model.PullRequestOpen, 3, newer.ID, time.Minute)
+	own := "agent/0"
+	e.row.Branch = &own
+	e.loom.found = []loom.FoundSession{{ID: 9, CreatedAt: e.at(0)}}
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.continuing())
+	if err != nil || !adopted {
+		t.Fatalf("ConfirmStart = %v, %v; want adopted", adopted, err)
+	}
+	if e.pulls.moveCalls != 0 {
+		t.Fatalf("moves %v, want none: the row runs on agent/0", e.pulls.moves)
+	}
+}
+
 // A lookup that only confirms (no create) moves nothing: it cannot tell
 // whether the start continued.
 func TestConfirmStart_AdoptedWithoutCreateMovesNothing(t *testing.T) {

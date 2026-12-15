@@ -768,12 +768,15 @@ and ask loom nothing, and their sidebar entry, palette entries and workspace lin
 - A start with `StartAgentInput.ContinueBranch` (an action with `continue_branch`; never a hand
   start) continues the item's newest branch in the picked repository (`continueBranch`,
   `api/internal/service/agent_session_branch.go`). It cuts a new branch when the item has no such
-  session, the branch has a merged pull request, it has a closed one and none open, or the mirror
-  lacks the branch. Otherwise `loom.CreateRequest.Branch` carries the branch, and a refusal fails
-  the start. Once loom accepts the create, or `ConfirmStart` adopts it, the branch's open pull
-  request moves to the session (`MoveToSession`, no event). A queued start carries the switch in
-  its row and the worker's start passes it on; the worker gets the mirror and the pull request
-  store for this, as the API does.
+  session, the branch has a merged pull request, it has a closed one and none open, or it has no
+  open pull request and the mirror lacks the branch. Otherwise `loom.CreateRequest.Branch` carries
+  the branch, and a refusal fails the start. Once loom accepts the create, or `ConfirmStart` adopts
+  it (unless the adopted row already runs on another branch), the branch's open pull request moves
+  to the session (`MoveToSession`, no event). `PullRequestService` keeps one open pull request per
+  repository and head branch on every open path (Open, Reopen, the agent's `open_pull_request`,
+  which answers the branch's open one), and `OpenableSessions` lists a session with its branch's
+  open pull request. A queued start carries the switch in its row and the worker's start passes it
+  on; the worker gets the mirror and the pull request store for this, as the API does.
 - The relay (`…/items/{itemNumber}/agent-session`, `/turns`, `/send`, `/asks/{ask}/answer`) passes
   loom's JSON through unchanged; the frontend's `web/src/api/loomTypes.ts` copies loom's types.
 - `…/agent-session/stream` (`AgentSessionHandler.Stream`) is an SSE relay of loom's integration stream.

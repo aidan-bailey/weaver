@@ -16,8 +16,10 @@
 
 ## Adding a built-in agent
 
+The models are the Assistant (`assistant`, migration `000097_create_assistant_agents`) and the Designer (`designer`, migration `000107_create_designer_agent`).
+
 1. **A `BuiltinAgents` entry** (`api/internal/assistant/agents.go`): key, name, description, icon, tool set, unattended rule, and its default instructions from an embedded file beside it. The key becomes reserved.
-2. **A migration** that inserts its row with the same name, description and icon as the entry (model: `000097_create_assistant_agents`, which inserts the Assistant). The key, tool set and rule come from code at run time; the row's instructions stay empty until an admin edits them, and the entry's apply until then.
+2. **A migration** that inserts its row with the same name, description and icon as the entry (models: `000097_create_assistant_agents`, which inserts the Assistant, and `000107_create_designer_agent`). If a live custom agent may already hold the key, the migration first renames it (`'<key>-' || substr(id::text, 1, 8)`): chats, runs and actions point at an agent by id, so they follow it. The row may also set its `model` and `effort`, which an admin can change later. The key, tool set and rule come from code at run time; the row's instructions stay empty until an admin edits them, and the entry's apply until then.
 3. **The prompt-tools test** checks the instructions against the set: `TestPromptTools_BuiltinInstructionsNameTheirSetsTools` fails on a tool the set lacks.
 4. **The admin form's reserved keys**: add the key to `RESERVED_AGENT_KEYS` (`web/src/utils/assistantAgents.ts`), or the form offers it to a new custom agent and only the server's refusal says no. The dock needs nothing more: the new agent's tab, its `+` entry and its list mark come from `GET /assistant/agents` and the chat list, and its default name reaches the UI as typed, since only the Assistant's default name is translated (`agentLabel`, `web/src/utils/agentIcons.ts`).
 

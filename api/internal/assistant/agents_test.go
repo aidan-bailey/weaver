@@ -69,6 +69,24 @@ func TestBuiltinAgents_TheAssistant(t *testing.T) {
 	}
 }
 
+func TestBuiltinAgents_TheDesigner(t *testing.T) {
+	raw, err := os.ReadFile("designer_instructions.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := BuiltinAgent{
+		Key: "designer", Name: "Designer", Description: "Turns a work item into an approved spec", Icon: "pen-tool",
+		ToolSet: "author", UnattendedRule: "own_item", Instructions: strings.TrimSpace(string(raw)),
+	}
+	got, ok := BuiltinAgentByKey("designer")
+	if !ok {
+		t.Fatal("no built-in designer")
+	}
+	if got != want {
+		t.Fatalf("designer = %+v\nwant %+v", got, want)
+	}
+}
+
 func TestAgentIcons_LeaveOutTheLoomAgentsBot(t *testing.T) {
 	seen := map[string]bool{}
 	for _, icon := range AgentIcons {

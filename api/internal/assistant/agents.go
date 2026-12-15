@@ -28,6 +28,9 @@ func ValidUnattendedRule(name string) bool {
 // AgentKeyAssistant is the key of the built-in Assistant.
 const AgentKeyAssistant = "assistant"
 
+// AgentKeyDesigner is the key of the built-in Designer.
+const AgentKeyDesigner = "designer"
+
 // MaxAgentInstructionsBytes caps an agent's instructions.
 const MaxAgentInstructionsBytes = 65536
 
@@ -51,6 +54,9 @@ type BuiltinAgent struct {
 //go:embed assistant_instructions.txt
 var assistantInstructions string
 
+//go:embed designer_instructions.txt
+var designerInstructions string
+
 // BuiltinAgents are the agents that ship with Weaver.
 var BuiltinAgents = []BuiltinAgent{
 	{
@@ -61,6 +67,15 @@ var BuiltinAgents = []BuiltinAgent{
 		ToolSet:        ToolSetAssistant,
 		UnattendedRule: UnattendedStandard,
 		Instructions:   strings.TrimSpace(assistantInstructions),
+	},
+	{
+		Key:            AgentKeyDesigner,
+		Name:           "Designer",
+		Description:    "Turns a work item into an approved spec",
+		Icon:           "pen-tool",
+		ToolSet:        ToolSetAuthor,
+		UnattendedRule: UnattendedOwnItem,
+		Instructions:   strings.TrimSpace(designerInstructions),
 	},
 }
 

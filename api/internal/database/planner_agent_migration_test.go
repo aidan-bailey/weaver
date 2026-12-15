@@ -12,9 +12,9 @@ import (
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 )
 
-// plannerPrev is the migration before 000111_create_planner_agent on this
-// branch's main.
-const plannerPrev = 108
+// plannerPrev is the migration before 000111_create_planner_agent:
+// 000110_complexity_levels.
+const plannerPrev = 110
 
 // TestDB_PlannerAgentMigration pins 000111: the built-in Planner's row matches
 // code, with opus at xhigh and no stored instructions; a live custom agent that

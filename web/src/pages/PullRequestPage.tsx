@@ -155,6 +155,7 @@ export function PullRequestPage() {
   const notices = pullRequestNotices(pr, {
     errorKey: getErrorKey(compare.error),
     alreadyInBase: compare.data?.already_in_base,
+    landedInBase: compare.data?.landed_in_base,
   })
   const ready = view.kind === 'ready' ? view.compare : null
   const tabs = [

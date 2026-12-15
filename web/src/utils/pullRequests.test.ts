@@ -6,6 +6,7 @@ import {
   compareView,
   countLabel,
   eventLine,
+  mergeBlock,
   parsePullRoute,
   pullFilterFromParams,
   pullFilterToParams,
@@ -139,7 +140,37 @@ const session = (over: Partial<NonNullable<PullRequestDetail['session']>> = {}) 
   ...over,
 })
 
+describe('mergeBlock', () => {
+  it('is not_in_mirror without a stored head, whatever the session', () =>
+    expect(mergeBlock(detail({ head_commit: null, session: null }))).toBe('not_in_mirror'))
+  it('is session_ended without a session', () => expect(mergeBlock(detail({ session: null }))).toBe('session_ended'))
+  it('is session_ended once the session ended', () =>
+    expect(mergeBlock(detail({ session: session({ ended_at: '2026-12-15T11:00:00Z' }) }))).toBe('session_ended'))
+  it('is null for a live session, even while the mirror is behind loom', () => {
+    expect(mergeBlock(detail({ session: session() }))).toBeNull()
+    expect(mergeBlock(detail({ session: session({ head: OTHER }) }))).toBeNull()
+  })
+})
+
 describe('pullRequestNotices', () => {
+  it('says not_pushed for a merged pull request whose commit is not on the mirror base', () =>
+    expect(pullRequestNotices(detail({ state: 'merged' }), { landedInBase: false })).toEqual(['not_pushed']))
+  it('says nothing once it is pushed, or when the check had no answer', () => {
+    expect(pullRequestNotices(detail({ state: 'merged' }), { landedInBase: true })).toEqual([])
+    expect(pullRequestNotices(detail({ state: 'merged' }), { landedInBase: null })).toEqual([])
+    expect(pullRequestNotices(detail({ state: 'merged' }), {})).toEqual([])
+  })
+  it('never says not_pushed on an open pull request', () =>
+    expect(pullRequestNotices(detail(), { landedInBase: false })).toEqual([]))
+  it('hides already_in_base and landed_on_base on a merged pull request', () => {
+    expect(pullRequestNotices(detail({ state: 'merged', merge_base: null }), { alreadyInBase: true })).toEqual([])
+    expect(pullRequestNotices(detail({ state: 'merged' }), { alreadyInBase: true })).toEqual([])
+  })
+  it('puts not_pushed last', () =>
+    expect(pullRequestNotices(detail({ state: 'merged', branch_deleted_at: '2026-12-11T10:00:00Z' }), { landedInBase: false })).toEqual([
+      'branch_deleted',
+      'not_pushed',
+    ]))
   it('has none for a pull request that is up to date', () =>
     expect(pullRequestNotices(detail({ session: session() }), {})).toEqual([]))
   it('says not_in_mirror when no head was stored', () =>
@@ -308,26 +339,33 @@ describe('eventLine', () => {
     created_at: '2026-12-15T10:00:00Z',
   })
   it.each(['opened', 'edited', 'closed', 'reopened', 'branch_deleted'])('names the %s line', (type) =>
-    expect(eventLine(event(type), 'ADEVT')).toEqual({ key: `pullRequests.event.${type}`, params: {} }))
+    expect(eventLine(event(type), 'ADEVT', 'main')).toEqual({ key: `pullRequests.event.${type}`, params: {} }))
   it('shows both short hashes of a push', () =>
-    expect(eventLine(event('pushed', { from: HEAD, to: OTHER }), 'ADEVT')).toEqual({
+    expect(eventLine(event('pushed', { from: HEAD, to: OTHER }), 'ADEVT', 'main')).toEqual({
       key: 'pullRequests.event.pushed',
       params: { from: 'aaaaaaa', to: 'bbbbbbb' },
     }))
   it('shows the first push as one hash', () =>
-    expect(eventLine(event('pushed', { from: null, to: OTHER }), 'ADEVT')).toEqual({
+    expect(eventLine(event('pushed', { from: null, to: OTHER }), 'ADEVT', 'main')).toEqual({
       key: 'pullRequests.event.pushedFirst',
       params: { to: 'bbbbbbb' },
     }))
   it('writes a linked item as a display ID', () => {
-    expect(eventLine(event('item_linked', { work_item_id: 'w', item_number: 23 }), 'ADEVT').params).toEqual({ item: 'ADEVT-23' })
-    expect(eventLine(event('item_unlinked', { item_number: 4 }), 'ADEVT')).toEqual({
+    expect(eventLine(event('item_linked', { work_item_id: 'w', item_number: 23 }), 'ADEVT', 'main').params).toEqual({ item: 'ADEVT-23' })
+    expect(eventLine(event('item_unlinked', { item_number: 4 }), 'ADEVT', 'main')).toEqual({
       key: 'pullRequests.event.item_unlinked',
       params: { item: 'ADEVT-4' },
     })
   })
   it('falls back to a generic line for a type it does not know', () =>
-    expect(eventLine(event('merged_somehow'), 'ADEVT').key).toBe('pullRequests.event.unknown'))
+    expect(eventLine(event('merged_somehow'), 'ADEVT', 'main').key).toBe('pullRequests.event.unknown'))
+  it('names the merged commit and loom\'s base', () =>
+    expect(eventLine(event('merged', { commit: HEAD, base: 'trunk', already: false }), 'ADEVT', 'main')).toEqual({
+      key: 'pullRequests.event.merged',
+      params: { commit: 'aaaaaaa', base: 'trunk' },
+    }))
+  it.each([[{ commit: HEAD, base: '' }], [{ commit: HEAD }]])('falls back to the base branch for %j', (meta) =>
+    expect(eventLine(event('merged', meta), 'ADEVT', 'main').params).toEqual({ commit: 'aaaaaaa', base: 'main' }))
 })
 
 describe('compareView', () => {

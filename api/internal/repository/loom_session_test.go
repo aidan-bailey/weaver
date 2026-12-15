@@ -157,6 +157,21 @@ func TestListArchivedForItemQuery_Shape(t *testing.T) {
 	}
 }
 
+// Open refuses a session whose branch is empty, so the Open dialog's list
+// leaves one out as it does a session with no branch.
+func TestListBranchedForItemQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"work_item_id = $1",
+		"branch IS NOT NULL AND branch <> ''",
+		"source_repository_id IS NOT NULL",
+		"ORDER BY created_at DESC",
+	} {
+		if !strings.Contains(listBranchedForItemQuery, want) {
+			t.Errorf("listBranchedForItemQuery lacks %q", want)
+		}
+	}
+}
+
 // A session being closed is already on its way out, so the Feed leaves it out.
 func TestNeedsYouQuery_SkipsClosing(t *testing.T) {
 	if want := "ls.close_requested_at IS NULL"; !strings.Contains(needsYouForUserQuery, want) {

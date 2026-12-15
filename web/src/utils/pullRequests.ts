@@ -1,0 +1,217 @@
+import type {
+  OpenableSession,
+  PullRequestCompare,
+  PullRequestComment,
+  PullRequestDetail,
+  PullRequestEvent,
+  PullRequestFilter,
+  PullRequestState,
+} from '@/api/pullRequests'
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const MAX_PULL_NUMBER = 2147483647
+
+/** `weaver!12`: the repository's catalog name and the pull request's number. */
+export function pullRef(pr: { repository: { name: string }; number: number }): string {
+  return `${pr.repository.name}!${pr.number}`
+}
+
+/** `<projectBase>/pull-requests/<repoId>/<number>`; `projectBase` is the project's path with no trailing slash. */
+export function pullRequestPath(projectBase: string, repoId: string, number: number): string {
+  return `${projectBase}/pull-requests/${repoId}/${number}`
+}
+
+/** The sessions newest first by `created_at`, ties by ID descending (the newer session has the larger ID). */
+export function sessionsNewestFirst(sessions: OpenableSession[]): OpenableSession[] {
+  return [...sessions].sort((a, b) => {
+    const dt = Date.parse(b.created_at) - Date.parse(a.created_at)
+    if (dt !== 0) return dt
+    return a.id < b.id ? 1 : a.id > b.id ? -1 : 0
+  })
+}
+
+/** The newest session that has no open pull request, or null when every session has one. */
+export function newestFreeSession(sessions: OpenableSession[]): OpenableSession | null {
+  return sessionsNewestFirst(sessions).find((s) => s.open_pull_request === null) ?? null
+}
+
+/** The route's params as a pull request address, or null unless repoId is a UUID and number is 1 to 2147483647 in plain digits. */
+export function parsePullRoute(
+  repoId: string | undefined,
+  number: string | undefined,
+): { repoId: string; number: number } | null {
+  if (!repoId || !UUID_RE.test(repoId)) return null
+  if (!number || !/^[1-9][0-9]*$/.test(number)) return null
+  const n = Number(number)
+  if (n > MAX_PULL_NUMBER) return null
+  return { repoId, number: n }
+}
+
+/** The i18n key of a pull request's state: pullRequests.state.open, .closed or .merged. */
+export function pullStateKey(state: PullRequestState): string {
+  return `pullRequests.state.${state}`
+}
+
+export type TimelineEntry =
+  | { kind: 'event'; at: string; event: PullRequestEvent }
+  | { kind: 'comment'; at: string; comment: PullRequestComment }
+
+function entryId(e: TimelineEntry): string {
+  return e.kind === 'event' ? e.event.id : e.comment.id
+}
+
+/** Events and comments in one list, oldest first by `created_at`; at one instant an event comes before a comment, and entries of one kind go by ID. */
+export function buildTimeline(events: PullRequestEvent[], comments: PullRequestComment[]): TimelineEntry[] {
+  const entries: TimelineEntry[] = [
+    ...events.map((event): TimelineEntry => ({ kind: 'event', at: event.created_at, event })),
+    ...comments.map((comment): TimelineEntry => ({ kind: 'comment', at: comment.created_at, comment })),
+  ]
+  return entries.sort((a, b) => {
+    const dt = Date.parse(a.at) - Date.parse(b.at)
+    if (dt !== 0) return dt
+    if (a.kind !== b.kind) return a.kind === 'event' ? -1 : 1
+    const ia = entryId(a)
+    const ib = entryId(b)
+    return ia < ib ? -1 : ia > ib ? 1 : 0
+  })
+}
+
+/** What the page tells the reader about the mirror, in this order. */
+export type PullRequestNotice =
+  | 'not_in_mirror'
+  | 'mirror_behind'
+  | 'base_missing'
+  | 'commits_gone'
+  | 'branch_deleted'
+  | 'already_in_base'
+  | 'landed_on_base'
+
+/**
+ * The notices that apply, in the union's order. `errorKey` is the compare's error key and `alreadyInBase` its flag.
+ * `mirror_behind` needs a stored head: with none, `not_in_mirror` already says the branch has not reached the mirror.
+ */
+export function pullRequestNotices(
+  pr: PullRequestDetail,
+  compare: { errorKey?: string; alreadyInBase?: boolean },
+): PullRequestNotice[] {
+  const notices: PullRequestNotice[] = []
+  if (pr.head_commit === null) notices.push('not_in_mirror')
+  const s = pr.session
+  if (pr.head_commit !== null && s && s.ended_at === null && s.head !== null && s.head !== pr.head_commit) {
+    notices.push('mirror_behind')
+  }
+  if (compare.errorKey === 'pull_request_base_missing') notices.push('base_missing')
+  if (compare.errorKey === 'pull_request_commits_gone') notices.push('commits_gone')
+  if (pr.branch_deleted_at !== null) notices.push('branch_deleted')
+  // On an open pull request the compare flags commits on the base. With no merge base stored they were there when the
+  // mirror first showed the branch, so the diff is empty; with one, they reached the base later (a Land) and the
+  // compare shows the changes against that stored merge base.
+  if (compare.alreadyInBase) notices.push(pr.merge_base === null ? 'already_in_base' : 'landed_on_base')
+  return notices
+}
+
+/** The first seven characters of a commit hash, or '' for none. */
+export function shortHash(hash: string | null): string {
+  return hash ? hash.slice(0, 7) : ''
+}
+
+/** Reads state (closed, merged, all; anything else is open) and repository (a UUID). */
+export function pullFilterFromParams(params: URLSearchParams): PullRequestFilter {
+  const s = params.get('state')
+  const state = s === 'closed' || s === 'merged' || s === 'all' ? s : 'open'
+  const repository = params.get('repository')
+  return repository && UUID_RE.test(repository) ? { state, repository } : { state }
+}
+
+/** The inverse; omits `state=open` and an empty repository, so the default list has a clean URL. */
+export function pullFilterToParams(f: PullRequestFilter): URLSearchParams {
+  const params = new URLSearchParams()
+  if (f.state !== 'open') params.set('state', f.state)
+  if (f.repository) params.set('repository', f.repository)
+  return params
+}
+
+/**
+ * Whether the list shows its repository filter, and whether the repository the address names is not one of the
+ * project's. The filter shows for a project with several repositories, and whenever the address names one, so a
+ * stale `?repository=` (the list answers it with an empty page, not an error) can always be cleared. While the
+ * repositories load, no repository is called unknown.
+ */
+export function repositoryFilterView(repos: { id: string }[] | undefined, selected?: string): { shown: boolean; unknown: boolean } {
+  return {
+    shown: (repos?.length ?? 0) > 1 || !!selected,
+    unknown: !!selected && !!repos && !repos.some((repo) => repo.id === selected),
+  }
+}
+
+/**
+ * Whether the open comment edit holds text that differs from the comment's saved body. An edit of a comment no longer
+ * listed (deleted elsewhere), or before the comments load, has nothing to lose.
+ */
+export function commentEditUnsaved(editing: { id: string; body: string } | null, comments: { id: string; body: string }[] | undefined): boolean {
+  if (!editing) return false
+  const saved = comments?.find((c) => c.id === editing.id)
+  return saved !== undefined && editing.body !== saved.body
+}
+
+export type PullTab = 'conversation' | 'commits' | 'files'
+
+/** The page's tab from `?tab=`; a missing or unknown value reads as conversation. */
+export function pullTabFromParam(value: string | null): PullTab {
+  return value === 'commits' || value === 'files' ? value : 'conversation'
+}
+
+/** A tab's count: the number, with `+` after it when the list was cut short. */
+export function countLabel(count: number, truncated: boolean): string {
+  return truncated ? `${count}+` : String(count)
+}
+
+/** The i18n key and params of a timeline event's line, after the actor's name. Hashes are shortened. */
+export function eventLine(event: PullRequestEvent, projectKey: string): { key: string; params: Record<string, string> } {
+  const meta = event.metadata ?? {}
+  switch (event.event_type) {
+    case 'pushed': {
+      const from = typeof meta.from === 'string' ? shortHash(meta.from) : ''
+      const to = typeof meta.to === 'string' ? shortHash(meta.to) : ''
+      return from === ''
+        ? { key: 'pullRequests.event.pushedFirst', params: { to } }
+        : { key: 'pullRequests.event.pushed', params: { from, to } }
+    }
+    case 'item_linked':
+    case 'item_unlinked': {
+      const n = meta.item_number
+      return { key: `pullRequests.event.${event.event_type}`, params: { item: typeof n === 'number' ? `${projectKey}-${n}` : '' } }
+    }
+    case 'opened':
+    case 'edited':
+    case 'closed':
+    case 'reopened':
+    case 'branch_deleted':
+      return { key: `pullRequests.event.${event.event_type}`, params: {} }
+    default:
+      return { key: 'pullRequests.event.unknown', params: {} }
+  }
+}
+
+/** The compare answers that are notices, not errors: the mirror lacks the branch, the base branch, or a stored commit. */
+const NOTICE_COMPARE_KEYS = new Set(['pull_request_not_in_mirror', 'pull_request_base_missing', 'pull_request_commits_gone'])
+
+/** What the Commits and Files tabs show for the compare query. */
+export type CompareView =
+  | { kind: 'loading' }
+  /** No compare to show; a notice above the tabs says why. */
+  | { kind: 'unavailable' }
+  /** Any other error, which the tabs show inline. */
+  | { kind: 'failed'; error: unknown }
+  | { kind: 'ready'; compare: PullRequestCompare }
+
+/**
+ * The compare query as a tab view. `enabled` is whether the page asked for it at all (a pull request with no stored
+ * head has nothing to compare); an answer wins over a later error, since the query keeps its data.
+ */
+export function compareView(q: { data?: PullRequestCompare; error: unknown; errorKey?: string; enabled: boolean }): CompareView {
+  if (q.data) return { kind: 'ready', compare: q.data }
+  if (!q.enabled) return { kind: 'unavailable' }
+  if (q.error) return q.errorKey && NOTICE_COMPARE_KEYS.has(q.errorKey) ? { kind: 'unavailable' } : { kind: 'failed', error: q.error }
+  return { kind: 'loading' }
+}

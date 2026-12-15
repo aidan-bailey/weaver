@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronDown, ChevronRight } from 'lucide-react'
-import type { Hunk, PatchFile } from '@/api/loomTypes'
+import { PatchFileList } from '@/components/diff/PatchFileList'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -10,96 +9,22 @@ import { useAgentCanManage } from '@/hooks/useAgentCanManage'
 import { useAgentDiff } from '@/hooks/useAgentSession'
 import {
   diffReadDue,
-  fileNote,
-  fileSubline,
-  hunkHeaderParts,
-  initialOpenFiles,
-  lineKind,
   patchScope,
   patchTotals,
-  splitPath,
-  statusKey,
   type DiffSignal,
-  type LineKind,
 } from '@/utils/agentChanges'
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
 import { landable, landOffered, landWaitsFor, reviewedHead, type LandState } from '@/utils/agentLand'
 import { pushStatus, type BranchFacts, type PushState } from '@/utils/agentPush'
 import { getLocalizedError } from '@/utils/apiError'
+import { initialOpenKeys } from '@/utils/patchKeys'
 import { AgentLandOutcome } from './AgentLandOutcome'
 import { AgentPushOutcome } from './AgentPushOutcome'
 import { AgentPushStatus } from './AgentPushStatus'
 import { ChangeCounts } from './ChangeCounts'
 import { LandAgentModal } from './LandAgentModal'
 import { PushAgentModal } from './PushAgentModal'
-import { BORDER, ERROR_TEXT, MUTED } from './styles'
-
-// MemoryDiffView's add and delete tints; a context line has none, and a "\ No newline" marker is muted.
-const LINE_STYLE: Record<LineKind, string> = {
-  add: 'bg-green-50 text-green-900 dark:bg-green-900/20 dark:text-green-200',
-  del: 'bg-red-50 text-red-900 dark:bg-red-900/20 dark:text-red-200',
-  meta: MUTED,
-  context: 'text-gray-700 dark:text-gray-300',
-}
-
-const STATUS_COLOR: Record<string, string> = {
-  A: 'text-green-700 dark:text-green-400',
-  D: 'text-red-700 dark:text-red-400',
-  R: 'text-indigo-600 dark:text-indigo-400',
-  C: 'text-indigo-600 dark:text-indigo-400',
-}
-
-/** One hunk: its header (the range in indigo, the section heading muted), then its lines, which never wrap. */
-function HunkView({ hunk }: { hunk: Hunk }) {
-  const parts = hunkHeaderParts(hunk.header)
-  const cut = new Set(hunk.cut ?? [])
-  return (
-    <div>
-      <div className="whitespace-pre bg-gray-50 px-2 dark:bg-gray-800/60">
-        {parts ? (
-          <>
-            <span className="text-indigo-600 dark:text-indigo-400">{parts.range}</span>
-            <span className={MUTED}>{parts.rest}</span>
-          </>
-        ) : (
-          <span className={MUTED}>{hunk.header}</span>
-        )}
-      </div>
-      {(hunk.lines ?? []).map((line, i) => (
-        <div key={i} className={`min-h-5 whitespace-pre px-2 ${LINE_STYLE[lineKind(line)]}`}>
-          {line}
-          {cut.has(i) && <span className={MUTED}>…</span>}
-        </div>
-      ))}
-    </div>
-  )
-}
-
-/** A file's body: why it has no hunks, or its hunks in one box that scrolls sideways. */
-function FileBody({ file }: { file: PatchFile }) {
-  const { t } = useTranslation()
-  const note = fileNote(file)
-  if (note) {
-    let text: string
-    switch (note.kind) {
-      case 'lines': text = t('agentChanges.note.lines', { lines: note.lines }); break
-      case 'budget': text = t('agentChanges.note.budget'); break
-      case 'other': text = t('agentChanges.note.other', { reason: note.reason }); break
-      case 'binary': text = t('agentChanges.note.binary'); break
-      case 'empty': text = t('agentChanges.note.empty'); break
-    }
-    return <p className={`px-3 py-2 text-xs ${MUTED}`}>{text}</p>
-  }
-  return (
-    <div className={`overflow-x-auto overscroll-x-contain border-t font-mono text-xs leading-5 ${BORDER}`}>
-      <div className="w-max min-w-full">
-        {(file.hunks ?? []).map((hunk, i) => (
-          <HunkView key={i} hunk={hunk} />
-        ))}
-      </div>
-    </div>
-  )
-}
+import { ERROR_TEXT, MUTED } from './styles'
 
 /**
  * The Changes tab's body: what the session hasn't committed, on the head it sits on (an older loom's answer is its whole
@@ -162,9 +87,9 @@ export function AgentChanges({
     last.current = next
   }, [status, added, removed, head, refetch])
 
-  // The open files: null until the first patch arrives, seeded from it once (even an empty one), then kept by path.
+  // The open files: null until the first patch arrives, seeded from it once (even an empty one), then kept by key (`patchFileKeys`).
   // Until the seed is stored above, this render draws from it, so there is no flash of closed folds.
-  const effective = open ?? (data ? initialOpenFiles(data) : null)
+  const effective = open ?? (data ? initialOpenKeys(data.files ?? []) : null)
   const seed = open === null && data ? effective : null
   useEffect(() => {
     if (seed) onOpenChange(seed)
@@ -195,9 +120,9 @@ export function AgentChanges({
 
   const files = data.files ?? []
   const totals = patchTotals(data.files)
-  const toggle = (path: string) => {
+  const toggle = (key: string) => {
     const next = new Set(effective)
-    if (!next.delete(path)) next.add(path)
+    if (!next.delete(key)) next.add(key)
     onOpenChange(next)
   }
   const scope = patchScope(data)
@@ -275,39 +200,7 @@ export function AgentChanges({
         </div>
       )}
       {files.length > 0 && (
-        <ul className="space-y-2">
-          {files.map((file) => {
-            const isOpen = effective?.has(file.path) ?? false
-            const sub = fileSubline(file)
-            const word = statusKey(file.status)
-            return (
-              <li key={file.path} className={`min-w-0 rounded-lg border ${BORDER}`}>
-                <button
-                  type="button"
-                  aria-expanded={isOpen}
-                  onClick={() => toggle(file.path)}
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 dark:hover:bg-gray-800/60"
-                >
-                  {isOpen ? <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" aria-hidden /> : <ChevronRight className="h-4 w-4 shrink-0 text-gray-400" aria-hidden />}
-                  <span aria-hidden className={`w-4 shrink-0 text-center font-mono text-xs font-semibold ${STATUS_COLOR[file.status] ?? MUTED}`}>{file.status}</span>
-                  {word && <span className="sr-only">{t(word)}</span>}
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-mono text-sm text-gray-900 dark:text-gray-100">{splitPath(file.path).name}</span>
-                    <span className={`block truncate text-xs ${MUTED}`}>
-                      {sub.kind === 'from' ? t('agentChanges.from', { path: sub.path }) : sub.dir}
-                    </span>
-                  </span>
-                  {file.binary ? (
-                    <span className={`shrink-0 text-xs ${MUTED}`}>{t('agentChanges.binary')}</span>
-                  ) : (
-                    <ChangeCounts added={file.added} removed={file.removed} className="shrink-0 text-xs font-medium" />
-                  )}
-                </button>
-                {isOpen && <FileBody file={file} />}
-              </li>
-            )
-          })}
-        </ul>
+        <PatchFileList files={files} open={effective ?? new Set()} onToggle={toggle} />
       )}
       {confirm && (
         <LandAgentModal

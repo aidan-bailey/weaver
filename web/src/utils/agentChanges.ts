@@ -100,12 +100,6 @@ export function patchScope(patch: Patch): PatchScope {
   return patch.against === 'head' ? { kind: 'uncommitted', head: shortBase(patch.head ?? '') } : { kind: 'base', base: shortBase(patch.base) }
 }
 
-/** initialOpenFiles is the files open when a patch first shows: a lone file opens, several start closed. */
-export function initialOpenFiles(patch: Patch): Set<string> {
-  const files = patch.files ?? []
-  return files.length === 1 ? new Set([files[0].path]) : new Set()
-}
-
 /** DiffSignal is what of a session's state says its diff may have changed. */
 export interface DiffSignal {
   status: string

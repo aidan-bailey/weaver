@@ -85,12 +85,16 @@ type rcReader struct {
 	diffArgs                  [2]string
 	commitCalls, diffCalls    int
 	revE, mergeBaseE          error
+	revErrs                   map[string]error // per revision, before revE
 	commitsE, diffE           error
 }
 
 func (f *rcReader) ResolveRev(_ context.Context, _ uuid.UUID, rev string) (model.CodeRef, error) {
 	f.calls++
 	f.revCalls = append(f.revCalls, rev)
+	if err := f.revErrs[rev]; err != nil {
+		return model.CodeRef{}, err
+	}
 	return f.revs[rev], f.revE
 }
 
@@ -586,6 +590,20 @@ func TestRepoCode_Compare_AccessAndReadiness(t *testing.T) {
 	wantKeyed(t, err, model.ErrConflict, "mirror_not_ready")
 	if f.reader.calls != 0 {
 		t.Error("reader read although the mirror is not ready")
+	}
+}
+
+func TestRepoCodeService_Compare_RefNotFoundNamesTheRevision(t *testing.T) {
+	for _, tt := range []struct{ missing, revision string }{{"main", "base"}, {"topic", "head"}} {
+		t.Run(tt.revision, func(t *testing.T) {
+			f, _, _, _ := compareFixture()
+			f.reader.revErrs = map[string]error{tt.missing: fmt.Errorf("resolving: %w", gitmirror.ErrRefNotFound)}
+			_, err := f.svc.Compare(context.Background(), f.user, f.repoID, "main", "topic")
+			wantKeyed(t, err, model.ErrNotFound, "ref_not_found")
+			if _, params := model.ErrorKey(err); params["revision"] != tt.revision {
+				t.Errorf("params = %v, want revision %q", params, tt.revision)
+			}
+		})
 	}
 }
 

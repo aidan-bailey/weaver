@@ -1,0 +1,201 @@
+import { useMemo } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
+import { ArrowRight, MessageSquare } from 'lucide-react'
+import { Avatar } from '@/components/ui/Avatar'
+import { Button } from '@/components/ui/Button'
+import { DataTable, type Column } from '@/components/ui/DataTable'
+import { Select } from '@/components/ui/Select'
+import { Spinner } from '@/components/ui/Spinner'
+import { PullRequestStateBadge, PullRequestTime } from '@/components/pullRequests/PullRequestBits'
+import type { PullRequest, PullRequestFilter } from '@/api/pullRequests'
+import { usePullRequestList } from '@/hooks/usePullRequests'
+import { useNamespacePath } from '@/hooks/useNamespacePath'
+import { useProjectRepos } from '@/hooks/useRepositories'
+import { getLocalizedError } from '@/utils/apiError'
+import { pullFilterFromParams, pullFilterToParams, pullRef, pullRequestPath, repositoryFilterView } from '@/utils/pullRequests'
+
+const STATES: PullRequestFilter['state'][] = ['open', 'closed', 'merged', 'all']
+
+/**
+ * A project's pull requests, or with `repositoryId` one repository's. The state and, for the project,
+ * the repository live in the address (`pullFilterFromParams`); the default list has a clean URL.
+ */
+export function PullRequestList({ projectKey, repositoryId }: { projectKey: string; repositoryId?: string }) {
+  const { t } = useTranslation()
+  const { p } = useNamespacePath()
+  const navigate = useNavigate()
+  const [params, setParams] = useSearchParams()
+
+  const urlFilter = useMemo(() => pullFilterFromParams(params), [params])
+  // On a repository's page the repository is the page's, whatever the address says.
+  const filter = useMemo<PullRequestFilter>(
+    () => (repositoryId ? { state: urlFilter.state, repository: repositoryId } : urlFilter),
+    [urlFilter, repositoryId],
+  )
+
+  function updateFilter(patch: Partial<PullRequestFilter>) {
+    const next = { ...urlFilter, ...patch }
+    setParams(pullFilterToParams(repositoryId ? { state: next.state } : next), { replace: true })
+  }
+
+  const { data: repos } = useProjectRepos(projectKey)
+  const list = usePullRequestList(projectKey, filter)
+
+  // A repository in the address that is not one of the project's lists nothing; the filter stays, with an option
+  // for it, so it can be cleared.
+  const repoFilter = repositoryFilterView(repos, urlFilter.repository)
+
+  const pullRequests = list.data?.pages.flatMap((page) => page.data) ?? []
+  const projectBase = p(`/projects/${projectKey}`)
+  const pagePath = (pr: PullRequest) => pullRequestPath(projectBase, pr.repository.id, pr.number)
+
+  const stateLabels: Record<PullRequestFilter['state'], string> = {
+    open: t('pullRequests.state.open'),
+    closed: t('pullRequests.state.closed'),
+    merged: t('pullRequests.state.merged'),
+    all: t('pullRequests.filter.all'),
+  }
+
+  // Fixed widths: state 112 + author 112 + opened 112 + comments 128 = 464px, which leaves Title
+  // ~484px of the ~948px content area at 1280px with the namespace sidebar open. The branches column
+  // (160px) shows from 2xl up, and is last because DataTable's hidden <col> shifts the widths after it.
+  const columns: Column<PullRequest>[] = [
+    {
+      key: 'title',
+      header: t('pullRequests.column.pullRequest'),
+      render: (pr) => (
+        <div className="flex items-center gap-1.5">
+          <span className="shrink-0 text-gray-500 dark:text-gray-400">{pullRef(pr)}</span>
+          <Link
+            to={pagePath(pr)}
+            onClick={(e) => e.stopPropagation()}
+            className="truncate font-medium text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
+          >
+            {pr.title}
+          </Link>
+        </div>
+      ),
+    },
+    { key: 'state', header: t('pullRequests.column.state'), className: 'w-28', render: (pr) => <PullRequestStateBadge state={pr.state} /> },
+    {
+      key: 'author',
+      header: t('pullRequests.column.author'),
+      className: 'w-28',
+      render: (pr) =>
+        pr.author ? (
+          <span className="flex items-center gap-1.5 min-w-0">
+            <Avatar name={pr.author.display_name} avatarUrl={pr.author.avatar_url ?? undefined} size="xs" />
+            <span className="truncate">{pr.author.display_name}</span>
+          </span>
+        ) : (
+          <span className="text-gray-400 dark:text-gray-500">&mdash;</span>
+        ),
+    },
+    { key: 'opened', header: t('pullRequests.column.opened'), className: 'w-28', render: (pr) => <PullRequestTime iso={pr.created_at} /> },
+    {
+      key: 'comments',
+      header: t('pullRequests.column.comments'),
+      className: 'w-32',
+      render: (pr) => (
+        <span className="inline-flex items-center gap-1 text-gray-600 dark:text-gray-300">
+          <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+          {pr.comment_count}
+        </span>
+      ),
+    },
+    {
+      key: 'branches',
+      header: t('pullRequests.column.branches'),
+      className: 'w-40',
+      hiddenBelow: '2xl',
+      render: (pr) => (
+        <span className="flex items-center gap-1 min-w-0 font-mono text-xs text-gray-600 dark:text-gray-300">
+          <span className="truncate">{pr.head_branch}</span>
+          <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span className="truncate">{pr.base_branch}</span>
+        </span>
+      ),
+    },
+  ]
+
+  function renderBody() {
+    if (list.isPending && !list.error) {
+      return (
+        <div className="flex justify-center py-12">
+          <Spinner size="lg" />
+        </div>
+      )
+    }
+    const listError = list.error ? (
+      <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+        {getLocalizedError(list.error, t, 'pullRequests.loadFailed')}
+      </p>
+    ) : null
+    if (pullRequests.length === 0) {
+      return (
+        listError ?? (
+          <div className="border border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-6 text-center">
+            <p className="text-sm text-gray-500 dark:text-gray-400">{t('pullRequests.empty')}</p>
+          </div>
+        )
+      )
+    }
+    // A failed "Load more" or refetch keeps the loaded rows, and the button to try again.
+    return (
+      <>
+        {listError}
+        <DataTable columns={columns} data={pullRequests} onRowClick={(pr) => navigate(pagePath(pr))} />
+        {list.hasNextPage && (
+          <div className="flex justify-center pt-2">
+            <Button variant="secondary" disabled={list.isFetchingNextPage} onClick={() => list.fetchNextPage()}>
+              {t('common.loadMore')}
+            </Button>
+          </div>
+        )}
+      </>
+    )
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <div role="group" aria-label={t('pullRequests.filter.state')} className="inline-flex rounded-md shadow-sm">
+          {STATES.map((value) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={filter.state === value}
+              onClick={() => updateFilter({ state: value })}
+              className={`inline-flex items-center border px-3 py-1.5 text-sm font-medium first:rounded-l-md last:rounded-r-md -ml-px first:ml-0 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:z-10 ${
+                filter.state === value
+                  ? 'border-indigo-600 bg-indigo-600 text-white z-10'
+                  : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700'
+              }`}
+            >
+              {stateLabels[value]}
+            </button>
+          ))}
+        </div>
+        {!repositoryId && repoFilter.shown && (
+          <div className="w-48">
+            <Select
+              aria-label={t('pullRequests.filter.repository')}
+              value={filter.repository ?? ''}
+              onChange={(e) => updateFilter({ repository: e.target.value || undefined })}
+            >
+              <option value="">{t('pullRequests.filter.anyRepository')}</option>
+              {repoFilter.unknown && <option value={filter.repository}>{t('pullRequests.filter.otherRepository')}</option>}
+              {repos?.map((repo) => (
+                <option key={repo.id} value={repo.id}>
+                  {repo.name}
+                </option>
+              ))}
+            </Select>
+          </div>
+        )}
+      </div>
+      {renderBody()}
+    </div>
+  )
+}

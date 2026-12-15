@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import type { Patch, PatchFile, Session } from '@/api/loomTypes'
+import type { PatchFile, Session } from '@/api/loomTypes'
 import { agentSessionQueryKey } from './agentSession'
 import {
-  agentDiffQueryKey, diffReadDue, diffSignal, fileNote, fileSubline, hunkHeaderParts, initialOpenFiles,
+  agentDiffQueryKey, diffReadDue, diffSignal, fileNote, fileSubline, hunkHeaderParts,
   lineKind, patchScope, patchTotals, shortBase, splitPath, statusKey,
 } from './agentChanges'
 
@@ -119,17 +119,6 @@ describe('shortBase', () => {
   it('keeps seven characters', () => {
     expect(shortBase('0123456789abcdef')).toBe('0123456')
     expect(shortBase('')).toBe('')
-  })
-})
-
-describe('initialOpenFiles', () => {
-  const patch = (files: PatchFile[] | null): Patch => ({ base: 'b', files })
-
-  it('opens a lone file', () => expect(initialOpenFiles(patch([file()]))).toEqual(new Set(['api/internal/x.go'])))
-
-  it('opens nothing for several files or none', () => {
-    expect(initialOpenFiles(patch([file(), file({ path: 'b.go' })]))).toEqual(new Set())
-    expect(initialOpenFiles(patch(null))).toEqual(new Set())
   })
 })
 

@@ -27,12 +27,13 @@ export function EditPullRequestModal({ projectKey, pr, onClose, onSaved }: EditP
   async function submit(e: FormEvent) {
     e.preventDefault()
     if (update.isPending) return
-    if (title.trim() === '') {
+    const trimmed = title.trim()
+    if (trimmed === '') {
       setError(t('pullRequests.open.titleRequired'))
       return
     }
     const body: UpdatePullRequestInput = {}
-    if (title !== pr.title) body.title = title
+    if (trimmed !== pr.title) body.title = trimmed
     if (description !== pr.description) body.description = description
     if (Object.keys(body).length === 0) {
       onClose()

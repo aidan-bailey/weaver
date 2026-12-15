@@ -4,9 +4,10 @@
  *
  * What differs from the companion: no header, brand or connection status (the panel's own header replaces
  * them); the dark variables hang off `html.weaver-dark`, which the wrapper sets from Weaver's resolved theme,
- * not off the operating system's colour scheme; and the helper has no WebSocket, reconnect or tombstone code,
- * it posts a click to the parent window instead. Neither string holds a backtick or a template placeholder, so
- * both are safe in a template literal.
+ * not off the operating system's colour scheme, with `color-scheme: dark` beside them so native controls and
+ * scrollbars follow; and the helper has no WebSocket, reconnect or tombstone code, it posts a click to the
+ * parent window instead. Neither string holds a backtick or a template placeholder, so both are safe in a
+ * template literal.
  */
 
 /** The theme class the frame's dark variables hang off. */
@@ -36,6 +37,7 @@ export const FRAME_CSS = `
     }
 
     html.${DARK_CLASS} {
+      color-scheme: dark;
       --bg-primary: #1d1d1f;
       --bg-secondary: #2d2d2f;
       --bg-tertiary: #3d3d3f;

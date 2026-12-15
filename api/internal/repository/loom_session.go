@@ -292,8 +292,10 @@ const pushHeadSettle = 4 * time.Second
 // to an active row only. Each value keeps what is stored when the read lacks it ("", or a
 // NULL parameter). ahead_head is the head the count was made at, so a count read without a
 // head is unusable.
-// pushed_head is set once after a push, from the first read whose head came at least
-// pushHeadSettle after it ($6 is that read's time less the settle). The branch is not
+// A read carrying loom's last pushed head ($7, with its time $8; NULL when loom reported
+// none) stores both, replacing what Weaver's own push recorded. Without it (a loom older than
+// push-on-commit), pushed_head is set once after a push, from the first read whose head came
+// at least pushHeadSettle after it ($6 is that read's time less the settle). The branch is not
 // written here: SetBranch stores it once.
 const setWhereaboutsQuery = `UPDATE loom_sessions SET
 		head_commit = COALESCE(NULLIF($2::text, ''), head_commit),
@@ -301,7 +303,9 @@ const setWhereaboutsQuery = `UPDATE loom_sessions SET
 		ahead_head  = CASE WHEN $3::integer IS NULL THEN ahead_head ELSE NULLIF($2::text, '') END,
 		pr_number   = CASE WHEN $4::integer IS NULL THEN pr_number ELSE $4::integer END,
 		pr_url      = CASE WHEN $4::integer IS NULL THEN pr_url ELSE NULLIF($5::text, '') END,
-		pushed_head = CASE WHEN pushed_at IS NOT NULL AND pushed_head IS NULL AND $2::text <> ''
+		pushed_at   = CASE WHEN $7::text IS NULL THEN pushed_at ELSE $8::timestamptz END,
+		pushed_head = CASE WHEN $7::text IS NOT NULL THEN $7::text
+		                   WHEN pushed_at IS NOT NULL AND pushed_head IS NULL AND $2::text <> ''
 		                        AND pushed_at <= $6::timestamptz
 		                   THEN $2::text ELSE pushed_head END,
 		updated_at  = now()
@@ -320,9 +324,14 @@ func (r *LoomSessionRepository) SetWhereabouts(ctx context.Context, id uuid.UUID
 	if b.PR != nil {
 		prNumber, prURL = b.PR.Number, b.PR.URL
 	}
+	var loomPushed, loomPushedAt any
+	if b.Pushed != nil {
+		loomPushed, loomPushedAt = b.Pushed.Head, b.Pushed.At.UTC()
+	}
 	var head, aheadHead, url, pushedHead sql.NullString
 	var aheadN, prN sql.NullInt64
-	err := r.db.QueryRowContext(ctx, setWhereaboutsQuery, id, b.Head, ahead, prNumber, prURL, at.Add(-pushHeadSettle).UTC()).
+	err := r.db.QueryRowContext(ctx, setWhereaboutsQuery, id, b.Head, ahead, prNumber, prURL, at.Add(-pushHeadSettle).UTC(),
+		loomPushed, loomPushedAt).
 		Scan(&head, &aheadN, &aheadHead, &prN, &url, &pushedHead)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

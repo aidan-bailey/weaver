@@ -159,6 +159,10 @@ func (f *asFakeSessions) SetWhereabouts(_ context.Context, id uuid.UUID, b model
 		n := b.PR.Number
 		r.PRNumber, r.PRURL = &n, asNilIfEmpty(b.PR.URL)
 	}
+	if b.Pushed != nil {
+		h, pushedAt := b.Pushed.Head, b.Pushed.At
+		r.PushedHead, r.PushedAt = &h, &pushedAt
+	}
 	got := r.LoomSessionWhereabouts
 	return &got, nil
 }
@@ -2099,6 +2103,24 @@ func TestAgentSync_StoresWhereabouts(t *testing.T) {
 	}
 	if len(e.sessions.whereaboutsAts) == 0 || !e.sessions.whereaboutsAts[0].Equal(e.now.UTC()) || e.sessions.whereaboutsAts[0].Location() != time.UTC {
 		t.Fatalf("whereabouts read at %v, want %v in UTC", e.sessions.whereaboutsAts, e.now.UTC())
+	}
+}
+
+// Loom's pushed head reaches the row, so a closed item knows an automatic push happened.
+func TestAgentSync_StoresLoomPush(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	at := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	pushed := &model.LoomPushed{Head: "h1", At: at}
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Whereabouts: model.LoomWhereaboutsRead{Head: "h1", Pushed: pushed}}
+
+	e.sync(t)
+
+	if strVal(row.PushedHead) != "h1" || row.PushedAt == nil || !row.PushedAt.Equal(at) {
+		t.Fatalf("pushed %s at %v, want h1 at %v", strVal(row.PushedHead), row.PushedAt, at)
+	}
+	if len(e.sessions.whereaboutsReads) == 0 || e.sessions.whereaboutsReads[0].Pushed != pushed {
+		t.Fatalf("reads %+v, want the first to carry %+v", e.sessions.whereaboutsReads, pushed)
 	}
 }
 

@@ -103,6 +103,16 @@ type LoomWhereaboutsRead struct {
 	Head  string
 	Ahead *int
 	PR    *LoomPullRequest
+	// Pushed is loom's last pushed head and when; nil when loom sent no push
+	// block (a loom older than push-on-commit), has pushed nothing since its
+	// daemon started, or sent a time that doesn't parse.
+	Pushed *LoomPushed
+}
+
+// LoomPushed is the last head loom pushed for the session, and when (UTC).
+type LoomPushed struct {
+	Head string
+	At   time.Time
 }
 
 // LoomPullRequest is the branch's pull request as loom names it; URL is "" when loom sent none.

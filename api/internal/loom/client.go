@@ -350,6 +350,10 @@ func decodeSessionState(ctx context.Context, data []byte) (int64, SessionState, 
 			Number int    `json:"number"`
 			URL    string `json:"url"`
 		} `json:"pr"`
+		Push *struct {
+			Head string `json:"head"`
+			At   string `json:"at"`
+		} `json:"push"`
 	}
 	if err := json.Unmarshal(data, &s); err != nil {
 		return 0, SessionState{}, fmt.Errorf("decoding loom session: %w", err)
@@ -372,6 +376,11 @@ func decodeSessionState(ctx context.Context, data []byte) (int64, SessionState, 
 	}
 	if s.PR != nil && s.PR.Number > 0 {
 		where.PR = &model.LoomPullRequest{Number: s.PR.Number, URL: s.PR.URL}
+	}
+	if s.Push != nil && s.Push.Head != "" {
+		if at, err := time.Parse(time.RFC3339Nano, s.Push.At); err == nil {
+			where.Pushed = &model.LoomPushed{Head: s.Push.Head, At: at.UTC()}
+		}
 	}
 	return s.ID, SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, LiveJobs: live, Usage: usage, Branch: s.Branch, Whereabouts: where}, nil
 }

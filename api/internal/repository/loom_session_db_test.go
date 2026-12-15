@@ -166,6 +166,52 @@ func TestDB_LoomSessionSetWhereabouts_PushedHead(t *testing.T) {
 	wantPushed("a read after the second push", read("hC", T.Add(25*time.Second)), strp("hC"))
 }
 
+// A read carrying loom's pushed head stores it and its time, whatever Weaver's own push
+// recorded; a read without one keeps them.
+func TestDB_LoomSessionSetWhereabouts_LoomPush(t *testing.T) {
+	db := dbtest.Migrated(t)
+	id, itemID := seedWhereaboutsSession(t, db)
+	r := NewLoomSessionRepository(db)
+	ctx := context.Background()
+	T := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+
+	read := func(step string, b model.LoomWhereaboutsRead, at time.Time) {
+		t.Helper()
+		got, err := r.SetWhereabouts(ctx, id, b, at)
+		if err != nil || got == nil {
+			t.Fatalf("%s: SetWhereabouts = %v, %v", step, got, err)
+		}
+	}
+	want := func(step string, head string, at time.Time) {
+		t.Helper()
+		s, err := r.GetForItem(ctx, id, itemID)
+		if err != nil || s == nil {
+			t.Fatalf("%s: GetForItem: %v, %v", step, s, err)
+		}
+		if !eqStr(s.PushedHead, &head) {
+			t.Errorf("%s: PushedHead = %s, want %s", step, str(s.PushedHead), head)
+		}
+		if s.PushedAt == nil || !s.PushedAt.Equal(at) || s.PushedAt.Location() != time.UTC {
+			t.Errorf("%s: PushedAt = %v, want %v in UTC", step, s.PushedAt, at)
+		}
+	}
+
+	read("loom pushed H1", model.LoomWhereaboutsRead{Head: "H1", Pushed: &model.LoomPushed{Head: "H1", At: T}}, T.Add(time.Second))
+	want("loom pushed H1", "H1", T)
+
+	read("a read without a push", model.LoomWhereaboutsRead{Head: "hX"}, T.Add(10*time.Second))
+	want("a read without a push", "H1", T)
+
+	if err := r.SetPushed(ctx, id, T.Add(20*time.Second)); err != nil {
+		t.Fatalf("SetPushed: %v", err)
+	}
+	read("loom pushed H2", model.LoomWhereaboutsRead{Head: "H2", Pushed: &model.LoomPushed{Head: "H2", At: T.Add(19 * time.Second)}}, T.Add(21*time.Second))
+	want("loom pushed H2", "H2", T.Add(19*time.Second))
+
+	read("a later read without a push", model.LoomWhereaboutsRead{Head: "H3"}, T.Add(40*time.Second))
+	want("a later read without a push", "H2", T.Add(19*time.Second))
+}
+
 func TestDB_LoomSessionWhereabouts_EndedRowUnchanged(t *testing.T) {
 	db := dbtest.Migrated(t)
 	id, itemID := seedWhereaboutsSession(t, db)

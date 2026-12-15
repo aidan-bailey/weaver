@@ -1901,6 +1901,10 @@ func (s *AgentSessionService) storeWhereabouts(ctx context.Context, row *model.L
 	}
 	if got != nil {
 		row.LoomSessionWhereabouts = *got
+		if b.Pushed != nil {
+			at := b.Pushed.At
+			row.PushedAt = &at
+		}
 	}
 }
 

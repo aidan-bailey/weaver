@@ -468,6 +468,41 @@ func TestSession_WhereaboutsUnknowns(t *testing.T) {
 	}
 }
 
+// Loom's push block gives the last pushed head and when, in UTC.
+func TestSession_DecodesPush(t *testing.T) {
+	s, c := newStub(t)
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","head":"`+sha40+`",
+		"push":{"auto":true,"head":"`+sha40+`","at":"2026-12-15T12:00:00+02:00","error":"","error_at":""}}`)
+	_, st, err := c.Session(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &model.LoomPushed{Head: sha40, At: time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)}
+	got := st.Whereabouts.Pushed
+	if got == nil || got.Head != want.Head || !got.At.Equal(want.At) || got.At.Location() != time.UTC {
+		t.Fatalf("pushed %+v, want %+v in UTC", got, want)
+	}
+}
+
+// No push block, nothing pushed yet, or a time that doesn't parse is no pushed head.
+func TestSession_PushUnknowns(t *testing.T) {
+	for _, body := range []string{
+		`{"id":7,"status":"Running"}`,
+		`{"id":7,"status":"Running","push":{"auto":true,"head":"","at":"","error":"","error_at":""}}`,
+		`{"id":7,"status":"Running","push":{"auto":true,"head":"` + sha40 + `","at":"soon","error":"","error_at":""}}`,
+	} {
+		s, c := newStub(t)
+		s.on("GET", "/api/v1/sessions/7", 200, body)
+		_, st, err := c.Session(context.Background(), 7)
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if st.Whereabouts.Pushed != nil {
+			t.Fatalf("%s: pushed %+v, want nil", body, st.Whereabouts.Pushed)
+		}
+	}
+}
+
 func TestSession_PRWithoutURL(t *testing.T) {
 	s, c := newStub(t)
 	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","pr":{"number":12,"state":"draft","checks":"none"}}`)

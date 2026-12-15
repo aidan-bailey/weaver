@@ -760,8 +760,10 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   also stores where the session's work went (`storeWhereabouts`, `SetWhereabouts`): the branch's
   head, `ahead` (the commits ahead of the base, with the head they were counted at, so a count made
   at another head is not sent) and the pull request, on every read until the row ends. A read that
-  lacks one of these keeps the stored value. After a push, the first read at least 4 s later
-  (`pushHeadSettle`) records the head it sent. The branch itself is stored once, and only while
+  lacks one of these keeps the stored value. A read carrying loom's `push` block with a pushed
+  head (push-on-commit, which pushes without Weaver) stores that head and its `push.at` as the
+  row's push. From a loom without the block, the first read at least 4 s after a push through
+  Weaver (`pushHeadSettle`) records the head it sent. The branch itself is stored once, and only while
   merge tracking is on (`storeBranch`, below). The session JSON always carries `branch`, `head`,
   `ahead`, `pr`, `landed` and `pushed`, null when unset. Every relay but
   the mockup, the diff, the document, the land, the push and the job log ends the row at once on a 404.

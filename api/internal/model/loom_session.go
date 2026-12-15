@@ -300,6 +300,7 @@ type AgentQueuedStart struct {
 	Prompt                       string
 	PostOutput                   bool
 	AllowHomeRepo                bool // the action's home-repository switch
+	ContinueBranch               bool // the action's continue-branch switch
 	ActionID                     *uuid.UUID
 	ActionType                   string
 	ActionPosition, ActionNumber int

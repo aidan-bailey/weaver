@@ -61,6 +61,17 @@ const latestPullRequestForSessionQuery = `SELECT ` + pullRequestColumns + ` ` + 
 	ORDER BY (pr.state = 'open') DESC, pr.created_at DESC, pr.id DESC
 	LIMIT 1`
 
+// listPullRequestsForBranchQuery reads the pull requests of a repository ($1)
+// whose head is a branch ($2), in every state, newest first.
+const listPullRequestsForBranchQuery = `SELECT ` + pullRequestColumns + ` ` + pullRequestFrom + `
+	WHERE pr.source_repository_id = $1 AND pr.head_branch = $2
+	ORDER BY pr.created_at DESC, pr.id DESC`
+
+// movePullRequestSessionQuery hands an open pull request ($1) to a session ($2).
+// It leaves updated_at alone: the move is not a change to the pull request.
+const movePullRequestSessionQuery = `UPDATE pull_requests SET session_id = $2
+	WHERE id = $1 AND state = 'open'`
+
 // pullRequestItemsQuery reads a pull request's ($1) linked items. A deleted
 // item is filtered in the ON clause, so it drops out of the list.
 const pullRequestItemsQuery = `SELECT l.work_item_id, wi.item_number, wi.display_id, wi.title, wi.status, l.session_item, l.created_at
@@ -345,6 +356,51 @@ func (r *PullRequestRepository) LatestForSession(ctx context.Context, sessionID 
 		return nil, fmt.Errorf("getting the session's latest pull request: %w", err)
 	}
 	return pr, nil
+}
+
+// ListForBranch returns the repository's pull requests whose head is branch, in
+// every state, newest first; none gives an empty slice.
+func (r *PullRequestRepository) ListForBranch(ctx context.Context, repoID uuid.UUID, branch string) ([]model.PullRequest, error) {
+	rows, err := r.db.QueryContext(ctx, listPullRequestsForBranchQuery, repoID, branch)
+	if err != nil {
+		return nil, fmt.Errorf("listing the branch's pull requests: %w", err)
+	}
+	defer rows.Close()
+
+	prs := []model.PullRequest{}
+	for rows.Next() {
+		pr, err := scanPullRequest(rows)
+		if err != nil {
+			return nil, err
+		}
+		prs = append(prs, *pr)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing the branch's pull requests: %w", err)
+	}
+	return prs, nil
+}
+
+// MoveToSession makes sessionID the session of an open pull request. It records
+// no event and leaves updated_at alone. It returns model.ErrNotFound when the
+// pull request is missing or not open, and model.ErrAlreadyExists when the
+// session already has an open pull request.
+func (r *PullRequestRepository) MoveToSession(ctx context.Context, prID, sessionID uuid.UUID) error {
+	res, err := r.db.ExecContext(ctx, movePullRequestSessionQuery, prID, sessionID)
+	if err != nil {
+		if isOnePerSessionViolation(err) {
+			return model.ErrAlreadyExists
+		}
+		return fmt.Errorf("moving the pull request to a session: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("moving the pull request to a session: %w", err)
+	}
+	if n == 0 {
+		return model.ErrNotFound
+	}
+	return nil
 }
 
 // List returns a page of a project's pull requests, newest first, and whether

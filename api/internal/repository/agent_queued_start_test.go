@@ -15,6 +15,7 @@ import (
 func TestQueuedStartQueries_Shape(t *testing.T) {
 	for q, wants := range map[string][]string{
 		upsertQueuedStartQuery: {"ON CONFLICT (work_item_id)", "state <> 'starting'", "allow_home_repo = EXCLUDED.allow_home_repo",
+			"continue_branch = EXCLUDED.continue_branch",
 			"wait_for = EXCLUDED.wait_for", "attempts = EXCLUDED.attempts", "next_attempt_at = EXCLUDED.next_attempt_at",
 			"retry_until = EXCLUDED.retry_until", "retry_error = EXCLUDED.retry_error"},
 		listDueQueuedStartsQuery: {"state = 'queued'", "next_attempt_at IS NULL OR next_attempt_at <= $1", "updated_at < $2",

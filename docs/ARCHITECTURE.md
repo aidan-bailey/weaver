@@ -225,7 +225,8 @@ Weaver's own pull requests over a session's branch, read from the mirror (design
   Without a stored `head_commit` the route answers 409 `pull_request_not_in_mirror`; a missing base
   branch is 409 `pull_request_base_missing`, and a stored commit the mirror has pruned is 404
   `pull_request_commits_gone`. The page therefore still shows the commits and files after the session
-  ends, from the stored commits.
+  ends, from the stored commits. With `already_in_base: true` the page says the commits landed on the base
+  (a stored `merge_base`, so the diff is against it) or were on it from the start (none stored, so no diff).
 - **Merge-base guard.** Once a branch is merged, `merge-base(base, head)` is the head itself. The open
   and the worker never store a merge base equal to the head: they keep the previous one, or the
   compare reads the base branch by name, so a merged pull request does not store an empty diff.

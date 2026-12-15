@@ -3248,6 +3248,7 @@
   "pullRequests.notice.commits_gone": "Os commits deste pull request não estão mais no espelho. O título, a descrição e a conversa são mantidos.",
   "pullRequests.notice.branch_deleted": "O ramo {{branch}} foi excluído. Os commits mostrados são os últimos que o espelho tinha.",
   "pullRequests.notice.already_in_base": "Estes commits já estavam em {{base}} quando o espelho mostrou o ramo pela primeira vez, então não há diferenças para mostrar.",
+  "pullRequests.notice.landed_on_base": "Estes commits agora estão em {{base}}; as alterações são mostradas em relação ao ponto onde o ramo começou.",
   "pullRequests.sidebar.items": "Itens vinculados",
   "pullRequests.sidebar.noItems": "Nenhum item vinculado.",
   "pullRequests.sidebar.sessionItem": "sessão",

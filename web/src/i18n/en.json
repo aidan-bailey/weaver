@@ -3353,6 +3353,7 @@
   "pullRequests.notice.commits_gone": "The commits of this pull request are no longer in the mirror. The title, description and conversation are kept.",
   "pullRequests.notice.branch_deleted": "The branch {{branch}} was deleted. The commits shown are the last ones the mirror had.",
   "pullRequests.notice.already_in_base": "These commits were already on {{base}} when the mirror first showed the branch, so there is no diff to show.",
+  "pullRequests.notice.landed_on_base": "These commits are now on {{base}}; the changes are shown against where the branch started.",
   "pullRequests.sidebar.items": "Linked items",
   "pullRequests.sidebar.noItems": "No linked items.",
   "pullRequests.sidebar.sessionItem": "session",

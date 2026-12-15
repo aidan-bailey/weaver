@@ -162,12 +162,14 @@ describe('pullRequestNotices', () => {
     expect(pullRequestNotices(detail(), { errorKey: 'mirror_busy' })).toEqual([]))
   it('says branch_deleted when the worker marked the branch gone', () =>
     expect(pullRequestNotices(detail({ branch_deleted_at: '2026-12-11T10:00:00Z' }), {})).toEqual(['branch_deleted']))
-  it('says already_in_base', () =>
-    expect(pullRequestNotices(detail(), { alreadyInBase: true })).toEqual(['already_in_base']))
+  it('says already_in_base when the commits were on the base before any merge base was stored', () =>
+    expect(pullRequestNotices(detail({ merge_base: null }), { alreadyInBase: true })).toEqual(['already_in_base']))
+  it('says landed_on_base when the commits reached the base after a merge base was stored', () =>
+    expect(pullRequestNotices(detail(), { alreadyInBase: true })).toEqual(['landed_on_base']))
   it('lists several in a stable order', () =>
     expect(
       pullRequestNotices(
-        detail({ branch_deleted_at: '2026-12-11T10:00:00Z', session: session({ head: OTHER }) }),
+        detail({ branch_deleted_at: '2026-12-11T10:00:00Z', session: session({ head: OTHER }), merge_base: null }),
         { errorKey: 'pull_request_commits_gone', alreadyInBase: true },
       ),
     ).toEqual(['mirror_behind', 'commits_gone', 'branch_deleted', 'already_in_base']))

@@ -3248,6 +3248,7 @@
   "pullRequests.notice.commits_gone": "이 풀 리퀘스트의 커밋이 더 이상 미러에 없습니다. 제목, 설명, 대화는 유지됩니다.",
   "pullRequests.notice.branch_deleted": "브랜치 {{branch}}이(가) 삭제되었습니다. 표시된 커밋은 미러가 마지막으로 가지고 있던 것입니다.",
   "pullRequests.notice.already_in_base": "미러가 이 브랜치를 처음 표시했을 때 이 커밋들은 이미 {{base}}에 있었으므로 표시할 차이가 없습니다.",
+  "pullRequests.notice.landed_on_base": "이 커밋은 이제 {{base}}에 있습니다. 변경 사항은 브랜치가 시작된 지점을 기준으로 표시됩니다.",
   "pullRequests.sidebar.items": "연결된 항목",
   "pullRequests.sidebar.noItems": "연결된 항목이 없습니다.",
   "pullRequests.sidebar.sessionItem": "세션",

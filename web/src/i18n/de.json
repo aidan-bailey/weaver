@@ -3248,6 +3248,7 @@
   "pullRequests.notice.commits_gone": "Die Commits dieses Pull Requests sind nicht mehr im Mirror. Titel, Beschreibung und Unterhaltung bleiben erhalten.",
   "pullRequests.notice.branch_deleted": "Der Branch {{branch}} wurde gelöscht. Die angezeigten Commits sind die letzten, die der Mirror hatte.",
   "pullRequests.notice.already_in_base": "Diese Commits waren bereits in {{base}}, als der Mirror den Branch zum ersten Mal zeigte, daher gibt es keinen Diff anzuzeigen.",
+  "pullRequests.notice.landed_on_base": "Diese Commits sind jetzt auf {{base}}; die Änderungen werden gegenüber dem Punkt gezeigt, an dem der Branch begann.",
   "pullRequests.sidebar.items": "Verknüpfte Elemente",
   "pullRequests.sidebar.noItems": "Keine verknüpften Elemente.",
   "pullRequests.sidebar.sessionItem": "Sitzung",

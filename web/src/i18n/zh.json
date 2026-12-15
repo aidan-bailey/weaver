@@ -3248,6 +3248,7 @@
   "pullRequests.notice.commits_gone": "此拉取请求的提交已不在镜像中。标题、描述和对话仍然保留。",
   "pullRequests.notice.branch_deleted": "分支 {{branch}} 已被删除。显示的是镜像最后保留的提交。",
   "pullRequests.notice.already_in_base": "镜像首次显示该分支时，这些提交已经在 {{base}} 上，因此没有可显示的差异。",
+  "pullRequests.notice.landed_on_base": "这些提交现已在 {{base}} 上；更改按分支的起点显示。",
   "pullRequests.sidebar.items": "关联的条目",
   "pullRequests.sidebar.noItems": "没有关联的条目。",
   "pullRequests.sidebar.sessionItem": "会话",

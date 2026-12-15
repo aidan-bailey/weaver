@@ -84,6 +84,7 @@ export type PullRequestNotice =
   | 'commits_gone'
   | 'branch_deleted'
   | 'already_in_base'
+  | 'landed_on_base'
 
 /**
  * The notices that apply, in the union's order. `errorKey` is the compare's error key and `alreadyInBase` its flag.
@@ -102,7 +103,10 @@ export function pullRequestNotices(
   if (compare.errorKey === 'pull_request_base_missing') notices.push('base_missing')
   if (compare.errorKey === 'pull_request_commits_gone') notices.push('commits_gone')
   if (pr.branch_deleted_at !== null) notices.push('branch_deleted')
-  if (compare.alreadyInBase) notices.push('already_in_base')
+  // On an open pull request the compare flags commits on the base. With no merge base stored they were there when the
+  // mirror first showed the branch, so the diff is empty; with one, they reached the base later (a Land) and the
+  // compare shows the changes against that stored merge base.
+  if (compare.alreadyInBase) notices.push(pr.merge_base === null ? 'already_in_base' : 'landed_on_base')
   return notices
 }
 

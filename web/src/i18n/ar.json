@@ -3248,6 +3248,7 @@
   "pullRequests.notice.commits_gone": "لم تعد إيداعات طلب السحب هذا في النسخة المطابقة. يتم الاحتفاظ بالعنوان والوصف والمحادثة.",
   "pullRequests.notice.branch_deleted": "تم حذف الفرع {{branch}}. الإيداعات المعروضة هي آخر ما كان في النسخة المطابقة.",
   "pullRequests.notice.already_in_base": "كانت هذه الإيداعات موجودة في {{base}} عندما ظهر الفرع في النسخة المطابقة لأول مرة، لذلك لا توجد فروقات لعرضها.",
+  "pullRequests.notice.landed_on_base": "أصبحت هذه الإيداعات الآن على {{base}}؛ تُعرض التغييرات مقارنةً بالنقطة التي بدأ منها الفرع.",
   "pullRequests.sidebar.items": "العناصر المرتبطة",
   "pullRequests.sidebar.noItems": "لا توجد عناصر مرتبطة.",
   "pullRequests.sidebar.sessionItem": "الجلسة",

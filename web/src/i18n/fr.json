@@ -3248,6 +3248,7 @@
   "pullRequests.notice.commits_gone": "Les commits de cette demande de fusion ne sont plus dans le miroir. Le titre, la description et la conversation sont conservés.",
   "pullRequests.notice.branch_deleted": "La branche {{branch}} a été supprimée. Les commits affichés sont les derniers que le miroir avait.",
   "pullRequests.notice.already_in_base": "Ces commits étaient déjà sur {{base}} quand le miroir a affiché la branche pour la première fois : il n'y a aucune différence à afficher.",
+  "pullRequests.notice.landed_on_base": "Ces commits sont maintenant sur {{base}} ; les modifications sont affichées par rapport au point de départ de la branche.",
   "pullRequests.sidebar.items": "Éléments liés",
   "pullRequests.sidebar.noItems": "Aucun élément lié.",
   "pullRequests.sidebar.sessionItem": "session",

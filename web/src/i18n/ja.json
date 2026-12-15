@@ -3248,6 +3248,7 @@
   "pullRequests.notice.commits_gone": "このプルリクエストのコミットはミラーにもうありません。タイトル、説明、会話は保持されます。",
   "pullRequests.notice.branch_deleted": "ブランチ {{branch}} は削除されました。表示されているコミットは、ミラーが最後に保持していたものです。",
   "pullRequests.notice.already_in_base": "ミラーが最初にこのブランチを表示した時点で、これらのコミットはすでに {{base}} にあったため、表示できる差分はありません。",
+  "pullRequests.notice.landed_on_base": "これらのコミットは現在 {{base}} にあります。変更はブランチの開始地点との比較で表示されます。",
   "pullRequests.sidebar.items": "リンクされたアイテム",
   "pullRequests.sidebar.noItems": "リンクされたアイテムはありません。",
   "pullRequests.sidebar.sessionItem": "セッション",

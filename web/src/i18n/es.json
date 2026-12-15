@@ -3248,6 +3248,7 @@
   "pullRequests.notice.commits_gone": "Los commits de esta solicitud de incorporación ya no están en el espejo. Se conservan el título, la descripción y la conversación.",
   "pullRequests.notice.branch_deleted": "La rama {{branch}} fue eliminada. Los commits mostrados son los últimos que tenía el espejo.",
   "pullRequests.notice.already_in_base": "Estos commits ya estaban en {{base}} cuando el espejo mostró la rama por primera vez, así que no hay diferencias que mostrar.",
+  "pullRequests.notice.landed_on_base": "Estos commits ya están en {{base}}; los cambios se muestran respecto al punto donde empezó la rama.",
   "pullRequests.sidebar.items": "Ítems vinculados",
   "pullRequests.sidebar.noItems": "No hay ítems vinculados.",
   "pullRequests.sidebar.sessionItem": "sesión",

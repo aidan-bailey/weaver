@@ -74,6 +74,7 @@ describe('buildNavigationCatalog — scope pages', () => {
       'sidebar.items',
       'sidebar.milestones',
       'sidebar.issues',
+      'sidebar.pullRequests',
       'sidebar.repositories',
       'sidebar.queues',
       'sidebar.workflows',
@@ -82,7 +83,7 @@ describe('buildNavigationCatalog — scope pages', () => {
     expect(scope[0].target).toEqual({ kind: 'route', to: '/d/projects/TF' })
     expect(scope[1].target).toEqual({ kind: 'route', to: '/d/projects/TF/graph' })
     expect(scope[2].target).toEqual({ kind: 'route', to: '/d/projects/TF/items' })
-    expect(scope[5].target).toEqual({ kind: 'route', to: '/d/projects/TF/repositories' })
+    expect(scope[6].target).toEqual({ kind: 'route', to: '/d/projects/TF/repositories' })
   })
 
   it('lists Agents between Repositories and Queues when agents are enabled', () => {
@@ -93,13 +94,14 @@ describe('buildNavigationCatalog — scope pages', () => {
       'sidebar.items',
       'sidebar.milestones',
       'sidebar.issues',
+      'sidebar.pullRequests',
       'sidebar.repositories',
       'sidebar.agents',
       'sidebar.queues',
       'sidebar.workflows',
       'sidebar.settings',
     ])
-    expect(scope[6].target).toEqual({ kind: 'route', to: '/d/projects/TF/agents' })
+    expect(scope[7].target).toEqual({ kind: 'route', to: '/d/projects/TF/agents' })
   })
 
   it('leaves Agents out while agents are disabled', () => {
@@ -113,6 +115,7 @@ describe('buildNavigationCatalog — scope pages', () => {
     expect(routes(scope)).toEqual(['/d/graph', '/d/items', '/d/milestones', '/d/repositories'])
     expect(labels(scope)).not.toContain('sidebar.overview')
     expect(labels(scope)).not.toContain('sidebar.issues')
+    expect(labels(scope)).not.toContain('sidebar.pullRequests')
     expect(labels(scope)).not.toContain('sidebar.queues')
     expect(labels(scope)).not.toContain('sidebar.workflows')
     expect(labels(scope)).not.toContain('sidebar.settings')

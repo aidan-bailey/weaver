@@ -12,7 +12,7 @@ const TAB_IDLE = 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:
 
 /**
  * The repository page's top bar: name, upstream link, mirror state and the commit being viewed.
- * With `base` (the repository's project-scoped path) it also links the Code and Memories pages,
+ * With `base` (the repository's project-scoped path) it also links the Code, Memories and Pull requests pages,
  * `active` marking the one shown.
  */
 export function RepoHeader({
@@ -23,7 +23,7 @@ export function RepoHeader({
 }: {
   repo: SourceRepo
   commit?: string
-  active?: 'code' | 'memories'
+  active?: 'code' | 'memories' | 'pull-requests'
   base?: string
 }) {
   const { t } = useTranslation()
@@ -60,6 +60,13 @@ export function RepoHeader({
             className={`${TAB_CLASS} ${active === 'memories' ? TAB_ACTIVE : TAB_IDLE}`}
           >
             {t('memories.title')}
+          </Link>
+          <Link
+            to={`${base}/pull-requests`}
+            aria-current={active === 'pull-requests' ? 'page' : undefined}
+            className={`${TAB_CLASS} ${active === 'pull-requests' ? TAB_ACTIVE : TAB_IDLE}`}
+          >
+            {t('pullRequests.title')}
           </Link>
         </nav>
       )}

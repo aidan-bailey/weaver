@@ -1,0 +1,216 @@
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import {
+  closePullRequest,
+  createPullRequestComment,
+  deletePullRequestComment,
+  getPullRequest,
+  getPullRequestCompare,
+  linkPullRequestItem,
+  listItemPullRequests,
+  listOpenableSessions,
+  listPullRequestComments,
+  listPullRequestEvents,
+  listPullRequests,
+  openPullRequest,
+  reopenPullRequest,
+  unlinkPullRequestItem,
+  updatePullRequest,
+  updatePullRequestComment,
+  type OpenPullRequestInput,
+  type PullRequestFilter,
+  type UpdatePullRequestInput,
+} from '@/api/pullRequests'
+import { isNotFound } from '@/utils/apiError'
+
+export const pullRequestKeys = {
+  all: (projectKey: string) => ['projects', projectKey, 'pull-requests'] as const,
+  lists: (projectKey: string) => [...pullRequestKeys.all(projectKey), 'list'] as const,
+  list: (projectKey: string, filter: PullRequestFilter) => [...pullRequestKeys.lists(projectKey), filter] as const,
+  detail: (projectKey: string, repoId: string, number: number) =>
+    [...pullRequestKeys.all(projectKey), 'detail', repoId, number] as const,
+  compare: (projectKey: string, repoId: string, number: number) =>
+    [...pullRequestKeys.all(projectKey), 'compare', repoId, number] as const,
+  events: (projectKey: string, repoId: string, number: number) =>
+    [...pullRequestKeys.all(projectKey), 'events', repoId, number] as const,
+  comments: (projectKey: string, repoId: string, number: number) =>
+    [...pullRequestKeys.all(projectKey), 'comments', repoId, number] as const,
+  item: (projectKey: string, itemNumber: number) => [...pullRequestKeys.all(projectKey), 'item', itemNumber] as const,
+  sessions: (projectKey: string, itemNumber: number) =>
+    [...pullRequestKeys.all(projectKey), 'sessions', itemNumber] as const,
+}
+
+/** Pages by cursor: read `data.pages`, call `fetchNextPage` while `hasNextPage`. `enabled` (default true) holds the request back. */
+export function usePullRequestList(projectKey: string, filter: PullRequestFilter, opts: { enabled?: boolean } = {}) {
+  return useInfiniteQuery({
+    queryKey: pullRequestKeys.list(projectKey, filter),
+    queryFn: ({ pageParam }) => listPullRequests(projectKey, filter, pageParam || undefined),
+    initialPageParam: '',
+    getNextPageParam: (last) => (last.meta.has_more ? last.meta.cursor : undefined),
+    enabled: !!projectKey && (opts.enabled ?? true),
+  })
+}
+
+/** Disabled while `route` is null. A 404 is not retried. */
+export function usePullRequest(projectKey: string, route: { repoId: string; number: number } | null) {
+  return useQuery({
+    queryKey: pullRequestKeys.detail(projectKey, route?.repoId ?? '', route?.number ?? 0),
+    queryFn: () => getPullRequest(projectKey, route!.repoId, route!.number),
+    enabled: !!projectKey && !!route,
+    retry: (count, err) => !isNotFound(err) && count < 1,
+  })
+}
+
+/**
+ * Disabled while `route` is null or `enabled` is false. Never retried: its errors (the mirror is busy, the base branch
+ * or a commit is gone, the branch never reached the mirror) are answers the page shows, and a retry only delays them.
+ */
+export function usePullRequestCompare(
+  projectKey: string,
+  route: { repoId: string; number: number } | null,
+  opts: { enabled?: boolean } = {},
+) {
+  return useQuery({
+    queryKey: pullRequestKeys.compare(projectKey, route?.repoId ?? '', route?.number ?? 0),
+    queryFn: () => getPullRequestCompare(projectKey, route!.repoId, route!.number),
+    enabled: !!projectKey && !!route && (opts.enabled ?? true),
+    retry: false,
+  })
+}
+
+export function usePullRequestEvents(projectKey: string, route: { repoId: string; number: number } | null) {
+  return useQuery({
+    queryKey: pullRequestKeys.events(projectKey, route?.repoId ?? '', route?.number ?? 0),
+    queryFn: () => listPullRequestEvents(projectKey, route!.repoId, route!.number),
+    enabled: !!projectKey && !!route,
+  })
+}
+
+export function usePullRequestComments(projectKey: string, route: { repoId: string; number: number } | null) {
+  return useQuery({
+    queryKey: pullRequestKeys.comments(projectKey, route?.repoId ?? '', route?.number ?? 0),
+    queryFn: () => listPullRequestComments(projectKey, route!.repoId, route!.number),
+    enabled: !!projectKey && !!route,
+  })
+}
+
+/** An item's pull requests, as rows. `enabled` (default true) holds the request back. */
+export function useItemPullRequests(projectKey: string, itemNumber: number, opts: { enabled?: boolean } = {}) {
+  return useQuery({
+    queryKey: pullRequestKeys.item(projectKey, itemNumber),
+    queryFn: () => listItemPullRequests(projectKey, itemNumber),
+    enabled: !!projectKey && itemNumber > 0 && (opts.enabled ?? true),
+  })
+}
+
+/** The item's sessions the Open dialog can offer. `enabled` (default true) holds the request back, e.g. until the dialog opens. */
+export function useOpenableSessions(projectKey: string, itemNumber: number, opts: { enabled?: boolean } = {}) {
+  return useQuery({
+    queryKey: pullRequestKeys.sessions(projectKey, itemNumber),
+    queryFn: () => listOpenableSessions(projectKey, itemNumber),
+    enabled: !!projectKey && itemNumber > 0 && (opts.enabled ?? true),
+  })
+}
+
+function invalidatePullRequests(qc: QueryClient, projectKey: string) {
+  return qc.invalidateQueries({ queryKey: pullRequestKeys.all(projectKey) })
+}
+
+/**
+ * Refreshes what a comment changes: the pull request's comments and the lists' comment counts (the project's and
+ * repositories' lists, and the items' tabs). Never the compare, which re-runs git on the mirror, nor the detail,
+ * which has no comment count.
+ */
+function invalidatePullRequestComments(qc: QueryClient, projectKey: string, repoId: string, number: number) {
+  return Promise.all([
+    qc.invalidateQueries({ queryKey: pullRequestKeys.comments(projectKey, repoId, number) }),
+    qc.invalidateQueries({ queryKey: pullRequestKeys.lists(projectKey) }),
+    qc.invalidateQueries({ queryKey: [...pullRequestKeys.all(projectKey), 'item'] }),
+  ])
+}
+
+/**
+ * Refreshes the item page's own queries (its Activity list, `['projects', projectKey, 'items', itemNumber, 'events']`,
+ * records a pull_request_linked or pull_request_unlinked entry) beside the project's pull request queries.
+ */
+function invalidateItemPullRequests(qc: QueryClient, projectKey: string, itemNumber: number) {
+  return Promise.all([
+    invalidatePullRequests(qc, projectKey),
+    qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items', itemNumber] }),
+  ])
+}
+
+/** Opens a pull request from one of the item's sessions; refreshes the project's pull requests and the item's queries. */
+export function useOpenPullRequest(projectKey: string, itemNumber: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (body: OpenPullRequestInput) => openPullRequest(projectKey, body),
+    onSuccess: () => invalidateItemPullRequests(qc, projectKey, itemNumber),
+  })
+}
+
+export function useUpdatePullRequest(projectKey: string, repoId: string, number: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (body: UpdatePullRequestInput) => updatePullRequest(projectKey, repoId, number, body),
+    onSuccess: () => invalidatePullRequests(qc, projectKey),
+  })
+}
+
+export function useClosePullRequest(projectKey: string, repoId: string, number: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => closePullRequest(projectKey, repoId, number),
+    onSuccess: () => invalidatePullRequests(qc, projectKey),
+  })
+}
+
+export function useReopenPullRequest(projectKey: string, repoId: string, number: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => reopenPullRequest(projectKey, repoId, number),
+    onSuccess: () => invalidatePullRequests(qc, projectKey),
+  })
+}
+
+export function useCreatePullRequestComment(projectKey: string, repoId: string, number: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (body: string) => createPullRequestComment(projectKey, repoId, number, body),
+    onSuccess: () => invalidatePullRequestComments(qc, projectKey, repoId, number),
+  })
+}
+
+export function useUpdatePullRequestComment(projectKey: string, repoId: string, number: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ commentId, body }: { commentId: string; body: string }) =>
+      updatePullRequestComment(projectKey, repoId, number, commentId, body),
+    onSuccess: () => invalidatePullRequestComments(qc, projectKey, repoId, number),
+  })
+}
+
+export function useDeletePullRequestComment(projectKey: string, repoId: string, number: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (commentId: string) => deletePullRequestComment(projectKey, repoId, number, commentId),
+    onSuccess: () => invalidatePullRequestComments(qc, projectKey, repoId, number),
+  })
+}
+
+/** Links the item numbered `itemNumber`; refreshes the project's pull requests and that item's queries. */
+export function useLinkPullRequestItem(projectKey: string, repoId: string, number: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (itemNumber: number) => linkPullRequestItem(projectKey, repoId, number, itemNumber),
+    onSuccess: (_pr, itemNumber) => invalidateItemPullRequests(qc, projectKey, itemNumber),
+  })
+}
+
+/** Unlinks the item numbered `itemNumber`; refreshes the project's pull requests and that item's queries. */
+export function useUnlinkPullRequestItem(projectKey: string, repoId: string, number: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (itemNumber: number) => unlinkPullRequestItem(projectKey, repoId, number, itemNumber),
+    onSuccess: (_void, itemNumber) => invalidateItemPullRequests(qc, projectKey, itemNumber),
+  })
+}

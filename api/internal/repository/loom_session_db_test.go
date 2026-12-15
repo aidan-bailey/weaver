@@ -8,6 +8,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -293,5 +294,52 @@ func TestDB_LoomSessionSetLanded_ReplacesAndScans(t *testing.T) {
 	}
 	if s.LandedAt == nil || !s.LandedAt.Equal(T.Add(time.Minute)) || s.LandedAt.Location() != time.UTC {
 		t.Errorf("LandedAt = %v, want %v in UTC", s.LandedAt, T.Add(time.Minute))
+	}
+}
+
+// GetByID reads any session by its ID, and ListBranchedForItem lists the item's
+// sessions that have both a (non-empty) branch and a repository, newest first.
+func TestDB_LoomSession_GetByIDAndListBranchedForItem(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLoomSessionRepository(db)
+	ctx := context.Background()
+
+	seed := func(item uuid.UUID, branch *string, repo *uuid.UUID, created string) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		if err := db.QueryRow(`INSERT INTO loom_sessions (id, work_item_id, loom_workspace, title, status, branch, source_repository_id, ended_at, created_at)
+			VALUES (gen_random_uuid(), $1, 'ws', 't', 'ended', $2, $3, now(), $4::timestamptz) RETURNING id`,
+			item, branch, repo, created).Scan(&id); err != nil {
+			t.Fatalf("seeding loom session: %v", err)
+		}
+		return id
+	}
+	branch := "weaver/feature"
+	oldest := seed(w.I1, &branch, &w.R1, "2026-01-01T00:00:00Z")
+	newest := seed(w.I1, &branch, &w.R1, "2026-03-01T00:00:00Z")
+	seed(w.I1, nil, &w.R1, "2026-02-01T00:00:00Z")   // no branch
+	empty := ""
+	seed(w.I1, &empty, &w.R1, "2026-02-01T12:00:00Z") // an empty branch, which Open refuses
+	seed(w.I1, &branch, nil, "2026-02-02T00:00:00Z") // no repository
+	seed(w.I2, &branch, &w.R1, "2026-02-03T00:00:00Z")
+
+	got, err := r.ListBranchedForItem(ctx, w.I1)
+	if err != nil {
+		t.Fatalf("ListBranchedForItem: %v", err)
+	}
+	if len(got) != 2 || got[0].ID != newest || got[1].ID != oldest {
+		t.Fatalf("ListBranchedForItem = %d sessions, want the item's two branched ones, newest first", len(got))
+	}
+	if got[0].Branch == nil || *got[0].Branch != branch || got[0].SourceRepositoryID == nil || *got[0].SourceRepositoryID != w.R1 {
+		t.Errorf("branch/repository = %v / %v", got[0].Branch, got[0].SourceRepositoryID)
+	}
+
+	one, err := r.GetByID(ctx, oldest)
+	if err != nil || one.ID != oldest || one.WorkItemID != w.I1 {
+		t.Errorf("GetByID = %+v, %v", one, err)
+	}
+	if _, err := r.GetByID(ctx, uuid.New()); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("GetByID of an unknown ID: err = %v, want ErrNotFound", err)
 	}
 }

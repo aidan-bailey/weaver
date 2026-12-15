@@ -1,0 +1,84 @@
+import { Trans, useTranslation } from 'react-i18next'
+import { ArrowLeft } from 'lucide-react'
+import type { PullRequestDetail } from '@/api/pullRequests'
+import { Avatar } from '@/components/ui/Avatar'
+import { Button } from '@/components/ui/Button'
+import { ConfirmCheck } from '@/components/ui/ConfirmCheck'
+import { GuardedLink, PullRequestStateBadge } from '@/components/pullRequests/PullRequestBits'
+import { ERROR_TEXT, MUTED } from '@/components/agent/styles'
+import { pullRef } from '@/utils/pullRequests'
+
+interface PullRequestHeaderProps {
+  pr: PullRequestDetail
+  /** The project's pull request list. */
+  backTo: string
+  guard: (action: () => void) => void
+  /** A viewer: Edit, Close and Reopen are hidden. */
+  readOnly: boolean
+  onEdit: () => void
+  onClose: () => void
+  onReopen: () => void
+  pending: boolean
+  /** The localized text of the last Close or Reopen failure, or ''. */
+  error: string
+  /** The title or description was just saved: shows the green check. */
+  saved: boolean
+}
+
+/** The sticky title row: the back link, the reference and title with Edit and Close or Reopen, the state and the branches. */
+export function PullRequestHeader({ pr, backTo, guard, readOnly, onEdit, onClose, onReopen, pending, error, saved }: PullRequestHeaderProps) {
+  const { t } = useTranslation()
+  const author = pr.author?.display_name ?? t('pullRequests.deletedUser')
+  return (
+    <div className="sticky-page-header [--page-header-gap:1rem] space-y-2">
+      <GuardedLink
+        to={backTo}
+        guard={guard}
+        className="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
+      >
+        <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+        {t('pullRequests.back')}
+      </GuardedLink>
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+        <h1 className="min-w-0 flex-1 break-words text-xl font-semibold text-gray-900 dark:text-gray-100">
+          <span className={`mr-2 font-normal ${MUTED}`}>{pullRef(pr)}</span>
+          <span data-testid="pull-request-title">{pr.title}</span>
+        </h1>
+        {!readOnly && (
+          <div className="flex shrink-0 items-center gap-2">
+            <ConfirmCheck visible={saved} />
+            <Button variant="secondary" size="sm" onClick={onEdit}>
+              {t('common.edit')}
+            </Button>
+            {pr.state === 'open' && (
+              <Button variant="secondary" size="sm" onClick={onClose} disabled={pending}>
+                {t('pullRequests.close')}
+              </Button>
+            )}
+            {pr.state === 'closed' && (
+              <Button variant="secondary" size="sm" onClick={onReopen} disabled={pending}>
+                {t('pullRequests.reopen')}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-sm text-gray-600 dark:text-gray-300">
+        <PullRequestStateBadge state={pr.state} />
+        {pr.author && <Avatar name={pr.author.display_name} avatarUrl={pr.author.avatar_url ?? undefined} size="xs" />}
+        <span className="min-w-0 break-words">
+          <Trans
+            i18nKey="pullRequests.header.wantsToLand"
+            values={{ author, head: pr.head_branch, base: pr.base_branch }}
+            components={{ branch: <code className="rounded bg-gray-100 px-1 py-0.5 font-mono text-xs dark:bg-gray-800" /> }}
+          />
+        </span>
+      </div>
+      {error && (
+        <p role="alert" className={`text-sm ${ERROR_TEXT}`}>
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}

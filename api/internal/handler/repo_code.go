@@ -199,7 +199,7 @@ type repoCodeReferencesResponse struct {
 // key: how long before a caller should ask again. "" is none.
 func repoCodeRetryAfter(key string) string {
 	switch key {
-	case "code_intelligence_busy":
+	case "code_intelligence_busy", "mirror_busy":
 		return "10"
 	case "code_intelligence_warming", "code_intelligence_not_ready":
 		return "30"
@@ -437,6 +437,12 @@ func (h *RepoCodeHandler) Compare(w http.ResponseWriter, r *http.Request) {
 		handleRepoCodeError(w, r, err, "repository compare")
 		return
 	}
+	writeData(w, http.StatusOK, newRepoCodeCompareResponse(res))
+}
+
+// newRepoCodeCompareResponse shapes a compare for the wire, as the repository
+// and the pull request compare routes both send it.
+func newRepoCodeCompareResponse(res *service.RepoCodeCompare) repoCodeCompareResponse {
 	commits := make([]repoCodeCommitJSON, 0, len(res.Commits.Commits))
 	for _, c := range res.Commits.Commits {
 		commits = append(commits, repoCodeCommitJSON{
@@ -458,7 +464,7 @@ func (h *RepoCodeHandler) Compare(w http.ResponseWriter, r *http.Request) {
 			Added: f.Added, Removed: f.Removed, Hunks: hunks, Omitted: f.Omitted,
 		})
 	}
-	writeData(w, http.StatusOK, repoCodeCompareResponse{
+	return repoCodeCompareResponse{
 		Base:             repoCodeRevJSON{Ref: res.Base.Ref, Commit: res.Base.Commit},
 		Head:             repoCodeRevJSON{Ref: res.Head.Ref, Commit: res.Head.Commit},
 		MergeBase:        res.MergeBase,
@@ -467,7 +473,7 @@ func (h *RepoCodeHandler) Compare(w http.ResponseWriter, r *http.Request) {
 		Files:            files,
 		FilesTruncated:   res.Diff.Truncated,
 		SyncedAt:         repoCodeTime(res.SyncedAt),
-	})
+	}
 }
 
 // maxSymbolNameBytes is the longest symbol name the symbol routes take.

@@ -5,7 +5,9 @@ import { ArrowLeft } from 'lucide-react'
 import { Spinner } from '@/components/ui/Spinner'
 import { Tabs } from '@/components/ui/Tabs'
 import { ERROR_TEXT, MUTED } from '@/components/agent/styles'
+import { AgentNotices } from '@/components/agent/AgentNotices'
 import { EditPullRequestModal } from '@/components/pullRequests/EditPullRequestModal'
+import { MergePullRequestModal } from '@/components/pullRequests/MergePullRequestModal'
 import { GuardedLink } from '@/components/pullRequests/PullRequestBits'
 import { PullRequestCommits } from '@/components/pullRequests/PullRequestCommits'
 import { PullRequestConversation, type CommentEdit } from '@/components/pullRequests/PullRequestConversation'
@@ -20,18 +22,21 @@ import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { useMembers } from '@/hooks/useProjects'
 import {
   useClosePullRequest,
+  useMergePullRequest,
   usePullRequest,
   usePullRequestComments,
   usePullRequestCompare,
   usePullRequestEvents,
   useReopenPullRequest,
 } from '@/hooks/usePullRequests'
+import type { Notice } from '@/api/loomTypes'
 import { getErrorKey, getLocalizedError, isNotFound } from '@/utils/apiError'
 import { initialOpenKeys } from '@/utils/patchKeys'
 import {
   commentEditUnsaved,
   compareView,
   countLabel,
+  mergeBlock,
   parsePullRoute,
   pullRequestNotices,
   pullTabFromParam,
@@ -62,10 +67,20 @@ export function PullRequestPage() {
   const compare = usePullRequestCompare(projectKey, route, { enabled: compareEnabled })
   const closeMutation = useClosePullRequest(projectKey, route?.repoId ?? '', route?.number ?? 0)
   const reopenMutation = useReopenPullRequest(projectKey, route?.repoId ?? '', route?.number ?? 0)
+  const mergeMutation = useMergePullRequest(
+    projectKey,
+    route?.repoId ?? '',
+    route?.number ?? 0,
+    pr?.items.find((i) => i.session_item)?.item_number ?? null,
+  )
 
   const { confirmed: pullSaved, showConfirm: showPullSaved } = useConfirmFeedback(2000)
   const [editingPull, setEditingPull] = useState(false)
   const [stateError, setStateError] = useState('')
+  // The head the open merge dialog asks to land, read when Merge was pressed and never from a later refetch.
+  const [mergeHead, setMergeHead] = useState<string | null>(null)
+  // Loom's own lines after the last merge.
+  const [landNotices, setLandNotices] = useState<Notice[]>([])
   const [draft, setDraft] = useState('')
   const [editing, setEditing] = useState<CommentEdit | null>(null)
   // The files open once the first compare answer arrives, then are the reader's.
@@ -131,6 +146,19 @@ export function PullRequestPage() {
     }
   }
 
+  async function merge(head: string) {
+    setStateError('')
+    setLandNotices([])
+    try {
+      const merged = await mergeMutation.mutateAsync(head)
+      setLandNotices(merged.land?.notices ?? [])
+    } catch (err) {
+      setStateError(getLocalizedError(err, t, 'pullRequests.merge.failed'))
+    } finally {
+      setMergeHead(null)
+    }
+  }
+
   const notFound = route === null || isNotFound(error)
   if (notFound || !pr) {
     return (
@@ -180,10 +208,17 @@ export function PullRequestPage() {
         onEdit={() => setEditingPull(true)}
         onClose={() => void changeState(closeMutation)}
         onReopen={() => void changeState(reopenMutation)}
-        pending={closeMutation.isPending || reopenMutation.isPending}
+        onMerge={() => setMergeHead(pr.head_commit)}
+        mergeBlocked={mergeBlock(pr)}
+        pending={closeMutation.isPending || reopenMutation.isPending || mergeMutation.isPending}
         error={stateError}
         saved={pullSaved}
       />
+      {landNotices.length > 0 && (
+        <div data-testid="pull-request-land-notices" className="space-y-1">
+          <AgentNotices notices={landNotices} />
+        </div>
+      )}
       <PullRequestNotices pr={pr} notices={notices} />
       <Tabs tabs={tabs} activeTab={tab} onTabChange={switchTab} />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
@@ -213,6 +248,15 @@ export function PullRequestPage() {
       </div>
       {editingPull && (
         <EditPullRequestModal projectKey={projectKey} pr={pr} onClose={() => setEditingPull(false)} onSaved={showPullSaved} />
+      )}
+      {mergeHead !== null && (
+        <MergePullRequestModal
+          pr={pr}
+          head={mergeHead}
+          pending={mergeMutation.isPending}
+          onConfirm={() => void merge(mergeHead)}
+          onClose={() => setMergeHead(null)}
+        />
       )}
       {discardModal}
     </div>

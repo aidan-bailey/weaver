@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/Button'
 import { ConfirmCheck } from '@/components/ui/ConfirmCheck'
 import { GuardedLink, PullRequestStateBadge } from '@/components/pullRequests/PullRequestBits'
 import { ERROR_TEXT, MUTED } from '@/components/agent/styles'
-import { pullRef } from '@/utils/pullRequests'
+import { pullRef, type MergeBlock } from '@/utils/pullRequests'
 
 interface PullRequestHeaderProps {
   pr: PullRequestDetail
@@ -18,15 +18,19 @@ interface PullRequestHeaderProps {
   onEdit: () => void
   onClose: () => void
   onReopen: () => void
+  /** Merge was pressed: the page opens its confirm dialog. */
+  onMerge: () => void
+  /** Why Merge is disabled, or null when it is not. */
+  mergeBlocked: MergeBlock | null
   pending: boolean
-  /** The localized text of the last Close or Reopen failure, or ''. */
+  /** The localized text of the last Close, Reopen or Merge failure, or ''. */
   error: string
   /** The title or description was just saved: shows the green check. */
   saved: boolean
 }
 
 /** The sticky title row: the back link, the reference and title with Edit and Close or Reopen, the state and the branches. */
-export function PullRequestHeader({ pr, backTo, guard, readOnly, onEdit, onClose, onReopen, pending, error, saved }: PullRequestHeaderProps) {
+export function PullRequestHeader({ pr, backTo, guard, readOnly, onEdit, onClose, onReopen, onMerge, mergeBlocked, pending, error, saved }: PullRequestHeaderProps) {
   const { t } = useTranslation()
   const author = pr.author?.display_name ?? t('pullRequests.deletedUser')
   return (
@@ -54,6 +58,28 @@ export function PullRequestHeader({ pr, backTo, guard, readOnly, onEdit, onClose
               <Button variant="secondary" size="sm" onClick={onClose} disabled={pending}>
                 {t('pullRequests.close')}
               </Button>
+            )}
+            {pr.state === 'open' && (
+              // The hover group is the wrapper: a disabled button gets no hover events in some browsers.
+              <div className="relative group/merge">
+                <Button
+                  size="sm"
+                  data-testid="pull-request-merge"
+                  onClick={onMerge}
+                  disabled={pending || mergeBlocked !== null}
+                  aria-describedby={mergeBlocked !== null ? 'pull-request-merge-blocked' : undefined}
+                >
+                  {t('pullRequests.merge.button')}
+                </Button>
+                {mergeBlocked !== null && (
+                  <span
+                    id="pull-request-merge-blocked"
+                    className="pointer-events-none absolute z-30 top-full right-0 mt-1.5 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/merge:opacity-100 transition-opacity"
+                  >
+                    {t(`pullRequests.merge.blocked.${mergeBlocked}`)}
+                  </span>
+                )}
+              </div>
             )}
             {pr.state === 'closed' && (
               <Button variant="secondary" size="sm" onClick={onReopen} disabled={pending}>

@@ -64,6 +64,16 @@ func (s *prhStore) OpenForSession(_ context.Context, id uuid.UUID) (*model.PullR
 	return nil, model.ErrNotFound
 }
 
+func (s *prhStore) ListForBranch(_ context.Context, repoID uuid.UUID, branch string) ([]model.PullRequest, error) {
+	out := []model.PullRequest{}
+	for i := len(s.prs) - 1; i >= 0; i-- {
+		if p := s.prs[i]; p.RepositoryID == repoID && p.HeadBranch == branch {
+			out = append(out, *p)
+		}
+	}
+	return out, nil
+}
+
 func (s *prhStore) List(_ context.Context, f model.PullRequestFilter) ([]model.PullRequest, bool, error) {
 	s.listF = f
 	return s.listOut, s.listMore, nil
@@ -474,6 +484,31 @@ func TestPullRequestHandler_Open_ErrorKeys(t *testing.T) {
 				t.Errorf("error_key = %v, want %s", errObj["error_key"], tt.wantKey)
 			}
 		})
+	}
+}
+
+// The Open dialog's request for a session whose branch's open pull request
+// another session holds (a continuing start moved it there) is the keyed 409
+// naming that pull request, and stores nothing: one open pull request per
+// repository and branch.
+func TestPullRequestHandler_Open_BranchAlreadyOpenIs409(t *testing.T) {
+	e := newPRHEnv(t)
+	holder := uuid.New()
+	e.store.prs = append(e.store.prs, &model.PullRequest{ID: uuid.New(), RepositoryID: e.repo.ID, Number: 5,
+		SessionID: &holder, HeadBranch: *e.session.Branch, State: model.PullRequestOpen})
+	w := e.do(http.MethodPost, "/pull-requests", e.openBody(nil), e.user(model.ProjectRoleMember))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("status %d, want 409: %s", w.Code, w.Body.String())
+	}
+	errObj := decodeMap(t, w)["error"].(map[string]any)
+	if errObj["error_key"] != "pull_request_already_open" {
+		t.Errorf("error_key = %v, want pull_request_already_open", errObj["error_key"])
+	}
+	if params, _ := errObj["params"].(map[string]any); params["number"] != "5" {
+		t.Errorf("params = %v, want number=5", errObj["params"])
+	}
+	if len(e.store.prs) != 1 {
+		t.Errorf("%d pull requests stored, want the one seeded", len(e.store.prs))
 	}
 }
 

@@ -21,6 +21,9 @@ type PullRequestStore interface {
 	Create(ctx context.Context, pr *model.PullRequest, sessionItemID uuid.UUID, opened *model.PullRequestEvent) error
 	GetByNumber(ctx context.Context, repoID uuid.UUID, number int) (*model.PullRequest, error)
 	OpenForSession(ctx context.Context, sessionID uuid.UUID) (*model.PullRequest, error)
+	// ListForBranch answers the repository's pull requests from branch, in
+	// every state, newest first.
+	ListForBranch(ctx context.Context, repoID uuid.UUID, branch string) ([]model.PullRequest, error)
 	List(ctx context.Context, f model.PullRequestFilter) ([]model.PullRequest, bool, error)
 	Update(ctx context.Context, id uuid.UUID, title, description *string, ev *model.PullRequestEvent) error
 	SetState(ctx context.Context, id uuid.UUID, from, to string, by *uuid.UUID, ev *model.PullRequestEvent) (bool, error)
@@ -337,6 +340,31 @@ func pullRequestAlreadyOpen() error {
 		"this session already has an open pull request", nil)
 }
 
+// pullRequestOpenOnBranch is pullRequestAlreadyOpen for a branch that already
+// has open, an open pull request another session may hold (a continuing start
+// moves it to the new session, and the old one is still listed).
+func pullRequestOpenOnBranch(open *model.PullRequest) error {
+	return model.NewKeyedError(model.ErrConflict, "pull_request_already_open",
+		fmt.Sprintf("branch %s already has an open pull request, #%d", open.HeadBranch, open.Number),
+		map[string]string{"number": strconv.Itoa(open.Number), "branch": open.HeadBranch})
+}
+
+// openOnBranch returns the newest open pull request from branch in repoID, nil
+// when it has none. A repository's branch has one open pull request at most,
+// held here rather than by an index, since older data may hold two.
+func (s *PullRequestService) openOnBranch(ctx context.Context, repoID uuid.UUID, branch string) (*model.PullRequest, error) {
+	prs, err := s.prs.ListForBranch(ctx, repoID, branch)
+	if err != nil {
+		return nil, fmt.Errorf("listing the branch's pull requests: %w", err)
+	}
+	for i := range prs {
+		if prs[i].State == model.PullRequestOpen {
+			return &prs[i], nil
+		}
+	}
+	return nil, nil
+}
+
 // sessionRepository resolves the repository a session's pull request would
 // target: the session must have one, it must not be deleted and it must be
 // assigned to the project. Anything else is the keyed 409.
@@ -440,6 +468,12 @@ func (s *PullRequestService) openSession(ctx context.Context, info *model.AuthIn
 	case !errors.Is(err, model.ErrNotFound):
 		return nil, fmt.Errorf("checking the session's open pull request: %w", err)
 	}
+	switch open, err := s.openOnBranch(ctx, repo.ID, *sess.Branch); {
+	case err != nil:
+		return nil, err
+	case open != nil:
+		return nil, pullRequestOpenOnBranch(open)
+	}
 
 	base, err := s.baseBranch(ctx, repo)
 	if err != nil {
@@ -529,7 +563,9 @@ type AgentPullRequest struct {
 // login, a system key, a key of no running session) gets the keyed 404
 // agent_env_session_not_found. When the session already has an open pull
 // request, that one is returned unchanged with AlreadyOpen set, also when a
-// concurrent open wins the race.
+// concurrent open wins the race. So is its branch's open pull request when
+// another session holds it (a continuing start's move failed or raced): it
+// is answered, not moved.
 func (s *PullRequestService) OpenForAgentSession(ctx context.Context, info *model.AuthInfo, in AgentPullRequestInput) (*AgentPullRequest, error) {
 	if info == nil || info.KeyType != model.KeyTypeUser || info.KeyID == uuid.Nil {
 		return nil, agentEnvSessionNotFound()
@@ -573,10 +609,15 @@ func (s *PullRequestService) OpenForAgentSession(ctx context.Context, info *mode
 			return nil, err
 		}
 		existing, lookupErr := s.prs.OpenForSession(ctx, sess.ID)
-		if lookupErr != nil {
-			if errors.Is(lookupErr, model.ErrNotFound) {
+		switch {
+		case errors.Is(lookupErr, model.ErrNotFound):
+			if existing, lookupErr = s.openOnBranch(ctx, *sess.SourceRepositoryID, *sess.Branch); lookupErr != nil {
+				return nil, lookupErr
+			}
+			if existing == nil {
 				return nil, err
 			}
+		case lookupErr != nil:
 			return nil, fmt.Errorf("reading the session's open pull request: %w", lookupErr)
 		}
 		if out.Detail, err = s.detail(ctx, existing); err != nil {
@@ -723,7 +764,9 @@ func (s *PullRequestService) ListForItem(ctx context.Context, info *model.AuthIn
 
 // OpenableSessions returns the item's sessions that have a branch and a
 // repository the project can still open a pull request on, newest first. A
-// session that already has an open pull request is returned with it.
+// session that already has an open pull request is returned with it, and so is
+// one whose branch has an open pull request another session holds, so the
+// Open dialog offers neither.
 func (s *PullRequestService) OpenableSessions(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) ([]OpenableSession, error) {
 	item, err := s.itemFor(ctx, info, projectKey, itemNumber)
 	if err != nil {
@@ -749,6 +792,10 @@ func (s *PullRequestService) OpenableSessions(ctx context.Context, info *model.A
 			o.OpenPullRequest = open
 		case !errors.Is(err, model.ErrNotFound):
 			return nil, fmt.Errorf("checking the session's open pull request: %w", err)
+		default:
+			if o.OpenPullRequest, err = s.openOnBranch(ctx, repo.ID, *sessions[i].Branch); err != nil {
+				return nil, err
+			}
 		}
 		out = append(out, o)
 	}
@@ -831,7 +878,8 @@ func (s *PullRequestService) Reopen(ctx context.Context, info *model.AuthInfo, p
 
 // setState moves a pull request from one state to the other of open and
 // closed. A change made at the same moment by someone else answers the
-// current detail rather than an error.
+// current detail rather than an error. A reopen is refused while another pull
+// request from the branch is open.
 func (s *PullRequestService) setState(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int, from, to, eventType string) (*PullRequestDetail, error) {
 	_, pr, err := s.load(ctx, info, projectKey, repoID, number, true)
 	if err != nil {
@@ -842,6 +890,14 @@ func (s *PullRequestService) setState(ctx context.Context, info *model.AuthInfo,
 		return nil, pullRequestMerged()
 	case to:
 		return s.detail(ctx, pr)
+	}
+	if to == model.PullRequestOpen {
+		switch open, err := s.openOnBranch(ctx, repoID, pr.HeadBranch); {
+		case err != nil:
+			return nil, err
+		case open != nil:
+			return nil, pullRequestOpenOnBranch(open)
+		}
 	}
 	ev := &model.PullRequestEvent{
 		ID:        uuid.Must(uuid.NewV7()),

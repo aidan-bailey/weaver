@@ -427,6 +427,21 @@ func parseWorkItemListFilter(ctx context.Context, q url.Values) (*model.WorkItem
 		}
 	}
 
+	// Parse complexity levels, with none standing for an unset complexity.
+	if raw := q.Get("complexity"); raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			part = strings.TrimSpace(part)
+			switch {
+			case part == "none":
+				filter.ComplexityNone = true
+			case model.IsValidComplexity(part):
+				filter.Complexities = append(filter.Complexities, part)
+			default:
+				return nil, "invalid complexity parameter: use low, medium, high, xhigh or none"
+			}
+		}
+	}
+
 	// Parse the label lists; label is a deprecated alias of labels_all.
 	labelOld := q.Get("label")
 	labelsAll := q.Get("labels_all")

@@ -22,7 +22,7 @@ describe('parseGlobalItemsParams', () => {
       'namespace=a,b&status_category=todo,done&assignees=me&milestones=m1&repositories=r1&type=bug&priority=high&labels_all=x&labels_any=y,z&labels_none=w&q=hi&sort=title&order=asc&view=board',
     ))
     expect(p).toEqual({
-      namespace: ['a', 'b'], status: ['todo', 'done'], type: ['bug'], priority: ['high'], assignee: ['me'],
+      namespace: ['a', 'b'], status: ['todo', 'done'], type: ['bug'], priority: ['high'], complexity: [], assignee: ['me'],
       milestone: ['m1'], repositories: ['r1'], labels_all: ['x'], labels_any: ['y', 'z'], labels_none: ['w'], q: 'hi', sort: 'title', order: 'asc', view: 'board', has_problems: false,
     })
   })
@@ -90,6 +90,24 @@ describe('has_problems', () => {
     const defaults = parseGlobalItemsParams(new URLSearchParams())
     expect(toGlobalItemFilter({ ...defaults, has_problems: true }).has_problems).toBe(true)
     expect(toGlobalItemFilter({ ...defaults, has_problems: false }).has_problems).toBeUndefined()
+  })
+})
+
+describe('complexity', () => {
+  it('is read from the URL, dropping a value the API would reject', () => {
+    expect(parseGlobalItemsParams(new URLSearchParams('complexity=low,bogus')).complexity).toEqual(['low'])
+    expect(parseGlobalItemsParams(new URLSearchParams('complexity=bogus')).complexity).toEqual([])
+  })
+  it('is sent to the API filter, and undefined when empty', () => {
+    const defaults = parseGlobalItemsParams(new URLSearchParams())
+    expect(toGlobalItemFilter({ ...defaults, complexity: ['low'] }).complexity).toEqual(['low'])
+    expect(toGlobalItemFilter(defaults).complexity).toBeUndefined()
+  })
+  it('round-trips through the URL', () => {
+    const p = parseGlobalItemsParams(new URLSearchParams('complexity=high,none'))
+    expect(buildGlobalItemsParams(p).get('complexity')).toBe('high,none')
+    expect(parseGlobalItemsParams(buildGlobalItemsParams(p)).complexity).toEqual(['high', 'none'])
+    expect(buildGlobalItemsParams({ ...p, complexity: [] }).has('complexity')).toBe(false)
   })
 })
 

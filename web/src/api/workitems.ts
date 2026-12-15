@@ -158,6 +158,8 @@ export interface WorkItemFilter {
   type?: string[]
   status?: string[]
   priority?: string[]
+  /** Complexity levels, or `none` for an item with no complexity. */
+  complexity?: string[]
   assignee?: string[]
   queue?: string
   milestone?: string[]
@@ -363,6 +365,7 @@ export function workItemFilterParams(filter: WorkItemFilter): URLSearchParams {
   if (filter.type?.length) params.set('type', filter.type.join(','))
   if (filter.status?.length) params.set('status', filter.status.join(','))
   if (filter.priority?.length) params.set('priority', filter.priority.join(','))
+  if (filter.complexity?.length) params.set('complexity', filter.complexity.join(','))
   if (filter.assignee?.length) params.set('assignees', filter.assignee.join(','))
   if (filter.queue) params.set('queue', filter.queue)
   if (filter.milestone?.length) params.set('milestones', filter.milestone.join(','))

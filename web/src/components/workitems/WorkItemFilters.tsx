@@ -10,6 +10,7 @@ import { Select } from '@/components/ui/Select'
 import { parseDependency } from '@/utils/dependencies'
 import type { WorkItemFilter } from '@/api/workitems'
 import type { WorkflowStatus } from '@/api/workflows'
+import { COMPLEXITIES, COMPLEXITY_NONE } from '@/utils/complexity'
 import type { Milestone } from '@/api/milestones'
 import type { SourceRepo } from '@/api/repositories'
 import type { ProjectMember } from '@/api/projects'
@@ -59,12 +60,14 @@ interface WorkItemFiltersProps {
   showDependencyFilter?: boolean
   /** Show the Possible problems filter (default: false) */
   showProblemsFilter?: boolean
+  /** Show the Complexity filter dropdown (default: false) */
+  showComplexityFilter?: boolean
 }
 
 const NO_LABELS: Label[] = []
 const closedCategories = new Set(['done', 'cancelled'])
 
-export function WorkItemFilters({ filter, onFilterChange, statuses, milestones = [], repositories = [], labels, members = [], search, onSearchChange, sort, order, onSort, onOrderChange, showDates, onShowDatesChange, onSave, onClearFilters, hasUnsavedChanges, hasActiveSearch, savedSearchSelector, savedSearchMobileButton, leadingContent, leadingContentMobileButton, trailingContent, trailingContentMobileButton, hideTypeFilter, showHierarchyFilter = false, showDependencyFilter = false, showProblemsFilter = false }: WorkItemFiltersProps) {
+export function WorkItemFilters({ filter, onFilterChange, statuses, milestones = [], repositories = [], labels, members = [], search, onSearchChange, sort, order, onSort, onOrderChange, showDates, onShowDatesChange, onSave, onClearFilters, hasUnsavedChanges, hasActiveSearch, savedSearchSelector, savedSearchMobileButton, leadingContent, leadingContentMobileButton, trailingContent, trailingContentMobileButton, hideTypeFilter, showHierarchyFilter = false, showDependencyFilter = false, showProblemsFilter = false, showComplexityFilter = false }: WorkItemFiltersProps) {
   const { t } = useTranslation()
   const { user } = useAuth()
   const [filtersOpen, setFiltersOpen] = useState(false)
@@ -93,6 +96,11 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
     { value: 'low', label: t('workitems.priorities.low') },
   ]
 
+  const complexityOptions: MultiSelectOption[] = [
+    ...COMPLEXITIES.map((c) => ({ value: c, label: t(`workitems.complexities.${c}`) })),
+    { value: COMPLEXITY_NONE, label: t('workitems.filters.complexityNotSet') },
+  ]
+
   const otherMembers = members.filter((m) => m.user_id !== user?.id && m.role !== 'viewer')
   const assigneeOptions: MultiSelectOption[] = [
     { value: 'me', label: t('workitems.filters.assignedToMe') },
@@ -111,7 +119,7 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
     }))
   }
 
-  function setArray(key: 'type' | 'status' | 'priority' | 'assignee' | 'milestone' | 'repositories' | 'hierarchy', values: string[]) {
+  function setArray(key: 'type' | 'status' | 'priority' | 'complexity' | 'assignee' | 'milestone' | 'repositories' | 'hierarchy', values: string[]) {
     onFilterChange({ ...filter, [key]: values.length > 0 ? values : undefined, cursor: undefined })
   }
 
@@ -149,6 +157,7 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
   const activeFilterCount =
     (!hideTypeFilter && filter.type?.length ? 1 : 0) +
     (filter.priority?.length ? 1 : 0) +
+    (showComplexityFilter && filter.complexity?.length ? 1 : 0) +
     (filter.status?.length ? 1 : 0) +
     (filter.assignee?.length ? 1 : 0) +
     (filter.milestone?.length ? 1 : 0) +
@@ -193,6 +202,7 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
     { key: 'created_at', label: t('workitems.sort.created') },
     { key: 'updated_at', label: t('workitems.sort.updated') },
     { key: 'priority', label: t('workitems.sort.priority') },
+    { key: 'complexity', label: t('workitems.sort.complexity') },
     { key: 'title', label: t('workitems.sort.name') },
     { key: 'type', label: t('workitems.sort.type') },
     { key: 'status', label: t('workitems.sort.status') },
@@ -220,6 +230,11 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
         <div className="shrink-0">
           <MultiSelect options={priorityOptions} selected={filter.priority ?? []} onChange={(v) => setArray('priority', v)} placeholder={t('workitems.filters.allPriorities')} />
         </div>
+        {showComplexityFilter && (
+          <div className="shrink-0">
+            <MultiSelect options={complexityOptions} selected={filter.complexity ?? []} onChange={(v) => setArray('complexity', v)} placeholder={t('workitems.filters.allComplexities')} />
+          </div>
+        )}
         <div className="shrink-0">
           <MultiSelect options={statusOptions} selected={filter.status ?? []} onChange={(v) => setArray('status', v)} placeholder={t('workitems.filters.allStatuses')} groupActions={statusGroupActions} />
         </div>
@@ -470,6 +485,12 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('workitems.filters.allPriorities')}</label>
             <MultiSelect options={priorityOptions} selected={filter.priority ?? []} onChange={(v) => setArray('priority', v)} placeholder={t('workitems.filters.allPriorities')} />
           </div>
+          {showComplexityFilter && (
+            <div>
+              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('workitems.filters.allComplexities')}</label>
+              <MultiSelect options={complexityOptions} selected={filter.complexity ?? []} onChange={(v) => setArray('complexity', v)} placeholder={t('workitems.filters.allComplexities')} />
+            </div>
+          )}
           <div>
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('workitems.filters.allStatuses')}</label>
             <MultiSelect options={statusOptions} selected={filter.status ?? []} onChange={(v) => setArray('status', v)} placeholder={t('workitems.filters.allStatuses')} groupActions={statusGroupActions} />

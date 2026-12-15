@@ -3083,7 +3083,7 @@ func validateInitialStatus(status string, statuses []model.WorkflowStatus) error
 
 func isValidSortField(s string) bool {
 	switch s {
-	case "created_at", "updated_at", "priority", "due_date", "item_number", "type", "title", "status", "sla_target_at":
+	case "created_at", "updated_at", "priority", "due_date", "item_number", "type", "title", "status", "sla_target_at", "complexity":
 		return true
 	}
 	return false

@@ -3358,6 +3358,37 @@ func listWithItemChecks(t *testing.T, query string) (*mockWorkItemRepo, *httptes
 	return itemRepo, w
 }
 
+func TestListWorkItems_ComplexityFilter(t *testing.T) {
+	t.Run("levels and the none sentinel", func(t *testing.T) {
+		itemRepo, w := listWithQuery(t, "complexity=low,+none,high")
+		if w.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+		f := itemRepo.lastFilter
+		if f == nil || !slices.Equal(f.Complexities, []string{"low", "high"}) || !f.ComplexityNone {
+			t.Errorf("filter = %+v, want Complexities [low high] and ComplexityNone", f)
+		}
+	})
+	t.Run("rejects an unknown level", func(t *testing.T) {
+		itemRepo, w := listWithQuery(t, "complexity=extreme")
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid complexity parameter") {
+			t.Errorf("status %d, body %s, want 400 invalid complexity parameter", w.Code, w.Body.String())
+		}
+		if itemRepo.lastFilter != nil {
+			t.Error("the request reached the repository")
+		}
+	})
+	t.Run("sorts by complexity", func(t *testing.T) {
+		itemRepo, w := listWithQuery(t, "sort=complexity&order=asc")
+		if w.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+		if itemRepo.lastFilter == nil || itemRepo.lastFilter.Sort != "complexity" {
+			t.Errorf("filter = %+v, want Sort complexity", itemRepo.lastFilter)
+		}
+	})
+}
+
 func TestListWorkItems_HasProblemsFilter(t *testing.T) {
 	for query, want := range map[string]bool{"has_problems=true": true, "has_problems=false": false, "": false} {
 		t.Run("accepts "+query, func(t *testing.T) {

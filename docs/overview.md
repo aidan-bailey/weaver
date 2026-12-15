@@ -10,7 +10,7 @@ The project overview gives you a quick snapshot of your project: open items by t
 
 ## Work Items
 
-List all work items with filters for milestone, type, priority, status, and assignee. Sortable columns and cursor-based pagination keep large backlogs manageable.
+List all work items with filters for milestone, type, priority, complexity, status, and assignee. Sortable columns and cursor-based pagination keep large backlogs manageable.
 
 ![Work Items](screenshots/weaver-workitems.png)
 
@@ -22,7 +22,7 @@ Your personal triage queue. Drag items to reorder priorities, toggle auto-hide f
 
 ## Watchlist
 
-Track work items across all projects in one place. Switch between list and board views and filter by type, priority, status, or assignee.
+Track work items across all projects in one place. Switch between list and board views and filter by type, priority, complexity, status, or assignee.
 
 ![Watchlist](screenshots/weaver-watchlist.png)
 

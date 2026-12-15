@@ -7,6 +7,7 @@ export interface SavedSearchFilters {
   type?: string[]
   status?: string[]
   priority?: string[]
+  complexity?: string[]
   assignee?: string[]
   milestone?: string[]
   repositories?: string[]

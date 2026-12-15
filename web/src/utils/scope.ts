@@ -183,7 +183,7 @@ export function landingPath(
 }
 
 /** Params both Items pages read with the same name and meaning at every level. */
-const ALWAYS_CARRIED = ['q', 'view', 'type', 'priority', 'sort', 'order', 'has_problems']
+const ALWAYS_CARRIED = ['q', 'view', 'type', 'priority', 'complexity', 'sort', 'order', 'has_problems']
 /** The only assignee values both Items pages offer; user IDs don't carry. */
 const CARRIED_ASSIGNEES = new Set(['me', 'unassigned'])
 

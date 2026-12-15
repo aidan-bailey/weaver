@@ -220,6 +220,15 @@ func buildWorkItemListFilter(projectID uuid.UUID, filter *model.WorkItemFilter) 
 		qb.add("milestone_id = ANY(?)", pq.Array(filter.MilestoneIDs))
 	}
 
+	// Complexity filter: levels, with none standing for an unset complexity.
+	if filter.ComplexityNone && len(filter.Complexities) > 0 {
+		qb.add("(wi.complexity IS NULL OR wi.complexity = ANY(?))", pq.Array(filter.Complexities))
+	} else if filter.ComplexityNone {
+		qb.addRaw("wi.complexity IS NULL")
+	} else if len(filter.Complexities) > 0 {
+		qb.add("wi.complexity = ANY(?)", pq.Array(filter.Complexities))
+	}
+
 	// Source repository filter. A link to a soft-deleted repository does not count.
 	const linkedRepoExists = `EXISTS (SELECT 1 FROM work_item_source_repositories wsr
 		JOIN source_repositories sr ON sr.id = wsr.source_repository_id AND sr.deleted_at IS NULL
@@ -340,10 +349,24 @@ func (r *WorkItemRepository) List(ctx context.Context, projectID uuid.UUID, filt
 		sortCol = "CASE wi.priority WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 WHEN 'low' THEN 4 ELSE 5 END"
 	case "sla_target_at":
 		sortCol = "wi.sla_target_at" // COALESCE applied below
+	case "complexity":
+		sortCol = "wi.complexity" // CASE applied below
 	}
 	sortOrder := "DESC"
 	if filter.Order == "asc" {
 		sortOrder = "ASC"
+	}
+
+	// Rank complexity low to xhigh, with unset after every level in both
+	// directions. The sentinel is a number, never NULL, because the cursor
+	// query below skips the cursor when its row's sort value is NULL, which
+	// would restart the list from the top at a page boundary among unset items.
+	if sortCol == "wi.complexity" {
+		unset := "5"
+		if sortOrder == "DESC" {
+			unset = "0"
+		}
+		sortCol = "CASE wi.complexity WHEN 'low' THEN 1 WHEN 'medium' THEN 2 WHEN 'high' THEN 3 WHEN 'xhigh' THEN 4 ELSE " + unset + " END"
 	}
 
 	// Push NULL sla_target_at values to the end regardless of sort direction.

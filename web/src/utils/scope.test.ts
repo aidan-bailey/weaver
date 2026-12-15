@@ -248,6 +248,13 @@ describe('carryParams', () => {
     }
   })
 
+  it('carries the complexity filter at every level', () => {
+    const pairs: [Scope, Scope][] = [[NS1, PA], [PA, NS1], [PA, PB], [GLOBAL, NS1], [NS1, GLOBAL]]
+    for (const [a, b] of pairs) {
+      expect(q(carryParams(a, b, 'items', 'complexity=low,none'))).toEqual({ complexity: 'low,none' })
+    }
+  })
+
   it('accepts a leading question mark', () => {
     expect(q(carryParams(NS1, PA, 'items', '?view=board'))).toEqual({ view: 'board' })
   })

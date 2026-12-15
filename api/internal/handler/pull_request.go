@@ -376,10 +376,13 @@ func (h *PullRequestHandler) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 // pullRequestCompareResponse is a pull request's compare: the repository
-// compare's fields, and whether the commits were already on the base.
+// compare's fields, whether the commits were already on the base, and, for a
+// merged one, whether the landed commit has reached the mirror's base
+// (null when unknown or not merged).
 type pullRequestCompareResponse struct {
 	repoCodeCompareResponse
-	AlreadyInBase bool `json:"already_in_base"`
+	AlreadyInBase bool  `json:"already_in_base"`
+	LandedInBase  *bool `json:"landed_in_base"`
 }
 
 // Compare handles GET /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/compare
@@ -401,6 +404,7 @@ func (h *PullRequestHandler) Compare(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, pullRequestCompareResponse{
 		repoCodeCompareResponse: newRepoCodeCompareResponse(&res.RepoCodeCompare),
 		AlreadyInBase:           res.AlreadyInBase,
+		LandedInBase:            res.LandedInBase,
 	})
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -17,9 +18,13 @@ type PullRequestCode interface {
 
 // PullRequestCompare is a pull request's compare. AlreadyInBase is true when
 // the head's commits were already on the base, so there is nothing to show.
+// LandedInBase is set only for a merged pull request: whether the commit Merge
+// landed has reached the mirror's base branch yet (Merge lands on the owner's
+// local base and pushes nothing). It is nil when unknown.
 type PullRequestCompare struct {
 	RepoCodeCompare
 	AlreadyInBase bool
+	LandedInBase  *bool
 }
 
 // Compare reads a pull request's commits and diff from the mirror by the
@@ -47,7 +52,7 @@ func (s *PullRequestService) Compare(ctx context.Context, info *model.AuthInfo, 
 		if err != nil {
 			return nil, err
 		}
-		return &PullRequestCompare{RepoCodeCompare: *res}, nil
+		return &PullRequestCompare{RepoCodeCompare: *res, LandedInBase: s.landedInBase(ctx, pr)}, nil
 	}
 	res, err := s.compareStored(ctx, info, repoID, pr.BaseBranch, head, true)
 	if err != nil {
@@ -60,7 +65,33 @@ func (s *PullRequestService) Compare(ctx context.Context, info *model.AuthInfo, 
 			return nil, err
 		}
 	}
-	return &PullRequestCompare{RepoCodeCompare: *res, AlreadyInBase: already}, nil
+	return &PullRequestCompare{RepoCodeCompare: *res, AlreadyInBase: already, LandedInBase: s.landedInBase(ctx, pr)}, nil
+}
+
+// landedInBase says whether the commit Merge landed is now on the mirror's base
+// branch: the merge base of the base tip and the landed commit is the landed
+// commit itself. It answers nil (unknown) unless the pull request is merged
+// with a landed commit and the mirror is on and holds the repository, and on
+// any error, which never fails the compare.
+func (s *PullRequestService) landedInBase(ctx context.Context, pr *model.PullRequest) *bool {
+	if pr.State != model.PullRequestMerged || pr.LandedCommit == nil ||
+		s.mirror == nil || !s.mirror.Exists(pr.RepositoryID) {
+		return nil
+	}
+	tip, err := s.mirror.Resolve(ctx, pr.RepositoryID, pr.BaseBranch)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("repository_id", pr.RepositoryID.String()).
+			Msg("resolving a merged pull request's base branch")
+		return nil
+	}
+	mb, err := s.mirror.MergeBase(ctx, pr.RepositoryID, tip.Commit, *pr.LandedCommit)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("repository_id", pr.RepositoryID.String()).
+			Msg("reading the merge base of a merged pull request's base and landed commit")
+		return nil
+	}
+	landed := mb == *pr.LandedCommit
+	return &landed
 }
 
 // compareStored runs the code compare and keys its ref_not_found: a missing

@@ -1139,6 +1139,46 @@ func TestPullRequestHandler_Comments_Refusals(t *testing.T) {
 	}
 }
 
+func TestPullRequestHandler_Compare_LandedInBase(t *testing.T) {
+	ok := func() (*service.RepoCodeCompare, error) {
+		return &service.RepoCodeCompare{
+			Base:      service.RepoCodeRev{Ref: "main", Commit: prhBase},
+			Head:      service.RepoCodeRev{Commit: prhHead},
+			MergeBase: prhMerge,
+		}, nil
+	}
+	t.Run("open is null", func(t *testing.T) {
+		e := newPRHEnv(t)
+		path := e.openedPullRequest(t)
+		e.code.fn = ok
+		w := e.do(http.MethodGet, path+"/compare", nil, e.user(model.ProjectRoleViewer))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+		data := decodeMap(t, w)["data"].(map[string]any)
+		v, present := data["landed_in_base"]
+		if !present || v != nil {
+			t.Errorf("landed_in_base = %v (present %v), want a null key", v, present)
+		}
+	})
+	t.Run("merged and pushed", func(t *testing.T) {
+		e := newPRHEnv(t)
+		path := e.openedPullRequest(t)
+		e.code.fn = ok
+		landed := prhHead
+		e.store.prs[0].State = model.PullRequestMerged
+		e.store.prs[0].LandedCommit = &landed
+		e.mirror.mergeBase = prhHead
+		w := e.do(http.MethodGet, path+"/compare", nil, e.user(model.ProjectRoleViewer))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+		if v := decodeMap(t, w)["data"].(map[string]any)["landed_in_base"]; v != true {
+			t.Errorf("landed_in_base = %v, want true", v)
+		}
+	})
+}
+
 func TestPullRequestHandler_Compare(t *testing.T) {
 	at := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 	synced := at.Add(time.Hour)

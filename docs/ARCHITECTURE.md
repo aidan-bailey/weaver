@@ -1157,6 +1157,23 @@ a turn finds on the other value.
   JWTs and system keys, the portal's comment and event responses (`toPortalEventResponse`), anything
   written with `portalElevatedInfo`, an assistant run's failure note, and anything written before the
   migration. Editing a comment keeps its mark.
+- **Screens** (migration `000106_create_assistant_screens`, design:
+  [`docs/superpowers/specs/2026-12-15-assistant-screens-design.md`](superpowers/specs/2026-12-15-assistant-screens-design.md)):
+  an agent whose tool set has `show_screen` (`author`) shows a page beside its chat. The MCP tool posts
+  `{title, html}` to `POST /assistant/screens`, which finds the chat from the request's chat key alone
+  (`AssistantService.ShowScreen`, `api/internal/service/assistant_screen.go`) and stores a row of
+  `assistant_screens` numbered one past the chat's highest: at most 100 a chat, 256 KiB of HTML, a title of
+  1 to 80 characters. `GET /assistant/conversations/{id}/screens` lists a chat's screens without their HTML and
+  `.../screens/{screenId}` reads one; New chat deletes them, Close keeps them. `AssistantAgent.screens`
+  (`GET /assistant/agents`) tells the page which agents have them, so the Assistant's chats make no request for
+  screens. The page draws a screen in `ScreenPanel` (`web/src/components/dock/ScreenPanel.tsx`) through
+  `composeScreen` and `mockupFrameProps` (guide: [`docs/claude/session-written-html.md`](claude/session-written-html.md)):
+  `ScreensProvider` (`web/src/contexts/ScreensContext.tsx`) keeps each chat's panel state
+  (`web/src/utils/screenPanel.ts`) and the picks waiting for its next send, and the dock's `Screen N` button
+  reopens the panel. A click on a choice in the frame is a pick: it shows as a chip above the message box, and
+  the next send carries up to 20 of them (`picks` on `POST /assistant/conversations/{id}/messages`; a send may
+  have no text). The service stores them with the message and puts them in the turn as a delimited block after
+  the tag block (`buildPicksBlock`, `api/internal/service/assistant_picks.go`), which a value cannot close.
 - The runner (`api/cmd/assistant serve`, `api/internal/assistant/runner`) keeps one `claude -p`
   process per conversation (work dir `WorkRoot/<conversation id>`, stream-json in and out, stopped
   after 15 idle minutes) and is the only code that parses Claude's `stream-json`. Everything above
@@ -2118,6 +2135,12 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   and the label by name or ID; `mcp/labels.go` resolves both, matching only the labels the
   scope owns, since a scope's list also holds the labels it inherits. The API decides who may
   (`LabelService.check`); the tools only say who may when it answers 403.
+- **`show_screen`** (`mcp/tool_show_screen.go`, kind `write`, set `author` only, marked `no_ask` in
+  `mcp/toolset.json`) shows one HTML page beside the agent's chat. It takes one screen per call, the one
+  deliberate exception to "Tools take lists", and posts it to `POST /assistant/screens` with the chat's key.
+  It stores a screen and changes no Weaver data, so the runner runs it without asking
+  (`ToolSet.ExtraNoAsk`, `api/internal/assistant/toolsets.go`) and the page draws no approval card for it
+  (`NO_ASK_WRITE_TOOLS`, `web/src/utils/assistantRefresh.ts`). The full set does not have it.
 - **`write_env_file`** (kind `local`, `agent` set only) rewrites the session's `.env` block, and
   the server also writes it before serving when `WEAVER_ENV_FILE` is set (see "Agent environment
   variables" under Loom agent sessions).

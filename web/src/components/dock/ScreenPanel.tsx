@@ -97,7 +97,7 @@ export function ScreenPanel({ conv, screens, state, onState, onPick, dockWidth, 
       className={
         inline
           ? 'flex min-h-0 flex-1 flex-col bg-white dark:bg-gray-900'
-          : 'fixed bottom-0 z-25 flex flex-col border-r border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900'
+          : 'fixed bottom-0 z-35 flex flex-col border-r border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900'
       }
       style={inline ? undefined : { top: 'var(--app-header-h)', left: sidebarEdge, right: widened ? 0 : dockWidth }}
     >
@@ -146,6 +146,8 @@ export function ScreenPanel({ conv, screens, state, onState, onPick, dockWidth, 
     </section>
   )
 
-  // Over the page, outside the dock's column, so the dock's own stacking and clipping don't reach it.
+  // Over the page, outside the dock's column, so the dock's own stacking and clipping don't reach it. Its z-35
+  // is above what sticky-below-header (z-30) holds, the page's properties column and the dock, and below the
+  // app sidebar's z-36 (so its tooltips show over the panel), the top bar (z-40) and modals (z-50).
   return inline ? section : createPortal(section, document.body)
 }

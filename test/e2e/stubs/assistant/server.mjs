@@ -53,12 +53,12 @@
 //   POST /assistant/screens with the conversation's key, emits tool_started and tool_finished for
 //   show_screen (summary: the title) and replies "Showed it."; if the API refuses the screen it
 //   emits tool_finished with is_error and replies "Screen failed.". The screen is the title
-//   "Pick a layout" with a fragment of two .option elements (data-choice a and b), unless
+//   "Pick a layout" with a fragment of two .option elements (data-choice a and b; each one's text is its h3, which is the pick's text), unless
 //   POST /__stub/next-screen {title, html} (no auth) set the next one: it is used once.
 // The stub never sets the approval fields "auto", "reason" or "reason_params", which the API
 // adds to the approvals of a run's turn.
 // GET /__stub/turns (no auth) returns what Weaver sent, each turn with whether it started
-// a process; POST /__stub/reset forgets it; GET /__stub/live lists the conversations with a
+// a process; POST /__stub/reset forgets it (and a queued next-screen); GET /__stub/live lists the conversations with a
 // running process; POST /__stub/release ends every held stub-run-hold turn. /v1/status reports an
 // API key set, so the card's switch can be turned on, and lists the tool sets of
 // api/internal/assistant/toolsets.go; each recorded turn carries its `toolset`.
@@ -272,8 +272,8 @@ const DEFAULT_SCREEN = {
   html: [
     '<h2>Pick a layout</h2>',
     '<div class="options">',
-    '  <div class="option" data-choice="a" onclick="toggleSelect(this)"><div class="letter">A</div><div class="content"><h3>A · Inside</h3></div></div>',
-    '  <div class="option" data-choice="b" onclick="toggleSelect(this)"><div class="letter">B</div><div class="content"><h3>B · Over</h3></div></div>',
+    '  <div class="option" data-choice="a" onclick="toggleSelect(this)"><h3>A · Inside</h3></div>',
+    '  <div class="option" data-choice="b" onclick="toggleSelect(this)"><h3>B · Over</h3></div>',
     '</div>',
   ].join('\n'),
 }
@@ -543,6 +543,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && path === '/__stub/reset') {
       turns = []
+      nextScreen = null
       return send(res, 200, { ok: true })
     }
     if (!path.startsWith('/v1/')) return send(res, 404, { error: 'not_found' })

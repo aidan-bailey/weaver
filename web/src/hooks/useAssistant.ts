@@ -154,11 +154,17 @@ export function useAssistantConversation(open: boolean, conversationId: string |
     const id = conversationId
     const ctrl = new AbortController()
     void (async () => {
+      let reconnecting = false
       while (!ctrl.signal.aborted) {
         let wait = RECONNECT_MS
         try {
           const view = await getAssistantConversation(id)
           if (ctrl.signal.aborted) return
+          // A stream that ended and came back (a new chat, a runner restart) may have missed a show_screen
+          // finish, which is what refetches the chat's screens, so they are read again. Only an active
+          // list is refetched: a chat whose agent shows no screens still makes no request.
+          if (reconnecting) void qc.invalidateQueries({ queryKey: assistantScreensKey(id) })
+          reconnecting = true
           const page = transcriptFromView(view)
           const mine = sendsRef.current.filter((x) => x.chat === id)
           // The view holds the newest page only: keep the earlier messages already loaded, or a
@@ -315,7 +321,12 @@ export function useNewAssistantChat() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (conversationId: string) => newAssistantChat(conversationId),
-    onSettled: () => qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY }),
+    // New chat deletes the chat's screens too, so the page's list of them is stale.
+    onSettled: (_data, _err, conversationId) =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY }),
+        qc.invalidateQueries({ queryKey: assistantScreensKey(conversationId) }),
+      ]),
   })
 }
 

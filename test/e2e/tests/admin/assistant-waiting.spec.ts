@@ -289,6 +289,7 @@ test.describe('AI assistant: a chat waiting on you', () => {
 
   test('a held approval waits on you without a model call', async ({ page, request }) => {
     test.setTimeout(240_000);
+    // This leaves the judge off: every later test that needs a verdict turns it back on first.
     await api.setSystemSetting(request, getAdminToken(), 'feature_assistant_waiting', false);
     await freshChats(request);
     await resetModelStub(request);

@@ -253,8 +253,9 @@ services:
       MIRROR_DIR: "/var/lib/weaver/mirrors"
     volumes:
       - github-app-key:/keys:ro
-      # The worker's mirrors, read-only: the repository code endpoints read them.
-      - e2e-repomirrors:/var/lib/weaver/mirrors:ro
+      # The worker's mirrors: the repository code endpoints read them and the
+      # git routes serve them, so a push writes here.
+      - e2e-repomirrors:/var/lib/weaver/mirrors
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/healthz"]
       interval: 3s
@@ -325,7 +326,7 @@ services:
       ITEM_CHECK_DELAY: "1s"
     volumes:
       - github-app-key:/keys:ro
-      # Shared with the API, which mounts it read-only.
+      # Shared with the API, which writes it only through a push.
       - e2e-repomirrors:/var/lib/weaver/mirrors
       # Points https://github.com/ at the GitHub stub's git fixture.
       - ./test/e2e/fixtures/git/gitconfig:/etc/gitconfig:ro

@@ -138,7 +138,16 @@ func (s *prhStore) Events(context.Context, uuid.UUID) ([]model.PullRequestEvent,
 }
 
 type prhSessions struct {
-	rows map[uuid.UUID]*model.LoomSession
+	rows  map[uuid.UUID]*model.LoomSession
+	byKey map[uuid.UUID]uuid.UUID // API key ID -> session ID
+}
+
+func (s *prhSessions) ActiveByAPIKey(_ context.Context, keyID uuid.UUID) (*model.LoomSession, error) {
+	if row, ok := s.rows[s.byKey[keyID]]; ok && row.EndedAt == nil {
+		cp := *row
+		return &cp, nil
+	}
+	return nil, model.ErrNotFound
 }
 
 func (s *prhSessions) GetByID(_ context.Context, id uuid.UUID) (*model.LoomSession, error) {
@@ -286,7 +295,7 @@ func newPRHEnv(t *testing.T) *prhEnv {
 		ID: uuid.New(), WorkItemID: e.item.ID, SourceRepositoryID: &e.repo.ID, Branch: &branch,
 		Title: "Agent session", Status: "running", CreatedAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
 	}
-	e.sessions = &prhSessions{rows: map[uuid.UUID]*model.LoomSession{e.session.ID: e.session}}
+	e.sessions = &prhSessions{rows: map[uuid.UUID]*model.LoomSession{e.session.ID: e.session}, byKey: map[uuid.UUID]uuid.UUID{}}
 	e.repos = &prhRepos{repo: e.repo}
 	projects := newMockProjectRepo()
 	if err := projects.Create(context.Background(), e.project); err != nil {
@@ -296,8 +305,10 @@ func newPRHEnv(t *testing.T) *prhEnv {
 		PullRequests: e.store, Comments: e.comments, Sessions: e.sessions, Projects: projects, Members: e.members,
 		Items: &prhItems{items: []*model.WorkItem{e.item, e.other}}, Repos: e.repos, ProjectRepos: e.assigned,
 		ItemEvents: &prhItemEvents{}, MirrorSync: &prhMirrorSync{}, Mirror: e.mirror, Code: e.code,
+		BaseURL: "https://w.example",
 	}))
 	r := chi.NewRouter()
+	r.Post("/api/v1/user/"+PathAgentPullRequest, h.OpenForAgentSession)
 	r.Route("/api/v1/{namespace}/projects/{projectKey}", func(r chi.Router) {
 		r.Route("/"+PathPullRequests, func(r chi.Router) {
 			r.Get("/", h.List)
@@ -342,6 +353,26 @@ func (e *prhEnv) do(method, path string, body any, info *model.AuthInfo) *httpte
 		}
 	}
 	req := httptest.NewRequest(method, "/api/v1/acme/projects/TEST"+path, &buf)
+	if info != nil {
+		req = req.WithContext(model.ContextWithAuthInfo(req.Context(), info))
+	}
+	w := httptest.NewRecorder()
+	e.router.ServeHTTP(w, req)
+	return w
+}
+
+// agentKey is a member's API key info for e.session, as the bot of a running
+// agent session authenticates.
+func (e *prhEnv) agentKey() *model.AuthInfo {
+	info := e.user(model.ProjectRoleMember)
+	info.KeyType, info.KeyID = model.KeyTypeUser, uuid.New()
+	e.sessions.byKey[info.KeyID] = e.session.ID
+	return info
+}
+
+// doAgent posts body to the agent pull request route as info.
+func (e *prhEnv) doAgent(rawBody string, info *model.AuthInfo) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/user/"+PathAgentPullRequest, strings.NewReader(rawBody))
 	if info != nil {
 		req = req.WithContext(model.ContextWithAuthInfo(req.Context(), info))
 	}
@@ -1202,4 +1233,62 @@ func TestPullRequestHandler_Compare(t *testing.T) {
 			t.Errorf("anonymous: status %d, want 401", w.Code)
 		}
 	})
+}
+
+func TestPullRequestHandler_OpenForAgentSession_201ThenAlreadyOpen200(t *testing.T) {
+	e := newPRHEnv(t)
+	key := e.agentKey()
+	const body = `{"title":"T","description":"D"}`
+
+	w := e.doAgent(body, key)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("first: status %d, want 201: %s", w.Code, w.Body.String())
+	}
+	data := decodeMap(t, w)["data"].(map[string]any)
+	if data["number"] != float64(1) || data["already_open"] != false {
+		t.Errorf("first: number/already_open = %v / %v", data["number"], data["already_open"])
+	}
+	if url, _ := data["url"].(string); !strings.HasSuffix(url, "/pull-requests/"+e.repo.ID.String()+"/1") || !strings.HasPrefix(url, "https://w.example/") {
+		t.Errorf("first: url = %q", data["url"])
+	}
+	if got := data["author"].(map[string]any)["id"]; got != key.UserID.String() {
+		t.Errorf("first: author id = %v, want the key's user %v", got, key.UserID)
+	}
+	if data["title"] != "T" || data["description"] != "D" {
+		t.Errorf("first: title/description = %v / %v", data["title"], data["description"])
+	}
+
+	w = e.doAgent(`{"title":"another","description":""}`, key)
+	if w.Code != http.StatusOK {
+		t.Fatalf("second: status %d, want 200: %s", w.Code, w.Body.String())
+	}
+	data = decodeMap(t, w)["data"].(map[string]any)
+	if data["already_open"] != true || data["number"] != float64(1) || data["title"] != "T" {
+		t.Errorf("second: already_open/number/title = %v / %v / %v", data["already_open"], data["number"], data["title"])
+	}
+}
+
+func TestPullRequestHandler_OpenForAgentSession_NotASessionKeyIs404(t *testing.T) {
+	e := newPRHEnv(t)
+	unmapped := e.user(model.ProjectRoleMember)
+	unmapped.KeyType, unmapped.KeyID = model.KeyTypeUser, uuid.New()
+	for name, info := range map[string]*model.AuthInfo{"login": e.user(model.ProjectRoleMember), "unmapped key": unmapped} {
+		t.Run(name, func(t *testing.T) {
+			w := e.doAgent(`{"title":"T"}`, info)
+			if w.Code != http.StatusNotFound {
+				t.Fatalf("status %d, want 404: %s", w.Code, w.Body.String())
+			}
+			if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != "agent_env_session_not_found" {
+				t.Errorf("error_key = %v, want agent_env_session_not_found", k)
+			}
+		})
+	}
+}
+
+func TestPullRequestHandler_OpenForAgentSession_BadBodyIs400(t *testing.T) {
+	e := newPRHEnv(t)
+	w := e.doAgent("{", e.agentKey())
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400: %s", w.Code, w.Body.String())
+	}
 }

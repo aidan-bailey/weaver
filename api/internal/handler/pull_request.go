@@ -314,6 +314,48 @@ func (h *PullRequestHandler) Open(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusCreated, toPullRequestResponse(detail))
 }
 
+// agentPullRequestResponse is a pull request plus whether it was already open
+// and its web URL, "" when the server has no base URL.
+type agentPullRequestResponse struct {
+	pullRequestResponse
+	AlreadyOpen bool   `json:"already_open"`
+	URL         string `json:"url"`
+}
+
+type openAgentPullRequestRequest struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+}
+
+// OpenForAgentSession handles POST /api/v1/user/agent-pull-request: it opens a
+// pull request for the running session the caller's own API key belongs to. It
+// answers 201 for a new pull request and 200 when the session already had one
+// open.
+func (h *PullRequestHandler) OpenForAgentSession(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	var req openAgentPullRequestRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return
+	}
+	res, err := h.svc.OpenForAgentSession(r.Context(), info, service.AgentPullRequestInput{Title: req.Title, Description: req.Description})
+	if err != nil {
+		handlePullRequestError(w, r, err, "failed to open a pull request for the agent session")
+		return
+	}
+	status := http.StatusCreated
+	if res.AlreadyOpen {
+		status = http.StatusOK
+	}
+	writeData(w, status, agentPullRequestResponse{
+		pullRequestResponse: toPullRequestResponse(res.Detail), AlreadyOpen: res.AlreadyOpen, URL: res.URL,
+	})
+}
+
 // Get handles GET /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}
 func (h *PullRequestHandler) Get(w http.ResponseWriter, r *http.Request) {
 	info := model.AuthInfoFromContext(r.Context())

@@ -357,6 +357,7 @@ func main() {
 		ProjectRepos: projectSourceRepoRepo,
 		ItemEvents:   workItemEventRepo,
 		MirrorSync:   repository.NewRepoMirrorRepository(db),
+		BaseURL:      cfg.BaseURL,
 	}
 	if mirrorCfg.Enabled() {
 		mirrorReader := gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
@@ -938,6 +939,7 @@ func main() {
 			r.Get("/user/agent-sessions/needs-you", agentSessions.ListNeedsYou)
 			// The running session's own picked environment variables (its bot API key)
 			r.Get("/user/"+handler.PathAgentEnv, agentEnv.Session)
+			r.Post("/user/"+handler.PathAgentPullRequest, pullRequests.OpenForAgentSession)
 
 			// User watchlist
 			r.Get("/user/watchlist", items.ListWatchedItemIDs)

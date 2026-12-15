@@ -12,6 +12,7 @@ import (
 
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
+	"github.com/aidan-bailey/weaver/internal/weburl"
 )
 
 // PullRequestStore persists pull requests (repository.PullRequestRepository).
@@ -32,6 +33,18 @@ type PullRequestStore interface {
 type PullRequestSessions interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*model.LoomSession, error)
 	ListBranchedForItem(ctx context.Context, workItemID uuid.UUID) ([]model.LoomSession, error)
+	// ActiveByAPIKey answers model.ErrNotFound when no running session in a
+	// live project holds the key.
+	ActiveByAPIKey(ctx context.Context, keyID uuid.UUID) (*model.LoomSession, error)
+}
+
+// PullRequestProjects reads projects (repository.ProjectRepository): by key
+// for a project route, by ID for an agent's own session, and the namespace
+// slug the pull request's link needs.
+type PullRequestProjects interface {
+	GetByKey(ctx context.Context, key string) (*model.Project, error)
+	GetByID(ctx context.Context, id uuid.UUID) (*model.Project, error)
+	ResolveNamespacesByIDs(ctx context.Context, projectIDs []uuid.UUID) (map[uuid.UUID]model.ProjectNamespaceInfo, error)
 }
 
 // PullRequestItems reads work items (repository.WorkItemRepository). Both
@@ -73,12 +86,13 @@ type PullRequestMirror interface {
 
 // PullRequestDeps groups PullRequestService's dependencies. Mirror is nil
 // when mirroring is off. Code is the repository code service, which reads the
-// compare.
+// compare. BaseURL is Weaver's web URL, for the link an agent's open returns;
+// "" leaves the link out.
 type PullRequestDeps struct {
 	PullRequests PullRequestStore
 	Comments     PullRequestCommentStore
 	Sessions     PullRequestSessions
-	Projects     SourceRepoProjectLookup
+	Projects     PullRequestProjects
 	Members      SourceRepoProjectMembers
 	Items        PullRequestItems
 	Repos        PullRequestRepos
@@ -87,6 +101,7 @@ type PullRequestDeps struct {
 	MirrorSync   PullRequestMirrorSync
 	Mirror       PullRequestMirror
 	Code         PullRequestCode
+	BaseURL      string
 }
 
 // PullRequestService serves pull requests: a session branch's request to land
@@ -96,7 +111,7 @@ type PullRequestService struct {
 	prs          PullRequestStore
 	comments     PullRequestCommentStore
 	sessions     PullRequestSessions
-	projects     SourceRepoProjectLookup
+	projects     PullRequestProjects
 	members      SourceRepoProjectMembers
 	items        PullRequestItems
 	repos        PullRequestRepos
@@ -105,6 +120,7 @@ type PullRequestService struct {
 	mirrorSync   PullRequestMirrorSync
 	mirror       PullRequestMirror
 	code         PullRequestCode
+	baseURL      string
 }
 
 // NewPullRequestService creates a PullRequestService.
@@ -122,6 +138,7 @@ func NewPullRequestService(d PullRequestDeps) *PullRequestService {
 		mirrorSync:   d.MirrorSync,
 		mirror:       d.Mirror,
 		code:         d.Code,
+		baseURL:      d.BaseURL,
 	}
 }
 
@@ -190,23 +207,37 @@ func (s *PullRequestService) access(ctx context.Context, info *model.AuthInfo, p
 	if err != nil {
 		return nil, "", fmt.Errorf("resolving project: %w", err)
 	}
+	role, err := s.accessProject(ctx, info, project, write)
+	if err != nil {
+		return nil, "", err
+	}
+	return project, role, nil
+}
+
+// accessProject is access for a project already resolved: it checks the
+// caller may read (write false) or change (write true) its pull requests and
+// returns their role, "" for a system administrator.
+func (s *PullRequestService) accessProject(ctx context.Context, info *model.AuthInfo, project *model.Project, write bool) (string, error) {
+	if info == nil || info.IsSystemKey() {
+		return "", model.ErrForbidden
+	}
 	if info.GlobalRole == model.RoleAdmin {
-		return project, "", nil
+		return "", nil
 	}
 	member, err := s.members.GetByProjectAndUser(ctx, project.ID, info.UserID)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
-			return nil, "", model.ErrNotFound
+			return "", model.ErrNotFound
 		}
-		return nil, "", fmt.Errorf("checking project membership: %w", err)
+		return "", fmt.Errorf("checking project membership: %w", err)
 	}
 	if !hasRole(member.Role, pullRequestReadRoles) {
-		return nil, "", model.ErrNotFound
+		return "", model.ErrNotFound
 	}
 	if write && !hasRole(member.Role, pullRequestWriteRoles) {
-		return nil, "", model.ErrForbidden
+		return "", model.ErrForbidden
 	}
-	return project, member.Role, nil
+	return member.Role, nil
 }
 
 // load resolves the project and one of its pull requests. A pull request of
@@ -362,6 +393,14 @@ func (s *PullRequestService) Open(ctx context.Context, info *model.AuthInfo, pro
 		}
 		return nil, fmt.Errorf("loading session: %w", err)
 	}
+	return s.openSession(ctx, info, project, sess, title, in.Description)
+}
+
+// openSession opens the pull request for sess, a session of project, whose
+// title is already validated and whose caller already holds write access. It
+// checks the session's branch and repository, then links the session's item,
+// queues a mirror sync and returns the pull request's detail.
+func (s *PullRequestService) openSession(ctx context.Context, info *model.AuthInfo, project *model.Project, sess *model.LoomSession, title, description string) (*PullRequestDetail, error) {
 	item, err := s.items.GetByID(ctx, sess.WorkItemID)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
@@ -413,7 +452,7 @@ func (s *PullRequestService) Open(ctx context.Context, info *model.AuthInfo, pro
 		HeadBranch:   *sess.Branch,
 		BaseBranch:   base,
 		Title:        title,
-		Description:  in.Description,
+		Description:  description,
 		AuthorID:     &info.UserID,
 		State:        model.PullRequestOpen,
 	}
@@ -447,13 +486,107 @@ func (s *PullRequestService) Open(ctx context.Context, info *model.AuthInfo, pro
 		}
 	}
 	log.Ctx(ctx).Info().
-		Str("project_key", projectKey).
+		Str("project_key", project.Key).
 		Str("pull_request_id", pr.ID.String()).
 		Int("number", pr.Number).
 		Str("user_id", info.UserID.String()).
 		Msg("pull request opened")
 
 	return s.get(ctx, repo.ID, pr.Number)
+}
+
+// AgentPullRequestInput is an OpenForAgentSession request.
+type AgentPullRequestInput struct {
+	Title, Description string
+}
+
+// AgentPullRequest is what an agent's open answers: the pull request, whether
+// the session already had it open (nothing was changed), and its web URL, ""
+// when the server has no base URL.
+type AgentPullRequest struct {
+	Detail      *PullRequestDetail
+	AlreadyOpen bool
+	URL         string
+}
+
+// OpenForAgentSession opens a pull request for the running session the
+// caller's own API key was minted for, as the key's user. Any other caller (a
+// login, a system key, a key of no running session) gets the keyed 404
+// agent_env_session_not_found. When the session already has an open pull
+// request, that one is returned unchanged with AlreadyOpen set, also when a
+// concurrent open wins the race.
+func (s *PullRequestService) OpenForAgentSession(ctx context.Context, info *model.AuthInfo, in AgentPullRequestInput) (*AgentPullRequest, error) {
+	if info == nil || info.KeyType != model.KeyTypeUser || info.KeyID == uuid.Nil {
+		return nil, agentEnvSessionNotFound()
+	}
+	sess, err := s.sessions.ActiveByAPIKey(ctx, info.KeyID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, agentEnvSessionNotFound()
+		}
+		return nil, fmt.Errorf("finding the key's session: %w", err)
+	}
+	item, err := s.items.GetByID(ctx, sess.WorkItemID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("loading the session's item: %w", err)
+	}
+	project, err := s.projects.GetByID(ctx, item.ProjectID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("loading the session's project: %w", err)
+	}
+	if _, err := s.accessProject(ctx, info, project, true); err != nil {
+		return nil, err
+	}
+	title, err := validatePullRequestTitle(in.Title)
+	if err != nil {
+		return nil, err
+	}
+	if err := validatePullRequestDescription(in.Description); err != nil {
+		return nil, err
+	}
+
+	out := &AgentPullRequest{}
+	out.Detail, err = s.openSession(ctx, info, project, sess, title, in.Description)
+	if err != nil {
+		if key, _ := model.ErrorKey(err); key != "pull_request_already_open" {
+			return nil, err
+		}
+		existing, lookupErr := s.prs.OpenForSession(ctx, sess.ID)
+		if lookupErr != nil {
+			if errors.Is(lookupErr, model.ErrNotFound) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("reading the session's open pull request: %w", lookupErr)
+		}
+		if out.Detail, err = s.detail(ctx, existing); err != nil {
+			return nil, err
+		}
+		out.AlreadyOpen = true
+	}
+	out.URL = s.pullRequestURL(ctx, project, out.Detail)
+	return out, nil
+}
+
+// pullRequestURL is the pull request's web URL, "" when there is no base URL
+// or the project's namespace can't be resolved: the link is a convenience, so
+// a failure there never fails the open.
+func (s *PullRequestService) pullRequestURL(ctx context.Context, project *model.Project, d *PullRequestDetail) string {
+	if s.baseURL == "" {
+		return ""
+	}
+	infos, err := s.projects.ResolveNamespacesByIDs(ctx, []uuid.UUID{project.ID})
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("project_id", project.ID.String()).
+			Msg("resolving the namespace for a pull request link")
+		return ""
+	}
+	return weburl.PullRequest(s.baseURL, infos[project.ID].NamespaceSlug, project.Key, d.RepositoryID, d.Number)
 }
 
 // recordItemEvent writes a linked item's Activity entry for a pull request

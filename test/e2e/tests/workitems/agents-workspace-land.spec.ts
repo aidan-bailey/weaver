@@ -8,6 +8,7 @@ import {
   loomSessionId,
   setStubDiff,
   setStubLand,
+  setStubWhereabouts,
   setUpAgentItem,
   startAgentAndWait,
   stubLandCalls,
@@ -15,6 +16,9 @@ import {
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 const SHORT_HEAD = STUB_HEAD.slice(0, 7);
+const NOTHING_UNCOMMITTED = `Nothing uncommitted on ${SHORT_HEAD}.`;
+// The head a commit moves the branch to.
+const NEXT_HEAD = '2222222222222222222222222222222222222222';
 const REFUSAL = 'land x: the worktree has 2 uncommitted files: commit or push them first';
 
 const panelOf = (page: Page) => page.getByRole('region', { name: 'Agent panel', exact: true });
@@ -190,6 +194,70 @@ test.describe('Agents workspace land', () => {
       await page.waitForTimeout(2000);
       await expect(status).toBeVisible();
       expect(await stubLandCalls(request, sessionId)).toEqual([{ head: STUB_HEAD }]);
+    });
+  });
+
+  // A loom with the uncommitted-only mode shows the worktree against its head, so Land follows the commits ahead.
+  test('with nothing uncommitted, Land shows for a branch with commits and lands the head the tab names', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubWhereabouts(request, sessionId, { head: STUB_HEAD, ahead: 2 });
+      await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [oneFile()], uncommitted: [] });
+      await page.goto(path);
+      await expect(panelOf(page).getByText(NOTHING_UNCOMMITTED, { exact: true })).toBeVisible({ timeout: 15000 });
+
+      await landButtonOf(page).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toContainText(`Only ${SHORT_HEAD}, the commit the Changes tab names, lands.`);
+      await confirmButtonOf(page).click();
+
+      await expect(page.getByRole('status').filter({ hasText: `Landed on main at ${SHORT_HEAD}.` })).toBeVisible({ timeout: 15000 });
+      expect(await stubLandCalls(request, sessionId)).toEqual([{ head: STUB_HEAD }]);
+    });
+  });
+
+  test('uncommitted files hold Land back until the agent commits them', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      // Loom refuses a land while the worktree has uncommitted files, so Land waits and says why.
+      await setStubWhereabouts(request, sessionId, { head: STUB_HEAD, ahead: 2 });
+      await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [oneFile()], uncommitted: [oneFile()] });
+      await page.goto(path);
+      await expect(panelOf(page).getByText(`uncommitted on ${SHORT_HEAD}`, { exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(landButtonOf(page)).toBeDisabled();
+      // The disabled button takes no pointer events: the tooltip belongs to its wrapper.
+      await landButtonOf(page).locator('..').hover();
+      await expect(page.getByRole('tooltip')).toContainText('Land waits until the agent commits 1 file: loom lands only a clean worktree.');
+      await page.mouse.move(0, 0);
+
+      // The agent commits it: the head moves, the worktree is clean, and Land lands the new head.
+      await setStubDiff(request, sessionId, { head: NEXT_HEAD, files: [oneFile()], uncommitted: [] });
+      await setStubWhereabouts(request, sessionId, { head: NEXT_HEAD, ahead: 3 });
+      await expect(landButtonOf(page)).toBeEnabled({ timeout: 20000 });
+      await landButtonOf(page).click();
+      await expect(page.getByRole('dialog')).toContainText(`Only ${NEXT_HEAD.slice(0, 7)}, the commit the Changes tab names, lands.`);
+      await confirmButtonOf(page).click();
+      await expect(page.getByRole('status').filter({ hasText: `Landed on main at ${NEXT_HEAD.slice(0, 7)}.` })).toBeVisible({ timeout: 15000 });
+      expect(await stubLandCalls(request, sessionId)).toEqual([{ head: NEXT_HEAD }]);
+    });
+  });
+
+  test('a branch with nothing ahead offers no Land', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubWhereabouts(request, sessionId, { head: STUB_HEAD, ahead: 0 });
+      await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [oneFile()], uncommitted: [] });
+      // Land waits for the members and the patch, so its absence holds only once both have been read.
+      const membersRead = page.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith(`/projects/${testProject.key}/members`));
+      const diffRead = page.waitForResponse((r) => isDiffGet(r.request()));
+      await page.goto(path);
+      await Promise.all([membersRead, diffRead]);
+      await expect(panelOf(page).getByText(NOTHING_UNCOMMITTED, { exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(landButtonOf(page)).toHaveCount(0);
+
+      // Control: a commit ahead, which the next session read brings, offers it.
+      await setStubWhereabouts(request, sessionId, { head: STUB_HEAD, ahead: 1 });
+      await expect(landButtonOf(page)).toBeVisible({ timeout: 20000 });
     });
   });
 });

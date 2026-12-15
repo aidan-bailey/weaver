@@ -92,6 +92,14 @@ export function shortBase(base: string): string {
   return base.slice(0, 7)
 }
 
+/** PatchScope is what a patch's files are against: only what isn't committed, on the head, or all the work since the base. SHAs are short, '' when unknown. */
+export type PatchScope = { kind: 'uncommitted'; head: string } | { kind: 'base'; base: string }
+
+/** patchScope reads a patch's scope: an answer against the head is the uncommitted view; one without `against` is an older loom's diff against the base. */
+export function patchScope(patch: Patch): PatchScope {
+  return patch.against === 'head' ? { kind: 'uncommitted', head: shortBase(patch.head ?? '') } : { kind: 'base', base: shortBase(patch.base) }
+}
+
 /** initialOpenFiles is the files open when a patch first shows: a lone file opens, several start closed. */
 export function initialOpenFiles(patch: Patch): Set<string> {
   const files = patch.files ?? []
@@ -103,19 +111,23 @@ export interface DiffSignal {
   status: string
   added: number
   removed: number
+  /** The branch's head; '' while unknown or from an older loom. */
+  head: string
 }
 
-/** diffSignal reads the signal from a loom session; an older loom with no `diff` counts as 0 and 0. */
+/** diffSignal reads the signal from a loom session; an older loom with no `diff` counts as 0 and 0, and with no `head` as ''. */
 export function diffSignal(loom: Session): DiffSignal {
-  return { status: loom.status, added: loom.diff?.added ?? 0, removed: loom.diff?.removed ?? 0 }
+  return { status: loom.status, added: loom.diff?.added ?? 0, removed: loom.diff?.removed ?? 0, head: loom.head ?? '' }
 }
 
 /**
- * diffReadDue says whether the diff should be read again: a count changed, or a running session stopped.
- * With no previous signal it is false, because the mount read is the query's own.
+ * diffReadDue says whether the diff should be read again: a count changed, the head moved (a commit empties the
+ * uncommitted view and leaves the counts against the base as they were), or a running session stopped. With no
+ * previous signal it is false, because the mount read is the query's own.
  */
 export function diffReadDue(prev: DiffSignal | null, next: DiffSignal): boolean {
   if (!prev) return false
   if (prev.added !== next.added || prev.removed !== next.removed) return true
+  if (prev.head !== next.head) return true
   return prev.status === 'Running' && next.status !== 'Running'
 }

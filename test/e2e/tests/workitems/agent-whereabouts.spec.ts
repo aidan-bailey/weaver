@@ -1,7 +1,7 @@
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { STUB_HEAD, STUB_PUSHED_HEAD, loomSessionId, setStubWhereabouts, setUpAgentItem } from '../../lib/loom';
+import { STUB_HEAD, STUB_PUSHED_HEAD, loomSessionId, setStubPush, setStubWhereabouts, setUpAgentItem } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -77,6 +77,23 @@ test.describe('Where a closed agent session left its work', () => {
 
       const archives = await closeAndWaitForArchives(page, request, testProject, a);
       const line = `Pushed to origin at ${STUB_PUSHED_HEAD.slice(0, 7)}.`;
+      await expect(page.getByTestId('agent-whereabouts').filter({ visible: true })).toHaveText(line);
+      await expect(archives.getByTestId('agent-archive-whereabouts')).toHaveText(line);
+    });
+  });
+
+  test('a session loom pushed by itself says which commit went to origin', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(210000);
+    await withAgent(request, testUser, testProject, async (a) => {
+      // A loom with push-on-commit reports its own push on the session; Weaver never sends one.
+      await setStubWhereabouts(request, a.sessionId, { head: STUB_HEAD, ahead: 2 });
+      await setStubPush(request, a.sessionId, { state: { head: STUB_HEAD, at: new Date().toISOString() } });
+      await expect
+        .poll(async () => (await (await request.get(a.url, { headers: a.headers })).json()).data.session.pushed?.head, { timeout: 30000 })
+        .toBe(STUB_HEAD);
+
+      const archives = await closeAndWaitForArchives(page, request, testProject, a);
+      const line = `Pushed to origin at ${STUB_HEAD.slice(0, 7)}.`;
       await expect(page.getByTestId('agent-whereabouts').filter({ visible: true })).toHaveText(line);
       await expect(archives.getByTestId('agent-archive-whereabouts')).toHaveText(line);
     });

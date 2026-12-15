@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { Landed, Notice, Patch } from '@/api/loomTypes'
-import { landOffered, landOutcome, reviewedHead } from './agentLand'
+import { landable, landOffered, landOutcome, landWaitsFor, reviewedHead } from './agentLand'
 
 const H40 = 'a'.repeat(39) + '1'
 const H64 = 'b'.repeat(63) + '2'
@@ -66,16 +66,55 @@ describe('landOutcome with a malformed answer', () => {
 })
 
 describe('landOffered', () => {
-  const ok = { files: 1, closing: false, canManage: true, roleKnown: true }
+  const ok = { landable: true, closing: false, canManage: true, roleKnown: true }
 
-  it('is true for changed files, not closing, a manager whose role is known', () => {
+  it('is true for a branch with work to land, not closing, a manager whose role is known', () => {
     expect(landOffered(ok)).toBe(true)
   })
 
   it('is false when any one fact differs', () => {
-    expect(landOffered({ ...ok, files: 0 })).toBe(false)
+    expect(landOffered({ ...ok, landable: false })).toBe(false)
     expect(landOffered({ ...ok, closing: true })).toBe(false)
     expect(landOffered({ ...ok, canManage: false })).toBe(false)
     expect(landOffered({ ...ok, roleKnown: false })).toBe(false)
+  })
+})
+
+describe('landable', () => {
+  const file = { path: 'a.go', old_path: '', status: 'M', binary: false, added: 1, removed: 0, hunks: null, omitted: '' }
+  const uncommitted = (files: Patch['files']): Patch => ({ base: 'base', head: H40, against: 'head', files })
+  const full = (files: Patch['files']): Patch => ({ base: 'base', files })
+
+  it('in the uncommitted view, follows the commits ahead of the base, not the files', () => {
+    expect(landable(uncommitted([]), 2)).toBe(true)
+    expect(landable(uncommitted(null), 2)).toBe(true)
+    expect(landable(uncommitted([file]), 0)).toBe(false)
+  })
+
+  it("in the uncommitted view, offers Land while loom can't tell (paused)", () => {
+    expect(landable(uncommitted([]), null)).toBe(true)
+  })
+
+  it("in an older loom's full diff, follows the files whatever ahead says", () => {
+    expect(landable(full([]), 2)).toBe(false)
+    expect(landable(full(null), null)).toBe(false)
+    expect(landable(full([file]), 0)).toBe(true)
+    expect(landable({ ...full([file]), against: 'base' }, 0)).toBe(true)
+  })
+})
+
+describe('landWaitsFor', () => {
+  const file = (path: string) => ({ path, old_path: '', status: 'M', binary: false, added: 1, removed: 0, hunks: null, omitted: '' })
+  const uncommitted = (files: Patch['files']): Patch => ({ base: 'base', head: H40, against: 'head', files })
+
+  it('in the uncommitted view, is the files listed: loom refuses a land while the worktree has any', () => {
+    expect(landWaitsFor(uncommitted([file('a.go'), file('b.go')]))).toBe(2)
+    expect(landWaitsFor(uncommitted([]))).toBe(0)
+    expect(landWaitsFor(uncommitted(null))).toBe(0)
+  })
+
+  it("in an older loom's full diff, is 0: its files mix commits with the worktree, so loom's answer decides", () => {
+    expect(landWaitsFor({ base: 'base', files: [file('a.go')] })).toBe(0)
+    expect(landWaitsFor({ base: 'base', against: 'base', files: [file('a.go')] })).toBe(0)
   })
 })

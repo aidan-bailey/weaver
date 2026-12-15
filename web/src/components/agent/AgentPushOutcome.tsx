@@ -6,12 +6,17 @@ import { pushedText, type PushOutcome } from '@/utils/agentPush'
 import { AgentNotices } from './AgentNotices'
 import { ERROR_TEXT } from './styles'
 
-/** How the last push ended: a status line (with loom's notices) for a pushed branch, an alert for a failure. `branch` is the session's, empty when loom names none. */
-export function AgentPushOutcome({ outcome, branch }: { outcome: PushOutcome; branch: string }): ReactElement {
+/**
+ * How the last push ended: a status line (with loom's notices) for a pushed branch, an alert for a failure. `branch` is
+ * the session's, empty when loom names none. `quiet` (a loom with push state, whose status line already says what was
+ * pushed) leaves only the notices of a push that went through.
+ */
+export function AgentPushOutcome({ outcome, branch, quiet }: { outcome: PushOutcome; branch: string; quiet: boolean }): ReactElement | null {
   const { t } = useTranslation()
   if (outcome.kind === 'failed') {
     return <p role="alert" className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(outcome.error, t, 'agentPush.failed')}</p>
   }
+  if (quiet) return outcome.notices.length > 0 ? <AgentNotices notices={outcome.notices} /> : null
   const { key, params } = pushedText(branch)
   return (
     <div role="status" className="space-y-1">

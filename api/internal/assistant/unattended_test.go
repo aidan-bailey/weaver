@@ -261,6 +261,9 @@ func TestDecideUnattended_OwnItem(t *testing.T) {
 		{"comment on the item", "add_comments", `{"comments":[{"item":"A-1","body":"x","internal":true}]}`, true, ""},
 		{"comment with namespace and empty edits", "add_comments", `{"comments":[{"item":"acme/A-1","body":"x"}],"edits":[]}`, true, ""},
 		{"no comments", "add_comments", `{"comments":[]}`, true, ""},
+		// A null list decodes to an empty one: the MCP server writes nothing for it.
+		{"null comments list", "add_comments", `{"comments":null}`, true, ""},
+		{"null attachments list", "add_attachments", `{"attachments":null}`, true, ""},
 		{"text attachment", "add_attachments",
 			`{"attachments":[{"item":"A-1","filename":"spec.md","content":"# S","content_type":"text/markdown","comment":"c"}]}`, true, ""},
 		{"base64 attachment", "add_attachments", `{"attachments":[{"item":"A-1","filename":"a.png","content_base64":"AA=="}]}`, true, ""},

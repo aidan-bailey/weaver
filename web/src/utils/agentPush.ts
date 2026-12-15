@@ -1,6 +1,7 @@
 import type { Notice, Session, SessionPush } from '@/api/loomTypes'
 import { IDLE_ACTION, type ActionState } from './agentAction'
 import { shortBase } from './agentChanges'
+import { relativeTime } from './relativeTime'
 
 /**
  * The rules of the Agents workspace's Push action. Pure and client-free (types only from `@/api/*`): the hook
@@ -99,6 +100,14 @@ export type PushStatusKey =
 export interface PushStatusPart {
   key: PushStatusKey
   params: Record<string, string>
+}
+
+/**
+ * A push's time worded against `now` (epoch ms) in `language`, such as "2 minutes ago"; '' when `iso` doesn't parse.
+ * Loom's clock can run ahead of the browser's, and a push is never in the future, so a later time reads as now.
+ */
+export function pushedWhen(iso: string, now: number, language: string): string {
+  return relativeTime(Date.parse(iso) > now ? new Date(now).toISOString() : iso, now, language)
 }
 
 /**

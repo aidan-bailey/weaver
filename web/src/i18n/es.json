@@ -539,6 +539,7 @@
   "errors.namespace_slug_in_use": "El identificador de namespace \"{{slug}}\" ya está en uso.",
   "errors.repo_url_invalid": "Introduzca un repositorio de GitHub como owner/repo o una URL de repositorio https, http o ssh completa.",
   "errors.repo_url_in_use": "{{url}} ya está registrado en este espacio de nombres.",
+  "errors.complexity_invalid": "La complejidad debe ser Baja, Media, Alta o Muy alta.",
   "errors.repo_not_in_namespace": "Ese repositorio pertenece a otro espacio de nombres.",
   "errors.repo_not_assigned_to_project": "Ese repositorio no está asignado a este proyecto.",
   "errors.repo_token_unsupported": "Los tokens de acceso solo se admiten para repositorios de GitHub.",

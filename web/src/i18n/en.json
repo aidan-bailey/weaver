@@ -55,6 +55,7 @@
   "errors.namespace_slug_in_use": "Namespace slug \"{{slug}}\" is already in use.",
   "errors.repo_url_invalid": "Enter a GitHub repository as owner/repo, or a full https, http or ssh repository URL.",
   "errors.repo_url_in_use": "{{url}} is already registered in this namespace.",
+  "errors.complexity_invalid": "Complexity must be Low, Medium, High or Extra high.",
   "errors.repo_not_in_namespace": "That repository belongs to a different namespace.",
   "errors.repo_not_assigned_to_project": "That repository is not assigned to this project.",
   "errors.repo_token_unsupported": "Access tokens are only supported for GitHub repositories.",

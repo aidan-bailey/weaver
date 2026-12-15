@@ -174,7 +174,7 @@ type WorkItem struct {
 	Warnings         []WorkItemWarning `json:"warnings,omitempty"` // PATCH responses only
 	Visibility       string            `json:"visibility"`
 	Labels           []string          `json:"labels"`
-	Complexity       *int              `json:"complexity,omitempty"`
+	Complexity       *string           `json:"complexity,omitempty"`
 	DueDate          *string           `json:"due_date,omitempty"`
 	ResolvedAt       *string           `json:"resolved_at,omitempty"`
 	CreatedAt        string            `json:"created_at"`

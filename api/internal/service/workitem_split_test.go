@@ -421,6 +421,23 @@ func TestSplit_DropsStaleAssignee(t *testing.T) {
 	}
 }
 
+func TestSplit_CopiesComplexity(t *testing.T) {
+	e := newSplitEnv(t, 2)
+	e.s.itemRepo.items[e.original.ID].Complexity = ptr(model.ComplexityMedium)
+	items, err := e.s.svc.Split(context.Background(), e.owner, "TEST", e.original.ItemNumber, e.entries())
+	if err != nil {
+		t.Fatalf("Split: %v", err)
+	}
+	if len(items) == 0 {
+		t.Fatal("Split made no items")
+	}
+	for _, it := range items {
+		if it.Complexity == nil || *it.Complexity != model.ComplexityMedium {
+			t.Errorf("%d complexity = %v, want medium", it.ItemNumber, it.Complexity)
+		}
+	}
+}
+
 func TestSplit_DropsParentCallerCannotWrite(t *testing.T) {
 	ctx := context.Background()
 	e := newSplitEnv(t, 2)

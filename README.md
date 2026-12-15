@@ -38,7 +38,7 @@ See [more screenshots](docs/overview.md) for a full walkthrough of features.
 
 - **Tasks, bugs, tickets, feedback, and epics** with per-project sequential numbering (`PROJ-1`, `PROJ-2`)
 - **Parent/child hierarchy** with child progress tracking
-- **Complexity estimation** (story points) with per-project configurable values
+- **Complexity levels** (low, medium, high, extra high)
 - **Time tracking** with descriptions per entry
 
 ### Views & Search

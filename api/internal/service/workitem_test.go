@@ -4127,63 +4127,139 @@ func TestCreateWorkItem_WithComplexity(t *testing.T) {
 	info := userAuthInfo()
 	setupProjectWithMember(t, projectRepo, memberRepo, info, model.ProjectRoleOwner)
 
-	complexity := 5
 	input := validCreateInput()
-	input.Complexity = &complexity
-
+	input.Complexity = ptr("high")
 	item, err := svc.Create(context.Background(), info, "TEST", input)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
-	if item.Complexity == nil || *item.Complexity != 5 {
-		t.Fatalf("expected complexity 5, got %v", item.Complexity)
+	if item.Complexity == nil || *item.Complexity != "high" {
+		t.Fatalf("expected complexity high, got %v", item.Complexity)
+	}
+
+	plain, err := svc.Create(context.Background(), info, "TEST", validCreateInput())
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if plain.Complexity != nil {
+		t.Fatalf("expected no complexity by default, got %q", *plain.Complexity)
 	}
 }
 
-func TestCreateWorkItem_ComplexityMustBePositive(t *testing.T) {
+func assertComplexityInvalid(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, model.ErrValidation) {
+		t.Fatalf("expected ErrValidation, got %v", err)
+	}
+	var ke *model.KeyedError
+	if !errors.As(err, &ke) || ke.Key != "complexity_invalid" {
+		t.Fatalf("expected a keyed error complexity_invalid, got %v", err)
+	}
+}
+
+func TestCreateWorkItem_RejectsUnknownComplexity(t *testing.T) {
 	svc, _, _, projectRepo, memberRepo := newTestWorkItemService()
 	info := userAuthInfo()
 	setupProjectWithMember(t, projectRepo, memberRepo, info, model.ProjectRoleOwner)
 
-	zero := 0
-	input := validCreateInput()
-	input.Complexity = &zero
-	_, err := svc.Create(context.Background(), info, "TEST", input)
-	if !errors.Is(err, model.ErrValidation) {
-		t.Fatalf("expected ErrValidation for zero complexity, got %v", err)
+	for _, bad := range []string{"5", "extreme", ""} {
+		input := validCreateInput()
+		input.Complexity = ptr(bad)
+		_, err := svc.Create(context.Background(), info, "TEST", input)
+		assertComplexityInvalid(t, err)
 	}
 }
 
 func TestUpdateWorkItem_SetAndClearComplexity(t *testing.T) {
-	svc, _, _, projectRepo, memberRepo := newTestWorkItemService()
+	svc, _, eventRepo, projectRepo, memberRepo := newTestWorkItemService()
 	info := userAuthInfo()
 	setupProjectWithMember(t, projectRepo, memberRepo, info, model.ProjectRoleOwner)
+	ctx := context.Background()
 
-	item, err := svc.Create(context.Background(), info, "TEST", validCreateInput())
+	item, err := svc.Create(ctx, info, "TEST", validCreateInput())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if item.Complexity != nil {
 		t.Fatal("expected nil complexity on creation")
 	}
+	// lastEvent is the newest event; n is how many the item has.
+	lastEvent := func() (model.WorkItemEvent, int) {
+		evs := eventRepo.events[item.ID]
+		return evs[len(evs)-1], len(evs)
+	}
+	str := func(p *string) string {
+		if p == nil {
+			return "<nil>"
+		}
+		return *p
+	}
 
-	// Set complexity
-	complexity := 8
-	updated, err := svc.Update(context.Background(), info, "TEST", item.ItemNumber, UpdateWorkItemInput{Complexity: &complexity})
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-	if updated.Complexity == nil || *updated.Complexity != 8 {
-		t.Fatalf("expected complexity 8, got %v", updated.Complexity)
+	update := func(in UpdateWorkItemInput) *model.WorkItem {
+		t.Helper()
+		got, err := svc.Update(ctx, info, "TEST", item.ItemNumber, in)
+		if err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+		return got
 	}
 
-	// Clear complexity
-	updated, err = svc.Update(context.Background(), info, "TEST", item.ItemNumber, UpdateWorkItemInput{ClearComplexity: true})
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
+	got := update(UpdateWorkItemInput{Complexity: ptr("low")})
+	if got.Complexity == nil || *got.Complexity != "low" {
+		t.Fatalf("expected low, got %v", got.Complexity)
 	}
-	if updated.Complexity != nil {
-		t.Fatalf("expected nil complexity after clear, got %v", updated.Complexity)
+	ev, _ := lastEvent()
+	if ev.EventType != "complexity_updated" || str(ev.FieldName) != "complexity" || str(ev.OldValue) != "" || str(ev.NewValue) != "low" {
+		t.Errorf("set event = %s %s %q -> %s, want complexity_updated complexity \"\" -> low", ev.EventType, str(ev.FieldName), str(ev.OldValue), str(ev.NewValue))
+	}
+
+	got = update(UpdateWorkItemInput{Complexity: ptr("xhigh")})
+	if got.Complexity == nil || *got.Complexity != "xhigh" {
+		t.Fatalf("expected xhigh, got %v", got.Complexity)
+	}
+	ev, _ = lastEvent()
+	if ev.EventType != "complexity_updated" || str(ev.OldValue) != "low" || str(ev.NewValue) != "xhigh" {
+		t.Errorf("change event = %s %q -> %s, want complexity_updated low -> xhigh", ev.EventType, str(ev.OldValue), str(ev.NewValue))
+	}
+
+	_, before := lastEvent()
+	update(UpdateWorkItemInput{Complexity: ptr("xhigh")})
+	if _, after := lastEvent(); after != before {
+		t.Errorf("setting the same level recorded %d new events, want 0", after-before)
+	}
+
+	got = update(UpdateWorkItemInput{ClearComplexity: true})
+	if got.Complexity != nil {
+		t.Fatalf("expected nil complexity after clear, got %v", *got.Complexity)
+	}
+	ev, _ = lastEvent()
+	if ev.EventType != "complexity_cleared" || str(ev.FieldName) != "complexity" || str(ev.OldValue) != "xhigh" || ev.NewValue != nil {
+		t.Errorf("clear event = %s %s %q -> %s, want complexity_cleared complexity xhigh -> nil", ev.EventType, str(ev.FieldName), str(ev.OldValue), str(ev.NewValue))
+	}
+}
+
+func TestUpdateWorkItem_RejectsUnknownComplexity(t *testing.T) {
+	svc, _, _, projectRepo, memberRepo := newTestWorkItemService()
+	info := userAuthInfo()
+	setupProjectWithMember(t, projectRepo, memberRepo, info, model.ProjectRoleOwner)
+	ctx := context.Background()
+
+	create := validCreateInput()
+	create.Complexity = ptr("low")
+	item, err := svc.Create(ctx, info, "TEST", create)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = svc.Update(ctx, info, "TEST", item.ItemNumber, UpdateWorkItemInput{Complexity: ptr("extreme")})
+	assertComplexityInvalid(t, err)
+
+	got, err := svc.Get(ctx, info, "TEST", item.ItemNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Complexity == nil || *got.Complexity != "low" {
+		t.Errorf("a rejected update changed the complexity to %v", got.Complexity)
 	}
 }
 

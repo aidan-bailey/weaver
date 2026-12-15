@@ -496,7 +496,7 @@ type workItemScanCols struct {
 	parentID         uuid.NullUUID
 	assigneeID       uuid.NullUUID
 	portalContactID  uuid.NullUUID
-	complexity       sql.NullInt64
+	complexity       sql.NullString
 	dueDate          sql.NullTime
 	resolvedAt       sql.NullTime
 	slaTargetAt      sql.NullTime
@@ -568,7 +568,7 @@ func populateWorkItem(
 	item *model.WorkItem,
 	description sql.NullString,
 	queueID, milestoneID, parentID, assigneeID, portalContactID uuid.NullUUID,
-	complexity sql.NullInt64,
+	complexity sql.NullString,
 	dueDate, resolvedAt, slaTargetAt sql.NullTime,
 	estimatedSeconds sql.NullInt64,
 	labelDetailsRaw []byte,
@@ -593,7 +593,7 @@ func populateWorkItem(
 		item.PortalContactID = &portalContactID.UUID
 	}
 	if complexity.Valid {
-		v := int(complexity.Int64)
+		v := complexity.String
 		item.Complexity = &v
 	}
 	if dueDate.Valid {

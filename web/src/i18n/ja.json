@@ -539,6 +539,7 @@
   "errors.namespace_slug_in_use": "名前空間スラッグ「{{slug}}」は既に使用されています。",
   "errors.repo_url_invalid": "GitHub リポジトリを owner/repo の形式で、または https、http、ssh の完全なリポジトリ URL を入力してください。",
   "errors.repo_url_in_use": "{{url}} はこの名前空間に既に登録されています。",
+  "errors.complexity_invalid": "複雑度は「低」「中」「高」「非常に高」のいずれかにしてください。",
   "errors.repo_not_in_namespace": "そのリポジトリは別の名前空間に属しています。",
   "errors.repo_not_assigned_to_project": "そのリポジトリはこのプロジェクトに割り当てられていません。",
   "errors.repo_token_unsupported": "アクセストークンは GitHub リポジトリでのみ使用できます。",

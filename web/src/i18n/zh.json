@@ -539,6 +539,7 @@
   "errors.namespace_slug_in_use": "命名空间标识 \"{{slug}}\" 已被使用。",
   "errors.repo_url_invalid": "请以 owner/repo 格式输入 GitHub 仓库，或输入完整的 https、http 或 ssh 仓库地址。",
   "errors.repo_url_in_use": "{{url}} 已在此命名空间中注册。",
+  "errors.complexity_invalid": "复杂度必须是低、中、高或极高。",
   "errors.repo_not_in_namespace": "该仓库属于其他命名空间。",
   "errors.repo_not_assigned_to_project": "该仓库未分配给此项目。",
   "errors.repo_token_unsupported": "访问令牌仅支持 GitHub 仓库。",

@@ -186,7 +186,7 @@ func splitLabelIDs(labels []model.ItemLabel, repoID uuid.UUID) []string {
 // parent in a project where the caller can't add items. The complexity copies
 // unchanged. Splitting is the only way past the start block, so a stale field
 // must not stop it.
-func (s *WorkItemService) splitCopyable(ctx context.Context, info *model.AuthInfo, project *model.Project, item *model.WorkItem) (*uuid.UUID, *int, *uuid.UUID) {
+func (s *WorkItemService) splitCopyable(ctx context.Context, info *model.AuthInfo, project *model.Project, item *model.WorkItem) (*uuid.UUID, *string, *uuid.UUID) {
 	assignee := item.AssigneeID
 	if assignee != nil {
 		m, err := s.members.GetByProjectAndUser(ctx, project.ID, *assignee)

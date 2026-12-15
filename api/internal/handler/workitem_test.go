@@ -2255,6 +2255,141 @@ func TestUpdateWorkItem_Handler_Success(t *testing.T) {
 	}
 }
 
+// complexityCreate posts a create body and returns the recorder.
+func complexityCreate(h *WorkItemHandler, info *model.AuthInfo, projectKey, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/default/projects/"+projectKey+"/items", bytes.NewBufferString(body))
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("projectKey", projectKey)
+	req = req.WithContext(model.ContextWithAuthInfo(context.WithValue(req.Context(), chi.RouteCtxKey, rctx), info))
+	w := httptest.NewRecorder()
+	h.Create(w, req)
+	return w
+}
+
+// complexityPatch patches item 1 and returns the recorder.
+func complexityPatch(h *WorkItemHandler, info *model.AuthInfo, projectKey, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/default/projects/"+projectKey+"/items/1", bytes.NewBufferString(body))
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("projectKey", projectKey)
+	rctx.URLParams.Add("itemNumber", "1")
+	req = req.WithContext(model.ContextWithAuthInfo(context.WithValue(req.Context(), chi.RouteCtxKey, rctx), info))
+	w := httptest.NewRecorder()
+	h.Update(w, req)
+	return w
+}
+
+func responseData(t *testing.T, w *httptest.ResponseRecorder) map[string]interface{} {
+	t.Helper()
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decoding %s: %v", w.Body.String(), err)
+	}
+	data, _ := resp["data"].(map[string]interface{})
+	return data
+}
+
+func TestCreateWorkItem_Handler_Complexity(t *testing.T) {
+	t.Run("a level sets it", func(t *testing.T) {
+		h, info, key := workItemTestSetup(t)
+		w := complexityCreate(h, info, key, `{"type":"task","title":"x","complexity":"high"}`)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("expected 201, got %d: %s", w.Code, w.Body.String())
+		}
+		if got := responseData(t, w)["complexity"]; got != "high" {
+			t.Errorf("complexity = %v, want high", got)
+		}
+	})
+
+	t.Run("a number is a 400 naming the levels, and nothing is created", func(t *testing.T) {
+		repo := newMockWorkItemRepo()
+		h, info, key := workItemTestSetupWithItemRepo(t, repo)
+		w := complexityCreate(h, info, key, `{"type":"task","title":"x","complexity":3}`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "low, medium, high or xhigh") {
+			t.Errorf("body %s does not name the levels", w.Body.String())
+		}
+		if len(repo.items) != 0 {
+			t.Errorf("%d items were created", len(repo.items))
+		}
+	})
+
+	t.Run("an unknown level is a 400", func(t *testing.T) {
+		h, info, key := workItemTestSetup(t)
+		w := complexityCreate(h, info, key, `{"type":"task","title":"x","complexity":"extreme"}`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("none, or null, leaves it unset", func(t *testing.T) {
+		for _, body := range []string{`{"type":"task","title":"x"}`, `{"type":"task","title":"x","complexity":null}`} {
+			h, info, key := workItemTestSetup(t)
+			w := complexityCreate(h, info, key, body)
+			if w.Code != http.StatusCreated {
+				t.Fatalf("%s: expected 201, got %d: %s", body, w.Code, w.Body.String())
+			}
+			if _, has := responseData(t, w)["complexity"]; has {
+				t.Errorf("%s: the response has a complexity key", body)
+			}
+		}
+	})
+}
+
+func TestUpdateWorkItem_Handler_Complexity(t *testing.T) {
+	setup := func(t *testing.T) (*WorkItemHandler, *model.AuthInfo, string) {
+		h, info, key := workItemTestSetup(t)
+		createTestWorkItem(t, h, info, key)
+		return h, info, key
+	}
+
+	t.Run("a level sets it and null clears it", func(t *testing.T) {
+		h, info, key := setup(t)
+		w := complexityPatch(h, info, key, `{"complexity":"medium"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		if got := responseData(t, w)["complexity"]; got != "medium" {
+			t.Errorf("complexity = %v, want medium", got)
+		}
+		w = complexityPatch(h, info, key, `{"complexity":null}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		if _, has := responseData(t, w)["complexity"]; has {
+			t.Errorf("the response still has a complexity key after null")
+		}
+	})
+
+	t.Run("a number is a 400 and leaves the item unchanged", func(t *testing.T) {
+		h, info, key := setup(t)
+		if w := complexityPatch(h, info, key, `{"complexity":"low"}`); w.Code != http.StatusOK {
+			t.Fatalf("setting low: %d: %s", w.Code, w.Body.String())
+		}
+		w := complexityPatch(h, info, key, `{"complexity":2}`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "low, medium, high or xhigh") {
+			t.Errorf("body %s does not name the levels", w.Body.String())
+		}
+		// An unrelated patch reads the item back.
+		w = complexityPatch(h, info, key, `{"title":"again"}`)
+		if got := responseData(t, w)["complexity"]; got != "low" {
+			t.Errorf("complexity = %v after a rejected patch, want low", got)
+		}
+	})
+
+	t.Run("an unknown level is a 400", func(t *testing.T) {
+		h, info, key := setup(t)
+		w := complexityPatch(h, info, key, `{"complexity":"extreme"}`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+		}
+	})
+}
+
 func TestDeleteWorkItem_Handler_Success(t *testing.T) {
 	h, info, projectKey := workItemTestSetup(t)
 	createTestWorkItem(t, h, info, projectKey)

@@ -84,6 +84,28 @@ func TestGetItems_OneCallReturnsTheWholeItem(t *testing.T) {
 	}
 }
 
+func TestGetItems_ShowsComplexityLevel(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("default/TF")
+	api.data("GET /api/v1/default/projects/TF/members", []map[string]any{})
+	api.data("GET /api/v1/default/projects/TF/items/7", itemJSON("TF", 7, map[string]any{"complexity": "xhigh"}))
+	api.data("GET /api/v1/default/projects/TF/items/8", itemJSON("TF", 8, nil))
+	for _, n := range []string{"7", "8"} {
+		api.data("GET /api/v1/default/projects/TF/items/"+n+"/time-entries", map[string]any{"entries": []map[string]any{}, "total_logged_seconds": 0})
+	}
+
+	text, isErr := runTool(t, handleGetItems, map[string]any{"items": []string{"TF-7", "TF-8"}, "include": []string{"time"}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if !strings.Contains(text, "- **Complexity**: xhigh") {
+		t.Errorf("result lacks the complexity level:\n%s", text)
+	}
+	if n := strings.Count(text, "**Complexity**"); n != 1 {
+		t.Errorf("%d Complexity lines, want 1 (the item without one prints none):\n%s", n, text)
+	}
+}
+
 func TestGetItems_IncludeSelectsSections(t *testing.T) {
 	api := newFakeAPI(t)
 	serveItems(api)

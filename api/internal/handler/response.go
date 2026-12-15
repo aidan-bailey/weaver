@@ -131,6 +131,25 @@ func unmarshalField[T any](w http.ResponseWriter, raw json.RawMessage, field str
 	return v, true
 }
 
+// parseComplexityField reads a request's complexity: absent gives (nil, false),
+// JSON null gives (nil, true) to clear, and a JSON string gives the level
+// (the service checks it is one of the four). Anything else, a number
+// included, writes a 400 and ok is false.
+func parseComplexityField(w http.ResponseWriter, raw json.RawMessage) (value *string, clear bool, ok bool) {
+	if len(raw) == 0 {
+		return nil, false, true
+	}
+	if string(raw) == "null" {
+		return nil, true, true
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "complexity must be one of low, medium, high or xhigh")
+		return nil, false, false
+	}
+	return &s, false, true
+}
+
 // unmarshalNullableUUID extracts a nullable UUID field from raw JSON.
 // Returns (id, cleared, ok). If the field is JSON null, cleared is true.
 // On parse failure it writes a validation error and ok is false.

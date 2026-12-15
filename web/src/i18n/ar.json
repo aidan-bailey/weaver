@@ -539,6 +539,7 @@
   "errors.namespace_slug_in_use": "معرف مساحة الأسماء \"{{slug}}\" مستخدم بالفعل.",
   "errors.repo_url_invalid": "أدخل مستودع GitHub بالصيغة owner/repo، أو عنوان URL كاملًا لمستودع يبدأ بـ https أو http أو ssh.",
   "errors.repo_url_in_use": "{{url}} مسجّل بالفعل في مساحة الأسماء هذه.",
+  "errors.complexity_invalid": "يجب أن يكون التعقيد منخفضًا أو متوسطًا أو عاليًا أو عاليًا جدًا.",
   "errors.repo_not_in_namespace": "ينتمي هذا المستودع إلى مساحة أسماء أخرى.",
   "errors.repo_not_assigned_to_project": "هذا المستودع غير مُسند إلى هذا المشروع.",
   "errors.repo_token_unsupported": "رموز الوصول مدعومة لمستودعات GitHub فقط.",

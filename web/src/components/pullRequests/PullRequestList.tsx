@@ -60,9 +60,9 @@ export function PullRequestList({ projectKey, repositoryId }: { projectKey: stri
     all: t('pullRequests.filter.all'),
   }
 
-  // Fixed widths: state 112 + author 112 + opened 112 + comments 128 + branches 160 = 624px, which
-  // leaves Title 324px of the ~948px content area at 1280px with the namespace sidebar open. The
-  // branches column is last because DataTable's hidden <col> shifts the widths after it.
+  // Fixed widths: state 112 + author 112 + opened 112 + comments 128 = 464px, which leaves Title
+  // ~484px of the ~948px content area at 1280px with the namespace sidebar open. The branches column
+  // (160px) shows from 2xl up, and is last because DataTable's hidden <col> shifts the widths after it.
   const columns: Column<PullRequest>[] = [
     {
       key: 'title',
@@ -111,7 +111,7 @@ export function PullRequestList({ projectKey, repositoryId }: { projectKey: stri
       key: 'branches',
       header: t('pullRequests.column.branches'),
       className: 'w-40',
-      hiddenOnMobile: true,
+      hiddenBelow: '2xl',
       render: (pr) => (
         <span className="flex items-center gap-1 min-w-0 font-mono text-xs text-gray-600 dark:text-gray-300">
           <span className="truncate">{pr.head_branch}</span>

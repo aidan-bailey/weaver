@@ -235,6 +235,10 @@ func (f *ashSessions) ListArchivedForItem(_ context.Context, itemID uuid.UUID) (
 	return out, nil
 }
 
+func (f *ashSessions) ListBranchedForItem(context.Context, uuid.UUID) ([]model.LoomSession, error) {
+	return nil, nil
+}
+
 // ashChats is the chat index fake, keyed by session row.
 type ashChats struct {
 	rows map[uuid.UUID][]model.LoomSessionChat
@@ -598,6 +602,10 @@ func (f *ashPulls) LatestForSession(_ context.Context, id uuid.UUID) (*model.Pul
 	}
 	return nil, model.ErrNotFound
 }
+func (f *ashPulls) ListForBranch(context.Context, uuid.UUID, string) ([]model.PullRequest, error) {
+	return []model.PullRequest{}, nil
+}
+func (f *ashPulls) MoveToSession(context.Context, uuid.UUID, uuid.UUID) error { return nil }
 
 // ashQueuedStarts is the one method of the queued-start repository that the
 // item's GET reads; any other call panics on the nil embedded interface.

@@ -99,6 +99,9 @@ type AgentSessionRepository interface {
 	// not, holds loomID.
 	LoomSessionIDHeld(ctx context.Context, loomID int64, exceptRowID uuid.UUID) (bool, error)
 	ListArchivedForItem(ctx context.Context, workItemID uuid.UUID) ([]model.LoomSession, error)
+	// ListBranchedForItem returns the item's sessions that have a branch and
+	// a repository, newest first.
+	ListBranchedForItem(ctx context.Context, workItemID uuid.UUID) ([]model.LoomSession, error)
 }
 
 // AgentChatRepository persists the chats copied from a closing session
@@ -251,9 +254,13 @@ type AgentLaunchOptions struct {
 
 // AgentSessionPullRequests reads the pull request a session shows on its view
 // (*repository.PullRequestRepository): its open one, else its newest, or
-// model.ErrNotFound.
+// model.ErrNotFound. A continuing start reads the pull requests from a branch
+// (every state, newest first) and moves the open one to the new session
+// (model.ErrNotFound when it is no longer open).
 type AgentSessionPullRequests interface {
 	LatestForSession(ctx context.Context, sessionID uuid.UUID) (*model.PullRequest, error)
+	ListForBranch(ctx context.Context, repoID uuid.UUID, branch string) ([]model.PullRequest, error)
+	MoveToSession(ctx context.Context, prID, sessionID uuid.UUID) error
 }
 
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
@@ -278,7 +285,8 @@ type AgentSessionDeps struct {
 	Items             AgentWorkItems
 	RepoLinks         AgentRepoLinks
 	Findings          AgentItemFindings        // optional: unset, the prompt has no findings section
-	PullRequests      AgentSessionPullRequests // optional: unset, a view carries no pull request
+	PullRequests      AgentSessionPullRequests // optional: unset, a view carries no pull request, and a continuing start checks and moves none
+	BranchMirror      AgentBranchMirror        // optional: nil when mirroring is off, and a continuing start then sends the branch unchecked
 	HomeRepos         AgentHomeRepos
 	Workspaces        AgentLoomWorkspaces // the server sets it; the worker leaves it nil, and AccountUsage then returns no accounts
 	ProjectNamespaces AgentNamespaceResolver
@@ -330,6 +338,7 @@ type AgentSessionService struct {
 	repoLinks         AgentRepoLinks
 	findings          AgentItemFindings
 	pullRequests      AgentSessionPullRequests
+	branchMirror      AgentBranchMirror
 	homeRepos         AgentHomeRepos
 	workspaces        AgentLoomWorkspaces
 	projectNamespaces AgentNamespaceResolver
@@ -363,7 +372,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 	}
 	s := &AgentSessionService{
 		sessions: d.Sessions, chats: d.Chats, documents: d.Documents, docSkips: newDocSkips(), docInflight: newDocInflight(), storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
-		repoLinks: d.RepoLinks, findings: d.Findings, pullRequests: d.PullRequests, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
+		repoLinks: d.RepoLinks, findings: d.Findings, pullRequests: d.PullRequests, branchMirror: d.BranchMirror, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
 		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, log: d.Log, now: now, trackMerges: d.TrackMerges,
@@ -696,6 +705,11 @@ type StartAgentInput struct {
 	// keeps the row and key for the queued start to confirm. nil for a hand
 	// start, which undoes such a create.
 	QueuedStartID *uuid.UUID
+	// ContinueBranch starts the session on the item's newest branch in the
+	// picked repository instead of a new one, unless that branch's pull
+	// request was merged or closed, or the mirror lacks it, and moves the
+	// branch's open pull request to the new session. Hand starts never set it.
+	ContinueBranch bool
 }
 
 // Start starts a loom session for the work item. It records the row first,
@@ -778,12 +792,14 @@ func (s *AgentSessionService) start(ctx context.Context, info *model.AuthInfo, p
 		return nil, fmt.Errorf("recording the loom session id: %w", err)
 	}
 	sess.LoomSessionID = &loomID
+	s.takePullRequest(ctx, sess, plan.continued)
 	return sess, nil
 }
 
 // startPlan is what a start's checks resolve: the row to record (not yet
 // recorded) and what the create sends loom besides the row's workspace and
-// title.
+// title. continued is the earlier branch a ContinueBranch start sends loom,
+// nil for a new branch.
 type startPlan struct {
 	item      *model.WorkItem
 	row       *model.LoomSession
@@ -794,6 +810,7 @@ type startPlan struct {
 	botID     uuid.UUID
 	displayID string
 	slug      string
+	continued *continuedBranch
 }
 
 // startTarget resolves the project and item a start is for, checking that loom
@@ -843,6 +860,12 @@ func (s *AgentSessionService) planStartFor(ctx context.Context, info *model.Auth
 		return nil, err
 	}
 	repo := &picked.Repo
+	var continued *continuedBranch
+	if in.ContinueBranch {
+		if continued, err = s.continueBranch(ctx, item.ID, repo.ID); err != nil {
+			return nil, err
+		}
+	}
 	options, err := s.envOptions(ctx, project, repo)
 	if err != nil {
 		return nil, err
@@ -879,6 +902,13 @@ func (s *AgentSessionService) planStartFor(ctx context.Context, info *model.Auth
 			l.DefaultBranch = *b
 		}
 		data.LinkedRepos = append(data.LinkedRepos, l)
+	}
+	if continued != nil {
+		data.ContinueBranch = continued.Branch
+		if pr := continued.PullRequest; pr != nil {
+			data.PullRequestRef = fmt.Sprintf("%s!%d", pr.RepositoryName, pr.Number)
+			data.PullRequestURL = weburl.PullRequest(s.baseURL, slug, project.Key, pr.RepositoryID, pr.Number)
+		}
 	}
 	data.SymbolRepos, data.SymbolWorktree = agentSymbolRepos(repo, picked.Linked)
 	data.EnvList, data.EnvMore = agentEnvPromptList(envNames)
@@ -929,6 +959,7 @@ func (s *AgentSessionService) planStartFor(ctx context.Context, info *model.Auth
 		botID:     bot.ID,
 		displayID: displayID,
 		slug:      slug,
+		continued: continued,
 	}, nil
 }
 
@@ -944,9 +975,14 @@ func (s *AgentSessionService) mintAgentKey(ctx context.Context, plan *startPlan)
 }
 
 // createInLoom asks loom to create the session in row's workspace under row's
-// title, with plan's prompt and launch options and the agent key's secret. It
-// returns loom's error unmapped.
+// title, with plan's prompt and launch options and the agent key's secret, on
+// plan's continued branch when it has one. It returns loom's error unmapped:
+// a refused branch fails the start, never falling back to a new branch.
 func (s *AgentSessionService) createInLoom(ctx context.Context, plan *startPlan, row *model.LoomSession, secret string) (int64, error) {
+	var branch string
+	if plan.continued != nil {
+		branch = plan.continued.Branch
+	}
 	return s.loom.Create(ctx, loom.CreateRequest{
 		Workspace: row.LoomWorkspace,
 		Title:     row.Title,
@@ -954,6 +990,7 @@ func (s *AgentSessionService) createInLoom(ctx context.Context, plan *startPlan,
 		Account:   plan.account,
 		Model:     plan.model,
 		Effort:    plan.effort,
+		Branch:    branch,
 		MCPServers: map[string]loom.MCPServer{"weaver": {
 			Command: s.agentMCPCommand,
 			Env: map[string]string{

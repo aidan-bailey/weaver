@@ -92,7 +92,10 @@ type MCPServer struct {
 }
 
 // CreateRequest is POST /sessions' body. An empty Account, Model or Effort is
-// left out, so loom launches the session with the workspace's setting.
+// left out, so loom launches the session with the workspace's setting. Branch
+// names an existing branch, local or on origin, for the session to start on;
+// empty, loom cuts a new one. Loom refuses a branch it can't use (400, 409 or
+// 502) rather than cut a new one.
 type CreateRequest struct {
 	Workspace  string               `json:"workspace"`
 	Title      string               `json:"title"`
@@ -100,6 +103,7 @@ type CreateRequest struct {
 	Account    string               `json:"account,omitempty"`
 	Model      string               `json:"model,omitempty"`
 	Effort     string               `json:"effort,omitempty"`
+	Branch     string               `json:"branch,omitempty"`
 	MCPServers map[string]MCPServer `json:"mcp_servers,omitempty"`
 }
 

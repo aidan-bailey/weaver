@@ -78,6 +78,34 @@ func TestRenderAgentPrompt_Golden(t *testing.T) {
 	}
 }
 
+func TestRenderAgentPrompt_ContinueBranch(t *testing.T) {
+	d := goldenPromptData()
+	d.ContinueBranch = "agent/1"
+	d.PullRequestRef = "weaver!3"
+	d.PullRequestURL = "https://weaver.test/d/projects/PROJ/pull-requests/r/3"
+	got, err := renderAgentPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"## Your branch", "`agent/1`", "weaver!3", d.PullRequestURL, "open_pull_request"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("prompt should contain %q:\n%s", want, got)
+		}
+	}
+	if b, desc := strings.Index(got, "## Your branch"), strings.Index(got, "## Description"); b > desc {
+		t.Errorf("the branch section should come before the description:\n%s", got)
+	}
+
+	d.PullRequestRef, d.PullRequestURL = "", ""
+	got, err = renderAgentPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "## Your branch") || strings.Contains(got, "weaver!") {
+		t.Errorf("a continued branch without a pull request names none:\n%s", got)
+	}
+}
+
 func TestRenderAgentPrompt_Optional(t *testing.T) {
 	d := goldenPromptData()
 	d.Instructions = ""

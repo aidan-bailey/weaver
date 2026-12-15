@@ -96,6 +96,24 @@ func TestCreate(t *testing.T) {
 	if _, ok := body["account"]; ok {
 		t.Fatal("an empty account must be omitted, so loom uses the workspace default")
 	}
+	if _, ok := body["branch"]; ok {
+		t.Fatal("an empty branch must be omitted, so loom cuts a new one")
+	}
+}
+
+func TestCreate_Branch(t *testing.T) {
+	s, c := newStub(t)
+	s.on("POST", "/api/v1/sessions", 201, `{"id":1}`)
+	if _, err := c.Create(context.Background(), CreateRequest{Workspace: "weaver", Title: "t", Prompt: "p", Branch: "agent/7"}); err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(s.lastBody), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["branch"] != "agent/7" {
+		t.Fatalf("request body %s", s.lastBody)
+	}
 }
 
 func TestCreate_Account(t *testing.T) {

@@ -66,6 +66,7 @@ type asFakeSessions struct {
 	setPushedErr                     error        // returned by SetPushed when set
 	whereaboutsReads                 []model.LoomWhereaboutsRead
 	whereaboutsAts                   []time.Time
+	branchedErr                      error // returned by ListBranchedForItem when set
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -478,6 +479,22 @@ func (f *asFakeSessions) ListArchivedForItem(_ context.Context, itemID uuid.UUID
 	var out []model.LoomSession
 	for _, r := range f.rows {
 		if r.WorkItemID == itemID && r.ArchivedAt != nil {
+			out = append(out, *r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+// ListBranchedForItem returns the item's rows with a branch and a repository,
+// newest first, as listBranchedForItemQuery does.
+func (f *asFakeSessions) ListBranchedForItem(_ context.Context, itemID uuid.UUID) ([]model.LoomSession, error) {
+	if f.branchedErr != nil {
+		return nil, f.branchedErr
+	}
+	var out []model.LoomSession
+	for _, r := range f.rows {
+		if r.WorkItemID == itemID && r.Branch != nil && *r.Branch != "" && r.SourceRepositoryID != nil {
 			out = append(out, *r)
 		}
 	}
@@ -996,6 +1013,7 @@ type asEnv struct {
 	queue      *asFakeQueue
 	mirrors    *asFakeMirrors
 	pulls      *asFakePulls
+	branches   *asFakeBranchMirror // nil leaves AgentSessionDeps.BranchMirror unset (mirroring off)
 	ns         *model.Namespace
 	project    *model.Project
 	item       *model.WorkItem
@@ -1030,7 +1048,8 @@ func newASEnv(t *testing.T) *asEnv {
 	e.milestones = &asFakeMilestones{}
 	e.queue = &asFakeQueue{rows: map[uuid.UUID]*model.AgentQueuedStart{}}
 	e.mirrors = &asFakeMirrors{requested: true}
-	e.pulls = &asFakePulls{bySession: map[uuid.UUID]*model.PullRequest{}}
+	e.pulls = &asFakePulls{bySession: map[uuid.UUID]*model.PullRequest{}, moves: map[uuid.UUID]uuid.UUID{}}
+	e.branches = &asFakeBranchMirror{exists: true}
 	e.svc = NewAgentSessionService(e.deps(e.loom))
 	return e
 }
@@ -1070,13 +1089,66 @@ func (e *asEnv) deps(client LoomClient) AgentSessionDeps {
 	if client != nil {
 		d.Loom = client
 	}
+	if e.branches != nil {
+		d.BranchMirror = e.branches
+	}
 	return d
 }
 
-// asFakePulls answers LatestForSession from bySession, or with err when set.
+// asFakePulls answers LatestForSession from bySession, or with err when set,
+// and ListForBranch from byBranch. MoveToSession records each move it makes
+// in moves, keyed by the pull request.
 type asFakePulls struct {
 	bySession map[uuid.UUID]*model.PullRequest
 	err       error
+	byBranch  []model.PullRequest // newest first, as listForBranchQuery orders them
+	listErr   error               // returned by ListForBranch when set
+	moveErr   error               // returned by MoveToSession when set
+	moveCalls int
+	moves     map[uuid.UUID]uuid.UUID
+}
+
+func (f *asFakePulls) ListForBranch(_ context.Context, repoID uuid.UUID, branch string) ([]model.PullRequest, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	out := []model.PullRequest{}
+	for _, pr := range f.byBranch {
+		if pr.RepositoryID == repoID && pr.HeadBranch == branch {
+			out = append(out, pr)
+		}
+	}
+	return out, nil
+}
+
+func (f *asFakePulls) MoveToSession(_ context.Context, prID, sessionID uuid.UUID) error {
+	f.moveCalls++
+	if f.moveErr != nil {
+		return f.moveErr
+	}
+	if f.moves == nil {
+		f.moves = map[uuid.UUID]uuid.UUID{}
+	}
+	f.moves[prID] = sessionID
+	return nil
+}
+
+// asFakeBranchMirror is the mirror a continuing start checks a branch in:
+// Exists answers exists, and Resolve answers resolveErr, recording each ref.
+type asFakeBranchMirror struct {
+	exists     bool
+	resolveErr error
+	resolved   []string
+}
+
+func (f *asFakeBranchMirror) Exists(uuid.UUID) bool { return f.exists }
+
+func (f *asFakeBranchMirror) Resolve(_ context.Context, _ uuid.UUID, ref string) (model.CodeRef, error) {
+	f.resolved = append(f.resolved, ref)
+	if f.resolveErr != nil {
+		return model.CodeRef{}, f.resolveErr
+	}
+	return model.CodeRef{Name: ref, Commit: "abc123"}, nil
 }
 
 func (f *asFakePulls) LatestForSession(_ context.Context, sessionID uuid.UUID) (*model.PullRequest, error) {

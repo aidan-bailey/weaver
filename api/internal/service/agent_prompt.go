@@ -71,6 +71,12 @@ type agentPromptData struct {
 	// says the session's own repository is one of them.
 	SymbolRepos    []string
 	SymbolWorktree bool
+	// ContinueBranch is the earlier branch the session starts on, "" for a new
+	// branch. PullRequestRef (`<repository name>!<number>`) and PullRequestURL
+	// name that branch's open pull request, now the session's; "" for none.
+	ContinueBranch string
+	PullRequestRef string
+	PullRequestURL string
 }
 
 // agentEnvPromptList is the prompt's list of variable names: the first

@@ -35,10 +35,11 @@ The user picked 1.
 
 - **Shapes:** task a circle (the commonest type, so most graphs look as they do today), bug a
   diamond, epic a hexagon, ticket a rounded square, feedback a wide pill (a stadium about 1.6 times
-  as wide as it is tall). A node with no type (a stand-in), or a type this list doesn't name, is a
-  circle. Feedback was a triangle until planning showed that a triangle deep enough for the fixed
-  3 px bands and the agent glyph is about twice the circle's footprint, and node size already means
-  "many sub-items"; the user chose the pill instead.
+  as wide as it is tall). A node with no type (a parent stand-in), or a type this list doesn't name,
+  is a circle; a related-item stand-in carries its type and draws that shape. Feedback was a
+  triangle until planning showed that a triangle deep enough for the fixed 3 px bands and the agent
+  glyph is about twice the circle's footprint, and node size already means "many sub-items"; the
+  user chose the pill instead.
 - **Drawing:** Sigma 4 draws node shapes natively (`primitives.nodes.shapes`, picked per node by the
   `shape` style), and `layerBorder` already follows the shape's outline, so the halo, gap, ring and
   fill bands stay as they are. The hexagon is a custom SDF shape. Every shape is as deep (centre to
@@ -48,7 +49,8 @@ The user picked 1.
   drawn shape. The memory graph is untouched.
 - **Legend:** one entry per type, its swatch the shape as a small SVG in the to-do fill, named with
   the existing `workitems.types.*` strings. All five always show.
-- **Tooltip:** the hovered node's tooltip names its type beside the display ID (none for a stand-in).
+- **Tooltip:** the hovered node's tooltip names its type beside the display ID (none for a parent
+  stand-in).
 - **Zoomed-in cards:** `GraphZoomCard` shows a `TypeBadge` in its header, since a card hides its
   node's shape.
 

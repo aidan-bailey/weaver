@@ -138,7 +138,7 @@ export const TYPE_SHAPES: readonly { type: string; shape: NodeShape }[] = [
   { type: 'feedback', shape: 'rectangle' },
 ]
 
-/** The shape of an item of `type`: a circle for a stand-in (no type) or a type the list doesn't name. */
+/** The shape of an item of `type`: a circle for a parent stand-in (no type) or a type the list doesn't name. */
 export function nodeShape(type: string | null): NodeShape {
   return TYPE_SHAPES.find((t) => t.type === type)?.shape ?? 'circle'
 }

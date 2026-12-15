@@ -46,11 +46,10 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   registered `Task` to `weaver.<Task.Name()>`: manual ack, 30 s ack wait, at most 3
   deliveries. A task that returns an error is nak'd and redelivered.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
-  `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` and `pull_requests.heads` when
-  `MIRROR_DIR` is set, `loom.merges` when loom and `MIRROR_DIR` are both set, `repository.issues`
-  (always scheduled; it asks the issue sync setting
-  before every claim), `item_check.run` (always scheduled; it asks the item checks switch before every
-  claim), and
+  `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` and
+  `pull_requests.heads` when `MIRROR_DIR` is set, `loom.merges` when loom and `MIRROR_DIR` are both
+  set, `repository.issues` (always scheduled; it asks the issue sync setting before every claim),
+  `item_check.run` (always scheduled; it asks the item checks switch before every claim), and
   `memory.ingest` and `memory.curate` when Graphiti is configured, plus `memory.embed` when
   `OLLAMA_URL` is also set).
 
@@ -1112,7 +1111,7 @@ and ask loom nothing, and their sidebar entry, palette entries and workspace lin
   (see the agent session section).
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s for the session the dock's agent view or the workspace shows, and for the
-  shown item's session on the assistant view while that item has an active agent (the pin reads it), 30 s
+  shown item's session on the chat side while that item has an active agent (the pin reads it), 30 s
   otherwise (the item header's badge, the dock's list, the Feed's list). The Jobs tab's log reads every
   2 s while the shown job is live, reads again at once after a full 64 KiB page (jumping to the tail
   after 8 full pages in a row), and once the job ends reads until a read brings nothing. The
@@ -1181,7 +1180,7 @@ as `.env`. `AgentEnvService` (`api/internal/service/agent_env.go`) owns the rule
 ### AI assistant
 
 Optional (`ASSISTANT_*`, `api/internal/config/assistant.go`, plus the `assistant_enabled` system
-setting): the right-hand dock's assistant view, for system admins only, backed by headless Claude Code with
+setting): the right-hand dock's chat side, for system admins only, backed by headless Claude Code with
 Weaver's MCP server. It runs in the `assistant` container (Compose profile `assistant`,
 `docker/Dockerfile.assistant`), signed in to the operator's Claude account. The `assistant_auth` system
 setting (`subscription`, the default, or `api_key`) can switch new processes to the Anthropic API key in
@@ -1199,16 +1198,17 @@ server's bearer token. Saving the setting stops every running process, and the r
 a turn finds on the other value.
 
 - Conversations are private to their user: one General chat (its id is the user's id) plus one chat
-  per work item and agent. The dock's top line names what it shows and opens its list: General, then one
-  row per item, merged in the browser from the open chats and the user's active agents
-  (`GET /user/agent-sessions`), grouped Waiting on you, Other agents and Chats
-  (`web/src/utils/assistantList.ts`). An item's row carries one mark per open chat on it (the agent's
-  icon and the chat's marker: approval, waiting, replying or unread, `web/src/components/dock/chatMarkers.ts`), and its close closes all of
-  them. The dock opens or drafts the chat for the item on the current route, or for a row picked in
-  the list without navigating, and a draft, which is an item and an agent, becomes a conversation on
-  its first message. While the open dock shows a draft it polls the chat list, and a chat that
-  appears for the draft's item and agent (an assistant run's) replaces the draft (`onTabsListed`);
-  another agent's chat on the item leaves it.
+  per work item and agent. The dock's top line names what it shows and opens its list: General, then
+  one row per item, merged in the browser from the open chats and the user's active agents (`GET
+  /user/agent-sessions`), grouped Waiting on you, Other agents and Chats
+  (`web/src/utils/assistantList.ts`). An item's row carries one mark per open chat on it (the
+  agent's icon and the chat's marker: approval, waiting, replying or unread,
+  `web/src/components/dock/chatMarkers.ts`), and its close closes all of them. The dock opens or
+  drafts the chat for the item on the current route, or for a row picked in the list without
+  navigating, and a draft, which is an item and an agent, becomes a conversation on its first
+  message. While the open dock shows a draft it polls the chat list, and a chat that appears for the
+  draft's item and agent (an assistant run's) replaces the draft (`onTabsListed`); another agent's
+  chat on the item leaves it.
 - One dock (`web/src/contexts/DockContext.tsx`, `web/src/components/dock/Dock.tsx`) holds the
   assistant and the agents. Under an item's top line a tab row (`DockTabs`,
   `web/src/components/dock/DockTabs.tsx`; its model is `dockTabs` in `web/src/utils/dockTabs.ts`)
@@ -1217,39 +1217,43 @@ a turn finds on the other value.
   chat side shows is `chatToShow`: the chat last chosen on the item (`chooseChat`), kept in
   sessionStorage for the browser session (`DOCK_CHOSEN_CHATS_KEY`, `weaver.dock.chosenChats`), else
   the item's most recently active open chat, else the Assistant's. A visit made before the chat list
-  answers waits for it (`lookUp`) rather than asking for the Assistant's chat. A tab's close
-  closes its chat, and the list's close closes all of an item's (both through `closeChats`). A tab's icon and label come from
-  `agentIcon` and `agentLabel` (`web/src/utils/agentIcons.ts`). `dock_view` keeps two values, the
-  chat side (`assistant`) or the loom agent (`agent`), and carries across items, while a Chats row or
-  General shows the chat side without changing it. An admin with loom gets both, an admin without it
-  the chat side alone, and anyone else with loom their agents alone, with no tab row
-  (`dockHalves` and `dockDisplay`, `web/src/utils/dock.ts`; `loomTabShown` is true when both halves
-  show an item outside the Agents workspace). ✦ and Ctrl+. open the chat side, the agent button and Ctrl+; the loom agent; `?tab=agent` links,
-  the item header's agent badge and Start agent open the item's loom agent. A `?tab=assistant` link opens the item's chat, and with `&agent=<key>` (the Feed's waiting chats) that agent's chat (`showChat`). The open state and width
+  answers waits for it (`lookUp`) rather than asking for the Assistant's chat. A tab's close closes
+  its chat, and the list's close closes all of an item's (both through `closeChats`). A tab's icon
+  and label come from `agentIcon` and `agentLabel` (`web/src/utils/agentIcons.ts`). `dock_view`
+  keeps two values, the chat side (`assistant`) or the loom agent (`agent`), and carries across
+  items, while a Chats row or General shows the chat side without changing it. An admin with loom
+  gets both, an admin without it the chat side alone, and anyone else with loom their agents alone,
+  with no tab row (`dockHalves` and `dockDisplay`, `web/src/utils/dock.ts`; `loomTabShown` is true
+  when both halves show an item outside the Agents workspace). ✦ and Ctrl+. open the chat side, the
+  agent button and Ctrl+; the loom agent; `?tab=agent` links, the item header's agent badge and
+  Start agent open the item's loom agent. A `?tab=assistant` link opens the item's chat, and with
+  `&agent=<key>` (the Feed's waiting chats) that agent's chat (`showChat`). The open state and width
   (`dock_open`, `dock_width`) carry over from the two old docks' keys until first saved
   (`dockPrefs`). While the item's agent waits on the user, its question is pinned at the top of the
   chat side (`DockPin`): the Inbox entry's body (`NeedsYouAnswer`), shown by the Inbox's rules
-  (`pinShown`), folded to one line by the `dock_pin_folded` preference, and its reply box sharing the
-  loom agent's draft. Both chats type into one message box, `MessageBox`
+  (`pinShown`), folded to one line by the `dock_pin_folded` preference, and its reply box sharing
+  the loom agent's draft. Both chats type into one message box, `MessageBox`
   (`web/src/components/chat/MessageBox.tsx`): the assistant's `AssistantInput` (the panel and the
   temp chat) turns on its `/` and `@` pickers, and the agent's `ReplyBox` sets loom's byte limit and
   the kept draft; its text field sits behind `MessageField`, the one place a richer editor would
-  replace the textarea. Designs: `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md`
-  and `docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md`.
+  replace the textarea. Designs:
+  `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md` and
+  `docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md`.
 - An agent is a row of `assistant_agents` (migration `000097_create_assistant_agents`): a key, a
   name, a one-line description, an icon, instructions, a tool set, an unattended rule and optional
   model and effort. The built-in agents (`assistant.BuiltinAgents`: the Assistant, the Designer and
   the Planner) are rows too, but their key, tool set and unattended rule come from code, and their
-  instructions are code's default until an admin edits them. `ResolvedAgent` (`api/internal/service/assistant_agent.go`) is the stored row
-  overlaid with what code fixes, and it is what a turn is built from. System admins manage agents
-  on Admin › Assistant agents (`web/src/pages/SystemAssistantAgentsPage.tsx`, the list, and
+  instructions are code's default until an admin edits them. `ResolvedAgent`
+  (`api/internal/service/assistant_agent.go`) is the stored row overlaid with what code fixes, and
+  it is what a turn is built from. System admins manage agents on Admin › Assistant agents
+  (`web/src/pages/SystemAssistantAgentsPage.tsx`, the list, and
   `web/src/pages/SystemAssistantAgentPage.tsx` with `AssistantAgentEditor`, the form), over the
   admin API under `/admin/assistant-agents` (`AssistantAgentHandler`); the form checks each field
-  with a client copy of the server's rules (`web/src/utils/assistantAgents.ts`) before it sends,
-  and the server stays the authority. `GET /assistant/agents` lists the
-  agents a chat can talk to. A chat on an item names its agent in `POST
-  /assistant/conversations/items` (none means the Assistant); General and temp chats are always
-  the Assistant's. Guide: [`docs/claude/assistant-agents.md`](claude/assistant-agents.md).
+  with a client copy of the server's rules (`web/src/utils/assistantAgents.ts`) before it sends, and
+  the server stays the authority. `GET /assistant/agents` lists the agents a chat can talk to. A
+  chat on an item names its agent in `POST /assistant/conversations/items` (none means the
+  Assistant); General and temp chats are always the Assistant's. Guide:
+  [`docs/claude/assistant-agents.md`](claude/assistant-agents.md).
 - What an agent writes is marked "via <agent>" (migration `000102_via_agent`). `ValidateAPIKey`
   looks up the chat key it authenticated (`AssistantRepository.AgentByAPIKey`, an indexed read
   through `AgentKeyLookup`) and sets `AuthInfo.ViaAgent`; nothing in a request body can set it,
@@ -1791,11 +1795,14 @@ lazy-loaded behind an error boundary, and shares the memory graph's layout worke
 one layout; a refetch with the same filters merges in place, keeping positions and the camera.
 
 A node's shape shows its item type: a task is a circle, a bug a diamond, an epic a hexagon, a ticket
-a rounded square and feedback a pill; a stand-in, which has no type, is a circle (`nodeShape` in
+a rounded square and feedback a pill; a parent stand-in, which has no type, is a circle, while a
+related-item stand-in carries its type and draws that shape (`nodeShape` in
 `web/src/utils/workItemGraphPaint.ts`). The canvas draws them with Sigma's own shapes plus a hexagon
 of its own (`web/src/utils/workItemGraphShapes.ts`), each scaled to the circle's depth
-(`SHAPE_SCALE`) so its fill, bands and agent mark keep their size. The legend, the hover tooltip and
-the zoomed-in cards name the type.
+(`SHAPE_SCALE`) so its fill, bands and agent mark keep their size. The layout (noverlap and
+`packBlock`) reads each scaled shape as a circle of its circumradius: shapes never overlap, and a
+large graph spreads somewhat wider than its shapes need. The legend, the hover tooltip and the
+zoomed-in cards name the type.
 
 A node also shows its agent session's state as a mark inside the dot: working (starting, working,
 closing), waiting on you (needs you, your turn), finished (done) or stalled (paused, can't reach

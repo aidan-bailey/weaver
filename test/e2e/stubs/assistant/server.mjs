@@ -46,6 +46,10 @@
 //     4. add_comments a new comment "Stub run hand-off." (allowed)
 //   A turn with no skill block whose text (after the page context) starts with "stub-run-prompt" plays
 //   the same four calls: the run of an action that has a prompt and no skill (ADEVT-919).
+//   A turn with no skill block whose text starts with "stub-run-other-item <REF>" plays, with the page's item as
+//   its own, two add_comments calls (ADEVT-877): a new comment "Stub run hand-off." on the item REF (a display
+//   ID such as PROJ-7), then the same on its own item, each applied only if the API allows it, and replies
+//   "Run done.". Under the own_item rule the first is refused (reason other_item) and the second applied.
 //   A skill block named "stub-run-fail" ends the turn with an error event (turn_failed) instead.
 //   A skill block named "stub-run-hold" holds the turn (a running run) until POST /__stub/release,
 //   then replies "Run done.".
@@ -303,29 +307,39 @@ async function showScreenTurn(c, proc, alive) {
 // The held "stub-run-hold" turns' resolvers, which POST /__stub/release calls.
 let held = []
 
-// runTurn plays the "stub-run" script; it resolves to the reply, or null when the turn was cancelled.
-async function runTurn(c, proc, preamble, alive) {
+// runTurn plays the "stub-run" script, or with otherRef the "stub-run-other-item" one; it resolves to the reply,
+// or null when the turn was cancelled.
+async function runTurn(c, proc, preamble, alive, otherRef) {
   const item = preamble.match(ITEM_PAGE)?.[1]
   const id = item?.match(DISPLAY_ID)
   if (!id) return 'No work item page.'
-  const itemPath = `/${id[1] ?? 'default'}/projects/${id[2]}/items/${id[3]}`
-  const steps = [
-    {
-      tool: 'update_items',
-      input: { updates: [{ items: [item], priority: 'high' }] },
-      apply: () => weaverCall(proc, 'PATCH', itemPath, { priority: 'high' }),
-    },
-    { tool: 'update_items', input: { updates: [{ items: [item], status: 'done' }] } },
-    {
-      tool: 'add_comments',
-      input: { edits: [{ item, comment_id: '00000000-0000-0000-0000-000000000000', body: 'x' }] },
-    },
-    {
-      tool: 'add_comments',
-      input: { comments: [{ item, body: RUN_COMMENT }] },
-      apply: () => weaverCall(proc, 'POST', `${itemPath}/comments`, { body: RUN_COMMENT }),
-    },
-  ]
+  const pathOf = (m) => `/${m[1] ?? 'default'}/projects/${m[2]}/items/${m[3]}`
+  const itemPath = pathOf(id)
+  const comment = (ref, path) => ({
+    tool: 'add_comments',
+    input: { comments: [{ item: ref, body: RUN_COMMENT }] },
+    apply: () => weaverCall(proc, 'POST', `${path}/comments`, { body: RUN_COMMENT }),
+  })
+  let steps
+  if (otherRef) {
+    const other = otherRef.match(DISPLAY_ID)
+    if (!other) return 'No other item.'
+    steps = [comment(otherRef, pathOf(other)), comment(item, itemPath)]
+  } else {
+    steps = [
+      {
+        tool: 'update_items',
+        input: { updates: [{ items: [item], priority: 'high' }] },
+        apply: () => weaverCall(proc, 'PATCH', itemPath, { priority: 'high' }),
+      },
+      { tool: 'update_items', input: { updates: [{ items: [item], status: 'done' }] } },
+      {
+        tool: 'add_comments',
+        input: { edits: [{ item, comment_id: '00000000-0000-0000-0000-000000000000', body: 'x' }] },
+      },
+      comment(item, itemPath),
+    ]
+  }
   for (const step of steps) {
     const outcome = await askApproval(c, proc, step.tool, step.tool, step.input)
     if (outcome === 'cancelled' || !alive()) return null
@@ -369,11 +383,12 @@ async function playTurn(c, proc, record) {
     emit(c, { type: 'turn_done' })
     return
   }
-  if (skill === 'stub-run' || (!skill && userText.trimStart().startsWith('stub-run-prompt'))) {
+  const otherRef = skill ? undefined : userText.trimStart().match(/^stub-run-other-item\s+(\S+)/)?.[1]
+  if (skill === 'stub-run' || (!skill && userText.trimStart().startsWith('stub-run-prompt')) || otherRef) {
     const preamble = afterSkill.includes(PREAMBLE_END) ? afterSkill.slice(0, afterSkill.indexOf(PREAMBLE_END)) : ''
     let done
     try {
-      done = await runTurn(c, proc, preamble, alive)
+      done = await runTurn(c, proc, preamble, alive, otherRef)
     } catch (err) {
       done = `Stub error: ${err.message}`
     }

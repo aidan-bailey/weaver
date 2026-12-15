@@ -23,6 +23,9 @@ const (
 	RunRefusedInput = "input"
 	// RunRefusedReadOnly: the run's agent may only read. Params: tool.
 	RunRefusedReadOnly = "read_only"
+	// RunRefusedOtherItem: the run's rule lets it write to its own item only. Params: tool, item
+	// (the run's item, as KEY-N).
+	RunRefusedOtherItem = "other_item"
 )
 
 // UnattendedDecision is the verdict on one tool call of an unattended run.
@@ -81,15 +84,18 @@ var createItemsFields = []string{
 }
 
 // DecideUnattended decides one tool call of an unattended run judged by rule,
-// one of the Unattended* names. tool is the short tool name; input is the
+// one of the Unattended* names. item is the item the run was queued for; only
+// UnattendedOwnItem reads it. tool is the short tool name; input is the
 // call's JSON input, nil when the runner left it out. UnattendedReadOnly
-// refuses every call it is asked about, and a rule that is not
-// UnattendedStandard or UnattendedReadOnly (off, empty, unknown) refuses every
-// call too.
-func DecideUnattended(rule, tool string, input json.RawMessage) UnattendedDecision {
+// refuses every call it is asked about, and a rule that is none of
+// UnattendedStandard, UnattendedReadOnly and UnattendedOwnItem (off, empty,
+// unknown) refuses every call too.
+func DecideUnattended(rule string, item RunItem, tool string, input json.RawMessage) UnattendedDecision {
 	switch rule {
 	case UnattendedStandard:
 		return decideStandard(tool, input)
+	case UnattendedOwnItem:
+		return decideOwnItem(item, tool, input)
 	case UnattendedReadOnly:
 		return refuseUnattended(RunRefusedReadOnly, "tool", tool)
 	default:
@@ -186,6 +192,92 @@ func decideComments(tool string, top map[string]json.RawMessage) UnattendedDecis
 	return UnattendedDecision{Allow: true}
 }
 
+// ownItemElementFields are the fields of one element of add_comments'
+// comments and of add_attachments' attachments that UnattendedOwnItem
+// allows. mcp/ is a separate Go module, so a field added there is refused as
+// unknown until it is listed here.
+var ownItemElementFields = map[string][]string{
+	"add_comments":    {"item", "body", "internal"},
+	"add_attachments": {"item", "filename", "content", "content_base64", "content_type", "comment"},
+}
+
+// decideOwnItem is the UnattendedOwnItem rule: comments (not edits) and
+// attachments on the run's own item, and show_screen. It works on field
+// allowlists like decideStandard, and requires every element to name the run's
+// own item. A run that does not know its item (the zero RunItem) may not
+// write comments or attachments at all.
+func decideOwnItem(item RunItem, tool string, input json.RawMessage) UnattendedDecision {
+	switch tool {
+	case ToolShowScreen:
+		return UnattendedDecision{Allow: true}
+	case "add_comments", "add_attachments":
+		if !item.Known() {
+			return refuseUnattended(RunRefusedTool, "tool", tool)
+		}
+	default:
+		return refuseUnattended(RunRefusedTool, "tool", tool)
+	}
+
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(input, &top); err != nil || top == nil {
+		return refuseUnattended(RunRefusedInput, "tool", tool)
+	}
+	listKey := "comments"
+	if tool == "add_attachments" {
+		listKey = "attachments"
+	}
+	for _, field := range sortedKeys(top) {
+		if field != listKey && !(tool == "add_comments" && field == "edits") {
+			return refuseUnattended(RunRefusedUnknownField, "tool", tool, "field", field)
+		}
+	}
+	if raw, ok := top["edits"]; ok {
+		var edits []json.RawMessage
+		if err := json.Unmarshal(raw, &edits); err != nil {
+			return refuseUnattended(RunRefusedInput, "tool", tool)
+		}
+		if len(edits) > 0 {
+			return refuseUnattended(RunRefusedCommentEdit)
+		}
+	}
+
+	raw, ok := top[listKey]
+	if !ok {
+		if tool == "add_comments" {
+			return UnattendedDecision{Allow: true}
+		}
+		return refuseUnattended(RunRefusedInput, "tool", tool)
+	}
+	var elements []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &elements); err != nil {
+		return refuseUnattended(RunRefusedInput, "tool", tool)
+	}
+	for _, element := range elements {
+		if element == nil {
+			return refuseUnattended(RunRefusedInput, "tool", tool)
+		}
+		for _, field := range sortedKeys(element) {
+			if !slices.Contains(ownItemElementFields[tool], field) {
+				return refuseUnattended(RunRefusedUnknownField, "tool", tool, "field", field)
+			}
+		}
+	}
+	for _, element := range elements {
+		raw, ok := element["item"]
+		if !ok {
+			return refuseUnattended(RunRefusedOtherItem, "tool", tool, "item", item.DisplayID())
+		}
+		var ref string
+		if err := json.Unmarshal(raw, &ref); err != nil {
+			return refuseUnattended(RunRefusedInput, "tool", tool)
+		}
+		if !item.Matches(ref) {
+			return refuseUnattended(RunRefusedOtherItem, "tool", tool, "item", item.DisplayID())
+		}
+	}
+	return UnattendedDecision{Allow: true}
+}
+
 // refuseUnattended builds a refusal; kv are alternating param names and values.
 func refuseUnattended(reason string, kv ...string) UnattendedDecision {
 	var params map[string]string
@@ -218,6 +310,9 @@ func (d UnattendedDecision) Message() string {
 		return fmt.Sprintf("An unattended run may not use %s.%s", d.Params["tool"], handOff)
 	case RunRefusedReadOnly:
 		return fmt.Sprintf("This run's agent may only read, so it may not use %s.%s", d.Params["tool"], handOff)
+	case RunRefusedOtherItem:
+		return fmt.Sprintf("This run may only write to its own item, %s, so it may not use %s on another item.%s",
+			d.Params["item"], d.Params["tool"], handOff)
 	case RunRefusedInput:
 		return fmt.Sprintf("The input of %s is missing or too large to check, so an unattended run may not make this call.%s",
 			d.Params["tool"], handOff)

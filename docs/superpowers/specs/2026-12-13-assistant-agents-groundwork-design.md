@@ -533,7 +533,8 @@ there.
   refused.
 - The classification tests (`TestDecideUnattended_ClassifiesEveryAssistantWriteTool` and its two
   neighbours) cover every tool set in the table, not the `assistant` set alone.
-- The Designer's own rule (uploads and the hand-off comment) is ADEVT-877's, as a fourth entry.
+- The Designer's own rule (uploads and the hand-off comment) became `own_item`, the fourth entry:
+  see `docs/superpowers/specs/2026-12-15-designer-agent-design.md`.
 
 **Clients.** The admin form offers `run_agent` with an agent picker, an optional skill and an
 optional prompt, and its copy of the validation in `web/src/utils/transitionActions.ts` changes

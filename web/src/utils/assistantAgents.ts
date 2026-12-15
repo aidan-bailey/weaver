@@ -21,14 +21,14 @@ import { utf8Bytes } from './assistantSkills'
 
 export const AGENT_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/
 /** Keys no custom agent can take: the built-in agents' and the admin routes' path words. */
-export const RESERVED_AGENT_KEYS: readonly string[] = ['assistant', 'new', 'options']
+export const RESERVED_AGENT_KEYS: readonly string[] = ['assistant', 'new', 'options', 'designer']
 export const AGENT_KEY_MAX = 64
 export const AGENT_NAME_MAX = 40
 export const AGENT_DESCRIPTION_MAX = 200
 /** The server's limit; the options read's instructions_max_bytes wins when it has loaded. */
 export const AGENT_INSTRUCTIONS_MAX_BYTES = 65536
 /** The unattended rules this build has words for; a newer server's others show by name. */
-export const UNATTENDED_RULES: readonly string[] = ['off', 'read_only', 'standard']
+export const UNATTENDED_RULES: readonly string[] = ['off', 'read_only', 'standard', 'own_item']
 
 /** Whether the server would take key for a new agent (it also refuses one another agent has). */
 export function agentKeyOk(key: string): boolean {

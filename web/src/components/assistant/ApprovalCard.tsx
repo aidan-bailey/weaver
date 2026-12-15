@@ -10,7 +10,7 @@ import { TransitionActionApproval } from './TransitionActionApproval'
 import { WorkflowApproval, WorkflowDrops } from './WorkflowApproval'
 
 // The refusal reasons of an unattended run (api/internal/assistant/unattended.go's RunRefused*).
-const AUTO_REASONS = new Set(['fields', 'unknown_field', 'comment_edit', 'tool', 'input', 'read_only'])
+const AUTO_REASONS = new Set(['fields', 'unknown_field', 'comment_edit', 'tool', 'input', 'read_only', 'other_item'])
 
 /** The reason's params with only string values: the model's tool input can reach them, so anything else is left out. */
 function stringParams(params: unknown): Record<string, string> {

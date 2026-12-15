@@ -24,7 +24,8 @@ type pullRequestTip struct {
 
 // readPullRequestTip reads headBranch's tip from the repository's mirror and
 // its merge base with baseBranch. A nil or absent mirror and a missing branch
-// are answers (Found false), not errors; any other mirror failure is returned.
+// are answers (Found false), not errors; any other mirror failure is returned through mapRepoCodeError, so a busy
+// mirror is a keyed 503 rather than a 500.
 func readPullRequestTip(ctx context.Context, m PullRequestMirror, repoID uuid.UUID, headBranch, baseBranch string) (pullRequestTip, error) {
 	if m == nil || !m.Exists(repoID) {
 		return pullRequestTip{}, nil
@@ -34,7 +35,7 @@ func readPullRequestTip(ctx context.Context, m PullRequestMirror, repoID uuid.UU
 		if mirrorAnswersMissing(err) {
 			return pullRequestTip{}, nil
 		}
-		return pullRequestTip{}, fmt.Errorf("resolving pull request head branch: %w", err)
+		return pullRequestTip{}, mapRepoCodeError(fmt.Errorf("resolving pull request head branch: %w", err))
 	}
 	tip := pullRequestTip{Found: true, Head: head.Commit}
 	base, err := m.Resolve(ctx, repoID, baseBranch)
@@ -42,14 +43,14 @@ func readPullRequestTip(ctx context.Context, m PullRequestMirror, repoID uuid.UU
 		if mirrorAnswersMissing(err) {
 			return tip, nil
 		}
-		return pullRequestTip{}, fmt.Errorf("resolving pull request base branch: %w", err)
+		return pullRequestTip{}, mapRepoCodeError(fmt.Errorf("resolving pull request base branch: %w", err))
 	}
 	mb, err := m.MergeBase(ctx, repoID, base.Commit, head.Commit)
 	if err != nil {
 		if mirrorAnswersMissing(err) {
 			return tip, nil
 		}
-		return pullRequestTip{}, fmt.Errorf("finding the pull request's merge base: %w", err)
+		return pullRequestTip{}, mapRepoCodeError(fmt.Errorf("finding the pull request's merge base: %w", err))
 	}
 	switch mb {
 	case "":

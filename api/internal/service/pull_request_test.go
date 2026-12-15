@@ -697,3 +697,29 @@ func TestPullRequestService_Open_MirrorDirGoneIsBeforePush(t *testing.T) {
 		t.Fatalf("Open = %+v, %v; want success without a head", d, err)
 	}
 }
+
+// A busy or timed-out mirror during Open is the keyed 503, never a 500, and
+// nothing is stored.
+func TestPullRequestService_Open_MirrorBusy(t *testing.T) {
+	for name, cause := range map[string]error{"busy": gitmirror.ErrBusy, "timeout": gitmirror.ErrTimeout} {
+		t.Run(name, func(t *testing.T) {
+			for where, mutate := range map[string]func(fx *prFixture){
+				"head":       func(fx *prFixture) { fx.mirror.errs = map[string]error{"weaver/feature": cause} },
+				"base":       func(fx *prFixture) { fx.mirror.errs = map[string]error{"main": cause} },
+				"merge base": func(fx *prFixture) { fx.mirror.mergeBaseErr = cause },
+			} {
+				t.Run(where, func(t *testing.T) {
+					fx := newPRFixture(t)
+					mutate(fx)
+					_, err := fx.open(OpenPullRequestInput{})
+					if !errors.Is(err, model.ErrUnavailable) || keyOf(t, err) != "mirror_busy" {
+						t.Fatalf("err = %v, want ErrUnavailable with key mirror_busy", err)
+					}
+					if len(fx.store.prs) != 0 || len(fx.itemEvents.events) != 0 {
+						t.Error("a refused open left effects")
+					}
+				})
+			}
+		})
+	}
+}

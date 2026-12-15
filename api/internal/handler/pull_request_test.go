@@ -159,11 +159,15 @@ func (m *prhMirrorSync) RequestSync(context.Context, uuid.UUID) (bool, error) {
 type prhMirror struct {
 	refs      map[string]string
 	mergeBase string
+	resolve   error // answered instead of a ref, when set
 }
 
 func (m *prhMirror) Exists(uuid.UUID) bool { return true }
 
 func (m *prhMirror) Resolve(_ context.Context, _ uuid.UUID, ref string) (model.CodeRef, error) {
+	if m.resolve != nil {
+		return model.CodeRef{}, m.resolve
+	}
 	if ref == "" {
 		ref = "main"
 	}
@@ -346,6 +350,21 @@ func TestPullRequestHandler_Open_ErrorKeys(t *testing.T) {
 				t.Errorf("error_key = %v, want %s", errObj["error_key"], tt.wantKey)
 			}
 		})
+	}
+}
+
+func TestPullRequestHandler_Open_MirrorBusyIs503(t *testing.T) {
+	e := newPRHEnv(t)
+	e.mirror.resolve = gitmirror.ErrBusy
+	w := e.do(http.MethodPost, "/pull-requests", e.openBody(nil), e.user(model.ProjectRoleMember))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503: %s", w.Code, w.Body.String())
+	}
+	if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != "mirror_busy" {
+		t.Errorf("error_key = %v, want mirror_busy", k)
+	}
+	if len(e.store.prs) != 0 {
+		t.Error("a pull request was stored")
 	}
 }
 

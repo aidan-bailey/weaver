@@ -361,6 +361,7 @@ func TestAssistantAgentCreate_Validates(t *testing.T) {
 		{"key new", func(in *AssistantAgentInput) { in.Key = "new" }, "assistant_agent_key_invalid"},
 		{"key options", func(in *AssistantAgentInput) { in.Key = "options" }, "assistant_agent_key_invalid"},
 		{"key assistant", func(in *AssistantAgentInput) { in.Key = "assistant" }, "assistant_agent_key_invalid"},
+		{"key planner", func(in *AssistantAgentInput) { in.Key = "planner" }, "assistant_agent_key_invalid"},
 		{"key taken", func(in *AssistantAgentInput) { in.Key = "taken" }, "assistant_agent_key_taken"},
 		{"name empty", func(in *AssistantAgentInput) { in.Name = "" }, "assistant_agent_name_invalid"},
 		{"name blank", func(in *AssistantAgentInput) { in.Name = "   " }, "assistant_agent_name_invalid"},

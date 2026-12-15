@@ -87,6 +87,42 @@ func TestBuiltinAgents_TheDesigner(t *testing.T) {
 	}
 }
 
+func TestBuiltinAgents_ThePlanner(t *testing.T) {
+	raw, err := os.ReadFile("planner_instructions.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := BuiltinAgent{
+		Key: "planner", Name: "Planner", Description: "Turns an approved spec into an implementation plan", Icon: "clipboard-list",
+		ToolSet: "author", UnattendedRule: "own_item", Instructions: strings.TrimSpace(string(raw)),
+	}
+	got, ok := BuiltinAgentByKey(AgentKeyPlanner)
+	if !ok {
+		t.Fatal("no built-in planner")
+	}
+	if got != want {
+		t.Fatalf("planner = %+v\nwant %+v", got, want)
+	}
+}
+
+// The plan's head is what Implement (ADEVT-752) reads, and loom's flow
+// section and its dialog don't exist for a Weaver agent.
+func TestBuiltinAgents_PlannerInstructions(t *testing.T) {
+	b, _ := BuiltinAgentByKey(AgentKeyPlanner)
+	for _, s := range []string{"**Item:**", "**Planned against:**", "**Spec:**", "**Execution:**",
+		"plan.md", "spec.md", "Subagent-driven", "Native",
+		"superpowers:subagent-driven-development", "superpowers:executing-plans", "Moved from"} {
+		if !strings.Contains(b.Instructions, s) {
+			t.Errorf("the planner's instructions lack %q", s)
+		}
+	}
+	for _, s := range []string{"loom flow", "AskUserQuestion", "Supervised", "docs/superpowers/plans/", "human partner"} {
+		if strings.Contains(b.Instructions, s) {
+			t.Errorf("the planner's instructions still say %q", s)
+		}
+	}
+}
+
 func TestAgentIcons_LeaveOutTheLoomAgentsBot(t *testing.T) {
 	seen := map[string]bool{}
 	for _, icon := range AgentIcons {

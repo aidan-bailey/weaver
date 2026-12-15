@@ -234,6 +234,11 @@ func parseServerLogFilter(w http.ResponseWriter, q url.Values) (model.ServerLogF
 		return fail("q is too long")
 	}
 	f.RequestID = strings.TrimSpace(q.Get("request_id"))
+	// An entry stores its request ID as a canonical lower-case UUID, while the
+	// X-Request-ID header keeps the client's spelling: match either.
+	if id, err := uuid.Parse(f.RequestID); err == nil {
+		f.RequestID = id.String()
+	}
 	f.Item = strings.TrimSpace(q.Get("item"))
 	if v := q.Get("outcome"); v != "" {
 		if !slices.Contains(serverLogOutcomes, v) {

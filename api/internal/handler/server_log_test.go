@@ -329,6 +329,13 @@ func TestServerLogHandler_AdminList_ParsesEveryFilter(t *testing.T) {
 	check("cursor", f.Cursor != nil && *f.Cursor == cursor)
 	check("limit", f.Limit == 25)
 
+	// A request ID is stored as a canonical UUID, so the filter is canonicalised too.
+	const requestID = "0190A000-0000-7000-8000-00000000ABCD"
+	fx.do(t, sysAdminInfo(), "/api/v1/admin/logs?request_id="+requestID)
+	if got := fx.store.gotFilter.RequestID; got != "0190a000-0000-7000-8000-00000000abcd" {
+		t.Errorf("request_id=%s: filter = %q, want it in lower case", requestID, got)
+	}
+
 	fx.do(t, sysAdminInfo(), "/api/v1/admin/logs?namespace=none")
 	if fx.store.gotFilter.NamespaceID != nil || !fx.store.gotFilter.NoNamespace {
 		t.Errorf("namespace=none: filter = %+v, want NoNamespace", fx.store.gotFilter)

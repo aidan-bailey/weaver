@@ -373,7 +373,9 @@ func recorded(rec *recorder) bool {
 
 // classify turns a failed step into one of the package's errors. err is
 // mcp-go's error, nil when only the recorder saw something; sent says the tool
-// call had been sent.
+// call had been sent. Every caller passes an err or a recorder that recorded
+// (a failure or an oversized answer), and the recorder's cases return first,
+// so err is never nil past them.
 func (c *Client) classify(ctx context.Context, rec *recorder, err error, sent bool) error {
 	_, f, tooLarge := rec.snapshot()
 	switch {
@@ -382,12 +384,7 @@ func (c *Client) classify(ctx context.Context, rec *recorder, err error, sent bo
 	case f != nil:
 		return supervisorError(f)
 	case !sent && (ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)):
-		if err == nil {
-			err = ctx.Err()
-		}
 		return fmt.Errorf("%w: %w", ErrBusy, err)
-	case err == nil:
-		return ErrUnavailable
 	}
 	return fmt.Errorf("%w: %w", ErrUnavailable, err)
 }

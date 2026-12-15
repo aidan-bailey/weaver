@@ -411,15 +411,6 @@ function NodeTooltip({ hover, graph, agent }: { hover: Hover; graph: WorkItemGra
   )
 }
 
-/**
- * The Graph view of work items: a toolbar (Find, the unlinked toggle, Fit, and Close all while a card
- * is pinned), the canvas with its legend, hover tooltip and cards, and a note instead of the canvas
- * while there is nothing to draw. A click on a node, or a Find, makes it current and opens its card
- * until Escape, a click on the empty canvas, or the node going away; a pinned card stays until it is
- * closed or its node goes away (`workItemGraphCards`).
- * The component stays mounted while its query is in error, and says so in place: an error over a
- * drawn graph shows above it, and the graph stays.
- */
 /** A failed move's or Assign to me's error, dismissable. */
 function ItemErrorBanner({ error, onDismiss }: { error: GraphMoveError; onDismiss: () => void }) {
   const { t } = useTranslation()
@@ -442,6 +433,15 @@ function ItemErrorBanner({ error, onDismiss }: { error: GraphMoveError; onDismis
   )
 }
 
+/**
+ * The Graph view of work items: a toolbar (Find, the unlinked toggle, Fit, and Close all while a card
+ * is pinned), the canvas with its legend, hover tooltip and cards, and a note instead of the canvas
+ * while there is nothing to draw. A click on a node, or a Find, makes it current and opens its card
+ * until Escape, a click on the empty canvas, or the node going away; a pinned card stays until it is
+ * closed or its node goes away (`workItemGraphCards`).
+ * The component stays mounted while its query is in error, and says so in place: an error over a
+ * drawn graph shows above it, and the graph stays.
+ */
 export function WorkItemGraphView({
   query,
   layoutKey,

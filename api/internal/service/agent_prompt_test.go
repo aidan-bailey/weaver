@@ -192,16 +192,24 @@ func TestRenderAgentPrompt_CutsDescriptionKeepsTask(t *testing.T) {
 	}
 }
 
-// pullRequestPromptLine tells the agent to open its own pull request when it finishes implementing.
-const pullRequestPromptLine = "- When you finish implementing, commit everything, then open a pull request for your branch with open_pull_request: " +
-	"a short title, and a description of what changed and how you tested it. Open none when you changed no code: " +
-	"triage, a design or plan waiting for approval, or an answered question.\n"
+// pullRequestLineIndex is the offset in prompt of the line that tells the agent to open its own pull request when
+// it finishes implementing, or -1. It finds the line by its key phrases: testdata/agent_prompt.golden pins the words.
+func pullRequestLineIndex(prompt string) int {
+	offset := 0
+	for line := range strings.Lines(prompt) {
+		if strings.Contains(line, "open_pull_request") && strings.Contains(line, "Open none") {
+			return offset
+		}
+		offset += len(line)
+	}
+	return -1
+}
 
 // checkPullRequestLineBeforeFinish checks that the prompt holds the open-pull-request line before the finish line:
 // the PostOutput reply is the comment Weaver posts, so the pull request must already be open when the agent replies.
 func checkPullRequestLineBeforeFinish(t *testing.T, got, finish string) {
 	t.Helper()
-	open := strings.Index(got, pullRequestPromptLine)
+	open := pullRequestLineIndex(got)
 	done := strings.Index(got, finish)
 	if open < 0 {
 		t.Fatalf("prompt lacks the open_pull_request line:\n%s", got)

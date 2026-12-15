@@ -382,7 +382,7 @@ func TestReattachRun_MarksTheCurrentTurn(t *testing.T) {
 	if in, err := e.svc.RunInFlight(ctx, e.conv); err != nil || !in {
 		t.Fatalf("RunInFlight %v %v", in, err)
 	}
-	e.svc.ReattachRun(context.Background(), e.conv, e.turn.RunID, assistant.UnattendedReadOnly)
+	e.svc.ReattachRun(ctx, e.conv, e.turn.RunID, assistant.UnattendedReadOnly)
 	if err := e.svc.ResumeConsumers(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -643,7 +643,7 @@ func TestRunTurn_StopIdleChatEndsAMarkedIdleChat(t *testing.T) {
 	e := newRunEnv(t)
 	ctx := context.Background()
 	e.liveIdle(e.conv, e.now)
-	e.svc.ReattachRun(context.Background(), e.conv, e.turn.RunID, assistant.UnattendedStandard)
+	e.svc.ReattachRun(ctx, e.conv, e.turn.RunID, assistant.UnattendedStandard)
 	if !e.svc.StopIdleChat(ctx, e.conv) {
 		t.Fatal("idle chat not stopped")
 	}
@@ -655,7 +655,7 @@ func TestRunTurn_StopIdleChatEndsAMarkedIdleChat(t *testing.T) {
 func TestRunTurn_SendOverAStaleMarkEndsThatRun(t *testing.T) {
 	e := newRunEnv(t)
 	ctx := context.Background()
-	e.svc.ReattachRun(context.Background(), e.conv, e.turn.RunID, assistant.UnattendedStandard)
+	e.svc.ReattachRun(ctx, e.conv, e.turn.RunID, assistant.UnattendedStandard)
 	if _, err := e.svc.Send(ctx, e.admin, e.conv, "hello", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -677,7 +677,7 @@ func TestStartRun_OverAStaleMarkEndsThatRun(t *testing.T) {
 	e := newRunEnv(t)
 	ctx := context.Background()
 	stale := uuid.New()
-	e.svc.ReattachRun(context.Background(), e.conv, stale, assistant.UnattendedStandard)
+	e.svc.ReattachRun(ctx, e.conv, stale, assistant.UnattendedStandard)
 	if err := e.svc.StartRun(ctx, e.conv, e.turn); err != nil {
 		t.Fatal(err)
 	}
@@ -705,9 +705,9 @@ func TestReattachRun_OverAnotherRunsMarkEndsIt(t *testing.T) {
 	e.runner.live[e.conv] = true
 	e.runner.inFlight[e.conv] = true
 	old := uuid.New()
-	e.svc.ReattachRun(context.Background(), e.conv, old, assistant.UnattendedStandard)
-	e.svc.ReattachRun(context.Background(), e.conv, e.turn.RunID, assistant.UnattendedStandard)
-	e.svc.ReattachRun(context.Background(), e.conv, e.turn.RunID, assistant.UnattendedStandard)
+	e.svc.ReattachRun(ctx, e.conv, old, assistant.UnattendedStandard)
+	e.svc.ReattachRun(ctx, e.conv, e.turn.RunID, assistant.UnattendedStandard)
+	e.svc.ReattachRun(ctx, e.conv, e.turn.RunID, assistant.UnattendedStandard)
 	eventually(t, "old run ended", func() bool { return len(e.hooks.endedCopy()) == 1 })
 	if got := e.hooks.endedCopy()[0]; got != (runEnd{old, e.conv, "chat_stopped"}) {
 		t.Fatalf("hook %+v", got)

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import type { PullRequestComment, PullRequestDetail, PullRequestEvent } from '@/api/pullRequests'
+import type { OpenableSession, PullRequestComment, PullRequestDetail, PullRequestEvent } from '@/api/pullRequests'
 import {
   buildTimeline,
   parsePullRoute,
@@ -8,7 +8,9 @@ import {
   pullRef,
   pullRequestNotices,
   pullRequestPath,
+  newestFreeSession,
   pullStateKey,
+  sessionsNewestFirst,
   shortHash,
 } from './pullRequests'
 
@@ -197,4 +199,41 @@ describe('pull filters', () => {
     ] as const)
       expect(pullFilterFromParams(pullFilterToParams(f))).toEqual(f)
   })
+})
+
+function openable(id: string, created_at: string, open: boolean): OpenableSession {
+  return {
+    id,
+    title: id,
+    branch: `b-${id}`,
+    repository: { id: 'r1', name: 'weaver' },
+    created_at,
+    ended_at: null,
+    open_pull_request: open ? { repository_id: 'r1', number: 1 } : null,
+  }
+}
+
+describe('sessionsNewestFirst and newestFreeSession', () => {
+  const old = openable('a', '2026-12-01T10:00:00Z', false)
+  const mid = openable('b', '2026-12-02T10:00:00Z', false)
+  const newest = openable('c', '2026-12-03T10:00:00Z', true)
+
+  it('orders by created_at descending without changing the input', () => {
+    const input = [old, newest, mid]
+    expect(sessionsNewestFirst(input).map((s) => s.id)).toEqual(['c', 'b', 'a'])
+    expect(input.map((s) => s.id)).toEqual(['a', 'c', 'b'])
+  })
+  it('breaks a tie by the larger ID', () => {
+    const x = openable('x1', '2026-12-01T10:00:00Z', false)
+    const y = openable('x2', '2026-12-01T10:00:00Z', false)
+    expect(sessionsNewestFirst([x, y]).map((s) => s.id)).toEqual(['x2', 'x1'])
+  })
+  it('compares instants, not strings, across offsets', () => {
+    const early = openable('e', '2026-12-01T12:00:00+02:00', false)
+    const late = openable('l', '2026-12-01T11:00:00Z', false)
+    expect(sessionsNewestFirst([early, late]).map((s) => s.id)).toEqual(['l', 'e'])
+  })
+  it('picks the newest session with no open pull request', () => expect(newestFreeSession([old, newest, mid])?.id).toBe('b'))
+  it('picks none when every session has one', () => expect(newestFreeSession([newest])).toBeNull())
+  it('picks none for no sessions', () => expect(newestFreeSession([])).toBeNull())
 })

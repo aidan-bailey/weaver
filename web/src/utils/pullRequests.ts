@@ -1,4 +1,5 @@
 import type {
+  OpenableSession,
   PullRequestComment,
   PullRequestDetail,
   PullRequestEvent,
@@ -17,6 +18,20 @@ export function pullRef(pr: { repository: { name: string }; number: number }): s
 /** `<projectBase>/pull-requests/<repoId>/<number>`; `projectBase` is the project's path with no trailing slash. */
 export function pullRequestPath(projectBase: string, repoId: string, number: number): string {
   return `${projectBase}/pull-requests/${repoId}/${number}`
+}
+
+/** The sessions newest first by `created_at`, ties by ID descending (the newer session has the larger ID). */
+export function sessionsNewestFirst(sessions: OpenableSession[]): OpenableSession[] {
+  return [...sessions].sort((a, b) => {
+    const dt = Date.parse(b.created_at) - Date.parse(a.created_at)
+    if (dt !== 0) return dt
+    return a.id < b.id ? 1 : a.id > b.id ? -1 : 0
+  })
+}
+
+/** The newest session that has no open pull request, or null when every session has one. */
+export function newestFreeSession(sessions: OpenableSession[]): OpenableSession | null {
+  return sessionsNewestFirst(sessions).find((s) => s.open_pull_request === null) ?? null
 }
 
 /** The route's params as a pull request address, or null unless repoId is a UUID and number is 1 to 2147483647 in plain digits. */

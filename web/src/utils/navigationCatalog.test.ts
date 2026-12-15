@@ -104,6 +104,11 @@ describe('buildNavigationCatalog — scope pages', () => {
     expect(scope[7].target).toEqual({ kind: 'route', to: '/d/projects/TF/agents' })
   })
 
+  it('lists Agents for a user with the assistant while loom is off', () => {
+    const scope = inGroup(build({ scope: TF, user: ADMIN, assistant: true }), 'scope')
+    expect(routes(scope)).toContain('/d/projects/TF/agents')
+  })
+
   it('leaves Agents out while agents are disabled', () => {
     const scope = inGroup(build({ scope: TF, agentsEnabled: false }), 'scope')
     expect(routes(scope)).not.toContain('/d/projects/TF/agents')
@@ -206,6 +211,10 @@ describe('buildNavigationCatalog — user pages', () => {
     expect(user.at(-1)!.target).toEqual({ kind: 'route', to: '/user/agents' })
   })
 
+  it('adds Agent workspace for a user with the assistant', () => {
+    expect(labels(inGroup(build({ user: ADMIN, assistant: true }), 'user'))).toContain('agentWorkspace.title')
+  })
+
   it('leaves Agent workspace out while agents are disabled', () => {
     expect(labels(inGroup(build({ agentsEnabled: false }), 'user'))).not.toContain('agentWorkspace.title')
   })
@@ -285,6 +294,10 @@ describe('buildNavigationCatalog — system admin gate', () => {
     expect(on.indexOf('admin.sidebar.agentEnv')).toBe(on.indexOf('admin.sidebar.labels') + 1)
     expect(labels(inGroup(build({ user: ADMIN, agentsEnabled: false }), 'admin'))).not.toContain('admin.sidebar.agentEnv')
     expect(labels(inGroup(build({ user: ADMIN }), 'admin'))).not.toContain('admin.sidebar.agentEnv')
+  })
+
+  it('keeps the agent environment page on loom alone', () => {
+    expect(labels(inGroup(build({ user: ADMIN, assistant: true }), 'admin'))).not.toContain('admin.sidebar.agentEnv')
   })
 
   it('omits System Settings for a non-admin, and for no user at all', () => {

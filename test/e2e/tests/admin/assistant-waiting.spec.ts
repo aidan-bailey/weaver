@@ -11,7 +11,9 @@ const MODEL_STUB_URL = process.env.MODEL_STUB_URL || 'http://model-stub:8080';
 
 // An item chat waiting on the user (ADEVT-921): a chat whose turn ends on a question is judged by the model
 // provider (the stub), and then shows under "Waiting on you" in the dock's list, in the Assistant button's
-// count and on the Feed; a pending approval waits on the user with no model call. The count and the Feed
+// count and on the Feed, where a Designer or Planner chat shows under its own name and opens that agent's chat;
+// the same chats are rows on the project and global Agents pages and in the Agents workspace's rail, with loom
+// on or off; a pending approval waits on the user with no model call. The count and the Feed
 // read the chat list through a 30 s idle poll, so every wait for one to appear or leave reloads the page
 // (it reads the list afresh) instead of waiting on a poll. The assistant is admin-only and keeps its chats
 // per user, so the spec runs as an admin of its own (see createAssistantAdmin). playwright.config.ts runs it
@@ -383,5 +385,35 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await expect(page.getByRole('heading', { name: 'Workspace chat', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Description', exact: true })).toHaveAttribute('aria-expanded', 'true');
     await expect(row).toHaveAttribute('aria-current', 'true');
+  });
+
+  test('with loom off, the Agents pages show agent chats and ask loom nothing', async ({ page, request }) => {
+    test.setTimeout(240_000);
+    await api.setSystemSetting(request, getAdminToken(), 'feature_assistant_waiting', true);
+    await freshChats(request);
+    await resetModelStub(request);
+    const item = await designerAsks(page, request, 'Loom off chat');
+
+    await page.route('**/api/v1/settings/public', async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      await route.fulfill({ response, json: { ...body, data: { ...body.data, loom_enabled: false } } });
+    });
+    const loomCalls: string[] = [];
+    page.on('request', (r) => {
+      if (new URL(r.url()).pathname.includes('/agent-sessions')) loomCalls.push(r.url());
+    });
+
+    await page.goto(`/d/projects/${item.key}`);
+    await page.locator(`a[href$="/projects/${item.key}/agents"]`).filter({ visible: true }).first().click();
+    await expect(page.getByTestId('agent-chat-row')).toHaveCount(1, { timeout: 15000 });
+    await expect(page.getByText("Agents aren't enabled on this Weaver instance.")).toHaveCount(0);
+
+    await page.getByRole('link', { name: 'Agent workspace', exact: true }).click();
+    await expect(page.getByTestId('agent-workspace-chat-row').filter({ hasText: item.displayId })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText("Agents aren't enabled on this Weaver instance.")).toHaveCount(0);
+
+    await page.waitForTimeout(2000);
+    expect(loomCalls).toEqual([]);
   });
 });

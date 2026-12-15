@@ -703,6 +703,10 @@ session from a work item, and the dock (`web/src/components/dock/Dock.tsx`) show
 page, in its agent view; the Agents workspace (`web/src/pages/AgentWorkspacePage.tsx`, `/user/agents`) shows
 your agents in a rail beside the chosen one's chat. Loom runs on the same machine; the API and worker reach its integration listener
 at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.internal` in Compose.
+The two Agents pages and the workspace also list your open Weaver agent chats (any assistant agent but the
+Assistant, told apart by key, from `GET /assistant/conversations` through `web/src/utils/agentChats.ts`)
+above the loom rows, while loom is on or you have the assistant; with loom off they show those chats alone
+and ask loom nothing, and their sidebar entry, palette entries and workspace link show for that user too.
 
 - `AgentSessionService` (`api/internal/service/agent_session.go`) owns the rules. A start
   inserts the `loom_sessions` row first (the partial unique index `loom_sessions_active` allows

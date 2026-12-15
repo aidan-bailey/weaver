@@ -498,9 +498,12 @@ export async function getStoredAgentDocument(
   return res.data
 }
 
-/** The session's change against its base commit, as loom reads it. */
+/**
+ * The session's uncommitted change, against the head it sits on, as loom reads it. A loom older than the mode ignores
+ * `against` and answers its change against the base commit, with no `against` in the answer.
+ */
 export async function getAgentDiff(projectKey: string, itemNumber: number, namespace?: string): Promise<Patch> {
-  const res = await api.get<DataResponse<Patch>>(`${sessionPath(projectKey, itemNumber, namespace)}/diff`)
+  const res = await api.get<DataResponse<Patch>>(`${sessionPath(projectKey, itemNumber, namespace)}/diff?against=head`)
   return res.data.data
 }
 

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import type { Notice, Session } from '@/api/loomTypes'
-import { NO_PUSH, pushOutcome, pushWaitsForTurn, pushedText } from './agentPush'
+import type { Notice, Session, SessionPush } from '@/api/loomTypes'
+import { NO_PUSH, branchFacts, pushNowOffered, pushOutcome, pushStatus, pushStatusParts, pushWaitsForTurn, pushedText, type PushStatus } from './agentPush'
 
 const notice: Notice = { text: 'pushed', error: false, at: 't' }
 
@@ -58,5 +58,120 @@ describe('pushedText', () => {
   it('has a form without a branch', () => {
     expect(pushedText('')).toEqual({ key: 'agentPush.pushedNoBranch', params: {} })
     expect(pushedText(undefined as unknown as string)).toEqual({ key: 'agentPush.pushedNoBranch', params: {} })
+  })
+})
+
+const A = 'a'.repeat(40)
+const B = 'b'.repeat(40)
+const AT = '2026-12-15T10:00:00Z'
+const push = (over: Partial<SessionPush> = {}): SessionPush => ({ auto: true, head: '', at: '', error: '', error_at: '', ...over })
+
+describe('pushStatus', () => {
+  it('is failed while loom reports an error, even at a pushed head', () => {
+    const p = push({ head: A, at: AT, error: 'rejected: non-fast-forward', error_at: AT })
+    expect(pushStatus(p, A, 2)).toEqual({ kind: 'failed', error: 'rejected: non-fast-forward' })
+  })
+
+  it('is pushed when the pushed head is the branch head', () => {
+    expect(pushStatus(push({ head: A, at: AT }), A, 2)).toEqual({ kind: 'pushed', head: A, at: AT })
+    expect(pushStatus(push({ auto: false, head: A, at: AT }), A, 2)).toEqual({ kind: 'pushed', head: A, at: AT })
+  })
+
+  it('is none for a branch with no commits ahead of its base, push on or off', () => {
+    expect(pushStatus(push({ auto: false }), A, 0)).toEqual({ kind: 'none' })
+    expect(pushStatus(push(), A, 0)).toEqual({ kind: 'none' })
+  })
+
+  it('is off when the workspace pushes nothing by itself, with the last push when there was one', () => {
+    expect(pushStatus(push({ auto: false, head: B, at: AT }), A, 2)).toEqual({ kind: 'off', last: { head: B, at: AT } })
+    expect(pushStatus(push({ auto: false }), A, 2)).toEqual({ kind: 'off', last: null })
+  })
+
+  it('is none while the head is unknown', () => {
+    expect(pushStatus(push(), '', null)).toEqual({ kind: 'none' })
+    expect(pushStatus(push({ head: B, at: AT }), '', 2)).toEqual({ kind: 'none' })
+  })
+
+  it('is behind when the head is ahead of the last push', () => {
+    expect(pushStatus(push({ head: B, at: AT }), A, 2)).toEqual({ kind: 'behind', last: { head: B, at: AT } })
+  })
+
+  it('is behind with no last push after a restart, and while paused (ahead unknown)', () => {
+    expect(pushStatus(push(), A, null)).toEqual({ kind: 'behind', last: null })
+    expect(pushStatus(push(), A, 3)).toEqual({ kind: 'behind', last: null })
+  })
+})
+
+describe('pushNowOffered', () => {
+  it('is offered for a failure, push off and unpushed commits, never for pushed or nothing', () => {
+    const cases: [PushStatus, boolean][] = [
+      [{ kind: 'failed', error: 'x' }, true],
+      [{ kind: 'off', last: null }, true],
+      [{ kind: 'behind', last: null }, true],
+      [{ kind: 'pushed', head: A, at: AT }, false],
+      [{ kind: 'none' }, false],
+    ]
+    for (const [status, offered] of cases) expect(pushNowOffered(status)).toBe(offered)
+  })
+})
+
+describe('pushStatusParts', () => {
+  const when = () => '2 minutes ago'
+  const undated = () => ''
+
+  it('words a push with the short head and when', () => {
+    expect(pushStatusParts({ kind: 'pushed', head: A, at: AT }, when)).toEqual([
+      { key: 'agentPush.status.pushed', params: { head: 'aaaaaaa', when: '2 minutes ago' } },
+    ])
+  })
+
+  it('drops the time it cannot word', () => {
+    expect(pushStatusParts({ kind: 'pushed', head: A, at: 'soon' }, undated)).toEqual([
+      { key: 'agentPush.status.pushedUndated', params: { head: 'aaaaaaa' } },
+    ])
+    expect(pushStatusParts({ kind: 'behind', last: { head: B, at: 'soon' } }, undated)).toEqual([
+      { key: 'agentPush.status.behind', params: {} },
+      { key: 'agentPush.status.lastUndated', params: { head: 'bbbbbbb' } },
+    ])
+  })
+
+  it('adds the last push to off and behind only when there was one', () => {
+    expect(pushStatusParts({ kind: 'behind', last: { head: B, at: AT } }, when)).toEqual([
+      { key: 'agentPush.status.behind', params: {} },
+      { key: 'agentPush.status.last', params: { head: 'bbbbbbb', when: '2 minutes ago' } },
+    ])
+    expect(pushStatusParts({ kind: 'behind', last: null }, when)).toEqual([{ key: 'agentPush.status.behind', params: {} }])
+    expect(pushStatusParts({ kind: 'off', last: null }, when)).toEqual([{ key: 'agentPush.status.off', params: {} }])
+  })
+
+  it("passes loom's words through for a failure, and says nothing for none", () => {
+    expect(pushStatusParts({ kind: 'failed', error: 'rejected: non-fast-forward' }, when)).toEqual([
+      { key: 'agentPush.status.failed', params: { error: 'rejected: non-fast-forward' } },
+    ])
+    expect(pushStatusParts({ kind: 'none' }, when)).toEqual([])
+  })
+})
+
+describe('branchFacts', () => {
+  const session = (over: Partial<Session>): Session => ({
+    id: 7, title: 't', branch: 'b', group: 'working', status: 'Ready', since: '',
+    wait: { reason: '', detail: '' }, last_message: '', remote_url: '', asks: null, jobs: null, ...over,
+  })
+
+  it("counts ahead only when loom knows the parity", () => {
+    expect(branchFacts(session({ head: A, ahead: 3, parity_known: false })).ahead).toBeNull()
+    expect(branchFacts(session({ head: A, ahead: 0, parity_known: true })).ahead).toBe(0)
+    expect(branchFacts(session({ head: A, ahead: 2 })).ahead).toBeNull()
+  })
+
+  it('reads the head, and none from an older loom', () => {
+    expect(branchFacts(session({ head: A })).head).toBe(A)
+    expect(branchFacts(session({})).head).toBe('')
+  })
+
+  it("has no push for a loom without the block, or one that sent null", () => {
+    expect(branchFacts(session({})).push).toBeNull()
+    expect(branchFacts(session({ push: null })).push).toBeNull()
+    expect(branchFacts(session({ push: push({ head: A }) })).push).toEqual(push({ head: A }))
   })
 })

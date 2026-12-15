@@ -125,6 +125,27 @@ export interface Session {
   diff?: { added: number; removed: number }
   /** The session's flows (its design and plan documents); absent from an older loom. */
   flows?: FlowSummary[] | null
+  /** The branch's tip, a full SHA; '' while loom doesn't know it; absent from a loom older than ADEVT-912. */
+  head?: string
+  /** Commits on the branch not on its base; meaningful only when `parity_known`. */
+  ahead?: number
+  /** Whether `ahead` is known (false while the session is paused). */
+  parity_known?: boolean
+  /** Push-on-commit's state; absent from a loom that predates it. */
+  push?: SessionPush | null
+}
+
+/**
+ * A session's push state (loom docs/specs/web-api.md, `Push`): whether its workspace pushes on commit, the last head
+ * pushed since loom's daemon started and when (`''` for none), and the latest failure (`''` once a push succeeds)
+ * and when. Times are RFC 3339.
+ */
+export interface SessionPush {
+  auto: boolean
+  head: string
+  at: string
+  error: string
+  error_at: string
 }
 
 /** One of a session's flows, from loom's flowSummaryJSON (internal/web/flow.go). */
@@ -167,11 +188,13 @@ export interface PatchFile {
   omitted: string
 }
 
-/** A session's change against its base commit (loom docs/specs/web-api.md). */
+/** A session's change (loom docs/specs/web-api.md): against its base commit, or only what isn't committed. */
 export interface Patch {
   base: string
   /** The session's HEAD the diff was read at; absent from a loom older than the reviewed-head guard. */
   head?: string
+  /** What the files are against: `base` (all the session's work) or `head` (only what isn't committed); absent from a loom older than the mode, whose diff is against the base. */
+  against?: 'base' | 'head'
   files: PatchFile[] | null
 }
 
@@ -190,8 +213,10 @@ export interface Landed {
   notices: Notice[] | null
 }
 
-/** What a push reports: loom's notices. */
+/** What a push reports: loom's notices, and from a loom with push-on-commit the branch and the head it pushed. */
 export interface Pushed {
+  branch?: string
+  head?: string
   notices: Notice[] | null
 }
 

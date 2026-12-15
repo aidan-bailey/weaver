@@ -147,13 +147,13 @@ export function AgentChanges({
   // A land and a push both move the session's repository, so one runs at a time.
   const busy = land.running || push.running
 
-  const { status, added, removed } = signal
+  const { status, added, removed, head } = signal
   const last = useRef<DiffSignal | null>(null)
   useEffect(() => {
-    const next: DiffSignal = { status, added, removed }
+    const next: DiffSignal = { status, added, removed, head }
     if (diffReadDue(last.current, next)) void refetch()
     last.current = next
-  }, [status, added, removed, refetch])
+  }, [status, added, removed, head, refetch])
 
   // The open files: null until the first patch arrives, seeded from it once (even an empty one), then kept by path.
   // Until the seed is stored above, this render draws from it, so there is no flash of closed folds.
@@ -211,7 +211,7 @@ export function AgentChanges({
             <span>{t('agentChanges.files', { count: totals.files })}</span>
             <ChangeCounts added={totals.added} removed={totals.removed} className="font-medium" />
             {base && <span>{t('agentChanges.since', { base })}</span>}
-            {landOffered({ files: files.length, closing, canManage, roleKnown }) && (
+            {landOffered({ landable: files.length > 0, closing, canManage, roleKnown }) && (
               <span className="ml-auto flex items-center gap-2">
                 <Tooltip content={working ? t('agentPush.waits') : undefined}>
                   <Button

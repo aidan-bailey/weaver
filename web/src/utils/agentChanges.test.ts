@@ -3,7 +3,7 @@ import type { Patch, PatchFile, Session } from '@/api/loomTypes'
 import { agentSessionQueryKey } from './agentSession'
 import {
   agentDiffQueryKey, diffReadDue, diffSignal, fileNote, fileSubline, hunkHeaderParts, initialOpenFiles,
-  lineKind, patchTotals, shortBase, splitPath, statusKey,
+  lineKind, patchScope, patchTotals, shortBase, splitPath, statusKey,
 } from './agentChanges'
 
 const file = (over: Partial<PatchFile> = {}): PatchFile => ({
@@ -134,23 +134,27 @@ describe('initialOpenFiles', () => {
 })
 
 describe('diffSignal', () => {
-  it('reads zero counts from a session with no diff', () => {
-    expect(diffSignal(loom())).toEqual({ status: 'Ready', added: 0, removed: 0 })
+  it('reads zero counts and no head from a session with neither', () => {
+    expect(diffSignal(loom())).toEqual({ status: 'Ready', added: 0, removed: 0, head: '' })
   })
 
-  it('reads the counts', () => {
-    expect(diffSignal(loom({ diff: { added: 4, removed: 2 } }))).toEqual({ status: 'Ready', added: 4, removed: 2 })
+  it('reads the counts and the head', () => {
+    expect(diffSignal(loom({ diff: { added: 4, removed: 2 }, head: 'h1' }))).toEqual({ status: 'Ready', added: 4, removed: 2, head: 'h1' })
   })
 })
 
 describe('diffReadDue', () => {
-  const sig = (status: string, added = 0, removed = 0) => ({ status, added, removed })
+  const sig = (status: string, added = 0, removed = 0, head = 'h1') => ({ status, added, removed, head })
 
   it('is false without a previous signal', () => expect(diffReadDue(null, sig('Ready', 3, 1))).toBe(false))
 
   it('is true when a count changes', () => {
     expect(diffReadDue(sig('Ready', 1, 0), sig('Ready', 2, 0))).toBe(true)
     expect(diffReadDue(sig('Ready', 1, 0), sig('Ready', 1, 1))).toBe(true)
+  })
+
+  it('is true when the head moves with the counts unchanged (a commit empties the uncommitted view)', () => {
+    expect(diffReadDue(sig('Running', 1, 1, 'h1'), sig('Running', 1, 1, 'h2'))).toBe(true)
   })
 
   it('is true when a running session stops', () => {
@@ -163,5 +167,23 @@ describe('diffReadDue', () => {
   it('is false for an identical signal', () => {
     expect(diffReadDue(sig('Running', 1, 1), sig('Running', 1, 1))).toBe(false)
     expect(diffReadDue(sig('Ready', 1, 1), sig('Ready', 1, 1))).toBe(false)
+  })
+})
+
+describe('patchScope', () => {
+  const A = 'a'.repeat(40)
+
+  it('is the uncommitted view on the short head for an answer against the head', () => {
+    expect(patchScope({ base: 'b'.repeat(40), head: A, against: 'head', files: [] })).toEqual({ kind: 'uncommitted', head: 'aaaaaaa' })
+  })
+
+  it('names no head when loom sent none', () => {
+    expect(patchScope({ base: 'b'.repeat(40), head: '', against: 'head', files: [] })).toEqual({ kind: 'uncommitted', head: '' })
+    expect(patchScope({ base: 'b'.repeat(40), against: 'head', files: [] })).toEqual({ kind: 'uncommitted', head: '' })
+  })
+
+  it("is the full diff on the short base for an older loom's answer, or one against the base", () => {
+    expect(patchScope({ base: 'b'.repeat(40), head: A, files: [] })).toEqual({ kind: 'base', base: 'bbbbbbb' })
+    expect(patchScope({ base: 'b'.repeat(40), head: A, against: 'base', files: [] })).toEqual({ kind: 'base', base: 'bbbbbbb' })
   })
 })

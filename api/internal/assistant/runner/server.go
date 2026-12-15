@@ -120,6 +120,9 @@ func (s *runnerServer) turn(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrAPIKeyMissing):
 		writeJSONError(w, http.StatusConflict, "api_key_missing")
 	case errors.Is(err, assistant.ErrUnknownToolSet):
+		// The API names only sets it knows, so this is an API and a runner on
+		// different releases; the line says which side to update.
+		log.Ctx(r.Context()).Warn().Str("tool_set", req.ToolSet).Msg("refusing a turn for a tool set this runner does not know")
 		writeJSONError(w, http.StatusBadRequest, "unknown_toolset")
 	case err != nil:
 		log.Ctx(r.Context()).Error().Err(err).Msg("starting an assistant turn")

@@ -3178,6 +3178,7 @@
   "pullRequests.filter.all": "Tous",
   "pullRequests.filter.repository": "Dépôt",
   "pullRequests.filter.anyRepository": "Tous les dépôts",
+  "pullRequests.filter.otherRepository": "Un dépôt hors de ce projet",
   "pullRequests.column.pullRequest": "Demande de fusion",
   "pullRequests.column.state": "État",
   "pullRequests.column.author": "Auteur",

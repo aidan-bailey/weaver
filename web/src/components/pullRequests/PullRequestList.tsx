@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useMemo } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ArrowRight, MessageSquare } from 'lucide-react'
@@ -12,8 +12,8 @@ import type { PullRequest, PullRequestFilter } from '@/api/pullRequests'
 import { usePullRequestList } from '@/hooks/usePullRequests'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { useProjectRepos } from '@/hooks/useRepositories'
-import { getLocalizedError, isNotFound } from '@/utils/apiError'
-import { pullFilterFromParams, pullFilterToParams, pullRef, pullRequestPath } from '@/utils/pullRequests'
+import { getLocalizedError } from '@/utils/apiError'
+import { pullFilterFromParams, pullFilterToParams, pullRef, pullRequestPath, repositoryFilterView } from '@/utils/pullRequests'
 
 const STATES: PullRequestFilter['state'][] = ['open', 'closed', 'merged', 'all']
 
@@ -42,12 +42,9 @@ export function PullRequestList({ projectKey, repositoryId }: { projectKey: stri
   const { data: repos } = useProjectRepos(projectKey)
   const list = usePullRequestList(projectKey, filter)
 
-  // A repository in the address that is not one of the project's makes the list answer 404: drop it.
-  const unknownRepository = isNotFound(list.error) && !repositoryId && !!urlFilter.repository
-  useEffect(() => {
-    if (!unknownRepository) return
-    setParams((prev) => pullFilterToParams({ ...pullFilterFromParams(prev), repository: undefined }), { replace: true })
-  }, [unknownRepository, setParams])
+  // A repository in the address that is not one of the project's lists nothing; the filter stays, with an option
+  // for it, so it can be cleared.
+  const repoFilter = repositoryFilterView(repos, urlFilter.repository)
 
   const pullRequests = list.data?.pages.flatMap((page) => page.data) ?? []
   const projectBase = p(`/projects/${projectKey}`)
@@ -180,7 +177,7 @@ export function PullRequestList({ projectKey, repositoryId }: { projectKey: stri
             </button>
           ))}
         </div>
-        {!repositoryId && (repos?.length ?? 0) > 1 && (
+        {!repositoryId && repoFilter.shown && (
           <div className="w-48">
             <Select
               aria-label={t('pullRequests.filter.repository')}
@@ -188,6 +185,7 @@ export function PullRequestList({ projectKey, repositoryId }: { projectKey: stri
               onChange={(e) => updateFilter({ repository: e.target.value || undefined })}
             >
               <option value="">{t('pullRequests.filter.anyRepository')}</option>
+              {repoFilter.unknown && <option value={filter.repository}>{t('pullRequests.filter.otherRepository')}</option>}
               {repos?.map((repo) => (
                 <option key={repo.id} value={repo.id}>
                   {repo.name}

@@ -3178,6 +3178,7 @@
   "pullRequests.filter.all": "全部",
   "pullRequests.filter.repository": "仓库",
   "pullRequests.filter.anyRepository": "所有仓库",
+  "pullRequests.filter.otherRepository": "不属于此项目的仓库",
   "pullRequests.column.pullRequest": "拉取请求",
   "pullRequests.column.state": "状态",
   "pullRequests.column.author": "作者",

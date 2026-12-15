@@ -175,6 +175,15 @@ test.describe('Pull requests', () => {
     await expect(row(page)).toBeVisible();
     await expect(page.getByText(ref, { exact: true })).toBeVisible();
 
+    // A stale ?repository= on a project with one repository lists nothing, but the filter shows so it can be cleared.
+    await page.goto(`/d/projects/${testProject.key}/pull-requests?repository=${randomUUID()}`);
+    await expect(page.getByText('No pull requests match these filters.', { exact: true })).toBeVisible();
+    const repoFilter = page.getByRole('combobox', { name: 'Repository', exact: true });
+    await expect(repoFilter.locator('option:checked')).toHaveText('A repository not in this project');
+    await repoFilter.selectOption({ label: 'All repositories' });
+    await expect(page).toHaveURL(new RegExp(`/projects/${testProject.key}/pull-requests$`));
+    await expect(row(page)).toBeVisible();
+
     // The repository's page has the tab, and its list holds the same pull request.
     await page.goto(`/d/projects/${testProject.key}/repositories/${repo.id}`);
     await page.getByRole('navigation', { name: 'Repository sections' }).getByRole('link', { name: 'Pull requests', exact: true }).click();

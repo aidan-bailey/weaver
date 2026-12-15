@@ -3178,6 +3178,7 @@
   "pullRequests.filter.all": "전체",
   "pullRequests.filter.repository": "저장소",
   "pullRequests.filter.anyRepository": "모든 저장소",
+  "pullRequests.filter.otherRepository": "이 프로젝트에 없는 저장소",
   "pullRequests.column.pullRequest": "풀 리퀘스트",
   "pullRequests.column.state": "상태",
   "pullRequests.column.author": "작성자",

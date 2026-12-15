@@ -3178,6 +3178,7 @@
   "pullRequests.filter.all": "Alle",
   "pullRequests.filter.repository": "Repository",
   "pullRequests.filter.anyRepository": "Alle Repositories",
+  "pullRequests.filter.otherRepository": "Ein Repository außerhalb dieses Projekts",
   "pullRequests.column.pullRequest": "Pull Request",
   "pullRequests.column.state": "Status",
   "pullRequests.column.author": "Autor",

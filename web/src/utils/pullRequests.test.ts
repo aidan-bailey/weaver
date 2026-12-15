@@ -14,6 +14,7 @@ import {
   newestFreeSession,
   pullStateKey,
   pullTabFromParam,
+  repositoryFilterView,
   sessionsNewestFirst,
   shortHash,
 } from './pullRequests'
@@ -205,6 +206,24 @@ describe('pull filters', () => {
     ] as const)
       expect(pullFilterFromParams(pullFilterToParams(f))).toEqual(f)
   })
+})
+
+describe('repositoryFilterView', () => {
+  const repos = [{ id: UUID }, { id: OTHER }]
+  it('shows the filter for a project with several repositories', () =>
+    expect(repositoryFilterView(repos)).toEqual({ shown: true, unknown: false }))
+  it('hides it for one repository and none named', () => {
+    expect(repositoryFilterView([{ id: UUID }])).toEqual({ shown: false, unknown: false })
+    expect(repositoryFilterView(undefined)).toEqual({ shown: false, unknown: false })
+  })
+  it('shows it whenever the address names a repository, so it can be cleared', () =>
+    expect(repositoryFilterView([{ id: UUID }], UUID)).toEqual({ shown: true, unknown: false }))
+  it("marks a named repository that is not the project's", () => {
+    expect(repositoryFilterView([{ id: UUID }], OTHER)).toEqual({ shown: true, unknown: true })
+    expect(repositoryFilterView([], OTHER)).toEqual({ shown: true, unknown: true })
+  })
+  it('does not call a repository unknown while the repositories load', () =>
+    expect(repositoryFilterView(undefined, OTHER)).toEqual({ shown: true, unknown: false }))
 })
 
 function openable(id: string, created_at: string, open: boolean): OpenableSession {

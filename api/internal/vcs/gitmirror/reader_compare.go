@@ -22,13 +22,16 @@ const (
 // ResolveRev resolves rev to a commit. A full object ID is read as the commit
 // it names (a tag object peels to its commit), with Name "", whether or not a
 // branch still points at it, so a merged branch that was deleted and pruned
-// still reads. Anything else is a branch or tag name, resolved by Resolve. The
-// error wraps ErrRefNotFound, ErrInvalidRef or ErrMirrorMissing where one
-// applies.
+// still reads. An object ID in uppercase hex, as some tools copy it, is read
+// in lowercase, as git reads it. Anything else is a branch or tag name,
+// resolved by Resolve. The error wraps ErrRefNotFound, ErrInvalidRef or
+// ErrMirrorMissing where one applies.
 func (r *Reader) ResolveRev(ctx context.Context, repoID uuid.UUID, rev string) (model.CodeRef, error) {
-	if !validCommit(rev) {
+	lower := strings.ToLower(rev)
+	if !validCommit(lower) {
 		return r.Resolve(ctx, repoID, rev)
 	}
+	rev = lower
 	dir, err := r.mirrorDir(repoID)
 	if err != nil {
 		return model.CodeRef{}, err

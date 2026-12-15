@@ -1738,7 +1738,7 @@ opens. Sigma never sees those events, so the layer hands them over through the c
 display IDs.
 
 A loaded item's card (`GraphSelectionCard`, `web/src/components/workitems/graph/GraphSelectionCard.tsx`,
-sized by its `w-80` class and named by its ID and title) shows its type, status and priority badges, a Blocked chip,
+sized by its `w-80` class and named by its ID and title) shows its type, status, priority and complexity badges, a Blocked chip,
 **Pin** or **Unpin**, **Open item** (through the view's `onOpen`, so the Items page saves its list filter first (ADEVT-694)),
 **Mark done**, a **Move to** menu of its type's workflow transitions (`cardMoves` in
 `web/src/utils/workItemGraphActions.ts`, with the Board's sub-item guard; a failed workflow load

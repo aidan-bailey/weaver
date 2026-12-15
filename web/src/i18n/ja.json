@@ -591,6 +591,8 @@
   "errors.assistant_unavailable": "AI アシスタントは利用できません。",
   "errors.assistant_turn_in_flight": "アシスタントはまだ前のメッセージに応答中です。",
   "errors.assistant_approval_gone": "その変更はもう応答を待っていません。",
+  "errors.assistant_text_empty": "メッセージが空です。",
+  "errors.assistant_text_too_long": "メッセージが {{max}} バイトを超えています。",
   "errors.assistant_runner_unreachable": "現在アシスタントに接続できません。",
   "errors.assistant_conversation_not_found": "このチャットはもう存在しません。",
   "errors.assistant_too_many_chats": "アシスタントのチャットが{{max}}件実行中です。どれかが終わるのを待つか、タブを閉じてから、もう一度お試しください。",

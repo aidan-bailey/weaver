@@ -591,6 +591,8 @@
   "errors.assistant_unavailable": "L'assistant IA n'est pas disponible.",
   "errors.assistant_turn_in_flight": "L'assistant répond encore au message précédent.",
   "errors.assistant_approval_gone": "Cette modification n'attend plus de réponse.",
+  "errors.assistant_text_empty": "Le message est vide.",
+  "errors.assistant_text_too_long": "Le message dépasse {{max}} octets.",
   "errors.assistant_runner_unreachable": "L'assistant est injoignable pour le moment.",
   "errors.assistant_conversation_not_found": "Cette conversation n'existe plus.",
   "errors.assistant_too_many_chats": "Vous avez {{max}} conversations d'assistant en cours. Attendez qu'une se termine ou fermez un onglet, puis réessayez.",

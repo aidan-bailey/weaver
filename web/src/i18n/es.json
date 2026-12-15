@@ -591,6 +591,8 @@
   "errors.assistant_unavailable": "El asistente de IA no está disponible.",
   "errors.assistant_turn_in_flight": "El asistente sigue respondiendo al mensaje anterior.",
   "errors.assistant_approval_gone": "Ese cambio ya no espera una respuesta.",
+  "errors.assistant_text_empty": "El mensaje está vacío.",
+  "errors.assistant_text_too_long": "El mensaje supera los {{max}} bytes.",
   "errors.assistant_runner_unreachable": "No se puede contactar con el asistente en este momento.",
   "errors.assistant_conversation_not_found": "Ese chat ya no existe.",
   "errors.assistant_too_many_chats": "Tienes {{max}} chats del asistente en curso. Espera a que termine uno o cierra una pestaña y vuelve a intentarlo.",

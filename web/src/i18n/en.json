@@ -101,6 +101,8 @@
   "errors.assistant_unavailable": "The AI assistant is not available.",
   "errors.assistant_turn_in_flight": "The assistant is still answering the previous message.",
   "errors.assistant_approval_gone": "That change is no longer waiting for an answer.",
+  "errors.assistant_text_empty": "The message is empty.",
+  "errors.assistant_text_too_long": "The message is longer than {{max}} bytes.",
   "errors.assistant_runner_unreachable": "The assistant can't be reached right now.",
   "errors.assistant_conversation_not_found": "That chat no longer exists.",
   "errors.assistant_too_many_chats": "You have {{max}} assistant chats running. Wait for one to finish or close a tab, then try again.",

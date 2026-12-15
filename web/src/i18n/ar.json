@@ -591,6 +591,8 @@
   "errors.assistant_unavailable": "مساعد الذكاء الاصطناعي غير متاح.",
   "errors.assistant_turn_in_flight": "ما زال المساعد يرد على الرسالة السابقة.",
   "errors.assistant_approval_gone": "لم يعد هذا التغيير ينتظر ردًا.",
+  "errors.assistant_text_empty": "الرسالة فارغة.",
+  "errors.assistant_text_too_long": "الرسالة أطول من {{max}} بايت.",
   "errors.assistant_runner_unreachable": "تعذّر الوصول إلى المساعد حاليًا.",
   "errors.assistant_conversation_not_found": "هذه المحادثة لم تعد موجودة.",
   "errors.assistant_too_many_chats": "لديك {{max}} محادثات مساعد قيد التشغيل. انتظر حتى تنتهي إحداها أو أغلق علامة تبويب، ثم حاول مرة أخرى.",

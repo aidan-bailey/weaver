@@ -183,3 +183,21 @@ func TestGetWorkflows_UnknownOrAmbiguousNames(t *testing.T) {
 		t.Errorf("want the ambiguous candidates with IDs, got %v: %s", isErr, text)
 	}
 }
+
+// A type that needs an agent with no agent runnable says "none"; options with
+// no such type print no agents line.
+func TestFormatActionRules_SaysWhenNoAgentIsRunnable(t *testing.T) {
+	rules := func(agentRequired bool) string {
+		var sb strings.Builder
+		formatActionRules(&sb, &TransitionActionOptions{
+			ActionTypes: []TransitionActionTypeRule{{Type: "run_agent", SessionPolicies: []string{"item_chat"}, AgentRequired: agentRequired}},
+		})
+		return sb.String()
+	}
+	if got := rules(true); !strings.Contains(got, "\nAgents a move may run: none\n") {
+		t.Errorf("the rules lack the none line:\n%s", got)
+	}
+	if got := rules(false); strings.Contains(got, "Agents a move may run") {
+		t.Errorf("the rules print an agents line though no type needs an agent:\n%s", got)
+	}
+}

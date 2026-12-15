@@ -165,6 +165,8 @@ export function useWorkItemColumns<T extends WorkItem>(opts: WorkItemColumnOptio
       key: 'complexity',
       header: t('workitems.table.complexity'),
       className: 'w-32',
+      // Its header and badge need about 140px, which at 1280px with the sidebar open leaves Title a few characters.
+      hiddenBelow: '2xl',
       sortKey: 'complexity',
       render: (row) => <span className={isCompleted(row) ? 'opacity-40' : ''}><ComplexityBadge complexity={row.complexity} variant="list" /></span>,
     },

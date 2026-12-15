@@ -12,6 +12,8 @@ A badge in the Title cell should collapse by a container query on the cell, not 
 
 Lint, typecheck and Vitest pass whatever the widths, since Vitest has no DOM. Only a screenshot at the narrow desktop width, or an E2E assertion that the title link is visible at 1280px, shows the squeeze.
 
-## A hidden column that shifts the widths after it
+## A hidden column
 
-`DataTable` puts the hide class of `hiddenBelow` and `hiddenOnMobile` (`hidden xl:table-cell`, `hidden sm:table-cell`) on the column's `<col>` as well as its cells. Once the breakpoint is reached the `<col>` is `display: table-cell`, which no longer counts as a column, so every `w-*` after it lands one column to the left and the flexible column is squeezed (seen at 1280px with a `hiddenBelow: 'xl'` column). The server log table (`web/src/components/logs/ServerLogsView.tsx`) avoids it: it leaves the column out of `columns` by the table's measured width (`logColumnLayout` in `web/src/utils/serverLogs.ts`) instead of using either option.
+`DataTable` puts the hide class of `hiddenBelow` and `hiddenOnMobile` (`hidden xl:table-cell`, `hidden sm:table-cell`) on a column's cells, and on its `<col>` as `table-column` instead of `table-cell`. A `<col>` that became `display: table-cell` at the breakpoint would stop counting as a column, and every `w-*` after it would land one column to the left and squeeze the flexible column (seen at 1280px with a `hiddenBelow: 'xl'` column, before the `<col>` got its own class). Keep that `.replace('table-cell', 'table-column')` in `web/src/components/ui/DataTable.tsx`.
+
+The Complexity column is the worked example of the Rule: its header and badge need about 140px, so it carries `hiddenBelow: '2xl'` and a list at 1280px with the sidebar open shows none. `test/e2e/tests/workitems/labels.spec.ts` (the narrow Title cell) and `test/e2e/tests/navigation/global-view-namespaces.spec.ts` (a click on a title that no other badge covers) failed in the full suite when it was always shown. An E2E spec that looks for the column sets a 1600px viewport first.

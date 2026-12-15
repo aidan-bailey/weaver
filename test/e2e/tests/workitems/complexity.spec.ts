@@ -35,7 +35,8 @@ test.describe('Complexity levels', () => {
     await expect(select).toHaveValue('high');
     expect((await api.getWorkItem(request, token, key, item.item_number)).complexity).toBe('high');
 
-    // The list row shows the badge.
+    // The list row shows the badge. The column shows from 1536px wide (it would squeeze Title below that).
+    await page.setViewportSize({ width: 1600, height: 900 });
     await page.goto(`/d/projects/${key}/items`);
     const row = page.getByRole('table').locator('tbody tr').filter({ hasText: 'Rate me' });
     await expect(row.locator(badge('high'))).toBeVisible({ timeout: 10000 });

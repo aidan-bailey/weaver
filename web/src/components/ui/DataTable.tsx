@@ -146,7 +146,8 @@ export function DataTable<T>({
           {columns.map((col) => (
             <col
               key={col.key}
-              className={`${columnWidths?.[col.key] ? '' : (col.className ?? '')} ${mobileHideClass(col)}`}
+              // A <col> is `table-column`: with `table-cell` it stops counting as a column once shown, and every width after it shifts left.
+              className={`${columnWidths?.[col.key] ? '' : (col.className ?? '')} ${mobileHideClass(col).replace('table-cell', 'table-column')}`}
               style={getColStyle(col)}
             />
           ))}

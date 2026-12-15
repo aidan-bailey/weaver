@@ -11,7 +11,7 @@ const STATUS_COLORS: Record<Exclude<RepoMirrorStatus, 'none'>, 'yellow' | 'blue'
   error: 'red',
 }
 
-/** The state of a repository's read-only mirror; renders nothing when it is not mirrored. */
+/** The state of Weaver's copy of a repository; renders nothing when it is not mirrored. */
 export function MirrorStatusBadge({ mirror }: { mirror: RepoMirror }) {
   const { t } = useTranslation()
   if (mirror.status === 'none') return null

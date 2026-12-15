@@ -140,9 +140,19 @@ test.describe('Git hosting of a repository copy', () => {
       expect(afterSync.default_branch).toBe(before.default_branch);
       expect(afterSync.branches.find((b) => b.name === afterSync.default_branch)?.commit).toBe(defaultCommit);
 
+      // The code viewer shows the pushed branch and the file committed to it.
+      await page.goto(`/d/projects/${testProject.key}/repositories/${repo.id}?ref=${encodeURIComponent(branch)}`);
+      const hostedFile = page.locator('a:not(nav a)').filter({ has: page.getByText('hosted.txt', { exact: true }) });
+      await expect(hostedFile).toBeVisible({ timeout: 15000 });
+      await hostedFile.click();
+      await expect(page).toHaveURL(/\/blob\/hosted\.txt\?ref=/);
+      await expect(page.getByText(`pushed through Weaver ${branch}`)).toBeVisible();
+
       // One wrong key: failed sign-ins are rate-limited per client address.
-      expect(() => git(['clone', withKey(url, `wvk_${'0'.repeat(40)}`), join(dir, 'denied')], dir, key)).toThrow(
-        /failed/,
+      // git's own 401 is what must come back, not any failure of the command.
+      const wrongKey = `wvk_${'0'.repeat(40)}`;
+      expect(() => git(['clone', withKey(url, wrongKey), join(dir, 'denied')], dir, wrongKey)).toThrow(
+        /Authentication failed/,
       );
 
       // The Repositories tab shows the URL, in a read-only field.

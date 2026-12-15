@@ -148,6 +148,11 @@ type LoomClient interface {
 	ChatsArchive(ctx context.Context, id int64) (io.ReadCloser, int64, error)
 }
 
+// LoomStreamer reads loom's integration stream (*loom.Client).
+type LoomStreamer interface {
+	Stream(ctx context.Context, onEvent func(loom.StreamEvent)) error
+}
+
 // AgentProjectMembers looks up a user's project role.
 type AgentProjectMembers interface {
 	GetByProjectAndUser(ctx context.Context, projectID, userID uuid.UUID) (*model.ProjectMember, error)
@@ -245,7 +250,7 @@ type AgentLaunchOptions struct {
 }
 
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
-// unset when the integration is off: a nil *loom.Client stored in the
+// (and Stream) unset when the integration is off: a nil *loom.Client stored in the
 // interface would not compare equal to nil. The worker sets every field except
 // QueuedStarts and Now: it starts sessions only for queued starts and runs
 // closes, and never applies a transition action. Now defaults to time.Now. A
@@ -260,6 +265,7 @@ type AgentSessionDeps struct {
 	Documents         AgentDocumentRepository // optional: unset, a session's documents are not copied
 	Storage           AgentArchiveStorage
 	Loom              LoomClient
+	Stream            LoomStreamer // optional: the server sets it, for the live agent chat; unset (the worker), Subscribe answers loom_not_configured
 	Projects          SourceRepoProjectLookup
 	Members           AgentProjectMembers
 	Items             AgentWorkItems
@@ -299,6 +305,7 @@ type AgentSessionService struct {
 	docInflight       *docInflight
 	storage           AgentArchiveStorage
 	loom              LoomClient
+	feed              *agentFeed // nil without a Stream dep
 	projects          SourceRepoProjectLookup
 	members           AgentProjectMembers
 	items             AgentWorkItems
@@ -334,13 +341,43 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 	if now == nil {
 		now = time.Now
 	}
-	return &AgentSessionService{
+	s := &AgentSessionService{
 		sessions: d.Sessions, chats: d.Chats, documents: d.Documents, docSkips: newDocSkips(), docInflight: newDocInflight(), storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
 		repoLinks: d.RepoLinks, findings: d.Findings, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
 		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, log: d.Log, now: now, trackMerges: d.TrackMerges,
 	}
+	if d.Stream != nil {
+		s.feed = newAgentFeed(d.Stream, s.sessions.ListActive, s.applyState, now)
+	}
+	return s
+}
+
+// RunFeed holds the live agent chat's one connection to loom's integration
+// stream, open while any item is subscribed, until ctx ends. Without a Stream
+// dep it only waits for ctx. Call it once.
+func (s *AgentSessionService) RunFeed(ctx context.Context) {
+	if s.feed == nil {
+		<-ctx.Done()
+		return
+	}
+	s.feed.run(ctx)
+}
+
+// Subscribe listens for changes to a work item's agent session: its state,
+// stored before the signal, and its conversation's growth. It needs the
+// session view's roles and no session, so a session started later is picked
+// up by its first event. The caller closes the subscription.
+func (s *AgentSessionService) Subscribe(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (*AgentFeedSubscription, error) {
+	if !s.Enabled() || s.feed == nil {
+		return nil, errLoomNotConfigured()
+	}
+	_, item, err := s.itemFor(ctx, info, projectKey, itemNumber, agentReadRoles)
+	if err != nil {
+		return nil, err
+	}
+	return s.feed.subscribe(item.ID), nil
 }
 
 // SetOutputHold sets what a close asks before pausing a Ready session: while

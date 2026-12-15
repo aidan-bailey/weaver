@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -146,7 +147,15 @@ func (f *ashSessions) NeedsYouForUser(context.Context, uuid.UUID) ([]model.Needs
 func (f *ashSessions) ActiveForUser(context.Context, uuid.UUID) ([]model.NeedsYouLoomSession, error) {
 	return f.mine, nil
 }
-func (f *ashSessions) ListActive(context.Context) ([]model.LoomSession, error) { return nil, nil }
+func (f *ashSessions) ListActive(context.Context) ([]model.LoomSession, error) {
+	var out []model.LoomSession
+	for _, r := range f.rows {
+		if r.EndedAt == nil {
+			out = append(out, *r)
+		}
+	}
+	return out, nil
+}
 func (f *ashSessions) ActiveForProject(context.Context, uuid.UUID) ([]model.ActiveLoomSession, error) {
 	var out []model.ActiveLoomSession
 	for _, r := range f.rows {
@@ -650,6 +659,14 @@ func (e *ashEnv) starter(role string) *model.AuthInfo {
 
 // serve routes one request through a chi router wired like main.go.
 func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	e.router(info).ServeHTTP(w, httptest.NewRequest(method, target, bytes.NewBufferString(body)))
+	return w
+}
+
+// router is a chi router wired like main.go, whose requests carry info (when
+// non-nil) as the authenticated caller.
+func (e *ashEnv) router(info *model.AuthInfo) http.Handler {
 	r := chi.NewRouter()
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -663,6 +680,7 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 		r.Get("/", e.h.Get)
 		r.Post("/", e.h.Start)
 		r.Get("/turns", e.h.Turns)
+		r.Get("/stream", e.h.Stream)
 		r.Get("/mockup", e.h.Mockup)
 		r.Get("/diff", e.h.Diff)
 		r.Get("/document", e.h.Document)
@@ -687,9 +705,7 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 	r.Get("/user/agent-sessions/needs-you", e.h.ListNeedsYou)
 	r.Get("/namespaces/{slug}/loom/workspaces", e.h.LoomWorkspaces)
 	r.Get("/admin/loom", e.h.AdminStatus)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(method, target, bytes.NewBufferString(body)))
-	return w
+	return r
 }
 
 const ashBase = "/acme/projects/PROJ/items/23/agent-session"
@@ -3129,6 +3145,276 @@ func TestAgentSessionHandler_Push_ClosingSessionRefused(t *testing.T) {
 	}
 	if e.loom.pushCalls != 0 {
 		t.Fatalf("a refused push reached loom: %d calls", e.loom.pushCalls)
+	}
+}
+
+// --- the live-update stream ---
+
+// ashStreamer is a service.LoomStreamer the test drives: each Stream call
+// signals opened, then hands the events the test sends to onEvent,
+// acknowledging each once onEvent returns, until ctx ends.
+type ashStreamer struct {
+	opened chan struct{}
+	events chan loom.StreamEvent
+	acks   chan struct{}
+}
+
+func newASHStreamer() *ashStreamer {
+	return &ashStreamer{opened: make(chan struct{}, 10), events: make(chan loom.StreamEvent), acks: make(chan struct{})}
+}
+
+func (f *ashStreamer) Stream(ctx context.Context, onEvent func(loom.StreamEvent)) error {
+	f.opened <- struct{}{}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case ev := <-f.events:
+			onEvent(ev)
+			select {
+			case f.acks <- struct{}{}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+}
+
+const ashStreamWait = 5 * time.Second
+
+// send hands ev to the open stream and waits until the feed has handled it.
+func (f *ashStreamer) send(t *testing.T, ev loom.StreamEvent) {
+	t.Helper()
+	select {
+	case f.events <- ev:
+	case <-time.After(ashStreamWait):
+		t.Fatalf("no open stream took the %s event", ev.Kind)
+	}
+	select {
+	case <-f.acks:
+	case <-time.After(ashStreamWait):
+		t.Fatalf("the %s event was never handled", ev.Kind)
+	}
+}
+
+func (f *ashStreamer) waitOpen(t *testing.T) {
+	t.Helper()
+	select {
+	case <-f.opened:
+	case <-time.After(ashStreamWait):
+		t.Fatal("the feed never opened loom's stream")
+	}
+}
+
+// newASHStreamEnv is an env with loom on and a fake stream, whose feed runs
+// until the test ends. stopFeed ends it sooner.
+func newASHStreamEnv(t *testing.T) (e *ashEnv, stream *ashStreamer, stopFeed context.CancelFunc) {
+	t.Helper()
+	e = newASHEnv(t, true)
+	stream = newASHStreamer()
+	e.deps.Stream = stream
+	svc := service.NewAgentSessionService(e.deps)
+	e.h = NewAgentSessionHandler(svc)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		svc.RunFeed(ctx)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	return e, stream, cancel
+}
+
+// addActiveSession gives the item an active session with loom ID id.
+func (e *ashEnv) addActiveSession(id int64) {
+	rowID := uuid.New()
+	e.sessions.rows[rowID] = &model.LoomSession{ID: rowID, WorkItemID: e.item.ID, LoomSessionID: &id, Status: "Running"}
+}
+
+// ashFrame is one server-sent event, or a comment line (event "", data the text).
+type ashFrame struct{ event, data string }
+
+// openStream opens the item's stream as info and returns the response and a
+// channel of its frames, which closes when the body ends.
+func openStream(t *testing.T, e *ashEnv, info *model.AuthInfo) (*http.Response, <-chan ashFrame) {
+	t.Helper()
+	srv := httptest.NewServer(e.router(info))
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+ashBase+"/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	frames := make(chan ashFrame, 64)
+	go func() {
+		defer close(frames)
+		sc := bufio.NewScanner(resp.Body)
+		var cur ashFrame
+		for sc.Scan() {
+			line := sc.Text()
+			switch {
+			case line == "":
+				if cur != (ashFrame{}) {
+					frames <- cur
+				}
+				cur = ashFrame{}
+			case strings.HasPrefix(line, ": "):
+				cur = ashFrame{data: line}
+			case strings.HasPrefix(line, "event: "):
+				cur.event = strings.TrimPrefix(line, "event: ")
+			case strings.HasPrefix(line, "data: "):
+				cur.data = strings.TrimPrefix(line, "data: ")
+			}
+		}
+	}()
+	return resp, frames
+}
+
+func nextFrame(t *testing.T, frames <-chan ashFrame) ashFrame {
+	t.Helper()
+	select {
+	case f, ok := <-frames:
+		if !ok {
+			t.Fatal("the stream ended")
+		}
+		return f
+	case <-time.After(ashStreamWait):
+		t.Fatal("no frame arrived")
+	}
+	return ashFrame{}
+}
+
+func wantFrame(t *testing.T, frames <-chan ashFrame, event, data string) {
+	t.Helper()
+	if f := nextFrame(t, frames); f.event != event || f.data != data {
+		t.Fatalf("frame = %s %s, want %s %s", f.event, f.data, event, data)
+	}
+}
+
+const ashSignalData = `{"namespace":"acme","project_key":"PROJ","item_number":23}`
+
+func TestAgentSessionHandler_Stream_Access(t *testing.T) {
+	e, _, _ := newASHStreamEnv(t)
+	path := ashBase + "/stream"
+	if w := e.serve(http.MethodGet, path, "", nil); w.Code != http.StatusUnauthorized {
+		t.Errorf("no auth: %d", w.Code)
+	}
+	if w := e.serve(http.MethodGet, path, "", e.user(model.ProjectRoleCustomer)); w.Code != http.StatusForbidden {
+		t.Errorf("customer: %d", w.Code)
+	}
+	if w := e.serve(http.MethodGet, path, "", e.user("")); w.Code != http.StatusNotFound {
+		t.Errorf("non-member: %d", w.Code)
+	}
+	if w := e.serve(http.MethodGet, "/acme/projects/PROJ/items/abc/agent-session/stream", "", e.user(model.ProjectRoleViewer)); w.Code != http.StatusBadRequest {
+		t.Errorf("bad item number: %d", w.Code)
+	}
+
+	off := newASHEnv(t, false)
+	w := off.serve(http.MethodGet, path, "", off.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusServiceUnavailable || ashErrorKey(t, w) != "loom_not_configured" {
+		t.Errorf("loom off: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_Stream_RelaysSignals(t *testing.T) {
+	e, stream, _ := newASHStreamEnv(t)
+	e.addActiveSession(42)
+	resp, frames := openStream(t, e, e.user(model.ProjectRoleViewer))
+
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Errorf("Content-Type = %q", ct)
+	}
+	if v := resp.Header.Get("X-Accel-Buffering"); v != "no" {
+		t.Errorf("X-Accel-Buffering = %q", v)
+	}
+	wantFrame(t, frames, "ready", `{"live":false}`)
+
+	stream.waitOpen(t)
+	stream.send(t, loom.StreamEvent{Kind: loom.StreamSnapshot, Sessions: []loom.StreamSession{{ID: 42, State: loom.SessionState{Status: "Running"}}}})
+	wantFrame(t, frames, "live", `{"live":true}`)
+	wantFrame(t, frames, "session", ashSignalData)
+	wantFrame(t, frames, "turns", ashSignalData)
+
+	stream.send(t, loom.StreamEvent{Kind: loom.StreamTurns, Session: 42})
+	wantFrame(t, frames, "turns", ashSignalData)
+}
+
+func TestAgentSessionHandler_Stream_SignalsCarryNoSessionData(t *testing.T) {
+	e, stream, _ := newASHStreamEnv(t)
+	e.addActiveSession(42)
+	_, frames := openStream(t, e, e.user(model.ProjectRoleViewer))
+	wantFrame(t, frames, "ready", `{"live":false}`)
+	stream.waitOpen(t)
+	stream.send(t, loom.StreamEvent{Kind: loom.StreamSnapshot, Sessions: []loom.StreamSession{{ID: 42, State: loom.SessionState{Status: "Running", Branch: "secret-branch"}}}})
+	frames1 := []ashFrame{nextFrame(t, frames), nextFrame(t, frames), nextFrame(t, frames)}
+	stream.send(t, loom.StreamEvent{Kind: loom.StreamSessionChanged, Sessions: []loom.StreamSession{{ID: 42, State: loom.SessionState{Status: "Ready"}}}})
+	all := append(frames1, nextFrame(t, frames))
+
+	if all[3].event != "session" {
+		t.Errorf("the changed event's frame = %s", all[3].event)
+	}
+	for _, f := range all {
+		if f.event == "session" || f.event == "turns" {
+			if f.data != ashSignalData {
+				t.Errorf("%s data = %s, want %s", f.event, f.data, ashSignalData)
+			}
+		}
+		if strings.Contains(f.data, "status") || strings.Contains(f.data, "Ready") || strings.Contains(f.data, "secret-branch") {
+			t.Errorf("a frame carries session data: %s %s", f.event, f.data)
+		}
+	}
+}
+
+func TestAgentSessionHandler_Stream_Pings(t *testing.T) {
+	e, _, _ := newASHStreamEnv(t)
+	e.h.heartbeat = 50 * time.Millisecond
+	_, frames := openStream(t, e, e.user(model.ProjectRoleViewer))
+	wantFrame(t, frames, "ready", `{"live":false}`)
+	if f := nextFrame(t, frames); f.event != "" || f.data != ": ping" {
+		t.Fatalf("frame = %+v, want a ping", f)
+	}
+}
+
+func TestAgentSessionHandler_Stream_EndsWhenFeedStops(t *testing.T) {
+	e, _, stopFeed := newASHStreamEnv(t)
+	_, frames := openStream(t, e, e.user(model.ProjectRoleViewer))
+	wantFrame(t, frames, "ready", `{"live":false}`)
+	stopFeed()
+	select {
+	case f, ok := <-frames:
+		if ok {
+			t.Fatalf("a frame after the feed stopped: %+v", f)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the response outlived the feed")
+	}
+}
+
+func TestAgentSessionHandler_Stream_EndsWhenClientLeaves(t *testing.T) {
+	e, _, _ := newASHStreamEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, ashBase+"/stream", nil).WithContext(ctx)
+	returned := make(chan struct{})
+	go func() {
+		e.router(e.user(model.ProjectRoleViewer)).ServeHTTP(httptest.NewRecorder(), req)
+		close(returned)
+	}()
+	time.Sleep(50 * time.Millisecond) // let the handler reach its loop
+	cancel()
+	select {
+	case <-returned:
+	case <-time.After(time.Second):
+		t.Fatal("the handler outlived its client")
 	}
 }
 

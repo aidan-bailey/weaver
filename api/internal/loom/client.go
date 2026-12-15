@@ -201,10 +201,16 @@ type Client struct {
 	createHTTP *http.Client
 	landHTTP   *http.Client
 	pushHTTP   *http.Client
+	// streamHTTP has no overall timeout, so the integration stream can stay
+	// open; Stream's watchdog ends a silent one after streamIdle.
+	streamHTTP *http.Client
+	streamIdle time.Duration
 }
 
 // New returns a Client for the listener at baseURL, authenticating with token.
 func New(baseURL, token string) *Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.ResponseHeaderTimeout = StreamHeaderTimeout
 	return &Client{
 		baseURL:    strings.TrimRight(baseURL, "/"),
 		token:      token,
@@ -212,6 +218,8 @@ func New(baseURL, token string) *Client {
 		createHTTP: &http.Client{Timeout: CreateTimeout},
 		landHTTP:   &http.Client{Timeout: LandTimeout},
 		pushHTTP:   &http.Client{Timeout: PushTimeout},
+		streamHTTP: &http.Client{Transport: t},
+		streamIdle: StreamIdleTimeout,
 	}
 }
 
@@ -310,7 +318,18 @@ func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, Sessio
 	if err != nil {
 		return nil, SessionState{}, err
 	}
+	_, state, err := decodeSessionState(ctx, data)
+	if err != nil {
+		return nil, SessionState{}, err
+	}
+	return json.RawMessage(data), state, nil
+}
+
+// decodeSessionState reads loom's Session object: its ID and the fields Weaver
+// stores. The stream's snapshot and session events carry the same object.
+func decodeSessionState(ctx context.Context, data []byte) (int64, SessionState, error) {
 	var s struct {
+		ID      int64  `json:"id"`
 		Status  string `json:"status"`
 		Group   string `json:"group"`
 		Verdict string `json:"verdict"`
@@ -333,11 +352,11 @@ func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, Sessio
 		} `json:"pr"`
 	}
 	if err := json.Unmarshal(data, &s); err != nil {
-		return nil, SessionState{}, fmt.Errorf("decoding loom session: %w", err)
+		return 0, SessionState{}, fmt.Errorf("decoding loom session: %w", err)
 	}
 	usage, err := decodeUsage(s.Usage)
 	if err != nil {
-		log.Ctx(ctx).Warn().Err(err).Int64("loom_session", id).Msg("loom sent an unreadable usage block; ignoring it")
+		log.Ctx(ctx).Warn().Err(err).Int64("loom_session", s.ID).Msg("loom sent an unreadable usage block; ignoring it")
 	}
 	live := 0
 	for _, j := range s.Jobs {
@@ -354,7 +373,7 @@ func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, Sessio
 	if s.PR != nil && s.PR.Number > 0 {
 		where.PR = &model.LoomPullRequest{Number: s.PR.Number, URL: s.PR.URL}
 	}
-	return json.RawMessage(data), SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, LiveJobs: live, Usage: usage, Branch: s.Branch, Whereabouts: where}, nil
+	return s.ID, SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, LiveJobs: live, Usage: usage, Branch: s.Branch, Whereabouts: where}, nil
 }
 
 // decodeUsage reads a session's usage block. An empty or null block is nil, nil;

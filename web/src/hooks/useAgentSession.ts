@@ -27,11 +27,14 @@ import {
 } from '@/api/agentSessions'
 import type { AgentSession, StartAgentInput } from '@/api/agentSessions'
 import type { AnswerBody } from '@/api/loomTypes'
+import { useAgentLiveState } from '@/hooks/agentLiveStore'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
 import {
   AGENT_POLL_IDLE_MS,
   AGENT_POLL_OPEN_MS,
   agentPollMs,
+  agentStreamCovers,
+  agentStreamPollMs,
   agentSessionQueryKey,
   sessionsByItem,
 } from '@/utils/agentSession'
@@ -41,6 +44,7 @@ import { isClientError } from '@/utils/apiError'
 import { agentJobLogQueryKey, appendLog, logAfter, logInterval, logStopped, readAgain, type HeldLog } from '@/utils/agentJobs'
 import { agentMockupQueryKey } from '@/utils/agentMockup'
 import { needsYouBadge } from '@/utils/needsYou'
+import { createLoadGate } from '@/utils/agentLive'
 import { mergeTurns, turnsQuery, type HeldTurns, type TurnsLoad } from '@/utils/loomTurns'
 
 /** Whether the loom integration is on, and loom's web URL ('' when unset). */
@@ -52,17 +56,24 @@ export function useLoomSettings(): { enabled: boolean; webUrl: string } {
   }
 }
 
-/** The item's agent session; polled fast while the Agents dock shows it (`tabOpen`), slowly otherwise, or every `refetchMs` when set. */
+/**
+ * The item's agent session; polled fast while the Agents dock shows it (`tabOpen`), slowly otherwise, or
+ * every `refetchMs` when set. While the item's live stream is connected (see `useAgentLiveStream`) and
+ * the stream sees every change to the view (`agentStreamCovers`), the poll slows to the idle rate,
+ * since the stream refetches the view on each change.
+ */
 export function useAgentSession(
   projectKey: string,
   itemNumber: number,
   opts: { enabled: boolean; tabOpen: boolean; namespace?: string; refetchMs?: number },
 ) {
+  const { live } = useAgentLiveState(projectKey, itemNumber, opts.namespace)
   return useQuery({
     queryKey: agentSessionQueryKey(projectKey, itemNumber, opts.namespace),
     queryFn: () => getAgentSession(projectKey, itemNumber, opts.namespace),
     enabled: opts.enabled && !!projectKey && itemNumber > 0,
-    refetchInterval: (query) => opts.refetchMs ?? agentPollMs(query.state.data, opts.tabOpen),
+    refetchInterval: (query) =>
+      agentStreamPollMs(opts.refetchMs ?? agentPollMs(query.state.data, opts.tabOpen), live && agentStreamCovers(query.state.data)),
   })
 }
 
@@ -425,31 +436,42 @@ export interface AgentTurns {
 
 /**
  * useAgentTurns holds the session's conversation pages: the newest on mount, earlier pages on
- * request, and a refresh every 5 s while `live`. One read is in flight at a time. Mount it under a
- * `key` of the loom session ID, so a new session starts from nothing.
+ * request, and a refresh every 5 s while `live` (every 30 s while the item's stream is open, which also
+ * refreshes on each transcript signal). One read is in flight at a time, and a signal's refresh that
+ * arrives mid-read runs when it ends. Mount it under a `key` of the loom session ID, so a new session
+ * starts from nothing.
  */
 export function useAgentTurns(projectKey: string, itemNumber: number, live: boolean, namespace?: string): AgentTurns {
   const [state, setState] = useState<{ held?: HeldTurns; landed?: TurnsLoad; error: unknown }>({ error: null })
   const heldRef = useRef<HeldTurns | undefined>(undefined)
-  const inFlight = useRef(false)
+  const gate = useRef(createLoadGate())
+  const { live: streamLive, turns } = useAgentLiveState(projectKey, itemNumber, namespace)
 
   const load = useCallback(
-    (kind: TurnsLoad) => {
-      if (inFlight.current) return
-      const held = heldRef.current
-      if (kind === 'earlier' && (held === undefined || held.earlier === null)) return
-      const { kind: k, query } = turnsQuery(held, kind)
-      inFlight.current = true
-      getAgentTurns(projectKey, itemNumber, query, namespace)
-        .then((page) => {
-          const next = mergeTurns(heldRef.current, page, k)
-          heldRef.current = next
-          setState({ held: next, landed: page.reset ? 'newest' : k, error: null })
-        })
-        .catch((error: unknown) => setState((s) => ({ ...s, error })))
-        .finally(() => {
-          inFlight.current = false
-        })
+    (kind: TurnsLoad): void => {
+      if (kind === 'earlier' && (heldRef.current === undefined || heldRef.current.earlier === null)) return
+      if (!gate.current.begin(kind === 'refresh')) return
+      void (async () => {
+        let next: TurnsLoad = kind
+        for (;;) {
+          let owed = false
+          try {
+            const { kind: k, query } = turnsQuery(heldRef.current, next)
+            const page = await getAgentTurns(projectKey, itemNumber, query, namespace)
+            const merged = mergeTurns(heldRef.current, page, k)
+            heldRef.current = merged
+            setState({ held: merged, landed: page.reset ? 'newest' : k, error: null })
+          } catch (error: unknown) {
+            setState((s) => ({ ...s, error }))
+          } finally {
+            // Always end the load: a skipped end leaves the gate in flight and drops every later load.
+            owed = gate.current.end()
+          }
+          // A signal arrived mid-read, which may have read before the change: read again.
+          if (!owed || !gate.current.begin(true)) return
+          next = 'refresh'
+        }
+      })()
     },
     [projectKey, itemNumber, namespace],
   )
@@ -460,9 +482,19 @@ export function useAgentTurns(projectKey: string, itemNumber: number, live: bool
 
   useEffect(() => {
     if (!live) return
-    const id = setInterval(() => load('refresh'), AGENT_POLL_OPEN_MS)
+    const ms = agentStreamPollMs(AGENT_POLL_OPEN_MS, streamLive)
+    if (ms === false) return
+    const id = setInterval(() => load('refresh'), ms)
     return () => clearInterval(id)
-  }, [live, load])
+  }, [live, streamLive, load])
+
+  // A transcript signal from the stream refreshes the pages, but not on mount (the first load does).
+  const seenTurns = useRef(turns)
+  useEffect(() => {
+    if (seenTurns.current === turns) return
+    seenTurns.current = turns
+    load('refresh')
+  }, [turns, load])
 
   return { held: state.held, landed: state.landed, error: state.error, load }
 }

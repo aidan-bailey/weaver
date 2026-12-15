@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -31,11 +32,17 @@ var landHeadPattern = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 // loom workspace list, and the admin loom status.
 type AgentSessionHandler struct {
 	svc *service.AgentSessionService
+	// heartbeat is how often the live-update stream sends a ping, so a proxy
+	// does not close it for being idle.
+	heartbeat time.Duration
 }
+
+// agentStreamHeartbeat is the live-update stream's ping interval.
+const agentStreamHeartbeat = 15 * time.Second
 
 // NewAgentSessionHandler creates an AgentSessionHandler.
 func NewAgentSessionHandler(svc *service.AgentSessionService) *AgentSessionHandler {
-	return &AgentSessionHandler{svc: svc}
+	return &AgentSessionHandler{svc: svc, heartbeat: agentStreamHeartbeat}
 }
 
 type agentSessionResponse struct {
@@ -538,6 +545,95 @@ func (h *AgentSessionHandler) Turns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeData(w, http.StatusOK, raw)
+}
+
+// agentStreamItem is the data of a session or turns frame: which item to
+// re-read, and nothing of its session. The browser re-reads through the routes
+// that check its access, so the stream carries no session data.
+type agentStreamItem struct {
+	Namespace  string `json:"namespace"`
+	ProjectKey string `json:"project_key"`
+	ItemNumber int    `json:"item_number"`
+}
+
+// Stream handles GET …/agent-session/stream: a server-sent event stream that
+// tells the browser when this item's agent session or its conversation may
+// have changed. It sends `ready` and `live` frames carrying whether Weaver's
+// connection to loom is live (when it is not, the page polls), and `session`
+// and `turns` frames naming the item, which the page answers by re-reading the
+// session and its turns. A `: ping` comment goes out every heartbeat. The
+// stream ends when the client leaves or the feed stops.
+func (h *AgentSessionHandler) Stream(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	projectKey := chi.URLParam(r, "projectKey")
+	// Subscribe before reading Live, so a flip in between arrives as a
+	// LiveChanged on the first Take.
+	sub, err := h.svc.Subscribe(r.Context(), info, projectKey, itemNumber)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to subscribe to agent session changes")
+		return
+	}
+	defer sub.Close()
+	item := agentStreamItem{Namespace: chi.URLParam(r, "namespace"), ProjectKey: projectKey, ItemNumber: itemNumber}
+
+	rc := http.NewResponseController(w)
+	// The server's WriteTimeout would cut a long-lived stream.
+	if err := rc.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		log.Ctx(r.Context()).Warn().Err(err).Msg("clearing the agent session stream's write deadline")
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no") // disable nginx buffering
+	w.WriteHeader(http.StatusOK)
+
+	send := func(event string, data any) error {
+		b, err := json.Marshal(data)
+		if err != nil {
+			return fmt.Errorf("encoding agent session stream frame: %w", err)
+		}
+		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b); err != nil {
+			return fmt.Errorf("writing agent session stream frame: %w", err)
+		}
+		return nil
+	}
+	type liveData struct {
+		Live bool `json:"live"`
+	}
+	if send("ready", liveData{sub.Live()}) != nil || rc.Flush() != nil {
+		return
+	}
+	ping := time.NewTicker(h.heartbeat)
+	defer ping.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-sub.Done():
+			return
+		case <-sub.Wake():
+			p := sub.Take()
+			if p.LiveChanged && send("live", liveData{p.Live}) != nil {
+				return
+			}
+			if p.Session && send("session", item) != nil {
+				return
+			}
+			if p.Turns && send("turns", item) != nil {
+				return
+			}
+		case <-ping.C:
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return
+			}
+		}
+		if rc.Flush() != nil {
+			return
+		}
+	}
 }
 
 // Mockup handles GET …/agent-session/mockup: the companion's page, as loom

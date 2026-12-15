@@ -12,6 +12,8 @@ import {
   agentIndicatorTooltip,
   agentStateLines,
   agentPollMs,
+  agentStreamCovers,
+  agentStreamPollMs,
   queuedStartLine,
   agentSessionQueryKey,
   agentStartableBy,
@@ -128,6 +130,54 @@ describe('agentPollMs with no session', () => {
   it('stops for a failed start or none', () => {
     expect(agentPollMs(noSession('failed'), true)).toBe(false)
     expect(agentPollMs(noSession(null), true)).toBe(false)
+  })
+})
+
+describe('agentStreamPollMs', () => {
+  it('slows a poll to the idle rate while the stream is live', () => {
+    expect(agentStreamPollMs(AGENT_POLL_OPEN_MS, true)).toBe(AGENT_POLL_IDLE_MS)
+  })
+  it('leaves the poll alone while the stream is not live', () => {
+    expect(agentStreamPollMs(AGENT_POLL_OPEN_MS, false)).toBe(AGENT_POLL_OPEN_MS)
+  })
+  it('keeps a stopped poll stopped', () => {
+    expect(agentStreamPollMs(false, true)).toBe(false)
+    expect(agentStreamPollMs(false, false)).toBe(false)
+  })
+  it('never speeds a poll that is already slower', () => {
+    expect(agentStreamPollMs(AGENT_POLL_IDLE_MS, true)).toBe(AGENT_POLL_IDLE_MS)
+    expect(agentStreamPollMs(60000, true)).toBe(60000)
+  })
+})
+
+describe('agentStreamCovers', () => {
+  const start = (state: AgentQueuedStart['state']): AgentQueuedStart => ({
+    state, to_status: 'design', requested_at: '2026-12-11T12:00:00Z', error: null,
+    reason: null, next_attempt_at: null, retry_until: null,
+  })
+  const closing = row({ close_requested_at: '2026-12-14T00:00:00Z', close_step: 'pausing' })
+  it('covers a live, settled session', () => {
+    expect(agentStreamCovers({ session: row(), loom: null })).toBe(true)
+    expect(agentStreamCovers({ session: row(), loom: null, queued_start: start('failed') })).toBe(true)
+  })
+  it('covers no view, and no ended session', () => {
+    expect(agentStreamCovers(null)).toBe(false)
+    expect(agentStreamCovers(undefined)).toBe(false)
+    expect(agentStreamCovers({ session: row({ ended_at: 'x' }), loom: null, queued_start: start('queued') })).toBe(false)
+  })
+  it('covers no queued start the worker moves', () => {
+    expect(agentStreamCovers({ session: row(), loom: null, queued_start: start('queued') })).toBe(false)
+    expect(agentStreamCovers({ session: row(), loom: null, queued_start: start('starting') })).toBe(false)
+  })
+  it('covers no closing session', () => {
+    expect(agentStreamCovers({ session: closing, loom: null })).toBe(false)
+  })
+  it('keeps a closing view on the open rate while the stream is live, as useAgentSession composes them', () => {
+    const view: AgentSessionView = { session: closing, loom: null }
+    const live = true
+    expect(agentStreamPollMs(agentPollMs(view, true), live && agentStreamCovers(view))).toBe(AGENT_POLL_OPEN_MS)
+    const settled: AgentSessionView = { session: row(), loom: null }
+    expect(agentStreamPollMs(agentPollMs(settled, true), live && agentStreamCovers(settled))).toBe(AGENT_POLL_IDLE_MS)
   })
 })
 

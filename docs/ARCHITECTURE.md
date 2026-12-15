@@ -784,15 +784,18 @@ and ask loom nothing, and their sidebar entry, palette entries and workspace lin
   loom's JSON through unchanged; the frontend's `web/src/api/loomTypes.ts` copies loom's types.
 - `…/agent-session/stream` (`AgentSessionHandler.Stream`) is an SSE relay of loom's integration stream.
   Its frames are `ready {live}` first, `live {live}` when the feed's live state changes, `session` and
-  `turns` (each carrying only `{namespace, project_key, item_number}`, so the browser re-reads through the
-  routes above) and a `: ping` comment every 15 s. Access is the session view's. The API reads loom
-  through one feed (`api/internal/service/agent_feed.go`, started by `AgentSessionService.RunFeed`):
-  a single loom stream per API process, opened while a browser listens and kept 30 s after the last
-  one leaves, with the state stored before each signal goes out. A loom 404 (`ErrStreamUnsupported`, an
+  `turns` (each carrying only `{namespace, project_key, item_number}`, so the browser re-reads through
+  the routes above) and a `: ping` comment every 15 s. Access is the session view's. The API reads loom
+  through one feed (`api/internal/service/agent_feed.go`, started by `AgentSessionService.RunFeed`): a
+  single loom stream per API process, opened while a browser listens and kept 30 s after the last one
+  leaves, with the state stored before each signal goes out. A loom 404 (`ErrStreamUnsupported`, an
   older loom) or a 401 turns the feed off, so the chat polls and the feed retries every 5 min, counted
   only while someone listens; nothing the stream says or answers ends a session row. The web keeps one
   stream per item per tab (`web/src/hooks/agentLiveStore.ts`) and slows the chat's 5 s polls to 30 s
-  while it is live, unless a queued start or a close is pending (`agentStreamCovers`).
+  while it is live, unless a queued start or a close is pending (`agentStreamCovers`). The browser
+  reopens a stream that ends after a backoff (`web/src/hooks/useAgentLive.ts`), ends and reopens one
+  that stays silent, pings included, for 45 s (`AGENT_STREAM_IDLE_MS`), and stops retrying on a 4xx
+  refusal, which a retry would not change: the polls carry the page.
 - `…/agent-session/mockup` (`AgentSessionHandler.Mockup`) relays the brainstorm companion's current page
   and differs from the other routes in two ways: a loom 404 (an older loom without the route, or a session that isn't this token's; no screen is a 409) becomes
   `agent_mockup_unavailable` and never ends the row, and the web draws the HTML only from a string, in a sandboxed
@@ -1448,24 +1451,25 @@ a turn finds on the other value.
     the process, which makes the runner end the turn and call a hook that then finds nothing to do.
   - **The approval rule.** `handle` (`api/internal/service/assistant.go`) decides each
     `approval_requested` event of a run's turn with `assistant.DecideUnattended`
-    (`api/internal/assistant/unattended.go`) under the rule recorded on the run, stores the approval message with `auto` and the
-    refusal's reason, publishes the event with the decision, and answers the runner outside the view
-    lock; the refusal's English text goes to the model as the deny message
-    (`ApprovalAnswer.Message`), and the refused call is added to the run's `refused` list. The rule
-    allows `update_items` and `create_items` unless a call has a top-level key besides `updates` or
-    `items`, or names `status`, `assignee` or `due_date` or a field the rule has not classified;
-    allows `add_comments` without `edits` or any other top-level key; and refuses a call of these
-    three whose input is missing or not a JSON object. It allows `split_item` and `relate_items`
-    whatever the input, and refuses every other tool (`log_time`, `update_project`,
-    `save_transition_actions`, `save_labels`, `delete`). The `standard` rule works on field allowlists, so a field added to a tool
-    later is refused until it is classified; `read_only` refuses every call it is asked about (reason
-    `read_only`); `own_item` allows only `add_comments` without `edits` and `add_attachments`, each
-    element naming the run's own item (any other item is refused as `other_item`), and `show_screen`,
-    and refuses every other tool; an unknown or empty rule name refuses everything. The panel cannot answer a run's approval:
+    (`api/internal/assistant/unattended.go`) under the rule recorded on the run, stores the approval
+    message with `auto` and the refusal's reason, publishes the event with the decision, and answers
+    the runner outside the view lock; the refusal's English text goes to the model as the deny
+    message (`ApprovalAnswer.Message`), and the refused call is added to the run's `refused` list.
+    The rule allows `update_items` and `create_items` unless a call has a top-level key besides
+    `updates` or `items`, or names `status`, `assignee` or `due_date` or a field the rule has not
+    classified; allows `add_comments` without `edits` or any other top-level key; and refuses a call
+    of these three whose input is missing or not a JSON object. It allows `split_item` and
+    `relate_items` whatever the input, and refuses every other tool (`log_time`, `update_project`,
+    `save_transition_actions`, `save_labels`, `delete`). The `standard` rule works on field
+    allowlists, so a field added to a tool later is refused until it is classified; `read_only`
+    refuses every call it is asked about (reason `read_only`); `own_item` allows only `add_comments`
+    without `edits` and `add_attachments`, each element naming the run's own item (any other item is
+    refused as `other_item`), and `show_screen`, and refuses every other tool; an unknown or empty
+    rule name refuses everything. The panel cannot answer a run's approval:
     `AssistantService.Answer` answers `assistant_approval_gone` while the chat carries a run's mark
     (a reattached run has one before its consumer resumes), since a click on "Approve for this chat"
-    would put the run's process into approve-all mode. The runner alone denies, without raising
-    a card, a call over 128 KiB that names more than one target; the chat shows it as a failed tool
+    would put the run's process into approve-all mode. The runner alone denies, without raising a
+    card, a call over 128 KiB that names more than one target; the chat shows it as a failed tool
     call and `refused` does not list it.
   - **Failures.** A run that fails leaves an English internal comment by the mover and a
     `transition_action_failed` item event with the move's metadata and the reason. A `cancelled` run

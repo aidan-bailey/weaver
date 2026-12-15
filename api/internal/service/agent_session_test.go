@@ -1097,7 +1097,9 @@ func (e *asEnv) deps(client LoomClient) AgentSessionDeps {
 
 // asFakePulls answers LatestForSession from bySession, or with err when set,
 // and ListForBranch from byBranch. MoveToSession records each move it makes
-// in moves, keyed by the pull request.
+// in moves (which newASEnv makes), keyed by the pull request. It does not
+// model pull_requests_one_open_per_session, so a test of a move pins only
+// which pull request moves: the repository's DB test covers the index.
 type asFakePulls struct {
 	bySession map[uuid.UUID]*model.PullRequest
 	err       error
@@ -1125,9 +1127,6 @@ func (f *asFakePulls) MoveToSession(_ context.Context, prID, sessionID uuid.UUID
 	f.moveCalls++
 	if f.moveErr != nil {
 		return f.moveErr
-	}
-	if f.moves == nil {
-		f.moves = map[uuid.UUID]uuid.UUID{}
 	}
 	f.moves[prID] = sessionID
 	return nil
@@ -3746,6 +3745,27 @@ func TestAgentSessionService_Get_CarriesThePullRequest(t *testing.T) {
 	}
 }
 
+// An ended session's view comes from the stored row, with no read of loom,
+// and still carries the pull request.
+func TestAgentSessionService_Get_EndedSessionCarriesThePullRequest(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	ended := e.now
+	row.EndedAt = &ended
+	e.pulls.bySession[row.ID] = &model.PullRequest{Number: 7, State: model.PullRequestMerged, Title: "Fix it"}
+
+	view, err := e.svc.Get(context.Background(), e.user(model.ProjectRoleViewer), "PROJ", 23)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Session == nil || view.Session.ID != row.ID || view.Loom != nil {
+		t.Fatalf("view %+v, want the stored row and no loom read", view)
+	}
+	if view.PullRequest == nil || view.PullRequest.Number != 7 || view.PullRequest.State != model.PullRequestMerged {
+		t.Fatalf("pull request %+v", view.PullRequest)
+	}
+}
+
 func TestAgentSessionService_Get_PullRequestReadFailureLeavesItNil(t *testing.T) {
 	e := newASEnv(t)
 	row := e.start(t)
@@ -3760,22 +3780,5 @@ func TestAgentSessionService_Get_PullRequestReadFailureLeavesItNil(t *testing.T)
 	}
 	if view.PullRequest != nil || view.Session == nil {
 		t.Fatalf("view %+v", view)
-	}
-}
-
-func TestAgentSessionService_Close_CarriesThePullRequest(t *testing.T) {
-	e := newASEnv(t)
-	row := e.start(t)
-	e.pulls.bySession[row.ID] = &model.PullRequest{Number: 9, State: model.PullRequestOpen}
-	member := e.user(model.ProjectRoleMember)
-
-	view, err := e.svc.Close(context.Background(), member, "PROJ", 23)
-	if err != nil || view.PullRequest == nil || view.PullRequest.Number != 9 {
-		t.Fatalf("close view %+v, %v", view, err)
-	}
-	// The same session already closing takes the other return.
-	view, err = e.svc.Close(context.Background(), member, "PROJ", 23)
-	if err != nil || view.PullRequest == nil || view.PullRequest.Number != 9 {
-		t.Fatalf("repeated close view %+v, %v", view, err)
 	}
 }

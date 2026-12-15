@@ -264,16 +264,17 @@ type AgentSessionPullRequests interface {
 }
 
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
-// (and Stream) unset when the integration is off: a nil *loom.Client stored in the
-// interface would not compare equal to nil. The worker sets every field except
-// QueuedStarts and Now: it starts sessions only for queued starts and runs
-// closes, and never applies a transition action; it sets PullRequests and
-// BranchMirror for a queued start that continues the item's branch. Now defaults to time.Now. A
-// close without Milestones, WrapUpItems or WrapUpProjects skips the wrap-up
-// rather than block. Without QueuedStarts, a start_session action that finds
-// the session closing fails instead of queueing. Leave Env nil and no variable
-// is in reach of a session. Leave HomeRepos nil and no project has a home
-// repository: such an item is refused as before.
+// (and Stream) unset when the integration is off: a nil *loom.Client stored in
+// the interface would not compare equal to nil. The worker sets every field
+// except QueuedStarts and Now: it starts sessions only for queued starts and
+// runs closes, and never applies a transition action; it sets PullRequests and
+// BranchMirror for a queued start that continues the item's branch. Now
+// defaults to time.Now. A close without Milestones, WrapUpItems or
+// WrapUpProjects skips the wrap-up rather than block. Without QueuedStarts, a
+// start_session action that finds the session closing fails instead of
+// queueing. Leave Env nil and no variable is in reach of a session. Leave
+// HomeRepos nil and no project has a home repository: such an item is refused
+// as before.
 type AgentSessionDeps struct {
 	Sessions          AgentSessionRepository
 	Chats             AgentChatRepository

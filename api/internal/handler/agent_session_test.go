@@ -1729,6 +1729,31 @@ func TestAgentSessionHandler_Close(t *testing.T) {
 	}
 }
 
+// The 202 of a close carries the session's pull request, as the item's GET does.
+func TestAgentSessionHandler_Close_CarriesThePullRequest(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.startAgent(t)
+	var sessionID uuid.UUID
+	for id := range e.sessions.rows {
+		sessionID = id
+	}
+	repoID := uuid.New()
+	e.pulls.bySession[sessionID] = &model.PullRequest{RepositoryID: repoID, RepositoryName: "weaver", Number: 12, State: model.PullRequestOpen, Title: "Fix login"}
+
+	w := e.serve(http.MethodPost, ashBase+"/close", "", member)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("close: %d %s", w.Code, w.Body.String())
+	}
+	var view struct {
+		PullRequest map[string]any `json:"pull_request"`
+	}
+	srData(t, w, &view)
+	want := map[string]any{"repository_id": repoID.String(), "repository_name": "weaver", "number": float64(12), "state": "open", "title": "Fix login"}
+	if !reflect.DeepEqual(view.PullRequest, want) {
+		t.Fatalf("pull_request %v, want %v", view.PullRequest, want)
+	}
+}
+
 func TestAgentSessionHandler_CopyNow(t *testing.T) {
 	e := newASHEnv(t, true)
 	member := e.startAgent(t)

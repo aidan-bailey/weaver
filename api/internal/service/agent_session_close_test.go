@@ -1400,3 +1400,43 @@ func TestAgentClose_AnUnreachableDocumentReadNeverHoldsTheClose(t *testing.T) {
 		t.Errorf("rows %d, error %s, step %s", len(e.docs.rows), strVal(row.CloseError), strVal(row.CloseStep))
 	}
 }
+
+// Every close view carries the session's pull request (withPullRequest):
+// Close's two returns here, CopyNow's and SkipWrapUp's below.
+func TestAgentSessionService_Close_CarriesThePullRequest(t *testing.T) {
+	e := newASEnv(t)
+	row := e.start(t)
+	e.pulls.bySession[row.ID] = &model.PullRequest{Number: 9, State: model.PullRequestOpen}
+	member := e.user(model.ProjectRoleMember)
+
+	view, err := e.svc.Close(context.Background(), member, "PROJ", 23)
+	if err != nil || view.PullRequest == nil || view.PullRequest.Number != 9 {
+		t.Fatalf("close view %+v, %v", view, err)
+	}
+	// The same session already closing takes the other return.
+	view, err = e.svc.Close(context.Background(), member, "PROJ", 23)
+	if err != nil || view.PullRequest == nil || view.PullRequest.Number != 9 {
+		t.Fatalf("repeated close view %+v, %v", view, err)
+	}
+}
+
+func TestAgentCopyNowAndSkipWrapUp_CarryThePullRequest(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	member := e.user(model.ProjectRoleMember)
+	row := e.sessions.rows[e.start(t).ID]
+	e.pulls.bySession[row.ID] = &model.PullRequest{Number: 9, State: model.PullRequestOpen}
+
+	at, step := e.now, model.LoomCloseStepWaitingJobs
+	row.CloseRequestedAt, row.CloseStep = &at, &step
+	view, err := e.svc.CopyNow(ctx, member, "PROJ", 23)
+	if err != nil || view.PullRequest == nil || view.PullRequest.Number != 9 {
+		t.Fatalf("copy now view %+v, %v", view, err)
+	}
+
+	step = model.LoomCloseStepWrappingUp
+	view, err = e.svc.SkipWrapUp(ctx, member, "PROJ", 23)
+	if err != nil || view.PullRequest == nil || view.PullRequest.Number != 9 {
+		t.Fatalf("skip wrap-up view %+v, %v", view, err)
+	}
+}

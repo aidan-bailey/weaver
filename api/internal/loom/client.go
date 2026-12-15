@@ -350,6 +350,12 @@ func decodeSessionState(ctx context.Context, data []byte) (int64, SessionState, 
 			Number int    `json:"number"`
 			URL    string `json:"url"`
 		} `json:"pr"`
+		Push *struct {
+			Head    string `json:"head"`
+			At      string `json:"at"`
+			Error   string `json:"error"`
+			ErrorAt string `json:"error_at"`
+		} `json:"push"`
 	}
 	if err := json.Unmarshal(data, &s); err != nil {
 		return 0, SessionState{}, fmt.Errorf("decoding loom session: %w", err)
@@ -373,7 +379,28 @@ func decodeSessionState(ctx context.Context, data []byte) (int64, SessionState, 
 	if s.PR != nil && s.PR.Number > 0 {
 		where.PR = &model.LoomPullRequest{Number: s.PR.Number, URL: s.PR.URL}
 	}
+	if s.Push != nil {
+		where.Push = &model.LoomPushRead{
+			Head: s.Push.Head, At: pushTime(ctx, s.ID, "at", s.Push.At),
+			Error: s.Push.Error, ErrorAt: pushTime(ctx, s.ID, "error_at", s.Push.ErrorAt),
+		}
+	}
 	return s.ID, SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, LiveJobs: live, Usage: usage, Branch: s.Branch, Whereabouts: where}, nil
+}
+
+// pushTime reads one of the push block's RFC 3339 times, in UTC. An empty one is nil, and an
+// unreadable one is nil and logged, so a bad time never fails the decode.
+func pushTime(ctx context.Context, id int64, field, v string) *time.Time {
+	if v == "" {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Int64("loom_session", id).Str("field", "push."+field).Msg("loom sent an unreadable push time; ignoring it")
+		return nil
+	}
+	t = t.UTC()
+	return &t
 }
 
 // decodeUsage reads a session's usage block. An empty or null block is nil, nil;

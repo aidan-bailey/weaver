@@ -103,6 +103,18 @@ type LoomWhereaboutsRead struct {
 	Head  string
 	Ahead *int
 	PR    *LoomPullRequest
+	// Push is loom's push block; nil when loom sent none (a loom that predates pushing on commit).
+	Push *LoomPushRead
+}
+
+// LoomPushRead is loom's report of the session branch's pushes. Head is the last SHA pushed since
+// loom's daemon started and At when; Error is the latest push failure ("" once a push succeeds) and
+// ErrorAt when. "" and a nil time mean "not reported" and never replace a stored value.
+type LoomPushRead struct {
+	Head    string
+	At      *time.Time
+	Error   string
+	ErrorAt *time.Time
 }
 
 // LoomPullRequest is the branch's pull request as loom names it; URL is "" when loom sent none.

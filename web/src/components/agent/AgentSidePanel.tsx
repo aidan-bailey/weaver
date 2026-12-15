@@ -11,7 +11,7 @@ import { paneNamespace, type DockItem } from '@/utils/agentDock'
 import { agentDocumentKindKey, documentsOfKind } from '@/utils/agentDocuments'
 import { agentMockupQueryKey } from '@/utils/agentMockup'
 import type { LandState } from '@/utils/agentLand'
-import { pushWaitsForTurn, type PushState } from '@/utils/agentPush'
+import { branchFacts, pushWaitsForTurn, type PushState } from '@/utils/agentPush'
 import type { PanelFacts, PanelTab } from '@/utils/agentPanel'
 import { AgentChanges } from './AgentChanges'
 import { AgentDocumentBody } from './AgentDocument'
@@ -199,7 +199,7 @@ export function AgentSidePanel({ item, facts, tabs, tab, onSelectTab, widened, o
           <AgentDocumentBody key={tab} item={item} documents={documentsOfKind(facts.documents, tab)} />
         ) : tab === 'changes' && facts.loom ? (
           <div className="h-full overflow-y-auto overscroll-contain">
-            <AgentChanges item={item} signal={diffSignal(facts.loom)} open={changesOpen} onOpenChange={onChangesOpenChange} closing={facts.closing} land={land} onLand={onLand} working={pushWaitsForTurn(facts.loom)} branch={facts.loom.branch} push={push} onPush={onPush} />
+            <AgentChanges item={item} signal={diffSignal(facts.loom)} open={changesOpen} onOpenChange={onChangesOpenChange} closing={facts.closing} land={land} onLand={onLand} working={pushWaitsForTurn(facts.loom)} branch={facts.loom.branch} push={push} onPush={onPush} facts={branchFacts(facts.loom)} />
           </div>
         ) : tab === 'jobs' && facts.loom ? (
           <AgentJobs

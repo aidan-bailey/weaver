@@ -15,19 +15,20 @@ import {
   hunkHeaderParts,
   initialOpenFiles,
   lineKind,
+  patchScope,
   patchTotals,
-  shortBase,
   splitPath,
   statusKey,
   type DiffSignal,
   type LineKind,
 } from '@/utils/agentChanges'
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
-import { landOffered, reviewedHead, type LandState } from '@/utils/agentLand'
-import type { PushState } from '@/utils/agentPush'
+import { landable, landOffered, reviewedHead, type LandState } from '@/utils/agentLand'
+import { pushStatus, type BranchFacts, type PushState } from '@/utils/agentPush'
 import { getLocalizedError } from '@/utils/apiError'
 import { AgentLandOutcome } from './AgentLandOutcome'
 import { AgentPushOutcome } from './AgentPushOutcome'
+import { AgentPushStatus } from './AgentPushStatus'
 import { ChangeCounts } from './ChangeCounts'
 import { LandAgentModal } from './LandAgentModal'
 import { PushAgentModal } from './PushAgentModal'
@@ -101,10 +102,12 @@ function FileBody({ file }: { file: PatchFile }) {
 }
 
 /**
- * The Changes tab's body: the session's diff against its base commit as a file list, each file a fold that opens to
- * its hunks. It reads while mounted (see `useAgentDiff`) and reads again when `signal` says the diff changed. The open
- * files are the parent's (`open`, null until seeded), so they survive this body's remounts and reset when it resets
- * them on an item switch; mount this under a `key` of the item. Every path and line is a React text child.
+ * The Changes tab's body: what the session hasn't committed, on the head it sits on (an older loom's answer is its whole
+ * change against the base commit), as a file list, each file a fold that opens to its hunks; then the push status from
+ * loom's push state, with Land beside it. A loom without push state keeps the Push button and its dialog beside Land.
+ * It reads while mounted (see `useAgentDiff`) and reads again when `signal` says the diff changed. The open files are
+ * the parent's (`open`, null until seeded), so they survive this body's remounts and reset when it resets them on an
+ * item switch; mount this under a `key` of the item. Every path and line is a React text child.
  */
 export function AgentChanges({
   item,
@@ -118,6 +121,7 @@ export function AgentChanges({
   branch,
   push,
   onPush,
+  facts,
 }: {
   item: DockItem
   signal: DiffSignal
@@ -135,14 +139,17 @@ export function AgentChanges({
   push: PushState
   /** Pushes the session's branch to origin; settles when the push does. */
   onPush: () => Promise<void>
+  /** The session's branch head, commits ahead and push state, as loom reports them. */
+  facts: BranchFacts
 }) {
   const { t } = useTranslation()
   const { activeNamespace } = useNamespaceContext()
   const ns = paneNamespace(item.namespace, activeNamespace?.slug)
   const { data, error, isFetching, refetch } = useAgentDiff(item.projectKey, item.itemNumber, ns)
   const { canManage, roleKnown } = useAgentCanManage(item.projectKey, ns)
-  // The land being confirmed, with the head of the diff on screen when the button was clicked.
-  const [confirm, setConfirm] = useState<{ head: string | null } | null>(null)
+  // The land being confirmed, with the head of the diff on screen when the button was clicked and the uncommitted
+  // files it listed (null for an older loom's whole diff).
+  const [confirm, setConfirm] = useState<{ head: string | null; uncommitted: number | null } | null>(null)
   const [pushConfirm, setPushConfirm] = useState(false)
   // A land and a push both move the session's repository, so one runs at a time.
   const busy = land.running || push.running
@@ -167,7 +174,7 @@ export function AgentChanges({
   const outcome = (
     <>
       {land.outcome && <AgentLandOutcome outcome={land.outcome} />}
-      {push.outcome && <AgentPushOutcome outcome={push.outcome} branch={branch} />}
+      {push.outcome && <AgentPushOutcome outcome={push.outcome} branch={branch} quiet={facts.push !== null} />}
     </>
   )
 
@@ -193,7 +200,46 @@ export function AgentChanges({
     if (!next.delete(path)) next.add(path)
     onOpenChange(next)
   }
-  const base = shortBase(data.base)
+  const scope = patchScope(data)
+  const offered = landOffered({ landable: landable(data, facts.ahead), closing, canManage, roleKnown })
+  const landButton = (
+    <Button
+      type="button"
+      size="sm"
+      disabled={busy}
+      onClick={() => setConfirm({ head: reviewedHead(data), uncommitted: scope.kind === 'uncommitted' ? files.length : null })}
+    >
+      {t('agentLand.button')}
+    </Button>
+  )
+  // A loom without push state: its Push commits what is uncommitted first, so it waits for the turn and asks first.
+  const legacyControls = facts.push === null && offered && (
+    <span className="ml-auto flex items-center gap-2">
+      <Tooltip content={working ? t('agentPush.waits') : undefined}>
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          className={working ? 'pointer-events-none' : undefined}
+          disabled={busy || working}
+          onClick={() => setPushConfirm(true)}
+        >
+          {t('agentPush.button')}
+        </Button>
+      </Tooltip>
+      {landButton}
+    </span>
+  )
+  const pushLine = facts.push !== null ? pushStatus(facts.push, facts.head, facts.ahead) : null
+  let none: string
+  let on: string
+  if (scope.kind === 'uncommitted') {
+    none = scope.head ? t('agentChanges.noneOn', { head: scope.head }) : t('agentChanges.noneUncommitted')
+    on = scope.head ? t('agentChanges.uncommittedOn', { head: scope.head }) : t('agentChanges.uncommitted')
+  } else {
+    none = scope.base ? t('agentChanges.noneSince', { base: scope.base }) : t('agentChanges.none')
+    on = scope.base ? t('agentChanges.since', { base: scope.base }) : ''
+  }
 
   return (
     <div className="space-y-2">
@@ -204,71 +250,63 @@ export function AgentChanges({
         </p>
       )}
       {files.length === 0 ? (
-        <p className={`text-sm ${MUTED}`}>{base ? t('agentChanges.noneSince', { base }) : t('agentChanges.none')}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <p className={`text-sm ${MUTED}`}>{none}</p>
+          {legacyControls}
+        </div>
       ) : (
-        <>
-          <p className={`flex flex-wrap items-baseline gap-x-2 text-xs ${MUTED}`}>
-            <span>{t('agentChanges.files', { count: totals.files })}</span>
-            <ChangeCounts added={totals.added} removed={totals.removed} className="font-medium" />
-            {base && <span>{t('agentChanges.since', { base })}</span>}
-            {landOffered({ landable: files.length > 0, closing, canManage, roleKnown }) && (
-              <span className="ml-auto flex items-center gap-2">
-                <Tooltip content={working ? t('agentPush.waits') : undefined}>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    className={working ? 'pointer-events-none' : undefined}
-                    disabled={busy || working}
-                    onClick={() => setPushConfirm(true)}
-                  >
-                    {t('agentPush.button')}
-                  </Button>
-                </Tooltip>
-                <Button type="button" size="sm" disabled={busy} onClick={() => setConfirm({ head: reviewedHead(data) })}>
-                  {t('agentLand.button')}
-                </Button>
-              </span>
-            )}
-          </p>
-          <ul className="space-y-2">
-            {files.map((file) => {
-              const isOpen = effective?.has(file.path) ?? false
-              const sub = fileSubline(file)
-              const word = statusKey(file.status)
-              return (
-                <li key={file.path} className={`min-w-0 rounded-lg border ${BORDER}`}>
-                  <button
-                    type="button"
-                    aria-expanded={isOpen}
-                    onClick={() => toggle(file.path)}
-                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 dark:hover:bg-gray-800/60"
-                  >
-                    {isOpen ? <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" aria-hidden /> : <ChevronRight className="h-4 w-4 shrink-0 text-gray-400" aria-hidden />}
-                    <span aria-hidden className={`w-4 shrink-0 text-center font-mono text-xs font-semibold ${STATUS_COLOR[file.status] ?? MUTED}`}>{file.status}</span>
-                    {word && <span className="sr-only">{t(word)}</span>}
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-mono text-sm text-gray-900 dark:text-gray-100">{splitPath(file.path).name}</span>
-                      <span className={`block truncate text-xs ${MUTED}`}>
-                        {sub.kind === 'from' ? t('agentChanges.from', { path: sub.path }) : sub.dir}
-                      </span>
+        <p className={`flex flex-wrap items-baseline gap-x-2 text-xs ${MUTED}`}>
+          <span>{t('agentChanges.files', { count: totals.files })}</span>
+          <ChangeCounts added={totals.added} removed={totals.removed} className="font-medium" />
+          {on && <span>{on}</span>}
+          {legacyControls}
+        </p>
+      )}
+      {pushLine !== null && (pushLine.kind !== 'none' || offered) && (
+        <div className="flex flex-wrap items-center gap-2">
+          <AgentPushStatus status={pushLine} offerPushNow={canManage && roleKnown && !closing} busy={busy} onPushNow={() => void onPush()} />
+          {offered && <span className="ml-auto">{landButton}</span>}
+        </div>
+      )}
+      {files.length > 0 && (
+        <ul className="space-y-2">
+          {files.map((file) => {
+            const isOpen = effective?.has(file.path) ?? false
+            const sub = fileSubline(file)
+            const word = statusKey(file.status)
+            return (
+              <li key={file.path} className={`min-w-0 rounded-lg border ${BORDER}`}>
+                <button
+                  type="button"
+                  aria-expanded={isOpen}
+                  onClick={() => toggle(file.path)}
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 dark:hover:bg-gray-800/60"
+                >
+                  {isOpen ? <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" aria-hidden /> : <ChevronRight className="h-4 w-4 shrink-0 text-gray-400" aria-hidden />}
+                  <span aria-hidden className={`w-4 shrink-0 text-center font-mono text-xs font-semibold ${STATUS_COLOR[file.status] ?? MUTED}`}>{file.status}</span>
+                  {word && <span className="sr-only">{t(word)}</span>}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-mono text-sm text-gray-900 dark:text-gray-100">{splitPath(file.path).name}</span>
+                    <span className={`block truncate text-xs ${MUTED}`}>
+                      {sub.kind === 'from' ? t('agentChanges.from', { path: sub.path }) : sub.dir}
                     </span>
-                    {file.binary ? (
-                      <span className={`shrink-0 text-xs ${MUTED}`}>{t('agentChanges.binary')}</span>
-                    ) : (
-                      <ChangeCounts added={file.added} removed={file.removed} className="shrink-0 text-xs font-medium" />
-                    )}
-                  </button>
-                  {isOpen && <FileBody file={file} />}
-                </li>
-              )
-            })}
-          </ul>
-        </>
+                  </span>
+                  {file.binary ? (
+                    <span className={`shrink-0 text-xs ${MUTED}`}>{t('agentChanges.binary')}</span>
+                  ) : (
+                    <ChangeCounts added={file.added} removed={file.removed} className="shrink-0 text-xs font-medium" />
+                  )}
+                </button>
+                {isOpen && <FileBody file={file} />}
+              </li>
+            )
+          })}
+        </ul>
       )}
       {confirm && (
         <LandAgentModal
           head={confirm.head}
+          uncommitted={confirm.uncommitted}
           running={land.running}
           onConfirm={() => void onLand(confirm.head).then(() => setConfirm(null))}
           onClose={() => setConfirm(null)}

@@ -182,10 +182,10 @@ func splitLabelIDs(labels []model.ItemLabel, repoID uuid.UUID) []string {
 
 // splitCopyable returns the original's assignee, complexity and parent to copy
 // onto the split items, dropping each one the create path would now refuse:
-// an assignee who left the project or became a viewer or customer, a
-// complexity the project no longer allows, and a parent in a project where
-// the caller can't add items. Splitting is the only way past the start block,
-// so a stale field must not stop it.
+// an assignee who left the project or became a viewer or customer, and a
+// parent in a project where the caller can't add items. The complexity copies
+// unchanged. Splitting is the only way past the start block, so a stale field
+// must not stop it.
 func (s *WorkItemService) splitCopyable(ctx context.Context, info *model.AuthInfo, project *model.Project, item *model.WorkItem) (*uuid.UUID, *int, *uuid.UUID) {
 	assignee := item.AssigneeID
 	if assignee != nil {
@@ -193,10 +193,6 @@ func (s *WorkItemService) splitCopyable(ctx context.Context, info *model.AuthInf
 		if err != nil || m.Role == model.ProjectRoleViewer || m.Role == model.ProjectRoleCustomer {
 			assignee = nil
 		}
-	}
-	complexity := item.Complexity
-	if complexity != nil && validateComplexity(*complexity, project.AllowedComplexityValues) != nil {
-		complexity = nil
 	}
 	parent := item.ParentID
 	if parent != nil {
@@ -206,7 +202,7 @@ func (s *WorkItemService) splitCopyable(ctx context.Context, info *model.AuthInf
 			parent = nil
 		}
 	}
-	return assignee, complexity, parent
+	return assignee, item.Complexity, parent
 }
 
 // splitRepos checks entries against the item's links and returns each entry's

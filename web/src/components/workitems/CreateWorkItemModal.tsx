@@ -191,7 +191,6 @@ export function CreateWorkItemModal({ open, onClose, lockedProjectKey, namespace
         labels={projectLabels}
         canCreateLabel={!!project && canCreateProjectLabel(projectLabels ?? [], viewerManagesProject)}
         onCreateLabel={createLabel.mutateAsync}
-        allowedComplexityValues={project?.allowed_complexity_values}
         projects={lockedProjectKey ? undefined : creatableProjects}
         projectLocked={!!lockedProjectKey}
         projectId={selectedProjectId}

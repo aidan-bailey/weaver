@@ -421,22 +421,6 @@ func TestSplit_DropsStaleAssignee(t *testing.T) {
 	}
 }
 
-func TestSplit_DropsDisallowedComplexity(t *testing.T) {
-	e := newSplitEnv(t, 2)
-	seven := 7
-	e.s.itemRepo.items[e.original.ID].Complexity = &seven
-	e.project.AllowedComplexityValues = []int{1, 2, 3}
-	items, err := e.s.svc.Split(context.Background(), e.owner, "TEST", e.original.ItemNumber, e.entries())
-	if err != nil {
-		t.Fatalf("Split: %v", err)
-	}
-	for _, it := range items {
-		if it.Complexity != nil {
-			t.Errorf("%d kept complexity %d", it.ItemNumber, *it.Complexity)
-		}
-	}
-}
-
 func TestSplit_DropsParentCallerCannotWrite(t *testing.T) {
 	ctx := context.Background()
 	e := newSplitEnv(t, 2)

@@ -35,7 +35,6 @@ interface DetailSidebarProps {
   allowedTransitions: string[]
   members: ProjectMember[]
   milestones?: Milestone[]
-  allowedComplexityValues?: number[]
   typeWorkflows?: ProjectTypeWorkflow[]
   allWorkflows?: Workflow[]
   onUpdate: (input: UpdateWorkItemInput) => void
@@ -80,7 +79,7 @@ function parseDurationString(input: string): number | null {
   return h * 3600 + m * 60
 }
 
-export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedTransitions, members, milestones = [], allowedComplexityValues = [], typeWorkflows, allWorkflows, onUpdate, pendingStatusEdit, onDelete, readOnly = false, updateError = false, updateErrorMessage, transitionMessages = [], onDismissTransitionMessages }: DetailSidebarProps) {
+export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedTransitions, members, milestones = [], typeWorkflows, allWorkflows, onUpdate, pendingStatusEdit, onDelete, readOnly = false, updateError = false, updateErrorMessage, transitionMessages = [], onDismissTransitionMessages }: DetailSidebarProps) {
   const { t } = useTranslation()
   const [pendingType, setPendingType] = useState<string | null>(null)
   const [statusWarning, setStatusWarning] = useState(false)
@@ -321,60 +320,43 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
       </Field>
 
       <Field label={t('workitems.form.complexity')}>
-        {allowedComplexityValues.length > 0 ? (
-          <Select
-            value={item.complexity != null ? String(item.complexity) : ''}
-            onChange={(e) => onUpdate({ complexity: e.target.value ? Number(e.target.value) : null })}
-            disabled={readOnly}
-          >
-            <option value="">{t('workitems.form.complexityPlaceholder')}</option>
-            {allowedComplexityValues.map((v) => (
-              <option key={v} value={String(v)}>{v}</option>
-            ))}
-          </Select>
-        ) : (
-          <Input
-            type="number"
-            min="1"
-            defaultValue={item.complexity != null ? String(item.complexity) : ''}
-            placeholder={t('workitems.form.complexityPlaceholder')}
-            error={complexityError}
-            disabled={readOnly}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-              if (e.key === 'Escape') {
-                (e.target as HTMLInputElement).value = item.complexity != null ? String(item.complexity) : ''
-                setComplexityError(undefined)
-                ;(e.target as HTMLInputElement).blur()
-              }
-            }}
-            onBlur={(e) => {
-              const raw = e.target.value
-              if (!raw) {
-                setComplexityError(undefined)
-                if (item.complexity != null) onUpdate({ complexity: null })
-                return
-              }
-              const num = Number(raw)
-              if (!Number.isInteger(num) || num <= 0) {
-                setComplexityError(t('workitems.form.complexityMustBePositive'))
-                return
-              }
-              if (num > MAX_COMPLEXITY) {
-                setComplexityError(t('workitems.form.complexityTooLarge'))
-                return
-              }
-              if (allowedComplexityValues.length > 0 && !allowedComplexityValues.includes(num)) {
-                setComplexityError(t('workitems.form.complexityNotAllowed', { values: allowedComplexityValues.join(', ') }))
-                return
-              }
+        <Input
+          type="number"
+          min="1"
+          defaultValue={item.complexity != null ? String(item.complexity) : ''}
+          placeholder={t('workitems.form.complexityPlaceholder')}
+          error={complexityError}
+          disabled={readOnly}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+            if (e.key === 'Escape') {
+              (e.target as HTMLInputElement).value = item.complexity != null ? String(item.complexity) : ''
               setComplexityError(undefined)
-              if (num !== item.complexity) {
-                onUpdate({ complexity: num })
-              }
-            }}
-          />
-        )}
+              ;(e.target as HTMLInputElement).blur()
+            }
+          }}
+          onBlur={(e) => {
+            const raw = e.target.value
+            if (!raw) {
+              setComplexityError(undefined)
+              if (item.complexity != null) onUpdate({ complexity: null })
+              return
+            }
+            const num = Number(raw)
+            if (!Number.isInteger(num) || num <= 0) {
+              setComplexityError(t('workitems.form.complexityMustBePositive'))
+              return
+            }
+            if (num > MAX_COMPLEXITY) {
+              setComplexityError(t('workitems.form.complexityTooLarge'))
+              return
+            }
+            setComplexityError(undefined)
+            if (num !== item.complexity) {
+              onUpdate({ complexity: num })
+            }
+          }}
+        />
       </Field>
 
       <Field label={t('workitems.form.assignee')}>

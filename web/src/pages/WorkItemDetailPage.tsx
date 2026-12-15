@@ -14,7 +14,7 @@ import {
   useCreateSubItemFromCheckbox,
   useWatchers,
 } from '@/hooks/useWorkItems'
-import { useProject, useMembers, useTypeWorkflows } from '@/hooks/useProjects'
+import { useMembers, useTypeWorkflows } from '@/hooks/useProjects'
 import { useProjectWorkflow, useProjectWorkflows } from '@/hooks/useWorkflows'
 import { useMilestones } from '@/hooks/useMilestones'
 import { Spinner } from '@/components/ui/Spinner'
@@ -76,7 +76,6 @@ export function WorkItemDetailPage() {
 
   const { data: item, isLoading } = useWorkItem(projectKey ?? '', itemNumber)
   const { statuses, transitionsMap } = useProjectWorkflow(projectKey ?? '', item?.type)
-  const { data: project } = useProject(projectKey ?? '')
   const { data: members } = useMembers(projectKey ?? '')
   const { data: typeWorkflows } = useTypeWorkflows(projectKey ?? '')
   const { data: allWorkflows } = useProjectWorkflows(projectKey ?? '')
@@ -813,7 +812,6 @@ export function WorkItemDetailPage() {
             allowedTransitions={allowed}
             members={members ?? []}
             milestones={milestones}
-            allowedComplexityValues={project?.allowed_complexity_values}
             typeWorkflows={typeWorkflows}
             allWorkflows={allWorkflows}
             onUpdate={updateFromSidebar}
@@ -845,7 +843,6 @@ export function WorkItemDetailPage() {
           allowedTransitions={allowed}
           members={members ?? []}
           milestones={milestones}
-          allowedComplexityValues={project?.allowed_complexity_values}
           typeWorkflows={typeWorkflows}
           allWorkflows={allWorkflows}
           onUpdate={updateFromSidebar}

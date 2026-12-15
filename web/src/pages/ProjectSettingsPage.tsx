@@ -245,8 +245,6 @@ export function ProjectSettingsPage() {
   const [removeTarget, setRemoveTarget] = useState<{ userId: string; name: string } | null>(null)
   const [emailInput, setEmailInput] = useState('')
   const [showEmailInviteModal, setShowEmailInviteModal] = useState(false)
-  const [complexityInput, setComplexityInput] = useState<string | null>(null)
-  const [complexityError, setComplexityError] = useState('')
 
   // Invite state
   const [inviteRole, setInviteRole] = useState('member')
@@ -349,7 +347,6 @@ export function ProjectSettingsPage() {
     { key: 'teams', label: t('projects.settings.tab.teams') },
     ...(canManageMembers ? [
       { key: 'invites', label: t('projects.settings.tab.invites') },
-      { key: 'workItems', label: t('projects.settings.tab.workItems') },
       { key: 'repositories', label: t('projects.settings.tab.repositories') },
       { key: 'labels', label: t('labels.tab') },
       ...(loomEnabled ? [{ key: 'agentEnv', label: t('agentEnv.tab') }] : []),
@@ -967,73 +964,6 @@ export function ProjectSettingsPage() {
           scopeRef={{ scope: 'project', namespace: activeNamespace?.slug ?? 'default', projectKey: project.key }}
           canManage={canManageMembers}
         />
-      )}
-
-      {/* ───── Work Items tab ───── */}
-      {effectiveTab === 'workItems' && (
-        <div className="space-y-6">
-          <p className="text-sm text-gray-500 dark:text-gray-400">{t('projects.settings.complexityDescription')}</p>
-
-          {complexityError && <p className="text-sm text-red-600 dark:text-red-400">{complexityError}</p>}
-
-          <div className="border border-gray-200 dark:border-gray-700 rounded-lg p-4 space-y-3">
-            <Input
-              label={t('projects.settings.complexityValues')}
-              value={complexityInput ?? project.allowed_complexity_values.join(', ')}
-              onChange={(e) => setComplexityInput(e.target.value)}
-              placeholder={t('projects.settings.complexityPlaceholder')}
-            />
-            <div className="flex items-center gap-2">
-              <Button
-                disabled={complexityInput === null || updateMutation.isPending}
-                onClick={() => {
-                  setComplexityError('')
-                  const values = complexityInput
-                    ? complexityInput.split(',').map((v) => v.trim()).filter(Boolean).map(Number)
-                    : []
-                  if (values.some((v) => isNaN(v) || v <= 0 || !Number.isInteger(v))) {
-                    setComplexityError(t('projects.settings.complexityInvalid'))
-                    return
-                  }
-                  updateMutation.mutate({ allowed_complexity_values: values }, {
-                    onSuccess: () => {
-                      setComplexityInput(null)
-                      showSaved('complexity')
-                    },
-                    onError: (err) => {
-                      setComplexityError(getLocalizedError(err, t, 'projects.settings.updateError'))
-                    },
-                  })
-                }}
-              >
-                {t('common.save')}
-              </Button>
-              {project.allowed_complexity_values.length > 0 && (
-                <Button
-                  variant="secondary"
-                  disabled={updateMutation.isPending}
-                  onClick={() => {
-                    setComplexityError('')
-                    updateMutation.mutate({ allowed_complexity_values: [] }, {
-                      onSuccess: () => {
-                        setComplexityInput(null)
-                        showSaved('complexity')
-                      },
-                      onError: (err) => {
-                        setComplexityError(getLocalizedError(err, t, 'projects.settings.updateError'))
-                      },
-                    })
-                  }}
-                >
-                  {t('projects.settings.complexityClear')}
-                </Button>
-              )}
-              {saved.complexity && (
-                <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
-              )}
-            </div>
-          </div>
-        </div>
       )}
 
       {/* ───── Modals ───── */}

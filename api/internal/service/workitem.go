@@ -539,9 +539,9 @@ func (s *WorkItemService) createWorkItem(
 		return nil, labelLimitError()
 	}
 
-	// Validate complexity against project settings
+	// Validate complexity
 	if input.Complexity != nil {
-		if err := validateComplexity(*input.Complexity, project.AllowedComplexityValues); err != nil {
+		if err := validateComplexity(*input.Complexity); err != nil {
 			return nil, err
 		}
 	}
@@ -1132,7 +1132,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 		}
 		newVal := strconv.Itoa(*input.Complexity)
 		if oldVal != newVal {
-			if err := validateComplexity(*input.Complexity, project.AllowedComplexityValues); err != nil {
+			if err := validateComplexity(*input.Complexity); err != nil {
 				return nil, nil, err
 			}
 			s.recordFieldChange(ctx, item.ID, info, "complexity", oldVal, newVal)
@@ -3445,17 +3445,9 @@ func parseDisplayID(displayID string) (string, int, error) {
 	return key, num, nil
 }
 
-func validateComplexity(value int, allowed []int) error {
+func validateComplexity(value int) error {
 	if value <= 0 {
 		return fmt.Errorf("complexity must be a positive integer: %w", model.ErrValidation)
-	}
-	if len(allowed) > 0 {
-		for _, a := range allowed {
-			if a == value {
-				return nil
-			}
-		}
-		return fmt.Errorf("complexity value %d is not in the allowed values for this project: %w", value, model.ErrValidation)
 	}
 	return nil
 }

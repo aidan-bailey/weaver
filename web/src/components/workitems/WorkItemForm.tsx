@@ -35,7 +35,6 @@ interface WorkItemFormProps {
   members: ProjectMember[]
   milestones?: Milestone[]
   repositories?: SourceRepo[]
-  allowedComplexityValues?: number[]
   projects?: Project[]
   projectLocked?: boolean
   /** Create mode: the picker's selection, by project id (keys repeat across namespaces). */
@@ -95,7 +94,6 @@ export function WorkItemForm({
   labels: projectLabels = [],
   canCreateLabel = false,
   onCreateLabel,
-  allowedComplexityValues = [],
   projects,
   projectLocked,
   projectId,
@@ -177,9 +175,6 @@ export function WorkItemForm({
     }
     if (num > MAX_COMPLEXITY) {
       return t('workitems.form.complexityTooLarge')
-    }
-    if (allowedComplexityValues.length > 0 && !allowedComplexityValues.includes(num)) {
-      return t('workitems.form.complexityNotAllowed', { values: allowedComplexityValues.join(', ') })
     }
     return undefined
   }
@@ -412,14 +407,7 @@ export function WorkItemForm({
     </Select>
   )
 
-  const complexityField = allowedComplexityValues.length > 0 ? (
-    <Select label={t('workitems.form.complexity')} value={complexity} onChange={(e) => setComplexity(e.target.value)} error={complexityError} disabled={locked}>
-      <option value="">{t('workitems.form.complexityPlaceholder')}</option>
-      {allowedComplexityValues.map((v) => (
-        <option key={v} value={String(v)}>{v}</option>
-      ))}
-    </Select>
-  ) : (
+  const complexityField = (
     <Input label={t('workitems.form.complexity')} type="number" min="1" value={complexity} onChange={(e) => setComplexity(e.target.value)} placeholder={t('workitems.form.complexityPlaceholder')} error={complexityError} disabled={locked} />
   )
 

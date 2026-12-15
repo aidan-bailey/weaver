@@ -15,7 +15,6 @@ export interface Project {
   default_workflow_id?: string
   /** The assigned repository agent sessions run in when an item links none or several; absent when unset. */
   home_source_repository_id?: string
-  allowed_complexity_values: number[]
   business_hours?: BusinessHoursConfig | null
   available_roles: string[]
   item_counter: number
@@ -119,7 +118,6 @@ export async function removeMember(projectKey: string, userId: string) {
 export interface UpdateProjectInput {
   name?: string
   description?: string | null
-  allowed_complexity_values?: number[]
   business_hours?: BusinessHoursConfig | null
 }
 

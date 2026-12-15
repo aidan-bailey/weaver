@@ -4140,37 +4140,6 @@ func TestCreateWorkItem_WithComplexity(t *testing.T) {
 	}
 }
 
-func TestCreateWorkItem_ComplexityValidatedAgainstProject(t *testing.T) {
-	svc, _, _, projectRepo, memberRepo := newTestWorkItemService()
-	info := userAuthInfo()
-	project := setupProjectWithMember(t, projectRepo, memberRepo, info, model.ProjectRoleOwner)
-
-	// Set allowed values on the project
-	project.AllowedComplexityValues = []int{1, 2, 3, 5, 8}
-	projectRepo.Update(context.Background(), project)
-
-	// Valid value should succeed
-	complexity := 3
-	input := validCreateInput()
-	input.Complexity = &complexity
-	item, err := svc.Create(context.Background(), info, "TEST", input)
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-	if item.Complexity == nil || *item.Complexity != 3 {
-		t.Fatalf("expected complexity 3, got %v", item.Complexity)
-	}
-
-	// Invalid value should fail
-	invalidComplexity := 4
-	input2 := validCreateInput()
-	input2.Complexity = &invalidComplexity
-	_, err = svc.Create(context.Background(), info, "TEST", input2)
-	if !errors.Is(err, model.ErrValidation) {
-		t.Fatalf("expected ErrValidation for disallowed complexity, got %v", err)
-	}
-}
-
 func TestCreateWorkItem_ComplexityMustBePositive(t *testing.T) {
 	svc, _, _, projectRepo, memberRepo := newTestWorkItemService()
 	info := userAuthInfo()
@@ -4215,34 +4184,6 @@ func TestUpdateWorkItem_SetAndClearComplexity(t *testing.T) {
 	}
 	if updated.Complexity != nil {
 		t.Fatalf("expected nil complexity after clear, got %v", updated.Complexity)
-	}
-}
-
-func TestUpdateWorkItem_ComplexityValidatedAgainstProject(t *testing.T) {
-	svc, _, _, projectRepo, memberRepo := newTestWorkItemService()
-	info := userAuthInfo()
-	project := setupProjectWithMember(t, projectRepo, memberRepo, info, model.ProjectRoleOwner)
-
-	project.AllowedComplexityValues = []int{1, 2, 3, 5, 8}
-	projectRepo.Update(context.Background(), project)
-
-	item, err := svc.Create(context.Background(), info, "TEST", validCreateInput())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Valid value should succeed
-	complexity := 5
-	_, err = svc.Update(context.Background(), info, "TEST", item.ItemNumber, UpdateWorkItemInput{Complexity: &complexity})
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-
-	// Invalid value should fail
-	badComplexity := 4
-	_, err = svc.Update(context.Background(), info, "TEST", item.ItemNumber, UpdateWorkItemInput{Complexity: &badComplexity})
-	if !errors.Is(err, model.ErrValidation) {
-		t.Fatalf("expected ErrValidation for disallowed complexity, got %v", err)
 	}
 }
 

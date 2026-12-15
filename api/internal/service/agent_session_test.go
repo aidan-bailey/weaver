@@ -3406,9 +3406,13 @@ func TestAgentSession_RecordsFailedStart(t *testing.T) {
 }
 
 // An unrecorded start is exactly as before: no recorder set, nothing breaks.
-func TestAgentSession_NoRecorderRecordsNothing(t *testing.T) {
+// Without a recorder (AgentSessionDeps.Log nil) a start runs as usual:
+// the service must not call through the nil.
+func TestAgentSession_StartsWithoutARecorder(t *testing.T) {
 	e := newASEnv(t)
-	e.start(t)
+	if s := e.start(t); s == nil || len(e.loom.created) != 1 {
+		t.Fatalf("start without a recorder: session %v, loom creates %d; want a session and one create", s, len(e.loom.created))
+	}
 }
 
 func TestAgentSession_StartTrigger(t *testing.T) {

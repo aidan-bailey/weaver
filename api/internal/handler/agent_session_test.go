@@ -3530,19 +3530,43 @@ func TestAgentSessionHandler_Stream_EndsWhenFeedStops(t *testing.T) {
 
 func TestAgentSessionHandler_Stream_EndsWhenClientLeaves(t *testing.T) {
 	e, _, _ := newASHStreamEnv(t)
+	router := e.router(e.user(model.ProjectRoleViewer))
+	returned := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(returned)
+		router.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	req := httptest.NewRequest(http.MethodGet, ashBase+"/stream", nil).WithContext(ctx)
-	returned := make(chan struct{})
-	go func() {
-		e.router(e.user(model.ProjectRoleViewer)).ServeHTTP(httptest.NewRecorder(), req)
-		close(returned)
-	}()
-	time.Sleep(50 * time.Millisecond) // let the handler reach its loop
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+ashBase+"/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	// The ready frame is the handler's last write before its loop, so the
+	// client leaves only once the loop is what must notice it.
+	body := bufio.NewReader(resp.Body)
+	for first := true; ; first = false {
+		line, err := body.ReadString('\n')
+		if err != nil {
+			t.Fatalf("reading the ready frame: %v", err)
+		}
+		if first && line != "event: ready\n" {
+			t.Fatalf("first line = %q, want the ready frame", line)
+		}
+		if line == "\n" {
+			break
+		}
+	}
 	cancel()
 	select {
 	case <-returned:
-	case <-time.After(time.Second):
+	case <-time.After(ashStreamWait):
 		t.Fatal("the handler outlived its client")
 	}
 }

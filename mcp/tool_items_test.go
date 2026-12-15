@@ -84,6 +84,28 @@ func TestGetItems_OneCallReturnsTheWholeItem(t *testing.T) {
 	}
 }
 
+func TestGetItems_ShowsComplexityLevel(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("default/TF")
+	api.data("GET /api/v1/default/projects/TF/members", []map[string]any{})
+	api.data("GET /api/v1/default/projects/TF/items/7", itemJSON("TF", 7, map[string]any{"complexity": "xhigh"}))
+	api.data("GET /api/v1/default/projects/TF/items/8", itemJSON("TF", 8, nil))
+	for _, n := range []string{"7", "8"} {
+		api.data("GET /api/v1/default/projects/TF/items/"+n+"/time-entries", map[string]any{"entries": []map[string]any{}, "total_logged_seconds": 0})
+	}
+
+	text, isErr := runTool(t, handleGetItems, map[string]any{"items": []string{"TF-7", "TF-8"}, "include": []string{"time"}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if !strings.Contains(text, "- **Complexity**: xhigh") {
+		t.Errorf("result lacks the complexity level:\n%s", text)
+	}
+	if n := strings.Count(text, "**Complexity**"); n != 1 {
+		t.Errorf("%d Complexity lines, want 1 (the item without one prints none):\n%s", n, text)
+	}
+}
+
 func TestGetItems_IncludeSelectsSections(t *testing.T) {
 	api := newFakeAPI(t)
 	serveItems(api)
@@ -249,6 +271,33 @@ func TestUpdateItems_ResolvesNamesAndClears(t *testing.T) {
 	for _, field := range []string{"assignee_id", "milestone_id", "due_date", "estimated_seconds", "parent_id"} {
 		if v, ok := second[field]; !ok || v != nil {
 			t.Errorf("%s must be sent as null to clear it, got %v (present %v)", field, v, ok)
+		}
+	}
+}
+
+func TestUpdateItems_SetsAndClearsComplexity(t *testing.T) {
+	api := newFakeAPI(t)
+	serveItems(api)
+	text, isErr := runTool(t, handleUpdateItems, map[string]any{
+		"updates": []map[string]any{
+			{"items": []string{"TF-1"}, "complexity": "medium"},
+			{"items": []string{"TF-2"}, "complexity": "none"},
+		},
+	})
+	if isErr {
+		t.Fatalf("error result (an update with only complexity is not empty): %s", text)
+	}
+	first := bodyOf(t, api.sent("PATCH /api/v1/default/projects/TF/items/1")[0])
+	if len(first) != 1 || first["complexity"] != "medium" {
+		t.Errorf("PATCH body = %v, want only complexity medium", first)
+	}
+	second := bodyOf(t, api.sent("PATCH /api/v1/default/projects/TF/items/2")[0])
+	if v, ok := second["complexity"]; len(second) != 1 || !ok || v != nil {
+		t.Errorf("PATCH body = %v, want only complexity null", second)
+	}
+	for _, want := range []string{"TF-1: complexity → medium", "TF-2: complexity cleared"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
 		}
 	}
 }

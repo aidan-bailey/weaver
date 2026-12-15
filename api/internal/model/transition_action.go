@@ -56,6 +56,7 @@ var TransitionActionPlaceholders = append(append([]string{}, TransitionActionCon
 	"type",
 	"status",
 	"priority",
+	"complexity",
 	"from_status",
 	"to_status",
 	"project_key",

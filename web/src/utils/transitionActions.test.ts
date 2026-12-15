@@ -9,7 +9,7 @@ describe('rule tables', () => {
   it('match the server lists in api/internal/model/transition_action.go', () => {
     expect(ACTION_TYPES).toEqual(['start_session', 'prompt_session', 'end_session', 'run_agent'])
     expect(CONTEXT_FIELDS).toEqual(['title', 'description', 'comments', 'repositories', 'relations', 'labels', 'sub_items'])
-    expect(PLACEHOLDERS).toEqual([...CONTEXT_FIELDS, 'display_id', 'type', 'status', 'priority', 'from_status', 'to_status', 'project_key', 'url'])
+    expect(PLACEHOLDERS).toEqual([...CONTEXT_FIELDS, 'display_id', 'type', 'status', 'priority', 'complexity', 'from_status', 'to_status', 'project_key', 'url'])
     expect(MAX_PROMPT_LENGTH).toBe(20000)
     expect(POLICIES_BY_TYPE).toEqual({
       start_session: ['new', 'reuse_or_new'],

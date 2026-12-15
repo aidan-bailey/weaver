@@ -327,6 +327,9 @@ func extractWorkItemText(item *model.WorkItem) string {
 		fmt.Fprintf(&b, "\n\nLabels: %s", strings.Join(item.Labels, ", "))
 	}
 	fmt.Fprintf(&b, "\nPriority: %s", item.Priority)
+	if item.Complexity != nil {
+		fmt.Fprintf(&b, "\nComplexity: %s", *item.Complexity)
+	}
 	return b.String()
 }
 

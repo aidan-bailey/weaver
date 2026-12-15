@@ -198,6 +198,7 @@ func (s *TransitionPromptService) load(ctx context.Context, info *model.AuthInfo
 		"type":        item.Type,
 		"status":      item.Status,
 		"priority":    item.Priority,
+		"complexity":  deref(item.Complexity),
 		"from_status": from,
 		"to_status":   to,
 		"project_key": key,

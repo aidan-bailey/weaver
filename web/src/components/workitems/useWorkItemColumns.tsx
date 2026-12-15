@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Column } from '@/components/ui/DataTable'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
+import { ComplexityBadge } from '@/components/workitems/ComplexityBadge'
 import { TypeBadge } from '@/components/workitems/TypeBadge'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
 import { RepoTags } from '@/components/workitems/RepoTags'
@@ -159,6 +160,15 @@ export function useWorkItemColumns<T extends WorkItem>(opts: WorkItemColumnOptio
       className: 'w-28',
       sortKey: 'priority',
       render: (row) => <span className={isCompleted(row) ? 'opacity-40' : ''}><PriorityBadge priority={row.priority} /></span>,
+    },
+    {
+      key: 'complexity',
+      header: t('workitems.table.complexity'),
+      className: 'w-32',
+      // Its header and badge need about 140px, which at 1280px with the sidebar open leaves Title a few characters.
+      hiddenBelow: '2xl',
+      sortKey: 'complexity',
+      render: (row) => <span className={isCompleted(row) ? 'opacity-40' : ''}><ComplexityBadge complexity={row.complexity} variant="list" /></span>,
     },
   )
 

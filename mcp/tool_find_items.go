@@ -21,7 +21,11 @@ const (
 	findItemsMaxLimit     = 100
 )
 
-var findItemsSorts = []string{"created_at", "updated_at", "due_date", "item_number", "type", "title", "status", "priority", "sla_target_at"}
+var findItemsSorts = []string{"created_at", "updated_at", "due_date", "item_number", "type", "title", "status", "priority", "complexity", "sla_target_at"}
+
+// complexityFilters are the values the complexity filter takes: the levels
+// and none, for an item with no complexity.
+var complexityFilters = []string{"low", "medium", "high", "xhigh", "none"}
 
 var statusCategories = []string{"todo", "in_progress", "done", "cancelled"}
 
@@ -32,6 +36,7 @@ func findItemsTool(set string) mcp.Tool {
 "status":{"type":"array","items":{"type":"string"},"description":"Status names; needs project (see get_projects)"},
 "status_category":{"type":"array","items":{"type":"string","enum":["todo","in_progress","done","cancelled"]}},
 "priority":{"type":"array","items":{"type":"string","enum":["critical","high","medium","low"]}},
+"complexity":{"type":"array","items":{"type":"string","enum":["low","medium","high","xhigh","none"]}},
 "type":{"type":"array","items":{"type":"string","enum":["task","ticket","bug","feedback","epic"]}},
 "assignee":{"type":"string","description":"Email, exact name, 'me' or 'unassigned'"},
 "milestone":{"type":"array","items":{"type":"string"},"description":"Milestone names (needs project), or ['none']"},
@@ -46,7 +51,7 @@ func findItemsTool(set string) mcp.Tool {
 "text":{"type":"string","description":"Keyword search"},
 "inbox":{"type":"boolean","description":"Your inbox in its order; combines only with text and include_completed"},
 "include_completed":{"type":"boolean","description":"Inbox only"},
-"sort":{"type":"string","enum":["created_at","updated_at","due_date","item_number","type","title","status","priority","sla_target_at"]},
+"sort":{"type":"string","enum":["created_at","updated_at","due_date","item_number","type","title","status","priority","complexity","sla_target_at"]},
 "order":{"type":"string","enum":["asc","desc"]},
 "limit":{"type":"integer","description":"Default 50, at most 100"},
 "cursor":{"type":"string","description":"From the last result; repeat its filters"},
@@ -67,6 +72,7 @@ type findItemsArgs struct {
 	StatusCategory   []string `json:"status_category"`
 	Priority         []string `json:"priority"`
 	Type             []string `json:"type"`
+	Complexity       []string `json:"complexity"`
 	Assignee         string   `json:"assignee"`
 	Milestone        []string `json:"milestone"`
 	Repositories     []string `json:"repositories"`
@@ -102,6 +108,7 @@ func (a findItemsArgs) given() []string {
 	add("status_category", len(a.StatusCategory) > 0)
 	add("priority", len(a.Priority) > 0)
 	add("type", len(a.Type) > 0)
+	add("complexity", len(a.Complexity) > 0)
 	add("assignee", a.Assignee != "")
 	add("milestone", len(a.Milestone) > 0)
 	add("repositories", len(a.Repositories) > 0)
@@ -160,6 +167,11 @@ func checkFindItemsEnums(a findItemsArgs) error {
 	}
 	for _, c := range a.StatusCategory {
 		if err := check("status_category", c, statusCategories); err != nil {
+			return err
+		}
+	}
+	for _, c := range a.Complexity {
+		if err := check("complexity", c, complexityFilters); err != nil {
 			return err
 		}
 	}
@@ -434,6 +446,7 @@ func findByFilters(a findItemsArgs) *mcp.CallToolResult {
 	setList("status_category", a.StatusCategory)
 	setList("priority", a.Priority)
 	setList("type", a.Type)
+	setList("complexity", a.Complexity)
 	setList("labels_all", a.Label) // every one of them; ?label= is its deprecated alias
 	if len(a.Status) > 0 {
 		names := make([]string, len(a.Status))
@@ -608,6 +621,9 @@ func renderFoundItems(c *Client, list *WorkItemList, ns string, full bool) *mcp.
 		pn := names[p]
 		ref := fmt.Sprintf("%s-%d", showProject(c, p), it.ItemNumber)
 		parts := []string{fmt.Sprintf("- %s [%s] %s", ref, it.Type, it.Title), it.Status, it.Priority}
+		if it.Complexity != nil && *it.Complexity != "" {
+			parts = append(parts, *it.Complexity)
+		}
 		if it.AssigneeID != nil {
 			parts = append(parts, nameOr(pn.users, *it.AssigneeID))
 		} else {

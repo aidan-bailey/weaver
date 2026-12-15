@@ -178,7 +178,7 @@ export async function createWorkItem(
   request: APIRequestContext,
   token: string,
   projectKey: string,
-  data: { title: string; type: string; description?: string; priority?: string; assignee_id?: string; watcher_ids?: string[]; queue_id?: string; repository_ids?: string[] },
+  data: { title: string; type: string; description?: string; priority?: string; complexity?: string | null; assignee_id?: string; watcher_ids?: string[]; queue_id?: string; repository_ids?: string[] },
   namespace = 'default',
 ): Promise<{ id: string; item_number: number; display_id: string }> {
   const res = await request.post(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items`, {
@@ -195,7 +195,7 @@ export async function updateWorkItem(
   token: string,
   projectKey: string,
   itemNumber: number,
-  data: Record<string, unknown>,
+  data: Record<string, unknown> & { complexity?: string | null },
   namespace = 'default',
 ): Promise<void> {
   const res = await request.patch(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}`, {
@@ -218,6 +218,8 @@ export async function getWorkItem(
   title: string;
   status: string;
   priority?: string;
+  /** A level (`low`, `medium`, `high`, `xhigh`); left out when unset. */
+  complexity?: string;
   /** Left out when unset. */
   assignee_id?: string;
   description: string | null;

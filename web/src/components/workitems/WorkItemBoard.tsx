@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { useTranslation } from 'react-i18next'
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
 import { PriorityBadge } from './PriorityBadge'
+import { ComplexityBadge } from './ComplexityBadge'
+import { isComplexity } from '@/utils/complexity'
 import { RepoTags } from './RepoTags'
 import { LabelChips } from '@/components/labels/LabelChips'
 import { ParentChip, SubItemRollup } from './SubItemBadges'
@@ -331,6 +333,9 @@ function BoardCard<T extends WorkItem>({
         )}
         <span className={isCompleted ? 'opacity-40' : ''}><TypeBadge type={item.type} /></span>
         <span className={isCompleted ? 'opacity-40' : ''}><PriorityBadge priority={item.priority} /></span>
+        {isComplexity(item.complexity) && (
+          <span className={isCompleted ? 'opacity-40' : ''}><ComplexityBadge complexity={item.complexity} /></span>
+        )}
         {showStatus && (
           <span className={isCompleted ? 'opacity-40' : ''}><StatusBadge status={item.status} statuses={statuses} /></span>
         )}

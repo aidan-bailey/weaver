@@ -152,7 +152,7 @@ func newTPFixture() *tpFixture {
 		item: &model.WorkItem{
 			ID: itemID, ProjectID: projectID, ItemNumber: 23, DisplayID: "PROJ-23",
 			Type: "task", Title: "Add  the\nexport", Description: &desc,
-			Status: "in_progress", Priority: "high", Labels: []string{"backend", "api"},
+			Status: "in_progress", Priority: "high", Complexity: strPtr("high"), Labels: []string{"backend", "api"},
 		},
 		info:  &model.AuthInfo{UserID: alice, GlobalRole: model.RoleUser},
 		alice: alice,
@@ -223,10 +223,19 @@ func wantContains(t *testing.T, out string, parts ...string) {
 func TestRenderTransitionPrompt_ScalarPlaceholders(t *testing.T) {
 	f := newTPFixture()
 	out := f.render(t, tpAction(model.TransitionActionPromptSession,
-		"{{display_id}}|{{type}}|{{status}}|{{priority}}|{{from_status}}|{{to_status}}|{{project_key}}|{{url}}"))
-	want := "PROJ-23|task|In Progress|high|To Do|In Progress|PROJ|https://weaver.test/acme/projects/PROJ/items/23"
+		"{{display_id}}|{{type}}|{{status}}|{{priority}}|{{complexity}}|{{from_status}}|{{to_status}}|{{project_key}}|{{url}}"))
+	want := "PROJ-23|task|In Progress|high|high|To Do|In Progress|PROJ|https://weaver.test/acme/projects/PROJ/items/23"
 	if out != want {
 		t.Fatalf("got  %q\nwant %q", out, want)
+	}
+}
+
+func TestRenderTransitionPrompt_UnsetComplexityIsEmpty(t *testing.T) {
+	f := newTPFixture()
+	f.item.Complexity = nil
+	out := f.render(t, tpAction(model.TransitionActionPromptSession, "<{{complexity}}>"))
+	if out != "<>" {
+		t.Fatalf("got %q, want %q", out, "<>")
 	}
 }
 

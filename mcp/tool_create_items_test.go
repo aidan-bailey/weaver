@@ -168,6 +168,32 @@ func TestCreateItems_ResolvesNamesToIDs(t *testing.T) {
 	}
 }
 
+// complexity is sent as the level given. A sub-item that names none sends no
+// complexity key, whatever its parent has.
+func TestCreateItems_Complexity(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("default/TF")
+	serveCreates(api)
+	api.data("GET /api/v1/default/projects/TF/items/7", itemJSON("TF", 7, map[string]any{"complexity": "xhigh"}))
+
+	text, isErr := runTool(t, handleCreateItems, map[string]any{"items": []map[string]any{
+		{"project": "TF", "title": "Hard", "complexity": "high"},
+		{"project": "TF", "title": "Child", "parent": "TF-7"},
+	}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	creates := callsTo(api, "POST /api/v1/default/projects/TF/items")
+	if got := bodyOf(t, creates[0])["complexity"]; got != "high" {
+		t.Errorf("complexity = %v, want high", got)
+	}
+	if body := bodyOf(t, creates[1]); body["complexity"] != nil {
+		t.Errorf("a sub-item that names no complexity sent %v: %v", body["complexity"], body)
+	} else if _, present := body["complexity"]; present {
+		t.Errorf("a sub-item that names no complexity sent the key: %v", body)
+	}
+}
+
 // An unknown label is the API's 400 for that element, with its message; the
 // other items are created.
 func TestCreateItems_UnknownLabelIsReportedForItsItem(t *testing.T) {

@@ -48,7 +48,7 @@ type createWorkItemRequest struct {
 	Status        string                 `json:"status,omitempty"`
 	AssigneeID    *string                `json:"assignee_id,omitempty"`
 	Labels        []string               `json:"labels,omitempty"`
-	Complexity    *int                   `json:"complexity,omitempty"`
+	Complexity    json.RawMessage        `json:"complexity,omitempty"` // a level, or null for unset
 	ParentID      *string                `json:"parent_id,omitempty"`
 	QueueID       *string                `json:"queue_id,omitempty"`
 	MilestoneID   *string                `json:"milestone_id,omitempty"`
@@ -92,7 +92,7 @@ type workItemResponse struct {
 	Labels           []string                   `json:"labels"`
 	LabelDetails     []model.ItemLabel          `json:"label_details"`
 	Repositories     []model.WorkItemRepoSummary `json:"repositories,omitempty"`
-	Complexity       *int                       `json:"complexity,omitempty"`
+	Complexity       *string                    `json:"complexity,omitempty"`
 	CustomFields     map[string]interface{} `json:"custom_fields"`
 	DueDate          *string                `json:"due_date,omitempty"`
 	EstimatedSeconds *int                   `json:"estimated_seconds,omitempty"`
@@ -192,10 +192,15 @@ func (h *WorkItemHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Priority:     req.Priority,
 		Status:       req.Status,
 		Labels:       req.Labels,
-		Complexity:   req.Complexity,
 		Visibility:   req.Visibility,
 		CustomFields: req.CustomFields,
 	}
+	// On create, null is the same as leaving the field out.
+	complexity, _, ok := parseComplexityField(w, req.Complexity)
+	if !ok {
+		return
+	}
+	input.Complexity = complexity
 
 	if req.AssigneeID != nil {
 		id, ok := parseOptionalUUID(w, req.AssigneeID, "invalid assignee_id format")
@@ -419,6 +424,21 @@ func parseWorkItemListFilter(ctx context.Context, q url.Values) (*model.WorkItem
 				return nil, "invalid milestone parameter"
 			}
 			filter.MilestoneIDs = append(filter.MilestoneIDs, id)
+		}
+	}
+
+	// Parse complexity levels, with none standing for an unset complexity.
+	if raw := q.Get("complexity"); raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			part = strings.TrimSpace(part)
+			switch {
+			case part == "none":
+				filter.ComplexityNone = true
+			case model.IsValidComplexity(part):
+				filter.Complexities = append(filter.Complexities, part)
+			default:
+				return nil, "invalid complexity parameter: use low, medium, high, xhigh or none"
+			}
 		}
 	}
 
@@ -816,15 +836,12 @@ func (h *WorkItemHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if v, ok := raw["complexity"]; ok {
-		if string(v) == "null" {
-			input.ClearComplexity = true
-		} else {
-			complexity, ok := unmarshalField[int](w, v, "complexity")
-			if !ok {
-				return
-			}
-			input.Complexity = &complexity
+		complexity, clear, ok := parseComplexityField(w, v)
+		if !ok {
+			return
 		}
+		input.Complexity = complexity
+		input.ClearComplexity = clear
 	}
 
 	if v, ok := raw["estimated_seconds"]; ok {

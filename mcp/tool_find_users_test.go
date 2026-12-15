@@ -98,8 +98,8 @@ func TestReadToolDefinitions_ValidAndSmall(t *testing.T) {
 		}
 		size := len(tool.Name) + len(tool.Description) + len(tool.RawInputSchema)
 		t.Logf("%s: %d bytes", tool.Name, size)
-		if size > 2600 {
-			t.Errorf("%s: definition is %d bytes; keep it under 2,600", tool.Name, size)
+		if size > 2750 {
+			t.Errorf("%s: definition is %d bytes; keep it under 2,750", tool.Name, size)
 		}
 	}
 }

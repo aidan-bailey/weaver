@@ -64,7 +64,7 @@ const tagSearchMilestonesQuery = `SELECT m.id, m.project_id, m.name, m.status, m
 // tagWorkItemDetailQuery reads one undeleted work item with its assignee and
 // milestone names and its workflow status category. A status missing from its
 // workflow yields an empty category.
-const tagWorkItemDetailQuery = `SELECT wi.title, wi.type, wi.status, COALESCE(c.category, ''), wi.priority,
+const tagWorkItemDetailQuery = `SELECT wi.title, wi.type, wi.status, COALESCE(c.category, ''), wi.priority, wi.complexity,
 	u.display_name, m.name, ` + itemLabelNames + `, wi.due_date, wi.description
 	FROM work_items wi
 	LEFT JOIN work_item_categories c ON c.work_item_id = wi.id
@@ -159,7 +159,7 @@ func (r *AssistantTagRepository) SearchMilestones(ctx context.Context, projectID
 func (r *AssistantTagRepository) WorkItemDetail(ctx context.Context, projectID uuid.UUID, number int) (*model.TagWorkItemDetail, error) {
 	var d model.TagWorkItemDetail
 	err := r.db.QueryRowContext(ctx, tagWorkItemDetailQuery, projectID, number).Scan(
-		&d.Title, &d.Type, &d.Status, &d.StatusCategory, &d.Priority,
+		&d.Title, &d.Type, &d.Status, &d.StatusCategory, &d.Priority, &d.Complexity,
 		&d.AssigneeName, &d.MilestoneName, pq.Array(&d.Labels), &d.DueDate, &d.Description)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, model.ErrNotFound

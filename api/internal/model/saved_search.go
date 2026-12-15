@@ -17,6 +17,7 @@ type SavedSearchFilters struct {
 	Type         []string `json:"type,omitempty"`
 	Status       []string `json:"status,omitempty"`
 	Priority     []string `json:"priority,omitempty"`
+	Complexity   []string `json:"complexity,omitempty"`
 	Assignee     []string `json:"assignee,omitempty"`
 	Milestone    []string `json:"milestone,omitempty"`
 	Repositories []string `json:"repositories,omitempty"`

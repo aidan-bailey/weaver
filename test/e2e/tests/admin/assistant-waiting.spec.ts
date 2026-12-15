@@ -258,6 +258,14 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
     await expect(page.getByTestId('dock').getByText('Which do you want, A or B?', { exact: true })).toBeVisible();
 
+    // The dock's list files the item under Waiting on you and marks only the Designer's chat: the
+    // Assistant's chat on the item has replied and waits on nothing.
+    const list = await openList(page.getByTestId('dock'));
+    const group = list.getByRole('group', { name: 'Waiting on you', exact: true });
+    const row = group.locator(`[data-row-key="default/${item.displayId}"]`);
+    await expect(row).toHaveCount(1);
+    await expect(row.getByText('Waiting on you', { exact: true })).toHaveCount(1);
+
     // A page load that names the Designer, with no remembered choice, picks its chat over the Assistant's,
     // which is more recent.
     await page.evaluate(() => sessionStorage.clear());

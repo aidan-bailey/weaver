@@ -1164,7 +1164,7 @@ a turn finds on the other value.
   row per item, merged in the browser from the open chats and the user's active agents
   (`GET /user/agent-sessions`), grouped Waiting on you, Other agents and Chats
   (`web/src/utils/assistantList.ts`). An item's row carries one mark per open chat on it (the agent's
-  icon and the chat's marker, `web/src/components/dock/chatMarkers.ts`), and its close closes all of
+  icon and the chat's marker: approval, waiting, replying or unread, `web/src/components/dock/chatMarkers.ts`), and its close closes all of
   them. The dock opens or drafts the chat for the item on the current route, or for a row picked in
   the list without navigating, and a draft, which is an item and an agent, becomes a conversation on
   its first message. While the open dock shows a draft it polls the chat list, and a chat that

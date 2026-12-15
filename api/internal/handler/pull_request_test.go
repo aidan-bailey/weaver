@@ -281,6 +281,8 @@ type prhEnv struct {
 	item     *model.WorkItem
 	other    *model.WorkItem // item 9, not linked by Open
 	session  *model.LoomSession
+	loom     *ashLoom
+	landRows *ashSessions // the sessions the real lander records a land on; shares e.session
 	router   http.Handler
 }
 
@@ -300,14 +302,17 @@ func newPRHEnv(t *testing.T) *prhEnv {
 		code:     &prhCode{},
 		mirror:   &prhMirror{refs: map[string]string{"main": prhBase, branch: prhHead}, mergeBase: prhMerge},
 	}
+	loomID := int64(42)
 	e.item = &model.WorkItem{ID: uuid.New(), ProjectID: e.project.ID, ItemNumber: 7}
 	e.other = &model.WorkItem{ID: uuid.New(), ProjectID: e.project.ID, ItemNumber: 9}
 	e.session = &model.LoomSession{
 		ID: uuid.New(), WorkItemID: e.item.ID, SourceRepositoryID: &e.repo.ID, Branch: &branch,
-		Title: "Agent session", Status: "running", CreatedAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
+		LoomSessionID: &loomID, Title: "Agent session", Status: "running", CreatedAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
 	}
 	e.sessions = &prhSessions{rows: map[uuid.UUID]*model.LoomSession{e.session.ID: e.session}, byKey: map[uuid.UUID]uuid.UUID{}}
 	e.repos = &prhRepos{repo: e.repo}
+	e.loom = &ashLoom{landRaw: `{"base":"main","head":"` + prhHead + `","already":false,"notices":null}`}
+	e.landRows = &ashSessions{rows: map[uuid.UUID]*model.LoomSession{e.session.ID: e.session}}
 	projects := newMockProjectRepo()
 	if err := projects.Create(context.Background(), e.project); err != nil {
 		t.Fatal(err)
@@ -317,6 +322,7 @@ func newPRHEnv(t *testing.T) *prhEnv {
 		Items: &prhItems{items: []*model.WorkItem{e.item, e.other}}, Repos: e.repos, ProjectRepos: e.assigned,
 		ItemEvents: &prhItemEvents{}, MirrorSync: &prhMirrorSync{}, Mirror: e.mirror, Code: e.code,
 		BaseURL: "https://w.example",
+		Lander:  service.NewAgentSessionService(service.AgentSessionDeps{Sessions: e.landRows, Loom: e.loom}),
 	}))
 	r := chi.NewRouter()
 	r.Post("/api/v1/user/"+PathAgentPullRequest, h.OpenForAgentSession)
@@ -329,6 +335,7 @@ func newPRHEnv(t *testing.T) *prhEnv {
 				r.Patch("/", h.Update)
 				r.Post("/close", h.Close)
 				r.Post("/reopen", h.Reopen)
+				r.Post("/merge", h.Merge)
 				r.Get("/events", h.Events)
 				r.Get("/comments", h.ListComments)
 				r.Post("/comments", h.CreateComment)
@@ -912,6 +919,7 @@ func TestPullRequestHandler_WritesRefuseAViewer(t *testing.T) {
 		{http.MethodPatch, "", map[string]any{"title": "x"}},
 		{http.MethodPost, "/close", nil},
 		{http.MethodPost, "/reopen", nil},
+		{http.MethodPost, "/merge", map[string]any{"head": prhHead}},
 		{http.MethodPost, "/items", map[string]any{"item_number": 9}},
 		{http.MethodDelete, "/items/9", nil},
 	} {

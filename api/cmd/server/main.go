@@ -510,6 +510,7 @@ func main() {
 		agentDeps.Mirrors = repository.NewRepoMirrorRepository(db)
 	}
 	agentSessionService := service.NewAgentSessionService(agentDeps)
+	pullRequestDeps.Lander = agentSessionService
 	workItemService.SetAgentSessions(agentSessionService)
 
 	// Transition triggers: after a person's status change, run the exact
@@ -1211,6 +1212,7 @@ func main() {
 								r.Patch("/", pullRequests.Update)
 								r.Post("/close", pullRequests.Close)
 								r.Post("/reopen", pullRequests.Reopen)
+								r.Post("/merge", pullRequests.Merge)
 								r.Get("/events", pullRequests.Events)
 								r.Get("/comments", pullRequests.ListComments)
 								r.Post("/comments", pullRequests.CreateComment)

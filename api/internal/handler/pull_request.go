@@ -490,6 +490,42 @@ func (h *PullRequestHandler) Reopen(w http.ResponseWriter, r *http.Request) {
 	h.changeState(w, r, h.svc.Reopen, "failed to reopen pull request")
 }
 
+// mergePullRequestResponse is the pull request after a merge, with loom's
+// answer to the land unchanged. Land is null when the pull request was already
+// merged, so nothing was landed.
+type mergePullRequestResponse struct {
+	pullRequestResponse
+	Land json.RawMessage `json:"land"`
+}
+
+// Merge handles POST /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/merge.
+// The body is {"head": "<commit>"}, the head the caller reviewed; it is required.
+func (h *PullRequestHandler) Merge(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	repoID, number, ok := parsePullRequestRoute(w, r)
+	if !ok {
+		return
+	}
+	head, ok := landRequestHead(w, r)
+	if !ok {
+		return
+	}
+	if head == "" {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return
+	}
+	res, err := h.svc.Merge(r.Context(), info, chi.URLParam(r, "projectKey"), repoID, number, head)
+	if err != nil {
+		handlePullRequestError(w, r, err, "failed to merge pull request")
+		return
+	}
+	writeData(w, http.StatusOK, mergePullRequestResponse{pullRequestResponse: toPullRequestResponse(res.Detail), Land: res.Land})
+}
+
 func (h *PullRequestHandler) changeState(
 	w http.ResponseWriter, r *http.Request,
 	change func(context.Context, *model.AuthInfo, string, uuid.UUID, int) (*service.PullRequestDetail, error),

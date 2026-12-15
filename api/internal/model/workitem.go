@@ -145,44 +145,44 @@ type DetachedSubItemLink struct {
 
 // WorkItem represents a task, ticket, bug, feedback item, or epic.
 type WorkItem struct {
-	ID              uuid.UUID              `json:"id"`
-	ProjectID       uuid.UUID              `json:"project_id"`
-	QueueID         *uuid.UUID             `json:"queue_id,omitempty"`
-	MilestoneID     *uuid.UUID             `json:"milestone_id,omitempty"`
-	ParentID        *uuid.UUID             `json:"parent_id,omitempty"`
-	ParentPosition  int                    `json:"parent_position"`
-	Parent          *ParentSummary         `json:"parent,omitempty"`
-	SubItemSummary  *SubItemSummary        `json:"sub_item_summary,omitempty"`
-	BlockerSummary  BlockerSummary         `json:"blocker_summary"`
+	ID             uuid.UUID       `json:"id"`
+	ProjectID      uuid.UUID       `json:"project_id"`
+	QueueID        *uuid.UUID      `json:"queue_id,omitempty"`
+	MilestoneID    *uuid.UUID      `json:"milestone_id,omitempty"`
+	ParentID       *uuid.UUID      `json:"parent_id,omitempty"`
+	ParentPosition int             `json:"parent_position"`
+	Parent         *ParentSummary  `json:"parent,omitempty"`
+	SubItemSummary *SubItemSummary `json:"sub_item_summary,omitempty"`
+	BlockerSummary BlockerSummary  `json:"blocker_summary"`
 	// OpenFindingsCount is the number of undismissed item-check findings the
 	// item shows. It is 0 with item checks off, and on a read that does not
 	// enrich the item with its hierarchy.
-	OpenFindingsCount int `json:"open_findings_count"`
-	ItemNumber      int                    `json:"item_number"`
-	DisplayID       string                 `json:"display_id"`
-	Type            string                 `json:"type"`
-	Title           string                 `json:"title"`
-	Description     *string                `json:"description,omitempty"`
-	Status          string                 `json:"status"`
-	Priority        string                 `json:"priority"`
-	AssigneeID      *uuid.UUID             `json:"assignee_id,omitempty"`
-	ReporterID      uuid.UUID              `json:"reporter_id"`
-	ReporterName    string                 `json:"reporter_name"`
-	PortalContactID *uuid.UUID             `json:"portal_contact_id,omitempty"`
-	Visibility      string                 `json:"visibility"`
-	Labels          []string               `json:"labels"`        // qualified names, derived from LabelDetails
-	LabelDetails    []ItemLabel            `json:"label_details"` // filled by every read; the label tables are the only store
-	Repositories    []WorkItemRepoSummary  `json:"repositories,omitempty"`
-	Complexity      *string                `json:"complexity,omitempty"`
-	CustomFields    map[string]interface{} `json:"custom_fields"`
-	DueDate         *time.Time             `json:"due_date,omitempty"`
-	ResolvedAt      *time.Time             `json:"resolved_at,omitempty"`
-	EstimatedSeconds *int                  `json:"estimated_seconds,omitempty"`
-	SLATargetAt     *time.Time             `json:"sla_target_at,omitempty"`
-	StatusCategory  string                 `json:"status_category,omitempty"` // set only by ListAcross
-	CreatedAt       time.Time              `json:"created_at"`
-	UpdatedAt       time.Time              `json:"updated_at"`
-	DeletedAt       *time.Time             `json:"-"`
+	OpenFindingsCount int                    `json:"open_findings_count"`
+	ItemNumber        int                    `json:"item_number"`
+	DisplayID         string                 `json:"display_id"`
+	Type              string                 `json:"type"`
+	Title             string                 `json:"title"`
+	Description       *string                `json:"description,omitempty"`
+	Status            string                 `json:"status"`
+	Priority          string                 `json:"priority"`
+	AssigneeID        *uuid.UUID             `json:"assignee_id,omitempty"`
+	ReporterID        uuid.UUID              `json:"reporter_id"`
+	ReporterName      string                 `json:"reporter_name"`
+	PortalContactID   *uuid.UUID             `json:"portal_contact_id,omitempty"`
+	Visibility        string                 `json:"visibility"`
+	Labels            []string               `json:"labels"`        // qualified names, derived from LabelDetails
+	LabelDetails      []ItemLabel            `json:"label_details"` // filled by every read; the label tables are the only store
+	Repositories      []WorkItemRepoSummary  `json:"repositories,omitempty"`
+	Complexity        *string                `json:"complexity,omitempty"`
+	CustomFields      map[string]interface{} `json:"custom_fields"`
+	DueDate           *time.Time             `json:"due_date,omitempty"`
+	ResolvedAt        *time.Time             `json:"resolved_at,omitempty"`
+	EstimatedSeconds  *int                   `json:"estimated_seconds,omitempty"`
+	SLATargetAt       *time.Time             `json:"sla_target_at,omitempty"`
+	StatusCategory    string                 `json:"status_category,omitempty"` // set only by ListAcross
+	CreatedAt         time.Time              `json:"created_at"`
+	UpdatedAt         time.Time              `json:"updated_at"`
+	DeletedAt         *time.Time             `json:"-"`
 }
 
 // Actor type constants for work item events.
@@ -222,39 +222,39 @@ func (l LabelFilterList) Empty() bool {
 
 // WorkItemFilter holds all possible filter criteria for listing work items.
 type WorkItemFilter struct {
-	Types      []string   // filter by type (multiple allowed)
-	Statuses   []string   // filter by status (multiple allowed)
-	Priorities []string   // filter by priority (multiple allowed)
-	AssigneeID  *uuid.UUID   // specific assignee (deprecated, single-value)
-	AssigneeIDs []uuid.UUID  // specific assignees (multiple allowed)
-	Unassigned  bool         // true = include WHERE assignee_id IS NULL
-	AssigneeMe  bool         // true = include the caller's user ID
-	QueueID    *uuid.UUID // filter by queue
-	ReporterID *uuid.UUID // filter by reporter (customer's own tickets)
-	MilestoneIDs  []uuid.UUID // filter by milestone (multiple allowed)
-	MilestoneNone bool        // true = WHERE milestone_id IS NULL
-	Complexities   []string    // filter by complexity level (any of)
-	ComplexityNone bool        // true = include items with no complexity set
-	SourceRepoIDs  []uuid.UUID // filter by linked source repository (any of)
-	SourceRepoNone bool        // true = items with no linked (non-deleted) repository
-	ParentID        *uuid.UUID // children of a specific parent
-	ParentDisplayID string     // filter children of parent by display ID (resolved in service layer)
-	ParentNone      bool       // true = top-level items only (parent_id IS NULL)
-	HasParent       *bool      // true = has parent; false = top-level only (parent_id IS NULL)
-	HasSubItems     *bool      // true = has non-deleted direct sub-items; false = has none
-	Dependency      string     // "", DependencyBlocked or DependencyReady
-	HasProblems     bool       // true = only items that show at least one open item check finding
+	Types                            []string        // filter by type (multiple allowed)
+	Statuses                         []string        // filter by status (multiple allowed)
+	Priorities                       []string        // filter by priority (multiple allowed)
+	AssigneeID                       *uuid.UUID      // specific assignee (deprecated, single-value)
+	AssigneeIDs                      []uuid.UUID     // specific assignees (multiple allowed)
+	Unassigned                       bool            // true = include WHERE assignee_id IS NULL
+	AssigneeMe                       bool            // true = include the caller's user ID
+	QueueID                          *uuid.UUID      // filter by queue
+	ReporterID                       *uuid.UUID      // filter by reporter (customer's own tickets)
+	MilestoneIDs                     []uuid.UUID     // filter by milestone (multiple allowed)
+	MilestoneNone                    bool            // true = WHERE milestone_id IS NULL
+	Complexities                     []string        // filter by complexity level (any of)
+	ComplexityNone                   bool            // true = include items with no complexity set
+	SourceRepoIDs                    []uuid.UUID     // filter by linked source repository (any of)
+	SourceRepoNone                   bool            // true = items with no linked (non-deleted) repository
+	ParentID                         *uuid.UUID      // children of a specific parent
+	ParentDisplayID                  string          // filter children of parent by display ID (resolved in service layer)
+	ParentNone                       bool            // true = top-level items only (parent_id IS NULL)
+	HasParent                        *bool           // true = has parent; false = top-level only (parent_id IS NULL)
+	HasSubItems                      *bool           // true = has non-deleted direct sub-items; false = has none
+	Dependency                       string          // "", DependencyBlocked or DependencyReady
+	HasProblems                      bool            // true = only items that show at least one open item check finding
 	LabelsAll, LabelsAny, LabelsNone LabelFilterList // carries every label / at least one / none of them
-	ItemIDs          []uuid.UUID // filter to specific item IDs (used by watchlist)
-	SkipProjectFilter bool       // when true, do not add project_id condition (cross-project queries)
-	ProjectIDs       []uuid.UUID // when non-empty, restrict to these projects (replaces the single project_id condition)
-	StatusCategories []string    // filter by workflow status category: todo, in_progress, done, cancelled
-	Search     string     // full-text search query
-	Sort       string     // sort field: created_at, updated_at, priority, due_date, item_number
-	Order      string     // asc or desc
-	ExcludeResolved bool       // true = WHERE resolved_at IS NULL (hide completed)
-	Cursor     *uuid.UUID // cursor-based pagination: items after this ID
-	Limit      int        // page size (max 100, default 50)
+	ItemIDs                          []uuid.UUID     // filter to specific item IDs (used by watchlist)
+	SkipProjectFilter                bool            // when true, do not add project_id condition (cross-project queries)
+	ProjectIDs                       []uuid.UUID     // when non-empty, restrict to these projects (replaces the single project_id condition)
+	StatusCategories                 []string        // filter by workflow status category: todo, in_progress, done, cancelled
+	Search                           string          // full-text search query
+	Sort                             string          // sort field: created_at, updated_at, priority, due_date, item_number
+	Order                            string          // asc or desc
+	ExcludeResolved                  bool            // true = WHERE resolved_at IS NULL (hide completed)
+	Cursor                           *uuid.UUID      // cursor-based pagination: items after this ID
+	Limit                            int             // page size (max 100, default 50)
 }
 
 // WorkItemList is the paginated result for work item listings.

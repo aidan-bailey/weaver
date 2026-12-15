@@ -21,6 +21,7 @@ import {
   type UpdatePullRequestInput,
 } from '@/api/pullRequests'
 import { isNotFound } from '@/utils/apiError'
+import { namespacedKey } from '@/utils/namespacedKey'
 
 export const pullRequestKeys = {
   all: (projectKey: string) => ['projects', projectKey, 'pull-requests'] as const,
@@ -102,17 +103,20 @@ export function useItemPullRequests(projectKey: string, itemNumber: number, opts
   })
 }
 
-/** The item's sessions the Open dialog can offer. `enabled` (default true) holds the request back, e.g. until the dialog opens. */
-export function useOpenableSessions(projectKey: string, itemNumber: number, opts: { enabled?: boolean } = {}) {
+/**
+ * The item's sessions the Open dialog can offer. `enabled` (default true) holds the request back, e.g. until the dialog opens.
+ * `namespace` is the project's slug when it is not the active namespace; the key widens only then.
+ */
+export function useOpenableSessions(projectKey: string, itemNumber: number, opts: { enabled?: boolean; namespace?: string } = {}) {
   return useQuery({
-    queryKey: pullRequestKeys.sessions(projectKey, itemNumber),
-    queryFn: () => listOpenableSessions(projectKey, itemNumber),
+    queryKey: namespacedKey(pullRequestKeys.sessions(projectKey, itemNumber), opts.namespace),
+    queryFn: () => listOpenableSessions(projectKey, itemNumber, opts.namespace),
     enabled: !!projectKey && itemNumber > 0 && (opts.enabled ?? true),
   })
 }
 
-function invalidatePullRequests(qc: QueryClient, projectKey: string) {
-  return qc.invalidateQueries({ queryKey: pullRequestKeys.all(projectKey) })
+function invalidatePullRequests(qc: QueryClient, projectKey: string, namespace?: string) {
+  return qc.invalidateQueries({ queryKey: namespacedKey(pullRequestKeys.all(projectKey), namespace) })
 }
 
 /**
@@ -132,19 +136,22 @@ function invalidatePullRequestComments(qc: QueryClient, projectKey: string, repo
  * Refreshes the item page's own queries (its Activity list, `['projects', projectKey, 'items', itemNumber, 'events']`,
  * records a pull_request_linked or pull_request_unlinked entry) beside the project's pull request queries.
  */
-function invalidateItemPullRequests(qc: QueryClient, projectKey: string, itemNumber: number) {
+function invalidateItemPullRequests(qc: QueryClient, projectKey: string, itemNumber: number, namespace?: string) {
   return Promise.all([
-    invalidatePullRequests(qc, projectKey),
-    qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items', itemNumber] }),
+    invalidatePullRequests(qc, projectKey, namespace),
+    qc.invalidateQueries({ queryKey: namespacedKey(['projects', projectKey, 'items', itemNumber], namespace) }),
   ])
 }
 
-/** Opens a pull request from one of the item's sessions; refreshes the project's pull requests and the item's queries. */
-export function useOpenPullRequest(projectKey: string, itemNumber: number) {
+/**
+ * Opens a pull request from one of the item's sessions; refreshes the project's pull requests and the item's queries.
+ * `namespace` is the project's slug when it is not the active namespace; the request and the invalidations follow it.
+ */
+export function useOpenPullRequest(projectKey: string, itemNumber: number, namespace?: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (body: OpenPullRequestInput) => openPullRequest(projectKey, body),
-    onSuccess: () => invalidateItemPullRequests(qc, projectKey, itemNumber),
+    mutationFn: (body: OpenPullRequestInput) => openPullRequest(projectKey, body, namespace),
+    onSuccess: () => invalidateItemPullRequests(qc, projectKey, itemNumber, namespace),
   })
 }
 

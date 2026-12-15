@@ -149,10 +149,11 @@ export interface UpdatePullRequestInput {
   description?: string
 }
 
-const pullsPath = (projectKey: string) => `${nsPrefix()}/projects/${projectKey}/pull-requests`
+/** `namespace` is the project's namespace slug when it is not the active one. */
+const pullsPath = (projectKey: string, namespace?: string) => `${nsPrefix(namespace)}/projects/${projectKey}/pull-requests`
 const pullPath = (projectKey: string, repoId: string, number: number) => `${pullsPath(projectKey)}/${repoId}/${number}`
-const itemPullsPath = (projectKey: string, itemNumber: number) =>
-  `${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/pull-requests`
+const itemPullsPath = (projectKey: string, itemNumber: number, namespace?: string) =>
+  `${nsPrefix(namespace)}/projects/${projectKey}/items/${itemNumber}/pull-requests`
 
 export async function listPullRequests(projectKey: string, filter: PullRequestFilter, cursor?: string) {
   const params: Record<string, string> = { state: filter.state }
@@ -167,8 +168,8 @@ export async function getPullRequest(projectKey: string, repoId: string, number:
   return res.data.data
 }
 
-export async function openPullRequest(projectKey: string, body: OpenPullRequestInput) {
-  const res = await api.post<DataResponse<PullRequestDetail>>(pullsPath(projectKey), body)
+export async function openPullRequest(projectKey: string, body: OpenPullRequestInput, namespace?: string) {
+  const res = await api.post<DataResponse<PullRequestDetail>>(pullsPath(projectKey, namespace), body)
   return res.data.data
 }
 
@@ -242,7 +243,7 @@ export async function listItemPullRequests(projectKey: string, itemNumber: numbe
   return res.data.data
 }
 
-export async function listOpenableSessions(projectKey: string, itemNumber: number) {
-  const res = await api.get<DataResponse<OpenableSession[]>>(`${itemPullsPath(projectKey, itemNumber)}/sessions`)
+export async function listOpenableSessions(projectKey: string, itemNumber: number, namespace?: string) {
+  const res = await api.get<DataResponse<OpenableSession[]>>(`${itemPullsPath(projectKey, itemNumber, namespace)}/sessions`)
   return res.data.data
 }

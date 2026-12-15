@@ -54,6 +54,13 @@ const getPullRequestByNumberQuery = `SELECT ` + pullRequestColumns + ` ` + pullR
 const openPullRequestForSessionQuery = `SELECT ` + pullRequestColumns + ` ` + pullRequestFrom + `
 	WHERE pr.session_id = $1 AND pr.state = 'open'`
 
+// latestPullRequestForSessionQuery reads the pull request the session ($1)
+// shows: its open one, else its newest.
+const latestPullRequestForSessionQuery = `SELECT ` + pullRequestColumns + ` ` + pullRequestFrom + `
+	WHERE pr.session_id = $1
+	ORDER BY (pr.state = 'open') DESC, pr.created_at DESC, pr.id DESC
+	LIMIT 1`
+
 // pullRequestItemsQuery reads a pull request's ($1) linked items. A deleted
 // item is filtered in the ON clause, so it drops out of the list.
 const pullRequestItemsQuery = `SELECT l.work_item_id, wi.item_number, wi.display_id, wi.title, wi.status, l.session_item, l.created_at
@@ -323,6 +330,19 @@ func (r *PullRequestRepository) OpenForSession(ctx context.Context, sessionID uu
 			return nil, model.ErrNotFound
 		}
 		return nil, fmt.Errorf("getting the session's open pull request: %w", err)
+	}
+	return pr, nil
+}
+
+// LatestForSession returns the session's open pull request, else its newest
+// one, or model.ErrNotFound when it has none.
+func (r *PullRequestRepository) LatestForSession(ctx context.Context, sessionID uuid.UUID) (*model.PullRequest, error) {
+	pr, err := scanPullRequest(r.db.QueryRowContext(ctx, latestPullRequestForSessionQuery, sessionID))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("getting the session's latest pull request: %w", err)
 	}
 	return pr, nil
 }

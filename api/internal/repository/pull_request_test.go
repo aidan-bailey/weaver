@@ -106,6 +106,18 @@ func TestPullRequestEventsQuery_OrdersByID(t *testing.T) {
 	}
 }
 
+func TestLatestPullRequestForSessionQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"pr.session_id = $1",
+		"ORDER BY (pr.state = 'open') DESC, pr.created_at DESC, pr.id DESC",
+		"LIMIT 1",
+	} {
+		if !strings.Contains(latestPullRequestForSessionQuery, want) {
+			t.Errorf("the latest-for-session query lacks %q:\n%s", want, latestPullRequestForSessionQuery)
+		}
+	}
+}
+
 func TestOpenPullRequestsForFollowQuery_Shape(t *testing.T) {
 	for _, want := range []string{
 		"pr.state = 'open'",

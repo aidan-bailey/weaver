@@ -31,9 +31,13 @@ type prStore struct {
 	stateErr      error
 	stateRace     bool
 	closedBy      *uuid.UUID
+	onCreate      func(s *prStore) // runs in Create before createErr is answered
 }
 
 func (s *prStore) Create(_ context.Context, pr *model.PullRequest, sessionItemID uuid.UUID, opened *model.PullRequestEvent) error {
+	if s.onCreate != nil {
+		s.onCreate(s)
+	}
 	if s.createErr != nil {
 		return s.createErr
 	}
@@ -158,7 +162,17 @@ func (s *prStore) Events(context.Context, uuid.UUID) ([]model.PullRequestEvent, 
 }
 
 type prSessions struct {
-	rows map[uuid.UUID]*model.LoomSession
+	rows  map[uuid.UUID]*model.LoomSession
+	byKey map[uuid.UUID]uuid.UUID // API key ID -> session ID
+}
+
+func (s *prSessions) ActiveByAPIKey(_ context.Context, keyID uuid.UUID) (*model.LoomSession, error) {
+	row, ok := s.rows[s.byKey[keyID]]
+	if !ok || row.EndedAt != nil {
+		return nil, model.ErrNotFound
+	}
+	cp := *row
+	return &cp, nil
 }
 
 func (s *prSessions) GetByID(_ context.Context, id uuid.UUID) (*model.LoomSession, error) {
@@ -229,9 +243,33 @@ func (m *prMirrorSync) RequestSync(_ context.Context, id uuid.UUID) (bool, error
 	return true, nil
 }
 
-type prProjects struct{ project *model.Project }
+type prProjects struct {
+	project *model.Project
+	slug    string // the project's namespace slug; "" resolves none
+	nsErr   error  // ResolveNamespacesByIDs answers it, when set
+}
 
-func (p prProjects) GetByKey(_ context.Context, key string) (*model.Project, error) {
+func (p *prProjects) GetByID(_ context.Context, id uuid.UUID) (*model.Project, error) {
+	if p.project.ID != id {
+		return nil, model.ErrNotFound
+	}
+	return p.project, nil
+}
+
+func (p *prProjects) ResolveNamespacesByIDs(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]model.ProjectNamespaceInfo, error) {
+	if p.nsErr != nil {
+		return nil, p.nsErr
+	}
+	out := map[uuid.UUID]model.ProjectNamespaceInfo{}
+	for _, id := range ids {
+		if id == p.project.ID && p.slug != "" {
+			out[id] = model.ProjectNamespaceInfo{NamespaceSlug: p.slug}
+		}
+	}
+	return out, nil
+}
+
+func (p *prProjects) GetByKey(_ context.Context, key string) (*model.Project, error) {
 	if p.project.Key != key {
 		return nil, model.ErrNotFound
 	}
@@ -265,6 +303,8 @@ type prFixture struct {
 	session    *model.LoomSession
 	member     *model.AuthInfo
 	roleOf     map[string]*model.AuthInfo
+	projects   *prProjects
+	bot        *model.AuthInfo // the key of fx.session, a member's
 }
 
 const prSessionHead = "9999999999999999999999999999999999999999"
@@ -295,7 +335,10 @@ func newPRFixture(t *testing.T) *prFixture {
 		CreatedAt: time.Now().UTC(),
 	}
 	fx.session.HeadCommit = &sessHead
-	fx.sessions = &prSessions{rows: map[uuid.UUID]*model.LoomSession{fx.session.ID: fx.session}}
+	fx.sessions = &prSessions{
+		rows:  map[uuid.UUID]*model.LoomSession{fx.session.ID: fx.session},
+		byKey: map[uuid.UUID]uuid.UUID{},
+	}
 	fx.items = &prItems{items: map[uuid.UUID]*model.WorkItem{fx.item.ID: fx.item}}
 	fx.repos = &prRepos{repos: map[uuid.UUID]*model.SourceRepo{fx.repo.ID: fx.repo}}
 
@@ -312,8 +355,12 @@ func newPRFixture(t *testing.T) *prFixture {
 	fx.roleOf["non-member"] = &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
 	fx.roleOf["global-admin"] = &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}
 	fx.roleOf["system-key"] = &model.AuthInfo{KeyType: model.KeyTypeSystem, KeyID: uuid.New(), KeyName: "ci", GlobalRole: model.RoleAdmin}
+	fx.projects = &prProjects{project: fx.project}
+	fx.bot = &model.AuthInfo{UserID: fx.member.UserID, KeyType: model.KeyTypeUser, KeyID: uuid.New(), GlobalRole: model.RoleUser}
+	fx.sessions.byKey[fx.bot.KeyID] = fx.session.ID
 	fx.svc = NewPullRequestService(PullRequestDeps{
-		PullRequests: fx.store, Comments: fx.comments, Sessions: fx.sessions, Projects: prProjects{project: fx.project},
+		PullRequests: fx.store, Comments: fx.comments, Sessions: fx.sessions, Projects: fx.projects,
+		BaseURL: "https://w.example",
 		Members: prMembers{roles: roles}, Items: fx.items, Repos: fx.repos, ProjectRepos: fx.projRepos,
 		ItemEvents: fx.itemEvents, MirrorSync: fx.sync, Mirror: fx.mirror,
 	})
@@ -1143,5 +1190,186 @@ func TestPullRequestService_ListEvents(t *testing.T) {
 	}
 	if _, err := fx.svc.ListEvents(ctx, fx.member, "PROJ", fx.repo.ID, 5); !errors.Is(err, model.ErrNotFound) {
 		t.Errorf("missing pull request err = %v, want ErrNotFound", err)
+	}
+}
+
+func (fx *prFixture) openAsAgent(title string) (*AgentPullRequest, error) {
+	return fx.svc.OpenForAgentSession(context.Background(), fx.bot, AgentPullRequestInput{Title: title})
+}
+
+func TestPullRequestService_OpenForAgentSession_Opens(t *testing.T) {
+	fx := newPRFixture(t)
+	res, err := fx.svc.OpenForAgentSession(context.Background(), fx.bot, AgentPullRequestInput{Title: "  Add it ", Description: "d"})
+	if err != nil {
+		t.Fatalf("OpenForAgentSession: %v", err)
+	}
+	d := res.Detail
+	if res.AlreadyOpen {
+		t.Error("AlreadyOpen = true, want false")
+	}
+	if d.AuthorID == nil || *d.AuthorID != fx.bot.UserID {
+		t.Errorf("author = %v, want %v", d.AuthorID, fx.bot.UserID)
+	}
+	if d.SessionID == nil || *d.SessionID != fx.session.ID {
+		t.Errorf("session = %v, want %v", d.SessionID, fx.session.ID)
+	}
+	if d.Title != "Add it" || d.Description != "d" {
+		t.Errorf("title/description = %q / %q", d.Title, d.Description)
+	}
+	if want := "https://w.example/d/projects/PROJ/pull-requests/" + fx.repo.ID.String() + "/1"; res.URL != want {
+		t.Errorf("URL = %q, want %q", res.URL, want)
+	}
+	if len(fx.itemEvents.events) != 1 || len(fx.sync.ids) != 1 {
+		t.Errorf("item events / syncs = %d / %d, want 1 / 1", len(fx.itemEvents.events), len(fx.sync.ids))
+	}
+}
+
+func TestPullRequestService_OpenForAgentSession_AlreadyOpenReturnsItUnchanged(t *testing.T) {
+	fx := newPRFixture(t)
+	kept := fx.seed(model.PullRequestOpen)
+	kept.SessionID = &fx.session.ID
+	rows := len(fx.store.prs)
+	res, err := fx.openAsAgent("a different title")
+	if err != nil {
+		t.Fatalf("OpenForAgentSession: %v", err)
+	}
+	if !res.AlreadyOpen || res.Detail.Title != "seeded" || res.Detail.Number != kept.Number {
+		t.Errorf("result = already_open %v, title %q, number %d; want the seeded pull request", res.AlreadyOpen, res.Detail.Title, res.Detail.Number)
+	}
+	if len(fx.store.prs) != rows || len(fx.itemEvents.events) != 0 || len(fx.sync.ids) != 0 {
+		t.Errorf("an already-open answer left effects: prs=%d events=%d syncs=%d", len(fx.store.prs), len(fx.itemEvents.events), len(fx.sync.ids))
+	}
+	if res.URL == "" {
+		t.Error("URL is empty, want the existing pull request's link")
+	}
+}
+
+func TestPullRequestService_OpenForAgentSession_LostRaceReturnsTheWinner(t *testing.T) {
+	fx := newPRFixture(t)
+	fx.store.createErr = model.ErrAlreadyExists
+	_, err := fx.openAsAgent("T")
+	if !errors.Is(err, model.ErrConflict) || keyOf(t, err) != "pull_request_already_open" {
+		t.Fatalf("without a winner: err = %v, want 409 pull_request_already_open", err)
+	}
+
+	fx.store.onCreate = func(s *prStore) {
+		sid := fx.session.ID
+		s.prs = append(s.prs, &model.PullRequest{
+			ID: uuid.Must(uuid.NewV7()), RepositoryID: fx.repo.ID, ProjectID: fx.project.ID, SessionID: &sid,
+			Number: 4, State: model.PullRequestOpen, Title: "winner",
+		})
+	}
+	res, err := fx.openAsAgent("T")
+	if err != nil {
+		t.Fatalf("with a winner: %v", err)
+	}
+	if !res.AlreadyOpen || res.Detail.Number != 4 || res.Detail.Title != "winner" {
+		t.Errorf("result = already_open %v, #%d %q; want the winner's #4", res.AlreadyOpen, res.Detail.Number, res.Detail.Title)
+	}
+}
+
+func TestPullRequestService_OpenForAgentSession_NotASessionKey(t *testing.T) {
+	ended := newPRFixture(t)
+	now := time.Now().UTC()
+	ended.session.EndedAt = &now
+
+	tests := []struct {
+		name string
+		fx   *prFixture
+		info func(fx *prFixture) *model.AuthInfo
+	}{
+		{"nil info", newPRFixture(t), func(*prFixture) *model.AuthInfo { return nil }},
+		{"a login", newPRFixture(t), func(fx *prFixture) *model.AuthInfo { return fx.member }},
+		{"a system key", newPRFixture(t), func(fx *prFixture) *model.AuthInfo { return fx.roleOf["system-key"] }},
+		{"a key of no session", newPRFixture(t), func(fx *prFixture) *model.AuthInfo {
+			return &model.AuthInfo{UserID: fx.member.UserID, KeyType: model.KeyTypeUser, KeyID: uuid.New()}
+		}},
+		{"a key of an ended session", ended, func(fx *prFixture) *model.AuthInfo { return fx.bot }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := tt.fx.svc.OpenForAgentSession(context.Background(), tt.info(tt.fx), AgentPullRequestInput{Title: "T"})
+			if !errors.Is(err, model.ErrNotFound) || keyOf(t, err) != "agent_env_session_not_found" {
+				t.Fatalf("err = %v, want 404 agent_env_session_not_found", err)
+			}
+			if len(tt.fx.store.prs) != 0 {
+				t.Errorf("a refused open stored %d pull requests", len(tt.fx.store.prs))
+			}
+		})
+	}
+}
+
+func TestPullRequestService_OpenForAgentSession_SharesOpensRefusals(t *testing.T) {
+	tests := []struct {
+		name    string
+		title   string
+		mutate  func(fx *prFixture)
+		wantErr error
+		wantKey string
+	}{
+		{name: "blank title", title: " ", wantErr: model.ErrValidation, wantKey: "pull_request_title_required"},
+		{name: "no branch", mutate: func(fx *prFixture) { fx.session.Branch = nil }, wantErr: model.ErrConflict, wantKey: "pull_request_no_branch"},
+		{name: "unassigned repository", mutate: func(fx *prFixture) { fx.projRepos.assigned = false }, wantErr: model.ErrConflict, wantKey: "pull_request_no_repository"},
+		{name: "branch on base", mutate: func(fx *prFixture) { fx.mirror.mergeBase = tipHead }, wantErr: model.ErrConflict, wantKey: "pull_request_already_on_base"},
+		{name: "viewer", mutate: func(fx *prFixture) {
+			fx.bot.UserID = fx.roleOf[model.ProjectRoleViewer].UserID
+		}, wantErr: model.ErrForbidden},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fx := newPRFixture(t)
+			if tt.mutate != nil {
+				tt.mutate(fx)
+			}
+			title := tt.title
+			if title == "" {
+				title = "T"
+			}
+			_, err := fx.openAsAgent(title)
+			if !errors.Is(err, tt.wantErr) || keyOf(t, err) != tt.wantKey {
+				t.Fatalf("err = %v (key %q), want %v (key %q)", err, keyOf(t, err), tt.wantErr, tt.wantKey)
+			}
+			if len(fx.store.prs) != 0 || len(fx.itemEvents.events) != 0 || len(fx.sync.ids) != 0 {
+				t.Errorf("a refused open left effects: prs=%d events=%d syncs=%d", len(fx.store.prs), len(fx.itemEvents.events), len(fx.sync.ids))
+			}
+		})
+	}
+}
+
+func TestPullRequestService_OpenForAgentSession_URLUsesTheNamespace(t *testing.T) {
+	fx := newPRFixture(t)
+	fx.projects.slug = "acme"
+	res, err := fx.openAsAgent("T")
+	if err != nil {
+		t.Fatalf("OpenForAgentSession: %v", err)
+	}
+	if !strings.Contains(res.URL, "/acme/projects/PROJ/") {
+		t.Errorf("URL = %q, want the acme namespace", res.URL)
+	}
+
+	fx = newPRFixture(t)
+	fx.svc.baseURL = ""
+	res, err = fx.openAsAgent("T")
+	if err != nil {
+		t.Fatalf("OpenForAgentSession without a base URL: %v", err)
+	}
+	if res.URL != "" {
+		t.Errorf("URL = %q, want empty without a base URL", res.URL)
+	}
+}
+
+func TestPullRequestService_OpenForAgentSession_NamespaceLookupFailureLeavesNoURL(t *testing.T) {
+	fx := newPRFixture(t)
+	fx.projects.slug = "acme"
+	fx.projects.nsErr = errors.New("namespace lookup down")
+	res, err := fx.openAsAgent("T")
+	if err != nil {
+		t.Fatalf("OpenForAgentSession: %v", err)
+	}
+	if res.URL != "" || res.AlreadyOpen || res.Detail == nil || res.Detail.Number != 1 {
+		t.Errorf("result = URL %q, AlreadyOpen %v, detail %+v; want the pull request opened with no URL", res.URL, res.AlreadyOpen, res.Detail)
+	}
+	if len(fx.store.prs) != 1 {
+		t.Errorf("stored %d pull requests, want 1", len(fx.store.prs))
 	}
 }

@@ -55,10 +55,11 @@ Weaver's automatic item check found these possible problems between {{.DisplayID
 {{- else}}
 - Ask your questions here, in this session: they appear in the item's agent chat in Weaver.
 {{- end}}
+- When you finish implementing, commit everything, then open a pull request for your branch with open_pull_request: a short title, and a description of what changed and how you tested it. Open none when you changed no code: triage, a design or plan waiting for approval, or an answered question.
 {{- if .PostOutput}}
-- When you finish, reply here with a summary, your branch and any pull request. Weaver posts your reply on {{.DisplayID}} as a comment, so don't post it yourself.
+- When you finish, reply here with a summary, your branch and your pull request, if you opened one. Weaver posts your reply on {{.DisplayID}} as a comment, so don't post it yourself.
 {{- else}}
-- When you finish, comment on {{.DisplayID}} with a summary, your branch and any pull request.
+- When you finish, comment on {{.DisplayID}} with a summary, your branch and your pull request, if you opened one.
 {{- end}}
 - Prefix every commit message with [{{.DisplayID}}].
 - Never change the item's status, assignee or other fields: comment only.

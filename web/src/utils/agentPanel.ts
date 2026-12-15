@@ -1,4 +1,4 @@
-import type { AgentSessionView } from '@/api/agentSessions'
+import type { AgentSessionPullRequest, AgentSessionView } from '@/api/agentSessions'
 import type { Job, Mockup, Session } from '@/api/loomTypes'
 import { documentsOfKind, sessionDocuments, type DocumentKind, type SessionDocument } from '@/utils/agentDocuments'
 import { mockupOf } from '@/utils/agentMockup'
@@ -50,6 +50,10 @@ export interface PanelFacts {
   closing: boolean
   /** The documents of the live session's flows; [] when the session has ended or nothing has been held. */
   documents: SessionDocument[]
+  /** The held view's session row ID; null when nothing has been held or the item has no session row. */
+  sessionId: string | null
+  /** The session's pull request (its open one, else its newest); null for none. */
+  pullRequest: AgentSessionPullRequest | null
 }
 
 /**
@@ -57,7 +61,7 @@ export interface PanelFacts {
  * sent no `diff`), its jobs (none from an older loom), whether it is closing, and its flows' documents.
  */
 export function panelFacts(held: HeldView | null): PanelFacts {
-  if (!held) return { loom: null, mockup: null, added: 0, removed: 0, jobs: [], liveJobs: 0, focus: undefined, closing: false, documents: [] }
+  if (!held) return { loom: null, mockup: null, added: 0, removed: 0, jobs: [], liveJobs: 0, focus: undefined, closing: false, documents: [], sessionId: null, pullRequest: null }
   const loom = isLive(held.view.session) ? held.view.loom : null
   return {
     loom,
@@ -69,6 +73,8 @@ export function panelFacts(held: HeldView | null): PanelFacts {
     focus: loom?.jobs_focus,
     closing: isClosing(held.view.session),
     documents: sessionDocuments(loom),
+    sessionId: held.view.session?.id ?? null,
+    pullRequest: held.view.pull_request ?? null,
   }
 }
 

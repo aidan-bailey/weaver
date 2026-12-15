@@ -202,7 +202,12 @@ Weaver's own pull requests over a session's branch, read from the mirror (design
   `…/{repoId}/{number}/compare` and `/events`. The item side is `items/{itemNumber}/pull-requests` and
   its `/sessions` (the sessions the Open dialog offers). Reads need a project role; writes need
   more than viewer; a system API key is refused. A repository is always rendered as `{id, name,
-  full_name}` (`pullRequestRepoResponse`), never as `model.SourceRepo`.
+  full_name}` (`pullRequestRepoResponse`), never as `model.SourceRepo`. One route is outside the
+  project path: `POST /api/v1/user/agent-pull-request` (`OpenForAgentSession`) opens a pull request
+  for the session the calling agent's own API key belongs to (a login, a system key or the key of an
+  ended session gets 404 `agent_env_session_not_found`; 201 when it opened one, 200 with
+  `already_open` when one was open), and the item's agent-session view carries that session's
+  `pull_request`.
 - **Open** stores the session's branch as the head branch and the mirror's default branch (else the
   catalog's) as the base, and requests a mirror sync. If the mirror already has the branch it stores
   the tip as `opened_commit` and `head_commit`, with the merge base; otherwise those stay null and the
@@ -2203,6 +2208,12 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   It stores a screen and changes no Weaver data, so the runner runs it without asking
   (`ToolSet.ExtraNoAsk`, `api/internal/assistant/toolsets.go`) and the page draws no approval card for it
   (`NO_ASK_WRITE_TOOLS`, `web/src/utils/assistantRefresh.ts`). The full set does not have it.
+- **`open_pull_request`** (`mcp/tool_open_pull_request.go`, kind `write`, `agent` set only) opens a
+  pull request for the calling session's own branch with `POST /user/agent-pull-request`, and returns
+  the one already open unchanged. It takes a title and a description and no target (the API reads the
+  session from the key), the second deliberate exception to "Tools take lists". Its result names the
+  commit the pull request shows, and, from the agent's work tree (`worktreeState`), says when the
+  local HEAD is ahead of it and how many tracked files are uncommitted; untracked files are not.
 - **`write_env_file`** (kind `local`, `agent` set only) rewrites the session's `.env` block, and
   the server also writes it before serving when `WEAVER_ENV_FILE` is set (see "Agent environment
   variables" under Loom agent sessions).

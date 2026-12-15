@@ -149,6 +149,7 @@ export function AgentWorkspacePage() {
                           onLand={(head) => agentLand.land(shown, itemKey, head)}
                           push={agentPush.stateOf(itemKey)}
                           onPush={() => agentPush.push(shown, itemKey)}
+                          itemTitle={rows?.find((r) => sameDockItem(dockItemOfRow(r), shown))?.item_title ?? ''}
                           className="flex min-h-48 flex-1 flex-col"
                         />
                       ) : undefined
@@ -184,6 +185,7 @@ export function AgentWorkspacePage() {
             onLand={(head) => agentLand.land(shown, itemKey, head)}
             push={agentPush.stateOf(itemKey)}
             onPush={() => agentPush.push(shown, itemKey)}
+            itemTitle={rows?.find((r) => sameDockItem(dockItemOfRow(r), shown))?.item_title ?? ''}
             className="flex min-w-0 flex-1 flex-col border-l pl-4 border-gray-200 dark:border-gray-700"
           />
         )}

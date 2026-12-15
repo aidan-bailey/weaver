@@ -25,6 +25,20 @@ func TestLatestForProjectQuery_Shape(t *testing.T) {
 	}
 }
 
+// TestActiveByAPIKeyQuery_Shape pins what the agent pull request route relies
+// on: the key's own session, still running, in a live item and project.
+func TestActiveByAPIKeyQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"api_key_id = $1",
+		"ended_at IS NULL",
+		"deleted_at IS NULL",
+	} {
+		if !strings.Contains(activeByAPIKeyQuery, want) {
+			t.Errorf("activeByAPIKeyQuery lacks %q", want)
+		}
+	}
+}
+
 // TestActiveForProjectQuery_Shape pins what the Agents page relies on: active
 // sessions only, the project's undeleted items, sessions whose repository was
 // deleted kept (LEFT JOIN), and newest first.

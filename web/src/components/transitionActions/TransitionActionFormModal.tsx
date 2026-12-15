@@ -16,6 +16,8 @@ import type {
 import {
   ACTION_TYPES,
   actionAllowsHomeRepo,
+  actionContinuesBranch,
+  actionTakesSkill,
   agentError,
   CONTEXT_FIELDS,
   POLICIES_BY_TYPE,
@@ -57,6 +59,7 @@ interface FormState {
   context_fields: ContextField[]
   post_output_as_comment: boolean
   allow_home_repo: boolean
+  continue_branch: boolean
   enabled: boolean
 }
 
@@ -71,6 +74,7 @@ function initialState(action: TransitionAction | null, postTaken: boolean): Form
       context_fields: [],
       post_output_as_comment: !postTaken,
       allow_home_repo: false,
+      continue_branch: false,
       enabled: true,
     }
   }
@@ -84,6 +88,7 @@ function initialState(action: TransitionAction | null, postTaken: boolean): Form
     // A row from before the one-per-transition rule may post alongside another; saving it clears the flag.
     post_output_as_comment: action.post_output_as_comment && !postTaken,
     allow_home_repo: action.allow_home_repo,
+    continue_branch: action.continue_branch,
     enabled: action.enabled,
   }
 }
@@ -97,6 +102,7 @@ function sameState(a: FormState, b: FormState): boolean {
     a.skill_name === b.skill_name &&
     a.post_output_as_comment === b.post_output_as_comment &&
     a.allow_home_repo === b.allow_home_repo &&
+    a.continue_branch === b.continue_branch &&
     a.enabled === b.enabled &&
     a.context_fields.length === b.context_fields.length &&
     a.context_fields.every((f) => b.context_fields.includes(f))
@@ -174,10 +180,12 @@ export function TransitionActionFormModal({
       session_policy: form.session_policy,
       prompt: form.prompt,
       agent: isRun ? form.agent : null,
-      skill_name: isRun ? form.skill_name : null,
+      // An empty skill clears one left by a type change; the server refuses a skill on a type that takes none.
+      skill_name: actionTakesSkill(form.action_type) ? form.skill_name : '',
       context_fields: isRun ? [] : CONTEXT_FIELDS.filter((f) => form.context_fields.includes(f)),
       post_output_as_comment: !isRun && form.post_output_as_comment && !postTaken,
       allow_home_repo: actionAllowsHomeRepo(form.action_type, form.allow_home_repo),
+      continue_branch: actionContinuesBranch(form.action_type, form.continue_branch),
       enabled: form.enabled,
     }
     const callbacks = {
@@ -240,7 +248,7 @@ export function TransitionActionFormModal({
           </div>
         )}
 
-        {isRun && (
+        {actionTakesSkill(form.action_type) && (
           <div className="space-y-1">
             <Input
               label={t('admin.workflowActions.skillOptional')}
@@ -253,7 +261,9 @@ export function TransitionActionFormModal({
               spellCheck={false}
               className="font-mono"
             />
-            <p className="text-xs text-gray-500 dark:text-gray-400">{t('admin.workflowActions.skillNameHelp')}</p>
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              {t(isRun ? 'admin.workflowActions.skillNameHelp' : 'admin.workflowActions.startSkillHelp')}
+            </p>
           </div>
         )}
 
@@ -340,6 +350,21 @@ export function TransitionActionFormModal({
               </span>
             </div>
             <p className="text-xs text-gray-500 dark:text-gray-400">{t('admin.workflowActions.allowHomeRepoHint')}</p>
+          </div>
+        )}
+        {form.action_type === 'start_session' && (
+          <div className="space-y-1">
+            <div className="flex items-center gap-3">
+              <Toggle
+                enabled={form.continue_branch}
+                onChange={(v) => patch({ continue_branch: v })}
+                label={t('admin.workflowActions.continueBranch')}
+              />
+              <span className="text-sm text-gray-700 dark:text-gray-300">
+                {t('admin.workflowActions.continueBranch')}
+              </span>
+            </div>
+            <p className="text-xs text-gray-500 dark:text-gray-400">{t('admin.workflowActions.continueBranchHint')}</p>
           </div>
         )}
         <div className="flex items-center gap-3">

@@ -56,15 +56,14 @@ export function TransitionActionRow({
           {usesSession(action.action_type) ? (
             <Badge>{t(`admin.workflowActions.policies.${action.session_policy}`)}</Badge>
           ) : (
-            <>
-              <Badge>{agentName ?? action.agent}</Badge>
-              {action.skill_name && (
-                <Badge>
-                  <span className="font-mono">/{action.skill_name}</span>
-                </Badge>
-              )}
-            </>
+            <Badge>{agentName ?? action.agent}</Badge>
           )}
+          {action.skill_name && (
+            <Badge>
+              <span className="font-mono">/{action.skill_name}</span>
+            </Badge>
+          )}
+          {action.continue_branch && <Badge>{t('admin.workflowActions.continueBranchBadge')}</Badge>}
           {action.allow_home_repo && <Badge>{t('admin.workflowActions.homeRepoBadge')}</Badge>}
           {!action.enabled && <Badge color="yellow">{t('admin.workflowActions.off')}</Badge>}
         </div>

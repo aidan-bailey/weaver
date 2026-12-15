@@ -11,12 +11,14 @@ export interface TransitionAction {
   prompt: string | null
   /** The key of the assistant agent a run_agent action runs; kept after the agent is deleted. Null for every other type. */
   agent: string | null
-  /** The shared assistant skill a run_agent action runs, without a leading slash; null when it runs none and for every other type. */
+  /** The shared assistant skill a run_agent action runs, or a start_session action appends to its prompt, without a leading slash; null when it has none and for every other type. */
   skill_name: string | null
   context_fields: ContextField[]
   session_policy: SessionPolicy
   post_output_as_comment: boolean
   allow_home_repo: boolean
+  /** Whether a start_session action starts on the branch the item's last session pushed; false for every other type. */
+  continue_branch: boolean
   enabled: boolean
   position: number
   created_by: string | null
@@ -33,6 +35,7 @@ export interface TransitionActionInput {
   session_policy?: SessionPolicy
   post_output_as_comment?: boolean
   allow_home_repo?: boolean
+  continue_branch?: boolean
   enabled?: boolean
 }
 

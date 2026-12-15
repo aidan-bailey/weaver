@@ -867,6 +867,7 @@ export interface TransitionAction {
   session_policy: 'new' | 'reuse' | 'reuse_or_new' | 'end' | 'item_chat';
   post_output_as_comment: boolean;
   allow_home_repo: boolean;
+  continue_branch: boolean;
   enabled: boolean;
   position: number;
   created_by: string | null;

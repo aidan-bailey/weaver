@@ -64,6 +64,7 @@ describe('parseTransitionActionsSave', () => {
       context_fields: ['title', 'description'],
       post_output_as_comment: true,
       allow_home_repo: true,
+      continue_branch: true,
       enabled: true,
     }
     expect(parse({ ...at, actions: [fields] })?.actions).toEqual([{ kind: 'create', fields }])
@@ -164,6 +165,7 @@ describe('parseTransitionActionsSave', () => {
       { ...good, context_fields: ['title', 4] },
       { ...good, post_output_as_comment: 'yes' },
       { ...good, allow_home_repo: 'yes' },
+      { ...good, continue_branch: 'yes' },
       { ...good, enabled: 'yes' },
     ]
     for (const action of bad) {
@@ -184,6 +186,10 @@ describe('patchSettings', () => {
     expect(patchSettings({ allow_home_repo: true, enabled: true })).toEqual([
       { field: 'enabled', value: true },
       { field: 'allow_home_repo', value: true },
+    ])
+    expect(patchSettings({ continue_branch: true, enabled: true })).toEqual([
+      { field: 'enabled', value: true },
+      { field: 'continue_branch', value: true },
     ])
   })
 

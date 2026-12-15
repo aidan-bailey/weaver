@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   ACTION_TYPES, CONTEXT_FIELDS, PLACEHOLDERS, MAX_PROMPT_LENGTH, POLICIES_BY_TYPE,
-  defaultPolicy, policyAfterTypeChange, usesSession, skillNameError, agentError, runContentError, SKILL_NAME_PATTERN, promptRequired, promptLength, tokenizePrompt, validatePrompt, promptError,
+  defaultPolicy, policyAfterTypeChange, usesSession, skillNameError, actionContinuesBranch, actionTakesSkill, agentError, runContentError, SKILL_NAME_PATTERN, promptRequired, promptLength, tokenizePrompt, validatePrompt, promptError,
   placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary, postOutputTaken, actionAllowsHomeRepo,
 } from './transitionActions'
 
@@ -51,6 +51,12 @@ describe('skillNameError', () => {
     expect(skillNameError('run_agent', '   ')).toBeNull()
     expect(skillNameError('start_session', '')).toBeNull()
     expect(skillNameError('end_session', 'Not A Skill')).toBeNull()
+  })
+
+  it('checks a start-session name too, and no other type', () => {
+    expect(skillNameError('start_session', 'Implement')).toBe('admin.workflowActions.skillNameInvalid')
+    expect(skillNameError('start_session', 'implement')).toBeNull()
+    expect(skillNameError('prompt_session', 'Implement')).toBeNull()
   })
 
   it.each(['Bad/', 'Triage', 'me:triage', '/triage', '-triage', 'tri age', 'a'.repeat(65)])('rejects %j', (name) => {
@@ -276,5 +282,24 @@ describe('postOutputTaken', () => {
 
   it('ignores the action being edited', () => {
     expect(postOutputTaken([posting, quiet], 'a')).toBe(false)
+  })
+})
+
+describe('actionContinuesBranch', () => {
+  it('sends the switch for a start-session action only', () => {
+    expect(actionContinuesBranch('start_session', true)).toBe(true)
+    expect(actionContinuesBranch('start_session', false)).toBe(false)
+    expect(actionContinuesBranch('prompt_session', true)).toBe(false)
+    expect(actionContinuesBranch('end_session', true)).toBe(false)
+    expect(actionContinuesBranch('run_agent', true)).toBe(false)
+  })
+})
+
+describe('actionTakesSkill', () => {
+  it('is true for the run and start types only', () => {
+    expect(actionTakesSkill('start_session')).toBe(true)
+    expect(actionTakesSkill('run_agent')).toBe(true)
+    expect(actionTakesSkill('prompt_session')).toBe(false)
+    expect(actionTakesSkill('end_session')).toBe(false)
   })
 })

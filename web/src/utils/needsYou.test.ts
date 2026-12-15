@@ -222,4 +222,10 @@ describe('itemChatPath', () => {
   it('keeps other slugs', () => {
     expect(itemChatPath('acme', 'WEB', 3)).toBe('/acme/projects/WEB/items/3?tab=assistant')
   })
+  it('names the agent whose chat to open', () => {
+    expect(itemChatPath('default', 'ADEVT', 1375, 'designer')).toBe('/d/projects/ADEVT/items/1375?tab=assistant&agent=designer')
+  })
+  it('encodes the agent key', () => {
+    expect(itemChatPath('acme', 'WEB', 3, 'a b')).toBe('/acme/projects/WEB/items/3?tab=assistant&agent=a%20b')
+  })
 })

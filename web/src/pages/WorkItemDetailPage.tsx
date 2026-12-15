@@ -198,6 +198,8 @@ export function WorkItemDetailPage() {
   const openDockFromLink = useRef(searchParams.get('tab') === 'agent')
   // ?tab=assistant is the Feed's Open chat link: it opens the dock on the item's chat.
   const openChatFromLink = useRef(searchParams.get('tab') === 'assistant')
+  // &agent=<key> names whose chat on the item it opens (the Feed's link for a Designer's or Planner's chat).
+  const chatAgentFromLink = useRef(searchParams.get('agent'))
   const [activeTab, setActiveTab] = useState<Tab>(
     initialTab && ['comments', 'activity', 'relations', 'repositories', 'pull-requests', 'documents', 'attachments', 'time', 'watchers'].includes(initialTab)
       ? initialTab
@@ -260,7 +262,7 @@ export function WorkItemDetailPage() {
     const dockItem = dockItemFromPath(location.pathname)
     if (!dockItem) return
     openChatFromLink.current = false
-    showChat(dockItem)
+    showChat(dockItem, chatAgentFromLink.current ?? undefined)
   }, [dockHalves.assistant, showChat, location.pathname])
 
   const { confirmed: titleConfirmed, showConfirm: showTitleConfirm } = useConfirmFeedback()

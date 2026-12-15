@@ -1186,7 +1186,7 @@ a turn finds on the other value.
   the chat side alone, and anyone else with loom their agents alone, with no tab row
   (`dockHalves` and `dockDisplay`, `web/src/utils/dock.ts`; `loomTabShown` is true when both halves
   show an item outside the Agents workspace). ✦ and Ctrl+. open the chat side, the agent button and Ctrl+; the loom agent; `?tab=agent` links,
-  the item header's agent badge and Start agent open the item's loom agent. The open state and width
+  the item header's agent badge and Start agent open the item's loom agent. A `?tab=assistant` link opens the item's chat, and with `&agent=<key>` (the Feed's waiting chats) that agent's chat (`showChat`). The open state and width
   (`dock_open`, `dock_width`) carry over from the two old docks' keys until first saved
   (`dockPrefs`). While the item's agent waits on the user, its question is pinned at the top of the
   chat side (`DockPin`): the Inbox entry's body (`NeedsYouAnswer`), shown by the Inbox's rules

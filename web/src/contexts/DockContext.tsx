@@ -427,18 +427,45 @@ export function DockProvider({ children }: { children: ReactNode }) {
 
   // A link to an item's chat (?tab=assistant): the assistant view, as a Chats row's pick shows it,
   // with the dock open. The lookup, when the chat is not in the list yet, reopens a closed chat or
-  // answers with a draft; it never creates one.
+  // answers with a draft; it never creates one. With `agent` (&agent=<key>) the link names that
+  // agent's chat: an open one shows at once. An agent with no open chat, or a list that has not
+  // answered yet, takes today's path, which shows the chat the dock would show (the remembered
+  // agent's, else the most recently active) and never makes the agent a draft; a list that then
+  // holds the agent's chat switches to it.
   const showChat = useCallback(
-    (item: DockItem) => {
+    (item: DockItem, agent?: string) => {
       if (!halvesRef.current.assistant) return
       const ref = refOfDockItem(item)
+      /** Shows `agent`'s open chat, remembering the choice: the route effect, which runs after the page's effect in the same commit, replaces the state with chatIdFor's chat and no override, so the view is chosen, not overridden. */
+      const showAgentChat = (agentKey: string, chatId: string) => {
+        chosenChats().set(itemKey(ref), agentKey)
+        saveChosen()
+        chooseView('assistant')
+        commit(onChooseChat(stateRef.current, ref, agentKey, chatId).state)
+      }
+      const open = agent === undefined ? undefined : findChat(tabsRef.current, ref, agent)
+      if (agent !== undefined && open) {
+        showAgentChat(agent, open.id)
+        setListOpenLocal(false)
+        setOpen(true)
+        return
+      }
       const step = onPick(stateRef.current, ref, chatIdFor(ref), { ask: true, override: 'assistant' })
       commit(step.state)
       setListOpenLocal(false)
       setOpen(true)
       if (step.lookup) lookUp(step.lookup).catch(() => {})
+      if (agent === undefined || tabsAnsweredRef.current) return
+      // A visit made before the list answered can't tell whether the agent has a chat; the list can.
+      qc.ensureQueryData({ queryKey: ASSISTANT_TABS_KEY, queryFn: listAssistantTabs })
+        .then((listed) => {
+          const chat = findChat(listed, ref, agent)
+          const now = route.current.item
+          if (chat && now && itemKey(now) === itemKey(ref)) showAgentChat(agent, chat.id)
+        })
+        .catch(() => {})
     },
-    [commit, chatIdFor, lookUp, setOpen],
+    [chooseView, commit, chatIdFor, chosenChats, saveChosen, lookUp, qc, setOpen],
   )
 
   const setListOpen = useCallback((v: boolean) => setListOpenLocal(v), [])

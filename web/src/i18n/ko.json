@@ -2767,7 +2767,6 @@
   "feed.needsYou.readOnly": "이 세션은 볼 수 있지만 답할 수는 없습니다.",
   "feed.needsYou.approve": "승인",
   "feed.needsYou.openSession": "세션 열기",
-  "feed.chat.assistant": "어시스턴트",
   "feed.chat.approval": "승인 대기 중",
   "feed.chat.waiting": "답변 대기 중",
   "feed.chat.openChat": "채팅 열기",

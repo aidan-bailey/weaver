@@ -131,6 +131,31 @@ async function reloadUntil(page: Page, check: () => Promise<void>): Promise<void
   }).toPass({ timeout: 60000, intervals: [1000, 2000, 3000] });
 }
 
+/** A dock tab of the agent named `name` (the tab row beside the + button). */
+function agentTab(page: Page, name: string) {
+  return page.getByTestId('dock').getByTestId('dock-tabs').getByRole('button', { name, exact: true });
+}
+
+/**
+ * An item with a Designer chat whose last turn ends on a question the model stub's judge calls needs_you,
+ * started from the tab row's + button. Returns once the judge has answered, so the chat waits on the user.
+ */
+async function designerAsks(page: Page, request: APIRequestContext, title: string) {
+  const item = await newItem(request, title);
+  const before = (await modelCalls(request)).length;
+  await page.goto(item.url);
+  const panel = await openPanel(page);
+  await panel.getByTestId('dock-tabs').getByRole('button', { name: 'Chat with another agent', exact: true }).click();
+  await page.getByRole('menu', { name: 'Agents to chat with', exact: true }).getByRole('menuitem', { name: /^Designer/ }).click();
+  await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true');
+  await send(panel, 'ask me');
+  await expect(panel.getByText('Which do you want, A or B?', { exact: true })).toBeVisible({ timeout: 15000 });
+  await expect(panel.getByTestId('assistant-input')).toBeEnabled({ timeout: 15000 });
+  // The judge runs after the turn ends; its verdict is stored once the stub has answered.
+  await expect.poll(async () => (await modelCalls(request)).length, { timeout: 30000 }).toBe(before + 1);
+  return item;
+}
+
 test.describe('AI assistant: a chat waiting on you', () => {
   test.beforeAll(async ({ request }) => {
     const suffix = randomUUID().slice(0, 8);
@@ -207,6 +232,49 @@ test.describe('AI assistant: a chat waiting on you', () => {
     expect(calls.map((c) => c.effort)).toEqual(['low', 'low']);
     expect(calls[0].last_message).toContain('Which do you want, A or B?');
     expect(calls[1].last_message).toContain('Stub reply.');
+  });
+
+  test('a Designer chat that asks shows on the Feed under its name and opens that chat', async ({ page, request }) => {
+    test.setTimeout(240_000);
+    await freshChats(request);
+    await resetModelStub(request);
+    const item = await designerAsks(page, request, 'Design me');
+
+    // An Assistant chat on the same item, more recent and chosen, so only ?agent= can pick the Designer's.
+    await agentTab(page, 'Assistant').click();
+    const dock = page.getByTestId('dock');
+    await send(dock, 'hello');
+    await expect(dock.getByText('Stub reply.', { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect.poll(async () => (await modelCalls(request)).length, { timeout: 30000 }).toBe(2);
+
+    await page.goto('/user/feed');
+    await reloadUntil(page, async () => {
+      await expect(waitingEntries(page)).toHaveCount(1, { timeout: 5000 });
+    });
+    const entry = waitingEntries(page).first();
+    await expect(entry.getByText('Designer', { exact: true })).toBeVisible();
+    await expect(entry).not.toContainText('Assistant');
+    await entry.getByRole('link', { name: 'Open chat', exact: true }).click();
+    await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
+    await expect(page.getByTestId('dock').getByText('Which do you want, A or B?', { exact: true })).toBeVisible();
+
+    // A page load that names the Designer, with no remembered choice, picks its chat over the Assistant's,
+    // which is more recent.
+    await page.evaluate(() => sessionStorage.clear());
+    await page.goto(`${item.url}?tab=assistant&agent=designer`);
+    await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
+    await expect(page.getByTestId('dock').getByText('Which do you want, A or B?', { exact: true })).toBeVisible();
+
+    // An agent with no chat on the item opens the item's usual chat, and no draft: the one the dock would
+    // show without the link, which is the Designer's while the browser session remembers that choice,
+    // and the most recently active (the Assistant's) once it doesn't.
+    await page.goto(`${item.url}?tab=assistant&agent=planner`);
+    await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
+    await expect(agentTab(page, 'Planner')).toHaveCount(0);
+    await page.evaluate(() => sessionStorage.clear());
+    await page.goto(`${item.url}?tab=assistant&agent=planner`);
+    await expect(agentTab(page, 'Assistant')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
+    await expect(agentTab(page, 'Planner')).toHaveCount(0);
   });
 
   test('a held approval waits on you without a model call', async ({ page, request }) => {

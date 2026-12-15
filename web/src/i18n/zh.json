@@ -2767,7 +2767,6 @@
   "feed.needsYou.readOnly": "你可以查看此会话，但无法回复。",
   "feed.needsYou.approve": "批准",
   "feed.needsYou.openSession": "打开会话",
-  "feed.chat.assistant": "助手",
   "feed.chat.approval": "等待您的批准",
   "feed.chat.waiting": "等待您的回复",
   "feed.chat.openChat": "打开聊天",

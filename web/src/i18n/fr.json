@@ -2767,7 +2767,6 @@
   "feed.needsYou.readOnly": "Vous pouvez consulter cette session, mais pas y répondre.",
   "feed.needsYou.approve": "Approuver",
   "feed.needsYou.openSession": "Ouvrir la session",
-  "feed.chat.assistant": "Assistant IA",
   "feed.chat.approval": "En attente de votre approbation",
   "feed.chat.waiting": "En attente de votre réponse",
   "feed.chat.openChat": "Ouvrir le chat",

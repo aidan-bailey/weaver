@@ -12,10 +12,13 @@ const (
 	UnattendedOff      = "off"
 	UnattendedReadOnly = "read_only"
 	UnattendedStandard = "standard"
+	// UnattendedOwnItem lets a run comment on and attach files to its own
+	// item only, and show screens.
+	UnattendedOwnItem = "own_item"
 )
 
 // UnattendedRules are the valid rule names.
-var UnattendedRules = []string{UnattendedOff, UnattendedReadOnly, UnattendedStandard}
+var UnattendedRules = []string{UnattendedOff, UnattendedReadOnly, UnattendedStandard, UnattendedOwnItem}
 
 // ValidUnattendedRule reports whether name is one of UnattendedRules.
 func ValidUnattendedRule(name string) bool {

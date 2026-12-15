@@ -83,7 +83,7 @@ func TestAgentIcons_LeaveOutTheLoomAgentsBot(t *testing.T) {
 }
 
 func TestValidUnattendedRule(t *testing.T) {
-	for _, ok := range []string{"off", "read_only", "standard"} {
+	for _, ok := range []string{"off", "read_only", "standard", "own_item"} {
 		if !ValidUnattendedRule(ok) {
 			t.Errorf("%q is not valid", ok)
 		}

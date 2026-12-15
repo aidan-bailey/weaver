@@ -141,15 +141,20 @@ WantedBy=multi-user.target
 
 ### Repository mirrors
 
-The worker keeps a read-only git mirror of every repository linked to a project. It needs `git`
-on `PATH` and a writable directory in `MIRROR_DIR`. Leave `MIRROR_DIR` empty or unset to turn
-mirroring off. Weaver never pushes to an upstream. Mirrors refuse hosts that resolve to loopback
-or link-local addresses, and allow private networks, so internal git servers work.
+The worker keeps a git copy of every repository linked to a project, as a fork of its upstream:
+upstream's branches as last fetched, beside Weaver's own branches. It needs `git` on `PATH` and a
+writable directory in `MIRROR_DIR`. Leave `MIRROR_DIR` empty or unset to turn mirroring off.
+Weaver never pushes to an upstream. Copies refuse hosts that resolve to loopback or link-local
+addresses, and allow private networks, so internal git servers work.
 
-The API serves the mirrored code to project members and to the AI assistant. It needs `git` 2.38
-or newer on `PATH` and read access to the worker's `MIRROR_DIR` (the same path on a shared volume
-or filesystem; it never writes there). With `MIRROR_DIR` unset or empty the API answers code
-requests with `mirror_unavailable`.
+The API serves the copies' code to project members and to the AI assistant, and serves git itself
+at `<BASE_URL>/git/<repository uuid>/<name>.git`: `git clone`, `fetch` and `push` work with any
+username and a Weaver API key as the password (a push needs a key with write permission and a
+role that may write: system admin, namespace member, or project owner, admin or member; a push may
+change branches only). It needs `git` 2.38 or newer on
+`PATH` and read-write access to the worker's `MIRROR_DIR` (the same path on a shared volume or
+filesystem): a read-only mount makes a push answer 503. With `MIRROR_DIR` unset or empty the API
+answers code requests with `mirror_unavailable` and serves no git.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -158,6 +163,9 @@ requests with `mirror_unavailable`.
 | `MIRROR_FETCH_TIMEOUT` | `10m` | the limit on one repository's sync |
 | `MIRROR_CONCURRENCY` | `2` | concurrent fetches per worker |
 | `MIRROR_POLL_INTERVAL` | `1m` | how often the worker looks for due mirrors |
+| `MIRROR_SERVE_TIMEOUT` | `30m` | the limit on one clone, fetch or push over HTTP (API) |
+| `MIRROR_SERVE_CONCURRENCY` | `2` | git processes serving clones, fetches and pushes at once per API |
+| `MIRROR_PUSH_MAX_BYTES` | `1073741824` | the largest push the API accepts; keep nginx's `client_max_body_size` at or above it |
 
 ### GitHub issues
 
@@ -219,6 +227,7 @@ The included `nginx.conf` is a working reference configuration. Key points:
 
 - Serves static files from the `html/` directory
 - Proxies `/api/` and health endpoints (`/healthz`, `/readyz`) to the API backend
+- Proxies `/git/<repository uuid>/…` to the API for `git clone`, `fetch` and `push`, unbuffered (`proxy_buffering off`, `proxy_request_buffering off`), with a 1 GiB body limit and 30-minute timeouts. A proxy of your own must forward that path too, or a clone is answered with the web app's `index.html`
 - SPA fallback: all non-file routes serve `index.html`
 - Static asset caching with `Cache-Control: public, immutable`
 - Upload limit set to 55 MB (`client_max_body_size`)

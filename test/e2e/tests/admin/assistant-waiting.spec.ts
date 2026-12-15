@@ -354,5 +354,11 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await page.goto(`/d/projects/${item.key}/agents`);
     await expect(page.getByText("Couldn't load the agents.")).toBeVisible({ timeout: 15000 }); // the query retries once
     await expect(page.getByTestId('agent-chat-row')).toHaveCount(1);
+
+    // The same on the global page: the error shows above the chat row, which stays.
+    await page.route((url) => url.pathname.endsWith('/agent-sessions'), (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }));
+    await page.goto('/d/agents');
+    await expect(page.getByText("Couldn't load the agents.")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId('agent-chat-row').filter({ hasText: item.displayId })).toHaveCount(1);
   });
 });

@@ -15,6 +15,7 @@ import { GlobalPageBody, GlobalPageHeader } from '@/components/GlobalPage'
 import { NamespaceBadge } from '@/components/NamespaceBadge'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { chatsInScope } from '@/utils/agentChats'
+import { getLocalizedError } from '@/utils/apiError'
 import { itemPath } from '@/utils/globalView'
 import { formatRelativeTime } from '@/utils/duration'
 
@@ -53,61 +54,66 @@ export function GlobalAgentsPage() {
           <p className="text-sm text-gray-500 dark:text-gray-400">{t('agents.loomOff')}</p>
         </div>
       ) : (
-        <GlobalPageBody
-          isLoading={(enabled && query.isLoading) || (assistant && chatsLoading)}
-          error={chatRows.length ? null : enabled ? query.error : null}
-          errorKey="agents.loadFailed"
-          isEmpty={sessions.length === 0 && chatRows.length === 0}
-          emptyMessage={t('global.agents.empty')}
-          hasNextPage={query.hasNextPage}
-          isFetchingNextPage={query.isFetchingNextPage}
-          onLoadMore={() => void query.fetchNextPage()}
-        >
-          <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
-            <table className="w-full min-w-[880px]">
-              <thead className="bg-gray-50 dark:bg-gray-800">
-                <tr>
-                  <th className={TH_CLASS}>{t('agents.column.item')}</th>
-                  <th className={`${TH_CLASS} w-56`}>{t('agents.column.repository')}</th>
-                  <th className={`${TH_CLASS} w-44`}>{t('agents.column.status')}</th>
-                  <th className={`${TH_CLASS} w-32`}>{t('agents.column.started')}</th>
-                  <th className={`${TH_CLASS} w-40`}>{t('agents.column.cost')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
-                {chatRows.map((c) => (
-                  <AgentChatRow key={c.id} tab={c} global />
-                ))}
-                {sessions.map((s) => (
-                  <tr key={s.id} data-testid="agent-row" className="bg-white dark:bg-gray-900">
-                    <td className={TD_CLASS}>
-                      <Link
-                        to={`${itemPath(s.namespace_slug, s.project_key, s.item_number)}?tab=agent`}
-                        className="block min-w-0 space-y-0.5 text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
-                      >
-                        <NamespaceBadge slug={s.namespace_slug} name={s.namespace_name} icon={s.namespace_icon} color={s.namespace_color} displayId={s.display_id} />
-                        <span className="block truncate">{s.item_title}</span>
-                      </Link>
-                    </td>
-                    <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300 break-all`}>{s.repository_name ?? '—'}</td>
-                    <td className={TD_CLASS}>
-                      <AgentStatusBadge session={s} />
-                      {s.wait_reason && <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{s.wait_reason}</p>}
-                    </td>
-                    <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300`}>
-                      <Tooltip content={new Date(s.created_at).toLocaleString(i18n.language)}>
-                        <span className="cursor-default">{formatRelativeTime(s.created_at)}</span>
-                      </Tooltip>
-                    </td>
-                    <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300`}>
-                      <AgentCost usage={s.usage} />
-                    </td>
+        <>
+          {enabled && query.error && chatRows.length > 0 && (
+            <p className="text-sm text-red-600 dark:text-red-400">{getLocalizedError(query.error, t, 'agents.loadFailed')}</p>
+          )}
+          <GlobalPageBody
+            isLoading={(enabled && query.isLoading) || (assistant && chatsLoading)}
+            error={chatRows.length ? null : enabled ? query.error : null}
+            errorKey="agents.loadFailed"
+            isEmpty={sessions.length === 0 && chatRows.length === 0}
+            emptyMessage={t('global.agents.empty')}
+            hasNextPage={query.hasNextPage}
+            isFetchingNextPage={query.isFetchingNextPage}
+            onLoadMore={() => void query.fetchNextPage()}
+          >
+            <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
+              <table className="w-full min-w-[880px]">
+                <thead className="bg-gray-50 dark:bg-gray-800">
+                  <tr>
+                    <th className={TH_CLASS}>{t('agents.column.item')}</th>
+                    <th className={`${TH_CLASS} w-56`}>{t('agents.column.repository')}</th>
+                    <th className={`${TH_CLASS} w-44`}>{t('agents.column.status')}</th>
+                    <th className={`${TH_CLASS} w-32`}>{t('agents.column.started')}</th>
+                    <th className={`${TH_CLASS} w-40`}>{t('agents.column.cost')}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </GlobalPageBody>
+                </thead>
+                <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                  {chatRows.map((c) => (
+                    <AgentChatRow key={c.id} tab={c} global />
+                  ))}
+                  {sessions.map((s) => (
+                    <tr key={s.id} data-testid="agent-row" className="bg-white dark:bg-gray-900">
+                      <td className={TD_CLASS}>
+                        <Link
+                          to={`${itemPath(s.namespace_slug, s.project_key, s.item_number)}?tab=agent`}
+                          className="block min-w-0 space-y-0.5 text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
+                        >
+                          <NamespaceBadge slug={s.namespace_slug} name={s.namespace_name} icon={s.namespace_icon} color={s.namespace_color} displayId={s.display_id} />
+                          <span className="block truncate">{s.item_title}</span>
+                        </Link>
+                      </td>
+                      <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300 break-all`}>{s.repository_name ?? '—'}</td>
+                      <td className={TD_CLASS}>
+                        <AgentStatusBadge session={s} />
+                        {s.wait_reason && <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{s.wait_reason}</p>}
+                      </td>
+                      <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300`}>
+                        <Tooltip content={new Date(s.created_at).toLocaleString(i18n.language)}>
+                          <span className="cursor-default">{formatRelativeTime(s.created_at)}</span>
+                        </Tooltip>
+                      </td>
+                      <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300`}>
+                        <AgentCost usage={s.usage} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </GlobalPageBody>
+        </>
       )}
     </div>
   )

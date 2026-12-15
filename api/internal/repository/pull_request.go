@@ -1,0 +1,472 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/lib/pq"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+// pullRequestOnePerSessionIndex is the partial unique index that keeps a
+// session to one open pull request; a violation of it is model.ErrAlreadyExists.
+const pullRequestOnePerSessionIndex = "pull_requests_one_open_per_session"
+
+// PullRequestRepository handles pull request persistence: the row, its linked
+// work items and its event timeline. Events arrive with their IDs from the
+// caller, and each write that records one does so in its own transaction.
+type PullRequestRepository struct {
+	db *sql.DB
+}
+
+// NewPullRequestRepository creates a PullRequestRepository.
+func NewPullRequestRepository(db *sql.DB) *PullRequestRepository {
+	return &PullRequestRepository{db: db}
+}
+
+// pullRequestColumns is the column list scanPullRequest reads. It needs the
+// aliases pr (pull_requests), sr (source_repositories) and u (users, LEFT
+// JOINed on the author); comment_count excludes deleted comments.
+const pullRequestColumns = `pr.id, pr.source_repository_id, sr.name, sr.full_name, pr.number, pr.project_id, pr.session_id,
+	pr.head_branch, pr.base_branch, pr.title, pr.description, pr.author_id, u.display_name, u.avatar_url,
+	pr.state, pr.opened_commit, pr.head_commit, pr.merge_base, pr.landed_commit,
+	pr.branch_deleted_at, pr.closed_at, pr.closed_by, pr.merged_at,
+	(SELECT count(*) FROM pull_request_comments c WHERE c.pull_request_id = pr.id AND c.deleted_at IS NULL),
+	pr.created_at, pr.updated_at`
+
+const pullRequestFrom = `FROM pull_requests pr
+	JOIN source_repositories sr ON sr.id = pr.source_repository_id
+	LEFT JOIN users u ON u.id = pr.author_id`
+
+// getPullRequestByNumberQuery reads one pull request by repository ($1) and number ($2).
+const getPullRequestByNumberQuery = `SELECT ` + pullRequestColumns + ` ` + pullRequestFrom + `
+	WHERE pr.source_repository_id = $1 AND pr.number = $2`
+
+// openPullRequestForSessionQuery reads the open pull request of a session ($1).
+const openPullRequestForSessionQuery = `SELECT ` + pullRequestColumns + ` ` + pullRequestFrom + `
+	WHERE pr.session_id = $1 AND pr.state = 'open'`
+
+// pullRequestItemsQuery reads a pull request's ($1) linked items. A deleted
+// item is filtered in the ON clause, so it drops out of the list.
+const pullRequestItemsQuery = `SELECT l.work_item_id, wi.item_number, wi.display_id, wi.title, wi.status, l.session_item, l.created_at
+	FROM pull_request_work_items l
+	JOIN work_items wi ON wi.id = l.work_item_id AND wi.deleted_at IS NULL
+	WHERE l.pull_request_id = $1
+	ORDER BY wi.item_number`
+
+// pullRequestEventsQuery reads a pull request's ($1) timeline, oldest first
+// (event IDs are UUIDv7).
+const pullRequestEventsQuery = `SELECT e.id, e.pull_request_id, e.actor_id, u.display_name, u.avatar_url, e.event_type, e.metadata, e.created_at
+	FROM pull_request_events e
+	LEFT JOIN users u ON u.id = e.actor_id
+	WHERE e.pull_request_id = $1
+	ORDER BY e.id`
+
+const insertPullRequestQuery = `INSERT INTO pull_requests (
+		id, source_repository_id, number, project_id, session_id, head_branch, base_branch, title, description,
+		author_id, state, opened_commit, head_commit, merge_base)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+	RETURNING created_at, updated_at`
+
+const insertPullRequestEventQuery = `INSERT INTO pull_request_events (id, pull_request_id, actor_id, event_type, metadata, created_at)
+	VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now()))`
+
+// setPullRequestStateQuery moves a pull request ($1) from one state ($2) to
+// another ($3). Closing stamps closed_at and closed_by ($4); reopening clears
+// both; any other target (merged) leaves them.
+const setPullRequestStateQuery = `UPDATE pull_requests SET
+		state = $3,
+		closed_at = CASE WHEN $3::text = 'closed' THEN now() WHEN $3::text = 'open' THEN NULL ELSE closed_at END,
+		closed_by = CASE WHEN $3::text = 'closed' THEN $4::uuid WHEN $3::text = 'open' THEN NULL ELSE closed_by END,
+		updated_at = now()
+	WHERE id = $1 AND state = $2`
+
+// updatePullRequestQuery sets the title ($2) and description ($3) that are
+// not NULL on a pull request ($1).
+const updatePullRequestQuery = `UPDATE pull_requests SET
+		title = COALESCE($2::text, title),
+		description = COALESCE($3::text, description),
+		updated_at = now()
+	WHERE id = $1`
+
+const linkPullRequestItemQuery = `INSERT INTO pull_request_work_items (pull_request_id, work_item_id, created_by, session_item)
+	VALUES ($1, $2, $3, $4)
+	ON CONFLICT DO NOTHING`
+
+// unlinkPullRequestItemQuery never deletes the session's item.
+const unlinkPullRequestItemQuery = `DELETE FROM pull_request_work_items
+	WHERE pull_request_id = $1 AND work_item_id = $2 AND NOT session_item`
+
+// pullRequestPageLimit is the page size a filter asks for: the default when
+// unset, at most the maximum.
+func pullRequestPageLimit(f model.PullRequestFilter) int {
+	if f.Limit <= 0 {
+		return model.DefaultPullRequestPageLimit
+	}
+	return min(f.Limit, model.MaxPullRequestPageLimit)
+}
+
+// listPullRequestsQuery builds the List statement and its arguments: the
+// project ($1), then the state, repository, item and cursor filters that are
+// set, and last the row limit (one more than the page, to tell whether more
+// follow). Filter values reach the SQL only as arguments.
+func listPullRequestsQuery(f model.PullRequestFilter) (string, []any) {
+	args := []any{f.ProjectID}
+	bind := func(v any) string {
+		args = append(args, v)
+		return "$" + strconv.Itoa(len(args))
+	}
+	conds := []string{"pr.project_id = $1"}
+	if f.State != "" {
+		conds = append(conds, "pr.state = "+bind(f.State))
+	}
+	if f.RepositoryID != nil {
+		conds = append(conds, "pr.source_repository_id = "+bind(*f.RepositoryID))
+	}
+	if f.WorkItemID != nil {
+		conds = append(conds, "EXISTS (SELECT 1 FROM pull_request_work_items l WHERE l.pull_request_id = pr.id AND l.work_item_id = "+bind(*f.WorkItemID)+")")
+	}
+	if f.Cursor != nil {
+		conds = append(conds, "pr.id < "+bind(*f.Cursor))
+	}
+	limit := pullRequestPageLimit(f)
+	sqlText := `SELECT ` + pullRequestColumns + ` ` + pullRequestFrom + ` WHERE ` + strings.Join(conds, " AND ") +
+		` ORDER BY pr.id DESC LIMIT ` + bind(limit+1)
+	return sqlText, args
+}
+
+// scanPullRequest reads one pullRequestColumns row. sql.ErrNoRows comes back
+// unwrapped for QueryRow callers to test.
+func scanPullRequest(row interface{ Scan(dest ...any) error }) (*model.PullRequest, error) {
+	var (
+		p                                                 model.PullRequest
+		fullName, authorName, avatar                      sql.NullString
+		openedCommit, headCommit, mergeBase, landedCommit sql.NullString
+		sessionID, authorID, closedBy                     uuid.NullUUID
+		branchDeletedAt, closedAt, mergedAt               sql.NullTime
+	)
+	if err := row.Scan(&p.ID, &p.RepositoryID, &p.RepositoryName, &fullName, &p.Number, &p.ProjectID, &sessionID,
+		&p.HeadBranch, &p.BaseBranch, &p.Title, &p.Description, &authorID, &authorName, &avatar,
+		&p.State, &openedCommit, &headCommit, &mergeBase, &landedCommit,
+		&branchDeletedAt, &closedAt, &closedBy, &mergedAt, &p.CommentCount,
+		&p.CreatedAt, &p.UpdatedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("scanning pull request: %w", err)
+	}
+	p.RepositoryFullName = sourceRepoNullString(fullName)
+	p.SessionID = nullUUIDPtr(sessionID)
+	p.AuthorID = nullUUIDPtr(authorID)
+	p.AuthorName = sourceRepoNullString(authorName)
+	p.AuthorAvatarURL = sourceRepoNullString(avatar)
+	p.OpenedCommit = sourceRepoNullString(openedCommit)
+	p.HeadCommit = sourceRepoNullString(headCommit)
+	p.MergeBase = sourceRepoNullString(mergeBase)
+	p.LandedCommit = sourceRepoNullString(landedCommit)
+	p.BranchDeletedAt = nullTimeUTC(branchDeletedAt)
+	p.ClosedAt = nullTimeUTC(closedAt)
+	p.ClosedBy = nullUUIDPtr(closedBy)
+	p.MergedAt = nullTimeUTC(mergedAt)
+	p.CreatedAt = p.CreatedAt.UTC()
+	p.UpdatedAt = p.UpdatedAt.UTC()
+	return &p, nil
+}
+
+// isOnePerSessionViolation reports whether err is the unique violation of
+// pull_requests_one_open_per_session.
+func isOnePerSessionViolation(err error) bool {
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == pullRequestOnePerSessionIndex
+}
+
+// insertPullRequestEvent records ev on a pull request in tx. A nil ev records
+// nothing; a zero CreatedAt is the database's now().
+func insertPullRequestEvent(ctx context.Context, tx *sql.Tx, prID uuid.UUID, ev *model.PullRequestEvent) error {
+	if ev == nil {
+		return nil
+	}
+	meta := ev.Metadata
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	metaJSON, err := json.Marshal(meta)
+	if err != nil {
+		return fmt.Errorf("encoding pull request event metadata: %w", err)
+	}
+	var at *time.Time
+	if !ev.CreatedAt.IsZero() {
+		t := ev.CreatedAt.UTC()
+		at = &t
+	}
+	if _, err := tx.ExecContext(ctx, insertPullRequestEventQuery, ev.ID, prID, ev.ActorID, ev.EventType, metaJSON, at); err != nil {
+		return fmt.Errorf("inserting pull request event: %w", err)
+	}
+	return nil
+}
+
+// inTx runs fn in a transaction, committing when it returns nil.
+func (r *PullRequestRepository) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning transaction: %w", err)
+	}
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing transaction: %w", err)
+	}
+	return nil
+}
+
+// Create opens a pull request in one transaction: it takes the next number of
+// the repository (set on pr.Number, with pr.CreatedAt and pr.UpdatedAt), inserts
+// the row, links the session's item (session_item, created by the author) and
+// records the opened event. A second open pull request for the session is
+// model.ErrAlreadyExists.
+func (r *PullRequestRepository) Create(ctx context.Context, pr *model.PullRequest, sessionItemID uuid.UUID, opened *model.PullRequestEvent) error {
+	return r.inTx(ctx, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx,
+			`UPDATE source_repositories SET pull_request_counter = pull_request_counter + 1 WHERE id = $1 RETURNING pull_request_counter`,
+			pr.RepositoryID).Scan(&pr.Number)
+		if err != nil {
+			return fmt.Errorf("incrementing pull request counter: %w", err)
+		}
+		err = tx.QueryRowContext(ctx, insertPullRequestQuery,
+			pr.ID, pr.RepositoryID, pr.Number, pr.ProjectID, pr.SessionID, pr.HeadBranch, pr.BaseBranch, pr.Title, pr.Description,
+			pr.AuthorID, pr.State, pr.OpenedCommit, pr.HeadCommit, pr.MergeBase).Scan(&pr.CreatedAt, &pr.UpdatedAt)
+		if err != nil {
+			if isOnePerSessionViolation(err) {
+				return model.ErrAlreadyExists
+			}
+			return fmt.Errorf("inserting pull request: %w", err)
+		}
+		pr.CreatedAt, pr.UpdatedAt = pr.CreatedAt.UTC(), pr.UpdatedAt.UTC()
+		if _, err := tx.ExecContext(ctx, linkPullRequestItemQuery, pr.ID, sessionItemID, pr.AuthorID, true); err != nil {
+			return fmt.Errorf("linking the session's item: %w", err)
+		}
+		return insertPullRequestEvent(ctx, tx, pr.ID, opened)
+	})
+}
+
+// GetByNumber returns a repository's pull request by number, or model.ErrNotFound.
+func (r *PullRequestRepository) GetByNumber(ctx context.Context, repoID uuid.UUID, number int) (*model.PullRequest, error) {
+	pr, err := scanPullRequest(r.db.QueryRowContext(ctx, getPullRequestByNumberQuery, repoID, number))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("getting pull request: %w", err)
+	}
+	return pr, nil
+}
+
+// OpenForSession returns the session's open pull request, or model.ErrNotFound.
+func (r *PullRequestRepository) OpenForSession(ctx context.Context, sessionID uuid.UUID) (*model.PullRequest, error) {
+	pr, err := scanPullRequest(r.db.QueryRowContext(ctx, openPullRequestForSessionQuery, sessionID))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("getting the session's open pull request: %w", err)
+	}
+	return pr, nil
+}
+
+// List returns a page of a project's pull requests, newest first, and whether
+// more follow.
+func (r *PullRequestRepository) List(ctx context.Context, f model.PullRequestFilter) ([]model.PullRequest, bool, error) {
+	query, args := listPullRequestsQuery(f)
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, false, fmt.Errorf("listing pull requests: %w", err)
+	}
+	defer rows.Close()
+
+	var prs []model.PullRequest
+	for rows.Next() {
+		pr, err := scanPullRequest(rows)
+		if err != nil {
+			return nil, false, err
+		}
+		prs = append(prs, *pr)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("listing pull requests: %w", err)
+	}
+	limit := pullRequestPageLimit(f)
+	hasMore := len(prs) > limit
+	if hasMore {
+		prs = prs[:limit]
+	}
+	return prs, hasMore, nil
+}
+
+// Update sets the title and description that are not nil, and records ev in
+// the same transaction. A missing pull request is model.ErrNotFound.
+func (r *PullRequestRepository) Update(ctx context.Context, id uuid.UUID, title, description *string, ev *model.PullRequestEvent) error {
+	return r.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, updatePullRequestQuery, id, title, description)
+		if err != nil {
+			return fmt.Errorf("updating pull request: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("checking rows affected: %w", err)
+		}
+		if n == 0 {
+			return model.ErrNotFound
+		}
+		return insertPullRequestEvent(ctx, tx, id, ev)
+	})
+}
+
+// SetState moves a pull request from one state to another and records ev, in
+// one transaction. It reports false, recording nothing, when the pull request
+// is not in the from state. Closing stamps closed_at and closed_by; reopening
+// clears both. Reopening while the session has another open pull request is
+// model.ErrAlreadyExists.
+func (r *PullRequestRepository) SetState(ctx context.Context, id uuid.UUID, from, to string, by *uuid.UUID, ev *model.PullRequestEvent) (bool, error) {
+	moved := false
+	err := r.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, setPullRequestStateQuery, id, from, to, by)
+		if err != nil {
+			if isOnePerSessionViolation(err) {
+				return model.ErrAlreadyExists
+			}
+			return fmt.Errorf("setting pull request state: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("checking rows affected: %w", err)
+		}
+		if n == 0 {
+			return nil
+		}
+		moved = true
+		return insertPullRequestEvent(ctx, tx, id, ev)
+	})
+	if err != nil {
+		return false, err
+	}
+	return moved, nil
+}
+
+// Items returns a pull request's linked items that are not deleted, by item number.
+func (r *PullRequestRepository) Items(ctx context.Context, prID uuid.UUID) ([]model.PullRequestItem, error) {
+	rows, err := r.db.QueryContext(ctx, pullRequestItemsQuery, prID)
+	if err != nil {
+		return nil, fmt.Errorf("listing pull request items: %w", err)
+	}
+	defer rows.Close()
+
+	var items []model.PullRequestItem
+	for rows.Next() {
+		var it model.PullRequestItem
+		if err := rows.Scan(&it.WorkItemID, &it.ItemNumber, &it.DisplayID, &it.Title, &it.Status, &it.SessionItem, &it.LinkedAt); err != nil {
+			return nil, fmt.Errorf("scanning pull request item: %w", err)
+		}
+		it.LinkedAt = it.LinkedAt.UTC()
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing pull request items: %w", err)
+	}
+	return items, nil
+}
+
+// LinkItem links a work item to a pull request. It reports true, recording ev
+// in the same transaction, only when the link is new; an existing link is left
+// as it is.
+func (r *PullRequestRepository) LinkItem(ctx context.Context, prID, workItemID uuid.UUID, by *uuid.UUID, ev *model.PullRequestEvent) (bool, error) {
+	inserted := false
+	err := r.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, linkPullRequestItemQuery, prID, workItemID, by, false)
+		if err != nil {
+			return fmt.Errorf("linking pull request item: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("checking rows affected: %w", err)
+		}
+		if n == 0 {
+			return nil
+		}
+		inserted = true
+		return insertPullRequestEvent(ctx, tx, prID, ev)
+	})
+	if err != nil {
+		return false, err
+	}
+	return inserted, nil
+}
+
+// UnlinkItem removes a work item's link, recording ev in the same transaction.
+// It reports false when there was no link to remove or the link is the
+// session's item, which stays.
+func (r *PullRequestRepository) UnlinkItem(ctx context.Context, prID, workItemID uuid.UUID, ev *model.PullRequestEvent) (bool, error) {
+	deleted := false
+	err := r.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, unlinkPullRequestItemQuery, prID, workItemID)
+		if err != nil {
+			return fmt.Errorf("unlinking pull request item: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("checking rows affected: %w", err)
+		}
+		if n == 0 {
+			return nil
+		}
+		deleted = true
+		return insertPullRequestEvent(ctx, tx, prID, ev)
+	})
+	if err != nil {
+		return false, err
+	}
+	return deleted, nil
+}
+
+// Events returns a pull request's timeline, oldest first.
+func (r *PullRequestRepository) Events(ctx context.Context, prID uuid.UUID) ([]model.PullRequestEvent, error) {
+	rows, err := r.db.QueryContext(ctx, pullRequestEventsQuery, prID)
+	if err != nil {
+		return nil, fmt.Errorf("listing pull request events: %w", err)
+	}
+	defer rows.Close()
+
+	var events []model.PullRequestEvent
+	for rows.Next() {
+		var (
+			e            model.PullRequestEvent
+			actorID      uuid.NullUUID
+			name, avatar sql.NullString
+			meta         []byte
+		)
+		if err := rows.Scan(&e.ID, &e.PullRequestID, &actorID, &name, &avatar, &e.EventType, &meta, &e.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scanning pull request event: %w", err)
+		}
+		if err := json.Unmarshal(meta, &e.Metadata); err != nil {
+			return nil, fmt.Errorf("decoding pull request event metadata: %w", err)
+		}
+		e.ActorID = nullUUIDPtr(actorID)
+		e.ActorName = sourceRepoNullString(name)
+		e.ActorAvatarURL = sourceRepoNullString(avatar)
+		e.CreatedAt = e.CreatedAt.UTC()
+		events = append(events, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing pull request events: %w", err)
+	}
+	return events, nil
+}

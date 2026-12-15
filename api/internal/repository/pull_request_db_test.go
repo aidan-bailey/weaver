@@ -1,0 +1,381 @@
+package repository
+
+// The tests in this file need Postgres: they are TestDB_* tests, which `go test`
+// skips without WEAVER_TEST_DATABASE_URL and `make test-db` runs. They run the
+// counter, the one-open-pull-request-per-session index, the item links and the
+// list filters, which only the real tables decide.
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"sort"
+	"sync"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/database/dbtest"
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+// newPullRequestFor builds an open pull request on repo for session, opened by
+// the world's user. The caller gives the ID; the repository assigns the number.
+func newPullRequestFor(w labelWorld, repo, project uuid.UUID, session *uuid.UUID) *model.PullRequest {
+	user := w.User
+	return &model.PullRequest{
+		ID: uuid.Must(uuid.NewV7()), RepositoryID: repo, ProjectID: project, SessionID: session,
+		HeadBranch: "feature", BaseBranch: "main", Title: "A pull request", Description: "Why",
+		AuthorID: &user, State: model.PullRequestOpen,
+	}
+}
+
+func openedEvent(pr *model.PullRequest) *model.PullRequestEvent {
+	return &model.PullRequestEvent{
+		ID: uuid.Must(uuid.NewV7()), PullRequestID: pr.ID, ActorID: pr.AuthorID, EventType: model.PullRequestEventOpened,
+	}
+}
+
+func eventOf(prID uuid.UUID, typ string, meta map[string]any) *model.PullRequestEvent {
+	return &model.PullRequestEvent{ID: uuid.Must(uuid.NewV7()), PullRequestID: prID, EventType: typ, Metadata: meta}
+}
+
+// seedSessionOn seeds an ended session on item: loom allows one active session
+// per item, and a pull request outlives its session.
+func seedSessionOn(t *testing.T, db *sql.DB, item uuid.UUID) *uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := db.QueryRow(`INSERT INTO loom_sessions (id, work_item_id, loom_workspace, title, status, ended_at)
+		VALUES (gen_random_uuid(), $1, 'ws', 't', 'ended', now()) RETURNING id`, item).Scan(&id); err != nil {
+		t.Fatalf("seeding loom session: %v", err)
+	}
+	return &id
+}
+
+// createPR creates an open pull request for a fresh session on item I1.
+func createPR(t *testing.T, ctx context.Context, db *sql.DB, r *PullRequestRepository, w labelWorld, repo uuid.UUID) *model.PullRequest {
+	t.Helper()
+	pr := newPullRequestFor(w, repo, w.P1, seedSessionOn(t, db, w.I1))
+	if err := r.Create(ctx, pr, w.I1, openedEvent(pr)); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	return pr
+}
+
+func TestDB_PullRequest_NumbersPerRepository(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+
+	a1 := createPR(t, ctx, db, r, w, w.R1)
+	a2 := createPR(t, ctx, db, r, w, w.R1)
+	b1 := createPR(t, ctx, db, r, w, w.R2)
+	if a1.Number != 1 || a2.Number != 2 || b1.Number != 1 {
+		t.Errorf("numbers = %d, %d on repository A and %d on B; want 1, 2 and 1", a1.Number, a2.Number, b1.Number)
+	}
+
+	got, err := r.GetByNumber(ctx, w.R1, 2)
+	if err != nil {
+		t.Fatalf("GetByNumber: %v", err)
+	}
+	if got.ID != a2.ID || got.RepositoryName != "r1" || got.AuthorName == nil || *got.AuthorName != "Seed" ||
+		got.State != model.PullRequestOpen || got.CommentCount != 0 || got.CreatedAt.IsZero() || got.CreatedAt.Location().String() != "UTC" {
+		t.Errorf("GetByNumber = %+v; want the second pull request of r1 with its joins", got)
+	}
+	if _, err := r.GetByNumber(ctx, w.R1, 3); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("GetByNumber of a missing number = %v; want ErrNotFound", err)
+	}
+
+	open, err := r.OpenForSession(ctx, *a2.SessionID)
+	if err != nil || open.ID != a2.ID {
+		t.Errorf("OpenForSession = %v, %v; want the second pull request", open, err)
+	}
+	if _, err := r.OpenForSession(ctx, uuid.New()); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("OpenForSession of an unknown session = %v; want ErrNotFound", err)
+	}
+
+	evs, err := r.Events(ctx, a2.ID)
+	if err != nil || len(evs) != 1 || evs[0].EventType != model.PullRequestEventOpened || evs[0].ActorName == nil || *evs[0].ActorName != "Seed" {
+		t.Errorf("Events = %+v, %v; want the opened event with its actor", evs, err)
+	}
+	items, err := r.Items(ctx, a2.ID)
+	if err != nil || len(items) != 1 || items[0].WorkItemID != w.I1 || !items[0].SessionItem || items[0].DisplayID != "SEED-1" {
+		t.Errorf("Items = %+v, %v; want the session's item", items, err)
+	}
+}
+
+func TestDB_PullRequest_ConcurrentCreatesGetDistinctNumbers(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+
+	const n = 8
+	prs := make([]*model.PullRequest, n)
+	for i := range prs {
+		prs[i] = newPullRequestFor(w, w.R1, w.P1, seedSessionOn(t, db, w.I1))
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := range prs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = r.Create(ctx, prs[i], w.I1, openedEvent(prs[i]))
+		}()
+	}
+	wg.Wait()
+
+	var numbers []int
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("Create %d: %v", i, err)
+		}
+		numbers = append(numbers, prs[i].Number)
+	}
+	sort.Ints(numbers)
+	for i, got := range numbers {
+		if got != i+1 {
+			t.Fatalf("numbers = %v; want exactly 1..%d", numbers, n)
+		}
+	}
+}
+
+func TestDB_PullRequest_OneOpenPerSession(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+
+	session := seedSessionOn(t, db, w.I1)
+	first := newPullRequestFor(w, w.R1, w.P1, session)
+	if err := r.Create(ctx, first, w.I1, openedEvent(first)); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	second := newPullRequestFor(w, w.R1, w.P1, session)
+	if err := r.Create(ctx, second, w.I1, openedEvent(second)); !errors.Is(err, model.ErrAlreadyExists) {
+		t.Fatalf("a second open pull request for the session = %v; want ErrAlreadyExists", err)
+	}
+	// The failed create rolled back with its counter bump: no row, no event, no number gap.
+	if _, err := r.GetByNumber(ctx, w.R1, 2); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("the rolled-back pull request exists: %v", err)
+	}
+
+	closedBy := w.User
+	moved, err := r.SetState(ctx, first.ID, model.PullRequestOpen, model.PullRequestClosed, &closedBy, eventOf(first.ID, model.PullRequestEventClosed, nil))
+	if err != nil || !moved {
+		t.Fatalf("SetState open->closed = %v, %v; want true", moved, err)
+	}
+	closed, err := r.GetByNumber(ctx, w.R1, first.Number)
+	if err != nil || closed.State != model.PullRequestClosed || closed.ClosedAt == nil || closed.ClosedBy == nil || *closed.ClosedBy != w.User {
+		t.Fatalf("closed pull request = %+v, %v; want closed_at and closed_by set", closed, err)
+	}
+	if _, err := r.OpenForSession(ctx, *session); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("OpenForSession after closing = %v; want ErrNotFound", err)
+	}
+
+	// Closing again moves nothing and records no event.
+	moved, err = r.SetState(ctx, first.ID, model.PullRequestOpen, model.PullRequestClosed, &closedBy, eventOf(first.ID, model.PullRequestEventClosed, nil))
+	if err != nil || moved {
+		t.Errorf("SetState open->closed on a closed one = %v, %v; want false", moved, err)
+	}
+	if evs, _ := r.Events(ctx, first.ID); len(evs) != 2 {
+		t.Errorf("events = %d; want opened and one closed", len(evs))
+	}
+
+	third := newPullRequestFor(w, w.R1, w.P1, session)
+	if err := r.Create(ctx, third, w.I1, openedEvent(third)); err != nil {
+		t.Fatalf("Create after closing the first: %v", err)
+	}
+	moved, err = r.SetState(ctx, first.ID, model.PullRequestClosed, model.PullRequestOpen, &closedBy, eventOf(first.ID, model.PullRequestEventReopened, nil))
+	if !errors.Is(err, model.ErrAlreadyExists) || moved {
+		t.Errorf("reopening beside an open one = %v, %v; want false, ErrAlreadyExists", moved, err)
+	}
+	if evs, _ := r.Events(ctx, first.ID); len(evs) != 2 {
+		t.Errorf("a failed reopen recorded an event: %d events", len(evs))
+	}
+
+	// Closing the third lets the first reopen, which clears closed_at and closed_by.
+	if _, err := r.SetState(ctx, third.ID, model.PullRequestOpen, model.PullRequestClosed, &closedBy, nil); err != nil {
+		t.Fatalf("closing the third: %v", err)
+	}
+	if moved, err := r.SetState(ctx, first.ID, model.PullRequestClosed, model.PullRequestOpen, &closedBy, eventOf(first.ID, model.PullRequestEventReopened, nil)); err != nil || !moved {
+		t.Fatalf("reopening = %v, %v; want true", moved, err)
+	}
+	reopened, err := r.GetByNumber(ctx, w.R1, first.Number)
+	if err != nil || reopened.State != model.PullRequestOpen || reopened.ClosedAt != nil || reopened.ClosedBy != nil {
+		t.Errorf("reopened pull request = %+v, %v; want closed_at and closed_by cleared", reopened, err)
+	}
+}
+
+func TestDB_PullRequest_SessionItemCannotBeUnlinked(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+	pr := createPR(t, ctx, db, r, w, w.R1)
+
+	// The session row is gone, as when loom forgets it: the item stays the session's.
+	if _, err := db.Exec(`DELETE FROM loom_sessions WHERE id = $1`, *pr.SessionID); err != nil {
+		t.Fatalf("deleting the session: %v", err)
+	}
+	if ok, err := r.UnlinkItem(ctx, pr.ID, w.I1, eventOf(pr.ID, model.PullRequestEventItemUnlinked, nil)); err != nil || ok {
+		t.Errorf("UnlinkItem of the session's item = %v, %v; want false", ok, err)
+	}
+
+	by := w.User
+	linked, err := r.LinkItem(ctx, pr.ID, w.I2, &by, eventOf(pr.ID, model.PullRequestEventItemLinked, map[string]any{"item_number": 1}))
+	if err != nil || !linked {
+		t.Fatalf("LinkItem = %v, %v; want true", linked, err)
+	}
+	again, err := r.LinkItem(ctx, pr.ID, w.I2, &by, eventOf(pr.ID, model.PullRequestEventItemLinked, nil))
+	if err != nil || again {
+		t.Errorf("LinkItem of a linked item = %v, %v; want false", again, err)
+	}
+	// Linking the session's item by hand does not make it removable or a second link.
+	if again, err := r.LinkItem(ctx, pr.ID, w.I1, &by, nil); err != nil || again {
+		t.Errorf("LinkItem of the session's item = %v, %v; want false", again, err)
+	}
+	items, err := r.Items(ctx, pr.ID)
+	if err != nil || len(items) != 2 || items[0].WorkItemID != w.I1 || !items[0].SessionItem || items[1].WorkItemID != w.I2 || items[1].SessionItem {
+		t.Fatalf("Items = %+v, %v; want the session's item then the hand-linked one", items, err)
+	}
+
+	// A deleted item drops out of the list.
+	if _, err := db.Exec(`UPDATE work_items SET deleted_at = now() WHERE id = $1`, w.I2); err != nil {
+		t.Fatalf("deleting the item: %v", err)
+	}
+	if items, _ := r.Items(ctx, pr.ID); len(items) != 1 {
+		t.Errorf("Items after deleting a linked item = %d; want 1", len(items))
+	}
+	if _, err := db.Exec(`UPDATE work_items SET deleted_at = NULL WHERE id = $1`, w.I2); err != nil {
+		t.Fatalf("restoring the item: %v", err)
+	}
+
+	if ok, err := r.UnlinkItem(ctx, pr.ID, w.I2, eventOf(pr.ID, model.PullRequestEventItemUnlinked, nil)); err != nil || !ok {
+		t.Errorf("UnlinkItem of a hand-linked item = %v, %v; want true", ok, err)
+	}
+	if ok, err := r.UnlinkItem(ctx, pr.ID, w.I2, eventOf(pr.ID, model.PullRequestEventItemUnlinked, nil)); err != nil || ok {
+		t.Errorf("UnlinkItem of an unlinked item = %v, %v; want false", ok, err)
+	}
+	evs, err := r.Events(ctx, pr.ID)
+	if err != nil {
+		t.Fatalf("Events: %v", err)
+	}
+	var types []string
+	for _, e := range evs {
+		types = append(types, e.EventType)
+	}
+	want := []string{model.PullRequestEventOpened, model.PullRequestEventItemLinked, model.PullRequestEventItemUnlinked}
+	if len(types) != len(want) || types[0] != want[0] || types[1] != want[1] || types[2] != want[2] {
+		t.Errorf("event types = %v; want %v (only real changes record one)", types, want)
+	}
+	if v, ok := evs[1].Metadata["item_number"].(float64); !ok || v != 1 {
+		t.Errorf("item_linked metadata = %v; want it kept", evs[1].Metadata)
+	}
+}
+
+func TestDB_PullRequest_UpdateKeepsUnsetFields(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+	pr := createPR(t, ctx, db, r, w, w.R1)
+
+	title := "Renamed"
+	if err := r.Update(ctx, pr.ID, &title, nil, eventOf(pr.ID, model.PullRequestEventEdited, map[string]any{"fields": []string{"title"}})); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	got, err := r.GetByNumber(ctx, w.R1, pr.Number)
+	if err != nil || got.Title != "Renamed" || got.Description != "Why" {
+		t.Errorf("after Update = %+v, %v; want the new title and the old description", got, err)
+	}
+	if evs, _ := r.Events(ctx, pr.ID); len(evs) != 2 || evs[1].EventType != model.PullRequestEventEdited {
+		t.Errorf("events = %+v; want opened then edited", evs)
+	}
+	if err := r.Update(ctx, uuid.New(), &title, nil, nil); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("Update of an unknown pull request = %v; want ErrNotFound", err)
+	}
+}
+
+func TestDB_PullRequest_ListFiltersAndCursor(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+
+	// Newest last: IDs are UUIDv7, so the list (newest first) runs p4, p3, p2, p1.
+	p1 := createPR(t, ctx, db, r, w, w.R1)
+	p2 := createPR(t, ctx, db, r, w, w.R2)
+	p3 := createPR(t, ctx, db, r, w, w.R1)
+	p4 := createPR(t, ctx, db, r, w, w.R1)
+	if _, err := r.SetState(ctx, p3.ID, model.PullRequestOpen, model.PullRequestClosed, &w.User, nil); err != nil {
+		t.Fatalf("closing p3: %v", err)
+	}
+	if _, err := r.LinkItem(ctx, p2.ID, w.I2, &w.User, nil); err != nil {
+		t.Fatalf("linking: %v", err)
+	}
+	// A pull request of another project never lists.
+	other := newPullRequestFor(w, w.R1, w.P2, seedSessionOn(t, db, w.I2))
+	if err := r.Create(ctx, other, w.I2, nil); err != nil {
+		t.Fatalf("Create in another project: %v", err)
+	}
+	// A comment counts, a deleted one does not.
+	for _, deleted := range []bool{false, true} {
+		if _, err := db.Exec(`INSERT INTO pull_request_comments (id, pull_request_id, body, deleted_at)
+			VALUES ($1, $2, 'hi', CASE WHEN $3 THEN now() END)`, uuid.Must(uuid.NewV7()), p4.ID, deleted); err != nil {
+			t.Fatalf("seeding comment: %v", err)
+		}
+	}
+
+	ids := func(prs []model.PullRequest) []uuid.UUID {
+		var out []uuid.UUID
+		for _, p := range prs {
+			out = append(out, p.ID)
+		}
+		return out
+	}
+	check := func(step string, f model.PullRequestFilter, wantIDs ...uuid.UUID) bool {
+		t.Helper()
+		f.ProjectID = w.P1
+		prs, more, err := r.List(ctx, f)
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		got := ids(prs)
+		if len(got) != len(wantIDs) {
+			t.Errorf("%s: got %d pull requests; want %d", step, len(got), len(wantIDs))
+			return more
+		}
+		for i := range got {
+			if got[i] != wantIDs[i] {
+				t.Errorf("%s: row %d = %v; want %v", step, i, got[i], wantIDs[i])
+			}
+		}
+		return more
+	}
+
+	check("every state", model.PullRequestFilter{}, p4.ID, p3.ID, p2.ID, p1.ID)
+	check("open", model.PullRequestFilter{State: model.PullRequestOpen}, p4.ID, p2.ID, p1.ID)
+	check("closed", model.PullRequestFilter{State: model.PullRequestClosed}, p3.ID)
+	check("merged", model.PullRequestFilter{State: model.PullRequestMerged})
+	check("repository", model.PullRequestFilter{RepositoryID: &w.R2}, p2.ID)
+	check("item", model.PullRequestFilter{WorkItemID: &w.I2}, p2.ID)
+	check("session item", model.PullRequestFilter{WorkItemID: &w.I1}, p4.ID, p3.ID, p2.ID, p1.ID)
+	check("cursor", model.PullRequestFilter{Cursor: &p3.ID}, p2.ID, p1.ID)
+	if more := check("full page", model.PullRequestFilter{Limit: 2}, p4.ID, p3.ID); !more {
+		t.Error("a full page reported no more rows")
+	}
+	if more := check("exact last page", model.PullRequestFilter{Limit: 2, Cursor: &p3.ID}, p2.ID, p1.ID); more {
+		t.Error("the last page reported more rows")
+	}
+
+	prs, _, err := r.List(ctx, model.PullRequestFilter{ProjectID: w.P1})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if prs[0].CommentCount != 1 || prs[0].RepositoryName != "r1" {
+		t.Errorf("first row = comments %d, repo %q; want 1 comment and r1", prs[0].CommentCount, prs[0].RepositoryName)
+	}
+}

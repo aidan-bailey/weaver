@@ -670,8 +670,9 @@ type assistantConv struct {
 
 // resolve finds the caller's conversation conv. General (conv is the caller's
 // ID) is created when ensure is set, and otherwise may have no row yet. Any
-// other ID must be the caller's conversation on an undeleted item, or it
-// answers errAssistantConversationNotFound, so IDs cannot be probed.
+// other ID must be the caller's own temp chat or their conversation on an
+// undeleted item, or it answers errAssistantConversationNotFound, so IDs
+// cannot be probed.
 func (s *AssistantService) resolve(ctx context.Context, info *model.AuthInfo, conv uuid.UUID, ensure bool) (*assistantConv, error) {
 	c := &assistantConv{id: conv, user: info.UserID}
 	if conv == info.UserID {

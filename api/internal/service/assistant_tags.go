@@ -229,7 +229,8 @@ func tagFallbackLabel(ref model.AssistantTagRef) string {
 	return "@repository"
 }
 
-func qualified(ns string, qualify bool) string {
+// nsPrefix is the "ns/" a tag label opens with when it is qualified, else "".
+func nsPrefix(ns string, qualify bool) string {
 	if qualify {
 		return ns + "/"
 	}
@@ -237,21 +238,21 @@ func qualified(ns string, qualify bool) string {
 }
 
 func itemLabel(ns, key string, n int, qualify bool) string {
-	return "@" + qualified(ns, qualify) + key + "-" + strconv.Itoa(n)
+	return "@" + nsPrefix(ns, qualify) + key + "-" + strconv.Itoa(n)
 }
 
 func projectLabel(ns, key string, qualify bool) string {
-	return "@" + qualified(ns, qualify) + key
+	return "@" + nsPrefix(ns, qualify) + key
 }
 
 func namespaceLabel(slug string) string { return "@" + slug }
 
 func milestoneLabel(ns, key, name string, qualify bool) string {
-	return "@" + qualified(ns, qualify) + key + ":" + cleanText(name, preambleMaxValueLen)
+	return "@" + nsPrefix(ns, qualify) + key + ":" + cleanText(name, preambleMaxValueLen)
 }
 
 func repoLabel(ns, name string, qualify bool) string {
-	return "@" + qualified(ns, qualify) + cleanText(name, preambleMaxValueLen)
+	return "@" + nsPrefix(ns, qualify) + cleanText(name, preambleMaxValueLen)
 }
 
 func memoriesLabel(ns, name string, qualify bool) string {

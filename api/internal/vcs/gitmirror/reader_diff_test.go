@@ -220,6 +220,7 @@ func TestReader_Diff_LineLimits(t *testing.T) {
 		// "+" and eight a's take bytes 0 to 8, and é bytes 9 and 10, so a cut
 		// at 10 bytes falls inside é.
 		writeFiles(t, dir, map[string]string{
+			"bad.txt":   strings.Repeat("\x80", 30) + "\n", // invalid UTF-8: no byte starts a rune
 			"big.txt":   repeatLines(5, "line"),
 			"long.txt":  "aaaaaaaaé and more after it\n",
 			"small.txt": "one\n",
@@ -237,6 +238,12 @@ func TestReader_Diff_LineLimits(t *testing.T) {
 	}
 	if got := fileAt(t, d.Files, "small.txt"); got.Omitted != "" || len(got.Hunks) != 1 {
 		t.Errorf("small.txt = %+v, want its hunk kept", got)
+	}
+	// A line with no rune boundary to back up to is cut where asked, and keeps
+	// the + its kind is read from.
+	bad := fileAt(t, d.Files, "bad.txt")
+	if want := "+" + strings.Repeat("\x80", 9); len(bad.Hunks) != 1 || !reflect.DeepEqual(bad.Hunks[0].Lines, []string{want}) || !reflect.DeepEqual(bad.Hunks[0].Cut, []int{0}) {
+		t.Errorf("bad.txt hunks = %+v, want one line cut to %q with Cut [0]", bad.Hunks, want)
 	}
 }
 

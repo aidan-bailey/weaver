@@ -179,6 +179,9 @@ func (s *GitService) Open(ctx context.Context, info *model.AuthInfo, repoID uuid
 // Serve runs the request's git service on the copy. A busy server is a 503
 // GitError; any other error from the mirror passes through wrapped.
 func (s *GitService) Serve(ctx context.Context, req gitmirror.ServeRequest) error {
+	if s.mirror == nil {
+		return gitErr(http.StatusServiceUnavailable, "repository hosting is not available")
+	}
 	err := s.mirror.Serve(ctx, req)
 	switch {
 	case err == nil:

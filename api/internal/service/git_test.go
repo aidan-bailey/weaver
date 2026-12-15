@@ -287,6 +287,14 @@ func TestGitService_Serve_PassesOtherErrorsThroughWrapped(t *testing.T) {
 	}
 }
 
+func TestGitService_Serve_HostingOff(t *testing.T) {
+	f := newGitFixture()
+	f.deps.Mirror = nil // a nil interface, as main.go leaves it when MIRROR_DIR is unset
+	svc := NewGitService(f.deps)
+	err := svc.Serve(context.Background(), gitmirror.ServeRequest{RepoID: f.repo.ID, Service: gitmirror.ServiceUploadPack})
+	wantGitError(t, err, http.StatusServiceUnavailable, "repository hosting is not available")
+}
+
 func TestGitService_Serve_Success(t *testing.T) {
 	f := newGitFixture()
 	if err := f.svc.Serve(context.Background(), gitmirror.ServeRequest{RepoID: f.repo.ID}); err != nil {

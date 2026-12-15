@@ -359,10 +359,23 @@ func main() {
 		MirrorSync:   repository.NewRepoMirrorRepository(db),
 		BaseURL:      cfg.BaseURL,
 	}
+	// The git routes serve the same mirrors. Their Mirror is a nil interface
+	// until a server exists, never a typed nil *gitmirror.Server.
+	var gitHosting service.GitMirror
 	if mirrorCfg.Enabled() {
 		mirrorReader := gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
 		repoCodeDeps.Reader = mirrorReader
 		pullRequestDeps.Mirror = mirrorReader
+
+		gitServer := gitmirror.NewServer(gitmirror.ServerOptions{
+			Root:          mirrorCfg.Dir,
+			MaxConcurrent: mirrorCfg.ServeConcurrency,
+			PushMaxBytes:  mirrorCfg.PushMaxBytes,
+		})
+		if !gitServer.RootWritable() {
+			log.Warn().Str("dir", mirrorCfg.Dir).Msg("MIRROR_DIR is not writable by the API (a read-only mount?): git push to hosted repositories answers 503 until it is")
+		}
+		gitHosting = gitServer
 	}
 	if serenaCfg != nil {
 		repoCodeDeps.Symbols = serenaclient.New(serenaclient.Options{URL: serenaCfg.URL, Token: serenaCfg.Token})
@@ -371,6 +384,26 @@ func main() {
 	repoCodeService := service.NewRepoCodeService(repoCodeDeps)
 	pullRequestDeps.Code = repoCodeService
 	repoCodeHandler := handler.NewRepoCodeHandler(repoCodeService)
+
+	// Clone, fetch and push over HTTP. GitService authenticates and
+	// authorizes; the handler lifts the server's deadlines for a long
+	// transfer and counts only refused credentials against the auth limiter's
+	// rate.
+	gitService := service.NewGitService(service.GitDeps{
+		Keys:             authService,
+		Repos:            sourceRepoRepo,
+		NamespaceMembers: namespaceMemberRepo,
+		ProjectAccess:    projectSourceRepoRepo,
+		Mirrors:          repoCodeDeps.Mirrors,
+		Mirror:           gitHosting,
+	})
+	gitHandler := handler.NewGitHandler(gitService,
+		middleware.NewFailureLimiter(rate.Limit(cfg.AuthRateLimit)/60, cfg.AuthRateBurst, cfg.TrustedProxies),
+		handler.GitHandlerOptions{
+			Timeout:        mirrorCfg.ServeTimeout,
+			UploadMaxBytes: 32 << 20,
+			PushMaxBytes:   mirrorCfg.PushMaxBytes,
+		})
 
 	// Loom agent sessions (optional): start loom sessions from work items.
 	loomCfg, err := config.LoadLoom(os.Getenv, os.ReadFile)
@@ -855,6 +888,10 @@ func main() {
 
 	// Prometheus metrics (authenticated via system API key)
 	r.With(middleware.Auth(authService)).Get("/metrics", metricsHandler.ServeHTTP)
+
+	// Git smart HTTP (clone, fetch, push), authenticated by GitService with a
+	// user API key; outside /api/v1 because git builds the URL itself.
+	r.Route("/git/{repoId}/{name}", gitHandler.Routes)
 
 	// API v1 routes
 	r.Route("/api/v1", func(r chi.Router) {

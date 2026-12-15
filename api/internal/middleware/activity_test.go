@@ -3,6 +3,7 @@ package middleware
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -152,6 +153,24 @@ func TestLogging_NeverStoresSecrets(t *testing.T) {
 	}
 	if e.Path != "/api/v1/invites/…/accept" {
 		t.Errorf("Path = %q, want /api/v1/invites/…/accept", e.Path)
+	}
+
+	// A git client's credential travels in Authorization as Basic base64(x:key).
+	rec3 := &fakeRecorder{}
+	r3 := newActivityRouter(rec3)
+	r3.Get("/git/{repoId}/{name}/info/refs", ok200)
+	basicKey := base64.StdEncoding.EncodeToString([]byte("x:SECRETKEY"))
+	gitReq := httptest.NewRequest(http.MethodGet, "/git/"+uuid.NewString()+"/repo.git/info/refs?service=git-upload-pack", nil)
+	gitReq.Header.Set("Authorization", "Basic "+basicKey)
+	r3.ServeHTTP(httptest.NewRecorder(), gitReq)
+	raw3, err := json.Marshal(rec3.only(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"SECRETKEY", basicKey} {
+		if bytes.Contains(raw3, []byte(secret)) {
+			t.Errorf("git entry contains %s: %s", secret, raw3)
+		}
 	}
 
 	// A request no route matches has no pattern to say which path segments

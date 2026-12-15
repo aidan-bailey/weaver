@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
 )
 
 // AssistantScreenMaxBody caps the body of POST /assistant/screens. A screen at
@@ -39,7 +40,15 @@ func (h *AssistantHandler) ShowScreen(w http.ResponseWriter, r *http.Request) {
 	var req assistantScreenRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, AssistantScreenMaxBody))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil || dec.Decode(&struct{}{}) != io.EOF {
+	err := dec.Decode(&req)
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		// The encoder writes at most six bytes per byte, so a body over the
+		// cap can only hold an html over the screen's own.
+		writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, service.ErrAssistantScreenTooLarge)
+		return
+	}
+	if err != nil || dec.Decode(&struct{}{}) != io.EOF {
 		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
 		return
 	}

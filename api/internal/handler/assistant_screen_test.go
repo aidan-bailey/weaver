@@ -351,10 +351,45 @@ func TestShowScreen_SizeChecks(t *testing.T) {
 
 func TestShowScreen_BodyOverTheRouteCap(t *testing.T) {
 	e := newHscEnv(t)
-	_, info := e.chat(t, e.designer)
-	w := e.serve("POST", hscShow, hscBody("T", strings.Repeat("x", AssistantScreenMaxBody)), info)
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("%d %.200s", w.Code, w.Body)
+	chat, info := e.chat(t, e.designer)
+	// Just over the route's cap, whole of it one string the decoder reads to the end.
+	body := hscBody("T", strings.Repeat("x", AssistantScreenMaxBody))
+	if len(body) <= AssistantScreenMaxBody {
+		t.Fatalf("the body (%d bytes) is not over the route's cap", len(body))
+	}
+	w := e.serve("POST", hscShow, body, info)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "assistant_screen_too_large" {
+		t.Fatalf("%d %.200s", w.Code, w.Body)
+	}
+	var resp struct {
+		Error struct {
+			Params map[string]string `json:"params"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if resp.Error.Params["max"] != "256 KiB" {
+		t.Errorf("params %v, want max 256 KiB", resp.Error.Params)
+	}
+	if n := e.store.count(chat); n != 0 {
+		t.Errorf("%d screens stored", n)
+	}
+}
+
+func TestShowScreen_NULsAreRemovedFromTheHTML(t *testing.T) {
+	e := newHscEnv(t)
+	chat, info := e.chat(t, e.designer)
+	w := e.serve("POST", hscShow, `{"title":"T","html":"<p>a\u0000b</p>"}`, info)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	shown := hscDecode(t, w)
+	got := hscDecode(t, e.serve("GET", ahtBase+"/conversations/"+chat.String()+"/screens/"+shown["id"].(string), "", e.admin))
+	if got["html"] != "<p>ab</p>" || got["bytes"] != float64(len("<p>ab</p>")) {
+		t.Errorf("stored %v, want <p>ab</p>", got)
+	}
+	w = e.serve("POST", hscShow, `{"title":"T","html":"\u0000\u0000"}`, info)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "assistant_screen_too_large" {
+		t.Errorf("html of NULs alone: %d %s", w.Code, w.Body)
 	}
 }
 

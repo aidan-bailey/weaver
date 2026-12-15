@@ -38,7 +38,9 @@ var (
 	errAssistantScreenTitleInvalid = model.NewKeyedError(model.ErrValidation, "assistant_screen_title_invalid",
 		"a screen's title must be 1 to "+strconv.Itoa(model.AssistantScreenTitleMaxRunes)+" characters",
 		map[string]string{"max": strconv.Itoa(model.AssistantScreenTitleMaxRunes)})
-	errAssistantScreenTooLarge = model.NewKeyedError(model.ErrValidation, "assistant_screen_too_large",
+	// ErrAssistantScreenTooLarge is also the handler's answer to a body over
+	// its route's cap, which can only hold an html over the screen cap.
+	ErrAssistantScreenTooLarge = model.NewKeyedError(model.ErrValidation, "assistant_screen_too_large",
 		"a screen's html must be 1 byte to "+strconv.Itoa(model.AssistantScreenMaxBytes>>10)+" KiB",
 		map[string]string{"max": strconv.Itoa(model.AssistantScreenMaxBytes>>10) + " KiB"})
 	errAssistantScreenLimit = model.NewKeyedError(model.ErrConflict, "assistant_screen_limit",
@@ -100,8 +102,11 @@ func (s *AssistantService) ShowScreen(ctx context.Context, info *model.AuthInfo,
 	if n := utf8.RuneCountInString(title); n == 0 || n > model.AssistantScreenTitleMaxRunes {
 		return nil, errAssistantScreenTitleInvalid
 	}
+	// Postgres TEXT refuses NUL, and an HTML parser drops or replaces it, so a
+	// screen never holds one; html of NULs alone is empty.
+	html = strings.ReplaceAll(html, "\x00", "")
 	if len(html) == 0 || len(html) > model.AssistantScreenMaxBytes {
-		return nil, errAssistantScreenTooLarge
+		return nil, ErrAssistantScreenTooLarge
 	}
 	screen, err := store.CreateScreen(ctx, row.ID, title, html, model.AssistantScreensPerChat)
 	if errors.Is(err, model.ErrConflict) {

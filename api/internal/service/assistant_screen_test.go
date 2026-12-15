@@ -326,6 +326,28 @@ func TestShowScreen_HTMLSize(t *testing.T) {
 	}
 }
 
+func TestShowScreen_NULsAreRemovedFromTheHTML(t *testing.T) {
+	e := newAscEnv(t)
+	chat, info := e.chat(ascDesignerID)
+	ctx := context.Background()
+	s, err := e.svc.ShowScreen(ctx, info, "T", "<p>a\x00b</p>\x00")
+	if err != nil || s.Bytes != len("<p>ab</p>") {
+		t.Fatalf("s = %+v, err = %v", s, err)
+	}
+	if got := e.store.screens[chat][0].HTML; got != "<p>ab</p>" {
+		t.Errorf("stored %q, want <p>ab</p>", got)
+	}
+	for _, html := range []string{"\x00", strings.Repeat("\x00", 10)} {
+		if _, err := e.svc.ShowScreen(ctx, info, "T", html); errKey(err) != "assistant_screen_too_large" {
+			t.Errorf("html of NULs alone: err = %v, want assistant_screen_too_large", err)
+		}
+	}
+	// NULs do not count toward the cap.
+	if _, err := e.svc.ShowScreen(ctx, info, "T", strings.Repeat("<", model.AssistantScreenMaxBytes)+"\x00"); err != nil {
+		t.Errorf("a screen at the cap plus a NUL: %v", err)
+	}
+}
+
 func TestShowScreen_LimitIsTheKeyedConflict(t *testing.T) {
 	e := newAscEnv(t)
 	chat, info := e.chat(ascDesignerID)

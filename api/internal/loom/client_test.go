@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
+
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
@@ -569,9 +571,15 @@ func TestSession_MalformedUsageKeepsState(t *testing.T) {
 	for _, usage := range []string{`{"usd":"x"}`, `"x"`} {
 		s, c := newStub(t)
 		s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","usage":`+usage+`}`)
-		_, st, err := c.Session(context.Background(), 7)
+		var logged bytes.Buffer
+		_, st, err := c.Session(zerolog.New(&logged).WithContext(context.Background()), 7)
 		if err != nil || st.Status != "Running" || st.Usage != nil {
 			t.Fatalf("usage %s: status %q, usage %+v, err %v", usage, st.Status, st.Usage, err)
+		}
+		// The dropped block leaves a trace: without the warning, a loom that
+		// changed its usage shape would show no cost and say nothing.
+		if !strings.Contains(logged.String(), "loom sent an unreadable usage block; ignoring it") {
+			t.Errorf("usage %s: no warning logged, got %q", usage, logged.String())
 		}
 	}
 }
@@ -988,7 +996,10 @@ func newLandServer(t *testing.T, status int, answer string) (*landRecorder, *Cli
 	t.Helper()
 	rec := &landRecorder{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("reading the request body: %v", err)
+		}
 		rec.method, rec.path, rec.contentType, rec.body = r.Method, r.URL.Path, r.Header.Get("Content-Type"), string(b)
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(answer))

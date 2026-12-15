@@ -78,7 +78,20 @@ test.describe('Pull requests', () => {
     await expect(dialog.getByRole('combobox', { name: 'Session', exact: true }).locator('option:checked')).toContainText(PULL_BRANCH);
     const title = dialog.getByRole('textbox', { name: 'Title', exact: true });
     await expect(title).toHaveValue('Fix login redirect');
+
+    // While the open is in flight the dialog stays: Cancel is off and Escape does nothing, so a dismissed dialog
+    // never navigates afterwards. The open request is held until the checks are done.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(`**/api/v1/default/projects/${testProject.key}/pull-requests`, async (route) => {
+      if (route.request().method() === 'POST') await held;
+      await route.continue();
+    });
     await dialog.getByRole('button', { name: 'Open pull request', exact: true }).click();
+    await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog.getByRole('heading', { name: 'Open pull request', exact: true })).toBeVisible();
+    release();
 
     await expect(page).toHaveURL(new RegExp(`/pull-requests/${repo.id}/1$`));
     const header = page.getByRole('heading', { level: 1 });

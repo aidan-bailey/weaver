@@ -125,15 +125,21 @@ export function OpenPullRequestModal({ projectKey, itemNumber, defaultTitle, onC
     )
   }
 
+  // While the open is in flight the dialog stays: dismissed, it would still navigate to the new pull request.
+  const opening = openMutation.isPending
+  const close = () => {
+    if (!opening) onClose()
+  }
+
   return (
-    <Modal open onClose={onClose} title={t('pullRequests.open.title')}>
+    <Modal open onClose={close} dismissable={!opening} title={t('pullRequests.open.title')}>
       <form onSubmit={(e) => void submit(e)} className="space-y-4">
         {renderBody()}
         {error && <p role="alert" className={`text-sm ${ERROR_TEXT}`}>{error}</p>}
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>
-          <Button type="submit" disabled={sessionId === '' || openMutation.isPending}>
-            {openMutation.isPending ? t('pullRequests.open.submitting') : t('pullRequests.open.submit')}
+          <Button type="button" variant="secondary" disabled={opening} onClick={close}>{t('common.cancel')}</Button>
+          <Button type="submit" disabled={sessionId === '' || opening}>
+            {opening ? t('pullRequests.open.submitting') : t('pullRequests.open.submit')}
           </Button>
         </div>
       </form>

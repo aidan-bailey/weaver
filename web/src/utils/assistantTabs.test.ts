@@ -19,6 +19,7 @@ import {
   onTabsListed,
   onViewChosen,
   routeItem,
+  shownConversation,
   shownRef,
   type TabState,
 } from './assistantTabs'
@@ -511,5 +512,20 @@ describe('routeItem', () => {
     expect(routeItem({ project_key: 'PROJ', page: 'item', item_number: 7 })).toBeNull()
     expect(routeItem(null)).toBeNull()
     expect(itemKey(refA)).toBe('acme/PROJ-1')
+  })
+})
+
+describe('shownConversation', () => {
+  it('is the active tab, else General', () => {
+    expect(shownConversation({ ...initialTabState, activeId: 'c1' }, 'gen')).toBe('c1')
+    expect(shownConversation(initialTabState, 'gen')).toBe('gen')
+    expect(shownConversation(initialTabState, null)).toBeNull()
+  })
+
+  it('is none while a draft, a pending lookup or a bare item shows', () => {
+    const base = { ...initialTabState, activeId: 'c1' }
+    expect(shownConversation({ ...base, draft: { item: refA, agent: 'assistant' } }, 'gen')).toBeNull()
+    expect(shownConversation({ ...base, want: refA }, 'gen')).toBeNull()
+    expect(shownConversation({ ...base, bare: refA }, 'gen')).toBeNull()
   })
 })

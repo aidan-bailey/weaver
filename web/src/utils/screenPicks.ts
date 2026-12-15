@@ -1,0 +1,49 @@
+import type { AssistantPickRef } from '@/api/assistantTypes'
+
+// The picks the page holds for a chat until the next send: what the user clicked on its screens, in click
+// order (docs/superpowers/specs/2026-12-15-assistant-screens-design.md, "Picks", "In the page").
+
+/** A pick with the screen it was made on: its ID for the send, its number and title for the chip. */
+export interface HeldPick {
+  screen: string
+  screenNumber: number
+  title: string
+  choice: string
+  text: string
+  id: string | null
+}
+
+/** At most this many picks are held, and a send carries at most this many. */
+export const MAX_HELD_PICKS = 20
+
+function samePick(a: HeldPick, b: HeldPick): boolean {
+  return a.screen === b.screen && a.choice === b.choice && a.text === b.text && a.id === b.id
+}
+
+/** Holds `p` after the others: one equal to the last held is not added again, and the oldest goes past the cap. */
+export function holdPick(held: HeldPick[], p: HeldPick): HeldPick[] {
+  const last = held[held.length - 1]
+  if (last && samePick(last, p)) return held
+  return [...held, p].slice(-MAX_HELD_PICKS)
+}
+
+/** Removes the pick at `index`; an index outside the list leaves it. */
+export function dropPick(held: HeldPick[], index: number): HeldPick[] {
+  return index < 0 || index >= held.length ? held : held.filter((_, i) => i !== index)
+}
+
+/**
+ * A chip's text, `Screen 3: B · Over the page`: the pick's text, else its choice. Takes a held pick or a stored
+ * one. `screenName` names the screen for a translated UI; it defaults to English.
+ */
+export function pickLabel(
+  p: { screenNumber?: number; screen_number?: number; text: string; choice: string },
+  screenName: (n: number) => string = (n) => `Screen ${n}`,
+): string {
+  return `${screenName(p.screenNumber ?? p.screen_number ?? 0)}: ${p.text || p.choice}`
+}
+
+/** The send request's picks: an `id` is sent only when the pick has one. */
+export function picksForSend(held: HeldPick[]): AssistantPickRef[] {
+  return held.map((p) => ({ screen: p.screen, choice: p.choice, text: p.text, ...(p.id !== null ? { id: p.id } : {}) }))
+}

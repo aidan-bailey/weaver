@@ -16,13 +16,15 @@ import type {
   AssistantAgent,
   AssistantItemRef,
   AssistantPageContext,
+  AssistantPickRef,
   AssistantStoredTag,
   AssistantTab,
   AssistantTagRef,
 } from '@/api/assistantTypes'
 import { AGENT_POLL_IDLE_MS } from '@/utils/agentSession'
 import { waitingChats } from '@/utils/needsYou'
-import { assistantEventChangesData } from '@/utils/assistantRefresh'
+import { assistantScreensKey } from '@/hooks/useAssistantScreens'
+import { assistantEventChangesData, bareToolName } from '@/utils/assistantRefresh'
 import {
   applyAssistantEvent,
   drawSend,
@@ -176,6 +178,10 @@ export function useAssistantConversation(open: boolean, conversationId: string |
               if (e.type === 'turn_done' || e.type === 'approval_requested' || e.type === 'approval_resolved') {
                 void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
               }
+              // A screen shown: only the chat's list refetches; whether it is new is decided from the list.
+              if (e.type === 'tool_finished' && !e.is_error && e.tool && bareToolName(e.tool) === 'show_screen') {
+                void qc.invalidateQueries({ queryKey: assistantScreensKey(id) })
+              }
               // The assistant edits Weaver through the API, behind React
               // Query's back: refetch what the open pages show.
               if (assistantEventChangesData(e)) {
@@ -282,12 +288,14 @@ export function useSendAssistantMessage() {
       text,
       context,
       tags,
+      picks,
     }: {
       conversationId: string
       text: string
       context: AssistantPageContext | null
       tags: AssistantTagRef[]
-    }) => sendAssistantMessage(conversationId, text, context, tags),
+      picks?: AssistantPickRef[]
+    }) => sendAssistantMessage(conversationId, text, context, tags, picks),
     // Not awaited: the send's own answer never waits on the tab list's refetch.
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })

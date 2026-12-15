@@ -21,7 +21,7 @@ import {
 } from '@/hooks/useAssistant'
 import { contextLabel, pageContextFromLocation } from '@/utils/assistantContext'
 import type { LiveTabState } from '@/utils/assistantList'
-import { chatKey } from '@/utils/assistantTabs'
+import { chatKey, shownConversation } from '@/utils/assistantTabs'
 import { agentLabel } from '@/utils/agentIcons'
 import { skillContextFor } from '@/utils/assistantSkills'
 import { drawSend, lastUserTurn, newSendKey } from '@/utils/assistantTranscript'
@@ -60,7 +60,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
   const want = tabState.want
   const draft = want ? null : tabState.draft
   const bare = tabState.bare
-  const conversationId = draft || want || bare ? null : (tabState.activeId ?? generalId)
+  const conversationId = shownConversation(tabState, generalId)
   const waitingForTabs = !draft && conversationId === null
   const shownTab = tabs.find((tab) => tab.id === conversationId)
   const shownRef = want ?? draft?.item ?? bare

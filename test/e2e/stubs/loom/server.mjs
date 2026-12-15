@@ -74,11 +74,13 @@
 // (as loom's 503 does when its token wait runs out), else a stored `refuse` is 409 with it as the error, else 200 {notices
 // (stored, else null)}; a 200 while the session's diff carries a `head` moves that head to STUB_PUSHED_HEAD, as loom's
 // commit of a dirty worktree moves the branch before it pushes.
-// PUT /__stub/sessions/{id}/branch (no auth) with {head?, ahead?, parity_known?, pr?} sets the branch facts the session
-// reports (ADEVT-688): `head` (default ''), `ahead` (default 0), `parity_known` (default true; always false while the
-// session is Paused, as loom cannot count a paused session's branch) and `pr` ({number, state, checks, url?}, default
-// null); DELETE clears them. A 200 land then sets `ahead` to 0, and a 200 push moves a `head` that is set to
-// STUB_PUSHED_HEAD. Without the hook a session reports head '', ahead 0 and pr null, as it did before.
+// PUT /__stub/sessions/{id}/branch (no auth) with {head?, ahead?, parity_known?, pr?, push?} sets the branch facts the
+// session reports (ADEVT-688): `head` (default ''), `ahead` (default 0), `parity_known` (default true; always false while
+// the session is Paused, as loom cannot count a paused session's branch), `pr` ({number, state, checks, url?}, default
+// null) and `push` (any of loom's {auto, head, at, error, error_at}, ADEVT-1168; each defaults to false or ''); DELETE
+// clears them. A 200 land then sets `ahead` to 0, and a 200 push moves a `head` that is set to STUB_PUSHED_HEAD and
+// reports it as pushed (`push.head` STUB_PUSHED_HEAD, `push.at` the time of that push, no error), as loom's push now
+// does. Without the hook a session reports head '', ahead 0, pr null and an empty push block.
 // PUT /__stub/sessions/{id}/jobs (no auth) with {jobs, focus?, logs?, refuse?, missing?} sets the session's loom jobs:
 // each job is filled with loom's defaults for the fields it leaves out (state queued, empty strings, exit null, falses,
 // control ''), `focus` (default 0) is the session's jobs_focus, `logs` maps a job id to its log text (merged into the
@@ -231,8 +233,12 @@ function view(s) {
     parity_known: s.status === 'Paused' ? false : (s.branchFacts?.parity_known ?? true), pr: s.branchFacts?.pr ?? null, account: '', agents: null,
     remote_url: '', asks: s.asks, claude: true, mockup: s.mockup ? { screen: s.mockup.screen, changed: s.mockup.changed, fresh: true } : null, jobs: s.jobs?.list ?? [], jobs_label: '', jobs_focus: s.jobs?.focus ?? 0,
     verdict: s.verdict, flows: flowSummaries(s), diff, usage: usage(s),
+    push: { ...PUSH_DEFAULTS, ...(s.branchFacts?.push ?? {}) },
   }
 }
+
+// PUSH_DEFAULTS is loom's push block for a session that has pushed nothing since its daemon started.
+const PUSH_DEFAULTS = { auto: false, head: '', at: '', error: '', error_at: '' }
 
 function inspect(s) {
   return {
@@ -504,7 +510,11 @@ async function push(res, s) {
   if (cfg.status) return send(res, cfg.status, { error: 'the push is still running' })
   if (cfg.refuse) return send(res, 409, { error: cfg.refuse })
   if (s.diff?.head) s.diff.head = STUB_PUSHED_HEAD
-  if (s.branchFacts?.head) s.branchFacts.head = STUB_PUSHED_HEAD
+  if (s.branchFacts?.head) {
+    s.branchFacts.head = STUB_PUSHED_HEAD
+    // Stamped once per push, as loom reports the head it pushed and when.
+    s.branchFacts.push = { ...s.branchFacts.push, head: STUB_PUSHED_HEAD, at: new Date().toISOString(), error: '', error_at: '' }
+  }
   send(res, 200, { notices: cfg.notices })
 }
 

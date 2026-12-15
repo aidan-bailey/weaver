@@ -450,6 +450,73 @@ func TestSession_DecodesAheadZero(t *testing.T) {
 	}
 }
 
+func TestSession_DecodesPush(t *testing.T) {
+	s, c := newStub(t)
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","branch":"agent/7","head":"`+sha40+`",
+		"push":{"auto":true,"head":"`+sha40+`","at":"2026-12-15T10:00:00Z","error":"rejected","error_at":"2026-12-15T10:05:00+02:00"}}`)
+	_, st, err := c.Session(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := st.Whereabouts.Push
+	if p == nil {
+		t.Fatal("push is nil, want the block")
+	}
+	at, errAt := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 8, 5, 0, 0, time.UTC)
+	if p.Head != sha40 || p.Error != "rejected" || p.At == nil || !p.At.Equal(at) || p.ErrorAt == nil || !p.ErrorAt.Equal(errAt) {
+		t.Fatalf("push %+v (at %v, error_at %v), want head %s at %v error rejected at %v", p, p.At, p.ErrorAt, sha40, at, errAt)
+	}
+	if p.At.Location() != time.UTC || p.ErrorAt.Location() != time.UTC {
+		t.Fatalf("push times %v and %v, want UTC", p.At.Location(), p.ErrorAt.Location())
+	}
+}
+
+func TestSession_PushUnknowns(t *testing.T) {
+	for _, tc := range []struct {
+		name, push string
+		wantNil    bool
+		wantHead   string
+	}{
+		{name: "no block", push: ``, wantNil: true},
+		{name: "null block", push: `,"push":null`, wantNil: true},
+		{name: "empty block", push: `,"push":{"auto":false,"head":"","at":"","error":"","error_at":""}`},
+		{name: "unreadable time", push: `,"push":{"head":"` + sha40 + `","at":"soon"}`, wantHead: sha40},
+	} {
+		s, c := newStub(t)
+		s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running"`+tc.push+`}`)
+		_, st, err := c.Session(context.Background(), 7)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		p := st.Whereabouts.Push
+		if tc.wantNil {
+			if p != nil {
+				t.Fatalf("%s: push %+v, want nil", tc.name, p)
+			}
+			continue
+		}
+		if p == nil || p.Head != tc.wantHead || p.Error != "" || p.At != nil || p.ErrorAt != nil {
+			t.Fatalf("%s: push %+v, want head %q, no error and no times", tc.name, p, tc.wantHead)
+		}
+	}
+}
+
+// A push block Weaver can't read is ignored: the rest of the session still decodes, so one bad
+// block never stops loom.sync or the feed.
+func TestSession_MalformedPushIsIgnored(t *testing.T) {
+	for _, push := range []string{`"soon"`, `{"head":5}`, `{"at":1765792800}`, `[]`} {
+		s, c := newStub(t)
+		s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","branch":"agent/7","head":"`+sha40+`","push":`+push+`}`)
+		_, st, err := c.Session(context.Background(), 7)
+		if err != nil {
+			t.Fatalf("push %s: %v, want the session decoded", push, err)
+		}
+		if st.Status != "Running" || st.Whereabouts.Head != sha40 || st.Whereabouts.Push != nil {
+			t.Fatalf("push %s: status %q head %q push %+v, want Running, %s and no push", push, st.Status, st.Whereabouts.Head, st.Whereabouts.Push, sha40)
+		}
+	}
+}
+
 func TestSession_WhereaboutsUnknowns(t *testing.T) {
 	for _, tc := range []struct{ body, branch string }{
 		{`{"id":7,"status":"Paused","branch":"agent/7","head":"","ahead":0,"parity_known":false,"pr":null}`, "agent/7"},

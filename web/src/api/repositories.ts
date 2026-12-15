@@ -56,6 +56,8 @@ export interface SourceRepo {
   code_intelligence: boolean
   /** Set on catalog and project responses; absent on work item responses. */
   mirror?: RepoMirror
+  /** Weaver's git URL for the repository's copy; null or absent when Weaver does not host copies, or on work item responses. */
+  clone_url?: string | null
   created_at: string
   updated_at: string
 }

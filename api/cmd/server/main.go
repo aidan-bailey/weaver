@@ -363,6 +363,8 @@ func main() {
 	// until a server exists, never a typed nil *gitmirror.Server.
 	var gitHosting service.GitMirror
 	if mirrorCfg.Enabled() {
+		// Repository responses carry the URL the git routes below serve.
+		sourceRepoService.SetCloneURLBase(cfg.BaseURL)
 		mirrorReader := gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
 		repoCodeDeps.Reader = mirrorReader
 		pullRequestDeps.Mirror = mirrorReader

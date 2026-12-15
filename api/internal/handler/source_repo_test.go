@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -534,6 +535,48 @@ func TestToSourceRepoResponse_OmitsMirrorWhenNotAnnotated(t *testing.T) {
 	}
 	if strings.Contains(string(b), `"mirror"`) {
 		t.Fatalf("mirror present without annotation: %s", b)
+	}
+}
+
+func TestSourceRepoHandler_ListNamespace_CloneURLField(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	repo := e.seed("https://github.com/a/b")
+	list := func() map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		e.h.ListNamespace(w, srRequest(http.MethodGet, "/", "", e.nsUser(model.NamespaceRoleMember), map[string]string{"slug": "acme"}))
+		var got []map[string]any
+		srData(t, w, &got)
+		if w.Code != http.StatusOK || len(got) != 1 {
+			t.Fatalf("status %d, %d repos", w.Code, len(got))
+		}
+		return got[0]
+	}
+
+	got := list()
+	if v, present := got["clone_url"]; !present || v != nil {
+		t.Errorf("clone_url without a base = %v (present %v), want present as null", v, present)
+	}
+
+	e.h.repos.SetCloneURLBase("https://weaver.example/")
+	want := "https://weaver.example/git/" + repo.ID.String() + "/" + url.PathEscape(repo.Name) + ".git"
+	if got := list(); got["clone_url"] != want {
+		t.Errorf("clone_url = %v, want %q", got["clone_url"], want)
+	}
+}
+
+func TestToSourceRepoResponse_CloneURLIsNullWhenNotAnnotated(t *testing.T) {
+	b, err := json.Marshal(toSourceRepoResponse(&model.SourceRepo{ID: uuid.New()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"clone_url":null`) {
+		t.Fatalf("clone_url not null without annotation: %s", b)
+	}
+	u := "https://w.example/git/x/y.git"
+	b, _ = json.Marshal(toSourceRepoResponse(&model.SourceRepo{ID: uuid.New(), CloneURL: &u}))
+	if !strings.Contains(string(b), `"clone_url":"`+u+`"`) {
+		t.Fatalf("clone_url missing: %s", b)
 	}
 }
 

@@ -1556,6 +1556,9 @@ type AssistantTabView struct {
 	TurnInFlight     bool                    `json:"turn_in_flight"`
 	AwaitingApproval bool                    `json:"awaiting_approval"`
 	LastActiveAt     time.Time               `json:"last_active_at"`
+	// CreatedAt is when the conversation was created (UTC); zero for a General
+	// chat with no row yet.
+	CreatedAt time.Time `json:"created_at"`
 	// Attention is an item chat's stored verdict on its last turn; nil with
 	// none, on General and temp chats, and while feature_assistant_waiting is off.
 	Attention *AssistantTabAttention `json:"attention"`
@@ -1587,6 +1590,7 @@ func (s *AssistantService) tabView(conv uuid.UUID, row *model.AssistantConversat
 	}
 	if row != nil {
 		v.LastActiveAt = row.LastActiveAt
+		v.CreatedAt = row.CreatedAt.UTC()
 		if a := row.Attention; a != nil && item != nil && waiting {
 			v.Attention = &AssistantTabAttention{Verdict: a.Verdict, Gist: a.Gist, At: a.At.UTC()}
 		}

@@ -32,6 +32,7 @@ function chat(id: string, r: AssistantItemRef, agent: AssistantAgentRef = ASSIST
     turn_in_flight: false,
     awaiting_approval: false,
     last_active_at: '2026-01-01T00:00:00Z',
+    created_at: '2026-01-01T00:00:00Z',
     ...extra,
   }
 }

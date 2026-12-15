@@ -1618,6 +1618,7 @@ the switch on and each call is skipped.
 - **The list.** `GET /assistant/conversations` gives an item chat's verdict as `attention`
   (`{"verdict", "gist", "at"}`), or `null` with none, on General and temp chats, and while the switch is off.
   Turning the switch off clears nothing; a verdict outlives only a chat in which nothing has happened since.
+  Each tab also carries `created_at`, when its conversation was created (UTC).
 
 ### Blocking dependencies
 

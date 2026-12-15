@@ -160,6 +160,7 @@ const tab = (over: Partial<AssistantTab> = {}): AssistantTab => ({
   turn_in_flight: false,
   awaiting_approval: false,
   last_active_at: '2026-12-13T09:00:00Z',
+  created_at: '2026-12-13T08:00:00Z',
   ...over,
 })
 const needs = (at: string) => ({ verdict: 'needs_you' as const, gist: 'g', at })

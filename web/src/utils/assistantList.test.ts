@@ -13,7 +13,7 @@ const READER = { key: 'reader', name: 'Reader', icon: 'book-open' }
 const WRITER = { key: 'writer', name: 'Writer', icon: 'pen-tool' }
 
 function general(extra: Partial<AssistantTab> = {}): AssistantTab {
-  return { id: 'g', kind: 'general', agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' }, turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', ...extra }
+  return { id: 'g', kind: 'general', agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' }, turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', created_at: '2026-01-01T00:00:00Z', ...extra }
 }
 
 function chat(id: string, r: AssistantItemRef, extra: Partial<AssistantTab> = {}): AssistantTab {
@@ -25,6 +25,7 @@ function chat(id: string, r: AssistantItemRef, extra: Partial<AssistantTab> = {}
     turn_in_flight: false,
     awaiting_approval: false,
     last_active_at: '2026-01-01T00:00:00Z',
+    created_at: '2026-01-01T00:00:00Z',
     ...extra,
   }
 }

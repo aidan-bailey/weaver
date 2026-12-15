@@ -1,5 +1,6 @@
-import type { Notice, Session } from '@/api/loomTypes'
+import type { Notice, Session, SessionPush } from '@/api/loomTypes'
 import { IDLE_ACTION, type ActionState } from './agentAction'
+import { shortBase } from './agentChanges'
 
 /**
  * The rules of the Agents workspace's Push action. Pure and client-free (types only from `@/api/*`): the hook
@@ -40,4 +41,86 @@ export function pushWaitsForTurn(loom: Session | null): boolean {
 /** pushedText is the i18n key and params of the line that confirms a push; a session without a branch name gets the form that names none. */
 export function pushedText(branch: string): { key: 'agentPush.pushed' | 'agentPush.pushedNoBranch'; params: { branch?: string } } {
   return !branch ? { key: 'agentPush.pushedNoBranch', params: {} } : { key: 'agentPush.pushed', params: { branch } }
+}
+
+/** BranchFacts is what the Changes tab reads of the session's branch: its head ('' while unknown), the commits ahead of its base (null while loom can't tell), and loom's push state (null from a loom without push-on-commit). */
+export interface BranchFacts {
+  head: string
+  ahead: number | null
+  push: SessionPush | null
+}
+
+/** branchFacts reads a loom session's branch facts; `ahead` counts only when loom knows the parity. */
+export function branchFacts(loom: Session): BranchFacts {
+  return {
+    head: loom.head ?? '',
+    ahead: loom.parity_known === true && typeof loom.ahead === 'number' ? loom.ahead : null,
+    push: typeof loom.push === 'object' && loom.push !== null ? loom.push : null,
+  }
+}
+
+/** PushStatus is what the push status line says, from loom's push state and the branch. */
+export type PushStatus =
+  | { kind: 'failed'; error: string }
+  | { kind: 'pushed'; head: string; at: string }
+  | { kind: 'off' | 'behind'; last: { head: string; at: string } | null }
+  | { kind: 'none' }
+
+/**
+ * pushStatus reads the status, first match wins: loom's latest push failed; the branch's head is what was pushed; the
+ * branch has nothing ahead of its base (nothing to push); the workspace doesn't push on commit; the head is unknown;
+ * else commits are not pushed yet. `last` is the last push, when loom has pushed since its daemon started.
+ */
+export function pushStatus(push: SessionPush, head: string, ahead: number | null): PushStatus {
+  if (push.error !== '') return { kind: 'failed', error: push.error }
+  if (head !== '' && push.head === head) return { kind: 'pushed', head, at: push.at }
+  if (ahead === 0) return { kind: 'none' }
+  const last = push.head !== '' ? { head: push.head, at: push.at } : null
+  if (!push.auto) return { kind: 'off', last }
+  if (head === '') return { kind: 'none' }
+  return { kind: 'behind', last }
+}
+
+/** pushNowOffered: "Push now" shows after a failure, with push on commit off, and while commits wait; never once pushed or with nothing to push. */
+export function pushNowOffered(status: PushStatus): boolean {
+  return status.kind === 'failed' || status.kind === 'off' || status.kind === 'behind'
+}
+
+export type PushStatusKey =
+  | 'agentPush.status.failed'
+  | 'agentPush.status.pushed'
+  | 'agentPush.status.pushedUndated'
+  | 'agentPush.status.off'
+  | 'agentPush.status.behind'
+  | 'agentPush.status.last'
+  | 'agentPush.status.lastUndated'
+
+/** One part of the push status line: an i18n key and its params. */
+export interface PushStatusPart {
+  key: PushStatusKey
+  params: Record<string, string>
+}
+
+/**
+ * pushStatusParts is the status line as i18n keys and params, in order: the status, then the last push for off and
+ * behind. `when` words a time ('' when it can't, which drops the time from the line). Heads are short.
+ */
+export function pushStatusParts(status: PushStatus, when: (iso: string) => string): PushStatusPart[] {
+  const dated = (head: string, at: string, key: 'agentPush.status.pushed' | 'agentPush.status.last', undated: 'agentPush.status.pushedUndated' | 'agentPush.status.lastUndated'): PushStatusPart => {
+    const w = when(at)
+    return w ? { key, params: { head: shortBase(head), when: w } } : { key: undated, params: { head: shortBase(head) } }
+  }
+  switch (status.kind) {
+    case 'failed':
+      return [{ key: 'agentPush.status.failed', params: { error: status.error } }]
+    case 'pushed':
+      return [dated(status.head, status.at, 'agentPush.status.pushed', 'agentPush.status.pushedUndated')]
+    case 'off':
+    case 'behind': {
+      const first: PushStatusPart = { key: status.kind === 'off' ? 'agentPush.status.off' : 'agentPush.status.behind', params: {} }
+      return status.last ? [first, dated(status.last.head, status.last.at, 'agentPush.status.last', 'agentPush.status.lastUndated')] : [first]
+    }
+    case 'none':
+      return []
+  }
 }

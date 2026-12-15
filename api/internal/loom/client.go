@@ -350,6 +350,8 @@ func decodeSessionState(ctx context.Context, data []byte) (int64, SessionState, 
 			Number int    `json:"number"`
 			URL    string `json:"url"`
 		} `json:"pr"`
+		// Push stays raw too, so a malformed block cannot fail the whole decode.
+		Push json.RawMessage `json:"push"`
 	}
 	if err := json.Unmarshal(data, &s); err != nil {
 		return 0, SessionState{}, fmt.Errorf("decoding loom session: %w", err)
@@ -373,7 +375,45 @@ func decodeSessionState(ctx context.Context, data []byte) (int64, SessionState, 
 	if s.PR != nil && s.PR.Number > 0 {
 		where.PR = &model.LoomPullRequest{Number: s.PR.Number, URL: s.PR.URL}
 	}
+	where.Push = decodePush(ctx, s.ID, s.Push)
 	return s.ID, SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, LiveJobs: live, Usage: usage, Branch: s.Branch, Whereabouts: where}, nil
+}
+
+// decodePush reads a session's push block. An absent or null block is nil, and so is an
+// unreadable one, which is logged: it never fails the session's decode.
+func decodePush(ctx context.Context, id int64, raw json.RawMessage) *model.LoomPushRead {
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil
+	}
+	var p struct {
+		Head    string `json:"head"`
+		At      string `json:"at"`
+		Error   string `json:"error"`
+		ErrorAt string `json:"error_at"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		log.Ctx(ctx).Warn().Err(err).Int64("loom_session", id).Msg("loom sent an unreadable push block; ignoring it")
+		return nil
+	}
+	return &model.LoomPushRead{
+		Head: p.Head, At: pushTime(ctx, id, "at", p.At),
+		Error: p.Error, ErrorAt: pushTime(ctx, id, "error_at", p.ErrorAt),
+	}
+}
+
+// pushTime reads one of the push block's RFC 3339 times, in UTC. An empty one is nil, and an
+// unreadable one is nil and logged, so a bad time never fails the decode.
+func pushTime(ctx context.Context, id int64, field, v string) *time.Time {
+	if v == "" {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Int64("loom_session", id).Str("field", "push."+field).Msg("loom sent an unreadable push time; ignoring it")
+		return nil
+	}
+	t = t.UTC()
+	return &t
 }
 
 // decodeUsage reads a session's usage block. An empty or null block is nil, nil;
@@ -422,11 +462,19 @@ func (c *Client) Mockup(ctx context.Context, id int64) (json.RawMessage, error) 
 // different one is changed here alone.
 const diffPath = "/diff"
 
-// Diff returns the session's changes as loom answers them ({base, files}),
-// unchanged. A body that is not valid JSON, which is what one cut at maxBody
-// is, is ErrInvalidBody and is never relayed.
-func (c *Client) Diff(ctx context.Context, id int64) (json.RawMessage, error) {
-	data, err := c.do(ctx, c.http, http.MethodGet, sessionPath(id, diffPath), nil, nil)
+// Diff returns the session's changes as loom answers them ({base, head,
+// against, files}), unchanged. against, when set, is loom's mode (base: the
+// work against the session's base commit; head: only what is not committed)
+// and is sent as its query parameter; empty sends none, which loom reads as
+// base. A loom older than the mode ignores it and answers without against. A
+// body that is not valid JSON, which is what one cut at maxBody is, is
+// ErrInvalidBody and is never relayed.
+func (c *Client) Diff(ctx context.Context, id int64, against string) (json.RawMessage, error) {
+	var query url.Values
+	if against != "" {
+		query = url.Values{"against": {against}}
+	}
+	data, err := c.do(ctx, c.http, http.MethodGet, sessionPath(id, diffPath), query, nil)
 	if err != nil {
 		return nil, err
 	}

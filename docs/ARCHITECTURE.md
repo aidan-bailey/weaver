@@ -132,7 +132,8 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   Each run prunes unwanted, unleased mirrors and orphan directories. It then claims due mirrors
   into a background pool of `MIRROR_CONCURRENCY` and returns without waiting; each pool goroutine
   then claims the next due mirror itself until none is due. A mirror is due
-  when it has never been tried, a Sync was requested since its last attempt, or its last attempt
+  when it has never been tried, a sync was requested since its last attempt (the repository's
+  Sync route, or a loom session of the repository reporting a new pushed head), or its last attempt
   is older than `MIRROR_SYNC_INTERVAL`; requested syncs are claimed first. A claim is a lease (`lease_token`,
   `lease_until = now + MIRROR_FETCH_TIMEOUT + 1m`). The result is written only while the
   token still holds, and a failure keeps the last good state. Credentials come from the same
@@ -757,9 +758,13 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   Mockup, Design, Plan, Changes and Jobs tabs (Mockup, Design and Plan show only while the session has one; Design and
   Plan are its flows' documents), which widens over the turn list and sits behind header buttons below the `xl`
   breakpoint; its rules live in `web/src/utils/agentPanel.ts`.
-- `…/agent-session/diff` (`AgentSessionHandler.Diff`) relays loom's `GET /sessions/{id}/diff` (`{base, files}`)
-  unchanged. As with the mockup, a loom 404 becomes `agent_diff_unavailable` and never ends the row; a body
-  that isn't valid JSON (cut at the client's 8 MiB cap) becomes `agent_diff_unreadable`.
+- `…/agent-session/diff?against=` (`AgentSessionHandler.Diff`) relays loom's `GET /sessions/{id}/diff`
+  (`{base, head, against, files}`) unchanged. `against` is optional: `base` (the work against the session's base
+  commit, what a request without it gets) or `head` (only what isn't committed, which the Changes tab asks for);
+  any other value is 400 `agent_diff_against_invalid`. A loom older than the mode ignores it and answers without
+  `against`, which the Changes tab reads as the full diff. As with the mockup, a loom 404 becomes
+  `agent_diff_unavailable` and never ends the row; a body that isn't valid JSON (cut at the client's 8 MiB cap)
+  becomes `agent_diff_unreadable`.
 - `…/agent-session/document?plan=&doc=` (`AgentSessionHandler.Document`) relays loom's
   `GET /sessions/{id}/flow/doc` (`{path, blocks, cut}`) for `doc` `spec` or `plan` of the flow whose plan file
   is `plan`, unchanged. A loom 404 (an older loom without the route) becomes
@@ -807,9 +812,17 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   head, `ahead` (the commits ahead of the base, with the head they were counted at, so a count made
   at another head is not sent) and the pull request, on every read until the row ends. A read that
   lacks one of these keeps the stored value. After a push, the first read at least 4 s later
-  (`pushHeadSettle`) records the head it sent. The branch itself is stored once, and only while
+  (`pushHeadSettle`) records the head it sent. The same write stores loom's `push` block
+  (`loom_push_head`, `loom_push_at`, `loom_push_error`, `loom_push_error_at`) under the same keep
+  and freeze rules, and a reported head with no error clears a stored error. A pushed head that
+  differs from the stored one requests a mirror sync of the session's repository
+  (`requestMirrorSync` through `AgentSessionDeps.Mirrors`, set in the server and the worker only
+  with the mirror on), with no metadata sync, so a pushed commit reaches the mirror within one read
+  plus `MIRROR_POLL_INTERVAL`. Loom's `head` is not the trigger: it moves before the push finishes. The branch itself is stored once, and only while
   merge tracking is on (`storeBranch`, below). The session JSON always carries `branch`, `head`,
-  `ahead`, `pr`, `landed` and `pushed`, null when unset. Every relay but
+  `ahead`, `pr`, `landed` and `pushed`, null when unset; `pushed` is the later of Weaver's own Push
+  (`pushed_at`, with the head the settle read recorded) and loom's (`loom_push_head` and
+  `loom_push_at`), so the where-the-work-went line covers loom's push-on-commit. Every relay but
   the mockup, the diff, the document, the land, the push and the job log ends the row at once on a 404.
 - The worker's `loom.merges` periodic task (`LOOM_MERGE_INTERVAL`, 5 min; only with loom and
   `MIRROR_DIR` both set, its own task so a slow history read never delays `loom.sync`) records when
@@ -1200,6 +1213,23 @@ a turn finds on the other value.
   JWTs and system keys, the portal's comment and event responses (`toPortalEventResponse`), anything
   written with `portalElevatedInfo`, an assistant run's failure note, and anything written before the
   migration. Editing a comment keeps its mark.
+- **Screens** (migration `000106_create_assistant_screens`, design:
+  [`docs/superpowers/specs/2026-12-15-assistant-screens-design.md`](superpowers/specs/2026-12-15-assistant-screens-design.md)):
+  an agent whose tool set has `show_screen` (`author`) shows a page beside its chat. The MCP tool posts
+  `{title, html}` to `POST /assistant/screens`, which finds the chat from the request's chat key alone
+  (`AssistantService.ShowScreen`, `api/internal/service/assistant_screen.go`) and stores a row of
+  `assistant_screens` numbered one past the chat's highest: at most 100 a chat, 256 KiB of HTML, a title of
+  1 to 80 characters. `GET /assistant/conversations/{id}/screens` lists a chat's screens without their HTML and
+  `.../screens/{screenId}` reads one; New chat deletes them, Close keeps them. `AssistantAgent.screens`
+  (`GET /assistant/agents`) tells the page which agents have them, so the Assistant's chats make no request for
+  screens. The page draws a screen in `ScreenPanel` (`web/src/components/dock/ScreenPanel.tsx`) through
+  `composeScreen` and `mockupFrameProps` (guide: [`docs/claude/session-written-html.md`](claude/session-written-html.md)):
+  `ScreensProvider` (`web/src/contexts/ScreensContext.tsx`) keeps each chat's panel state
+  (`web/src/utils/screenPanel.ts`) and the picks waiting for its next send, and the dock's `Screen N` button
+  reopens the panel. A click on a choice in the frame is a pick: it shows as a chip above the message box, and
+  the next send carries up to 20 of them (`picks` on `POST /assistant/conversations/{id}/messages`; a send may
+  have no text). The service stores them with the message and puts them in the turn as a delimited block after
+  the tag block (`buildPicksBlock`, `api/internal/service/assistant_picks.go`), which a value cannot close.
 - The runner (`api/cmd/assistant serve`, `api/internal/assistant/runner`) keeps one `claude -p`
   process per conversation (work dir `WorkRoot/<conversation id>`, stream-json in and out, stopped
   after 15 idle minutes) and is the only code that parses Claude's `stream-json`. Everything above
@@ -2161,6 +2191,12 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   and the label by name or ID; `mcp/labels.go` resolves both, matching only the labels the
   scope owns, since a scope's list also holds the labels it inherits. The API decides who may
   (`LabelService.check`); the tools only say who may when it answers 403.
+- **`show_screen`** (`mcp/tool_show_screen.go`, kind `write`, set `author` only, marked `no_ask` in
+  `mcp/toolset.json`) shows one HTML page beside the agent's chat. It takes one screen per call, the one
+  deliberate exception to "Tools take lists", and posts it to `POST /assistant/screens` with the chat's key.
+  It stores a screen and changes no Weaver data, so the runner runs it without asking
+  (`ToolSet.ExtraNoAsk`, `api/internal/assistant/toolsets.go`) and the page draws no approval card for it
+  (`NO_ASK_WRITE_TOOLS`, `web/src/utils/assistantRefresh.ts`). The full set does not have it.
 - **`write_env_file`** (kind `local`, `agent` set only) rewrites the session's `.env` block, and
   the server also writes it before serving when `WEAVER_ENV_FILE` is set (see "Agent environment
   variables" under Loom agent sessions).

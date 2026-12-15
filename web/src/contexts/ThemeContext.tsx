@@ -14,6 +14,8 @@ const fontSizePx: Record<FontSize, string> = {
 
 interface ThemeContextValue {
   theme: Theme
+  /** The theme in effect: `theme`, or while it is `system`, the system setting (which it follows as it changes). */
+  resolvedTheme: 'light' | 'dark'
   setTheme: (theme: Theme) => void
   fontSize: FontSize
   setFontSize: (size: FontSize) => void
@@ -67,6 +69,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth()
   const [theme, setThemeState] = useState<Theme>(getStoredTheme)
   const [fontSize, setFontSizeState] = useState<FontSize>(getStoredFontSize)
+  const [systemDark, setSystemDark] = useState(darkMediaQuery.matches)
 
   // Fetch preferences from API when logged in
   const { data: apiTheme } = usePreference<string>(user ? 'theme' : '')
@@ -97,7 +100,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // Listen for OS color scheme changes when theme is 'system'
   useEffect(() => {
     if (theme !== 'system') return
-    const handler = () => applyTheme('system')
+    setSystemDark(darkMediaQuery.matches)
+    const handler = () => {
+      applyTheme('system')
+      setSystemDark(darkMediaQuery.matches)
+    }
     darkMediaQuery.addEventListener('change', handler)
     return () => darkMediaQuery.removeEventListener('change', handler)
   }, [theme])
@@ -131,8 +138,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     [user, setPreferenceMutation],
   )
 
+  const resolvedTheme = theme === 'system' ? (systemDark ? 'dark' : 'light') : theme
+
   return (
-    <ThemeContext.Provider value={{ theme, setTheme, fontSize, setFontSize }}>
+    <ThemeContext.Provider value={{ theme, resolvedTheme, setTheme, fontSize, setFontSize }}>
       {children}
     </ThemeContext.Provider>
   )

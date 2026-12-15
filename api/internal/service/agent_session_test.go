@@ -159,8 +159,32 @@ func (f *asFakeSessions) SetWhereabouts(_ context.Context, id uuid.UUID, b model
 		n := b.PR.Number
 		r.PRNumber, r.PRURL = &n, asNilIfEmpty(b.PR.URL)
 	}
+	if p := b.Push; p != nil {
+		// setWhereaboutsQuery's rules; each value gets a fresh pointer, since ListActive hands out copies.
+		switch {
+		case p.Error != "":
+			r.LoomPushError, r.LoomPushErrorAt = asNilIfEmpty(p.Error), p.ErrorAt
+		case p.Head != "":
+			r.LoomPushError, r.LoomPushErrorAt = nil, nil
+		}
+		if p.Head != "" {
+			r.LoomPushHead, r.LoomPushAt = asNilIfEmpty(p.Head), p.At
+		}
+	}
 	got := r.LoomSessionWhereabouts
 	return &got, nil
+}
+
+// asFakeMirrors records the repositories a mirror sync was requested for.
+type asFakeMirrors struct {
+	calls     []uuid.UUID
+	requested bool
+	err       error
+}
+
+func (f *asFakeMirrors) RequestSync(_ context.Context, id uuid.UUID) (bool, error) {
+	f.calls = append(f.calls, id)
+	return f.requested, f.err
 }
 func (f *asFakeSessions) SetLanded(_ context.Context, id uuid.UUID, base, head string, at time.Time) error {
 	if f.setLandedErr != nil {
@@ -757,7 +781,7 @@ func (f *asFakeLoom) Chats(context.Context, int64) (loom.Chats, error) {
 	return f.chats, f.chatsErr
 }
 func (f *asFakeLoom) Mockup(context.Context, int64) (json.RawMessage, error) { return nil, nil }
-func (f *asFakeLoom) Diff(context.Context, int64) (json.RawMessage, error)   { return nil, nil }
+func (f *asFakeLoom) Diff(context.Context, int64, string) (json.RawMessage, error) { return nil, nil }
 func (f *asFakeLoom) FlowDoc(_ context.Context, _ int64, plan, doc string) (json.RawMessage, error) {
 	if f.onFlowDoc != nil {
 		f.onFlowDoc()
@@ -970,6 +994,7 @@ type asEnv struct {
 	store      *asFakeStorage
 	milestones *asFakeMilestones
 	queue      *asFakeQueue
+	mirrors    *asFakeMirrors
 	ns         *model.Namespace
 	project    *model.Project
 	item       *model.WorkItem
@@ -1003,6 +1028,7 @@ func newASEnv(t *testing.T) *asEnv {
 	e.store = newASFakeStorage()
 	e.milestones = &asFakeMilestones{}
 	e.queue = &asFakeQueue{rows: map[uuid.UUID]*model.AgentQueuedStart{}}
+	e.mirrors = &asFakeMirrors{requested: true}
 	e.svc = NewAgentSessionService(e.deps(e.loom))
 	return e
 }
@@ -1035,6 +1061,7 @@ func (e *asEnv) deps(client LoomClient) AgentSessionDeps {
 		WrapUpItems:       items,
 		WrapUpProjects:    projects,
 		QueuedStarts:      e.queue,
+		Mirrors:           e.mirrors,
 		Now:               func() time.Time { return e.now },
 	}
 	if client != nil {
@@ -2126,6 +2153,105 @@ func TestAgentSync_WhereaboutsStoreErrorKeepsState(t *testing.T) {
 
 	if row.Status != "Prompting" || row.HeadCommit != nil {
 		t.Fatalf("status %q head %v, want Prompting and nil", row.Status, row.HeadCommit)
+	}
+}
+
+// The mirror dependency has only RequestSync (the mirror's own request), so no GitHub
+// metadata sync is reachable from a pushed head.
+
+func TestAgentSync_NewPushedHeadRequestsMirrorSync(t *testing.T) {
+	e := newASEnv(t)
+	id := e.start(t).ID
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Whereabouts: model.LoomWhereaboutsRead{Push: &model.LoomPushRead{Head: "p1"}}}
+
+	e.sync(t)
+	if got := strVal(e.sessions.rows[id].LoomPushHead); got != "p1" {
+		t.Fatalf("stored pushed head %s, want p1", got)
+	}
+	if !reflect.DeepEqual(e.mirrors.calls, []uuid.UUID{e.repo.ID}) {
+		t.Fatalf("mirror syncs %v, want one for %s", e.mirrors.calls, e.repo.ID)
+	}
+
+	e.sync(t) // the same head again
+	if len(e.mirrors.calls) != 1 {
+		t.Fatalf("mirror syncs %v after an unchanged head, want still one", e.mirrors.calls)
+	}
+
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Whereabouts: model.LoomWhereaboutsRead{Push: &model.LoomPushRead{Head: "p2"}}}
+	e.sync(t)
+	if !reflect.DeepEqual(e.mirrors.calls, []uuid.UUID{e.repo.ID, e.repo.ID}) {
+		t.Fatalf("mirror syncs %v after a new head, want two for %s", e.mirrors.calls, e.repo.ID)
+	}
+}
+
+// A read without a new head (no block, a restarted daemon's empty block, a failure alone) keeps
+// the stored head and requests nothing.
+func TestAgentSync_EmptyPushReadRequestsNothing(t *testing.T) {
+	for _, push := range []*model.LoomPushRead{nil, {}, {Error: "rejected"}} {
+		e := newASEnv(t)
+		row := e.sessions.rows[e.start(t).ID]
+		p1 := "p1"
+		row.LoomPushHead = &p1
+		e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Whereabouts: model.LoomWhereaboutsRead{Push: push}}
+
+		e.sync(t)
+
+		if len(e.mirrors.calls) != 0 || strVal(row.LoomPushHead) != "p1" {
+			t.Fatalf("push %+v: mirror syncs %v, head %s; want none and the stored p1", push, e.mirrors.calls, strVal(row.LoomPushHead))
+		}
+	}
+}
+
+func TestAgentSync_PushedHeadWithoutARepositoryRequestsNothing(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	row.SourceRepositoryID = nil
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Whereabouts: model.LoomWhereaboutsRead{Push: &model.LoomPushRead{Head: "p1"}}}
+
+	e.sync(t)
+
+	if len(e.mirrors.calls) != 0 || strVal(row.LoomPushHead) != "p1" {
+		t.Fatalf("mirror syncs %v, head %s; want none and p1 stored", e.mirrors.calls, strVal(row.LoomPushHead))
+	}
+}
+
+// With the mirror off the dependency is an untyped nil: the head is still stored.
+func TestAgentSync_PushedHeadWithoutMirrorsStoresIt(t *testing.T) {
+	e := newASEnv(t)
+	d := e.deps(e.loom)
+	d.Mirrors = nil
+	e.svc = NewAgentSessionService(d)
+	row := e.sessions.rows[e.start(t).ID]
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Whereabouts: model.LoomWhereaboutsRead{Push: &model.LoomPushRead{Head: "p1"}}}
+
+	e.sync(t)
+
+	if strVal(row.LoomPushHead) != "p1" || len(e.mirrors.calls) != 0 {
+		t.Fatalf("head %s, mirror syncs %v; want p1 and none", strVal(row.LoomPushHead), e.mirrors.calls)
+	}
+}
+
+// A failed request is logged: the read stays stored and the run goes on to the next session.
+func TestAgentSync_MirrorRequestErrorKeepsTheRead(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	otherID, otherLoomID := uuid.New(), int64(closeLoomID+1)
+	other := &model.LoomSession{ID: otherID, WorkItemID: uuid.New(), SourceRepositoryID: &e.repo.ID, LoomSessionID: &otherLoomID,
+		Status: "Running", CreatedAt: row.CreatedAt.Add(time.Second)}
+	e.sessions.rows[otherID] = other
+	e.mirrors.err = errors.New("db down")
+	push := model.LoomWhereaboutsRead{Push: &model.LoomPushRead{Head: "p1"}}
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Prompting", Whereabouts: push}
+	e.loom.states[otherLoomID] = loom.SessionState{Status: "Ready", Whereabouts: push}
+
+	e.sync(t) // fails the test on an error
+
+	if row.Status != "Prompting" || strVal(row.LoomPushHead) != "p1" {
+		t.Fatalf("status %q head %s, want Prompting and p1", row.Status, strVal(row.LoomPushHead))
+	}
+	if other.Status != "Ready" || strVal(other.LoomPushHead) != "p1" || len(e.mirrors.calls) != 2 {
+		t.Fatalf("second session: status %q head %s, mirror syncs %v; want Ready, p1 and two requests",
+			other.Status, strVal(other.LoomPushHead), e.mirrors.calls)
 	}
 }
 

@@ -132,7 +132,7 @@ type LoomClient interface {
 	Session(ctx context.Context, id int64) (json.RawMessage, loom.SessionState, error)
 	Turns(ctx context.Context, id int64, query url.Values) (json.RawMessage, error)
 	Mockup(ctx context.Context, id int64) (json.RawMessage, error)
-	Diff(ctx context.Context, id int64) (json.RawMessage, error)
+	Diff(ctx context.Context, id int64, against string) (json.RawMessage, error)
 	FlowDoc(ctx context.Context, id int64, plan, doc string) (json.RawMessage, error)
 	JobLog(ctx context.Context, id, job int64, after string) (json.RawMessage, error)
 	Land(ctx context.Context, id int64, head string) (json.RawMessage, error)
@@ -293,6 +293,16 @@ type AgentSessionDeps struct {
 	// TrackMerges: the mirror is on, so loom.merges can find a stored branch's merge. Off, no branch
 	// is stored and the session's merged state stays unknown.
 	TrackMerges bool
+	// Mirrors requests a mirror sync of a session's repository when loom reports a new pushed head
+	// (repository.RepoMirrorRepository). Set only with the mirror on; nil requests none.
+	Mirrors AgentMirrorSyncs
+}
+
+// AgentMirrorSyncs queues a fetch of a repository's mirror, and only that: no metadata sync
+// (repository.RepoMirrorRepository's requestSyncQuery). It reports whether the repository is
+// mirrored, so a request was written.
+type AgentMirrorSyncs interface {
+	RequestSync(ctx context.Context, id uuid.UUID) (bool, error)
 }
 
 // AgentSessionService starts loom agent sessions for work items, relays
@@ -333,6 +343,7 @@ type AgentSessionService struct {
 	log               ActivityRecorder
 	now               func() time.Time
 	trackMerges       bool
+	mirrors           AgentMirrorSyncs
 }
 
 // NewAgentSessionService creates an AgentSessionService.
@@ -347,6 +358,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
 		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, log: d.Log, now: now, trackMerges: d.TrackMerges,
+		mirrors: d.Mirrors,
 	}
 	if d.Stream != nil {
 		s.feed = newAgentFeed(d.Stream, s.sessions.ListActive, s.applyState, now)
@@ -469,6 +481,11 @@ func errAgentPushUnavailable() error {
 // answered, and may still be running.
 func errAgentPushUnconfirmed() error {
 	return model.NewKeyedError(model.ErrUnavailable, "agent_push_unconfirmed", "loom didn't confirm the push; it may still be running, try again in a minute", nil)
+}
+
+// errAgentDiffAgainstInvalid is a diff read asking for a mode loom doesn't have.
+func errAgentDiffAgainstInvalid() error {
+	return model.NewKeyedError(model.ErrValidation, "agent_diff_against_invalid", "changes can be read against base or head only", nil)
 }
 
 // errAgentDiffUnreadable is loom's diff arriving cut short or malformed.
@@ -1547,20 +1564,29 @@ func (s *AgentSessionService) Mockup(ctx context.Context, info *model.AuthInfo, 
 	return raw, nil
 }
 
-// Diff relays the active session's changes against its base, loom's JSON
-// unchanged. Requires owner/admin/member/viewer.
+// Diff relays the active session's changes, loom's JSON unchanged. against is
+// loom's mode: "" or "base" (the work against the session's base commit, as
+// before the mode existed) or "head" (only what is not committed); anything
+// else is agent_diff_against_invalid, checked after access so a caller who
+// can't read the session learns nothing. "" sends loom no mode. Requires
+// owner/admin/member/viewer.
 //
 // It never ends the row, and does not use relayError, for Mockup's reason: a
 // 404 here may be a loom that lacks the diff route while the session is live.
 // loom.ErrNotFound is agent_diff_unavailable; a body that isn't valid JSON is
 // agent_diff_unreadable; a session that is really gone is ended by the session
 // read the page polls.
-func (s *AgentSessionService) Diff(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (json.RawMessage, error) {
+func (s *AgentSessionService) Diff(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, against string) (json.RawMessage, error) {
 	row, err := s.active(ctx, info, projectKey, itemNumber, agentReadRoles)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := s.loom.Diff(ctx, *row.LoomSessionID)
+	switch against {
+	case "", "base", "head":
+	default:
+		return nil, errAgentDiffAgainstInvalid()
+	}
+	raw, err := s.loom.Diff(ctx, *row.LoomSessionID, against)
 	switch {
 	case errors.Is(err, loom.ErrNotFound):
 		return nil, errAgentDiffUnavailable()
@@ -1878,15 +1904,45 @@ func (s *AgentSessionService) storeUsage(ctx context.Context, row *model.LoomSes
 
 // storeWhereabouts stores what a read said about where the session's work is, at
 // s.now().UTC(), and mirrors what the row then records onto row. A nil result (an ended row)
-// changes nothing, and a failed store is logged and never fails the read.
+// changes nothing, and a failed store is logged and never fails the read. A pushed head that
+// differs from the one the row held requests a mirror sync (requestMirrorSync).
 func (s *AgentSessionService) storeWhereabouts(ctx context.Context, row *model.LoomSession, b model.LoomWhereaboutsRead) {
+	before := row.LoomPushHead
 	got, err := s.sessions.SetWhereabouts(ctx, row.ID, b, s.now().UTC())
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("storing loom session whereabouts")
 		return
 	}
-	if got != nil {
-		row.LoomSessionWhereabouts = *got
+	if got == nil {
+		return
+	}
+	row.LoomSessionWhereabouts = *got
+	if after := got.LoomPushHead; after != nil && (before == nil || *before != *after) {
+		s.requestMirrorSync(ctx, row)
+	}
+}
+
+// requestMirrorSync asks for the session's repository mirror to be fetched, because loom
+// reported a new pushed head; loom's head moves before its push finishes, so only the pushed
+// head is a safe signal. It does nothing with the mirror off (no Mirrors) or for a session with
+// no repository. Two reads that race (the API's feed and the worker's loom.sync) can both
+// request, which is harmless: the request only stamps sync_requested_at. A failure is logged
+// and never fails the read, and is not retried: the next pushed head asks again, and
+// MIRROR_SYNC_INTERVAL is the backstop.
+func (s *AgentSessionService) requestMirrorSync(ctx context.Context, row *model.LoomSession) {
+	if s.mirrors == nil || row.SourceRepositoryID == nil {
+		return
+	}
+	repoID := *row.SourceRepositoryID
+	requested, err := s.mirrors.RequestSync(ctx, repoID)
+	if err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Str("repository_id", repoID.String()).
+			Msg("requesting a mirror sync for a pushed head")
+		return
+	}
+	if !requested {
+		log.Ctx(ctx).Debug().Str("loom_session_row", row.ID.String()).Str("repository_id", repoID.String()).
+			Msg("pushed head not synced: repository not mirrored")
 	}
 }
 

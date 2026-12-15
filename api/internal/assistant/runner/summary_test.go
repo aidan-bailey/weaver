@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aidan-bailey/weaver/internal/assistant"
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 func TestSummarize(t *testing.T) {
@@ -62,6 +63,27 @@ func TestSummarize_CutsLongValues(t *testing.T) {
 	want := "add_comments TF-3: body → " + strings.Repeat("é", 60) + "…"
 	if got != want {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// A screen's summary is its title: the html is a page, never a line.
+func TestSummarize_ShowScreenIsItsTitle(t *testing.T) {
+	if got := Summarize("show_screen", []byte(`{"title":"Layouts","html":"<h2>Pick</h2>"}`)); got != "Layouts" {
+		t.Errorf("got %q, want Layouts", got)
+	}
+	// The API stores the title cleaned and never cut (an 80-character one is
+	// kept whole), and the page matches a line to its screen by that title.
+	long := strings.Repeat("é", model.AssistantScreenTitleMaxRunes)
+	if got := Summarize("show_screen", []byte(`{"title":"`+long+`","html":"<p>x</p>"}`)); got != long {
+		t.Errorf("80-rune title: got %q, want it whole", got)
+	}
+	// A tab and surrounding spaces and newlines: the line reads as the stored title does.
+	got := Summarize("show_screen", []byte(`{"title":"  \tTwo layouts\n ","html":"<p>x</p>"}`))
+	if want := model.NormalizeScreenTitle("  \tTwo layouts\n "); got != want || got != "Two layouts" {
+		t.Errorf("messy title: got %q, want %q", got, want)
+	}
+	if got := Summarize("show_screen", []byte(`{"html":"<p>x</p>"}`)); got != "show_screen" {
+		t.Errorf("no title: got %q, want the tool's name", got)
 	}
 }
 

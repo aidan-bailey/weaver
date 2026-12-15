@@ -1,0 +1,118 @@
+import { describe, expect, it } from 'vitest'
+import { MAX_HELD_PICKS, dropPick, dropSent, holdPick, pickLabel, picksForSend, storedPicks, type HeldPick } from '@/utils/screenPicks'
+
+function pick(choice: string, over: Partial<HeldPick> = {}): HeldPick {
+  return { screen: 'id-3', screenNumber: 3, title: 'Where?', choice, text: `Text ${choice}`, id: null, ...over }
+}
+
+describe('holdPick', () => {
+  it('adds in click order', () => {
+    const held = holdPick(holdPick([], pick('a')), pick('b'))
+    expect(held.map((p) => p.choice)).toEqual(['a', 'b'])
+  })
+
+  it('does not add a pick equal to the last held', () => {
+    const held = [pick('a'), pick('b')]
+    expect(holdPick(held, pick('b'))).toBe(held)
+  })
+
+  it('adds a pick equal to an earlier one', () => {
+    const held = [pick('a'), pick('b')]
+    expect(holdPick(held, pick('a')).map((p) => p.choice)).toEqual(['a', 'b', 'a'])
+  })
+
+  it('treats a different id or screen as a different pick', () => {
+    const held = [pick('a', { id: 'x' })]
+    expect(holdPick(held, pick('a', { id: 'y' }))).toHaveLength(2)
+    expect(holdPick(held, pick('a', { id: 'x', screen: 'id-4', screenNumber: 4 }))).toHaveLength(2)
+  })
+
+  it('drops the oldest when the 21st is held', () => {
+    let held: HeldPick[] = []
+    for (let i = 0; i < MAX_HELD_PICKS + 1; i++) held = holdPick(held, pick(`c${i}`))
+    expect(held).toHaveLength(MAX_HELD_PICKS)
+    expect(held[0].choice).toBe('c1')
+    expect(held[MAX_HELD_PICKS - 1].choice).toBe(`c${MAX_HELD_PICKS}`)
+  })
+})
+
+describe('dropSent', () => {
+  it('keeps a pick clicked after the send began', () => {
+    const a = pick('a')
+    const b = pick('b')
+    const sent = [a, b]
+    const late = pick('c')
+    expect(dropSent([a, b, late], sent)).toEqual([late])
+    expect(dropSent([a, b, late], sent)[0]).toBe(late)
+  })
+
+  it('removes each sent pick once, by identity: a duplicate value clicked later stays', () => {
+    const first = pick('a')
+    const middle = pick('b')
+    const later = pick('a') // an equal value, another click
+    const kept = dropSent([first, middle, later], [first, middle])
+    expect(kept).toHaveLength(1)
+    expect(kept[0]).toBe(later)
+  })
+
+  it('keeps the order of the rest and leaves the list when nothing matches', () => {
+    const [a, b, c] = [pick('a'), pick('b'), pick('c')]
+    expect(dropSent([a, b, c], [b])).toEqual([a, c])
+    const held = [a, b]
+    expect(dropSent(held, [c])).toBe(held)
+    expect(dropSent(held, [])).toBe(held)
+  })
+})
+
+describe('dropPick', () => {
+  it('removes by index', () => {
+    const held = [pick('a'), pick('b'), pick('c')]
+    expect(dropPick(held, 1).map((p) => p.choice)).toEqual(['a', 'c'])
+  })
+
+  it('leaves the list for an index outside it', () => {
+    const held = [pick('a')]
+    expect(dropPick(held, 5)).toBe(held)
+    expect(dropPick(held, -1)).toBe(held)
+  })
+})
+
+describe('pickLabel', () => {
+  it('names the screen and the text', () => {
+    expect(pickLabel({ screenNumber: 3, text: 'B · Over the page', choice: 'b-over' })).toBe('Screen 3: B · Over the page')
+  })
+
+  it('falls back to the choice when the text is empty', () => {
+    expect(pickLabel({ screenNumber: 3, text: '', choice: 'b-over' })).toBe('Screen 3: b-over')
+  })
+
+  it('reads a stored pick, whose number is screen_number', () => {
+    expect(pickLabel({ screen_number: 2, text: 'A', choice: 'a' })).toBe('Screen 2: A')
+  })
+
+  it('names the screen through a given label, for a translated chip', () => {
+    expect(pickLabel({ screenNumber: 3, text: 'B', choice: 'b' }, (n) => `Bildschirm ${n}`)).toBe('Bildschirm 3: B')
+  })
+})
+
+describe('picksForSend', () => {
+  it('maps to the request shape and leaves out a null id', () => {
+    const out = picksForSend([pick('a'), pick('b', { id: 'el-1' })])
+    expect(out).toEqual([
+      { screen: 'id-3', choice: 'a', text: 'Text a' },
+      { screen: 'id-3', choice: 'b', text: 'Text b', id: 'el-1' },
+    ])
+    expect('id' in out[0]).toBe(false)
+  })
+})
+
+describe('storedPicks', () => {
+  it('draws held picks the way the server stores them, for a message shown before it is stored', () => {
+    const out = storedPicks([pick('a'), pick('b', { id: 'el-1' })])
+    expect(out).toEqual([
+      { screen_number: 3, title: 'Where?', choice: 'a', text: 'Text a' },
+      { screen_number: 3, title: 'Where?', choice: 'b', text: 'Text b', id: 'el-1' },
+    ])
+    expect('id' in out[0]).toBe(false)
+  })
+})

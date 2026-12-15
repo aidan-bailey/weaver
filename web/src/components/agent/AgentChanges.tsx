@@ -9,27 +9,30 @@ import { useAgentCanManage } from '@/hooks/useAgentCanManage'
 import { useAgentDiff } from '@/hooks/useAgentSession'
 import {
   diffReadDue,
+  patchScope,
   patchTotals,
-  shortBase,
   type DiffSignal,
 } from '@/utils/agentChanges'
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
-import { landOffered, reviewedHead, type LandState } from '@/utils/agentLand'
-import type { PushState } from '@/utils/agentPush'
+import { landable, landOffered, landWaitsFor, reviewedHead, type LandState } from '@/utils/agentLand'
+import { pushStatus, type BranchFacts, type PushState } from '@/utils/agentPush'
 import { getLocalizedError } from '@/utils/apiError'
 import { initialOpenKeys } from '@/utils/patchKeys'
 import { AgentLandOutcome } from './AgentLandOutcome'
 import { AgentPushOutcome } from './AgentPushOutcome'
+import { AgentPushStatus } from './AgentPushStatus'
 import { ChangeCounts } from './ChangeCounts'
 import { LandAgentModal } from './LandAgentModal'
 import { PushAgentModal } from './PushAgentModal'
 import { ERROR_TEXT, MUTED } from './styles'
 
 /**
- * The Changes tab's body: the session's diff against its base commit as a file list, each file a fold that opens to
- * its hunks. It reads while mounted (see `useAgentDiff`) and reads again when `signal` says the diff changed. The open
- * files are the parent's (`open`, null until seeded), so they survive this body's remounts and reset when it resets
- * them on an item switch; mount this under a `key` of the item. Every path and line is a React text child.
+ * The Changes tab's body: what the session hasn't committed, on the head it sits on (an older loom's answer is its whole
+ * change against the base commit), as a file list, each file a fold that opens to its hunks; then the push status from
+ * loom's push state, with Land beside it. A loom without push state keeps the Push button and its dialog beside Land.
+ * It reads while mounted (see `useAgentDiff`) and reads again when `signal` says the diff changed. The open files are
+ * the parent's (`open`, null until seeded), so they survive this body's remounts and reset when it resets them on an
+ * item switch; mount this under a `key` of the item. Every path and line is a React text child.
  */
 export function AgentChanges({
   item,
@@ -43,6 +46,7 @@ export function AgentChanges({
   branch,
   push,
   onPush,
+  facts,
 }: {
   item: DockItem
   signal: DiffSignal
@@ -60,25 +64,28 @@ export function AgentChanges({
   push: PushState
   /** Pushes the session's branch to origin; settles when the push does. */
   onPush: () => Promise<void>
+  /** The session's branch head, commits ahead and push state, as loom reports them. */
+  facts: BranchFacts
 }) {
   const { t } = useTranslation()
   const { activeNamespace } = useNamespaceContext()
   const ns = paneNamespace(item.namespace, activeNamespace?.slug)
   const { data, error, isFetching, refetch } = useAgentDiff(item.projectKey, item.itemNumber, ns)
   const { canManage, roleKnown } = useAgentCanManage(item.projectKey, ns)
-  // The land being confirmed, with the head of the diff on screen when the button was clicked.
-  const [confirm, setConfirm] = useState<{ head: string | null } | null>(null)
+  // The land being confirmed, with the head of the diff on screen when the button was clicked and whether that diff
+  // was the uncommitted view.
+  const [confirm, setConfirm] = useState<{ head: string | null; uncommittedView: boolean } | null>(null)
   const [pushConfirm, setPushConfirm] = useState(false)
   // A land and a push both move the session's repository, so one runs at a time.
   const busy = land.running || push.running
 
-  const { status, added, removed } = signal
+  const { status, added, removed, head } = signal
   const last = useRef<DiffSignal | null>(null)
   useEffect(() => {
-    const next: DiffSignal = { status, added, removed }
+    const next: DiffSignal = { status, added, removed, head }
     if (diffReadDue(last.current, next)) void refetch()
     last.current = next
-  }, [status, added, removed, refetch])
+  }, [status, added, removed, head, refetch])
 
   // The open files: null until the first patch arrives, seeded from it once (even an empty one), then kept by key (`patchFileKeys`).
   // Until the seed is stored above, this render draws from it, so there is no flash of closed folds.
@@ -92,7 +99,7 @@ export function AgentChanges({
   const outcome = (
     <>
       {land.outcome && <AgentLandOutcome outcome={land.outcome} />}
-      {push.outcome && <AgentPushOutcome outcome={push.outcome} branch={branch} />}
+      {push.outcome && <AgentPushOutcome outcome={push.outcome} branch={branch} quiet={facts.push !== null} />}
     </>
   )
 
@@ -118,7 +125,52 @@ export function AgentChanges({
     if (!next.delete(key)) next.add(key)
     onOpenChange(next)
   }
-  const base = shortBase(data.base)
+  const scope = patchScope(data)
+  const offered = landOffered({ landable: landable(data, facts.ahead), closing, canManage, roleKnown })
+  // Loom refuses a land while the worktree has uncommitted files, so in the uncommitted view Land waits for the agent
+  // to commit the ones listed, and says so.
+  const waits = landWaitsFor(data)
+  const landButton = (
+    <Tooltip content={waits > 0 ? t('agentLand.uncommitted', { count: waits }) : undefined}>
+      <Button
+        type="button"
+        size="sm"
+        className={waits > 0 ? 'pointer-events-none' : undefined}
+        disabled={busy || waits > 0}
+        onClick={() => setConfirm({ head: reviewedHead(data), uncommittedView: scope.kind === 'uncommitted' })}
+      >
+        {t('agentLand.button')}
+      </Button>
+    </Tooltip>
+  )
+  // A loom without push state: its Push commits what is uncommitted first, so it waits for the turn and asks first.
+  const legacyControls = facts.push === null && offered && (
+    <span className="ml-auto flex items-center gap-2">
+      <Tooltip content={working ? t('agentPush.waits') : undefined}>
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          className={working ? 'pointer-events-none' : undefined}
+          disabled={busy || working}
+          onClick={() => setPushConfirm(true)}
+        >
+          {t('agentPush.button')}
+        </Button>
+      </Tooltip>
+      {landButton}
+    </span>
+  )
+  const pushLine = facts.push !== null ? pushStatus(facts.push, facts.head, facts.ahead) : null
+  let none: string
+  let on: string
+  if (scope.kind === 'uncommitted') {
+    none = scope.head ? t('agentChanges.noneOn', { head: scope.head }) : t('agentChanges.noneUncommitted')
+    on = scope.head ? t('agentChanges.uncommittedOn', { head: scope.head }) : t('agentChanges.uncommitted')
+  } else {
+    none = scope.base ? t('agentChanges.noneSince', { base: scope.base }) : t('agentChanges.none')
+    on = scope.base ? t('agentChanges.since', { base: scope.base }) : ''
+  }
 
   return (
     <div className="space-y-2">
@@ -129,39 +181,31 @@ export function AgentChanges({
         </p>
       )}
       {files.length === 0 ? (
-        <p className={`text-sm ${MUTED}`}>{base ? t('agentChanges.noneSince', { base }) : t('agentChanges.none')}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <p className={`text-sm ${MUTED}`}>{none}</p>
+          {legacyControls}
+        </div>
       ) : (
-        <>
-          <p className={`flex flex-wrap items-baseline gap-x-2 text-xs ${MUTED}`}>
-            <span>{t('agentChanges.files', { count: totals.files })}</span>
-            <ChangeCounts added={totals.added} removed={totals.removed} className="font-medium" />
-            {base && <span>{t('agentChanges.since', { base })}</span>}
-            {landOffered({ files: files.length, closing, canManage, roleKnown }) && (
-              <span className="ml-auto flex items-center gap-2">
-                <Tooltip content={working ? t('agentPush.waits') : undefined}>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    className={working ? 'pointer-events-none' : undefined}
-                    disabled={busy || working}
-                    onClick={() => setPushConfirm(true)}
-                  >
-                    {t('agentPush.button')}
-                  </Button>
-                </Tooltip>
-                <Button type="button" size="sm" disabled={busy} onClick={() => setConfirm({ head: reviewedHead(data) })}>
-                  {t('agentLand.button')}
-                </Button>
-              </span>
-            )}
-          </p>
-          <PatchFileList files={files} open={effective ?? new Set()} onToggle={toggle} />
-        </>
+        <p className={`flex flex-wrap items-baseline gap-x-2 text-xs ${MUTED}`}>
+          <span>{t('agentChanges.files', { count: totals.files })}</span>
+          <ChangeCounts added={totals.added} removed={totals.removed} className="font-medium" />
+          {on && <span>{on}</span>}
+          {legacyControls}
+        </p>
+      )}
+      {pushLine !== null && (pushLine.kind !== 'none' || offered) && (
+        <div className="flex flex-wrap items-center gap-2">
+          <AgentPushStatus status={pushLine} offerPushNow={canManage && roleKnown && !closing} busy={busy} onPushNow={() => void onPush()} />
+          {offered && <span className="ml-auto">{landButton}</span>}
+        </div>
+      )}
+      {files.length > 0 && (
+        <PatchFileList files={files} open={effective ?? new Set()} onToggle={toggle} />
       )}
       {confirm && (
         <LandAgentModal
           head={confirm.head}
+          uncommittedView={confirm.uncommittedView}
           running={land.running}
           onConfirm={() => void onLand(confirm.head).then(() => setConfirm(null))}
           onClose={() => setConfirm(null)}

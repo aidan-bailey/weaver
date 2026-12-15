@@ -166,10 +166,16 @@ func checkPromptTools(t *testing.T, ts toolSets, set string, texts []promptText)
 	}
 }
 
+// screensGated matches the parts of the frame only an agent whose set has
+// show_screen gets. They name that tool, which the assistant set lacks, so the
+// raw-template check leaves them out; the frame test below renders them for
+// the set that has it.
+var screensGated = regexp.MustCompile(`(?s)\{\{if \.Screens\}\}.*?\{\{end\}\}`)
+
 func TestPromptTools_AssistantTextsNameAssistantTools(t *testing.T) {
 	ts := loadToolSets(t)
 	checkPromptTools(t, ts, "assistant", []promptText{
-		{name: "assistant_prompt.tmpl", text: assistantPromptSource, named: true},
+		{name: "assistant_prompt.tmpl without its screens parts", text: screensGated.ReplaceAllString(assistantPromptSource, ""), named: true},
 		{name: "assistant_tags_render.go", text: goStrings(t, "assistant_tags_render.go"), named: true},
 		{name: "assistant_preamble.go", text: goStrings(t, "assistant_preamble.go")},
 		{name: "the /agentic-workflow skill of " + toolSetSwitchMigration, text: skillBody(t, toolSetSwitchMigration), named: true},

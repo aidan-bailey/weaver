@@ -22,7 +22,7 @@ Your personal triage queue. Drag items to reorder priorities, toggle auto-hide f
 
 ## Watchlist
 
-Track work items across all projects in one place. Switch between list and board views and filter by type, priority, complexity, status, or assignee.
+Track work items across all projects in one place. Switch between list and board views and filter by type, priority, status, or assignee.
 
 ![Watchlist](screenshots/weaver-watchlist.png)
 

@@ -202,7 +202,7 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
     { key: 'created_at', label: t('workitems.sort.created') },
     { key: 'updated_at', label: t('workitems.sort.updated') },
     { key: 'priority', label: t('workitems.sort.priority') },
-    { key: 'complexity', label: t('workitems.sort.complexity') },
+    ...(showComplexityFilter ? [{ key: 'complexity', label: t('workitems.sort.complexity') }] : []),
     { key: 'title', label: t('workitems.sort.name') },
     { key: 'type', label: t('workitems.sort.type') },
     { key: 'status', label: t('workitems.sort.status') },

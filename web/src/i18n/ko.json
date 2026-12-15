@@ -1607,6 +1607,7 @@
   "agents.empty": "이 프로젝트에서 실행 중인 에이전트가 없습니다.",
   "agents.loomOff": "이 Weaver 인스턴스에서는 에이전트가 활성화되어 있지 않습니다.",
   "agents.loadFailed": "에이전트를 불러오지 못했습니다.",
+  "agents.chat.idle": "대기 중",
   "agents.column.item": "작업 항목",
   "agents.column.repository": "저장소",
   "agents.column.status": "상태",

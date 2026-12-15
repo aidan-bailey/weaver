@@ -1607,6 +1607,7 @@
   "agents.empty": "此项目中没有正在运行的代理。",
   "agents.loomOff": "此 Weaver 实例未启用代理。",
   "agents.loadFailed": "无法加载代理。",
+  "agents.chat.idle": "空闲",
   "agents.column.item": "工作项",
   "agents.column.repository": "仓库",
   "agents.column.status": "状态",

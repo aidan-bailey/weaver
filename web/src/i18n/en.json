@@ -1145,6 +1145,7 @@
   "agents.empty": "No agents are running in this project.",
   "agents.loomOff": "Agents aren't enabled on this Weaver instance.",
   "agents.loadFailed": "Couldn't load the agents.",
+  "agents.chat.idle": "Idle",
   "agents.column.item": "Work item",
   "agents.column.repository": "Repository",
   "agents.column.status": "Status",

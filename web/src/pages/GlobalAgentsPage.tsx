@@ -2,8 +2,11 @@ import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useLoomSettings } from '@/hooks/useAgentSession'
+import { useAgentChats } from '@/hooks/useAssistant'
+import { useDockHalves } from '@/hooks/useDock'
 import { useGlobalAgentSessions } from '@/hooks/useGlobal'
 import { useGlobalScope } from '@/hooks/useGlobalScope'
+import { AgentChatRow } from '@/components/agent/AgentChatRow'
 import { AgentAccountBar } from '@/components/agent/AgentAccountBar'
 import { AgentCost } from '@/components/agent/AgentCost'
 import { AgentWorkspaceLink } from '@/components/agent/AgentWorkspaceLink'
@@ -11,6 +14,7 @@ import { AgentStatusBadge } from '@/components/agent/AgentStatusBadge'
 import { GlobalPageBody, GlobalPageHeader } from '@/components/GlobalPage'
 import { NamespaceBadge } from '@/components/NamespaceBadge'
 import { Tooltip } from '@/components/ui/Tooltip'
+import { chatsInScope } from '@/utils/agentChats'
 import { itemPath } from '@/utils/globalView'
 import { formatRelativeTime } from '@/utils/duration'
 
@@ -25,6 +29,9 @@ export function GlobalAgentsPage() {
 
   const query = useGlobalAgentSessions(scope, enabled)
   const sessions = useMemo(() => query.data?.pages.flatMap((page) => page.data) ?? [], [query.data])
+  const { assistant } = useDockHalves()
+  const { data: chats, isLoading: chatsLoading } = useAgentChats(assistant)
+  const chatRows = useMemo(() => chatsInScope(chats ?? [], scope), [chats, scope])
 
   return (
     <div className="space-y-4">
@@ -41,16 +48,16 @@ export function GlobalAgentsPage() {
 
       <AgentAccountBar scope={scope} />
 
-      {!enabled ? (
+      {!enabled && !assistant ? (
         <div className="border border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-6 text-center">
           <p className="text-sm text-gray-500 dark:text-gray-400">{t('agents.loomOff')}</p>
         </div>
       ) : (
         <GlobalPageBody
-          isLoading={query.isLoading}
-          error={query.error}
+          isLoading={(enabled && query.isLoading) || (assistant && chatsLoading)}
+          error={chatRows.length ? null : enabled ? query.error : null}
           errorKey="agents.loadFailed"
-          isEmpty={sessions.length === 0}
+          isEmpty={sessions.length === 0 && chatRows.length === 0}
           emptyMessage={t('global.agents.empty')}
           hasNextPage={query.hasNextPage}
           isFetchingNextPage={query.isFetchingNextPage}
@@ -68,6 +75,9 @@ export function GlobalAgentsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                {chatRows.map((c) => (
+                  <AgentChatRow key={c.id} tab={c} global />
+                ))}
                 {sessions.map((s) => (
                   <tr key={s.id} data-testid="agent-row" className="bg-white dark:bg-gray-900">
                     <td className={TD_CLASS}>

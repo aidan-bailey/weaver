@@ -1607,6 +1607,7 @@
   "agents.empty": "No hay agentes en ejecución en este proyecto.",
   "agents.loomOff": "Los agentes no están habilitados en esta instancia de Weaver.",
   "agents.loadFailed": "No se pudieron cargar los agentes.",
+  "agents.chat.idle": "Inactivo",
   "agents.column.item": "Elemento de trabajo",
   "agents.column.repository": "Repositorio",
   "agents.column.status": "Estado",

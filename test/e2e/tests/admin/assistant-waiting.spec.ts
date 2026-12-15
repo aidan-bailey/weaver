@@ -322,4 +322,37 @@ test.describe('AI assistant: a chat waiting on you', () => {
 
     expect(await modelCalls(request)).toEqual([]);
   });
+
+  test('a Designer chat shows on the project and global Agents pages and opens from there', async ({ page, request }) => {
+    test.setTimeout(240_000);
+    // The test before this one switches the judge off.
+    await api.setSystemSetting(request, getAdminToken(), 'feature_assistant_waiting', true);
+    await freshChats(request);
+    await resetModelStub(request);
+    const item = await designerAsks(page, request, 'Agent pages');
+
+    await page.goto(`/d/projects/${item.key}/agents`);
+    await reloadUntil(page, async () => {
+      await expect(page.getByTestId('agent-chat-row')).toContainText('Needs you', { timeout: 5000 });
+    });
+    const row = page.getByTestId('agent-chat-row');
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText(item.displayId);
+    await expect(row.getByText('Designer', { exact: true })).toBeVisible();
+    await expect(row).toContainText("answer the stub's question");
+    await expect(row.getByRole('cell').nth(1)).toHaveText('—');
+    await expect(row.getByRole('cell').nth(4)).toHaveText('—');
+    await expect(row.getByRole('link')).toHaveAttribute('href', new RegExp(`/items/${item.displayId.split('-')[1]}\\?tab=assistant&agent=designer$`));
+    await row.getByRole('link').click();
+    await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
+
+    await page.goto('/d/agents');
+    await expect(page.getByTestId('agent-chat-row').filter({ hasText: item.displayId })).toHaveCount(1, { timeout: 15000 });
+
+    // A failing loom list leaves the chat rows, with the error above them.
+    await page.route('**/projects/*/agent-sessions/active', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }));
+    await page.goto(`/d/projects/${item.key}/agents`);
+    await expect(page.getByText("Couldn't load the agents.")).toBeVisible({ timeout: 15000 }); // the query retries once
+    await expect(page.getByTestId('agent-chat-row')).toHaveCount(1);
+  });
 });

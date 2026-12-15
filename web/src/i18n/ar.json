@@ -1607,6 +1607,7 @@
   "agents.empty": "لا يوجد وكلاء قيد التشغيل في هذا المشروع.",
   "agents.loomOff": "الوكلاء غير مفعّلين في نسخة Weaver هذه.",
   "agents.loadFailed": "تعذّر تحميل الوكلاء.",
+  "agents.chat.idle": "خامل",
   "agents.column.item": "عنصر العمل",
   "agents.column.repository": "المستودع",
   "agents.column.status": "الحالة",

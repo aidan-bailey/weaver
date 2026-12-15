@@ -998,7 +998,7 @@ func main() {
 			// Search the memories of every repository the caller can read.
 			r.Get("/"+handler.PathMemories+"/search", memories.Search)
 
-			// Repository code from read-only mirrors, and repository memories.
+			// Repository code, read from Weaver's copies, and repository memories.
 			// Visibility spans a namespace and its projects, so the services
 			// check it, not middleware.Namespace.
 			r.Route("/"+handler.PathRepositories+"/{repoId}", func(r chi.Router) {

@@ -7,7 +7,7 @@ import (
 	"strconv"
 )
 
-// The API calls that read code from Weaver's read-only git mirror of a
+// The API calls that read code from Weaver's copy of a
 // repository, which read_code and search_code use.
 // The routes are scoped to the repository, not to a namespace, so the paths
 // carry no namespace prefix.

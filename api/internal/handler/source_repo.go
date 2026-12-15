@@ -76,7 +76,7 @@ type sourceRepoResponse struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// mirrorResponse is the API shape of a repository's read-only mirror.
+// mirrorResponse is the API shape of Weaver's copy of a repository (its mirror).
 type mirrorResponse struct {
 	Status        string     `json:"status"` // none, pending, syncing, ok or error
 	Error         *string    `json:"error"`  // an error key, translated as errors.<key>

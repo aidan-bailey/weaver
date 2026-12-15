@@ -19,9 +19,11 @@ import (
 const AssistantScreenMaxBody = 2 << 20
 
 // handleAssistantScreenError writes err as handleAssistantError does, except
-// that a forbidden error keeps its key: the tool tells the model why.
+// that a keyed forbidden error keeps its key: the tool tells the model why. A
+// forbidden error without a key (the assistant gate's) reads "insufficient
+// permissions", as on the other assistant routes.
 func handleAssistantScreenError(w http.ResponseWriter, r *http.Request, err error, logMsg string) {
-	if errors.Is(err, model.ErrForbidden) {
+	if key, _ := model.ErrorKey(err); key != "" && errors.Is(err, model.ErrForbidden) {
 		writeErrorFromService(w, http.StatusForbidden, CodeForbidden, err)
 		return
 	}
@@ -43,8 +45,10 @@ func (h *AssistantHandler) ShowScreen(w http.ResponseWriter, r *http.Request) {
 	err := dec.Decode(&req)
 	var tooBig *http.MaxBytesError
 	if errors.As(err, &tooBig) {
-		// The encoder writes at most six bytes per byte, so a body over the
-		// cap can only hold an html over the screen's own.
+		// The encoder writes at most six bytes per byte, so a screen within
+		// its own cap never makes a body this large: an html over that cap
+		// does, and so can a huge title or unknown key, which get the same
+		// answer.
 		writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, service.ErrAssistantScreenTooLarge)
 		return
 	}

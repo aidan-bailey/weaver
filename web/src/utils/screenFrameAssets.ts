@@ -35,7 +35,7 @@ export const FRAME_CSS = `
       --selected-border: #0071e3;
     }
 
-    html.weaver-dark {
+    html.${DARK_CLASS} {
       --bg-primary: #1d1d1f;
       --bg-secondary: #2d2d2f;
       --bg-tertiary: #3d3d3f;

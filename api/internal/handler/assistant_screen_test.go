@@ -550,6 +550,32 @@ func TestScreenRoutes_AdminOnly(t *testing.T) {
 	}
 }
 
+// The service's own gate refuses a non-admin with an error that has no key.
+// The routes reach it only if they are ever mounted without RequireAdmin, as
+// here; its 403 then reads as on the other assistant routes, not with the
+// gate's own words.
+func TestScreenRoutes_UnkeyedForbiddenSaysInsufficientPermissions(t *testing.T) {
+	e := newHscEnv(t)
+	chat, _ := e.chat(t, e.designer)
+	user := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
+	r := chi.NewRouter()
+	r.Route("/api/v1/"+PathAssistant, e.h.Routes)
+	for _, target := range []string{
+		ahtBase + "/conversations/" + chat.String() + "/screens",
+		ahtBase + "/conversations/" + chat.String() + "/screens/" + uuid.NewString(),
+	} {
+		req := httptest.NewRequest("GET", target, nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req.WithContext(model.ContextWithAuthInfo(req.Context(), user)))
+		if w.Code != http.StatusForbidden {
+			t.Errorf("GET %s: %d %s", target, w.Code, w.Body)
+		}
+		if key := errorKeyOf(t, w); key != "" || !strings.Contains(w.Body.String(), "insufficient permissions") {
+			t.Errorf("GET %s: key %q, body %s; want no key and \"insufficient permissions\"", target, key, w.Body)
+		}
+	}
+}
+
 // --- the agents list ---
 
 func TestAgents_ScreensFlag(t *testing.T) {

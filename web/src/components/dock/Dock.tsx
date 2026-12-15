@@ -86,6 +86,13 @@ export function Dock(): ReactElement {
     },
     [setPanel],
   )
+  // Stable while the chat is, so the panel's Esc listener is not re-bound on every render of the dock.
+  const onPanelState = useCallback(
+    (f: Parameters<typeof setPanel>[1]) => {
+      if (conv) setPanel(conv, f)
+    },
+    [conv, setPanel],
+  )
   const screenShown =
     !!conv && panelState.open && display.view === 'assistant' && screenList.some((s) => s.id === panelState.shown)
   const openScreen = () => {
@@ -307,7 +314,7 @@ export function Dock(): ReactElement {
             conv={conv}
             screens={screenList}
             state={panelState}
-            onState={(f) => setPanel(conv, f)}
+            onState={onPanelState}
             onPick={holdPickFor}
             dockWidth={width}
             inline={!wide}

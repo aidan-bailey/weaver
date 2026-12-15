@@ -145,7 +145,7 @@ var ToolSets = []ToolSet{
 		Tools: slices.Concat(readTools, []Tool{
 			{"read_attachments", ToolRead},
 			{"add_comments", ToolWrite}, {"add_attachments", ToolWrite},
-			{"show_screen", ToolWrite},
+			{ToolShowScreen, ToolWrite},
 		}),
 		// show_screen stores a screen on the chat and changes no Weaver data.
 		ExtraNoAsk: []string{ToolShowScreen},

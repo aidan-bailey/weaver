@@ -1,6 +1,6 @@
 # Complexity as named levels (ADEVT-10)
 
-Full design. Status: draft, awaiting the owner's approval.
+Full design. Status: approved by the owner 2026-12-15, including the breaking API change under Constraints.
 
 ## Intent
 

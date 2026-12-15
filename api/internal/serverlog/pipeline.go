@@ -60,8 +60,13 @@ type Pipeline struct {
 	done    chan struct{} // closed when the loop has returned
 }
 
-// NewPipeline returns a Pipeline that queues entries until Run starts.
+// NewPipeline returns a Pipeline that queues entries until Run starts. It
+// panics on options with no Sink: that is a wiring mistake, and found here it
+// stops the process at startup, not on the flush goroutine's first batch.
 func NewPipeline(o Options) *Pipeline {
+	if o.Sink == nil {
+		panic("serverlog: NewPipeline needs a Sink")
+	}
 	if o.BufferSize <= 0 {
 		o.BufferSize = defaultBufferSize
 	}
@@ -95,7 +100,9 @@ func NewPipeline(o Options) *Pipeline {
 }
 
 // Record never blocks. It sets ID, Time, Source and RequestID when empty,
-// normalises the entry and queues it; a full buffer drops it.
+// normalises the entry and queues it; a full buffer drops it, and so does a
+// pipeline after Shutdown, which counts the entry under DropBufferFull too:
+// in both cases the buffer takes no more.
 //
 // The ID is a UUIDv7 stamped with the entry's Time, which is what lets the
 // list narrow a time range by ID bound; nothing outside Record sets either.

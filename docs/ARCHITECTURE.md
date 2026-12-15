@@ -708,9 +708,13 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   Mockup, Design, Plan, Changes and Jobs tabs (Mockup, Design and Plan show only while the session has one; Design and
   Plan are its flows' documents), which widens over the turn list and sits behind header buttons below the `xl`
   breakpoint; its rules live in `web/src/utils/agentPanel.ts`.
-- `…/agent-session/diff` (`AgentSessionHandler.Diff`) relays loom's `GET /sessions/{id}/diff` (`{base, files}`)
-  unchanged. As with the mockup, a loom 404 becomes `agent_diff_unavailable` and never ends the row; a body
-  that isn't valid JSON (cut at the client's 8 MiB cap) becomes `agent_diff_unreadable`.
+- `…/agent-session/diff?against=` (`AgentSessionHandler.Diff`) relays loom's `GET /sessions/{id}/diff`
+  (`{base, head, against, files}`) unchanged. `against` is optional: `base` (the work against the session's base
+  commit, what a request without it gets) or `head` (only what isn't committed, which the Changes tab asks for);
+  any other value is 400 `agent_diff_against_invalid`. A loom older than the mode ignores it and answers without
+  `against`, which the Changes tab reads as the full diff. As with the mockup, a loom 404 becomes
+  `agent_diff_unavailable` and never ends the row; a body that isn't valid JSON (cut at the client's 8 MiB cap)
+  becomes `agent_diff_unreadable`.
 - `…/agent-session/document?plan=&doc=` (`AgentSessionHandler.Document`) relays loom's
   `GET /sessions/{id}/flow/doc` (`{path, blocks, cut}`) for `doc` `spec` or `plan` of the flow whose plan file
   is `plan`, unchanged. A loom 404 (an older loom without the route) becomes
@@ -766,7 +770,9 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   with the mirror on), with no metadata sync, so a pushed commit reaches the mirror within one read
   plus `MIRROR_POLL_INTERVAL`. Loom's `head` is not the trigger: it moves before the push finishes. The branch itself is stored once, and only while
   merge tracking is on (`storeBranch`, below). The session JSON always carries `branch`, `head`,
-  `ahead`, `pr`, `landed` and `pushed`, null when unset. Every relay but
+  `ahead`, `pr`, `landed` and `pushed`, null when unset; `pushed` is the later of Weaver's own Push
+  (`pushed_at`, with the head the settle read recorded) and loom's (`loom_push_head` and
+  `loom_push_at`), so the where-the-work-went line covers loom's push-on-commit. Every relay but
   the mockup, the diff, the document, the land, the push and the job log ends the row at once on a 404.
 - The worker's `loom.merges` periodic task (`LOOM_MERGE_INTERVAL`, 5 min; only with loom and
   `MIRROR_DIR` both set, its own task so a slow history read never delays `loom.sync`) records when

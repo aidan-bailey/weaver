@@ -41,7 +41,26 @@ export function landOutcome(landed: unknown): LandOutcome {
   return { kind: already ? 'already' : 'landed', base, head, notices: Array.isArray(notices) ? notices : [] }
 }
 
-/** landOffered: the Land button shows for a change with files, no close under way, and a user who manages the agent (role known). */
-export function landOffered(facts: { files: number; closing: boolean; canManage: boolean; roleKnown: boolean }): boolean {
-  return facts.files > 0 && !facts.closing && facts.canManage && facts.roleKnown
+/**
+ * landable: the branch has work to land. In the uncommitted view the files say nothing about it, so it is the commits
+ * ahead of the base (`ahead`, null while loom can't tell, as when paused, which offers Land and lets loom answer); in
+ * an older loom's diff against the base it is the files, as before.
+ */
+export function landable(patch: Patch, ahead: number | null): boolean {
+  if (patch.against === 'head') return ahead === null || ahead > 0
+  return (patch.files?.length ?? 0) > 0
+}
+
+/**
+ * landWaitsFor is the uncommitted files a land waits for: loom refuses a land while the session's worktree has any, so
+ * in the uncommitted view Land waits until the agent commits the files the tab lists. In an older loom's diff against
+ * the base the files mix commits with the worktree, so it is 0 and loom's answer decides, as before.
+ */
+export function landWaitsFor(patch: Patch): number {
+  return patch.against === 'head' ? (patch.files?.length ?? 0) : 0
+}
+
+/** landOffered: the Land button shows for a branch with work to land (`landable`), no close under way, and a user who manages the agent (role known). */
+export function landOffered(facts: { landable: boolean; closing: boolean; canManage: boolean; roleKnown: boolean }): boolean {
+  return facts.landable && !facts.closing && facts.canManage && facts.roleKnown
 }

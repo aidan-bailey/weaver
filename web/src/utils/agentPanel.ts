@@ -91,7 +91,10 @@ export function mockupAppeared(prev: HeldView | null, next: HeldView | null): bo
   return before.loom !== null && after.loom !== null && before.mockup === null && after.mockup !== null
 }
 
-/** mockupWent: the same item had a mockup in the earlier view and has none in the later one. */
+/**
+ * mockupWent: the same item had a mockup in the earlier view and has none in the later one. That is also true
+ * when the session ends, since an ended view has no mockup: it does not mean the agent cleared its screen.
+ */
 export function mockupWent(prev: HeldView | null, next: HeldView | null): boolean {
   if (!prev || !next || prev.itemKey !== next.itemKey) return false
   return panelFacts(prev).mockup !== null && panelFacts(next).mockup === null

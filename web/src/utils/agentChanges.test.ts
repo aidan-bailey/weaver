@@ -100,6 +100,10 @@ describe('hunkHeaderParts', () => {
     expect(hunkHeaderParts('@@ -401,6 +401,19 @@ func Turns')).toEqual({ range: '@@ -401,6 +401,19 @@', rest: ' func Turns' })
   })
 
+  it('has an empty rest for a header with nothing after the range', () => {
+    expect(hunkHeaderParts('@@ -1 +1,2 @@')).toEqual({ range: '@@ -1 +1,2 @@', rest: '' })
+  })
+
   it('is null for text that is not a hunk header', () => expect(hunkHeaderParts('garbage')).toBeNull())
 })
 

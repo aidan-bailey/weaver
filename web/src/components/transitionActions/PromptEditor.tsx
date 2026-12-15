@@ -14,6 +14,15 @@ import {
   usesSession,
 } from '@/utils/transitionActions'
 
+// The prompt's label by action type, so a new type has to choose one. A run's prompt follows its skill or is the
+// whole message; only end_session's is a final one.
+const PROMPT_LABEL: Record<TransitionActionType, string> = {
+  start_session: 'admin.workflowActions.prompt',
+  prompt_session: 'admin.workflowActions.prompt',
+  end_session: 'admin.workflowActions.promptOptional',
+  run_agent: 'admin.workflowActions.promptOptionalRun',
+}
+
 interface PromptEditorProps {
   value: string
   onChange: (value: string) => void
@@ -91,15 +100,8 @@ export function PromptEditor({ value, onChange, actionType, contextFields, showR
     <div className="space-y-2">
       <div>
         <label htmlFor={id} className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">
-          {required ? (
-            <>
-              {t('admin.workflowActions.prompt')}
-              <span className="text-red-500" aria-hidden="true"> *</span>
-            </>
-          ) : (
-            // A run's prompt follows its skill or is the whole message; only end_session's is a final one.
-            t(actionType === 'run_agent' ? 'admin.workflowActions.promptOptionalRun' : 'admin.workflowActions.promptOptional')
-          )}
+          {t(PROMPT_LABEL[actionType])}
+          {required && <span className="text-red-500" aria-hidden="true"> *</span>}
         </label>
         <textarea
           id={id}

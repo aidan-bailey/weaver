@@ -118,7 +118,8 @@
   // ancestor is called only when l != "" and l != u and l != o and u != "".
   func decideFollow(o, u, l string, isDefault bool, ancestor func() (bool, error)) (followOp, error)
   func (m *Mirror) refs(ctx context.Context, dir, prefix string) (map[string]string, error) // short name → commit ID
-  func (m *Mirror) follow(ctx context.Context, dir string, old map[string]string, defaultBranch string) error
+  const followedPrefix = "refs/weaver/followed/" // per branch, the upstream tip it was last judged against (O)
+  func (m *Mirror) follow(ctx context.Context, dir string, defaultBranch string) error
   // HasOwnWork: some branch in refs/heads reaches a commit no refs/upstream/heads ref does.
   func (m *Mirror) HasOwnWork(ctx context.Context, dir string) (bool, error)
   ```
@@ -167,12 +168,13 @@
 
 - [ ] **Step 3: Implement `follow.go`.**
   - `refs`: `for-each-ref --format=%(refname) %(objectname) <prefix>`, names with the prefix cut.
-  - `follow`: read U (`upstreamHeadsPrefix`) and L (`refs/heads/`), call `afterFollowRead` if set, then for each name in `old ∪ U` call `decideFollow` with `ancestor` = `merge-base --is-ancestor <l> <u>` (exit 1 is false, not an error) and `isDefault = name == defaultBranch`.
+  - `follow`: read O (`followedPrefix`), U (`upstreamHeadsPrefix`) and L (`refs/heads/`), call `afterFollowRead` if set, then for each name in `O ∪ U` call `decideFollow` with `ancestor` = `merge-base --is-ancestor <l> <u>` (exit 1 is false, not an error) and `isDefault = name == defaultBranch`.
   - Writes: create `update-ref refs/heads/<n> <u> <zero>`, where `<zero>` is `strings.Repeat("0", len(u))`; move `update-ref refs/heads/<n> <u> <l>`; delete `update-ref -d refs/heads/<n> <l>`.
+  - After a branch is judged and its write, if any, succeeded or lost a race, set `refs/weaver/followed/<n>` to `u` (`update-ref`), or delete it when `u` is `""`; skip the write when it already holds `u`. A branch whose write failed for another reason keeps its old value. `follow` returns `ctx.Err()` as soon as the context is done. `convert` (Task 1's) also copies every `refs/heads/X` to `refs/weaver/followed/X`.
   - On a failed write, re-read the ref (`rev-parse --verify --quiet refs/heads/<n>`): if it no longer holds `l`, log at debug (a push won) and continue; otherwise log a warning naming the branch and continue. `follow` returns an error only when reading refs fails.
   - `HasOwnWork`: `rev-list -n 1 --branches --not --glob=refs/upstream/heads/*`; any output is true.
 
-- [ ] **Step 4: Reorder `Fetch`:** `openToReaders` → `old := m.refs(upstream)` → `fetchRefs` (with the `.git` retry as today) → `ls-remote --symref` for the default branch → `m.follow(ctx, dir, old, branch)` (branch may be `""`) → `fallbackHead` when the branch is `""` → `symbolic-ref HEAD`. Update `Fetch`'s comment.
+- [ ] **Step 4: Reorder `Fetch`:** `openToReaders` → `fetchRefs` (with the `.git` retry as today) → `ls-remote --symref` for the default branch → `m.follow(ctx, dir, branch)` (branch may be `""`) → `fallbackHead` when the branch is `""` → `symbolic-ref HEAD`, only when `refs/heads/<branch>` exists (else `HEAD` stays). Update `Fetch`'s comment. Two more tests: `TestFetch_FailedSyncLosesNothing` (upstream creates `new`, deletes `feature` and force-pushes `main`; a `Fetch` whose `ls-remote` fails, then a clean `Fetch`: `refs/heads/new` exists, `refs/heads/feature` is gone, `refs/heads/main` is upstream's) and `TestFetch_ConflictingBranchIsRetried` (after `TestFetch_ConflictingBranchNameIsSkipped`'s scenario, Weaver deletes `feat`; the next `Fetch` creates `refs/heads/feat/x`).
 
 - [ ] **Step 5: Remove every `t.Skip` Task 1 added, then run the package.** `go test ./internal/vcs/gitmirror/ -race -cover`. Expected: PASS with no skip naming this plan (`grep -rn "ADEVT-1406 plan" api/` prints nothing), coverage ≥ 80%.
 
@@ -202,7 +204,7 @@
 
 - [ ] **Step 2: Run and see them fail.** `go test ./internal/workers/ -race -run TestMirrorTask_Prune`.
 
-- [ ] **Step 3: Implement** `func (t *MirrorTask) holdsOwnWork(ctx context.Context, dir string) (bool, error)` (false, nil when `dir` doesn't exist) and call it before each `os.RemoveAll` of a mirror in both of `prune`'s loops (not the `.tmp-` one). A kept mirror is logged at info with its ID. Update `prune`'s and `MirrorTask`'s comments.
+- [ ] **Step 3: Implement** `func (t *MirrorTask) holdsOwnWork(ctx context.Context, dir string) (bool, error)` (false, nil when `dir` doesn't exist, and when `!gitmirror.HasLayout(dir)`: an old-layout mirror has no `refs/upstream/*`, so every branch would look like own work, and it never took a push; add `TestMirrorTask_Prune_RemovesOldLayoutMirror`) and call it before each `os.RemoveAll` of a mirror in both of `prune`'s loops (not the `.tmp-` one). A kept mirror is logged at info with its ID. Update `prune`'s and `MirrorTask`'s comments.
 
 - [ ] **Step 4: Run.** `go test ./internal/workers/ -race`. Expected: PASS.
 
@@ -255,7 +257,7 @@
 |---|---|
 | `TestServer_RejectsUnlistedSubcommands` | `Service` of `"fetch"`, `"push"`, `"gc"`, `""` each return an error wrapping `ErrSubcommandNotAllowed`, and the fake git's marker file was never written |
 | `TestServer_Argv` | upload: `upload-pack --stateless-rpc <dir>`; advertise: `upload-pack --stateless-rpc --advertise-refs <dir>`; same for `receive-pack`; `<dir>` is `<Root>/<id>.git` |
-| `TestServer_EnvCarriesPushRules` | the fake prints its environment: `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, no variable from the test's own environment but `PATH`, and the `GIT_CONFIG_KEY_n`/`VALUE_n` pairs hold, in order, `receive.hideRefs=refs/` before `receive.hideRefs=!refs/heads/`, plus `core.hooksPath=/dev/null`, `receive.denyDeleteCurrent=refuse`, `receive.autogc=false`, `receive.maxInputSize=<PushMaxBytes>`, `pack.threads=1`, `pack.windowMemory=32m`, `uploadpack.allowFilter=true`; no `receive.fsckObjects` |
+| `TestServer_EnvCarriesPushRules` | the fake prints its environment: `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, no variable from the test's own environment but `PATH`, and the `GIT_CONFIG_KEY_n`/`VALUE_n` pairs hold, in order, `receive.hideRefs=refs/` before `receive.hideRefs=!refs/heads/`, plus `core.hooksPath=/dev/null`, `receive.denyDeleteCurrent=refuse`, `receive.autogc=false`, `receive.maxInputSize=<PushMaxBytes>`, `pack.threads=1`, `pack.windowMemory=32m`, `uploadpack.allowFilter=true`, `uploadpack.hideRefs=refs/weaver`; no `receive.fsckObjects` |
 | `TestServer_ProtocolHeader` | `"version=2"` sets `GIT_PROTOCOL=version=2`; `"version=2;rm -rf"`, a 65-character value and `""` set none |
 | `TestServer_BusyBeyondConcurrency` | with `MaxConcurrent: 1` and one `Serve` blocked in a sleeping fake, a second returns `ErrServeBusy` at once |
 | `TestServer_KillsGitOnCancel` | the fake starts a child `sleep 60` and writes both PIDs; cancelling the context returns within `waitDelay`+1 s, both PIDs are gone, and a following `Serve` gets the slot |
@@ -418,7 +420,7 @@
   | `TestGit_CloneFetchPush` | clone succeeds and has upstream's `main`; a pushed new branch is at the pushed commit in the mirror (`refs/heads/work`); a second commit fast-forwards it; `push --force` rewinds it; `push --delete` removes it |
   | `TestGit_ProtocolV2` | `git -c protocol.version=2 ls-remote` succeeds, and the `info/refs` response the server sent has no `# service=` line; with `protocol.version=0` it starts `001e# service=git-upload-pack\n0000` |
   | `TestGit_GzipBody` | a raw `POST …/git-upload-pack` with `Content-Encoding: gzip` (a gzipped `0000`) answers 200; with `UploadMaxBytes: 1 << 10`, a 200-byte gzip body that inflates to 1 MiB reaches git as at most 1 KiB (a fake git counts its stdin) |
-  | `TestGit_FetchUpstreamRefs` | `git fetch <url> refs/upstream/heads/main` succeeds |
+  | `TestGit_FetchUpstreamRefs` | `git fetch <url> refs/upstream/heads/main` succeeds; `git ls-remote <url>` lists no `refs/weaver/` ref |
   | `TestGit_PushRefusals` | each fails and leaves the mirror's refs unchanged: a push to `refs/upstream/heads/main`, to `refs/tags/v9`, to `refs/notes/x`; `push --delete main` (stderr holds `deletion of the current branch prohibited`) |
   | `TestGit_EmptyRepository` | a mirror of an upstream with no commits: clone succeeds (empty); a first push of `main` creates `refs/heads/main` |
   | `TestGit_AwkwardName` | a repository named `My Repo.git`: the URL `/git/<id>/My%20Repo.git.git` clones |

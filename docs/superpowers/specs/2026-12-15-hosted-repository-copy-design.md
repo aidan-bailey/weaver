@@ -124,6 +124,7 @@ protocol. Its cost is handling a few protocol details ourselves (under The git r
 | Refs | What | Who writes |
 |---|---|---|
 | `refs/upstream/heads/*` | GitHub's branches as last fetched | the sync's fetch only |
+| `refs/weaver/followed/*` | per branch, the upstream tip Weaver's branch was last judged against | the sync's follow step only |
 | `refs/heads/*` | Weaver's branches | pushes, and the sync's follow step |
 | `refs/tags/*` | GitHub's tags, pruned as today | the sync's fetch only |
 | `HEAD` | a symref to Weaver's branch named as upstream's default | the sync |
@@ -139,21 +140,22 @@ protocol. Its cost is handling a few protocol details ourselves (under The git r
 `weaver-layout`; today it returns early for an existing directory):
 
 1. if the stored fetch refspec is still the old `+refs/heads/*:refs/heads/*`, copy every
-   `refs/heads/X` to `refs/upstream/heads/X`;
+   `refs/heads/X` to `refs/upstream/heads/X` and to `refs/weaver/followed/X`;
 2. set the new refspecs;
 3. write `weaver-layout`.
 
 A run cut short at any step is finished by the next one: the missing file is the trigger, and
 step 1 is skipped once the refspec is new, so it never overwrites what a new-layout fetch stored.
-No push can land in between, since a push needs the file. Seeding `refs/upstream` from the
+No push can land in between, since a push needs the file. Seeding `refs/weaver/followed` from the
 branches makes the first follow step see every branch as untouched. A new mirror (`initBare`) gets
 the new refspecs and the file before it is renamed into place.
 
 ### 2. The sync's follow step
 
-`Mirror.Fetch` reads `refs/upstream/heads/*` before the fetch (**O**, the old upstream tips),
-fetches, then reads `refs/upstream/heads/*` (**U**) and `refs/heads/*` (**L**). It points `HEAD`
-at upstream's default branch as today, after the creates below. For each branch name in O or U:
+`Mirror.Fetch` fetches, then reads `refs/weaver/followed/*` (**O**, the upstream tip each branch
+was last judged against), `refs/upstream/heads/*` (**U**) and `refs/heads/*` (**L**). It points
+`HEAD` at upstream's default branch as today, after the creates below, and only when Weaver has
+that branch. For each branch name in O or U:
 
 | Upstream (U) | Weaver's branch (L) | Action |
 |---|---|---|
@@ -170,6 +172,13 @@ at upstream's default branch as today, after the creates below. For each branch 
   delete, and the all-zero ID as `<old>` for a create, which asserts the branch is absent), so it
   fails, changing nothing, if a push moved the branch after the read. A lost race is logged at
   debug and skipped; the next sync decides again.
+- **O is durable** (found in Task 2's review, 2026-12-15: the first design read O from
+  `refs/upstream/heads/*` before the fetch, so a sync that failed between its fetch and its
+  follow step lost O, and a new, deleted or force-pushed upstream branch was then never followed).
+  After a branch is judged and its write, if any, succeeded or lost a race, the step sets
+  `refs/weaver/followed/<branch>` to U, or deletes it when U is missing. A branch whose write
+  failed for another reason keeps its old value, so the next sync judges it again. A sync cut
+  short anywhere therefore loses nothing: the branches it didn't reach still have their O.
 - A name GitHub newly creates that Weaver already has (O missing, L exists) is judged by the
   "equals U", "ancestor" and "anything else" rows.
 - **The default branch always exists.** If Weaver has no branch named as upstream's default (it
@@ -225,9 +234,9 @@ Outside `/api/v1`, mounted on the API's router:
   - `pack.threads=1` and a `pack.windowMemory` that fits the container;
   - `uploadpack.allowFilter=true`.
 
-  `upload-pack` hides nothing, on purpose: a client can fetch GitHub's branches as
-  `refs/upstream/heads/*` (a plain clone doesn't take them), which is how a session merges
-  GitHub's `main` into a diverged branch.
+  `upload-pack` gets `uploadpack.hideRefs=refs/weaver` (the follow step's bookkeeping) and shows
+  the rest, on purpose: a client can fetch GitHub's branches as `refs/upstream/heads/*` (a plain
+  clone doesn't take them), which is how a session merges GitHub's `main` into a diverged branch.
 
   Git is started under the fetcher's `oomWrapper`, so the kernel kills git before the API, and its
   process group is killed at the deadline or when the client goes away. stderr goes to the log,

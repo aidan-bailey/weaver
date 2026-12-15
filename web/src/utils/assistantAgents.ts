@@ -21,7 +21,7 @@ import { utf8Bytes } from './assistantSkills'
 
 export const AGENT_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/
 /** Keys no custom agent can take: the built-in agents' and the admin routes' path words. */
-export const RESERVED_AGENT_KEYS: readonly string[] = ['assistant', 'new', 'options', 'designer']
+export const RESERVED_AGENT_KEYS: readonly string[] = ['assistant', 'new', 'options', 'designer', 'planner']
 export const AGENT_KEY_MAX = 64
 export const AGENT_NAME_MAX = 40
 export const AGENT_DESCRIPTION_MAX = 200

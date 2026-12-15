@@ -56,8 +56,12 @@ func TestDB_AssistantAgents_ChatsPerAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetByKey(designer): %v", err)
 	}
-	if len(list) != 3 || list[0].ID != builtin.ID || list[1].ID != designer.ID || list[2].ID != custom.ID {
-		t.Fatalf("List = %+v, want [Assistant, Designer, Reader]", list)
+	planner, err := agents.GetByKey(ctx, "planner")
+	if err != nil {
+		t.Fatalf("GetByKey(planner): %v", err)
+	}
+	if len(list) != 4 || list[0].ID != builtin.ID || list[1].ID != designer.ID || list[2].ID != planner.ID || list[3].ID != custom.ID {
+		t.Fatalf("List = %+v, want [Assistant, Designer, Planner, Reader]", list)
 	}
 
 	edited, modelName, effort := "Read carefully.", "sonnet", "high"

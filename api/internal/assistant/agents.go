@@ -31,6 +31,9 @@ const AgentKeyAssistant = "assistant"
 // AgentKeyDesigner is the key of the built-in Designer.
 const AgentKeyDesigner = "designer"
 
+// AgentKeyPlanner is the key of the built-in Planner.
+const AgentKeyPlanner = "planner"
+
 // MaxAgentInstructionsBytes caps an agent's instructions.
 const MaxAgentInstructionsBytes = 65536
 
@@ -57,6 +60,9 @@ var assistantInstructions string
 //go:embed designer_instructions.txt
 var designerInstructions string
 
+//go:embed planner_instructions.txt
+var plannerInstructions string
+
 // BuiltinAgents are the agents that ship with Weaver.
 var BuiltinAgents = []BuiltinAgent{
 	{
@@ -76,6 +82,15 @@ var BuiltinAgents = []BuiltinAgent{
 		ToolSet:        ToolSetAuthor,
 		UnattendedRule: UnattendedOwnItem,
 		Instructions:   strings.TrimSpace(designerInstructions),
+	},
+	{
+		Key:            AgentKeyPlanner,
+		Name:           "Planner",
+		Description:    "Turns an approved spec into an implementation plan",
+		Icon:           "clipboard-list",
+		ToolSet:        ToolSetAuthor,
+		UnattendedRule: UnattendedOwnItem,
+		Instructions:   strings.TrimSpace(plannerInstructions),
 	},
 }
 

@@ -16,10 +16,11 @@ import (
 	"github.com/aidan-bailey/weaver/internal/vcs"
 )
 
-// allowedSubcommands is every git subcommand the runner will start. None of
-// them writes to a remote; push, send-pack and anything else is refused
-// before a process starts. Keep it that way: a mirror that can push breaks
-// Weaver's read-only promise to upstreams.
+// allowedSubcommands is every git subcommand the runner will start. Some
+// write to the mirror's own refs (update-ref) but none writes to a remote;
+// push, send-pack and anything else is refused before a process starts. Keep
+// it that way: a mirror that can push to its upstream breaks Weaver's promise
+// never to write to one.
 var allowedSubcommands = map[string]bool{
 	"init":          true,
 	"config":        true,
@@ -29,6 +30,9 @@ var allowedSubcommands = map[string]bool{
 	"for-each-ref":  true,
 	"rev-parse":     true,
 	"count-objects": true,
+	"update-ref":    true,
+	"merge-base":    true,
+	"rev-list":      true,
 }
 
 // oomWrapper makes git, not the worker, the process the kernel kills first

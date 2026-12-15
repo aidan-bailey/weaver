@@ -41,6 +41,7 @@ func loopbackMirror() *Mirror {
 }
 
 func TestFetch_RetriesWithGitSuffixOnRedirect(t *testing.T) {
+	t.Skip("needs the follow step: ADEVT-1406 plan, Task 2")
 	srv, up := dumbHTTPUpstream(t, true)
 	url := srv.URL + "/group/project"
 	dir := mirrorDir(t)

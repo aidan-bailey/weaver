@@ -12,7 +12,7 @@ func TestRunner_RejectsUnlistedSubcommands(t *testing.T) {
 	// A git path that does not exist proves no process is started: the
 	// allow-list refuses before exec.
 	r := runner{gitPath: "/nonexistent/git"}
-	for _, sub := range []string{"push", "send-pack", "clone", "remote", "gc", "update-ref", ""} {
+	for _, sub := range []string{"push", "send-pack", "receive-pack", "upload-pack", "clone", "remote", "gc", ""} {
 		_, err := r.run(context.Background(), runOpts{}, sub, "origin")
 		if !errors.Is(err, ErrSubcommandNotAllowed) {
 			t.Errorf("run(%q) error = %v, want ErrSubcommandNotAllowed", sub, err)
@@ -24,13 +24,13 @@ func TestRunner_RejectsUnlistedSubcommands(t *testing.T) {
 }
 
 func TestRunner_AllowsListedSubcommands(t *testing.T) {
-	for _, sub := range []string{"init", "config", "fetch", "ls-remote", "symbolic-ref", "for-each-ref", "rev-parse", "count-objects"} {
+	for _, sub := range []string{"init", "config", "fetch", "ls-remote", "symbolic-ref", "for-each-ref", "rev-parse", "count-objects", "update-ref", "merge-base", "rev-list"} {
 		if !allowedSubcommands[sub] {
 			t.Errorf("%q not allowed", sub)
 		}
 	}
-	if len(allowedSubcommands) != 8 {
-		t.Errorf("allow-list has %d entries, want exactly 8", len(allowedSubcommands))
+	if len(allowedSubcommands) != 11 {
+		t.Errorf("allow-list has %d entries, want exactly 11", len(allowedSubcommands))
 	}
 }
 

@@ -854,9 +854,11 @@ func TestRenderTransitionPrompt_StartSessionSkillCountsTowardTheLimit(t *testing
 	body := strings.Repeat("s", 20000)
 	f.skills.shared = map[string]string{"implement": body}
 	f.items.comments = nil
-	for i := range 50 {
+	const comments = 50
+	commentBody := strings.Repeat("c", 1000)
+	for i := range comments {
 		f.items.comments = append(f.items.comments, model.Comment{
-			AuthorID: &f.alice, Body: strings.Repeat("c", 1000), CreatedAt: tpEpoch.Add(time.Duration(i) * time.Minute),
+			AuthorID: &f.alice, Body: commentBody, CreatedAt: tpEpoch.Add(time.Duration(i) * time.Minute),
 		})
 	}
 	out := f.render(t, tpSkillAction(model.TransitionActionStartSession, "{{comments}}", "implement"))
@@ -866,8 +868,20 @@ func TestRenderTransitionPrompt_StartSessionSkillCountsTowardTheLimit(t *testing
 	if !strings.HasSuffix(out, body) {
 		t.Fatal("the skill body must end the prompt, whole")
 	}
-	if !strings.Contains(out, "oldest comments are not shown") {
-		t.Fatal("expected comments to be dropped to make room for the skill")
+	// Counted by body, not by the note's words, so rewording the note leaves
+	// this test alone.
+	if shown := strings.Count(out, commentBody); shown == 0 || shown >= comments {
+		t.Fatalf("%d of %d comments shown, want some dropped to make room for the skill and some kept", shown, comments)
+	}
+}
+
+func TestRenderTransitionPrompt_StartSessionSkillAloneWhenThePromptRendersEmpty(t *testing.T) {
+	f := newTPFixture()
+	f.item.Complexity = nil
+	f.skills.shared = map[string]string{"implement": "Read the item."}
+	out := f.render(t, tpSkillAction(model.TransitionActionStartSession, "{{complexity}}", "implement"))
+	if out != "Read the item." {
+		t.Fatalf("got %q, want the skill's body alone", out)
 	}
 }
 

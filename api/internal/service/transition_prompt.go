@@ -146,9 +146,10 @@ var contextHeadings = map[string]string{
 // the oldest comments are dropped first, then the description is cut, each
 // with a note; a prompt that still does not fit is an error keyed
 // transition_action_prompt_too_large. A start_session action that names a
-// skill ends with the skill's body after a blank line, and the body counts
-// toward that limit; a skill the mover cannot find in the item's project is
-// an error keyed transition_action_skill_not_found. An action without a prompt (an
+// skill ends with the skill's body after a blank line (the body alone when
+// the prompt renders empty), and the body counts toward that limit; a skill
+// the mover cannot find in the item's project is an error keyed
+// transition_action_skill_not_found. An action without a prompt (an
 // end_session with no final prompt) renders "".
 func (s *TransitionPromptService) RenderTransitionPrompt(ctx context.Context, info *model.AuthInfo,
 	item *model.WorkItem, action model.TransitionAction, from, to string) (string, error) {
@@ -410,8 +411,8 @@ type transitionPromptData struct {
 // fit renders the prompt, dropping the oldest comments and then cutting the
 // description until it fits agentMaxTransitionPrompt. skill, the trimmed
 // body of a start_session's skill or "", ends every pass's output, so it
-// counts toward the limit and is never cut. Each pass drops at
-// least one comment or shortens the description, so it ends.
+// counts toward the limit and is never cut. Each pass drops at least one
+// comment or shortens the description, so it ends.
 func (d *transitionPromptData) fit(tokens []promptToken, sections []string, skill string) (string, error) {
 	for {
 		out := d.render(tokens, sections, skill)
@@ -462,11 +463,14 @@ func (d *transitionPromptData) render(tokens []promptToken, sections []string, s
 		b.WriteString("\n\n" + d.dataNote())
 	}
 	out := strings.TrimSpace(b.String())
-	if skill != "" {
-		// The body is appended as written, never parsed for placeholders.
-		out += "\n\n" + skill
+	// The skill's body is appended as written, never parsed for placeholders.
+	switch {
+	case skill == "":
+		return out
+	case out == "":
+		return skill
 	}
-	return out
+	return out + "\n\n" + skill
 }
 
 // dataNote labels the item's title, labels and <work_item_data> blocks as

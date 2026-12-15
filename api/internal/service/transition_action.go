@@ -595,13 +595,14 @@ func normalizeAndValidate(a *model.TransitionAction) error {
 func validateTransitionActionRun(a *model.TransitionAction) error {
 	typeParam := map[string]string{"type": a.ActionType}
 	if a.ActionType != model.TransitionActionRunAgent {
-		if a.SkillName != nil && a.ActionType == model.TransitionActionStartSession {
+		if a.SkillName != nil {
+			if a.ActionType != model.TransitionActionStartSession {
+				return model.NewKeyedError(model.ErrValidation, "transition_action_skill_unsupported",
+					fmt.Sprintf("a %s action does not run a skill", a.ActionType), typeParam)
+			}
 			if !assistantSkillNamePattern.MatchString(*a.SkillName) {
 				return errTransitionSkillInvalid(*a.SkillName)
 			}
-		} else if a.SkillName != nil {
-			return model.NewKeyedError(model.ErrValidation, "transition_action_skill_unsupported",
-				fmt.Sprintf("a %s action does not run a skill", a.ActionType), typeParam)
 		}
 		if a.Agent != nil {
 			return model.NewKeyedError(model.ErrValidation, "transition_action_agent_unsupported",

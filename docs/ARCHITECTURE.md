@@ -715,18 +715,19 @@ calls the service, and MEMORY.md and `curation` versions are never fed back in.
 
 ### Loom agent sessions
 
-Optional (`LOOM_*`, `api/internal/config/loom.go`): a member starts a [loom](https://github.com/aidan-bailey/loom)
-session from a work item, and the dock (`web/src/components/dock/Dock.tsx`) shows it beside any
-page, in its agent view; the Agents workspace (`web/src/pages/AgentWorkspacePage.tsx`, `/user/agents`) shows
-your agents in a rail beside the chosen one's chat, and a live agent's side panel (its Mockup, Design, Plan,
-Changes and Jobs tabs) as a third column that can widen over the chat. Loom runs on the same machine; the API
-and worker reach its integration listener at `LOOM_URL` with a bearer token (`api/internal/loom`), through
-`host.docker.internal` in Compose.
-The two Agents pages and the workspace also list your open Weaver agent chats (any assistant agent but the
-Assistant, told apart by key, from `GET /assistant/conversations` through `web/src/utils/agentChats.ts`),
-the pages' tables above the loom rows and the workspace's rail with its waiting rows first (loom, then chats),
-while loom is on or you have the assistant; with loom off they show those chats alone
-and ask loom nothing, and their sidebar entry, palette entries and workspace link show for that user too.
+Optional (`LOOM_*`, `api/internal/config/loom.go`): a member starts a
+[loom](https://github.com/aidan-bailey/loom) session from a work item, and the dock
+(`web/src/components/dock/Dock.tsx`) shows it beside any page, in its agent view; the Agents
+workspace (`web/src/pages/AgentWorkspacePage.tsx`, `/user/agents`) shows your agents in a rail
+beside the chosen one's chat, and a live agent's side panel (its Mockup, Design, Plan, Changes and
+Jobs tabs) as a third column that can widen over the chat. Loom runs on the same machine; the API
+and worker reach its integration listener at `LOOM_URL` with a bearer token (`api/internal/loom`),
+through `host.docker.internal` in Compose. The two Agents pages and the workspace also list your
+open Weaver agent chats (any assistant agent but the Assistant, told apart by key, from `GET
+/assistant/conversations` through `web/src/utils/agentChats.ts`), the pages' tables above the loom
+rows and the workspace's rail with its waiting rows first (loom, then chats), while loom is on or
+you have the assistant; with loom off they show those chats alone and ask loom nothing, and their
+sidebar entry, palette entries and workspace link show for that user too.
 
 - `AgentSessionService` (`api/internal/service/agent_session.go`) owns the rules. A start
   inserts the `loom_sessions` row first (the partial unique index `loom_sessions_active` allows
@@ -1767,8 +1768,8 @@ an admin, one query for the page's GitHub App installations
 
 ### Work item graph
 
-Both item lists, `GET /api/v1/projects/{projectKey}/items` and the global `GET /api/v1/items`,
-take an opt-in `include=relations`; any other value is a 400. The response then gains two arrays.
+Both item lists, `GET /api/v1/{namespace}/projects/{projectKey}/items` and the global
+`GET /api/v1/items`, take an opt-in `include=relations`; any other value is a 400. The response then gains two arrays.
 `relations` holds each relation with an end on the page and both ends readable (`id`, `source_id`,
 `target_id`, `relation_type`). `related_items` holds the readable ends that are not on the page,
 with `display_id`, `project_key`, `item_number`, `type`, `title`, `status`, `status_category` and

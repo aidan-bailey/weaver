@@ -242,9 +242,8 @@ func (c *Client) Workspaces(ctx context.Context) ([]Workspace, error) {
 
 // LaunchDefaults returns the accounts, models and efforts, the defaults among
 // them, and the plan usage loom would launch a session of workspace (a
-// registered name) with. A loom too
-// old to serve the route on the integration listener answers 404
-// (ErrNotFound).
+// registered name) with. A loom too old to serve the route on the integration
+// listener answers 404 (ErrNotFound).
 func (c *Client) LaunchDefaults(ctx context.Context, workspace string) (LaunchDefaults, error) {
 	data, err := c.do(ctx, c.http, http.MethodGet, "/launch-defaults", url.Values{"workspace": {workspace}}, nil)
 	if err != nil {

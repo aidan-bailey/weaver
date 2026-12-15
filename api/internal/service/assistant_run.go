@@ -632,19 +632,27 @@ func (s *AssistantRunService) Recover(ctx context.Context) error {
 	}
 	for i := range running {
 		r := &running[i]
-		if r.ConversationID != nil {
-			live, err := s.chats.RunInFlight(ctx, *r.ConversationID)
-			if err != nil {
-				log.Ctx(ctx).Warn().Err(err).Str("run", r.ID.String()).Msg("assistant runs: checking a run's turn after a restart")
-			}
-			if err == nil && live {
-				s.chats.ReattachRun(ctx, *r.ConversationID, r.ID, r.UnattendedRule)
-				continue
-			}
+		if !s.turnInFlight(ctx, r) {
+			s.endRunning(ctx, r, model.AssistantRunFailed, assistantRunInterrupted, nil, true)
+			continue
 		}
-		s.endRunning(ctx, r, model.AssistantRunFailed, assistantRunInterrupted, nil, true)
+		s.chats.ReattachRun(ctx, *r.ConversationID, r.ID, r.UnattendedRule)
 	}
 	return nil
+}
+
+// turnInFlight says whether run r's turn is still in flight in its chat. A
+// run with no chat has none, and a runner that cannot say counts as none.
+func (s *AssistantRunService) turnInFlight(ctx context.Context, r *model.AssistantRun) bool {
+	if r.ConversationID == nil {
+		return false
+	}
+	live, err := s.chats.RunInFlight(ctx, *r.ConversationID)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("run", r.ID.String()).Msg("assistant runs: checking a run's turn after a restart")
+		return false
+	}
+	return live
 }
 
 // noteFailure tells the run's item that run r failed with the reason key and
@@ -731,38 +739,16 @@ func (s *AssistantRunService) failureSentence(r *model.AssistantRun, key string,
 }
 
 func (s *AssistantRunService) recordFailureEvent(ctx context.Context, info *model.AuthInfo, r *model.AssistantRun, key string, params map[string]string) {
-	actorID, actorType, md := eventActorFromAuthInfo(info)
-	meta := map[string]interface{}{
-		"from":          r.FromStatus,
-		"to":            r.ToStatus,
-		"from_name":     r.FromName,
-		"to_name":       r.ToName,
-		"action_type":   model.TransitionActionRunAgent,
-		"action_number": r.ActionNumber,
-	}
-	if r.ActionID != nil {
-		meta["action_id"] = r.ActionID.String()
-	}
-	for k, v := range md {
-		meta[k] = v
-	}
-	meta["reason"] = key
+	extra := map[string]interface{}{"reason": key, "run_id": r.ID.String()}
 	if len(params) > 0 {
-		meta["reason_params"] = params
+		extra["reason_params"] = params
 	}
-	meta["run_id"] = r.ID.String()
-	ev := &model.WorkItemEvent{
-		ID:         uuid.Must(uuid.NewV7()),
-		WorkItemID: r.WorkItemID,
-		ActorID:    actorID,
-		ActorType:  actorType,
-		EventType:  transitionActionFailedEvent,
-		Metadata:   meta,
-		Visibility: model.VisibilityInternal,
-	}
-	if err := s.events.Create(ctx, ev); err != nil {
-		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: recording the failure event")
-	}
+	// No recorder: the run's end is written to the server log where it ends,
+	// not here.
+	createTransitionActionEvent(ctx, s.events, nil, info, transitionActionFailedEvent, transitionActionEvent{
+		ItemID: r.WorkItemID, From: r.FromStatus, To: r.ToStatus, FromName: r.FromName, ToName: r.ToName,
+		ActionID: r.ActionID, ActionType: model.TransitionActionRunAgent, ActionNumber: r.ActionNumber,
+	}, extra)
 	s.recordFailureEntry(ctx, info, r, key)
 }
 

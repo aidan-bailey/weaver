@@ -25,6 +25,11 @@ func TestDecideUnattended(t *testing.T) {
 		{"update_items forbidden due_date", "update_items", `{"updates":[{"items":["A-1"],"due_date":"none"}]}`, false, RunRefusedFields},
 		{"update_items unknown field", "update_items", `{"updates":[{"items":["A-1"],"colour":"red"}]}`, false, RunRefusedUnknownField},
 		{"update_items without updates", "update_items", `{}`, false, RunRefusedInput},
+		// A null list decodes to an empty one: the MCP server changes nothing for it.
+		{"update_items null updates", "update_items", `{"updates":null}`, true, ""},
+		{"create_items null items", "create_items", `{"items":null}`, true, ""},
+		{"add_comments null edits", "add_comments", `{"comments":[{"item":"A-1","body":"x"}],"edits":null}`, true, ""},
+		{"add_comments edits not an array", "add_comments", `{"comments":[],"edits":{"item":"A-1"}}`, false, RunRefusedInput},
 		{"update_items second-cased updates key", "update_items",
 			`{"updates":[{"items":["A-1"],"priority":"high"}],"Updates":[{"items":["A-1"],"status":"Done"}]}`, false, RunRefusedUnknownField},
 		{"update_items unknown top-level key", "update_items", `{"updates":[{"items":["A-1"],"title":"t"}],"dry_run":true}`, false, RunRefusedUnknownField},

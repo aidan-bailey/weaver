@@ -2173,7 +2173,11 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 			answer = func() {
 				a := assistant.ApprovalAnswer{Allow: d.Allow, Message: d.Message()}
 				if err := s.runner.Answer(s.bg, conv, approvalID, a); err != nil {
-					log.Ctx(ctx).Error().Err(err).Str("approval", approvalID).Msg("answering a run's approval")
+					level := zerolog.ErrorLevel
+					if errors.Is(err, assistant.ErrApprovalGone) {
+						level = zerolog.WarnLevel // the turn ended or was stopped first: an expected race
+					}
+					log.Ctx(ctx).WithLevel(level).Err(err).Str("approval", approvalID).Msg("answering a run's approval")
 				}
 			}
 			if !d.Allow {

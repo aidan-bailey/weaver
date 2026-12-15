@@ -200,9 +200,7 @@ describe('patchSettings', () => {
       { field: 'enabled', value: true },
     ])
   })
-})
 
-describe('patchSettings and the agent', () => {
   it('puts the agent right after the action type, then the skill name', () => {
     expect(
       patchSettings({ enabled: true, skill_name: 'triage', agent: 'reader-bot', action_type: 'run_agent' }),

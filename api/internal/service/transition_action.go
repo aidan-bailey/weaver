@@ -122,11 +122,11 @@ func (s *TransitionActionService) Create(ctx context.Context, info *model.AuthIn
 	if err := s.authorize(ctx, info, workflowID, transitionID); err != nil {
 		return nil, err
 	}
-	if input.ActionType == model.TransitionActionRunAssistantSkill {
+	deprecatedType := input.ActionType == model.TransitionActionRunAssistantSkill
+	if deprecatedType {
 		if input.Agent != nil {
 			return nil, errDeprecatedTypeConflict()
 		}
-		warnDeprecatedType(ctx, "")
 		input.ActionType = model.TransitionActionRunAgent
 		input.Agent = strPtr(assistant.AgentKeyAssistant)
 	}
@@ -176,6 +176,10 @@ func (s *TransitionActionService) Create(ctx context.Context, info *model.AuthIn
 
 	if err := s.repo.Create(ctx, a); err != nil {
 		return nil, fmt.Errorf("creating transition action: %w", err)
+	}
+	if deprecatedType {
+		// After the insert: the line names the action, and a save that failed logs none.
+		warnDeprecatedType(ctx, a.ID.String())
 	}
 
 	log.Ctx(ctx).Info().
@@ -294,14 +298,11 @@ func errDeprecatedTypeConflict() error {
 		"The old type run_assistant_skill always runs the Assistant. Use run_agent to name another agent.", nil)
 }
 
-// warnDeprecatedType logs a save under run_assistant_skill. actionID is empty
-// on a create, whose action has no id yet.
+// warnDeprecatedType logs a save of the action actionID under
+// run_assistant_skill.
 func warnDeprecatedType(ctx context.Context, actionID string) {
-	e := log.Ctx(ctx).Warn()
-	if actionID != "" {
-		e = e.Str("action_id", actionID)
-	}
-	e.Str("action_type", model.TransitionActionRunAssistantSkill).
+	log.Ctx(ctx).Warn().Str("action_id", actionID).
+		Str("action_type", model.TransitionActionRunAssistantSkill).
 		Msg("the transition action type run_assistant_skill is deprecated and saved as run_agent naming the Assistant; use run_agent")
 }
 

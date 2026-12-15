@@ -394,7 +394,6 @@
   "admin.workflowActions.runPromptHelp": "스킬이 있으면 그 뒤에 전송되고, 스킬이 없으면 이것이 메시지 전체가 됩니다.",
   "admin.workflowActions.agent": "에이전트",
   "admin.workflowActions.agentHelp": "무인 실행 규칙이 꺼져 있는 에이전트는 목록에 나타나지 않습니다.",
-  "admin.workflowActions.skillName": "스킬",
   "admin.workflowActions.skillOptional": "스킬(선택)",
   "admin.workflowActions.skillNameHelp": "공유 스킬의 이름이며 앞의 슬래시는 붙이지 않습니다(예: triage). 개인 스킬은 사용할 수 없습니다.",
   "admin.workflowActions.skillNameInvalid": "소문자, 숫자, 하이픈 1~64자로, 문자나 숫자로 시작해야 하며 슬래시는 쓸 수 없습니다.",

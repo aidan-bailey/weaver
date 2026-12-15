@@ -251,18 +251,25 @@ func (s *AssistantRunService) Enqueue(ctx context.Context, info *model.AuthInfo,
 	return model.AssistantRunOutcomeQueued, id, nil
 }
 
+// The error keys of a run_agent action whose agent can't run it: the refusals
+// below carry them, and so does a queued run that fails its start check.
+const (
+	transitionActionAgentUnknown       = "transition_action_agent_unknown"
+	transitionActionAgentNotUnattended = "transition_action_agent_not_unattended"
+)
+
 // errTransitionActionAgentUnknown is the refusal for an action whose agent is
 // gone; key is the action's agent key, "" when it names none.
 func errTransitionActionAgentUnknown(key string) error {
-	return model.NewKeyedError(model.ErrValidation, "transition_action_agent_unknown",
+	return model.NewKeyedError(model.ErrValidation, transitionActionAgentUnknown,
 		fmt.Sprintf("there is no assistant agent %q", key), map[string]string{"agent": key})
 }
 
 // errTransitionActionAgentNotUnattended is the refusal for an agent whose
-// unattended rule is off; name identifies the agent.
-func errTransitionActionAgentNotUnattended(name string) error {
-	return model.NewKeyedError(model.ErrValidation, "transition_action_agent_not_unattended",
-		fmt.Sprintf("the agent %q can't run from a move: its unattended rule is off", name), map[string]string{"agent": name})
+// unattended rule is off; key is the agent's key.
+func errTransitionActionAgentNotUnattended(key string) error {
+	return model.NewKeyedError(model.ErrValidation, transitionActionAgentNotUnattended,
+		fmt.Sprintf("the agent %q can't run from a move: its unattended rule is off", key), map[string]string{"agent": key})
 }
 
 // isAgentGone reports whether err says the agent is missing or deleted (or
@@ -435,10 +442,10 @@ func (s *AssistantRunService) startQueued(ctx context.Context, r *model.Assistan
 	agent, err := s.agents.ResolveByID(ctx, r.AgentID)
 	switch {
 	case err == nil && agent.Rule == assistant.UnattendedOff:
-		s.endQueued(ctx, r, model.AssistantRunFailed, "transition_action_agent_not_unattended", map[string]string{"agent": r.AgentName}, true)
+		s.endQueued(ctx, r, model.AssistantRunFailed, transitionActionAgentNotUnattended, map[string]string{"agent": r.AgentName}, true)
 		return runNotStarted
 	case err != nil && isAgentGone(err):
-		s.endQueued(ctx, r, model.AssistantRunFailed, "transition_action_agent_unknown", map[string]string{"agent": r.AgentName}, true)
+		s.endQueued(ctx, r, model.AssistantRunFailed, transitionActionAgentUnknown, map[string]string{"agent": r.AgentName}, true)
 		return runNotStarted
 	case err != nil:
 		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: resolving the run's agent")
@@ -711,9 +718,9 @@ func (s *AssistantRunService) failureSentence(r *model.AssistantRun, key string,
 		return "the AI assistant is not available"
 	case "assistant_skill_unknown":
 		return fmt.Sprintf("the skill /%s no longer exists for this item", runSkillName(r))
-	case "transition_action_agent_unknown":
+	case transitionActionAgentUnknown:
 		return fmt.Sprintf("the agent %s no longer exists", r.AgentName)
-	case "transition_action_agent_not_unattended":
+	case transitionActionAgentNotUnattended:
 		return fmt.Sprintf("the agent %s can no longer run from a move (its unattended rule is off)", r.AgentName)
 	case assistantRunTimedOut:
 		return "it was still running after " + durationWords(s.timeout) + " and was stopped"

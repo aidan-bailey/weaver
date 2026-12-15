@@ -394,7 +394,6 @@
   "admin.workflowActions.runPromptHelp": "يُرسل بعد المهارة إن وُجدت؛ وبدون مهارة يكون هو الرسالة كاملة.",
   "admin.workflowActions.agent": "الوكيل",
   "admin.workflowActions.agentHelp": "الوكلاء الذين قاعدة التشغيل دون إشراف لديهم معطّلة غير مدرجين.",
-  "admin.workflowActions.skillName": "المهارة",
   "admin.workflowActions.skillOptional": "المهارة (اختياري)",
   "admin.workflowActions.skillNameHelp": "اسم مهارة مشتركة بدون الشرطة المائلة في البداية، مثل triage. لا يمكن استخدام المهارات الشخصية.",
   "admin.workflowActions.skillNameInvalid": "استخدم من 1 إلى 64 حرفًا صغيرًا أو رقمًا أو شرطة، على أن يبدأ بحرف أو رقم، وبدون شرطة مائلة.",

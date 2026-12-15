@@ -120,6 +120,12 @@ func TestGetWorkflows_ByNameReadsTransitionsActionsAndTheRulesOnce(t *testing.T)
 	if n := strings.Count(text, "## Rules"); n != 1 {
 		t.Errorf("the rules print %d times, want once:\n%s", n, text)
 	}
+	// The prompt-only action names no skill: its line has no skill part at all.
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "Action "+gwPromptAction+":") && strings.Contains(line, "skill /") {
+			t.Errorf("the prompt-only action prints a skill part: %q", line)
+		}
+	}
 	if n := strings.Count(text, "may run in the home repository"); n != 2 {
 		t.Errorf("the home-repository switch prints %d times, want twice (the two start_session actions only):\n%s", n, text)
 	}

@@ -394,7 +394,6 @@
   "admin.workflowActions.runPromptHelp": "Envoyé après la compétence s'il y en a une ; sans compétence, c'est le message entier.",
   "admin.workflowActions.agent": "Agent",
   "admin.workflowActions.agentHelp": "Les agents dont la règle sans surveillance est désactivée ne sont pas listés.",
-  "admin.workflowActions.skillName": "Compétence",
   "admin.workflowActions.skillOptional": "Compétence (facultatif)",
   "admin.workflowActions.skillNameHelp": "Le nom d'une compétence partagée, sans la barre oblique initiale, par exemple triage. Les compétences personnelles ne peuvent pas être utilisées.",
   "admin.workflowActions.skillNameInvalid": "Utilisez de 1 à 64 lettres minuscules, chiffres ou tirets, en commençant par une lettre ou un chiffre, sans barre oblique.",

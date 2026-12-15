@@ -1144,6 +1144,22 @@ func TestPush_MapsLoomsStatuses(t *testing.T) {
 				t.Fatalf("got %v", err)
 			}
 		}},
+		{"a 200 array is invalid", 200, ` []`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrInvalidBody) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"a 200 string is invalid", 200, `"ok"`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrInvalidBody) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"400 is a rejection", 400, `{"error":"invalid body"}`, func(t *testing.T, err error) {
+			var rej *RejectedError
+			if !errors.As(err, &rej) || rej.Status != 400 || rej.Message != "invalid body" {
+				t.Fatalf("got %v", err)
+			}
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1163,6 +1179,27 @@ func TestPush_UsesItsOwnTimeout(t *testing.T) {
 	}
 	if PushTimeout <= 30*time.Second {
 		t.Fatalf("PushTimeout %v does not outlast loom's 30 s token 503", PushTimeout)
+	}
+}
+
+// refusingTransport fails every request: the transport of a client that must
+// not be the one to send.
+type refusingTransport struct{}
+
+func (refusingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("sent through the default client")
+}
+
+// Push and Land outlast loom's 30 s token 503 only on their own clients, so
+// with the default client broken both must still get through.
+func TestPushAndLand_SendThroughTheirOwnClients(t *testing.T) {
+	_, c := newLandServer(t, 200, ` {"notices":null}`)
+	c.http = &http.Client{Transport: refusingTransport{}}
+	if _, err := c.Push(context.Background(), 7); err != nil {
+		t.Errorf("Push used the default client: %v", err)
+	}
+	if _, err := c.Land(context.Background(), 7, ""); err != nil {
+		t.Errorf("Land used the default client: %v", err)
 	}
 }
 

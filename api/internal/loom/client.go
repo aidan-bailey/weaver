@@ -560,14 +560,15 @@ func (c *Client) Land(ctx context.Context, id int64, head string) (json.RawMessa
 // and answers as loom does ({notices}), unchanged. It sends no body. A refusal
 // is a RejectedError (409); a 503, loom's answer once a push has run 30 s while
 // it carries on, is ErrUnreachable, never ErrNotFinished. A body that is not
-// valid JSON is ErrInvalidBody and is never relayed.
+// a JSON object is ErrInvalidBody and is never relayed: valid JSON of another
+// shape ([], "ok") says no more about whether loom pushed than a cut body.
 func (c *Client) Push(ctx context.Context, id int64) (json.RawMessage, error) {
 	path := sessionPath(id, "/push")
 	data, err := c.do(ctx, c.pushHTTP, http.MethodPost, path, nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	if !json.Valid(data) {
+	if !json.Valid(data) || !bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte("{")) {
 		return nil, fmt.Errorf("%w: POST %s", ErrInvalidBody, path)
 	}
 	return json.RawMessage(data), nil

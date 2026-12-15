@@ -847,6 +847,37 @@ func (c *Client) ShowScreen(title, html string) (*Screen, error) {
 	return &out, nil
 }
 
+// AgentPullRequest is the part of the API's reply to an agent's pull request
+// that the tool names (agentPullRequestResponse in
+// api/internal/handler/pull_request.go): the pull request detail's fields it
+// prints, plus already_open and url.
+type AgentPullRequest struct {
+	Number       int     `json:"number"`
+	Title        string  `json:"title"`
+	HeadCommit   *string `json:"head_commit"`
+	OpenedCommit *string `json:"opened_commit"`
+	AlreadyOpen  bool    `json:"already_open"`
+	URL          string  `json:"url"`
+}
+
+// OpenAgentPullRequest opens a pull request for the session the client's key
+// belongs to, or returns the one it already has open.
+func (c *Client) OpenAgentPullRequest(ctx context.Context, title, description string) (*AgentPullRequest, error) {
+	data, err := c.doRequestContext(ctx, "POST", "/api/v1/user/agent-pull-request", map[string]string{"title": title, "description": description})
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var out AgentPullRequest
+	if err := json.Unmarshal(resp.Data, &out); err != nil {
+		return nil, fmt.Errorf("decode pull request: %w", err)
+	}
+	return &out, nil
+}
+
 func (c *Client) UnlinkItemRepo(projectKey string, itemNumber int, repoID string) error {
 	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/repositories/%s",
 		url.PathEscape(projectKey), itemNumber, url.PathEscape(repoID))

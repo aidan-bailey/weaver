@@ -2200,6 +2200,12 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   It stores a screen and changes no Weaver data, so the runner runs it without asking
   (`ToolSet.ExtraNoAsk`, `api/internal/assistant/toolsets.go`) and the page draws no approval card for it
   (`NO_ASK_WRITE_TOOLS`, `web/src/utils/assistantRefresh.ts`). The full set does not have it.
+- **`open_pull_request`** (`mcp/tool_open_pull_request.go`, kind `write`, `agent` set only) opens a
+  pull request for the calling session's own branch with `POST /user/agent-pull-request`, and returns
+  the one already open unchanged. It takes a title and a description and no target (the API reads the
+  session from the key), the second deliberate exception to "Tools take lists". Its result names the
+  commit the pull request shows, and, from the agent's work tree (`worktreeState`), says when the
+  local HEAD is ahead of it and how many tracked files are uncommitted; untracked files are not.
 - **`write_env_file`** (kind `local`, `agent` set only) rewrites the session's `.env` block, and
   the server also writes it before serving when `WEAVER_ENV_FILE` is set (see "Agent environment
   variables" under Loom agent sessions).

@@ -1,5 +1,6 @@
 {
   "tools": [
+    {"name": "open_pull_request", "kind": "write", "sets": ["agent"]},
     {"name": "get_items", "kind": "read", "sets": ["full", "assistant", "agent", "reader", "author"]},
     {"name": "find_items", "kind": "read", "sets": ["full", "assistant", "agent", "reader", "author"]},
     {"name": "get_projects", "kind": "read", "sets": ["full", "assistant", "agent", "reader", "author"]},

@@ -35,7 +35,8 @@ func NewAssistantHandler(svc *service.AssistantService, heartbeat time.Duration)
 }
 
 // Routes mounts the handler under /api/v1/assistant; the caller adds
-// middleware.RequireAdmin.
+// middleware.RequireAdmin, and mounts ShowScreen (POST /screens) itself, with
+// middleware.MaxBodySize(AssistantScreenMaxBody).
 func (h *AssistantHandler) Routes(r chi.Router) {
 	r.Get("/status", h.Status)
 	r.Get("/conversation", h.Conversation)
@@ -55,6 +56,8 @@ func (h *AssistantHandler) Routes(r chi.Router) {
 	r.Post("/conversations/items", h.CreateItem)
 	r.Post("/conversations/temp", h.CreateTemp)
 	r.Get("/conversations/{conversationId}", h.ConversationByID)
+	r.Get("/conversations/{conversationId}/screens", h.ListScreens)
+	r.Get("/conversations/{conversationId}/screens/{screenId}", h.Screen)
 	r.Delete("/conversations/{conversationId}", h.NewChatByID)
 	r.Post("/conversations/{conversationId}/messages", h.SendByID)
 	r.Get("/conversations/{conversationId}/stream", h.StreamByID)

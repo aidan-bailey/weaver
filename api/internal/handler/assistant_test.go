@@ -1798,9 +1798,9 @@ func TestAssistantHandler_Agents(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []map[string]any{
-		{"key": "assistant", "name": "Assistant", "description": "The general assistant", "icon": "sparkles", "builtin": true},
-		{"key": "alpha", "name": "Alpha", "description": "Answers questions", "icon": "search", "builtin": false},
-		{"key": "explainer", "name": "Explainer", "description": "Answers questions", "icon": "search", "builtin": false},
+		{"key": "assistant", "name": "Assistant", "description": "The general assistant", "icon": "sparkles", "builtin": true, "screens": false},
+		{"key": "alpha", "name": "Alpha", "description": "Answers questions", "icon": "search", "builtin": false, "screens": false},
+		{"key": "explainer", "name": "Explainer", "description": "Answers questions", "icon": "search", "builtin": false, "screens": false},
 	}
 	if len(resp.Data) != len(want) {
 		t.Fatalf("agents %s", w.Body)

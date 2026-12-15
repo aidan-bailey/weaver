@@ -571,6 +571,7 @@ func main() {
 		WorkItems:     workItemRepo,
 		Users:         userRepo,
 		Agents:        assistantAgents,
+		Screens:       assistantRepo,
 		Judge:         service.NewAttentionJudge(systemSettingRepo, encryptor),
 		BaseURL:       cfg.BaseURL,
 	}
@@ -1298,6 +1299,7 @@ func main() {
 			// AI assistant panel (system admins only)
 			r.Route("/"+handler.PathAssistant, func(r chi.Router) {
 				r.Use(middleware.RequireAdmin)
+				r.With(middleware.MaxBodySize(handler.AssistantScreenMaxBody)).Post("/screens", assistantHandler.ShowScreen)
 				assistantHandler.Routes(r)
 			})
 

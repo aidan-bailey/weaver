@@ -109,6 +109,9 @@ const (
 	ToolSetAuthor    = "author"
 )
 
+// ToolShowScreen is the tool an agent shows a screen with, beside its chat.
+const ToolShowScreen = "show_screen"
+
 // readTools are the read tools every runner set holds, in the order
 // --allowedTools lists them.
 var readTools = []Tool{

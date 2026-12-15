@@ -172,8 +172,11 @@ type AssistantDeps struct {
 	Tags          AssistantTags   // nil: search returns no results, and a message with tags fails assistant_tag_unavailable
 	// Agents resolves agents; nil (the worker, whose sweep needs none) makes
 	// every path that needs an agent answer assistant_agent_unknown.
-	Agents  AssistantAgentResolver
-	Judge   AssistantJudge // nil: no item chat's turn is judged
+	Agents AssistantAgentResolver
+	Judge  AssistantJudge // nil: no item chat's turn is judged
+	// Screens stores the screens agents show; nil makes every screen method
+	// answer model.ErrUnavailable.
+	Screens AssistantScreenStore
 	BaseURL string
 	// RunConcurrency is ASSISTANT_RUN_CONCURRENCY, the run limit's default
 	// that Status reports; zero means 2.
@@ -204,6 +207,7 @@ type AssistantService struct {
 	tags          AssistantTags
 	agents        AssistantAgentResolver
 	judge         AssistantJudge
+	screens       AssistantScreenStore
 	logger        zerolog.Logger
 	baseURL       string
 	runDefault    int
@@ -276,7 +280,7 @@ func NewAssistantService(d AssistantDeps) *AssistantService {
 	return &AssistantService{
 		repo: d.Repo, runner: d.Runner, settings: d.Settings, keys: d.KeyMinter, revoker: d.KeyRevoker,
 		savedSearches: d.SavedSearches, projects: d.Projects, workflows: d.Workflows, namespaces: d.Namespaces, workItems: d.WorkItems,
-		users: d.Users, skills: d.Skills, tags: d.Tags, agents: d.Agents, judge: d.Judge, logger: logger, baseURL: strings.TrimRight(d.BaseURL, "/"), runDefault: runConcurrencyDefault(d.RunConcurrency), now: now, retryBase: time.Second,
+		users: d.Users, skills: d.Skills, tags: d.Tags, agents: d.Agents, judge: d.Judge, screens: d.Screens, logger: logger, baseURL: strings.TrimRight(d.BaseURL, "/"), runDefault: runConcurrencyDefault(d.RunConcurrency), now: now, retryBase: time.Second,
 		hub: newAssistantHub(), bg: bg, stopBg: stop, states: map[uuid.UUID]*assistantState{},
 		convLocks: map[uuid.UUID]*sync.Mutex{}, capLocks: map[uuid.UUID]*sync.Mutex{},
 		views: map[uuid.UUID]*sync.RWMutex{},
@@ -1627,6 +1631,9 @@ type AssistantAgentSummary struct {
 	Description string `json:"description"`
 	Icon        string `json:"icon"`
 	Builtin     bool   `json:"builtin"`
+	// Screens is whether the agent's tool set has show_screen: its chat gets a
+	// screens panel.
+	Screens bool `json:"screens"`
 }
 
 // ListAgents lists the agents a chat can talk to: the Assistant first, then
@@ -1644,7 +1651,8 @@ func (s *AssistantService) ListAgents(ctx context.Context, info *model.AuthInfo)
 		return nil, err
 	}
 	for _, a := range agents {
-		out = append(out, AssistantAgentSummary{Key: a.Key, Name: a.Name, Description: a.Description, Icon: a.Icon, Builtin: a.Builtin})
+		out = append(out, AssistantAgentSummary{Key: a.Key, Name: a.Name, Description: a.Description, Icon: a.Icon, Builtin: a.Builtin,
+			Screens: a.Set.Has(assistant.ToolShowScreen)})
 	}
 	return out, nil
 }

@@ -192,7 +192,7 @@ func (c *runChatsMock) RunInFlight(_ context.Context, conv uuid.UUID) (bool, err
 	return c.live[conv], c.liveErr
 }
 
-func (c *runChatsMock) ReattachRun(conv, run uuid.UUID, rule string) {
+func (c *runChatsMock) ReattachRun(_ context.Context, conv, run uuid.UUID, rule string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.reattached == nil {

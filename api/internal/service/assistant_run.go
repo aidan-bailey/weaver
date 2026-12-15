@@ -59,7 +59,7 @@ type AssistantRunChats interface {
 	StopRun(ctx context.Context, conv uuid.UUID) error
 	StopIdleChat(ctx context.Context, conv uuid.UUID) bool
 	RunInFlight(ctx context.Context, conv uuid.UUID) (bool, error)
-	ReattachRun(conv, runID uuid.UUID, rule string)
+	ReattachRun(ctx context.Context, conv, runID uuid.UUID, rule string)
 }
 
 // AssistantRunAgents resolves a run's agent by its row id
@@ -631,7 +631,7 @@ func (s *AssistantRunService) Recover(ctx context.Context) error {
 				log.Ctx(ctx).Warn().Err(err).Str("run", r.ID.String()).Msg("assistant runs: checking a run's turn after a restart")
 			}
 			if err == nil && live {
-				s.chats.ReattachRun(*r.ConversationID, r.ID, r.UnattendedRule)
+				s.chats.ReattachRun(ctx, *r.ConversationID, r.ID, r.UnattendedRule)
 				continue
 			}
 		}

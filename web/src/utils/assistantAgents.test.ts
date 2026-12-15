@@ -68,7 +68,7 @@ describe('agentKeyOk', () => {
   })
 
   it('refuses the rest and the reserved keys', () => {
-    for (const k of ['', '-a', 'A', 'a_b', 'a b', 'a'.repeat(65), 'é', 'assistant', 'new', 'options']) {
+    for (const k of ['', '-a', 'A', 'a_b', 'a b', 'a'.repeat(65), 'é', 'assistant', 'new', 'options', 'designer']) {
       expect(agentKeyOk(k)).toBe(false)
     }
   })
@@ -235,6 +235,13 @@ describe('ruleLabelKeys', () => {
         description: `assistantAgents.rule.${rule}.description`,
       })
     }
+  })
+
+  it('has words for the own_item rule', () => {
+    expect(ruleLabelKeys('own_item')).toEqual({
+      label: 'assistantAgents.rule.own_item.label',
+      description: 'assistantAgents.rule.own_item.description',
+    })
   })
 
   it('knows nothing of a rule a newer server added', () => {

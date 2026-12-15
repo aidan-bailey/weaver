@@ -2155,7 +2155,7 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		}
 		if r := st.run; r != nil && r.turnGen == st.turnGen && st.turnInFlight {
 			// A run has nobody to ask: the unattended rule answers.
-			d := assistant.DecideUnattended(r.rule, ev.Tool, ev.Input)
+			d := assistant.DecideUnattended(r.rule, r.item, ev.Tool, ev.Input)
 			ev.Auto, ev.Reason, ev.ReasonParams = true, d.Reason, d.Params
 			content["auto"] = true
 			if d.Reason != "" {

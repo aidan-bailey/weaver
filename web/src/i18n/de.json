@@ -620,6 +620,8 @@
   "errors.assistant_screens_not_allowed": "Dieser Agent kann keine Bildschirme anzeigen.",
   "errors.assistant_screen_title_invalid": "Der Titel eines Bildschirms muss 1 bis {{max}} Zeichen lang sein.",
   "errors.assistant_screen_too_large": "Das HTML eines Bildschirms muss mindestens 1 Byte und höchstens {{max}} groß sein.",
+  "errors.assistant_screen_unknown": "Eine Auswahl nennt einen Bildschirm, den dieser Chat nicht hat. Wähle erneut auf einem aktuellen Bildschirm.",
+  "errors.assistant_picks_too_many": "Eine Nachricht kann höchstens {{max}} Auswahlen enthalten.",
   "errors.assistant_screen_limit": "Dieser Chat enthält bereits {{max}} Bildschirme. Starte einen neuen Chat, um weitere anzuzeigen.",
   "errors.label_name_required": "Ein Label braucht einen Namen.",
   "errors.label_name_too_long": "Ein Label-Name darf höchstens {{max}} Zeichen lang sein.",

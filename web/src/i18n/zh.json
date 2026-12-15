@@ -620,6 +620,8 @@
   "errors.assistant_screens_not_allowed": "此代理无法显示屏幕。",
   "errors.assistant_screen_title_invalid": "屏幕标题必须为 1 到 {{max}} 个字符。",
   "errors.assistant_screen_too_large": "屏幕的 HTML 必须至少 1 字节，且不超过 {{max}}。",
+  "errors.assistant_screen_unknown": "所选内容指向此聊天中不存在的屏幕。请在当前屏幕上重新选择。",
+  "errors.assistant_picks_too_many": "一条消息最多可包含 {{max}} 个选择。",
   "errors.assistant_screen_limit": "此聊天已有 {{max}} 个屏幕。请开始新聊天以显示更多。",
   "errors.label_name_required": "标签需要一个名称。",
   "errors.label_name_too_long": "标签名称最多 {{max}} 个字符。",

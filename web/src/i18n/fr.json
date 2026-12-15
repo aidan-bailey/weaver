@@ -620,6 +620,8 @@
   "errors.assistant_screens_not_allowed": "Cet agent ne peut pas afficher d'écrans.",
   "errors.assistant_screen_title_invalid": "Le titre d'un écran doit comporter de 1 à {{max}} caractères.",
   "errors.assistant_screen_too_large": "Le HTML d'un écran doit faire au moins 1 octet et au plus {{max}}.",
+  "errors.assistant_screen_unknown": "Un choix désigne un écran que ce chat n'a pas. Choisis à nouveau sur un écran actuel.",
+  "errors.assistant_picks_too_many": "Un message peut contenir au plus {{max}} choix.",
   "errors.assistant_screen_limit": "Ce chat contient déjà {{max}} écrans. Démarrez un nouveau chat pour en afficher d'autres.",
   "errors.label_name_required": "Une étiquette doit avoir un nom.",
   "errors.label_name_too_long": "Le nom d’une étiquette ne peut pas dépasser {{max}} caractères.",

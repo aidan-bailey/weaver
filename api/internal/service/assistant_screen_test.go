@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -99,8 +100,18 @@ func (s *ascStore) GetScreen(_ context.Context, conv, id uuid.UUID) (*model.Assi
 	return nil, model.ErrNotFound
 }
 
-func (s *ascStore) ScreensByID(context.Context, uuid.UUID, []uuid.UUID) (map[uuid.UUID]model.AssistantScreen, error) {
-	return map[uuid.UUID]model.AssistantScreen{}, nil
+func (s *ascStore) ScreensByID(_ context.Context, conv uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]model.AssistantScreen, error) {
+	s.record("byid", conv)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[uuid.UUID]model.AssistantScreen{}
+	for _, sc := range s.screens[conv] {
+		if slices.Contains(ids, sc.ID) {
+			sc.HTML = ""
+			out[sc.ID] = sc
+		}
+	}
+	return out, nil
 }
 
 func (s *ascStore) callsCopy() []string {

@@ -812,18 +812,35 @@ func (s *AssistantService) state(conv uuid.UUID) *assistantState {
 	return st
 }
 
-// Send sends one user turn to conv. It mints the chat's Weaver key when no
-// live process holds one, making room under the live-chat cap first, and
-// stores the user's text without the preamble. An item conversation's
-// preamble always describes its item; pc is used only for General. tags are
-// the entities the user @-tagged: they are rendered into a context block
-// before the turn is claimed, so a tag that cannot be resolved fails the send
-// with nothing stored or sent, and the resolved tags are stored with the message.
+// AssistantSendInput is what a user sends to a chat: their words, the page
+// they are on (used only for General), the entities they @-tagged and the
+// picks they made on screens the chat's agent showed.
+type AssistantSendInput struct {
+	Text    string
+	Context *model.AssistantPageContext
+	Tags    []model.AssistantTagRef
+	Picks   []model.AssistantPick
+}
+
+// Send sends one user turn with no picks; see SendMessage.
 func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv uuid.UUID, text string, pc *model.AssistantPageContext, tags ...model.AssistantTagRef) (*model.AssistantMessage, error) {
+	return s.SendMessage(ctx, info, conv, AssistantSendInput{Text: text, Context: pc, Tags: tags})
+}
+
+// SendMessage sends one user turn to conv. It mints the chat's Weaver key when
+// no live process holds one, making room under the live-chat cap first, and
+// stores the user's text without the preamble. An item conversation's
+// preamble always describes its item; in.Context is used only for General.
+// in.Tags are the entities the user @-tagged: they are rendered into a context
+// block before the turn is claimed, so a tag that cannot be resolved fails the
+// send with nothing stored or sent, and the resolved tags are stored with the
+// message. in.Picks are checked the same way and go in a block after the tags;
+// a turn of picks alone may have no text.
+func (s *AssistantService) SendMessage(ctx context.Context, info *model.AuthInfo, conv uuid.UUID, in AssistantSendInput) (*model.AssistantMessage, error) {
 	if err := s.gate(ctx, info); err != nil {
 		return nil, err
 	}
-	text, err := assistantTurnText(text)
+	text, err := assistantTurnText(in.Text, len(in.Picks) > 0)
 	if err != nil {
 		return nil, err
 	}
@@ -831,16 +848,22 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 	if err != nil {
 		return nil, err
 	}
+	picks, err := s.resolvePicks(ctx, c.id, in.Picks)
+	if err != nil {
+		return nil, err
+	}
+	pc := in.Context
 	if c.temp {
 		pc = nil // a temp chat never sees the page: no preamble, no skill context
 	}
-	return s.send(ctx, info, c, text, pc, tags, nil)
+	return s.send(ctx, info, c, text, pc, in.Tags, picks, nil)
 }
 
-// assistantTurnText trims a turn's text and refuses an empty or oversized one.
-func assistantTurnText(text string) (string, error) {
+// assistantTurnText trims a turn's text and refuses an oversized one, and an
+// empty one unless the turn carries picks.
+func assistantTurnText(text string, hasPicks bool) (string, error) {
 	text = strings.TrimSpace(text)
-	if text == "" {
+	if text == "" && !hasPicks {
 		return "", model.NewKeyedError(model.ErrValidation, "assistant_text_empty", "the message is empty", nil)
 	}
 	if len(text) > assistantMaxText {
@@ -856,7 +879,7 @@ func assistantTurnText(text string) (string, error) {
 // marked as the run's before SendTurn, and the stored message carries the
 // run. A mark a run left behind (its turn's end never read) is replaced, and
 // that stale run ends with chat_stopped.
-func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *assistantConv, text string, pc *model.AssistantPageContext, tags []model.AssistantTagRef, run *assistantRunMark) (*model.AssistantMessage, error) {
+func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *assistantConv, text string, pc *model.AssistantPageContext, tags []model.AssistantTagRef, picks []model.AssistantStoredPick, run *assistantRunMark) (*model.AssistantMessage, error) {
 	id, user := c.id, c.user
 	request, skill := text, (*model.AssistantSkill)(nil)
 	if run == nil || !run.plain { // a prompt-only run's text is never parsed for a skill
@@ -889,7 +912,7 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 	// What a judgement of this turn is told: the text as typed, never the
 	// expanded request, or for a run its move and skill.
 	st.attnTurn, st.lastReply, st.turnErr = 0, "", false
-	st.turnFrom, st.turnPrompt = attention.FromPerson, text
+	st.turnFrom, st.turnPrompt = attention.FromPerson, personTurnPrompt(text, picks)
 	if run != nil {
 		var skillName string
 		if skill != nil {
@@ -995,7 +1018,7 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 	if skill != nil {
 		block = skillBlock(skill)
 	}
-	req.Text = joinTurn(block, s.preambleFor(ctx, info, pc), tagBlock, request)
+	req.Text = joinTurn(block, s.preambleFor(ctx, info, pc), tagBlock, buildPicksBlock(picks), request)
 	req.Context7 = s.context7Setting(ctx)
 	if req.SystemPrompt, err = s.systemPrompt(ctx, info, c.item, req.Context7, agent.promptAgent()); err != nil {
 		return nil, err
@@ -1069,11 +1092,12 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 	s.startConsumer(id, newEpoch, minted != nil)
 
 	stored := struct {
-		Text  string                     `json:"text"`
-		Skill *model.AssistantSkillRef   `json:"skill,omitempty"`
-		Run   *model.AssistantRunRef     `json:"run,omitempty"`
-		Tags  []model.AssistantStoredTag `json:"tags,omitempty"`
-	}{Text: text, Tags: storedTags}
+		Text  string                      `json:"text"`
+		Skill *model.AssistantSkillRef    `json:"skill,omitempty"`
+		Run   *model.AssistantRunRef      `json:"run,omitempty"`
+		Tags  []model.AssistantStoredTag  `json:"tags,omitempty"`
+		Picks []model.AssistantStoredPick `json:"picks,omitempty"`
+	}{Text: text, Tags: storedTags, Picks: picks}
 	if skill != nil {
 		stored.Skill = &model.AssistantSkillRef{ID: skill.ID, Scope: skill.Scope, Name: skill.Name, Version: skill.Version}
 	}

@@ -620,6 +620,8 @@
   "errors.assistant_screens_not_allowed": "이 에이전트는 화면을 표시할 수 없습니다.",
   "errors.assistant_screen_title_invalid": "화면 제목은 1자에서 {{max}}자 사이여야 합니다.",
   "errors.assistant_screen_too_large": "화면의 HTML은 1바이트 이상, {{max}} 이하여야 합니다.",
+  "errors.assistant_screen_unknown": "이 채팅에 없는 화면에서 선택했습니다. 현재 화면에서 다시 선택해 주세요.",
+  "errors.assistant_picks_too_many": "메시지 하나에는 선택을 최대 {{max}}개까지 담을 수 있습니다.",
   "errors.assistant_screen_limit": "이 채팅에는 이미 화면이 {{max}}개 있습니다. 더 표시하려면 새 채팅을 시작하세요.",
   "errors.label_name_required": "레이블에는 이름이 필요합니다.",
   "errors.label_name_too_long": "레이블 이름은 최대 {{max}}자까지 입력할 수 있습니다.",

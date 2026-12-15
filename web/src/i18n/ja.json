@@ -620,6 +620,8 @@
   "errors.assistant_screens_not_allowed": "このエージェントは画面を表示できません。",
   "errors.assistant_screen_title_invalid": "画面のタイトルは1〜{{max}}文字にしてください。",
   "errors.assistant_screen_too_large": "画面のHTMLは1バイト以上、{{max}}以下にしてください。",
+  "errors.assistant_screen_unknown": "選択が、このチャットにない画面を指しています。現在の画面でもう一度選択してください。",
+  "errors.assistant_picks_too_many": "1通のメッセージに含められる選択は最大{{max}}件です。",
   "errors.assistant_screen_limit": "このチャットにはすでに{{max}}件の画面があります。さらに表示するには、新しいチャットを始めてください。",
   "errors.label_name_required": "ラベルには名前が必要です。",
   "errors.label_name_too_long": "ラベル名は{{max}}文字以内で入力してください。",

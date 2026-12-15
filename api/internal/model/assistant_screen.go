@@ -27,3 +27,21 @@ const (
 	// AssistantPicksMax caps the picks sent with one message.
 	AssistantPicksMax = 20
 )
+
+// AssistantPick is one click on a screen, as a send names it.
+type AssistantPick struct {
+	Screen uuid.UUID `json:"screen"`
+	Choice string    `json:"choice"`
+	Text   string    `json:"text"`
+	ID     string    `json:"id,omitempty"`
+}
+
+// AssistantStoredPick is a pick as the transcript stores it and the block
+// prints it, named by its screen's number and title.
+type AssistantStoredPick struct {
+	ScreenNumber int    `json:"screen_number"`
+	Title        string `json:"title"`
+	Choice       string `json:"choice"`
+	Text         string `json:"text"`
+	ID           string `json:"id,omitempty"`
+}

@@ -136,6 +136,8 @@
   "errors.assistant_screens_not_allowed": "This agent can't show screens.",
   "errors.assistant_screen_title_invalid": "A screen's title must be 1 to {{max}} characters.",
   "errors.assistant_screen_too_large": "A screen's HTML must be at least 1 byte and at most {{max}}.",
+  "errors.assistant_screen_unknown": "A pick names a screen this chat doesn't have. Pick again on a current screen.",
+  "errors.assistant_picks_too_many": "A message can carry at most {{max}} picks.",
   "errors.assistant_screen_limit": "This chat already holds {{max}} screens. Start a new chat to show more.",
   "errors.label_name_required": "A label needs a name.",
   "errors.label_name_too_long": "A label name can be at most {{max}} characters.",

@@ -620,6 +620,8 @@
   "errors.assistant_screens_not_allowed": "Este agente não pode mostrar telas.",
   "errors.assistant_screen_title_invalid": "O título de uma tela deve ter de 1 a {{max}} caracteres.",
   "errors.assistant_screen_too_large": "O HTML de uma tela deve ter pelo menos 1 byte e no máximo {{max}}.",
+  "errors.assistant_screen_unknown": "Uma escolha cita uma tela que este chat não tem. Escolha de novo em uma tela atual.",
+  "errors.assistant_picks_too_many": "Uma mensagem pode levar no máximo {{max}} escolhas.",
   "errors.assistant_screen_limit": "Este chat já tem {{max}} telas. Inicie um novo chat para mostrar mais.",
   "errors.label_name_required": "Uma etiqueta precisa de um nome.",
   "errors.label_name_too_long": "O nome de uma etiqueta pode ter no máximo {{max}} caracteres.",

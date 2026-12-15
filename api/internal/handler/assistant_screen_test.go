@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -110,8 +111,17 @@ func (s *hscStore) GetScreen(_ context.Context, conv, id uuid.UUID) (*model.Assi
 	return nil, model.ErrNotFound
 }
 
-func (s *hscStore) ScreensByID(context.Context, uuid.UUID, []uuid.UUID) (map[uuid.UUID]model.AssistantScreen, error) {
-	return map[uuid.UUID]model.AssistantScreen{}, nil
+func (s *hscStore) ScreensByID(_ context.Context, conv uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]model.AssistantScreen, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[uuid.UUID]model.AssistantScreen{}
+	for _, sc := range s.screens[conv] {
+		if slices.Contains(ids, sc.ID) {
+			sc.HTML = ""
+			out[sc.ID] = sc
+		}
+	}
+	return out, nil
 }
 
 func (s *hscStore) count(conv uuid.UUID) int {
@@ -126,10 +136,13 @@ type hscEnv struct {
 	designer uuid.UUID // the agent whose set has show_screen
 }
 
-func newHscEnv(t *testing.T) *hscEnv {
+func newHscEnv(t *testing.T) *hscEnv { return newHscEnvTags(t, nil) }
+
+// newHscEnvTags is newHscEnv with a tag service, for sends that carry tags.
+func newHscEnvTags(t *testing.T, tags service.AssistantTags) *hscEnv {
 	t.Helper()
 	runner := &ahtRunner{stream: make(chan assistant.Event, 16), streams: map[uuid.UUID]chan assistant.Event{},
-		status: assistant.Status{SignedIn: true, Version: "2.1.334", ToolSets: []string{"assistant", "reader"}}}
+		status: assistant.Status{SignedIn: true, Version: "2.1.334", ToolSets: []string{"assistant", "reader", "screens"}}}
 	agents := newAhtAgentRepo()
 	repo := &ahtRepo{convs: map[uuid.UUID]*model.AssistantConversation{}, agents: agents}
 	keys := &ahtKeys{}
@@ -139,7 +152,7 @@ func newHscEnv(t *testing.T) *hscEnv {
 		Namespaces: ahtNamespaces{}, Projects: ahtProjects{}, WorkItems: ahtWorkItems{}, KeyMinter: keys, KeyRevoker: keys,
 		BaseURL: "https://weaver.example",
 		Agents:  hscScreenAgents{service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: agents})},
-		Screens: store,
+		Screens: store, Tags: tags,
 	})
 	t.Cleanup(svc.Close)
 	e := &hscEnv{

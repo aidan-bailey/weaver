@@ -1827,3 +1827,163 @@ func TestAssistantHandler_TempChatIsTheAssistants(t *testing.T) {
 		t.Fatalf("%+v", tab)
 	}
 }
+
+// --- picks ---
+
+// hscShowTo stores a screen on chat directly and returns it.
+func (e *hscEnv) hscShowTo(t *testing.T, chat uuid.UUID, title string) model.AssistantScreen {
+	t.Helper()
+	sc, err := e.store.CreateScreen(context.Background(), chat, title, "<p>x</p>", model.AssistantScreensPerChat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *sc
+}
+
+func hscPicksBody(text string, picks ...model.AssistantPick) string {
+	b, _ := json.Marshal(map[string]any{"text": text, "picks": picks})
+	return string(b)
+}
+
+func (e *hscEnv) sendPicks(chat uuid.UUID, body string) *httptest.ResponseRecorder {
+	return e.serve("POST", ahtBase+"/conversations/"+chat.String()+"/messages", body, e.admin)
+}
+
+func TestSendByID_PicksBlockSitsAfterTagsBeforeTheWords(t *testing.T) {
+	ref := model.AssistantTagRef{Kind: model.AssistantTagWorkItem, Namespace: "personal", ProjectKey: "ADEVT", Number: 22}
+	tags := &ahtTags{block: "[tag block for ADEVT-22]", stored: []model.AssistantStoredTag{{Kind: model.AssistantTagWorkItem, Label: "@ADEVT-22", Ref: ref}}}
+	e := newHscEnvTags(t, tags)
+	chat, _ := e.chat(t, e.designer)
+	sc := e.hscShowTo(t, chat, "Where does a screen sit?")
+	body, _ := json.Marshal(map[string]any{"text": "go with B",
+		"tags":  []model.AssistantTagRef{ref},
+		"picks": []model.AssistantPick{{Screen: sc.ID, Choice: "b-over-page", Text: "B · Over the page", ID: "opt-b"}}})
+	w := e.sendPicks(chat, string(body))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("send %d %s", w.Code, w.Body)
+	}
+	turns := e.runner.turnsCopy()
+	if len(turns) != 1 {
+		t.Fatalf("turns %+v", turns)
+	}
+	text := turns[0].Text
+	block := "[Weaver screen picks: what the user clicked on screens you showed, oldest first]\n" +
+		`- Screen 1 "Where does a screen sit?": choice "b-over-page", text "B · Over the page", element "opt-b"` + "\n[End screen picks]"
+	order := []string{"[End page context]", tags.block, block, "go with B"}
+	at := -1
+	for _, part := range order {
+		i := strings.Index(text, part)
+		if i <= at {
+			t.Fatalf("%q is not after the part before it (at %d, previous %d) in:\n%s", part, i, at, text)
+		}
+		at = i
+	}
+	if !strings.HasSuffix(text, block+"\n\ngo with B") {
+		t.Errorf("the block does not sit right before the words:\n%s", text)
+	}
+}
+
+func TestSendByID_PicksOnlyNoText(t *testing.T) {
+	e := newHscEnv(t)
+	chat, _ := e.chat(t, e.designer)
+	sc := e.hscShowTo(t, chat, "Layout")
+	w := e.sendPicks(chat, hscPicksBody("", model.AssistantPick{Screen: sc.ID, Choice: "a", Text: "A"}))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("send %d %s", w.Code, w.Body)
+	}
+	turns := e.runner.turnsCopy()
+	if len(turns) != 1 || !strings.HasSuffix(turns[0].Text, "[End screen picks]") {
+		t.Fatalf("the turn does not end with the block: %+v", turns)
+	}
+	var resp struct {
+		Data struct {
+			Content struct {
+				Text  string `json:"text"`
+				Picks []struct {
+					ScreenNumber int    `json:"screen_number"`
+					Title        string `json:"title"`
+					Choice       string `json:"choice"`
+					Text         string `json:"text"`
+				} `json:"picks"`
+			} `json:"content"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	c := resp.Data.Content
+	if c.Text != "" || len(c.Picks) != 1 || c.Picks[0].ScreenNumber != 1 || c.Picks[0].Title != "Layout" || c.Picks[0].Choice != "a" || c.Picks[0].Text != "A" {
+		t.Errorf("stored message %+v", c)
+	}
+}
+
+func TestSendByID_UnknownScreenPick(t *testing.T) {
+	e := newHscEnv(t)
+	chat, _ := e.chat(t, e.designer)
+	other, _ := e.chat(t, e.addAgent(t, "other", "Other", "x"))
+	foreign := e.hscShowTo(t, other, "Not this chat's")
+	for name, id := range map[string]uuid.UUID{"another chat's screen": foreign.ID, "no screen at all": uuid.New(), "a zero id": {}} {
+		w := e.sendPicks(chat, hscPicksBody("hi", model.AssistantPick{Screen: id, Choice: "a", Text: "A"}))
+		if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "assistant_screen_unknown" {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	if n := len(e.runner.turnsCopy()); n != 0 {
+		t.Errorf("%d turns reached the runner", n)
+	}
+	if n := e.msgCount(); n != 0 {
+		t.Errorf("%d messages stored", n)
+	}
+}
+
+func TestSendByID_TwentyOnePicks(t *testing.T) {
+	e := newHscEnv(t)
+	chat, _ := e.chat(t, e.designer)
+	sc := e.hscShowTo(t, chat, "Layout")
+	picks := make([]model.AssistantPick, 21)
+	for i := range picks {
+		picks[i] = model.AssistantPick{Screen: sc.ID, Choice: fmt.Sprint(i), Text: "x"}
+	}
+	w := e.sendPicks(chat, hscPicksBody("hi", picks...))
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "assistant_picks_too_many" || !strings.Contains(w.Body.String(), `"max":"20"`) {
+		t.Fatalf("21 picks: %d %s", w.Code, w.Body)
+	}
+	if w := e.sendPicks(chat, hscPicksBody("hi", picks[:20]...)); w.Code != http.StatusCreated {
+		t.Errorf("20 picks: %d %s", w.Code, w.Body)
+	}
+	if n := e.msgCount(); n != 1 {
+		t.Errorf("%d messages stored, want only the 20-pick send", n)
+	}
+}
+
+func TestSend_GeneralRouteTakesNoPicks(t *testing.T) {
+	e := newHscEnv(t)
+	body := hscPicksBody("hi", model.AssistantPick{Screen: uuid.New(), Choice: "a", Text: "A"})
+	w := e.serve("POST", ahtBase+"/conversation/messages", body, e.admin)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("send %d %s", w.Code, w.Body)
+	}
+	turns := e.runner.turnsCopy()
+	if len(turns) != 1 || strings.Contains(turns[0].Text, "screen picks") || !strings.HasSuffix(turns[0].Text, "hi") {
+		t.Fatalf("turns %+v", turns)
+	}
+	if strings.Contains(w.Body.String(), `"picks"`) {
+		t.Errorf("the stored message keeps picks: %s", w.Body)
+	}
+	// And it takes no picks-only turn either.
+	w = e.serve("POST", ahtBase+"/conversation/messages", hscPicksBody("", model.AssistantPick{Screen: uuid.New()}), e.admin)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "assistant_text_empty" {
+		t.Errorf("General picks-only: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestSendByID_EmptyTextNoPicks(t *testing.T) {
+	e := newHscEnv(t)
+	chat, _ := e.chat(t, e.designer)
+	for _, body := range []string{`{"text":""}`, `{"text":"  ","picks":[]}`} {
+		w := e.sendPicks(chat, body)
+		if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "assistant_text_empty" {
+			t.Errorf("%s: %d %s", body, w.Code, w.Body)
+		}
+	}
+}

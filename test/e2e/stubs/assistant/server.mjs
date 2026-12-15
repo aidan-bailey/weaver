@@ -71,6 +71,7 @@ const EPOCH = 'stub-epoch'
 const SESSION_ID = 'stub-session-1'
 const PREAMBLE_END = '[End page context]'
 const TAGS_END = '[End tagged context]'
+const PICKS_END = '[End screen picks]'
 const WEB_URL = (process.env.WEAVER_WEB_URL || 'http://web:80').replace(/\/$/, '')
 const HEARTBEAT_MS = 15000
 // A reply wider than the panel: a many-column table with long cells, a long
@@ -339,7 +340,9 @@ async function playTurn(c, proc, record) {
   const afterSkill = text.replace(/^<skill [^>]*>[\s\S]*?<\/skill>\s*/, '')
   const afterPreamble = afterSkill.includes(PREAMBLE_END) ? afterSkill.slice(afterSkill.indexOf(PREAMBLE_END) + PREAMBLE_END.length) : afterSkill
   // A tagged message carries its tag block after the page context, ahead of the person's own words.
-  const userText = afterPreamble.includes(TAGS_END) ? afterPreamble.slice(afterPreamble.indexOf(TAGS_END) + TAGS_END.length) : afterPreamble
+  const afterTags = afterPreamble.includes(TAGS_END) ? afterPreamble.slice(afterPreamble.indexOf(TAGS_END) + TAGS_END.length) : afterPreamble
+  // Picks on screens the agent showed follow the tag block, so a turn of only picks has empty words.
+  const userText = afterTags.includes(PICKS_END) ? afterTags.slice(afterTags.indexOf(PICKS_END) + PICKS_END.length) : afterTags
   const alive = () => c.proc === proc && !proc.gone
   await tick()
   if (!alive()) return

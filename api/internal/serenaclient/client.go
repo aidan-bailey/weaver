@@ -45,8 +45,11 @@ const (
 
 // Options configures a Client.
 type Options struct {
-	URL, Token string        // the supervisor's, as config.Serena holds them
-	HTTPClient *http.Client  // nil: &http.Client{}; contexts bound each call, so it needs no timeout
+	URL, Token string // the supervisor's, as config.Serena holds them
+	// HTTPClient gives only its Transport (nil: the default one). The client
+	// builds its own http.Client for each call, with redirects refused, so
+	// Timeout, CheckRedirect and Jar are ignored; contexts bound each call.
+	HTTPClient *http.Client
 	Deadline   time.Duration // a call's bound for opening its session and asking; 0: 10 seconds
 	HoldBound  time.Duration // the longest a tool call may hold a repository's slot; 0: 245 seconds
 }
@@ -244,6 +247,9 @@ type callResult struct {
 // deadline: when the deadline passes first, call returns ErrWarming and the
 // goroutine keeps the slot, and the session open, until Serena answers or the
 // hold bound ends the call. It then frees the slot and closes the session.
+// A caller that cancels after the tool call was sent (a client that went
+// away) is treated the same, since Serena is still on the call: the slot is
+// held and the caller gets ErrWarming.
 func (c *Client) call(ctx context.Context, repoID uuid.UUID, tool string, args map[string]any) (text, commit string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, c.deadline)
 	defer cancel()

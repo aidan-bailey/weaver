@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_HELD_PICKS, dropPick, holdPick, pickLabel, picksForSend, storedPicks, type HeldPick } from '@/utils/screenPicks'
+import { MAX_HELD_PICKS, dropPick, dropSent, holdPick, pickLabel, picksForSend, storedPicks, type HeldPick } from '@/utils/screenPicks'
 
 function pick(choice: string, over: Partial<HeldPick> = {}): HeldPick {
   return { screen: 'id-3', screenNumber: 3, title: 'Where?', choice, text: `Text ${choice}`, id: null, ...over }
@@ -33,6 +33,34 @@ describe('holdPick', () => {
     expect(held).toHaveLength(MAX_HELD_PICKS)
     expect(held[0].choice).toBe('c1')
     expect(held[MAX_HELD_PICKS - 1].choice).toBe(`c${MAX_HELD_PICKS}`)
+  })
+})
+
+describe('dropSent', () => {
+  it('keeps a pick clicked after the send began', () => {
+    const a = pick('a')
+    const b = pick('b')
+    const sent = [a, b]
+    const late = pick('c')
+    expect(dropSent([a, b, late], sent)).toEqual([late])
+    expect(dropSent([a, b, late], sent)[0]).toBe(late)
+  })
+
+  it('removes each sent pick once, by identity: a duplicate value clicked later stays', () => {
+    const first = pick('a')
+    const middle = pick('b')
+    const later = pick('a') // an equal value, another click
+    const kept = dropSent([first, middle, later], [first, middle])
+    expect(kept).toHaveLength(1)
+    expect(kept[0]).toBe(later)
+  })
+
+  it('keeps the order of the rest and leaves the list when nothing matches', () => {
+    const [a, b, c] = [pick('a'), pick('b'), pick('c')]
+    expect(dropSent([a, b, c], [b])).toEqual([a, c])
+    const held = [a, b]
+    expect(dropSent(held, [c])).toBe(held)
+    expect(dropSent(held, [])).toBe(held)
   })
 })
 

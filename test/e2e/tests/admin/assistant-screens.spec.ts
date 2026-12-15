@@ -78,14 +78,6 @@ async function newItem(request: APIRequestContext, title: string) {
   return { key, title, number: item.item_number, url: `/d/projects/${key}/items/${item.item_number}` };
 }
 
-/** The next read of the agent list (GET /assistant/agents); arm it before what sends it. */
-function agentListRead(page: Page) {
-  return page.waitForResponse(
-    (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/v1/assistant/agents' && r.ok(),
-    { timeout: 15000 },
-  );
-}
-
 /** The next read of a chat's screen list (GET /assistant/conversations/:id/screens); arm it before what sends it. */
 function screenListRead(page: Page) {
   return page.waitForResponse(
@@ -289,28 +281,40 @@ test.describe('AI assistant: screens an agent shows', () => {
   });
 
   test("the Assistant's chat on the same item has no Screen button and asks for no screens", async ({ page, request }) => {
-    await freshChat(request);
-    const item = await newItem(request, 'Plain assistant');
-    // The item has an Assistant chat already, so the dock has a conversation whose screens it could ask for.
+    test.setTimeout(60_000);
+    // The agent's chat on this item has shown a screen, so the item's dock has screens to ask for.
+    const { item, dock } = await openAgentChat(page, request, 'Plain assistant');
+    await send(dock, 'show screen');
+    await expect(regionOf(page)).toBeVisible({ timeout: 15000 });
+
+    // The item's Assistant chat, made through the API; a reload brings it into the dock's tab row.
     const made = await request.post(`${BASE_URL}/api/v1/assistant/conversations/items`, {
       headers: { Authorization: `Bearer ${specAdmin().token}` },
       data: { namespace: 'default', project_key: item.key, item_number: item.number },
     });
     expect(made.ok()).toBe(true);
-    const screenRequests: string[] = [];
-    page.on('request', (r) => {
-      if (new URL(r.url()).pathname.endsWith('/screens')) screenRequests.push(r.url());
-    });
-    const agentsRead = agentListRead(page);
-    await page.goto(item.url);
-    await page.getByTestId('assistant-toggle').click();
-    const dock = page.getByTestId('dock');
+    const assistantChat: string = (await made.json()).data.id;
+    await page.reload();
+    // The dock stays open over a reload.
     await expect(dock).toBeVisible();
-    await agentsRead;
+    const tabs = dock.getByTestId('dock-tabs');
+    await expect(tabs.getByRole('button', { name: AGENT_NAME, exact: true })).toBeVisible();
+    // The agent's own chat still offers its screens.
+    await tabs.getByRole('button', { name: AGENT_NAME, exact: true }).click();
+    await expect(screenButton(dock)).toHaveText('Screen 1');
+
+    const assistantScreenRequests: string[] = [];
+    page.on('request', (r) => {
+      const path = new URL(r.url()).pathname;
+      if (path.includes(`/conversations/${assistantChat}/screens`)) assistantScreenRequests.push(path);
+    });
+    await tabs.getByRole('button', { name: 'Assistant', exact: true }).click();
+    await expect(tabs.getByRole('button', { name: 'Assistant', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await expect(dock.getByTestId('assistant-input')).toBeVisible();
     await expect(screenButton(dock)).toHaveCount(0);
+    await expect(regionOf(page)).toHaveCount(0);
     await page.waitForTimeout(2000);
-    expect(screenRequests).toEqual([]);
+    expect(assistantScreenRequests).toEqual([]);
   });
 
   test('the panel fills the space between the sidebar and the dock, and a tall screen scrolls', async ({ page, request }) => {

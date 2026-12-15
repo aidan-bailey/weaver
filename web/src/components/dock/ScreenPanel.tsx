@@ -21,8 +21,9 @@ interface ScreenPanelProps {
   screens: AssistantScreen[]
   state: PanelState
   onState: (f: (s: PanelState) => PanelState) => void
-  onPick: (p: HeldPick) => void
-  /** The dock's width in CSS pixels: the panel's right edge, unless widened. */
+  /** Holds a pick on a chat: the listener calls it with the chat and the screen it was bound for. */
+  onPick: (conv: string, p: HeldPick) => void
+  /** The dock's width in CSS pixels: the panel's right edge, unless widened; clamped as the dock's own CSS clamps it. */
   dockWidth: number
   /** The narrow-window form: it fills the dock's body, and the dock's Chat / Screen switch is the way back. */
   inline: boolean
@@ -49,8 +50,6 @@ export function ScreenPanel({ conv, screens, state, onState, onPick, dockWidth, 
   const sidebarEdge = useAppSidebarEdge()
   const { data, error } = useAssistantScreen(conv, state.shown)
   const frameRef = useRef<HTMLIFrameElement>(null)
-  const onPickRef = useRef(onPick)
-  onPickRef.current = onPick
 
   const shown = screens.find((s) => s.id === state.shown) ?? null
   const shownId = shown?.id ?? null
@@ -59,17 +58,19 @@ export function ScreenPanel({ conv, screens, state, onState, onPick, dockWidth, 
   const html = data && data.id === shownId ? (data.html ?? '') : null
   const page = useMemo(() => (html === null ? null : composeScreen(html, resolvedTheme)), [html, resolvedTheme])
 
-  // A pick the frame reports is held on this chat and this screen: the listener is bound to both, so a pick
-  // never lands on another chat, and a message from any other window (or a frame already gone) is ignored.
+  // A pick the frame reports is held on this chat and this screen: the effect captures both, so a pick
+  // lands on the chat and screen its listener was bound for, whatever the page renders next, and a message
+  // from any other window (the frame is the one this screen's `key` mounts, and a gone one has no window) is
+  // ignored.
   useEffect(() => {
     if (shownId === null) return
     const onMessage = (e: MessageEvent) => {
       const pick = pickFromMessage(e, frameRef.current?.contentWindow)
-      if (pick) onPickRef.current({ screen: shownId, screenNumber: shownNumber, title: shownTitle, ...pick })
+      if (pick) onPick(conv, { screen: shownId, screenNumber: shownNumber, title: shownTitle, ...pick })
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [conv, shownId, shownNumber, shownTitle])
+  }, [conv, shownId, shownNumber, shownTitle, onPick])
 
   // While widened, Esc brings the chat back, unless it was meant for a modal.
   const widened = state.widened && !inline
@@ -99,7 +100,7 @@ export function ScreenPanel({ conv, screens, state, onState, onPick, dockWidth, 
           ? 'flex min-h-0 flex-1 flex-col bg-white dark:bg-gray-900'
           : 'fixed bottom-0 z-35 flex flex-col border-r border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900'
       }
-      style={inline ? undefined : { top: 'var(--app-header-h)', left: sidebarEdge, right: widened ? 0 : dockWidth }}
+      style={inline ? undefined : { top: 'var(--app-header-h)', left: sidebarEdge, right: widened ? 0 : `min(${dockWidth}px, max(60vw, 420px))` }}
     >
       <header className="flex shrink-0 items-center gap-1 border-b border-gray-200 px-2 py-1.5 dark:border-gray-700">
         <button type="button" aria-label={t('assistant.screens.previous')} disabled={previous === state} onClick={() => onState((s) => step(s, screens, -1))} className={BUTTON_CLASS}>

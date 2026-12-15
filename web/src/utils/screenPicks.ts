@@ -33,6 +33,17 @@ export function dropPick(held: HeldPick[], index: number): HeldPick[] {
 }
 
 /**
+ * Removes each of `sent` once, by identity, keeping the order of the rest: what a send carried leaves the held
+ * picks, and a pick clicked while the send was on its way stays for the next one.
+ */
+export function dropSent(held: HeldPick[], sent: HeldPick[]): HeldPick[] {
+  if (sent.length === 0) return held
+  const left = new Set(sent)
+  const kept = held.filter((p) => !left.delete(p))
+  return kept.length === held.length ? held : kept
+}
+
+/**
  * A chip's text, `Screen 3: B · Over the page`: the pick's text, else its choice. Takes a held pick or a stored
  * one. `screenName` names the screen for a translated UI; it defaults to English.
  */

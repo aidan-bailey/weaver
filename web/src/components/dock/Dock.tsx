@@ -86,7 +86,8 @@ export function Dock(): ReactElement {
     },
     [setPanel],
   )
-  const screenShown = !!conv && screenList.length > 0 && panelState.open && display.view === 'assistant'
+  const screenShown =
+    !!conv && panelState.open && display.view === 'assistant' && screenList.some((s) => s.id === panelState.shown)
   const openScreen = () => {
     if (!conv) return
     if (display.view !== 'assistant') chooseView('assistant')
@@ -307,7 +308,7 @@ export function Dock(): ReactElement {
             screens={screenList}
             state={panelState}
             onState={(f) => setPanel(conv, f)}
-            onPick={(p) => holdPickFor(conv, p)}
+            onPick={holdPickFor}
             dockWidth={width}
             inline={!wide}
           />

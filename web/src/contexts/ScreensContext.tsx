@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import type { ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
 import { PANEL_START, closePanel, type PanelState } from '@/utils/screenPanel'
-import { dropPick, holdPick, type HeldPick } from '@/utils/screenPicks'
+import { dropPick, dropSent, holdPick, type HeldPick } from '@/utils/screenPicks'
 
 // What the page holds about each chat's screens, for the life of the page: the panel's state and the picks
 // waiting for the next send. Keyed by conversation id, so switching chats or items keeps each one's.
@@ -14,7 +14,8 @@ interface ScreensValue {
   picks: (conv: string) => HeldPick[]
   holdPickFor: (conv: string, p: HeldPick) => void
   dropPickFor: (conv: string, index: number) => void
-  clearPicks: (conv: string) => void
+  /** A send was accepted: the picks it carried leave the chat's held ones, and any clicked since stay. */
+  dropSentFor: (conv: string, sent: HeldPick[]) => void
   /** New chat: the chat's picks and panel go back to the start. */
   forgetChat: (conv: string) => void
 }
@@ -60,7 +61,7 @@ export function ScreensProvider({ children }: { children: ReactNode }) {
   }, [])
   const holdPickFor = useCallback((conv: string, p: HeldPick) => setPicks(conv, (h) => holdPick(h, p)), [setPicks])
   const dropPickFor = useCallback((conv: string, index: number) => setPicks(conv, (h) => dropPick(h, index)), [setPicks])
-  const clearPicks = useCallback((conv: string) => setPicks(conv, () => NO_PICKS), [setPicks])
+  const dropSentFor = useCallback((conv: string, sent: HeldPick[]) => setPicks(conv, (h) => dropSent(h, sent)), [setPicks])
   const forgetChat = useCallback(
     (conv: string) => {
       setPicks(conv, () => NO_PICKS)
@@ -72,8 +73,8 @@ export function ScreensProvider({ children }: { children: ReactNode }) {
   )
 
   const value = useMemo(
-    () => ({ panel, setPanel, picks, holdPickFor, dropPickFor, clearPicks, forgetChat }),
-    [panel, setPanel, picks, holdPickFor, dropPickFor, clearPicks, forgetChat],
+    () => ({ panel, setPanel, picks, holdPickFor, dropPickFor, dropSentFor, forgetChat }),
+    [panel, setPanel, picks, holdPickFor, dropPickFor, dropSentFor, forgetChat],
   )
   return <ScreensContext.Provider value={value}>{children}</ScreensContext.Provider>
 }
@@ -84,7 +85,7 @@ const outside: ScreensValue = {
   picks: () => NO_PICKS,
   holdPickFor: () => {},
   dropPickFor: () => {},
-  clearPicks: () => {},
+  dropSentFor: () => {},
   forgetChat: () => {},
 }
 

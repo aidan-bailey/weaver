@@ -1348,7 +1348,10 @@ test.describe('AI assistant (admin)', () => {
       await expect(page.getByRole('complementary', { name: 'Assistant', exact: true })).toBeVisible();
       await expect(page.getByTestId('agent-dock-toggle')).toHaveCount(0);
       await expect(topLine(panel)).toHaveText(`${chat.displayId} Loom off chat`);
-      await expect(panel.getByTestId('dock-tabs')).toHaveCount(0);
+      // The tab row is there for the built-in Designer's +: the Assistant's tab and no Agent tab, as loom is off.
+      const tabRow = panel.getByTestId('dock-tabs');
+      await expect(tabRow.getByRole('button', { name: 'Assistant', exact: true })).toBeVisible();
+      await expect(tabRow.getByRole('button', { name: 'Agent', exact: true })).toHaveCount(0);
       // The list holds General and the chat; the agent is not in it.
       const list = await openList(panel);
       await expect(list.getByTestId('dock-row')).toHaveCount(2);

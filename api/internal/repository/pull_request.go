@@ -137,6 +137,12 @@ const recordPullRequestHeadQuery = `UPDATE pull_requests SET
 const recordPullRequestBranchDeletedQuery = `UPDATE pull_requests SET branch_deleted_at = now(), updated_at = now()
 	WHERE id = $1 AND state = 'open' AND branch_deleted_at IS NULL`
 
+// clearPullRequestBranchDeletedQuery clears the branch-deleted mark of an open
+// pull request ($1) that still holds the head it was read with ($2): the
+// branch is back at that commit. It writes no event.
+const clearPullRequestBranchDeletedQuery = `UPDATE pull_requests SET branch_deleted_at = NULL, updated_at = now()
+	WHERE id = $1 AND state = 'open' AND branch_deleted_at IS NOT NULL AND head_commit IS NOT DISTINCT FROM $2::text`
+
 // pullRequestPageLimit is the page size a filter asks for: the default when
 // unset, at most the maximum.
 func pullRequestPageLimit(f model.PullRequestFilter) int {
@@ -571,4 +577,19 @@ func (r *PullRequestRepository) recordFollowWrite(ctx context.Context, id uuid.U
 		return false, err
 	}
 	return moved, nil
+}
+
+// ClearBranchDeleted clears an open pull request's branch-deleted mark when it
+// still holds head, for a branch pushed again at that commit. It records no
+// event and reports false when nothing was marked or the head has moved.
+func (r *PullRequestRepository) ClearBranchDeleted(ctx context.Context, id uuid.UUID, head string) (bool, error) {
+	res, err := r.db.ExecContext(ctx, clearPullRequestBranchDeletedQuery, id, head)
+	if err != nil {
+		return false, fmt.Errorf("clearing pull request branch-deleted mark: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("checking rows affected: %w", err)
+	}
+	return n > 0, nil
 }

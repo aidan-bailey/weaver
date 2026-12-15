@@ -530,3 +530,53 @@ func TestDB_PullRequest_RecordBranchDeletedOnce(t *testing.T) {
 		t.Errorf("branch_deleted events = %d, branch_deleted_at = %v; want one event and a UTC time", n, got.BranchDeletedAt)
 	}
 }
+
+func TestDB_PullRequest_ClearBranchDeleted(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+	pr := createPR(t, ctx, db, r, w, w.R1)
+	events := func() int {
+		t.Helper()
+		evs, err := r.Events(ctx, pr.ID)
+		if err != nil {
+			t.Fatalf("Events: %v", err)
+		}
+		return len(evs)
+	}
+	if _, err := db.Exec(`UPDATE pull_requests SET head_commit = 'aaa', opened_commit = 'aaa', branch_deleted_at = now() WHERE id = $1`, pr.ID); err != nil {
+		t.Fatalf("seeding a deleted branch: %v", err)
+	}
+	before := events()
+
+	// A head that is no longer the stored one clears nothing.
+	if ok, err := r.ClearBranchDeleted(ctx, pr.ID, "zzz"); err != nil || ok {
+		t.Errorf("ClearBranchDeleted with a stale head = %v, %v; want false", ok, err)
+	}
+	if ok, err := r.ClearBranchDeleted(ctx, pr.ID, "aaa"); err != nil || !ok {
+		t.Fatalf("ClearBranchDeleted = %v, %v; want true", ok, err)
+	}
+	got, _ := r.GetByNumber(ctx, w.R1, pr.Number)
+	if got.BranchDeletedAt != nil || got.HeadCommit == nil || *got.HeadCommit != "aaa" {
+		t.Errorf("after clearing = head %v, deleted %v; want the head kept and the mark gone", got.HeadCommit, got.BranchDeletedAt)
+	}
+	if n := events(); n != before {
+		t.Errorf("events = %d, want %d: clearing the mark writes none", n, before)
+	}
+	// Nothing is marked any more.
+	if ok, err := r.ClearBranchDeleted(ctx, pr.ID, "aaa"); err != nil || ok {
+		t.Errorf("second ClearBranchDeleted = %v, %v; want false", ok, err)
+	}
+
+	// A closed pull request is left alone.
+	if _, err := db.Exec(`UPDATE pull_requests SET branch_deleted_at = now() WHERE id = $1`, pr.ID); err != nil {
+		t.Fatalf("marking again: %v", err)
+	}
+	if ok, err := r.SetState(ctx, pr.ID, model.PullRequestOpen, model.PullRequestClosed, &w.User, nil); err != nil || !ok {
+		t.Fatalf("closing: %v, %v", ok, err)
+	}
+	if ok, err := r.ClearBranchDeleted(ctx, pr.ID, "aaa"); err != nil || ok {
+		t.Errorf("ClearBranchDeleted on a closed pull request = %v, %v; want false", ok, err)
+	}
+}

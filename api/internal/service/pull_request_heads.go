@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -23,6 +24,9 @@ type PullRequestHeadsStore interface {
 	OpenForFollow(ctx context.Context) ([]model.PullRequestFollow, error)
 	RecordHead(ctx context.Context, u model.PullRequestHeadUpdate, ev *model.PullRequestEvent) (bool, error)
 	RecordBranchDeleted(ctx context.Context, id uuid.UUID, ev *model.PullRequestEvent) (bool, error)
+	// ClearBranchDeleted clears the branch-deleted mark of a pull request that
+	// still holds head, recording no event.
+	ClearBranchDeleted(ctx context.Context, id uuid.UUID, head string) (bool, error)
 }
 
 // PullRequestHeadsService follows each open pull request's branch in its
@@ -42,11 +46,12 @@ func NewPullRequestHeadsService(store PullRequestHeadsStore, mirror PullRequestM
 
 // Advance reads every open pull request's branch once, repository by
 // repository, and records what moved. It stops when pullRequestHeadsBudget is
-// spent; the repositories it did not reach wait for the next run. A repository
-// whose mirror is absent is skipped, and a pull request whose branch cannot be
-// read (a busy mirror, a failing git) is logged and left for the next run, so
-// one broken pull request never holds up the others. Only a failure to list
-// the pull requests is returned.
+// spent, between repositories and between pull requests; what it did not reach
+// waits for the next run. A repository whose mirror is absent is skipped, and
+// so is the rest of one whose mirror is busy or timing out, since its other
+// pull requests would only wait out the same timeout. Any other read failure
+// is logged and leaves just that pull request for the next run. Only a failure
+// to list the pull requests is returned.
 func (s *PullRequestHeadsService) Advance(ctx context.Context) error {
 	if s.mirror == nil {
 		return nil
@@ -67,25 +72,28 @@ func (s *PullRequestHeadsService) Advance(ctx context.Context) error {
 		if ctx.Err() != nil || !s.now().Before(deadline) {
 			return nil
 		}
-		s.advanceRepository(ctx, run)
+		s.advanceRepository(ctx, run, deadline)
 	}
 	return nil
 }
 
 // advanceRepository follows each pull request of one repository.
-func (s *PullRequestHeadsService) advanceRepository(ctx context.Context, run []model.PullRequestFollow) {
+func (s *PullRequestHeadsService) advanceRepository(ctx context.Context, run []model.PullRequestFollow, deadline time.Time) {
 	repo := run[0].RepositoryID
 	if !s.mirror.Exists(repo) {
 		return
 	}
 	for _, pr := range run {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || !s.now().Before(deadline) {
 			return
 		}
 		lg := log.Ctx(ctx).With().Str("repository_id", repo.String()).Str("pull_request_id", pr.ID.String()).Logger()
 		tip, err := readPullRequestTip(ctx, s.mirror, repo, pr.HeadBranch, pr.BaseBranch)
 		if err != nil {
 			lg.Warn().Err(err).Msg("reading the pull request's branch failed")
+			if errors.Is(err, model.ErrUnavailable) {
+				return
+			}
 			continue
 		}
 		if tip.Found {
@@ -106,6 +114,13 @@ func (s *PullRequestHeadsService) advanceRepository(ctx context.Context, run []m
 // that has landed on its base keeps the base it was cut from.
 func (s *PullRequestHeadsService) recordTip(ctx context.Context, lg zerolog.Logger, pr model.PullRequestFollow, tip pullRequestTip) {
 	if pr.HeadCommit != nil && *pr.HeadCommit == tip.Head {
+		// The branch was deleted and pushed again at the commit stored before:
+		// only the mark is stale, and no push happened.
+		if pr.BranchDeletedAt != nil {
+			if _, err := s.store.ClearBranchDeleted(ctx, pr.ID, tip.Head); err != nil {
+				lg.Warn().Err(err).Msg("clearing the pull request's deleted-branch mark failed")
+			}
+		}
 		return
 	}
 	update := model.PullRequestHeadUpdate{ID: pr.ID, From: pr.HeadCommit, To: tip.Head}

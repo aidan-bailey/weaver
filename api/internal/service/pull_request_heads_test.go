@@ -1,14 +1,17 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
@@ -27,8 +30,16 @@ type deletedWrite struct {
 type headsFakeStore struct {
 	follow    []model.PullRequestFollow
 	followErr error
+	writeErr  error // returned by every write for the pull request failID
+	failID    uuid.UUID
 	heads     []headWrite
 	deleted   []deletedWrite
+	cleared   []clearWrite
+}
+
+type clearWrite struct {
+	ID   uuid.UUID
+	Head string
 }
 
 func (f *headsFakeStore) OpenForFollow(context.Context) ([]model.PullRequestFollow, error) {
@@ -40,11 +51,25 @@ func (f *headsFakeStore) OpenForFollow(context.Context) ([]model.PullRequestFoll
 
 func (f *headsFakeStore) RecordHead(_ context.Context, u model.PullRequestHeadUpdate, ev *model.PullRequestEvent) (bool, error) {
 	f.heads = append(f.heads, headWrite{u, ev})
+	if u.ID == f.failID {
+		return false, f.writeErr
+	}
 	return true, nil
 }
 
 func (f *headsFakeStore) RecordBranchDeleted(_ context.Context, id uuid.UUID, ev *model.PullRequestEvent) (bool, error) {
 	f.deleted = append(f.deleted, deletedWrite{id, ev})
+	if id == f.failID {
+		return false, f.writeErr
+	}
+	return true, nil
+}
+
+func (f *headsFakeStore) ClearBranchDeleted(_ context.Context, id uuid.UUID, head string) (bool, error) {
+	f.cleared = append(f.cleared, clearWrite{id, head})
+	if id == f.failID {
+		return false, f.writeErr
+	}
 	return true, nil
 }
 
@@ -186,13 +211,16 @@ func TestPullRequestHeads_BranchDeletedOnce(t *testing.T) {
 	}
 }
 
+// The busy pull request comes last: a busy mirror ends its repository's run
+// (TestPullRequestHeads_BusyMirrorSkipsRepository), while another error only
+// costs the one pull request.
 func TestPullRequestHeads_SkipsMissingMirrorAndErrors(t *testing.T) {
 	absent, repo := uuid.New(), uuid.New()
 	skipped := headsFollow(absent, "feat", strp("aaa"))
 	broken := headsFollow(repo, "broken", strp("aaa"))
 	busy := headsFollow(repo, "busy", strp("aaa"))
 	fine := headsFollow(repo, "fine", strp("aaa"))
-	store := &headsFakeStore{follow: []model.PullRequestFollow{skipped, broken, busy, fine}}
+	store := &headsFakeStore{follow: []model.PullRequestFollow{skipped, broken, fine, busy}}
 	mirror := &headsFakeMirror{
 		missing: map[uuid.UUID]bool{absent: true},
 		tips:    map[string]string{"fine": "bbb", "main": "base"},
@@ -271,5 +299,101 @@ func TestPullRequestHeads_ListErrorReturned(t *testing.T) {
 	err := headsService(&headsFakeStore{followErr: boom}, &headsFakeMirror{}).Advance(context.Background())
 	if !errors.Is(err, boom) {
 		t.Fatalf("Advance = %v, want an error wrapping %v", err, boom)
+	}
+}
+
+// A busy or timed-out mirror ends the repository's run: its other pull
+// requests would only wait out the same timeout. The next repository is read.
+func TestPullRequestHeads_BusyMirrorSkipsRepository(t *testing.T) {
+	r1, r2 := uuid.New(), uuid.New()
+	for name, cause := range map[string]error{"busy": gitmirror.ErrBusy, "timeout": gitmirror.ErrTimeout} {
+		t.Run(name, func(t *testing.T) {
+			second := headsFollow(r2, "c1", strp("aaa"))
+			store := &headsFakeStore{follow: []model.PullRequestFollow{
+				headsFollow(r1, "b1", strp("aaa")), headsFollow(r1, "b2", strp("aaa")), second,
+			}}
+			mirror := &headsFakeMirror{
+				tips: map[string]string{"c1": "ccc", "main": "base"},
+				errs: map[string]error{"b1": cause},
+			}
+			if err := headsService(store, mirror).Advance(context.Background()); err != nil {
+				t.Fatalf("Advance: %v", err)
+			}
+			if slices.Contains(mirror.reads, "b2") || !slices.Contains(mirror.reads, "b1") || !slices.Contains(mirror.reads, "c1") {
+				t.Errorf("reads = %v, want b1 read, b2 never read, c1 read", mirror.reads)
+			}
+			if len(store.heads) != 1 || store.heads[0].Update.ID != second.ID {
+				t.Errorf("heads = %+v, want only the second repository's pull request written", store.heads)
+			}
+		})
+	}
+}
+
+func TestPullRequestHeads_StopsAtBudgetWithinRepository(t *testing.T) {
+	repo := uuid.New()
+	store := &headsFakeStore{follow: []model.PullRequestFollow{headsFollow(repo, "one", nil), headsFollow(repo, "two", nil)}}
+	mirror := &headsFakeMirror{tips: map[string]string{"one": "x", "two": "y", "main": "base"}}
+	svc := headsService(store, mirror)
+	clock := svc.now()
+	svc.now = func() time.Time { return clock }
+	mirror.onRead = func() { clock = clock.Add(pullRequestHeadsBudget) }
+	if err := svc.Advance(context.Background()); err != nil {
+		t.Fatalf("Advance: %v", err)
+	}
+	if !slices.Contains(mirror.reads, "one") || slices.Contains(mirror.reads, "two") {
+		t.Errorf("reads = %v, want the first pull request read and the second not", mirror.reads)
+	}
+}
+
+// A branch deleted and pushed again at the commit stored before keeps its head;
+// only the mark is stale, and no pushed event is due.
+func TestPullRequestHeads_RepushedAtStoredHeadClearsMark(t *testing.T) {
+	at := time.Now()
+	pr := headsFollow(uuid.New(), "feat", strp("bbb"))
+	pr.BranchDeletedAt = &at
+	store := &headsFakeStore{follow: []model.PullRequestFollow{pr}}
+	mirror := &headsFakeMirror{tips: map[string]string{"feat": "bbb", "main": "base"}, mergeBase: "mmm"}
+	if err := headsService(store, mirror).Advance(context.Background()); err != nil {
+		t.Fatalf("Advance: %v", err)
+	}
+	if len(store.cleared) != 1 || store.cleared[0].ID != pr.ID || store.cleared[0].Head != "bbb" {
+		t.Errorf("cleared = %+v, want the mark cleared against head bbb", store.cleared)
+	}
+	if len(store.heads) != 0 || len(store.deleted) != 0 {
+		t.Errorf("writes = %+v / %+v, want none besides the clear", store.heads, store.deleted)
+	}
+}
+
+// A store write that fails is logged and the run goes on with the next pull request.
+func TestPullRequestHeads_WriteFailureIsLoggedAndSkipped(t *testing.T) {
+	at := time.Now()
+	repo := uuid.New()
+	moved := headsFollow(repo, "moved", strp("aaa"))
+	gone := headsFollow(repo, "gone", strp("aaa"))
+	repushed := headsFollow(repo, "repushed", strp("aaa"))
+	repushed.BranchDeletedAt = &at
+	next := headsFollow(repo, "next", strp("aaa"))
+	for name, failing := range map[string]model.PullRequestFollow{"head": moved, "branch deleted": gone, "clear": repushed} {
+		t.Run(name, func(t *testing.T) {
+			store := &headsFakeStore{
+				follow:   []model.PullRequestFollow{failing, next},
+				failID:   failing.ID,
+				writeErr: errors.New("db down"),
+			}
+			mirror := &headsFakeMirror{
+				tips: map[string]string{"moved": "bbb", "repushed": "aaa", "next": "ccc", "main": "base"},
+			}
+			var buf bytes.Buffer
+			ctx := zerolog.New(&buf).WithContext(context.Background())
+			if err := headsService(store, mirror).Advance(ctx); err != nil {
+				t.Fatalf("Advance: %v", err)
+			}
+			if !strings.Contains(buf.String(), "db down") || !strings.Contains(buf.String(), failing.ID.String()) {
+				t.Errorf("log = %q, want the failed write logged with the pull request", buf.String())
+			}
+			if len(store.heads) == 0 || store.heads[len(store.heads)-1].Update.ID != next.ID {
+				t.Errorf("heads = %+v, want the next pull request still written", store.heads)
+			}
+		})
 	}
 }

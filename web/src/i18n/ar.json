@@ -3067,6 +3067,7 @@
   "agentWorkspace.backToList": "العودة إلى وكلائك",
   "agentWorkspace.noDescription": "لا يوجد وصف.",
   "agentWorkspace.itemLoadFailed": "تعذّر تحميل العنصر.",
+  "agentWorkspace.noChats": "لا توجد محادثات وكلاء مفتوحة لك.",
   "assistant.tags.picker": "الوسوم",
   "assistant.tags.kind.work_item": "عناصر العمل",
   "assistant.tags.kind.project": "المشاريع",

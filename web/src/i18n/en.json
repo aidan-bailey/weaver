@@ -3171,6 +3171,7 @@
   "agentWorkspace.backToList": "Back to your agents",
   "agentWorkspace.noDescription": "No description.",
   "agentWorkspace.itemLoadFailed": "Couldn't load the item.",
+  "agentWorkspace.noChats": "No agent chats are open for you.",
   "assistant.tags.picker": "Tags",
   "assistant.tags.kind.work_item": "Work items",
   "assistant.tags.kind.project": "Projects",

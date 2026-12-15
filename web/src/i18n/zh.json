@@ -3067,6 +3067,7 @@
   "agentWorkspace.backToList": "返回你的代理",
   "agentWorkspace.noDescription": "没有描述。",
   "agentWorkspace.itemLoadFailed": "无法加载工作项。",
+  "agentWorkspace.noChats": "你没有打开的智能体对话。",
   "assistant.tags.picker": "标签",
   "assistant.tags.kind.work_item": "工作项",
   "assistant.tags.kind.project": "项目",

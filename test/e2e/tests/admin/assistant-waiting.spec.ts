@@ -361,4 +361,27 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await expect(page.getByText("Couldn't load the agents.")).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId('agent-chat-row').filter({ hasText: item.displayId })).toHaveCount(1);
   });
+
+  test('the workspace lists a Designer chat in its rail and opens it in the dock', async ({ page, request }) => {
+    test.setTimeout(240_000);
+    await api.setSystemSetting(request, getAdminToken(), 'feature_assistant_waiting', true);
+    await freshChats(request);
+    await resetModelStub(request);
+    const item = await designerAsks(page, request, 'Workspace chat');
+    await api.setPreference(request, specAdmin().token, 'dock_view', 'agent'); // a kept agent view must not hide the chat
+
+    await page.goto('/user/agents');
+    const row = page.getByTestId('agent-workspace-chat-row').filter({ hasText: item.displayId });
+    await reloadUntil(page, async () => {
+      await expect(row).toContainText('Needs you', { timeout: 5000 });
+    });
+    await expect(row.getByText('Designer', { exact: true })).toBeVisible();
+    await row.click();
+    await expect(page).toHaveURL(new RegExp(`/user/agents/d/${item.displayId}$`));
+    await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
+    await expect(page.getByTestId('dock').getByText('Which do you want, A or B?', { exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Workspace chat', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Description', exact: true })).toHaveAttribute('aria-expanded', 'true');
+    await expect(row).toHaveAttribute('aria-current', 'true');
+  });
 });

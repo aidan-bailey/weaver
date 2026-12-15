@@ -3067,6 +3067,7 @@
   "agentWorkspace.backToList": "Voltar aos seus agentes",
   "agentWorkspace.noDescription": "Sem descrição.",
   "agentWorkspace.itemLoadFailed": "Não foi possível carregar o item.",
+  "agentWorkspace.noChats": "Não há conversas de agentes abertas para você.",
   "assistant.tags.picker": "Etiquetas",
   "assistant.tags.kind.work_item": "Itens de trabalho",
   "assistant.tags.kind.project": "Projetos",

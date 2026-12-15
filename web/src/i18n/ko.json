@@ -3067,6 +3067,7 @@
   "agentWorkspace.backToList": "내 에이전트로 돌아가기",
   "agentWorkspace.noDescription": "설명이 없습니다.",
   "agentWorkspace.itemLoadFailed": "항목을 불러오지 못했습니다.",
+  "agentWorkspace.noChats": "열려 있는 에이전트 채팅이 없습니다.",
   "assistant.tags.picker": "태그",
   "assistant.tags.kind.work_item": "작업 항목",
   "assistant.tags.kind.project": "프로젝트",

@@ -3067,6 +3067,7 @@
   "agentWorkspace.backToList": "エージェント一覧に戻る",
   "agentWorkspace.noDescription": "説明はありません。",
   "agentWorkspace.itemLoadFailed": "アイテムを読み込めませんでした。",
+  "agentWorkspace.noChats": "開いているエージェントのチャットはありません。",
   "assistant.tags.picker": "タグ",
   "assistant.tags.kind.work_item": "作業項目",
   "assistant.tags.kind.project": "プロジェクト",

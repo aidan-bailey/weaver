@@ -124,9 +124,9 @@ and stay.
   its own subcommand allowlist. The fetcher's allows only `init`, `config`, `fetch`, `ls-remote`,
   `symbolic-ref`, `for-each-ref`, `rev-parse`, `count-objects`, `update-ref`, `merge-base` and
   `rev-list`: the last three only move or compare the copy's own refs, and none writes to a
-  remote, so Weaver never writes to an upstream. Each mirror's push URL is also unusable. Tokens travel
-  only in `GIT_CONFIG_*` environment variables (an `http.extraHeader`), and are scrubbed from
-  errors. Before git connects, the upstream host (after `insteadOf`) must not resolve to a
+  remote, so Weaver never writes to an upstream. Each mirror's push URL is also unusable. Tokens
+  travel only in `GIT_CONFIG_*` environment variables (an `http.extraHeader`), and are scrubbed
+  from errors. Before git connects, the upstream host (after `insteadOf`) must not resolve to a
   loopback, link-local or unspecified address, and the checked address is pinned with
   `http.curloptResolve`. Redirects are off; a 3xx on a URL without `.git` (GitLab's answer) is
   retried once with `.git` appended, and the mirror keeps that URL. At the fetch deadline the

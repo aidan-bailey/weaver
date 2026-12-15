@@ -26,12 +26,14 @@ type prStore struct {
 	listMore   bool
 	items      []model.PullRequestItem
 
-	events        []*model.PullRequestEvent // every event a write recorded, oldest first
-	setStateCalls int
-	stateErr      error
-	stateRace     bool
-	closedBy      *uuid.UUID
-	onCreate      func(s *prStore) // runs in Create before createErr is answered
+	events         []*model.PullRequestEvent // every event a write recorded, oldest first
+	setStateCalls  int
+	setMergedCalls int
+	mergeRace      bool
+	stateErr       error
+	stateRace      bool
+	closedBy       *uuid.UUID
+	onCreate       func(s *prStore) // runs in Create before createErr is answered
 }
 
 func (s *prStore) Create(_ context.Context, pr *model.PullRequest, sessionItemID uuid.UUID, opened *model.PullRequestEvent) error {
@@ -121,6 +123,27 @@ func (s *prStore) SetState(_ context.Context, id uuid.UUID, from, to string, by 
 	}
 	p.State = to
 	s.closedBy = by
+	s.events = append(s.events, ev)
+	return true, nil
+}
+
+// SetMerged moves only an open row, like the repository. mergeRace makes it
+// merge the row as a concurrent Merge would, recording no ev, and answer false.
+func (s *prStore) SetMerged(_ context.Context, id uuid.UUID, landedCommit string, ev *model.PullRequestEvent) (bool, error) {
+	s.setMergedCalls++
+	p := s.find(id)
+	if p == nil {
+		return false, nil
+	}
+	now := time.Now().UTC()
+	if s.mergeRace {
+		p.State, p.LandedCommit, p.MergedAt = model.PullRequestMerged, &landedCommit, &now
+		return false, nil
+	}
+	if p.State != model.PullRequestOpen {
+		return false, nil
+	}
+	p.State, p.LandedCommit, p.MergedAt = model.PullRequestMerged, &landedCommit, &now
 	s.events = append(s.events, ev)
 	return true, nil
 }

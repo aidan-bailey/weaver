@@ -103,6 +103,17 @@ func (s *prhStore) SetState(_ context.Context, id uuid.UUID, from, to string, _ 
 	return true, nil
 }
 
+func (s *prhStore) SetMerged(_ context.Context, id uuid.UUID, landedCommit string, ev *model.PullRequestEvent) (bool, error) {
+	p := s.find(id)
+	if p == nil || p.State != model.PullRequestOpen {
+		return false, nil
+	}
+	now := time.Now().UTC()
+	p.State, p.LandedCommit, p.MergedAt = model.PullRequestMerged, &landedCommit, &now
+	s.events = append(s.events, ev)
+	return true, nil
+}
+
 func (s *prhStore) Items(context.Context, uuid.UUID) ([]model.PullRequestItem, error) {
 	return s.items, nil
 }

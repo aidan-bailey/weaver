@@ -38,8 +38,7 @@ func (s *PullRequestService) Compare(ctx context.Context, info *model.AuthInfo, 
 		return nil, err
 	}
 	if pr.HeadCommit == nil {
-		return nil, model.NewKeyedError(model.ErrConflict, "pull_request_not_in_mirror",
-			"the branch has not reached the mirror yet", nil)
+		return nil, pullRequestNotInMirror()
 	}
 	head := *pr.HeadCommit
 	open := pr.State == model.PullRequestOpen
@@ -81,4 +80,9 @@ func (s *PullRequestService) compareStored(ctx context.Context, info *model.Auth
 			"the mirror no longer has this pull request's commits", nil)
 	}
 	return nil, fmt.Errorf("comparing pull request: %w", err)
+}
+
+func pullRequestNotInMirror() error {
+	return model.NewKeyedError(model.ErrConflict, "pull_request_not_in_mirror",
+		"the branch has not reached the mirror yet", nil)
 }

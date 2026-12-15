@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import type { OpenableSession, PullRequestComment, PullRequestDetail, PullRequestEvent } from '@/api/pullRequests'
+import type { OpenableSession, PullRequestCompare, PullRequestComment, PullRequestDetail, PullRequestEvent } from '@/api/pullRequests'
 import {
   buildTimeline,
+  compareView,
+  countLabel,
+  eventLine,
   parsePullRoute,
   pullFilterFromParams,
   pullFilterToParams,
@@ -10,6 +13,7 @@ import {
   pullRequestPath,
   newestFreeSession,
   pullStateKey,
+  pullTabFromParam,
   sessionsNewestFirst,
   shortHash,
 } from './pullRequests'
@@ -236,4 +240,72 @@ describe('sessionsNewestFirst and newestFreeSession', () => {
   it('picks the newest session with no open pull request', () => expect(newestFreeSession([old, newest, mid])?.id).toBe('b'))
   it('picks none when every session has one', () => expect(newestFreeSession([newest])).toBeNull())
   it('picks none for no sessions', () => expect(newestFreeSession([])).toBeNull())
+})
+
+describe('pullTabFromParam', () => {
+  it.each([
+    ['commits', 'commits'],
+    ['files', 'files'],
+    ['conversation', 'conversation'],
+    [null, 'conversation'],
+    ['nope', 'conversation'],
+    ['Files', 'conversation'],
+  ])('reads %j as %s', (value, tab) => expect(pullTabFromParam(value)).toBe(tab))
+})
+
+describe('countLabel', () => {
+  it('marks a cut-short list with a plus', () => {
+    expect(countLabel(7, false)).toBe('7')
+    expect(countLabel(300, true)).toBe('300+')
+    expect(countLabel(0, false)).toBe('0')
+  })
+})
+
+describe('eventLine', () => {
+  const event = (event_type: string, metadata: Record<string, unknown> = {}): PullRequestEvent => ({
+    id: 'e1',
+    event_type,
+    actor: null,
+    metadata,
+    created_at: '2026-12-15T10:00:00Z',
+  })
+  it.each(['opened', 'edited', 'closed', 'reopened', 'branch_deleted'])('names the %s line', (type) =>
+    expect(eventLine(event(type), 'ADEVT')).toEqual({ key: `pullRequests.event.${type}`, params: {} }))
+  it('shows both short hashes of a push', () =>
+    expect(eventLine(event('pushed', { from: HEAD, to: OTHER }), 'ADEVT')).toEqual({
+      key: 'pullRequests.event.pushed',
+      params: { from: 'aaaaaaa', to: 'bbbbbbb' },
+    }))
+  it('shows the first push as one hash', () =>
+    expect(eventLine(event('pushed', { from: null, to: OTHER }), 'ADEVT')).toEqual({
+      key: 'pullRequests.event.pushedFirst',
+      params: { to: 'bbbbbbb' },
+    }))
+  it('writes a linked item as a display ID', () => {
+    expect(eventLine(event('item_linked', { work_item_id: 'w', item_number: 23 }), 'ADEVT').params).toEqual({ item: 'ADEVT-23' })
+    expect(eventLine(event('item_unlinked', { item_number: 4 }), 'ADEVT')).toEqual({
+      key: 'pullRequests.event.item_unlinked',
+      params: { item: 'ADEVT-4' },
+    })
+  })
+  it('falls back to a generic line for a type it does not know', () =>
+    expect(eventLine(event('merged_somehow'), 'ADEVT').key).toBe('pullRequests.event.unknown'))
+})
+
+describe('compareView', () => {
+  const compare = { commits: [], files: [] } as unknown as PullRequestCompare
+  it('shows the answer, even after a later error', () =>
+    expect(compareView({ data: compare, error: new Error('x'), enabled: true })).toEqual({ kind: 'ready', compare }))
+  it('is unavailable while no compare was asked for', () =>
+    expect(compareView({ error: null, enabled: false })).toEqual({ kind: 'unavailable' }))
+  it('is loading until the query answers', () => expect(compareView({ error: null, enabled: true })).toEqual({ kind: 'loading' }))
+  it.each(['pull_request_not_in_mirror', 'pull_request_base_missing', 'pull_request_commits_gone'])(
+    'leaves %s to the notices',
+    (errorKey) => expect(compareView({ error: new Error('x'), errorKey, enabled: true })).toEqual({ kind: 'unavailable' }),
+  )
+  it('fails inline on any other error', () => {
+    const error = new Error('busy')
+    expect(compareView({ error, errorKey: 'mirror_busy', enabled: true })).toEqual({ kind: 'failed', error })
+    expect(compareView({ error, enabled: true })).toEqual({ kind: 'failed', error })
+  })
 })

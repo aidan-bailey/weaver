@@ -1,5 +1,6 @@
 import type {
   OpenableSession,
+  PullRequestCompare,
   PullRequestComment,
   PullRequestDetail,
   PullRequestEvent,
@@ -124,4 +125,66 @@ export function pullFilterToParams(f: PullRequestFilter): URLSearchParams {
   if (f.state !== 'open') params.set('state', f.state)
   if (f.repository) params.set('repository', f.repository)
   return params
+}
+
+export type PullTab = 'conversation' | 'commits' | 'files'
+
+/** The page's tab from `?tab=`; a missing or unknown value reads as conversation. */
+export function pullTabFromParam(value: string | null): PullTab {
+  return value === 'commits' || value === 'files' ? value : 'conversation'
+}
+
+/** A tab's count: the number, with `+` after it when the list was cut short. */
+export function countLabel(count: number, truncated: boolean): string {
+  return truncated ? `${count}+` : String(count)
+}
+
+/** The i18n key and params of a timeline event's line, after the actor's name. Hashes are shortened. */
+export function eventLine(event: PullRequestEvent, projectKey: string): { key: string; params: Record<string, string> } {
+  const meta = event.metadata ?? {}
+  switch (event.event_type) {
+    case 'pushed': {
+      const from = typeof meta.from === 'string' ? shortHash(meta.from) : ''
+      const to = typeof meta.to === 'string' ? shortHash(meta.to) : ''
+      return from === ''
+        ? { key: 'pullRequests.event.pushedFirst', params: { to } }
+        : { key: 'pullRequests.event.pushed', params: { from, to } }
+    }
+    case 'item_linked':
+    case 'item_unlinked': {
+      const n = meta.item_number
+      return { key: `pullRequests.event.${event.event_type}`, params: { item: typeof n === 'number' ? `${projectKey}-${n}` : '' } }
+    }
+    case 'opened':
+    case 'edited':
+    case 'closed':
+    case 'reopened':
+    case 'branch_deleted':
+      return { key: `pullRequests.event.${event.event_type}`, params: {} }
+    default:
+      return { key: 'pullRequests.event.unknown', params: {} }
+  }
+}
+
+/** The compare answers that are notices, not errors: the mirror lacks the branch, the base branch, or a stored commit. */
+const NOTICE_COMPARE_KEYS = new Set(['pull_request_not_in_mirror', 'pull_request_base_missing', 'pull_request_commits_gone'])
+
+/** What the Commits and Files tabs show for the compare query. */
+export type CompareView =
+  | { kind: 'loading' }
+  /** No compare to show; a notice above the tabs says why. */
+  | { kind: 'unavailable' }
+  /** Any other error, which the tabs show inline. */
+  | { kind: 'failed'; error: unknown }
+  | { kind: 'ready'; compare: PullRequestCompare }
+
+/**
+ * The compare query as a tab view. `enabled` is whether the page asked for it at all (a pull request with no stored
+ * head has nothing to compare); an answer wins over a later error, since the query keeps its data.
+ */
+export function compareView(q: { data?: PullRequestCompare; error: unknown; errorKey?: string; enabled: boolean }): CompareView {
+  if (q.data) return { kind: 'ready', compare: q.data }
+  if (!q.enabled) return { kind: 'unavailable' }
+  if (q.error) return q.errorKey && NOTICE_COMPARE_KEYS.has(q.errorKey) ? { kind: 'unavailable' } : { kind: 'failed', error: q.error }
+  return { kind: 'loading' }
 }

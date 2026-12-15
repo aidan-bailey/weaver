@@ -1,0 +1,218 @@
+import { useMemo, useState } from 'react'
+import { useParams, useSearchParams } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
+import { ArrowLeft } from 'lucide-react'
+import { Spinner } from '@/components/ui/Spinner'
+import { Tabs } from '@/components/ui/Tabs'
+import { ERROR_TEXT, MUTED } from '@/components/agent/styles'
+import { EditPullRequestModal } from '@/components/pullRequests/EditPullRequestModal'
+import { GuardedLink } from '@/components/pullRequests/PullRequestBits'
+import { PullRequestCommits } from '@/components/pullRequests/PullRequestCommits'
+import { PullRequestConversation, type CommentEdit } from '@/components/pullRequests/PullRequestConversation'
+import { PullRequestFiles } from '@/components/pullRequests/PullRequestFiles'
+import { PullRequestHeader } from '@/components/pullRequests/PullRequestHeader'
+import { PullRequestNotices } from '@/components/pullRequests/PullRequestNotices'
+import { PullRequestSidebar } from '@/components/pullRequests/PullRequestSidebar'
+import { useAuth } from '@/contexts/AuthContext'
+import { useConfirmFeedback } from '@/hooks/useConfirmFeedback'
+import { useDirtyGuard } from '@/hooks/useDirtyGuard'
+import { useNamespacePath } from '@/hooks/useNamespacePath'
+import { useMembers } from '@/hooks/useProjects'
+import {
+  useClosePullRequest,
+  usePullRequest,
+  usePullRequestComments,
+  usePullRequestCompare,
+  usePullRequestEvents,
+  useReopenPullRequest,
+} from '@/hooks/usePullRequests'
+import { getErrorKey, getLocalizedError, isNotFound } from '@/utils/apiError'
+import { initialOpenKeys } from '@/utils/patchKeys'
+import {
+  compareView,
+  countLabel,
+  parsePullRoute,
+  pullRequestNotices,
+  pullTabFromParam,
+  type CompareView,
+} from '@/utils/pullRequests'
+
+/** The tab's label with its count after it; no count while the compare has not answered. */
+function tabLabel(label: string, count: string | null): string {
+  return count === null ? label : `${label} ${count}`
+}
+
+/** A pull request: header, notices, the Conversation, Commits and Files tabs, and the sidebar. */
+export function PullRequestPage() {
+  const { t } = useTranslation()
+  const { projectKey = '', repoId, number } = useParams<{ projectKey: string; repoId: string; number: string }>()
+  const { p } = useNamespacePath()
+  const { user } = useAuth()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const route = parsePullRoute(repoId, number)
+  const tab = pullTabFromParam(searchParams.get('tab'))
+
+  const { data: members } = useMembers(projectKey)
+  const { data: pr, error } = usePullRequest(projectKey, route)
+  const { data: events, error: eventsError } = usePullRequestEvents(projectKey, route)
+  const { data: comments, error: commentsError } = usePullRequestComments(projectKey, route)
+  // A pull request that never reached the mirror has nothing to compare, so the request is held back.
+  const compareEnabled = !!pr && pr.head_commit !== null
+  const compare = usePullRequestCompare(projectKey, route, { enabled: compareEnabled })
+  const closeMutation = useClosePullRequest(projectKey, route?.repoId ?? '', route?.number ?? 0)
+  const reopenMutation = useReopenPullRequest(projectKey, route?.repoId ?? '', route?.number ?? 0)
+
+  const { confirmed: pullSaved, showConfirm: showPullSaved } = useConfirmFeedback(2000)
+  const [editingPull, setEditingPull] = useState(false)
+  const [stateError, setStateError] = useState('')
+  const [draft, setDraft] = useState('')
+  const [editing, setEditing] = useState<CommentEdit | null>(null)
+  // The files open once the first compare answer arrives, then are the reader's.
+  const [openFiles, setOpenFiles] = useState<Set<string>>(new Set())
+  const [filesSeeded, setFilesSeeded] = useState(false)
+  if (!filesSeeded && compare.data) {
+    setFilesSeeded(true)
+    setOpenFiles(initialOpenKeys(compare.data.files))
+  }
+
+  const editedComment = editing ? comments?.find((c) => c.id === editing.id) : undefined
+  const dirty = draft.trim() !== '' || (editing !== null && editedComment !== undefined && editing.body !== editedComment.body)
+  const { guard, modal: discardModal } = useDirtyGuard(dirty)
+
+  // Who may do what, as the item page decides it: the members list, with a global admin counting as owner.
+  const role = members?.find((m) => m.user_id === user?.id)?.role ?? (user?.global_role === 'admin' ? 'owner' : null)
+  const readOnly = !(user?.global_role === 'admin' || (role !== null && role !== 'viewer'))
+  const canModerate = user?.global_role === 'admin' || role === 'owner' || role === 'admin'
+
+  const backTo = p(`/projects/${projectKey}/pull-requests`)
+  const backLink = (
+    <GuardedLink
+      to={backTo}
+      guard={guard}
+      className="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
+    >
+      <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+      {t('pullRequests.back')}
+    </GuardedLink>
+  )
+
+  const view: CompareView = useMemo(
+    () =>
+      compareView({
+        data: compare.data,
+        error: compare.error,
+        errorKey: getErrorKey(compare.error),
+        enabled: compareEnabled,
+      }),
+    [compare.data, compare.error, compareEnabled],
+  )
+
+  function switchTab(next: string) {
+    const params = new URLSearchParams(searchParams)
+    params.set('tab', next)
+    setSearchParams(params, { replace: true })
+  }
+
+  function toggleFile(key: string) {
+    setOpenFiles((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  async function changeState(mutation: typeof closeMutation) {
+    setStateError('')
+    try {
+      await mutation.mutateAsync()
+    } catch (err) {
+      setStateError(getLocalizedError(err, t, 'pullRequests.stateFailed'))
+    }
+  }
+
+  const notFound = route === null || isNotFound(error)
+  if (notFound || !pr) {
+    return (
+      <div className="max-w-6xl mx-auto space-y-6">
+        {backLink}
+        {discardModal}
+        {notFound ? (
+          <p className={`text-sm ${MUTED}`}>{t('pullRequests.notFound')}</p>
+        ) : error ? (
+          <p role="alert" className={`text-sm ${ERROR_TEXT}`}>
+            {getLocalizedError(error, t, 'pullRequests.loadOneFailed')}
+          </p>
+        ) : (
+          <div className="flex justify-center py-12">
+            <Spinner size="lg" />
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  const notices = pullRequestNotices(pr, {
+    errorKey: getErrorKey(compare.error),
+    alreadyInBase: compare.data?.already_in_base,
+  })
+  const ready = view.kind === 'ready' ? view.compare : null
+  const tabs = [
+    { key: 'conversation', label: tabLabel(t('pullRequests.tab.conversation'), comments ? String(comments.length) : null) },
+    {
+      key: 'commits',
+      label: tabLabel(t('pullRequests.tab.commits'), ready ? countLabel(ready.commits.length, ready.commits_truncated) : null),
+    },
+    {
+      key: 'files',
+      label: tabLabel(t('pullRequests.tab.files'), ready ? countLabel(ready.files.length, ready.files_truncated) : null),
+    },
+  ]
+
+  return (
+    <div className="max-w-6xl mx-auto space-y-6">
+      <PullRequestHeader
+        pr={pr}
+        backTo={backTo}
+        guard={guard}
+        readOnly={readOnly}
+        onEdit={() => setEditingPull(true)}
+        onClose={() => void changeState(closeMutation)}
+        onReopen={() => void changeState(reopenMutation)}
+        pending={closeMutation.isPending || reopenMutation.isPending}
+        error={stateError}
+        saved={pullSaved}
+      />
+      <PullRequestNotices pr={pr} notices={notices} />
+      <Tabs tabs={tabs} activeTab={tab} onTabChange={switchTab} />
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
+        <div className="min-w-0">
+          {tab === 'conversation' && (
+            <PullRequestConversation
+              projectKey={projectKey}
+              pr={pr}
+              events={events}
+              eventsError={eventsError}
+              comments={comments}
+              commentsError={commentsError}
+              userId={user?.id}
+              readOnly={readOnly}
+              canModerate={canModerate}
+              draft={draft}
+              onDraftChange={setDraft}
+              editing={editing}
+              onEditingChange={setEditing}
+            />
+          )}
+          {tab === 'commits' && <PullRequestCommits view={view} />}
+          {tab === 'files' && <PullRequestFiles view={view} open={openFiles} onToggle={toggleFile} />}
+        </div>
+        <PullRequestSidebar projectKey={projectKey} pr={pr} guard={guard} readOnly={readOnly} />
+      </div>
+      {editingPull && (
+        <EditPullRequestModal projectKey={projectKey} pr={pr} onClose={() => setEditingPull(false)} onSaved={showPullSaved} />
+      )}
+      {discardModal}
+    </div>
+  )
+}

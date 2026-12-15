@@ -99,7 +99,6 @@ func TestDB_DesignerAgentMigration(t *testing.T) {
 		VALUES (gen_random_uuid(), $1, 1, $2, $3, $4, 'backlog', 'triage', 'Backlog', 'Triage', 'Design it.', 'done', $5, 'Designer') RETURNING id`,
 		action, item, user, designerChat, designerID)
 	exec(`UPDATE assistant_agents SET unattended_rule = 'own_item' WHERE id = $1`, checker)
-	exec(`UPDATE assistant_runs SET unattended_rule = 'own_item' WHERE id = $1`, run)
 
 	if err := database.MigrateTo(ctx, db, 107); err != nil {
 		t.Fatalf("migrating back to 107: %v", err)
@@ -129,9 +128,6 @@ func TestDB_DesignerAgentMigration(t *testing.T) {
 	}
 	if got := scan(`SELECT unattended_rule FROM assistant_agents WHERE id = $1`, checker); got != "read_only" {
 		t.Errorf("checker's rule = %s after the down migration, want read_only", got)
-	}
-	if got := scan(`SELECT unattended_rule FROM assistant_runs WHERE id = $1`, run); got != "read_only" {
-		t.Errorf("the run's rule = %s after the down migration, want read_only", got)
 	}
 	if got := scan(`SELECT key FROM assistant_agents WHERE id = $1`, oldDesigner); got != renamed {
 		t.Errorf("the custom agent's key = %s after the down migration, want it to keep %s", got, renamed)

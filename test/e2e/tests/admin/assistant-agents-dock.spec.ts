@@ -231,9 +231,11 @@ test.describe('AI assistant: the dock with two agents', () => {
 
       await tabs.plus.focus();
       await page.keyboard.press('Enter');
-      // The menu opens on its first item, the built-in Designer; the arrow key moves on to the Reader.
+      // The menu goes by name and opens on its first item, the built-in Designer; the arrow key moves on to the built-in Planner, then the Reader.
       const menu = page.getByRole('menu', { name: 'Agents to chat with', exact: true });
       await expect(menu.getByRole('menuitem', { name: /^Designer/ })).toBeFocused();
+      await page.keyboard.press('ArrowDown');
+      await expect(menu.getByRole('menuitem', { name: /^Planner/ })).toBeFocused();
       await page.keyboard.press('ArrowDown');
       await expect(menu.getByRole('menuitem', { name: /^Reader/ })).toBeFocused();
       await page.keyboard.press('Enter');
@@ -496,7 +498,7 @@ test.describe('AI assistant: the dock with two agents', () => {
     }
   });
 
-  test("an admin's dock offers the Designer beside the Assistant", async ({ page, request }) => {
+  test("an admin's dock offers the Designer and the Planner beside the Assistant", async ({ page, request }) => {
     await freshChat(request);
     const a = await itemIn(request, 'Assistant only');
 
@@ -510,10 +512,12 @@ test.describe('AI assistant: the dock with two agents', () => {
     const tabs = tabsOf(panel);
     await expect(tabs.assistant).toHaveAttribute('aria-pressed', 'true');
     await expect(tabs.agent).toBeVisible();
-    // The built-in Designer is always on offer, so the row has the + beside the Assistant and loom's Agent tab.
+    // The built-in Designer and Planner are always on offer, so the row has the + beside the Assistant and loom's Agent tab.
     await expect(tabs.group.getByRole('button')).toHaveCount(3);
     await tabs.plus.click();
-    await expect(page.getByRole('menu', { name: 'Agents to chat with', exact: true }).getByRole('menuitem', { name: /^Designer/ })).toBeVisible();
+    const offered = page.getByRole('menu', { name: 'Agents to chat with', exact: true });
+    await expect(offered.getByRole('menuitem', { name: /^Designer/ })).toBeVisible();
+    await expect(offered.getByRole('menuitem', { name: /^Planner/ })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(panel.getByTestId('assistant-input')).toHaveAttribute('placeholder', 'Ask about Weaver, or ask for a change…');
   });

@@ -1194,9 +1194,9 @@ a turn finds on the other value.
   and `docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md`.
 - An agent is a row of `assistant_agents` (migration `000097_create_assistant_agents`): a key, a
   name, a one-line description, an icon, instructions, a tool set, an unattended rule and optional
-  model and effort. The built-in Assistant (`assistant.BuiltinAgents`) is a row too, but its key,
-  tool set and unattended rule come from code, and its instructions are code's default until an
-  admin edits them. `ResolvedAgent` (`api/internal/service/assistant_agent.go`) is the stored row
+  model and effort. The built-in agents (`assistant.BuiltinAgents`: the Assistant, the Designer and
+  the Planner) are rows too, but their key, tool set and unattended rule come from code, and their
+  instructions are code's default until an admin edits them. `ResolvedAgent` (`api/internal/service/assistant_agent.go`) is the stored row
   overlaid with what code fixes, and it is what a turn is built from. System admins manage agents
   on Admin › Assistant agents (`web/src/pages/SystemAssistantAgentsPage.tsx`, the list, and
   `web/src/pages/SystemAssistantAgentPage.tsx` with `AssistantAgentEditor`, the form), over the

@@ -1,5 +1,5 @@
 ---
-status: approved
+status: implemented
 item: ADEVT-952
 ---
 

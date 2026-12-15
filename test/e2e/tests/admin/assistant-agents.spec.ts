@@ -141,6 +141,19 @@ test.describe('Admin › Assistant agents', () => {
     await expect(row).toContainText('opus · xhigh');
   });
 
+  test('the Planner is listed as a built-in', async ({ page }) => {
+    await page.goto(LIST);
+    const row = page
+      .getByRole('list', { name: 'Assistant agents', exact: true })
+      .getByRole('link')
+      .filter({ has: page.getByText('Planner', { exact: true }) });
+    await expect(row).toHaveCount(1);
+    await expect(row.getByText('Built in', { exact: true })).toBeVisible();
+    await expect(row).toContainText('Turns an approved spec into an implementation plan');
+    await expect(row).toContainText('author · Writes only to its item');
+    await expect(row).toContainText('opus · xhigh');
+  });
+
   test('a taken key is refused and the draft kept', async ({ page, request }) => {
     const n = uniq();
     const key = `taken-${n}`;

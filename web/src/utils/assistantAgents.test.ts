@@ -68,7 +68,7 @@ describe('agentKeyOk', () => {
   })
 
   it('refuses the rest and the reserved keys', () => {
-    for (const k of ['', '-a', 'A', 'a_b', 'a b', 'a'.repeat(65), 'é', 'assistant', 'new', 'options', 'designer']) {
+    for (const k of ['', '-a', 'A', 'a_b', 'a b', 'a'.repeat(65), 'é', 'assistant', 'new', 'options', 'designer', 'planner']) {
       expect(agentKeyOk(k)).toBe(false)
     }
   })

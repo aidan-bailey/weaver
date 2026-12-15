@@ -115,7 +115,7 @@ export interface WorkItem {
   /** The labels with their colours and scopes, for drawing chips. */
   label_details: ItemLabel[]
   repositories?: WorkItemRepoSummary[]
-  complexity: number | null
+  complexity?: string | null
   custom_fields: Record<string, unknown>
   due_date: string | null
   estimated_seconds: number | null
@@ -190,7 +190,7 @@ export interface CreateWorkItemInput {
   status?: string
   assignee_id?: string
   labels?: string[]
-  complexity?: number
+  complexity?: string
   parent_id?: string
   queue_id?: string
   milestone_id?: string
@@ -208,7 +208,7 @@ export interface UpdateWorkItemInput {
   type?: string
   assignee_id?: string | null
   labels?: string[]
-  complexity?: number | null
+  complexity?: string | null
   visibility?: string
   due_date?: string | null
   parent_id?: string | null

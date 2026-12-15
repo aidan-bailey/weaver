@@ -20,6 +20,7 @@ import { LabelPicker } from '@/components/labels/LabelPicker'
 import type { ItemLabel, Label, LabelInput } from '@/api/labelTypes'
 import { dropUnlinkedRepositoryLabels, sameLabelIds } from '@/utils/labels'
 import { statusLabel, statusText } from '@/utils/workflowStatus'
+import { COMPLEXITIES, isComplexity } from '@/utils/complexity'
 
 const TYPES = ['task', 'ticket', 'bug', 'feedback', 'epic']
 const PRIORITIES = ['low', 'medium', 'high', 'critical']
@@ -59,7 +60,7 @@ interface WorkItemFormProps {
     priority?: string
     assignee_id?: string
     labels?: ItemLabel[]
-    complexity?: number | null
+    complexity?: string | null
     visibility?: string
     due_date?: string
     status?: string
@@ -123,7 +124,9 @@ export function WorkItemForm({
   const [assigneeId, setAssigneeId] = useState<string | null>(initialValues.assignee_id ?? null)
   const [pickedLabels, setPickedLabels] = useState<ItemLabel[]>(initialValues.labels ?? [])
   const [visibility, setVisibility] = useState(initialValues.visibility ?? 'internal')
-  const [complexity, setComplexity] = useState(initialValues.complexity != null ? String(initialValues.complexity) : '')
+  // A value that isn't a level (never sent by the API) starts as unset.
+  const initialLevel = isComplexity(initialValues.complexity) ? initialValues.complexity : ''
+  const [complexity, setComplexity] = useState(initialLevel)
   const [dueDate, setDueDate] = useState(initialValues.due_date ?? '')
   const [milestoneId, setMilestoneId] = useState(initialValues.milestone_id ?? '')
   const [status, setStatus] = useState(initialValues.status ?? '')
@@ -165,23 +168,7 @@ export function WorkItemForm({
     return openStatuses[0]?.name ?? ''
   }, [statuses, openStatuses])
 
-  const MAX_COMPLEXITY = 1000000
-
-  function validateComplexity(value: string): string | undefined {
-    if (!value) return undefined
-    const num = Number(value)
-    if (!Number.isInteger(num) || num <= 0) {
-      return t('workitems.form.complexityMustBePositive')
-    }
-    if (num > MAX_COMPLEXITY) {
-      return t('workitems.form.complexityTooLarge')
-    }
-    return undefined
-  }
-
-  const complexityError = validateComplexity(complexity)
   const missingRequired = mode === 'create' && ((!!projects && !projectId) || !type || !title.trim())
-  const hasValidationErrors = !!complexityError
 
   // Anything the user typed or picked. The project is left out: it is
   // pre-selected from the last one used, so re-picking it loses nothing.
@@ -192,7 +179,7 @@ export function WorkItemForm({
     assigneeId !== (initialValues.assignee_id ?? null) ||
     !sameLabelIds(selectedLabels, initialValues.labels ?? []) ||
     visibility !== (initialValues.visibility ?? 'internal') ||
-    complexity !== (initialValues.complexity != null ? String(initialValues.complexity) : '') ||
+    complexity !== initialLevel ||
     dueDate !== (initialValues.due_date ?? '') ||
     milestoneId !== (initialValues.milestone_id ?? '') ||
     watcherIds.length > 0 ||
@@ -272,7 +259,7 @@ export function WorkItemForm({
 
   function submitForm() {
     if (locked) return
-    if (missingRequired || hasValidationErrors) {
+    if (missingRequired) {
       setShowErrors(true)
       return
     }
@@ -287,7 +274,7 @@ export function WorkItemForm({
         status: chosenStatus || undefined,
         assignee_id: assigneeId || undefined,
         labels: selectedLabels.length > 0 ? selectedLabels.map((l) => l.id) : undefined,
-        complexity: complexity ? Number(complexity) : undefined,
+        complexity: complexity || undefined,
         milestone_id: milestoneId || undefined,
         visibility,
         due_date: dueDate || undefined,
@@ -304,8 +291,7 @@ export function WorkItemForm({
       if (status && status !== initialValues.status) values.status = status
       if (!sameLabelIds(selectedLabels, initialValues.labels ?? [])) values.labels = selectedLabels.map((l) => l.id)
       if (assigneeId !== (initialValues.assignee_id ?? null)) values.assignee_id = assigneeId
-      const oldComplexity = initialValues.complexity != null ? String(initialValues.complexity) : ''
-      if (complexity !== oldComplexity) values.complexity = complexity ? Number(complexity) : null
+      if (complexity !== initialLevel) values.complexity = complexity || null
       const oldMilestoneId = initialValues.milestone_id ?? ''
       if (milestoneId !== oldMilestoneId) values.milestone_id = milestoneId || null
       onSubmit(values)
@@ -408,7 +394,12 @@ export function WorkItemForm({
   )
 
   const complexityField = (
-    <Input label={t('workitems.form.complexity')} type="number" min="1" value={complexity} onChange={(e) => setComplexity(e.target.value)} placeholder={t('workitems.form.complexityPlaceholder')} error={complexityError} disabled={locked} />
+    <Select label={t('workitems.form.complexity')} value={complexity} onChange={(e) => setComplexity(e.target.value)} disabled={locked}>
+      <option value="">{t('workitems.form.complexityPlaceholder')}</option>
+      {COMPLEXITIES.map((c) => (
+        <option key={c} value={c}>{t(`workitems.complexities.${c}`)}</option>
+      ))}
+    </Select>
   )
 
   const assigneeField = (

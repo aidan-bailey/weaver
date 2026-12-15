@@ -20,17 +20,7 @@ import { safeRepoHref } from '@/utils/sourceRepo'
 import { middleClickProps, openInNewWindow } from '@/utils/middleClick'
 import { localTimeFormatter } from '@/utils/localTime'
 import { formatTransitionActionEvent } from '@/utils/transitionWarnings'
-
-/** Fields whose values are user UUIDs that should be resolved to display names */
-const userFields = new Set(['assignee_id', 'reporter_id'])
-
-/** Fields whose values should be translated via i18n */
-const translatedFields: Record<string, string> = {
-  status: 'workitems.statuses',
-  priority: 'workitems.priorities',
-  type: 'workitems.types',
-  visibility: 'workitems.visibilities',
-}
+import { resolveActivityValue } from '@/utils/activityValues'
 
 interface ActivityTimelineProps {
   projectKey: string
@@ -134,18 +124,6 @@ function isTruncated(value: string, max: number = TRUNCATE_MAX): boolean {
   return value.length > max
 }
 
-function resolveValue(fieldName: string, value: string, members: ProjectMember[] | undefined, t: TFunction): string {
-  if (userFields.has(fieldName) && members) {
-    const member = members.find((m) => m.user_id === value)
-    if (member) return member.display_name
-  }
-  const prefix = translatedFields[fieldName]
-  if (prefix) {
-    return t(`${prefix}.${value}`, { defaultValue: value })
-  }
-  return value
-}
-
 function isMultiline(value?: string): boolean {
   return !!value && value.includes('\n')
 }
@@ -154,8 +132,8 @@ function FieldChangeDiff({ event, members, t, onExpand }: { event: WorkItemEvent
   if (!event.field_name) return null
   if (!event.old_value && !event.new_value) return null
 
-  const resolvedOld = event.old_value ? resolveValue(event.field_name, event.old_value, members, t) : undefined
-  const resolvedNew = event.new_value ? resolveValue(event.field_name, event.new_value, members, t) : undefined
+  const resolvedOld = event.old_value ? resolveActivityValue(event.field_name, event.old_value, members, t) : undefined
+  const resolvedNew = event.new_value ? resolveActivityValue(event.field_name, event.new_value, members, t) : undefined
 
   // For multiline values (e.g. description), show a proper line-level diff
   if (resolvedOld && resolvedNew && (isMultiline(resolvedOld) || isMultiline(resolvedNew))) {

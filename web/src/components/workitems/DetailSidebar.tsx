@@ -26,6 +26,7 @@ import { needsStartConfirm, statusCategory } from '@/utils/dependencies'
 import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
 import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarningsBanner'
 import { statusText } from '@/utils/workflowStatus'
+import { COMPLEXITIES, isComplexity } from '@/utils/complexity'
 
 interface DetailSidebarProps {
   item: WorkItem
@@ -53,7 +54,6 @@ const PRIORITIES = ['low', 'medium', 'high', 'critical']
 const TYPES = ['task', 'ticket', 'bug', 'feedback', 'epic']
 const VISIBILITIES = ['internal', 'portal', 'public'] as const
 
-const MAX_COMPLEXITY = 1000000
 const NO_LABELS: Label[] = []
 
 function formatDuration(totalSeconds: number): string {
@@ -83,7 +83,6 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
   const { t } = useTranslation()
   const [pendingType, setPendingType] = useState<string | null>(null)
   const [statusWarning, setStatusWarning] = useState(false)
-  const [complexityError, setComplexityError] = useState<string | undefined>(undefined)
   const [showVisibilityInfo, setShowVisibilityInfo] = useState(false)
   const [estimateError, setEstimateError] = useState<string | undefined>(undefined)
   const { data: timeData } = useTimeEntries(projectKey, itemNumber)
@@ -320,43 +319,14 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
       </Field>
 
       <Field label={t('workitems.form.complexity')}>
-        <Input
-          type="number"
-          min="1"
-          defaultValue={item.complexity != null ? String(item.complexity) : ''}
-          placeholder={t('workitems.form.complexityPlaceholder')}
-          error={complexityError}
+        <Select
+          value={isComplexity(item.complexity) ? item.complexity : ''}
+          onChange={(e) => onUpdate({ complexity: e.target.value || null })}
           disabled={readOnly}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-            if (e.key === 'Escape') {
-              (e.target as HTMLInputElement).value = item.complexity != null ? String(item.complexity) : ''
-              setComplexityError(undefined)
-              ;(e.target as HTMLInputElement).blur()
-            }
-          }}
-          onBlur={(e) => {
-            const raw = e.target.value
-            if (!raw) {
-              setComplexityError(undefined)
-              if (item.complexity != null) onUpdate({ complexity: null })
-              return
-            }
-            const num = Number(raw)
-            if (!Number.isInteger(num) || num <= 0) {
-              setComplexityError(t('workitems.form.complexityMustBePositive'))
-              return
-            }
-            if (num > MAX_COMPLEXITY) {
-              setComplexityError(t('workitems.form.complexityTooLarge'))
-              return
-            }
-            setComplexityError(undefined)
-            if (num !== item.complexity) {
-              onUpdate({ complexity: num })
-            }
-          }}
-        />
+        >
+          <option value="">{t('workitems.form.complexityPlaceholder')}</option>
+          {COMPLEXITIES.map((c) => <option key={c} value={c}>{t(`workitems.complexities.${c}`)}</option>)}
+        </Select>
       </Field>
 
       <Field label={t('workitems.form.assignee')}>

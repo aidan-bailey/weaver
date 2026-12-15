@@ -344,8 +344,23 @@ func main() {
 		Mirrors:          repository.NewRepoMirrorRepository(db),
 	}
 	mirrorCfg := config.LoadMirror(os.Getenv)
+	// Pull requests read the same mirrors; their Mirror stays a nil interface
+	// with mirroring off, for the same reason.
+	pullRequestDeps := service.PullRequestDeps{
+		PullRequests: repository.NewPullRequestRepository(db),
+		Sessions:     repository.NewLoomSessionRepository(db),
+		Projects:     projectRepo,
+		Members:      projectMemberRepo,
+		Items:        workItemRepo,
+		Repos:        sourceRepoRepo,
+		ProjectRepos: projectSourceRepoRepo,
+		ItemEvents:   workItemEventRepo,
+		MirrorSync:   repository.NewRepoMirrorRepository(db),
+	}
 	if mirrorCfg.Enabled() {
-		repoCodeDeps.Reader = gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
+		mirrorReader := gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
+		repoCodeDeps.Reader = mirrorReader
+		pullRequestDeps.Mirror = mirrorReader
 	}
 	if serenaCfg != nil {
 		repoCodeDeps.Symbols = serenaclient.New(serenaclient.Options{URL: serenaCfg.URL, Token: serenaCfg.Token})
@@ -797,6 +812,7 @@ func main() {
 	namespaces := handler.NewNamespaceHandler(namespaceService, cfg.BaseURL)
 	sourceRepos := handler.NewSourceRepoHandler(sourceRepoService)
 	githubIssues := handler.NewGitHubIssueHandler(githubIssueService)
+	pullRequests := handler.NewPullRequestHandler(service.NewPullRequestService(pullRequestDeps))
 	serverLogs := handler.NewServerLogHandler(service.NewServerLogService(service.ServerLogDeps{
 		Store:      serverLogRepo,
 		Namespaces: namespaceRepo,
@@ -1175,6 +1191,13 @@ func main() {
 							r.Post("/sync", githubIssues.Sync)
 							r.Get("/{repoId}/{number}", githubIssues.Get)
 						})
+						r.Route("/"+handler.PathPullRequests, func(r chi.Router) {
+							r.Get("/", pullRequests.List)
+							r.Post("/", pullRequests.Open)
+							r.Route("/{repoId}/{number}", func(r chi.Router) {
+								r.Get("/", pullRequests.Get)
+							})
+						})
 						r.Get("/"+handler.PathAgentSessions, agentSessions.ListProject)
 						r.Get("/"+handler.PathAgentSessions+"/active", agentSessions.ListActive)
 						r.Route("/"+handler.PathStats, func(r chi.Router) {
@@ -1189,6 +1212,8 @@ func main() {
 								r.Delete("/", items.Delete)
 								r.Get("/"+handler.PathLabels, labels.ListForItem)
 								r.Post("/"+handler.PathLabels, items.ChangeLabels)
+								r.Get("/"+handler.PathPullRequests, pullRequests.ListForItem)
+								r.Get("/"+handler.PathPullRequests+"/sessions", pullRequests.OpenableSessions)
 								r.Route("/"+handler.PathComments, func(r chi.Router) {
 									r.Get("/", items.ListComments)
 									r.Post("/", items.CreateComment)

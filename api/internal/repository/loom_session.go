@@ -659,6 +659,49 @@ func (r *LoomSessionRepository) GetForItem(ctx context.Context, id, workItemID u
 	return &s, nil
 }
 
+// GetByID returns the session with the given ID; model.ErrNotFound when it is absent.
+func (r *LoomSessionRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.LoomSession, error) {
+	var s model.LoomSession
+	err := scanLoomSession(r.db.QueryRowContext(ctx,
+		`SELECT `+loomSessionColumns+` FROM loom_sessions WHERE id = $1`, id), &s)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("loading loom session: %w", err)
+	}
+	return &s, nil
+}
+
+// listBranchedForItemQuery lists the item's ($1) sessions that have a branch
+// and a repository, which a pull request needs, newest first.
+const listBranchedForItemQuery = `SELECT ` + loomSessionColumns + `
+	FROM loom_sessions
+	WHERE work_item_id = $1 AND branch IS NOT NULL AND source_repository_id IS NOT NULL
+	ORDER BY created_at DESC`
+
+// ListBranchedForItem returns the work item's sessions that have a branch and a
+// repository, newest first.
+func (r *LoomSessionRepository) ListBranchedForItem(ctx context.Context, workItemID uuid.UUID) ([]model.LoomSession, error) {
+	rows, err := r.db.QueryContext(ctx, listBranchedForItemQuery, workItemID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the item's branched loom sessions: %w", err)
+	}
+	defer rows.Close()
+	var out []model.LoomSession
+	for rows.Next() {
+		var s model.LoomSession
+		if err := scanLoomSession(rows, &s); err != nil {
+			return nil, fmt.Errorf("scanning loom session: %w", err)
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing the item's branched loom sessions: %w", err)
+	}
+	return out, nil
+}
+
 // listArchivedForItemQuery lists the item's ended sessions that kept an
 // archive (a stored zip, or at least one copied chat), newest first.
 const listArchivedForItemQuery = `SELECT ` + loomSessionColumns + `

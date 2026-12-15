@@ -1,0 +1,577 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+// PullRequestStore persists pull requests (repository.PullRequestRepository).
+type PullRequestStore interface {
+	Create(ctx context.Context, pr *model.PullRequest, sessionItemID uuid.UUID, opened *model.PullRequestEvent) error
+	GetByNumber(ctx context.Context, repoID uuid.UUID, number int) (*model.PullRequest, error)
+	OpenForSession(ctx context.Context, sessionID uuid.UUID) (*model.PullRequest, error)
+	List(ctx context.Context, f model.PullRequestFilter) ([]model.PullRequest, bool, error)
+	Update(ctx context.Context, id uuid.UUID, title, description *string, ev *model.PullRequestEvent) error
+	SetState(ctx context.Context, id uuid.UUID, from, to string, by *uuid.UUID, ev *model.PullRequestEvent) (bool, error)
+	Items(ctx context.Context, prID uuid.UUID) ([]model.PullRequestItem, error)
+	LinkItem(ctx context.Context, prID, workItemID uuid.UUID, by *uuid.UUID, ev *model.PullRequestEvent) (bool, error)
+	UnlinkItem(ctx context.Context, prID, workItemID uuid.UUID, ev *model.PullRequestEvent) (bool, error)
+	Events(ctx context.Context, prID uuid.UUID) ([]model.PullRequestEvent, error)
+}
+
+// PullRequestSessions reads agent sessions (repository.LoomSessionRepository).
+type PullRequestSessions interface {
+	GetByID(ctx context.Context, id uuid.UUID) (*model.LoomSession, error)
+	ListBranchedForItem(ctx context.Context, workItemID uuid.UUID) ([]model.LoomSession, error)
+}
+
+// PullRequestItems reads work items (repository.WorkItemRepository). Both
+// lookups answer model.ErrNotFound for a deleted item.
+type PullRequestItems interface {
+	GetByProjectAndNumber(ctx context.Context, projectID uuid.UUID, n int) (*model.WorkItem, error)
+	GetByID(ctx context.Context, id uuid.UUID) (*model.WorkItem, error)
+}
+
+// PullRequestRepos reads the repository catalog (repository.SourceRepoRepository).
+// GetByID answers model.ErrNotFound for a deleted repository.
+type PullRequestRepos interface {
+	GetByID(ctx context.Context, id uuid.UUID) (*model.SourceRepo, error)
+}
+
+// PullRequestProjectRepos asks whether a repository is assigned to a project
+// (repository.ProjectSourceRepoRepository).
+type PullRequestProjectRepos interface {
+	IsAssigned(ctx context.Context, projectID, repoID uuid.UUID) (bool, error)
+}
+
+// PullRequestItemEvents records work item events (repository.WorkItemEventRepository).
+type PullRequestItemEvents interface {
+	Create(ctx context.Context, event *model.WorkItemEvent) error
+}
+
+// PullRequestMirrorSync queues a mirror sync (repository.RepoMirrorRepository).
+type PullRequestMirrorSync interface {
+	RequestSync(ctx context.Context, id uuid.UUID) (bool, error)
+}
+
+// PullRequestMirror reads a repository's mirror (gitmirror.Reader). The
+// service holds it as a nil interface when mirroring is off.
+type PullRequestMirror interface {
+	Exists(repoID uuid.UUID) bool
+	Resolve(ctx context.Context, repoID uuid.UUID, ref string) (model.CodeRef, error)
+	MergeBase(ctx context.Context, repoID uuid.UUID, a, b string) (string, error)
+}
+
+// PullRequestDeps groups PullRequestService's dependencies. Mirror is nil
+// when mirroring is off.
+type PullRequestDeps struct {
+	PullRequests PullRequestStore
+	Sessions     PullRequestSessions
+	Projects     SourceRepoProjectLookup
+	Members      SourceRepoProjectMembers
+	Items        PullRequestItems
+	Repos        PullRequestRepos
+	ProjectRepos PullRequestProjectRepos
+	ItemEvents   PullRequestItemEvents
+	MirrorSync   PullRequestMirrorSync
+	Mirror       PullRequestMirror
+}
+
+// PullRequestService serves pull requests: a session branch's request to land
+// on its base, reviewed in Weaver. Anyone with a project role but customer
+// may read them; owners, admins and members may change them.
+type PullRequestService struct {
+	prs          PullRequestStore
+	sessions     PullRequestSessions
+	projects     SourceRepoProjectLookup
+	members      SourceRepoProjectMembers
+	items        PullRequestItems
+	repos        PullRequestRepos
+	projectRepos PullRequestProjectRepos
+	itemEvents   PullRequestItemEvents
+	mirrorSync   PullRequestMirrorSync
+	mirror       PullRequestMirror
+}
+
+// NewPullRequestService creates a PullRequestService.
+func NewPullRequestService(d PullRequestDeps) *PullRequestService {
+	return &PullRequestService{
+		prs:          d.PullRequests,
+		sessions:     d.Sessions,
+		projects:     d.Projects,
+		members:      d.Members,
+		items:        d.Items,
+		repos:        d.Repos,
+		projectRepos: d.ProjectRepos,
+		itemEvents:   d.ItemEvents,
+		mirrorSync:   d.MirrorSync,
+		mirror:       d.Mirror,
+	}
+}
+
+var (
+	pullRequestReadRoles  = []string{model.ProjectRoleOwner, model.ProjectRoleAdmin, model.ProjectRoleMember, model.ProjectRoleViewer}
+	pullRequestWriteRoles = []string{model.ProjectRoleOwner, model.ProjectRoleAdmin, model.ProjectRoleMember}
+)
+
+// PullRequestDetail is a pull request with the items it links and its
+// session. Session is nil once the session row is gone.
+type PullRequestDetail struct {
+	model.PullRequest
+	Items   []model.PullRequestItem
+	Session *model.LoomSession
+}
+
+// PullRequestPage is one page of a project's pull requests.
+type PullRequestPage struct {
+	PullRequests []model.PullRequest
+	HasMore      bool
+}
+
+// OpenPullRequestInput is an Open request.
+type OpenPullRequestInput struct {
+	SessionID          uuid.UUID
+	Title, Description string
+}
+
+// PullRequestListInput filters List. State is "" (open), open, closed,
+// merged or all.
+type PullRequestListInput struct {
+	State        string
+	RepositoryID *uuid.UUID
+	Cursor       *uuid.UUID
+	Limit        int
+}
+
+// OpenableSession is a session of an item that has a branch and a
+// repository, for the Open dialog. OpenPullRequest is the session's open pull
+// request, nil when it has none.
+type OpenableSession struct {
+	Session         model.LoomSession
+	RepositoryName  string
+	OpenPullRequest *model.PullRequest
+}
+
+// project resolves the project and checks the caller may read (write false)
+// or change (write true) its pull requests. A system administrator may do
+// both; a system API key may do neither, since a pull request and its
+// comments need an author. A non-member and a customer get model.ErrNotFound,
+// so the project's existence is not revealed; a viewer who writes gets
+// model.ErrForbidden.
+func (s *PullRequestService) project(ctx context.Context, info *model.AuthInfo, projectKey string, write bool) (*model.Project, error) {
+	if info == nil || info.IsSystemKey() {
+		return nil, model.ErrForbidden
+	}
+	project, err := s.projects.GetByKey(ctx, projectKey)
+	if err != nil {
+		return nil, fmt.Errorf("resolving project: %w", err)
+	}
+	if info.GlobalRole == model.RoleAdmin {
+		return project, nil
+	}
+	member, err := s.members.GetByProjectAndUser(ctx, project.ID, info.UserID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("checking project membership: %w", err)
+	}
+	if !hasRole(member.Role, pullRequestReadRoles) {
+		return nil, model.ErrNotFound
+	}
+	if write && !hasRole(member.Role, pullRequestWriteRoles) {
+		return nil, model.ErrForbidden
+	}
+	return project, nil
+}
+
+// load resolves the project and one of its pull requests. A pull request of
+// another project is model.ErrNotFound.
+func (s *PullRequestService) load(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int, write bool) (*model.Project, *model.PullRequest, error) {
+	project, err := s.project(ctx, info, projectKey, write)
+	if err != nil {
+		return nil, nil, err
+	}
+	pr, err := s.prs.GetByNumber(ctx, repoID, number)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, nil, model.ErrNotFound
+		}
+		return nil, nil, fmt.Errorf("loading pull request: %w", err)
+	}
+	if pr.ProjectID != project.ID {
+		return nil, nil, model.ErrNotFound
+	}
+	return project, pr, nil
+}
+
+// detail adds a pull request's linked items and session.
+func (s *PullRequestService) detail(ctx context.Context, pr *model.PullRequest) (*PullRequestDetail, error) {
+	items, err := s.prs.Items(ctx, pr.ID)
+	if err != nil {
+		return nil, fmt.Errorf("loading pull request items: %w", err)
+	}
+	d := &PullRequestDetail{PullRequest: *pr, Items: items}
+	if pr.SessionID != nil {
+		sess, err := s.sessions.GetByID(ctx, *pr.SessionID)
+		switch {
+		case err == nil:
+			d.Session = sess
+		case errors.Is(err, model.ErrNotFound):
+		default:
+			return nil, fmt.Errorf("loading pull request session: %w", err)
+		}
+	}
+	return d, nil
+}
+
+// validatePullRequestTitle returns the trimmed title, or the keyed 400 for a
+// blank or over-long one.
+func validatePullRequestTitle(title string) (string, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return "", model.NewKeyedError(model.ErrValidation, "pull_request_title_required", "title is required", nil)
+	}
+	if len(title) > model.MaxWorkItemTitleLen {
+		return "", model.NewKeyedError(model.ErrValidation, "pull_request_title_too_long",
+			fmt.Sprintf("title exceeds %d characters", model.MaxWorkItemTitleLen),
+			map[string]string{"max": strconv.Itoa(model.MaxWorkItemTitleLen)})
+	}
+	return title, nil
+}
+
+// validatePullRequestDescription returns the keyed 400 for an over-long
+// description.
+func validatePullRequestDescription(description string) error {
+	if len(description) > model.MaxWorkItemDescriptionLen {
+		return model.NewKeyedError(model.ErrValidation, "pull_request_description_too_long",
+			fmt.Sprintf("description exceeds %d characters", model.MaxWorkItemDescriptionLen),
+			map[string]string{"max": strconv.Itoa(model.MaxWorkItemDescriptionLen)})
+	}
+	return nil
+}
+
+func pullRequestNoRepository() error {
+	return model.NewKeyedError(model.ErrConflict, "pull_request_no_repository",
+		"the session's repository is missing or no longer assigned to the project", nil)
+}
+
+func pullRequestAlreadyOpen() error {
+	return model.NewKeyedError(model.ErrConflict, "pull_request_already_open",
+		"this session already has an open pull request", nil)
+}
+
+// sessionRepository resolves the repository a session's pull request would
+// target: the session must have one, it must not be deleted and it must be
+// assigned to the project. Anything else is the keyed 409.
+func (s *PullRequestService) sessionRepository(ctx context.Context, projectID uuid.UUID, sess *model.LoomSession) (*model.SourceRepo, error) {
+	if sess.SourceRepositoryID == nil {
+		return nil, pullRequestNoRepository()
+	}
+	repo, err := s.repos.GetByID(ctx, *sess.SourceRepositoryID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, pullRequestNoRepository()
+		}
+		return nil, fmt.Errorf("loading repository: %w", err)
+	}
+	assigned, err := s.projectRepos.IsAssigned(ctx, projectID, repo.ID)
+	if err != nil {
+		return nil, fmt.Errorf("checking repository assignment: %w", err)
+	}
+	if !assigned {
+		return nil, pullRequestNoRepository()
+	}
+	return repo, nil
+}
+
+// baseBranch names the branch a pull request lands on: the mirror's default
+// branch, else the catalog's. "" means neither knows one.
+func (s *PullRequestService) baseBranch(ctx context.Context, repo *model.SourceRepo) string {
+	if s.mirror != nil && s.mirror.Exists(repo.ID) {
+		ref, err := s.mirror.Resolve(ctx, repo.ID, "")
+		if err == nil && ref.Name != "" {
+			return ref.Name
+		}
+		if err != nil && !mirrorAnswersMissing(err) {
+			log.Ctx(ctx).Warn().Err(err).Str("repository_id", repo.ID.String()).
+				Msg("reading the mirror's default branch for a pull request")
+		}
+	}
+	if repo.DefaultBranch != nil {
+		return *repo.DefaultBranch
+	}
+	return ""
+}
+
+// Open opens a pull request for one of the project's sessions: its branch
+// onto the repository's default branch. The session's item is linked, and the
+// repository's mirror is asked to sync so the branch shows up.
+func (s *PullRequestService) Open(ctx context.Context, info *model.AuthInfo, projectKey string, in OpenPullRequestInput) (*PullRequestDetail, error) {
+	project, err := s.project(ctx, info, projectKey, true)
+	if err != nil {
+		return nil, err
+	}
+	title, err := validatePullRequestTitle(in.Title)
+	if err != nil {
+		return nil, err
+	}
+	if err := validatePullRequestDescription(in.Description); err != nil {
+		return nil, err
+	}
+
+	sess, err := s.sessions.GetByID(ctx, in.SessionID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("loading session: %w", err)
+	}
+	item, err := s.items.GetByID(ctx, sess.WorkItemID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("loading the session's item: %w", err)
+	}
+	if item.ProjectID != project.ID {
+		return nil, model.ErrNotFound
+	}
+	if sess.Branch == nil || *sess.Branch == "" {
+		return nil, model.NewKeyedError(model.ErrConflict, "pull_request_no_branch",
+			"the session has no branch yet", nil)
+	}
+	repo, err := s.sessionRepository(ctx, project.ID, sess)
+	if err != nil {
+		return nil, err
+	}
+	switch _, err := s.prs.OpenForSession(ctx, sess.ID); {
+	case err == nil:
+		return nil, pullRequestAlreadyOpen()
+	case !errors.Is(err, model.ErrNotFound):
+		return nil, fmt.Errorf("checking the session's open pull request: %w", err)
+	}
+
+	base := s.baseBranch(ctx, repo)
+	if base == "" {
+		return nil, model.NewKeyedError(model.ErrConflict, "pull_request_base_unknown",
+			"the repository's default branch is unknown", nil)
+	}
+	tip, err := readPullRequestTip(ctx, s.mirror, repo.ID, *sess.Branch, base)
+	if err != nil {
+		return nil, err
+	}
+	if tip.OnBase {
+		return nil, model.NewKeyedError(model.ErrConflict, "pull_request_already_on_base",
+			fmt.Sprintf("this branch is already on %s; there is nothing to review", base),
+			map[string]string{"base": base})
+	}
+
+	pr := &model.PullRequest{
+		ID:           uuid.Must(uuid.NewV7()),
+		RepositoryID: repo.ID,
+		ProjectID:    project.ID,
+		SessionID:    &sess.ID,
+		HeadBranch:   *sess.Branch,
+		BaseBranch:   base,
+		Title:        title,
+		Description:  in.Description,
+		AuthorID:     &info.UserID,
+		State:        model.PullRequestOpen,
+	}
+	if tip.Found {
+		head := tip.Head
+		pr.OpenedCommit, pr.HeadCommit = &head, &head
+		if tip.MergeBase != "" {
+			mb := tip.MergeBase
+			pr.MergeBase = &mb
+		}
+	} else {
+		pr.OpenedCommit = sess.HeadCommit
+	}
+	opened := &model.PullRequestEvent{
+		ID:        uuid.Must(uuid.NewV7()),
+		ActorID:   &info.UserID,
+		EventType: model.PullRequestEventOpened,
+	}
+	if err := s.prs.Create(ctx, pr, item.ID, opened); err != nil {
+		if errors.Is(err, model.ErrAlreadyExists) {
+			return nil, pullRequestAlreadyOpen()
+		}
+		return nil, fmt.Errorf("opening pull request: %w", err)
+	}
+
+	s.recordItemLink(ctx, info, item.ID, pr, repo)
+	if s.mirrorSync != nil {
+		if _, err := s.mirrorSync.RequestSync(ctx, repo.ID); err != nil {
+			log.Ctx(ctx).Error().Err(err).Str("repository_id", repo.ID.String()).
+				Msg("requesting a mirror sync for a new pull request")
+		}
+	}
+	log.Ctx(ctx).Info().
+		Str("project_key", projectKey).
+		Str("pull_request_id", pr.ID.String()).
+		Int("number", pr.Number).
+		Str("user_id", info.UserID.String()).
+		Msg("pull request opened")
+
+	return s.get(ctx, repo.ID, pr.Number)
+}
+
+// recordItemLink writes the linked item's Activity entry for a pull request.
+// A failure is logged: the pull request is already open.
+func (s *PullRequestService) recordItemLink(ctx context.Context, info *model.AuthInfo, itemID uuid.UUID, pr *model.PullRequest, repo *model.SourceRepo) {
+	actorID, actorType, metadata := eventActorFromAuthInfo(info)
+	if metadata == nil {
+		metadata = map[string]interface{}{}
+	}
+	metadata["pull_request_id"] = pr.ID.String()
+	metadata["repository_id"] = repo.ID.String()
+	metadata["repository_name"] = repo.Name
+	metadata["number"] = pr.Number
+	ev := &model.WorkItemEvent{
+		ID:         uuid.Must(uuid.NewV7()),
+		WorkItemID: itemID,
+		ActorID:    actorID,
+		ActorType:  actorType,
+		EventType:  model.WorkItemEventPullRequestLinked,
+		Metadata:   metadata,
+		Visibility: model.VisibilityInternal,
+	}
+	if err := s.itemEvents.Create(ctx, ev); err != nil {
+		log.Ctx(ctx).Error().Err(err).
+			Str("event_type", ev.EventType).
+			Str("work_item_id", itemID.String()).
+			Msg("failed to record work item event")
+	}
+}
+
+// get reads a pull request by repository and number, with its detail, for a
+// caller that already holds access.
+func (s *PullRequestService) get(ctx context.Context, repoID uuid.UUID, number int) (*PullRequestDetail, error) {
+	pr, err := s.prs.GetByNumber(ctx, repoID, number)
+	if err != nil {
+		return nil, fmt.Errorf("loading pull request: %w", err)
+	}
+	return s.detail(ctx, pr)
+}
+
+// Get returns one of the project's pull requests.
+func (s *PullRequestService) Get(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int) (*PullRequestDetail, error) {
+	_, pr, err := s.load(ctx, info, projectKey, repoID, number, false)
+	if err != nil {
+		return nil, err
+	}
+	return s.detail(ctx, pr)
+}
+
+// List returns one page of the project's pull requests, newest first. An
+// empty state lists the open ones; "all" lists every state.
+func (s *PullRequestService) List(ctx context.Context, info *model.AuthInfo, projectKey string, in PullRequestListInput) (*PullRequestPage, error) {
+	project, err := s.project(ctx, info, projectKey, false)
+	if err != nil {
+		return nil, err
+	}
+	state := in.State
+	switch state {
+	case "":
+		state = model.PullRequestOpen
+	case "all":
+		state = ""
+	case model.PullRequestOpen, model.PullRequestClosed, model.PullRequestMerged:
+	default:
+		return nil, model.NewKeyedError(model.ErrValidation, "invalid_pull_request_state",
+			"state must be open, closed, merged or all", nil)
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = model.DefaultPullRequestPageLimit
+	}
+	limit = min(limit, model.MaxPullRequestPageLimit)
+	prs, more, err := s.prs.List(ctx, model.PullRequestFilter{
+		ProjectID:    project.ID,
+		State:        state,
+		RepositoryID: in.RepositoryID,
+		Cursor:       in.Cursor,
+		Limit:        limit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing pull requests: %w", err)
+	}
+	return &PullRequestPage{PullRequests: prs, HasMore: more}, nil
+}
+
+// itemFor resolves the project and one of its work items for a read.
+func (s *PullRequestService) itemFor(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (*model.WorkItem, error) {
+	project, err := s.project(ctx, info, projectKey, false)
+	if err != nil {
+		return nil, err
+	}
+	item, err := s.items.GetByProjectAndNumber(ctx, project.ID, itemNumber)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("resolving work item: %w", err)
+	}
+	return item, nil
+}
+
+// ListForItem returns the pull requests linked to a work item, newest first.
+func (s *PullRequestService) ListForItem(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) ([]model.PullRequest, error) {
+	item, err := s.itemFor(ctx, info, projectKey, itemNumber)
+	if err != nil {
+		return nil, err
+	}
+	prs, _, err := s.prs.List(ctx, model.PullRequestFilter{
+		ProjectID:  item.ProjectID,
+		WorkItemID: &item.ID,
+		Limit:      model.MaxPullRequestPageLimit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing the item's pull requests: %w", err)
+	}
+	return prs, nil
+}
+
+// OpenableSessions returns the item's sessions that have a branch and a
+// repository the project can still open a pull request on, newest first. A
+// session that already has an open pull request is returned with it.
+func (s *PullRequestService) OpenableSessions(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) ([]OpenableSession, error) {
+	item, err := s.itemFor(ctx, info, projectKey, itemNumber)
+	if err != nil {
+		return nil, err
+	}
+	sessions, err := s.sessions.ListBranchedForItem(ctx, item.ID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the item's sessions: %w", err)
+	}
+	out := make([]OpenableSession, 0, len(sessions))
+	for i := range sessions {
+		repo, err := s.sessionRepository(ctx, item.ProjectID, &sessions[i])
+		if err != nil {
+			if errors.Is(err, model.ErrConflict) {
+				continue // its repository is gone or no longer the project's
+			}
+			return nil, err
+		}
+		o := OpenableSession{Session: sessions[i], RepositoryName: repo.Name}
+		open, err := s.prs.OpenForSession(ctx, sessions[i].ID)
+		switch {
+		case err == nil:
+			o.OpenPullRequest = open
+		case !errors.Is(err, model.ErrNotFound):
+			return nil, fmt.Errorf("checking the session's open pull request: %w", err)
+		}
+		out = append(out, o)
+	}
+	return out, nil
+}

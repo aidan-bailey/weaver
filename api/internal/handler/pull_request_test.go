@@ -1,0 +1,606 @@
+package handler
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
+	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
+)
+
+// prhStore is an in-memory service.PullRequestStore.
+type prhStore struct {
+	prs      []*model.PullRequest
+	listF    model.PullRequestFilter
+	listOut  []model.PullRequest
+	listMore bool
+	items    []model.PullRequestItem
+}
+
+func (s *prhStore) Create(_ context.Context, pr *model.PullRequest, _ uuid.UUID, _ *model.PullRequestEvent) error {
+	pr.Number = len(s.prs) + 1
+	pr.CreatedAt = time.Date(2026, 12, 15, 10, 0, 0, 0, time.FixedZone("x", 3600))
+	pr.UpdatedAt = pr.CreatedAt
+	cp := *pr
+	cp.RepositoryName = "api"
+	fullName := "acme/api"
+	cp.RepositoryFullName = &fullName
+	name := "Mia"
+	cp.AuthorName = &name
+	s.prs = append(s.prs, &cp)
+	s.items = []model.PullRequestItem{{ItemNumber: 7, DisplayID: "TEST-7", Title: "The item", Status: "open", SessionItem: true}}
+	return nil
+}
+
+func (s *prhStore) GetByNumber(_ context.Context, repoID uuid.UUID, number int) (*model.PullRequest, error) {
+	for _, p := range s.prs {
+		if p.RepositoryID == repoID && p.Number == number {
+			cp := *p
+			return &cp, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+func (s *prhStore) OpenForSession(_ context.Context, id uuid.UUID) (*model.PullRequest, error) {
+	for _, p := range s.prs {
+		if p.SessionID != nil && *p.SessionID == id && p.State == model.PullRequestOpen {
+			cp := *p
+			return &cp, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+func (s *prhStore) List(_ context.Context, f model.PullRequestFilter) ([]model.PullRequest, bool, error) {
+	s.listF = f
+	return s.listOut, s.listMore, nil
+}
+
+func (s *prhStore) Update(context.Context, uuid.UUID, *string, *string, *model.PullRequestEvent) error {
+	return nil
+}
+
+func (s *prhStore) SetState(context.Context, uuid.UUID, string, string, *uuid.UUID, *model.PullRequestEvent) (bool, error) {
+	return false, nil
+}
+
+func (s *prhStore) Items(context.Context, uuid.UUID) ([]model.PullRequestItem, error) {
+	return s.items, nil
+}
+
+func (s *prhStore) LinkItem(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID, *model.PullRequestEvent) (bool, error) {
+	return false, nil
+}
+
+func (s *prhStore) UnlinkItem(context.Context, uuid.UUID, uuid.UUID, *model.PullRequestEvent) (bool, error) {
+	return false, nil
+}
+
+func (s *prhStore) Events(context.Context, uuid.UUID) ([]model.PullRequestEvent, error) {
+	return nil, nil
+}
+
+type prhSessions struct {
+	rows map[uuid.UUID]*model.LoomSession
+}
+
+func (s *prhSessions) GetByID(_ context.Context, id uuid.UUID) (*model.LoomSession, error) {
+	if row, ok := s.rows[id]; ok {
+		cp := *row
+		return &cp, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+func (s *prhSessions) ListBranchedForItem(_ context.Context, itemID uuid.UUID) ([]model.LoomSession, error) {
+	var out []model.LoomSession
+	for _, row := range s.rows {
+		if row.WorkItemID == itemID && row.Branch != nil && row.SourceRepositoryID != nil {
+			out = append(out, *row)
+		}
+	}
+	return out, nil
+}
+
+type prhItems struct{ item *model.WorkItem }
+
+func (i *prhItems) GetByProjectAndNumber(_ context.Context, projectID uuid.UUID, n int) (*model.WorkItem, error) {
+	if i.item.ProjectID == projectID && i.item.ItemNumber == n {
+		return i.item, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+func (i *prhItems) GetByID(_ context.Context, id uuid.UUID) (*model.WorkItem, error) {
+	if i.item.ID == id {
+		return i.item, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+type prhRepos struct{ repo *model.SourceRepo }
+
+func (r *prhRepos) GetByID(_ context.Context, id uuid.UUID) (*model.SourceRepo, error) {
+	if r.repo != nil && r.repo.ID == id {
+		return r.repo, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+type prhAssigned struct{ ok bool }
+
+func (a *prhAssigned) IsAssigned(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return a.ok, nil
+}
+
+type prhItemEvents struct{ n int }
+
+func (e *prhItemEvents) Create(context.Context, *model.WorkItemEvent) error { e.n++; return nil }
+
+type prhMirrorSync struct{ n int }
+
+func (m *prhMirrorSync) RequestSync(context.Context, uuid.UUID) (bool, error) {
+	m.n++
+	return true, nil
+}
+
+type prhMirror struct {
+	refs      map[string]string
+	mergeBase string
+}
+
+func (m *prhMirror) Exists(uuid.UUID) bool { return true }
+
+func (m *prhMirror) Resolve(_ context.Context, _ uuid.UUID, ref string) (model.CodeRef, error) {
+	if ref == "" {
+		ref = "main"
+	}
+	c, ok := m.refs[ref]
+	if !ok {
+		return model.CodeRef{}, fmt.Errorf("%w: %s", gitmirror.ErrRefNotFound, ref)
+	}
+	return model.CodeRef{Name: ref, Commit: c}, nil
+}
+
+func (m *prhMirror) MergeBase(context.Context, uuid.UUID, string, string) (string, error) {
+	return m.mergeBase, nil
+}
+
+const (
+	prhHead  = "1111111111111111111111111111111111111111"
+	prhBase  = "2222222222222222222222222222222222222222"
+	prhMerge = "3333333333333333333333333333333333333333"
+	prhToken = "enc-token-do-not-leak"
+)
+
+type prhEnv struct {
+	store    *prhStore
+	sessions *prhSessions
+	assigned *prhAssigned
+	repos    *prhRepos
+	mirror   *prhMirror
+	members  *mockProjectMemberRepo
+	project  *model.Project
+	repo     *model.SourceRepo
+	item     *model.WorkItem
+	session  *model.LoomSession
+	router   http.Handler
+}
+
+func newPRHEnv(t *testing.T) *prhEnv {
+	t.Helper()
+	fullName := "acme/api"
+	token := prhToken
+	branchName := "main"
+	branch := "weaver/feature"
+	e := &prhEnv{
+		store:    &prhStore{},
+		assigned: &prhAssigned{ok: true},
+		members:  newMockProjectMemberRepo(),
+		project:  &model.Project{ID: uuid.New(), Key: "TEST", Name: "Test"},
+		repo:     &model.SourceRepo{ID: uuid.New(), Name: "api", FullName: &fullName, TokenEnc: &token, DefaultBranch: &branchName},
+		mirror:   &prhMirror{refs: map[string]string{"main": prhBase, branch: prhHead}, mergeBase: prhMerge},
+	}
+	e.item = &model.WorkItem{ID: uuid.New(), ProjectID: e.project.ID, ItemNumber: 7}
+	e.session = &model.LoomSession{
+		ID: uuid.New(), WorkItemID: e.item.ID, SourceRepositoryID: &e.repo.ID, Branch: &branch,
+		Title: "Agent session", Status: "running", CreatedAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
+	}
+	e.sessions = &prhSessions{rows: map[uuid.UUID]*model.LoomSession{e.session.ID: e.session}}
+	e.repos = &prhRepos{repo: e.repo}
+	projects := newMockProjectRepo()
+	if err := projects.Create(context.Background(), e.project); err != nil {
+		t.Fatal(err)
+	}
+	h := NewPullRequestHandler(service.NewPullRequestService(service.PullRequestDeps{
+		PullRequests: e.store, Sessions: e.sessions, Projects: projects, Members: e.members,
+		Items: &prhItems{item: e.item}, Repos: e.repos, ProjectRepos: e.assigned,
+		ItemEvents: &prhItemEvents{}, MirrorSync: &prhMirrorSync{}, Mirror: e.mirror,
+	}))
+	r := chi.NewRouter()
+	r.Route("/api/v1/{namespace}/projects/{projectKey}", func(r chi.Router) {
+		r.Route("/"+PathPullRequests, func(r chi.Router) {
+			r.Get("/", h.List)
+			r.Post("/", h.Open)
+			r.Route("/{repoId}/{number}", func(r chi.Router) {
+				r.Get("/", h.Get)
+			})
+		})
+		r.Route("/"+PathItems+"/{itemNumber}", func(r chi.Router) {
+			r.Get("/"+PathPullRequests, h.ListForItem)
+			r.Get("/"+PathPullRequests+"/sessions", h.OpenableSessions)
+		})
+	})
+	e.router = r
+	return e
+}
+
+func (e *prhEnv) user(role string) *model.AuthInfo {
+	info := &model.AuthInfo{UserID: uuid.New(), Email: "u@test.com", GlobalRole: model.RoleUser}
+	if role != "" {
+		_ = e.members.Add(context.Background(), &model.ProjectMember{ID: uuid.New(), ProjectID: e.project.ID, UserID: info.UserID, Role: role})
+	}
+	return info
+}
+
+func (e *prhEnv) do(method, path string, body any, info *model.AuthInfo) *httptest.ResponseRecorder {
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			panic(err)
+		}
+	}
+	req := httptest.NewRequest(method, "/api/v1/acme/projects/TEST"+path, &buf)
+	if info != nil {
+		req = req.WithContext(model.ContextWithAuthInfo(req.Context(), info))
+	}
+	w := httptest.NewRecorder()
+	e.router.ServeHTTP(w, req)
+	return w
+}
+
+func (e *prhEnv) openBody(mut func(m map[string]any)) map[string]any {
+	m := map[string]any{"session_id": e.session.ID.String(), "title": "Add the feature", "description": "details"}
+	if mut != nil {
+		mut(m)
+	}
+	return m
+}
+
+func TestPullRequestHandler_Open_201(t *testing.T) {
+	e := newPRHEnv(t)
+	w := e.do(http.MethodPost, "/pull-requests", e.openBody(nil), e.user(model.ProjectRoleMember))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), prhToken) {
+		t.Error("the response carries the repository's access token")
+	}
+	data := decodeMap(t, w)["data"].(map[string]any)
+	if data["number"] != float64(1) || data["state"] != "open" || data["title"] != "Add the feature" || data["description"] != "details" {
+		t.Errorf("data = %v", data)
+	}
+	repo := data["repository"].(map[string]any)
+	if repo["name"] != "api" || repo["full_name"] != "acme/api" || repo["id"] != e.repo.ID.String() {
+		t.Errorf("repository = %v", repo)
+	}
+	items := data["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["session_item"] != true || items[0].(map[string]any)["display_id"] != "TEST-7" {
+		t.Errorf("items = %v", items)
+	}
+	author := data["author"].(map[string]any)
+	if author["display_name"] != "Mia" {
+		t.Errorf("author = %v", author)
+	}
+	if data["head_branch"] != "weaver/feature" || data["base_branch"] != "main" || data["head_commit"] != prhHead || data["merge_base"] != prhMerge {
+		t.Errorf("branches/commits = %v", data)
+	}
+	if got := data["created_at"]; got != "2026-12-15T09:00:00Z" {
+		t.Errorf("created_at = %v, want UTC", got)
+	}
+}
+
+func TestPullRequestHandler_Open_ErrorKeys(t *testing.T) {
+	tests := []struct {
+		name       string
+		mutate     func(e *prhEnv, body map[string]any)
+		wantStatus int
+		wantKey    string
+	}{
+		{"no branch", func(e *prhEnv, _ map[string]any) { e.session.Branch = nil }, 409, "pull_request_no_branch"},
+		{"no repository", func(e *prhEnv, _ map[string]any) { e.session.SourceRepositoryID = nil }, 409, "pull_request_no_repository"},
+		{"deleted repository", func(e *prhEnv, _ map[string]any) { e.repos.repo = nil }, 409, "pull_request_no_repository"},
+		{"unassigned repository", func(e *prhEnv, _ map[string]any) { e.assigned.ok = false }, 409, "pull_request_no_repository"},
+		{"already open", func(e *prhEnv, _ map[string]any) {
+			e.store.prs = append(e.store.prs, &model.PullRequest{SessionID: &e.session.ID, State: model.PullRequestOpen})
+		}, 409, "pull_request_already_open"},
+		{"on base", func(e *prhEnv, _ map[string]any) { e.mirror.mergeBase = prhHead }, 409, "pull_request_already_on_base"},
+		{"base unknown", func(e *prhEnv, _ map[string]any) { e.mirror.refs = map[string]string{}; e.repo.DefaultBranch = nil }, 409, "pull_request_base_unknown"},
+		{"blank title", func(_ *prhEnv, b map[string]any) { b["title"] = "  " }, 400, "pull_request_title_required"},
+		{"title too long", func(_ *prhEnv, b map[string]any) { b["title"] = strings.Repeat("t", 501) }, 400, "pull_request_title_too_long"},
+		{"description too long", func(_ *prhEnv, b map[string]any) { b["description"] = strings.Repeat("d", 100_001) }, 400, "pull_request_description_too_long"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newPRHEnv(t)
+			body := e.openBody(nil)
+			tt.mutate(e, body)
+			w := e.do(http.MethodPost, "/pull-requests", body, e.user(model.ProjectRoleMember))
+			if w.Code != tt.wantStatus {
+				t.Fatalf("status %d, want %d: %s", w.Code, tt.wantStatus, w.Body.String())
+			}
+			errObj := decodeMap(t, w)["error"].(map[string]any)
+			if errObj["error_key"] != tt.wantKey {
+				t.Errorf("error_key = %v, want %s", errObj["error_key"], tt.wantKey)
+			}
+		})
+	}
+}
+
+func TestPullRequestHandler_Open_AlreadyOnBaseNamesBase(t *testing.T) {
+	e := newPRHEnv(t)
+	e.mirror.mergeBase = prhHead
+	w := e.do(http.MethodPost, "/pull-requests", e.openBody(nil), e.user(model.ProjectRoleMember))
+	errObj := decodeMap(t, w)["error"].(map[string]any)
+	if params, _ := errObj["params"].(map[string]any); params["base"] != "main" {
+		t.Errorf("params = %v, want base=main", errObj["params"])
+	}
+}
+
+func TestPullRequestHandler_Open_BadRequests(t *testing.T) {
+	e := newPRHEnv(t)
+	member := e.user(model.ProjectRoleMember)
+	if w := e.do(http.MethodPost, "/pull-requests", e.openBody(func(m map[string]any) { m["session_id"] = "nope" }), member); w.Code != http.StatusBadRequest {
+		t.Errorf("bad session_id: status %d", w.Code)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/acme/projects/TEST/pull-requests", strings.NewReader("{"))
+	req = req.WithContext(model.ContextWithAuthInfo(req.Context(), member))
+	w := httptest.NewRecorder()
+	e.router.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("bad body: status %d", w.Code)
+	}
+	if w := e.do(http.MethodPost, "/pull-requests", e.openBody(func(m map[string]any) { m["session_id"] = uuid.NewString() }), member); w.Code != http.StatusNotFound {
+		t.Errorf("unknown session: status %d", w.Code)
+	}
+	if w := e.do(http.MethodPost, "/pull-requests", e.openBody(nil), nil); w.Code != http.StatusUnauthorized {
+		t.Errorf("no auth: status %d", w.Code)
+	}
+}
+
+func TestPullRequestHandler_Get_And_List(t *testing.T) {
+	e := newPRHEnv(t)
+	viewer := e.user(model.ProjectRoleViewer)
+	e.session.HeadCommit = prhPtr(prhBase)
+	if w := e.do(http.MethodPost, "/pull-requests", e.openBody(nil), e.user(model.ProjectRoleMember)); w.Code != http.StatusCreated {
+		t.Fatalf("open: %d %s", w.Code, w.Body.String())
+	}
+
+	w := e.do(http.MethodGet, "/pull-requests/"+e.repo.ID.String()+"/1", nil, viewer)
+	if w.Code != http.StatusOK {
+		t.Fatalf("get: %d %s", w.Code, w.Body.String())
+	}
+	data := decodeMap(t, w)["data"].(map[string]any)
+	session := data["session"].(map[string]any)
+	if session["id"] != e.session.ID.String() || session["head"] != prhBase || session["status"] != "running" || session["title"] != "Agent session" {
+		t.Errorf("session = %v", session)
+	}
+
+	// A list row has comment_count and no description, items or session.
+	e.store.listOut = []model.PullRequest{{
+		ID: uuid.New(), RepositoryID: e.repo.ID, RepositoryName: "api", Number: 1, State: "open", Title: "Row", CommentCount: 3,
+		CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}}
+	e.store.listMore = true
+	w = e.do(http.MethodGet, "/pull-requests?state=all&repository="+e.repo.ID.String()+"&limit=5", nil, viewer)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	body := decodeMap(t, w)
+	rows := body["data"].([]any)
+	row := rows[0].(map[string]any)
+	if row["comment_count"] != float64(3) || row["title"] != "Row" {
+		t.Errorf("row = %v", row)
+	}
+	for _, k := range []string{"description", "session", "items"} {
+		if _, ok := row[k]; ok {
+			t.Errorf("a list row carries %q", k)
+		}
+	}
+	meta := body["meta"].(map[string]any)
+	if meta["has_more"] != true || meta["cursor"] != e.store.listOut[0].ID.String() {
+		t.Errorf("meta = %v", meta)
+	}
+	f := e.store.listF
+	if f.State != "" || f.RepositoryID == nil || *f.RepositoryID != e.repo.ID || f.Limit != 5 || f.ProjectID != e.project.ID {
+		t.Errorf("filter = %+v", f)
+	}
+
+	// The default lists the open ones.
+	e.do(http.MethodGet, "/pull-requests", nil, viewer)
+	if e.store.listF.State != model.PullRequestOpen {
+		t.Errorf("default state = %q, want open", e.store.listF.State)
+	}
+
+	for _, tt := range []struct {
+		name, path string
+		want       int
+	}{
+		{"bad repository id", "/pull-requests/nope/1", http.StatusBadRequest},
+		{"number zero", "/pull-requests/" + e.repo.ID.String() + "/0", http.StatusBadRequest},
+		{"number not numeric", "/pull-requests/" + e.repo.ID.String() + "/x", http.StatusBadRequest},
+		{"number past int32", "/pull-requests/" + e.repo.ID.String() + "/2147483648", http.StatusBadRequest},
+		{"unknown number", "/pull-requests/" + e.repo.ID.String() + "/99", http.StatusNotFound},
+		{"unknown repository", "/pull-requests/" + uuid.NewString() + "/1", http.StatusNotFound},
+		{"bad state", "/pull-requests?state=bogus", http.StatusBadRequest},
+		{"bad repository filter", "/pull-requests?repository=nope", http.StatusBadRequest},
+		{"bad cursor", "/pull-requests?cursor=nope", http.StatusBadRequest},
+		{"bad limit", "/pull-requests?limit=0", http.StatusBadRequest},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if w := e.do(http.MethodGet, tt.path, nil, viewer); w.Code != tt.want {
+				t.Errorf("status %d, want %d: %s", w.Code, tt.want, w.Body.String())
+			}
+		})
+	}
+	w = e.do(http.MethodGet, "/pull-requests?state=bogus", nil, viewer)
+	if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != "invalid_pull_request_state" {
+		t.Errorf("error_key = %v", k)
+	}
+}
+
+func TestPullRequestHandler_Get_OtherProjectIs404(t *testing.T) {
+	e := newPRHEnv(t)
+	e.store.prs = []*model.PullRequest{{ID: uuid.New(), RepositoryID: e.repo.ID, Number: 1, ProjectID: uuid.New()}}
+	w := e.do(http.MethodGet, "/pull-requests/"+e.repo.ID.String()+"/1", nil, e.user(model.ProjectRoleOwner))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	if msg := decodeMap(t, w)["error"].(map[string]any)["message"]; msg != "not found" {
+		t.Errorf("message = %v", msg)
+	}
+}
+
+func TestPullRequestHandler_Roles(t *testing.T) {
+	e := newPRHEnv(t)
+	if w := e.do(http.MethodPost, "/pull-requests", e.openBody(nil), e.user(model.ProjectRoleViewer)); w.Code != http.StatusForbidden {
+		t.Errorf("viewer open: status %d, want 403", w.Code)
+	}
+	if w := e.do(http.MethodGet, "/pull-requests/"+e.repo.ID.String()+"/1", nil, e.user("")); w.Code != http.StatusNotFound {
+		t.Errorf("non-member get: status %d, want 404", w.Code)
+	}
+	if w := e.do(http.MethodGet, "/pull-requests", nil, e.user(model.ProjectRoleCustomer)); w.Code != http.StatusNotFound {
+		t.Errorf("customer list: status %d, want 404", w.Code)
+	}
+	sys := &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeSystem, GlobalRole: model.RoleAdmin}
+	if w := e.do(http.MethodGet, "/pull-requests", nil, sys); w.Code != http.StatusForbidden {
+		t.Errorf("system key list: status %d, want 403", w.Code)
+	}
+	admin := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}
+	if w := e.do(http.MethodPost, "/pull-requests", e.openBody(nil), admin); w.Code != http.StatusCreated {
+		t.Errorf("global admin open: status %d, want 201: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestPullRequestHandler_ItemRoutes(t *testing.T) {
+	e := newPRHEnv(t)
+	member := e.user(model.ProjectRoleMember)
+	if w := e.do(http.MethodPost, "/pull-requests", e.openBody(nil), member); w.Code != http.StatusCreated {
+		t.Fatalf("open: %d %s", w.Code, w.Body.String())
+	}
+	e.store.listOut = []model.PullRequest{{
+		ID: uuid.New(), RepositoryID: e.repo.ID, RepositoryName: "api", Number: 1, State: "open", Title: "Linked", CommentCount: 1,
+		CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}}
+
+	w := e.do(http.MethodGet, "/items/7/pull-requests", nil, e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusOK {
+		t.Fatalf("list for item: %d %s", w.Code, w.Body.String())
+	}
+	rows := decodeMap(t, w)["data"].([]any)
+	if len(rows) != 1 || rows[0].(map[string]any)["title"] != "Linked" {
+		t.Errorf("rows = %v", rows)
+	}
+	if e.store.listF.WorkItemID == nil || *e.store.listF.WorkItemID != e.item.ID {
+		t.Errorf("filter = %+v", e.store.listF)
+	}
+
+	w = e.do(http.MethodGet, "/items/7/pull-requests/sessions", nil, e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusOK {
+		t.Fatalf("sessions: %d %s", w.Code, w.Body.String())
+	}
+	sessions := decodeMap(t, w)["data"].([]any)
+	if len(sessions) != 1 {
+		t.Fatalf("sessions = %v", sessions)
+	}
+	s := sessions[0].(map[string]any)
+	repo := s["repository"].(map[string]any)
+	open := s["open_pull_request"].(map[string]any)
+	if s["id"] != e.session.ID.String() || s["branch"] != "weaver/feature" || s["title"] != "Agent session" ||
+		repo["id"] != e.repo.ID.String() || repo["name"] != "api" ||
+		open["repository_id"] != e.repo.ID.String() || open["number"] != float64(1) || s["ended_at"] != nil ||
+		s["created_at"] != "2026-12-14T09:00:00Z" {
+		t.Errorf("session = %v", s)
+	}
+	if strings.Contains(w.Body.String(), prhToken) {
+		t.Error("the response carries the repository's access token")
+	}
+
+	for _, tt := range []struct {
+		path string
+		want int
+	}{
+		{"/items/999/pull-requests", http.StatusNotFound},
+		{"/items/999/pull-requests/sessions", http.StatusNotFound},
+		{"/items/x/pull-requests", http.StatusBadRequest},
+		{"/items/x/pull-requests/sessions", http.StatusBadRequest},
+	} {
+		if w := e.do(http.MethodGet, tt.path, nil, member); w.Code != tt.want {
+			t.Errorf("GET %s: status %d, want %d", tt.path, w.Code, tt.want)
+		}
+	}
+	if w := e.do(http.MethodGet, "/items/7/pull-requests", nil, e.user("")); w.Code != http.StatusNotFound {
+		t.Errorf("non-member: status %d, want 404", w.Code)
+	}
+}
+
+func TestPullRequestHandler_OpenableSessions_NoOpenPullRequestIsNull(t *testing.T) {
+	e := newPRHEnv(t)
+	w := e.do(http.MethodGet, "/items/7/pull-requests/sessions", nil, e.user(model.ProjectRoleMember))
+	s := decodeMap(t, w)["data"].([]any)[0].(map[string]any)
+	if v, ok := s["open_pull_request"]; !ok || v != nil {
+		t.Errorf("open_pull_request = %v (present %v), want null", v, ok)
+	}
+}
+
+func TestHandlePullRequestError(t *testing.T) {
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantKey    string
+		wantRetry  string
+	}{
+		{"unkeyed not found", fmt.Errorf("loading: %w", model.ErrNotFound), 404, "", ""},
+		{"keyed not found", model.NewKeyedError(model.ErrNotFound, "pull_request_commits_gone", "gone", nil), 404, "pull_request_commits_gone", ""},
+		{"forbidden", model.ErrForbidden, 403, "", ""},
+		{"validation", model.NewKeyedError(model.ErrValidation, "k", "m", nil), 400, "k", ""},
+		{"conflict", model.NewKeyedError(model.ErrConflict, "pull_request_merged", "m", nil), 409, "pull_request_merged", ""},
+		{"already exists", model.ErrAlreadyExists, 409, "", ""},
+		{"unavailable", model.NewKeyedError(model.ErrUnavailable, "code_intelligence_busy", "busy", nil), 503, "code_intelligence_busy", "10"},
+		{"other", fmt.Errorf("boom"), 500, "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			handlePullRequestError(w, httptest.NewRequest(http.MethodGet, "/", nil), tt.err, "msg")
+			if w.Code != tt.wantStatus {
+				t.Fatalf("status %d, want %d", w.Code, tt.wantStatus)
+			}
+			errObj := decodeMap(t, w)["error"].(map[string]any)
+			if key, _ := errObj["error_key"].(string); key != tt.wantKey {
+				t.Errorf("error_key = %q, want %q", key, tt.wantKey)
+			}
+			if got := w.Header().Get("Retry-After"); got != tt.wantRetry {
+				t.Errorf("Retry-After = %q, want %q", got, tt.wantRetry)
+			}
+			if tt.wantStatus == 500 && strings.Contains(w.Body.String(), "boom") {
+				t.Error("a 500 leaks the error text")
+			}
+		})
+	}
+}
+
+func prhPtr[T any](v T) *T { return &v }

@@ -1,0 +1,379 @@
+package handler
+
+import (
+	"encoding/json"
+	"errors"
+	"math"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
+)
+
+// PullRequestHandler serves a project's pull requests.
+type PullRequestHandler struct {
+	svc *service.PullRequestService
+}
+
+// NewPullRequestHandler creates a PullRequestHandler.
+func NewPullRequestHandler(svc *service.PullRequestService) *PullRequestHandler {
+	return &PullRequestHandler{svc: svc}
+}
+
+// pullRequestRepoResponse is the part of a repository a pull request response
+// shows, built field by field: model.SourceRepo carries the encrypted access
+// token and must never be encoded itself.
+type pullRequestRepoResponse struct {
+	ID       uuid.UUID `json:"id"`
+	Name     string    `json:"name"`
+	FullName *string   `json:"full_name"`
+}
+
+type pullRequestAuthorResponse struct {
+	ID          uuid.UUID `json:"id"`
+	DisplayName string    `json:"display_name"`
+	AvatarURL   *string   `json:"avatar_url"`
+}
+
+// pullRequestBase is what a pull request row and a pull request page share.
+type pullRequestBase struct {
+	ID              uuid.UUID                  `json:"id"`
+	Repository      pullRequestRepoResponse    `json:"repository"`
+	Number          int                        `json:"number"`
+	State           string                     `json:"state"`
+	Title           string                     `json:"title"`
+	Author          *pullRequestAuthorResponse `json:"author"`
+	HeadBranch      string                     `json:"head_branch"`
+	BaseBranch      string                     `json:"base_branch"`
+	OpenedCommit    *string                    `json:"opened_commit"`
+	HeadCommit      *string                    `json:"head_commit"`
+	MergeBase       *string                    `json:"merge_base"`
+	LandedCommit    *string                    `json:"landed_commit"`
+	BranchDeletedAt *time.Time                 `json:"branch_deleted_at"`
+	ClosedAt        *time.Time                 `json:"closed_at"`
+	ClosedBy        *uuid.UUID                 `json:"closed_by"`
+	MergedAt        *time.Time                 `json:"merged_at"`
+	CreatedAt       time.Time                  `json:"created_at"`
+	UpdatedAt       time.Time                  `json:"updated_at"`
+}
+
+// pullRequestRowResponse is a list row: no description, items or session.
+type pullRequestRowResponse struct {
+	pullRequestBase
+	CommentCount int `json:"comment_count"`
+}
+
+type pullRequestItemResponse struct {
+	ItemNumber  int    `json:"item_number"`
+	DisplayID   string `json:"display_id"`
+	Title       string `json:"title"`
+	Status      string `json:"status"`
+	SessionItem bool   `json:"session_item"`
+}
+
+// pullRequestSessionResponse is the pull request's session. Head is the
+// commit loom last reported for it, which can be ahead of the mirror's.
+type pullRequestSessionResponse struct {
+	ID      uuid.UUID  `json:"id"`
+	Title   string     `json:"title"`
+	Status  string     `json:"status"`
+	EndedAt *time.Time `json:"ended_at"`
+	Head    *string    `json:"head"`
+}
+
+type pullRequestResponse struct {
+	pullRequestBase
+	Description string                      `json:"description"`
+	Items       []pullRequestItemResponse   `json:"items"`
+	Session     *pullRequestSessionResponse `json:"session"`
+}
+
+type openablePullRequestRef struct {
+	RepositoryID uuid.UUID `json:"repository_id"`
+	Number       int       `json:"number"`
+}
+
+type openableSessionRepoResponse struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+// openableSessionResponse is a session of an item that has a branch and a
+// repository, as the Open dialog lists it.
+type openableSessionResponse struct {
+	ID              uuid.UUID                   `json:"id"`
+	Title           string                      `json:"title"`
+	Branch          string                      `json:"branch"`
+	Repository      openableSessionRepoResponse `json:"repository"`
+	CreatedAt       time.Time                   `json:"created_at"`
+	EndedAt         *time.Time                  `json:"ended_at"`
+	OpenPullRequest *openablePullRequestRef     `json:"open_pull_request"`
+}
+
+func toPullRequestBase(p *model.PullRequest) pullRequestBase {
+	b := pullRequestBase{
+		ID:              p.ID,
+		Repository:      pullRequestRepoResponse{ID: p.RepositoryID, Name: p.RepositoryName, FullName: p.RepositoryFullName},
+		Number:          p.Number,
+		State:           p.State,
+		Title:           p.Title,
+		HeadBranch:      p.HeadBranch,
+		BaseBranch:      p.BaseBranch,
+		OpenedCommit:    p.OpenedCommit,
+		HeadCommit:      p.HeadCommit,
+		MergeBase:       p.MergeBase,
+		LandedCommit:    p.LandedCommit,
+		BranchDeletedAt: utcPtr(p.BranchDeletedAt),
+		ClosedAt:        utcPtr(p.ClosedAt),
+		ClosedBy:        p.ClosedBy,
+		MergedAt:        utcPtr(p.MergedAt),
+		CreatedAt:       p.CreatedAt.UTC(),
+		UpdatedAt:       p.UpdatedAt.UTC(),
+	}
+	if p.AuthorID != nil {
+		a := &pullRequestAuthorResponse{ID: *p.AuthorID, AvatarURL: avatarURL(p.AuthorAvatarURL, *p.AuthorID, 0)}
+		if p.AuthorName != nil {
+			a.DisplayName = *p.AuthorName
+		}
+		b.Author = a
+	}
+	return b
+}
+
+func toPullRequestRowResponse(p *model.PullRequest) pullRequestRowResponse {
+	return pullRequestRowResponse{pullRequestBase: toPullRequestBase(p), CommentCount: p.CommentCount}
+}
+
+func toPullRequestResponse(d *service.PullRequestDetail) pullRequestResponse {
+	items := make([]pullRequestItemResponse, len(d.Items))
+	for i, it := range d.Items {
+		items[i] = pullRequestItemResponse{
+			ItemNumber: it.ItemNumber, DisplayID: it.DisplayID, Title: it.Title, Status: it.Status, SessionItem: it.SessionItem,
+		}
+	}
+	resp := pullRequestResponse{
+		pullRequestBase: toPullRequestBase(&d.PullRequest),
+		Description:     d.Description,
+		Items:           items,
+	}
+	if s := d.Session; s != nil {
+		resp.Session = &pullRequestSessionResponse{
+			ID: s.ID, Title: s.Title, Status: s.Status, EndedAt: utcPtr(s.EndedAt), Head: s.HeadCommit,
+		}
+	}
+	return resp
+}
+
+func toOpenableSessionResponse(o *service.OpenableSession) openableSessionResponse {
+	resp := openableSessionResponse{
+		ID:        o.Session.ID,
+		Title:     o.Session.Title,
+		CreatedAt: o.Session.CreatedAt.UTC(),
+		EndedAt:   utcPtr(o.Session.EndedAt),
+	}
+	if o.Session.Branch != nil {
+		resp.Branch = *o.Session.Branch
+	}
+	if o.Session.SourceRepositoryID != nil {
+		resp.Repository = openableSessionRepoResponse{ID: *o.Session.SourceRepositoryID, Name: o.RepositoryName}
+	}
+	if o.OpenPullRequest != nil {
+		resp.OpenPullRequest = &openablePullRequestRef{RepositoryID: o.OpenPullRequest.RepositoryID, Number: o.OpenPullRequest.Number}
+	}
+	return resp
+}
+
+// parsePullRequestRoute reads {repoId} and {number}. It writes the 400 and
+// returns false when either is invalid.
+func parsePullRequestRoute(w http.ResponseWriter, r *http.Request) (uuid.UUID, int, bool) {
+	repoID, ok := parseUUIDParam(w, r, "repoId", "invalid repository ID")
+	if !ok {
+		return uuid.Nil, 0, false
+	}
+	// The column is a 32-bit INTEGER, so a larger number would reach the
+	// database as a range error instead of a miss.
+	number, err := strconv.Atoi(chi.URLParam(r, "number"))
+	if err != nil || number < 1 || number > math.MaxInt32 {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid pull request number")
+		return uuid.Nil, 0, false
+	}
+	return repoID, number, true
+}
+
+// handlePullRequestError maps a service error to its status: a missing
+// pull request 404, forbidden 403, validation 400, a conflict 409, an
+// unavailable mirror 503 and anything else a logged 500.
+func handlePullRequestError(w http.ResponseWriter, r *http.Request, err error, logMsg string) {
+	switch {
+	case errors.Is(err, model.ErrNotFound):
+		if key, _ := model.ErrorKey(err); key != "" {
+			// A key says what is missing (a commit, a file) to a caller who can already read the pull request.
+			writeErrorFromService(w, http.StatusNotFound, CodeNotFound, err)
+			return
+		}
+		writeError(w, http.StatusNotFound, CodeNotFound, "not found")
+	case errors.Is(err, model.ErrForbidden):
+		writeError(w, http.StatusForbidden, CodeForbidden, "insufficient permissions")
+	case errors.Is(err, model.ErrValidation):
+		writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
+	case errors.Is(err, model.ErrConflict), errors.Is(err, model.ErrAlreadyExists):
+		writeErrorFromService(w, http.StatusConflict, CodeConflict, err)
+	case errors.Is(err, model.ErrUnavailable):
+		if key, _ := model.ErrorKey(err); key != "" {
+			if secs := repoCodeRetryAfter(key); secs != "" {
+				w.Header().Set("Retry-After", secs)
+			}
+		}
+		log.Ctx(r.Context()).Warn().Err(err).Msg(logMsg)
+		writeErrorFromService(w, http.StatusServiceUnavailable, CodeUnavailable, err)
+	default:
+		log.Ctx(r.Context()).Error().Err(err).Msg(logMsg)
+		writeError(w, http.StatusInternalServerError, CodeInternalError, "internal server error")
+	}
+}
+
+// List handles GET /api/v1/{namespace}/projects/{projectKey}/pull-requests
+func (h *PullRequestHandler) List(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	q := r.URL.Query()
+	in := service.PullRequestListInput{State: q.Get("state")}
+	if v := q.Get("repository"); v != "" {
+		id, err := uuid.Parse(v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid repository parameter")
+			return
+		}
+		in.RepositoryID = &id
+	}
+	var msg string
+	in.Cursor, in.Limit, msg = parseCursorLimit(q, model.MaxPullRequestPageLimit)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, CodeValidationError, msg)
+		return
+	}
+	page, err := h.svc.List(r.Context(), info, chi.URLParam(r, "projectKey"), in)
+	if err != nil {
+		handlePullRequestError(w, r, err, "failed to list pull requests")
+		return
+	}
+	rows := make([]pullRequestRowResponse, len(page.PullRequests))
+	for i := range page.PullRequests {
+		rows[i] = toPullRequestRowResponse(&page.PullRequests[i])
+	}
+	cursor := "" // the last row's ID, only when more rows follow
+	if page.HasMore && len(page.PullRequests) > 0 {
+		cursor = page.PullRequests[len(page.PullRequests)-1].ID.String()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"data": rows,
+		"meta": map[string]any{"cursor": cursor, "has_more": page.HasMore},
+	})
+}
+
+type openPullRequestRequest struct {
+	SessionID   string `json:"session_id"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+}
+
+// Open handles POST /api/v1/{namespace}/projects/{projectKey}/pull-requests
+func (h *PullRequestHandler) Open(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	var req openPullRequestRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return
+	}
+	sessionID, err := uuid.Parse(req.SessionID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid session_id")
+		return
+	}
+	detail, err := h.svc.Open(r.Context(), info, chi.URLParam(r, "projectKey"), service.OpenPullRequestInput{
+		SessionID: sessionID, Title: req.Title, Description: req.Description,
+	})
+	if err != nil {
+		handlePullRequestError(w, r, err, "failed to open pull request")
+		return
+	}
+	writeData(w, http.StatusCreated, toPullRequestResponse(detail))
+}
+
+// Get handles GET /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}
+func (h *PullRequestHandler) Get(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	repoID, number, ok := parsePullRequestRoute(w, r)
+	if !ok {
+		return
+	}
+	detail, err := h.svc.Get(r.Context(), info, chi.URLParam(r, "projectKey"), repoID, number)
+	if err != nil {
+		handlePullRequestError(w, r, err, "failed to get pull request")
+		return
+	}
+	writeData(w, http.StatusOK, toPullRequestResponse(detail))
+}
+
+// ListForItem handles GET /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/pull-requests
+func (h *PullRequestHandler) ListForItem(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	itemNumber, ok := parseItemNumber(w, r)
+	if !ok {
+		return
+	}
+	prs, err := h.svc.ListForItem(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	if err != nil {
+		handlePullRequestError(w, r, err, "failed to list an item's pull requests")
+		return
+	}
+	rows := make([]pullRequestRowResponse, len(prs))
+	for i := range prs {
+		rows[i] = toPullRequestRowResponse(&prs[i])
+	}
+	writeData(w, http.StatusOK, rows)
+}
+
+// OpenableSessions handles GET /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/pull-requests/sessions
+func (h *PullRequestHandler) OpenableSessions(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	itemNumber, ok := parseItemNumber(w, r)
+	if !ok {
+		return
+	}
+	sessions, err := h.svc.OpenableSessions(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	if err != nil {
+		handlePullRequestError(w, r, err, "failed to list an item's openable sessions")
+		return
+	}
+	out := make([]openableSessionResponse, len(sessions))
+	for i := range sessions {
+		out[i] = toOpenableSessionResponse(&sessions[i])
+	}
+	writeData(w, http.StatusOK, out)
+}

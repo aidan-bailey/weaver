@@ -509,6 +509,10 @@ func (f *ashLoom) Diff(_ context.Context, _ int64, against string) (json.RawMess
 	if f.diffErr != nil {
 		return nil, f.diffErr
 	}
+	// A test that forgot to set a diff fails here, not on an empty body.
+	if f.diffRaw == "" {
+		return nil, errors.New("ashLoom: no diff set")
+	}
 	return json.RawMessage(f.diffRaw), nil
 }
 func (f *ashLoom) FlowDoc(_ context.Context, _ int64, plan, doc string) (json.RawMessage, error) {
@@ -2269,6 +2273,22 @@ func TestAgentSessionHandler_Mockup(t *testing.T) {
 	w = e.serve(http.MethodGet, ashBase+"/mockup", "", stranger)
 	if w.Code == http.StatusOK || w.Code != turns.Code {
 		t.Fatalf("stranger: mockup %d, turns %d", w.Code, turns.Code)
+	}
+	refusal := func(w *httptest.ResponseRecorder) string {
+		t.Helper()
+		var body struct {
+			Error struct {
+				Code     string `json:"code"`
+				ErrorKey string `json:"error_key"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Error.Code == "" {
+			t.Fatalf("no error code in %s (%v)", w.Body.String(), err)
+		}
+		return body.Error.Code + " " + body.Error.ErrorKey
+	}
+	if got, want := refusal(w), refusal(turns); got != want {
+		t.Fatalf("stranger: mockup refused with %q, turns with %q", got, want)
 	}
 }
 

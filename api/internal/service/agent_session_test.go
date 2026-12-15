@@ -799,7 +799,12 @@ func (f *asFakeLoom) Chats(context.Context, int64) (loom.Chats, error) {
 	return f.chats, f.chatsErr
 }
 func (f *asFakeLoom) Mockup(context.Context, int64) (json.RawMessage, error) { return nil, nil }
-func (f *asFakeLoom) Diff(context.Context, int64, string) (json.RawMessage, error) { return nil, nil }
+
+// Diff is not faked: a test that reaches it gets an error, not an empty body
+// it could take for a patch.
+func (f *asFakeLoom) Diff(context.Context, int64, string) (json.RawMessage, error) {
+	return nil, errors.New("asFakeLoom: Diff is not faked")
+}
 func (f *asFakeLoom) FlowDoc(_ context.Context, _ int64, plan, doc string) (json.RawMessage, error) {
 	if f.onFlowDoc != nil {
 		f.onFlowDoc()

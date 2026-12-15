@@ -175,9 +175,9 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   `diff --output` (each writes a file), and `diff --no-index` and `diff -O<file>` (each reads a file
   outside the mirror). Its git runs with a minimal environment (no token,
   no `insteadOf`), a 10 s deadline per call and at most 8 concurrent git processes per API
-  (`mirror_busy` beyond that). The API container therefore needs `git` and a read-only mount of
-  the worker's mirrors.
-- Compose mounts the `repomirrors` volume in `worker` (read-write) and `api` (`:ro`) and sets
+  (`mirror_busy` beyond that). The API container therefore needs `git` and a mount of
+  the worker's mirrors, which it writes only through a push over the git routes.
+- Compose mounts the `repomirrors` volume in `worker` (read-write) and `api` (also read-write, for pushes) and sets
   `MIRROR_DIR` in both. `MIRROR_DIR=` (empty) in `.env` turns mirroring and the API read path
   off. E2E points `https://github.com/` and `https://git.weaver-e2e.test/` at the GitHub stub's
   git fixture through `/etc/gitconfig` (`test/e2e/fixtures/git/`).

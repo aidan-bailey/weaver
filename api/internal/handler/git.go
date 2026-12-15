@@ -120,6 +120,7 @@ func (h *GitHandler) serve(w http.ResponseWriter, r *http.Request, svcName strin
 
 	authorization := r.Header.Get("Authorization")
 	if authorization != "" && h.limiter.Blocked(r) {
+		w.Header().Set("Retry-After", "60")
 		writeGitText(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 		return
 	}
@@ -146,8 +147,27 @@ func (h *GitHandler) serve(w http.ResponseWriter, r *http.Request, svcName strin
 	// A clone or push outlives the server's 120 s deadlines.
 	rc := http.NewResponseController(w)
 	deadline := time.Now().Add(h.opts.Timeout)
-	_ = rc.SetReadDeadline(deadline)
-	_ = rc.SetWriteDeadline(deadline)
+	setConnDeadlines(r.Context(), rc, deadline)
+	// Whenever the handler is done, however it ends, the connection is left
+	// with a deadline: net/http drains an unread body after the handler
+	// returns, and a client that stalls must not hold the connection for it.
+	settle := func() {
+		d := time.Now().Add(settleDeadline)
+		if deadline.Before(d) {
+			d = deadline
+		}
+		setConnDeadlines(r.Context(), rc, d)
+	}
+	defer settle()
+	if !advertise {
+		// git answers (ACK ... common) while it is still reading the request;
+		// without full duplex, net/http drains the unread body at the first
+		// write and git loses what it took. This is safe because stopStreams
+		// below leaves no read in flight when the handler returns.
+		if err := rc.EnableFullDuplex(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			log.Ctx(r.Context()).Warn().Err(err).Msg("git: enabling full duplex failed")
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), h.opts.Timeout)
 	defer cancel()
 
@@ -192,12 +212,8 @@ func (h *GitHandler) serve(w http.ResponseWriter, r *http.Request, svcName strin
 		guards = append(guards, &body.guard)
 	}
 	stopStreams(func() {
-		_ = rc.SetReadDeadline(time.Now())
-		_ = rc.SetWriteDeadline(time.Now())
-	}, func() {
-		_ = rc.SetReadDeadline(time.Time{})
-		_ = rc.SetWriteDeadline(time.Time{})
-	}, guards...)
+		setConnDeadlines(r.Context(), rc, time.Now())
+	}, settle, guards...)
 
 	if serveErr != nil {
 		if !out.started && body != nil && body.exceeded.Load() {
@@ -205,6 +221,21 @@ func (h *GitHandler) serve(w http.ResponseWriter, r *http.Request, svcName strin
 			return
 		}
 		writeGitError(r.Context(), w, serveErr, out.started)
+	}
+}
+
+// settleDeadline is how long, at most, the connection may take to finish a
+// request after the handler is done with it.
+const settleDeadline = 10 * time.Second
+
+// setConnDeadlines sets the connection's read and write deadlines. A
+// response writer that cannot (a test recorder) is left alone; any other
+// failure is logged and the request carries on.
+func setConnDeadlines(ctx context.Context, rc *http.ResponseController, t time.Time) {
+	for name, set := range map[string]func(time.Time) error{"read": rc.SetReadDeadline, "write": rc.SetWriteDeadline} {
+		if err := set(t); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			log.Ctx(ctx).Warn().Err(err).Str("deadline", name).Msg("git: setting a connection deadline failed")
+		}
 	}
 }
 

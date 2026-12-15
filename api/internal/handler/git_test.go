@@ -1,13 +1,16 @@
 package handler
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -109,6 +112,7 @@ type gitEnv struct {
 	upstream  string // the working repository the mirror follows
 	taps      *gitTaps
 	inflight  atomic.Int32 // git requests the handler has not returned from
+	released  atomic.Int32 // connections that went idle or closed
 }
 
 // gitTaps records the info/refs responses the server sent.
@@ -240,7 +244,13 @@ func startGitRouter(t *testing.T, svc gitService, limiter *middleware.FailureLim
 	})
 	r.Use(middleware.BodyLimit(DefaultMaxBodySize))
 	r.Route("/git/{repoId}/{name}", h.Routes)
-	env.srv = httptest.NewServer(r)
+	env.srv = httptest.NewUnstartedServer(r)
+	env.srv.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		if st == http.StateIdle || st == http.StateClosed {
+			env.released.Add(1)
+		}
+	}
+	env.srv.Start()
 	t.Cleanup(env.srv.Close)
 	return env
 }
@@ -381,7 +391,7 @@ func TestGit_CloneFetchPush(t *testing.T) {
 		t.Fatalf("mirror work = %s after a delete, want it gone", got)
 	}
 
-	// A second clone fetches what the first pushed through the same routes.
+	// The same clone fetches again through the routes the push used.
 	gitOK(t, dir, "fetch", "--quiet", "origin")
 }
 
@@ -750,6 +760,9 @@ func TestGit_RateLimit(t *testing.T) {
 		if !strings.Contains(body, "too many failed attempts") {
 			t.Errorf("body = %q", body)
 		}
+		if got := resp.Header.Get("Retry-After"); got != "60" {
+			t.Errorf("Retry-After = %q, want 60", got)
+		}
 	})
 	t.Run("requests with no credentials do not", func(t *testing.T) {
 		env := newGitTestServer(t, func(c *gitEnvConfig) { c.failBurst = 3 })
@@ -879,5 +892,69 @@ func TestGitBody_ClosedStreamsFail(t *testing.T) {
 	stopStreams(func() {}, func() {}, &out.guard)
 	if _, err := out.Write([]byte("x")); !errors.Is(err, errGitStreamClosed) {
 		t.Errorf("Write after stop = %v, want errGitStreamClosed", err)
+	}
+}
+
+// A protocol v0 upload-pack answers (ACK ... common) while it is still reading
+// the client's haves, so the response starts before the request body ends.
+// The fake git writes a line before it reads anything, then counts its stdin.
+// net/http drains an unread body at the first write unless the handler asked
+// for full duplex, and only the part under 256 KiB, so the body is sized to
+// leave that much unread once the pipe to git has filled.
+func TestGit_ResponseBeforeTheBodyEnds(t *testing.T) {
+	env := newGitTestServer(t, func(c *gitEnvConfig) {
+		c.uploadMax = 4 << 20
+		c.gitPath = fakeGit(t, `echo first
+sleep 0.2
+n=$(wc -c | tr -d ' ')
+echo "read $n"`)
+	})
+	const size = 300 << 10
+	resp, body := env.post("/git-upload-pack", keyOwner, bytes.NewReader(bytes.Repeat([]byte("x"), size)), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d (%q), want 200", resp.StatusCode, body)
+	}
+	if want := "first\nread " + strconv.Itoa(size) + "\n"; body != want {
+		t.Errorf("body = %q, want %q: git did not read the whole request", body, want)
+	}
+}
+
+// A client that promises a body and stalls must not hold the connection past
+// the request's deadline, whatever git did. The stub's Serve leaves a reader
+// blocked on the body, as exec's stdin goroutine does when git exits early
+// and a child keeps the pipe; the handler cuts it off and returns, and
+// net/http then drains the unread body, which needs a deadline to give up.
+func TestGit_StalledBodyDoesNotHoldTheConnection(t *testing.T) {
+	svc := &stubGitService{serve: func(req gitmirror.ServeRequest) error {
+		go func() { _, _ = io.Copy(io.Discard, req.In) }()
+		return nil
+	}}
+	repo := &model.SourceRepo{ID: uuid.New(), Name: "demo"}
+	env := startGitRouter(t, svc, middleware.NewFailureLimiter(1, 5, nil),
+		GitHandlerOptions{Timeout: time.Second}, repo, "", "")
+
+	conn, err := net.Dial("tcp", strings.TrimPrefix(env.srv.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	auth := base64.StdEncoding.EncodeToString([]byte("x:" + keyOwner))
+	// 100 KiB promised, 10 bytes sent. net/http drains an unread body of under
+	// 256 KiB; a bigger one it just closes the connection on.
+	fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nAuthorization: Basic %s\r\nContent-Length: %d\r\n\r\n0123456789",
+		env.repoPath("demo.git", "/git-upload-pack"), auth, 100<<10)
+
+	// The response goes out at once; the connection is the server's again
+	// only when it has given up draining the body the client never sent.
+	start := time.Now()
+	_ = conn.SetReadDeadline(start.Add(8 * time.Second))
+	if _, err := http.ReadResponse(bufio.NewReader(conn), nil); err != nil {
+		t.Fatalf("no response: %v", err)
+	}
+	for env.released.Load() == 0 {
+		if time.Since(start) > 5*time.Second {
+			t.Fatalf("the server still held the connection %v after the response (the handler's timeout is 1 s)", time.Since(start))
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

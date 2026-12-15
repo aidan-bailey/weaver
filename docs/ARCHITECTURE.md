@@ -745,6 +745,15 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   repository from the project (the composite foreign key to the project's repository assignments,
   `ON DELETE SET NULL`), moving the project to another namespace (which clears every assignment,
   through the same key), and deleting the repository (`DeleteRepo` clears it in its transaction).
+- A start with `StartAgentInput.ContinueBranch` (an action with `continue_branch`; never a hand
+  start) continues the item's newest branch in the picked repository (`continueBranch`,
+  `api/internal/service/agent_session_branch.go`). It cuts a new branch when the item has no such
+  session, the branch has a merged pull request, it has a closed one and none open, or the mirror
+  lacks the branch. Otherwise `loom.CreateRequest.Branch` carries the branch, and a refusal fails
+  the start. Once loom accepts the create, or `ConfirmStart` adopts it, the branch's open pull
+  request moves to the session (`MoveToSession`, no event). A queued start carries the switch in
+  its row and the worker's start passes it on; the worker gets the mirror and the pull request
+  store for this, as the API does.
 - The relay (`…/items/{itemNumber}/agent-session`, `/turns`, `/send`, `/asks/{ask}/answer`) passes
   loom's JSON through unchanged; the frontend's `web/src/api/loomTypes.ts` copies loom's types.
 - `…/agent-session/stream` (`AgentSessionHandler.Stream`) is an SSE relay of loom's integration stream.
@@ -1870,6 +1879,12 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   repository or several; without it such an item's start fails, as it did before the setting
   existed. A start queued behind a closing session keeps the switch in its
   `agent_session_queued_starts` row (`allow_home_repo`), and the worker's start passes it on.
+- `continue_branch` (a `start_session` action only; the CHECK
+  `workflow_transition_actions_continue_branch_start` and `transition_action_continue_branch_type`
+  hold it) makes the action's start continue the item's earlier branch (see the start bullet under "Loom agent
+  sessions") instead of cutting a new one. A start queued behind a closing session keeps
+  the switch in its `agent_session_queued_starts` row (`continue_branch`), and the worker's start
+  passes it on.
 - `action_type` and `session_policy` pair as `start_session` with `new` or `reuse_or_new`,
   `prompt_session` with `reuse` or `reuse_or_new`, `end_session` with `end`, and
   `run_agent` with `item_chat`; a CHECK holds the same pairs. Start and prompt actions need a prompt.
@@ -1879,7 +1894,7 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   every reference to an agent is) and carries a shared skill in `skill_name`, a `prompt`, or both. A
   CHECK requires an agent and at least one of skill and prompt, `context_fields` empty (the item
   chat's own preamble describes the item) and `post_output_as_comment` false (the agent posts its own
-  hand-off), and forbids an agent and a skill on every other type. A write names the agent by `agent`,
+  hand-off), and forbids an agent on every other type, and a skill on every type but `start_session`. A write names the agent by `agent`,
   its key, and every read returns the key in `agent`. The service rejects a missing or unknown agent
   (`transition_action_agent_required`, `transition_action_agent_unknown`), one whose unattended rule
   is `off` (`transition_action_agent_not_unattended`), an agent on another type
@@ -1894,6 +1909,9 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   move's action with `transition_action_prompt_empty`. Deleting an agent, or turning its rule `off`,
   is refused while any action, disabled ones too, names it (`assistant_agent_in_use`).
   `ApplyTransitionAction` refuses the type, since a run never goes through an agent session.
+- A `start_session` action may also carry a `skill_name`: the skill's body follows the rendered
+  prompt (`RenderTransitionPrompt`), resolved as the mover in the item's project and never a
+  personal skill, and a missing one fails the action with `transition_action_skill_not_found`.
 - **The alias.** `run_assistant_skill` is kept for old callers: a create that says it is saved as
   `run_agent` naming the Assistant, with a logged warning, and so is an update, unless the stored action
   is a `run_agent` naming another agent. That update is refused, as is any request that sends both the

@@ -165,7 +165,7 @@ func (s *AgentSessionService) ApplyTransitionAction(ctx context.Context, info *m
 			id := uuid.Must(uuid.NewV7())
 			queuedID = &id
 		}
-		d, err := s.startForTransition(ctx, info, projectKey, itemNumber, prompt, action.PostOutputAsComment, action.AllowHomeRepo, queuedID)
+		d, err := s.startForTransition(ctx, info, projectKey, itemNumber, prompt, action, queuedID)
 		if queuedID != nil && (isStartNotSent(err) || isStartUnconfirmed(err)) {
 			q := newQueuedStart(info, item.ID, action, prompt, move)
 			q.ID = *queuedID
@@ -248,6 +248,7 @@ func newQueuedStart(info *model.AuthInfo, itemID uuid.UUID, action model.Transit
 		Prompt:         prompt,
 		PostOutput:     action.PostOutputAsComment,
 		AllowHomeRepo:  action.AllowHomeRepo,
+		ContinueBranch: action.ContinueBranch,
 		ActionID:       nilIfZero(action.ID),
 		ActionType:     action.ActionType,
 		ActionPosition: action.Position,
@@ -370,15 +371,18 @@ func postOutputNote(displayID string) string {
 		" as a comment, so don't post it yourself with add_comments. Ask any question with the AskUserQuestion tool, not in a plain reply.)"
 }
 
-// startForTransition starts the item's session with prompt as its task. With
-// postOutput its prompt tells the agent that Weaver posts the reply. With
-// allowHome an item linked to no repository or several runs in the project's
-// home repository. A non-nil queuedStartID marks the start for a queued start
-// to retry (see StartAgentInput.QueuedStartID).
+// startForTransition starts the item's session with prompt as its task, as
+// action says. With its PostOutputAsComment the session's prompt tells the
+// agent that Weaver posts the reply. With its AllowHomeRepo an item linked to
+// no repository or several runs in the project's home repository. With its
+// ContinueBranch the session continues the item's earlier branch. A non-nil
+// queuedStartID marks the start for a queued start to retry (see
+// StartAgentInput.QueuedStartID).
 func (s *AgentSessionService) startForTransition(ctx context.Context, info *model.AuthInfo,
-	projectKey string, itemNumber int, prompt string, postOutput, allowHome bool, queuedStartID *uuid.UUID) (*SessionDispatch, error) {
+	projectKey string, itemNumber int, prompt string, action model.TransitionAction, queuedStartID *uuid.UUID) (*SessionDispatch, error) {
 	sentAt := s.now().UTC()
-	in := StartAgentInput{TransitionPrompt: prompt, PostOutput: postOutput, AllowHomeRepo: allowHome, QueuedStartID: queuedStartID}
+	in := StartAgentInput{TransitionPrompt: prompt, PostOutput: action.PostOutputAsComment, AllowHomeRepo: action.AllowHomeRepo,
+		ContinueBranch: action.ContinueBranch, QueuedStartID: queuedStartID}
 	row, err := s.start(ctx, info, projectKey, itemNumber, in, startTrigger(in, true))
 	if err != nil {
 		return nil, err

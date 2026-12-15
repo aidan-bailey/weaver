@@ -508,6 +508,8 @@ func main() {
 	if mirrorCfg.Enabled() {
 		// A new pushed head that the API's own reads see (the live feed, the item view) requests a mirror sync.
 		agentDeps.Mirrors = repository.NewRepoMirrorRepository(db)
+		// A continuing start checks the branch it would continue in the mirror.
+		agentDeps.BranchMirror = pullRequestDeps.Mirror
 	}
 	agentSessionService := service.NewAgentSessionService(agentDeps)
 	workItemService.SetAgentSessions(agentSessionService)

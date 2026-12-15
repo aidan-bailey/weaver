@@ -297,6 +297,7 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 		TransitionPrompt: q.Prompt,
 		PostOutput:       q.PostOutput,
 		AllowHomeRepo:    q.AllowHomeRepo,
+		ContinueBranch:   q.ContinueBranch,
 		QueuedStartID:    &queuedID,
 	}
 

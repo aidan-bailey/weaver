@@ -796,6 +796,30 @@ func TestApplyTransitionAction_HomeRepoSwitch(t *testing.T) {
 	}
 }
 
+// A start_session action with the continue-branch switch sends loom the
+// item's earlier branch; with it off, loom cuts a new one.
+func TestApplyTransitionAction_ContinueBranch(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		t.Run(fmt.Sprint(on), func(t *testing.T) {
+			e := newASEnv(t)
+			e.seedBranched(e.repo.ID, "agent/1", 2*time.Hour)
+			_, err := e.svc.ApplyTransitionAction(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23,
+				model.TransitionAction{ActionType: model.TransitionActionStartSession, SessionPolicy: model.SessionPolicyNew,
+					ContinueBranch: on}, startPrompt, testMove)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ""
+			if on {
+				want = "agent/1"
+			}
+			if len(e.loom.created) != 1 || e.loom.created[0].Branch != want {
+				t.Fatalf("loom creates %+v, want one on branch %q", e.loom.created, want)
+			}
+		})
+	}
+}
+
 // A start on a closing session is queued behind it, with every start input
 // taken from the action and the move.
 func TestApplyTransitionAction_StartOnClosingQueues(t *testing.T) {
@@ -948,6 +972,27 @@ func TestApplyTransitionAction_QueuedStartKeepsHomeSwitch(t *testing.T) {
 			q := e.queue.rows[e.item.ID]
 			if q == nil || q.AllowHomeRepo != allowHome {
 				t.Fatalf("queued start %+v, want AllowHomeRepo %v", q, allowHome)
+			}
+		})
+	}
+}
+
+// A start queued behind a closing session keeps the action's continue-branch
+// switch, for the worker's start to pass on.
+func TestApplyTransitionAction_QueuedStartKeepsContinueBranch(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		t.Run(fmt.Sprint(on), func(t *testing.T) {
+			e := newASEnv(t)
+			e.seed(t, "closing")
+			_, err := e.svc.ApplyTransitionAction(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23,
+				model.TransitionAction{ActionType: model.TransitionActionStartSession, SessionPolicy: model.SessionPolicyNew,
+					ContinueBranch: on}, startPrompt, testMove)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := e.queue.rows[e.item.ID]
+			if q == nil || q.ContinueBranch != on {
+				t.Fatalf("queued start %+v, want ContinueBranch %v", q, on)
 			}
 		})
 	}

@@ -444,19 +444,29 @@ export async function setUpAgentItem(
 /** The branch setUpMergedAgentItem gives the session: the one merged.git (test/e2e/fixtures/git/make-fixture.sh) merges into main. */
 export const MERGED_BRANCH = 'e2e/merged-work';
 
+/** The branch setUpPullRequestItem gives the session: the one pulls.git has, one commit ("pull work") ahead of main. */
+export const PULL_BRANCH = 'e2e/pull-work';
+
 /**
- * setUpAgentItem on a repository the worker mirrors from merged.git, the stub's branch for the item's session set to
- * MERGED_BRANCH: once the agent has started and the worker's merge scan has run, the session shows its branch merged.
- * It waits for the mirror's first sync, which the scan needs, and sets the branch before the start, since the first
- * read of the session from loom stores it.
+ * A repository mapped to the stub's workspace and mirrored from `<bare>.git` (the git stub serves it for every
+ * repository `weaver-e2e/<prefix>-*`), assigned to the project, the bot a member, and an item linked to it and
+ * assigned to testUser. It waits for the mirror's first sync, which both the merge scan and a pull request's compare
+ * need, and sets the stub's branch for the item's session to `branch` before any start, since the first read of the
+ * session from loom stores it.
  */
-export async function setUpMergedAgentItem(request: APIRequestContext, testUser: TestUser, project: { key: string }) {
+async function setUpMirroredAgentItem(
+  request: APIRequestContext,
+  testUser: TestUser,
+  project: { key: string },
+  prefix: 'merged' | 'pulls',
+  branch: string,
+) {
   await addAgentBot(request, testUser, project);
   const adminToken = getAdminToken();
   const suffix = randomUUID().slice(0, 8);
   const repo = await api.createNamespaceRepository(request, adminToken, 'default', {
-    url: `weaver-e2e/merged-${suffix}`,
-    name: `merged-${suffix}`,
+    url: `weaver-e2e/${prefix}-${suffix}`,
+    name: `${prefix}-${suffix}`,
   });
   await api.updateNamespaceRepository(request, adminToken, 'default', repo.id, { loom_workspace: LOOM_WORKSPACE });
   await api.assignProjectRepository(request, testUser.token, project.key, repo.id, 'default');
@@ -474,8 +484,26 @@ export async function setUpMergedAgentItem(request: APIRequestContext, testUser:
     title: 'Fix login redirect', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
   });
   const displayId = `${project.key}-${item.item_number}`;
-  await setStubBranch(request, `[${displayId}]`, MERGED_BRANCH);
+  await setStubBranch(request, `[${displayId}]`, branch);
+  return { repo, item, displayId, suffix };
+}
+
+/**
+ * setUpAgentItem on a repository the worker mirrors from merged.git, the stub's branch for the item's session set to
+ * MERGED_BRANCH: once the agent has started and the worker's merge scan has run, the session shows its branch merged.
+ */
+export async function setUpMergedAgentItem(request: APIRequestContext, testUser: TestUser, project: { key: string }) {
+  const { repo, item, displayId } = await setUpMirroredAgentItem(request, testUser, project, 'merged', MERGED_BRANCH);
   return { repo, item, displayId };
+}
+
+/**
+ * setUpAgentItem on a repository the worker mirrors from pulls.git, the stub's branch for the item's session set to
+ * PULL_BRANCH: once the agent has started, a pull request opened from the session compares that branch with main, one
+ * commit ("pull work", adding src/pull.go) ahead. The repository is named `pulls-<suffix>`, and `suffix` is returned.
+ */
+export async function setUpPullRequestItem(request: APIRequestContext, testUser: TestUser, project: { key: string }) {
+  return setUpMirroredAgentItem(request, testUser, project, 'pulls', PULL_BRANCH);
 }
 
 /**

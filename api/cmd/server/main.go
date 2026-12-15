@@ -344,13 +344,32 @@ func main() {
 		Mirrors:          repository.NewRepoMirrorRepository(db),
 	}
 	mirrorCfg := config.LoadMirror(os.Getenv)
+	// Pull requests read the same mirrors; their Mirror stays a nil interface
+	// with mirroring off, for the same reason.
+	pullRequestDeps := service.PullRequestDeps{
+		PullRequests: repository.NewPullRequestRepository(db),
+		Comments:     repository.NewPullRequestCommentRepository(db),
+		Sessions:     repository.NewLoomSessionRepository(db),
+		Projects:     projectRepo,
+		Members:      projectMemberRepo,
+		Items:        workItemRepo,
+		Repos:        sourceRepoRepo,
+		ProjectRepos: projectSourceRepoRepo,
+		ItemEvents:   workItemEventRepo,
+		MirrorSync:   repository.NewRepoMirrorRepository(db),
+	}
 	if mirrorCfg.Enabled() {
-		repoCodeDeps.Reader = gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
+		mirrorReader := gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
+		repoCodeDeps.Reader = mirrorReader
+		pullRequestDeps.Mirror = mirrorReader
 	}
 	if serenaCfg != nil {
 		repoCodeDeps.Symbols = serenaclient.New(serenaclient.Options{URL: serenaCfg.URL, Token: serenaCfg.Token})
 	}
-	repoCodeHandler := handler.NewRepoCodeHandler(service.NewRepoCodeService(repoCodeDeps))
+	// One service for the code routes and the pull requests' compare.
+	repoCodeService := service.NewRepoCodeService(repoCodeDeps)
+	pullRequestDeps.Code = repoCodeService
+	repoCodeHandler := handler.NewRepoCodeHandler(repoCodeService)
 
 	// Loom agent sessions (optional): start loom sessions from work items.
 	loomCfg, err := config.LoadLoom(os.Getenv, os.ReadFile)
@@ -802,6 +821,7 @@ func main() {
 	namespaces := handler.NewNamespaceHandler(namespaceService, cfg.BaseURL)
 	sourceRepos := handler.NewSourceRepoHandler(sourceRepoService)
 	githubIssues := handler.NewGitHubIssueHandler(githubIssueService)
+	pullRequests := handler.NewPullRequestHandler(service.NewPullRequestService(pullRequestDeps))
 	serverLogs := handler.NewServerLogHandler(service.NewServerLogService(service.ServerLogDeps{
 		Store:      serverLogRepo,
 		Namespaces: namespaceRepo,
@@ -1180,6 +1200,24 @@ func main() {
 							r.Post("/sync", githubIssues.Sync)
 							r.Get("/{repoId}/{number}", githubIssues.Get)
 						})
+						r.Route("/"+handler.PathPullRequests, func(r chi.Router) {
+							r.Get("/", pullRequests.List)
+							r.Post("/", pullRequests.Open)
+							r.Route("/{repoId}/{number}", func(r chi.Router) {
+								r.Get("/", pullRequests.Get)
+								r.Patch("/", pullRequests.Update)
+								r.Post("/close", pullRequests.Close)
+								r.Post("/reopen", pullRequests.Reopen)
+								r.Get("/events", pullRequests.Events)
+								r.Get("/comments", pullRequests.ListComments)
+								r.Post("/comments", pullRequests.CreateComment)
+								r.Patch("/comments/{commentId}", pullRequests.UpdateComment)
+								r.Delete("/comments/{commentId}", pullRequests.DeleteComment)
+								r.Get("/compare", pullRequests.Compare)
+								r.Post("/items", pullRequests.LinkItem)
+								r.Delete("/items/{itemNumber}", pullRequests.UnlinkItem)
+							})
+						})
 						r.Get("/"+handler.PathAgentSessions, agentSessions.ListProject)
 						r.Get("/"+handler.PathAgentSessions+"/active", agentSessions.ListActive)
 						r.Route("/"+handler.PathStats, func(r chi.Router) {
@@ -1194,6 +1232,8 @@ func main() {
 								r.Delete("/", items.Delete)
 								r.Get("/"+handler.PathLabels, labels.ListForItem)
 								r.Post("/"+handler.PathLabels, items.ChangeLabels)
+								r.Get("/"+handler.PathPullRequests, pullRequests.ListForItem)
+								r.Get("/"+handler.PathPullRequests+"/sessions", pullRequests.OpenableSessions)
 								r.Route("/"+handler.PathComments, func(r chi.Router) {
 									r.Get("/", items.ListComments)
 									r.Post("/", items.CreateComment)

@@ -33,6 +33,7 @@ import { ActivityTimeline } from '@/components/workitems/ActivityTimeline'
 import { RelationList } from '@/components/workitems/RelationList'
 import { BlockedBadge } from '@/components/workitems/BlockedBadge'
 import { RepositoryList } from '@/components/workitems/RepositoryList'
+import { ItemPullRequests } from '@/components/pullRequests/ItemPullRequests'
 import { AttachmentList } from '@/components/workitems/AttachmentList'
 import { TimeEntryList } from '@/components/workitems/TimeEntryList'
 import { FilePreviewModal } from '@/components/workitems/FilePreviewModal'
@@ -65,7 +66,7 @@ import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { trackStickyHeaderHeight } from '@/utils/stickyHeader'
 
-type Tab = 'comments' | 'activity' | 'relations' | 'repositories' | 'documents' | 'attachments' | 'time' | 'watchers'
+type Tab = 'comments' | 'activity' | 'relations' | 'repositories' | 'pull-requests' | 'documents' | 'attachments' | 'time' | 'watchers'
 
 export function WorkItemDetailPage() {
   const { t, i18n } = useTranslation()
@@ -198,7 +199,7 @@ export function WorkItemDetailPage() {
   // ?tab=assistant is the Feed's Open chat link: it opens the dock on the item's chat.
   const openChatFromLink = useRef(searchParams.get('tab') === 'assistant')
   const [activeTab, setActiveTab] = useState<Tab>(
-    initialTab && ['comments', 'activity', 'relations', 'repositories', 'documents', 'attachments', 'time', 'watchers'].includes(initialTab)
+    initialTab && ['comments', 'activity', 'relations', 'repositories', 'pull-requests', 'documents', 'attachments', 'time', 'watchers'].includes(initialTab)
       ? initialTab
       : 'comments'
   )
@@ -412,6 +413,7 @@ export function WorkItemDetailPage() {
     { key: 'time', label: t('tabs.time') },
     { key: 'relations', label: t('tabs.relations') },
     { key: 'repositories', label: t('tabs.repositories') },
+    { key: 'pull-requests', label: t('tabs.pullRequests') },
     ...(sessions.length > 0 ? [{ key: 'documents' as const, label: t('tabs.documents') }] : []),
     { key: 'attachments', label: t('tabs.attachments') },
     { key: 'watchers', label: t('watchers.watchersTab') },
@@ -787,6 +789,7 @@ export function WorkItemDetailPage() {
               {activeTab === 'activity' && <ActivityTimeline projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} onAttachmentClick={(id) => { setActiveTab('attachments'); setHighlightedAttachmentId(id) }} onCommentClick={(id) => { setActiveTab('comments'); setHighlightedCommentId(id) }} />}
               {activeTab === 'relations' && <RelationList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
               {activeTab === 'repositories' && <RepositoryList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
+              {activeTab === 'pull-requests' && <ItemPullRequests projectKey={projectKey ?? ''} itemNumber={itemNumber} itemTitle={item?.title ?? ''} readOnly={readOnly} />}
               {activeTab === 'documents' && <ItemDocuments projectKey={projectKey ?? ''} itemNumber={itemNumber} sessions={sessions} />}
               {activeTab === 'attachments' && <AttachmentList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} highlightedAttachmentId={highlightedAttachmentId} onHighlightClear={() => setHighlightedAttachmentId(null)} onPreview={(a) => setPreviewTarget({ kind: 'attachment', attachment: a, projectKey: projectKey ?? '', itemNumber })} readOnly={readOnly} />}
               {activeTab === 'time' && <TimeEntryList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} readOnly={readOnly} />}

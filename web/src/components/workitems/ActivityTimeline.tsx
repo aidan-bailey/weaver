@@ -10,6 +10,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { LabelChip } from '@/components/labels/LabelChip'
 import { ViaAgentMark } from '@/components/workitems/ViaAgentMark'
 import { eventViaAgentName } from '@/utils/viaAgent'
+import { pullRef, pullRequestPath } from '@/utils/pullRequests'
 import { DiffPreviewModal } from '@/components/workitems/DiffPreviewModal'
 import type { DiffPreviewTarget } from '@/components/workitems/DiffPreviewModal'
 import type { WorkItemEvent } from '@/api/workitems'
@@ -45,6 +46,8 @@ function formatEventLabel(event: WorkItemEvent, t: TFunction, language: string):
   if (event.event_type === 'comment_deleted') return t('activity.deletedComment')
   if (event.event_type === 'repository_linked') return t('activity.linkedRepository')
   if (event.event_type === 'repository_unlinked') return t('activity.unlinkedRepository')
+  if (event.event_type === 'pull_request_linked') return t('activity.linkedPullRequest')
+  if (event.event_type === 'pull_request_unlinked') return t('activity.unlinkedPullRequest')
   if (event.event_type === 'labeled') return t('activity.labeled')
   if (event.event_type === 'unlabeled') return t('activity.unlabeled')
   if (event.event_type === 'sub_item_added') return t('activity.subItemAdded')
@@ -99,6 +102,7 @@ export function ActivityTimeline({ projectKey, itemNumber, sortOrder = 'desc', o
                 <CommentLink event={event} onClick={onCommentClick} t={t} />
                 <AttachmentLink event={event} onClick={onAttachmentClick} />
                 <RepositoryLink event={event} />
+                <PullRequestLink event={event} projectKey={projectKey} />
                 <LabelEventChip event={event} live={projectLabels} />
                 <SubItemLink event={event} />
               </div>
@@ -530,6 +534,29 @@ function RepositoryLink({ event }: { event: WorkItemEvent }) {
       <a href={href} target="_blank" rel="noopener noreferrer" className="text-indigo-600 dark:text-indigo-400 hover:underline">
         {name}
       </a>
+    </>
+  )
+}
+
+/** The `weaver!12` link of a `pull_request_linked` / `pull_request_unlinked` event; the name and number are as of the event. */
+function PullRequestLink({ event, projectKey }: { event: WorkItemEvent; projectKey: string }) {
+  const { p } = useNamespacePath()
+  if (event.event_type !== 'pull_request_linked' && event.event_type !== 'pull_request_unlinked') return null
+  const meta = event.metadata ?? {}
+  const repositoryId = meta.repository_id
+  const name = meta.repository_name
+  const number = meta.number
+  if (typeof repositoryId !== 'string' || typeof name !== 'string' || typeof number !== 'number') return null
+  const label = pullRef({ repository: { name }, number })
+  return (
+    <>
+      {' '}
+      <Link
+        to={pullRequestPath(p(`/projects/${projectKey}`), repositoryId, number)}
+        className="text-indigo-600 dark:text-indigo-400 hover:underline"
+      >
+        {label}
+      </Link>
     </>
   )
 }

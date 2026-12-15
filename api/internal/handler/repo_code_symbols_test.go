@@ -266,7 +266,7 @@ func TestRepoCodeHandler_SymbolsStatusCodes(t *testing.T) {
 		{"file unsupported", keyed(model.ErrValidation, "symbol_file_unsupported", nil), 400, "symbol_file_unsupported", "", nil},
 		{"answer too large", keyed(model.ErrValidation, "symbol_answer_too_large", nil), 400, "symbol_answer_too_large", "", nil},
 		{"query failed", keyed(model.ErrValidation, "symbol_query_failed", nil), 400, "symbol_query_failed", "", nil},
-		{"mirror busy", keyed(model.ErrUnavailable, "mirror_busy", nil), 503, "mirror_busy", "", nil},
+		{"mirror busy", keyed(model.ErrUnavailable, "mirror_busy", nil), 503, "mirror_busy", "10", nil},
 		{"bare not found", model.ErrNotFound, 404, "", "", nil},
 		{"plain error", errors.New("serena exploded at /var/secret"), 500, "", "", nil},
 	}

@@ -1,0 +1,248 @@
+import { api, nsPrefix } from './client'
+import type { PatchFile } from './loomTypes'
+
+interface DataResponse<T> {
+  data: T
+}
+
+export type PullRequestState = 'open' | 'closed' | 'merged'
+
+/** The account behind a pull request, comment or event. Where a field is typed `PullRequestAuthor | null`, null means the account is gone or the worker wrote it. */
+export interface PullRequestAuthor {
+  id: string
+  display_name: string
+  avatar_url: string | null
+}
+
+export interface PullRequestRepo {
+  id: string
+  name: string
+  full_name: string | null
+}
+
+/** What a list row and the detail share. Commits are full hashes; times are UTC. */
+export interface PullRequestBase {
+  id: string
+  repository: PullRequestRepo
+  number: number
+  state: PullRequestState
+  title: string
+  author: PullRequestAuthor | null
+  head_branch: string
+  base_branch: string
+  opened_commit: string | null
+  head_commit: string | null
+  merge_base: string | null
+  landed_commit: string | null
+  branch_deleted_at: string | null
+  closed_at: string | null
+  closed_by: string | null
+  merged_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** A list row: the base and the number of comments. The detail has no `comment_count`. */
+export interface PullRequest extends PullRequestBase {
+  comment_count: number
+}
+
+export interface PullRequestItem {
+  item_number: number
+  display_id: string
+  title: string
+  status: string
+  /** The item of the opening session; it cannot be unlinked. */
+  session_item: boolean
+}
+
+/** The pull request's session. `head` is what loom last reported for it, which can be ahead of the mirror's. */
+export interface PullRequestSession {
+  id: string
+  title: string
+  status: string
+  ended_at: string | null
+  head: string | null
+}
+
+export interface PullRequestDetail extends PullRequestBase {
+  description: string
+  items: PullRequestItem[]
+  session: PullRequestSession | null
+}
+
+export interface PullRequestEvent {
+  id: string
+  /** opened, edited, closed, reopened, item_linked, item_unlinked, pushed or branch_deleted. */
+  event_type: string
+  actor: PullRequestAuthor | null
+  metadata: Record<string, unknown>
+  created_at: string
+}
+
+export interface PullRequestComment {
+  id: string
+  author: PullRequestAuthor | null
+  body: string
+  edit_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface CompareCommit {
+  hash: string
+  author: string
+  authored_at: string
+  subject: string
+}
+
+export interface CompareRevision {
+  /** Empty when the revision was given by hash. */
+  ref: string
+  commit: string
+}
+
+export interface PullRequestCompare {
+  base: CompareRevision
+  head: CompareRevision
+  merge_base: string
+  commits: CompareCommit[]
+  commits_truncated: boolean
+  files: PatchFile[]
+  files_truncated: boolean
+  synced_at: string | null
+  /** The commits were already on the base branch, so the diff is empty. */
+  already_in_base: boolean
+}
+
+/** A session of an item that has a branch and a repository, as the Open dialog lists it. */
+export interface OpenableSession {
+  id: string
+  title: string
+  branch: string
+  repository: { id: string; name: string }
+  created_at: string
+  ended_at: string | null
+  /** The session's open pull request, which the dialog links to instead of opening another. */
+  open_pull_request: { repository_id: string; number: number } | null
+}
+
+export interface PullRequestPage {
+  data: PullRequest[]
+  meta: { cursor: string; has_more: boolean }
+}
+
+export interface PullRequestFilter {
+  state: PullRequestState | 'all'
+  /** A repository ID. */
+  repository?: string
+}
+
+export interface OpenPullRequestInput {
+  session_id: string
+  title: string
+  description: string
+}
+
+export interface UpdatePullRequestInput {
+  title?: string
+  description?: string
+}
+
+const pullsPath = (projectKey: string) => `${nsPrefix()}/projects/${projectKey}/pull-requests`
+const pullPath = (projectKey: string, repoId: string, number: number) => `${pullsPath(projectKey)}/${repoId}/${number}`
+const itemPullsPath = (projectKey: string, itemNumber: number) =>
+  `${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/pull-requests`
+
+export async function listPullRequests(projectKey: string, filter: PullRequestFilter, cursor?: string) {
+  const params: Record<string, string> = { state: filter.state }
+  if (filter.repository) params.repository = filter.repository
+  if (cursor) params.cursor = cursor
+  const res = await api.get<PullRequestPage>(pullsPath(projectKey), { params })
+  return res.data
+}
+
+export async function getPullRequest(projectKey: string, repoId: string, number: number) {
+  const res = await api.get<DataResponse<PullRequestDetail>>(pullPath(projectKey, repoId, number))
+  return res.data.data
+}
+
+export async function openPullRequest(projectKey: string, body: OpenPullRequestInput) {
+  const res = await api.post<DataResponse<PullRequestDetail>>(pullsPath(projectKey), body)
+  return res.data.data
+}
+
+export async function updatePullRequest(projectKey: string, repoId: string, number: number, body: UpdatePullRequestInput) {
+  const res = await api.patch<DataResponse<PullRequestDetail>>(pullPath(projectKey, repoId, number), body)
+  return res.data.data
+}
+
+export async function closePullRequest(projectKey: string, repoId: string, number: number) {
+  const res = await api.post<DataResponse<PullRequestDetail>>(`${pullPath(projectKey, repoId, number)}/close`)
+  return res.data.data
+}
+
+export async function reopenPullRequest(projectKey: string, repoId: string, number: number) {
+  const res = await api.post<DataResponse<PullRequestDetail>>(`${pullPath(projectKey, repoId, number)}/reopen`)
+  return res.data.data
+}
+
+export async function getPullRequestCompare(projectKey: string, repoId: string, number: number) {
+  const res = await api.get<DataResponse<PullRequestCompare>>(`${pullPath(projectKey, repoId, number)}/compare`)
+  return res.data.data
+}
+
+export async function listPullRequestEvents(projectKey: string, repoId: string, number: number) {
+  const res = await api.get<DataResponse<PullRequestEvent[]>>(`${pullPath(projectKey, repoId, number)}/events`)
+  return res.data.data
+}
+
+export async function listPullRequestComments(projectKey: string, repoId: string, number: number) {
+  const res = await api.get<DataResponse<PullRequestComment[]>>(`${pullPath(projectKey, repoId, number)}/comments`)
+  return res.data.data
+}
+
+export async function createPullRequestComment(projectKey: string, repoId: string, number: number, body: string) {
+  const res = await api.post<DataResponse<PullRequestComment>>(`${pullPath(projectKey, repoId, number)}/comments`, { body })
+  return res.data.data
+}
+
+export async function updatePullRequestComment(
+  projectKey: string,
+  repoId: string,
+  number: number,
+  commentId: string,
+  body: string,
+) {
+  const res = await api.patch<DataResponse<PullRequestComment>>(
+    `${pullPath(projectKey, repoId, number)}/comments/${commentId}`,
+    { body },
+  )
+  return res.data.data
+}
+
+export async function deletePullRequestComment(projectKey: string, repoId: string, number: number, commentId: string) {
+  await api.delete(`${pullPath(projectKey, repoId, number)}/comments/${commentId}`)
+}
+
+/** Answers the pull request with its items. */
+export async function linkPullRequestItem(projectKey: string, repoId: string, number: number, itemNumber: number) {
+  const res = await api.post<DataResponse<PullRequestDetail>>(`${pullPath(projectKey, repoId, number)}/items`, {
+    item_number: itemNumber,
+  })
+  return res.data.data
+}
+
+export async function unlinkPullRequestItem(projectKey: string, repoId: string, number: number, itemNumber: number) {
+  await api.delete(`${pullPath(projectKey, repoId, number)}/items/${itemNumber}`)
+}
+
+export async function listItemPullRequests(projectKey: string, itemNumber: number) {
+  const res = await api.get<DataResponse<PullRequest[]>>(itemPullsPath(projectKey, itemNumber))
+  return res.data.data
+}
+
+export async function listOpenableSessions(projectKey: string, itemNumber: number) {
+  const res = await api.get<DataResponse<OpenableSession[]>>(`${itemPullsPath(projectKey, itemNumber)}/sessions`)
+  return res.data.data
+}

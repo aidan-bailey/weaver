@@ -205,11 +205,11 @@ func (s *RepoCodeService) Compare(ctx context.Context, info *model.AuthInfo, rep
 	}
 	b, err := s.reader.ResolveRev(ctx, repoID, base)
 	if err != nil {
-		return nil, mapRepoCodeError(fmt.Errorf("resolving the base: %w", err))
+		return nil, withRevision(mapRepoCodeError(fmt.Errorf("resolving the base: %w", err)), "base")
 	}
 	h, err := s.reader.ResolveRev(ctx, repoID, head)
 	if err != nil {
-		return nil, mapRepoCodeError(fmt.Errorf("resolving the head: %w", err))
+		return nil, withRevision(mapRepoCodeError(fmt.Errorf("resolving the head: %w", err)), "head")
 	}
 	mergeBase, err := s.reader.MergeBase(ctx, repoID, b.Commit, h.Commit)
 	if err != nil {
@@ -234,6 +234,17 @@ func (s *RepoCodeService) Compare(ctx context.Context, info *model.AuthInfo, rep
 		Diff:      diff,
 		SyncedAt:  syncedAt,
 	}, nil
+}
+
+// withRevision tags a ref_not_found with the side of the comparison it was
+// raised for ("base" or "head"), so a pull request can tell a branch that is
+// gone from a commit that is. Any other error passes through.
+func withRevision(err error, side string) error {
+	var ke *model.KeyedError
+	if errors.As(err, &ke) && ke.Key == "ref_not_found" {
+		return model.NewKeyedError(model.ErrNotFound, ke.Key, "branch or tag not found", map[string]string{"revision": side})
+	}
+	return err
 }
 
 // at checks access and readiness, then resolves ref to the commit every read

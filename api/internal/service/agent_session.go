@@ -1692,11 +1692,22 @@ func (s *AgentSessionService) JobLog(ctx context.Context, info *model.AuthInfo, 
 	return raw, nil
 }
 
-// Land asks loom to land the active session's branch on its base and relays
-// loom's {base, head, already, notices} unchanged, after recording the base and head
+// Land asks loom to land the active session's branch on its base. It requires
+// owner/admin/member and is LandSession for the item's active session.
+func (s *AgentSessionService) Land(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, head string) (json.RawMessage, error) {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	if err != nil {
+		return nil, err
+	}
+	return s.LandSession(ctx, row, head)
+}
+
+// LandSession asks loom to land row's branch on its base and relays loom's
+// {base, head, already, notices} unchanged, after recording the base and head
 // on the row (recordLand). head, when not empty, is the commit the caller reviewed,
-// and loom refuses a land whose branch has moved. Requires owner/admin/member, and a
-// session that is not closing.
+// and loom refuses a land whose branch has moved. Callers check roles and pass a
+// row whose LoomSessionID is set. It answers loom_not_configured without loom, and
+// agent_session_closing for a row that is closing.
 //
 // It never ends the row, and does not use relayError, for Diff's reason: a 404
 // here may be a loom that lacks the land route while the session is live.
@@ -1704,10 +1715,9 @@ func (s *AgentSessionService) JobLog(ctx context.Context, info *model.AuthInfo, 
 // loom.ErrUnreachable because it wraps it: a land that never left is a plain
 // loom_unreachable, while an unreachable or unreadable answer may follow a land
 // loom carried out, and is agent_land_unconfirmed (a repeat answers already).
-func (s *AgentSessionService) Land(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, head string) (json.RawMessage, error) {
-	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
-	if err != nil {
-		return nil, err
+func (s *AgentSessionService) LandSession(ctx context.Context, row *model.LoomSession, head string) (json.RawMessage, error) {
+	if !s.Enabled() {
+		return nil, errLoomNotConfigured()
 	}
 	if row.Closing() {
 		return nil, errAgentSessionClosing()

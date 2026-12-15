@@ -86,7 +86,11 @@ export function sumBadge(...counts: (number | undefined)[]): number | undefined 
   return sum > 0 ? sum : undefined
 }
 
-/** itemChatPath is the work item page with `?tab=assistant`, which opens the dock on the item's chat. */
-export function itemChatPath(namespaceSlug: string, projectKey: string, itemNumber: number): string {
-  return `/${toUrlSegment(namespaceSlug)}/projects/${projectKey}/items/${itemNumber}?tab=assistant`
+/**
+ * itemChatPath is the work item page with `?tab=assistant`, which opens the dock on the item's chat;
+ * with `agentKey`, on that agent's chat.
+ */
+export function itemChatPath(namespaceSlug: string, projectKey: string, itemNumber: number, agentKey?: string): string {
+  const path = `/${toUrlSegment(namespaceSlug)}/projects/${projectKey}/items/${itemNumber}?tab=assistant`
+  return agentKey === undefined ? path : `${path}&agent=${encodeURIComponent(agentKey)}`
 }

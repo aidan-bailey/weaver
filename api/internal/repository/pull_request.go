@@ -107,6 +107,12 @@ const setPullRequestStateQuery = `UPDATE pull_requests SET
 		updated_at = now()
 	WHERE id = $1 AND state = $2`
 
+// setPullRequestMergedQuery marks an open pull request ($1) merged at the
+// commit ($2) that holds it on the default branch. It stamps merged_at; an open
+// pull request has no closed_at or closed_by to clear.
+const setPullRequestMergedQuery = `UPDATE pull_requests SET state = 'merged', landed_commit = $2, merged_at = now(), updated_at = now()
+	WHERE id = $1 AND state = 'open'`
+
 // updatePullRequestQuery sets the title ($2) and description ($3) that are
 // not NULL on a pull request ($1).
 const updatePullRequestQuery = `UPDATE pull_requests SET
@@ -465,6 +471,32 @@ func (r *PullRequestRepository) SetState(ctx context.Context, id uuid.UUID, from
 				return model.ErrAlreadyExists
 			}
 			return fmt.Errorf("setting pull request state: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("checking rows affected: %w", err)
+		}
+		if n == 0 {
+			return nil
+		}
+		moved = true
+		return insertPullRequestEvent(ctx, tx, id, ev)
+	})
+	if err != nil {
+		return false, err
+	}
+	return moved, nil
+}
+
+// SetMerged marks an open pull request merged at landedCommit and records ev,
+// in one transaction. It reports false, recording nothing, when the pull request
+// is not open: a closed one stays closed.
+func (r *PullRequestRepository) SetMerged(ctx context.Context, id uuid.UUID, landedCommit string, ev *model.PullRequestEvent) (bool, error) {
+	moved := false
+	err := r.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, setPullRequestMergedQuery, id, landedCommit)
+		if err != nil {
+			return fmt.Errorf("marking pull request merged: %w", err)
 		}
 		n, err := res.RowsAffected()
 		if err != nil {

@@ -274,6 +274,8 @@ export interface AssistantTab {
   turn_in_flight: boolean
   awaiting_approval: boolean
   last_active_at: string
+  /** When the conversation was created (UTC). */
+  created_at: string
   /** The judged verdict of the last turn; null or absent for none, and always for General and temp chats. */
   attention?: AssistantTabAttention | null
 }

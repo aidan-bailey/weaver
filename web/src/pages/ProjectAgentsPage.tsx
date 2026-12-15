@@ -1,6 +1,8 @@
+import { useMemo } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import type { ActiveAgentSession } from '@/api/agentSessions'
+import { AgentChatRow } from '@/components/agent/AgentChatRow'
 import { AgentAccountBar } from '@/components/agent/AgentAccountBar'
 import { AgentCost } from '@/components/agent/AgentCost'
 import { AgentWorkspaceLink } from '@/components/agent/AgentWorkspaceLink'
@@ -8,7 +10,10 @@ import { AgentStatusBadge } from '@/components/agent/AgentStatusBadge'
 import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useActiveAgentSessions, useLoomSettings } from '@/hooks/useAgentSession'
+import { useAgentChats } from '@/hooks/useAssistant'
+import { useDockHalves } from '@/hooks/useDock'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
+import { chatsInProject } from '@/utils/agentChats'
 import { getLocalizedError } from '@/utils/apiError'
 import { formatRelativeTime } from '@/utils/duration'
 
@@ -22,6 +27,14 @@ export function ProjectAgentsPage() {
   const { enabled } = useLoomSettings()
   const { activeNamespace } = useNamespaceContext()
   const { data: sessions, isLoading, error } = useActiveAgentSessions(projectKey)
+  const { assistant } = useDockHalves()
+  const { data: chats, isLoading: chatsLoading, error: chatsError } = useAgentChats(assistant)
+  const namespaceSlug = activeNamespace?.slug ?? 'default'
+  const chatRows = useMemo(() => chatsInProject(chats ?? [], namespaceSlug, projectKey), [chats, namespaceSlug, projectKey])
+  const loomRows = sessions ?? []
+  const errorLine = error ? (
+    <p className="text-sm text-red-600 dark:text-red-400">{getLocalizedError(error, t, 'agents.loadFailed')}</p>
+  ) : null
 
   return (
     <div className="max-w-5xl mx-auto space-y-6">
@@ -34,36 +47,44 @@ export function ProjectAgentsPage() {
           <AgentWorkspaceLink />
         </div>
       </div>
-      <AgentAccountBar scope={{ project: [`${activeNamespace?.slug ?? 'default'}/${projectKey}`] }} />
-      {!enabled ? (
+      <AgentAccountBar scope={{ project: [`${namespaceSlug}/${projectKey}`] }} />
+      {!enabled && !assistant ? (
         <p className="text-sm text-gray-500 dark:text-gray-400">{t('agents.loomOff')}</p>
-      ) : isLoading ? (
+      ) : ((enabled && isLoading) || (assistant && chatsLoading)) && chatRows.length === 0 && loomRows.length === 0 ? (
         <div className="flex items-center justify-center py-12">
           <Spinner />
         </div>
-      ) : error ? (
-        <p className="text-sm text-red-600 dark:text-red-400">{getLocalizedError(error, t, 'agents.loadFailed')}</p>
-      ) : !sessions || sessions.length === 0 ? (
+      ) : error && chatRows.length === 0 ? (
+        errorLine
+      ) : assistant && chatsError && chatRows.length === 0 && loomRows.length === 0 ? (
+        <p className="text-sm text-red-600 dark:text-red-400">{getLocalizedError(chatsError, t, 'agents.loadFailed')}</p>
+      ) : chatRows.length === 0 && loomRows.length === 0 ? (
         <p className="text-sm text-gray-500 dark:text-gray-400">{t('agents.empty')}</p>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
-          <table className="w-full min-w-[800px]">
-            <thead className="bg-gray-50 dark:bg-gray-800">
-              <tr>
-                <th className={TH_CLASS}>{t('agents.column.item')}</th>
-                <th className={`${TH_CLASS} w-56`}>{t('agents.column.repository')}</th>
-                <th className={`${TH_CLASS} w-44`}>{t('agents.column.status')}</th>
-                <th className={`${TH_CLASS} w-32`}>{t('agents.column.started')}</th>
-                <th className={`${TH_CLASS} w-40`}>{t('agents.column.cost')}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
-              {sessions.map((s) => (
-                <AgentRow key={s.id} projectKey={projectKey} session={s} />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          {errorLine}
+          <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
+            <table className="w-full min-w-[800px]">
+              <thead className="bg-gray-50 dark:bg-gray-800">
+                <tr>
+                  <th className={TH_CLASS}>{t('agents.column.item')}</th>
+                  <th className={`${TH_CLASS} w-56`}>{t('agents.column.repository')}</th>
+                  <th className={`${TH_CLASS} w-44`}>{t('agents.column.status')}</th>
+                  <th className={`${TH_CLASS} w-32`}>{t('agents.column.started')}</th>
+                  <th className={`${TH_CLASS} w-40`}>{t('agents.column.cost')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                {chatRows.map((c) => (
+                  <AgentChatRow key={c.id} tab={c} global={false} />
+                ))}
+                {loomRows.map((s) => (
+                  <AgentRow key={s.id} projectKey={projectKey} session={s} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </div>
   )

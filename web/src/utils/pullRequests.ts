@@ -85,19 +85,22 @@ export type PullRequestNotice =
   | 'branch_deleted'
   | 'already_in_base'
   | 'landed_on_base'
+  | 'not_pushed'
 
 /**
- * The notices that apply, in the union's order. `errorKey` is the compare's error key and `alreadyInBase` its flag.
+ * The notices that apply, in the union's order. `errorKey` is the compare's error key, `alreadyInBase` its flag and
+ * `landedInBase` its answer on whether a merged pull request's commit is on the mirror's base (null: it could not check).
  * `mirror_behind` needs a stored head: with none, `not_in_mirror` already says the branch has not reached the mirror.
  */
 export function pullRequestNotices(
   pr: PullRequestDetail,
-  compare: { errorKey?: string; alreadyInBase?: boolean },
+  compare: { errorKey?: string; alreadyInBase?: boolean; landedInBase?: boolean | null },
 ): PullRequestNotice[] {
   const notices: PullRequestNotice[] = []
   if (pr.head_commit === null) notices.push('not_in_mirror')
   const s = pr.session
-  if (pr.head_commit !== null && s && s.ended_at === null && s.head !== null && s.head !== pr.head_commit) {
+  // A merged pull request is no longer followed by the heads worker, so a session that keeps committing is not "behind".
+  if (pr.state !== 'merged' && pr.head_commit !== null && s && s.ended_at === null && s.head !== null && s.head !== pr.head_commit) {
     notices.push('mirror_behind')
   }
   if (compare.errorKey === 'pull_request_base_missing') notices.push('base_missing')
@@ -106,8 +109,23 @@ export function pullRequestNotices(
   // On an open pull request the compare flags commits on the base. With no merge base stored they were there when the
   // mirror first showed the branch, so the diff is empty; with one, they reached the base later (a Land) and the
   // compare shows the changes against that stored merge base.
-  if (compare.alreadyInBase) notices.push(pr.merge_base === null ? 'already_in_base' : 'landed_on_base')
+  // Both are about an open pull request; once merged, the merge itself says the commits are on the base.
+  if (compare.alreadyInBase && pr.state !== 'merged') notices.push(pr.merge_base === null ? 'already_in_base' : 'landed_on_base')
+  if (pr.state === 'merged' && compare.landedInBase === false) notices.push('not_pushed')
   return notices
+}
+
+/** Why a pull request cannot be merged at all: the mirror has no head for it, or its session is gone. */
+export type MergeBlock = 'not_in_mirror' | 'session_ended'
+
+/**
+ * What stops a merge, or null. The head is checked first: with none stored there is nothing to merge, whatever the
+ * session. A live session whose head loom reports ahead of the mirror's is not blocked; the merge sends the mirror's head.
+ */
+export function mergeBlock(pr: PullRequestDetail): MergeBlock | null {
+  if (pr.head_commit === null) return 'not_in_mirror'
+  if (!pr.session || pr.session.ended_at !== null) return 'session_ended'
+  return null
 }
 
 /** The first seven characters of a commit hash, or '' for none. */
@@ -166,8 +184,11 @@ export function countLabel(count: number, truncated: boolean): string {
   return truncated ? `${count}+` : String(count)
 }
 
-/** The i18n key and params of a timeline event's line, after the actor's name. Hashes are shortened. */
-export function eventLine(event: PullRequestEvent, projectKey: string): { key: string; params: Record<string, string> } {
+/**
+ * The i18n key and params of a timeline event's line, after the actor's name. Hashes are shortened. A merged event's
+ * `base` is the branch loom merged into; an event that has none (or an empty one) reads `baseBranch`, the pull request's.
+ */
+export function eventLine(event: PullRequestEvent, projectKey: string, baseBranch: string): { key: string; params: Record<string, string> } {
   const meta = event.metadata ?? {}
   switch (event.event_type) {
     case 'pushed': {
@@ -181,6 +202,10 @@ export function eventLine(event: PullRequestEvent, projectKey: string): { key: s
     case 'item_unlinked': {
       const n = meta.item_number
       return { key: `pullRequests.event.${event.event_type}`, params: { item: typeof n === 'number' ? `${projectKey}-${n}` : '' } }
+    }
+    case 'merged': {
+      const base = typeof meta.base === 'string' && meta.base !== '' ? meta.base : baseBranch
+      return { key: 'pullRequests.event.merged', params: { commit: typeof meta.commit === 'string' ? shortHash(meta.commit) : '', base } }
     }
     case 'opened':
     case 'edited':

@@ -160,6 +160,7 @@ const tab = (over: Partial<AssistantTab> = {}): AssistantTab => ({
   turn_in_flight: false,
   awaiting_approval: false,
   last_active_at: '2026-12-13T09:00:00Z',
+  created_at: '2026-12-13T08:00:00Z',
   ...over,
 })
 const needs = (at: string) => ({ verdict: 'needs_you' as const, gist: 'g', at })
@@ -220,5 +221,11 @@ describe('itemChatPath', () => {
   })
   it('keeps other slugs', () => {
     expect(itemChatPath('acme', 'WEB', 3)).toBe('/acme/projects/WEB/items/3?tab=assistant')
+  })
+  it('names the agent whose chat to open', () => {
+    expect(itemChatPath('default', 'ADEVT', 1375, 'designer')).toBe('/d/projects/ADEVT/items/1375?tab=assistant&agent=designer')
+  })
+  it('encodes the agent key', () => {
+    expect(itemChatPath('acme', 'WEB', 3, 'a b')).toBe('/acme/projects/WEB/items/3?tab=assistant&agent=a%20b')
   })
 })

@@ -13,6 +13,7 @@ import { getLocalizedError } from '@/utils/apiError'
 import { formatDuration } from '@/utils/duration'
 import { AGENT_POLL_OPEN_MS } from '@/utils/agentSession'
 import { itemAgentTabPath, itemChatPath, stillWaiting } from '@/utils/needsYou'
+import { AgentMark } from './AgentMark'
 import { AgentStatusBadge } from './AgentStatusBadge'
 import { NeedsYouAnswer } from './NeedsYouAnswer'
 
@@ -99,7 +100,7 @@ export function WaitingChatFeedEntry({ tab }: { tab: AssistantTab }): ReactEleme
   if (!item) return null
 
   const namespaceName = namespaces?.find((n) => n.slug === item.namespace)?.display_name ?? item.namespace
-  const path = itemChatPath(item.namespace, item.project_key, item.number)
+  const path = itemChatPath(item.namespace, item.project_key, item.number, tab.agent.key)
   // A pending approval is what the user can act on now, so it shows over a verdict's gist and carries no time.
   const verdict = !tab.awaiting_approval && tab.attention?.verdict === 'needs_you' && !tab.turn_in_flight ? tab.attention : null
   const reason = verdict ? verdict.gist || t('feed.chat.waiting') : t('feed.chat.approval')
@@ -120,9 +121,10 @@ export function WaitingChatFeedEntry({ tab }: { tab: AssistantTab }): ReactEleme
           >
             {item.display_id} {item.title}
           </Link>
-          <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300">
-            ✦ {t('feed.chat.assistant')}
-          </span>
+          <AgentMark
+            agent={tab.agent}
+            className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+          />
         </div>
         <p className="text-sm text-gray-700 dark:text-gray-300">{reason}</p>
         {verdict && (

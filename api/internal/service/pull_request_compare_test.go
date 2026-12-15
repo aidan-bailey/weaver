@@ -251,3 +251,44 @@ func TestPullRequestCompare_Access(t *testing.T) {
 		t.Errorf("compare calls = %d, want only the viewer's", len(code.calls))
 	}
 }
+
+func TestPullRequestCompare_LandedInBase(t *testing.T) {
+	landed := cmpHead
+	yes, no := true, false
+	for _, tt := range []struct {
+		name      string
+		state     string
+		mergeBase bool // a stored merge base (cmpFixture's withMergeBase)
+		landed    *string
+		set       func(fx *prFixture)
+		want      *bool
+	}{
+		{"pushed", model.PullRequestMerged, true, &landed, func(fx *prFixture) { fx.mirror.mergeBase = cmpHead }, &yes},
+		{"pushed, no stored merge base", model.PullRequestMerged, false, &landed, func(fx *prFixture) { fx.mirror.mergeBase = cmpHead }, &yes},
+		{"not pushed", model.PullRequestMerged, true, &landed, func(fx *prFixture) { fx.mirror.mergeBase = tipMerge }, &no},
+		{"open", model.PullRequestOpen, true, &landed, func(fx *prFixture) { fx.mirror.mergeBase = cmpHead }, nil},
+		{"no landed commit", model.PullRequestMerged, true, nil, func(fx *prFixture) {}, nil},
+		{"mirror off", model.PullRequestMerged, true, &landed, func(fx *prFixture) { fx.svc.mirror = nil }, nil},
+		{"mirror missing", model.PullRequestMerged, true, &landed, func(fx *prFixture) { fx.mirror.missing = true }, nil},
+		{"base unresolvable", model.PullRequestMerged, true, &landed, func(fx *prFixture) { fx.mirror.errs = map[string]error{"main": errors.New("boom")} }, nil},
+		{"merge-base fails", model.PullRequestMerged, true, &landed, func(fx *prFixture) { fx.mirror.mergeBaseErr = errors.New("boom") }, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fx, pr, _ := cmpFixture(t, tt.state, tt.mergeBase)
+			pr.LandedCommit = tt.landed
+			tt.set(fx)
+			got, err := fx.compare(pr)
+			if err != nil {
+				t.Fatalf("the check must never fail the compare: %v", err)
+			}
+			switch {
+			case tt.want == nil && got.LandedInBase != nil:
+				t.Errorf("LandedInBase = %v, want nil", *got.LandedInBase)
+			case tt.want != nil && got.LandedInBase == nil:
+				t.Errorf("LandedInBase = nil, want %v", *tt.want)
+			case tt.want != nil && *got.LandedInBase != *tt.want:
+				t.Errorf("LandedInBase = %v, want %v", *got.LandedInBase, *tt.want)
+			}
+		})
+	}
+}

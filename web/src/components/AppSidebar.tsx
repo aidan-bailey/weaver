@@ -83,7 +83,8 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
   const location = useLocation()
   const { data: inboxCount } = useInboxCount()
   const needsYouCount = useNeedsYouCount()
-  const waitingChatCount = useWaitingChatCount(useDockHalves().assistant)
+  const { assistant } = useDockHalves()
+  const waitingChatCount = useWaitingChatCount(assistant)
   const { user } = useAuth()
 
   // Hide inbox/watchlist/feed when user is a customer in ALL their projects
@@ -123,7 +124,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
 
   // One list for the current scope: a project's pages, or under Project = All
   // the namespace's; project-only pages are greyed out, in builder order.
-  const scopedNav = scopedNavItems(t, scope, user, agentsEnabled)
+  const scopedNav = scopedNavItems(t, scope, user, agentsEnabled || assistant)
 
   function renderNavItem(item: NavItem, showLabels: boolean, key: string = item.to) {
     return (

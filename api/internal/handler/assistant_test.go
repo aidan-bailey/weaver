@@ -1012,6 +1012,27 @@ func TestAssistantHandler_ListConversations_AttentionNullWhileSwitchedOff(t *tes
 	}
 }
 
+func TestAssistantHandler_ListConversations_CreatedAt(t *testing.T) {
+	e := newAhtEnvSettings(t, ahtSettings{on: true, waiting: true}, time.Second, nil, nil)
+	item := e.openItem(t, e.admin, 3)
+	created := time.Date(2026, 12, 15, 13, 40, 0, 0, time.FixedZone("UTC+1", 3600))
+	_ = e.repo.set(item.ID, func(c *model.AssistantConversation) { c.CreatedAt = created })
+
+	w := e.serve("GET", ahtBase+"/conversations", "", e.admin)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list %d %s", w.Code, w.Body)
+	}
+	var resp struct {
+		Data []map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || len(resp.Data) != 2 {
+		t.Fatalf("list %s (%v)", w.Body, err)
+	}
+	if got := string(resp.Data[1]["created_at"]); got != `"2026-12-15T12:40:00Z"` {
+		t.Fatalf("created_at = %s, want 2026-12-15T12:40:00Z", got)
+	}
+}
+
 func TestAssistantHandler_OpenItemNotFound(t *testing.T) {
 	e := newAhtEnv(t, true, time.Second)
 	w := e.serve("POST", ahtBase+"/conversations/items/open", itemBody(7), e.admin)

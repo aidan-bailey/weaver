@@ -11,7 +11,9 @@ const MODEL_STUB_URL = process.env.MODEL_STUB_URL || 'http://model-stub:8080';
 
 // An item chat waiting on the user (ADEVT-921): a chat whose turn ends on a question is judged by the model
 // provider (the stub), and then shows under "Waiting on you" in the dock's list, in the Assistant button's
-// count and on the Feed; a pending approval waits on the user with no model call. The count and the Feed
+// count and on the Feed, where a Designer or Planner chat shows under its own name and opens that agent's chat;
+// the same chats are rows on the project and global Agents pages and in the Agents workspace's rail, with loom
+// on or off; a pending approval waits on the user with no model call. The count and the Feed
 // read the chat list through a 30 s idle poll, so every wait for one to appear or leave reloads the page
 // (it reads the list afresh) instead of waiting on a poll. The assistant is admin-only and keeps its chats
 // per user, so the spec runs as an admin of its own (see createAssistantAdmin). playwright.config.ts runs it
@@ -131,6 +133,31 @@ async function reloadUntil(page: Page, check: () => Promise<void>): Promise<void
   }).toPass({ timeout: 60000, intervals: [1000, 2000, 3000] });
 }
 
+/** A dock tab of the agent named `name` (the tab row beside the + button). */
+function agentTab(page: Page, name: string) {
+  return page.getByTestId('dock').getByTestId('dock-tabs').getByRole('button', { name, exact: true });
+}
+
+/**
+ * An item with a Designer chat whose last turn ends on a question the model stub's judge calls needs_you,
+ * started from the tab row's + button. Returns once the judge has answered, so the chat waits on the user.
+ */
+async function designerAsks(page: Page, request: APIRequestContext, title: string) {
+  const item = await newItem(request, title);
+  const before = (await modelCalls(request)).length;
+  await page.goto(item.url);
+  const panel = await openPanel(page);
+  await panel.getByTestId('dock-tabs').getByRole('button', { name: 'Chat with another agent', exact: true }).click();
+  await page.getByRole('menu', { name: 'Agents to chat with', exact: true }).getByRole('menuitem', { name: /^Designer/ }).click();
+  await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true');
+  await send(panel, 'ask me');
+  await expect(panel.getByText('Which do you want, A or B?', { exact: true })).toBeVisible({ timeout: 15000 });
+  await expect(panel.getByTestId('assistant-input')).toBeEnabled({ timeout: 15000 });
+  // The judge runs after the turn ends; its verdict is stored once the stub has answered.
+  await expect.poll(async () => (await modelCalls(request)).length, { timeout: 30000 }).toBe(before + 1);
+  return item;
+}
+
 test.describe('AI assistant: a chat waiting on you', () => {
   test.beforeAll(async ({ request }) => {
     const suffix = randomUUID().slice(0, 8);
@@ -209,8 +236,60 @@ test.describe('AI assistant: a chat waiting on you', () => {
     expect(calls[1].last_message).toContain('Stub reply.');
   });
 
+  test('a Designer chat that asks shows on the Feed under its name and opens that chat', async ({ page, request }) => {
+    test.setTimeout(240_000);
+    await freshChats(request);
+    await resetModelStub(request);
+    const item = await designerAsks(page, request, 'Design me');
+
+    // An Assistant chat on the same item, more recent and chosen, so only ?agent= can pick the Designer's.
+    await agentTab(page, 'Assistant').click();
+    const dock = page.getByTestId('dock');
+    await send(dock, 'hello');
+    await expect(dock.getByText('Stub reply.', { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect.poll(async () => (await modelCalls(request)).length, { timeout: 30000 }).toBe(2);
+
+    await page.goto('/user/feed');
+    await reloadUntil(page, async () => {
+      await expect(waitingEntries(page)).toHaveCount(1, { timeout: 5000 });
+    });
+    const entry = waitingEntries(page).first();
+    await expect(entry.getByText('Designer', { exact: true })).toBeVisible();
+    await expect(entry).not.toContainText('Assistant');
+    await entry.getByRole('link', { name: 'Open chat', exact: true }).click();
+    await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
+    await expect(page.getByTestId('dock').getByText('Which do you want, A or B?', { exact: true })).toBeVisible();
+
+    // The dock's list files the item under Waiting on you and marks only the Designer's chat: the
+    // Assistant's chat on the item has replied and waits on nothing.
+    const list = await openList(page.getByTestId('dock'));
+    const group = list.getByRole('group', { name: 'Waiting on you', exact: true });
+    const row = group.locator(`[data-row-key="default/${item.displayId}"]`);
+    await expect(row).toHaveCount(1);
+    await expect(row.getByText('Waiting on you', { exact: true })).toHaveCount(1);
+
+    // A page load that names the Designer, with no remembered choice, picks its chat over the Assistant's,
+    // which is more recent.
+    await page.evaluate(() => sessionStorage.clear());
+    await page.goto(`${item.url}?tab=assistant&agent=designer`);
+    await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
+    await expect(page.getByTestId('dock').getByText('Which do you want, A or B?', { exact: true })).toBeVisible();
+
+    // An agent with no chat on the item opens the item's usual chat, and no draft: the one the dock would
+    // show without the link, which is the Designer's while the browser session remembers that choice,
+    // and the most recently active (the Assistant's) once it doesn't.
+    await page.goto(`${item.url}?tab=assistant&agent=planner`);
+    await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
+    await expect(agentTab(page, 'Planner')).toHaveCount(0);
+    await page.evaluate(() => sessionStorage.clear());
+    await page.goto(`${item.url}?tab=assistant&agent=planner`);
+    await expect(agentTab(page, 'Assistant')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
+    await expect(agentTab(page, 'Planner')).toHaveCount(0);
+  });
+
   test('a held approval waits on you without a model call', async ({ page, request }) => {
     test.setTimeout(240_000);
+    // This leaves the judge off: every later test that needs a verdict turns it back on first.
     await api.setSystemSetting(request, getAdminToken(), 'feature_assistant_waiting', false);
     await freshChats(request);
     await resetModelStub(request);
@@ -245,5 +324,97 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await expect(waitingCount(page)).toHaveCount(0);
 
     expect(await modelCalls(request)).toEqual([]);
+  });
+
+  test('a Designer chat shows on the project and global Agents pages and opens from there', async ({ page, request }) => {
+    test.setTimeout(240_000);
+    // The test before this one switches the judge off.
+    await api.setSystemSetting(request, getAdminToken(), 'feature_assistant_waiting', true);
+    await freshChats(request);
+    await resetModelStub(request);
+    const item = await designerAsks(page, request, 'Agent pages');
+
+    await page.goto(`/d/projects/${item.key}/agents`);
+    await reloadUntil(page, async () => {
+      await expect(page.getByTestId('agent-chat-row')).toContainText('Needs you', { timeout: 5000 });
+    });
+    const row = page.getByTestId('agent-chat-row');
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText(item.displayId);
+    await expect(row.getByText('Designer', { exact: true })).toBeVisible();
+    await expect(row).toContainText("answer the stub's question");
+    await expect(row.getByRole('cell').nth(1)).toHaveText('—');
+    await expect(row.getByRole('cell').nth(4)).toHaveText('—');
+    await expect(row.getByRole('link')).toHaveAttribute('href', new RegExp(`/items/${item.displayId.split('-')[1]}\\?tab=assistant&agent=designer$`));
+    await row.getByRole('link').click();
+    await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
+
+    await page.goto('/d/agents');
+    await expect(page.getByTestId('agent-chat-row').filter({ hasText: item.displayId })).toHaveCount(1, { timeout: 15000 });
+
+    // A failing loom list leaves the chat rows, with the error above them.
+    await page.route('**/projects/*/agent-sessions/active', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }));
+    await page.goto(`/d/projects/${item.key}/agents`);
+    await expect(page.getByText("Couldn't load the agents.")).toBeVisible({ timeout: 15000 }); // the query retries once
+    await expect(page.getByTestId('agent-chat-row')).toHaveCount(1);
+
+    // The same on the global page: the error shows above the chat row, which stays.
+    await page.route((url) => url.pathname.endsWith('/agent-sessions'), (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }));
+    await page.goto('/d/agents');
+    await expect(page.getByText("Couldn't load the agents.")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId('agent-chat-row').filter({ hasText: item.displayId })).toHaveCount(1);
+  });
+
+  test('the workspace lists a Designer chat in its rail and opens it in the dock', async ({ page, request }) => {
+    test.setTimeout(240_000);
+    await api.setSystemSetting(request, getAdminToken(), 'feature_assistant_waiting', true);
+    await freshChats(request);
+    await resetModelStub(request);
+    const item = await designerAsks(page, request, 'Workspace chat');
+    await api.setPreference(request, specAdmin().token, 'dock_view', 'agent'); // a kept agent view must not hide the chat
+
+    await page.goto('/user/agents');
+    const row = page.getByTestId('agent-workspace-chat-row').filter({ hasText: item.displayId });
+    await reloadUntil(page, async () => {
+      await expect(row).toContainText('Needs you', { timeout: 5000 });
+    });
+    await expect(row.getByText('Designer', { exact: true })).toBeVisible();
+    await row.click();
+    await expect(page).toHaveURL(new RegExp(`/user/agents/d/${item.displayId}$`));
+    await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
+    await expect(page.getByTestId('dock').getByText('Which do you want, A or B?', { exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Workspace chat', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Description', exact: true })).toHaveAttribute('aria-expanded', 'true');
+    await expect(row).toHaveAttribute('aria-current', 'true');
+  });
+
+  test('with loom off, the Agents pages show agent chats and ask loom nothing', async ({ page, request }) => {
+    test.setTimeout(240_000);
+    await api.setSystemSetting(request, getAdminToken(), 'feature_assistant_waiting', true);
+    await freshChats(request);
+    await resetModelStub(request);
+    const item = await designerAsks(page, request, 'Loom off chat');
+
+    await page.route('**/api/v1/settings/public', async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      await route.fulfill({ response, json: { ...body, data: { ...body.data, loom_enabled: false } } });
+    });
+    const loomCalls: string[] = [];
+    page.on('request', (r) => {
+      if (new URL(r.url()).pathname.includes('/agent-sessions')) loomCalls.push(r.url());
+    });
+
+    await page.goto(`/d/projects/${item.key}`);
+    await page.locator(`a[href$="/projects/${item.key}/agents"]`).filter({ visible: true }).first().click();
+    await expect(page.getByTestId('agent-chat-row')).toHaveCount(1, { timeout: 15000 });
+    await expect(page.getByText("Agents aren't enabled on this Weaver instance.")).toHaveCount(0);
+
+    await page.getByRole('link', { name: 'Agent workspace', exact: true }).click();
+    await expect(page.getByTestId('agent-workspace-chat-row').filter({ hasText: item.displayId })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText("Agents aren't enabled on this Weaver instance.")).toHaveCount(0);
+
+    await page.waitForTimeout(2000);
+    expect(loomCalls).toEqual([]);
   });
 });

@@ -1,6 +1,10 @@
 import type { MyAgentSession } from '@/api/agentSessions'
-import { dockItemFromPath, dockItemOfRow, type DockItem } from '@/utils/agentDock'
+import type { AssistantTab } from '@/api/assistantTypes'
+import { agentChatStatus } from '@/utils/agentChats'
+import { dockItemFromPath, dockItemOfRow, sameDockItem, type DockItem } from '@/utils/agentDock'
+import { dockItemOf } from '@/utils/dock'
 import { fromUrlSegment, toUrlSegment } from '@/utils/namespaceUrl'
+import { isWaitingOnUser } from '@/utils/needsYou'
 
 // The Agents workspace's URL and the agent it shows, pure so Vitest can run them without a DOM. Keep this module
 // free of `@/api/client` (type imports only from `@/api/*`): the client touches localStorage on import.
@@ -50,4 +54,43 @@ export function keptWorkspaceItem(
   if (kept) return kept
   if (selection) return null
   return rows?.[0] ? dockItemOfRow(rows[0]) : null
+}
+
+/** One row of the workspace rail: a loom session or an agent chat. */
+export type RailEntry =
+  | { kind: 'loom'; key: `loom:${string}`; item: DockItem; row: MyAgentSession }
+  | { kind: 'chat'; key: `chat:${string}`; item: DockItem; tab: AssistantTab }
+
+/** railEntries: waiting loom rows (isWaitingOnUser), then needs_you chats, then the other loom rows, then the other chats; each part keeps its input order (`chats` comes from agentChats, already sorted). */
+export function railEntries(rows: MyAgentSession[], chats: AssistantTab[]): RailEntry[] {
+  const loom = (row: MyAgentSession): RailEntry => ({ kind: 'loom', key: `loom:${row.id}`, item: dockItemOfRow(row), row })
+  const chat = (tab: AssistantTab): RailEntry => ({ kind: 'chat', key: `chat:${tab.id}`, item: dockItemOf(tab.item!), tab })
+  const waitingRows = rows.filter((r) => isWaitingOnUser(r))
+  const otherRows = rows.filter((r) => !isWaitingOnUser(r))
+  const waitingChats = chats.filter((c) => agentChatStatus(c) === 'needs_you')
+  const otherChats = chats.filter((c) => agentChatStatus(c) !== 'needs_you')
+  return [...waitingRows.map(loom), ...waitingChats.map(chat), ...otherRows.map(loom), ...otherChats.map(chat)]
+}
+
+/** currentEntryKey: the key of the row marked current: the current item's loom row, else its first chat row, else null. */
+export function currentEntryKey(entries: RailEntry[], current: DockItem | null): string | null {
+  const of = entries.filter((e) => sameDockItem(e.item, current))
+  return (of.find((e) => e.kind === 'loom') ?? of[0])?.key ?? null
+}
+
+/**
+ * workspaceMiddle: what the middle column shows: 'item' with loom off, or with loom on, the item's loom rows loaded,
+ * none of them its, and an agent chat on it, or the chat list still loading (`chats` undefined: the item header
+ * stands in, so a reload of a chat-only item never mounts the loom pane); else 'loom' (today's pane).
+ */
+export function workspaceMiddle(
+  loom: boolean,
+  shown: DockItem,
+  rows: MyAgentSession[] | undefined,
+  chats: AssistantTab[] | undefined,
+): 'loom' | 'item' {
+  if (!loom) return 'item'
+  if (!rows || rows.some((r) => sameDockItem(dockItemOfRow(r), shown))) return 'loom'
+  if (!chats) return 'item'
+  return chats.some((c) => c.item && sameDockItem(dockItemOf(c.item), shown)) ? 'item' : 'loom'
 }

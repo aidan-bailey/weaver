@@ -11,6 +11,7 @@ import {
   listPullRequestComments,
   listPullRequestEvents,
   listPullRequests,
+  mergePullRequest,
   openPullRequest,
   reopenPullRequest,
   unlinkPullRequestItem,
@@ -20,6 +21,7 @@ import {
   type PullRequestFilter,
   type UpdatePullRequestInput,
 } from '@/api/pullRequests'
+import { agentSessionQueryKey } from '@/utils/agentSession'
 import { isNotFound } from '@/utils/apiError'
 import { namespacedKey } from '@/utils/namespacedKey'
 
@@ -176,6 +178,25 @@ export function useReopenPullRequest(projectKey: string, repoId: string, number:
   return useMutation({
     mutationFn: () => reopenPullRequest(projectKey, repoId, number),
     onSuccess: () => invalidatePullRequests(qc, projectKey),
+  })
+}
+
+/**
+ * Merges the pull request; the mutation takes the head the page reviewed. It settles by refreshing the project's pull
+ * requests (the detail, events, compare and lists; after a failure the detail shows a head that moved) and, when the
+ * pull request has a session item, that item's session, which the merge's land recorded.
+ */
+export function useMergePullRequest(projectKey: string, repoId: string, number: number, sessionItemNumber: number | null) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (head: string) => mergePullRequest(projectKey, repoId, number, head),
+    onSettled: () =>
+      Promise.all([
+        invalidatePullRequests(qc, projectKey),
+        sessionItemNumber === null
+          ? undefined
+          : qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, sessionItemNumber) }),
+      ]),
   })
 }
 

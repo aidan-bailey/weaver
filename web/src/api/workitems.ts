@@ -115,7 +115,7 @@ export interface WorkItem {
   /** The labels with their colours and scopes, for drawing chips. */
   label_details: ItemLabel[]
   repositories?: WorkItemRepoSummary[]
-  complexity: number | null
+  complexity?: string | null
   custom_fields: Record<string, unknown>
   due_date: string | null
   estimated_seconds: number | null
@@ -158,6 +158,8 @@ export interface WorkItemFilter {
   type?: string[]
   status?: string[]
   priority?: string[]
+  /** Complexity levels, or `none` for an item with no complexity. */
+  complexity?: string[]
   assignee?: string[]
   queue?: string
   milestone?: string[]
@@ -190,7 +192,7 @@ export interface CreateWorkItemInput {
   status?: string
   assignee_id?: string
   labels?: string[]
-  complexity?: number
+  complexity?: string
   parent_id?: string
   queue_id?: string
   milestone_id?: string
@@ -208,7 +210,7 @@ export interface UpdateWorkItemInput {
   type?: string
   assignee_id?: string | null
   labels?: string[]
-  complexity?: number | null
+  complexity?: string | null
   visibility?: string
   due_date?: string | null
   parent_id?: string | null
@@ -363,6 +365,7 @@ export function workItemFilterParams(filter: WorkItemFilter): URLSearchParams {
   if (filter.type?.length) params.set('type', filter.type.join(','))
   if (filter.status?.length) params.set('status', filter.status.join(','))
   if (filter.priority?.length) params.set('priority', filter.priority.join(','))
+  if (filter.complexity?.length) params.set('complexity', filter.complexity.join(','))
   if (filter.assignee?.length) params.set('assignees', filter.assignee.join(','))
   if (filter.queue) params.set('queue', filter.queue)
   if (filter.milestone?.length) params.set('milestones', filter.milestone.join(','))

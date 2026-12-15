@@ -107,7 +107,7 @@ func TestAssistantTagRender_WorkItem(t *testing.T) {
 	f := newRenderFixture()
 	due := time.Date(2026, 12, 20, 23, 0, 0, 0, time.UTC)
 	f.store.detail = &model.TagWorkItemDetail{
-		Title: "Fix it", Type: "task", Status: "In Progress", StatusCategory: "in_progress", Priority: "high",
+		Title: "Fix it", Type: "task", Status: "In Progress", StatusCategory: "in_progress", Priority: "high", Complexity: strp("high"),
 		AssigneeName: strp("Ada"), MilestoneName: strp("Launch"), Labels: []string{"api", "bug"},
 		DueDate: &due, Description: strp("It is broken."),
 	}
@@ -117,7 +117,7 @@ func TestAssistantTagRender_WorkItem(t *testing.T) {
 		"### Work item personal/ADEVT-22: Fix it\n",
 		"Link: https://weaver.example/personal/projects/ADEVT/items/22\n",
 		"Namespace: personal · Project: personal/ADEVT\n",
-		"Type: task · Status: In Progress (in_progress) · Priority: high\n",
+		"Type: task · Status: In Progress (in_progress) · Priority: high · Complexity: high\n",
 		"Assignee: Ada · Milestone: Launch · Labels: api, bug · Due: 2026-12-20\n",
 		"Description:\nIt is broken.\n",
 		"\n" + tagBlockEnd,
@@ -145,6 +145,9 @@ func TestAssistantTagRender_WorkItemDefaults(t *testing.T) {
 		if !strings.Contains(block, want) {
 			t.Errorf("block lacks %q:\n%s", want, block)
 		}
+	}
+	if strings.Contains(block, "Complexity") {
+		t.Errorf("block names a complexity for an unset one:\n%s", block)
 	}
 	if tags[0].Label != "@WEB-1" {
 		t.Fatalf("label = %q", tags[0].Label)

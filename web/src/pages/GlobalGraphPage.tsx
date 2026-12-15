@@ -92,6 +92,7 @@ export function GlobalGraphPage() {
         onOrderChange={(order) => updateParams((p) => ({ ...p, order }))}
         onClearFilters={filters.clear}
         showProblemsFilter={itemChecksOn || !!filters.filter.has_problems}
+        showComplexityFilter
         leadingContent={namespaceFilter}
         leadingContentMobileButton={namespaceFilter && <div className="w-36">{namespaceFilter}</div>}
         showDates={showDates}

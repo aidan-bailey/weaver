@@ -183,11 +183,15 @@ func (r *tagRenderer) workItem(ref model.AssistantTagRef) (tagSection, model.Ass
 	if desc == "" {
 		desc = "(none)"
 	}
+	typeLine := "Type: " + cleanText(d.Type, preambleMaxValueLen) + " · Status: " + status + " · Priority: " + cleanText(d.Priority, preambleMaxValueLen)
+	if d.Complexity != nil {
+		typeLine += " · Complexity: " + cleanText(*d.Complexity, preambleMaxValueLen)
+	}
 	lines := []string{
 		heading,
 		linkLine,
 		"Namespace: " + p.NamespaceSlug + " · Project: " + qualifiedProject(p.NamespaceSlug, p.ProjectKey),
-		"Type: " + cleanText(d.Type, preambleMaxValueLen) + " · Status: " + status + " · Priority: " + cleanText(d.Priority, preambleMaxValueLen),
+		typeLine,
 		"Assignee: " + nameOr(d.AssigneeName, "unassigned") + " · Milestone: " + nameOr(d.MilestoneName, "none") +
 			" · Labels: " + joinOr(labels, "none") + " · Due: " + dateOr(d.DueDate),
 		"Description:",

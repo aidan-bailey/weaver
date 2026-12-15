@@ -102,6 +102,43 @@ func TestFindItems_ProjectFiltersResolveNamesAndRowsPrintNames(t *testing.T) {
 	}
 }
 
+func TestFindItems_ComplexityFilterAndSort(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("default/TF")
+	api.data("GET /api/v1/default/projects/TF/members", []map[string]any{})
+	api.on("GET /api/v1/default/projects/TF/items", findItemsPage([]map[string]any{
+		itemJSON("TF", 1, map[string]any{"complexity": "high"}),
+		itemJSON("TF", 2, nil),
+	}, 2, ""))
+	text, isErr := runTool(t, handleFindItems, map[string]any{
+		"project": "TF", "complexity": []string{"low", "none"}, "sort": "complexity",
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	q := findItemsQuery(t, api, "/api/v1/default/projects/TF/items")
+	if q.Get("complexity") != "low,none" || q.Get("sort") != "complexity" {
+		t.Errorf("query = %v, want complexity=low,none and sort=complexity", q)
+	}
+	if !strings.Contains(text, "- TF-1 [task] Item 1 · open · medium · high · unassigned") {
+		t.Errorf("the item with a complexity lacks it after its priority:\n%s", text)
+	}
+	if !strings.Contains(text, "- TF-2 [task] Item 2 · open · medium · unassigned") {
+		t.Errorf("the item without a complexity shows one:\n%s", text)
+	}
+}
+
+func TestFindItems_UnknownComplexityIsRefusedBeforeAnyRequest(t *testing.T) {
+	api := newFakeAPI(t)
+	text, isErr := runTool(t, handleFindItems, map[string]any{"complexity": []string{"3"}})
+	if !isErr || !strings.Contains(text, "complexity") {
+		t.Errorf("want an error naming complexity, got %v: %s", isErr, text)
+	}
+	if reqs := api.requests(); len(reqs) != 0 {
+		t.Errorf("requests were made: %v", reqs)
+	}
+}
+
 func TestFindItems_WithoutProjectUsesTheGlobalRouteAndQualifiesAmbiguousKeys(t *testing.T) {
 	api := newFakeAPI(t)
 	api.projects("default/TF", "acme/TF")

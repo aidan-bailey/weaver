@@ -5,6 +5,7 @@
  */
 import type { GlobalItemFilter } from '@/api/global'
 import type { WorkflowStatus } from '@/api/workflows'
+import { parseComplexityFilter } from './complexity'
 import { STATUS_CATEGORIES, type StatusCategory } from './globalView'
 
 export type ItemsViewMode = 'list' | 'board' | 'graph'
@@ -21,6 +22,7 @@ export interface GlobalItemsParams {
   status: string[]
   type: string[]
   priority: string[]
+  complexity: string[]
   assignee: string[]
   milestone: string[]
   repositories: string[]
@@ -47,6 +49,7 @@ const LIST_PARAMS = {
   status: 'status_category',
   type: 'type',
   priority: 'priority',
+  complexity: 'complexity',
   assignee: 'assignees',
   milestone: 'milestones',
   repositories: 'repositories',
@@ -65,7 +68,7 @@ function splitList(value: string | null): string[] {
 
 export function parseGlobalItemsParams(sp: URLSearchParams): GlobalItemsParams {
   const params: GlobalItemsParams = {
-    namespace: [], status: [], type: [], priority: [], assignee: [], milestone: [], repositories: [],
+    namespace: [], status: [], type: [], priority: [], complexity: [], assignee: [], milestone: [], repositories: [],
     labels_all: [], labels_any: [], labels_none: [],
     has_problems: sp.get('has_problems') === 'true',
     q: sp.get('q') ?? '',
@@ -74,6 +77,8 @@ export function parseGlobalItemsParams(sp: URLSearchParams): GlobalItemsParams {
     view: parseItemsView(sp.get('view')),
   }
   for (const field of LIST_FIELDS) params[field] = splitList(sp.get(LIST_PARAMS[field]))
+  // A stale or hand-edited complexity value is dropped, so the API never sees it.
+  params.complexity = parseComplexityFilter(params.complexity) ?? []
   // An old link carries `label`; it means labels_all. The API refuses both together, so labels_all wins.
   if (!params.labels_all.length) params.labels_all = splitList(sp.get('label'))
   return params
@@ -142,6 +147,7 @@ export function toGlobalItemFilter(params: GlobalItemsParams): GlobalItemFilter 
     q: params.q || undefined,
     type: list(params.type),
     priority: list(params.priority),
+    complexity: list(params.complexity),
     assignee: list(params.assignee),
     milestone: list(params.milestone),
     repositories: list(params.repositories),

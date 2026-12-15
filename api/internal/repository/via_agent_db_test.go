@@ -24,10 +24,10 @@ func TestDB_ViaAgent_KeysAndComments(t *testing.T) {
 	ctx := context.Background()
 
 	text := "Design things."
-	designer := &model.AssistantAgent{Key: "designer", Name: "Designer", Description: "Designs", Icon: "pencil",
+	drafter := &model.AssistantAgent{Key: "drafter", Name: "Drafter", Description: "Designs", Icon: "pencil",
 		Instructions: &text, ToolSet: "assistant", UnattendedRule: "off"}
-	if err := agents.Create(ctx, designer); err != nil {
-		t.Fatalf("Create(designer): %v", err)
+	if err := agents.Create(ctx, drafter); err != nil {
+		t.Fatalf("Create(drafter): %v", err)
 	}
 
 	newKey := func(name string) uuid.UUID {
@@ -40,7 +40,7 @@ func TestDB_ViaAgent_KeysAndComments(t *testing.T) {
 		return id
 	}
 	held, unheld := newKey("held"), newKey("unheld")
-	chat, err := chats.EnsureItemConversation(ctx, w.User, w.I1, designer.ID)
+	chat, err := chats.EnsureItemConversation(ctx, w.User, w.I1, drafter.ID)
 	if err != nil {
 		t.Fatalf("EnsureItemConversation: %v", err)
 	}
@@ -49,8 +49,8 @@ func TestDB_ViaAgent_KeysAndComments(t *testing.T) {
 	}
 
 	got, err := chats.AgentByAPIKey(ctx, held)
-	if err != nil || got == nil || got.ID != designer.ID || got.Key != "designer" || got.Name != "Designer" {
-		t.Fatalf("AgentByAPIKey(held) = %+v, %v; want the designer", got, err)
+	if err != nil || got == nil || got.ID != drafter.ID || got.Key != "drafter" || got.Name != "Drafter" {
+		t.Fatalf("AgentByAPIKey(held) = %+v, %v; want the drafter", got, err)
 	}
 	for what, id := range map[string]uuid.UUID{"a key no chat holds": unheld, "an unknown key": uuid.New()} {
 		if got, err := chats.AgentByAPIKey(ctx, id); got != nil || err != nil {
@@ -75,9 +75,9 @@ func TestDB_ViaAgent_KeysAndComments(t *testing.T) {
 		}
 		return c
 	}
-	marked := create("marked", &designer.ID, false)
+	marked := create("marked", &drafter.ID, false)
 	plain := create("plain", nil, false)
-	create("marked inline", &designer.ID, true)
+	create("marked inline", &drafter.ID, true)
 
 	wantVia := func(what string, c *model.Comment, name string) {
 		t.Helper()
@@ -87,9 +87,9 @@ func TestDB_ViaAgent_KeysAndComments(t *testing.T) {
 			}
 			return
 		}
-		if c.ViaAgentID == nil || *c.ViaAgentID != designer.ID || c.ViaAgent == nil ||
-			c.ViaAgent.ID != designer.ID || c.ViaAgent.Key != "designer" || c.ViaAgent.Name != name || c.ViaAgent.Icon != "" {
-			t.Errorf("%s: ViaAgentID = %v, ViaAgent = %+v; want the designer, %q, no icon", what, c.ViaAgentID, c.ViaAgent, name)
+		if c.ViaAgentID == nil || *c.ViaAgentID != drafter.ID || c.ViaAgent == nil ||
+			c.ViaAgent.ID != drafter.ID || c.ViaAgent.Key != "drafter" || c.ViaAgent.Name != name || c.ViaAgent.Icon != "" {
+			t.Errorf("%s: ViaAgentID = %v, ViaAgent = %+v; want the drafter, %q, no icon", what, c.ViaAgentID, c.ViaAgent, name)
 		}
 	}
 	byBody := func(what string, list []model.Comment, err error) map[string]*model.Comment {
@@ -132,19 +132,19 @@ func TestDB_ViaAgent_KeysAndComments(t *testing.T) {
 		}
 		wantVia("ListInlineByWorkItem", m["marked inline"], name)
 	}
-	check("Designer")
+	check("Drafter")
 
-	designer.Name = "Planner"
-	if err := agents.Update(ctx, designer); err != nil {
-		t.Fatalf("Update(designer): %v", err)
+	drafter.Name = "Planner"
+	if err := agents.Update(ctx, drafter); err != nil {
+		t.Fatalf("Update(drafter): %v", err)
 	}
 	check("Planner")
 
-	if _, err := db.Exec(`UPDATE assistant_agents SET deleted_at = now() WHERE id = $1`, designer.ID); err != nil {
+	if _, err := db.Exec(`UPDATE assistant_agents SET deleted_at = now() WHERE id = $1`, drafter.ID); err != nil {
 		t.Fatalf("soft-deleting the agent: %v", err)
 	}
 	check("Planner")
-	if got, err := chats.AgentByAPIKey(ctx, held); err != nil || got == nil || got.Key != "designer" {
+	if got, err := chats.AgentByAPIKey(ctx, held); err != nil || got == nil || got.Key != "drafter" {
 		t.Errorf("AgentByAPIKey(held) after the delete = %+v, %v; want the deleted agent, still", got, err)
 	}
 
@@ -158,7 +158,7 @@ func TestDB_ViaAgent_KeysAndComments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got2.Body != "edited" || got2.ViaAgentID == nil || *got2.ViaAgentID != designer.ID {
-		t.Errorf("after Update, body %q ViaAgentID %v; want edited and the designer's id", got2.Body, got2.ViaAgentID)
+	if got2.Body != "edited" || got2.ViaAgentID == nil || *got2.ViaAgentID != drafter.ID {
+		t.Errorf("after Update, body %q ViaAgentID %v; want edited and the drafter's id", got2.Body, got2.ViaAgentID)
 	}
 }

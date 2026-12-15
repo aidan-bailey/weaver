@@ -14,8 +14,9 @@ import (
 // and the target was half of that (24,000). The three symbol tools of
 // ADEVT-644 (get_symbols, find_symbols, find_references) raised it. The label
 // tools of ADEVT-703 (save_labels, delete's label kind) raised it, and
-// ADEVT-1055's save_workflow raised it.
-const maxDefinitionBytes = 28200
+// ADEVT-1055's save_workflow raised it, and ADEVT-10's complexity levels
+// on create_items, update_items and find_items raised it again.
+const maxDefinitionBytes = 28500
 
 func env(vars map[string]string) func(string) string {
 	return func(k string) string { return vars[k] }

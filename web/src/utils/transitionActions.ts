@@ -31,6 +31,7 @@ export const ITEM_PLACEHOLDERS: readonly string[] = [
   'type',
   'status',
   'priority',
+  'complexity',
   'from_status',
   'to_status',
   'project_key',

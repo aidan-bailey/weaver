@@ -21,6 +21,11 @@ describe('pageContextFromLocation', () => {
     expect(contextLabel(pc)).toBe('TF board')
   })
 
+  it('reads the complexity filter', () => {
+    const pc = pageContextFromLocation('/acme/projects/TF/items', '?complexity=high,none', {})
+    expect(pc?.filters).toEqual({ complexity: ['high', 'none'] })
+  })
+
   it('reads the list with a saved search', () => {
     const pc = pageContextFromLocation('/acme/projects/TF/items', '', { savedSearchId: id })
     expect(pc?.page).toBe('items')

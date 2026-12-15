@@ -1359,9 +1359,10 @@ a turn finds on the other value.
   or the prompt alone when the action names no skill, into the mover's chat with that agent on the
   item. The agent's unattended rule says what the run may do without asking: `standard` applies a
   fixed list of changes, `read_only` refuses every call that asks (the tool set's no-ask tools run as
-  always) and `off` means no action may name the agent. The mover must be a system admin, at queue
-  time and again at start; the chat is the one the mover would open, so its transcript is kept and
-  the mover can read it and carry on.
+  always), `own_item` lets it comment on and attach files to its own item only, and `off` means no
+  action may name the agent. The mover must be a system admin, at queue time and again at start;
+  the chat is the one the mover would open, so its transcript is kept and the mover can read it and
+  carry on.
   - `assistant_runs` (migration `000093_create_assistant_runs`) is the queue. A run's `state` is
     `queued`, `running`, `done`, `failed` or `cancelled`, with an error key in `reason`, the calls the
     rule refused in `refused` (JSONB), and the mover, item, action, statuses and rendered `message`,
@@ -1421,7 +1422,9 @@ a turn finds on the other value.
     whatever the input, and refuses every other tool (`log_time`, `update_project`,
     `save_transition_actions`, `save_labels`, `delete`). The `standard` rule works on field allowlists, so a field added to a tool
     later is refused until it is classified; `read_only` refuses every call it is asked about (reason
-    `read_only`), and an unknown or empty rule name refuses everything. The panel cannot answer a run's approval:
+    `read_only`); `own_item` allows only `add_comments` without `edits` and `add_attachments`, each
+    element naming the run's own item (any other item is refused as `other_item`), and `show_screen`,
+    and refuses every other tool; an unknown or empty rule name refuses everything. The panel cannot answer a run's approval:
     `AssistantService.Answer` answers `assistant_approval_gone` while the chat carries a run's mark
     (a reattached run has one before its consumer resumes), since a click on "Approve for this chat"
     would put the run's process into approve-all mode. The runner alone denies, without raising
@@ -1819,7 +1822,7 @@ opens. Sigma never sees those events, so the layer hands them over through the c
 display IDs.
 
 A loaded item's card (`GraphSelectionCard`, `web/src/components/workitems/graph/GraphSelectionCard.tsx`,
-sized by its `w-80` class and named by its ID and title) shows its type, status and priority badges, a Blocked chip,
+sized by its `w-80` class and named by its ID and title) shows its type, status, priority and complexity badges, a Blocked chip,
 **Pin** or **Unpin**, **Open item** (through the view's `onOpen`, so the Items page saves its list filter first (ADEVT-694)),
 **Mark done**, a **Move to** menu of its type's workflow transitions (`cardMoves` in
 `web/src/utils/workItemGraphActions.ts`, with the Board's sub-item guard; a failed workflow load

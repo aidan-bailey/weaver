@@ -207,7 +207,12 @@ test.describe('AI assistant: the dock with two agents', () => {
       expect(turn.started).toBe(true);
 
       await expect(tabs.closeReader).toBeVisible();
-      await expect(tabs.plus).toHaveCount(0);
+      // The Reader is off the + menu now it has a chat; the built-in Designer stays on offer (ADEVT-877).
+      await tabs.plus.click();
+      const left = page.getByRole('menu', { name: 'Agents to chat with', exact: true });
+      await expect(left.getByRole('menuitem', { name: /^Designer/ })).toBeVisible();
+      await expect(left.getByRole('menuitem', { name: /^Reader/ })).toHaveCount(0);
+      await page.keyboard.press('Escape');
     } finally {
       await api.deleteAssistantAgent(request, getAdminToken(), key);
     }
@@ -226,14 +231,21 @@ test.describe('AI assistant: the dock with two agents', () => {
 
       await tabs.plus.focus();
       await page.keyboard.press('Enter');
-      const reader = page.getByRole('menu', { name: 'Agents to chat with', exact: true }).getByRole('menuitem', { name: /^Reader/ });
-      await expect(reader).toBeFocused();
+      // The menu opens on its first item, the built-in Designer; the arrow key moves on to the Reader.
+      const menu = page.getByRole('menu', { name: 'Agents to chat with', exact: true });
+      await expect(menu.getByRole('menuitem', { name: /^Designer/ })).toBeFocused();
+      await page.keyboard.press('ArrowDown');
+      await expect(menu.getByRole('menuitem', { name: /^Reader/ })).toBeFocused();
       await page.keyboard.press('Enter');
 
-      // The Reader is the only agent on offer, so + goes with the pick; focus lands on the tab the pick chose.
+      // The pick takes the Reader off the + menu, which still offers the built-in Designer; focus lands on the tab the pick chose.
       await expect(tabs.reader).toHaveAttribute('aria-pressed', 'true');
-      await expect(tabs.plus).toHaveCount(0);
       await expect(tabs.reader).toBeFocused();
+      await tabs.plus.click();
+      const left = page.getByRole('menu', { name: 'Agents to chat with', exact: true });
+      await expect(left.getByRole('menuitem', { name: /^Designer/ })).toBeVisible();
+      await expect(left.getByRole('menuitem', { name: /^Reader/ })).toHaveCount(0);
+      await page.keyboard.press('Escape');
     } finally {
       await api.deleteAssistantAgent(request, getAdminToken(), key);
     }
@@ -484,7 +496,7 @@ test.describe('AI assistant: the dock with two agents', () => {
     }
   });
 
-  test('an admin with only the Assistant sees today\'s dock', async ({ page, request }) => {
+  test("an admin's dock offers the Designer beside the Assistant", async ({ page, request }) => {
     await freshChat(request);
     const a = await itemIn(request, 'Assistant only');
 
@@ -498,8 +510,11 @@ test.describe('AI assistant: the dock with two agents', () => {
     const tabs = tabsOf(panel);
     await expect(tabs.assistant).toHaveAttribute('aria-pressed', 'true');
     await expect(tabs.agent).toBeVisible();
-    await expect(tabs.group.getByRole('button')).toHaveCount(2);
-    await expect(tabs.plus).toHaveCount(0);
+    // The built-in Designer is always on offer, so the row has the + beside the Assistant and loom's Agent tab.
+    await expect(tabs.group.getByRole('button')).toHaveCount(3);
+    await tabs.plus.click();
+    await expect(page.getByRole('menu', { name: 'Agents to chat with', exact: true }).getByRole('menuitem', { name: /^Designer/ })).toBeVisible();
+    await page.keyboard.press('Escape');
     await expect(panel.getByTestId('assistant-input')).toHaveAttribute('placeholder', 'Ask about Weaver, or ask for a change…');
   });
 

@@ -142,7 +142,7 @@ type CreateWorkItemInput struct {
 	Status       string // optional initial status; must be an open status of the item's workflow
 	AssigneeID   *uuid.UUID
 	Labels       []string
-	Complexity   *int
+	Complexity   *string
 	ParentID     *uuid.UUID
 	QueueID      *uuid.UUID
 	MilestoneID  *uuid.UUID
@@ -164,7 +164,7 @@ type UpdateWorkItemInput struct {
 	AssigneeID       *uuid.UUID
 	ClearAssignee    bool
 	Labels           *[]string
-	Complexity       *int
+	Complexity       *string
 	ClearComplexity  bool
 	Visibility       *string
 	DueDate          *time.Time
@@ -539,9 +539,9 @@ func (s *WorkItemService) createWorkItem(
 		return nil, labelLimitError()
 	}
 
-	// Validate complexity against project settings
+	// Validate complexity
 	if input.Complexity != nil {
-		if err := validateComplexity(*input.Complexity, project.AllowedComplexityValues); err != nil {
+		if err := validateComplexity(*input.Complexity); err != nil {
 			return nil, err
 		}
 	}
@@ -1122,19 +1122,19 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 
 	if input.ClearComplexity {
 		if item.Complexity != nil {
-			s.recordEvent(ctx, item.ID, info, "complexity_cleared", strPtr("complexity"), strPtr(strconv.Itoa(*item.Complexity)), nil)
+			s.recordEvent(ctx, item.ID, info, "complexity_cleared", strPtr("complexity"), strPtr(*item.Complexity), nil)
 			item.Complexity = nil
 		}
 	} else if input.Complexity != nil {
+		if err := validateComplexity(*input.Complexity); err != nil {
+			return nil, nil, err
+		}
 		oldVal := ""
 		if item.Complexity != nil {
-			oldVal = strconv.Itoa(*item.Complexity)
+			oldVal = *item.Complexity
 		}
-		newVal := strconv.Itoa(*input.Complexity)
+		newVal := *input.Complexity
 		if oldVal != newVal {
-			if err := validateComplexity(*input.Complexity, project.AllowedComplexityValues); err != nil {
-				return nil, nil, err
-			}
 			s.recordFieldChange(ctx, item.ID, info, "complexity", oldVal, newVal)
 			item.Complexity = input.Complexity
 		}
@@ -3083,7 +3083,7 @@ func validateInitialStatus(status string, statuses []model.WorkflowStatus) error
 
 func isValidSortField(s string) bool {
 	switch s {
-	case "created_at", "updated_at", "priority", "due_date", "item_number", "type", "title", "status", "sla_target_at":
+	case "created_at", "updated_at", "priority", "due_date", "item_number", "type", "title", "status", "sla_target_at", "complexity":
 		return true
 	}
 	return false
@@ -3445,17 +3445,12 @@ func parseDisplayID(displayID string) (string, int, error) {
 	return key, num, nil
 }
 
-func validateComplexity(value int, allowed []int) error {
-	if value <= 0 {
-		return fmt.Errorf("complexity must be a positive integer: %w", model.ErrValidation)
-	}
-	if len(allowed) > 0 {
-		for _, a := range allowed {
-			if a == value {
-				return nil
-			}
-		}
-		return fmt.Errorf("complexity value %d is not in the allowed values for this project: %w", value, model.ErrValidation)
+// validateComplexity accepts one of the four complexity levels. Unset is not
+// a value: callers clear with ClearComplexity.
+func validateComplexity(value string) error {
+	if !model.IsValidComplexity(value) {
+		return model.NewKeyedError(model.ErrValidation, "complexity_invalid",
+			"complexity must be one of low, medium, high or xhigh", map[string]string{"value": value})
 	}
 	return nil
 }

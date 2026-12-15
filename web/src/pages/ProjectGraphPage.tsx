@@ -126,6 +126,7 @@ export function ProjectGraphPage() {
         showHierarchyFilter
         showDependencyFilter
         showProblemsFilter={itemChecksOn || !!filter.has_problems}
+        showComplexityFilter
         search={search}
         onSearchChange={view.setSearch}
         sort={sort}

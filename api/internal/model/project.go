@@ -28,22 +28,21 @@ func AvailableProjectRoles() []string {
 
 // Project represents a top-level organizational unit.
 type Project struct {
-	ID                      uuid.UUID  `json:"id"`
-	Name                    string     `json:"name"`
-	Key                     string     `json:"key"`
-	Description             *string    `json:"description,omitempty"`
-	NamespaceID             *uuid.UUID `json:"namespace_id,omitempty"`
-	DefaultWorkflowID       *uuid.UUID `json:"default_workflow_id,omitempty"`
+	ID                uuid.UUID  `json:"id"`
+	Name              string     `json:"name"`
+	Key               string     `json:"key"`
+	Description       *string    `json:"description,omitempty"`
+	NamespaceID       *uuid.UUID `json:"namespace_id,omitempty"`
+	DefaultWorkflowID *uuid.UUID `json:"default_workflow_id,omitempty"`
 	// HomeSourceRepositoryID is the project's home repository: the one an
 	// agent session runs in for an item with no repository or several. It is
 	// read-only here; ProjectSourceRepoRepository.SetHome writes it.
-	HomeSourceRepositoryID  *uuid.UUID `json:"home_source_repository_id,omitempty"`
-	AllowedComplexityValues []int                `json:"allowed_complexity_values"`
-	BusinessHours           *BusinessHoursConfig `json:"business_hours,omitempty"`
-	ItemCounter             int                  `json:"item_counter"`
-	CreatedAt               time.Time  `json:"created_at"`
-	UpdatedAt               time.Time  `json:"updated_at"`
-	DeletedAt               *time.Time `json:"-"`
+	HomeSourceRepositoryID *uuid.UUID           `json:"home_source_repository_id,omitempty"`
+	BusinessHours          *BusinessHoursConfig `json:"business_hours,omitempty"`
+	ItemCounter            int                  `json:"item_counter"`
+	CreatedAt              time.Time            `json:"created_at"`
+	UpdatedAt              time.Time            `json:"updated_at"`
+	DeletedAt              *time.Time           `json:"-"`
 }
 
 // ProjectNamespaceInfo maps a project key to its namespace slug, display name, icon, and color.

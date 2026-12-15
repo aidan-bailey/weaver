@@ -20,6 +20,7 @@ export type GraphItem = Pick<
   | 'sub_item_summary'
   | 'blocker_summary'
   | 'priority'
+  | 'complexity'
   | 'assignee_id'
   | 'description'
   | 'label_details'

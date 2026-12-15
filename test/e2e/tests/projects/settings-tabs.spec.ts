@@ -25,16 +25,15 @@ test.describe('Project settings tabs', () => {
     await expect(page.getByText('Manage who has access')).not.toBeVisible();
   });
 
-  test('all six tabs are present for project owners', async ({ page, testProject }) => {
+  test('all five tabs are present for project owners', async ({ page, testProject }) => {
     await page.goto(`/d/projects/${testProject.key}/settings`);
     await page.waitForLoadState('networkidle');
 
     await expect(page.getByRole('button', { name: 'General', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Users', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Teams', exact: true })).toBeVisible();
-    // Invites and Work Items tabs appear after permissions load
+    // Invites and Repositories tabs appear after permissions load
     await expect(page.getByRole('button', { name: 'Invites', exact: true })).toBeVisible({ timeout: 10000 });
-    await expect(page.getByRole('button', { name: 'Work Items', exact: true })).toBeVisible({ timeout: 10000 });
     await expect(page.getByRole('button', { name: 'Repositories', exact: true })).toBeVisible({ timeout: 10000 });
   });
 
@@ -77,21 +76,6 @@ test.describe('Project settings tabs', () => {
 
     // Invite content is visible
     await expect(page.getByRole('heading', { name: 'Create Invite Link' })).toBeVisible({ timeout: 10000 });
-
-    // General content is hidden
-    await expect(page.getByLabel('Project key')).not.toBeVisible();
-  });
-
-  test('switching to Work Items tab shows complexity section', async ({ page, testProject }) => {
-    await page.goto(`/d/projects/${testProject.key}/settings`);
-    await page.waitForLoadState('networkidle');
-
-    // Wait for Work Items tab to appear (depends on permissions loading)
-    await expect(page.getByRole('button', { name: 'Work Items', exact: true })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: 'Work Items', exact: true }).click();
-
-    // Work Items content is visible
-    await expect(page.getByLabel('Allowed values')).toBeVisible();
 
     // General content is hidden
     await expect(page.getByLabel('Project key')).not.toBeVisible();

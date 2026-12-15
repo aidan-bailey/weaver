@@ -1,6 +1,7 @@
 package model
 
 import (
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,6 +23,23 @@ const (
 	PriorityMedium   = "medium"
 	PriorityLow      = "low"
 )
+
+// Work item complexity levels, from lowest to highest. An item's complexity is
+// one of these or unset (NULL); there is no default.
+const (
+	ComplexityLow    = "low"
+	ComplexityMedium = "medium"
+	ComplexityHigh   = "high"
+	ComplexityXHigh  = "xhigh"
+)
+
+// Complexities lists the levels in ascending order.
+var Complexities = []string{ComplexityLow, ComplexityMedium, ComplexityHigh, ComplexityXHigh}
+
+// IsValidComplexity reports whether s is one of the four complexity levels.
+func IsValidComplexity(s string) bool {
+	return slices.Contains(Complexities, s)
+}
 
 // Work item visibility constants.
 const (
@@ -155,7 +173,7 @@ type WorkItem struct {
 	Labels          []string               `json:"labels"`        // qualified names, derived from LabelDetails
 	LabelDetails    []ItemLabel            `json:"label_details"` // filled by every read; the label tables are the only store
 	Repositories    []WorkItemRepoSummary  `json:"repositories,omitempty"`
-	Complexity      *int                   `json:"complexity,omitempty"`
+	Complexity      *string                `json:"complexity,omitempty"`
 	CustomFields    map[string]interface{} `json:"custom_fields"`
 	DueDate         *time.Time             `json:"due_date,omitempty"`
 	ResolvedAt      *time.Time             `json:"resolved_at,omitempty"`
@@ -215,6 +233,8 @@ type WorkItemFilter struct {
 	ReporterID *uuid.UUID // filter by reporter (customer's own tickets)
 	MilestoneIDs  []uuid.UUID // filter by milestone (multiple allowed)
 	MilestoneNone bool        // true = WHERE milestone_id IS NULL
+	Complexities   []string    // filter by complexity level (any of)
+	ComplexityNone bool        // true = include items with no complexity set
 	SourceRepoIDs  []uuid.UUID // filter by linked source repository (any of)
 	SourceRepoNone bool        // true = items with no linked (non-deleted) repository
 	ParentID        *uuid.UUID // children of a specific parent

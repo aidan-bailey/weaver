@@ -37,11 +37,13 @@ type createProjectRequest struct {
 }
 
 type updateProjectRequest struct {
-	Name                    *string                  `json:"name,omitempty"`
-	Key                     *string                  `json:"key,omitempty"`
-	Description             *string                  `json:"description"`
-	DefaultWorkflowID       *string                  `json:"default_workflow_id,omitempty"`
-	AllowedComplexityValues *[]int                   `json:"allowed_complexity_values"`
+	Name              *string `json:"name,omitempty"`
+	Key               *string `json:"key,omitempty"`
+	Description       *string `json:"description"`
+	DefaultWorkflowID *string `json:"default_workflow_id,omitempty"`
+	// AllowedComplexityValues is only read to refuse it: the setting was removed.
+	// A RawMessage receives even a literal null, so any presence is detectable.
+	AllowedComplexityValues json.RawMessage            `json:"allowed_complexity_values"`
 	BusinessHours           *model.BusinessHoursConfig `json:"business_hours,omitempty"`
 }
 
@@ -57,19 +59,18 @@ type updateMemberRoleRequest struct {
 // --- Response DTOs ---
 
 type projectResponse struct {
-	ID                      uuid.UUID                   `json:"id"`
-	Name                    string                      `json:"name"`
-	Key                     string                      `json:"key"`
-	Description             *string                     `json:"description,omitempty"`
-	Namespace               *string                     `json:"namespace,omitempty"`
-	DefaultWorkflowID       *uuid.UUID                  `json:"default_workflow_id,omitempty"`
-	HomeSourceRepositoryID  *uuid.UUID                  `json:"home_source_repository_id,omitempty"`
-	AllowedComplexityValues []int                       `json:"allowed_complexity_values"`
-	BusinessHours           *model.BusinessHoursConfig  `json:"business_hours,omitempty"`
-	AvailableRoles          []string                    `json:"available_roles"`
-	ItemCounter             int                         `json:"item_counter"`
-	CreatedAt               time.Time                   `json:"created_at"`
-	UpdatedAt               time.Time                   `json:"updated_at"`
+	ID                     uuid.UUID                  `json:"id"`
+	Name                   string                     `json:"name"`
+	Key                    string                     `json:"key"`
+	Description            *string                    `json:"description,omitempty"`
+	Namespace              *string                    `json:"namespace,omitempty"`
+	DefaultWorkflowID      *uuid.UUID                 `json:"default_workflow_id,omitempty"`
+	HomeSourceRepositoryID *uuid.UUID                 `json:"home_source_repository_id,omitempty"`
+	BusinessHours          *model.BusinessHoursConfig `json:"business_hours,omitempty"`
+	AvailableRoles         []string                   `json:"available_roles"`
+	ItemCounter            int                        `json:"item_counter"`
+	CreatedAt              time.Time                  `json:"created_at"`
+	UpdatedAt              time.Time                  `json:"updated_at"`
 }
 
 type projectListItemResponse struct {
@@ -84,32 +85,27 @@ type projectListItemResponse struct {
 }
 
 type memberResponse struct {
-	UserID      uuid.UUID  `json:"user_id"`
-	Email       string     `json:"email"`
-	DisplayName string     `json:"display_name"`
-	AvatarURL   *string    `json:"avatar_url,omitempty"`
-	Role        string     `json:"role"`
-	CreatedAt   time.Time  `json:"created_at"`
+	UserID      uuid.UUID `json:"user_id"`
+	Email       string    `json:"email"`
+	DisplayName string    `json:"display_name"`
+	AvatarURL   *string   `json:"avatar_url,omitempty"`
+	Role        string    `json:"role"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 func toProjectResponse(p *model.Project) projectResponse {
-	acv := p.AllowedComplexityValues
-	if acv == nil {
-		acv = []int{}
-	}
 	return projectResponse{
-		ID:                      p.ID,
-		Name:                    p.Name,
-		Key:                     p.Key,
-		Description:             p.Description,
-		DefaultWorkflowID:       p.DefaultWorkflowID,
-		HomeSourceRepositoryID:  p.HomeSourceRepositoryID,
-		AllowedComplexityValues: acv,
-		BusinessHours:           p.BusinessHours,
-		AvailableRoles:          model.AvailableProjectRoles(),
-		ItemCounter:             p.ItemCounter,
-		CreatedAt:               p.CreatedAt,
-		UpdatedAt:               p.UpdatedAt,
+		ID:                     p.ID,
+		Name:                   p.Name,
+		Key:                    p.Key,
+		Description:            p.Description,
+		DefaultWorkflowID:      p.DefaultWorkflowID,
+		HomeSourceRepositoryID: p.HomeSourceRepositoryID,
+		BusinessHours:          p.BusinessHours,
+		AvailableRoles:         model.AvailableProjectRoles(),
+		ItemCounter:            p.ItemCounter,
+		CreatedAt:              p.CreatedAt,
+		UpdatedAt:              p.UpdatedAt,
 	}
 }
 
@@ -268,6 +264,11 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(req.AllowedComplexityValues) > 0 {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "allowed_complexity_values was removed: complexity levels are fixed")
+		return
+	}
+
 	// Detect explicit null for description (clear vs omit)
 	var raw map[string]json.RawMessage
 	// Re-read for explicit null check isn't possible since body is consumed.
@@ -287,18 +288,7 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 		workflowID = &id
 	}
 
-	// Handle allowed_complexity_values: nil pointer means not provided, empty slice means clear
-	var allowedComplexityValues []int
-	clearAllowedComplexityValues := false
-	if req.AllowedComplexityValues != nil {
-		if len(*req.AllowedComplexityValues) == 0 {
-			clearAllowedComplexityValues = true
-		} else {
-			allowedComplexityValues = *req.AllowedComplexityValues
-		}
-	}
-
-	project, err := h.projects.Update(r.Context(), info, projectKey, req.Name, req.Key, req.Description, clearDescription, workflowID, allowedComplexityValues, clearAllowedComplexityValues, req.BusinessHours, false)
+	project, err := h.projects.Update(r.Context(), info, projectKey, req.Name, req.Key, req.Description, clearDescription, workflowID, req.BusinessHours, false)
 	if err != nil {
 		handleProjectError(w, r, err, "failed to update project")
 		return

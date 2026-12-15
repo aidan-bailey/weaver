@@ -19,6 +19,7 @@ func updateItemsTool(string) mcp.Tool {
 "type":{"type":"string","description":"task, ticket, bug, feedback or epic"},
 "status":{"type":"string","description":"Status name (get_projects lists them)"},
 "priority":{"type":"string","description":"critical, high, medium or low"},
+"complexity":{"type":"string","description":"low, medium, high, xhigh or 'none'"},
 "description":{"type":"string","description":"Markdown; an empty string clears it"},
 "assignee":{"type":"string","description":"Email, exact name, 'me' or 'none'"},
 "labels":{"type":"array","items":{"type":"string"},"description":"Replaces every label"},
@@ -42,6 +43,7 @@ type itemUpdate struct {
 	Type               *string   `json:"type"`
 	Status             *string   `json:"status"`
 	Priority           *string   `json:"priority"`
+	Complexity         *string   `json:"complexity"`
 	Description        *string   `json:"description"`
 	Assignee           *string   `json:"assignee"`
 	Labels             *[]string `json:"labels"`
@@ -61,7 +63,7 @@ type itemUpdate struct {
 
 // empty reports whether the update names no change.
 func (u itemUpdate) empty() bool {
-	return u.Title == nil && u.Type == nil && u.Status == nil && u.Priority == nil && u.Description == nil &&
+	return u.Title == nil && u.Type == nil && u.Status == nil && u.Priority == nil && u.Complexity == nil && u.Description == nil &&
 		u.Assignee == nil && u.Labels == nil && len(u.AddLabels) == 0 && len(u.RemoveLabels) == 0 &&
 		u.DueDate == nil && u.Milestone == nil && u.Queue == nil && u.EstimateMinutes == nil && u.Parent == nil &&
 		len(u.AddRepositories) == 0 && len(u.RemoveRepositories) == 0 && len(u.SubItemOrder) == 0 &&
@@ -232,6 +234,13 @@ func (r *updateRun) patchBody(nc *Client, loc itemLoc, u itemUpdate) (map[string
 	}
 	if u.Priority != nil {
 		set("priority", *u.Priority, "priority → "+*u.Priority)
+	}
+	if u.Complexity != nil {
+		if isNone(*u.Complexity) {
+			set("complexity", nil, "complexity cleared")
+		} else {
+			set("complexity", *u.Complexity, "complexity → "+*u.Complexity)
+		}
 	}
 	if u.Description != nil {
 		set("description", *u.Description, "description")

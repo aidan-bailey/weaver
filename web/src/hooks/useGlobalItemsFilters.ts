@@ -153,6 +153,7 @@ export function useGlobalItemsFilters(opts?: { defaultStatus?: StatusCategory[] 
     type: params.type.length ? params.type : undefined,
     status: params.status.length ? params.status : undefined,
     priority: params.priority.length ? params.priority : undefined,
+    complexity: params.complexity.length ? params.complexity : undefined,
     assignee: params.assignee.length ? params.assignee : undefined,
     milestone: params.milestone.length ? params.milestone : undefined,
     repositories: params.repositories.length ? params.repositories : undefined,
@@ -169,6 +170,7 @@ export function useGlobalItemsFilters(opts?: { defaultStatus?: StatusCategory[] 
       type: next.type ?? [],
       status: next.status ?? [],
       priority: next.priority ?? [],
+      complexity: next.complexity ?? [],
       assignee: next.assignee ?? [],
       milestone: next.milestone ?? [],
       repositories: next.repositories ?? [],
@@ -183,7 +185,7 @@ export function useGlobalItemsFilters(opts?: { defaultStatus?: StatusCategory[] 
     clearTimeout(searchTimer.current)
     writtenQ.current = ''
     setSearch('')
-    updateParams((p) => ({ ...p, namespace: [], status: defaultStatus ?? [], type: [], priority: [], assignee: [], milestone: [], repositories: [], labels_all: [], labels_any: [], labels_none: [], has_problems: false, q: '' }))
+    updateParams((p) => ({ ...p, namespace: [], status: defaultStatus ?? [], type: [], priority: [], complexity: [], assignee: [], milestone: [], repositories: [], labels_all: [], labels_any: [], labels_none: [], has_problems: false, q: '' }))
   }
 
   function toggleSort(sortKey: string) {

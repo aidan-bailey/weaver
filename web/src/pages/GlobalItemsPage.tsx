@@ -183,6 +183,7 @@ export function GlobalItemsPage() {
         onOrderChange={(order) => updateParams((p) => ({ ...p, order }))}
         onClearFilters={clear}
         showProblemsFilter={itemChecksOn || !!filter.has_problems}
+        showComplexityFilter
         leadingContent={namespaceFilter}
         leadingContentMobileButton={namespaceFilter && <div className="w-36">{namespaceFilter}</div>}
         showDates={showDates}

@@ -9,7 +9,9 @@ const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 // A transition action that runs a second assistant agent unattended (ADEVT-919): a move queues a run of the
 // agent in the mover's chat with that agent on the item, and the stub runner plays its stub-run-prompt script
 // (the same four calls as stub-run, for an action with a prompt and no skill). The agent's unattended rule
-// judges the run: read_only refuses every call that would ask, standard answers as a skill run's rules do.
+// judges the run: read_only refuses every call that would ask, standard answers as a skill run's rules do, and
+// own_item (ADEVT-877) answers only comments and attachments on the run's own item, refusing a call that names
+// another with the reason other_item (the stub's stub-run-other-item script writes to one and then to its own).
 // An agent is global, so playwright.config.ts runs the spec alone, after the dock spec that counts agents and
 // before the agents admin page's spec. The run belongs to the mover, who must be a system admin and the item's
 // assignee, so the spec runs as an admin of its own (see createAssistantAdmin).
@@ -200,6 +202,45 @@ test.describe('AI assistant: transition action runs a second agent', () => {
     // The run wrote with its chat's key, so the comment is marked with the agent that ran, not the Assistant.
     const comments = await api.listComments(request, specAdmin().token, proj().key, item.item_number);
     expect(comments.find((c) => c.body === 'Stub run hand-off.')?.via_agent).toEqual({ key: AGENT_KEY, name: AGENT_NAME });
+  });
+
+  test('under own_item a run writes to its item and is refused another', async ({ page, request }) => {
+    test.setTimeout(120_000);
+    // The earlier tests may have left the dock open (its state is the admin's): start closed, so the toggle opens it.
+    await resetDock(request, specAdmin().token);
+    const other = await backlogItem(request, 'Another item the run must not touch');
+    await api.updateAssistantAgent(request, getAdminToken(), AGENT_KEY, { unattended_rule: 'own_item' });
+    const prompt = `stub-run-other-item ${proj().key}-${other.item_number}`;
+    await api.updateTransitionAction(request, getAdminToken(), wf().id, transitionId!, actionId!, { prompt });
+    try {
+      const item = await backlogItem(request, 'Run the checker as own_item');
+      const displayId = `${proj().key}-${item.item_number}`;
+      await moveToOpen(page, item.item_number);
+
+      await page.getByTestId('assistant-toggle').click();
+      const panel = page.getByTestId('dock');
+      await expect(panel).toBeVisible();
+      const checker = panel.getByTestId('dock-tabs').getByRole('button', { name: AGENT_NAME, exact: true });
+      await expect(checker).toBeVisible({ timeout: 30_000 });
+      await checker.click();
+      await expect(checker).toHaveAttribute('aria-pressed', 'true');
+
+      const resolved = panel.getByTestId('assistant-approval-resolved');
+      await expect(resolved).toHaveCount(2, { timeout: 30_000 });
+      await expect(
+        resolved.filter({ hasText: `Refused: this run may only write to its own item, ${displayId}, so it may not use add_comments on another` }),
+      ).toHaveCount(1);
+      await expect(panel.getByText('Run done.', { exact: true })).toBeVisible();
+
+      // The run's comment landed on its own item, and the other item has none.
+      await expect
+        .poll(async () => (await api.listComments(request, specAdmin().token, proj().key, item.item_number)).map((c) => c.body), { timeout: 60_000 })
+        .toContain('Stub run hand-off.');
+      const others = await api.listComments(request, specAdmin().token, proj().key, other.item_number);
+      expect(others.map((c) => c.body)).not.toContain('Stub run hand-off.');
+    } finally {
+      await api.updateTransitionAction(request, getAdminToken(), wf().id, transitionId!, actionId!, { prompt: `${PROMPT_MARK} {{display_id}}` });
+    }
   });
 
   test("an agent an action names can't be turned off or deleted", async ({ request }) => {

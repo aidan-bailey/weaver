@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -632,6 +633,64 @@ func TestUpdateProject_Handler(t *testing.T) {
 	data := resp["data"].(map[string]interface{})
 	if data["name"] != "Updated Project" {
 		t.Fatalf("expected name 'Updated Project', got %v", data["name"])
+	}
+}
+
+// The per-project allowed-complexity setting was removed: any request that
+// carries the key, even an empty list or null, is a 400 that changes nothing,
+// and the project response no longer has it.
+func TestUpdateProject_Handler_RejectsAllowedComplexityValues(t *testing.T) {
+	h, info := projectTestSetup(t)
+	createTestProject(t, h, info)
+
+	patch := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/default/projects/TEST", bytes.NewBufferString(body))
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("projectKey", "TEST")
+		ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
+		ctx = model.ContextWithAuthInfo(ctx, info)
+		w := httptest.NewRecorder()
+		h.Update(w, req.WithContext(ctx))
+		return w
+	}
+
+	for _, body := range []string{
+		`{"allowed_complexity_values":[1,2]}`,
+		`{"allowed_complexity_values":[]}`,
+		`{"allowed_complexity_values":null}`,
+		`{"name":"Sneaky","allowed_complexity_values":[3]}`,
+	} {
+		w := patch(body)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400: %s", body, w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "allowed_complexity_values was removed") {
+			t.Errorf("%s: body %q does not say the setting was removed", body, w.Body.String())
+		}
+	}
+
+	unchanged, err := h.projects.Get(context.Background(), info, "TEST")
+	if err != nil {
+		t.Fatalf("getting the project: %v", err)
+	}
+	if unchanged.Name != "Test Project" {
+		t.Errorf("a rejected request renamed the project to %q", unchanged.Name)
+	}
+
+	w := patch(`{"name":"Renamed"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("rename: status %d, want 200: %s", w.Code, w.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decoding: %v", err)
+	}
+	data := resp["data"].(map[string]any)
+	if data["name"] != "Renamed" {
+		t.Errorf("name = %v, want Renamed", data["name"])
+	}
+	if _, ok := data["allowed_complexity_values"]; ok {
+		t.Errorf("the project response still has allowed_complexity_values")
 	}
 }
 

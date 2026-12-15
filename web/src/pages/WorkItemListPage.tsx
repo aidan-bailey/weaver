@@ -356,6 +356,7 @@ export function WorkItemListPage() {
         showHierarchyFilter
         showDependencyFilter
         showProblemsFilter={itemChecksOn || !!filter.has_problems}
+        showComplexityFilter
         search={search}
         onSearchChange={view.setSearch}
         sort={sort}

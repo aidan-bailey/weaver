@@ -12,7 +12,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 )
 
-// TestDB_DesignerAgentMigration pins 000107: the built-in Designer's row
+// TestDB_DesignerAgentMigration pins 000108: the built-in Designer's row
 // matches code, with opus at xhigh and no stored instructions; a custom agent
 // that held the key keeps its row and chats under a new key; the down migration
 // removes the Designer, everything that pointed at it and its chats' API keys, moves its runs to the
@@ -21,8 +21,8 @@ func TestDB_DesignerAgentMigration(t *testing.T) {
 	ctx := context.Background()
 	db := dbtest.Open(t)
 
-	if err := database.MigrateTo(ctx, db, 106); err != nil {
-		t.Fatalf("migrating to 106: %v", err)
+	if err := database.MigrateTo(ctx, db, 107); err != nil {
+		t.Fatalf("migrating to 107: %v", err)
 	}
 
 	scan := func(query string, args ...any) string {
@@ -51,8 +51,8 @@ func TestDB_DesignerAgentMigration(t *testing.T) {
 	checker := scan(`INSERT INTO assistant_agents (key, name, description, icon, instructions, tool_set, unattended_rule)
 		VALUES ('checker', 'Checker', 'd', 'search', 'Check.', 'reader', 'standard') RETURNING id`)
 
-	if err := database.MigrateTo(ctx, db, 107); err != nil {
-		t.Fatalf("migrating to 107: %v", err)
+	if err := database.MigrateTo(ctx, db, 108); err != nil {
+		t.Fatalf("migrating to 108: %v", err)
 	}
 
 	b, ok := assistant.BuiltinAgentByKey(assistant.AgentKeyDesigner)
@@ -100,8 +100,8 @@ func TestDB_DesignerAgentMigration(t *testing.T) {
 		action, item, user, designerChat, designerID)
 	exec(`UPDATE assistant_agents SET unattended_rule = 'own_item' WHERE id = $1`, checker)
 
-	if err := database.MigrateTo(ctx, db, 106); err != nil {
-		t.Fatalf("migrating back to 106: %v", err)
+	if err := database.MigrateTo(ctx, db, 107); err != nil {
+		t.Fatalf("migrating back to 107: %v", err)
 	}
 
 	if n := scan(`SELECT count(*) FROM assistant_agents WHERE key = 'designer' AND builtin`); n != "0" {
@@ -136,7 +136,7 @@ func TestDB_DesignerAgentMigration(t *testing.T) {
 		t.Errorf("the custom agent's chat points at %s after the down migration, want %s", got, oldDesigner)
 	}
 
-	if err := database.MigrateTo(ctx, db, 107); err != nil {
-		t.Fatalf("migrating to 107 again: %v", err)
+	if err := database.MigrateTo(ctx, db, 108); err != nil {
+		t.Fatalf("migrating to 108 again: %v", err)
 	}
 }

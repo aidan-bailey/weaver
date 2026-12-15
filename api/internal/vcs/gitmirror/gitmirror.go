@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rs/zerolog/log"
+
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
@@ -37,6 +39,10 @@ const pushURL = "no-push://weaver-mirror-is-read-only"
 const LayoutFile = "weaver-layout"
 
 const layoutVersion = "2"
+
+// followedPrefix holds, per branch, the upstream tip Weaver's branch was last
+// judged against: the follow step's memory, which a failed sync cannot lose.
+const followedPrefix = "refs/weaver/followed/"
 
 // upstreamHeadsPrefix is where a fetch stores upstream's branches.
 const upstreamHeadsPrefix = "refs/upstream/heads/"
@@ -195,8 +201,10 @@ func writeLayout(dir string) error {
 // convert moves a mirror made before the fork layout into it, in place. Each
 // step is safe to repeat and LayoutFile comes last, so a conversion cut short
 // is finished by the next call. The branch copy runs only while the fetch
-// refspec is still the old one: once it is new, refs/upstream/heads/* may hold
-// what a fetch stored, which a copy would overwrite.
+// refspec is still the old one: once it is new, refs/upstream/heads/* and
+// refs/weaver/followed/* may hold what a fetch and a follow step stored, which
+// a copy would overwrite. It copies each branch to both, so the first follow
+// step sees every branch as untouched.
 func (m *Mirror) convert(ctx context.Context, dir string) error {
 	o := runOpts{dir: dir}
 	out, err := m.r.run(ctx, o, "config", "--get-all", "remote.origin.fetch")
@@ -213,8 +221,10 @@ func (m *Mirror) convert(ctx context.Context, dir string) error {
 			if !ok {
 				continue
 			}
-			if _, err := m.r.run(ctx, o, "update-ref", upstreamHeadsPrefix+name, oid); err != nil {
-				return fmt.Errorf("copying branch %s to %s: %w", name, upstreamHeadsPrefix, err)
+			for _, prefix := range []string{upstreamHeadsPrefix, followedPrefix} {
+				if _, err := m.r.run(ctx, o, "update-ref", prefix+name, oid); err != nil {
+					return fmt.Errorf("copying branch %s to %s: %w", name, prefix, err)
+				}
 			}
 		}
 	}
@@ -226,22 +236,20 @@ func (m *Mirror) convert(ctx context.Context, dir string) error {
 	return writeLayout(dir)
 }
 
-// Fetch brings the mirror at dir up to date with its upstream. It reads
-// upstream's branches (refs/upstream/heads/*), fetches them and the tags
-// (pruned), then moves Weaver's branches (refs/heads/*) to follow upstream's
-// wherever they hold nothing upstream lacks (see follow), and points HEAD at
-// Weaver's branch named as upstream's default. token may be empty. The
-// upstream's host (after any insteadOf rewrite) must pass checkHost before
+// Fetch brings the mirror at dir up to date with its upstream. It fetches
+// upstream's branches (into refs/upstream/heads/*) and tags (pruned), then
+// moves Weaver's branches (refs/heads/*) to follow upstream's wherever they
+// hold nothing upstream lacks (see follow), and points HEAD at Weaver's
+// branch named as upstream's default when Weaver has it. A sync that fails
+// anywhere leaves what follow remembers (refs/weaver/followed/*) as it was,
+// so the next one judges every branch it didn't reach. token may be empty.
+// The upstream's host (after any insteadOf rewrite) must pass checkHost before
 // git connects. An upstream that redirects a URL without .git (GitLab does)
 // is retried once with .git appended, and the mirror keeps that URL when it
 // works. A mirror made with a narrower mode than mirrorDirMode is opened
 // first.
 func (m *Mirror) Fetch(ctx context.Context, dir, token string) error {
 	if err := openToReaders(dir); err != nil {
-		return err
-	}
-	old, err := m.refs(ctx, dir, upstreamHeadsPrefix)
-	if err != nil {
 		return err
 	}
 	o, err := m.fetchRefs(ctx, dir, token)
@@ -256,7 +264,7 @@ func (m *Mirror) Fetch(ctx context.Context, dir, token string) error {
 		return fmt.Errorf("reading upstream HEAD: %w", err)
 	}
 	branch := parseSymref(out)
-	if err := m.follow(ctx, dir, old, branch); err != nil {
+	if err := m.follow(ctx, dir, branch); err != nil {
 		return err
 	}
 	if branch == "" {
@@ -264,6 +272,16 @@ func (m *Mirror) Fetch(ctx context.Context, dir, token string) error {
 		if err != nil || branch == "" {
 			return err
 		}
+	}
+	// Weaver may lack the default branch (it was deleted in Weaver and the
+	// follow step couldn't recreate it): HEAD then stays where it was.
+	tip, err := m.readRef(ctx, dir, localHeadsPrefix+branch)
+	if err != nil {
+		return err
+	}
+	if tip == "" {
+		log.Ctx(ctx).Warn().Str("branch", branch).Msg("mirror: upstream's default branch is not among Weaver's branches; HEAD left as it was")
+		return nil
 	}
 	if _, err := m.r.run(ctx, runOpts{dir: dir}, "symbolic-ref", "HEAD", localHeadsPrefix+branch); err != nil {
 		return fmt.Errorf("pointing HEAD at %s: %w", branch, err)

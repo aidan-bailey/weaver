@@ -98,8 +98,10 @@ func TestEnsure_ConvertsOldLayout(t *testing.T) {
 	}
 	for _, b := range []string{"main", "feature"} {
 		want := gitT(t, dir, "rev-parse", "refs/heads/"+b)
-		if got := gitT(t, dir, "rev-parse", "refs/upstream/heads/"+b); got != want {
-			t.Errorf("refs/upstream/heads/%s = %s, want %s", b, got, want)
+		for _, prefix := range []string{"refs/upstream/heads/", "refs/weaver/followed/"} {
+			if got := gitT(t, dir, "rev-parse", prefix+b); got != want {
+				t.Errorf("%s%s = %s, want %s", prefix, b, got, want)
+			}
 		}
 	}
 	if got := gitT(t, dir, "config", "--get-all", "remote.origin.fetch"); got != strings.Join(fetchRefspecs, "\n") {
@@ -224,6 +226,9 @@ func TestFetch_FollowsUpstream(t *testing.T) {
 	}
 	if got := symrefT(t, dir); got != "refs/heads/main" {
 		t.Errorf("HEAD -> %s, want refs/heads/main", got)
+	}
+	if got, want := refT(t, dir, "refs/weaver/followed/main"), gitT(t, up, "rev-parse", "main"); got != want {
+		t.Errorf("refs/weaver/followed/main = %s, want upstream's %s", got, want)
 	}
 	info, err := m.Inspect(ctx, dir)
 	if err != nil {
@@ -385,7 +390,7 @@ func TestFetch_NoSymrefFallsBack(t *testing.T) {
 	git := fakeGit(t, `echo "$*" >> `+log+`
 case "$1" in
 ls-remote) [ "$2" = --get-url ] && echo https://example.com/r.git ;;
-rev-parse) exit 128 ;;
+rev-parse) case "$*" in *HEAD*) exit 128 ;; *) echo 1111111111111111111111111111111111111111 ;; esac ;;
 for-each-ref) printf 'develop\nmaster\n' ;;
 esac
 exit 0`)

@@ -262,6 +262,85 @@ func TestFetch_ConflictingBranchNameIsSkipped(t *testing.T) {
 	wantRef(t, dir, "refs/heads/main", tip)
 }
 
+func TestFetch_ConflictingBranchIsRetried(t *testing.T) {
+	up := newUpstream(t)
+	m, dir := syncedT(t, up)
+	clone := weaverCloneT(t, dir)
+	weaverCommitT(t, dir, clone, "feat", "origin/main")
+	gitT(t, up, "branch", "feat/x")
+	fetchT(t, m, dir)
+	wantRef(t, dir, "refs/heads/feat/x", "")
+	wantRef(t, dir, "refs/weaver/followed/feat/x", "") // not judged: the next sync tries again
+
+	weaverPushT(t, dir, clone, "--delete", "feat")
+	fetchT(t, m, dir)
+	want := gitT(t, up, "rev-parse", "feat/x")
+	wantRef(t, dir, "refs/heads/feat/x", want)
+	wantRef(t, dir, "refs/weaver/followed/feat/x", want)
+}
+
+// failingSymrefMirror is a Mirror whose git fails ls-remote --symref, the
+// second network call of a sync, and runs everything else as the real git.
+func failingSymrefMirror(t *testing.T) *Mirror {
+	t.Helper()
+	git := fakeGit(t, `if [ "$1" = ls-remote ] && [ "$2" = --symref ]; then echo "network down" >&2; exit 2; fi
+exec git "$@"`)
+	return New(Options{GitPath: git, AllowFileProtocol: true})
+}
+
+func TestFetch_FailedSyncLosesNothing(t *testing.T) {
+	up := newUpstream(t)
+	m, dir := syncedT(t, up)
+	gitT(t, up, "branch", "new")
+	gitT(t, up, "branch", "-D", "feature")
+	gitT(t, up, "commit", "--amend", "--allow-empty", "--quiet", "-m", "main, rewritten")
+	tip := gitT(t, up, "rev-parse", "main")
+
+	err := failingSymrefMirror(t).Fetch(context.Background(), dir, "")
+	if err == nil || !strings.Contains(err.Error(), "reading upstream HEAD") {
+		t.Fatalf("Fetch error = %v, want the ls-remote failure", err)
+	}
+	wantRef(t, dir, "refs/upstream/heads/main", tip) // the fetch itself got through
+
+	fetchT(t, m, dir)
+	wantRef(t, dir, "refs/heads/new", gitT(t, up, "rev-parse", "new"))
+	wantRef(t, dir, "refs/heads/feature", "")
+	wantRef(t, dir, "refs/heads/main", tip)
+}
+
+func TestFetch_CancelledFollowLosesNothing(t *testing.T) {
+	up := newUpstream(t)
+	m, dir := syncedT(t, up)
+	gitT(t, up, "branch", "new")
+	gitT(t, up, "branch", "-D", "feature")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	m.afterFollowRead = cancel
+	if err := m.Fetch(ctx, dir, ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Fetch error = %v, want context.Canceled", err)
+	}
+	m.afterFollowRead = nil
+	wantRef(t, dir, "refs/heads/new", "")
+
+	fetchT(t, m, dir)
+	wantRef(t, dir, "refs/heads/new", gitT(t, up, "rev-parse", "new"))
+	wantRef(t, dir, "refs/heads/feature", "")
+}
+
+func TestFetch_HeadStaysWhenDefaultBranchMissing(t *testing.T) {
+	up := newUpstream(t)
+	m, dir := syncedT(t, up)
+	clone := weaverCloneT(t, dir)
+	own := weaverCommitT(t, dir, clone, "feat", "origin/main")
+	// Upstream's new default, feat/x, can't be created beside Weaver's feat.
+	gitT(t, up, "checkout", "--quiet", "-b", "feat/x")
+	fetchT(t, m, dir)
+	if got := symrefT(t, dir); got != "refs/heads/main" {
+		t.Errorf("HEAD -> %s, want it left at refs/heads/main", got)
+	}
+	wantRef(t, dir, "refs/heads/feat", own)
+}
+
 func TestFetch_SHA256Repository(t *testing.T) {
 	up := t.TempDir()
 	if out, err := exec.Command("git", "init", "--quiet", "--object-format=sha256", up).CombinedOutput(); err != nil {
@@ -337,12 +416,13 @@ func TestHasOwnWork_NotARepository(t *testing.T) {
 }
 
 func TestFetch_UnreadableRefsFailsTheSync(t *testing.T) {
-	git := fakeGit(t, `if [ "$1" = for-each-ref ]; then echo broken >&2; exit 2; fi
+	git := fakeGit(t, `if [ "$1" = ls-remote ] && [ "$2" = --get-url ]; then echo file:///x; fi
+if [ "$1" = for-each-ref ]; then echo broken >&2; exit 2; fi
 exit 0`)
-	m := New(Options{GitPath: git})
+	m := New(Options{GitPath: git, AllowFileProtocol: true})
 	err := m.Fetch(context.Background(), t.TempDir(), "")
-	if err == nil || !strings.Contains(err.Error(), "listing "+upstreamHeadsPrefix) {
-		t.Errorf("Fetch error = %v, want one naming %s", err, upstreamHeadsPrefix)
+	if err == nil || !strings.Contains(err.Error(), "listing "+followedPrefix) {
+		t.Errorf("Fetch error = %v, want one naming %s", err, followedPrefix)
 	}
 }
 

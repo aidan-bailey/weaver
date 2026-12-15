@@ -81,13 +81,26 @@ func (m *Mirror) refs(ctx context.Context, dir, prefix string) (map[string]strin
 }
 
 // follow moves Weaver's branches (refs/heads/*) to follow upstream's
-// (refs/upstream/heads/*) where they hold nothing upstream lacks; old holds
-// upstream's branches as they were before the fetch. defaultBranch is
-// upstream's default, "" when unknown, which always exists in Weaver's
-// branches afterwards. Every write is update-ref with the old value given, so
-// a push that lands after the read wins and the next sync decides again. A
-// failed write is logged and skipped; only a failure to read refs is returned.
-func (m *Mirror) follow(ctx context.Context, dir string, old map[string]string, defaultBranch string) error {
+// (refs/upstream/heads/*) where they hold nothing upstream lacks. For each
+// branch it judges Weaver's branch against two upstream tips: the one the
+// branch was last judged against (refs/weaver/followed/*) and the one just
+// fetched. defaultBranch is upstream's default, "" when unknown, which always
+// exists in Weaver's branches afterwards. Every write to a branch is
+// update-ref with the old value given, so a push that lands after the read
+// wins and the next sync decides again.
+//
+// Once a branch is judged, and its write, if any, succeeded or lost a race,
+// its followed ref is set to the fetched tip (or deleted when upstream no
+// longer has the branch). A branch whose write failed for another reason
+// keeps its old followed ref, so the next sync judges it again, and so does a
+// branch the step never reached: a sync cut short loses nothing. A failed
+// write is logged and skipped; follow returns an error only when reading refs
+// fails or ctx is done.
+func (m *Mirror) follow(ctx context.Context, dir string, defaultBranch string) error {
+	old, err := m.refs(ctx, dir, followedPrefix)
+	if err != nil {
+		return err
+	}
 	upstream, err := m.refs(ctx, dir, upstreamHeadsPrefix)
 	if err != nil {
 		return err
@@ -110,6 +123,9 @@ func (m *Mirror) follow(ctx context.Context, dir string, old map[string]string, 
 	}
 	sort.Strings(names)
 	for _, n := range names {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("following upstream: %w", err)
+		}
 		o, u, l := old[n], upstream[n], local[n]
 		ancestor := func() (bool, error) { return m.isAncestor(ctx, dir, l, u) }
 		op, err := decideFollow(o, u, l, n == defaultBranch, ancestor)
@@ -117,40 +133,87 @@ func (m *Mirror) follow(ctx context.Context, dir string, old map[string]string, 
 			log.Ctx(ctx).Warn().Err(err).Str("branch", n).Msg("mirror follow: comparing branch with upstream's; left as is")
 			continue
 		}
-		var args []string
-		switch op {
-		case followCreate:
-			args = []string{"update-ref", localHeadsPrefix + n, u, strings.Repeat("0", len(u))}
-		case followMove:
-			args = []string{"update-ref", localHeadsPrefix + n, u, l}
-		case followDelete:
-			args = []string{"update-ref", "-d", localHeadsPrefix + n, l}
-		default:
+		if !m.applyFollow(ctx, dir, n, op, u, l) {
 			continue
 		}
-		if _, err := m.r.run(ctx, runOpts{dir: dir}, args...); err != nil {
+		if err := m.recordFollowed(ctx, dir, n, o, u); err != nil {
 			if ctx.Err() != nil {
 				return fmt.Errorf("following upstream: %w", ctx.Err())
 			}
-			m.logFailedWrite(ctx, dir, n, l, err)
+			log.Ctx(ctx).Warn().Err(err).Str("branch", n).Msg("mirror follow: could not record the followed tip; the next sync judges the branch again")
 		}
 	}
 	return nil
 }
 
-// logFailedWrite says why a follow write failed: a push moved the branch
-// since the read (debug; the next sync decides again), or the write is
-// impossible (a warning, as with a branch feat and a new upstream feat/x).
-func (m *Mirror) logFailedWrite(ctx context.Context, dir, name, was string, err error) {
-	cur := ""
-	if out, rerr := m.r.run(ctx, runOpts{dir: dir}, "rev-parse", "--verify", "--quiet", localHeadsPrefix+name); rerr == nil {
-		cur = strings.TrimSpace(out)
+// applyFollow does op to Weaver's branch n and reports whether the branch is
+// settled for this sync: the write succeeded, was not needed, or lost a race
+// to a push. It is false when the write failed for another reason.
+func (m *Mirror) applyFollow(ctx context.Context, dir, n string, op followOp, u, l string) bool {
+	var args []string
+	switch op {
+	case followCreate:
+		args = []string{"update-ref", localHeadsPrefix + n, u, strings.Repeat("0", len(u))}
+	case followMove:
+		args = []string{"update-ref", localHeadsPrefix + n, u, l}
+	case followDelete:
+		args = []string{"update-ref", "-d", localHeadsPrefix + n, l}
+	default:
+		return true
 	}
-	if cur != was {
-		log.Ctx(ctx).Debug().Str("branch", name).Msg("mirror follow: branch changed since it was read; left as is")
-		return
+	_, err := m.r.run(ctx, runOpts{dir: dir}, args...)
+	if err == nil {
+		return true
 	}
-	log.Ctx(ctx).Warn().Err(err).Str("branch", name).Msg("mirror follow: could not update branch; left as is")
+	cur, rerr := m.readRef(ctx, dir, localHeadsPrefix+n)
+	switch {
+	case rerr != nil:
+		log.Ctx(ctx).Warn().Err(err).AnErr("reread", rerr).Str("branch", n).Msg("mirror follow: could not update branch; left as is")
+		return false
+	case cur != l:
+		log.Ctx(ctx).Debug().Str("branch", n).Msg("mirror follow: branch changed since it was read; left as is")
+		return true
+	}
+	log.Ctx(ctx).Warn().Err(err).Str("branch", n).Msg("mirror follow: could not update branch; left as is")
+	return false
+}
+
+// recordFollowed sets branch n's followed ref to u, deleting it when u is "".
+// o is what it holds now.
+func (m *Mirror) recordFollowed(ctx context.Context, dir, n, o, u string) error {
+	if o == u {
+		return nil
+	}
+	args := []string{"update-ref", followedPrefix + n, u}
+	if u == "" {
+		args = []string{"update-ref", "-d", followedPrefix + n}
+	}
+	if _, err := m.r.run(ctx, runOpts{dir: dir}, args...); err != nil {
+		return fmt.Errorf("recording followed tip of %s: %w", n, err)
+	}
+	return nil
+}
+
+// readRef returns the commit ID of ref, or "" when the ref does not exist. Any
+// other failure is an error.
+func (m *Mirror) readRef(ctx context.Context, dir, ref string) (string, error) {
+	out, err := m.r.run(ctx, runOpts{dir: dir}, "rev-parse", "--verify", "--quiet", ref)
+	if err == nil {
+		return strings.TrimSpace(out), nil
+	}
+	if exitCode(err) == 1 {
+		return "", nil
+	}
+	return "", fmt.Errorf("reading %s: %w", ref, err)
+}
+
+// exitCode returns the exit status of the git process err came from, or -1.
+func exitCode(err error) int {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitCode()
+	}
+	return -1
 }
 
 // isAncestor reports whether commit a is an ancestor of commit b.
@@ -159,8 +222,7 @@ func (m *Mirror) isAncestor(ctx context.Context, dir, a, b string) (bool, error)
 	if err == nil {
 		return true, nil
 	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+	if exitCode(err) == 1 {
 		return false, nil
 	}
 	return false, fmt.Errorf("comparing %s with %s: %w", a, b, err)

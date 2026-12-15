@@ -84,11 +84,13 @@
 // the state's error (with error_at now) before the 409, and a 200 sets the state's head to the branch's (the branch
 // facts' head, else the diff's, else STUB_HEAD) and its at to now, clears the error, moves no head, and answers {branch,
 // head, notices}. `status` answers as before and changes nothing. Without a `state` the session reports no `push`.
-// PUT /__stub/sessions/{id}/branch (no auth) with {head?, ahead?, parity_known?, pr?} sets the branch facts the session
-// reports (ADEVT-688): `head` (default ''), `ahead` (default 0), `parity_known` (default true; always false while the
-// session is Paused, as loom cannot count a paused session's branch) and `pr` ({number, state, checks, url?}, default
-// null); DELETE clears them. A 200 land then sets `ahead` to 0, and a 200 push moves a `head` that is set to
-// STUB_PUSHED_HEAD. Without the hook a session reports head '', ahead 0 and pr null, as it did before.
+// PUT /__stub/sessions/{id}/branch (no auth) with {head?, ahead?, parity_known?, pr?, push?} sets the branch facts the
+// session reports (ADEVT-688): `head` (default ''), `ahead` (default 0), `parity_known` (default true; always false while
+// the session is Paused, as loom cannot count a paused session's branch) and `pr` ({number, state, checks, url?}, default
+// null); a `push` (any of loom's {auto, head, at, error, error_at}, ADEVT-1168; each defaults to false or '') is the
+// same push state the push hook's `state` sets, so the session then reports it. DELETE clears them all. A 200 land then
+// sets `ahead` to 0, and a 200 push without a push state moves a `head` that is set to STUB_PUSHED_HEAD. Without the
+// hook a session reports head '', ahead 0, pr null and no push block, as a loom older than push-on-commit.
 // PUT /__stub/sessions/{id}/jobs (no auth) with {jobs, focus?, logs?, refuse?, missing?} sets the session's loom jobs:
 // each job is filled with loom's defaults for the fields it leaves out (state queued, empty strings, exit null, falses,
 // control ''), `focus` (default 0) is the session's jobs_focus, `logs` maps a job id to its log text (merged into the
@@ -244,6 +246,10 @@ function view(s) {
     ...(s.pushState ? { push: { ...s.pushState } } : {}),
   }
 }
+
+// PUSH_DEFAULTS is loom's push block for a session that has pushed nothing since its daemon started, as the branch
+// hook's `push` fills it (the push hook's `state` defaults `auto` to true instead).
+const PUSH_DEFAULTS = { auto: false, head: '', at: '', error: '', error_at: '' }
 
 function inspect(s) {
   return {
@@ -490,6 +496,7 @@ async function stubBranch(req, res, id) {
   if (!s) return send(res, 404, { error: 'no such session' })
   if (req.method === 'DELETE') {
     delete s.branchFacts
+    delete s.pushState
     return send(res, 200, {})
   }
   let body
@@ -498,7 +505,9 @@ async function stubBranch(req, res, id) {
   } catch {
     return send(res, 400, { error: 'invalid JSON' })
   }
-  s.branchFacts = body && typeof body === 'object' ? body : {}
+  const { push: pushFacts, ...facts } = body && typeof body === 'object' ? body : {}
+  s.branchFacts = facts
+  if (pushFacts && typeof pushFacts === 'object') s.pushState = { ...PUSH_DEFAULTS, ...pushFacts }
   send(res, 200, {})
 }
 

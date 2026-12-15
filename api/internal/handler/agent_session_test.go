@@ -3545,6 +3545,36 @@ func TestAgentSessionHandler_Land_StoreErrorStillLands(t *testing.T) {
 	}
 }
 
+// The session's pushed record is where the branch last went to origin: Weaver's own Push or loom's
+// push-on-commit (its push block, stored apart by ADEVT-1168), whichever is later.
+func TestAgentSessionHandler_Get_PushedIsTheLaterPush(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.startAgent(t)
+	row := e.onlyRow(t)
+	at := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	later := at.Add(10 * time.Second)
+	weavers, looms := "w1", "l1"
+	tp := func(t time.Time) *time.Time { return &t }
+
+	for _, c := range []struct {
+		name                 string
+		pushedAt, loomAt     *time.Time
+		pushedHead, loomHead *string
+		want                 string // the pushed JSON
+	}{
+		{"loom's push alone", nil, tp(at), nil, &looms, `"pushed":{"at":"2026-12-15T10:00:00Z","head":"l1"}`},
+		{"Weaver's push after loom's", tp(later), tp(at), nil, &looms, `"pushed":{"at":"2026-12-15T10:00:10Z","head":null}`},
+		{"loom's push after Weaver's", tp(at), tp(later), &weavers, &looms, `"pushed":{"at":"2026-12-15T10:00:10Z","head":"l1"}`},
+		{"loom's push with an unreadable time", nil, nil, nil, &looms, `"pushed":null`},
+	} {
+		row.PushedAt, row.PushedHead, row.LoomPushAt, row.LoomPushHead = c.pushedAt, c.pushedHead, c.loomAt, c.loomHead
+		w := e.serve(http.MethodGet, ashBase, "", e.user(model.ProjectRoleViewer))
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), c.want) {
+			t.Errorf("%s: want %s in %d %s", c.name, c.want, w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestAgentSessionHandler_Push_RecordsThePush(t *testing.T) {
 	e := newASHEnv(t, true)
 	member := e.startAgent(t)

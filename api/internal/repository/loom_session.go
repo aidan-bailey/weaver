@@ -33,7 +33,8 @@ const loomSessionColumns = `id, work_item_id, source_repository_id, loom_workspa
 	close_prompt, close_prompt_sent_at, close_prompt_since, archive_zip_key, archive_zip_bytes, archived_at,
 	queued_start_id, pending_key_ids, usage, branch, merged_at, merge_commit,
 	head_commit, ahead, ahead_head, pr_number, pr_url,
-	landed_base, landed_head, landed_at, pushed_at, pushed_head, created_at, updated_at`
+	landed_base, landed_head, landed_at, pushed_at, pushed_head,
+	loom_push_head, loom_push_at, loom_push_error, loom_push_error_at, created_at, updated_at`
 
 type loomSessionScanner interface {
 	Scan(dest ...any) error
@@ -69,15 +70,16 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	var synced, ended, closeAt, wrapSent, promptSent, archived, mergedAt sql.NullTime
 	var pendingKeys []uuid.UUID
 	var usage []byte
-	var headCommit, aheadHead, prURL, landedBase, landedHead, pushedHead sql.NullString
+	var headCommit, aheadHead, prURL, landedBase, landedHead, pushedHead, loomPushHead, loomPushErr sql.NullString
 	var ahead, prNumber sql.NullInt64
-	var landedAt, pushedAt sql.NullTime
+	var landedAt, pushedAt, loomPushAt, loomPushErrAt sql.NullTime
 	if err := s.Scan(&r.ID, &r.WorkItemID, &srcRepo, &r.LoomWorkspace, &loomID, &r.Title, &launchModel, &launchEffort,
 		&startedBy, &keyID, &r.Status, &group, &verdict, &wait, &synced, &syncErr, &ended,
 		&closeAt, &closeBy, &closeStep, &closeErr, &r.CloseSkipJobs, &wrapSent, &wrapSince, &r.CloseSkipWrapUp,
 		&promptText, &promptSent, &promptSince, &zipKey, &zipBytes, &archived,
 		&queuedStart, pq.Array(&pendingKeys), &usage, &branch, &mergedAt, &mergeCommit,
 		&headCommit, &ahead, &aheadHead, &prNumber, &prURL, &landedBase, &landedHead, &landedAt, &pushedAt, &pushedHead,
+		&loomPushHead, &loomPushAt, &loomPushErr, &loomPushErrAt,
 		&r.CreatedAt, &r.UpdatedAt); err != nil {
 		return err
 	}
@@ -89,6 +91,10 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	r.LandedBase = sourceRepoNullString(landedBase)
 	r.LandedHead = sourceRepoNullString(landedHead)
 	r.PushedHead = sourceRepoNullString(pushedHead)
+	r.LoomPushHead = sourceRepoNullString(loomPushHead)
+	r.LoomPushAt = nullTimeUTC(loomPushAt)
+	r.LoomPushError = sourceRepoNullString(loomPushErr)
+	r.LoomPushErrorAt = nullTimeUTC(loomPushErrAt)
 	if landedAt.Valid {
 		t := landedAt.Time.UTC()
 		r.LandedAt = &t
@@ -292,25 +298,29 @@ const pushHeadSettle = 4 * time.Second
 // to an active row only. Each value keeps what is stored when the read lacks it ("", or a
 // NULL parameter). ahead_head is the head the count was made at, so a count read without a
 // head is unusable.
-// A read carrying loom's last pushed head ($7, with its time $8; NULL when loom reported
-// none) stores both, replacing what Weaver's own push recorded. Without it (a loom older than
-// push-on-commit), pushed_head is set once after a push, from the first read whose head came
-// at least pushHeadSettle after it ($6 is that read's time less the settle). The branch is not
-// written here: SetBranch stores it once.
+// pushed_head is set once after a push, from the first read whose head came at least
+// pushHeadSettle after it ($6 is that read's time less the settle). The loom_push_* columns are
+// loom's push block ($7 head, $8 at, $9 error, $10 error_at): a head replaces the stored head and
+// its time, an error replaces the stored error and its time, a head with no error clears a
+// stored error (loom empties it once a push succeeds), and an empty block keeps everything. The
+// branch is not written here: SetBranch stores it once.
 const setWhereaboutsQuery = `UPDATE loom_sessions SET
 		head_commit = COALESCE(NULLIF($2::text, ''), head_commit),
 		ahead       = CASE WHEN $3::integer IS NULL THEN ahead ELSE $3::integer END,
 		ahead_head  = CASE WHEN $3::integer IS NULL THEN ahead_head ELSE NULLIF($2::text, '') END,
 		pr_number   = CASE WHEN $4::integer IS NULL THEN pr_number ELSE $4::integer END,
 		pr_url      = CASE WHEN $4::integer IS NULL THEN pr_url ELSE NULLIF($5::text, '') END,
-		pushed_at   = CASE WHEN $7::text IS NULL THEN pushed_at ELSE $8::timestamptz END,
-		pushed_head = CASE WHEN $7::text IS NOT NULL THEN $7::text
-		                   WHEN pushed_at IS NOT NULL AND pushed_head IS NULL AND $2::text <> ''
+		pushed_head = CASE WHEN pushed_at IS NOT NULL AND pushed_head IS NULL AND $2::text <> ''
 		                        AND pushed_at <= $6::timestamptz
 		                   THEN $2::text ELSE pushed_head END,
+		loom_push_head     = COALESCE(NULLIF($7::text, ''), loom_push_head),
+		loom_push_at       = CASE WHEN $7::text <> '' THEN $8::timestamptz ELSE loom_push_at END,
+		loom_push_error    = CASE WHEN $9::text <> '' THEN $9::text WHEN $7::text <> '' THEN NULL ELSE loom_push_error END,
+		loom_push_error_at = CASE WHEN $9::text <> '' THEN $10::timestamptz WHEN $7::text <> '' THEN NULL ELSE loom_push_error_at END,
 		updated_at  = now()
 	WHERE id = $1 AND ended_at IS NULL
-	RETURNING head_commit, ahead, ahead_head, pr_number, pr_url, pushed_head`
+	RETURNING head_commit, ahead, ahead_head, pr_number, pr_url, pushed_head,
+		loom_push_head, loom_push_at, loom_push_error, loom_push_error_at`
 
 // SetWhereabouts stores what a read of loom's session, taken at `at`, said about where its
 // work is (see setWhereaboutsQuery) and returns the row's values after it. It returns nil,
@@ -324,15 +334,23 @@ func (r *LoomSessionRepository) SetWhereabouts(ctx context.Context, id uuid.UUID
 	if b.PR != nil {
 		prNumber, prURL = b.PR.Number, b.PR.URL
 	}
-	var loomPushed, loomPushedAt any
-	if b.Pushed != nil {
-		loomPushed, loomPushedAt = b.Pushed.Head, b.Pushed.At.UTC()
+	var pushHead, pushErr string
+	var pushAt, pushErrAt any
+	if p := b.Push; p != nil {
+		pushHead, pushErr = p.Head, p.Error
+		if p.At != nil {
+			pushAt = p.At.UTC()
+		}
+		if p.ErrorAt != nil {
+			pushErrAt = p.ErrorAt.UTC()
+		}
 	}
-	var head, aheadHead, url, pushedHead sql.NullString
+	var head, aheadHead, url, pushedHead, loomPushHead, loomPushErr sql.NullString
 	var aheadN, prN sql.NullInt64
+	var loomPushAt, loomPushErrAt sql.NullTime
 	err := r.db.QueryRowContext(ctx, setWhereaboutsQuery, id, b.Head, ahead, prNumber, prURL, at.Add(-pushHeadSettle).UTC(),
-		loomPushed, loomPushedAt).
-		Scan(&head, &aheadN, &aheadHead, &prN, &url, &pushedHead)
+		pushHead, pushAt, pushErr, pushErrAt).
+		Scan(&head, &aheadN, &aheadHead, &prN, &url, &pushedHead, &loomPushHead, &loomPushAt, &loomPushErr, &loomPushErrAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -342,7 +360,9 @@ func (r *LoomSessionRepository) SetWhereabouts(ctx context.Context, id uuid.UUID
 	return &model.LoomSessionWhereabouts{
 		HeadCommit: sourceRepoNullString(head), Ahead: nullInt(aheadN), AheadHead: sourceRepoNullString(aheadHead),
 		PRNumber: nullInt(prN), PRURL: sourceRepoNullString(url),
-		PushedHead: sourceRepoNullString(pushedHead),
+		PushedHead:   sourceRepoNullString(pushedHead),
+		LoomPushHead: sourceRepoNullString(loomPushHead), LoomPushAt: nullTimeUTC(loomPushAt),
+		LoomPushError: sourceRepoNullString(loomPushErr), LoomPushErrorAt: nullTimeUTC(loomPushErrAt),
 	}, nil
 }
 

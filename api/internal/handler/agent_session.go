@@ -103,7 +103,8 @@ type agentSessionLanded struct {
 	At   time.Time `json:"at"`
 }
 
-// agentSessionPushed is the last push; Head is null until a read after the push records it.
+// agentSessionPushed is the last push to origin, Weaver's or loom's (lastPush); after Weaver's own Push, Head is
+// null until a read after it records it.
 type agentSessionPushed struct {
 	At   time.Time `json:"at"`
 	Head *string   `json:"head"`
@@ -133,10 +134,23 @@ func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
 	if s.LandedBase != nil && s.LandedHead != nil && s.LandedAt != nil {
 		out.Landed = &agentSessionLanded{Base: *s.LandedBase, Head: *s.LandedHead, At: s.LandedAt.UTC()}
 	}
-	if s.PushedAt != nil {
-		out.Pushed = &agentSessionPushed{At: s.PushedAt.UTC(), Head: s.PushedHead}
-	}
+	out.Pushed = lastPush(s)
 	return out
+}
+
+// lastPush is where the branch last went to origin: Weaver's own Push (pushed_at, with the head
+// a later read settled on) or loom's push-on-commit (its push block's head and time, stored apart),
+// whichever is later. Loom's counts only with its time, so a push block whose time loom sent
+// unreadable never hides Weaver's record or stands alone. Nil for a branch never pushed.
+func lastPush(s *model.LoomSession) *agentSessionPushed {
+	loomPushed := s.LoomPushHead != nil && s.LoomPushAt != nil
+	if loomPushed && (s.PushedAt == nil || s.LoomPushAt.After(*s.PushedAt)) {
+		return &agentSessionPushed{At: s.LoomPushAt.UTC(), Head: s.LoomPushHead}
+	}
+	if s.PushedAt != nil {
+		return &agentSessionPushed{At: s.PushedAt.UTC(), Head: s.PushedHead}
+	}
+	return nil
 }
 
 // activeAgentSessionResponse is a row of the Agents page: the session with

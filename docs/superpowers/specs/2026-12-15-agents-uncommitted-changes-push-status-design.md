@@ -108,10 +108,11 @@ The status comes from the session object, and shows only when it carries a `push
 
 Today the closed item's line ("Pushed to origin at abc1234") knows only about pushes made through
 Weaver. An automatic push would read as "Not landed or pushed: 3 commits went with the branch".
-`decodeSessionState` also reads the `push` block, and the row's `pushed_at` and `pushed_head` take
-loom's `push.at` and `push.head` whenever a read carries a non-empty `push.head`. An older loom keeps
-today's rule: Weaver's push time, with the head from the first read 4 s after it. This can become its
-own item if the owner would rather keep it out.
+As built after merging ADEVT-1168, which landed first and keeps loom's push block in its own columns
+(`loom_push_head`, `loom_push_at`, …) so that `pushed_at`/`pushed_head` stay Weaver's own Push: the
+session JSON's `pushed` is the later of the two records, Weaver's Push or loom's report. An older loom
+keeps today's rule: Weaver's push time, with the head from the first read 4 s after it. (This design
+first had loom's push overwrite `pushed_at`/`pushed_head`, the approach ADEVT-1168's owner rejected.)
 
 ## Left to the builder
 

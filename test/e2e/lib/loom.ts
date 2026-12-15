@@ -242,14 +242,11 @@ export async function stubLandCalls(request: APIRequestContext, id: number): Pro
   return (await res.json()).calls;
 }
 
-/** Loom's push state on a session (ADEVT-1161): a field left out takes the stub's default (auto true, the rest ''). */
-export interface StubPushState {
-  auto?: boolean;
-  head?: string;
-  at?: string;
-  error?: string;
-  error_at?: string;
-}
+/**
+ * Loom's push state on a session (`StubPush`, defined below with the branch facts), as `setStubPush` takes it: a field
+ * left out takes that hook's default (auto true, the rest '').
+ */
+export type StubPushState = Partial<StubPush>;
 
 /**
  * Sets how the stub session's push (loom's POST /sessions/{id}/push) answers: `status` makes loom answer that status
@@ -279,12 +276,26 @@ export async function stubPushCalls(request: APIRequestContext, id: number): Pro
   return (await res.json()).calls;
 }
 
-/** The branch facts loom reports on a session (ADEVT-688); a field left out takes the stub's default (head '', ahead 0, parity known, no PR). */
+/** Loom's push block (ADEVT-1168): whether the workspace pushes on commit, the last head pushed and when, the latest failure and when. */
+export interface StubPush {
+  auto: boolean;
+  head: string;
+  at: string;
+  error: string;
+  error_at: string;
+}
+
+/**
+ * The branch facts loom reports on a session (ADEVT-688); a field left out takes the stub's default (head '', ahead 0,
+ * parity known, no PR, no push block). A `push` (its own fields left out are false or '') makes the session a loom with
+ * push-on-commit, the same push state `setStubPush`'s `state` sets.
+ */
 export interface StubWhereabouts {
   head?: string;
   ahead?: number;
   parity_known?: boolean;
   pr?: { number: number; state: string; checks: string; url?: string } | null;
+  push?: Partial<StubPush>;
 }
 
 /**

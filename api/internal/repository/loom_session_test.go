@@ -343,8 +343,8 @@ func TestLoomSessionColumns_IncludeUsage(t *testing.T) {
 	if !strings.Contains(loomSessionColumns, "pending_key_ids, usage, branch, merged_at, merge_commit,") {
 		t.Errorf("loomSessionColumns lacks usage, then the merge columns, after pending_key_ids: %s", loomSessionColumns)
 	}
-	if !strings.Contains(loomSessionColumns, "pushed_head, created_at") {
-		t.Errorf("loomSessionColumns lacks the whereabouts columns before created_at: %s", loomSessionColumns)
+	if !strings.Contains(loomSessionColumns, "pushed_at, pushed_head,\n\tloom_push_head, loom_push_at, loom_push_error, loom_push_error_at, created_at") {
+		t.Errorf("loomSessionColumns lacks the whereabouts columns, then loom's push columns, before created_at: %s", loomSessionColumns)
 	}
 }
 
@@ -415,6 +415,29 @@ func TestLoomSessionColumns_IncludeBranch(t *testing.T) {
 		"landed_base", "landed_head", "landed_at", "pushed_at", "pushed_head"} {
 		if !strings.Contains(loomSessionColumns, want) {
 			t.Errorf("loomSessionColumns lacks %q", want)
+		}
+	}
+}
+
+var loomPushColumns = []string{"loom_push_head", "loom_push_at", "loom_push_error", "loom_push_error_at"}
+
+func TestLoomSessionColumns_IncludeLoomPush(t *testing.T) {
+	for _, want := range loomPushColumns {
+		if !strings.Contains(loomSessionColumns, want) {
+			t.Errorf("loomSessionColumns lacks %q", want)
+		}
+	}
+}
+
+// SetWhereabouts returns loom's push block as stored, so the service can tell a new pushed head.
+func TestSetWhereaboutsQuery_ReturnsLoomPush(t *testing.T) {
+	_, returning, ok := strings.Cut(setWhereaboutsQuery, "RETURNING")
+	if !ok {
+		t.Fatalf("setWhereaboutsQuery has no RETURNING: %s", setWhereaboutsQuery)
+	}
+	for _, want := range loomPushColumns {
+		if !strings.Contains(returning, want) {
+			t.Errorf("setWhereaboutsQuery's RETURNING lacks %q: %s", want, returning)
 		}
 	}
 }

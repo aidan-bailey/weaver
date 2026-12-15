@@ -56,3 +56,31 @@ func resolveRepoAccess(ctx context.Context, repos RepoCodeRepos, members RepoCod
 	}
 	return repo, reachProject, nil
 }
+
+// RepoWriteProjectAccess is RepoCodeProjectAccess plus the write check: it
+// reports whether a user reaches a repository through a project, to read and
+// to write (*repository.ProjectSourceRepoRepository).
+type RepoWriteProjectAccess interface {
+	UserHasProjectAccess(ctx context.Context, userID, repoID uuid.UUID) (bool, error)
+	UserHasProjectWriteAccess(ctx context.Context, userID, repoID uuid.UUID) (bool, error)
+}
+
+// resolveRepoWriteAccess returns the repository when the caller may read it
+// (see resolveRepoAccess), and whether they may also write it: a system admin,
+// a namespace member, or a project owner, admin or member. A project viewer
+// reads but does not write, and gets the repository, false and no error. It is
+// the one rule behind who may change a repository's memories and who may push.
+func resolveRepoWriteAccess(ctx context.Context, repos RepoCodeRepos, members RepoCodeNamespaceMembers, access RepoWriteProjectAccess, info *model.AuthInfo, repoID uuid.UUID) (*model.SourceRepo, bool, error) {
+	repo, reach, err := resolveRepoAccess(ctx, repos, members, access, info, repoID)
+	if err != nil {
+		return nil, false, err
+	}
+	if reach != reachProject {
+		return repo, true, nil
+	}
+	ok, err := access.UserHasProjectWriteAccess(ctx, info.UserID, repoID)
+	if err != nil {
+		return nil, false, fmt.Errorf("checking project write access: %w", err)
+	}
+	return repo, ok, nil
+}

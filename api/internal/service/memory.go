@@ -156,18 +156,8 @@ func (s *MemoryService) canRead(ctx context.Context, info *model.AuthInfo, repoI
 // memories: a system admin, a namespace member, or a project owner, admin or
 // member. A project viewer reads but does not write, and gets (false, nil).
 func (s *MemoryService) writeAllowed(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) (bool, error) {
-	_, reach, err := resolveRepoAccess(ctx, s.repos, s.members, s.access, info, repoID)
-	if err != nil {
-		return false, err
-	}
-	if reach != reachProject {
-		return true, nil
-	}
-	ok, err := s.access.UserHasProjectWriteAccess(ctx, info.UserID, repoID)
-	if err != nil {
-		return false, fmt.Errorf("checking project write access: %w", err)
-	}
-	return ok, nil
+	_, ok, err := resolveRepoWriteAccess(ctx, s.repos, s.members, s.access, info, repoID)
+	return ok, err
 }
 
 // canWrite checks the caller may change the repository's memories; a caller

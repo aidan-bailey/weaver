@@ -75,7 +75,7 @@ async function newItem(request: APIRequestContext, title: string) {
   await api.createProject(request, specAdmin().token, key, `Screens ${key}`);
   itemProjects.push(key);
   const item = await api.createWorkItem(request, specAdmin().token, key, { title, type: 'task' });
-  return { key, title, url: `/d/projects/${key}/items/${item.item_number}` };
+  return { key, title, number: item.item_number, url: `/d/projects/${key}/items/${item.item_number}` };
 }
 
 /** The next read of the agent list (GET /assistant/agents); arm it before what sends it. */
@@ -291,6 +291,12 @@ test.describe('AI assistant: screens an agent shows', () => {
   test("the Assistant's chat on the same item has no Screen button and asks for no screens", async ({ page, request }) => {
     await freshChat(request);
     const item = await newItem(request, 'Plain assistant');
+    // The item has an Assistant chat already, so the dock has a conversation whose screens it could ask for.
+    const made = await request.post(`${BASE_URL}/api/v1/assistant/conversations/items`, {
+      headers: { Authorization: `Bearer ${specAdmin().token}` },
+      data: { namespace: 'default', project_key: item.key, item_number: item.number },
+    });
+    expect(made.ok()).toBe(true);
     const screenRequests: string[] = [];
     page.on('request', (r) => {
       if (new URL(r.url()).pathname.endsWith('/screens')) screenRequests.push(r.url());
@@ -309,7 +315,7 @@ test.describe('AI assistant: screens an agent shows', () => {
 
   test('the panel fills the space between the sidebar and the dock, and a tall screen scrolls', async ({ page, request }) => {
     test.setTimeout(90_000);
-    const { dock } = await openAgentChat(page, request, 'Layout');
+    const { item, dock } = await openAgentChat(page, request, 'Layout');
     const tall = `<h2>Tall</h2>${'<p>A line of a tall screen.</p>'.repeat(120)}<p id="end">The end</p>`;
     await setStubScreen(request, { title: 'Tall', html: tall });
     await send(dock, 'show screen');
@@ -355,5 +361,23 @@ test.describe('AI assistant: screens an agent shows', () => {
     });
     expect(scrolled.scrollable).toBe(true);
     expect(scrolled.top).toBeGreaterThan(0);
+
+    // A page with a left nav of its own (the preferences' one stands in for the app sidebar) is met at that nav's edge.
+    // The dock reopens by its saved state, and its list picks the item's chat without leaving the page.
+    await expect.poll(() => api.getPreference(request, specAdmin().token, 'dock_open'), { timeout: 10000 }).toBe(true);
+    await page.goto('/preferences');
+    await expect(dock).toBeVisible({ timeout: 15000 });
+    await dock.getByTestId('dock-top-line').click();
+    await dock.getByTestId('dock-list').locator(`[data-row-key="default/${item.key}-1"]`).click();
+    await dock.getByTestId('dock-tabs').getByRole('button', { name: AGENT_NAME, exact: true }).click();
+    await screenButton(dock).click();
+    await expect(region).toBeVisible();
+    const prefsNav = page.locator('[data-app-sidebar]');
+    await expect(prefsNav).toHaveCount(1);
+    await expect
+      .poll(async () => (await edges(region)).left - (await edges(prefsNav)).right, { message: 'panel left on the preferences page' })
+      .toBe(0);
+    expect((await edges(prefsNav)).right).toBeGreaterThan(0);
+    expect((await edges(region)).right).toBe((await edges(dock)).left);
   });
 });

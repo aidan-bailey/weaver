@@ -618,6 +618,18 @@ func TestSourceRepoHandler_SetProjectHome(t *testing.T) {
 		}
 	})
 
+	t.Run("a non-member is 404", func(t *testing.T) {
+		before := e.assignments.setHomeCalls
+		stranger := &model.AuthInfo{UserID: uuid.New(), Email: "s@test.com", GlobalRole: model.RoleUser}
+		w := put(`{"source_repository_id":"`+repo.ID.String()+`"}`, stranger)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+		}
+		if e.assignments.setHomeCalls != before {
+			t.Error("a non-member's request reached SetHome")
+		}
+	})
+
 	t.Run("unauthenticated is 401", func(t *testing.T) {
 		if w := put(`{}`, nil); w.Code != http.StatusUnauthorized {
 			t.Fatalf("status = %d", w.Code)

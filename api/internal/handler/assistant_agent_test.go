@@ -127,6 +127,14 @@ func (c *aahChats) CloseAgentChats(_ context.Context, id uuid.UUID) error {
 	return nil
 }
 
+// counts reads how many agents' chats were stopped and closed, under the
+// lock the writers take.
+func (c *aahChats) counts() (stopped, shut int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.stopped), len(c.shut)
+}
+
 // aahActions is a service.AgentActionCounter that reports one count for every
 // agent, or an error.
 type aahActions struct {
@@ -331,8 +339,8 @@ func TestAssistantAgentHandler_CreateReadUpdateDelete(t *testing.T) {
 	if w := e.do(e.admin, "DELETE", aahPath+"/explainer", ""); w.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s", w.Code, w.Body)
 	}
-	if len(e.chats.shut) != 1 {
-		t.Errorf("delete closed the chats of %d agents, want 1", len(e.chats.shut))
+	if _, shut := e.chats.counts(); shut != 1 {
+		t.Errorf("delete closed the chats of %d agents, want 1", shut)
 	}
 	aahRefusal(t, e.do(e.admin, "GET", aahPath+"/explainer", ""), http.StatusNotFound, CodeNotFound, "assistant_agent_unknown")
 	aahRefusal(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"name":"X"}`), http.StatusNotFound, CodeNotFound, "assistant_agent_unknown")
@@ -343,8 +351,8 @@ func TestAssistantAgentHandler_ToolSetChangeStopsChats(t *testing.T) {
 	e := newAahEnv(t)
 	aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, nil)), http.StatusCreated)
 	aahData(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"tool_set":"assistant","model":"opus","effort":"high"}`), http.StatusOK)
-	if len(e.chats.stopped) != 1 {
-		t.Errorf("a tool set change stopped the chats of %d agents, want 1", len(e.chats.stopped))
+	if stopped, _ := e.chats.counts(); stopped != 1 {
+		t.Errorf("a tool set change stopped the chats of %d agents, want 1", stopped)
 	}
 }
 
@@ -416,8 +424,8 @@ func TestAssistantAgentHandler_InUseRefusals(t *testing.T) {
 
 	inUse(t, e.do(e.admin, "DELETE", aahPath+"/explainer", ""))
 	aahData(t, e.do(e.admin, "GET", aahPath+"/explainer", ""), http.StatusOK) // still there
-	if len(e.chats.shut) != 0 {
-		t.Errorf("a refused delete closed the chats of %d agents", len(e.chats.shut))
+	if _, shut := e.chats.counts(); shut != 0 {
+		t.Errorf("a refused delete closed the chats of %d agents", shut)
 	}
 
 	inUse(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"unattended_rule":"off","name":"Renamed"}`))

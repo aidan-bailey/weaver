@@ -85,8 +85,9 @@ async function runLoop(qc: QueryClient, item: LiveItem, key: string, signal: Abo
     } catch (err) {
       if (err instanceof AgentStreamError) status = err.status
     }
-    agentLive.setLive(key, false)
+    // Aborted first: a release followed at once by a new acquire of the same item must not write into the new entry.
     if (signal.aborted) return
+    agentLive.setLive(key, false)
     // A refusal (auth, a route this API lacks) will not change by retrying; the polls carry the page.
     if (status >= 400 && status < 500) return
     failures = Date.now() - openedAt >= AGENT_STREAM_STABLE_MS ? 0 : failures + 1

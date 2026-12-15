@@ -176,17 +176,6 @@ func (f *asFakeSessions) SetWhereabouts(_ context.Context, id uuid.UUID, b model
 	return &got, nil
 }
 
-// asFakeMirrors records the repositories a mirror sync was requested for.
-type asFakeMirrors struct {
-	calls     []uuid.UUID
-	requested bool
-	err       error
-}
-
-func (f *asFakeMirrors) RequestSync(_ context.Context, id uuid.UUID) (bool, error) {
-	f.calls = append(f.calls, id)
-	return f.requested, f.err
-}
 func (f *asFakeSessions) SetLanded(_ context.Context, id uuid.UUID, base, head string, at time.Time) error {
 	if f.setLandedErr != nil {
 		return f.setLandedErr
@@ -500,6 +489,18 @@ func (f *asFakeSessions) ListBranchedForItem(_ context.Context, itemID uuid.UUID
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
+}
+
+// asFakeMirrors records the repositories a mirror sync was requested for.
+type asFakeMirrors struct {
+	calls     []uuid.UUID
+	requested bool
+	err       error
+}
+
+func (f *asFakeMirrors) RequestSync(_ context.Context, id uuid.UUID) (bool, error) {
+	f.calls = append(f.calls, id)
+	return f.requested, f.err
 }
 
 func asNilIfEmpty(s string) *string {

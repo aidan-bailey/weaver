@@ -243,17 +243,19 @@ func (s *AssistantService) RunInFlight(ctx context.Context, conv uuid.UUID) (boo
 // ReattachRun marks conv's current turn as runID's, for a run whose turn
 // outlived an API restart. Call it before ResumeConsumers, which keeps the
 // state's turn generation. rule is the unattended rule the run's approvals are
-// judged by, and the chat's item is what the own_item rule judges them
-// against: when the chat's item cannot be read the mark keeps no item, which
-// matches nothing, so every write the run asks for is refused. Another run's
-// mark already there is stale: that run ends with chat_stopped.
+// judged by. Only the own_item rule reads the chat's item, and judges the run's
+// approvals against it: when the item cannot be read the mark keeps no item,
+// which the rule answers by refusing every write. Another run's mark already
+// there is stale: that run ends with chat_stopped.
 func (s *AssistantService) ReattachRun(ctx context.Context, conv, runID uuid.UUID, rule string) {
 	var item assistant.RunItem
-	if ref, err := s.repo.GetItemRef(ctx, conv); err != nil {
-		log.Ctx(ctx).Warn().Err(err).Str("run", runID.String()).Str("conversation", conv.String()).
-			Msg("assistant runs: loading a reattached run's item; its writes are refused")
-	} else {
-		item = assistant.RunItem{Namespace: ref.Namespace, ProjectKey: ref.ProjectKey, Number: ref.Number}
+	if rule == assistant.UnattendedOwnItem {
+		if ref, err := s.repo.GetItemRef(ctx, conv); err != nil {
+			log.Ctx(ctx).Warn().Err(err).Str("run", runID.String()).Str("conversation", conv.String()).
+				Msg("assistant runs: loading a reattached run's item; its writes are refused")
+		} else {
+			item = assistant.RunItem{Namespace: ref.Namespace, ProjectKey: ref.ProjectKey, Number: ref.Number}
+		}
 	}
 	s.mu.Lock()
 	st := s.state(conv)

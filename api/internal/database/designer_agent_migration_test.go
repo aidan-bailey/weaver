@@ -15,7 +15,7 @@ import (
 // TestDB_DesignerAgentMigration pins 000107: the built-in Designer's row
 // matches code, with opus at xhigh and no stored instructions; a custom agent
 // that held the key keeps its row and chats under a new key; the down migration
-// removes the Designer and everything that pointed at it, moves its runs to the
+// removes the Designer, everything that pointed at it and its chats' API keys, moves its runs to the
 // Assistant, and turns an own_item rule into read_only.
 func TestDB_DesignerAgentMigration(t *testing.T) {
 	ctx := context.Background()
@@ -81,8 +81,12 @@ func TestDB_DesignerAgentMigration(t *testing.T) {
 	}
 
 	// Everything that can point at the Designer, and a rule the down migration must lower.
-	designerChat := scan(`INSERT INTO assistant_conversations (id, user_id, work_item_id, agent_id) VALUES (gen_random_uuid(), $1, $2, $3) RETURNING id`,
-		user, item, designerID)
+	// Both chats hold a key; only the Designer's goes with its chat.
+	designerKey := scan(`INSERT INTO api_keys (user_id, name, key_hash, key_prefix) VALUES ($1, 'designer chat', 'hash-designer', 'wvr_d') RETURNING id`, user)
+	customKey := scan(`INSERT INTO api_keys (user_id, name, key_hash, key_prefix) VALUES ($1, 'custom chat', 'hash-custom', 'wvr_c') RETURNING id`, user)
+	exec(`UPDATE assistant_conversations SET api_key_id = $2 WHERE id = $1`, oldChat, customKey)
+	designerChat := scan(`INSERT INTO assistant_conversations (id, user_id, work_item_id, agent_id, api_key_id) VALUES (gen_random_uuid(), $1, $2, $3, $4) RETURNING id`,
+		user, item, designerID, designerKey)
 	comment := scan(`INSERT INTO comments (work_item_id, author_id, body, via_agent_id) VALUES ($1, $2, 'hand-off', $3) RETURNING id`,
 		item, user, designerID)
 	workflow := scan(`INSERT INTO workflows (name, project_id) VALUES ('wf', $1) RETURNING id`, project)
@@ -115,6 +119,12 @@ func TestDB_DesignerAgentMigration(t *testing.T) {
 	}
 	if n := scan(`SELECT count(*) FROM assistant_conversations WHERE id = $1`, designerChat); n != "0" {
 		t.Errorf("the designer's chat survived the down migration")
+	}
+	if n := scan(`SELECT count(*) FROM api_keys WHERE id = $1`, designerKey); n != "0" {
+		t.Errorf("the designer chat's API key survived the down migration")
+	}
+	if n := scan(`SELECT count(*) FROM api_keys WHERE id = $1`, customKey); n != "1" {
+		t.Errorf("the custom agent chat's API key was removed by the down migration")
 	}
 	if got := scan(`SELECT unattended_rule FROM assistant_agents WHERE id = $1`, checker); got != "read_only" {
 		t.Errorf("checker's rule = %s after the down migration, want read_only", got)

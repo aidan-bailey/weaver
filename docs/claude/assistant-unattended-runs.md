@@ -16,7 +16,7 @@
 Traps:
 - `schemaProperties` reads the schema source with a regexp for lines that start `"name":{`. Reformatting a schema file fails the test with "found no schema property"; reformat back or update the regexp.
 - A nested property that starts a line (as `target` does under `create_items`' `relations`) must be listed as nested in the test, or it fails as an unclassified field.
-- A new field of `add_comments`' comments or `add_attachments`' attachments in `mcp/` is refused under `own_item` as `unknown_field` until it joins `ownItemElementFields` (`api/internal/assistant/unattended.go`); no test notices, because `own_item` has no test that reads the `mcp/` schema.
+- A new field of `add_comments`' comments or `add_attachments`' attachments in `mcp/` is refused under `own_item` as `unknown_field` until it joins `ownItemElementFields` (`api/internal/assistant/unattended.go`); `TestDecideUnattended_OwnItemClassifiesEveryAddCommentsField` and `TestDecideUnattended_OwnItemClassifiesEveryAddAttachmentsField` read the `mcp/` schema files and fail, naming the field, until it is listed there or excluded in the test with a reason.
 - A field refused as unknown stops the skill using it with no error to the mover: the model reads the refusal and says so in its hand-off, and the run is `done`. The classification tests are the only thing that notices.
 
 ## A run's lifecycle

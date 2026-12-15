@@ -317,6 +317,47 @@ func TestDecideUnattended_OwnItem(t *testing.T) {
 	}
 }
 
+// ownItemClassifies fails for each schema property of file that own_item
+// neither accepts as a top-level key or an element field of tool, nor has in
+// nested.
+func ownItemClassifies(t *testing.T, tool, file string, topLevel []string, nested ...string) {
+	t.Helper()
+	for _, p := range schemaProperties(t, file, nested...) {
+		if !slices.Contains(topLevel, p) && !slices.Contains(ownItemElementFields[tool], p) {
+			t.Errorf("%s property %q is neither accepted nor listed as excluded for an own_item run", tool, p)
+		}
+	}
+}
+
+func TestDecideUnattended_OwnItemClassifiesEveryAddCommentsField(t *testing.T) {
+	// "comment_id" is a property of an edit, and own_item refuses every edit.
+	ownItemClassifies(t, "add_comments", "tool_add_comments.go", []string{"comments", "edits"}, "comment_id")
+}
+
+func TestDecideUnattended_OwnItemClassifiesEveryAddAttachmentsField(t *testing.T) {
+	// tool_attachments.go also holds read_attachments, a read tool: its
+	// "attachment_id", "start_line" and "end_line" belong to it.
+	ownItemClassifies(t, "add_attachments", "tool_attachments.go", []string{"attachments"},
+		"attachment_id", "start_line", "end_line")
+}
+
+// A run that does not know its item (the zero RunItem) may not comment or
+// attach at all, whatever the call names; show_screen changes no Weaver data.
+func TestDecideUnattended_OwnItemWithoutAnItemRefusesWrites(t *testing.T) {
+	comment := json.RawMessage(`{"comments":[{"item":"A-1","body":"x"}]}`)
+	attach := json.RawMessage(`{"attachments":[{"item":"A-1","filename":"a.md","content":"x"}]}`)
+	for tool, input := range map[string]json.RawMessage{"add_comments": comment, "add_attachments": attach} {
+		got := DecideUnattended(UnattendedOwnItem, RunItem{}, tool, input)
+		want := map[string]string{"tool": tool}
+		if got.Allow || got.Reason != RunRefusedTool || !reflect.DeepEqual(got.Params, want) {
+			t.Errorf("%s: got %+v, want a %q refusal with params %v", tool, got, RunRefusedTool, want)
+		}
+	}
+	if got := DecideUnattended(UnattendedOwnItem, RunItem{}, "show_screen", json.RawMessage(`{"html":"<p>x</p>"}`)); !got.Allow {
+		t.Errorf("show_screen: got %+v, want it allowed", got)
+	}
+}
+
 func TestDecideUnattended_OwnItemNamesTheItem(t *testing.T) {
 	item := RunItem{Namespace: "acme", ProjectKey: "A", Number: 1}
 	got := DecideUnattended(UnattendedOwnItem, item, "add_comments", json.RawMessage(`{"comments":[{"item":"A-2","body":"x"}]}`))

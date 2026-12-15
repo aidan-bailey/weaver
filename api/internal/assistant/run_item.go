@@ -17,6 +17,12 @@ type RunItem struct {
 	Number int
 }
 
+// Known reports whether the run knows its item: the zero value, which a run
+// has after a failed item lookup, does not.
+func (i RunItem) Known() bool {
+	return i.ProjectKey != ""
+}
+
 // DisplayID is the item's KEY-N.
 func (i RunItem) DisplayID() string {
 	return fmt.Sprintf("%s-%d", i.ProjectKey, i.Number)
@@ -40,7 +46,7 @@ func normalizeNamespace(ns string) string {
 // case and a given namespace compares exactly; a reference that does not
 // parse, or any reference to the zero RunItem, matches nothing.
 func (i RunItem) Matches(ref string) bool {
-	if i.ProjectKey == "" {
+	if !i.Known() {
 		return false
 	}
 	ns, rest, hasNS := strings.Cut(strings.TrimSpace(ref), "/")

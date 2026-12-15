@@ -42,6 +42,8 @@ type asvRepo struct {
 	// attnClears and attnSets record ClearAttention and SetAttention calls.
 	attnClears []uuid.UUID
 	attnSets   []asvAttnSet
+	// itemRefReads counts GetItemRef calls.
+	itemRefReads int
 }
 
 // asvAttnSet is one SetAttention call and whether it landed.
@@ -211,6 +213,7 @@ func (r *asvRepo) ListOpenByAgent(_ context.Context, agent uuid.UUID) ([]model.A
 func (r *asvRepo) GetItemRef(_ context.Context, id uuid.UUID) (*model.AssistantItemRef, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.itemRefReads++
 	c, ok := r.convs[id]
 	if !ok || c.WorkItemID == nil || r.deleted[*c.WorkItemID] {
 		return nil, model.ErrNotFound

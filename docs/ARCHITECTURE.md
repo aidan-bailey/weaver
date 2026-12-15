@@ -1302,9 +1302,9 @@ a turn finds on the other value.
   item. The agent's unattended rule says what the run may do without asking: `standard` applies a
   fixed list of changes, `read_only` refuses every call that asks (the tool set's no-ask tools run as
   always), `own_item` lets it comment on and attach files to its own item only, and `off` means no
-  action may name the agent. The mover must be a system admin, at queue
-  time and again at start; the chat is the one the mover would open, so its transcript is kept and
-  the mover can read it and carry on.
+  action may name the agent. The mover must be a system admin, at queue time and again at start;
+  the chat is the one the mover would open, so its transcript is kept and the mover can read it and
+  carry on.
   - `assistant_runs` (migration `000093_create_assistant_runs`) is the queue. A run's `state` is
     `queued`, `running`, `done`, `failed` or `cancelled`, with an error key in `reason`, the calls the
     rule refused in `refused` (JSONB), and the mover, item, action, statuses and rendered `message`,

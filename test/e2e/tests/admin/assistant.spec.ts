@@ -1327,7 +1327,7 @@ test.describe('AI assistant (admin)', () => {
     }
   });
 
-  test("with loom off, an admin's dock is the assistant alone", async ({ page, request }) => {
+  test("with loom off, an admin's dock has no loom agent tab", async ({ page, request }) => {
     await freshChat(request);
     // An agent of the admin's, which a dock with agents would list.
     const { key, repo } = await adminAgentItem(request);

@@ -203,12 +203,17 @@ var ownItemElementFields = map[string][]string{
 
 // decideOwnItem is the UnattendedOwnItem rule: comments (not edits) and
 // attachments on the run's own item, and show_screen. It works on field
-// allowlists like decideStandard, and names a tool's every element's item.
+// allowlists like decideStandard, and requires every element to name the run's
+// own item. A run that does not know its item (the zero RunItem) may not
+// write comments or attachments at all.
 func decideOwnItem(item RunItem, tool string, input json.RawMessage) UnattendedDecision {
 	switch tool {
 	case ToolShowScreen:
 		return UnattendedDecision{Allow: true}
 	case "add_comments", "add_attachments":
+		if !item.Known() {
+			return refuseUnattended(RunRefusedTool, "tool", tool)
+		}
 	default:
 		return refuseUnattended(RunRefusedTool, "tool", tool)
 	}

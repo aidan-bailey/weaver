@@ -444,8 +444,8 @@ func TestReattachRun_OwnItemJudgesByTheChatsItem(t *testing.T) {
 	}
 }
 
-// A chat whose item cannot be read keeps no item, which matches nothing: the
-// run's every write is refused rather than allowed.
+// A chat whose item cannot be read keeps no item, and a run that does not know
+// its item is refused every write as a tool, even one on the chat's own item.
 func TestReattachRun_ItemLookupFailureRefusesEveryWrite(t *testing.T) {
 	e := newRunEnv(t)
 	e.repo.mu.Lock()
@@ -454,9 +454,35 @@ func TestReattachRun_ItemLookupFailureRefusesEveryWrite(t *testing.T) {
 	e.reattachOwnItem(t, false)
 	eventually(t, "both refusals reported", func() bool { return len(e.hooks.refusedCopy()) == 2 })
 	for _, r := range e.hooks.refusedCopy() {
-		if r.refusal.Reason != assistant.RunRefusedOtherItem {
+		if r.refusal.Reason != assistant.RunRefusedTool || r.refusal.Tool != "add_comments" {
 			t.Fatalf("refused %+v", r)
 		}
+		if _, has := r.refusal.Params["item"]; has {
+			t.Fatalf("refusal %+v names an item", r)
+		}
+	}
+}
+
+// Only the own_item rule reads the chat's item: a reattach under another rule
+// makes no lookup, so a chat whose item is gone is still judged by its rule.
+func TestReattachRun_OnlyOwnItemReadsTheItem(t *testing.T) {
+	e := newRunEnv(t)
+	e.repo.mu.Lock()
+	e.repo.deleted[*e.repo.convs[e.conv].WorkItemID] = true
+	e.repo.mu.Unlock()
+	e.svc.ReattachRun(context.Background(), e.conv, e.turn.RunID, assistant.UnattendedStandard)
+	e.repo.mu.Lock()
+	reads := e.repo.itemRefReads
+	e.repo.mu.Unlock()
+	if reads != 0 {
+		t.Fatalf("a standard reattach read the chat's item %d times, want none", reads)
+	}
+	e.svc.ReattachRun(context.Background(), e.conv, e.turn.RunID, assistant.UnattendedOwnItem)
+	e.repo.mu.Lock()
+	reads = e.repo.itemRefReads
+	e.repo.mu.Unlock()
+	if reads != 1 {
+		t.Fatalf("an own_item reattach read the chat's item %d times, want once", reads)
 	}
 }
 

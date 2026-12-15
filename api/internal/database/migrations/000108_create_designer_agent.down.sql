@@ -28,5 +28,8 @@ DELETE FROM assistant_agents WHERE key = 'designer' AND builtin;
 -- own_item is unknown to an older build; read_only is the nearest rule it knows
 -- that still runs.
 UPDATE assistant_agents SET unattended_rule = 'read_only' WHERE unattended_rule = 'own_item';
+-- A run records the rule it started under, and one an older build reattaches
+-- would be refused every call under a rule it doesn't know.
+UPDATE assistant_runs SET unattended_rule = 'read_only' WHERE unattended_rule = 'own_item';
 
 COMMENT ON COLUMN assistant_agents.unattended_rule IS 'off, read_only or standard; a built-in agent''s comes from code';

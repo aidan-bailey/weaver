@@ -164,6 +164,28 @@ func TestRenderAgentPrompt_CutsDescriptionKeepsTask(t *testing.T) {
 	}
 }
 
+// pullRequestPromptLine tells the agent to open its own pull request when it finishes implementing.
+const pullRequestPromptLine = "- When you finish implementing, commit everything, then open a pull request for your branch with open_pull_request: " +
+	"a short title, and a description of what changed and how you tested it. Open none when you changed no code: " +
+	"triage, a design or plan waiting for approval, or an answered question.\n"
+
+// checkPullRequestLineBeforeFinish checks that the prompt holds the open-pull-request line before the finish line:
+// the PostOutput reply is the comment Weaver posts, so the pull request must already be open when the agent replies.
+func checkPullRequestLineBeforeFinish(t *testing.T, got, finish string) {
+	t.Helper()
+	open := strings.Index(got, pullRequestPromptLine)
+	done := strings.Index(got, finish)
+	if open < 0 {
+		t.Fatalf("prompt lacks the open_pull_request line:\n%s", got)
+	}
+	if done < 0 {
+		t.Fatalf("prompt lacks the finish line:\n%s", got)
+	}
+	if open > done {
+		t.Errorf("the open_pull_request line must come before the finish line:\n%s", got)
+	}
+}
+
 func TestRenderAgentPrompt_PostOutput(t *testing.T) {
 	d := goldenPromptData()
 	d.TransitionPrompt = "Review the open PR."
@@ -172,11 +194,12 @@ func TestRenderAgentPrompt_PostOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const line = "- When you finish, reply here with a summary, your branch and any pull request. " +
+	const line = "- When you finish, reply here with a summary, your branch and your pull request, if you opened one. " +
 		"Weaver posts your reply on PROJ-23 as a comment, so don't post it yourself.\n"
 	if !strings.Contains(got, line) {
 		t.Errorf("prompt lacks the reply line:\n%s", got)
 	}
+	checkPullRequestLineBeforeFinish(t, got, line)
 	if strings.Contains(got, "When you finish, comment on") {
 		t.Errorf("prompt still tells the agent to comment:\n%s", got)
 	}
@@ -194,10 +217,12 @@ func TestRenderAgentPrompt_PostOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got, "- When you finish, comment on PROJ-23 with a summary, your branch and any pull request.\n") ||
+	const commentLine = "- When you finish, comment on PROJ-23 with a summary, your branch and your pull request, if you opened one.\n"
+	if !strings.Contains(got, commentLine) ||
 		strings.Contains(got, "Weaver posts your reply") {
 		t.Errorf("without PostOutput the prompt changed:\n%s", got)
 	}
+	checkPullRequestLineBeforeFinish(t, got, commentLine)
 }
 
 func TestRenderAgentPrompt_Labels(t *testing.T) {

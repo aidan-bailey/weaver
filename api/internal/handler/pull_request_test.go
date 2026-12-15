@@ -26,9 +26,10 @@ type prhStore struct {
 	listOut  []model.PullRequest
 	listMore bool
 	items    []model.PullRequestItem
+	events   []*model.PullRequestEvent
 }
 
-func (s *prhStore) Create(_ context.Context, pr *model.PullRequest, _ uuid.UUID, _ *model.PullRequestEvent) error {
+func (s *prhStore) Create(_ context.Context, pr *model.PullRequest, sessionItemID uuid.UUID, _ *model.PullRequestEvent) error {
 	pr.Number = len(s.prs) + 1
 	pr.CreatedAt = time.Date(2026, 12, 15, 10, 0, 0, 0, time.FixedZone("x", 3600))
 	pr.UpdatedAt = pr.CreatedAt
@@ -39,7 +40,7 @@ func (s *prhStore) Create(_ context.Context, pr *model.PullRequest, _ uuid.UUID,
 	name := "Mia"
 	cp.AuthorName = &name
 	s.prs = append(s.prs, &cp)
-	s.items = []model.PullRequestItem{{ItemNumber: 7, DisplayID: "TEST-7", Title: "The item", Status: "open", SessionItem: true}}
+	s.items = []model.PullRequestItem{{WorkItemID: sessionItemID, ItemNumber: 7, DisplayID: "TEST-7", Title: "The item", Status: "open", SessionItem: true}}
 	return nil
 }
 
@@ -68,28 +69,72 @@ func (s *prhStore) List(_ context.Context, f model.PullRequestFilter) ([]model.P
 	return s.listOut, s.listMore, nil
 }
 
-func (s *prhStore) Update(context.Context, uuid.UUID, *string, *string, *model.PullRequestEvent) error {
+func (s *prhStore) find(id uuid.UUID) *model.PullRequest {
+	for _, p := range s.prs {
+		if p.ID == id {
+			return p
+		}
+	}
 	return nil
 }
 
-func (s *prhStore) SetState(context.Context, uuid.UUID, string, string, *uuid.UUID, *model.PullRequestEvent) (bool, error) {
-	return false, nil
+func (s *prhStore) Update(_ context.Context, id uuid.UUID, title, description *string, ev *model.PullRequestEvent) error {
+	p := s.find(id)
+	if p == nil {
+		return model.ErrNotFound
+	}
+	if title != nil {
+		p.Title = *title
+	}
+	if description != nil {
+		p.Description = *description
+	}
+	s.events = append(s.events, ev)
+	return nil
+}
+
+func (s *prhStore) SetState(_ context.Context, id uuid.UUID, from, to string, _ *uuid.UUID, ev *model.PullRequestEvent) (bool, error) {
+	p := s.find(id)
+	if p == nil || p.State != from {
+		return false, nil
+	}
+	p.State = to
+	s.events = append(s.events, ev)
+	return true, nil
 }
 
 func (s *prhStore) Items(context.Context, uuid.UUID) ([]model.PullRequestItem, error) {
 	return s.items, nil
 }
 
-func (s *prhStore) LinkItem(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID, *model.PullRequestEvent) (bool, error) {
-	return false, nil
+func (s *prhStore) LinkItem(_ context.Context, _, workItemID uuid.UUID, _ *uuid.UUID, ev *model.PullRequestEvent) (bool, error) {
+	for _, it := range s.items {
+		if it.WorkItemID == workItemID {
+			return false, nil
+		}
+	}
+	s.items = append(s.items, model.PullRequestItem{WorkItemID: workItemID, ItemNumber: ev.Metadata["item_number"].(int), DisplayID: "TEST-9"})
+	s.events = append(s.events, ev)
+	return true, nil
 }
 
-func (s *prhStore) UnlinkItem(context.Context, uuid.UUID, uuid.UUID, *model.PullRequestEvent) (bool, error) {
+func (s *prhStore) UnlinkItem(_ context.Context, _, workItemID uuid.UUID, ev *model.PullRequestEvent) (bool, error) {
+	for i, it := range s.items {
+		if it.WorkItemID == workItemID && !it.SessionItem {
+			s.items = append(s.items[:i:i], s.items[i+1:]...)
+			s.events = append(s.events, ev)
+			return true, nil
+		}
+	}
 	return false, nil
 }
 
 func (s *prhStore) Events(context.Context, uuid.UUID) ([]model.PullRequestEvent, error) {
-	return nil, nil
+	out := make([]model.PullRequestEvent, len(s.events))
+	for i, ev := range s.events {
+		out[i] = *ev
+	}
+	return out, nil
 }
 
 type prhSessions struct {
@@ -114,18 +159,22 @@ func (s *prhSessions) ListBranchedForItem(_ context.Context, itemID uuid.UUID) (
 	return out, nil
 }
 
-type prhItems struct{ item *model.WorkItem }
+type prhItems struct{ items []*model.WorkItem }
 
 func (i *prhItems) GetByProjectAndNumber(_ context.Context, projectID uuid.UUID, n int) (*model.WorkItem, error) {
-	if i.item.ProjectID == projectID && i.item.ItemNumber == n {
-		return i.item, nil
+	for _, it := range i.items {
+		if it.ProjectID == projectID && it.ItemNumber == n {
+			return it, nil
+		}
 	}
 	return nil, model.ErrNotFound
 }
 
 func (i *prhItems) GetByID(_ context.Context, id uuid.UUID) (*model.WorkItem, error) {
-	if i.item.ID == id {
-		return i.item, nil
+	for _, it := range i.items {
+		if it.ID == id {
+			return it, nil
+		}
 	}
 	return nil, model.ErrNotFound
 }
@@ -199,6 +248,7 @@ type prhEnv struct {
 	project  *model.Project
 	repo     *model.SourceRepo
 	item     *model.WorkItem
+	other    *model.WorkItem // item 9, not linked by Open
 	session  *model.LoomSession
 	router   http.Handler
 }
@@ -218,6 +268,7 @@ func newPRHEnv(t *testing.T) *prhEnv {
 		mirror:   &prhMirror{refs: map[string]string{"main": prhBase, branch: prhHead}, mergeBase: prhMerge},
 	}
 	e.item = &model.WorkItem{ID: uuid.New(), ProjectID: e.project.ID, ItemNumber: 7}
+	e.other = &model.WorkItem{ID: uuid.New(), ProjectID: e.project.ID, ItemNumber: 9}
 	e.session = &model.LoomSession{
 		ID: uuid.New(), WorkItemID: e.item.ID, SourceRepositoryID: &e.repo.ID, Branch: &branch,
 		Title: "Agent session", Status: "running", CreatedAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
@@ -230,7 +281,7 @@ func newPRHEnv(t *testing.T) *prhEnv {
 	}
 	h := NewPullRequestHandler(service.NewPullRequestService(service.PullRequestDeps{
 		PullRequests: e.store, Sessions: e.sessions, Projects: projects, Members: e.members,
-		Items: &prhItems{item: e.item}, Repos: e.repos, ProjectRepos: e.assigned,
+		Items: &prhItems{items: []*model.WorkItem{e.item, e.other}}, Repos: e.repos, ProjectRepos: e.assigned,
 		ItemEvents: &prhItemEvents{}, MirrorSync: &prhMirrorSync{}, Mirror: e.mirror,
 	}))
 	r := chi.NewRouter()
@@ -240,6 +291,12 @@ func newPRHEnv(t *testing.T) *prhEnv {
 			r.Post("/", h.Open)
 			r.Route("/{repoId}/{number}", func(r chi.Router) {
 				r.Get("/", h.Get)
+				r.Patch("/", h.Update)
+				r.Post("/close", h.Close)
+				r.Post("/reopen", h.Reopen)
+				r.Get("/events", h.Events)
+				r.Post("/items", h.LinkItem)
+				r.Delete("/items/{itemNumber}", h.UnlinkItem)
 			})
 		})
 		r.Route("/"+PathItems+"/{itemNumber}", func(r chi.Router) {
@@ -623,3 +680,189 @@ func TestHandlePullRequestError(t *testing.T) {
 }
 
 func prhPtr[T any](v T) *T { return &v }
+
+// openedPullRequest opens the env's pull request as a member and returns the
+// path of its routes.
+func (e *prhEnv) openedPullRequest(t *testing.T) string {
+	t.Helper()
+	if w := e.do(http.MethodPost, "/pull-requests", e.openBody(nil), e.user(model.ProjectRoleMember)); w.Code != http.StatusCreated {
+		t.Fatalf("open: %d %s", w.Code, w.Body.String())
+	}
+	return "/pull-requests/" + e.repo.ID.String() + "/1"
+}
+
+func TestPullRequestHandler_Update(t *testing.T) {
+	e := newPRHEnv(t)
+	path := e.openedPullRequest(t)
+	member := e.user(model.ProjectRoleMember)
+
+	w := e.do(http.MethodPatch, path, map[string]any{"title": "Renamed", "description": "new text"}, member)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	data := decodeMap(t, w)["data"].(map[string]any)
+	if data["title"] != "Renamed" || data["description"] != "new text" {
+		t.Errorf("data = %v", data)
+	}
+	if len(e.store.events) != 1 || e.store.events[0].EventType != model.PullRequestEventEdited {
+		t.Errorf("events = %+v", e.store.events)
+	}
+
+	// An empty object changes nothing and still answers the pull request.
+	if w := e.do(http.MethodPatch, path, map[string]any{}, member); w.Code != http.StatusOK || len(e.store.events) != 1 {
+		t.Errorf("empty patch: status %d, events %d", w.Code, len(e.store.events))
+	}
+	w = e.do(http.MethodPatch, path, map[string]any{"title": " "}, member)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("blank title: status %d", w.Code)
+	}
+	if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != "pull_request_title_required" {
+		t.Errorf("error_key = %v", k)
+	}
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/acme/projects/TEST"+path, strings.NewReader("{"))
+	req = req.WithContext(model.ContextWithAuthInfo(req.Context(), member))
+	rec := httptest.NewRecorder()
+	e.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("bad body: status %d", rec.Code)
+	}
+}
+
+func TestPullRequestHandler_CloseReopen(t *testing.T) {
+	e := newPRHEnv(t)
+	path := e.openedPullRequest(t)
+	member := e.user(model.ProjectRoleMember)
+
+	for _, step := range []struct{ route, state string }{
+		{"/close", "closed"}, {"/close", "closed"}, {"/reopen", "open"}, {"/reopen", "open"},
+	} {
+		w := e.do(http.MethodPost, path+step.route, nil, member)
+		if w.Code != http.StatusOK {
+			t.Fatalf("POST %s: status %d: %s", step.route, w.Code, w.Body.String())
+		}
+		if got := decodeMap(t, w)["data"].(map[string]any)["state"]; got != step.state {
+			t.Errorf("POST %s: state = %v, want %s", step.route, got, step.state)
+		}
+	}
+	if len(e.store.events) != 2 {
+		t.Errorf("events = %d, want 2 (the repeats record nothing)", len(e.store.events))
+	}
+
+	e.store.prs[0].State = model.PullRequestMerged
+	for _, route := range []string{"/close", "/reopen"} {
+		w := e.do(http.MethodPost, path+route, nil, member)
+		if w.Code != http.StatusConflict {
+			t.Fatalf("merged %s: status %d", route, w.Code)
+		}
+		if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != "pull_request_merged" {
+			t.Errorf("merged %s: error_key = %v", route, k)
+		}
+	}
+}
+
+func TestPullRequestHandler_Items(t *testing.T) {
+	e := newPRHEnv(t)
+	path := e.openedPullRequest(t)
+	member := e.user(model.ProjectRoleMember)
+
+	w := e.do(http.MethodPost, path+"/items", map[string]any{"item_number": 9}, member)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("link: status %d: %s", w.Code, w.Body.String())
+	}
+	items := decodeMap(t, w)["data"].(map[string]any)["items"].([]any)
+	if len(items) != 2 {
+		t.Errorf("items = %v, want the session item and item 9", items)
+	}
+	if w := e.do(http.MethodPost, path+"/items", map[string]any{"item_number": 9}, member); w.Code != http.StatusOK {
+		t.Errorf("link again: status %d, want 200", w.Code)
+	}
+	if w := e.do(http.MethodPost, path+"/items", map[string]any{"item_number": 99}, member); w.Code != http.StatusNotFound {
+		t.Errorf("unknown item: status %d, want 404", w.Code)
+	}
+	for _, body := range []map[string]any{{}, {"item_number": 0}, {"item_number": "x"}} {
+		if w := e.do(http.MethodPost, path+"/items", body, member); w.Code != http.StatusBadRequest {
+			t.Errorf("body %v: status %d, want 400", body, w.Code)
+		}
+	}
+
+	if w := e.do(http.MethodDelete, path+"/items/9", nil, member); w.Code != http.StatusNoContent {
+		t.Fatalf("unlink: status %d: %s", w.Code, w.Body.String())
+	}
+	if w := e.do(http.MethodDelete, path+"/items/9", nil, member); w.Code != http.StatusNotFound {
+		t.Errorf("unlink again: status %d, want 404", w.Code)
+	}
+	w = e.do(http.MethodDelete, path+"/items/7", nil, member)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("unlink the session item: status %d", w.Code)
+	}
+	if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != "pull_request_session_item" {
+		t.Errorf("error_key = %v", k)
+	}
+	if w := e.do(http.MethodDelete, path+"/items/x", nil, member); w.Code != http.StatusBadRequest {
+		t.Errorf("bad item number: status %d, want 400", w.Code)
+	}
+}
+
+func TestPullRequestHandler_Events(t *testing.T) {
+	e := newPRHEnv(t)
+	path := e.openedPullRequest(t)
+	member := e.user(model.ProjectRoleMember)
+	actor := uuid.New()
+	name := "Mia"
+	t0 := time.Date(2026, 12, 15, 10, 0, 0, 0, time.FixedZone("x", 3600))
+	e.store.events = []*model.PullRequestEvent{
+		{ID: uuid.New(), EventType: model.PullRequestEventOpened, ActorID: &actor, ActorName: &name, CreatedAt: t0},
+		{ID: uuid.New(), EventType: model.PullRequestEventPushed, Metadata: map[string]any{"head": prhHead}, CreatedAt: t0.Add(time.Hour)},
+	}
+	w := e.do(http.MethodGet, path+"/events", nil, e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	events := decodeMap(t, w)["data"].([]any)
+	if len(events) != 2 {
+		t.Fatalf("events = %v", events)
+	}
+	first, second := events[0].(map[string]any), events[1].(map[string]any)
+	if first["event_type"] != "opened" || first["created_at"] != "2026-12-15T09:00:00Z" ||
+		first["actor"].(map[string]any)["display_name"] != "Mia" {
+		t.Errorf("first = %v", first)
+	}
+	if second["event_type"] != "pushed" || second["actor"] != nil || second["metadata"].(map[string]any)["head"] != prhHead {
+		t.Errorf("second = %v", second)
+	}
+	if first["metadata"] == nil {
+		t.Error("an event without metadata answers null instead of {}")
+	}
+	if w := e.do(http.MethodGet, path+"/events", nil, member); w.Code != http.StatusOK {
+		t.Errorf("member: status %d", w.Code)
+	}
+	if w := e.do(http.MethodGet, "/pull-requests/"+e.repo.ID.String()+"/9/events", nil, member); w.Code != http.StatusNotFound {
+		t.Errorf("unknown number: status %d, want 404", w.Code)
+	}
+}
+
+func TestPullRequestHandler_WritesRefuseAViewer(t *testing.T) {
+	e := newPRHEnv(t)
+	path := e.openedPullRequest(t)
+	viewer := e.user(model.ProjectRoleViewer)
+	for _, tt := range []struct {
+		method, route string
+		body          any
+	}{
+		{http.MethodPatch, "", map[string]any{"title": "x"}},
+		{http.MethodPost, "/close", nil},
+		{http.MethodPost, "/reopen", nil},
+		{http.MethodPost, "/items", map[string]any{"item_number": 9}},
+		{http.MethodDelete, "/items/9", nil},
+	} {
+		if w := e.do(tt.method, path+tt.route, tt.body, viewer); w.Code != http.StatusForbidden {
+			t.Errorf("%s %s: status %d, want 403", tt.method, tt.route, w.Code)
+		}
+		if w := e.do(tt.method, path+tt.route, tt.body, nil); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s without auth: status %d, want 401", tt.method, tt.route, w.Code)
+		}
+	}
+	if len(e.store.events) != 0 {
+		t.Errorf("a refused write recorded %d events", len(e.store.events))
+	}
+}

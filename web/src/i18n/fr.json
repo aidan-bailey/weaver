@@ -558,6 +558,8 @@
   "errors.pull_request_already_open": "Cette session a déjà une demande de fusion ouverte.",
   "errors.pull_request_base_unknown": "La branche par défaut du dépôt est inconnue, il n'y a donc aucune branche cible.",
   "errors.pull_request_already_on_base": "Cette branche est déjà dans {{base}} ; il n'y a rien à relire.",
+  "errors.pull_request_merged": "Cette pull request est fusionnée et son état ne peut plus changer.",
+  "errors.pull_request_session_item": "L'élément de la session reste lié à sa pull request.",
   "errors.invalid_pull_request_state": "L'état doit être open, closed, merged ou all.",
   "errors.repo_fetch_failed": "Impossible de joindre le fournisseur. Weaver réessaiera plus tard.",
   "errors.github_app_not_configured": "L'application GitHub n'est pas configurée sur cette instance.",

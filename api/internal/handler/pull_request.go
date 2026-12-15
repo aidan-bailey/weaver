@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -374,6 +375,178 @@ func (h *PullRequestHandler) OpenableSessions(w http.ResponseWriter, r *http.Req
 	out := make([]openableSessionResponse, len(sessions))
 	for i := range sessions {
 		out[i] = toOpenableSessionResponse(&sessions[i])
+	}
+	writeData(w, http.StatusOK, out)
+}
+
+type updatePullRequestRequest struct {
+	Title       *string `json:"title"`
+	Description *string `json:"description"`
+}
+
+// Update handles PATCH /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}
+func (h *PullRequestHandler) Update(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	repoID, number, ok := parsePullRequestRoute(w, r)
+	if !ok {
+		return
+	}
+	var req updatePullRequestRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return
+	}
+	detail, err := h.svc.Update(r.Context(), info, chi.URLParam(r, "projectKey"), repoID, number,
+		service.UpdatePullRequestInput{Title: req.Title, Description: req.Description})
+	if err != nil {
+		handlePullRequestError(w, r, err, "failed to update pull request")
+		return
+	}
+	writeData(w, http.StatusOK, toPullRequestResponse(detail))
+}
+
+// Close handles POST /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/close
+func (h *PullRequestHandler) Close(w http.ResponseWriter, r *http.Request) {
+	h.changeState(w, r, h.svc.Close, "failed to close pull request")
+}
+
+// Reopen handles POST /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/reopen
+func (h *PullRequestHandler) Reopen(w http.ResponseWriter, r *http.Request) {
+	h.changeState(w, r, h.svc.Reopen, "failed to reopen pull request")
+}
+
+func (h *PullRequestHandler) changeState(
+	w http.ResponseWriter, r *http.Request,
+	change func(context.Context, *model.AuthInfo, string, uuid.UUID, int) (*service.PullRequestDetail, error),
+	logMsg string,
+) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	repoID, number, ok := parsePullRequestRoute(w, r)
+	if !ok {
+		return
+	}
+	detail, err := change(r.Context(), info, chi.URLParam(r, "projectKey"), repoID, number)
+	if err != nil {
+		handlePullRequestError(w, r, err, logMsg)
+		return
+	}
+	writeData(w, http.StatusOK, toPullRequestResponse(detail))
+}
+
+type linkPullRequestItemRequest struct {
+	ItemNumber int `json:"item_number"`
+}
+
+// LinkItem handles POST /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/items.
+// It answers the pull request with 201 for a new link and 200 for one that
+// existed.
+func (h *PullRequestHandler) LinkItem(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	repoID, number, ok := parsePullRequestRoute(w, r)
+	if !ok {
+		return
+	}
+	var req linkPullRequestItemRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ItemNumber <= 0 {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "item_number must be a positive number")
+		return
+	}
+	projectKey := chi.URLParam(r, "projectKey")
+	created, err := h.svc.LinkItem(r.Context(), info, projectKey, repoID, number, req.ItemNumber)
+	if err != nil {
+		handlePullRequestError(w, r, err, "failed to link an item to a pull request")
+		return
+	}
+	detail, err := h.svc.Get(r.Context(), info, projectKey, repoID, number)
+	if err != nil {
+		handlePullRequestError(w, r, err, "failed to read a pull request after linking an item")
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeData(w, status, toPullRequestResponse(detail))
+}
+
+// UnlinkItem handles DELETE /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/items/{itemNumber}
+func (h *PullRequestHandler) UnlinkItem(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	repoID, number, ok := parsePullRequestRoute(w, r)
+	if !ok {
+		return
+	}
+	itemNumber, ok := parseItemNumber(w, r)
+	if !ok {
+		return
+	}
+	if err := h.svc.UnlinkItem(r.Context(), info, chi.URLParam(r, "projectKey"), repoID, number, itemNumber); err != nil {
+		handlePullRequestError(w, r, err, "failed to unlink an item from a pull request")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type pullRequestEventResponse struct {
+	ID        uuid.UUID                  `json:"id"`
+	EventType string                     `json:"event_type"`
+	Actor     *pullRequestAuthorResponse `json:"actor"`
+	Metadata  map[string]any             `json:"metadata"`
+	CreatedAt time.Time                  `json:"created_at"`
+}
+
+func toPullRequestEventResponse(e *model.PullRequestEvent) pullRequestEventResponse {
+	resp := pullRequestEventResponse{
+		ID: e.ID, EventType: e.EventType, Metadata: e.Metadata, CreatedAt: e.CreatedAt.UTC(),
+	}
+	if resp.Metadata == nil {
+		resp.Metadata = map[string]any{}
+	}
+	if e.ActorID != nil {
+		a := &pullRequestAuthorResponse{ID: *e.ActorID, AvatarURL: avatarURL(e.ActorAvatarURL, *e.ActorID, 0)}
+		if e.ActorName != nil {
+			a.DisplayName = *e.ActorName
+		}
+		resp.Actor = a
+	}
+	return resp
+}
+
+// Events handles GET /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/events
+func (h *PullRequestHandler) Events(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	repoID, number, ok := parsePullRequestRoute(w, r)
+	if !ok {
+		return
+	}
+	events, err := h.svc.ListEvents(r.Context(), info, chi.URLParam(r, "projectKey"), repoID, number)
+	if err != nil {
+		handlePullRequestError(w, r, err, "failed to list pull request events")
+		return
+	}
+	out := make([]pullRequestEventResponse, len(events))
+	for i := range events {
+		out[i] = toPullRequestEventResponse(&events[i])
 	}
 	writeData(w, http.StatusOK, out)
 }

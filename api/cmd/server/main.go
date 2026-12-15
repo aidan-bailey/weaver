@@ -1196,6 +1196,12 @@ func main() {
 							r.Post("/", pullRequests.Open)
 							r.Route("/{repoId}/{number}", func(r chi.Router) {
 								r.Get("/", pullRequests.Get)
+								r.Patch("/", pullRequests.Update)
+								r.Post("/close", pullRequests.Close)
+								r.Post("/reopen", pullRequests.Reopen)
+								r.Get("/events", pullRequests.Events)
+								r.Post("/items", pullRequests.LinkItem)
+								r.Delete("/items/{itemNumber}", pullRequests.UnlinkItem)
 							})
 						})
 						r.Get("/"+handler.PathAgentSessions, agentSessions.ListProject)

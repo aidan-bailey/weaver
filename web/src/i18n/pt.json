@@ -558,6 +558,8 @@
   "errors.pull_request_already_open": "Esta sessão já tem um pull request aberto.",
   "errors.pull_request_base_unknown": "O branch padrão do repositório é desconhecido, então não há destino para a integração.",
   "errors.pull_request_already_on_base": "Este branch já está em {{base}}; não há nada para revisar.",
+  "errors.pull_request_merged": "Este pull request foi mesclado e não pode mais mudar de estado.",
+  "errors.pull_request_session_item": "O item da sessão permanece vinculado ao seu pull request.",
   "errors.invalid_pull_request_state": "O estado deve ser open, closed, merged ou all.",
   "errors.repo_fetch_failed": "Não foi possível contatar o provedor. O Weaver tentará novamente mais tarde.",
   "errors.github_app_not_configured": "O aplicativo do GitHub não está configurado nesta instância.",

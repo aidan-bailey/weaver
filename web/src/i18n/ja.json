@@ -558,6 +558,8 @@
   "errors.pull_request_already_open": "このセッションには、すでに開いているプルリクエストがあります。",
   "errors.pull_request_base_unknown": "リポジトリのデフォルトブランチが不明なため、マージ先がありません。",
   "errors.pull_request_already_on_base": "このブランチはすでに {{base}} に含まれており、レビューするものがありません。",
+  "errors.pull_request_merged": "このプルリクエストはマージ済みのため、状態を変更できません。",
+  "errors.pull_request_session_item": "セッションの項目は、そのプルリクエストにリンクされたままになります。",
   "errors.invalid_pull_request_state": "状態は open、closed、merged、all のいずれかにしてください。",
   "errors.repo_fetch_failed": "プロバイダーに接続できませんでした。Weaver が後で再試行します。",
   "errors.github_app_not_configured": "このインスタンスでは GitHub アプリが設定されていません。",

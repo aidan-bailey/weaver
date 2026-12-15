@@ -558,6 +558,8 @@
   "errors.pull_request_already_open": "Esta sesión ya tiene una solicitud de incorporación abierta.",
   "errors.pull_request_base_unknown": "Se desconoce la rama predeterminada del repositorio, así que no hay dónde incorporar los cambios.",
   "errors.pull_request_already_on_base": "Esta rama ya está en {{base}}; no hay nada que revisar.",
+  "errors.pull_request_merged": "Esta solicitud de incorporación de cambios ya está fusionada y su estado ya no puede cambiar.",
+  "errors.pull_request_session_item": "El elemento de la sesión permanece vinculado a su solicitud de incorporación de cambios.",
   "errors.invalid_pull_request_state": "El estado debe ser open, closed, merged o all.",
   "errors.repo_fetch_failed": "No se pudo contactar con el proveedor. Weaver lo reintentará más tarde.",
   "errors.github_app_not_configured": "La aplicación de GitHub no está configurada en esta instancia.",

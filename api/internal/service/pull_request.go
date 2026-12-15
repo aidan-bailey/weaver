@@ -11,6 +11,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
 )
 
 // PullRequestStore persists pull requests (repository.PullRequestRepository).
@@ -294,12 +295,17 @@ func (s *PullRequestService) sessionRepository(ctx context.Context, projectID uu
 }
 
 // baseBranch names the branch a pull request lands on: the mirror's default
-// branch, else the catalog's. "" means neither knows one.
-func (s *PullRequestService) baseBranch(ctx context.Context, repo *model.SourceRepo) string {
+// branch, else the catalog's. "" means neither knows one. A busy or timed-out
+// mirror is the keyed 503 rather than a fall back, since the catalog may
+// have nothing and "unknown" would read as permanent.
+func (s *PullRequestService) baseBranch(ctx context.Context, repo *model.SourceRepo) (string, error) {
 	if s.mirror != nil && s.mirror.Exists(repo.ID) {
 		ref, err := s.mirror.Resolve(ctx, repo.ID, "")
 		if err == nil && ref.Name != "" {
-			return ref.Name
+			return ref.Name, nil
+		}
+		if errors.Is(err, gitmirror.ErrBusy) || errors.Is(err, gitmirror.ErrTimeout) {
+			return "", mapRepoCodeError(fmt.Errorf("resolving the repository's default branch: %w", err))
 		}
 		if err != nil && !mirrorAnswersMissing(err) {
 			log.Ctx(ctx).Warn().Err(err).Str("repository_id", repo.ID.String()).
@@ -307,9 +313,9 @@ func (s *PullRequestService) baseBranch(ctx context.Context, repo *model.SourceR
 		}
 	}
 	if repo.DefaultBranch != nil {
-		return *repo.DefaultBranch
+		return *repo.DefaultBranch, nil
 	}
-	return ""
+	return "", nil
 }
 
 // Open opens a pull request for one of the project's sessions: its branch
@@ -360,7 +366,10 @@ func (s *PullRequestService) Open(ctx context.Context, info *model.AuthInfo, pro
 		return nil, fmt.Errorf("checking the session's open pull request: %w", err)
 	}
 
-	base := s.baseBranch(ctx, repo)
+	base, err := s.baseBranch(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
 	if base == "" {
 		return nil, model.NewKeyedError(model.ErrConflict, "pull_request_base_unknown",
 			"the repository's default branch is unknown", nil)
@@ -409,7 +418,7 @@ func (s *PullRequestService) Open(ctx context.Context, info *model.AuthInfo, pro
 		return nil, fmt.Errorf("opening pull request: %w", err)
 	}
 
-	s.recordItemLink(ctx, info, item.ID, pr, repo)
+	s.recordItemEvent(ctx, info, item.ID, model.WorkItemEventPullRequestLinked, pr, repo.Name)
 	if s.mirrorSync != nil {
 		if _, err := s.mirrorSync.RequestSync(ctx, repo.ID); err != nil {
 			log.Ctx(ctx).Error().Err(err).Str("repository_id", repo.ID.String()).
@@ -426,23 +435,24 @@ func (s *PullRequestService) Open(ctx context.Context, info *model.AuthInfo, pro
 	return s.get(ctx, repo.ID, pr.Number)
 }
 
-// recordItemLink writes the linked item's Activity entry for a pull request.
-// A failure is logged: the pull request is already open.
-func (s *PullRequestService) recordItemLink(ctx context.Context, info *model.AuthInfo, itemID uuid.UUID, pr *model.PullRequest, repo *model.SourceRepo) {
+// recordItemEvent writes a linked item's Activity entry for a pull request
+// (eventType is model.WorkItemEventPullRequestLinked or ...Unlinked). A
+// failure is logged: the change it records is already made.
+func (s *PullRequestService) recordItemEvent(ctx context.Context, info *model.AuthInfo, itemID uuid.UUID, eventType string, pr *model.PullRequest, repoName string) {
 	actorID, actorType, metadata := eventActorFromAuthInfo(info)
 	if metadata == nil {
 		metadata = map[string]interface{}{}
 	}
 	metadata["pull_request_id"] = pr.ID.String()
-	metadata["repository_id"] = repo.ID.String()
-	metadata["repository_name"] = repo.Name
+	metadata["repository_id"] = pr.RepositoryID.String()
+	metadata["repository_name"] = repoName
 	metadata["number"] = pr.Number
 	ev := &model.WorkItemEvent{
 		ID:         uuid.Must(uuid.NewV7()),
 		WorkItemID: itemID,
 		ActorID:    actorID,
 		ActorType:  actorType,
-		EventType:  model.WorkItemEventPullRequestLinked,
+		EventType:  eventType,
 		Metadata:   metadata,
 		Visibility: model.VisibilityInternal,
 	}
@@ -574,4 +584,205 @@ func (s *PullRequestService) OpenableSessions(ctx context.Context, info *model.A
 		out = append(out, o)
 	}
 	return out, nil
+}
+
+// UpdatePullRequestInput is an Update request: a nil field is left as it is.
+type UpdatePullRequestInput struct {
+	Title, Description *string
+}
+
+func pullRequestMerged() error {
+	return model.NewKeyedError(model.ErrConflict, "pull_request_merged",
+		"this pull request is merged and can no longer change state", nil)
+}
+
+// Update changes a pull request's title and description. A field that equals
+// the current value is not a change; with nothing to change the pull request
+// is returned as it is, recording nothing. The edited event names the changed
+// fields, and carries the old and new title when the title changed.
+func (s *PullRequestService) Update(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int, in UpdatePullRequestInput) (*PullRequestDetail, error) {
+	_, pr, err := s.load(ctx, info, projectKey, repoID, number, true)
+	if err != nil {
+		return nil, err
+	}
+	var title, description *string
+	fields := []string{}
+	meta := map[string]any{}
+	if in.Title != nil {
+		t, err := validatePullRequestTitle(*in.Title)
+		if err != nil {
+			return nil, err
+		}
+		if t != pr.Title {
+			title = &t
+			fields = append(fields, "title")
+			meta["old_title"], meta["new_title"] = pr.Title, t
+		}
+	}
+	if in.Description != nil {
+		if err := validatePullRequestDescription(*in.Description); err != nil {
+			return nil, err
+		}
+		if *in.Description != pr.Description {
+			description = in.Description
+			fields = append(fields, "description")
+		}
+	}
+	if len(fields) == 0 {
+		return s.detail(ctx, pr)
+	}
+	meta["fields"] = fields
+	ev := &model.PullRequestEvent{
+		ID:        uuid.Must(uuid.NewV7()),
+		ActorID:   &info.UserID,
+		EventType: model.PullRequestEventEdited,
+		Metadata:  meta,
+	}
+	if err := s.prs.Update(ctx, pr.ID, title, description, ev); err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("updating pull request: %w", err)
+	}
+	return s.get(ctx, repoID, number)
+}
+
+// Close moves an open pull request to closed. Closing a closed one returns it
+// unchanged; a merged one is the keyed 409.
+func (s *PullRequestService) Close(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int) (*PullRequestDetail, error) {
+	return s.setState(ctx, info, projectKey, repoID, number, model.PullRequestOpen, model.PullRequestClosed, model.PullRequestEventClosed)
+}
+
+// Reopen moves a closed pull request back to open. Reopening an open one
+// returns it unchanged; a merged one is the keyed 409, and so is a session
+// that has another open pull request.
+func (s *PullRequestService) Reopen(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int) (*PullRequestDetail, error) {
+	return s.setState(ctx, info, projectKey, repoID, number, model.PullRequestClosed, model.PullRequestOpen, model.PullRequestEventReopened)
+}
+
+// setState moves a pull request from one state to the other of open and
+// closed. A change made at the same moment by someone else answers the
+// current detail rather than an error.
+func (s *PullRequestService) setState(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int, from, to, eventType string) (*PullRequestDetail, error) {
+	_, pr, err := s.load(ctx, info, projectKey, repoID, number, true)
+	if err != nil {
+		return nil, err
+	}
+	switch pr.State {
+	case model.PullRequestMerged:
+		return nil, pullRequestMerged()
+	case to:
+		return s.detail(ctx, pr)
+	}
+	ev := &model.PullRequestEvent{
+		ID:        uuid.Must(uuid.NewV7()),
+		ActorID:   &info.UserID,
+		EventType: eventType,
+	}
+	if _, err := s.prs.SetState(ctx, pr.ID, from, to, &info.UserID, ev); err != nil {
+		if errors.Is(err, model.ErrAlreadyExists) {
+			return nil, pullRequestAlreadyOpen()
+		}
+		return nil, fmt.Errorf("setting pull request state: %w", err)
+	}
+	return s.get(ctx, repoID, number)
+}
+
+// linkTarget loads the pull request for a write and the project's item to
+// link to it or unlink from it. An item of another project is
+// model.ErrNotFound.
+func (s *PullRequestService) linkTarget(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number, itemNumber int) (*model.PullRequest, *model.WorkItem, error) {
+	project, pr, err := s.load(ctx, info, projectKey, repoID, number, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	item, err := s.items.GetByProjectAndNumber(ctx, project.ID, itemNumber)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, nil, model.ErrNotFound
+		}
+		return nil, nil, fmt.Errorf("resolving work item: %w", err)
+	}
+	return pr, item, nil
+}
+
+// LinkItem links one of the project's items to a pull request. It reports
+// whether the link is new; linking a linked item changes nothing.
+func (s *PullRequestService) LinkItem(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number, itemNumber int) (bool, error) {
+	pr, item, err := s.linkTarget(ctx, info, projectKey, repoID, number, itemNumber)
+	if err != nil {
+		return false, err
+	}
+	ev := &model.PullRequestEvent{
+		ID:        uuid.Must(uuid.NewV7()),
+		ActorID:   &info.UserID,
+		EventType: model.PullRequestEventItemLinked,
+		Metadata:  map[string]any{"work_item_id": item.ID.String(), "item_number": item.ItemNumber},
+	}
+	linked, err := s.prs.LinkItem(ctx, pr.ID, item.ID, &info.UserID, ev)
+	if err != nil {
+		return false, fmt.Errorf("linking pull request item: %w", err)
+	}
+	if linked {
+		s.recordItemEvent(ctx, info, item.ID, model.WorkItemEventPullRequestLinked, pr, pr.RepositoryName)
+	}
+	return linked, nil
+}
+
+// UnlinkItem removes an item's link to a pull request. The item the session
+// belongs to cannot be unlinked (409), and an item that is not linked is
+// model.ErrNotFound.
+func (s *PullRequestService) UnlinkItem(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number, itemNumber int) error {
+	pr, item, err := s.linkTarget(ctx, info, projectKey, repoID, number, itemNumber)
+	if err != nil {
+		return err
+	}
+	// The repository's UnlinkItem answers false for both "not linked" and "the
+	// session's item", so the links say which.
+	links, err := s.prs.Items(ctx, pr.ID)
+	if err != nil {
+		return fmt.Errorf("loading pull request items: %w", err)
+	}
+	linked := false
+	for _, l := range links {
+		if l.WorkItemID != item.ID {
+			continue
+		}
+		if l.SessionItem {
+			return model.NewKeyedError(model.ErrConflict, "pull_request_session_item",
+				"the session's item stays linked to its pull request", nil)
+		}
+		linked = true
+	}
+	if !linked {
+		return model.ErrNotFound
+	}
+	ev := &model.PullRequestEvent{
+		ID:        uuid.Must(uuid.NewV7()),
+		ActorID:   &info.UserID,
+		EventType: model.PullRequestEventItemUnlinked,
+		Metadata:  map[string]any{"work_item_id": item.ID.String(), "item_number": item.ItemNumber},
+	}
+	removed, err := s.prs.UnlinkItem(ctx, pr.ID, item.ID, ev)
+	if err != nil {
+		return fmt.Errorf("unlinking pull request item: %w", err)
+	}
+	if !removed {
+		return model.ErrNotFound // unlinked at the same moment by someone else
+	}
+	s.recordItemEvent(ctx, info, item.ID, model.WorkItemEventPullRequestUnlinked, pr, pr.RepositoryName)
+	return nil
+}
+
+// ListEvents returns a pull request's timeline events, oldest first.
+func (s *PullRequestService) ListEvents(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int) ([]model.PullRequestEvent, error) {
+	_, pr, err := s.load(ctx, info, projectKey, repoID, number, false)
+	if err != nil {
+		return nil, err
+	}
+	events, err := s.prs.Events(ctx, pr.ID)
+	if err != nil {
+		return nil, fmt.Errorf("listing pull request events: %w", err)
+	}
+	return events, nil
 }

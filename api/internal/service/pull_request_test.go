@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,12 @@ type prStore struct {
 	listOut    []model.PullRequest
 	listMore   bool
 	items      []model.PullRequestItem
+
+	events        []*model.PullRequestEvent // every event a write recorded, oldest first
+	setStateCalls int
+	stateErr      error
+	stateRace     bool
+	closedBy      *uuid.UUID
 }
 
 func (s *prStore) Create(_ context.Context, pr *model.PullRequest, sessionItemID uuid.UUID, opened *model.PullRequestEvent) error {
@@ -72,28 +79,82 @@ func (s *prStore) List(_ context.Context, f model.PullRequestFilter) ([]model.Pu
 	return s.listOut, s.listMore, nil
 }
 
-func (s *prStore) Update(context.Context, uuid.UUID, *string, *string, *model.PullRequestEvent) error {
+func (s *prStore) find(id uuid.UUID) *model.PullRequest {
+	for _, p := range s.prs {
+		if p.ID == id {
+			return p
+		}
+	}
 	return nil
 }
 
-func (s *prStore) SetState(context.Context, uuid.UUID, string, string, *uuid.UUID, *model.PullRequestEvent) (bool, error) {
-	return false, nil
+func (s *prStore) Update(_ context.Context, id uuid.UUID, title, description *string, ev *model.PullRequestEvent) error {
+	p := s.find(id)
+	if p == nil {
+		return model.ErrNotFound
+	}
+	if title != nil {
+		p.Title = *title
+	}
+	if description != nil {
+		p.Description = *description
+	}
+	s.events = append(s.events, ev)
+	return nil
+}
+
+// SetState moves the row like the repository: false, no event, when it is not
+// in from; stateErr is answered first when set; stateRace makes it answer false
+// as if another request moved the row first.
+func (s *prStore) SetState(_ context.Context, id uuid.UUID, from, to string, by *uuid.UUID, ev *model.PullRequestEvent) (bool, error) {
+	s.setStateCalls++
+	if s.stateErr != nil {
+		return false, s.stateErr
+	}
+	p := s.find(id)
+	if p == nil || p.State != from || s.stateRace {
+		return false, nil
+	}
+	p.State = to
+	s.closedBy = by
+	s.events = append(s.events, ev)
+	return true, nil
 }
 
 func (s *prStore) Items(context.Context, uuid.UUID) ([]model.PullRequestItem, error) {
 	return s.items, nil
 }
 
-func (s *prStore) LinkItem(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID, *model.PullRequestEvent) (bool, error) {
-	return false, nil
+func (s *prStore) LinkItem(_ context.Context, _, workItemID uuid.UUID, _ *uuid.UUID, ev *model.PullRequestEvent) (bool, error) {
+	for _, it := range s.items {
+		if it.WorkItemID == workItemID {
+			return false, nil
+		}
+	}
+	s.items = append(s.items, model.PullRequestItem{WorkItemID: workItemID})
+	s.events = append(s.events, ev)
+	return true, nil
 }
 
-func (s *prStore) UnlinkItem(context.Context, uuid.UUID, uuid.UUID, *model.PullRequestEvent) (bool, error) {
+// UnlinkItem answers false for no link and for the session's item, as the
+// repository does.
+func (s *prStore) UnlinkItem(_ context.Context, _, workItemID uuid.UUID, ev *model.PullRequestEvent) (bool, error) {
+	for i, it := range s.items {
+		if it.WorkItemID == workItemID && !it.SessionItem {
+			s.items = append(s.items[:i:i], s.items[i+1:]...)
+			s.events = append(s.events, ev)
+			return true, nil
+		}
+	}
 	return false, nil
 }
 
 func (s *prStore) Events(context.Context, uuid.UUID) ([]model.PullRequestEvent, error) {
-	return nil, nil
+	out := make([]model.PullRequestEvent, len(s.events))
+	for i, ev := range s.events {
+		out[i] = *ev
+	}
+	return out, nil
 }
 
 type prSessions struct {
@@ -491,6 +552,28 @@ func TestPullRequestService_Roles(t *testing.T) {
 			return err
 		}, false},
 	}
+	calls = append(calls,
+		call{"Update", func(fx *prFixture, info *model.AuthInfo) error {
+			_, err := fx.svc.Update(ctx, info, "PROJ", fx.repo.ID, 1, UpdatePullRequestInput{Title: strPtr("new")})
+			return err
+		}, true},
+		call{"Close", func(fx *prFixture, info *model.AuthInfo) error {
+			_, err := fx.svc.Close(ctx, info, "PROJ", fx.repo.ID, 1)
+			return err
+		}, true},
+		call{"Reopen", func(fx *prFixture, info *model.AuthInfo) error {
+			_, err := fx.svc.Reopen(ctx, info, "PROJ", fx.repo.ID, 1)
+			return err
+		}, true},
+		call{"LinkItem", func(fx *prFixture, info *model.AuthInfo) error {
+			_, err := fx.svc.LinkItem(ctx, info, "PROJ", fx.repo.ID, 1, fx.item.ItemNumber)
+			return err
+		}, true},
+		call{"ListEvents", func(fx *prFixture, info *model.AuthInfo) error {
+			_, err := fx.svc.ListEvents(ctx, info, "PROJ", fx.repo.ID, 1)
+			return err
+		}, false},
+	)
 	callers := []struct {
 		who   string
 		write error // what a write answers
@@ -721,5 +804,334 @@ func TestPullRequestService_Open_MirrorBusy(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// seedOwn stores an open pull request of the fixture's session, with the
+// session's item linked, as Open leaves it.
+func (fx *prFixture) seedOwn() *model.PullRequest {
+	pr := fx.seed(model.PullRequestOpen)
+	pr.SessionID = &fx.session.ID
+	pr.RepositoryName = "weaver"
+	pr.Title, pr.Description = "Add the feature", "details"
+	fx.store.items = []model.PullRequestItem{{WorkItemID: fx.item.ID, ItemNumber: fx.item.ItemNumber, SessionItem: true}}
+	return pr
+}
+
+func TestPullRequestService_Open_BaseResolveBusy(t *testing.T) {
+	for name, cause := range map[string]error{"busy": gitmirror.ErrBusy, "timeout": gitmirror.ErrTimeout} {
+		t.Run(name, func(t *testing.T) {
+			fx := newPRFixture(t)
+			fx.repo.DefaultBranch = nil // no catalog fallback: "unknown" would be the wrong answer
+			fx.mirror.errs = map[string]error{"main": cause}
+			_, err := fx.open(OpenPullRequestInput{})
+			if !errors.Is(err, model.ErrUnavailable) || keyOf(t, err) != "mirror_busy" {
+				t.Fatalf("err = %v, want ErrUnavailable with key mirror_busy", err)
+			}
+			if len(fx.store.prs) != 0 || len(fx.itemEvents.events) != 0 {
+				t.Error("a refused open left effects")
+			}
+		})
+	}
+}
+
+func TestPullRequestService_Update(t *testing.T) {
+	ctx := context.Background()
+	prNumber := 1
+	t.Run("title", func(t *testing.T) {
+		fx := newPRFixture(t)
+		fx.seedOwn()
+		d, err := fx.svc.Update(ctx, fx.member, "PROJ", fx.repo.ID, prNumber, UpdatePullRequestInput{Title: strPtr("  New title ")})
+		if err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+		if d.Title != "New title" || d.Description != "details" {
+			t.Errorf("title/description = %q / %q", d.Title, d.Description)
+		}
+		if len(fx.store.events) != 1 {
+			t.Fatalf("events = %d, want 1", len(fx.store.events))
+		}
+		ev := fx.store.events[0]
+		if ev.EventType != model.PullRequestEventEdited || ev.ActorID == nil || *ev.ActorID != fx.member.UserID {
+			t.Errorf("event = %+v", ev)
+		}
+		if got := ev.Metadata["fields"]; !reflect.DeepEqual(got, []string{"title"}) {
+			t.Errorf("fields = %v", got)
+		}
+		if ev.Metadata["old_title"] != "Add the feature" {
+			t.Errorf("old_title = %v", ev.Metadata["old_title"])
+		}
+		if ev.Metadata["new_title"] != "New title" {
+			t.Errorf("new_title = %v", ev.Metadata["new_title"])
+		}
+	})
+	t.Run("description only", func(t *testing.T) {
+		fx := newPRFixture(t)
+		fx.seedOwn()
+		d, err := fx.svc.Update(ctx, fx.member, "PROJ", fx.repo.ID, prNumber, UpdatePullRequestInput{Description: strPtr("more")})
+		if err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+		if d.Description != "more" || d.Title != "Add the feature" {
+			t.Errorf("title/description = %q / %q", d.Title, d.Description)
+		}
+		ev := fx.store.events[0]
+		if !reflect.DeepEqual(ev.Metadata, map[string]any{"fields": []string{"description"}}) {
+			t.Errorf("metadata = %v", ev.Metadata)
+		}
+	})
+	t.Run("both", func(t *testing.T) {
+		fx := newPRFixture(t)
+		fx.seedOwn()
+		_, err := fx.svc.Update(ctx, fx.member, "PROJ", fx.repo.ID, prNumber, UpdatePullRequestInput{Title: strPtr("T2"), Description: strPtr("D2")})
+		if err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+		if got := fx.store.events[0].Metadata["fields"]; !reflect.DeepEqual(got, []string{"title", "description"}) {
+			t.Errorf("fields = %v", got)
+		}
+	})
+	t.Run("nothing to change writes nothing", func(t *testing.T) {
+		fx := newPRFixture(t)
+		fx.seedOwn()
+		for name, in := range map[string]UpdatePullRequestInput{
+			"both nil":    {},
+			"same values": {Title: strPtr(" Add the feature "), Description: strPtr("details")},
+		} {
+			d, err := fx.svc.Update(ctx, fx.member, "PROJ", fx.repo.ID, prNumber, in)
+			if err != nil || d == nil || d.Title != "Add the feature" {
+				t.Fatalf("%s: Update = %+v, %v", name, d, err)
+			}
+		}
+		if len(fx.store.events) != 0 {
+			t.Errorf("events = %d, want none", len(fx.store.events))
+		}
+	})
+	t.Run("validation", func(t *testing.T) {
+		tests := []struct {
+			name string
+			in   UpdatePullRequestInput
+			key  string
+		}{
+			{"blank title", UpdatePullRequestInput{Title: strPtr(" ")}, "pull_request_title_required"},
+			{"long title", UpdatePullRequestInput{Title: strPtr(strings.Repeat("t", model.MaxWorkItemTitleLen+1))}, "pull_request_title_too_long"},
+			{"long description", UpdatePullRequestInput{Description: strPtr(strings.Repeat("d", model.MaxWorkItemDescriptionLen+1))}, "pull_request_description_too_long"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				fx := newPRFixture(t)
+				fx.seedOwn()
+				_, err := fx.svc.Update(ctx, fx.member, "PROJ", fx.repo.ID, prNumber, tt.in)
+				if !errors.Is(err, model.ErrValidation) || keyOf(t, err) != tt.key {
+					t.Fatalf("err = %v, want 400 %s", err, tt.key)
+				}
+				if len(fx.store.events) != 0 {
+					t.Error("a refused edit wrote an event")
+				}
+			})
+		}
+	})
+	t.Run("viewer is forbidden", func(t *testing.T) {
+		fx := newPRFixture(t)
+		fx.seedOwn()
+		_, err := fx.svc.Update(ctx, fx.roleOf[model.ProjectRoleViewer], "PROJ", fx.repo.ID, prNumber, UpdatePullRequestInput{Title: strPtr("x")})
+		if !errors.Is(err, model.ErrForbidden) {
+			t.Fatalf("err = %v, want ErrForbidden", err)
+		}
+	})
+}
+
+func TestPullRequestService_CloseReopen(t *testing.T) {
+	ctx := context.Background()
+	t.Run("close then reopen", func(t *testing.T) {
+		fx := newPRFixture(t)
+		fx.seedOwn()
+		d, err := fx.svc.Close(ctx, fx.member, "PROJ", fx.repo.ID, 1)
+		if err != nil || d.State != model.PullRequestClosed {
+			t.Fatalf("Close = %+v, %v", d, err)
+		}
+		if fx.store.closedBy == nil || *fx.store.closedBy != fx.member.UserID {
+			t.Errorf("closed by = %v", fx.store.closedBy)
+		}
+		if len(fx.store.events) != 1 || fx.store.events[0].EventType != model.PullRequestEventClosed {
+			t.Fatalf("events = %+v", fx.store.events)
+		}
+		d, err = fx.svc.Close(ctx, fx.member, "PROJ", fx.repo.ID, 1)
+		if err != nil || d.State != model.PullRequestClosed || len(fx.store.events) != 1 || fx.store.setStateCalls != 1 {
+			t.Fatalf("second Close = %+v, %v; events %d, SetState calls %d", d, err, len(fx.store.events), fx.store.setStateCalls)
+		}
+		d, err = fx.svc.Reopen(ctx, fx.member, "PROJ", fx.repo.ID, 1)
+		if err != nil || d.State != model.PullRequestOpen {
+			t.Fatalf("Reopen = %+v, %v", d, err)
+		}
+		if len(fx.store.events) != 2 || fx.store.events[1].EventType != model.PullRequestEventReopened {
+			t.Fatalf("events = %+v", fx.store.events)
+		}
+		d, err = fx.svc.Reopen(ctx, fx.member, "PROJ", fx.repo.ID, 1)
+		if err != nil || d.State != model.PullRequestOpen || len(fx.store.events) != 2 || fx.store.setStateCalls != 2 {
+			t.Fatalf("second Reopen = %+v, %v; events %d, SetState calls %d", d, err, len(fx.store.events), fx.store.setStateCalls)
+		}
+	})
+	t.Run("merged is refused both ways", func(t *testing.T) {
+		fx := newPRFixture(t)
+		fx.seed(model.PullRequestMerged)
+		for name, call := range map[string]func() (*PullRequestDetail, error){
+			"Close":  func() (*PullRequestDetail, error) { return fx.svc.Close(ctx, fx.member, "PROJ", fx.repo.ID, 1) },
+			"Reopen": func() (*PullRequestDetail, error) { return fx.svc.Reopen(ctx, fx.member, "PROJ", fx.repo.ID, 1) },
+		} {
+			_, err := call()
+			if !errors.Is(err, model.ErrConflict) || keyOf(t, err) != "pull_request_merged" {
+				t.Errorf("%s: err = %v, want 409 pull_request_merged", name, err)
+			}
+		}
+		if fx.store.setStateCalls != 0 {
+			t.Error("a merged pull request reached SetState")
+		}
+	})
+	t.Run("reopen with the session's other open pull request", func(t *testing.T) {
+		fx := newPRFixture(t)
+		pr := fx.seed(model.PullRequestClosed)
+		pr.SessionID = &fx.session.ID
+		fx.store.stateErr = model.ErrAlreadyExists
+		_, err := fx.svc.Reopen(ctx, fx.member, "PROJ", fx.repo.ID, 1)
+		if !errors.Is(err, model.ErrConflict) || keyOf(t, err) != "pull_request_already_open" {
+			t.Fatalf("err = %v, want 409 pull_request_already_open", err)
+		}
+	})
+	t.Run("a concurrent change answers the current detail", func(t *testing.T) {
+		fx := newPRFixture(t)
+		fx.seedOwn()
+		fx.store.stateRace = true
+		d, err := fx.svc.Close(ctx, fx.member, "PROJ", fx.repo.ID, 1)
+		if err != nil || d == nil || d.State != model.PullRequestOpen {
+			t.Fatalf("Close = %+v, %v; want the current (open) detail", d, err)
+		}
+	})
+	t.Run("a viewer is forbidden", func(t *testing.T) {
+		fx := newPRFixture(t)
+		fx.seedOwn()
+		if _, err := fx.svc.Close(ctx, fx.roleOf[model.ProjectRoleViewer], "PROJ", fx.repo.ID, 1); !errors.Is(err, model.ErrForbidden) {
+			t.Fatalf("err = %v, want ErrForbidden", err)
+		}
+	})
+}
+
+func TestPullRequestService_Links(t *testing.T) {
+	ctx := context.Background()
+	newFx := func(t *testing.T) (*prFixture, *model.WorkItem) {
+		fx := newPRFixture(t)
+		fx.seedOwn()
+		other := &model.WorkItem{ID: uuid.New(), ProjectID: fx.project.ID, ItemNumber: 9}
+		fx.items.items[other.ID] = other
+		return fx, other
+	}
+	t.Run("link and link again", func(t *testing.T) {
+		fx, other := newFx(t)
+		linked, err := fx.svc.LinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 9)
+		if err != nil || !linked {
+			t.Fatalf("LinkItem = %v, %v; want true", linked, err)
+		}
+		if len(fx.store.events) != 1 {
+			t.Fatalf("events = %d, want 1", len(fx.store.events))
+		}
+		ev := fx.store.events[0]
+		if ev.EventType != model.PullRequestEventItemLinked || ev.Metadata["work_item_id"] != other.ID.String() || ev.Metadata["item_number"] != 9 {
+			t.Errorf("event = %+v", ev)
+		}
+		if len(fx.itemEvents.events) != 1 {
+			t.Fatalf("item events = %d, want 1", len(fx.itemEvents.events))
+		}
+		ie := fx.itemEvents.events[0]
+		if ie.WorkItemID != other.ID || ie.EventType != model.WorkItemEventPullRequestLinked || ie.Visibility != model.VisibilityInternal ||
+			ie.Metadata["repository_name"] != "weaver" || ie.Metadata["number"] != 1 {
+			t.Errorf("item event = %+v", ie)
+		}
+		linked, err = fx.svc.LinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 9)
+		if err != nil || linked {
+			t.Fatalf("second LinkItem = %v, %v; want false", linked, err)
+		}
+		if len(fx.store.events) != 1 || len(fx.itemEvents.events) != 1 {
+			t.Errorf("a repeated link wrote events: %d / %d", len(fx.store.events), len(fx.itemEvents.events))
+		}
+	})
+	t.Run("an item of another project", func(t *testing.T) {
+		fx, _ := newFx(t)
+		if _, err := fx.svc.LinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 99); !errors.Is(err, model.ErrNotFound) {
+			t.Fatalf("LinkItem err = %v, want ErrNotFound", err)
+		}
+		if err := fx.svc.UnlinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 99); !errors.Is(err, model.ErrNotFound) {
+			t.Fatalf("UnlinkItem err = %v, want ErrNotFound", err)
+		}
+	})
+	t.Run("unlink", func(t *testing.T) {
+		fx, other := newFx(t)
+		if _, err := fx.svc.LinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 9); err != nil {
+			t.Fatal(err)
+		}
+		if err := fx.svc.UnlinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 9); err != nil {
+			t.Fatalf("UnlinkItem: %v", err)
+		}
+		last := fx.store.events[len(fx.store.events)-1]
+		if last.EventType != model.PullRequestEventItemUnlinked || last.Metadata["item_number"] != 9 {
+			t.Errorf("event = %+v", last)
+		}
+		ie := fx.itemEvents.events[len(fx.itemEvents.events)-1]
+		if ie.WorkItemID != other.ID || ie.EventType != model.WorkItemEventPullRequestUnlinked {
+			t.Errorf("item event = %+v", ie)
+		}
+		if err := fx.svc.UnlinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 9); !errors.Is(err, model.ErrNotFound) {
+			t.Fatalf("second UnlinkItem err = %v, want ErrNotFound", err)
+		}
+	})
+	t.Run("the session's item stays", func(t *testing.T) {
+		fx, _ := newFx(t)
+		err := fx.svc.UnlinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 7)
+		if !errors.Is(err, model.ErrConflict) || keyOf(t, err) != "pull_request_session_item" {
+			t.Fatalf("err = %v, want 409 pull_request_session_item", err)
+		}
+		if len(fx.store.events) != 0 || len(fx.itemEvents.events) != 0 {
+			t.Error("a refused unlink wrote events")
+		}
+	})
+	t.Run("an item that is not linked", func(t *testing.T) {
+		fx, _ := newFx(t)
+		if err := fx.svc.UnlinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 9); !errors.Is(err, model.ErrNotFound) {
+			t.Fatalf("err = %v, want ErrNotFound", err)
+		}
+	})
+	t.Run("a viewer is forbidden", func(t *testing.T) {
+		fx, _ := newFx(t)
+		viewer := fx.roleOf[model.ProjectRoleViewer]
+		if _, err := fx.svc.LinkItem(ctx, viewer, "PROJ", fx.repo.ID, 1, 9); !errors.Is(err, model.ErrForbidden) {
+			t.Errorf("LinkItem err = %v, want ErrForbidden", err)
+		}
+		if err := fx.svc.UnlinkItem(ctx, viewer, "PROJ", fx.repo.ID, 1, 7); !errors.Is(err, model.ErrForbidden) {
+			t.Errorf("UnlinkItem err = %v, want ErrForbidden", err)
+		}
+	})
+}
+
+func TestPullRequestService_ListEvents(t *testing.T) {
+	ctx := context.Background()
+	fx := newPRFixture(t)
+	fx.seedOwn()
+	if _, err := fx.svc.Close(ctx, fx.member, "PROJ", fx.repo.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.svc.Reopen(ctx, fx.member, "PROJ", fx.repo.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	events, err := fx.svc.ListEvents(ctx, fx.roleOf[model.ProjectRoleViewer], "PROJ", fx.repo.ID, 1)
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	if len(events) != 2 || events[0].EventType != model.PullRequestEventClosed || events[1].EventType != model.PullRequestEventReopened {
+		t.Errorf("events = %+v", events)
+	}
+	if _, err := fx.svc.ListEvents(ctx, fx.roleOf[model.ProjectRoleCustomer], "PROJ", fx.repo.ID, 1); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("customer err = %v, want ErrNotFound", err)
+	}
+	if _, err := fx.svc.ListEvents(ctx, fx.member, "PROJ", fx.repo.ID, 5); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("missing pull request err = %v, want ErrNotFound", err)
 	}
 }

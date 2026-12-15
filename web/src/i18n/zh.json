@@ -558,6 +558,8 @@
   "errors.pull_request_already_open": "此会话已有一个打开的拉取请求。",
   "errors.pull_request_base_unknown": "仓库的默认分支未知，因此没有可合并的目标。",
   "errors.pull_request_already_on_base": "此分支已在 {{base}} 中，没有需要审查的内容。",
+  "errors.pull_request_merged": "此拉取请求已合并，无法再更改状态。",
+  "errors.pull_request_session_item": "会话的工作项会一直关联到其拉取请求。",
   "errors.invalid_pull_request_state": "状态必须是 open、closed、merged 或 all。",
   "errors.repo_fetch_failed": "无法连接到提供方，Weaver 稍后会重试。",
   "errors.github_app_not_configured": "此实例未配置 GitHub 应用。",

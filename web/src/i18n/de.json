@@ -558,6 +558,8 @@
   "errors.pull_request_already_open": "Diese Sitzung hat bereits einen offenen Pull Request.",
   "errors.pull_request_base_unknown": "Der Standard-Branch des Repositorys ist unbekannt, daher gibt es kein Ziel zum Zusammenführen.",
   "errors.pull_request_already_on_base": "Dieser Branch ist bereits in {{base}}; es gibt nichts zu prüfen.",
+  "errors.pull_request_merged": "Dieser Pull Request ist zusammengeführt und kann seinen Status nicht mehr ändern.",
+  "errors.pull_request_session_item": "Das Element der Sitzung bleibt mit seinem Pull Request verknüpft.",
   "errors.invalid_pull_request_state": "Der Status muss open, closed, merged oder all sein.",
   "errors.repo_fetch_failed": "Der Anbieter war nicht erreichbar. Weaver versucht es später erneut.",
   "errors.github_app_not_configured": "Die GitHub-App ist auf dieser Instanz nicht konfiguriert.",

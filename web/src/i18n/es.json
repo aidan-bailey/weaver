@@ -553,6 +553,8 @@
   "errors.pull_request_title_required": "Una solicitud de incorporación necesita un título.",
   "errors.pull_request_title_too_long": "El título tiene más de {{max}} caracteres.",
   "errors.pull_request_description_too_long": "La descripción tiene más de {{max}} caracteres.",
+  "errors.pull_request_comment_required": "El comentario no puede estar vacío.",
+  "errors.pull_request_comment_too_long": "El comentario tiene más de {{max}} caracteres.",
   "errors.pull_request_no_branch": "Esta sesión aún no tiene rama, así que no hay nada para abrir una solicitud de incorporación.",
   "errors.pull_request_no_repository": "El repositorio de esta sesión falta, se eliminó o ya no está asignado a este proyecto.",
   "errors.pull_request_already_open": "Esta sesión ya tiene una solicitud de incorporación abierta.",

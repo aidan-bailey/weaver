@@ -579,3 +579,120 @@ func (h *PullRequestHandler) Events(w http.ResponseWriter, r *http.Request) {
 	}
 	writeData(w, http.StatusOK, out)
 }
+
+type pullRequestCommentResponse struct {
+	ID        uuid.UUID                  `json:"id"`
+	Author    *pullRequestAuthorResponse `json:"author"`
+	Body      string                     `json:"body"`
+	EditCount int                        `json:"edit_count"`
+	CreatedAt time.Time                  `json:"created_at"`
+	UpdatedAt time.Time                  `json:"updated_at"`
+}
+
+func toPullRequestCommentResponse(c *model.PullRequestComment) pullRequestCommentResponse {
+	resp := pullRequestCommentResponse{
+		ID: c.ID, Body: c.Body, EditCount: c.EditCount, CreatedAt: c.CreatedAt.UTC(), UpdatedAt: c.UpdatedAt.UTC(),
+	}
+	if c.AuthorID != nil {
+		a := &pullRequestAuthorResponse{ID: *c.AuthorID, AvatarURL: avatarURL(c.AuthorAvatarURL, *c.AuthorID, 0)}
+		if c.AuthorName != nil {
+			a.DisplayName = *c.AuthorName
+		}
+		resp.Author = a
+	}
+	return resp
+}
+
+type pullRequestCommentRequest struct {
+	Body string `json:"body"`
+}
+
+// commentRequest authenticates the caller and reads {repoId}, {number} and
+// the JSON body when withBody is set, answering the 401 or 400 itself.
+func commentRequest(w http.ResponseWriter, r *http.Request, withBody bool) (info *model.AuthInfo, repoID uuid.UUID, number int, body string, ok bool) {
+	info = model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return nil, uuid.Nil, 0, "", false
+	}
+	repoID, number, ok = parsePullRequestRoute(w, r)
+	if !ok {
+		return nil, uuid.Nil, 0, "", false
+	}
+	if withBody {
+		var req pullRequestCommentRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+			return nil, uuid.Nil, 0, "", false
+		}
+		body = req.Body
+	}
+	return info, repoID, number, body, true
+}
+
+// ListComments handles GET /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/comments
+func (h *PullRequestHandler) ListComments(w http.ResponseWriter, r *http.Request) {
+	info, repoID, number, _, ok := commentRequest(w, r, false)
+	if !ok {
+		return
+	}
+	comments, err := h.svc.ListComments(r.Context(), info, chi.URLParam(r, "projectKey"), repoID, number)
+	if err != nil {
+		handlePullRequestError(w, r, err, "failed to list pull request comments")
+		return
+	}
+	out := make([]pullRequestCommentResponse, len(comments))
+	for i := range comments {
+		out[i] = toPullRequestCommentResponse(&comments[i])
+	}
+	writeData(w, http.StatusOK, out)
+}
+
+// CreateComment handles POST /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/comments
+func (h *PullRequestHandler) CreateComment(w http.ResponseWriter, r *http.Request) {
+	info, repoID, number, body, ok := commentRequest(w, r, true)
+	if !ok {
+		return
+	}
+	c, err := h.svc.CreateComment(r.Context(), info, chi.URLParam(r, "projectKey"), repoID, number, body)
+	if err != nil {
+		handlePullRequestError(w, r, err, "failed to create pull request comment")
+		return
+	}
+	writeData(w, http.StatusCreated, toPullRequestCommentResponse(c))
+}
+
+// UpdateComment handles PATCH /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/comments/{commentId}
+func (h *PullRequestHandler) UpdateComment(w http.ResponseWriter, r *http.Request) {
+	info, repoID, number, body, ok := commentRequest(w, r, true)
+	if !ok {
+		return
+	}
+	commentID, ok := parseUUIDParam(w, r, "commentId", "invalid comment ID")
+	if !ok {
+		return
+	}
+	c, err := h.svc.UpdateComment(r.Context(), info, chi.URLParam(r, "projectKey"), repoID, number, commentID, body)
+	if err != nil {
+		handlePullRequestError(w, r, err, "failed to update pull request comment")
+		return
+	}
+	writeData(w, http.StatusOK, toPullRequestCommentResponse(c))
+}
+
+// DeleteComment handles DELETE /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/comments/{commentId}
+func (h *PullRequestHandler) DeleteComment(w http.ResponseWriter, r *http.Request) {
+	info, repoID, number, _, ok := commentRequest(w, r, false)
+	if !ok {
+		return
+	}
+	commentID, ok := parseUUIDParam(w, r, "commentId", "invalid comment ID")
+	if !ok {
+		return
+	}
+	if err := h.svc.DeleteComment(r.Context(), info, chi.URLParam(r, "projectKey"), repoID, number, commentID); err != nil {
+		handlePullRequestError(w, r, err, "failed to delete pull request comment")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

@@ -553,6 +553,8 @@
   "errors.pull_request_title_required": "Une demande de fusion a besoin d'un titre.",
   "errors.pull_request_title_too_long": "Le titre dépasse {{max}} caractères.",
   "errors.pull_request_description_too_long": "La description dépasse {{max}} caractères.",
+  "errors.pull_request_comment_required": "Le commentaire ne peut pas être vide.",
+  "errors.pull_request_comment_too_long": "Le commentaire dépasse {{max}} caractères.",
   "errors.pull_request_no_branch": "Cette session n'a pas encore de branche, il n'y a donc rien pour ouvrir une demande de fusion.",
   "errors.pull_request_no_repository": "Le dépôt de cette session est introuvable, supprimé ou n'est plus affecté à ce projet.",
   "errors.pull_request_already_open": "Cette session a déjà une demande de fusion ouverte.",

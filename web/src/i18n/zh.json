@@ -553,6 +553,8 @@
   "errors.pull_request_title_required": "拉取请求需要标题。",
   "errors.pull_request_title_too_long": "标题超过 {{max}} 个字符。",
   "errors.pull_request_description_too_long": "描述超过 {{max}} 个字符。",
+  "errors.pull_request_comment_required": "评论不能为空。",
+  "errors.pull_request_comment_too_long": "评论超过 {{max}} 个字符。",
   "errors.pull_request_no_branch": "此会话还没有分支，因此没有可以发起拉取请求的内容。",
   "errors.pull_request_no_repository": "此会话的仓库缺失、已删除或不再分配给此项目。",
   "errors.pull_request_already_open": "此会话已有一个打开的拉取请求。",

@@ -553,6 +553,8 @@
   "errors.pull_request_title_required": "Um pull request precisa de um título.",
   "errors.pull_request_title_too_long": "O título tem mais de {{max}} caracteres.",
   "errors.pull_request_description_too_long": "A descrição tem mais de {{max}} caracteres.",
+  "errors.pull_request_comment_required": "O comentário não pode estar vazio.",
+  "errors.pull_request_comment_too_long": "O comentário tem mais de {{max}} caracteres.",
   "errors.pull_request_no_branch": "Esta sessão ainda não tem branch, então não há nada para abrir um pull request.",
   "errors.pull_request_no_repository": "O repositório desta sessão está ausente, foi excluído ou não está mais atribuído a este projeto.",
   "errors.pull_request_already_open": "Esta sessão já tem um pull request aberto.",

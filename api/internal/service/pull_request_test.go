@@ -251,6 +251,7 @@ func (m prMembers) GetByProjectAndUser(_ context.Context, projectID, userID uuid
 type prFixture struct {
 	svc        *PullRequestService
 	store      *prStore
+	comments   *prcStore
 	sessions   *prSessions
 	items      *prItems
 	repos      *prRepos
@@ -275,6 +276,7 @@ func newPRFixture(t *testing.T) *prFixture {
 	sessHead := prSessionHead
 	fx := &prFixture{
 		store:      &prStore{},
+		comments:   &prcStore{},
 		projRepos:  &prProjectRepos{assigned: true},
 		itemEvents: &prItemEvents{},
 		sync:       &prMirrorSync{},
@@ -311,7 +313,7 @@ func newPRFixture(t *testing.T) *prFixture {
 	fx.roleOf["global-admin"] = &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}
 	fx.roleOf["system-key"] = &model.AuthInfo{KeyType: model.KeyTypeSystem, KeyID: uuid.New(), KeyName: "ci", GlobalRole: model.RoleAdmin}
 	fx.svc = NewPullRequestService(PullRequestDeps{
-		PullRequests: fx.store, Sessions: fx.sessions, Projects: prProjects{project: fx.project},
+		PullRequests: fx.store, Comments: fx.comments, Sessions: fx.sessions, Projects: prProjects{project: fx.project},
 		Members: prMembers{roles: roles}, Items: fx.items, Repos: fx.repos, ProjectRepos: fx.projRepos,
 		ItemEvents: fx.itemEvents, MirrorSync: fx.sync, Mirror: fx.mirror,
 	})
@@ -567,6 +569,14 @@ func TestPullRequestService_Roles(t *testing.T) {
 		}, true},
 		call{"LinkItem", func(fx *prFixture, info *model.AuthInfo) error {
 			_, err := fx.svc.LinkItem(ctx, info, "PROJ", fx.repo.ID, 1, fx.item.ItemNumber)
+			return err
+		}, true},
+		call{"ListComments", func(fx *prFixture, info *model.AuthInfo) error {
+			_, err := fx.svc.ListComments(ctx, info, "PROJ", fx.repo.ID, 1)
+			return err
+		}, false},
+		call{"CreateComment", func(fx *prFixture, info *model.AuthInfo) error {
+			_, err := fx.svc.CreateComment(ctx, info, "PROJ", fx.repo.ID, 1, "a comment")
 			return err
 		}, true},
 		call{"ListEvents", func(fx *prFixture, info *model.AuthInfo) error {

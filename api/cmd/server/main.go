@@ -348,6 +348,7 @@ func main() {
 	// with mirroring off, for the same reason.
 	pullRequestDeps := service.PullRequestDeps{
 		PullRequests: repository.NewPullRequestRepository(db),
+		Comments:     repository.NewPullRequestCommentRepository(db),
 		Sessions:     repository.NewLoomSessionRepository(db),
 		Projects:     projectRepo,
 		Members:      projectMemberRepo,
@@ -1203,6 +1204,10 @@ func main() {
 								r.Post("/close", pullRequests.Close)
 								r.Post("/reopen", pullRequests.Reopen)
 								r.Get("/events", pullRequests.Events)
+								r.Get("/comments", pullRequests.ListComments)
+								r.Post("/comments", pullRequests.CreateComment)
+								r.Patch("/comments/{commentId}", pullRequests.UpdateComment)
+								r.Delete("/comments/{commentId}", pullRequests.DeleteComment)
 								r.Get("/compare", pullRequests.Compare)
 								r.Post("/items", pullRequests.LinkItem)
 								r.Delete("/items/{itemNumber}", pullRequests.UnlinkItem)

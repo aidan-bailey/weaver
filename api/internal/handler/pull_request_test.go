@@ -250,6 +250,7 @@ func (c *prhCode) Compare(context.Context, *model.AuthInfo, uuid.UUID, string, s
 type prhEnv struct {
 	code     *prhCode
 	store    *prhStore
+	comments *prhComments
 	sessions *prhSessions
 	assigned *prhAssigned
 	repos    *prhRepos
@@ -271,6 +272,7 @@ func newPRHEnv(t *testing.T) *prhEnv {
 	branch := "weaver/feature"
 	e := &prhEnv{
 		store:    &prhStore{},
+		comments: &prhComments{},
 		assigned: &prhAssigned{ok: true},
 		members:  newMockProjectMemberRepo(),
 		project:  &model.Project{ID: uuid.New(), Key: "TEST", Name: "Test"},
@@ -291,7 +293,7 @@ func newPRHEnv(t *testing.T) *prhEnv {
 		t.Fatal(err)
 	}
 	h := NewPullRequestHandler(service.NewPullRequestService(service.PullRequestDeps{
-		PullRequests: e.store, Sessions: e.sessions, Projects: projects, Members: e.members,
+		PullRequests: e.store, Comments: e.comments, Sessions: e.sessions, Projects: projects, Members: e.members,
 		Items: &prhItems{items: []*model.WorkItem{e.item, e.other}}, Repos: e.repos, ProjectRepos: e.assigned,
 		ItemEvents: &prhItemEvents{}, MirrorSync: &prhMirrorSync{}, Mirror: e.mirror, Code: e.code,
 	}))
@@ -306,6 +308,10 @@ func newPRHEnv(t *testing.T) *prhEnv {
 				r.Post("/close", h.Close)
 				r.Post("/reopen", h.Reopen)
 				r.Get("/events", h.Events)
+				r.Get("/comments", h.ListComments)
+				r.Post("/comments", h.CreateComment)
+				r.Patch("/comments/{commentId}", h.UpdateComment)
+				r.Delete("/comments/{commentId}", h.DeleteComment)
 				r.Get("/compare", h.Compare)
 				r.Post("/items", h.LinkItem)
 				r.Delete("/items/{itemNumber}", h.UnlinkItem)
@@ -876,6 +882,210 @@ func TestPullRequestHandler_WritesRefuseAViewer(t *testing.T) {
 	}
 	if len(e.store.events) != 0 {
 		t.Errorf("a refused write recorded %d events", len(e.store.events))
+	}
+}
+
+// prhComments is an in-memory service.PullRequestCommentStore.
+type prhComments struct {
+	rows    []*model.PullRequestComment
+	deleted map[uuid.UUID]bool
+}
+
+func (s *prhComments) Create(_ context.Context, c *model.PullRequestComment) error {
+	c.CreatedAt = time.Date(2026, 12, 15, 10, 0, 0, 0, time.FixedZone("x", 3600))
+	c.UpdatedAt = c.CreatedAt
+	cp := *c
+	name := "Mia"
+	cp.AuthorName = &name
+	s.rows = append(s.rows, &cp)
+	return nil
+}
+
+func (s *prhComments) List(_ context.Context, prID uuid.UUID) ([]model.PullRequestComment, error) {
+	out := []model.PullRequestComment{}
+	for _, c := range s.rows {
+		if c.PullRequestID == prID && !s.deleted[c.ID] {
+			out = append(out, *c)
+		}
+	}
+	return out, nil
+}
+
+func (s *prhComments) find(prID, id uuid.UUID) *model.PullRequestComment {
+	for _, c := range s.rows {
+		if c.PullRequestID == prID && c.ID == id && !s.deleted[id] {
+			return c
+		}
+	}
+	return nil
+}
+
+func (s *prhComments) Get(_ context.Context, prID, id uuid.UUID) (*model.PullRequestComment, error) {
+	c := s.find(prID, id)
+	if c == nil {
+		return nil, model.ErrNotFound
+	}
+	cp := *c
+	return &cp, nil
+}
+
+func (s *prhComments) Update(_ context.Context, id uuid.UUID, body string) error {
+	for _, c := range s.rows {
+		if c.ID == id && !s.deleted[id] {
+			c.Body, c.EditCount = body, c.EditCount+1
+			return nil
+		}
+	}
+	return model.ErrNotFound
+}
+
+func (s *prhComments) SoftDelete(_ context.Context, id uuid.UUID) error {
+	if !s.has(id) {
+		return model.ErrNotFound
+	}
+	if s.deleted == nil {
+		s.deleted = map[uuid.UUID]bool{}
+	}
+	s.deleted[id] = true
+	return nil
+}
+
+func (s *prhComments) has(id uuid.UUID) bool {
+	for _, c := range s.rows {
+		if c.ID == id && !s.deleted[id] {
+			return true
+		}
+	}
+	return false
+}
+
+func TestPullRequestHandler_Comments(t *testing.T) {
+	e := newPRHEnv(t)
+	path := e.openedPullRequest(t)
+	member, viewer := e.user(model.ProjectRoleMember), e.user(model.ProjectRoleViewer)
+	other := e.user(model.ProjectRoleMember)
+	owner := e.user(model.ProjectRoleOwner)
+
+	create := func(body string, info *model.AuthInfo) map[string]any {
+		t.Helper()
+		w := e.do(http.MethodPost, path+"/comments", map[string]any{"body": body}, info)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("create %q: status %d, body %s", body, w.Code, w.Body)
+		}
+		return decodeData(t, w)
+	}
+	first := create("first", member)
+	if first["body"] != "first" || first["edit_count"] != float64(0) || first["created_at"] != "2026-12-15T09:00:00Z" {
+		t.Errorf("created comment = %v; want the body, no edits and a UTC time", first)
+	}
+	author, _ := first["author"].(map[string]any)
+	if author == nil || author["id"] != member.UserID.String() || author["display_name"] != "Mia" {
+		t.Errorf("created comment's author = %v; want the caller", first["author"])
+	}
+	for _, field := range []string{"id", "author", "body", "edit_count", "created_at", "updated_at"} {
+		if _, ok := first[field]; !ok {
+			t.Errorf("comment response lacks %q: %v", field, first)
+		}
+	}
+	second := create("second", other)
+
+	w := e.do(http.MethodGet, path+"/comments", nil, viewer)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list: status %d, body %s", w.Code, w.Body)
+	}
+	var list struct{ Data []map[string]any }
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || len(list.Data) != 2 ||
+		list.Data[0]["id"] != first["id"] || list.Data[1]["id"] != second["id"] {
+		t.Errorf("list = %s; want first then second", w.Body)
+	}
+
+	commentPath := path + "/comments/" + first["id"].(string)
+	w = e.do(http.MethodPatch, commentPath, map[string]any{"body": "first, edited"}, member)
+	if w.Code != http.StatusOK {
+		t.Fatalf("patch: status %d, body %s", w.Code, w.Body)
+	}
+	if got := decodeData(t, w); got["body"] != "first, edited" || got["edit_count"] != float64(1) {
+		t.Errorf("patched comment = %v; want the new body and one edit", got)
+	}
+	if w := e.do(http.MethodPatch, commentPath, map[string]any{"body": "mine"}, other); w.Code != http.StatusForbidden {
+		t.Errorf("another member's patch: status %d, want 403", w.Code)
+	}
+	if w := e.do(http.MethodPatch, commentPath, map[string]any{"body": " "}, member); w.Code != http.StatusBadRequest ||
+		!strings.Contains(w.Body.String(), "pull_request_comment_required") {
+		t.Errorf("blank patch: status %d, body %s; want 400 pull_request_comment_required", w.Code, w.Body)
+	}
+
+	if w := e.do(http.MethodDelete, commentPath, nil, other); w.Code != http.StatusForbidden {
+		t.Errorf("a stranger's delete: status %d, want 403", w.Code)
+	}
+	if w := e.do(http.MethodDelete, commentPath, nil, owner); w.Code != http.StatusNoContent {
+		t.Errorf("the owner's delete: status %d, want 204", w.Code)
+	}
+	if w := e.do(http.MethodDelete, commentPath, nil, owner); w.Code != http.StatusNotFound {
+		t.Errorf("deleting twice: status %d, want 404", w.Code)
+	}
+	w = e.do(http.MethodGet, path+"/comments", nil, member)
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || len(list.Data) != 1 || list.Data[0]["id"] != second["id"] {
+		t.Errorf("list after a delete = %s; want only the second comment", w.Body)
+	}
+	if len(e.store.events) != 0 {
+		t.Errorf("comments recorded %d pull request events", len(e.store.events))
+	}
+}
+
+func TestPullRequestHandler_Comments_Refusals(t *testing.T) {
+	e := newPRHEnv(t)
+	path := e.openedPullRequest(t)
+	member, viewer := e.user(model.ProjectRoleMember), e.user(model.ProjectRoleViewer)
+	outsider, customer := e.user(""), e.user(model.ProjectRoleCustomer)
+	body := map[string]any{"body": "hello"}
+	someComment := "/comments/" + uuid.NewString()
+
+	if w := e.do(http.MethodPost, path+"/comments", body, viewer); w.Code != http.StatusForbidden {
+		t.Errorf("a viewer's create: status %d, want 403", w.Code)
+	}
+	for _, tt := range []struct {
+		method, route string
+		body          any
+	}{
+		{http.MethodGet, "/comments", nil},
+		{http.MethodPost, "/comments", body},
+		{http.MethodPatch, someComment, body},
+		{http.MethodDelete, someComment, nil},
+	} {
+		if w := e.do(tt.method, path+tt.route, tt.body, nil); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s without auth: status %d, want 401", tt.method, tt.route, w.Code)
+		}
+		for who, info := range map[string]*model.AuthInfo{"an outsider": outsider, "a customer": customer} {
+			if w := e.do(tt.method, path+tt.route, tt.body, info); w.Code != http.StatusNotFound {
+				t.Errorf("%s %s by %s: status %d, want 404", tt.method, tt.route, who, w.Code)
+			}
+		}
+	}
+
+	// A comment that does not exist, a malformed ID, a missing or wrong body.
+	if w := e.do(http.MethodPatch, path+someComment, body, member); w.Code != http.StatusNotFound {
+		t.Errorf("patch of an unknown comment: status %d, want 404", w.Code)
+	}
+	if w := e.do(http.MethodDelete, path+someComment, nil, member); w.Code != http.StatusNotFound {
+		t.Errorf("delete of an unknown comment: status %d, want 404", w.Code)
+	}
+	if w := e.do(http.MethodPatch, path+"/comments/not-a-uuid", body, member); w.Code != http.StatusBadRequest {
+		t.Errorf("patch with a malformed ID: status %d, want 400", w.Code)
+	}
+	if w := e.do(http.MethodDelete, path+"/comments/not-a-uuid", nil, member); w.Code != http.StatusBadRequest {
+		t.Errorf("delete with a malformed ID: status %d, want 400", w.Code)
+	}
+	for _, b := range []any{nil, map[string]any{"body": ""}, map[string]any{"body": strings.Repeat("a", model.MaxWorkItemDescriptionLen+1)}} {
+		if w := e.do(http.MethodPost, path+"/comments", b, member); w.Code != http.StatusBadRequest {
+			t.Errorf("create with body %v: status %d, want 400", b != nil, w.Code)
+		}
+	}
+	if w := e.do(http.MethodGet, "/pull-requests/"+uuid.NewString()+"/1/comments", nil, member); w.Code != http.StatusNotFound {
+		t.Errorf("list on an unknown repository: status %d, want 404", w.Code)
+	}
+	if len(e.comments.rows) != 0 {
+		t.Errorf("a refused write stored %d comments", len(e.comments.rows))
 	}
 }
 

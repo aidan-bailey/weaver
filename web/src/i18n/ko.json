@@ -553,6 +553,8 @@
   "errors.pull_request_title_required": "풀 리퀘스트에는 제목이 필요합니다.",
   "errors.pull_request_title_too_long": "제목이 {{max}}자를 초과합니다.",
   "errors.pull_request_description_too_long": "설명이 {{max}}자를 초과합니다.",
+  "errors.pull_request_comment_required": "댓글은 비워 둘 수 없습니다.",
+  "errors.pull_request_comment_too_long": "댓글이 {{max}}자를 초과합니다.",
   "errors.pull_request_no_branch": "이 세션에는 아직 브랜치가 없어 풀 리퀘스트를 열 대상이 없습니다.",
   "errors.pull_request_no_repository": "이 세션의 저장소가 없거나 삭제되었거나 더 이상 이 프로젝트에 할당되어 있지 않습니다.",
   "errors.pull_request_already_open": "이 세션에는 이미 열린 풀 리퀘스트가 있습니다.",

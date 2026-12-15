@@ -76,6 +76,7 @@ type PullRequestMirror interface {
 // compare.
 type PullRequestDeps struct {
 	PullRequests PullRequestStore
+	Comments     PullRequestCommentStore
 	Sessions     PullRequestSessions
 	Projects     SourceRepoProjectLookup
 	Members      SourceRepoProjectMembers
@@ -93,6 +94,7 @@ type PullRequestDeps struct {
 // may read them; owners, admins and members may change them.
 type PullRequestService struct {
 	prs          PullRequestStore
+	comments     PullRequestCommentStore
 	sessions     PullRequestSessions
 	projects     SourceRepoProjectLookup
 	members      SourceRepoProjectMembers
@@ -109,6 +111,7 @@ type PullRequestService struct {
 func NewPullRequestService(d PullRequestDeps) *PullRequestService {
 	return &PullRequestService{
 		prs:          d.PullRequests,
+		comments:     d.Comments,
 		sessions:     d.Sessions,
 		projects:     d.Projects,
 		members:      d.Members,
@@ -172,50 +175,64 @@ type OpenableSession struct {
 // so the project's existence is not revealed; a viewer who writes gets
 // model.ErrForbidden.
 func (s *PullRequestService) project(ctx context.Context, info *model.AuthInfo, projectKey string, write bool) (*model.Project, error) {
+	project, _, err := s.access(ctx, info, projectKey, write)
+	return project, err
+}
+
+// access is project that also returns the caller's project role, from the
+// same membership lookup. A system administrator has no membership, so their
+// role is "".
+func (s *PullRequestService) access(ctx context.Context, info *model.AuthInfo, projectKey string, write bool) (*model.Project, string, error) {
 	if info == nil || info.IsSystemKey() {
-		return nil, model.ErrForbidden
+		return nil, "", model.ErrForbidden
 	}
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {
-		return nil, fmt.Errorf("resolving project: %w", err)
+		return nil, "", fmt.Errorf("resolving project: %w", err)
 	}
 	if info.GlobalRole == model.RoleAdmin {
-		return project, nil
+		return project, "", nil
 	}
 	member, err := s.members.GetByProjectAndUser(ctx, project.ID, info.UserID)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
-			return nil, model.ErrNotFound
+			return nil, "", model.ErrNotFound
 		}
-		return nil, fmt.Errorf("checking project membership: %w", err)
+		return nil, "", fmt.Errorf("checking project membership: %w", err)
 	}
 	if !hasRole(member.Role, pullRequestReadRoles) {
-		return nil, model.ErrNotFound
+		return nil, "", model.ErrNotFound
 	}
 	if write && !hasRole(member.Role, pullRequestWriteRoles) {
-		return nil, model.ErrForbidden
+		return nil, "", model.ErrForbidden
 	}
-	return project, nil
+	return project, member.Role, nil
 }
 
 // load resolves the project and one of its pull requests. A pull request of
 // another project is model.ErrNotFound.
 func (s *PullRequestService) load(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int, write bool) (*model.Project, *model.PullRequest, error) {
-	project, err := s.project(ctx, info, projectKey, write)
+	project, _, pr, err := s.loadAs(ctx, info, projectKey, repoID, number, write)
+	return project, pr, err
+}
+
+// loadAs is load that also returns the caller's project role (see access).
+func (s *PullRequestService) loadAs(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int, write bool) (*model.Project, string, *model.PullRequest, error) {
+	project, role, err := s.access(ctx, info, projectKey, write)
 	if err != nil {
-		return nil, nil, err
+		return nil, "", nil, err
 	}
 	pr, err := s.prs.GetByNumber(ctx, repoID, number)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
-			return nil, nil, model.ErrNotFound
+			return nil, "", nil, model.ErrNotFound
 		}
-		return nil, nil, fmt.Errorf("loading pull request: %w", err)
+		return nil, "", nil, fmt.Errorf("loading pull request: %w", err)
 	}
 	if pr.ProjectID != project.ID {
-		return nil, nil, model.ErrNotFound
+		return nil, "", nil, model.ErrNotFound
 	}
-	return project, pr, nil
+	return project, role, pr, nil
 }
 
 // detail adds a pull request's linked items and session.

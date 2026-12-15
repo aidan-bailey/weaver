@@ -106,3 +106,18 @@ type PullRequestFilter struct {
 	Cursor       *uuid.UUID
 	Limit        int
 }
+
+// PullRequestComment is a comment on a pull request. AuthorID is nil once the
+// author's account is gone. AuthorName and AuthorAvatarURL are read-only joins
+// that a write ignores.
+type PullRequestComment struct {
+	ID              uuid.UUID
+	PullRequestID   uuid.UUID
+	AuthorID        *uuid.UUID
+	AuthorName      *string
+	AuthorAvatarURL *string
+	Body            string
+	EditCount       int
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}

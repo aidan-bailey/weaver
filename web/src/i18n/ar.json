@@ -553,6 +553,8 @@
   "errors.pull_request_title_required": "يحتاج طلب السحب إلى عنوان.",
   "errors.pull_request_title_too_long": "العنوان أطول من {{max}} حرفًا.",
   "errors.pull_request_description_too_long": "الوصف أطول من {{max}} حرفًا.",
+  "errors.pull_request_comment_required": "لا يمكن أن يكون التعليق فارغًا.",
+  "errors.pull_request_comment_too_long": "التعليق أطول من {{max}} حرفًا.",
   "errors.pull_request_no_branch": "ليس لهذه الجلسة فرع بعد، لذا لا يوجد ما يُفتح له طلب سحب.",
   "errors.pull_request_no_repository": "مستودع هذه الجلسة مفقود أو محذوف أو لم يعد معيّنًا لهذا المشروع.",
   "errors.pull_request_already_open": "لهذه الجلسة طلب سحب مفتوح بالفعل.",

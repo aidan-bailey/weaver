@@ -69,6 +69,8 @@
   "errors.pull_request_title_required": "A pull request needs a title.",
   "errors.pull_request_title_too_long": "The title is longer than {{max}} characters.",
   "errors.pull_request_description_too_long": "The description is longer than {{max}} characters.",
+  "errors.pull_request_comment_required": "The comment can't be empty.",
+  "errors.pull_request_comment_too_long": "The comment is longer than {{max}} characters.",
   "errors.pull_request_no_branch": "This session has no branch yet, so there is nothing to open a pull request for.",
   "errors.pull_request_no_repository": "This session's repository is missing, deleted or no longer assigned to this project.",
   "errors.pull_request_already_open": "This session already has an open pull request.",

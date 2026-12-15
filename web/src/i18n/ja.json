@@ -553,6 +553,8 @@
   "errors.pull_request_title_required": "プルリクエストにはタイトルが必要です。",
   "errors.pull_request_title_too_long": "タイトルが {{max}} 文字を超えています。",
   "errors.pull_request_description_too_long": "説明が {{max}} 文字を超えています。",
+  "errors.pull_request_comment_required": "コメントを空にすることはできません。",
+  "errors.pull_request_comment_too_long": "コメントが {{max}} 文字を超えています。",
   "errors.pull_request_no_branch": "このセッションにはまだブランチがないため、プルリクエストを開くものがありません。",
   "errors.pull_request_no_repository": "このセッションのリポジトリが見つからない、削除された、またはこのプロジェクトに割り当てられていません。",
   "errors.pull_request_already_open": "このセッションには、すでに開いているプルリクエストがあります。",

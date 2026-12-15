@@ -553,6 +553,8 @@
   "errors.pull_request_title_required": "Ein Pull Request braucht einen Titel.",
   "errors.pull_request_title_too_long": "Der Titel ist länger als {{max}} Zeichen.",
   "errors.pull_request_description_too_long": "Die Beschreibung ist länger als {{max}} Zeichen.",
+  "errors.pull_request_comment_required": "Der Kommentar darf nicht leer sein.",
+  "errors.pull_request_comment_too_long": "Der Kommentar ist länger als {{max}} Zeichen.",
   "errors.pull_request_no_branch": "Diese Sitzung hat noch keinen Branch, daher gibt es nichts, wofür ein Pull Request geöffnet werden könnte.",
   "errors.pull_request_no_repository": "Das Repository dieser Sitzung fehlt, wurde gelöscht oder ist diesem Projekt nicht mehr zugewiesen.",
   "errors.pull_request_already_open": "Diese Sitzung hat bereits einen offenen Pull Request.",

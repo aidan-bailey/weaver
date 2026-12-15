@@ -404,14 +404,17 @@ func TestResolver_CachesKeyOwners(t *testing.T) {
 	f := newFakeLookups()
 	key, session := uuid.New(), uuid.New()
 	f.owners[key] = KeyOwner{SessionID: &session}
-	r, _ := newTestResolver(f)
+	r, clock := newTestResolver(f)
 
-	for range 2 {
+	// A key's owner never changes, so a found one is kept past every lookup
+	// TTL: the second and third reads are an hour and more apart.
+	for range 3 {
 		entries := []model.ServerLogEntry{keyEntry(key)}
 		r.Resolve(context.Background(), entries)
 		if entries[0].SessionID == nil || *entries[0].SessionID != session {
 			t.Fatalf("SessionID = %v, want %s", entries[0].SessionID, session)
 		}
+		clock.advance(61 * time.Minute)
 	}
 	if got := f.callCount("KeyOwners"); got != 1 {
 		t.Errorf("KeyOwners called %d times, want 1", got)

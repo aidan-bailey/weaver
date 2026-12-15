@@ -2946,6 +2946,8 @@
   "assistant.screens.chat": "المحادثة",
   "assistant.screens.frameTitle": "الشاشة {{number}}: {{title}}",
   "assistant.screens.loadFailed": "تعذّر تحميل الشاشة.",
+  "assistant.screens.picks": "اختيارات من الشاشات",
+  "assistant.screens.removePick": "إزالة الاختيار {{label}}",
   "dock.list.filterAgents": "تصفية وكلائك",
   "dock.list.loadingAgents": "جارٍ تحميل وكلائك…",
   "dock.pin.label": "سؤال الوكيل",

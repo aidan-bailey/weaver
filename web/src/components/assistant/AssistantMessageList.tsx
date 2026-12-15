@@ -10,6 +10,7 @@ import type { TranscriptItem } from '@/utils/assistantTranscript'
 import { inAppPath } from '@/utils/assistantLinks'
 import { tagSegments } from '@/utils/assistantTags'
 import { ApprovalCard } from './ApprovalCard'
+import { PickChips } from './PickChips'
 import { ToolCard } from './ToolCard'
 
 const ERROR_CODES = new Set(['not_signed_in', 'usage_limit', 'claude_crashed', 'mcp_unavailable', 'turn_failed'])
@@ -30,6 +31,8 @@ interface AssistantMessageListProps {
   webUrl?: string
   /** The agent's name when it is not the Assistant: the empty and working lines name it. Unset, the Assistant's lines. */
   agentName?: string
+  /** Opens the screen a `show_screen` line names, by its title; unset, the line is plain text. */
+  onOpenScreen?: (title: string) => void
 }
 
 /**
@@ -88,7 +91,7 @@ function AssistantBubble({ text, components }: { text: string; components: Compo
 }
 
 /** The transcript, kept scrolled to the newest content unless the user scrolled up. */
-export function AssistantMessageList({ items, partial, turnInFlight, answering, onAnswer, onRetry, onLoadOlder, olderStatus, sentCount, webUrl, agentName }: AssistantMessageListProps): ReactElement {
+export function AssistantMessageList({ items, partial, turnInFlight, answering, onAnswer, onRetry, onLoadOlder, olderStatus, sentCount, webUrl, agentName, onOpenScreen }: AssistantMessageListProps): ReactElement {
   const { t } = useTranslation()
   const components = useMarkdownComponents(webUrl)
   const scroller = useRef<HTMLDivElement>(null)
@@ -184,13 +187,18 @@ export function AssistantMessageList({ items, partial, turnInFlight, answering, 
                       <span key={n}>{seg.text}</span>
                     ),
                   )}
+                  {item.picks && item.picks.length > 0 && (
+                    <div className="mt-1">
+                      <PickChips picks={item.picks} />
+                    </div>
+                  )}
                 </div>
               </div>
             )
           case 'assistant':
             return <AssistantBubble key={item.key} text={item.text ?? ''} components={components} />
           case 'tool':
-            return <ToolCard key={item.key} item={item} />
+            return <ToolCard key={item.key} item={item} onOpenScreen={onOpenScreen} />
           case 'approval':
             return (
               <ApprovalCard

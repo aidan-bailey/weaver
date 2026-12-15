@@ -2946,6 +2946,8 @@
   "assistant.screens.chat": "채팅",
   "assistant.screens.frameTitle": "화면 {{number}}: {{title}}",
   "assistant.screens.loadFailed": "화면을 불러올 수 없습니다.",
+  "assistant.screens.picks": "화면에서 고른 항목",
+  "assistant.screens.removePick": "선택 {{label}} 제거",
   "dock.list.filterAgents": "내 에이전트 필터",
   "dock.list.loadingAgents": "에이전트를 불러오는 중…",
   "dock.pin.label": "에이전트의 질문",

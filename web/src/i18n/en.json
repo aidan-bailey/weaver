@@ -3051,6 +3051,8 @@
   "assistant.screens.chat": "Chat",
   "assistant.screens.frameTitle": "Screen {{number}}: {{title}}",
   "assistant.screens.loadFailed": "The screen could not be loaded.",
+  "assistant.screens.picks": "Picks from screens",
+  "assistant.screens.removePick": "Remove pick {{label}}",
   "dock.list.filterAgents": "Filter your agents",
   "dock.list.loadingAgents": "Loading your agents…",
   "dock.pin.label": "The agent's question",

@@ -2946,6 +2946,8 @@
   "assistant.screens.chat": "聊天",
   "assistant.screens.frameTitle": "屏幕 {{number}}：{{title}}",
   "assistant.screens.loadFailed": "无法加载屏幕。",
+  "assistant.screens.picks": "屏幕上的选择",
+  "assistant.screens.removePick": "移除选择 {{label}}",
   "dock.list.filterAgents": "筛选你的代理",
   "dock.list.loadingAgents": "正在加载你的代理…",
   "dock.pin.label": "代理的问题",

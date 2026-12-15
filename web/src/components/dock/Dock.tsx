@@ -293,7 +293,12 @@ export function Dock(): ReactElement {
             message carry on, and only its box is hidden. */}
         {halves.assistant && (
           <div className={screenShown && !wide ? 'hidden' : 'contents'}>
-            <AssistantChatPane active={display.view === 'assistant'} onLiveBusy={setLiveBusy} pin={pin} />
+            <AssistantChatPane
+              active={display.view === 'assistant'}
+              onLiveBusy={setLiveBusy}
+              pin={pin}
+              screens={agentHasScreens ? screenList : undefined}
+            />
           </div>
         )}
         {screenShown && conv && (

@@ -2946,6 +2946,8 @@
   "assistant.screens.chat": "チャット",
   "assistant.screens.frameTitle": "画面 {{number}}: {{title}}",
   "assistant.screens.loadFailed": "画面を読み込めませんでした。",
+  "assistant.screens.picks": "画面での選択",
+  "assistant.screens.removePick": "選択「{{label}}」を削除",
   "dock.list.filterAgents": "エージェントを絞り込む",
   "dock.list.loadingAgents": "エージェントを読み込んでいます…",
   "dock.pin.label": "エージェントの質問",

@@ -17,6 +17,7 @@ import type {
   AssistantItemRef,
   AssistantPageContext,
   AssistantPickRef,
+  AssistantStoredPick,
   AssistantStoredTag,
   AssistantTab,
   AssistantTagRef,
@@ -215,8 +216,8 @@ export function useAssistantConversation(open: boolean, conversationId: string |
 
   /** Records a send to `chat` and draws it at once if that chat's transcript is loaded; returns its key. */
   const beginSend = useCallback(
-    (chat: string, text: string, tags: AssistantStoredTag[]) => {
-      const send: PendingSend = { key: newSendKey(), chat, text, tags }
+    (chat: string, text: string, tags: AssistantStoredTag[], picks: AssistantStoredPick[] = []) => {
+      const send: PendingSend = { key: newSendKey(), chat, text, tags, picks }
       updateSends((l) => [...l, send])
       setLoaded((l) => (l && l.id === chat ? { id: chat, state: drawSend(l.state, send) } : l))
       return send.key

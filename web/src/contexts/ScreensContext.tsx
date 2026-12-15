@@ -64,7 +64,9 @@ export function ScreensProvider({ children }: { children: ReactNode }) {
   const forgetChat = useCallback(
     (conv: string) => {
       setPicks(conv, () => NO_PICKS)
-      setPanel(conv, () => PANEL_START)
+      // New chat deleted every screen, so what this page has seen is 0, not unknown: the first screen after
+      // it must open the panel.
+      setPanel(conv, () => ({ ...PANEL_START, seen: 0 }))
     },
     [setPicks, setPanel],
   )

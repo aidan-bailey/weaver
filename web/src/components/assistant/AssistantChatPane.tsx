@@ -4,9 +4,16 @@ import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { MessageSquareDashed, Plus } from 'lucide-react'
-import { ASSISTANT_AGENT_KEY, type AssistantAgentRef, type AssistantStoredTag, type AssistantTab } from '@/api/assistantTypes'
+import {
+  ASSISTANT_AGENT_KEY,
+  type AssistantAgentRef,
+  type AssistantScreen,
+  type AssistantStoredTag,
+  type AssistantTab,
+} from '@/api/assistantTypes'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
+import { useScreens } from '@/contexts/ScreensContext'
 import { useSkillsInEffect } from '@/hooks/useAssistantSkills'
 import { useDockActions, useDockFrame, useDockLists } from '@/hooks/useDock'
 import { useWorkflow } from '@/hooks/useWorkflows'
@@ -24,13 +31,17 @@ import type { LiveTabState } from '@/utils/assistantList'
 import { chatKey, shownConversation } from '@/utils/assistantTabs'
 import { agentLabel } from '@/utils/agentIcons'
 import { skillContextFor } from '@/utils/assistantSkills'
+import { openAt, openNewest, screenForTitle } from '@/utils/screenPanel'
+import { picksForSend, storedPicks, type HeldPick } from '@/utils/screenPicks'
 import { drawSend, lastUserTurn, newSendKey } from '@/utils/assistantTranscript'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
 import { AssistantInput } from './AssistantInput'
 import { AssistantMessageList } from './AssistantMessageList'
 import { ContextChip } from './ContextChip'
+import { PickChips } from './PickChips'
 import { TempChatModal } from './TempChatModal'
 
+const NO_PICKS: HeldPick[] = []
 const SIGN_IN_COMMAND = 'docker compose exec assistant claude auth login'
 
 interface AssistantChatPaneProps {
@@ -40,15 +51,21 @@ interface AssistantChatPaneProps {
   onLiveBusy: (live: LiveTabState | null) => void
   /** The item's agent's waiting question, pinned at the top of the view; null when none shows. */
   pin?: ReactNode
+  /**
+   * The shown chat's screens, set only for an agent that can show them: the `show_screen` line in the transcript
+   * opens one. The dock reads the list, so the Assistant makes no request for it.
+   */
+  screens?: AssistantScreen[]
 }
 
 /** The dock's assistant view: the chat for the item it shows, or General, with its input. */
-export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPaneProps): ReactElement {
+export function AssistantChatPane({ active, onLiveBusy, pin, screens }: AssistantChatPaneProps): ReactElement {
   const { t } = useTranslation()
   const { extras, tabs, tabState, generalId, tabsError, prefill } = useDockLists()
   const { adoptDraft, retryTabs, clearPrefill } = useDockActions()
   const { assistantAgents } = useDockFrame()
   const queryClient = useQueryClient()
+  const { picks: heldPicks, dropPickFor, clearPicks, forgetChat, setPanel } = useScreens()
   const location = useLocation()
   const status = useAssistantStatus(active)
 
@@ -159,6 +176,9 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
   const skillContext = skillContextFor(shownTab, draft?.item ?? null, pc, dropped)
   const { data: skills } = useSkillsInEffect(skillContext.namespace, skillContext.projectKey, active)
 
+  // The picks waiting for the next send: the shown chat's, never a draft's (a draft has no screens yet).
+  const held = !draft && conversationId !== null ? heldPicks(conversationId) : NO_PICKS
+
   const lastUser = useMemo(() => lastUserTurn(state?.items ?? []), [state])
 
   // Shown under the box, where the failed message's text is back. A turn already running (another tab) says
@@ -168,7 +188,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
   }
 
   /** Resolves true when the message was accepted; on false the box puts the text back. */
-  const doSend = async (text: string, tagged: AssistantStoredTag[] = []): Promise<boolean> => {
+  const doSend = async (text: string, tagged: AssistantStoredTag[] = [], withPicks = true): Promise<boolean> => {
     setSentCount((n) => n + 1)
     const tags = tagged.map((tag) => tag.ref)
     setActionError(null)
@@ -206,10 +226,14 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
     // An item's chat is about that item; only General sends the page.
     const context = shownTab?.kind === 'item' || dropped ? null : pc
     setDroppedFor(null)
-    const key = beginSend(conversationId, text, tagged)
+    // Retry sends the last message again, not what was clicked since. The picks go with a message once the
+    // send was accepted; a failed send keeps them held.
+    const sentPicks = withPicks ? held : NO_PICKS
+    const key = beginSend(conversationId, text, tagged, storedPicks(sentPicks))
     try {
-      const m = await send.mutateAsync({ conversationId, text, context, tags })
+      const m = await send.mutateAsync({ conversationId, text, context, tags, picks: picksForSend(sentPicks) })
       confirmSend(key, m.id)
+      if (sentPicks.length > 0) clearPicks(conversationId)
       return true
     } catch (err) {
       dropSend(key)
@@ -218,6 +242,15 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
       return false
     }
   }
+
+  // A `show_screen` line opens the screen it names: the newest one with its title, else the newest.
+  const onOpenScreen =
+    screens && conversationId !== null
+      ? (title: string) => {
+          const id = screenForTitle(screens, title)
+          setPanel(conversationId, (s) => (id ? openAt(s, id) : openNewest(s, screens)))
+        }
+      : undefined
 
   const doAnswer = async (approvalId: string, allow: boolean, forChat: boolean) => {
     if (conversationId === null) return
@@ -239,6 +272,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
     setActionError(null)
     try {
       await newChat.mutateAsync(conversationId)
+      forgetChat(conversationId)
     } catch (err) {
       setActionError(getLocalizedError(err, t, 'assistant.loadFailed'))
     }
@@ -284,12 +318,13 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
             turnInFlight={turnInFlight}
             answering={answer.isPending}
             onAnswer={(approvalId, allow, forChat) => void doAnswer(approvalId, allow, forChat)}
-            onRetry={lastUser?.text && !turnInFlight ? () => void doSend(lastUser.text, lastUser.tags) : null}
+            onRetry={lastUser?.text && !turnInFlight ? () => void doSend(lastUser.text, lastUser.tags, false) : null}
             onLoadOlder={state.olderCursor ? () => void loadOlder() : null}
             olderStatus={olderStatus}
             sentCount={sentCount}
             webUrl={status.data?.web_url}
             agentName={agentName}
+            onOpenScreen={onOpenScreen}
           />
         ) : loadError ? (
           <p className="flex-1 px-4 py-6 text-sm text-red-600 dark:text-red-400">{getLocalizedError(loadError, t, 'assistant.loadFailed')}</p>
@@ -340,6 +375,12 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
             onPrefillApplied={clearPrefill}
             tagContext={skillContext}
             agentName={agentName}
+            extraChips={
+              conversationId !== null && (
+                <PickChips picks={held} onRemove={(index) => dropPickFor(conversationId, index)} />
+              )
+            }
+            allowEmpty={held.length > 0}
           />
         </footer>
 

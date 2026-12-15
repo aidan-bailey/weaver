@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AssistantSkillsInEffect } from '@/api/assistantSkillTypes'
 import type { AssistantStoredTag } from '@/api/assistantTypes'
@@ -26,6 +26,10 @@ interface AssistantInputProps {
   tagContext: TagContext
   /** The agent's name when it is not the Assistant: the box and its busy state name it. Unset, the Assistant's strings. */
   agentName?: string
+  /** The chips of what the next message carries besides text (held screen picks), drawn above the field. */
+  extraChips?: ReactNode
+  /** Send accepts an empty text: the next message carries picks. */
+  allowEmpty?: boolean
 }
 
 /** The assistant's message box (the panel's and the temp chat's): the shared box with the `/` and `@` pickers. */
@@ -40,6 +44,8 @@ export function AssistantInput({
   onPrefillApplied,
   tagContext,
   agentName,
+  extraChips,
+  allowEmpty,
 }: AssistantInputProps): ReactElement {
   const { t } = useTranslation()
   const idle = agentName === undefined ? t('assistant.placeholder') : t('assistant.agentPlaceholder', { agent: agentName })
@@ -60,6 +66,8 @@ export function AssistantInput({
       prefill={prefill}
       onPrefillApplied={onPrefillApplied}
       clearOnSend
+      extraChips={extraChips}
+      allowEmpty={allowEmpty}
     />
   )
 }

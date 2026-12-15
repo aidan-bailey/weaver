@@ -2946,6 +2946,8 @@
   "assistant.screens.chat": "Conversa",
   "assistant.screens.frameTitle": "Tela {{number}}: {{title}}",
   "assistant.screens.loadFailed": "Não foi possível carregar a tela.",
+  "assistant.screens.picks": "Seleções das telas",
+  "assistant.screens.removePick": "Remover a seleção {{label}}",
   "dock.list.filterAgents": "Filtrar seus agentes",
   "dock.list.loadingAgents": "Carregando seus agentes…",
   "dock.pin.label": "A pergunta do agente",

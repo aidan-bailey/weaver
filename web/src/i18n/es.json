@@ -2946,6 +2946,8 @@
   "assistant.screens.chat": "Conversación",
   "assistant.screens.frameTitle": "Pantalla {{number}}: {{title}}",
   "assistant.screens.loadFailed": "No se pudo cargar la pantalla.",
+  "assistant.screens.picks": "Selecciones de pantallas",
+  "assistant.screens.removePick": "Quitar la selección {{label}}",
   "dock.list.filterAgents": "Filtrar tus agentes",
   "dock.list.loadingAgents": "Cargando tus agentes…",
   "dock.pin.label": "La pregunta del agente",

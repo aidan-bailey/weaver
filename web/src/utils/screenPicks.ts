@@ -1,4 +1,4 @@
-import type { AssistantPickRef } from '@/api/assistantTypes'
+import type { AssistantPickRef, AssistantStoredPick } from '@/api/assistantTypes'
 
 // The picks the page holds for a chat until the next send: what the user clicked on its screens, in click
 // order (docs/superpowers/specs/2026-12-15-assistant-screens-design.md, "Picks", "In the page").
@@ -46,4 +46,15 @@ export function pickLabel(
 /** The send request's picks: an `id` is sent only when the pick has one. */
 export function picksForSend(held: HeldPick[]): AssistantPickRef[] {
   return held.map((p) => ({ screen: p.screen, choice: p.choice, text: p.text, ...(p.id !== null ? { id: p.id } : {}) }))
+}
+
+/** Held picks as a stored message keeps them, so a sent message is drawn with its chips before it is stored. */
+export function storedPicks(held: HeldPick[]): AssistantStoredPick[] {
+  return held.map((p) => ({
+    screen_number: p.screenNumber,
+    title: p.title,
+    choice: p.choice,
+    text: p.text,
+    ...(p.id !== null ? { id: p.id } : {}),
+  }))
 }

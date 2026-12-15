@@ -2946,6 +2946,8 @@
   "assistant.screens.chat": "Discussion",
   "assistant.screens.frameTitle": "Écran {{number}} : {{title}}",
   "assistant.screens.loadFailed": "Impossible de charger l'écran.",
+  "assistant.screens.picks": "Choix faits sur des écrans",
+  "assistant.screens.removePick": "Retirer le choix {{label}}",
   "dock.list.filterAgents": "Filtrer vos agents",
   "dock.list.loadingAgents": "Chargement de vos agents…",
   "dock.pin.label": "La question de l'agent",

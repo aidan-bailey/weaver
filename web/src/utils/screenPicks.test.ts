@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_HELD_PICKS, dropPick, holdPick, pickLabel, picksForSend, type HeldPick } from '@/utils/screenPicks'
+import { MAX_HELD_PICKS, dropPick, holdPick, pickLabel, picksForSend, storedPicks, type HeldPick } from '@/utils/screenPicks'
 
 function pick(choice: string, over: Partial<HeldPick> = {}): HeldPick {
   return { screen: 'id-3', screenNumber: 3, title: 'Where?', choice, text: `Text ${choice}`, id: null, ...over }
@@ -73,6 +73,17 @@ describe('picksForSend', () => {
     expect(out).toEqual([
       { screen: 'id-3', choice: 'a', text: 'Text a' },
       { screen: 'id-3', choice: 'b', text: 'Text b', id: 'el-1' },
+    ])
+    expect('id' in out[0]).toBe(false)
+  })
+})
+
+describe('storedPicks', () => {
+  it('draws held picks the way the server stores them, for a message shown before it is stored', () => {
+    const out = storedPicks([pick('a'), pick('b', { id: 'el-1' })])
+    expect(out).toEqual([
+      { screen_number: 3, title: 'Where?', choice: 'a', text: 'Text a' },
+      { screen_number: 3, title: 'Where?', choice: 'b', text: 'Text b', id: 'el-1' },
     ])
     expect('id' in out[0]).toBe(false)
   })

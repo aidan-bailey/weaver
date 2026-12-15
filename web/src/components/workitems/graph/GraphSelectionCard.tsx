@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react'
+import { useEffect, useId, useRef, useState, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Ban, Bot, Check, ChevronDown, Pin, X } from 'lucide-react'
@@ -21,7 +21,7 @@ import { useProjectWorkflow } from '@/hooks/useWorkflows'
 import { agentRoleCanManage, paneNamespace } from '@/utils/agentDock'
 import { agentStateLines } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
-import { localDateFormatter } from '@/utils/localTime'
+import { useLocalDateFormatter } from '@/hooks/useLocalDateFormatter'
 import type { GraphNode, WorkItemGraph } from '@/utils/workItemGraph'
 import { assignToMeAction, cardMoves, markDoneMove, type AssignToMe, type CardMove } from '@/utils/workItemGraphActions'
 import { branchLine, readyLine, readyRule, type NodeAgent } from '@/utils/workItemGraphAgents'
@@ -244,12 +244,13 @@ function OpenItem({ href, onOpen }: { href: string; onOpen: () => void }) {
 
 /** The Blocked chip, the sub-item rollup and the agent's state; nothing when there is none of them. */
 function CardState({ node, agent }: { node: GraphNode; agent?: NodeAgent }) {
-  const { t, i18n } = useTranslation()
-  const formatDate = useMemo(() => localDateFormatter(i18n.language), [i18n.language])
+  const { t } = useTranslation()
+  const formatDate = useLocalDateFormatter()
   const rollup = node.subItems
   const hasRollup = rollup !== null && rollup.total > 0
   const rule = readyRule(node, agent)
-  if (!node.blocked && !hasRollup && !agent && !rule) return null
+  // No test of `rule` here: the sub-items rule needs a rollup and the merged rule an agent.
+  if (!node.blocked && !hasRollup && !agent) return null
   const branch = agent ? branchLine(agent.session, t, formatDate) : null
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">

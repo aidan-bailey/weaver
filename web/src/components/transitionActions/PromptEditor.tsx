@@ -97,7 +97,8 @@ export function PromptEditor({ value, onChange, actionType, contextFields, showR
               <span className="text-red-500" aria-hidden="true"> *</span>
             </>
           ) : (
-            t('admin.workflowActions.promptOptional')
+            // A run's prompt follows its skill or is the whole message; only end_session's is a final one.
+            t(actionType === 'run_agent' ? 'admin.workflowActions.promptOptionalRun' : 'admin.workflowActions.promptOptional')
           )}
         </label>
         <textarea

@@ -1,11 +1,11 @@
-import { useMemo, type MouseEvent, type PointerEvent, type Ref } from 'react'
+import type { MouseEvent, PointerEvent, Ref } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import type { WorkflowStatus } from '@/api/workflows'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
 import { TypeBadge } from '@/components/workitems/TypeBadge'
 import { agentStateLines } from '@/utils/agentSession'
-import { localDateFormatter } from '@/utils/localTime'
+import { useLocalDateFormatter } from '@/hooks/useLocalDateFormatter'
 import type { GraphNode } from '@/utils/workItemGraph'
 import { agentMarkImage, mergeState, readyLine, readyRule, type NodeAgent } from '@/utils/workItemGraphAgents'
 import { nodeFaded, priorityMark } from '@/utils/workItemGraphPaint'
@@ -38,8 +38,8 @@ export interface GraphZoomCardProps {
  * it on its node with a `transform` and stacks it (`z-[1]`, raised on hover and focus).
  */
 export function GraphZoomCard({ node, agent, statuses, href, current, markInk, ref, onClick, onPointerDown }: GraphZoomCardProps) {
-  const { t, i18n } = useTranslation()
-  const formatDate = useMemo(() => localDateFormatter(i18n.language), [i18n.language])
+  const { t } = useTranslation()
+  const formatDate = useLocalDateFormatter()
   const faded = nodeFaded(node)
   const mark = priorityMark(node.priority)
   const border = current ? 'border-2 border-indigo-500 px-[7px] py-[5px]' : 'border border-gray-200 px-2 py-1.5 dark:border-gray-700'

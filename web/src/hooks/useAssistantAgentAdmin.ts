@@ -90,6 +90,12 @@ export function useDeleteAssistantAgent() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (key: string) => assistantAgentsAdminApi.remove(key),
-    onSettled: () => invalidateAfterChange(qc),
+    // The deleted agent's own query goes too, or browser Back within gcTime shows its old editor until
+    // the refetch answers 404. It goes last, so the caller's navigation follows at once: the page still
+    // observes the query here, and a render in between would ask for the agent again.
+    onSettled: async (_data, err, key) => {
+      await invalidateAfterChange(qc)
+      if (!err) qc.removeQueries({ queryKey: agentKey(key) })
+    },
   })
 }

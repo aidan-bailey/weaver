@@ -20,7 +20,7 @@ import { useResolvedTheme } from '@/hooks/useResolvedTheme'
 import { paneNamespace } from '@/utils/agentDock'
 import { agentStateLines } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
-import { localDateFormatter } from '@/utils/localTime'
+import { useLocalDateFormatter } from '@/hooks/useLocalDateFormatter'
 import type { Point } from '@/utils/memoryGraphModel'
 import {
   buildWorkItemGraph,
@@ -347,14 +347,14 @@ function progressLine(t: TFunction, rollup: GraphNode['subItems']): string | nul
  * words it) and neighbours by kind. It never takes the pointer.
  */
 function NodeTooltip({ hover, graph, agent }: { hover: Hover; graph: WorkItemGraph; agent: NodeAgent | undefined }) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const { node, point } = hover
   const links = useMemo(() => nodeLinks(graph, node.id), [graph, node.id])
   const status = statusText(t, node.status)
   // PriorityBadge's label, as text: the tooltip takes no pointer, so the badge's own tooltip can't show.
   const priority = node.priority ? t(`workitems.priorities.${node.priority}`, { defaultValue: node.priority }) : null
   const rule = readyRule(node, agent)
-  const formatDate = useMemo(() => localDateFormatter(i18n.language), [i18n.language])
+  const formatDate = useLocalDateFormatter()
   const branch = agent ? branchLine(agent.session, t, formatDate) : null
   return (
     <div

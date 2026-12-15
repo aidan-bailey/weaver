@@ -45,6 +45,14 @@ describe('agentLabel', () => {
     expect(agentLabel({ key: 'assistant', name: 'Assistant' }, 'Asistente')).toBe('Asistente')
   })
 
+  // The web's copy of the default name must be the one the Go built-in ships with, or a translated UI
+  // shows the Assistant's name in English.
+  it("knows the built-in Assistant's name in agents.go as the default", () => {
+    const builtin = /Key:\s+AgentKeyAssistant,\s+Name:\s+"([^"]+)"/.exec(source)?.[1]
+    expect(builtin).toBeTruthy()
+    expect(agentLabel({ key: 'assistant', name: builtin! }, 'Asistente')).toBe('Asistente')
+  })
+
   it('shows a renamed Assistant as typed', () => {
     expect(agentLabel({ key: 'assistant', name: 'Helper' }, 'Asistente')).toBe('Helper')
   })

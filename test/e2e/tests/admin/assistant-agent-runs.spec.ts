@@ -275,7 +275,7 @@ test.describe('AI assistant: transition action runs a second agent', () => {
       await agent.selectOption({ label: AGENT_NAME });
       await expect(agent).toHaveValue(AGENT_KEY);
       await expect(dialog.getByLabel('Skill (optional)', { exact: true })).toHaveValue('');
-      await dialog.getByRole('textbox', { name: 'Final prompt (optional)', exact: true }).fill(prompt);
+      await dialog.getByRole('textbox', { name: 'Prompt (optional)', exact: true }).fill(prompt);
       const saved = page.waitForResponse(
         (r) => r.url().includes(`/transitions/${back.id}/actions`) && r.request().method() === 'POST',
       );

@@ -85,11 +85,13 @@ function repoJSON(r) {
 // the E2E worker's /etc/gitconfig points https://github.com/. Every repository
 // of OWNER maps to the one fixture, so specs can use unique names, except that a
 // name starting with "merged-" maps to merged.git: the same repository with a
-// merge of branch e2e/merged-work on main.
+// merge of branch e2e/merged-work on main, and one starting with "pulls-" to
+// pulls.git: the same repository with a branch e2e/pull-work one commit ahead of main.
 const FIXTURE_DIR = process.env.FIXTURE_DIR || '/fixtures'
 
 function serveGit(res, owner, repo, rest) {
-  const bare = repo.toLowerCase().startsWith('merged-') ? 'merged.git' : 'fixture.git'
+  const name = repo.toLowerCase()
+  const bare = name.startsWith('merged-') ? 'merged.git' : name.startsWith('pulls-') ? 'pulls.git' : 'fixture.git'
   const root = path.join(FIXTURE_DIR, owner.toLowerCase(), bare)
   const file = path.normalize(path.join(root, rest))
   if (owner.toLowerCase() !== OWNER || !file.startsWith(root + path.sep)) return send(res, 404, notFound)

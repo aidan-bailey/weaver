@@ -181,6 +181,56 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   off. E2E points `https://github.com/` and `https://git.weaver-e2e.test/` at the GitHub stub's
   git fixture through `/etc/gitconfig` (`test/e2e/fixtures/git/`).
 
+#### Pull requests
+
+Weaver's own pull requests over a session's branch, read from the mirror (design:
+`docs/superpowers/specs/2026-12-15-pull-requests-design.md`). Merging is a later item's.
+
+- **Tables** (migration `000105`): `pull_requests` (state `open`, `closed` or `merged`; head and base
+  branch; the stored `opened_commit`, `head_commit` and `merge_base`; `branch_deleted_at`; the
+  opening `session_id`, which is `SET NULL` when the session row goes), `pull_request_work_items`
+  (the linked items; `session_item` marks the opening session's item, which stays unremovable once
+  the session row is gone), `pull_request_comments` (soft-deleted) and `pull_request_events` (the
+  timeline: `opened`, `edited`, `closed`, `reopened`, `item_linked`, `item_unlinked`, `pushed`,
+  `branch_deleted`). A pull request's number is per repository: `source_repositories.pull_request_counter`
+  is bumped in the insert's transaction. One open pull request per session (a partial unique index).
+  An item's Activity records `pull_request_linked` and `pull_request_unlinked`.
+- **Routes** sit under `/api/v1/{namespace}/projects/{projectKey}/pull-requests` (`PullRequestHandler`,
+  `PullRequestService`, `PullRequestRepository`): the project's list (cursor-paged by ID, filtered by
+  state and repository), open, get, patch, close and reopen, comments, `items` links, and
+  `…/{repoId}/{number}/compare` and `/events`. The item side is `items/{itemNumber}/pull-requests` and
+  its `/sessions` (the sessions the Open dialog offers). Reads need a project role; writes need
+  more than viewer; a system API key is refused. A repository is always rendered as `{id, name,
+  full_name}` (`pullRequestRepoResponse`), never as `model.SourceRepo`.
+- **Open** stores the session's branch as the head branch and the mirror's default branch (else the
+  catalog's) as the base, and requests a mirror sync. If the mirror already has the branch it stores
+  the tip as `opened_commit` and `head_commit`, with the merge base; otherwise those stay null and the
+  page says the branch has not reached the mirror.
+- **`pull_requests.heads`** (`PullRequestHeadsService.Advance`, `api/cmd/worker/main.go`) is a `PeriodicTask` that runs when
+  `MIRROR_DIR` is set, every `MIRROR_POLL_INTERVAL`. For each open pull request it resolves the head
+  branch in the mirror: a moved tip stores the new `head_commit` and `merge_base` and records
+  `pushed`; a missing branch sets `branch_deleted_at` and records `branch_deleted` once. Every write
+  is conditional on the row still being open and holding the commit it read. A busy or unreadable
+  mirror skips its repository. Closed pull requests are not followed.
+- **Which revisions `…/compare` reads** (the route picks them, then calls the mirror's compare as the
+  caller, so repository access applies as for `/compare`):
+
+  | State | `base` | `head` |
+  |---|---|---|
+  | open | the base branch by name | the stored `head_commit` |
+  | open, and the answer's merge base equals the head | the stored `merge_base` (`already_in_base: true`) | the stored `head_commit` |
+  | closed, merged | the stored `merge_base` | the stored `head_commit` |
+
+  Without a stored `head_commit` the route answers 409 `pull_request_not_in_mirror`; a missing base
+  branch is 409 `pull_request_base_missing`, and a stored commit the mirror has pruned is 404
+  `pull_request_commits_gone`. The page therefore still shows the commits and files after the session
+  ends, from the stored commits.
+- **Merge-base guard.** Once a branch is merged, `merge-base(base, head)` is the head itself. The open
+  and the worker never store a merge base equal to the head: they keep the previous one, or the
+  compare reads the base branch by name, so a merged pull request does not store an empty diff.
+- The page's Files tab draws the diff with the renderer the Agents workspace's Changes view shares
+  (`web/src/components/diff/PatchFileList.tsx`).
+
 #### Code intelligence
 
 An optional service runs [Serena](https://github.com/oraios/serena) language servers over checkouts

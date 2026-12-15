@@ -1,0 +1,253 @@
+import type { APIRequestContext, Page } from '@playwright/test';
+import { randomUUID } from 'crypto';
+import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+import {
+  PULL_BRANCH,
+  createLoggedInUser,
+  killStubSession,
+  loomSessionId,
+  setUpPullRequestItem,
+  startAgentAndWait,
+} from '../../lib/loom';
+
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+
+// A pull request over a session's branch, read from the git mirror. The repository mirrors pulls.git
+// (test/e2e/fixtures/git/make-fixture.sh), whose branch e2e/pull-work is one commit ("pull work", adding
+// src/pull.go) ahead of main; the loom stub gives the session that branch (setUpPullRequestItem). The pull
+// request records the branch's tip when it is opened, so each test waits for the mirror to have the branch
+// (head_commit set) before it looks at Commits or Files.
+
+test.use({ viewport: { width: 1440, height: 900 } });
+
+type Item = Awaited<ReturnType<typeof setUpPullRequestItem>>['item'];
+
+const pullsUrl = (projectKey: string) => `${BASE_URL}/api/v1/default/projects/${projectKey}/pull-requests`;
+const tabOf = (page: Page, name: string) => page.getByRole('button', { name, exact: false });
+
+/** The item with a started agent, its repository `pulls-<suffix>`, and the pull request's reference `pulls-<suffix>!1`. */
+async function setUpStartedItem(request: APIRequestContext, testUser: TestUser, testProject: TestProject) {
+  const set = await setUpPullRequestItem(request, testUser, testProject);
+  await startAgentAndWait(request, testUser, testProject.key, set.item.item_number);
+  return { ...set, ref: `pulls-${set.suffix}!1` };
+}
+
+/** Waits until the pull request has recorded the branch's tip: the mirror had fetched it, or the worker's heads task has since. */
+async function waitForHead(request: APIRequestContext, testUser: TestUser, projectKey: string, repoId: string, number: number) {
+  await expect
+    .poll(
+      async () => {
+        const res = await request.get(`${pullsUrl(projectKey)}/${repoId}/${number}`, {
+          headers: { Authorization: `Bearer ${testUser.token}` },
+        });
+        return res.ok() ? (await res.json()).data.head_commit : undefined;
+      },
+      { timeout: 60_000, message: 'the mirror never gave the pull request its head' },
+    )
+    .not.toBeNull();
+}
+
+/** Opens the item's session as a pull request through the API, and waits for its head. The path is the page's. */
+async function openThroughApi(request: APIRequestContext, testUser: TestUser, testProject: TestProject, item: Item, title: string) {
+  const headers = { Authorization: `Bearer ${testUser.token}` };
+  const sessions = await request.get(`${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/pull-requests/sessions`, { headers });
+  if (!sessions.ok()) throw new Error(`List sessions failed (${sessions.status()}): ${await sessions.text()}`);
+  const sessionId: string = (await sessions.json()).data[0].id;
+  const res = await request.post(pullsUrl(testProject.key), { headers, data: { session_id: sessionId, title, description: 'Opened by the spec.' } });
+  if (res.status() !== 201) throw new Error(`Open pull request failed (${res.status()}): ${await res.text()}`);
+  const pr = (await res.json()).data;
+  await waitForHead(request, testUser, testProject.key, pr.repository.id, pr.number);
+  return { repoId: pr.repository.id as string, number: pr.number as number, path: `/d/projects/${testProject.key}/pull-requests/${pr.repository.id}/${pr.number}` };
+}
+
+test.describe('Pull requests', () => {
+  test('open one from the item, over the session branch', async ({ page, request, testUser, testProject }) => {
+    // Agent set-up, the mirror's first sync and the worker's heads task outrun Playwright's 30 s default.
+    test.setTimeout(120_000);
+    const { item, repo, ref } = await setUpStartedItem(request, testUser, testProject);
+
+    await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+    await page.getByRole('button', { name: 'Pull requests', exact: true }).click();
+    await expect(page.getByText('No pull requests are linked to this item.')).toBeVisible();
+    await page.getByRole('button', { name: 'Open pull request', exact: true }).click();
+
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading', { name: 'Open pull request', exact: true })).toBeVisible();
+    // The session is preselected, and the title starts as the item's.
+    await expect(dialog.getByRole('combobox', { name: 'Session', exact: true }).locator('option:checked')).toContainText(PULL_BRANCH);
+    const title = dialog.getByRole('textbox', { name: 'Title', exact: true });
+    await expect(title).toHaveValue('Fix login redirect');
+    await dialog.getByRole('button', { name: 'Open pull request', exact: true }).click();
+
+    await expect(page).toHaveURL(new RegExp(`/pull-requests/${repo.id}/1$`));
+    const header = page.getByRole('heading', { level: 1 });
+    await expect(header).toContainText(ref);
+    await expect(header).toContainText('Fix login redirect');
+    await expect(page.getByText('Open', { exact: true }).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
+    await expect(page.getByText(`wants to land ${PULL_BRANCH} into main`)).toBeVisible();
+  });
+
+  test('commits and files come from the mirror', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { item } = await setUpStartedItem(request, testUser, testProject);
+    const { path } = await openThroughApi(request, testUser, testProject, item, 'Add the pull helper');
+
+    await page.goto(`${path}?tab=commits`);
+    await expect(page.getByText('pull work', { exact: true })).toBeVisible({ timeout: 15_000 });
+    // The mirror had the branch, so no notice says otherwise.
+    await expect(page.getByText(/has not reached the mirror yet/)).toHaveCount(0);
+
+    await tabOf(page, 'Files changed').click();
+    await expect(page).toHaveURL(/tab=files/);
+    // The one file opens by itself: its path, then its added line.
+    const file = page.getByRole('button', { name: /pull\.go/ });
+    await expect(file).toBeVisible();
+    await expect(file).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByText('func pull() {}')).toBeVisible();
+    await file.click();
+    await expect(page.getByText('func pull() {}')).toHaveCount(0);
+    await file.click();
+    await expect(page.getByText('func pull() {}')).toBeVisible();
+  });
+
+  test('comment, delete it, close, reopen and edit', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { item } = await setUpStartedItem(request, testUser, testProject);
+    const { path } = await openThroughApi(request, testUser, testProject, item, 'Add the pull helper');
+    await page.goto(path);
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Add the pull helper');
+
+    // A comment appears in the conversation, and the box empties.
+    const box = page.getByLabel('Add a comment', { exact: true });
+    await box.fill('Looks fine to me.');
+    await page.getByRole('button', { name: 'Comment', exact: true }).click();
+    const comment = page.getByTestId('pull-request-comment').filter({ hasText: 'Looks fine to me.' });
+    await expect(comment).toBeVisible();
+    await expect(box).toHaveValue('');
+
+    // Deleting asks first: Cancel keeps it, Delete in the dialog removes it.
+    await comment.getByRole('button', { name: 'Delete', exact: true }).click();
+    const confirm = page.getByRole('dialog');
+    await expect(confirm.getByRole('heading', { name: 'Delete comment', exact: true })).toBeVisible();
+    await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(confirm).toHaveCount(0);
+    await expect(comment).toBeVisible();
+    await comment.getByRole('button', { name: 'Delete', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(comment).toHaveCount(0);
+    // The deletion is the server's, not only the page's.
+    await page.reload();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Add the pull helper');
+    await expect(page.getByTestId('pull-request-event').first()).toBeVisible();
+    await expect(page.getByTestId('pull-request-comment')).toHaveCount(0);
+
+    // Close shows Closed and a timeline line; Reopen undoes both.
+    const events = page.getByTestId('pull-request-event');
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(page.getByText('Closed', { exact: true }).first()).toBeVisible();
+    await expect(events.filter({ hasText: 'closed this pull request' })).toHaveCount(1);
+    await expect(page.getByRole('button', { name: 'Reopen', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Reopen', exact: true }).click();
+    await expect(page.getByText('Open', { exact: true }).first()).toBeVisible();
+    await expect(events.filter({ hasText: 'reopened this pull request' })).toHaveCount(1);
+    await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
+
+    // Edit changes the title.
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading', { name: 'Edit pull request', exact: true })).toBeVisible();
+    await dialog.getByRole('textbox', { name: 'Title', exact: true }).fill('Add the pull helper, edited');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByTestId('pull-request-title')).toHaveText('Add the pull helper, edited');
+    await expect(events.filter({ hasText: 'edited the title or description' })).toHaveCount(1);
+  });
+
+  test('the lists and the item activity show it', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { item, repo, ref } = await setUpStartedItem(request, testUser, testProject);
+    const { path } = await openThroughApi(request, testUser, testProject, item, 'Listed pull request');
+    const row = (p: Page) => p.getByRole('link', { name: 'Listed pull request', exact: true });
+
+    await page.goto(`/d/projects/${testProject.key}/pull-requests`);
+    await expect(row(page)).toBeVisible();
+    await expect(page.getByText(ref, { exact: true })).toBeVisible();
+
+    // The repository's page has the tab, and its list holds the same pull request.
+    await page.goto(`/d/projects/${testProject.key}/repositories/${repo.id}`);
+    await page.getByRole('navigation', { name: 'Repository sections' }).getByRole('link', { name: 'Pull requests', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/repositories/${repo.id}/pull-requests$`));
+    await expect(row(page)).toBeVisible();
+
+    // The item's tab lists it, and its Activity says the pull request was linked.
+    await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}?tab=pull-requests`);
+    await expect(row(page)).toBeVisible();
+    await row(page).click();
+    await expect(page).toHaveURL(new RegExp(`${path}$`));
+    await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}?tab=activity`);
+    await expect(page.getByText('linked pull request').first()).toBeVisible();
+  });
+
+  test('commits and files outlast the session', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { item } = await setUpStartedItem(request, testUser, testProject);
+    const { path } = await openThroughApi(request, testUser, testProject, item, 'Outlives the session');
+
+    // Loom reports the session gone, and the item's session view (the read that sees loom's 404) ends the row.
+    await killStubSession(request, await loomSessionId(request, testUser, testProject.key, item.item_number));
+    await expect
+      .poll(
+        async () => {
+          const res = await request.get(
+            `${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/agent-session`,
+            { headers: { Authorization: `Bearer ${testUser.token}` } },
+          );
+          return res.ok() ? (await res.json()).data.session.ended_at !== null : false;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+
+    await page.goto(`${path}?tab=commits`);
+    await expect(page.getByText('pull work', { exact: true })).toBeVisible({ timeout: 15_000 });
+    await page.goto(`${path}?tab=files`);
+    await expect(page.getByRole('button', { name: /pull\.go/ })).toBeVisible();
+    await expect(page.getByText('func pull() {}')).toBeVisible();
+  });
+
+  test('a viewer reads the page and changes nothing', async ({ page, browser, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { item } = await setUpStartedItem(request, testUser, testProject);
+    const { path } = await openThroughApi(request, testUser, testProject, item, 'Read only');
+    const viewer = await createLoggedInUser(request, getAdminToken(), `e2e-viewer-${randomUUID().slice(0, 8)}@test.local`, 'E2E Viewer');
+    try {
+      await api.addMember(request, testUser.token, testProject.key, viewer.id, 'viewer');
+      const context = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+        storageState: { cookies: [], origins: [{ origin: BASE_URL, localStorage: [{ name: 'weaver_token', value: viewer.token }] }] },
+      });
+      try {
+        const viewerPage = await context.newPage();
+        // The buttons wait for the members, so their absence holds only once the members have been read.
+        const membersRead = viewerPage.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith(`/projects/${testProject.key}/members`));
+        await viewerPage.goto(path);
+        await membersRead;
+        await expect(viewerPage.getByRole('heading', { level: 1 })).toContainText('Read only');
+        await expect(viewerPage.getByText('Open', { exact: true }).first()).toBeVisible();
+        await expect(viewerPage.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
+        await expect(viewerPage.getByRole('button', { name: 'Close', exact: true })).toHaveCount(0);
+        await expect(viewerPage.getByLabel('Add a comment', { exact: true })).toHaveCount(0);
+      } finally {
+        await context.close();
+      }
+    } finally {
+      await api.deactivateUser(request, getAdminToken(), viewer.id).catch(() => {});
+    }
+    // Control: the owner's page of the same pull request offers them.
+    await page.goto(path);
+    await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
+    await expect(page.getByLabel('Add a comment', { exact: true })).toBeVisible();
+  });
+});

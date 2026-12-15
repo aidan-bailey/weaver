@@ -3,11 +3,13 @@ import { test, expect, getAdminToken, type TestProject, type TestUser } from '..
 import * as api from '../../lib/api';
 import {
   STUB_BASE,
+  STUB_HEAD,
   clearStubMockup,
   loomSessionId,
   sendAgentReply,
   setStubDiff,
   setStubMockup,
+  setStubWhereabouts,
   setUpAgentItem,
   startAgentAndWait,
 } from '../../lib/loom';
@@ -15,6 +17,9 @@ import {
 // Every stub agent's first turn reads the same.
 const FIRST_TURN = 'I read the item and have a question before I start.';
 const SHORT_BASE = STUB_BASE.slice(0, 7);
+const SHORT_HEAD = STUB_HEAD.slice(0, 7);
+// The head a commit moves the branch to.
+const NEXT_HEAD = '2222222222222222222222222222222222222222';
 const TITLE_B = 'Second agent item';
 
 const panelOf = (page: Page) => page.getByRole('region', { name: 'Agent panel', exact: true });
@@ -61,6 +66,8 @@ function f(path: string, over: FileIn = {}) {
 const GO_FILE = 'api/internal/handler/agent_session.go';
 const goFile = (lines: string[]) => f(GO_FILE, { hunks: [{ header: '@@ -401,6 +401,8 @@ func Turns', lines }] });
 const tsxFile = () => f('web/src/x.tsx', { status: 'A', hunks: [{ header: '@@ -0,0 +1 @@', lines: ['+a'] }] });
+const NOTES_FILE = 'docs/notes.md';
+const notesFile = () => f(NOTES_FILE, { hunks: [{ header: '@@ -1 +1,2 @@', lines: [' a', '+not yet committed'] }] });
 const rowFor = (page: Page, path: string) => panelOf(page).getByRole('button', { name: new RegExp(path.split('/').pop()!.replace(/\./g, '\\.')) });
 
 test.describe('Agents workspace changes', () => {
@@ -174,6 +181,58 @@ test.describe('Agents workspace changes', () => {
       const reload = page.waitForRequest(isDiffGet, { timeout: 10000 });
       await panel.getByRole('button', { name: 'Reload the changes', exact: true }).click();
       await reload;
+    });
+  });
+
+  test("the tab lists only what isn't committed, on the head it sits on", async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      // A loom with the uncommitted-only mode: `files` is the branch against its base, `uncommitted` the worktree against its head.
+      await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [goFile(['+committed']), tsxFile()], uncommitted: [notesFile()] });
+      const read = page.waitForResponse((r) => isDiffGet(r.request()));
+      await page.goto(path);
+      const response = await read;
+      expect(new URL(response.url()).searchParams.get('against')).toBe('head');
+
+      const panel = panelOf(page);
+      await expect(panel).toBeVisible({ timeout: 15000 });
+      await expect(rowFor(page, NOTES_FILE)).toBeVisible({ timeout: 15000 });
+      await expect(rowFor(page, GO_FILE)).toHaveCount(0);
+      await expect(rowFor(page, 'web/src/x.tsx')).toHaveCount(0);
+      await expect(panel.getByText('1 file', { exact: true })).toBeVisible();
+      await expect(panel.getByText(`uncommitted on ${SHORT_HEAD}`, { exact: true })).toBeVisible();
+    });
+  });
+
+  test('nothing uncommitted says so, on the head', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [goFile(['+committed'])], uncommitted: [] });
+      await page.goto(path);
+      const panel = panelOf(page);
+      await expect(panel).toBeVisible({ timeout: 15000 });
+      await expect(panel.getByText(`Nothing uncommitted on ${SHORT_HEAD}.`, { exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(rowFor(page, GO_FILE)).toHaveCount(0);
+    });
+  });
+
+  test('a commit re-reads the tab without a reload', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubWhereabouts(request, sessionId, { head: STUB_HEAD, ahead: 1 });
+      await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [goFile(['+first'])], uncommitted: [notesFile()] });
+      await page.goto(path);
+      const panel = panelOf(page);
+      await expect(rowFor(page, NOTES_FILE)).toBeVisible({ timeout: 15000 });
+
+      // The agent commits its notes: the branch's counts stay, its head moves, and the worktree is clean. Only the head
+      // the next session read brings says the patch changed.
+      const reread = page.waitForRequest(isDiffGet, { timeout: 20000 });
+      await setStubDiff(request, sessionId, { head: NEXT_HEAD, files: [goFile(['+first'])], uncommitted: [] });
+      await setStubWhereabouts(request, sessionId, { head: NEXT_HEAD, ahead: 2 });
+      await reread;
+      await expect(panel.getByText(`Nothing uncommitted on ${NEXT_HEAD.slice(0, 7)}.`, { exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(rowFor(page, NOTES_FILE)).toHaveCount(0);
     });
   });
 

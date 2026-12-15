@@ -204,11 +204,13 @@ export const STUB_BASE = '0123456789abcdef0123456789abcdef01234567';
  * Gives the stub's session a worktree patch (loom's GET /sessions/{id}/diff): `files` are loom's file objects, and the
  * session's diff counts are their sums; `head` is the commit the patch was read at (a loom that reports none sends no
  * `head`, and then refuses a land that names one); `refuse` makes loom refuse to serve the patch (409) with that reason.
+ * `uncommitted` (file objects too) makes the session a loom with the uncommitted-only mode: a read against the head
+ * answers them, with `against: 'head'`; without it the stub answers `files` with no `against`, as an older loom.
  */
 export async function setStubDiff(
   request: APIRequestContext,
   id: number,
-  patch: { base?: string; head?: string; files?: unknown[]; refuse?: string },
+  patch: { base?: string; head?: string; files?: unknown[]; refuse?: string; uncommitted?: unknown[] },
 ): Promise<void> {
   const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/diff`, { data: patch });
   if (!res.ok()) throw new Error(`Stub diff set failed (${res.status()}): ${await res.text()}`);
@@ -240,15 +242,31 @@ export async function stubLandCalls(request: APIRequestContext, id: number): Pro
   return (await res.json()).calls;
 }
 
+/** Loom's push state on a session (ADEVT-1161): a field left out takes the stub's default (auto true, the rest ''). */
+export interface StubPushState {
+  auto?: boolean;
+  head?: string;
+  at?: string;
+  error?: string;
+  error_at?: string;
+}
+
 /**
  * Sets how the stub session's push (loom's POST /sessions/{id}/push) answers: `status` makes loom answer that status
  * (a 503 is loom's token timeout), else `refuse` makes it refuse (409) with that reason; `delay_ms` holds the answer,
- * `notices` are loom's own.
+ * `notices` are loom's own. `state` makes the session a loom with push-on-commit: it reports `push`, and its push
+ * never commits, records a refusal as the state's error, and on success sets the state's head to the branch's head.
  */
 export async function setStubPush(
   request: APIRequestContext,
   id: number,
-  push: { refuse?: string; status?: number; delay_ms?: number; notices?: { text: string; error: boolean; at: string }[] },
+  push: {
+    refuse?: string;
+    status?: number;
+    delay_ms?: number;
+    notices?: { text: string; error: boolean; at: string }[];
+    state?: StubPushState;
+  },
 ): Promise<void> {
   const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/push`, { data: push });
   if (!res.ok()) throw new Error(`Stub push set failed (${res.status()}): ${await res.text()}`);
@@ -271,7 +289,8 @@ export interface StubWhereabouts {
 
 /**
  * Gives the stub's session branch facts (head, commits ahead of its base, pull request). A land then sets `ahead` to 0,
- * and a push moves a set `head` to STUB_PUSHED_HEAD, as loom's own answers follow them.
+ * and a push moves a set `head` to STUB_PUSHED_HEAD (unless `setStubPush` gave a push state: that push never commits),
+ * as loom's own answers follow them.
  */
 export async function setStubWhereabouts(request: APIRequestContext, id: number, facts: StubWhereabouts): Promise<void> {
   const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/branch`, { data: facts });

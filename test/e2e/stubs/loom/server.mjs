@@ -60,7 +60,10 @@
 // over the files (zeros with none), and GET /api/v1/sessions/{id}/diff answers {base, files}, or 409 with `refuse`
 // as its error. With nothing stored it answers {base: STUB_BASE, files: []}. A `head` in the hook's body (a string) is the
 // commit the patch was read at: the diff then answers {base, head, files}, and without one it carries no `head`, as a loom
-// that does not report it.
+// that does not report it. An `uncommitted` list in the hook's body (loom's file objects) makes the session a loom with
+// the uncommitted-only mode (ADEVT-1162): the diff then reads its `against` parameter, answering `files` with
+// against: 'base' for none or `base`, `uncommitted` with against: 'head' for `head`, and 400 `against must be base or
+// head` for anything else. Without the list the stub ignores the parameter and sends no `against`, as an older loom.
 // PUT /__stub/sessions/{id}/land (no auth) with {refuse?, base?, delay_ms?, notices?} sets how the session's land answers;
 // GET on the same path answers {calls: [{head}]}, every land the session received in order (`head` is null for a body
 // with none; a land refused for its body is not recorded). POST /api/v1/sessions/{id}/land is loom's land: a body with a
@@ -73,7 +76,12 @@
 // push: the call is counted, `delay_ms` passes, and a stored `status` answers that status with `the push is still running`
 // (as loom's 503 does when its token wait runs out), else a stored `refuse` is 409 with it as the error, else 200 {notices
 // (stored, else null)}; a 200 while the session's diff carries a `head` moves that head to STUB_PUSHED_HEAD, as loom's
-// commit of a dirty worktree moves the branch before it pushes.
+// commit of a dirty worktree moves the branch before it pushes. A `state` in the hook's body ({auto?, head?, at?, error?,
+// error_at?}; auto defaults to true, the rest to '') makes the session a loom with push-on-commit (ADEVT-1161): the
+// session then reports it as `push`, and its push is "push now", which never commits: a stored `refuse` also becomes
+// the state's error (with error_at now) before the 409, and a 200 sets the state's head to the branch's (the branch
+// facts' head, else the diff's, else STUB_HEAD) and its at to now, clears the error, moves no head, and answers {branch,
+// head, notices}. `status` answers as before and changes nothing. Without a `state` the session reports no `push`.
 // PUT /__stub/sessions/{id}/branch (no auth) with {head?, ahead?, parity_known?, pr?} sets the branch facts the session
 // reports (ADEVT-688): `head` (default ''), `ahead` (default 0), `parity_known` (default true; always false while the
 // session is Paused, as loom cannot count a paused session's branch) and `pr` ({number, state, checks, url?}, default
@@ -231,6 +239,7 @@ function view(s) {
     parity_known: s.status === 'Paused' ? false : (s.branchFacts?.parity_known ?? true), pr: s.branchFacts?.pr ?? null, account: '', agents: null,
     remote_url: '', asks: s.asks, claude: true, mockup: s.mockup ? { screen: s.mockup.screen, changed: s.mockup.changed, fresh: true } : null, jobs: s.jobs?.list ?? [], jobs_label: '', jobs_focus: s.jobs?.focus ?? 0,
     verdict: s.verdict, flows: flowSummaries(s), diff, usage: usage(s),
+    ...(s.pushState ? { push: { ...s.pushState } } : {}),
   }
 }
 
@@ -332,6 +341,7 @@ async function stubDiff(req, res, id) {
     files: Array.isArray(body?.files) ? body.files : [],
     head: typeof body?.head === 'string' ? body.head : '',
     refuse: typeof body?.refuse === 'string' ? body.refuse : '',
+    uncommitted: Array.isArray(body?.uncommitted) ? body.uncommitted : null,
   }
   send(res, 200, {})
 }
@@ -418,10 +428,21 @@ function jobLog(res, s, job, query) {
   send(res, 200, { text: bytes.subarray(start, end).toString('utf8'), start, end, cut, reset })
 }
 
-function diffPage(res, s) {
+function diffPage(res, s, query) {
   if (s.diff?.refuse) return send(res, 409, { error: s.diff.refuse })
   const page = { base: s.diff?.base ?? STUB_BASE, files: s.diff?.files ?? [] }
   if (s.diff?.head) page.head = s.diff.head
+  if (Array.isArray(s.diff?.uncommitted)) {
+    const against = query.get('against') ?? ''
+    if (against === 'head') {
+      page.against = 'head'
+      page.files = s.diff.uncommitted
+    } else if (against === '' || against === 'base') {
+      page.against = 'base'
+    } else {
+      return send(res, 400, { error: 'against must be base or head' })
+    }
+  }
   send(res, 200, page)
 }
 
@@ -494,6 +515,9 @@ async function stubPush(req, res, id) {
     delay_ms: Number.isFinite(body?.delay_ms) ? body.delay_ms : 0,
     notices: Array.isArray(body?.notices) ? body.notices : null,
   }
+  if (body?.state && typeof body.state === 'object') {
+    s.pushState = { auto: true, head: '', at: '', error: '', error_at: '', ...body.state }
+  }
   send(res, 200, {})
 }
 
@@ -502,6 +526,16 @@ async function push(res, s) {
   const cfg = s.push ?? { refuse: '', status: 0, delay_ms: 0, notices: null }
   if (cfg.delay_ms > 0) await new Promise((resolve) => setTimeout(resolve, cfg.delay_ms))
   if (cfg.status) return send(res, cfg.status, { error: 'the push is still running' })
+  if (s.pushState) {
+    // Push now: pushes the branch's commits as they are, never committing first.
+    if (cfg.refuse) {
+      s.pushState = { ...s.pushState, error: cfg.refuse, error_at: new Date().toISOString() }
+      return send(res, 409, { error: cfg.refuse })
+    }
+    const head = s.branchFacts?.head || s.diff?.head || STUB_HEAD
+    s.pushState = { ...s.pushState, head, at: new Date().toISOString(), error: '', error_at: '' }
+    return send(res, 200, { branch: s.branch, head, notices: cfg.notices })
+  }
   if (cfg.refuse) return send(res, 409, { error: cfg.refuse })
   if (s.diff?.head) s.diff.head = STUB_PUSHED_HEAD
   if (s.branchFacts?.head) s.branchFacts.head = STUB_PUSHED_HEAD
@@ -871,7 +905,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && rest === '') return send(res, 200, view(s))
   if (req.method === 'GET' && rest === '/mockup/page') return mockupPage(res, s)
   if (req.method === 'GET' && rest === '/flow/doc') return flowDoc(res, s, url.searchParams)
-  if (req.method === 'GET' && rest === '/diff') return diffPage(res, s)
+  if (req.method === 'GET' && rest === '/diff') return diffPage(res, s, url.searchParams)
   const jl = rest.match(/^\/jobs\/(\d+)\/log$/)
   if (req.method === 'GET' && jl) return jobLog(res, s, Number(jl[1]), url.searchParams)
   if (req.method === 'POST' && rest === '/land') return land(res, s, body)

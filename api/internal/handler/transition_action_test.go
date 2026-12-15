@@ -943,3 +943,55 @@ func TestTransitionActionHandler_HomeRepoSwitch(t *testing.T) {
 		t.Fatalf("patch: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestTransitionActionHandler_ContinueBranchSwitch(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	a := e.create(t, `{"action_type":"start_session","prompt":"go","continue_branch":true}`)
+	if !a.ContinueBranch {
+		t.Fatalf("created %+v, want continue_branch echoed", a)
+	}
+	if off := e.create(t, `{"action_type":"start_session","prompt":"go"}`); off.ContinueBranch {
+		t.Error("the switch defaults to off")
+	}
+
+	w := e.do(t, e.admin, http.MethodGet, e.base(), "")
+	var list struct{ Data []transitionActionResponse }
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Data) != 2 || !list.Data[0].ContinueBranch || list.Data[1].ContinueBranch {
+		t.Fatalf("list %+v", list.Data)
+	}
+	if !strings.Contains(w.Body.String(), `"continue_branch":true`) {
+		t.Errorf("body lacks continue_branch: %s", w.Body.String())
+	}
+
+	// Another action type cannot carry the switch.
+	w = e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"prompt_session","prompt":"x","continue_branch":true}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_continue_branch_type" {
+		t.Fatalf("expected 400 transition_action_continue_branch_type, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// A patch switches it off.
+	w = e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(), `{"continue_branch":false}`)
+	var upd struct{ Data transitionActionResponse }
+	_ = json.Unmarshal(w.Body.Bytes(), &upd)
+	if w.Code != http.StatusOK || upd.Data.ContinueBranch {
+		t.Fatalf("patch: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestTransitionActionHandler_StartSessionSkillEchoed(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"start_session","session_policy":"new","prompt":"go","skill_name":"implement"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct{ Data transitionActionResponse }
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Data.SkillName == nil || *resp.Data.SkillName != "implement" {
+		t.Errorf("skill_name = %v, want implement", resp.Data.SkillName)
+	}
+}

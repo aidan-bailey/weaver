@@ -2704,6 +2704,7 @@
   "errors.transition_action_reorder_mismatch": "Die neue Reihenfolge muss jede Aktion des Übergangs genau einmal enthalten.",
   "errors.transition_action_post_output_taken": "Eine andere Aktion dieses Übergangs postet ihre Ausgabe bereits als Kommentar.",
   "errors.transition_action_home_repo_type": "Nur eine Aktion zum Starten einer Sitzung kann im Home-Repository ausgeführt werden.",
+  "errors.transition_action_continue_branch_type": "Nur eine Aktion zum Starten einer Sitzung kann den Branch des Elements fortsetzen.",
   "errors.transition_action_not_assignee": "Weise dir das Element selbst zu, um die Übergangsaktionen auszuführen.",
   "errors.transition_action_skill_required": "Eine Aktion „Assistenten-Skill ausführen“ braucht einen Skill.",
   "errors.transition_action_skill_invalid": "„{{skill}}“ ist kein gültiger Skill-Name.",

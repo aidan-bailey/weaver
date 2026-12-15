@@ -2704,6 +2704,7 @@
   "errors.transition_action_reorder_mismatch": "Le nouvel ordre doit contenir chaque action de la transition exactement une fois.",
   "errors.transition_action_post_output_taken": "Une autre action de cette transition publie déjà sa sortie en commentaire.",
   "errors.transition_action_home_repo_type": "Seule une action de démarrage de session peut s'exécuter dans le dépôt principal.",
+  "errors.transition_action_continue_branch_type": "Seule une action de démarrage de session peut poursuivre la branche de l'élément.",
   "errors.transition_action_not_assignee": "Assignez-vous l'élément pour exécuter les actions de sa transition.",
   "errors.transition_action_skill_required": "Une action d'exécution de compétence de l'assistant nécessite une compétence.",
   "errors.transition_action_skill_invalid": "« {{skill}} » n'est pas un nom de compétence valide.",

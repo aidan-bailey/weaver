@@ -2704,6 +2704,7 @@
   "errors.transition_action_reorder_mismatch": "A nova ordem deve listar cada ação da transição exatamente uma vez.",
   "errors.transition_action_post_output_taken": "Outra ação desta transição já publica a sua saída como comentário.",
   "errors.transition_action_home_repo_type": "Apenas uma ação de iniciar sessão pode ser executada no repositório principal.",
+  "errors.transition_action_continue_branch_type": "Apenas uma ação de iniciar sessão pode continuar o branch do item.",
   "errors.transition_action_not_assignee": "Atribua o item a você para executar as ações da transição.",
   "errors.transition_action_skill_required": "Uma ação de executar habilidade do assistente precisa de uma habilidade.",
   "errors.transition_action_skill_invalid": "\"{{skill}}\" não é um nome de habilidade válido.",

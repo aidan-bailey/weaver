@@ -75,8 +75,12 @@ type CreateTransitionActionInput struct {
 	SessionPolicy       string
 	PostOutputAsComment *bool
 	AllowHomeRepo       *bool
-	Enabled             *bool
-	// SkillName names the assistant skill a run_agent action runs.
+	// ContinueBranch (start_session only) makes the session work on the
+	// item's existing branch; nil is false.
+	ContinueBranch *bool
+	Enabled        *bool
+	// SkillName names the assistant skill a run_agent or start_session action
+	// runs.
 	SkillName *string
 	// Agent is the key of the assistant agent a run_agent action runs. The
 	// deprecated type run_assistant_skill takes none: it means the Assistant.
@@ -86,8 +90,8 @@ type CreateTransitionActionInput struct {
 // UpdateTransitionActionInput holds a partial update: nil fields are kept.
 // An empty Prompt or SkillName clears it, and a non-nil empty ContextFields
 // clears them. Changing a run_agent action to another type clears its skill
-// unless SkillName says otherwise, and its agent unless Agent does. An Agent
-// that is sent is resolved again.
+// unless SkillName says otherwise, and its agent unless Agent does; a skill
+// stays valid on start_session. An Agent that is sent is resolved again.
 type UpdateTransitionActionInput struct {
 	ActionType          *string
 	Prompt              *string
@@ -95,6 +99,7 @@ type UpdateTransitionActionInput struct {
 	SessionPolicy       *string
 	PostOutputAsComment *bool
 	AllowHomeRepo       *bool
+	ContinueBranch      *bool
 	Enabled             *bool
 	SkillName           *string
 	Agent               *string
@@ -150,6 +155,7 @@ func (s *TransitionActionService) Create(ctx context.Context, info *model.AuthIn
 		SessionPolicy:       input.SessionPolicy,
 		PostOutputAsComment: post,
 		AllowHomeRepo:       input.AllowHomeRepo != nil && *input.AllowHomeRepo,
+		ContinueBranch:      input.ContinueBranch != nil && *input.ContinueBranch,
 		Enabled:             input.Enabled == nil || *input.Enabled,
 		SkillName:           input.SkillName,
 		Agent:               input.Agent,
@@ -242,6 +248,9 @@ func (s *TransitionActionService) Update(ctx context.Context, info *model.AuthIn
 	}
 	if input.AllowHomeRepo != nil {
 		a.AllowHomeRepo = *input.AllowHomeRepo
+	}
+	if input.ContinueBranch != nil {
+		a.ContinueBranch = *input.ContinueBranch
 	}
 	if input.Enabled != nil {
 		a.Enabled = *input.Enabled
@@ -545,6 +554,10 @@ func normalizeAndValidate(a *model.TransitionAction) error {
 		return model.NewKeyedError(model.ErrValidation, "transition_action_home_repo_type",
 			"only a start-session action can run in the home repository", nil)
 	}
+	if a.ContinueBranch && a.ActionType != model.TransitionActionStartSession {
+		return model.NewKeyedError(model.ErrValidation, "transition_action_continue_branch_type",
+			"only a start-session action can continue the item's branch", nil)
+	}
 	if a.Prompt == nil && promptRequired(a.ActionType) {
 		return errTransitionPromptRequired(a.ActionType)
 	}
@@ -576,12 +589,17 @@ func normalizeAndValidate(a *model.TransitionAction) error {
 
 // validateTransitionActionRun checks the rules of running an agent: a run_agent
 // action names an agent, runs a valid skill, a prompt or both, and sends no
-// context fields and posts nothing; no other type names an agent or a skill.
-// Whether the agent exists is resolveActionAgent's check.
+// context fields and posts nothing; a start_session action may also run a valid
+// skill, and no other type names an agent or a skill. Whether the agent exists
+// is resolveActionAgent's check.
 func validateTransitionActionRun(a *model.TransitionAction) error {
 	typeParam := map[string]string{"type": a.ActionType}
 	if a.ActionType != model.TransitionActionRunAgent {
-		if a.SkillName != nil {
+		if a.SkillName != nil && a.ActionType == model.TransitionActionStartSession {
+			if !assistantSkillNamePattern.MatchString(*a.SkillName) {
+				return errTransitionSkillInvalid(*a.SkillName)
+			}
+		} else if a.SkillName != nil {
 			return model.NewKeyedError(model.ErrValidation, "transition_action_skill_unsupported",
 				fmt.Sprintf("a %s action does not run a skill", a.ActionType), typeParam)
 		}
@@ -600,8 +618,7 @@ func validateTransitionActionRun(a *model.TransitionAction) error {
 			"a run_agent action needs a skill, a prompt, or both", nil)
 	}
 	if a.SkillName != nil && !assistantSkillNamePattern.MatchString(*a.SkillName) {
-		return model.NewKeyedError(model.ErrValidation, "transition_action_skill_invalid",
-			fmt.Sprintf("%q is not a valid skill name", *a.SkillName), map[string]string{"skill": *a.SkillName})
+		return errTransitionSkillInvalid(*a.SkillName)
 	}
 	if len(a.ContextFields) > 0 {
 		return model.NewKeyedError(model.ErrValidation, "transition_action_context_fields_unsupported",
@@ -612,6 +629,11 @@ func validateTransitionActionRun(a *model.TransitionAction) error {
 			fmt.Sprintf("a %s action does not post its output as a comment", a.ActionType), typeParam)
 	}
 	return nil
+}
+
+func errTransitionSkillInvalid(skill string) error {
+	return model.NewKeyedError(model.ErrValidation, "transition_action_skill_invalid",
+		fmt.Sprintf("%q is not a valid skill name", skill), map[string]string{"skill": skill})
 }
 
 func isSessionPolicy(p string) bool {

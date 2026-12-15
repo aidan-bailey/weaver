@@ -382,7 +382,6 @@ func TestTransitionAction_SkillValidation(t *testing.T) {
 		{"scoped skill", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant"), SkillName: strPtr("me:triage")}, "transition_action_skill_invalid"},
 		{"context fields", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant"), SkillName: strPtr("triage"), ContextFields: []string{"title"}}, "transition_action_context_fields_unsupported"},
 		{"post output", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant"), SkillName: strPtr("triage"), PostOutputAsComment: ptr(true)}, "transition_action_post_output_unsupported"},
-		{"skill on start_session", CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), SkillName: strPtr("triage")}, "transition_action_skill_unsupported"},
 		{"skill on end_session", CreateTransitionActionInput{ActionType: model.TransitionActionEndSession, SkillName: strPtr("triage")}, "transition_action_skill_unsupported"},
 		{"skill with start policy", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant"), SkillName: strPtr("triage"), SessionPolicy: model.SessionPolicyNew}, "transition_action_policy_mismatch"},
 	}
@@ -407,10 +406,10 @@ func TestTransitionAction_SkillValidationParams(t *testing.T) {
 		t.Errorf("params = %v, want skill=me:triage", params)
 	}
 	_, err = f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID,
-		CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), SkillName: strPtr("triage")})
+		CreateTransitionActionInput{ActionType: model.TransitionActionPromptSession, SessionPolicy: model.SessionPolicyReuse, Prompt: strPtr("x"), SkillName: strPtr("triage")})
 	_, params = model.ErrorKey(err)
-	if params["type"] != model.TransitionActionStartSession {
-		t.Errorf("params = %v, want type=start_session", params)
+	if params["type"] != model.TransitionActionPromptSession {
+		t.Errorf("params = %v, want type=prompt_session", params)
 	}
 }
 
@@ -1007,6 +1006,81 @@ func TestTransitionAction_HomeRepoSwitch(t *testing.T) {
 	got, err = f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, kept.ID, UpdateTransitionActionInput{Enabled: ptr(false)})
 	if err != nil || !got.AllowHomeRepo {
 		t.Fatalf("omitted switch: %+v, %v", got, err)
+	}
+}
+
+func TestTransitionAction_ContinueBranchSwitch(t *testing.T) {
+	ctx := context.Background()
+	f := newTransitionActionFixture()
+
+	on := startInput("start")
+	on.ContinueBranch = ptr(true)
+	a := f.create(t, on)
+	if !a.ContinueBranch || !f.repo.actions[a.ID].ContinueBranch {
+		t.Fatalf("start_session created with the switch on: %+v", a)
+	}
+	if off := f.create(t, startInput("start")); off.ContinueBranch {
+		t.Error("the switch defaults to off")
+	}
+
+	prompt := "prompt"
+	_, err := f.svc.Create(ctx, f.admin, f.workflowID, f.transitionID, CreateTransitionActionInput{
+		ActionType: model.TransitionActionPromptSession, Prompt: &prompt, ContinueBranch: ptr(true)})
+	wantKey(t, err, model.ErrValidation, "transition_action_continue_branch_type")
+
+	// Changing the type while the switch stays on is refused...
+	_, err = f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{
+		ActionType: ptr(model.TransitionActionPromptSession), SessionPolicy: ptr(model.SessionPolicyReuse)})
+	wantKey(t, err, model.ErrValidation, "transition_action_continue_branch_type")
+	if stored := f.repo.actions[a.ID]; stored.ActionType != model.TransitionActionStartSession {
+		t.Error("a refused update changed the stored action")
+	}
+
+	// ...and accepted when the same patch turns the switch off.
+	got, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{
+		ActionType: ptr(model.TransitionActionPromptSession), SessionPolicy: ptr(model.SessionPolicyReuse), ContinueBranch: ptr(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ActionType != model.TransitionActionPromptSession || got.ContinueBranch {
+		t.Errorf("got %+v", got)
+	}
+
+	// An update that omits the switch keeps it.
+	kept := f.create(t, on)
+	got, err = f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, kept.ID, UpdateTransitionActionInput{Enabled: ptr(false)})
+	if err != nil || !got.ContinueBranch {
+		t.Fatalf("omitted switch: %+v, %v", got, err)
+	}
+}
+
+func TestTransitionAction_StartSessionSkill(t *testing.T) {
+	ctx := context.Background()
+	f := newTransitionActionFixture()
+
+	a := f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, SessionPolicy: model.SessionPolicyNew,
+		Prompt: strPtr("Moved."), SkillName: strPtr("implement")})
+	if a.SkillName == nil || *a.SkillName != "implement" {
+		t.Fatalf("skill = %v, want implement", a.SkillName)
+	}
+	if stored := f.repo.actions[a.ID]; stored.SkillName == nil || *stored.SkillName != "implement" {
+		t.Errorf("stored skill = %v, want implement", stored.SkillName)
+	}
+
+	_, err := f.svc.Create(ctx, f.admin, f.workflowID, f.transitionID, CreateTransitionActionInput{
+		ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), SkillName: strPtr("Implement")})
+	wantKey(t, err, model.ErrValidation, "transition_action_skill_invalid")
+
+	_, err = f.svc.Create(ctx, f.admin, f.workflowID, f.transitionID, CreateTransitionActionInput{
+		ActionType: model.TransitionActionStartSession, SkillName: strPtr("implement")})
+	wantKey(t, err, model.ErrValidation, "transition_action_prompt_required")
+
+	_, err = f.svc.Create(ctx, f.admin, f.workflowID, f.transitionID, CreateTransitionActionInput{
+		ActionType: model.TransitionActionPromptSession, SessionPolicy: model.SessionPolicyReuse, Prompt: strPtr("x"), SkillName: strPtr("implement")})
+	wantKey(t, err, model.ErrValidation, "transition_action_skill_unsupported")
+	_, params := model.ErrorKey(err)
+	if params["type"] != model.TransitionActionPromptSession {
+		t.Errorf("params = %v, want type=prompt_session", params)
 	}
 }
 

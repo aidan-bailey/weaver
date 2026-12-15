@@ -116,6 +116,19 @@ function invalidatePullRequests(qc: QueryClient, projectKey: string) {
 }
 
 /**
+ * Refreshes what a comment changes: the pull request's comments and the lists' comment counts (the project's and
+ * repositories' lists, and the items' tabs). Never the compare, which re-runs git on the mirror, nor the detail,
+ * which has no comment count.
+ */
+function invalidatePullRequestComments(qc: QueryClient, projectKey: string, repoId: string, number: number) {
+  return Promise.all([
+    qc.invalidateQueries({ queryKey: pullRequestKeys.comments(projectKey, repoId, number) }),
+    qc.invalidateQueries({ queryKey: pullRequestKeys.lists(projectKey) }),
+    qc.invalidateQueries({ queryKey: [...pullRequestKeys.all(projectKey), 'item'] }),
+  ])
+}
+
+/**
  * Refreshes the item page's own queries (its Activity list, `['projects', projectKey, 'items', itemNumber, 'events']`,
  * records a pull_request_linked or pull_request_unlinked entry) beside the project's pull request queries.
  */
@@ -163,7 +176,7 @@ export function useCreatePullRequestComment(projectKey: string, repoId: string, 
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (body: string) => createPullRequestComment(projectKey, repoId, number, body),
-    onSuccess: () => invalidatePullRequests(qc, projectKey),
+    onSuccess: () => invalidatePullRequestComments(qc, projectKey, repoId, number),
   })
 }
 
@@ -172,7 +185,7 @@ export function useUpdatePullRequestComment(projectKey: string, repoId: string, 
   return useMutation({
     mutationFn: ({ commentId, body }: { commentId: string; body: string }) =>
       updatePullRequestComment(projectKey, repoId, number, commentId, body),
-    onSuccess: () => invalidatePullRequests(qc, projectKey),
+    onSuccess: () => invalidatePullRequestComments(qc, projectKey, repoId, number),
   })
 }
 
@@ -180,7 +193,7 @@ export function useDeletePullRequestComment(projectKey: string, repoId: string, 
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (commentId: string) => deletePullRequestComment(projectKey, repoId, number, commentId),
-    onSuccess: () => invalidatePullRequests(qc, projectKey),
+    onSuccess: () => invalidatePullRequestComments(qc, projectKey, repoId, number),
   })
 }
 

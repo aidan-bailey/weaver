@@ -116,16 +116,25 @@ test.describe('Pull requests', () => {
     test.setTimeout(120_000);
     const { item } = await setUpStartedItem(request, testUser, testProject);
     const { path } = await openThroughApi(request, testUser, testProject, item, 'Add the pull helper');
+    const isCompare = (url: string) => /\/pull-requests\/[^/]+\/\d+\/compare$/.test(new URL(url).pathname);
+    const compared = page.waitForResponse((res) => isCompare(res.url()));
     await page.goto(path);
+    await compared;
     await expect(page.getByRole('heading', { level: 1 })).toContainText('Add the pull helper');
 
-    // A comment appears in the conversation, and the box empties.
+    // A comment appears in the conversation, and the box empties. It reads the mirror's compare again never.
+    const compares: string[] = [];
+    page.on('request', (req) => {
+      if (isCompare(req.url())) compares.push(req.url());
+    });
     const box = page.getByLabel('Add a comment', { exact: true });
     await box.fill('Looks fine to me.');
     await page.getByRole('button', { name: 'Comment', exact: true }).click();
     const comment = page.getByTestId('pull-request-comment').filter({ hasText: 'Looks fine to me.' });
     await expect(comment).toBeVisible();
     await expect(box).toHaveValue('');
+    await page.waitForTimeout(2000);
+    expect(compares, 'posting a comment re-read the compare').toEqual([]);
 
     // Deleting asks first: Cancel keeps it, Delete in the dialog removes it.
     await comment.getByRole('button', { name: 'Delete', exact: true }).click();

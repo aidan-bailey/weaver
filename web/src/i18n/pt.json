@@ -2366,7 +2366,7 @@
   "workitems.complexities.low": "Baixa",
   "workitems.complexities.medium": "Média",
   "workitems.complexities.xhigh": "Muito alta",
-  "workitems.filters.allComplexities": "Todas as complexidades",
+  "workitems.filters.allComplexities": "Complexidade",
   "workitems.filters.complexityNotSet": "Não definida",
   "workitems.graph.canvasLabel": "Grafo de itens de trabalho",
   "workitems.graph.find": "Buscar um item",

@@ -2366,7 +2366,7 @@
   "workitems.complexities.low": "低",
   "workitems.complexities.medium": "中",
   "workitems.complexities.xhigh": "极高",
-  "workitems.filters.allComplexities": "所有复杂度",
+  "workitems.filters.allComplexities": "复杂度",
   "workitems.filters.complexityNotSet": "未设置",
   "workitems.graph.canvasLabel": "工作项图谱",
   "workitems.graph.find": "查找工作项",

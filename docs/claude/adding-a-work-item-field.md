@@ -2,7 +2,7 @@
 
 **Symptom:** a new field (a pick-one like priority or complexity) shows on the item page but not in the list, a card, the assistant's context, a prompt placeholder or MCP. Or it sorts wrongly across pages, or a saved search drops it.
 
-**Cause:** one field passes through about a dozen places in three Go modules and the web app, and almost none of them fail to compile when one is missed. Complexity (ADEVT-10, `docs/superpowers/specs/2026-12-15-complexity-levels-design.md`) is the worked example: an optional level (`low`, `medium`, `high`, `xhigh`) that reaches every place below.
+**Cause:** one field passes through the places below in two Go modules (`api/` and `mcp/`) and the web app, and almost none of them fail to compile when one is missed. Complexity (ADEVT-10, `docs/superpowers/specs/2026-12-15-complexity-levels-design.md`) is the worked example: an optional level (`low`, `medium`, `high`, `xhigh`) that reaches every place below.
 
 **Rule:** decide first which of these places the field needs (the spec's "Where it shows" list), then change each in one branch.
 
@@ -10,7 +10,7 @@
 
 API (`api/`):
 1. **Model and storage:** a constant per value, an `IsValid…` check and the `*string` field on `model.WorkItem` (`api/internal/model/workitem.go`); a nullable column with a `CHECK` over the values, through `make migrate-new`. Unset is NULL in the database and omitted from the JSON (`omitempty`), never a default value.
-2. **Create and update:** the handler binds the field, the service validates it with `model.NewKeyedError(model.ErrValidation, "<field>_invalid", …)`, and the repository's insert, update and scan list it (`api/internal/repository/workitem.go`). Clearing is JSON `null` on a PATCH, and records a `<field>_cleared` event beside `recordFieldChange`'s `<field>_updated`. The error key goes in all nine locale files.
+2. **Create and update:** the handler binds the field, the service validates it with `model.NewKeyedError(model.ErrValidation, "<field>_invalid", …)`, and the repository's insert, update and scan list it (`api/internal/repository/workitem.go`). Clearing is JSON `null` on a PATCH, and records a `<field>_cleared` event beside `recordFieldChange`'s `<field>_updated`. The error key goes in every locale file in `web/src/i18n/`.
 3. **List filter, sort and saved search:** follow [`adding-a-work-item-filter.md`](adding-a-work-item-filter.md) for the filter, its `none` sentinel and `model.SavedSearchFilters`. A sort value goes in `isValidSortField` and in the sort switch of `WorkItemRepository.List`.
 4. **Transition-action placeholders:** the name in `model.TransitionActionPlaceholders` (`api/internal/model/transition_action.go`), the fill in `api/internal/service/transition_prompt.go` (`""` when unset), and `web/src/utils/transitionActions.ts`. These move together with `promptGrammarSentence` per the pairing rule in `api/CLAUDE.md`.
 5. **Assistant:** the field in `LIST_FILTERS` (`web/src/utils/assistantContext.ts`), in `preambleFilterKeys` and `savedSearchFilterText` (`api/internal/service/assistant_preamble.go`), and on the item tag line (`api/internal/service/assistant_tags_render.go`, fed by `api/internal/repository/assistant_tag.go`). An unattended run may set it only if the field's name is in `createItemsFields` and `updateItemsFields` (`api/internal/assistant/unattended.go`, checked by `DecideUnattended`).
@@ -20,7 +20,7 @@ MCP (`mcp/`, its own module):
 7. `WorkItem` in `mcp/client.go` and the create and update bodies; `get_items` output; `create_items`, `update_items` (a value or `'none'` to clear) and `find_items` (a filter array whose enum includes `none`, and the sort enum) in `mcp/tool_*.go`. Their schemas grow, so raise `maxDefinitionBytes` in `mcp/server_test.go` by what they added and extend its history comment, as ADEVT-644, 703, 1055 and 10 did. Follow [`adding-an-mcp-tool.md`](adding-an-mcp-tool.md) for anything else a tool change touches.
 
 Web (`web/`):
-8. **Types and strings:** `web/src/api/workitems.ts`, `web/src/api/savedSearches.ts`, and every label, header, sort name and error in all nine locale files.
+8. **Types and strings:** `web/src/api/workitems.ts`, `web/src/api/savedSearches.ts`, and every label, header, sort name and error in every locale file in `web/src/i18n/`.
 9. **Edit controls:** the sidebar (`web/src/components/workitems/DetailSidebar.tsx`), `WorkItemForm` (both layouts) and `CreateWorkItemModal`.
 10. **Lists:** a sortable column in `web/src/components/workitems/useWorkItemColumns.tsx`, the sort option and the filter control in `WorkItemFilters` (desktop bar and mobile modal), and the URL plumbing of the filter guide.
 11. **Cards:** a badge on the board card and `WorkItemMobileCard`, and on `web/src/components/workitems/graph/GraphSelectionCard.tsx`. The graph's field union (`web/src/utils/workItemGraphData.ts`) and `GraphNode` (`web/src/utils/workItemGraph.ts`) carry the value to it.

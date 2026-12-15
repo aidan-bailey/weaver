@@ -3,6 +3,7 @@ import { User, History } from 'lucide-react'
 import { ScrollableRow } from '@/components/ui/ScrollableRow'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import { ComplexityBadge } from '@/components/workitems/ComplexityBadge'
+import { isComplexity } from '@/utils/complexity'
 import { RepoTags } from '@/components/workitems/RepoTags'
 import { LabelChips } from '@/components/labels/LabelChips'
 import { ParentChip, SubItemRollup } from '@/components/workitems/SubItemBadges'
@@ -66,7 +67,9 @@ export function WorkItemMobileCard({ item, namespaceSlug, idBadge, statuses, sho
         <span className={`shrink-0 inline-flex ${isCompleted ? 'opacity-40' : ''}`}><TypeBadge type={item.type} /></span>
         <span className="shrink-0 inline-flex"><StatusBadge status={item.status} statuses={statuses} /></span>
         <span className={`shrink-0 inline-flex ${isCompleted ? 'opacity-40' : ''}`}><PriorityBadge priority={item.priority} /></span>
-        <span className={`shrink-0 inline-flex ${isCompleted ? 'opacity-40' : ''}`}><ComplexityBadge complexity={item.complexity} /></span>
+        {isComplexity(item.complexity) && (
+          <span className={`shrink-0 inline-flex ${isCompleted ? 'opacity-40' : ''}`}><ComplexityBadge complexity={item.complexity} /></span>
+        )}
         {!isCompleted && !showDates && item.sla && (
           <span className="shrink-0 inline-flex ml-auto"><SLAIndicator sla={item.sla} compact /></span>
         )}

@@ -2366,7 +2366,7 @@
   "workitems.complexities.low": "낮음",
   "workitems.complexities.medium": "보통",
   "workitems.complexities.xhigh": "매우 높음",
-  "workitems.filters.allComplexities": "모든 복잡도",
+  "workitems.filters.allComplexities": "복잡도",
   "workitems.filters.complexityNotSet": "설정 안 됨",
   "workitems.graph.canvasLabel": "작업 항목 그래프",
   "workitems.graph.find": "항목 찾기",

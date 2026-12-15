@@ -458,7 +458,6 @@
   "projects.settings.workflowUpdateError": "Failed to update workflow mapping.",
   "projects.settings.selectWorkflow": "Select a workflow...",
 
-
   "projects.settings.dangerZone": "Danger Zone",
   "projects.settings.deleteProject": "Delete",
   "projects.settings.deleteWarning": "All work items, comments, and relations in this project will be permanently deleted.",
@@ -720,7 +719,7 @@
   "workitems.filters.search": "Search items... ( / )",
   "workitems.filters.allTypes": "Type",
   "workitems.filters.allPriorities": "Priority",
-  "workitems.filters.allComplexities": "All complexities",
+  "workitems.filters.allComplexities": "Complexity",
   "workitems.filters.complexityNotSet": "Not set",
   "workitems.filters.allStatuses": "Status",
   "workitems.filters.allAssignees": "Assignee",

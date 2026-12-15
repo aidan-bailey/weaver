@@ -2708,6 +2708,7 @@
   "errors.transition_action_not_assignee": "전환 작업을 실행하려면 항목을 본인에게 할당하세요.",
   "errors.transition_action_skill_required": "어시스턴트 스킬 실행 작업에는 스킬이 필요합니다.",
   "errors.transition_action_skill_invalid": "\"{{skill}}\"은(는) 올바른 스킬 이름이 아닙니다.",
+  "errors.transition_action_skill_not_found": "이 항목에는 스킬 /{{skill}}이(가) 없거나 사용할 수 없습니다.",
   "errors.transition_action_skill_unsupported": "{{type}} 작업은 스킬을 실행할 수 없습니다.",
   "errors.transition_action_context_fields_unsupported": "{{type}} 작업은 컨텍스트 필드를 보내지 않습니다.",
   "errors.transition_action_post_output_unsupported": "{{type}} 작업은 출력을 댓글로 게시할 수 없습니다.",

@@ -2708,6 +2708,7 @@
   "errors.transition_action_not_assignee": "Weise dir das Element selbst zu, um die Übergangsaktionen auszuführen.",
   "errors.transition_action_skill_required": "Eine Aktion „Assistenten-Skill ausführen“ braucht einen Skill.",
   "errors.transition_action_skill_invalid": "„{{skill}}“ ist kein gültiger Skill-Name.",
+  "errors.transition_action_skill_not_found": "Der Skill /{{skill}} existiert für dieses Element nicht, oder du kannst ihn nicht verwenden.",
   "errors.transition_action_skill_unsupported": "Eine {{type}}-Aktion kann keinen Skill ausführen.",
   "errors.transition_action_context_fields_unsupported": "Eine {{type}}-Aktion sendet keine Kontextfelder.",
   "errors.transition_action_post_output_unsupported": "Eine {{type}}-Aktion kann ihre Ausgabe nicht als Kommentar posten.",

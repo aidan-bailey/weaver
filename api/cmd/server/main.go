@@ -614,6 +614,7 @@ func main() {
 		Projects:         projectRepo,
 		ProjectMembers:   projectMemberRepo,
 	})
+	transitionPrompts.SetSkills(assistantSkillService)
 	assistantSkills := handler.NewAssistantSkillHandler(assistantSkillService)
 	labelService := service.NewLabelService(service.LabelDeps{
 		Store:            labelRepo,

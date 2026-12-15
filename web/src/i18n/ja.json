@@ -2708,6 +2708,7 @@
   "errors.transition_action_not_assignee": "遷移アクションを実行するには、このアイテムを自分に割り当ててください。",
   "errors.transition_action_skill_required": "アシスタントスキルを実行するアクションにはスキルが必要です。",
   "errors.transition_action_skill_invalid": "「{{skill}}」は有効なスキル名ではありません。",
+  "errors.transition_action_skill_not_found": "このアイテムにはスキル /{{skill}} がないか、使用できません。",
   "errors.transition_action_skill_unsupported": "{{type}} アクションはスキルを実行できません。",
   "errors.transition_action_context_fields_unsupported": "{{type}} アクションはコンテキストフィールドを送信しません。",
   "errors.transition_action_post_output_unsupported": "{{type}} アクションは出力をコメントとして投稿できません。",

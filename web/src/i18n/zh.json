@@ -2708,6 +2708,7 @@
   "errors.transition_action_not_assignee": "请将该事项分配给自己，以运行其转换操作。",
   "errors.transition_action_skill_required": "运行助手技能的操作需要指定一个技能。",
   "errors.transition_action_skill_invalid": "“{{skill}}”不是有效的技能名称。",
+  "errors.transition_action_skill_not_found": "此工作项没有技能 /{{skill}}，或你无权使用它。",
   "errors.transition_action_skill_unsupported": "{{type}} 操作不能运行技能。",
   "errors.transition_action_context_fields_unsupported": "{{type}} 操作不发送上下文字段。",
   "errors.transition_action_post_output_unsupported": "{{type}} 操作不能将其输出发布为评论。",

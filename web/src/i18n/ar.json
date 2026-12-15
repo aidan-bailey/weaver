@@ -2708,6 +2708,7 @@
   "errors.transition_action_not_assignee": "أسند العنصر إلى نفسك لتشغيل إجراءات الانتقال الخاصة به.",
   "errors.transition_action_skill_required": "إجراء تشغيل مهارة المساعد يحتاج إلى مهارة.",
   "errors.transition_action_skill_invalid": "\"{{skill}}\" ليس اسم مهارة صالحًا.",
+  "errors.transition_action_skill_not_found": "المهارة /{{skill}} غير موجودة لهذا العنصر، أو لا يمكنك استخدامها.",
   "errors.transition_action_skill_unsupported": "لا يمكن لإجراء {{type}} تشغيل مهارة.",
   "errors.transition_action_context_fields_unsupported": "إجراء {{type}} لا يرسل حقول سياق.",
   "errors.transition_action_post_output_unsupported": "لا يمكن لإجراء {{type}} نشر ناتجه كتعليق.",

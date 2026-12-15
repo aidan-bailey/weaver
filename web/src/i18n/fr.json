@@ -2708,6 +2708,7 @@
   "errors.transition_action_not_assignee": "Assignez-vous l'élément pour exécuter les actions de sa transition.",
   "errors.transition_action_skill_required": "Une action d'exécution de compétence de l'assistant nécessite une compétence.",
   "errors.transition_action_skill_invalid": "« {{skill}} » n'est pas un nom de compétence valide.",
+  "errors.transition_action_skill_not_found": "La compétence /{{skill}} n'existe pas pour cet élément, ou vous ne pouvez pas l'utiliser.",
   "errors.transition_action_skill_unsupported": "Une action {{type}} ne peut pas exécuter de compétence.",
   "errors.transition_action_context_fields_unsupported": "Une action {{type}} n'envoie aucun champ de contexte.",
   "errors.transition_action_post_output_unsupported": "Une action {{type}} ne peut pas publier sa sortie en commentaire.",

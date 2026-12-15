@@ -2708,6 +2708,7 @@
   "errors.transition_action_not_assignee": "Asígnate el elemento para ejecutar las acciones de la transición.",
   "errors.transition_action_skill_required": "Una acción de ejecutar habilidad del asistente necesita una habilidad.",
   "errors.transition_action_skill_invalid": "«{{skill}}» no es un nombre de habilidad válido.",
+  "errors.transition_action_skill_not_found": "La habilidad /{{skill}} no existe para este elemento, o no puedes usarla.",
   "errors.transition_action_skill_unsupported": "Una acción {{type}} no puede ejecutar una habilidad.",
   "errors.transition_action_context_fields_unsupported": "Una acción {{type}} no envía campos de contexto.",
   "errors.transition_action_post_output_unsupported": "Una acción {{type}} no puede publicar su salida como comentario.",

@@ -324,6 +324,7 @@
   "errors.transition_action_not_assignee": "Assign the item to yourself to run its transition actions.",
   "errors.transition_action_skill_required": "A run assistant skill action needs a skill.",
   "errors.transition_action_skill_invalid": "\"{{skill}}\" is not a valid skill name.",
+  "errors.transition_action_skill_not_found": "The skill /{{skill}} doesn't exist for this item, or you can't use it.",
   "errors.transition_action_skill_unsupported": "A {{type}} action can't run a skill.",
   "errors.transition_action_context_fields_unsupported": "A {{type}} action sends no context fields.",
   "errors.transition_action_post_output_unsupported": "A {{type}} action can't post its output as a comment.",

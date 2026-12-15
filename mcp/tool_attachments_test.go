@@ -103,6 +103,35 @@ func TestAddAttachments_DecodesBase64(t *testing.T) {
 	}
 }
 
+// URL-safe base64 and base64 without padding decode to the same bytes as the
+// standard form.
+func TestAddAttachments_DecodesURLSafeAndUnpaddedBase64(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("acme/TF")
+	got := onUpload(t, api)
+	raw := []byte{0xfb, 0xff, 0xfe, 0x01} // "+//+AQ==" in the standard alphabet: both special characters, and padding
+	forms := []string{
+		base64.StdEncoding.EncodeToString(raw), base64.URLEncoding.EncodeToString(raw),
+		base64.RawStdEncoding.EncodeToString(raw), base64.RawURLEncoding.EncodeToString(raw),
+	}
+	entries := make([]any, len(forms))
+	for i, f := range forms {
+		entries[i] = map[string]any{"item": "acme/TF-7", "filename": fmt.Sprintf("f%d.bin", i), "content_base64": f}
+	}
+	text, isErr := runTool(t, handleAddAttachments, map[string]any{"attachments": entries})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if len(*got) != len(forms) {
+		t.Fatalf("%d uploads, want %d:\n%s", len(*got), len(forms), text)
+	}
+	for i, u := range *got {
+		if string(u.body) != string(raw) {
+			t.Errorf("%q: sent %v, want %v", forms[i], u.body, raw)
+		}
+	}
+}
+
 func TestAddAttachments_FilenameReachesTheAPIUnchanged(t *testing.T) {
 	api := newFakeAPI(t)
 	api.projects("acme/TF")
@@ -154,6 +183,8 @@ func TestAddAttachments_RefusesBadBatchesBeforeAnyRequest(t *testing.T) {
 		{"no item", []any{entry(map[string]any{"item": "", "content": "x"})}, []string{"attachments[0]"}},
 		{"no filename", []any{entry(map[string]any{"filename": nil, "content": "x"})}, []string{"attachments[0]"}},
 		{"bad base64", []any{entry(map[string]any{"content_base64": "@@@"})}, []string{"attachments[0]", "base64"}},
+		{"content type with a line break", []any{entry(map[string]any{"content": "x", "content_type": "text/plain\r\nX-Evil: 1"})}, []string{"attachments[0]", "content_type"}},
+		{"content type that is no media type", []any{entry(map[string]any{"content": "x", "content_type": "markdown"})}, []string{"attachments[0]", "content_type"}},
 		{"over the limit", []any{entry(map[string]any{"content": strings.Repeat("x", maxInlineAttachmentBytes+1)})}, []string{"attachments[0]", "1 MiB"}},
 	}
 	for _, tc := range cases {

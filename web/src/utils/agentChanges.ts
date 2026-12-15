@@ -1,4 +1,4 @@
-import type { Patch, PatchFile, Session } from '@/api/loomTypes'
+import type { PatchFile, Session } from '@/api/loomTypes'
 import { namespacedKey } from '@/utils/namespacedKey'
 
 /**
@@ -90,12 +90,6 @@ export function statusKey(status: string): string | null {
 /** shortBase is the first seven characters of a commit hash. */
 export function shortBase(base: string): string {
   return base.slice(0, 7)
-}
-
-/** initialOpenFiles is the files open when a patch first shows: a lone file opens, several start closed. */
-export function initialOpenFiles(patch: Patch): Set<string> {
-  const files = patch.files ?? []
-  return files.length === 1 ? new Set([files[0].path]) : new Set()
 }
 
 /** DiffSignal is what of a session's state says its diff may have changed. */

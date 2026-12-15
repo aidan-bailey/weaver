@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 const (
@@ -110,10 +112,11 @@ func Summarize(tool string, input json.RawMessage) string {
 	if len(input) == 0 || json.Unmarshal(input, &fields) != nil || len(fields) == 0 {
 		return tool
 	}
-	// A screen's summary is its title; its html is a page, not a line.
+	// A screen's summary is its title exactly as the API stores it (the page
+	// matches a line to its screen by that title); its html is a page, not a line.
 	if tool == "show_screen" {
 		if title, ok := fields["title"]; ok {
-			return cutRunes(valueString(title), summaryValueRunes)
+			return model.NormalizeScreenTitle(valueString(title))
 		}
 		return tool
 	}

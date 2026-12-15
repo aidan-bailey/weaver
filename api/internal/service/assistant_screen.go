@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -60,17 +59,6 @@ func (s *AssistantService) screenStore(ctx context.Context, info *model.AuthInfo
 	return s.screens, nil
 }
 
-// cleanScreenTitle removes control characters (newlines included) and trims
-// the rest. A title is never cut: one outside 1 to 80 characters is refused.
-func cleanScreenTitle(s string) string {
-	return strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, s))
-}
-
 // ShowScreen stores a screen on the chat that holds info's key, numbered one
 // past the chat's highest. The chat comes from the key alone: a request whose
 // key no chat holds (a JWT, a personal key, a revoked chat key) is refused, as
@@ -98,7 +86,7 @@ func (s *AssistantService) ShowScreen(ctx context.Context, info *model.AuthInfo,
 	if !agent.Set.Has(assistant.ToolShowScreen) {
 		return nil, errAssistantScreensNotAllowed
 	}
-	title = cleanScreenTitle(title)
+	title = model.NormalizeScreenTitle(title)
 	if n := utf8.RuneCountInString(title); n == 0 || n > model.AssistantScreenTitleMaxRunes {
 		return nil, errAssistantScreenTitleInvalid
 	}

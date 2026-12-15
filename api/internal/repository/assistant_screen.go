@@ -14,7 +14,8 @@ import (
 
 // lockScreenChatQuery locks the chat's row, selecting only its own id: under
 // read committed a statement that waited on the lock re-checks only the locked
-// row, so the screens are counted in the next statement.
+// row, so the screens are counted in the next statement. ResetConversation
+// takes the same lock, so a New chat waits for a screen being created.
 const lockScreenChatQuery = `SELECT id FROM assistant_conversations WHERE id = $1 FOR UPDATE`
 
 // screenCountQuery reads how many screens the chat holds and its highest

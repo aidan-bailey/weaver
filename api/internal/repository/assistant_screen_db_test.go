@@ -10,6 +10,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -158,5 +159,52 @@ func TestDB_AssistantScreens(t *testing.T) {
 	}
 	if _, err := r.ConversationByAPIKey(ctx, uuid.New()); !errors.Is(err, model.ErrNotFound) {
 		t.Errorf("ConversationByAPIKey(random) err = %v, want ErrNotFound", err)
+	}
+}
+
+// A New chat that arrives while a CreateScreen holds the chat's row waits for
+// it, then deletes the screen: no screen outlives the reset.
+func TestDB_ResetConversation_WaitsForAnInFlightCreateScreen(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewAssistantRepository(db)
+	ctx := context.Background()
+	conv := uuid.New()
+	if _, err := db.Exec(`INSERT INTO assistant_conversations (id, user_id, work_item_id, temporary, agent_id)
+		VALUES ($1, $2, NULL, true, (SELECT id FROM assistant_agents WHERE key = 'assistant' AND builtin))`,
+		conv, w.User); err != nil {
+		t.Fatalf("seeding a chat: %v", err)
+	}
+
+	// A CreateScreen that has locked the chat and inserted, and not committed.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var locked uuid.UUID
+	if err := tx.QueryRowContext(ctx, lockScreenChatQuery, conv).Scan(&locked); err != nil {
+		t.Fatal(err)
+	}
+	var created time.Time
+	if err := tx.QueryRowContext(ctx, insertScreenQuery, uuid.New(), conv, 1, "In flight", "<p>x</p>").Scan(&created); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- r.ResetConversation(ctx, conv) }()
+	select {
+	case err := <-done:
+		t.Fatalf("the reset finished (%v) while a screen was being created on the chat", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("ResetConversation: %v", err)
+	}
+	if list, err := r.ListScreens(ctx, conv); err != nil || len(list) != 0 {
+		t.Errorf("ListScreens after the reset = %d screens, %v, want none", len(list), err)
 	}
 }

@@ -1,7 +1,9 @@
 package model
 
 import (
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 )
@@ -44,4 +46,18 @@ type AssistantStoredPick struct {
 	Choice       string `json:"choice"`
 	Text         string `json:"text"`
 	ID           string `json:"id,omitempty"`
+}
+
+// NormalizeScreenTitle is a screen's title as the API stores it: control
+// characters (newlines included) removed, the rest trimmed. A title is never
+// cut; one outside 1 to AssistantScreenTitleMaxRunes characters is refused.
+// The transcript's show_screen line uses it too, so the page can match a line
+// to its screen by title.
+func NormalizeScreenTitle(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s))
 }

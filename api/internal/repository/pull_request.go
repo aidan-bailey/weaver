@@ -105,6 +105,38 @@ const linkPullRequestItemQuery = `INSERT INTO pull_request_work_items (pull_requ
 const unlinkPullRequestItemQuery = `DELETE FROM pull_request_work_items
 	WHERE pull_request_id = $1 AND work_item_id = $2 AND NOT session_item`
 
+// openPullRequestsForFollowQuery reads the open pull requests whose branch the
+// heads worker follows, grouped by repository. A deleted repository, a
+// repository no longer assigned to the pull request's project and a deleted
+// project drop out; their pull requests keep their stored commits.
+const openPullRequestsForFollowQuery = `SELECT pr.id, pr.source_repository_id, pr.head_branch, pr.base_branch,
+		pr.head_commit, pr.merge_base, pr.branch_deleted_at
+	FROM pull_requests pr
+	JOIN source_repositories sr ON sr.id = pr.source_repository_id
+	JOIN project_source_repositories psr ON psr.project_id = pr.project_id AND psr.source_repository_id = pr.source_repository_id
+	JOIN projects p ON p.id = pr.project_id
+	WHERE pr.state = 'open' AND sr.deleted_at IS NULL AND p.deleted_at IS NULL
+	ORDER BY pr.source_repository_id, pr.id`
+
+// recordPullRequestHeadQuery moves a pull request ($1) from the head it was
+// read with ($2, NULL before any) to a new one ($3), keeping the stored merge
+// base when $4 is NULL and the first commit ever seen as opened_commit. It
+// matches only a pull request that is still open and still holds $2, so a
+// close or a second worker in between wins; a head back on the branch clears
+// the branch-deleted mark.
+const recordPullRequestHeadQuery = `UPDATE pull_requests SET
+		head_commit = $3::text,
+		merge_base = COALESCE($4::text, merge_base),
+		opened_commit = COALESCE(opened_commit, $3::text),
+		branch_deleted_at = NULL,
+		updated_at = now()
+	WHERE id = $1 AND state = 'open' AND head_commit IS NOT DISTINCT FROM $2::text`
+
+// recordPullRequestBranchDeletedQuery marks an open pull request ($1) whose
+// branch is gone, once.
+const recordPullRequestBranchDeletedQuery = `UPDATE pull_requests SET branch_deleted_at = now(), updated_at = now()
+	WHERE id = $1 AND state = 'open' AND branch_deleted_at IS NULL`
+
 // pullRequestPageLimit is the page size a filter asks for: the default when
 // unset, at most the maximum.
 func pullRequestPageLimit(f model.PullRequestFilter) int {
@@ -469,4 +501,74 @@ func (r *PullRequestRepository) Events(ctx context.Context, prID uuid.UUID) ([]m
 		return nil, fmt.Errorf("listing pull request events: %w", err)
 	}
 	return events, nil
+}
+
+// OpenForFollow returns the open pull requests the heads worker follows (see
+// openPullRequestsForFollowQuery), ordered by repository.
+func (r *PullRequestRepository) OpenForFollow(ctx context.Context) ([]model.PullRequestFollow, error) {
+	rows, err := r.db.QueryContext(ctx, openPullRequestsForFollowQuery)
+	if err != nil {
+		return nil, fmt.Errorf("listing open pull requests to follow: %w", err)
+	}
+	defer rows.Close()
+	var out []model.PullRequestFollow
+	for rows.Next() {
+		var f model.PullRequestFollow
+		var head, mergeBase sql.NullString
+		var deleted sql.NullTime
+		if err := rows.Scan(&f.ID, &f.RepositoryID, &f.HeadBranch, &f.BaseBranch, &head, &mergeBase, &deleted); err != nil {
+			return nil, fmt.Errorf("scanning pull request to follow: %w", err)
+		}
+		if head.Valid {
+			f.HeadCommit = &head.String
+		}
+		if mergeBase.Valid {
+			f.MergeBase = &mergeBase.String
+		}
+		f.BranchDeletedAt = nullTimeUTC(deleted)
+		out = append(out, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading pull requests to follow: %w", err)
+	}
+	return out, nil
+}
+
+// RecordHead stores a new head for a pull request and records ev (the pushed
+// event) in one transaction. It reports false, writing nothing, when the pull
+// request is no longer open or no longer holds u.From as its head.
+func (r *PullRequestRepository) RecordHead(ctx context.Context, u model.PullRequestHeadUpdate, ev *model.PullRequestEvent) (bool, error) {
+	return r.recordFollowWrite(ctx, u.ID, ev, recordPullRequestHeadQuery, u.ID, u.From, u.To, u.MergeBase)
+}
+
+// RecordBranchDeleted marks an open pull request's branch as gone and records
+// ev in one transaction. It reports false, writing nothing, when the pull
+// request is not open or is already marked.
+func (r *PullRequestRepository) RecordBranchDeleted(ctx context.Context, id uuid.UUID, ev *model.PullRequestEvent) (bool, error) {
+	return r.recordFollowWrite(ctx, id, ev, recordPullRequestBranchDeletedQuery, id)
+}
+
+// recordFollowWrite runs a conditional update and, only when a row moved,
+// inserts ev in the same transaction.
+func (r *PullRequestRepository) recordFollowWrite(ctx context.Context, id uuid.UUID, ev *model.PullRequestEvent, query string, args ...any) (bool, error) {
+	moved := false
+	err := r.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("updating followed pull request: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("checking rows affected: %w", err)
+		}
+		if n == 0 {
+			return nil
+		}
+		moved = true
+		return insertPullRequestEvent(ctx, tx, id, ev)
+	})
+	if err != nil {
+		return false, err
+	}
+	return moved, nil
 }

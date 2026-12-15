@@ -46,7 +46,7 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   registered `Task` to `weaver.<Task.Name()>`: manual ack, 30 s ack wait, at most 3
   deliveries. A task that returns an error is nak'd and redelivered.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
-  `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` when
+  `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` and `pull_requests.heads` when
   `MIRROR_DIR` is set, `loom.merges` when loom and `MIRROR_DIR` are both set, `repository.issues`
   (always scheduled; it asks the issue sync setting
   before every claim), `item_check.run` (always scheduled; it asks the item checks switch before every

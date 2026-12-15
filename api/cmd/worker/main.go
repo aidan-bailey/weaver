@@ -424,6 +424,14 @@ func main() {
 			Interval: mirrorCfg.PollInterval,
 			Fn:       mirrorTask.Run,
 		})
+		// Follow each open pull request's branch in the mirrors.
+		prHeads := service.NewPullRequestHeadsService(
+			repository.NewPullRequestRepository(db), gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir}))
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "pull_requests.heads",
+			Interval: mirrorCfg.PollInterval,
+			Fn:       prHeads.Advance,
+		})
 		log.Info().Str("dir", mirrorCfg.Dir).Msg("repository mirroring enabled")
 	} else {
 		log.Info().Msg("repository mirroring disabled: MIRROR_DIR is unset")

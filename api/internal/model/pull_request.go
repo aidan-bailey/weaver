@@ -121,3 +121,25 @@ type PullRequestComment struct {
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }
+
+// PullRequestFollow is what the heads worker needs of an open pull request to
+// follow its branch: the branches to read and the commits and branch-deleted
+// mark stored so far.
+type PullRequestFollow struct {
+	ID              uuid.UUID
+	RepositoryID    uuid.UUID
+	HeadBranch      string
+	BaseBranch      string
+	HeadCommit      *string
+	MergeBase       *string
+	BranchDeletedAt *time.Time
+}
+
+// PullRequestHeadUpdate moves a pull request's head from From (nil when no
+// head was stored yet) to To. A nil MergeBase keeps the stored one.
+type PullRequestHeadUpdate struct {
+	ID        uuid.UUID
+	From      *string
+	To        string
+	MergeBase *string
+}

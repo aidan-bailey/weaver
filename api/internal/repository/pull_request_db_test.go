@@ -379,3 +379,154 @@ func TestDB_PullRequest_ListFiltersAndCursor(t *testing.T) {
 		t.Errorf("first row = comments %d, repo %q; want 1 comment and r1", prs[0].CommentCount, prs[0].RepositoryName)
 	}
 }
+
+func TestDB_PullRequest_OpenForFollowScope(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+
+	a := createPR(t, ctx, db, r, w, w.R1)
+	b := createPR(t, ctx, db, r, w, w.R1)
+	closed := createPR(t, ctx, db, r, w, w.R1)
+	if ok, err := r.SetState(ctx, closed.ID, model.PullRequestOpen, model.PullRequestClosed, &w.User, nil); err != nil || !ok {
+		t.Fatalf("closing: %v, %v", ok, err)
+	}
+	// r3 is a deleted repository, still assigned to P1.
+	gone := createPR(t, ctx, db, r, w, w.R3)
+	// r2 is not assigned to P1: a pull request opened there has lost its assignment.
+	unassigned := createPR(t, ctx, db, r, w, w.R2)
+
+	got, err := r.OpenForFollow(ctx)
+	if err != nil {
+		t.Fatalf("OpenForFollow: %v", err)
+	}
+	var ids []uuid.UUID
+	for _, f := range got {
+		ids = append(ids, f.ID)
+	}
+	if len(ids) != 2 || ids[0] != a.ID || ids[1] != b.ID {
+		t.Errorf("OpenForFollow = %v; want the two open pull requests of r1 (not %v, %v, %v)", ids, closed.ID, gone.ID, unassigned.ID)
+	}
+	if got[0].RepositoryID != w.R1 || got[0].HeadBranch != "feature" || got[0].BaseBranch != "main" || got[0].HeadCommit != nil {
+		t.Errorf("first follow row = %+v", got[0])
+	}
+
+	// A deleted project drops its pull requests too.
+	if _, err := db.Exec(`UPDATE projects SET deleted_at = now() WHERE id = $1`, w.P1); err != nil {
+		t.Fatalf("deleting the project: %v", err)
+	}
+	if got, err := r.OpenForFollow(ctx); err != nil || len(got) != 0 {
+		t.Errorf("OpenForFollow of a deleted project = %v, %v; want none", got, err)
+	}
+}
+
+func TestDB_PullRequest_RecordHeadIsConditional(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+	pr := createPR(t, ctx, db, r, w, w.R1)
+	str := func(s string) *string { return &s }
+	pushed := func(from *string, to string) *model.PullRequestEvent {
+		f := any(nil)
+		if from != nil {
+			f = *from
+		}
+		return eventOf(pr.ID, model.PullRequestEventPushed, map[string]any{"from": f, "to": to})
+	}
+	countEvents := func(typ string) int {
+		t.Helper()
+		evs, err := r.Events(ctx, pr.ID)
+		if err != nil {
+			t.Fatalf("Events: %v", err)
+		}
+		n := 0
+		for _, e := range evs {
+			if e.EventType == typ {
+				n++
+			}
+		}
+		return n
+	}
+
+	// First sight: from NULL fills the head, opened_commit and merge base.
+	ok, err := r.RecordHead(ctx, model.PullRequestHeadUpdate{ID: pr.ID, From: nil, To: "aaa", MergeBase: str("mb1")}, pushed(nil, "aaa"))
+	if err != nil || !ok {
+		t.Fatalf("first RecordHead = %v, %v; want true", ok, err)
+	}
+	got, _ := r.GetByNumber(ctx, w.R1, pr.Number)
+	if got.HeadCommit == nil || *got.HeadCommit != "aaa" || got.OpenedCommit == nil || *got.OpenedCommit != "aaa" || got.MergeBase == nil || *got.MergeBase != "mb1" {
+		t.Fatalf("after first sight = head %v, opened %v, merge base %v", got.HeadCommit, got.OpenedCommit, got.MergeBase)
+	}
+
+	// A move with no merge base keeps the stored one and the opened commit,
+	// and clears a branch-deleted mark.
+	if _, err := db.Exec(`UPDATE pull_requests SET branch_deleted_at = now() WHERE id = $1`, pr.ID); err != nil {
+		t.Fatalf("marking deleted: %v", err)
+	}
+	ok, err = r.RecordHead(ctx, model.PullRequestHeadUpdate{ID: pr.ID, From: str("aaa"), To: "bbb"}, pushed(str("aaa"), "bbb"))
+	if err != nil || !ok {
+		t.Fatalf("second RecordHead = %v, %v; want true", ok, err)
+	}
+	got, _ = r.GetByNumber(ctx, w.R1, pr.Number)
+	if *got.HeadCommit != "bbb" || *got.OpenedCommit != "aaa" || got.MergeBase == nil || *got.MergeBase != "mb1" || got.BranchDeletedAt != nil {
+		t.Errorf("after the second = head %v, opened %v, merge base %v, deleted %v", *got.HeadCommit, *got.OpenedCommit, got.MergeBase, got.BranchDeletedAt)
+	}
+	if n := countEvents(model.PullRequestEventPushed); n != 2 {
+		t.Fatalf("pushed events = %d; want 2", n)
+	}
+
+	// A stale From moves nothing and records nothing.
+	ok, err = r.RecordHead(ctx, model.PullRequestHeadUpdate{ID: pr.ID, From: str("aaa"), To: "ccc"}, pushed(str("aaa"), "ccc"))
+	if err != nil || ok {
+		t.Errorf("stale RecordHead = %v, %v; want false", ok, err)
+	}
+	if n := countEvents(model.PullRequestEventPushed); n != 2 {
+		t.Errorf("pushed events after a stale write = %d; want 2", n)
+	}
+
+	// A closed pull request is left alone.
+	if ok, err := r.SetState(ctx, pr.ID, model.PullRequestOpen, model.PullRequestClosed, &w.User, nil); err != nil || !ok {
+		t.Fatalf("closing: %v, %v", ok, err)
+	}
+	ok, err = r.RecordHead(ctx, model.PullRequestHeadUpdate{ID: pr.ID, From: str("bbb"), To: "ddd"}, pushed(str("bbb"), "ddd"))
+	if err != nil || ok {
+		t.Errorf("RecordHead on a closed pull request = %v, %v; want false", ok, err)
+	}
+	if n := countEvents(model.PullRequestEventPushed); n != 2 {
+		t.Errorf("pushed events after a closed write = %d; want 2", n)
+	}
+	if ok, err := r.RecordBranchDeleted(ctx, pr.ID, eventOf(pr.ID, model.PullRequestEventBranchDeleted, nil)); err != nil || ok {
+		t.Errorf("RecordBranchDeleted on a closed pull request = %v, %v; want false", ok, err)
+	}
+}
+
+func TestDB_PullRequest_RecordBranchDeletedOnce(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+	pr := createPR(t, ctx, db, r, w, w.R1)
+
+	for i, want := range []bool{true, false} {
+		ok, err := r.RecordBranchDeleted(ctx, pr.ID, eventOf(pr.ID, model.PullRequestEventBranchDeleted, nil))
+		if err != nil || ok != want {
+			t.Fatalf("RecordBranchDeleted #%d = %v, %v; want %v", i+1, ok, err, want)
+		}
+	}
+	evs, err := r.Events(ctx, pr.ID)
+	if err != nil {
+		t.Fatalf("Events: %v", err)
+	}
+	n := 0
+	for _, e := range evs {
+		if e.EventType == model.PullRequestEventBranchDeleted {
+			n++
+		}
+	}
+	got, _ := r.GetByNumber(ctx, w.R1, pr.Number)
+	if n != 1 || got.BranchDeletedAt == nil || got.BranchDeletedAt.Location().String() != "UTC" {
+		t.Errorf("branch_deleted events = %d, branch_deleted_at = %v; want one event and a UTC time", n, got.BranchDeletedAt)
+	}
+}

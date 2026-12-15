@@ -105,3 +105,30 @@ func TestPullRequestEventsQuery_OrdersByID(t *testing.T) {
 		t.Errorf("the events query must join the actor and order by id:\n%s", pullRequestEventsQuery)
 	}
 }
+
+func TestOpenPullRequestsForFollowQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"pr.state = 'open'",
+		"sr.deleted_at IS NULL",
+		"JOIN project_source_repositories",
+		"p.deleted_at IS NULL",
+		"ORDER BY pr.source_repository_id, pr.id",
+	} {
+		if !strings.Contains(openPullRequestsForFollowQuery, want) {
+			t.Errorf("the follow query lacks %q:\n%s", want, openPullRequestsForFollowQuery)
+		}
+	}
+}
+
+func TestPullRequestHeadWrites_AreConditional(t *testing.T) {
+	for _, want := range []string{"state = 'open'", "head_commit IS NOT DISTINCT FROM $2::text", "COALESCE($4::text, merge_base)", "COALESCE(opened_commit, $3::text)", "branch_deleted_at = NULL"} {
+		if !strings.Contains(recordPullRequestHeadQuery, want) {
+			t.Errorf("the head query lacks %q:\n%s", want, recordPullRequestHeadQuery)
+		}
+	}
+	for _, want := range []string{"state = 'open'", "branch_deleted_at IS NULL"} {
+		if !strings.Contains(recordPullRequestBranchDeletedQuery, want) {
+			t.Errorf("the branch-deleted query lacks %q:\n%s", want, recordPullRequestBranchDeletedQuery)
+		}
+	}
+}

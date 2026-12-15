@@ -92,7 +92,8 @@ The status comes from the session object, and shows only when it carries a `push
 3. **The branch has nothing to push** (`parity_known` and `ahead` 0, nothing pushed): no line.
 4. **`push.auto` off:** "Automatic push is off for this workspace", with "Push now". A previous
    push adds "last pushed 3f9c2ab 5 min ago".
-5. **Otherwise** (auto on, `head` ahead of what was pushed, or loom just restarted and hasn't
+5. **`head` is unknown** (`""`, briefly after a start or a pause): no line.
+6. **Otherwise** (auto on, `head` ahead of what was pushed, or loom just restarted and hasn't
    pushed yet): "Commits not pushed yet", with "Push now". A previous push adds "last pushed …".
 
 - **"Push now"** relays `POST …/push` without a confirm dialog or a wait for the agent's turn,

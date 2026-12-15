@@ -13,6 +13,11 @@
 - **`HEAD`** is pointed only at a branch Weaver has, after the follow step creates upstream's default branch if Weaver lacks it; otherwise it stays where it was.
 - **The serving runner** (`gitmirror.Server`, `api/internal/vcs/gitmirror/serve.go`) allows `upload-pack` and `receive-pack` and builds its environment from nothing. A push can change `refs/heads/*` through `receive.hideRefs=refs/` then `receive.hideRefs=!refs/heads/`; `upload-pack` hides only `refs/weaver` (`uploadpack.hideRefs`), so a client may fetch `refs/upstream/heads/*` to merge upstream's branch into a diverged one.
 
+## The git rule in `api/CLAUDE.md`, in full
+
+- **Three runners, three allowlists.** The fetcher's (`allowedSubcommands`) holds nothing that writes to a remote; the reader's (`readAllowed`) holds only subcommands that can't write or fetch, or whose options that can are all in `readRefusedOptions` (see [`adding-a-mirror-read.md`](adding-a-mirror-read.md)); the serving runner holds exactly `upload-pack` and `receive-pack`. The API writes a mirror only through `receive-pack`; any other write skips its ref rules. The Serena supervisor is the one other place that runs git, through `codeintel.Git`, and reads a mirror through a read-only mount.
+- **Gates.** `TestReader_RejectsUnlistedSubcommands`, `TestReadRunner_RefusesOutputOption` and `TestServer_RejectsUnlistedSubcommands` pin the lists. `TestServer_EnvCarriesPushRules` pins the `GIT_CONFIG_*` entries and their order, and `TestGit_PushRefusals` proves with the real `git` client that a push to `refs/upstream/…`, a tag, `refs/notes/x` or the default branch's deletion is refused. An addition to a list is a **Convention**: a read that writes or calls upstream, or a serving subcommand that changes refs outside the rules, passes the other tests until someone looks.
+
 ## Procedure
 
 1. **A new follow rule:** add the case to `decideFollow` and a row to `TestDecideFollow`, then a `TestFetch_…` over real git and a `file://` upstream beside the existing ones (`api/internal/vcs/gitmirror/follow_test.go`). Anything that writes under `refs/heads/` is `update-ref` with the old value. The compare-and-swap is pinned by `TestFetch_PushDuringFollowWins`, which moves a branch in the `afterFollowRead` hook, between the sync's read and its write; do the same for a new write.

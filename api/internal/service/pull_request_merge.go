@@ -82,6 +82,10 @@ func (s *PullRequestService) Merge(ctx context.Context, info *model.AuthInfo, pr
 	if err != nil {
 		return nil, err
 	}
+	// Loom has landed the work. From here the record must not depend on the
+	// request: a client that disconnected while the land ran cancelled ctx, and
+	// a merge that stays unrecorded leaves the work on main under an open pull request.
+	ctx = context.WithoutCancel(ctx)
 	var landed struct {
 		Base    string `json:"base"`
 		Already bool   `json:"already"`

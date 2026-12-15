@@ -179,6 +179,8 @@ describe('pullRequestNotices', () => {
     expect(pullRequestNotices(detail({ head_commit: null, session: session() }), {})).toEqual(['not_in_mirror']))
   it('says mirror_behind for a live session whose head differs', () =>
     expect(pullRequestNotices(detail({ session: session({ head: OTHER }) }), {})).toEqual(['mirror_behind']))
+  it('never says mirror_behind for a merged pull request', () =>
+    expect(pullRequestNotices(detail({ state: 'merged', session: session({ head: OTHER }) }), {})).toEqual([]))
   it('never says mirror_behind for an ended session', () =>
     expect(
       pullRequestNotices(detail({ session: session({ head: OTHER, ended_at: '2026-12-10T11:00:00Z' }) }), {}),

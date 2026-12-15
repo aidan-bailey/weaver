@@ -16,12 +16,17 @@ type prLander struct {
 	raw   string
 	err   error
 	heads []string
+	// afterLand, when set, runs once loom has answered, before the answer returns.
+	afterLand func()
 }
 
 func (l *prLander) LandSession(_ context.Context, _ *model.LoomSession, head string) (json.RawMessage, error) {
 	l.heads = append(l.heads, head)
 	if l.err != nil {
 		return nil, l.err
+	}
+	if l.afterLand != nil {
+		l.afterLand()
 	}
 	return json.RawMessage(l.raw), nil
 }
@@ -68,6 +73,25 @@ func TestPullRequestService_Merge_LandsAndRecords(t *testing.T) {
 	want := map[string]any{"commit": cmpHead, "base": "main", "already": false}
 	if !reflect.DeepEqual(ev.Metadata, want) {
 		t.Errorf("metadata = %v, want %v", ev.Metadata, want)
+	}
+}
+
+// A client that disconnects while the land runs cancels the request's
+// context; loom's confirmed land is still recorded.
+func TestPullRequestService_Merge_RecordsAfterTheRequestIsCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fx, pr, lander := mergeFixture(t)
+	lander.afterLand = cancel
+	res, err := fx.svc.Merge(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if res.Detail.State != model.PullRequestMerged || res.Detail.LandedCommit == nil || *res.Detail.LandedCommit != cmpHead {
+		t.Errorf("detail = %+v", res.Detail.PullRequest)
+	}
+	if len(fx.store.events) != 1 || fx.store.events[0].EventType != model.PullRequestEventMerged {
+		t.Errorf("events = %+v, want one merged", fx.store.events)
 	}
 }
 

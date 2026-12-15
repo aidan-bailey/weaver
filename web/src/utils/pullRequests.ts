@@ -99,7 +99,8 @@ export function pullRequestNotices(
   const notices: PullRequestNotice[] = []
   if (pr.head_commit === null) notices.push('not_in_mirror')
   const s = pr.session
-  if (pr.head_commit !== null && s && s.ended_at === null && s.head !== null && s.head !== pr.head_commit) {
+  // A merged pull request is no longer followed by the heads worker, so a session that keeps committing is not "behind".
+  if (pr.state !== 'merged' && pr.head_commit !== null && s && s.ended_at === null && s.head !== null && s.head !== pr.head_commit) {
     notices.push('mirror_behind')
   }
   if (compare.errorKey === 'pull_request_base_missing') notices.push('base_missing')

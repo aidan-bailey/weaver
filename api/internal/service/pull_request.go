@@ -87,8 +87,9 @@ type PullRequestMirror interface {
 }
 
 // PullRequestLander lands a session's branch through loom
-// (AgentSessionService.LandSession). The service holds it as a nil interface
-// when the loom integration is off.
+// (AgentSessionService.LandSession), which answers loom_not_configured itself
+// when loom is off, so the server always sets it. A service built without one
+// (as in tests) answers loom_not_configured from Merge.
 type PullRequestLander interface {
 	LandSession(ctx context.Context, row *model.LoomSession, head string) (json.RawMessage, error)
 }

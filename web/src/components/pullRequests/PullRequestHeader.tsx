@@ -74,7 +74,7 @@ export function PullRequestHeader({ pr, backTo, guard, readOnly, onEdit, onClose
                 {mergeBlocked !== null && (
                   <span
                     id="pull-request-merge-blocked"
-                    className="pointer-events-none absolute z-30 top-full right-0 mt-1.5 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/merge:opacity-100 transition-opacity"
+                    className="pointer-events-none absolute z-30 top-full end-0 mt-1.5 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded w-64 whitespace-normal opacity-0 group-hover/merge:opacity-100 transition-opacity"
                   >
                     {t(`pullRequests.merge.blocked.${mergeBlocked}`)}
                   </span>

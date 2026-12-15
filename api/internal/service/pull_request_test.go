@@ -129,8 +129,12 @@ func (s *prStore) SetState(_ context.Context, id uuid.UUID, from, to string, by 
 
 // SetMerged moves only an open row, like the repository. mergeRace makes it
 // merge the row as a concurrent Merge would, recording no ev, and answer false.
-func (s *prStore) SetMerged(_ context.Context, id uuid.UUID, landedCommit string, ev *model.PullRequestEvent) (bool, error) {
+// A done context fails it with ctx.Err(), as a database call would.
+func (s *prStore) SetMerged(ctx context.Context, id uuid.UUID, landedCommit string, ev *model.PullRequestEvent) (bool, error) {
 	s.setMergedCalls++
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	p := s.find(id)
 	if p == nil {
 		return false, nil

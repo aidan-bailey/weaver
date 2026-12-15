@@ -204,6 +204,19 @@ type agentSessionViewResponse struct {
 	// QueuedStart is always present: null unless a start is pending (waiting,
 	// retrying or confirming), or one failed since.
 	QueuedStart *queuedStartResponse `json:"queued_start"`
+	// PullRequest is always present: null unless the session has one, its open
+	// one else its newest.
+	PullRequest *agentSessionPullRequestResponse `json:"pull_request"`
+}
+
+// agentSessionPullRequestResponse is the part of a pull request the Agent tab
+// links to.
+type agentSessionPullRequestResponse struct {
+	RepositoryID   uuid.UUID `json:"repository_id"`
+	RepositoryName string    `json:"repository_name"`
+	Number         int       `json:"number"`
+	State          string    `json:"state"`
+	Title          string    `json:"title"`
 }
 
 // toAgentSessionViewResponse is the view as the route answers it: a nil
@@ -214,6 +227,10 @@ func toAgentSessionViewResponse(view *service.AgentSessionView) agentSessionView
 	if view.Session != nil {
 		session := toAgentSessionResponse(view.Session)
 		out.Session = &session
+	}
+	if pr := view.PullRequest; pr != nil {
+		out.PullRequest = &agentSessionPullRequestResponse{RepositoryID: pr.RepositoryID, RepositoryName: pr.RepositoryName,
+			Number: pr.Number, State: pr.State, Title: pr.Title}
 	}
 	return out
 }

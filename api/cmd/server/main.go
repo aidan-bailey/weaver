@@ -453,6 +453,7 @@ func main() {
 		Chats:             repository.NewLoomSessionChatRepository(db),
 		Documents:         repository.NewLoomSessionDocumentRepository(db),
 		Findings:          service.NewItemFindingsReader(itemCheckRepo, itemCheckCache),
+		PullRequests:      repository.NewPullRequestRepository(db),
 		Storage:           store,
 		Projects:          projectRepo,
 		Members:           projectMemberRepo,

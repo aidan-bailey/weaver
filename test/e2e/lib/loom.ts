@@ -49,6 +49,8 @@ export interface StubSession {
     workspace: string;
     title: string;
     prompt: string;
+    /** The branch a continuing start asked loom to resume (loom's `branch`); absent on every other create. */
+    branch?: string;
     account?: string;
     model?: string;
     effort?: string;

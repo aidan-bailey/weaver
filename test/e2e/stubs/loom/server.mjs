@@ -40,7 +40,9 @@
 // The body replaces the faults of its prefix: zero counts clear them.
 // PUT /__stub/branches (no auth) with {title_prefix, branch} gives the sessions created from now on whose title starts
 // with `title_prefix` that git branch, in place of `agent/<id>`; `branch: ''` clears the prefix's. Set apart by prefix, as
-// the create faults are, so a spec's branch reaches only its own session. The longest matching prefix wins.
+// the create faults are, so a spec's branch reaches only its own session. The longest matching prefix wins. A create that
+// sends a `branch` (a start that continues an item's branch, ADEVT-752) makes the session report that branch, ahead of
+// the prefix's and `agent/<id>`, and the create is recorded with it in `created.branch`.
 // GET /__stub/weaver (no auth) returns the last connection Weaver gave
 // ({url, api_key} or nulls) and how many PUTs it accepted.
 // PUT /__stub/sessions/{id}/mockup (no auth) with {screen, html, refuse?} sets the session's brainstorm
@@ -651,7 +653,7 @@ function create(req, res, body) {
   if (fault === 'before') return req.socket.destroy()
   const id = nextId++
   const s = {
-    id, title: body.title, branch: branchFor(body.title) || `agent/${id}`, status: 'Prompting', group: 'needs_you', verdict: 'needs_you',
+    id, title: body.title, branch: (typeof body.branch === 'string' && body.branch) || branchFor(body.title) || `agent/${id}`, status: 'Prompting', group: 'needs_you', verdict: 'needs_you',
     since: now(), lastMessage: 'Claude asked a question',
     asks: [{ id: 'ask-1', kind: 'question', agent: '', opened: now(), answering: false, questions: [QUESTION] }],
     turns: [], nextTurn: 100, created: body, answers: [], replies: [],

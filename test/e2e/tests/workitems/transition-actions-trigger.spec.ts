@@ -3,9 +3,11 @@ import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import {
-  createWorkspaceRepo, driveAgent, LOOM_WORKSPACE, loomSessionId, pauseStubSession, setStubCreateFaults, setUpAgentItem, startAgentAndWait,
-  stubSessions,
+  createWorkspaceRepo, driveAgent, LOOM_WORKSPACE, loomSessionId, pauseStubSession, PULL_BRANCH, setStubCreateFaults, setUpAgentItem,
+  setUpPullRequestItem, startAgentAndWait, stubSessions,
 } from '../../lib/loom';
+
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
 // A person's move across a workflow transition runs that transition's agentic
 // actions (through the loom stub here) and reports the first failure as a
@@ -68,13 +70,15 @@ const sessionsFor = async (request: APIRequestContext, displayId: string) =>
 /**
  * A system workflow with `actions` added, set as the project's Task and default workflow before the agent item is made,
  * so the item starts in Open. The workflow is removed afterwards (the project may still hold it; then it stays).
+ * `setUp` makes the item (setUpAgentItem unless a test needs another, such as setUpPullRequestItem).
  */
-async function withWorkflow(
+async function withWorkflow<T extends { item: { item_number: number }; displayId: string } = Awaited<ReturnType<typeof setUpAgentItem>>>(
   request: APIRequestContext,
   testUser: TestUser,
   testProject: TestProject,
   actions: { from: string; to: string; input: Partial<Omit<api.TransitionAction, 'id' | 'transition_id' | 'position' | 'created_by'>> }[],
-  body: (setup: Awaited<ReturnType<typeof setUpAgentItem>>) => Promise<void>,
+  body: (setup: T) => Promise<void>,
+  setUp: (request: APIRequestContext, testUser: TestUser, testProject: TestProject) => Promise<T> = setUpAgentItem as never,
 ) {
   const adminToken = getAdminToken();
   const wf = await createExampleWorkflow(request);
@@ -85,7 +89,7 @@ async function withWorkflow(
     await api.setProjectTypeWorkflow(request, testUser.token, testProject.key, 'task', wf.id);
     // The board offers the moves of the project's default workflow; the API runs the item type's. Point both at this one.
     await api.setProjectDefaultWorkflow(request, testUser.token, testProject.key, wf.id);
-    await body(await setUpAgentItem(request, testUser, testProject));
+    await body(await setUp(request, testUser, testProject));
   } finally {
     await api.deleteWorkflow(request, adminToken, wf.id).catch(() => {});
   }
@@ -241,6 +245,58 @@ test.describe('Transition actions on a person\'s move', () => {
     await moveCard(page, title, toStatus);
     expect((await moved).status()).toBe(200);
   }
+
+  test('a start that continues the branch sends it and takes over the pull request', async ({ page, request, testUser, testProject }) => {
+    // The old session closes on the worker's 30 s ticks, and the queued start runs on a 15 s tick after that.
+    test.setTimeout(240000);
+    await withWorkflow(
+      request, testUser, testProject,
+      [
+        { from: 'open', to: 'in_progress', input: { action_type: 'end_session', session_policy: 'end', prompt: 'Commit and push your branch.' } },
+        { from: 'open', to: 'in_progress', input: { action_type: 'start_session', session_policy: 'new', continue_branch: true, prompt: 'Continue {{display_id}}.' } },
+      ],
+      async ({ item, displayId }) => {
+        await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+
+        // Open a pull request over the first session's branch, as the page does.
+        const headers = { Authorization: `Bearer ${testUser.token}` };
+        const itemUrl = `${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}`;
+        const listed = await request.get(`${itemUrl}/pull-requests/sessions`, { headers });
+        if (!listed.ok()) throw new Error(`List sessions failed (${listed.status()}): ${await listed.text()}`);
+        const opened = await request.post(`${BASE_URL}/api/v1/default/projects/${testProject.key}/pull-requests`, {
+          headers, data: { session_id: (await listed.json()).data[0].id, title: 'Add the pull helper', description: 'Opened by the spec.' },
+        });
+        if (opened.status() !== 201) throw new Error(`Open pull request failed (${opened.status()}): ${await opened.text()}`);
+        const pr = (await opened.json()).data as { number: number };
+
+        const agentSession = async () => (await (await request.get(`${itemUrl}/agent-session`, { headers })).json()).data;
+        const firstRowId: string = (await agentSession()).session.id;
+
+        // Finish the agent and put the item back to Open, so the board's move is Open -> In Progress.
+        await driveAgent(request, testUser, testProject.key, item.item_number, 'finished');
+        await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { status: 'open' });
+
+        await openBoard(page, testProject.key);
+        await expect(card(page, 'Fix login redirect')).toBeVisible({ timeout: 10000 });
+        await moveAndAwaitPatch(page, item.item_number, 'Fix login redirect', 'In Progress');
+
+        await expect.poll(async () => (await sessionsFor(request, displayId)).length, { timeout: 210000 }).toBe(2);
+        const sessions = await sessionsFor(request, displayId);
+        const second = sessions.find((s) => s.created.prompt.includes(`Continue ${displayId}.`))!;
+        const first = sessions.find((s) => s !== second)!;
+        expect(second.created.branch).toBe(PULL_BRANCH);
+        expect(first.created.branch).toBeUndefined();
+        expect(second.created.prompt).toContain(PULL_BRANCH);
+
+        // The pull request now belongs to the new session.
+        await expect.poll(async () => {
+          const data = await agentSession();
+          return data.session.id !== firstRowId && data.pull_request?.number === pr.number;
+        }, { timeout: 30000 }).toBe(true);
+      },
+      setUpPullRequestItem,
+    );
+  });
 
   const START_ON_MOVE = [
     { from: 'open', to: 'in_progress', input: { action_type: 'start_session', session_policy: 'new', prompt: 'Plan the work on {{display_id}}.' } },

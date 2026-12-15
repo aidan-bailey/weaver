@@ -20,8 +20,8 @@ export interface PullRequestRepo {
   full_name: string | null
 }
 
-/** A list row; the detail extends it. Commits are full hashes; times are UTC. */
-export interface PullRequest {
+/** What a list row and the detail share. Commits are full hashes; times are UTC. */
+export interface PullRequestBase {
   id: string
   repository: PullRequestRepo
   number: number
@@ -40,6 +40,10 @@ export interface PullRequest {
   merged_at: string | null
   created_at: string
   updated_at: string
+}
+
+/** A list row: the base and the number of comments. The detail has no `comment_count`. */
+export interface PullRequest extends PullRequestBase {
   comment_count: number
 }
 
@@ -61,7 +65,7 @@ export interface PullRequestSession {
   head: string | null
 }
 
-export interface PullRequestDetail extends PullRequest {
+export interface PullRequestDetail extends PullRequestBase {
   description: string
   items: PullRequestItem[]
   session: PullRequestSession | null

@@ -102,9 +102,11 @@ func TestSaveLabels_EditSendsOnlyGivenFields(t *testing.T) {
 		line  string
 	}{
 		{"color", map[string]any{"label": "bug", "project": "TF", "color": "#112233"}, `{"color":"#112233"}`,
-			"- updated project TF label bug (id l2): color → #112233"},
+			"- updated project TF label bug (id l2): color #22c55e → #112233"},
 		{"cleared description", map[string]any{"label": "bug", "project": "TF", "description": ""}, `{"description":""}`,
 			"- updated project TF label bug (id l2): description cleared"},
+		{"trimmed name and colour", map[string]any{"label": "bug", "project": "TF", "name": " defect ", "color": " #112233\n"},
+			`{"color":"#112233","name":"defect"}`, "- updated project TF label bug (id l2): name bug → defect, color #22c55e → #112233"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -131,8 +133,8 @@ func TestSaveLabels_EditMatchesOnlyTheScopesOwnLabels(t *testing.T) {
 	api.data("GET /api/v1/default/projects/TF/labels", []map[string]any{fakeLabel("g1", "bug", "global", 3)})
 
 	text, isErr := runTool(t, handleSaveLabels, map[string]any{"labels": []any{map[string]any{"label": "bug", "project": "TF", "color": "#112233"}}})
-	if !isErr || !strings.Contains(text, `no label "bug" of project TF`) {
-		t.Errorf("want an error naming the missing project label, got %v:\n%s", isErr, text)
+	if !isErr || !strings.Contains(text, `no label "bug" of project TF: it is a global label here, so give no scope instead`) {
+		t.Errorf("want an error naming the missing project label and whose it is, got %v:\n%s", isErr, text)
 	}
 	if patches := api.sent("PATCH "); len(patches) != 0 {
 		t.Errorf("an inherited label must not be edited, sent %v", patches)
@@ -213,6 +215,8 @@ func TestSaveLabels_RefusesBadBatchesBeforeAnyRequest(t *testing.T) {
 			"labels[0]: give at most one of namespace, project, repository"},
 		{map[string]any{"labels": []any{map[string]any{"name": "x"}}}, "labels[0]: a new label needs name and color"},
 		{map[string]any{"labels": []any{map[string]any{"label": "bug"}}}, "labels[0]: nothing to change; give name, color or description"},
+		{map[string]any{"labels": []any{map[string]any{"label": "bug", "name": " "}}}, "labels[0]: name is empty; leave it out to keep the label's"},
+		{map[string]any{"labels": []any{map[string]any{"label": "bug", "name": "defect", "color": ""}}}, "labels[0]: color is empty; leave it out to keep the label's"},
 		{map[string]any{"labels": []any{map[string]any{"project_key": "TF", "name": "x", "color": "#000000"}}}, "labels[0]: unknown field project_key"},
 		{map[string]any{"labels": []any{map[string]any{"project": nil, "name": "x", "color": "#000000"}}}, "labels[0]: project is not a string"},
 	}
@@ -318,5 +322,87 @@ func TestSaveLabels_EditAfterRenameAndCreateReachesTheNewLabel(t *testing.T) {
 	}
 	if g1, g2 := len(api.sent("PATCH /api/v1/labels/g1")), len(api.sent("PATCH /api/v1/labels/g2")); g1 != 1 || g2 != 1 {
 		t.Errorf("want g1 patched once (the rename) and g2 once (the edit), got g1 %d, g2 %d: %v", g1, g2, api.requests())
+	}
+}
+
+func TestSaveLabels_InheritedLabelOfAnotherScopeNamesIt(t *testing.T) {
+	api := newFakeAPI(t)
+	serveRepository(api)
+	api.data("GET /api/v1/namespaces/acme/repositories/"+testRepoID+"/labels", []map[string]any{fakeLabel("n1", "Bug", "namespace", 3)})
+
+	text, isErr := runTool(t, handleSaveLabels, map[string]any{"labels": []any{map[string]any{"label": "bug", "repository": "weaver", "color": "#112233"}}})
+	want := `no label "bug" of repository weaver: it is a namespace label here, so name its namespace instead`
+	if !isErr || !strings.Contains(text, want) {
+		t.Errorf("want %q, got %v:\n%s", want, isErr, text)
+	}
+}
+
+func TestSaveLabels_UppercaseIDsMatch(t *testing.T) {
+	const labelID = "0193f0c2-7a1e-7c3d-9b5a-aaaaaaaaaaaa"
+	api := newFakeAPI(t)
+	serveRepository(api)
+	api.data("GET /api/v1/namespaces/acme/repositories/"+testRepoID+"/labels", []map[string]any{fakeLabel(labelID, "flaky", "repository", 0)})
+	answerLabel(t, api, "PATCH /api/v1/labels/"+labelID, labelID, "repository", http.StatusOK)
+
+	text, isErr := runTool(t, handleSaveLabels, map[string]any{"labels": []any{
+		map[string]any{"label": strings.ToUpper(labelID), "repository": strings.ToUpper(testRepoID), "color": "#112233"},
+	}})
+	if isErr || len(api.sent("PATCH /api/v1/labels/"+labelID)) != 1 {
+		t.Errorf("want a PATCH of %s, got %v %v:\n%s", labelID, isErr, api.requests(), text)
+	}
+}
+
+func TestSaveLabels_RepositoryWithoutANamespaceIsRefused(t *testing.T) {
+	api := newFakeAPI(t)
+	api.data("GET /api/v1/repositories", []map[string]any{{"id": testRepoID, "name": "weaver"}})
+
+	text, isErr := runTool(t, handleSaveLabels, map[string]any{"labels": []any{map[string]any{"repository": "weaver", "name": "flaky", "color": "#000000"}}})
+	if !isErr || !strings.Contains(text, "the repository list gave no namespace for repository weaver") {
+		t.Errorf("want the missing namespace named, got %v:\n%s", isErr, text)
+	}
+	if posts := api.sent("POST "); len(posts) != 0 {
+		t.Errorf("no label may be created in the default namespace's route, sent %v", posts)
+	}
+}
+
+func TestSaveLabels_AmbiguousRepositoryNamesTheNamespaces(t *testing.T) {
+	const otherID = "0193f0c2-7a1e-7c3d-9b5a-bbbbbbbbbbbb"
+	api := newFakeAPI(t)
+	api.data("GET /api/v1/repositories", []map[string]any{
+		{"id": testRepoID, "name": "weaver", "full_name": "owner/weaver", "namespace_slug": "acme"},
+		{"id": otherID, "name": "weaver", "full_name": "owner/weaver", "namespace_slug": "globex"},
+	})
+
+	text, isErr := runTool(t, handleSaveLabels, map[string]any{"labels": []any{map[string]any{"repository": "owner/weaver", "name": "flaky", "color": "#000000"}}})
+	want := fmt.Sprintf("owner/weaver in namespace acme (id %s), owner/weaver in namespace globex (id %s). Use the id", testRepoID, otherID)
+	if !isErr || !strings.Contains(text, want) {
+		t.Errorf("want %q, got %v:\n%s", want, isErr, text)
+	}
+}
+
+// The label API answers 404, not 403, to a caller outside the namespace.
+func TestSaveLabels_NotFoundOnAScopesRouteSaysWhatItMayMean(t *testing.T) {
+	cases := []struct {
+		entry map[string]any
+		route string
+		want  string
+	}{
+		{map[string]any{"namespace": "acme", "name": "x", "color": "#000000"}, "POST /api/v1/namespaces/acme/labels",
+			"you may not belong to namespace acme: "},
+		{map[string]any{"repository": "weaver", "name": "x", "color": "#000000"}, "POST /api/v1/namespaces/acme/repositories/" + testRepoID + "/labels",
+			"you may not belong to namespace acme, which holds repository weaver: "},
+		{map[string]any{"repository": "weaver", "label": "x", "color": "#000000"}, "GET /api/v1/namespaces/acme/repositories/" + testRepoID + "/labels",
+			"you may not belong to namespace acme, which holds repository weaver: listing labels: "},
+	}
+	for _, tc := range cases {
+		t.Run(tc.route, func(t *testing.T) {
+			api := newFakeAPI(t)
+			serveRepository(api)
+			api.fails(tc.route, http.StatusNotFound, "not found")
+			text, _ := runTool(t, handleSaveLabels, map[string]any{"labels": []any{tc.entry}})
+			if !strings.Contains(text, tc.want) || !strings.Contains(text, "HTTP 404") {
+				t.Errorf("want %q and the 404 in:\n%s", tc.want, text)
+			}
+		})
 	}
 }

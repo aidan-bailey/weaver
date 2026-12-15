@@ -140,10 +140,24 @@ func checkLabelEntry(e labelEntry) (checkedLabel, error) {
 		return checkedLabel{}, fmt.Errorf("label is empty; give the name or ID of the label to edit, or leave it out to create one")
 	}
 	ce.name = ce.edit
-	for k, v := range map[string]*string{"name": e.Name, "color": e.Color, "description": e.Description} {
-		if v != nil {
-			ce.patch[k] = *v
+	// A name and a colour are trimmed as a new label's are, and an empty one
+	// is refused here: the API would refuse it only after the label resolved.
+	// An empty description clears it.
+	for _, f := range []struct {
+		key string
+		v   *string
+	}{{"name", e.Name}, {"color", e.Color}} {
+		if f.v == nil {
+			continue
 		}
+		v := strings.TrimSpace(*f.v)
+		if v == "" {
+			return checkedLabel{}, fmt.Errorf("%s is empty; leave it out to keep the label's", f.key)
+		}
+		ce.patch[f.key] = v
+	}
+	if e.Description != nil {
+		ce.patch["description"] = *e.Description
 	}
 	if len(ce.patch) == 0 {
 		return checkedLabel{}, fmt.Errorf("nothing to change; give name, color or description")
@@ -160,7 +174,7 @@ func saveLabel(c *Client, e checkedLabel) (string, error) {
 	if e.edit == "" {
 		l, err := c.CreateLabel(s.Path, e.patch["name"], e.patch["color"], e.patch["description"])
 		if err != nil {
-			return "", labelPermission(s, err)
+			return "", labelScopeError(s, err)
 		}
 		s.forgetLabels()
 		return fmt.Sprintf("created %s label %s (id %s)", s.Name, l.Name, l.ID), nil
@@ -174,18 +188,22 @@ func saveLabel(c *Client, e checkedLabel) (string, error) {
 		return "", labelPermission(s, err)
 	}
 	s.forgetLabels()
+	// Each change as old → new, so the model can tell the user what changed.
 	var changes []string
 	if _, ok := e.patch["name"]; ok {
-		changes = append(changes, "name → "+l.Name)
+		changes = append(changes, fmt.Sprintf("name %s → %s", cur.Name, l.Name))
 	}
 	if _, ok := e.patch["color"]; ok {
-		changes = append(changes, "color → "+l.Color)
+		changes = append(changes, fmt.Sprintf("color %s → %s", cur.Color, l.Color))
 	}
 	if _, ok := e.patch["description"]; ok {
-		if l.Description == "" {
+		switch {
+		case l.Description == "":
 			changes = append(changes, "description cleared")
-		} else {
+		case cur.Description == "":
 			changes = append(changes, "description → "+oneLine(l.Description))
+		default:
+			changes = append(changes, fmt.Sprintf("description %s → %s", oneLine(cur.Description), oneLine(l.Description)))
 		}
 	}
 	return fmt.Sprintf("updated %s label %s (id %s): %s", s.Name, cur.Name, cur.ID, strings.Join(changes, ", ")), nil

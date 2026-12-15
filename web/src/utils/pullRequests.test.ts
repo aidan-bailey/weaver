@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import type { OpenableSession, PullRequestCompare, PullRequestComment, PullRequestDetail, PullRequestEvent } from '@/api/pullRequests'
 import {
   buildTimeline,
+  commentEditUnsaved,
   compareView,
   countLabel,
   eventLine,
@@ -205,6 +206,22 @@ describe('pull filters', () => {
       { state: 'all', repository: UUID },
     ] as const)
       expect(pullFilterFromParams(pullFilterToParams(f))).toEqual(f)
+  })
+})
+
+describe('commentEditUnsaved', () => {
+  const saved = [
+    { ...cm('c1', '2026-12-10T10:00:00Z'), body: 'first' },
+    { ...cm('c2', '2026-12-10T11:00:00Z'), body: 'second' },
+  ]
+  it('is false with no edit open', () => expect(commentEditUnsaved(null, saved)).toBe(false))
+  it('is false while the edit holds the saved text', () =>
+    expect(commentEditUnsaved({ id: 'c1', body: 'first' }, saved)).toBe(false))
+  it('is true once the edit differs from the saved text', () =>
+    expect(commentEditUnsaved({ id: 'c1', body: 'first, edited' }, saved)).toBe(true))
+  it('is false for a comment no longer listed (deleted), or before the comments load', () => {
+    expect(commentEditUnsaved({ id: 'gone', body: 'x' }, saved)).toBe(false)
+    expect(commentEditUnsaved({ id: 'c1', body: 'x' }, undefined)).toBe(false)
   })
 })
 

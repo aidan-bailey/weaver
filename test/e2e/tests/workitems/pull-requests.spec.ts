@@ -174,6 +174,44 @@ test.describe('Pull requests', () => {
     await expect(events.filter({ hasText: 'edited the title or description' })).toHaveCount(1);
   });
 
+  test('editing a second comment asks before dropping an unsaved edit', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { item } = await setUpStartedItem(request, testUser, testProject);
+    const { path, repoId, number } = await openThroughApi(request, testUser, testProject, item, 'Two comments');
+    for (const body of ['First comment.', 'Second comment.']) {
+      const res = await request.post(`${pullsUrl(testProject.key)}/${repoId}/${number}/comments`, {
+        headers: { Authorization: `Bearer ${testUser.token}` },
+        data: { body },
+      });
+      if (res.status() !== 201) throw new Error(`Create comment failed (${res.status()}): ${await res.text()}`);
+    }
+    await page.goto(path);
+    const comments = page.getByTestId('pull-request-comment');
+    await expect(comments).toHaveCount(2);
+    const editBox = page.getByLabel('Edit comment', { exact: true });
+
+    await comments.nth(0).getByRole('button', { name: 'Edit', exact: true }).click();
+    await editBox.fill('First comment, edited.');
+    // Edit on the other comment asks first; Keep editing keeps the unsaved text.
+    await comments.nth(1).getByRole('button', { name: 'Edit', exact: true }).click();
+    const prompt = page.getByRole('dialog');
+    await expect(prompt.getByRole('heading', { name: 'Discard unsaved changes?', exact: true })).toBeVisible();
+    await prompt.getByRole('button', { name: 'Keep editing', exact: true }).click();
+    await expect(prompt).toHaveCount(0);
+    await expect(editBox).toHaveValue('First comment, edited.');
+
+    // Discard changes switches to the other comment, and the first keeps its saved text.
+    await comments.nth(1).getByRole('button', { name: 'Edit', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Discard changes', exact: true }).click();
+    await expect(editBox).toHaveValue('Second comment.');
+    await expect(comments.nth(0)).toContainText('First comment.');
+
+    // With nothing unsaved, switching asks nothing.
+    await comments.nth(0).getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(editBox).toHaveValue('First comment.');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+
   test('the lists and the item activity show it', async ({ page, request, testUser, testProject }) => {
     test.setTimeout(120_000);
     const { item, repo, ref } = await setUpStartedItem(request, testUser, testProject);

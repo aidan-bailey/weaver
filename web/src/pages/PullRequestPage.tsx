@@ -29,6 +29,7 @@ import {
 import { getErrorKey, getLocalizedError, isNotFound } from '@/utils/apiError'
 import { initialOpenKeys } from '@/utils/patchKeys'
 import {
+  commentEditUnsaved,
   compareView,
   countLabel,
   parsePullRoute,
@@ -75,8 +76,7 @@ export function PullRequestPage() {
     setOpenFiles(initialOpenKeys(compare.data.files))
   }
 
-  const editedComment = editing ? comments?.find((c) => c.id === editing.id) : undefined
-  const dirty = draft.trim() !== '' || (editing !== null && editedComment !== undefined && editing.body !== editedComment.body)
+  const dirty = draft.trim() !== '' || commentEditUnsaved(editing, comments)
   const { guard, modal: discardModal } = useDirtyGuard(dirty)
 
   // Who may do what, as the item page decides it: the members list, with a global admin counting as owner.
@@ -202,6 +202,7 @@ export function PullRequestPage() {
               onDraftChange={setDraft}
               editing={editing}
               onEditingChange={setEditing}
+              guard={guard}
             />
           )}
           {tab === 'commits' && <PullRequestCommits view={view} />}

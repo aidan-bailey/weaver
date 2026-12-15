@@ -144,6 +144,16 @@ export function repositoryFilterView(repos: { id: string }[] | undefined, select
   }
 }
 
+/**
+ * Whether the open comment edit holds text that differs from the comment's saved body. An edit of a comment no longer
+ * listed (deleted elsewhere), or before the comments load, has nothing to lose.
+ */
+export function commentEditUnsaved(editing: { id: string; body: string } | null, comments: { id: string; body: string }[] | undefined): boolean {
+  if (!editing) return false
+  const saved = comments?.find((c) => c.id === editing.id)
+  return saved !== undefined && editing.body !== saved.body
+}
+
 export type PullTab = 'conversation' | 'commits' | 'files'
 
 /** The page's tab from `?tab=`; a missing or unknown value reads as conversation. */

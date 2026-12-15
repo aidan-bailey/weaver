@@ -18,7 +18,7 @@ import {
 } from '@/hooks/usePullRequests'
 import { useConfirmFeedback } from '@/hooks/useConfirmFeedback'
 import { getLocalizedError } from '@/utils/apiError'
-import { buildTimeline, eventLine } from '@/utils/pullRequests'
+import { buildTimeline, commentEditUnsaved, eventLine } from '@/utils/pullRequests'
 
 // Written by Weaver project members, so it renders as item comments do.
 const MARKDOWN_COMPONENTS = getMarkdownComponents()
@@ -48,6 +48,8 @@ interface PullRequestConversationProps {
   onDraftChange: (value: string) => void
   editing: CommentEdit | null
   onEditingChange: (value: CommentEdit | null) => void
+  /** The page's unsaved-changes guard: switching to another comment's edit asks first when the open one is unsaved. */
+  guard: (action: () => void) => void
 }
 
 function Who({ author, size = 'xs' }: { author: PullRequestAuthor | null; size?: 'xs' | 'sm' }) {
@@ -71,7 +73,7 @@ function submitShortcut(e: KeyboardEvent, submit: () => void) {
 /** The description, then the events and comments by time, then the comment box. */
 export function PullRequestConversation(props: PullRequestConversationProps) {
   const { t } = useTranslation()
-  const { projectKey, pr, events, comments, userId, readOnly, canModerate, draft, onDraftChange, editing, onEditingChange } = props
+  const { projectKey, pr, events, comments, userId, readOnly, canModerate, draft, onDraftChange, editing, onEditingChange, guard } = props
   const repoId = pr.repository.id
   const create = useCreatePullRequestComment(projectKey, repoId, pr.number)
   const update = useUpdatePullRequestComment(projectKey, repoId, pr.number)
@@ -133,8 +135,12 @@ export function PullRequestConversation(props: PullRequestConversationProps) {
                   type="button"
                   className={LINK_BUTTON}
                   onClick={() => {
-                    update.reset()
-                    onEditingChange({ id: c.id, body: c.body })
+                    const start = () => {
+                      update.reset()
+                      onEditingChange({ id: c.id, body: c.body })
+                    }
+                    if (commentEditUnsaved(editing, comments)) guard(start)
+                    else start()
                   }}
                 >
                   {t('common.edit')}

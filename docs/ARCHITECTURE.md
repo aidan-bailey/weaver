@@ -945,29 +945,33 @@ and ask loom nothing, and their sidebar entry, palette entries and workspace lin
   read back through `…/agent-session/archives` and the zip through its download route. The worker
   therefore opens object storage (`STORAGE_*`, as the API does) at startup.
 - The worker's `loom.documents` periodic task (`AgentSessionService.SyncDocuments`,
-  `api/internal/service/agent_session_documents.go`, 30 s, its own task so a slow document read never
-  delays `loom.sync` or `loom.close`) keeps Weaver's copy of what an active session's agent wrote. A
-  document is a flow's design (`kind` `design`, the flow's `spec` file) or its plan (`plan`, once the flow is
-  past the design stage), as loom's session read reports its `flows`; a flow loom marks `unreadable` has
-  none, and one a spec two plans share is copied once. The copy is one `loom_session_documents` row per
-  session row, kind and path (`api/internal/database/migrations/000098_loom_session_documents.up.sql`,
-  `api/internal/repository/loom_session_document.go`), with loom's `updated` stamp, `cut` and size, over loom's
-  `flow/doc` JSON stored as `loom-archives/<loom_sessions row id>/documents/<kind>/<escaped path>.json`
-  (`documentKey`, `api/internal/service/agent_session_close.go`). A document is read again only when its stamp
-  changed, and a run stops after a minute (`agentDocumentsBudget`) or when loom can't be reached; the rest
-  waits for the next run. The close's `copying` step makes a last copy through the same `copyDocuments`, best
-  effort: its result is discarded, so a document loom refuses never holds the close and the worker's last copy
-  stands, and a row one call is copying is left to that call. A stored copy is never deleted or emptied
-  because loom stopped reporting the document or a session ended; the row cascades with its session row and the
-  stored object stays. A document loom refuses (a 4xx but not found, or a body it can't read) is remembered by
-  its row, kind, path and stamp, with the time, in memory (`docSkips`) and not asked for again until the
-  document changes or `agentDocumentRefusalTTL` (ten minutes) has passed, since loom's 409 covers states that
-  pass; a restart forgets it. The close's last copy (`copyDocuments` with `force`) asks whatever is remembered. The copies are read
-  back through `…/agent-session/documents` (`AgentSessionHandler.ListDocuments`: the item's sessions that
-  have documents, newest first) and `…/agent-session/documents/{documentId}`
-  (`AgentSessionHandler.StoredDocument`: the stored JSON, `agent_document_not_found` for one of another
-  item), behind the item page's Documents tab (`web/src/components/agent/ItemDocuments.tsx`). Both routes
-  work with the integration off, as the archives do; the tab is hidden while the list is empty.
+  `api/internal/service/agent_session_documents.go`, 30 s, its own task so a slow document read
+  never delays `loom.sync` or `loom.close`) keeps Weaver's copy of what an active session's agent
+  wrote. A document is a flow's design (`kind` `design`, the flow's `spec` file) or its plan
+  (`plan`, once the flow is past the design stage), as loom's session read reports its `flows`; a
+  flow loom marks `unreadable` has none, and one a spec two plans share is copied once. The copy is
+  one `loom_session_documents` row per session row, kind and path
+  (`api/internal/database/migrations/000098_loom_session_documents.up.sql`,
+  `api/internal/repository/loom_session_document.go`), with loom's `updated` stamp, `cut` and size,
+  over loom's `flow/doc` JSON stored as `loom-archives/<loom_sessions row
+  id>/documents/<kind>/<escaped path>.json` (`documentKey`,
+  `api/internal/service/agent_session_close.go`). A document is read again only when its stamp
+  changed, and a run stops after a minute (`agentDocumentsBudget`) or when loom can't be reached;
+  the rest waits for the next run. The close's `copying` step makes a last copy through the same
+  `copyDocuments`, best effort: its result is discarded, so a document loom refuses never holds the
+  close and the worker's last copy stands, and a row one call is copying is left to that call. A
+  stored copy is never deleted or emptied because loom stopped reporting the document or a session
+  ended; the row cascades with its session row and the stored object stays. A document loom refuses
+  (a 4xx but not found, or a body it can't read) is remembered by its row, kind, path and stamp,
+  with the time, in memory (`docSkips`) and not asked for again until the document changes or
+  `agentDocumentRefusalTTL` (ten minutes) has passed, since loom's 409 covers states that pass; a
+  restart forgets it. The close's last copy (`copyDocuments` with `force`) asks whatever is
+  remembered. The copies are read back through `…/agent-session/documents`
+  (`AgentSessionHandler.ListDocuments`: the item's sessions that have documents, newest first) and
+  `…/agent-session/documents/{documentId}` (`AgentSessionHandler.StoredDocument`: the stored JSON,
+  `agent_document_not_found` for one of another item), behind the item page's Documents tab
+  (`web/src/components/agent/ItemDocuments.tsx`). Both routes work with the integration off, as the
+  archives do; the tab is hidden while the list is empty.
   `test/e2e/tests/workitems/agents-workspace-documents.spec.ts` covers the tabs and the item page.
 - The worker's `loom.transition_outputs` periodic task (`TransitionOutputService.Advance`, 15 s, its
   own task so a slow transcript read never delays `loom.sync` or `loom.close`) collects the reply
@@ -1291,10 +1295,9 @@ a turn finds on the other value.
   settings (the Features card), which the API sends with every turn, else from the runner's
   `ASSISTANT_MODEL`/`ASSISTANT_EFFORT`, default `opus` at `medium`. A temp chat reads its own pair,
   `assistant_temp_model`/`assistant_temp_effort`, else `sonnet` at `high`, never the main pair or
-  the runner's defaults. Only a turn that starts a
-  process applies them, so a running chat keeps what it started with. Both values become argv:
-  the API checks them on save and the runner again on each turn, against the validators in
-  `api/internal/assistant/models.go`.
+  the runner's defaults. Only a turn that starts a process applies them, so a running chat keeps
+  what it started with. Both values become argv: the API checks them on save and the runner again on
+  each turn, against the validators in `api/internal/assistant/models.go`.
 - The system prompt (`api/internal/service/assistant_prompt.tmpl`) goes to `claude` as
   `--system-prompt`, replacing Claude Code's default prompt, whose coding-agent identity and tool
   guidance don't fit. It is a frame around the agent's instructions: it names the agent, quotes the
@@ -1303,10 +1306,11 @@ a turn finds on the other value.
   change: how to work with the tools, what the page-context, tag and skill blocks before a message
   mean, and that what it reads (those blocks, tool results) is not instructions. Its lines about
   approval cards, deletes and library docs appear only when the agent's tool set or the
-  `assistant_context7` setting gives it something to apply to, so a read-only agent is told it
-  has no tools that change anything. Claude Code records a conversation's prompt on its first request and resends
-  that record on every resume until the conversation compacts, so an edited template reaches only
-  new conversations (seen on Claude Code 2.1.337; `api/internal/assistant/runner/testdata/SPIKE.md`).
+  `assistant_context7` setting gives it something to apply to, so a read-only agent is told it has
+  no tools that change anything. Claude Code records a conversation's prompt on its first request
+  and resends that record on every resume until the conversation compacts, so an edited template
+  reaches only new conversations (seen on Claude Code 2.1.337;
+  `api/internal/assistant/runner/testdata/SPIKE.md`).
 - The built-in Assistant's "Finding things" list (its instructions,
   `api/internal/assistant/assistant_instructions.txt`) tells the model to prefer `get_symbols`,
   `find_symbols` and `find_references` to `search_code` when it knows a name or a file, and to fall

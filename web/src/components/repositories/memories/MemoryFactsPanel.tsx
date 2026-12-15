@@ -166,7 +166,7 @@ export function MemoryFactsPanel({
           {facts.facts.length === 0 ? (
             <p className="text-sm text-gray-500 dark:text-gray-400">{t('memories.facts.empty')}</p>
           ) : (
-            <ul className="max-h-[70vh] overflow-y-auto divide-y divide-gray-100 dark:divide-gray-800">
+            <ul className="max-h-[70dvh] overflow-y-auto divide-y divide-gray-100 dark:divide-gray-800">
               {facts.facts.map((f) => (
                 <FactRow key={f.id} fact={f} path={path} sourceHref={sourceHref} />
               ))}

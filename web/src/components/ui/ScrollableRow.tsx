@@ -32,7 +32,7 @@ export const ScrollableRow = forwardRef<HTMLDivElement, ScrollableRowProps>(func
   }, [checkScroll])
 
   return (
-    <div ref={forwardedRef} className={`relative ${className}`}>
+    <div ref={forwardedRef} className={`relative isolate ${className}`}>
       {canScrollLeft && (
         <>
           <span className={`absolute left-0 top-0 bottom-0 w-5 bg-gradient-to-r ${gradientFrom} to-transparent z-10 pointer-events-none`} />

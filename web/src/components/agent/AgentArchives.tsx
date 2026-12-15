@@ -124,7 +124,7 @@ export function AgentArchives({ projectKey, itemNumber, namespace, archives }: A
         </ul>
       )}
       {chatId !== '' && (
-        <div className="max-h-[60vh] overflow-y-auto pr-1">
+        <div className="max-h-[60dvh] overflow-y-auto pr-1">
           {chat.isLoading && <Spinner />}
           {chat.error != null && <p className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(chat.error, t, 'agent.turns.loadFailed')}</p>}
           {chat.data && (

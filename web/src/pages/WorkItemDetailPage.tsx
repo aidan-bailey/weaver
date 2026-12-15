@@ -53,7 +53,7 @@ import { Settings2, User, Calendar, CalendarPlus, History, Lock, Unlock, Globe, 
 import { InboxButton } from '@/components/workitems/InboxButton'
 import { WatchButton } from '@/components/workitems/WatchButton'
 import { WatcherList } from '@/components/workitems/WatcherList'
-import { AgentButton } from '@/components/agent/AgentButton'
+import { AgentAssignHint, AgentButton } from '@/components/agent/AgentButton'
 import { ItemDocuments } from '@/components/agent/ItemDocuments'
 import { useAgentDocuments } from '@/hooks/useAgentSession'
 import { agentStartableBy } from '@/utils/agentSession'
@@ -443,15 +443,16 @@ export function WorkItemDetailPage() {
           {/* Header: pinned from lg up while the content below scrolls under it */}
           <div ref={trackStickyHeaderHeight} className="lg:sticky-page-header [--page-header-gap:1.5rem]">
             {/* Back link + mobile properties button */}
-            <div className="flex items-center mb-4">
+            <div className="flex items-center gap-2 mb-4">
               <button
-                className="text-sm text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+                className="min-w-0 truncate text-sm text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
                 onClick={() => guardedNavigate(backToListUrl)}
               >
                 &larr; {t(backLabelKey)}
               </button>
-              <span className="lg:hidden ml-auto flex items-center gap-1">
-                {item && <AgentButton projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} isAssignee={agentStartableBy(item?.assignee_id, user?.id)} onOpen={showItemAgent} />}
+              <span className="lg:hidden ml-auto flex shrink-0 items-center gap-1">
+                {/* The assign hint is a sentence: it has a line of its own below this row. */}
+                {item && <AgentButton projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} isAssignee={agentStartableBy(item?.assignee_id, user?.id)} assignHint={false} onOpen={showItemAgent} />}
                 {item && <InboxButton workItemId={item.id} inboxItemId={inboxItemId} className="p-1.5" />}
                 {item && <WatchButton projectKey={projectKey ?? ''} itemNumber={itemNumber} isWatching={isWatching} className="p-1.5" />}
                 <button
@@ -463,6 +464,9 @@ export function WorkItemDetailPage() {
                 </button>
               </span>
             </div>
+            {item && (
+              <AgentAssignHint projectKey={projectKey ?? ''} itemNumber={itemNumber} canStart={canEdit} isAssignee={agentStartableBy(item?.assignee_id, user?.id)} className="lg:hidden -mt-2 mb-3" />
+            )}
 
             {item.parent && (
               <ParentBreadcrumb
@@ -659,7 +663,7 @@ export function WorkItemDetailPage() {
                 <ConfirmCheck visible={descConfirmed} />
                 {!readOnly && !editingDesc && (
                   <button
-                    className="group/edit relative inline-flex items-center justify-center w-7 h-7 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:text-gray-500 dark:hover:text-gray-300 dark:hover:bg-gray-700 transition-colors opacity-0 group-hover/desc:opacity-100"
+                    className="group/edit relative inline-flex items-center justify-center w-7 h-7 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:text-gray-500 dark:hover:text-gray-300 dark:hover:bg-gray-700 transition-colors can-hover:opacity-0 group-hover/desc:opacity-100"
                     onClick={startEditingDescription}
                   >
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
@@ -671,7 +675,7 @@ export function WorkItemDetailPage() {
                   </button>
                 )}
                 {!editingDesc && item.description && (
-                  <CopyButton text={item.description} className="opacity-0 group-hover/desc:opacity-100" />
+                  <CopyButton text={item.description} className="can-hover:opacity-0 group-hover/desc:opacity-100" />
                 )}
                 {!readOnly && !editingDesc && (
                   <span className="ml-auto text-xs text-gray-400 dark:text-gray-500 opacity-0 group-hover/desc:opacity-100 transition-opacity select-none pointer-events-none">

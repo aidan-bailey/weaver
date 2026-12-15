@@ -627,7 +627,7 @@ export function DescriptionWithInlineComments({
       {openRoot && threadPos && (
         <div
           ref={threadRef}
-          className="absolute z-30 w-[26rem] max-w-[calc(100%-2.5rem)] max-h-[75vh] overflow-y-auto"
+          className="absolute z-30 w-[26rem] max-w-[calc(100%-2.5rem)] max-h-[75dvh] overflow-y-auto"
           style={{ top: threadPos.top, left: threadPos.left }}
         >
           <InlineCommentThread

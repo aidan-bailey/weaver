@@ -163,11 +163,12 @@ export function CreateWorkItemModal({ open, onClose, lockedProjectKey, namespace
     }
   }
 
-  // Styled to match the project badge in the app's top bar.
+  // Styled to match the project badge in the app's top bar. On a phone the key stands alone, as it does
+  // there: with the name beside it the dialog's own title is squeezed down to its first letter.
   const headerRight = project && (
     <span className="flex min-w-0 shrink items-center gap-2.5">
       <ProjectKeyBadge size="nav">{project.key}</ProjectKeyBadge>
-      <span className="truncate text-base font-semibold text-gray-900 dark:text-gray-100">{project.name}</span>
+      <span className="hidden truncate text-base font-semibold text-gray-900 sm:block dark:text-gray-100">{project.name}</span>
     </span>
   )
 

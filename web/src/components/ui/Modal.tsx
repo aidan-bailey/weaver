@@ -25,11 +25,11 @@ interface ModalProps {
 }
 
 const sizeClasses: Record<NonNullable<ModalProps['size']>, string> = {
-  default: 'max-w-lg w-full mx-4 p-6 max-h-[90vh] overflow-y-auto overscroll-contain',
-  full: 'w-[96vw] h-[96vh] p-0 flex flex-col overflow-hidden',
+  default: 'max-w-lg w-full mx-4 p-6 max-h-[90dvh] overflow-y-auto overscroll-contain',
+  full: 'w-[96vw] h-[96dvh] p-0 flex flex-col overflow-hidden',
   // A definite height (not just a cap) so the body can divide the space between
   // a scrolling fields column and a description that fills what is left.
-  wide: 'max-w-[67.2rem] w-full mx-4 p-0 max-h-[90vh] md:h-[min(90vh,56rem)] flex flex-col overflow-hidden',
+  wide: 'max-w-[67.2rem] w-full mx-4 p-0 max-h-[90dvh] md:h-[min(90dvh,56rem)] flex flex-col overflow-hidden',
 }
 
 export function Modal({ open, onClose, title, position = 'center', size = 'default', headerRight, dismissable = true, onEscape, className, containerClassName, children }: ModalProps) {
@@ -66,7 +66,9 @@ export function Modal({ open, onClose, title, position = 'center', size = 'defau
           // 'wide' owns its own padding and separates the header with a rule so
           // the body can scroll under a pinned header and footer.
           <div className={`flex items-center gap-3 ${size === 'wide' ? 'shrink-0 border-b border-gray-200 dark:border-gray-700 px-6 py-4' : 'mb-4'}`}>
-            <h2 className="flex-1 min-w-0 truncate text-lg font-semibold text-gray-900 dark:text-gray-100">{title}</h2>
+            {/* Beside headerRight the title takes half the row only from sm up: on a phone half a row is
+                too narrow for it, so it keeps its own width and headerRight follows it. */}
+            <h2 className={`${headerRight ? 'sm:flex-1' : 'flex-1'} min-w-0 truncate text-lg font-semibold text-gray-900 dark:text-gray-100`}>{title}</h2>
             {headerRight}
             {/* Matching flex-1 on both sides centres headerRight in the row. */}
             <div className={headerRight ? 'flex flex-1 justify-end' : ''}>

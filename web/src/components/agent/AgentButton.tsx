@@ -20,7 +20,7 @@ interface AgentButtonProps {
   isAssignee: boolean
   /**
    * Shows the "assign this item to yourself" text when the user isn't the assignee (default true);
-   * a caller that offers its own Assign to me turns it off.
+   * a caller that offers its own Assign to me, or draws `AgentAssignHint` on a line of its own, turns it off.
    */
   assignHint?: boolean
   /** Opens the item's agent in the Agents dock. */
@@ -30,6 +30,21 @@ interface AgentButtonProps {
    * card that can go away while the dialog is open). Without it the button renders the dialog itself.
    */
   onStart?: () => void
+}
+
+type AgentAssignHintProps = Pick<AgentButtonProps, 'projectKey' | 'itemNumber' | 'namespace' | 'canStart' | 'isAssignee'> & { className?: string }
+
+/**
+ * The "assign this item to yourself" text alone, shown exactly when `AgentButton` would show it. For a
+ * row too narrow to hold the sentence beside its buttons (the work item page's top row on a phone).
+ */
+export function AgentAssignHint({ projectKey, itemNumber, namespace, canStart, isAssignee, className = '' }: AgentAssignHintProps): ReactElement | null {
+  const { t } = useTranslation()
+  const { enabled } = useLoomSettings()
+  const { data: view } = useAgentSession(projectKey, itemNumber, { enabled, tabOpen: false, namespace })
+  if (!enabled || !canStart || isAssignee) return null
+  if (view?.session && isLive(view.session)) return null
+  return <p className={`text-xs text-gray-500 dark:text-gray-400 ${className}`}>{t('agent.assignToStart')}</p>
 }
 
 /** The header's agent control: Start agent, or a live session's status badge. */

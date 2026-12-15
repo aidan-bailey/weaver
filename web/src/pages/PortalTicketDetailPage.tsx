@@ -280,7 +280,7 @@ export function PortalTicketDetailPage() {
             {descSaved && <Check className="h-4 w-4 text-green-500" />}
             {!editingDesc && (
               <button
-                className="inline-flex items-center justify-center w-7 h-7 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:text-gray-500 dark:hover:text-gray-300 dark:hover:bg-gray-700 transition-colors opacity-0 group-hover/desc:opacity-100"
+                className="inline-flex items-center justify-center w-7 h-7 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:text-gray-500 dark:hover:text-gray-300 dark:hover:bg-gray-700 transition-colors can-hover:opacity-0 group-hover/desc:opacity-100"
                 onClick={startEditDesc}
               >
                 <Pencil className="h-3.5 w-3.5" />

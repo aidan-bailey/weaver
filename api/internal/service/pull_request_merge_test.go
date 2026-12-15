@@ -104,16 +104,17 @@ func TestPullRequestService_Merge_Refusals(t *testing.T) {
 		want error
 		head string
 		prep func(fx *prFixture, pr *model.PullRequest)
+		role string // the caller's project role; "" is a member
 	}{
-		{"closed", "pull_request_closed", model.ErrConflict, cmpHead, func(_ *prFixture, pr *model.PullRequest) { pr.State = model.PullRequestClosed }},
-		{"no stored head", "pull_request_not_in_mirror", model.ErrConflict, cmpHead, func(_ *prFixture, pr *model.PullRequest) { pr.HeadCommit = nil }},
-		{"head moved", "pull_request_head_moved", model.ErrConflict, tipBase, nil},
-		{"no session", "pull_request_session_ended", model.ErrConflict, cmpHead, func(_ *prFixture, pr *model.PullRequest) { pr.SessionID = nil }},
-		{"session row gone", "pull_request_session_ended", model.ErrConflict, cmpHead, func(fx *prFixture, _ *model.PullRequest) { delete(fx.sessions.rows, fx.session.ID) }},
-		{"session ended", "pull_request_session_ended", model.ErrConflict, cmpHead, func(fx *prFixture, _ *model.PullRequest) { fx.session.EndedAt = &now }},
-		{"never reached loom", "pull_request_session_ended", model.ErrConflict, cmpHead, func(fx *prFixture, _ *model.PullRequest) { fx.session.LoomSessionID = nil }},
-		{"no lander", "loom_not_configured", model.ErrUnavailable, cmpHead, func(fx *prFixture, _ *model.PullRequest) { fx.svc.lander = nil }},
-		{"viewer", "", model.ErrForbidden, cmpHead, nil},
+		{"closed", "pull_request_closed", model.ErrConflict, cmpHead, func(_ *prFixture, pr *model.PullRequest) { pr.State = model.PullRequestClosed }, ""},
+		{"no stored head", "pull_request_not_in_mirror", model.ErrConflict, cmpHead, func(_ *prFixture, pr *model.PullRequest) { pr.HeadCommit = nil }, ""},
+		{"head moved", "pull_request_head_moved", model.ErrConflict, tipBase, nil, ""},
+		{"no session", "pull_request_session_ended", model.ErrConflict, cmpHead, func(_ *prFixture, pr *model.PullRequest) { pr.SessionID = nil }, ""},
+		{"session row gone", "pull_request_session_ended", model.ErrConflict, cmpHead, func(fx *prFixture, _ *model.PullRequest) { delete(fx.sessions.rows, fx.session.ID) }, ""},
+		{"session ended", "pull_request_session_ended", model.ErrConflict, cmpHead, func(fx *prFixture, _ *model.PullRequest) { fx.session.EndedAt = &now }, ""},
+		{"never reached loom", "pull_request_session_ended", model.ErrConflict, cmpHead, func(fx *prFixture, _ *model.PullRequest) { fx.session.LoomSessionID = nil }, ""},
+		{"no lander", "loom_not_configured", model.ErrUnavailable, cmpHead, func(fx *prFixture, _ *model.PullRequest) { fx.svc.lander = nil }, ""},
+		{"viewer", "", model.ErrForbidden, cmpHead, nil, model.ProjectRoleViewer},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,8 +123,8 @@ func TestPullRequestService_Merge_Refusals(t *testing.T) {
 				tc.prep(fx, pr)
 			}
 			info := fx.member
-			if tc.name == "viewer" {
-				info = fx.roleOf[model.ProjectRoleViewer]
+			if tc.role != "" {
+				info = fx.roleOf[tc.role]
 			}
 			_, err := fx.svc.Merge(ctx, info, "PROJ", fx.repo.ID, pr.Number, tc.head)
 			if !errors.Is(err, tc.want) {

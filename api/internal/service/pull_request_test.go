@@ -1369,6 +1369,54 @@ func TestPullRequestService_OpenForAgentSession_AlreadyOpenReturnsItUnchanged(t 
 	}
 }
 
+// A retry is answered the session's open pull request whatever the call would
+// be refused for as a new open: a blank title, a branch or repository that no
+// longer passes Open's checks.
+func TestPullRequestService_OpenForAgentSession_AlreadyOpenAnswersBeforeOpensChecks(t *testing.T) {
+	tests := []struct {
+		name   string
+		title  string
+		mutate func(fx *prFixture)
+	}{
+		{name: "blank title", title: " "},
+		{name: "no branch", title: "T", mutate: func(fx *prFixture) { fx.session.Branch = nil }},
+		{name: "unassigned repository", title: "T", mutate: func(fx *prFixture) { fx.projRepos.assigned = false }},
+		{name: "branch on base", title: "T", mutate: func(fx *prFixture) { fx.mirror.mergeBase = tipHead }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fx := newPRFixture(t)
+			kept := fx.seed(model.PullRequestOpen)
+			kept.SessionID = &fx.session.ID
+			rows := len(fx.store.prs)
+			if tt.mutate != nil {
+				tt.mutate(fx)
+			}
+			res, err := fx.openAsAgent(tt.title)
+			if err != nil {
+				t.Fatalf("OpenForAgentSession: %v", err)
+			}
+			if !res.AlreadyOpen || res.Detail.Number != kept.Number || res.Detail.Title != "seeded" {
+				t.Errorf("result = already_open %v, #%d %q; want the seeded pull request", res.AlreadyOpen, res.Detail.Number, res.Detail.Title)
+			}
+			if len(fx.store.prs) != rows || len(fx.itemEvents.events) != 0 || len(fx.sync.ids) != 0 {
+				t.Errorf("an already-open answer left effects: prs=%d events=%d syncs=%d", len(fx.store.prs), len(fx.itemEvents.events), len(fx.sync.ids))
+			}
+		})
+	}
+}
+
+// A caller without write access is refused before the already-open answer.
+func TestPullRequestService_OpenForAgentSession_AlreadyOpenStillNeedsWriteAccess(t *testing.T) {
+	fx := newPRFixture(t)
+	kept := fx.seed(model.PullRequestOpen)
+	kept.SessionID = &fx.session.ID
+	fx.bot.UserID = fx.roleOf[model.ProjectRoleViewer].UserID
+	if _, err := fx.openAsAgent("T"); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("err = %v, want ErrForbidden", err)
+	}
+}
+
 func TestPullRequestService_OpenForAgentSession_LostRaceReturnsTheWinner(t *testing.T) {
 	fx := newPRFixture(t)
 	fx.store.createErr = model.ErrAlreadyExists

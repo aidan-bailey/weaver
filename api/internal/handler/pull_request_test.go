@@ -373,6 +373,9 @@ func (e *prhEnv) user(role string) *model.AuthInfo {
 	return info
 }
 
+// prhProjectRoute is the project route the env's request helpers post under.
+const prhProjectRoute = "/api/v1/acme/projects/TEST"
+
 func (e *prhEnv) do(method, path string, body any, info *model.AuthInfo) *httptest.ResponseRecorder {
 	var buf bytes.Buffer
 	if body != nil {
@@ -380,7 +383,7 @@ func (e *prhEnv) do(method, path string, body any, info *model.AuthInfo) *httpte
 			panic(err)
 		}
 	}
-	req := httptest.NewRequest(method, "/api/v1/acme/projects/TEST"+path, &buf)
+	req := httptest.NewRequest(method, prhProjectRoute+path, &buf)
 	if info != nil {
 		req = req.WithContext(model.ContextWithAuthInfo(req.Context(), info))
 	}
@@ -543,7 +546,7 @@ func TestPullRequestHandler_Open_BadRequests(t *testing.T) {
 	if w := e.do(http.MethodPost, "/pull-requests", e.openBody(func(m map[string]any) { m["session_id"] = "nope" }), member); w.Code != http.StatusBadRequest {
 		t.Errorf("bad session_id: status %d", w.Code)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/acme/projects/TEST/pull-requests", strings.NewReader("{"))
+	req := httptest.NewRequest(http.MethodPost, prhProjectRoute+"/pull-requests", strings.NewReader("{"))
 	req = req.WithContext(model.ContextWithAuthInfo(req.Context(), member))
 	w := httptest.NewRecorder()
 	e.router.ServeHTTP(w, req)
@@ -821,7 +824,7 @@ func TestPullRequestHandler_Update(t *testing.T) {
 	if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != "pull_request_title_required" {
 		t.Errorf("error_key = %v", k)
 	}
-	req := httptest.NewRequest(http.MethodPatch, "/api/v1/acme/projects/TEST"+path, strings.NewReader("{"))
+	req := httptest.NewRequest(http.MethodPatch, prhProjectRoute+path, strings.NewReader("{"))
 	req = req.WithContext(model.ContextWithAuthInfo(req.Context(), member))
 	rec := httptest.NewRecorder()
 	e.router.ServeHTTP(rec, req)
@@ -1359,6 +1362,18 @@ func TestPullRequestHandler_OpenForAgentSession_201ThenAlreadyOpen200(t *testing
 	data = decodeMap(t, w)["data"].(map[string]any)
 	if data["already_open"] != true || data["number"] != float64(1) || data["title"] != "T" {
 		t.Errorf("second: already_open/number/title = %v / %v / %v", data["already_open"], data["number"], data["title"])
+	}
+
+	// A retry is answered the open pull request before a new one's checks: a
+	// blank title and a branch that has since landed on the base refuse nothing.
+	e.mirror.mergeBase = prhHead
+	w = e.doAgent(`{"title":" "}`, key)
+	if w.Code != http.StatusOK {
+		t.Fatalf("retry with a blank title on a landed branch: status %d, want 200: %s", w.Code, w.Body.String())
+	}
+	data = decodeMap(t, w)["data"].(map[string]any)
+	if data["already_open"] != true || data["number"] != float64(1) {
+		t.Errorf("retry: already_open/number = %v / %v", data["already_open"], data["number"])
 	}
 }
 

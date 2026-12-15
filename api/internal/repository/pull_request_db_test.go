@@ -712,7 +712,11 @@ func TestDB_PullRequest_SetMerged(t *testing.T) {
 	if moved, err := r.SetMerged(ctx, closed.ID, commit, merged(closed.ID)); err != nil || moved {
 		t.Errorf("SetMerged of a closed one = %v, %v; want false", moved, err)
 	}
-	if got, _ := r.GetByNumber(ctx, w.R1, closed.Number); got.State != model.PullRequestClosed || got.LandedCommit != nil || got.MergedAt != nil {
+	got, err = r.GetByNumber(ctx, w.R1, closed.Number)
+	if err != nil {
+		t.Fatalf("reading the closed pull request back: %v", err)
+	}
+	if got.State != model.PullRequestClosed || got.LandedCommit != nil || got.MergedAt != nil {
 		t.Errorf("closed pull request = %+v; want it untouched", got)
 	}
 }

@@ -30,10 +30,12 @@ type prStore struct {
 	setStateCalls  int
 	setMergedCalls int
 	mergeRace      bool
+	closeRace      bool
 	stateErr       error
 	stateRace      bool
 	closedBy       *uuid.UUID
 	onCreate       func(s *prStore) // runs in Create before createErr is answered
+	branchErr      error            // returned by ListForBranch when set
 }
 
 func (s *prStore) Create(_ context.Context, pr *model.PullRequest, sessionItemID uuid.UUID, opened *model.PullRequestEvent) error {
@@ -82,6 +84,9 @@ func (s *prStore) OpenForSession(_ context.Context, sessionID uuid.UUID) (*model
 // ListForBranch answers the repository's pull requests from branch, in every
 // state, newest (last stored) first, as the repository does.
 func (s *prStore) ListForBranch(_ context.Context, repoID uuid.UUID, branch string) ([]model.PullRequest, error) {
+	if s.branchErr != nil {
+		return nil, s.branchErr
+	}
 	out := []model.PullRequest{}
 	for i := len(s.prs) - 1; i >= 0; i-- {
 		if p := s.prs[i]; p.RepositoryID == repoID && p.HeadBranch == branch {
@@ -140,8 +145,9 @@ func (s *prStore) SetState(_ context.Context, id uuid.UUID, from, to string, by 
 }
 
 // SetMerged moves only an open row, like the repository. mergeRace makes it
-// merge the row as a concurrent Merge would, recording no ev, and answer false.
-// A done context fails it with ctx.Err(), as a database call would.
+// merge the row as a concurrent Merge would, recording no ev, and answer false;
+// closeRace closes the row first as a concurrent Close would, so the move finds
+// it not open. A done context fails it with ctx.Err(), as a database call would.
 func (s *prStore) SetMerged(ctx context.Context, id uuid.UUID, landedCommit string, ev *model.PullRequestEvent) (bool, error) {
 	s.setMergedCalls++
 	if err := ctx.Err(); err != nil {
@@ -155,6 +161,9 @@ func (s *prStore) SetMerged(ctx context.Context, id uuid.UUID, landedCommit stri
 	if s.mergeRace {
 		p.State, p.LandedCommit, p.MergedAt = model.PullRequestMerged, &landedCommit, &now
 		return false, nil
+	}
+	if s.closeRace {
+		p.State = model.PullRequestClosed
 	}
 	if p.State != model.PullRequestOpen {
 		return false, nil
@@ -907,6 +916,61 @@ func TestPullRequestService_OpenableSessions_MarksBranchsOpenOne(t *testing.T) {
 		if o.OpenPullRequest == nil || o.OpenPullRequest.Number != 6 {
 			t.Errorf("session %s's open pull request = %+v, want number 6", o.Session.ID, o.OpenPullRequest)
 		}
+	}
+}
+
+// A branch check that can't read the branch's pull requests fails the call
+// with the store's error wrapped, on each path that runs it, and nothing is
+// opened, reopened or moved.
+func TestPullRequestService_BranchCheckFailureIsReturned(t *testing.T) {
+	ctx := context.Background()
+	boom := errors.New("boom")
+	cases := map[string]func(fx *prFixture) error{
+		"Open": func(fx *prFixture) error {
+			_, err := fx.open(OpenPullRequestInput{})
+			return err
+		},
+		"OpenForAgentSession": func(fx *prFixture) error {
+			_, err := fx.openAsAgent("T")
+			return err
+		},
+		"Reopen": func(fx *prFixture) error {
+			closed := fx.seedOwn()
+			closed.State = model.PullRequestClosed
+			_, err := fx.svc.Reopen(ctx, fx.member, "PROJ", fx.repo.ID, closed.Number)
+			return err
+		},
+		"OpenableSessions": func(fx *prFixture) error {
+			_, err := fx.svc.OpenableSessions(ctx, fx.member, "PROJ", fx.item.ItemNumber)
+			return err
+		},
+	}
+	for name, call := range cases {
+		t.Run(name, func(t *testing.T) {
+			fx := newPRFixture(t)
+			held := fx.seedOnBranch(5)
+			holder := *held.SessionID
+			fx.store.branchErr = boom
+			err := call(fx)
+			if !errors.Is(err, boom) || !strings.Contains(err.Error(), "listing the branch's pull requests") {
+				t.Fatalf("err = %v, want boom wrapped by the branch listing", err)
+			}
+			open := 0
+			for _, p := range fx.store.prs {
+				if p.State == model.PullRequestOpen {
+					open++
+				}
+			}
+			if open != 1 || fx.store.setStateCalls != 0 || len(fx.store.events) != 0 {
+				t.Errorf("a failed check left effects: open=%d SetState calls=%d events=%d", open, fx.store.setStateCalls, len(fx.store.events))
+			}
+			if len(fx.itemEvents.events) != 0 || len(fx.sync.ids) != 0 {
+				t.Errorf("a failed check left effects: item events=%d syncs=%d", len(fx.itemEvents.events), len(fx.sync.ids))
+			}
+			if p := fx.store.find(held.ID); p.SessionID == nil || *p.SessionID != holder {
+				t.Errorf("the branch's pull request moved to %v", p.SessionID)
+			}
+		})
 	}
 }
 

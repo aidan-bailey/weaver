@@ -185,6 +185,27 @@ func TestPullRequestService_Merge_ConcurrentMergeWins(t *testing.T) {
 	}
 }
 
+// A Close that lands between loom's land and the record wins the row: Merge
+// answers the closed pull request with loom's land, and records no merge.
+func TestPullRequestService_Merge_ConcurrentCloseWins(t *testing.T) {
+	ctx := context.Background()
+	fx, pr, lander := mergeFixture(t)
+	fx.store.closeRace = true
+	res, err := fx.svc.Merge(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if res.Detail.State != model.PullRequestClosed || string(res.Land) != lander.raw {
+		t.Errorf("state = %s, land = %s; want closed with loom's land", res.Detail.State, res.Land)
+	}
+	if res.Detail.LandedCommit != nil || res.Detail.MergedAt != nil {
+		t.Errorf("landed commit %v, merged at %v; want neither on a closed pull request", res.Detail.LandedCommit, res.Detail.MergedAt)
+	}
+	if fx.store.setMergedCalls != 1 || len(fx.store.events) != 0 {
+		t.Errorf("SetMerged calls = %d, events = %d; want 1 and 0", fx.store.setMergedCalls, len(fx.store.events))
+	}
+}
+
 func TestPullRequestService_Merge_AnswerWithoutBase(t *testing.T) {
 	ctx := context.Background()
 	fx, pr, lander := mergeFixture(t)

@@ -1199,22 +1199,34 @@ func TestPullRequestHandler_Compare_LandedInBase(t *testing.T) {
 			t.Errorf("landed_in_base = %v (present %v), want a null key", v, present)
 		}
 	})
-	t.Run("merged and pushed", func(t *testing.T) {
-		e := newPRHEnv(t)
-		path := e.openedPullRequest(t)
-		e.code.fn = ok
-		landed := prhHead
-		e.store.prs[0].State = model.PullRequestMerged
-		e.store.prs[0].LandedCommit = &landed
-		e.mirror.mergeBase = prhHead
-		w := e.do(http.MethodGet, path+"/compare", nil, e.user(model.ProjectRoleViewer))
-		if w.Code != http.StatusOK {
-			t.Fatalf("status %d: %s", w.Code, w.Body.String())
-		}
-		if v := decodeMap(t, w)["data"].(map[string]any)["landed_in_base"]; v != true {
-			t.Errorf("landed_in_base = %v, want true", v)
-		}
-	})
+	// A merged pull request's landed commit is on the mirror's base branch
+	// when the two's merge base is that commit: pushed. Any other merge base
+	// means Merge's local land has not been pushed there.
+	for _, tt := range []struct {
+		name      string
+		mergeBase string
+		want      bool
+	}{
+		{"merged and pushed", prhHead, true},
+		{"merged, not pushed", prhMerge, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newPRHEnv(t)
+			path := e.openedPullRequest(t)
+			e.code.fn = ok
+			landed := prhHead
+			e.store.prs[0].State = model.PullRequestMerged
+			e.store.prs[0].LandedCommit = &landed
+			e.mirror.mergeBase = tt.mergeBase
+			w := e.do(http.MethodGet, path+"/compare", nil, e.user(model.ProjectRoleViewer))
+			if w.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", w.Code, w.Body.String())
+			}
+			if v, present := decodeMap(t, w)["data"].(map[string]any)["landed_in_base"]; !present || v != tt.want {
+				t.Errorf("landed_in_base = %v (present %v), want %v", v, present, tt.want)
+			}
+		})
+	}
 }
 
 func TestPullRequestHandler_Compare(t *testing.T) {

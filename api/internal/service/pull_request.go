@@ -95,9 +95,11 @@ type PullRequestLander interface {
 }
 
 // PullRequestDeps groups PullRequestService's dependencies. Mirror is nil
-// when mirroring is off, and Lander when loom is not configured. Code is the repository code service, which reads the
-// compare. BaseURL is Weaver's web URL, for the link an agent's open returns;
-// "" leaves the link out.
+// when mirroring is off. Lander is the agent session service, set whether or
+// not loom is configured (LandSession answers loom_not_configured itself).
+// Code is the repository code service, which reads the compare. BaseURL is
+// Weaver's web URL, for the link an agent's open returns; "" leaves the link
+// out.
 type PullRequestDeps struct {
 	PullRequests PullRequestStore
 	Comments     PullRequestCommentStore

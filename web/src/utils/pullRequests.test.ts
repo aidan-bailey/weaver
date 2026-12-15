@@ -1,0 +1,201 @@
+import { describe, it, expect } from 'vitest'
+import type { PullRequestComment, PullRequestDetail, PullRequestEvent } from '@/api/pullRequests'
+import {
+  buildTimeline,
+  parsePullRoute,
+  pullFilterFromParams,
+  pullFilterToParams,
+  pullRef,
+  pullRequestNotices,
+  pullRequestPath,
+  pullStateKey,
+  shortHash,
+} from './pullRequests'
+
+const UUID = '0193b3a0-0000-7000-8000-000000000001'
+const HEAD = 'a'.repeat(40)
+const OTHER = 'b'.repeat(40)
+
+describe('pullRef and pullRequestPath', () => {
+  it('writes name!number', () => expect(pullRef({ repository: { name: 'weaver' }, number: 12 })).toBe('weaver!12'))
+  it('builds the page path', () => expect(pullRequestPath('/p/ADEVT', 'r1', 12)).toBe('/p/ADEVT/pull-requests/r1/12'))
+})
+
+describe('parsePullRoute', () => {
+  it('parses a UUID and a number', () => expect(parsePullRoute(UUID, '12')).toEqual({ repoId: UUID, number: 12 }))
+  it('takes any UUID version, in either case', () => {
+    const v4 = 'F47AC10B-58CC-4372-A567-0E02B2C3D479'
+    expect(parsePullRoute(v4, '1')).toEqual({ repoId: v4, number: 1 })
+  })
+  it('takes the largest 32-bit number', () => expect(parsePullRoute(UUID, '2147483647')?.number).toBe(2147483647))
+  it.each(['abc', '0', '2147483648', '-1', '+3', ' 3', '3 ', '1.5', '', '012'])('refuses the number %j', (n) =>
+    expect(parsePullRoute(UUID, n)).toBeNull())
+  it.each(['not-a-uuid', '', '0193b3a0-0000-7000-8000-00000000000'])('refuses the repository %j', (r) =>
+    expect(parsePullRoute(r, '12')).toBeNull())
+  it('refuses absent params', () => {
+    expect(parsePullRoute(undefined, '12')).toBeNull()
+    expect(parsePullRoute(UUID, undefined)).toBeNull()
+  })
+})
+
+describe('pullStateKey', () => {
+  it('names the i18n key of each state', () => {
+    expect(pullStateKey('open')).toBe('pullRequests.state.open')
+    expect(pullStateKey('closed')).toBe('pullRequests.state.closed')
+    expect(pullStateKey('merged')).toBe('pullRequests.state.merged')
+  })
+})
+
+const ev = (id: string, at: string): PullRequestEvent => ({
+  id,
+  event_type: 'pushed',
+  actor: null,
+  metadata: {},
+  created_at: at,
+})
+const cm = (id: string, at: string): PullRequestComment => ({
+  id,
+  author: null,
+  body: 'x',
+  edit_count: 0,
+  created_at: at,
+  updated_at: at,
+})
+
+describe('buildTimeline', () => {
+  it('interleaves events and comments by created_at', () => {
+    const tl = buildTimeline(
+      [ev('e1', '2026-12-10T10:00:00Z'), ev('e2', '2026-12-10T12:00:00Z')],
+      [cm('c1', '2026-12-10T11:00:00Z'), cm('c2', '2026-12-10T13:00:00Z')],
+    )
+    expect(tl.map((t) => (t.kind === 'event' ? t.event.id : t.comment.id))).toEqual(['e1', 'c1', 'e2', 'c2'])
+    expect(tl.map((t) => t.at)).toEqual([
+      '2026-12-10T10:00:00Z',
+      '2026-12-10T11:00:00Z',
+      '2026-12-10T12:00:00Z',
+      '2026-12-10T13:00:00Z',
+    ])
+  })
+  it('puts an event before a comment at the same instant', () => {
+    const at = '2026-12-10T10:00:00Z'
+    const tl = buildTimeline([ev('e1', at)], [cm('c0', at)])
+    expect(tl.map((t) => t.kind)).toEqual(['event', 'comment'])
+  })
+  it('breaks a tie of the same kind by ID, ascending', () => {
+    const at = '2026-12-10T10:00:00Z'
+    const tl = buildTimeline([ev('e2', at), ev('e1', at)], [cm('c2', at), cm('c1', at)])
+    expect(tl.map((t) => (t.kind === 'event' ? t.event.id : t.comment.id))).toEqual(['e1', 'e2', 'c1', 'c2'])
+  })
+  it('compares instants, not strings, across offsets', () => {
+    const tl = buildTimeline([ev('e1', '2026-12-10T12:00:00+02:00')], [cm('c1', '2026-12-10T10:30:00Z')])
+    expect(tl.map((t) => t.kind)).toEqual(['event', 'comment'])
+  })
+  it('does not change its inputs and handles empty lists', () => {
+    const events = [ev('e2', '2026-12-10T12:00:00Z'), ev('e1', '2026-12-10T10:00:00Z')]
+    buildTimeline(events, [])
+    expect(events.map((e) => e.id)).toEqual(['e2', 'e1'])
+    expect(buildTimeline([], [])).toEqual([])
+  })
+})
+
+const detail = (over: Partial<PullRequestDetail> = {}): PullRequestDetail => ({
+  id: UUID,
+  repository: { id: UUID, name: 'weaver', full_name: null },
+  number: 1,
+  state: 'open',
+  title: 't',
+  author: null,
+  head_branch: 'b',
+  base_branch: 'main',
+  opened_commit: HEAD,
+  head_commit: HEAD,
+  merge_base: OTHER,
+  landed_commit: null,
+  branch_deleted_at: null,
+  closed_at: null,
+  closed_by: null,
+  merged_at: null,
+  created_at: '2026-12-10T10:00:00Z',
+  updated_at: '2026-12-10T10:00:00Z',
+  comment_count: 0,
+  description: '',
+  items: [],
+  session: null,
+  ...over,
+})
+const session = (over: Partial<NonNullable<PullRequestDetail['session']>> = {}) => ({
+  id: UUID,
+  title: 's',
+  status: 'running',
+  ended_at: null,
+  head: HEAD,
+  ...over,
+})
+
+describe('pullRequestNotices', () => {
+  it('has none for a pull request that is up to date', () =>
+    expect(pullRequestNotices(detail({ session: session() }), {})).toEqual([]))
+  it('says not_in_mirror when no head was stored', () =>
+    expect(pullRequestNotices(detail({ head_commit: null }), {})).toEqual(['not_in_mirror']))
+  it('leaves mirror_behind to not_in_mirror when no head was stored', () =>
+    expect(pullRequestNotices(detail({ head_commit: null, session: session() }), {})).toEqual(['not_in_mirror']))
+  it('says mirror_behind for a live session whose head differs', () =>
+    expect(pullRequestNotices(detail({ session: session({ head: OTHER }) }), {})).toEqual(['mirror_behind']))
+  it('never says mirror_behind for an ended session', () =>
+    expect(
+      pullRequestNotices(detail({ session: session({ head: OTHER, ended_at: '2026-12-10T11:00:00Z' }) }), {}),
+    ).toEqual([]))
+  it('does not say mirror_behind without a session head or a session', () => {
+    expect(pullRequestNotices(detail({ session: session({ head: null }) }), {})).toEqual([])
+    expect(pullRequestNotices(detail({ session: null }), {})).toEqual([])
+  })
+  it('maps the compare error keys', () => {
+    expect(pullRequestNotices(detail(), { errorKey: 'pull_request_commits_gone' })).toEqual(['commits_gone'])
+    expect(pullRequestNotices(detail(), { errorKey: 'pull_request_base_missing' })).toEqual(['base_missing'])
+  })
+  it('ignores any other error key', () =>
+    expect(pullRequestNotices(detail(), { errorKey: 'mirror_busy' })).toEqual([]))
+  it('says branch_deleted when the worker marked the branch gone', () =>
+    expect(pullRequestNotices(detail({ branch_deleted_at: '2026-12-11T10:00:00Z' }), {})).toEqual(['branch_deleted']))
+  it('says already_in_base', () =>
+    expect(pullRequestNotices(detail(), { alreadyInBase: true })).toEqual(['already_in_base']))
+  it('lists several in a stable order', () =>
+    expect(
+      pullRequestNotices(
+        detail({ branch_deleted_at: '2026-12-11T10:00:00Z', session: session({ head: OTHER }) }),
+        { errorKey: 'pull_request_commits_gone', alreadyInBase: true },
+      ),
+    ).toEqual(['mirror_behind', 'commits_gone', 'branch_deleted', 'already_in_base']))
+})
+
+describe('shortHash', () => {
+  it('keeps the first seven characters', () => expect(shortHash(HEAD)).toBe('aaaaaaa'))
+  it('leaves a short value whole', () => expect(shortHash('abc')).toBe('abc'))
+  it('is empty for null', () => expect(shortHash(null)).toBe(''))
+})
+
+describe('pull filters', () => {
+  it('defaults to open', () => expect(pullFilterFromParams(new URLSearchParams())).toEqual({ state: 'open' }))
+  it('reads closed, merged and all', () => {
+    for (const s of ['closed', 'merged', 'all'])
+      expect(pullFilterFromParams(new URLSearchParams(`state=${s}`))).toEqual({ state: s })
+  })
+  it('takes an unknown state as open', () =>
+    expect(pullFilterFromParams(new URLSearchParams('state=bogus'))).toEqual({ state: 'open' }))
+  it('reads a repository UUID and drops anything else', () => {
+    expect(pullFilterFromParams(new URLSearchParams(`repository=${UUID}`))).toEqual({ state: 'open', repository: UUID })
+    expect(pullFilterFromParams(new URLSearchParams('repository=nope'))).toEqual({ state: 'open' })
+  })
+  it('writes a clean URL for the default filter', () =>
+    expect(pullFilterToParams({ state: 'open' }).toString()).toBe(''))
+  it('omits an empty repository', () =>
+    expect(pullFilterToParams({ state: 'closed', repository: '' }).toString()).toBe('state=closed'))
+  it('round-trips state and repository', () => {
+    for (const f of [
+      { state: 'open', repository: UUID },
+      { state: 'merged' },
+      { state: 'all', repository: UUID },
+    ] as const)
+      expect(pullFilterFromParams(pullFilterToParams(f))).toEqual(f)
+  })
+})

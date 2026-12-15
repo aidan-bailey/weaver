@@ -8,6 +8,18 @@ import { AGENT_BADGE_COLOR, type AgentBadge } from '@/utils/agentSession'
 import type { DockTabsModel } from '@/utils/dockTabs'
 import { MARKER_CLASS, MARKER_LABEL } from './chatMarkers'
 
+/** The shown chat's screens control: a `Screen N` button, or below lg a Chat / Screen switch. */
+export interface DockScreenControl {
+  /** The chat's newest screen number, which the button names. */
+  number: number
+  /** The screen shows: the panel is open, or below lg the Screen side of the switch is chosen. */
+  open: boolean
+  /** Below lg, where the screen takes the chat's place in the dock. */
+  narrow: boolean
+  onOpen: () => void
+  onChat: () => void
+}
+
 interface DockTabsProps {
   model: DockTabsModel
   /** The item's loom agent's status, for its tab's dot; null with no active agent. */
@@ -16,6 +28,8 @@ interface DockTabsProps {
   onChooseLoom: () => void
   /** A chat tab's close control; Dock asks first when the chat is busy. */
   onCloseChat: (chatId: string) => void
+  /** The shown chat's screens; absent for a chat with none. */
+  screen?: DockScreenControl
 }
 
 function tabClass(pressed: boolean): string {
@@ -31,7 +45,7 @@ function tabClass(pressed: boolean): string {
  * `+` for the agents without one, and, on the right, the loom agent's tab. A chat tab's marker and
  * the loom tab's status are descriptions, so each button's name stays the agent's.
  */
-export function DockTabs({ model, badge, onChooseChat, onChooseLoom, onCloseChat }: DockTabsProps): ReactElement {
+export function DockTabs({ model, badge, onChooseChat, onChooseLoom, onCloseChat, screen }: DockTabsProps): ReactElement {
   const { t } = useTranslation()
   const baseId = useId()
   const loomStatusId = `${baseId}-loom`
@@ -166,6 +180,25 @@ export function DockTabs({ model, badge, onChooseChat, onChooseLoom, onCloseChat
         >
           <Plus className="h-3.5 w-3.5" aria-hidden />
         </button>
+      )}
+
+      {screen && (
+        <div className="flex shrink-0 items-center gap-1">
+          {screen.narrow && (
+            <button type="button" aria-pressed={!screen.open} onClick={screen.onChat} className={tabClass(!screen.open)}>
+              {t('assistant.screens.chat')}
+            </button>
+          )}
+          <button
+            type="button"
+            aria-pressed={screen.narrow ? screen.open : undefined}
+            onClick={screen.onOpen}
+            className={tabClass(screen.narrow && screen.open)}
+            data-testid="screen-button"
+          >
+            {t('assistant.screens.button', { number: screen.number })}
+          </button>
+        </div>
       )}
 
       {model.loom && (

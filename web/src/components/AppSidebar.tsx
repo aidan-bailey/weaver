@@ -338,6 +338,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
       {/* Desktop sidebar */}
       <nav
         data-testid="app-sidebar"
+        data-app-sidebar
         className={`hidden sm:block shrink-0 sticky-below-header transition-all duration-200 ${
           collapsed ? 'w-14' : 'w-48'
         }`}

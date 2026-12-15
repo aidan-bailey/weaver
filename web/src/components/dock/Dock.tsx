@@ -1,4 +1,4 @@
-import { useCallback, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
@@ -8,9 +8,11 @@ import { DOCK_ASIDE_CLASS, dockWidthStyle } from '@/components/ui/dockFrame'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
+import { useScreens } from '@/contexts/ScreensContext'
+import { useAssistantScreens } from '@/hooks/useAssistantScreens'
 import { useDockActions, useDockFrame, useDockHalves, useDockLists } from '@/hooks/useDock'
 import { useDockWidth } from '@/hooks/useDockWidth'
-import { SM_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
+import { LG_MEDIA_QUERY, SM_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
 import { usePageScrollLock } from '@/hooks/usePageScrollLock'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { useWorkItem } from '@/hooks/useWorkItems'
@@ -18,14 +20,20 @@ import { paneNamespace } from '@/utils/agentDock'
 import { agentBadge } from '@/utils/agentSession'
 import { workspacePath } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
+import type { AssistantScreen } from '@/api/assistantTypes'
 import { listModel, shownItem, type ListRow, type LiveTabState } from '@/utils/assistantList'
 import { activeAgentRow, dockItemOf, dockLabelKeys, DOCK_WIDTH_PREF, pinShown } from '@/utils/dock'
+import { shownConversation } from '@/utils/assistantTabs'
 import { dockTabs } from '@/utils/dockTabs'
 import { itemPath } from '@/utils/globalView'
+import { closePanel, onScreensRead, openNewest } from '@/utils/screenPanel'
 import { DockList } from './DockList'
 import { DockPin } from './DockPin'
 import { DockTabs } from './DockTabs'
+import { ScreenPanel } from './ScreenPanel'
 import { DockTopLine, type DockTopLineShown } from './DockTopLine'
+
+const NO_SCREENS: AssistantScreen[] = []
 
 /**
  * The one right-hand dock (design: docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md):
@@ -37,8 +45,8 @@ import { DockTopLine, type DockTopLineShown } from './DockTopLine'
 export function Dock(): ReactElement {
   const { t } = useTranslation()
   const halves = useDockHalves()
-  const { listOpen, savedWidth, assistantAgents } = useDockFrame()
-  const { display, tabs, tabState, unread, agents, agentsError } = useDockLists()
+  const { open, listOpen, savedWidth, assistantAgents } = useDockFrame()
+  const { display, tabs, tabState, unread, agents, agentsError, generalId } = useDockLists()
   const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, chooseChat, closeChats } = useDockActions()
   const { activeNamespace, namespaces } = useNamespaceContext()
   const labels = dockLabelKeys(halves)
@@ -53,6 +61,40 @@ export function Dock(): ReactElement {
   const [closing, setClosing] = useState<string[] | null>(null)
   // What the open transcript knows about its chat being busy, sooner than the polled chat list.
   const [liveBusy, setLiveBusy] = useState<LiveTabState | null>(null)
+
+  // The shown chat's screens (docs/superpowers/specs/2026-12-15-assistant-screens-design.md): read only while
+  // the dock shows a chat whose agent can show them, so the Assistant makes no request.
+  const { panel, setPanel, holdPickFor } = useScreens()
+  const wide = useMediaQuery(LG_MEDIA_QUERY)
+  const conv = shownConversation(tabState, generalId)
+  const shownAgentKey = tabs.find((x) => x.id === conv)?.agent.key
+  const agentHasScreens = assistantAgents?.find((a) => a.key === shownAgentKey)?.screens === true
+  const { data: screensRead } = useAssistantScreens(conv, open && agentHasScreens && halves.assistant)
+  const screenList = agentHasScreens && halves.assistant ? (screensRead ?? NO_SCREENS) : NO_SCREENS
+  const panelState = panel(conv ?? '')
+  // The first read of a chat only sets its mark; a later one with a newer screen opens the panel at it.
+  useEffect(() => {
+    if (conv && screensRead) setPanel(conv, (s) => onScreensRead(s, screensRead))
+  }, [conv, screensRead, setPanel])
+  // Closing the dock closes the panel of the chat it showed, so reopening it brings no panel back. (Switching
+  // chats leaves each one's panel as it was.)
+  const convRef = useRef(conv)
+  convRef.current = conv
+  useEffect(
+    () => () => {
+      if (convRef.current) setPanel(convRef.current, closePanel)
+    },
+    [setPanel],
+  )
+  const screenShown = !!conv && screenList.length > 0 && panelState.open && display.view === 'assistant'
+  const openScreen = () => {
+    if (!conv) return
+    if (display.view !== 'assistant') chooseView('assistant')
+    setPanel(conv, (s) => openNewest(s, screenList))
+  }
+  const showChat = () => {
+    if (conv) setPanel(conv, closePanel)
+  }
 
   const shownRef = display.shown.kind === 'item' ? display.shown.item : null
   const agentRow = activeAgentRow(agents, shownRef)
@@ -217,6 +259,11 @@ export function Dock(): ReactElement {
           onChooseChat={(agent) => void onChooseChat(agent)}
           onChooseLoom={() => chooseView('agent')}
           onCloseChat={(id) => closeChatsById([id])}
+          screen={
+            screenList.length > 0
+              ? { number: screenList.reduce((n, x) => Math.max(n, x.number), 0), open: screenShown, narrow: !wide, onOpen: openScreen, onChat: showChat }
+              : undefined
+          }
         />
       )}
       {error && (
@@ -242,7 +289,24 @@ export function Dock(): ReactElement {
           />
         )}
 
-        {halves.assistant && <AssistantChatPane active={display.view === 'assistant'} onLiveBusy={setLiveBusy} pin={pin} />}
+        {/* Below lg the screen takes the chat's place: the pane stays mounted, so its stream and a half-typed
+            message carry on, and only its box is hidden. */}
+        {halves.assistant && (
+          <div className={screenShown && !wide ? 'hidden' : 'contents'}>
+            <AssistantChatPane active={display.view === 'assistant'} onLiveBusy={setLiveBusy} pin={pin} />
+          </div>
+        )}
+        {screenShown && conv && (
+          <ScreenPanel
+            conv={conv}
+            screens={screenList}
+            state={panelState}
+            onState={(f) => setPanel(conv, f)}
+            onPick={(p) => holdPickFor(conv, p)}
+            dockWidth={width}
+            inline={!wide}
+          />
+        )}
 
         {display.view === 'agent' && (
           // Its content shrinks to fit. It scrolls only when even the smallest layout is taller than the

@@ -510,8 +510,14 @@ func main() {
 			Repos:            sourceRepoRepo,
 			AgentUserEmail:   loomCfg.AgentUser,
 		})
+		// An interface var, so the mirror off leaves it an untyped nil; loom.sync then requests no mirror syncs.
+		var agentMirrors service.AgentMirrorSyncs
+		if mirrorCfg.Enabled() {
+			agentMirrors = repository.NewRepoMirrorRepository(db)
+		}
 		agentSessions := service.NewAgentSessionService(service.AgentSessionDeps{
 			TrackMerges:       mirrorCfg.Enabled(),
+			Mirrors:           agentMirrors,
 			Sessions:          loomSessions,
 			Chats:             repository.NewLoomSessionChatRepository(db),
 			Documents:         repository.NewLoomSessionDocumentRepository(db),

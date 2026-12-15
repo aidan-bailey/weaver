@@ -125,6 +125,20 @@ export interface Session {
   diff?: { added: number; removed: number }
   /** The session's flows (its design and plan documents); absent from an older loom. */
   flows?: FlowSummary[] | null
+  /** The branch's pushes; absent from an older loom. */
+  push?: Push
+}
+
+/**
+ * Whether the workspace pushes on commit, the last SHA pushed since loom's daemon started and when, and the latest
+ * failure (`''` once one succeeds) and when. Times are RFC 3339, `''` when unset.
+ */
+export interface Push {
+  auto: boolean
+  head: string
+  at: string
+  error: string
+  error_at: string
 }
 
 /** One of a session's flows, from loom's flowSummaryJSON (internal/web/flow.go). */

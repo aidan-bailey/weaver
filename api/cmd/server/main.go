@@ -484,6 +484,10 @@ func main() {
 				Msgf("LOOM_TRANSITION_ACTION_TIMEOUT is under %s, loom's session start timeout plus its margin: a start_session action can time out while loom is still starting the session", minTransitionActionTimeout)
 		}
 	}
+	if mirrorCfg.Enabled() {
+		// A new pushed head that the API's own reads see (the live feed, the item view) requests a mirror sync.
+		agentDeps.Mirrors = repository.NewRepoMirrorRepository(db)
+	}
 	agentSessionService := service.NewAgentSessionService(agentDeps)
 	workItemService.SetAgentSessions(agentSessionService)
 

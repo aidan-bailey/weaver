@@ -3,7 +3,7 @@ import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import {
-  createWorkspaceRepo, driveAgent, LOOM_WORKSPACE, loomSessionId, pauseStubSession, PULL_BRANCH, setStubCreateFaults, setUpAgentItem,
+  createWorkspaceRepo, driveAgent, LOOM_WORKSPACE, loomSessionId, pauseStubSession, PULL_BRANCH, setStubBranch, setStubCreateFaults, setUpAgentItem,
   setUpPullRequestItem, startAgentAndWait, stubSessions,
 } from '../../lib/loom';
 
@@ -271,6 +271,9 @@ test.describe('Transition actions on a person\'s move', () => {
 
         const agentSession = async () => (await (await request.get(`${itemUrl}/agent-session`, { headers })).json()).data;
         const firstRowId: string = (await agentSession()).session.id;
+        // The first session's row holds its branch now. Clear the stub's branch for the item's titles, so only the
+        // `branch` the continuing start sends can make the second session report PULL_BRANCH (else it is `agent/<id>`).
+        await setStubBranch(request, `[${displayId}]`, '');
 
         // Finish the agent and put the item back to Open, so the board's move is Open -> In Progress.
         await driveAgent(request, testUser, testProject.key, item.item_number, 'finished');
@@ -285,6 +288,8 @@ test.describe('Transition actions on a person\'s move', () => {
         const second = sessions.find((s) => s.created.prompt.includes(`Continue ${displayId}.`))!;
         const first = sessions.find((s) => s !== second)!;
         expect(second.created.branch).toBe(PULL_BRANCH);
+        expect(second.branch).toBe(PULL_BRANCH);
+        expect(first.branch).toBe(PULL_BRANCH);
         expect(first.created.branch).toBeUndefined();
         expect(second.created.prompt).toContain(PULL_BRANCH);
 

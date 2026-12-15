@@ -43,6 +43,8 @@ export async function createLoggedInUser(request: APIRequestContext, adminToken:
 export interface StubSession {
   id: number;
   title: string;
+  /** The git branch the stub's session reports (loom's `branch`). */
+  branch: string;
   status: string;
   group: string;
   created: {

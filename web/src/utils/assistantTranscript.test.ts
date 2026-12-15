@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { AssistantConversationView, AssistantEvent, AssistantStoredTag } from '@/api/assistantTypes'
+import type { AssistantConversationView, AssistantEvent, AssistantStoredPick, AssistantStoredTag } from '@/api/assistantTypes'
 import {
   applyAssistantEvent,
   drawSend,
@@ -240,6 +240,49 @@ describe('transcript tags', () => {
     const next = drawSend(s, { key: 'send-a', text: '@ADEVT-22 again', tags: [tag] })
     expect(next.items.at(-1)?.tags).toEqual([tag])
     expect(drawSend(s, { key: 'send-b', text: 'x', tags: [] }).items.at(-1)?.tags).toBeUndefined()
+  })
+})
+
+describe('transcript picks', () => {
+  const pick: AssistantStoredPick = { screen_number: 2, title: 'Layouts', choice: 'B', text: 'Over the page' }
+
+  it('reads stored picks from a user message', () => {
+    const s = transcriptFromView({
+      ...view,
+      pending_approvals: [],
+      messages: [
+        { id: 'u1', role: 'user', content: { text: '', picks: [pick] }, created_at: '2026-12-02T10:00:00Z' },
+        { id: 'u2', role: 'user', content: { text: 'plain' }, created_at: '2026-12-02T10:00:01Z' },
+        { id: 'u3', role: 'user', content: { text: 'empty', picks: [] }, created_at: '2026-12-02T10:00:02Z' },
+      ],
+    })
+    expect(s.items[0].picks).toEqual([pick])
+    expect(s.items[1].picks).toBeUndefined()
+    expect(s.items[2].picks).toBeUndefined()
+  })
+
+  it('puts picks on a drawn send, and none when it had none', () => {
+    const s = transcriptFromView({ ...view, pending_approvals: [] })
+    expect(drawSend(s, { key: 'send-a', text: '', tags: [], picks: [pick] }).items.at(-1)?.picks).toEqual([pick])
+    expect(drawSend(s, { key: 'send-b', text: 'x', tags: [] }).items.at(-1)?.picks).toBeUndefined()
+    expect(drawSend(s, { key: 'send-c', text: 'x', tags: [], picks: [] }).items.at(-1)?.picks).toBeUndefined()
+  })
+
+  it('draws an unconfirmed send with its picks', () => {
+    const sent: PendingSend = { key: 'send-1', chat: 'c', text: '', tags: [], picks: [pick] }
+    const { state } = withUnconfirmed(transcriptFromView({ ...view, pending_approvals: [] }), [sent])
+    expect(state.items.at(-1)?.picks).toEqual([pick])
+  })
+
+  it('keeps the tool and summary of a stored show_screen message', () => {
+    const s = transcriptFromView({
+      ...view,
+      pending_approvals: [],
+      messages: [
+        { id: 't1', role: 'tool', content: { tool: 'mcp__weaver__show_screen', summary: 'Layouts' }, created_at: '2026-12-02T10:00:00Z' },
+      ],
+    })
+    expect(s.items[0]).toMatchObject({ role: 'tool', tool: 'mcp__weaver__show_screen', summary: 'Layouts', isError: false })
   })
 })
 

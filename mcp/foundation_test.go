@@ -234,6 +234,9 @@ func TestToolSpecs_Consistent(t *testing.T) {
 		if isReadName != (s.Kind == kindRead) {
 			t.Errorf("%s: kind %q does not match its name prefix (read tools, and only they, start with %v)", s.Name, s.Kind, readPrefixes)
 		}
+		if s.NoAsk && s.Kind != kindWrite {
+			t.Errorf("%s: no_ask is for write tools, and its kind is %q", s.Name, s.Kind)
+		}
 		for _, set := range s.Sets {
 			if !slices.Contains(toolSets, set) {
 				t.Errorf("%s: unknown tool set %q", s.Name, set)

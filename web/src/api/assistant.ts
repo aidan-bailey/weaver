@@ -7,6 +7,7 @@ import type {
   AssistantItemRef,
   AssistantMessage,
   AssistantPageContext,
+  AssistantPickRef,
   AssistantStatusView,
   AssistantTab,
   AssistantTagRef,
@@ -36,17 +37,19 @@ export async function getAssistantConversation(id: string, before?: string): Pro
   return res.data.data
 }
 
-/** POST /assistant/conversations/:id/messages: sends one message (with the page context, in General, and its @ tags). */
+/** POST /assistant/conversations/:id/messages: sends one message (with the page context, in General, its @ tags and its screen picks). */
 export async function sendAssistantMessage(
   id: string,
   text: string,
   context: AssistantPageContext | null,
   tags: AssistantTagRef[] = [],
+  picks: AssistantPickRef[] = [],
 ): Promise<AssistantMessage> {
   const res = await api.post<DataResponse<AssistantMessage>>(`${conversationPath(id)}/messages`, {
     text,
     context: context ?? undefined,
     tags: tags.length > 0 ? tags : undefined,
+    picks: picks.length > 0 ? picks : undefined,
   })
   return res.data.data
 }

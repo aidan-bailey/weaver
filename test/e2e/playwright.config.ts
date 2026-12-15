@@ -34,7 +34,7 @@ export default defineConfig({
       // first so other tests that depend on that state don't race.
       name: 'admin',
       testMatch: /tests\/admin\//,
-      testIgnore: /assistant-agentic-workflow|assistant-runs|assistant-waiting|tests\/admin\/(item-checks|item-findings|assistant-agents|assistant-agents-dock|assistant-agent-runs)\.spec\.ts$/,
+      testIgnore: /assistant-agentic-workflow|assistant-runs|assistant-waiting|tests\/admin\/(item-checks|item-findings|assistant-agents|assistant-agents-dock|assistant-agent-runs|assistant-screens)\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
     },
@@ -112,6 +112,15 @@ export default defineConfig({
       dependencies: ['admin-assistant-agent-runs'],
     },
     {
+      // The screens an assistant agent shows beside its chat (ADEVT-875): an agent is global and the spec makes
+      // one in beforeAll, so it runs alone, after the whole assistant chain.
+      name: 'admin-assistant-screens',
+      testMatch: /tests\/admin\/assistant-screens\.spec\.ts$/,
+      fullyParallel: false,
+      use: { ...devices['Desktop Chrome'] },
+      dependencies: ['admin-assistant-agents'],
+    },
+    {
       // After admin tests: configure SMTP (Mailpit) and enable auth providers
       // so chromium tests can use email registration without touching settings.
       name: 'chromium-setup',
@@ -126,6 +135,7 @@ export default defineConfig({
         'admin-assistant-agents-dock',
         'admin-assistant-agent-runs',
         'admin-assistant-agents',
+        'admin-assistant-screens',
       ],
     },
     {

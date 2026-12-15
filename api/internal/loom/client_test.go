@@ -917,27 +917,46 @@ func TestDiff(t *testing.T) {
 	s, c := newStub(t)
 	patch := `{"base":"6aebaa2","files":[{"path":"a.go","old_path":"","status":"M","binary":false,"added":1,"removed":0,"hunks":[{"header":"@@ -1 +1,2 @@","lines":[" a","+b"],"cut":null}],"omitted":""}]}`
 	s.on("GET", "/api/v1/sessions/7/diff", 200, patch)
-	raw, err := c.Diff(context.Background(), 7)
+	raw, err := c.Diff(context.Background(), 7, "")
 	if err != nil || string(raw) != patch {
 		t.Fatalf("diff: %q, %v", raw, err)
 	}
 	s.on("GET", "/api/v1/sessions/8/diff", 409, `{"error":"the worktree is gone"}`)
 	var rej *RejectedError
-	if _, err := c.Diff(context.Background(), 8); !errors.As(err, &rej) || rej.Status != 409 || rej.Message != "the worktree is gone" {
+	if _, err := c.Diff(context.Background(), 8, ""); !errors.As(err, &rej) || rej.Status != 409 || rej.Message != "the worktree is gone" {
 		t.Fatalf("409: %v", err)
 	}
 	s.on("GET", "/api/v1/sessions/9/diff", 404, `{"error":"not found"}`)
-	if _, err := c.Diff(context.Background(), 9); !errors.Is(err, ErrNotFound) {
+	if _, err := c.Diff(context.Background(), 9, ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("404: %v", err)
 	}
 	s.on("GET", "/api/v1/sessions/10/diff", 504, ``)
-	if _, err := c.Diff(context.Background(), 10); !errors.Is(err, ErrUnreachable) {
+	if _, err := c.Diff(context.Background(), 10, ""); !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("504: %v", err)
 	}
 	// A body cut short (maxBody) is never relayed.
 	s.on("GET", "/api/v1/sessions/11/diff", 200, `{"base":"6aebaa2","files":[{"path":"a.go"`)
-	if raw, err := c.Diff(context.Background(), 11); !errors.Is(err, ErrInvalidBody) || raw != nil {
+	if raw, err := c.Diff(context.Background(), 11, ""); !errors.Is(err, ErrInvalidBody) || raw != nil {
 		t.Fatalf("cut body: %q, %v", raw, err)
+	}
+}
+
+// An against mode is sent as loom's query parameter only when it is set, so a plain read asks
+// loom exactly what it asked before the mode existed.
+func TestDiff_SendsAgainstOnlyWhenSet(t *testing.T) {
+	s, c := newStub(t)
+	s.on("GET", "/api/v1/sessions/7/diff", 200, `{"base":"6aebaa2","head":"","against":"head","files":[]}`)
+	if _, err := c.Diff(context.Background(), 7, "head"); err != nil {
+		t.Fatalf("diff against head: %v", err)
+	}
+	if got := s.lastQuery.Encode(); got != "against=head" {
+		t.Fatalf("query %q, want against=head", got)
+	}
+	if _, err := c.Diff(context.Background(), 7, ""); err != nil {
+		t.Fatalf("plain diff: %v", err)
+	}
+	if got := s.lastQuery.Encode(); got != "" {
+		t.Fatalf("query %q, want none", got)
 	}
 }
 

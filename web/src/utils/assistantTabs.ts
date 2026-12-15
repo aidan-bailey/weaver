@@ -92,6 +92,14 @@ export function shownRef(s: TabState, tabs: AssistantTab[]): AssistantItemRef | 
   return tab?.kind === 'item' && tab.item ? { namespace: tab.item.namespace, project_key: tab.item.project_key, number: tab.item.number } : null
 }
 
+/**
+ * The conversation the dock shows: none while a draft, a pending lookup or a bare item shows (nothing is
+ * loaded for them), else the active tab's, or General's (`generalId`; null before it is known).
+ */
+export function shownConversation(s: TabState, generalId: string | null): string | null {
+  return s.draft || s.want || s.bare ? null : (s.activeId ?? generalId)
+}
+
 /** A state change, and the item whose chat the caller should ask for, if any. */
 export type RouteStep = { state: TabState; lookup: AssistantItemRef | null }
 

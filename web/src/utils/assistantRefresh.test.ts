@@ -17,6 +17,11 @@ describe('assistantEventChangesData', () => {
     }
   })
 
+  it('is false for a no-ask write tool: show_screen stores a screen and changes no page data', () => {
+    expect(assistantEventChangesData(ev({ tool: 'mcp__weaver__show_screen' }))).toBe(false)
+    expect(assistantEventChangesData(ev({ tool: 'show_screen' }))).toBe(false)
+  })
+
   it('strips the mcp server prefix', () => {
     expect(assistantEventChangesData(ev({ tool: 'mcp__weaver__update_items' }))).toBe(true)
     expect(assistantEventChangesData(ev({ tool: 'mcp__weaver__get_items' }))).toBe(false)

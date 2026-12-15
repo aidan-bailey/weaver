@@ -132,7 +132,7 @@ type LoomClient interface {
 	Session(ctx context.Context, id int64) (json.RawMessage, loom.SessionState, error)
 	Turns(ctx context.Context, id int64, query url.Values) (json.RawMessage, error)
 	Mockup(ctx context.Context, id int64) (json.RawMessage, error)
-	Diff(ctx context.Context, id int64) (json.RawMessage, error)
+	Diff(ctx context.Context, id int64, against string) (json.RawMessage, error)
 	FlowDoc(ctx context.Context, id int64, plan, doc string) (json.RawMessage, error)
 	JobLog(ctx context.Context, id, job int64, after string) (json.RawMessage, error)
 	Land(ctx context.Context, id int64, head string) (json.RawMessage, error)
@@ -481,6 +481,11 @@ func errAgentPushUnavailable() error {
 // answered, and may still be running.
 func errAgentPushUnconfirmed() error {
 	return model.NewKeyedError(model.ErrUnavailable, "agent_push_unconfirmed", "loom didn't confirm the push; it may still be running, try again in a minute", nil)
+}
+
+// errAgentDiffAgainstInvalid is a diff read asking for a mode loom doesn't have.
+func errAgentDiffAgainstInvalid() error {
+	return model.NewKeyedError(model.ErrValidation, "agent_diff_against_invalid", "changes can be read against base or head only", nil)
 }
 
 // errAgentDiffUnreadable is loom's diff arriving cut short or malformed.
@@ -1559,20 +1564,29 @@ func (s *AgentSessionService) Mockup(ctx context.Context, info *model.AuthInfo, 
 	return raw, nil
 }
 
-// Diff relays the active session's changes against its base, loom's JSON
-// unchanged. Requires owner/admin/member/viewer.
+// Diff relays the active session's changes, loom's JSON unchanged. against is
+// loom's mode: "" or "base" (the work against the session's base commit, as
+// before the mode existed) or "head" (only what is not committed); anything
+// else is agent_diff_against_invalid, checked after access so a caller who
+// can't read the session learns nothing. "" sends loom no mode. Requires
+// owner/admin/member/viewer.
 //
 // It never ends the row, and does not use relayError, for Mockup's reason: a
 // 404 here may be a loom that lacks the diff route while the session is live.
 // loom.ErrNotFound is agent_diff_unavailable; a body that isn't valid JSON is
 // agent_diff_unreadable; a session that is really gone is ended by the session
 // read the page polls.
-func (s *AgentSessionService) Diff(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (json.RawMessage, error) {
+func (s *AgentSessionService) Diff(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, against string) (json.RawMessage, error) {
 	row, err := s.active(ctx, info, projectKey, itemNumber, agentReadRoles)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := s.loom.Diff(ctx, *row.LoomSessionID)
+	switch against {
+	case "", "base", "head":
+	default:
+		return nil, errAgentDiffAgainstInvalid()
+	}
+	raw, err := s.loom.Diff(ctx, *row.LoomSessionID, against)
 	switch {
 	case errors.Is(err, loom.ErrNotFound):
 		return nil, errAgentDiffUnavailable()

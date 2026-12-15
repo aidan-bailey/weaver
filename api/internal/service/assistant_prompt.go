@@ -37,6 +37,9 @@ type assistantPromptData struct {
 	// DocLookup adds the Library docs rules: the process has Context7's
 	// lookup tools (the assistant_context7 setting).
 	DocLookup bool
+	// Screens adds the lines for show_screen and the screen picks block: the
+	// agent's tool set has the tool.
+	Screens bool
 }
 
 // promptAgent is what the frame takes from an agent.
@@ -52,6 +55,7 @@ func (d *assistantPromptData) setAgent(a promptAgent) {
 	d.Instructions = strings.TrimSpace(a.Instructions)
 	d.Asks = a.Set.Asks()
 	d.HasDelete = len(a.Set.AlwaysAsk()) > 0
+	d.Screens = a.Set.Has(assistant.ToolShowScreen)
 }
 
 // assistantPromptItem is the work item an item conversation is about.

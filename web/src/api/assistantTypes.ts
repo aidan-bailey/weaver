@@ -65,8 +65,40 @@ export interface AssistantMessageContent {
   skill?: AssistantInvokedSkill
   /** The @ tags a user message carried, as they were when sent. */
   tags?: AssistantStoredTag[]
+  /** The screen picks a user message carried, as they were when sent. */
+  picks?: AssistantStoredPick[]
   /** The run a user message started, for a transition action's unattended turn. */
   run?: AssistantRunRef
+}
+
+/**
+ * A screen an agent showed beside its chat (GET /assistant/conversations/:id/screens). `html` comes only with
+ * the one screen's read, never in the list.
+ */
+export interface AssistantScreen {
+  id: string
+  number: number
+  title: string
+  created_at: string
+  bytes: number
+  html?: string
+}
+
+/** A pick as the send request names it: `screen` is a screen's ID. */
+export interface AssistantPickRef {
+  screen: string
+  choice: string
+  text: string
+  id?: string
+}
+
+/** A pick as a stored user message keeps it (api/internal/model/assistant.go), for the transcript's chips. */
+export interface AssistantStoredPick {
+  screen_number: number
+  title: string
+  choice: string
+  text: string
+  id?: string
 }
 
 /** Ties a run's user message to the run and the move that queued it (api/internal/model/assistant.go's AssistantRunRef). */
@@ -225,6 +257,8 @@ export interface AssistantAgent {
   description: string
   icon: string
   builtin: boolean
+  /** Whether the agent's tool set has show_screen, so its chats can have screens. */
+  screens?: boolean
 }
 
 /**

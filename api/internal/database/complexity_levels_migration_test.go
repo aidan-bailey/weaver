@@ -11,7 +11,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 )
 
-// TestDB_ComplexityLevelsMigration pins 000108: every complexity number is
+// TestDB_ComplexityLevelsMigration pins 000109: every complexity number is
 // cleared with one system event per item that had one, the column then only
 // holds a level or NULL, and the down migration returns it to an integer
 // without touching the events.
@@ -19,8 +19,8 @@ func TestDB_ComplexityLevelsMigration(t *testing.T) {
 	ctx := context.Background()
 	db := dbtest.Open(t)
 
-	if err := database.MigrateTo(ctx, db, 107); err != nil {
-		t.Fatalf("migrating to 106: %v", err)
+	if err := database.MigrateTo(ctx, db, 108); err != nil {
+		t.Fatalf("migrating to 108: %v", err)
 	}
 
 	scan := func(query string, args ...any) string {
@@ -39,8 +39,8 @@ func TestDB_ComplexityLevelsMigration(t *testing.T) {
 	itemB := scan(`INSERT INTO work_items (project_id, item_number, display_id, type, title, reporter_id)
 		VALUES ($1, 2, 'P1-2', 'task', 'unrated', $2) RETURNING id`, project, user)
 
-	if err := database.MigrateTo(ctx, db, 108); err != nil {
-		t.Fatalf("migrating to 107: %v", err)
+	if err := database.MigrateTo(ctx, db, 109); err != nil {
+		t.Fatalf("migrating to 109: %v", err)
 	}
 
 	for _, id := range []string{itemA, itemB} {
@@ -68,8 +68,8 @@ func TestDB_ComplexityLevelsMigration(t *testing.T) {
 		t.Errorf("setting complexity to extreme failed with %v, want work_items_complexity_check", err)
 	}
 
-	if err := database.MigrateTo(ctx, db, 107); err != nil {
-		t.Fatalf("migrating back to 106: %v", err)
+	if err := database.MigrateTo(ctx, db, 108); err != nil {
+		t.Fatalf("migrating back to 108: %v", err)
 	}
 	if got := scan(`SELECT data_type FROM information_schema.columns WHERE table_name = 'work_items' AND column_name = 'complexity'`); got != "integer" {
 		t.Errorf("complexity data_type = %s after the down migration, want integer", got)
@@ -81,7 +81,7 @@ func TestDB_ComplexityLevelsMigration(t *testing.T) {
 		t.Errorf("item A complexity = %s after the down migration, want NULL", got)
 	}
 
-	if err := database.MigrateTo(ctx, db, 108); err != nil {
-		t.Fatalf("migrating to 107 again: %v", err)
+	if err := database.MigrateTo(ctx, db, 109); err != nil {
+		t.Fatalf("migrating to 109 again: %v", err)
 	}
 }

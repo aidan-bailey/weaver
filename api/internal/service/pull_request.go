@@ -565,7 +565,7 @@ func (s *PullRequestService) OpenForAgentSession(ctx context.Context, info *mode
 			return nil, fmt.Errorf("reading the session's open pull request: %w", lookupErr)
 		}
 		if out.Detail, err = s.detail(ctx, existing); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("loading the open pull request: %w", err)
 		}
 		out.AlreadyOpen = true
 	}

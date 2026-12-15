@@ -1268,18 +1268,58 @@ func TestPullRequestHandler_OpenForAgentSession_201ThenAlreadyOpen200(t *testing
 	}
 }
 
-func TestPullRequestHandler_OpenForAgentSession_NotASessionKeyIs404(t *testing.T) {
-	e := newPRHEnv(t)
-	unmapped := e.user(model.ProjectRoleMember)
-	unmapped.KeyType, unmapped.KeyID = model.KeyTypeUser, uuid.New()
-	for name, info := range map[string]*model.AuthInfo{"login": e.user(model.ProjectRoleMember), "unmapped key": unmapped} {
-		t.Run(name, func(t *testing.T) {
-			w := e.doAgent(`{"title":"T"}`, info)
-			if w.Code != http.StatusNotFound {
-				t.Fatalf("status %d, want 404: %s", w.Code, w.Body.String())
+func TestPullRequestHandler_OpenForAgentSession_Refusals(t *testing.T) {
+	const notSession = "agent_env_session_not_found"
+	tests := []struct {
+		name    string
+		setup   func(e *prhEnv) *model.AuthInfo // nil info sends no auth info
+		status  int
+		wantKey string // "" when the status carries no key
+	}{
+		{name: "no auth info", setup: func(*prhEnv) *model.AuthInfo { return nil }, status: http.StatusUnauthorized},
+		{name: "login, not a key", setup: func(e *prhEnv) *model.AuthInfo { return e.user(model.ProjectRoleMember) }, status: http.StatusNotFound, wantKey: notSession},
+		{name: "unmapped key", setup: func(e *prhEnv) *model.AuthInfo {
+			info := e.user(model.ProjectRoleMember)
+			info.KeyType, info.KeyID = model.KeyTypeUser, uuid.New()
+			return info
+		}, status: http.StatusNotFound, wantKey: notSession},
+		{name: "system key", setup: func(e *prhEnv) *model.AuthInfo {
+			info := e.agentKey()
+			info.KeyType = model.KeyTypeSystem
+			return info
+		}, status: http.StatusNotFound, wantKey: notSession},
+		{name: "ended session's key", setup: func(e *prhEnv) *model.AuthInfo {
+			info := e.agentKey()
+			ended := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+			e.session.EndedAt = &ended
+			return info
+		}, status: http.StatusNotFound, wantKey: notSession},
+		{name: "session without a branch", setup: func(e *prhEnv) *model.AuthInfo {
+			info := e.agentKey()
+			e.session.Branch = nil
+			return info
+		}, status: http.StatusConflict, wantKey: "pull_request_no_branch"},
+		{name: "branch already on the base", setup: func(e *prhEnv) *model.AuthInfo {
+			info := e.agentKey()
+			e.mirror.mergeBase = prhHead
+			return info
+		}, status: http.StatusConflict, wantKey: "pull_request_already_on_base"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newPRHEnv(t)
+			w := e.doAgent(`{"title":"T"}`, tt.setup(e))
+			if w.Code != tt.status {
+				t.Fatalf("status %d, want %d: %s", w.Code, tt.status, w.Body.String())
 			}
-			if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != "agent_env_session_not_found" {
-				t.Errorf("error_key = %v, want agent_env_session_not_found", k)
+			if tt.wantKey == "" {
+				return
+			}
+			if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != tt.wantKey {
+				t.Errorf("error_key = %v, want %s", k, tt.wantKey)
+			}
+			if len(e.store.prs) != 0 {
+				t.Errorf("a refused open stored %d pull requests", len(e.store.prs))
 			}
 		})
 	}

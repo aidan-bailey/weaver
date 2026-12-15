@@ -246,6 +246,7 @@ func (m *prMirrorSync) RequestSync(_ context.Context, id uuid.UUID) (bool, error
 type prProjects struct {
 	project *model.Project
 	slug    string // the project's namespace slug; "" resolves none
+	nsErr   error  // ResolveNamespacesByIDs answers it, when set
 }
 
 func (p *prProjects) GetByID(_ context.Context, id uuid.UUID) (*model.Project, error) {
@@ -256,6 +257,9 @@ func (p *prProjects) GetByID(_ context.Context, id uuid.UUID) (*model.Project, e
 }
 
 func (p *prProjects) ResolveNamespacesByIDs(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]model.ProjectNamespaceInfo, error) {
+	if p.nsErr != nil {
+		return nil, p.nsErr
+	}
 	out := map[uuid.UUID]model.ProjectNamespaceInfo{}
 	for _, id := range ids {
 		if id == p.project.ID && p.slug != "" {
@@ -1351,5 +1355,21 @@ func TestPullRequestService_OpenForAgentSession_URLUsesTheNamespace(t *testing.T
 	}
 	if res.URL != "" {
 		t.Errorf("URL = %q, want empty without a base URL", res.URL)
+	}
+}
+
+func TestPullRequestService_OpenForAgentSession_NamespaceLookupFailureLeavesNoURL(t *testing.T) {
+	fx := newPRFixture(t)
+	fx.projects.slug = "acme"
+	fx.projects.nsErr = errors.New("namespace lookup down")
+	res, err := fx.openAsAgent("T")
+	if err != nil {
+		t.Fatalf("OpenForAgentSession: %v", err)
+	}
+	if res.URL != "" || res.AlreadyOpen || res.Detail == nil || res.Detail.Number != 1 {
+		t.Errorf("result = URL %q, AlreadyOpen %v, detail %+v; want the pull request opened with no URL", res.URL, res.AlreadyOpen, res.Detail)
+	}
+	if len(fx.store.prs) != 1 {
+		t.Errorf("stored %d pull requests, want 1", len(fx.store.prs))
 	}
 }

@@ -1,7 +1,6 @@
 package model
 
 import (
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,12 +32,19 @@ const (
 	ComplexityXHigh  = "xhigh"
 )
 
-// Complexities lists the levels in ascending order.
-var Complexities = []string{ComplexityLow, ComplexityMedium, ComplexityHigh, ComplexityXHigh}
+// Complexities lists the levels in ascending order. It returns a new slice
+// each call, so no caller can change the level set.
+func Complexities() []string {
+	return []string{ComplexityLow, ComplexityMedium, ComplexityHigh, ComplexityXHigh}
+}
 
 // IsValidComplexity reports whether s is one of the four complexity levels.
 func IsValidComplexity(s string) bool {
-	return slices.Contains(Complexities, s)
+	switch s {
+	case ComplexityLow, ComplexityMedium, ComplexityHigh, ComplexityXHigh:
+		return true
+	}
+	return false
 }
 
 // Work item visibility constants.

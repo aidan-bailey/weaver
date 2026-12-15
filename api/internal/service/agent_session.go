@@ -293,6 +293,16 @@ type AgentSessionDeps struct {
 	// TrackMerges: the mirror is on, so loom.merges can find a stored branch's merge. Off, no branch
 	// is stored and the session's merged state stays unknown.
 	TrackMerges bool
+	// Mirrors requests a mirror sync of a session's repository when loom reports a new pushed head
+	// (repository.RepoMirrorRepository). Set only with the mirror on; nil requests none.
+	Mirrors AgentMirrorSyncs
+}
+
+// AgentMirrorSyncs queues a fetch of a repository's mirror, and only that: no metadata sync
+// (repository.RepoMirrorRepository's requestSyncQuery). It reports whether the repository is
+// mirrored, so a request was written.
+type AgentMirrorSyncs interface {
+	RequestSync(ctx context.Context, id uuid.UUID) (bool, error)
 }
 
 // AgentSessionService starts loom agent sessions for work items, relays
@@ -333,6 +343,7 @@ type AgentSessionService struct {
 	log               ActivityRecorder
 	now               func() time.Time
 	trackMerges       bool
+	mirrors           AgentMirrorSyncs
 }
 
 // NewAgentSessionService creates an AgentSessionService.
@@ -347,6 +358,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
 		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, log: d.Log, now: now, trackMerges: d.TrackMerges,
+		mirrors: d.Mirrors,
 	}
 	if d.Stream != nil {
 		s.feed = newAgentFeed(d.Stream, s.sessions.ListActive, s.applyState, now)
@@ -1878,15 +1890,45 @@ func (s *AgentSessionService) storeUsage(ctx context.Context, row *model.LoomSes
 
 // storeWhereabouts stores what a read said about where the session's work is, at
 // s.now().UTC(), and mirrors what the row then records onto row. A nil result (an ended row)
-// changes nothing, and a failed store is logged and never fails the read.
+// changes nothing, and a failed store is logged and never fails the read. A pushed head that
+// differs from the one the row held requests a mirror sync (requestMirrorSync).
 func (s *AgentSessionService) storeWhereabouts(ctx context.Context, row *model.LoomSession, b model.LoomWhereaboutsRead) {
+	before := row.LoomPushHead
 	got, err := s.sessions.SetWhereabouts(ctx, row.ID, b, s.now().UTC())
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("storing loom session whereabouts")
 		return
 	}
-	if got != nil {
-		row.LoomSessionWhereabouts = *got
+	if got == nil {
+		return
+	}
+	row.LoomSessionWhereabouts = *got
+	if after := got.LoomPushHead; after != nil && (before == nil || *before != *after) {
+		s.requestMirrorSync(ctx, row)
+	}
+}
+
+// requestMirrorSync asks for the session's repository mirror to be fetched, because loom
+// reported a new pushed head; loom's head moves before its push finishes, so only the pushed
+// head is a safe signal. It does nothing with the mirror off (no Mirrors) or for a session with
+// no repository. Two reads that race (the API's feed and the worker's loom.sync) can both
+// request, which is harmless: the request only stamps sync_requested_at. A failure is logged
+// and never fails the read, and is not retried: the next pushed head asks again, and
+// MIRROR_SYNC_INTERVAL is the backstop.
+func (s *AgentSessionService) requestMirrorSync(ctx context.Context, row *model.LoomSession) {
+	if s.mirrors == nil || row.SourceRepositoryID == nil {
+		return
+	}
+	repoID := *row.SourceRepositoryID
+	requested, err := s.mirrors.RequestSync(ctx, repoID)
+	if err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Str("repository_id", repoID.String()).
+			Msg("requesting a mirror sync for a pushed head")
+		return
+	}
+	if !requested {
+		log.Ctx(ctx).Debug().Str("loom_session_row", row.ID.String()).Str("repository_id", repoID.String()).
+			Msg("pushed head not synced: repository not mirrored")
 	}
 }
 

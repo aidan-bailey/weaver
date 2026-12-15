@@ -131,6 +131,11 @@ func TestPullRequestHeadWrites_AreConditional(t *testing.T) {
 			t.Errorf("the clear query lacks %q:\n%s", want, clearPullRequestBranchDeletedQuery)
 		}
 	}
+	for _, want := range []string{"merge_base = $3::text", "state = 'open'", "merge_base IS NULL", "head_commit IS NOT DISTINCT FROM $2::text"} {
+		if !strings.Contains(recordPullRequestMergeBaseQuery, want) {
+			t.Errorf("the merge-base query lacks %q:\n%s", want, recordPullRequestMergeBaseQuery)
+		}
+	}
 	for _, want := range []string{"state = 'open'", "branch_deleted_at IS NULL"} {
 		if !strings.Contains(recordPullRequestBranchDeletedQuery, want) {
 			t.Errorf("the branch-deleted query lacks %q:\n%s", want, recordPullRequestBranchDeletedQuery)

@@ -210,7 +210,9 @@ Weaver's own pull requests over a session's branch, read from the mirror (design
 - **`pull_requests.heads`** (`PullRequestHeadsService.Advance`, `api/cmd/worker/main.go`) is a `PeriodicTask` that runs when
   `MIRROR_DIR` is set, every `MIRROR_POLL_INTERVAL`. For each open pull request it resolves the head
   branch in the mirror: a moved tip stores the new `head_commit` and `merge_base` and records
-  `pushed`; a missing branch sets `branch_deleted_at` and records `branch_deleted` once. Every write
+  `pushed`; an unchanged tip with no stored `merge_base` (the base was missing when the head was
+  stored) gets the one it reads, with no event; a missing branch sets `branch_deleted_at` and records
+  `branch_deleted` once. Every write
   is conditional on the row still being open and holding the commit it read. A busy or unreadable
   mirror skips its repository. Closed pull requests are not followed.
 - **Which revisions `…/compare` reads** (the route picks them, then calls the mirror's compare as the

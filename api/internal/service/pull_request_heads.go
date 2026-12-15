@@ -27,6 +27,9 @@ type PullRequestHeadsStore interface {
 	// ClearBranchDeleted clears the branch-deleted mark of a pull request that
 	// still holds head, recording no event.
 	ClearBranchDeleted(ctx context.Context, id uuid.UUID, head string) (bool, error)
+	// RecordMergeBase fills the missing merge base of a pull request that
+	// still holds head, recording no event.
+	RecordMergeBase(ctx context.Context, id uuid.UUID, head, mergeBase string) (bool, error)
 }
 
 // PullRequestHeadsService follows each open pull request's branch in its
@@ -111,7 +114,10 @@ func (s *PullRequestHeadsService) advanceRepository(ctx context.Context, run []m
 
 // recordTip stores a head that differs from the stored one, with a pushed
 // event. The merge base is stored only when the read found one, so a branch
-// that has landed on its base keeps the base it was cut from.
+// that has landed on its base keeps the base it was cut from. An unchanged
+// head with no stored merge base (its base was missing when the head was
+// stored) gets the one the read found, with no event, so the pull request
+// shows its diff once closed.
 func (s *PullRequestHeadsService) recordTip(ctx context.Context, lg zerolog.Logger, pr model.PullRequestFollow, tip pullRequestTip) {
 	if pr.HeadCommit != nil && *pr.HeadCommit == tip.Head {
 		// The branch was deleted and pushed again at the commit stored before:
@@ -119,6 +125,13 @@ func (s *PullRequestHeadsService) recordTip(ctx context.Context, lg zerolog.Logg
 		if pr.BranchDeletedAt != nil {
 			if _, err := s.store.ClearBranchDeleted(ctx, pr.ID, tip.Head); err != nil {
 				lg.Warn().Err(err).Msg("clearing the pull request's deleted-branch mark failed")
+			}
+		}
+		// tip.MergeBase is never the head (the merge-base guard), so a head
+		// already on the base fills nothing.
+		if pr.MergeBase == nil && tip.MergeBase != "" {
+			if _, err := s.store.RecordMergeBase(ctx, pr.ID, tip.Head, tip.MergeBase); err != nil {
+				lg.Warn().Err(err).Msg("recording the pull request's merge base failed")
 			}
 		}
 		return

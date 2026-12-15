@@ -132,6 +132,12 @@ const recordPullRequestHeadQuery = `UPDATE pull_requests SET
 		updated_at = now()
 	WHERE id = $1 AND state = 'open' AND head_commit IS NOT DISTINCT FROM $2::text`
 
+// recordPullRequestMergeBaseQuery fills the missing merge base ($3) of an open
+// pull request ($1) that still holds head $2, for one whose base was missing
+// when the head was stored.
+const recordPullRequestMergeBaseQuery = `UPDATE pull_requests SET merge_base = $3::text, updated_at = now()
+	WHERE id = $1 AND state = 'open' AND merge_base IS NULL AND head_commit IS NOT DISTINCT FROM $2::text`
+
 // recordPullRequestBranchDeletedQuery marks an open pull request ($1) whose
 // branch is gone, once.
 const recordPullRequestBranchDeletedQuery = `UPDATE pull_requests SET branch_deleted_at = now(), updated_at = now()
@@ -577,6 +583,21 @@ func (r *PullRequestRepository) recordFollowWrite(ctx context.Context, id uuid.U
 		return false, err
 	}
 	return moved, nil
+}
+
+// RecordMergeBase stores mergeBase on an open pull request that has none and
+// still holds head. It records no event and reports false when a merge base is
+// stored, the head has moved or the pull request is not open.
+func (r *PullRequestRepository) RecordMergeBase(ctx context.Context, id uuid.UUID, head, mergeBase string) (bool, error) {
+	res, err := r.db.ExecContext(ctx, recordPullRequestMergeBaseQuery, id, head, mergeBase)
+	if err != nil {
+		return false, fmt.Errorf("recording pull request merge base: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("checking rows affected: %w", err)
+	}
+	return n > 0, nil
 }
 
 // ClearBranchDeleted clears an open pull request's branch-deleted mark when it

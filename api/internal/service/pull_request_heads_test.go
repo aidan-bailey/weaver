@@ -35,6 +35,13 @@ type headsFakeStore struct {
 	heads     []headWrite
 	deleted   []deletedWrite
 	cleared   []clearWrite
+	filled    []fillWrite
+}
+
+type fillWrite struct {
+	ID        uuid.UUID
+	Head      string
+	MergeBase string
 }
 
 type clearWrite struct {
@@ -59,6 +66,14 @@ func (f *headsFakeStore) RecordHead(_ context.Context, u model.PullRequestHeadUp
 
 func (f *headsFakeStore) RecordBranchDeleted(_ context.Context, id uuid.UUID, ev *model.PullRequestEvent) (bool, error) {
 	f.deleted = append(f.deleted, deletedWrite{id, ev})
+	if id == f.failID {
+		return false, f.writeErr
+	}
+	return true, nil
+}
+
+func (f *headsFakeStore) RecordMergeBase(_ context.Context, id uuid.UUID, head, mergeBase string) (bool, error) {
+	f.filled = append(f.filled, fillWrite{id, head, mergeBase})
 	if id == f.failID {
 		return false, f.writeErr
 	}
@@ -164,13 +179,68 @@ func TestPullRequestHeads_FirstSightFillsHead(t *testing.T) {
 }
 
 func TestPullRequestHeads_UnchangedTipWritesNothing(t *testing.T) {
-	store := &headsFakeStore{follow: []model.PullRequestFollow{headsFollow(uuid.New(), "feat", strp("bbb"))}}
+	pr := headsFollow(uuid.New(), "feat", strp("bbb"))
+	pr.MergeBase = strp("old")
+	store := &headsFakeStore{follow: []model.PullRequestFollow{pr}}
 	mirror := &headsFakeMirror{tips: map[string]string{"feat": "bbb", "main": "base"}, mergeBase: "mmm"}
 	if err := headsService(store, mirror).Advance(context.Background()); err != nil {
 		t.Fatalf("Advance: %v", err)
 	}
-	if len(store.heads) != 0 || len(store.deleted) != 0 {
-		t.Errorf("writes = %+v / %+v, want none", store.heads, store.deleted)
+	if len(store.heads) != 0 || len(store.deleted) != 0 || len(store.filled) != 0 {
+		t.Errorf("writes = %+v / %+v / %+v, want none", store.heads, store.deleted, store.filled)
+	}
+}
+
+// A pull request whose base was missing when its head was stored has no merge
+// base; once the base is there, the worker fills it even though the head has
+// not moved, with no event, so a later close shows the diff.
+func TestPullRequestHeads_UnchangedTipFillsMissingMergeBase(t *testing.T) {
+	pr := headsFollow(uuid.New(), "feat", strp("bbb"))
+	store := &headsFakeStore{follow: []model.PullRequestFollow{pr}}
+	mirror := &headsFakeMirror{tips: map[string]string{"feat": "bbb", "main": "base"}, mergeBase: "mmm"}
+	if err := headsService(store, mirror).Advance(context.Background()); err != nil {
+		t.Fatalf("Advance: %v", err)
+	}
+	if len(store.filled) != 1 || store.filled[0] != (fillWrite{pr.ID, "bbb", "mmm"}) {
+		t.Errorf("filled = %+v, want merge base mmm stored against head bbb", store.filled)
+	}
+	if len(store.heads) != 0 || len(store.deleted) != 0 || len(store.cleared) != 0 {
+		t.Errorf("writes = %+v / %+v / %+v, want only the fill", store.heads, store.deleted, store.cleared)
+	}
+}
+
+// The merge-base guard: a head already on the base (or a base still missing)
+// reports no merge base, and nothing is filled.
+func TestPullRequestHeads_UnchangedTipFillsNoGuardedMergeBase(t *testing.T) {
+	for name, mirror := range map[string]*headsFakeMirror{
+		"on the base":  {tips: map[string]string{"feat": "bbb", "main": "base"}, mergeBase: "bbb"},
+		"base missing": {tips: map[string]string{"feat": "bbb"}, mergeBase: "mmm"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &headsFakeStore{follow: []model.PullRequestFollow{headsFollow(uuid.New(), "feat", strp("bbb"))}}
+			if err := headsService(store, mirror).Advance(context.Background()); err != nil {
+				t.Fatalf("Advance: %v", err)
+			}
+			if len(store.filled) != 0 || len(store.heads) != 0 {
+				t.Errorf("writes = %+v / %+v, want none", store.filled, store.heads)
+			}
+		})
+	}
+}
+
+// A deleted branch pushed again at its stored head clears the mark and fills a
+// missing merge base in the same pass.
+func TestPullRequestHeads_RepushedAtStoredHeadClearsMarkAndFillsMergeBase(t *testing.T) {
+	at := time.Now()
+	pr := headsFollow(uuid.New(), "feat", strp("bbb"))
+	pr.BranchDeletedAt = &at
+	store := &headsFakeStore{follow: []model.PullRequestFollow{pr}}
+	mirror := &headsFakeMirror{tips: map[string]string{"feat": "bbb", "main": "base"}, mergeBase: "mmm"}
+	if err := headsService(store, mirror).Advance(context.Background()); err != nil {
+		t.Fatalf("Advance: %v", err)
+	}
+	if len(store.cleared) != 1 || len(store.filled) != 1 || store.filled[0].MergeBase != "mmm" {
+		t.Errorf("cleared = %+v, filled = %+v; want one of each", store.cleared, store.filled)
 	}
 }
 
@@ -351,6 +421,7 @@ func TestPullRequestHeads_RepushedAtStoredHeadClearsMark(t *testing.T) {
 	at := time.Now()
 	pr := headsFollow(uuid.New(), "feat", strp("bbb"))
 	pr.BranchDeletedAt = &at
+	pr.MergeBase = strp("old")
 	store := &headsFakeStore{follow: []model.PullRequestFollow{pr}}
 	mirror := &headsFakeMirror{tips: map[string]string{"feat": "bbb", "main": "base"}, mergeBase: "mmm"}
 	if err := headsService(store, mirror).Advance(context.Background()); err != nil {
@@ -359,8 +430,8 @@ func TestPullRequestHeads_RepushedAtStoredHeadClearsMark(t *testing.T) {
 	if len(store.cleared) != 1 || store.cleared[0].ID != pr.ID || store.cleared[0].Head != "bbb" {
 		t.Errorf("cleared = %+v, want the mark cleared against head bbb", store.cleared)
 	}
-	if len(store.heads) != 0 || len(store.deleted) != 0 {
-		t.Errorf("writes = %+v / %+v, want none besides the clear", store.heads, store.deleted)
+	if len(store.heads) != 0 || len(store.deleted) != 0 || len(store.filled) != 0 {
+		t.Errorf("writes = %+v / %+v / %+v, want none besides the clear", store.heads, store.deleted, store.filled)
 	}
 }
 
@@ -372,8 +443,9 @@ func TestPullRequestHeads_WriteFailureIsLoggedAndSkipped(t *testing.T) {
 	gone := headsFollow(repo, "gone", strp("aaa"))
 	repushed := headsFollow(repo, "repushed", strp("aaa"))
 	repushed.BranchDeletedAt = &at
+	unfilled := headsFollow(repo, "unfilled", strp("aaa"))
 	next := headsFollow(repo, "next", strp("aaa"))
-	for name, failing := range map[string]model.PullRequestFollow{"head": moved, "branch deleted": gone, "clear": repushed} {
+	for name, failing := range map[string]model.PullRequestFollow{"head": moved, "branch deleted": gone, "clear": repushed, "fill": unfilled} {
 		t.Run(name, func(t *testing.T) {
 			store := &headsFakeStore{
 				follow:   []model.PullRequestFollow{failing, next},
@@ -381,7 +453,8 @@ func TestPullRequestHeads_WriteFailureIsLoggedAndSkipped(t *testing.T) {
 				writeErr: errors.New("db down"),
 			}
 			mirror := &headsFakeMirror{
-				tips: map[string]string{"moved": "bbb", "repushed": "aaa", "next": "ccc", "main": "base"},
+				tips:      map[string]string{"moved": "bbb", "repushed": "aaa", "unfilled": "aaa", "next": "ccc", "main": "base"},
+				mergeBase: "mmm",
 			}
 			var buf bytes.Buffer
 			ctx := zerolog.New(&buf).WithContext(context.Background())

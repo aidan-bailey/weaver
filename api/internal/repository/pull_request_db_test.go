@@ -624,3 +624,53 @@ func TestDB_PullRequest_NamespaceDeleteTakesItsPullRequests(t *testing.T) {
 		}
 	}
 }
+
+// RecordMergeBase fills a missing merge base of an open pull request that still
+// holds the head it was read at, and nothing else.
+func TestDB_PullRequest_RecordMergeBaseFillsOnlyAMissingOne(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+	pr := createPR(t, ctx, db, r, w, w.R1)
+	if _, err := db.Exec(`UPDATE pull_requests SET head_commit = 'aaa', opened_commit = 'aaa', merge_base = NULL WHERE id = $1`, pr.ID); err != nil {
+		t.Fatalf("seeding a head with no merge base: %v", err)
+	}
+	events := func() int {
+		evs, err := r.Events(ctx, pr.ID)
+		if err != nil {
+			t.Fatalf("Events: %v", err)
+		}
+		return len(evs)
+	}
+	before := events()
+
+	if ok, err := r.RecordMergeBase(ctx, pr.ID, "zzz", "mmm"); err != nil || ok {
+		t.Errorf("RecordMergeBase with a stale head = %v, %v; want false", ok, err)
+	}
+	if ok, err := r.RecordMergeBase(ctx, pr.ID, "aaa", "mmm"); err != nil || !ok {
+		t.Fatalf("RecordMergeBase = %v, %v; want true", ok, err)
+	}
+	got, _ := r.GetByNumber(ctx, w.R1, pr.Number)
+	if got.MergeBase == nil || *got.MergeBase != "mmm" || got.HeadCommit == nil || *got.HeadCommit != "aaa" {
+		t.Errorf("after the fill = merge base %v, head %v; want mmm and aaa", got.MergeBase, got.HeadCommit)
+	}
+	if n := events(); n != before {
+		t.Errorf("events = %d, want %d: the fill writes none", n, before)
+	}
+	// A stored merge base is never overwritten.
+	if ok, err := r.RecordMergeBase(ctx, pr.ID, "aaa", "nnn"); err != nil || ok {
+		t.Errorf("RecordMergeBase over a stored one = %v, %v; want false", ok, err)
+	}
+
+	// A closed pull request is left alone.
+	if _, err := db.Exec(`UPDATE pull_requests SET merge_base = NULL WHERE id = $1`, pr.ID); err != nil {
+		t.Fatalf("clearing the merge base: %v", err)
+	}
+	if ok, err := r.SetState(ctx, pr.ID, model.PullRequestOpen, model.PullRequestClosed, &w.User, nil); err != nil || !ok {
+		t.Fatalf("closing: %v, %v", ok, err)
+	}
+	if ok, err := r.RecordMergeBase(ctx, pr.ID, "aaa", "mmm"); err != nil || ok {
+		t.Errorf("RecordMergeBase on a closed pull request = %v, %v; want false", ok, err)
+	}
+}

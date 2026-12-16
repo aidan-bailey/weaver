@@ -2063,8 +2063,9 @@ its pull request merges). The response always carries both, `merged_status` as `
 
 `WorkflowService.SeedDefaultWorkflows` (`api/internal/service/workflow.go`) runs at startup and creates
 three system-wide workflows with `is_default` on (a "built-in"): Task Workflow, Ticket Workflow and
-Superpowers Workflow. Each is created only when no built-in of that name exists, so a restart never
-rewrites one an admin edited.
+Superpowers Workflow. Task Workflow and Ticket Workflow are each created only when no built-in of that
+name exists; Superpowers Workflow is skipped when any system-wide workflow has its name, in any letter
+case (below). Either way a restart never rewrites one an admin edited.
 
 - **Superpowers Workflow** (`superpowersWorkflow`, `api/internal/service/workflow_superpowers.go`) is the
   one whose sessions move items: `agent_moves_items` on, `merged_status` `done`, nine statuses (`new`,
@@ -2073,6 +2074,13 @@ rewrites one an admin edited.
   `continue_branch`) on each move from `new`, `backlog` and `open` to `design`, and an `end_session` on
   `design`, `plan`, `execution` and `review` to `cancelled` (a final prompt to commit and push) and on
   `review` to `done` (no prompt).
+- **The `superpowers-workflow` skill** (migration `000114_seed_superpowers_workflow_skill`) is the global
+  assistant skill, with no author, that the start action names. Its body holds the stage rules a loom
+  agent session follows (design, plan, execution, review, going back, uploads, questions and the
+  always/never list), and its status names are the workflow's. Its description says it is not for the
+  assistant chat. An admin edits it at `/admin/assistant-skills`, and the migration never rewrites a live
+  global skill of that name, so a later change to the shipped text needs a new migration (the old one has
+  run once on every install). `TestDB_SuperpowersWorkflowSkillMigration` pins it (`make test-db`).
 - **The actions are seeded once, with the workflow**, through `WorkflowRepository.CreateWithActions`: one
   transaction inserts the workflow, its statuses, its transitions and the actions, and an action naming a
   transition outside the workflow fails the call with no workflow row left. Nothing re-adds an action or

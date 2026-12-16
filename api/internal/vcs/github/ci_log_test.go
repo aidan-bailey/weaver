@@ -136,6 +136,29 @@ func TestLogExcerpt_StripsANSIAndNUL(t *testing.T) {
 	}
 }
 
+// The ring drops lines by reslicing, so the backing array must not keep the
+// dropped strings alive. The array is sized up front so that append never
+// moves the lines and the test can look at the slots the window left behind.
+func TestLineRing_ClearsDroppedSlots(t *testing.T) {
+	const extra = 50
+	q := lineRing{lines: make([]string, 0, CIExcerptMaxLines+extra)}
+	backing := q.lines[:cap(q.lines)]
+	for i := 0; i < CIExcerptMaxLines+extra; i++ {
+		q.push(fmt.Sprintf("line %d", i), false)
+	}
+	if !q.dropped || len(q.lines) != CIExcerptMaxLines {
+		t.Fatalf("dropped = %v, lines = %d", q.dropped, len(q.lines))
+	}
+	for i := 0; i < extra; i++ {
+		if backing[i] != "" {
+			t.Fatalf("slot %d of the backing array still holds %q", i, backing[i])
+		}
+	}
+	if backing[extra] != fmt.Sprintf("line %d", extra) {
+		t.Errorf("the first live slot holds %q", backing[extra])
+	}
+}
+
 func TestLogExcerpt_OddInput(t *testing.T) {
 	t.Run("no timestamps", func(t *testing.T) {
 		got, _, err := LogExcerpt(strings.NewReader("alpha\nbeta\n"), []StepWindow{{Start: at(1), End: at(2)}})

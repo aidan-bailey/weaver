@@ -291,7 +291,9 @@ func (q *lineRing) push(line string, cut bool) {
 		drop++
 		q.dropped = true
 	}
-	// Reslicing is enough: append copies only the live lines when it grows.
+	// The dropped slots are cleared before reslicing: the backing array would
+	// otherwise keep every evicted string alive until append moves the lines.
+	clear(q.lines[:drop])
 	q.lines = q.lines[drop:]
 }
 

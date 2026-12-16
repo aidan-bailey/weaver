@@ -260,7 +260,7 @@ test.describe('Escalation Lists', () => {
 
     // Now configure SLA targets via API to make warning disappear
     const workflows = await api.listProjectWorkflows(request, testUser.token, testProject.key);
-    const defaultWf = workflows.find((w) => w.is_default) ?? workflows[0];
+    const defaultWf = workflows.find((w) => w.name === 'Task Workflow') ?? workflows.find((w) => w.is_default) ?? workflows[0];
     await api.setSLATargets(request, testUser.token, testProject.key, 'task', defaultWf.id, [
       { status_name: 'open', priority: 'medium', target_seconds: 3600 },
     ]);

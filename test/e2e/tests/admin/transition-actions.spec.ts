@@ -1,6 +1,21 @@
-import { test, expect, getAdminToken } from '../../lib/fixtures';
+import type { Page } from '@playwright/test';
+import { test as base, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
+import { setUpAgentItem, stubSessions } from '../../lib/loom';
 import { randomUUID } from 'crypto';
+
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+
+// The API tests below need no page; the built-in workflow's tests drive the admin pages as the setup admin.
+const test = base.extend({
+  storageState: async ({}, use) => {
+    const state = {
+      cookies: [],
+      origins: [{ origin: BASE_URL, localStorage: [{ name: 'weaver_token', value: getAdminToken() }] }],
+    };
+    await use(state as any);
+  },
+});
 
 // Transition actions (ADEVT-117) through the admin API, against real Postgres:
 // the Go tests pin the SQL's shape only. Under tests/admin/ because each test
@@ -188,6 +203,64 @@ test.describe('Transition actions — admin API', () => {
       expect((await res.json()).error.error_key).toBe('transition_action_project_workflow');
     } finally {
       // Admin specs delete their projects so the admin directory's first page stays stable.
+      await api.deleteProject(request, testUser.token, testProject.key).catch(() => {});
+    }
+  });
+});
+
+// The built-in Superpowers Workflow (ADEVT-1465): seeded at API startup with its start and end actions. A project that
+// maps its task type to it gets a session, started with the skill's text and a Status section, when a person moves an
+// item from Open to Design.
+test.describe('Superpowers Workflow', () => {
+  const NAME = 'Superpowers Workflow';
+
+  const section = (page: Page, from: string, to: string) => page.getByRole('region', { name: `${from} → ${to}`, exact: true });
+
+  test('the admin list has it, and its Open to Design move starts the skill', async ({ page, request }) => {
+    const workflows = await api.listWorkflows(request, getAdminToken());
+    expect(workflows.map((w) => w.name)).toContain(NAME);
+
+    await page.goto(`${BASE_URL}/admin/workflows`);
+    const row = page.getByRole('link', { name: `Agentic actions for ${NAME}`, exact: true });
+    await expect(row).toBeVisible();
+    await row.click();
+    await expect(page.getByRole('heading', { name: `Agentic actions — ${NAME}`, exact: true })).toBeVisible();
+
+    const start = section(page, 'Open', 'Design');
+    await expect(start).toContainText('1 action');
+    await start.locator('button[aria-expanded]').click();
+    const action = start.getByRole('listitem');
+    await expect(action).toHaveCount(1);
+    await expect(action).toContainText('Start session');
+    await expect(action).toContainText('/superpowers-workflow');
+    await expect(action).toContainText('Moved from {{from_status}} to {{to_status}}.');
+  });
+
+  test("moving an assigned item from Open to Design starts a session with the skill's text and a Status section", async ({ request, testUser, testProject }) => {
+    // Agent set-up, then two moves, the second of which starts the session through the loom stub.
+    test.setTimeout(90_000);
+    const adminToken = getAdminToken();
+    const wf = (await api.listWorkflows(request, adminToken)).find((w) => w.name === NAME);
+    expect(wf, `the built-in ${NAME} is seeded`).toBeTruthy();
+    try {
+      await api.setProjectTypeWorkflow(request, testUser.token, testProject.key, 'task', wf!.id);
+      await api.setProjectDefaultWorkflow(request, testUser.token, testProject.key, wf!.id);
+      // The item starts in New, the first status; a person's move through the API runs the actions as the UI's does.
+      const { item, displayId } = await setUpAgentItem(request, testUser, testProject);
+      await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { status: 'open' });
+      expect((await stubSessions(request)).filter((s) => s.created.title.startsWith(`[${displayId}]`))).toHaveLength(0);
+
+      await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { status: 'design' });
+      expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('design');
+
+      await expect
+        .poll(async () => (await stubSessions(request)).filter((s) => s.created.title.startsWith(`[${displayId}]`)).length, { timeout: 15_000 })
+        .toBe(1);
+      const [session] = (await stubSessions(request)).filter((s) => s.created.title.startsWith(`[${displayId}]`));
+      // The skill's text is in the prompt (its resolver is wired in the server's main), and so is the Status section.
+      expect(session.created.prompt).toContain('## Status');
+      expect(session.created.prompt).toContain('## Design (status: design)');
+    } finally {
       await api.deleteProject(request, testUser.token, testProject.key).catch(() => {});
     }
   });

@@ -493,7 +493,7 @@ Expected: PASS. Other tests that count the seeded workflows need their numbers u
 
 - [ ] **Step 9a: Check the start's existing rules are pinned.** The spec's "When the start can't run" relies on behaviour that exists today. Find the handler or service tests that pin each, and add a handler test (a `PATCH` that moves the item) for any that is missing:
   - a mover who is not the assignee: the move is saved, with the `transition_action_not_assignee` warning;
-  - a live session on the item under policy `new`: the move is saved, with the `transition_session_active` warning;
+  - a live session on the item under policy `new`: the move is saved, with the `transition_action_session_active` warning;
   - a continuing start whose branch has a merged pull request cuts a new branch.
 
 - [ ] **Step 10: Document and commit.** `docs/ARCHITECTURE.md`: the built-in workflow, that its actions are seeded with it once, and the default-workflow rule. Commit: `[ADEVT-1465] Seed Superpowers Workflow with its actions`.

@@ -1,5 +1,5 @@
 ---
-status: approved
+status: implemented
 item: personal/ADEVT-1465
 repository: aidan-bailey/weaver
 commit: a73c6cb
@@ -226,7 +226,7 @@ Transitions aren't per actor, so "who" is what the instructions and the actions 
 **When the start can't run.** The move into Design is saved before its action runs, so these leave the item in Design with the engine's existing warning and no new mechanism *(my call)*:
 
 - the mover isn't the item's assignee, or the item has none (`transition_action_not_assignee`): assign the item, move it back and start again;
-- a session is already live on the item, for example one started by hand (`transition_session_active`): carry on in that session, or close it and move the item again;
+- a session is already live on the item, for example one started by hand (`transition_action_session_active`): carry on in that session, or close it and move the item again;
 - the earlier session is still closing: the start is queued behind it, as any `start_session` is today.
 
 **Seeding rules.**

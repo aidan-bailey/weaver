@@ -35,7 +35,7 @@ test.describe('SLA retroactive notification prevention', () => {
 
     // Get the default workflow for SLA target configuration
     const workflows = await api.listProjectWorkflows(request, testUser.token, testProject.key);
-    const defaultWf = workflows.find((w) => w.is_default) ?? workflows[0];
+    const defaultWf = workflows.find((w) => w.name === 'Task Workflow') ?? workflows.find((w) => w.is_default) ?? workflows[0];
 
     // Configure SLA target: 5 seconds for initial status, ticket type, medium priority
     await api.setSLATargets(request, testUser.token, testProject.key, 'ticket', defaultWf.id, [

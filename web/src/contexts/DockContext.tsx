@@ -138,13 +138,23 @@ export function DockProvider({ children }: { children: ReactNode }) {
     setTabState(next)
   }, [])
 
-  // The item the page is about, as opposed to the one the dock shows: an item page's, else null (a list,
-  // the workspace, any page with no item of its own). It is state, set in the same passive-effect pass as
-  // the route effect's commit() below, so React renders the two together and moving between item pages
-  // never passes through a render where the dock shows one item and the page names another. A page
-  // that knows its item without the URL saying so (the pull request page, a later task) reports it
-  // through setPageItem from its own effect; pageMismatch reads only this value.
+  // The item the page is about, as opposed to the one the dock shows: the route's item (an item page's, or
+  // the Agents workspace's selection), else null for a page with none (a list, a board, the graph). The route
+  // effect below sets it in the same pass as the commit() it makes, so React renders the two together and moving
+  // between pages that each have an item never passes through a render where the dock shows one item and the
+  // page names another. It is state, not derived from the URL, so a page that knows its item without the URL
+  // saying so (the pull request page, a later task) can report it through setPageItem from its own effect.
   const [pageItem, setPageItem] = useState<AssistantItemRef | null>(null)
+  // The item the last showItem named (the graph's selection) and the page it was made on: a page with no item
+  // of its own owns what its own selection put in the dock, so the dock says nothing about it. Cleared when
+  // the pathname changes (the functional update below spares a selection made on the new page in the same
+  // commit, whose effect runs first).
+  const [selection, setSelection] = useState<{ pathname: string; item: AssistantItemRef } | null>(null)
+  const pathnameRef = useRef(location.pathname)
+  pathnameRef.current = location.pathname
+  useEffect(() => {
+    setSelection((sel) => (sel && sel.pathname !== location.pathname ? null : sel))
+  }, [location.pathname])
 
   const tabsQuery = useAssistantTabs(halves.assistant, open, draftShown(halves, kept, tabState))
   const tabs = tabsQuery.data ?? NO_TABS
@@ -162,7 +172,15 @@ export function DockProvider({ children }: { children: ReactNode }) {
 
   const display = useMemo(() => dockDisplay(halves, kept, tabState, tabs, onWorkspace), [halves, kept, tabState, tabs, onWorkspace])
   const rendered = dockRendered(halves, open, display.view, onWorkspace)
-  const mismatch = useMemo(() => pageMismatch(display.shown, pageItem, onWorkspace), [display.shown, pageItem, onWorkspace])
+  const selectionShown =
+    selection !== null &&
+    selection.pathname === location.pathname &&
+    display.shown.kind === 'item' &&
+    itemKey(display.shown.item) === itemKey(selection.item)
+  const mismatch = useMemo(
+    () => pageMismatch(display.shown, pageItem, onWorkspace || selectionShown),
+    [display.shown, pageItem, onWorkspace, selectionShown],
+  )
 
   // Mirrors for callbacks and effects keyed on less than they read.
   const tabsRef = useRef(tabs)
@@ -194,11 +212,6 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const route = useRef({ item: routeItemNow, itemPage: false })
   route.current = { item: routeItemNow, itemPage: dockItemFromPath(location.pathname) !== null }
   const routeKey = routeItemNow ? itemKey(routeItemNow) : ''
-
-  const pageKey = route.current.itemPage ? routeKey : ''
-  useEffect(() => {
-    setPageItem(route.current.itemPage ? route.current.item : null)
-  }, [pageKey])
 
   // The agent last chosen on each item, itemKey -> agent key, for the browser session. Read from
   // sessionStorage once, on first use; a storage that fails leaves the choices in memory only.
@@ -296,6 +309,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
       view: displayRef.current.view,
     })
     commit(step.state)
+    setPageItem(item)
     // A failed visit's lookup leaves what was shown, as it was.
     if (step.lookup) lookUp(step.lookup).catch(() => {})
   }, [anyHalf, assistantHalf, routeKey, commit, lookUp, chatIdFor])
@@ -434,6 +448,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
       if (!h.assistant && !h.agents) return
       const ref = refOfDockItem(item)
       commit(onSelect(stateRef.current, ref, chatIdFor(ref), displayRef.current.view))
+      setSelection({ pathname: pathnameRef.current, item: ref })
       // The list would cover the item the selection shows.
       setListOpenLocal(false)
       if (!openRef.current && window.matchMedia('(min-width: 1024px)').matches) setOpen(true)

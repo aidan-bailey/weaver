@@ -209,11 +209,13 @@ export type PageMismatch = { kind: 'none' } | { kind: 'differs'; page: Assistant
 /**
  * pageMismatch: the dock follows the page's item, but a pick in its list can show another. Only an
  * item shown can disagree with the page (General and the agent view with no item are not "of" any page).
- * With no page item the dock is elsewhere, except on the Agents workspace, where the shown item is the
- * page's subject by design.
+ * With no page item the dock is elsewhere, unless the page owns what the dock shows (`pageOwnsShown`):
+ * the Agents workspace, where the shown item is the page's subject by design, or a page whose own
+ * selection (the graph's) put the item there. A page item that differs from the shown item is named
+ * whether or not the page owns what is shown.
  */
-export function pageMismatch(shown: DockShown, pageItem: AssistantItemRef | null, onWorkspace: boolean): PageMismatch {
+export function pageMismatch(shown: DockShown, pageItem: AssistantItemRef | null, pageOwnsShown: boolean): PageMismatch {
   if (shown.kind !== 'item') return { kind: 'none' }
-  if (!pageItem) return onWorkspace ? { kind: 'none' } : { kind: 'elsewhere' }
+  if (!pageItem) return pageOwnsShown ? { kind: 'none' } : { kind: 'elsewhere' }
   return itemKey(shown.item) === itemKey(pageItem) ? { kind: 'none' } : { kind: 'differs', page: pageItem }
 }

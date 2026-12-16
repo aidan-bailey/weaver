@@ -1601,13 +1601,16 @@ a turn finds on the other value.
   chat side (`DockPin`): the Inbox entry's body (`NeedsYouAnswer`), shown by the Inbox's rules
   (`pinShown`), folded to one line by the `dock_pin_folded` preference, and its reply box sharing
   the loom agent's draft. The dock follows the page's item, but a pick in its list can show another,
-  so the provider keeps the page's item (an item page's, set in the same effect pass as the route's
-  commit, so moving between item pages never shows a disagreement) beside the shown one, and
-  `pageMismatch` (`web/src/utils/dock.ts`) says which it is. Another item than the page's draws a line
-  under the top line with a button, "Show this page's chat" (`showPageItem`, `onReturn` in
-  `web/src/utils/assistantTabs.ts`), which shows the page's item on the view the dock shows now. A
-  page with no item (a list, not the Agents workspace) marks the top line instead. Both chats type into one message box, `MessageBox`
-  (`web/src/components/chat/MessageBox.tsx`): the assistant's `AssistantInput` (the panel and the
+  so the provider keeps the page's item (the route's: an item page's, or the Agents workspace's
+  selection) beside the shown one, set in the same effect pass as the route's commit so moving between
+  pages with items never shows a disagreement, and `pageMismatch` (`web/src/utils/dock.ts`) says which
+  it is. Another item than the page's draws a line under the top line with a button, "Show this
+  page's chat" (`showPageItem`, `onReturn` in `web/src/utils/assistantTabs.ts`), which shows the
+  page's item on the view the dock shows now. A page with no item (a list, the graph) marks the top
+  line instead, except while the dock shows the item that page's own selection put there
+  (`showItem`, remembered until the pathname changes); on the Agents workspace the shown item is
+  the page's subject, so it is never marked. Both chats type into one message box,
+  `MessageBox` (`web/src/components/chat/MessageBox.tsx`): the assistant's `AssistantInput` (the panel and the
   temp chat) turns on its `/` and `@` pickers, and the agent's `ReplyBox` sets loom's byte limit and
   the kept draft; its text field sits behind `MessageField`, the one place a richer editor would
   replace the textarea. Designs:

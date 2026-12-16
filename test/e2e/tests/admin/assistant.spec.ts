@@ -767,7 +767,7 @@ test.describe('AI assistant (admin)', () => {
     await panel.getByTestId('assistant-send').click();
     await expect(panel.getByTestId('assistant-approval')).toBeVisible({ timeout: 15000 });
     const list = await openList(panel);
-    await expect(row(list, a.displayId).getByText('Waiting for your approval', { exact: true })).toBeAttached({ timeout: 15000 });
+    await expect(row(list, a.displayId).getByTestId('dock-row-wait')).toContainText('Waiting for your approval', { timeout: 15000 });
 
     await closeChatButton(list, a.displayId).click();
     const dialog = page.getByRole('dialog');
@@ -1173,6 +1173,37 @@ test.describe('AI assistant (admin)', () => {
       await expect(topLine(panel)).toHaveText('General');
       await expect(panel.getByTestId('dock-mismatch')).toHaveCount(0);
       await expect(panel.getByTestId('dock-elsewhere')).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test("on the Agents workspace the selected item is the page's: another chat in the dock says so and returns", async ({ page, request }) => {
+    await freshChat(request);
+    const { key, repo, displayId: idA, url } = await adminAgentItem(request);
+    try {
+      const chat = await itemIn(request, 'Chat only', key);
+      await openItemChat(request, key, Number(url.split('/').pop()));
+      await openItemChat(request, key, chat.number);
+
+      await page.goto(`/user/agents/d/${idA}`);
+      const panel = await openPanel(page);
+      await expect(topLine(panel)).toHaveText(new RegExp(`^${idA}( |$)`), { timeout: 15000 });
+      await expect(panel.getByTestId('dock-mismatch')).toHaveCount(0);
+      await expect(panel.getByTestId('dock-elsewhere')).toHaveCount(0);
+
+      // Another item's chat picked from the list: the selection is the page's item, so the dock says it shows another.
+      await pick(panel, chat.displayId);
+      const line = panel.getByTestId('dock-mismatch');
+      await expect(line).toContainText(`Showing ${chat.displayId}. This page is ${idA}.`);
+      await expect(panel.getByTestId('dock-elsewhere')).toHaveCount(0);
+
+      // The way back shows the selected item's chat, as a visit to the workspace URL does.
+      await line.getByTestId('dock-mismatch-back').click();
+      await expect(topLine(panel)).toHaveText(new RegExp(`^${idA}( |$)`));
+      await expect(line).toHaveCount(0);
+      await expect(panel.getByTestId('assistant-input')).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`/user/agents/d/${idA}$`));
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

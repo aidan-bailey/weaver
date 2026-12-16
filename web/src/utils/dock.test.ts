@@ -423,12 +423,12 @@ describe('pageMismatch: the dock shows an item that is not the page\'s', () => {
     expect(pageMismatch(item(ref(1)), ref(2), false)).toEqual({ kind: 'differs', page: ref(2) })
   })
 
-  it('marks a page with no item as elsewhere, except the Agents workspace, where the shown item is the subject', () => {
+  it('marks a page with no item as elsewhere, unless the page owns what the dock shows (the Agents workspace, or the item its own selection put there)', () => {
     expect(pageMismatch(item(ref(1)), null, false)).toEqual({ kind: 'elsewhere' })
     expect(pageMismatch(item(ref(1)), null, true)).toEqual({ kind: 'none' })
   })
 
-  it('still names a differing page item on the workspace', () => {
+  it('still names a differing page item when the page owns what the dock shows', () => {
     expect(pageMismatch(item(ref(1)), ref(2), true)).toEqual({ kind: 'differs', page: ref(2) })
   })
 

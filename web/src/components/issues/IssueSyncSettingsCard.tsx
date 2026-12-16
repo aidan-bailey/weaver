@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { ExpandableConfigCard } from '@/components/ui/ExpandableConfigCard'
 import { Input } from '@/components/ui/Input'
 import { Spinner } from '@/components/ui/Spinner'
+import { useTransientNotice } from '@/hooks/useTransientNotice'
 import { useIssueSyncSettings, useSetIssueSyncSettings } from '@/hooks/useSystemSettings'
 import { getLocalizedError } from '@/utils/apiError'
 import { issueFormToSettings, issueSettingsError, issueSettingsToForm, type IssueSyncForm } from '@/utils/issueSyncSettings'
@@ -17,7 +18,7 @@ export function IssueSyncSettingsCard() {
   const save = useSetIssueSyncSettings()
   const [draft, setDraft] = useState<Draft>({})
   const [expanded, setExpanded] = useState(false)
-  const [saved, setSaved] = useState(false)
+  const [saved, showSaved, clearSaved] = useTransientNotice(false)
   const [saveError, setSaveError] = useState('')
 
   const serverForm = settings ? issueSettingsToForm(settings) : undefined
@@ -34,24 +35,24 @@ export function IssueSyncSettingsCard() {
 
   function edit(patch: Draft) {
     setDraft((prev) => ({ ...prev, ...patch }))
-    setSaved(false)
+    clearSaved()
     setSaveError('')
   }
 
   function cancel() {
     setDraft({})
-    setSaved(false)
+    clearSaved()
     setSaveError('')
   }
 
   function handleSave() {
     if (!canSave) return
-    setSaved(false)
+    clearSaved()
     setSaveError('')
     save.mutate(toSave, {
       onSuccess: () => {
         setDraft({})
-        setSaved(true)
+        showSaved(true)
       },
       onError: (err) => setSaveError(getLocalizedError(err, t, 'admin.integrations.issueSync.saveError')),
     })

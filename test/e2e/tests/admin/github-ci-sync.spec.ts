@@ -78,6 +78,8 @@ test.describe('GitHub CI sync settings', () => {
       interval_seconds: 120,
       active_interval_seconds: 20,
     });
+    // The notice goes away by itself after about three seconds.
+    await expect(card(page).getByText('CI sync settings saved.', { exact: true })).toBeHidden({ timeout: 8000 });
 
     await page.reload();
     await card(page).getByRole('heading', { name: 'GitHub CI', exact: true }).click();

@@ -43,6 +43,8 @@ test.describe('GitHub issue sync settings', () => {
       interval_seconds: 600,
       anon_interval_seconds: 1800,
     });
+    // The notice goes away by itself after about three seconds.
+    await expect(card(page).getByText('Issue sync settings saved.', { exact: true })).toBeHidden({ timeout: 8000 });
 
     await page.reload();
     await card(page).getByRole('heading', { name: 'GitHub issues', exact: true }).click();

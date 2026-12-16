@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/Button'
 import { ExpandableConfigCard } from '@/components/ui/ExpandableConfigCard'
 import { Input } from '@/components/ui/Input'
 import { Spinner } from '@/components/ui/Spinner'
+import { useTransientNotice } from '@/hooks/useTransientNotice'
 import { useCISyncSettings, useResetCISyncSettings, useSaveCISyncSettings } from '@/hooks/useSystemSettings'
 import { getLocalizedError } from '@/utils/apiError'
 import { ciFormToSettings, ciSettingsError, ciSettingsToForm, type CISyncForm } from '@/utils/ciRuns'
@@ -22,7 +23,7 @@ export function CISyncSettingsCard() {
   const reset = useResetCISyncSettings()
   const [draft, setDraft] = useState<Draft>({})
   const [expanded, setExpanded] = useState(false)
-  const [notice, setNotice] = useState<Notice>('')
+  const [notice, showNotice, clearNotice] = useTransientNotice<Notice>('')
   const [error, setError] = useState('')
 
   const serverForm = settings ? ciSettingsToForm(settings) : undefined
@@ -36,37 +37,37 @@ export function CISyncSettingsCard() {
 
   function edit(patch: Draft) {
     setDraft((prev) => ({ ...prev, ...patch }))
-    setNotice('')
+    clearNotice()
     setError('')
   }
 
   function cancel() {
     setDraft({})
-    setNotice('')
+    clearNotice()
     setError('')
   }
 
   function handleSave() {
     const toSave = form && ciFormToSettings(form, settings)
     if (!canSave || !toSave) return
-    setNotice('')
+    clearNotice()
     setError('')
     save.mutate(toSave, {
       onSuccess: () => {
         setDraft({})
-        setNotice('saved')
+        showNotice('saved')
       },
       onError: (err) => setError(getLocalizedError(err, t, 'ci.settings.saveError')),
     })
   }
 
   function handleReset() {
-    setNotice('')
+    clearNotice()
     setError('')
     reset.mutate(undefined, {
       onSuccess: () => {
         setDraft({})
-        setNotice('reset')
+        showNotice('reset')
       },
       onError: (err) => setError(getLocalizedError(err, t, 'ci.settings.resetError')),
     })

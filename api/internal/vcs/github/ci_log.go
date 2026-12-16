@@ -154,17 +154,24 @@ type StepWindow struct {
 	Start, End time.Time
 }
 
-// ansiEscape matches a CSI sequence; a stray ESC byte is removed separately.
-var ansiEscape = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+var (
+	// ansiEscape matches a CSI sequence; a stray ESC byte is removed separately.
+	ansiEscape = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+	// oscSequence matches a whole OSC sequence (a window title, a hyperlink):
+	// ESC ] up to BEL or ESC \, or to the end of the line when it has no
+	// terminator, as a terminal reads it.
+	oscSequence = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)`)
+)
 
 // LogExcerpt reads a whole job log and returns the last lines of the failed
 // steps: the lines whose timestamp falls in a window (the window's end plus
 // one second), or, when there is no window or no line falls in one, the last
-// lines of the whole log. Timestamps, ANSI escape sequences and NUL bytes are
-// removed, and the result is at most CIExcerptMaxLines lines and
-// CIExcerptMaxBytes bytes, cut at a line start; truncated says a line was
-// dropped or cut for that. It reads at most CILogMaxBytes and returns
-// ErrLogTooLarge when the log goes on past that.
+// lines of the whole log. Timestamps, escape sequences (CSI and OSC), control
+// characters other than tab and, from a line that a progress bar redrew, all
+// but the text after its last carriage return are removed. The result is at
+// most CIExcerptMaxLines lines and CIExcerptMaxBytes bytes, cut at a line
+// start; truncated says a line was dropped or cut for that. It reads at most
+// CILogMaxBytes and returns ErrLogTooLarge when the log goes on past that.
 func LogExcerpt(r io.Reader, failed []StepWindow) (excerpt string, truncated bool, err error) {
 	counter := &countingReader{r: io.LimitReader(r, CILogMaxBytes+1)}
 	br := bufio.NewReaderSize(counter, 64<<10)
@@ -188,14 +195,11 @@ func LogExcerpt(r io.Reader, failed []StepWindow) (excerpt string, truncated boo
 			raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
 			first = false
 		}
-		line := string(bytes.ReplaceAll(raw, []byte{0}, nil))
+		line := string(raw)
 		if ts, rest, ok := splitTimestamp(line); ok {
 			current, haveStamp, line = ts, true, rest
 		}
-		line = ansiEscape.ReplaceAllString(line, "")
-		line = strings.ReplaceAll(line, "\x1b", "")
-		line = afterLastCR(line)
-		line = strings.ToValidUTF8(line, "�")
+		line = cleanLine(line)
 
 		all.push(line, cut)
 		if haveStamp && inAnyWindow(current, failed) {
@@ -243,6 +247,26 @@ func readLine(br *bufio.Reader) (line []byte, cut bool, err error) {
 		line = bytes.TrimSuffix(line, []byte("\r"))
 		return line, cut, rerr
 	}
+}
+
+// cleanLine reduces the text of a log line to what a person reads in it. The
+// escape sequences go first and whole, then the carriage returns: a CR inside
+// an OSC sequence belongs to the sequence, so it neither ends it nor counts as
+// a redraw, and the sequence's text never survives into what follows the CR.
+// Control characters other than tab go last, once, so that a terminator such
+// as BEL is still there for the sequence that it ends.
+func cleanLine(line string) string {
+	line = oscSequence.ReplaceAllString(line, "")
+	line = ansiEscape.ReplaceAllString(line, "")
+	line = strings.ReplaceAll(line, "\x1b", "")
+	line = afterLastCR(line)
+	line = strings.ToValidUTF8(line, "�")
+	return strings.Map(func(r rune) rune {
+		if (r < 0x20 && r != '\t') || r == 0x7f {
+			return -1
+		}
+		return r
+	}, line)
 }
 
 // afterLastCR returns what a terminal would show of the line once its

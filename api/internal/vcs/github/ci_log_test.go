@@ -136,6 +136,53 @@ func TestLogExcerpt_StripsANSIAndNUL(t *testing.T) {
 	}
 }
 
+func TestLogExcerpt_CarriageReturnKeepsTheLastRedraw(t *testing.T) {
+	tests := []struct{ name, in, want string }{
+		{"a progress bar keeps its last redraw", logLine(1, "10%\r50%\r100%"), "100%"},
+		{"the CR of a CRLF line ending is not a redraw", logLine(1, "done") + "\r\n" + logLine(2, "next") + "\r\n", "done\nnext"},
+		{"a redraw before a CRLF ending", logLine(1, "10%\r100%") + "\r\n", "100%"},
+		{"a CR at the end of the last line without LF ends the line", logLine(1, "last") + "\r", "last"},
+		{"CRs that end a line are all line ending", logLine(1, "kept") + "\r\r\n", "kept"},
+		{"the timestamp is not part of the redrawn text", logLine(1, "a\rb") + "\n" + logLine(2, "c"), "b\nc"},
+		{"a leading CR keeps what follows it", logLine(1, "\rtext"), "text"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, err := LogExcerpt(strings.NewReader(tc.in), nil)
+			if err != nil || got != tc.want {
+				t.Errorf("excerpt = %q, err = %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLogExcerpt_StripsOSCAndControlCharacters(t *testing.T) {
+	tests := []struct{ name, in, want string }{
+		{"OSC ended by BEL", "a\x1b]0;window title\x07b", "ab"},
+		{"OSC ended by ESC backslash", "a\x1b]0;window title\x1b\\b", "ab"},
+		{"an OSC 8 hyperlink keeps its visible text", "\x1b]8;;https://example.com\x07link\x1b]8;;\x07 after", "link after"},
+		{"an OSC with no terminator runs to the end of the line", "keep\x1b]0;never ended", "keep"},
+		{"CSI still goes", "\x1b[31mred\x1b[0m", "red"},
+		{"a stray ESC goes", "a\x1bb", "ab"},
+		{"BEL, backspace, form feed, vertical tab, SO and DEL go", "a\x07b\x08c\x0cd\x0be\x0ef\x7fg", "abcdefg"},
+		{"a tab stays", "a\tb", "a\tb"},
+		{"NUL goes", "a\x00b", "ab"},
+		// An escape sequence is one unit: a CR inside it neither ends it nor
+		// counts as a redraw, so the escape's own text never survives the CR.
+		{"a CR inside an OSC does not leak the OSC's text", "old\r\x1b]0;ti\rtle\x07visible", "visible"},
+		{"a CR inside an OSC does not hide the text before it", "kept \x1b]0;ti\rtle\x07text", "kept text"},
+		{"a redraw after an OSC", "\x1b]0;t\x07 10%\r100%", "100%"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, err := LogExcerpt(strings.NewReader(logLine(1, tc.in)), nil)
+			if err != nil || got != tc.want {
+				t.Errorf("excerpt = %q, err = %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 // The ring drops lines by reslicing, so the backing array must not keep the
 // dropped strings alive. The array is sized up front so that append never
 // moves the lines and the test can look at the slots the window left behind.
@@ -156,26 +203,6 @@ func TestLineRing_ClearsDroppedSlots(t *testing.T) {
 	}
 	if backing[extra] != fmt.Sprintf("line %d", extra) {
 		t.Errorf("the first live slot holds %q", backing[extra])
-	}
-}
-
-func TestLogExcerpt_CarriageReturnKeepsTheLastRedraw(t *testing.T) {
-	tests := []struct{ name, in, want string }{
-		{"a progress bar keeps its last redraw", logLine(1, "10%\r50%\r100%"), "100%"},
-		{"the CR of a CRLF line ending is not a redraw", logLine(1, "done") + "\r\n" + logLine(2, "next") + "\r\n", "done\nnext"},
-		{"a redraw before a CRLF ending", logLine(1, "10%\r100%") + "\r\n", "100%"},
-		{"a CR at the end of the last line without LF ends the line", logLine(1, "last") + "\r", "last"},
-		{"CRs that end a line are all line ending", logLine(1, "kept") + "\r\r\n", "kept"},
-		{"the timestamp is not part of the redrawn text", logLine(1, "a\rb") + "\n" + logLine(2, "c"), "b\nc"},
-		{"a leading CR keeps what follows it", logLine(1, "\rtext"), "text"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got, _, err := LogExcerpt(strings.NewReader(tc.in), nil)
-			if err != nil || got != tc.want {
-				t.Errorf("excerpt = %q, err = %v, want %q", got, err, tc.want)
-			}
-		})
 	}
 }
 

@@ -12,6 +12,7 @@ import {
   agentBadge,
   agentLaunchChoicesFor,
   agentStartBody,
+  startBlockedByAgent,
   launchPicksAfterAgent,
   launchValueAfterAgentPick,
   agentIndicatorTooltip,
@@ -749,5 +750,14 @@ describe('the Start dialog "Run as" agent', () => {
     expect(plain).not.toHaveProperty('agent')
     expect(plain).toEqual({ source_repository_id: 'r1', instructions: 'go', account: undefined, model: 'opus', effort: undefined, env: ['A'] })
     expect(agentStartBody(fields, 'reviewer')).toHaveProperty('agent', 'reviewer')
+  })
+
+  it('holds a start back only when the picked agent is not in the loaded list', () => {
+    const listed = [agent({ key: 'a' }), agent({ key: 'b' })]
+    expect(startBlockedByAgent('', listed)).toBe(false)
+    expect(startBlockedByAgent('', [])).toBe(false)
+    expect(startBlockedByAgent('a', listed)).toBe(false)
+    expect(startBlockedByAgent('gone', listed)).toBe(true)
+    expect(startBlockedByAgent('a', [])).toBe(true)
   })
 })

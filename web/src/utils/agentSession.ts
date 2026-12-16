@@ -409,6 +409,15 @@ export function agentStartBody(
   }
 }
 
+/**
+ * startBlockedByAgent is true when an agent is picked (`agentKey` is not '') but the loaded launch options
+ * do not list it, as while they reload or after the agent is deleted: the start would go out with no agent,
+ * a plain session the user did not ask for.
+ */
+export function startBlockedByAgent(agentKey: string, agents: readonly Pick<AgentLaunchAgent, 'key'>[]): boolean {
+  return agentKey !== '' && !agents.some((a) => a.key === agentKey)
+}
+
 /** canReply is loom's sessionActions(session).send: not while loading, deleting or paused. */
 export function canReply(session: Session): boolean {
   const busy = session.status === 'Loading' || session.status === 'Deleting'

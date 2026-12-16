@@ -20,6 +20,7 @@ import {
   agentStartView,
   launchPicksAfterAgent,
   repoDisplayName,
+  startBlockedByAgent,
 } from '@/utils/agentSession'
 import { agentEnvOwnerText, agentEnvSelection, toggleAgentEnvPick } from '@/utils/agentEnv'
 import { getLocalizedError } from '@/utils/apiError'
@@ -56,6 +57,7 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
   const agents = launch.data?.agents ?? []
   const [agentKey, setAgentKey] = useState('')
   const agent = agents.find((a) => a.key === agentKey) ?? null
+  // A picked agent the loaded options no longer list (they are reloading, or it was deleted) holds the start back: it would go out as a plain session.
   const accounts = agentAccountChoicesFor(agentAccountChoices(launch.data, launch.dataUpdatedAt), agent?.account ?? null)
   const [account, setAccount] = useState('')
   const selectedAccount = agentSelectedAccount(accounts, account)
@@ -245,7 +247,7 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
           {(view === 'home' || view === 'error') && repoCount > 1 && (
             <Button type="button" variant="secondary" onClick={() => setSplitting(true)}>{t('agent.splitInto', { count: repoCount })}</Button>
           )}
-          <Button type="submit" disabled={start.isPending || startRepoId === '' || (view !== 'single' && view !== 'home')}>
+          <Button type="submit" disabled={start.isPending || startRepoId === '' || (view !== 'single' && view !== 'home') || startBlockedByAgent(agentKey, agents)}>
             {start.isPending ? t('agent.starting') : t('agent.start')}
           </Button>
         </div>

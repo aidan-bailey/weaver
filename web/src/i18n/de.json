@@ -1990,6 +1990,7 @@
   "assistantAgents.form.accountPlaceholder": "Standard des Arbeitsbereichs",
   "assistantAgents.form.permissionMode": "Berechtigungsmodus",
   "assistantAgents.form.permissionModeDefault": "Einstellung des Arbeitsbereichs",
+  "assistantAgents.form.permissionModeNote": "Jeder, der eine Sitzung für ein Element starten kann, kann diesen Agenten auswählen, und die Sitzung läuft dann mit diesem Berechtigungsmodus.",
   "assistantAgents.form.create": "Agent erstellen",
   "assistantAgents.form.saveFailed": "Agent konnte nicht gespeichert werden",
   "assistantAgents.form.loadFailed": "Agent konnte nicht geladen werden",

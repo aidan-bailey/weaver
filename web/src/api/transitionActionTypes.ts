@@ -54,16 +54,8 @@ export interface TransitionActionSessionAgent {
   name: string
 }
 
-/** What one action type allows, typing only what the web reads; an API older than the web leaves agent_optional out. */
-export interface TransitionActionTypeRule {
-  type: TransitionActionType
-  agent_required: boolean
-  agent_optional?: boolean
-}
-
 /** What GET /admin/workflows/transition-action-options answers, typing only what the web reads. */
 export interface TransitionActionOptions {
-  action_types: TransitionActionTypeRule[]
   /** The chat agents a run_agent action may name. */
   agents: TransitionActionAgentOption[]
   /** The session agents a start_session action may name. An API older than the web leaves it out: read it as `?? []`. */

@@ -1990,6 +1990,7 @@
   "assistantAgents.form.accountPlaceholder": "工作区默认值",
   "assistantAgents.form.permissionMode": "权限模式",
   "assistantAgents.form.permissionModeDefault": "工作区设置",
+  "assistantAgents.form.permissionModeNote": "任何能在工作项上启动会话的人都可以选择此智能体，该会话随后将以此权限模式运行。",
   "assistantAgents.form.create": "创建智能体",
   "assistantAgents.form.saveFailed": "无法保存智能体",
   "assistantAgents.form.loadFailed": "无法加载智能体",

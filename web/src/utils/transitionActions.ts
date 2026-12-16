@@ -141,10 +141,44 @@ export function defaultAgentFor(type: TransitionActionType): string {
   return type === 'run_agent' ? ASSISTANT_AGENT_KEY : ''
 }
 
-/** The form's agent after a type change: run_agent's and start_session's lists share no agent, so a change to a type that takes another kind of agent resets it (the Assistant for a run, none otherwise). */
-export function agentAfterTypeChange(from: TransitionActionType, to: TransitionActionType, current: string): string {
-  if (actionTakesAgent(from) === actionTakesAgent(to)) return current
-  return defaultAgentFor(to)
+/**
+ * The two agents a form holds: a run_agent action's (a chat agent) and a start_session action's (a
+ * session agent). The lists share no agent, so each type reads and sends only its own, and a type
+ * change moves between them without losing either.
+ */
+export interface ActionAgents {
+  runAgent: string
+  startAgent: string
+}
+
+/** The form's agents for an action of `type` that stored `stored` (null for none, or for a new action): the stored one lands in its type's field, the other keeps its default. */
+export function actionAgentsFor(type: TransitionActionType, stored: string | null): ActionAgents {
+  return {
+    runAgent: type === 'run_agent' ? (stored ?? defaultAgentFor('run_agent')) : defaultAgentFor('run_agent'),
+    startAgent: type === 'start_session' ? (stored ?? defaultAgentFor('start_session')) : defaultAgentFor('start_session'),
+  }
+}
+
+/** The form's agent for the type: the run agent for run_agent, the start agent for start_session, '' for a type that takes none. */
+export function agentOfType(type: TransitionActionType, agents: ActionAgents): string {
+  switch (actionTakesAgent(type)) {
+    case 'required':
+      return agents.runAgent
+    case 'optional':
+      return agents.startAgent
+    default:
+      return ''
+  }
+}
+
+/** The `agent` of a save's body: agentPatch when editing an action that stored `previous`, agentToSend when creating (`edit` null). */
+export function agentBody(
+  type: TransitionActionType,
+  agents: ActionAgents,
+  edit: { previous: string | null } | null,
+): string | null {
+  const agent = agentOfType(type, agents)
+  return edit ? agentPatch(type, edit.previous, agent) : agentToSend(type, agent)
 }
 
 /** The i18n key for a run_agent action with neither a skill nor a prompt, or null; mirrors the server's transition_action_run_needs_skill_or_prompt. */

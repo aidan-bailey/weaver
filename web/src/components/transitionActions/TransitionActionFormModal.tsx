@@ -18,13 +18,12 @@ import {
   actionAllowsHomeRepo,
   actionContinuesBranch,
   actionTakesAgent,
+  actionAgentsFor,
   actionTakesSkill,
-  agentAfterTypeChange,
+  agentBody,
   agentError,
-  agentPatch,
-  agentToSend,
+  agentOfType,
   CONTEXT_FIELDS,
-  defaultAgentFor,
   POLICIES_BY_TYPE,
   policyAfterTypeChange,
   postOutputTaken,
@@ -59,7 +58,10 @@ interface FormState {
   action_type: TransitionActionType
   session_policy: SessionPolicy
   prompt: string
+  /** The run_agent action's agent (a chat agent): the Assistant until picked. */
   agent: string
+  /** The start_session action's agent (a session agent): none until picked. A type change keeps both. */
+  start_agent: string
   skill_name: string
   context_fields: ContextField[]
   post_output_as_comment: boolean
@@ -70,11 +72,13 @@ interface FormState {
 
 function initialState(action: TransitionAction | null, postTaken: boolean): FormState {
   if (!action) {
+    const agents = actionAgentsFor('start_session', null)
     return {
       action_type: 'start_session',
       session_policy: 'reuse_or_new',
       prompt: '',
-      agent: defaultAgentFor('start_session'),
+      agent: agents.runAgent,
+      start_agent: agents.startAgent,
       skill_name: '',
       context_fields: [],
       post_output_as_comment: !postTaken,
@@ -83,11 +87,13 @@ function initialState(action: TransitionAction | null, postTaken: boolean): Form
       enabled: true,
     }
   }
+  const agents = actionAgentsFor(action.action_type, action.agent)
   return {
     action_type: action.action_type,
     session_policy: action.session_policy,
     prompt: action.prompt ?? '',
-    agent: action.agent ?? defaultAgentFor(action.action_type),
+    agent: agents.runAgent,
+    start_agent: agents.startAgent,
     skill_name: action.skill_name ?? '',
     context_fields: action.context_fields,
     // A row from before the one-per-transition rule may post alongside another; saving it clears the flag.
@@ -98,12 +104,16 @@ function initialState(action: TransitionAction | null, postTaken: boolean): Form
   }
 }
 
+function agentsOf(f: FormState) {
+  return { runAgent: f.agent, startAgent: f.start_agent }
+}
+
 function sameState(a: FormState, b: FormState): boolean {
   return (
     a.action_type === b.action_type &&
     a.session_policy === b.session_policy &&
     a.prompt === b.prompt &&
-    a.agent === b.agent &&
+    agentOfType(a.action_type, agentsOf(a)) === agentOfType(b.action_type, agentsOf(b)) &&
     a.skill_name === b.skill_name &&
     a.post_output_as_comment === b.post_output_as_comment &&
     a.allow_home_repo === b.allow_home_repo &&
@@ -138,7 +148,7 @@ export function TransitionActionFormModal({
   const agentOptions = options?.agents
   const startsAsAgent = actionTakesAgent(form.action_type) === 'optional'
   // An API older than this app answers without session_agents: the select then offers no agent only.
-  const startAgentChoices = startAgentOptions(options?.session_agents ?? [], form.agent, t('admin.workflowActions.noAgent'))
+  const startAgentChoices = startAgentOptions(options?.session_agents ?? [], form.start_agent, t('admin.workflowActions.noAgent'))
   // The list holds only agents a move may run; an action's own agent stays selectable when it is missing (turned off or deleted).
   const agentChoices = [
     ...(agentOptions ?? []).map((a) => ({ key: a.key, name: a.name })),
@@ -162,7 +172,6 @@ export function TransitionActionFormModal({
       ...f,
       action_type: type,
       session_policy: policyAfterTypeChange(type, f.session_policy),
-      agent: agentAfterTypeChange(f.action_type, type, f.agent),
     }))
   }
 
@@ -190,9 +199,7 @@ export function TransitionActionFormModal({
       session_policy: form.session_policy,
       prompt: form.prompt,
       // An update clears a start's agent with '', which a null would leave in place.
-      agent: action
-        ? agentPatch(form.action_type, action.agent, form.agent)
-        : agentToSend(form.action_type, form.agent),
+      agent: agentBody(form.action_type, agentsOf(form), action ? { previous: action.agent } : null),
       // An empty skill clears one left by a type change; the server refuses a skill on a type that takes none.
       skill_name: actionTakesSkill(form.action_type) ? form.skill_name : '',
       context_fields: isRun ? [] : CONTEXT_FIELDS.filter((f) => form.context_fields.includes(f)),
@@ -265,8 +272,8 @@ export function TransitionActionFormModal({
           <div className="space-y-1">
             <Select
               label={t('admin.workflowActions.agent')}
-              value={form.agent}
-              onChange={(e) => patch({ agent: e.target.value })}
+              value={form.start_agent}
+              onChange={(e) => patch({ start_agent: e.target.value })}
             >
               {startAgentChoices.map((a) => (
                 <option key={a.key} value={a.key}>

@@ -347,33 +347,39 @@ export function AssistantAgentEditor({
         </div>
 
         {session && (
-          <div className="flex flex-wrap items-start gap-4">
-            <div className="w-64">
-              <Input
-                id="agent-account"
-                label={t('assistantAgents.form.account')}
-                placeholder={t('assistantAgents.form.accountPlaceholder')}
-                value={draft.account}
-                onChange={(e) => set('account', e.target.value)}
-                error={shown(problems.account)}
-              />
+          <div>
+            <div className="flex flex-wrap items-start gap-4">
+              <div className="w-64">
+                <Input
+                  id="agent-account"
+                  label={t('assistantAgents.form.account')}
+                  placeholder={t('assistantAgents.form.accountPlaceholder')}
+                  value={draft.account}
+                  onChange={(e) => set('account', e.target.value)}
+                  error={shown(problems.account)}
+                />
+              </div>
+              <div className="w-64">
+                <Select
+                  id="agent-permission-mode"
+                  label={t('assistantAgents.form.permissionMode')}
+                  aria-describedby="agent-permission-mode-note"
+                  value={draft.permission_mode}
+                  onChange={(e) => set('permission_mode', e.target.value)}
+                >
+                  <option value="">{t('assistantAgents.form.permissionModeDefault')}</option>
+                  {/* a mode a newer loom stored and this list lacks stays selectable, as an effort does */}
+                  {effortOptions(permissionModes(options), draft.permission_mode).map((mode) => (
+                    <option key={mode} value={mode}>
+                      {mode}
+                    </option>
+                  ))}
+                </Select>
+              </div>
             </div>
-            <div className="w-64">
-              <Select
-                id="agent-permission-mode"
-                label={t('assistantAgents.form.permissionMode')}
-                value={draft.permission_mode}
-                onChange={(e) => set('permission_mode', e.target.value)}
-              >
-                <option value="">{t('assistantAgents.form.permissionModeDefault')}</option>
-                {/* a mode a newer loom stored and this list lacks stays selectable, as an effort does */}
-                {effortOptions(permissionModes(options), draft.permission_mode).map((mode) => (
-                  <option key={mode} value={mode}>
-                    {mode}
-                  </option>
-                ))}
-              </Select>
-            </div>
+            <p id="agent-permission-mode-note" className={hintClass}>
+              {t('assistantAgents.form.permissionModeNote')}
+            </p>
           </div>
         )}
 

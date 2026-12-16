@@ -1990,6 +1990,7 @@
   "assistantAgents.form.accountPlaceholder": "o padrão do espaço de trabalho",
   "assistantAgents.form.permissionMode": "Modo de permissão",
   "assistantAgents.form.permissionModeDefault": "a configuração do espaço de trabalho",
+  "assistantAgents.form.permissionModeNote": "Qualquer pessoa que possa iniciar uma sessão em um item pode escolher este agente, e a sessão é executada com este modo de permissão.",
   "assistantAgents.form.create": "Criar agente",
   "assistantAgents.form.saveFailed": "Não foi possível salvar o agente",
   "assistantAgents.form.loadFailed": "Não foi possível carregar o agente",

@@ -1990,6 +1990,7 @@
   "assistantAgents.form.accountPlaceholder": "la valeur par défaut de l'espace de travail",
   "assistantAgents.form.permissionMode": "Mode d'autorisation",
   "assistantAgents.form.permissionModeDefault": "le réglage de l'espace de travail",
+  "assistantAgents.form.permissionModeNote": "Toute personne pouvant démarrer une session sur un élément peut choisir cet agent, et la session s'exécute alors avec ce mode d'autorisation.",
   "assistantAgents.form.create": "Créer l'agent",
   "assistantAgents.form.saveFailed": "Impossible d'enregistrer l'agent",
   "assistantAgents.form.loadFailed": "Impossible de charger l'agent",

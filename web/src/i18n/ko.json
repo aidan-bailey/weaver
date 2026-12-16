@@ -1990,6 +1990,7 @@
   "assistantAgents.form.accountPlaceholder": "워크스페이스 기본값",
   "assistantAgents.form.permissionMode": "권한 모드",
   "assistantAgents.form.permissionModeDefault": "워크스페이스 설정",
+  "assistantAgents.form.permissionModeNote": "항목에서 세션을 시작할 수 있는 사람은 누구나 이 에이전트를 선택할 수 있으며, 세션은 이 권한 모드로 실행됩니다.",
   "assistantAgents.form.create": "에이전트 만들기",
   "assistantAgents.form.saveFailed": "에이전트를 저장하지 못했습니다",
   "assistantAgents.form.loadFailed": "에이전트를 불러오지 못했습니다",

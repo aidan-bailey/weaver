@@ -1526,6 +1526,7 @@
   "assistantAgents.form.accountPlaceholder": "the workspace's default",
   "assistantAgents.form.permissionMode": "Permission mode",
   "assistantAgents.form.permissionModeDefault": "the workspace's setting",
+  "assistantAgents.form.permissionModeNote": "Anyone who can start a session on an item can pick this agent, and the session then runs with this permission mode.",
   "assistantAgents.form.create": "Create agent",
   "assistantAgents.form.saveFailed": "Couldn't save the agent",
   "assistantAgents.form.loadFailed": "Couldn't load the agent",

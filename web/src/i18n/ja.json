@@ -1990,6 +1990,7 @@
   "assistantAgents.form.accountPlaceholder": "ワークスペースの既定値",
   "assistantAgents.form.permissionMode": "権限モード",
   "assistantAgents.form.permissionModeDefault": "ワークスペースの設定",
+  "assistantAgents.form.permissionModeNote": "項目でセッションを開始できる人は誰でもこのエージェントを選べ、セッションはこの権限モードで実行されます。",
   "assistantAgents.form.create": "エージェントを作成",
   "assistantAgents.form.saveFailed": "エージェントを保存できませんでした",
   "assistantAgents.form.loadFailed": "エージェントを読み込めませんでした",

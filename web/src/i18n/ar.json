@@ -1990,6 +1990,7 @@
   "assistantAgents.form.accountPlaceholder": "الإعداد الافتراضي لمساحة العمل",
   "assistantAgents.form.permissionMode": "وضع الأذونات",
   "assistantAgents.form.permissionModeDefault": "إعداد مساحة العمل",
+  "assistantAgents.form.permissionModeNote": "يمكن لأي شخص يستطيع بدء جلسة على عنصر اختيار هذا الوكيل، وتعمل الجلسة حينها بوضع الأذونات هذا.",
   "assistantAgents.form.create": "إنشاء الوكيل",
   "assistantAgents.form.saveFailed": "تعذّر حفظ الوكيل",
   "assistantAgents.form.loadFailed": "تعذّر تحميل الوكيل",

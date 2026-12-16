@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ type prhStore struct {
 	listOut  []model.PullRequest
 	listMore bool
 	items    []model.PullRequestItem
+	itemsErr error // Items answers it, so a read of the linked items fails
 	events   []*model.PullRequestEvent
 }
 
@@ -125,7 +127,7 @@ func (s *prhStore) SetMerged(_ context.Context, id uuid.UUID, landedCommit strin
 }
 
 func (s *prhStore) Items(context.Context, uuid.UUID) ([]model.PullRequestItem, error) {
-	return s.items, nil
+	return s.items, s.itemsErr
 }
 
 func (s *prhStore) LinkItem(_ context.Context, _, workItemID uuid.UUID, _ *uuid.UUID, ev *model.PullRequestEvent) (bool, error) {
@@ -937,6 +939,34 @@ func TestPullRequestHandler_Items(t *testing.T) {
 	}
 	if w := e.do(http.MethodDelete, path+"/items/x", nil, member); w.Code != http.StatusBadRequest {
 		t.Errorf("bad item number: status %d, want 400", w.Code)
+	}
+}
+
+// A link that is stored is answered as one even when the read after it
+// fails: telling the caller it failed makes a retry answer "already linked".
+func TestPullRequestHandler_LinkItem_FailedReReadStillAnswersTheLink(t *testing.T) {
+	e := newPRHEnv(t)
+	path := e.openedPullRequest(t)
+	member := e.user(model.ProjectRoleMember)
+	e.store.itemsErr = errors.New("items read failed")
+
+	w := e.do(http.MethodPost, path+"/items", map[string]any{"item_number": 9}, member)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("link: status %d, want 201: %s", w.Code, w.Body.String())
+	}
+	data := decodeMap(t, w)["data"].(map[string]any)
+	if data["number"] != float64(1) || data["state"] != model.PullRequestOpen {
+		t.Errorf("number/state = %v / %v, want the pull request held before the link", data["number"], data["state"])
+	}
+	if _, ok := data["items"].([]any); !ok {
+		t.Errorf("items = %v, want a list", data["items"])
+	}
+	if len(e.store.items) != 2 {
+		t.Errorf("stored items = %d, want the session item and item 9", len(e.store.items))
+	}
+
+	if w := e.do(http.MethodPost, path+"/items", map[string]any{"item_number": 9}, member); w.Code != http.StatusOK {
+		t.Errorf("link again: status %d, want 200: %s", w.Code, w.Body.String())
 	}
 }
 

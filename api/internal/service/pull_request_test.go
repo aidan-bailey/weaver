@@ -718,7 +718,7 @@ func TestPullRequestService_Roles(t *testing.T) {
 			return err
 		}, true},
 		call{"LinkItem", func(fx *prFixture, info *model.AuthInfo) error {
-			_, err := fx.svc.LinkItem(ctx, info, "PROJ", fx.repo.ID, 1, fx.item.ItemNumber)
+			_, _, err := fx.svc.LinkItem(ctx, info, "PROJ", fx.repo.ID, 1, fx.item.ItemNumber)
 			return err
 		}, true},
 		call{"ListComments", func(fx *prFixture, info *model.AuthInfo) error {
@@ -1283,9 +1283,12 @@ func TestPullRequestService_Links(t *testing.T) {
 	}
 	t.Run("link and link again", func(t *testing.T) {
 		fx, other := newFx(t)
-		linked, err := fx.svc.LinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 9)
+		linked, pr, err := fx.svc.LinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 9)
 		if err != nil || !linked {
 			t.Fatalf("LinkItem = %v, %v; want true", linked, err)
+		}
+		if pr == nil || pr.RepositoryID != fx.repo.ID || pr.Number != 1 {
+			t.Errorf("LinkItem's pull request = %+v, want repository %s number 1", pr, fx.repo.ID)
 		}
 		if len(fx.store.events) != 1 {
 			t.Fatalf("events = %d, want 1", len(fx.store.events))
@@ -1302,7 +1305,7 @@ func TestPullRequestService_Links(t *testing.T) {
 			ie.Metadata["repository_name"] != "weaver" || ie.Metadata["number"] != 1 {
 			t.Errorf("item event = %+v", ie)
 		}
-		linked, err = fx.svc.LinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 9)
+		linked, _, err = fx.svc.LinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 9)
 		if err != nil || linked {
 			t.Fatalf("second LinkItem = %v, %v; want false", linked, err)
 		}
@@ -1312,7 +1315,7 @@ func TestPullRequestService_Links(t *testing.T) {
 	})
 	t.Run("an item of another project", func(t *testing.T) {
 		fx, _ := newFx(t)
-		if _, err := fx.svc.LinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 99); !errors.Is(err, model.ErrNotFound) {
+		if _, _, err := fx.svc.LinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 99); !errors.Is(err, model.ErrNotFound) {
 			t.Fatalf("LinkItem err = %v, want ErrNotFound", err)
 		}
 		if err := fx.svc.UnlinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 99); !errors.Is(err, model.ErrNotFound) {
@@ -1321,7 +1324,7 @@ func TestPullRequestService_Links(t *testing.T) {
 	})
 	t.Run("unlink", func(t *testing.T) {
 		fx, other := newFx(t)
-		if _, err := fx.svc.LinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 9); err != nil {
+		if _, _, err := fx.svc.LinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 9); err != nil {
 			t.Fatal(err)
 		}
 		if err := fx.svc.UnlinkItem(ctx, fx.member, "PROJ", fx.repo.ID, 1, 9); err != nil {
@@ -1358,7 +1361,7 @@ func TestPullRequestService_Links(t *testing.T) {
 	t.Run("a viewer is forbidden", func(t *testing.T) {
 		fx, _ := newFx(t)
 		viewer := fx.roleOf[model.ProjectRoleViewer]
-		if _, err := fx.svc.LinkItem(ctx, viewer, "PROJ", fx.repo.ID, 1, 9); !errors.Is(err, model.ErrForbidden) {
+		if _, _, err := fx.svc.LinkItem(ctx, viewer, "PROJ", fx.repo.ID, 1, 9); !errors.Is(err, model.ErrForbidden) {
 			t.Errorf("LinkItem err = %v, want ErrForbidden", err)
 		}
 		if err := fx.svc.UnlinkItem(ctx, viewer, "PROJ", fx.repo.ID, 1, 7); !errors.Is(err, model.ErrForbidden) {

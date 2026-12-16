@@ -610,15 +610,20 @@ func (h *PullRequestHandler) LinkItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectKey := chi.URLParam(r, "projectKey")
-	created, err := h.svc.LinkItem(r.Context(), info, projectKey, repoID, number, req.ItemNumber)
+	created, pr, err := h.svc.LinkItem(r.Context(), info, projectKey, repoID, number, req.ItemNumber)
 	if err != nil {
 		handlePullRequestError(w, r, err, "failed to link an item to a pull request")
 		return
 	}
 	detail, err := h.svc.Get(r.Context(), info, projectKey, repoID, number)
 	if err != nil {
-		handlePullRequestError(w, r, err, "failed to read a pull request after linking an item")
-		return
+		// The link is stored, so the caller is not told it failed: a retry
+		// would answer that the item is already linked. It gets the pull
+		// request as it was loaded before the link, whose item list may lack
+		// the new link.
+		log.Ctx(r.Context()).Warn().Err(err).Str("pull_request_id", pr.ID.String()).
+			Msg("link item: could not re-read the pull request after linking")
+		detail = &service.PullRequestDetail{PullRequest: *pr}
 	}
 	status := http.StatusOK
 	if created {

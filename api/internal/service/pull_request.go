@@ -997,11 +997,13 @@ func (s *PullRequestService) linkTarget(ctx context.Context, info *model.AuthInf
 }
 
 // LinkItem links one of the project's items to a pull request. It reports
-// whether the link is new; linking a linked item changes nothing.
-func (s *PullRequestService) LinkItem(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number, itemNumber int) (bool, error) {
+// whether the link is new, and returns the pull request as it was loaded
+// before the link, so a caller whose read after the link fails can still
+// answer it; linking a linked item changes nothing.
+func (s *PullRequestService) LinkItem(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number, itemNumber int) (bool, *model.PullRequest, error) {
 	pr, item, err := s.linkTarget(ctx, info, projectKey, repoID, number, itemNumber)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	ev := &model.PullRequestEvent{
 		ID:        uuid.Must(uuid.NewV7()),
@@ -1011,12 +1013,12 @@ func (s *PullRequestService) LinkItem(ctx context.Context, info *model.AuthInfo,
 	}
 	linked, err := s.prs.LinkItem(ctx, pr.ID, item.ID, &info.UserID, ev)
 	if err != nil {
-		return false, fmt.Errorf("linking pull request item: %w", err)
+		return false, nil, fmt.Errorf("linking pull request item: %w", err)
 	}
 	if linked {
 		s.recordItemEvent(ctx, info, item.ID, model.WorkItemEventPullRequestLinked, pr, pr.RepositoryName)
 	}
-	return linked, nil
+	return linked, pr, nil
 }
 
 // UnlinkItem removes an item's link to a pull request. The item the session

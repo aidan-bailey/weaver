@@ -165,6 +165,8 @@ func TestLogExcerpt_StripsOSCAndControlCharacters(t *testing.T) {
 		{"CSI still goes", "\x1b[31mred\x1b[0m", "red"},
 		{"a stray ESC goes", "a\x1bb", "ab"},
 		{"BEL, backspace, form feed, vertical tab, SO and DEL go", "a\x07b\x08c\x0cd\x0be\x0ef\x7fg", "abcdefg"},
+		{"C1 controls go, including NEL and the single-byte CSI", "a\u0080b\u0085c\u009bd\u009fe", "abcde"},
+		{"a no-break space and accented text stay", "a\u00a0b caf\u00e9", "a\u00a0b caf\u00e9"},
 		{"a tab stays", "a\tb", "a\tb"},
 		{"NUL goes", "a\x00b", "ab"},
 		// An escape sequence is one unit: a CR inside it neither ends it nor

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/aidan-bailey/weaver/internal/vcs"
@@ -253,8 +254,8 @@ func readLine(br *bufio.Reader) (line []byte, cut bool, err error) {
 // escape sequences go first and whole, then the carriage returns: a CR inside
 // an OSC sequence belongs to the sequence, so it neither ends it nor counts as
 // a redraw, and the sequence's text never survives into what follows the CR.
-// Control characters other than tab go last, once, so that a terminator such
-// as BEL is still there for the sequence that it ends.
+// Control characters other than tab (C0, DEL and C1) go last, once, so that a
+// terminator such as BEL is still there for the sequence that it ends.
 func cleanLine(line string) string {
 	line = oscSequence.ReplaceAllString(line, "")
 	line = ansiEscape.ReplaceAllString(line, "")
@@ -262,7 +263,7 @@ func cleanLine(line string) string {
 	line = afterLastCR(line)
 	line = strings.ToValidUTF8(line, "�")
 	return strings.Map(func(r rune) rune {
-		if (r < 0x20 && r != '\t') || r == 0x7f {
+		if unicode.IsControl(r) && r != '\t' {
 			return -1
 		}
 		return r

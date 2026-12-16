@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -152,6 +153,9 @@ type agentFeed struct {
 	deferred      map[int64]struct{}
 	deferredState map[int64]loom.SessionState
 	deferTimer    *time.Timer
+
+	// started is set by the first run call, so a second one is refused.
+	started atomic.Bool
 }
 
 func newAgentFeed(stream LoomStreamer, listActive func(context.Context) ([]model.LoomSession, error),
@@ -194,9 +198,14 @@ func (f *agentFeed) subscribers() int {
 	return f.count
 }
 
-// run holds the stream open while anyone is subscribed, until ctx ends. It is
-// called once.
+// run holds the stream open while anyone is subscribed, until ctx ends. It
+// runs once: a second call would loop over the same state and close done
+// again, so it logs and returns, leaving the first running.
 func (f *agentFeed) run(ctx context.Context) {
+	if !f.started.CompareAndSwap(false, true) {
+		log.Ctx(ctx).Error().Msg("agent feed run called twice; the second call is ignored")
+		return
+	}
 	defer f.stop()
 	var retryAt time.Time
 	backoff := f.timing.retryMin

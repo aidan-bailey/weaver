@@ -397,7 +397,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 
 // RunFeed holds the live agent chat's one connection to loom's integration
 // stream, open while any item is subscribed, until ctx ends. Without a Stream
-// dep it only waits for ctx. Call it once.
+// dep it only waits for ctx. Call it once: a second call logs an error and returns.
 func (s *AgentSessionService) RunFeed(ctx context.Context) {
 	if s.feed == nil {
 		<-ctx.Done()

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -652,6 +654,43 @@ func TestAgentFeed_UnchangedStateIsNotStoredAgain(t *testing.T) {
 	}
 	if stored := e.rows.stores(); len(stored) != 1 {
 		t.Fatalf("UpdateState calls = %d (%+v), want 1", len(stored), stored)
+	}
+}
+
+// A second RunFeed call would run a second loop over the same state and close
+// the feed's done channel twice, so it logs and returns while the first keeps
+// running.
+func TestAgentFeed_SecondRunFeedLogsAndReturns(t *testing.T) {
+	e := newFeedEnv(t)
+	sub := e.subscribe(t, e.itemA)
+	e.stream.waitOpen(t)
+
+	var logs bytes.Buffer
+	ctx, cancel := context.WithCancel(zerolog.New(&logs).WithContext(context.Background()))
+	defer cancel()
+	returned := make(chan struct{})
+	go func() {
+		e.svc.RunFeed(ctx)
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(feedWait):
+		t.Fatal("a second RunFeed call kept running")
+	}
+	if !bytes.Contains(logs.Bytes(), []byte(`"level":"error"`)) {
+		t.Fatalf("the second call logged %q, want an error", logs.String())
+	}
+
+	e.stream.send(t, sessionEvent(42, "Ready"))
+	waitWake(t, sub)
+	if p := sub.Take(); p != (AgentFeedPending{Session: true}) {
+		t.Fatalf("after the second call: Take() = %+v, want Session: the first feed stopped serving", p)
+	}
+	select {
+	case <-sub.Done():
+		t.Fatal("the first feed stopped after the second call")
+	default:
 	}
 }
 

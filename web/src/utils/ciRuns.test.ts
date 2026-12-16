@@ -7,6 +7,7 @@ import {
   ciFilterFromParams,
   ciFilterToParams,
   ciJobDurationSeconds,
+  ciJobsNoteKey,
   ciLogNoteKeys,
   ciPollStops,
   ciRunLabel,
@@ -282,5 +283,22 @@ describe('ciChangeStep', () => {
   })
   it('seeds again without refreshing when the key changes (another scope or repository)', () => {
     expect(ciChangeStep({ key: 'k', value: 't1' }, 'other', 't9')).toEqual({ seen: { key: 'other', value: 't9' }, refresh: false })
+  })
+})
+
+describe('ciJobsNoteKey', () => {
+  it('says nothing once the jobs are read', () => {
+    for (const state of ['running', 'failed', 'succeeded', 'cancelled', 'other']) {
+      expect(ciJobsNoteKey({ jobs_read: true, state })).toBeNull()
+    }
+  })
+  it('says the jobs are still to be copied for a running or failed run', () => {
+    expect(ciJobsNoteKey({ jobs_read: false, state: 'running' })).toBe('ci.run.jobsPending')
+    expect(ciJobsNoteKey({ jobs_read: false, state: 'failed' })).toBe('ci.run.jobsPending')
+  })
+  it('says the jobs are not copied for any other run', () => {
+    for (const state of ['succeeded', 'cancelled', 'other']) {
+      expect(ciJobsNoteKey({ jobs_read: false, state })).toBe('ci.run.jobsNotCopied')
+    }
   })
 })

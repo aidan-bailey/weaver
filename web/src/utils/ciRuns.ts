@@ -192,6 +192,16 @@ export function ciJobDurationSeconds(
   return Math.max(0, Math.floor((end - start) / 1000))
 }
 
+/**
+ * The note for a run whose jobs are not in the copy, or null once they are. A running or failed run's jobs are
+ * still to be copied by a later sync; any other run's are never copied (Weaver copies jobs only for runs it saw
+ * unfinished or failed).
+ */
+export function ciJobsNoteKey(run: { jobs_read: boolean; state: string }): string | null {
+  if (run.jobs_read) return null
+  return run.state === 'running' || run.state === 'failed' ? 'ci.run.jobsPending' : 'ci.run.jobsNotCopied'
+}
+
 /** Whether a CI query's polling stops on this error: only a 403 or a 404, which a retry will not change. */
 export function ciPollStops(err: unknown): boolean {
   return isForbidden(err) || isNotFound(err)

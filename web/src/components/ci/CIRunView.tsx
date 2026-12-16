@@ -7,7 +7,7 @@ import { CIActor, CIDuration, CIJobDuration, CINamespaceBadge, CIStateMark, CITi
 import type { CIJob } from '@/api/ciRuns'
 import { useCIRun } from '@/hooks/useCIRuns'
 import { getLocalizedError, isNotFound } from '@/utils/apiError'
-import { ciBackSearch, ciLogNoteKeys, ciRunLabel, shortSha } from '@/utils/ciRuns'
+import { ciBackSearch, ciJobsNoteKey, ciLogNoteKeys, ciRunLabel, shortSha } from '@/utils/ciRuns'
 import { safeLinkHref } from '@/utils/githubIssues'
 
 const NOTE_CLASS = 'text-sm text-gray-500 dark:text-gray-400'
@@ -139,6 +139,7 @@ export function CIRunView({ repoId, runId, backTo }: { repoId: string; runId: nu
     ) : null
     if (!run) return errorLine ?? (isLoading ? <Spinner size="lg" /> : null)
 
+    const jobsNote = ciJobsNoteKey(run)
     const fields: { label: string; value: ReactNode }[] = [
       {
         label: t('ci.run.repository'),
@@ -181,7 +182,7 @@ export function CIRunView({ repoId, runId, backTo }: { repoId: string; runId: nu
 
         <section className="space-y-3">
           <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">{t('ci.run.jobs')}</h2>
-          {!run.jobs_read && <p className={NOTE_CLASS}>{t('ci.run.jobsNotRead')}</p>}
+          {jobsNote && <p className={NOTE_CLASS}>{t(jobsNote)}</p>}
           {run.jobs_read && run.jobs.length === 0 && <p className={NOTE_CLASS}>{t('ci.run.noJobs')}</p>}
           {run.jobs.map((job) => (
             <JobSection key={job.job_id} job={job} />

@@ -32,7 +32,7 @@ var statusCategories = []string{"todo", "in_progress", "done", "cancelled"}
 func findItemsTool(set string) mcp.Tool {
 	description := "Find work items by filters, or list your inbox (inbox: true). One line per item, then the total and, if more remain, a cursor to pass back."
 	props := `"project":{"type":"string","description":"KEY or namespace/KEY"},
-"namespace":{"type":"string","description":"Namespace slug, to narrow a search"},
+"namespace":{"type":"string","description":"Namespace slug: narrows a search without project"},
 "status":{"type":"array","items":{"type":"string"},"description":"Status names; needs project (see get_projects)"},
 "status_category":{"type":"array","items":{"type":"string","enum":["todo","in_progress","done","cancelled"]}},
 "priority":{"type":"array","items":{"type":"string","enum":["critical","high","medium","low"]}},

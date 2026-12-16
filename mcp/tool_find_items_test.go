@@ -387,3 +387,19 @@ func TestFindItems_FullDetailStaysUnderTheLimitAndNamesCutDescriptions(t *testin
 		}
 	}
 }
+
+// A namespace given without a project narrows the search by itself; the
+// description says so, since a model otherwise believes a project is needed.
+func TestFindItemsTool_NamespaceDescriptionSaysItNarrowsWithoutProject(t *testing.T) {
+	var schema struct {
+		Properties map[string]struct {
+			Description string `json:"description"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(findItemsTool(setFull).RawInputSchema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	if got := schema.Properties["namespace"].Description; !strings.Contains(got, "without project") {
+		t.Errorf("namespace description = %q, want it to say \"without project\"", got)
+	}
+}

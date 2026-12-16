@@ -375,7 +375,7 @@ func (f *fakeIssueSettings) fail(err error) {
 }
 
 func newTestIssueTask(store issueSyncStore, client issueClient, creds credentialResolver) *IssueSyncTask {
-	t := NewIssueSyncTask(store, client, creds, newFakeIssueSettings(), testIssueCfg(), zerolog.Nop())
+	t := NewIssueSyncTask(store, client, creds, newFakeIssueSettings(), testIssueCfg(), NewAnonGate(), zerolog.Nop())
 	t.now = func() time.Time { return srFixedNow }
 	return t
 }
@@ -544,7 +544,7 @@ func TestIssueSync_BlockLargerThanBudgetIsAFailedSync(t *testing.T) {
 			for i := 0; i < tt.pages; i++ {
 				client.issues = append(client.issues, isIssuePage(100, isT0))
 			}
-			task := NewIssueSyncTask(store, client, tt.creds, newFakeIssueSettings(), testIssueCfg(), zerolog.New(&buf))
+			task := NewIssueSyncTask(store, client, tt.creds, newFakeIssueSettings(), testIssueCfg(), NewAnonGate(), zerolog.New(&buf))
 			task.now = func() time.Time { return srFixedNow }
 			runIssueSync(t, task)
 
@@ -594,7 +594,7 @@ func TestIssueSync_CommentBlockLargerThanBudgetIsAFailedSync(t *testing.T) {
 			for i := 0; i < issueSyncRequestBudget; i++ {
 				client.comments = append(client.comments, isCommentPage(100, isT0))
 			}
-			task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, newFakeIssueSettings(), testIssueCfg(), zerolog.New(&buf))
+			task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, newFakeIssueSettings(), testIssueCfg(), NewAnonGate(), zerolog.New(&buf))
 			runIssueSync(t, task)
 
 			if n, want := len(client.commentQueries()), issueSyncRequestBudget-issueRequests; n != want {
@@ -821,7 +821,7 @@ func TestIssueSync_OversizedThreadIsMarkedAndSkipped(t *testing.T) {
 					8: {{page: github.CommentPage{Rows: 2, Comments: isComments(2)}}},
 				},
 			}
-			task := NewIssueSyncTask(store, client, tt.creds, newFakeIssueSettings(), testIssueCfg(), zerolog.New(&buf))
+			task := NewIssueSyncTask(store, client, tt.creds, newFakeIssueSettings(), testIssueCfg(), NewAnonGate(), zerolog.New(&buf))
 			task.now = func() time.Time { return srFixedNow }
 			runIssueSync(t, task)
 
@@ -975,7 +975,7 @@ func testMissingThreadIsMarkedAndSkipped(t *testing.T, gone error) {
 			9: {{page: github.CommentPage{Rows: 1, Comments: isComments(1)}}},
 		},
 	}
-	task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, newFakeIssueSettings(), testIssueCfg(), zerolog.New(&buf))
+	task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, newFakeIssueSettings(), testIssueCfg(), NewAnonGate(), zerolog.New(&buf))
 	task.now = func() time.Time { return srFixedNow }
 	runIssueSync(t, task)
 
@@ -1186,9 +1186,9 @@ func TestIssueSync_ClosedGateAtStartRecordsRateLimited(t *testing.T) {
 	claim := issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CaughtUp: true})
 	store := newFakeIssueStore(claim)
 	client := &fakeIssueClient{}
-	task := NewIssueSyncTask(store, client, fakeCreds{}, newFakeIssueSettings(), testIssueCfg(), zerolog.New(&buf))
+	task := NewIssueSyncTask(store, client, fakeCreds{}, newFakeIssueSettings(), testIssueCfg(), NewAnonGate(), zerolog.New(&buf))
 	task.now = func() time.Time { return srFixedNow }
-	task.anonBlockedUntil = srFixedNow.Add(10 * time.Minute)
+	task.gate.Block(srFixedNow.Add(10 * time.Minute))
 	runIssueSync(t, task)
 
 	if n := len(client.issueQueries()); n != 0 {
@@ -1219,7 +1219,7 @@ func TestIssueSync_TokenRequestsIgnoreTheGate(t *testing.T) {
 		t.Errorf("issue requests = %d, want 1: the reserve stops the sync", n)
 	}
 	assertErrorKey(t, store.singleResult(t), model.SourceRepoErrRateLimited)
-	if !store.lastClaimArgs().allowAnonymous || task.anonGateClosed() {
+	if !store.lastClaimArgs().allowAnonymous || task.gate.Closed(srFixedNow) {
 		t.Error("a token request closed the anonymous gate")
 	}
 }
@@ -1248,7 +1248,7 @@ func TestIssueSync_TokenReserve(t *testing.T) {
 		client := &fakeIssueClient{
 			issues: []issueScripted[github.IssuePage]{withIssueRate(isIssuePage(100, isT1), low), isIssuePage(1, isT2)},
 		}
-		task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, newFakeIssueSettings(), testIssueCfg(), zerolog.New(&buf))
+		task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, newFakeIssueSettings(), testIssueCfg(), NewAnonGate(), zerolog.New(&buf))
 		task.now = func() time.Time { return srFixedNow }
 		runIssueSync(t, task)
 
@@ -1428,7 +1428,7 @@ func TestIssueSync_RunDoesNotWaitAndShutdownCancels(t *testing.T) {
 	var buf bytes.Buffer
 	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{}))
 	client := &fakeIssueClient{block: true, started: make(chan struct{}, 1)}
-	task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, newFakeIssueSettings(), testIssueCfg(), zerolog.New(&buf))
+	task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, newFakeIssueSettings(), testIssueCfg(), NewAnonGate(), zerolog.New(&buf))
 	task.now = func() time.Time { return srFixedNow }
 
 	done := make(chan error, 1)
@@ -1466,7 +1466,7 @@ func TestIssueSyncTask_OffClaimsNothing(t *testing.T) {
 	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{}))
 	settings := newFakeIssueSettings()
 	settings.set(model.IssueSyncSettings{Enabled: false, Interval: testIssueInterval, AnonInterval: testIssueAnonInterval})
-	task := NewIssueSyncTask(store, &fakeIssueClient{}, fakeCreds{token: "t"}, settings, testIssueCfg(), zerolog.Nop())
+	task := NewIssueSyncTask(store, &fakeIssueClient{}, fakeCreds{token: "t"}, settings, testIssueCfg(), NewAnonGate(), zerolog.Nop())
 
 	if err := task.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -1485,7 +1485,7 @@ func TestIssueSyncTask_SettingsErrorClaimsNothing(t *testing.T) {
 	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{}))
 	settings := newFakeIssueSettings()
 	settings.fail(boom)
-	task := NewIssueSyncTask(store, &fakeIssueClient{}, fakeCreds{token: "t"}, settings, testIssueCfg(), zerolog.Nop())
+	task := NewIssueSyncTask(store, &fakeIssueClient{}, fakeCreds{token: "t"}, settings, testIssueCfg(), NewAnonGate(), zerolog.Nop())
 
 	err := task.Run(context.Background())
 	task.wait()
@@ -1500,7 +1500,7 @@ func TestIssueSyncTask_SettingsErrorClaimsNothing(t *testing.T) {
 func TestIssueSyncTask_IntervalChangeAppliesToTheNextClaim(t *testing.T) {
 	store := newFakeIssueStore()
 	settings := newFakeIssueSettings()
-	task := NewIssueSyncTask(store, &fakeIssueClient{}, fakeCreds{}, settings, testIssueCfg(), zerolog.Nop())
+	task := NewIssueSyncTask(store, &fakeIssueClient{}, fakeCreds{}, settings, testIssueCfg(), NewAnonGate(), zerolog.Nop())
 	task.now = func() time.Time { return srFixedNow }
 
 	settings.set(model.IssueSyncSettings{Enabled: true, Interval: 10 * time.Minute, AnonInterval: 60 * time.Minute})
@@ -1531,7 +1531,7 @@ func TestIssueSyncTask_TurnedOffWhileSyncing(t *testing.T) {
 	client.onIssues = func() {
 		settings.set(model.IssueSyncSettings{Enabled: false, Interval: testIssueInterval, AnonInterval: testIssueAnonInterval})
 	}
-	runIssueSync(t, NewIssueSyncTask(store, client, fakeCreds{token: "t"}, settings, testIssueCfg(), zerolog.Nop()))
+	runIssueSync(t, NewIssueSyncTask(store, client, fakeCreds{token: "t"}, settings, testIssueCfg(), NewAnonGate(), zerolog.Nop()))
 
 	assertOK(t, store.singleResult(t)) // the sync under way finished and recorded its result
 	if n := store.count("ClaimDue"); n != 1 {
@@ -1544,7 +1544,7 @@ func TestIssueSync_TimeoutIsFetchFailed(t *testing.T) {
 	client := &fakeIssueClient{block: true}
 	cfg := testIssueCfg()
 	cfg.Timeout = 20 * time.Millisecond
-	task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, newFakeIssueSettings(), cfg, zerolog.Nop())
+	task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, newFakeIssueSettings(), cfg, NewAnonGate(), zerolog.Nop())
 	runIssueSync(t, task)
 
 	assertErrorKey(t, store.singleResult(t), model.SourceRepoErrFetchFailed)
@@ -1554,7 +1554,7 @@ func TestIssueSync_RunPrunesFirst(t *testing.T) {
 	var buf bytes.Buffer
 	store := newFakeIssueStore()
 	store.pruned = 42
-	task := NewIssueSyncTask(store, &fakeIssueClient{}, fakeCreds{}, newFakeIssueSettings(), testIssueCfg(), zerolog.New(&buf))
+	task := NewIssueSyncTask(store, &fakeIssueClient{}, fakeCreds{}, newFakeIssueSettings(), testIssueCfg(), NewAnonGate(), zerolog.New(&buf))
 	runIssueSync(t, task)
 
 	if len(store.events) < 2 || store.events[0] != "PruneDeleted" || store.events[1] != "ClaimDue" {
@@ -1597,7 +1597,7 @@ func TestIssueSync_StaleResultIsDropped(t *testing.T) {
 		issues:   []issueScripted[github.IssuePage]{isIssueNotModified()},
 		comments: []issueScripted[github.CommentPage]{isCommentNotModified()},
 	}
-	task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, newFakeIssueSettings(), testIssueCfg(), zerolog.New(&buf))
+	task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, newFakeIssueSettings(), testIssueCfg(), NewAnonGate(), zerolog.New(&buf))
 	runIssueSync(t, task)
 	if !strings.Contains(buf.String(), "lease") || strings.Contains(buf.String(), `"level":"error"`) {
 		t.Errorf("log = %s, want an info line about the lost lease and no error", buf.String())
@@ -1610,7 +1610,7 @@ func TestIssueSync_StaleResultIsDropped(t *testing.T) {
 		issues:   []issueScripted[github.IssuePage]{isIssueNotModified()},
 		comments: []issueScripted[github.CommentPage]{isCommentNotModified()},
 	}
-	task = NewIssueSyncTask(store, client, fakeCreds{token: "t"}, newFakeIssueSettings(), testIssueCfg(), zerolog.New(&buf))
+	task = NewIssueSyncTask(store, client, fakeCreds{token: "t"}, newFakeIssueSettings(), testIssueCfg(), NewAnonGate(), zerolog.New(&buf))
 	runIssueSync(t, task)
 	if !strings.Contains(buf.String(), "recording issue sync result failed") {
 		t.Errorf("log = %s, want the record failure logged", buf.String())
@@ -1620,7 +1620,7 @@ func TestIssueSync_StaleResultIsDropped(t *testing.T) {
 func TestNewIssueSyncTask_ConcurrencyAtLeastOne(t *testing.T) {
 	cfg := testIssueCfg()
 	cfg.Concurrency = 0
-	if task := NewIssueSyncTask(newFakeIssueStore(), &fakeIssueClient{}, fakeCreds{}, newFakeIssueSettings(), cfg, zerolog.Nop()); cap(task.slots) != 1 {
+	if task := NewIssueSyncTask(newFakeIssueStore(), &fakeIssueClient{}, fakeCreds{}, newFakeIssueSettings(), cfg, NewAnonGate(), zerolog.Nop()); cap(task.slots) != 1 {
 		t.Errorf("slots = %d, want 1", cap(task.slots))
 	}
 }
@@ -1629,7 +1629,7 @@ func TestIssueSync_TokenNeverLogged(t *testing.T) {
 	var buf bytes.Buffer
 	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{}))
 	client := &fakeIssueClient{issues: []issueScripted[github.IssuePage]{{err: errors.New("github returned status 502")}}}
-	task := NewIssueSyncTask(store, client, fakeCreds{token: "ghs_secret"}, newFakeIssueSettings(), testIssueCfg(), zerolog.New(&buf).Level(zerolog.DebugLevel))
+	task := NewIssueSyncTask(store, client, fakeCreds{token: "ghs_secret"}, newFakeIssueSettings(), testIssueCfg(), NewAnonGate(), zerolog.New(&buf).Level(zerolog.DebugLevel))
 	runIssueSync(t, task)
 	if buf.Len() == 0 || strings.Contains(buf.String(), "ghs_secret") {
 		t.Errorf("log = %q, want a failure line without the token", buf.String())

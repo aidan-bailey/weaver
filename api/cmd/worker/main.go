@@ -447,12 +447,16 @@ func main() {
 	issueSettings := service.NewIssueSyncSettingsReader(systemSettingRepo, model.IssueSyncSettings{
 		Enabled: issueEnabled, Interval: issueInterval, AnonInterval: issueAnonInterval,
 	}, log.Logger)
+	// Requests without a credential share GitHub's per-IP quota, so the tasks
+	// that send them (issue sync and CI sync) share one gate that holds them back.
+	anonGate := workers.NewAnonGate()
 	issueTask := workers.NewIssueSyncTask(
 		repository.NewGitHubIssueSyncRepository(db),
 		vcsgithub.NewIssueClient(cfg.GitHubAPIURL, &http.Client{Timeout: 15 * time.Second}),
 		repoSyncer.Credentials(),
 		issueSettings,
 		workers.IssueSyncConfig{Timeout: issueCfg.Timeout, Concurrency: issueCfg.Concurrency},
+		anonGate,
 		log.Logger)
 	scheduler.Add(workers.PeriodicTask{
 		Name:     "repository.issues",

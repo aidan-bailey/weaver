@@ -1054,6 +1054,67 @@ func TestGit_RateLimit(t *testing.T) {
 	})
 }
 
+// Credentials checked at the same time share the burst: n bad keys sent
+// together from one address get at most burst checks between them. The fake's
+// check holds every request that reaches it until all n are either inside it
+// or refused, so none records its failure before the others are counted.
+func TestGit_RateLimit_ConcurrentBadKeys(t *testing.T) {
+	const burst, n = 3, 12
+	var checks, limited atomic.Int32
+	release := make(chan struct{})
+	svc := &stubGitService{auth: func(string) (*model.AuthInfo, error) {
+		checks.Add(1)
+		<-release
+		return nil, &service.GitError{Status: http.StatusUnauthorized, Message: "authentication required", Challenge: true, BadKey: true}
+	}}
+	repo := &model.SourceRepo{ID: uuid.New(), Name: "demo"}
+	env := startGitRouter(t, svc, middleware.NewFailureLimiter(0.0001, burst, nil), GitHandlerOptions{}, repo, "", "")
+
+	url := env.srv.URL + env.repoPath("demo.git", "/info/refs?service=git-upload-pack")
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("x:wvk_nope"))
+	statuses := make(chan int, n)
+	var wg sync.WaitGroup
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, err := http.NewRequest(http.MethodGet, url, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			req.Header.Set("Authorization", auth)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusTooManyRequests {
+				limited.Add(1)
+			}
+			statuses <- resp.StatusCode
+		}()
+	}
+	waitFor(t, "every request to be checked or refused", func() bool { return checks.Load()+limited.Load() == n })
+	got := checks.Load()
+	close(release)
+	wg.Wait()
+	close(statuses)
+
+	if got > burst {
+		t.Errorf("%d credentials checked at once, want at most the burst of %d", got, burst)
+	}
+	count := map[int]int{}
+	for st := range statuses {
+		count[st]++
+	}
+	if count[http.StatusUnauthorized] != int(got) || count[http.StatusTooManyRequests] != n-int(got) {
+		t.Errorf("statuses = %v, want %d of 401 and the rest 429", count, got)
+	}
+}
+
 func equalInts(a, b []int) bool {
 	if len(a) != len(b) {
 		return false

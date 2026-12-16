@@ -128,18 +128,13 @@ func (h *GitHandler) serve(w http.ResponseWriter, r *http.Request, svcName strin
 		return
 	}
 
-	authorization := r.Header.Get("Authorization")
-	if authorization != "" && h.limiter.Blocked(r) {
+	info, limited, err := h.authenticate(r)
+	if limited {
 		w.Header().Set("Retry-After", "60")
 		writeGitText(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 		return
 	}
-	info, err := h.svc.Authenticate(r.Context(), authorization)
 	if err != nil {
-		var ge *service.GitError
-		if errors.As(err, &ge) && ge.BadKey {
-			h.limiter.Fail(r)
-		}
 		writeGitError(r.Context(), w, err, false)
 		return
 	}
@@ -235,6 +230,30 @@ func (h *GitHandler) serve(w http.ResponseWriter, r *http.Request, svcName strin
 		}
 		writeGitError(r.Context(), w, serveErr, out.started)
 	}
+}
+
+// authenticate returns the caller r's credentials name. A presented
+// credential is checked on a token the limiter holds for the check, so that
+// requests arriving together cannot each get a guess past the burst: limited
+// is true when the address has no token left, and only a refused credential
+// spends the token; any other end of the check gives it back. A request with
+// no credentials is not counted at all: git's first request carries none.
+func (h *GitHandler) authenticate(r *http.Request) (info *model.AuthInfo, limited bool, err error) {
+	authorization := r.Header.Get("Authorization")
+	if authorization == "" {
+		info, err = h.svc.Authenticate(r.Context(), authorization)
+		return info, false, err
+	}
+	end, ok := h.limiter.Reserve(r)
+	if !ok {
+		return nil, true, nil
+	}
+	refused := false
+	defer func() { end(refused) }()
+	info, err = h.svc.Authenticate(r.Context(), authorization)
+	var ge *service.GitError
+	refused = errors.As(err, &ge) && ge.BadKey
+	return info, false, err
 }
 
 // settleDeadline is how long, at most, the connection may take to finish a

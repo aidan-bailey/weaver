@@ -961,9 +961,11 @@ func TestAssistantHandler_ListConversations_Attention(t *testing.T) {
 	e := newAhtEnvSettings(t, ahtSettings{on: true, waiting: true}, time.Second, nil, nil)
 	item := e.openItem(t, e.admin, 3)
 	at := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
-	_ = e.repo.set(item.ID, func(c *model.AssistantConversation) {
+	if err := e.repo.set(item.ID, func(c *model.AssistantConversation) {
 		c.Attention = &model.AssistantAttention{Verdict: "needs_you", Gist: "choose A or B", At: at}
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	w := e.serve("GET", ahtBase+"/conversations", "", e.admin)
 	if w.Code != http.StatusOK {
@@ -991,9 +993,11 @@ func TestAssistantHandler_ListConversations_Attention(t *testing.T) {
 func TestAssistantHandler_ListConversations_AttentionNullWhileSwitchedOff(t *testing.T) {
 	e := newAhtEnvSettings(t, ahtSettings{on: true, waiting: false}, time.Second, nil, nil)
 	item := e.openItem(t, e.admin, 3)
-	_ = e.repo.set(item.ID, func(c *model.AssistantConversation) {
+	if err := e.repo.set(item.ID, func(c *model.AssistantConversation) {
 		c.Attention = &model.AssistantAttention{Verdict: "needs_you", Gist: "choose A or B", At: time.Now().UTC()}
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	w := e.serve("GET", ahtBase+"/conversations", "", e.admin)
 	if w.Code != http.StatusOK {
@@ -1016,7 +1020,9 @@ func TestAssistantHandler_ListConversations_CreatedAt(t *testing.T) {
 	e := newAhtEnvSettings(t, ahtSettings{on: true, waiting: true}, time.Second, nil, nil)
 	item := e.openItem(t, e.admin, 3)
 	created := time.Date(2026, 12, 15, 13, 40, 0, 0, time.FixedZone("UTC+1", 3600))
-	_ = e.repo.set(item.ID, func(c *model.AssistantConversation) { c.CreatedAt = created })
+	if err := e.repo.set(item.ID, func(c *model.AssistantConversation) { c.CreatedAt = created }); err != nil {
+		t.Fatal(err)
+	}
 
 	w := e.serve("GET", ahtBase+"/conversations", "", e.admin)
 	if w.Code != http.StatusOK {
@@ -1030,6 +1036,10 @@ func TestAssistantHandler_ListConversations_CreatedAt(t *testing.T) {
 	}
 	if got := string(resp.Data[1]["created_at"]); got != `"2026-12-15T12:40:00Z"` {
 		t.Fatalf("created_at = %s, want 2026-12-15T12:40:00Z", got)
+	}
+	// The General chat has no row, so its created_at is the zero time.
+	if got := string(resp.Data[0]["created_at"]); got != `"0001-01-01T00:00:00Z"` {
+		t.Fatalf("General chat's created_at = %s, want 0001-01-01T00:00:00Z", got)
 	}
 }
 

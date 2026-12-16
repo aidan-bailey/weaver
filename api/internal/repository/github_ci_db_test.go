@@ -97,6 +97,11 @@ func TestDB_CIScopeRepos(t *testing.T) {
 	}
 	ciLink(t, db, w.Project, foreign)
 
+	// A repository's access token is never read for the CI pages.
+	if _, err := db.Exec(`UPDATE source_repositories SET token_enc = 'enc-token-do-not-leak' WHERE id = $1`, w.Repo); err != nil {
+		t.Fatalf("setting a token: %v", err)
+	}
+
 	got, err := repo.ScopeRepos(ctx, []uuid.UUID{w.Project, second, gone})
 	if err != nil {
 		t.Fatalf("ScopeRepos: %v", err)
@@ -110,6 +115,12 @@ func TestDB_CIScopeRepos(t *testing.T) {
 	}
 	if got[0].NamespaceSlug != "ci" || got[0].NamespaceName != "ci" || got[0].Repo.Name != "Alpha" || got[0].Repo.Provider != "github" {
 		t.Errorf("first repository = %+v, want name Alpha with its namespace", got[0])
+	}
+
+	for _, c := range got {
+		if c.Repo.TokenEnc != nil {
+			t.Errorf("repository %s came with its access token", c.Repo.Name)
+		}
 	}
 
 	none, err := repo.ScopeRepos(ctx, nil)

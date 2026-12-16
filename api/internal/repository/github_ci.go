@@ -43,10 +43,15 @@ const ciStateSQL = `(CASE
 	WHEN r.conclusion = 'cancelled' THEN 'cancelled'
 	ELSE 'other' END)`
 
+// ciScopeRepoColumns is sourceRepoColumns with the access token's column
+// replaced by NULL: the pages show a repository and never use its token, so it
+// is not read, and scanSourceRepo still finds every column in its place.
+var ciScopeRepoColumns = strings.Replace(sourceRepoColumns, "sr.token_enc", "NULL::text", 1)
+
 // ciScopeReposQuery lists the GitHub repositories one of the projects ($1) uses
 // in the project's own namespace, as a project reads a repository (see
 // userProjectAccessQuery), each once, by name then ID.
-const ciScopeReposQuery = `SELECT ` + sourceRepoColumns + `, ns.slug, ns.display_name
+var ciScopeReposQuery = `SELECT ` + ciScopeRepoColumns + `, ns.slug, ns.display_name
 FROM source_repositories sr
 JOIN namespaces ns ON ns.id = sr.namespace_id
 WHERE sr.provider = 'github' AND sr.deleted_at IS NULL
@@ -99,7 +104,7 @@ func NewGitHubCIRepository(db *sql.DB) *GitHubCIRepository {
 
 // ScopeRepos returns the GitHub repositories, not deleted, that one of the
 // projects uses in its own namespace, each once, by name then ID, with their
-// namespaces.
+// namespaces. The repositories carry no access token (TokenEnc is nil).
 func (r *GitHubCIRepository) ScopeRepos(ctx context.Context, projectIDs []uuid.UUID) ([]model.CIRepo, error) {
 	repos := []model.CIRepo{}
 	if len(projectIDs) == 0 {

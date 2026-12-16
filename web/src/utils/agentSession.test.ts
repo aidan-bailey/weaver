@@ -1,14 +1,19 @@
 import { describe, it, expect } from 'vitest'
 import { AxiosError, AxiosHeaders } from 'axios'
 import type { TFunction } from 'i18next'
-import type { AgentAccountUsage, AgentChat, AgentLaunchOptions, AgentQueuedStart, AgentSession, AgentSessionView } from '@/api/agentSessions'
+import type { AgentAccountUsage, AgentChat, AgentLaunchAgent, AgentLaunchOptions, AgentQueuedStart, AgentSession, AgentSessionView } from '@/api/agentSessions'
 import type { WorkItemRepo } from '@/api/repositories'
 import type { Job, Session } from '@/api/loomTypes'
 import {
   AGENT_BADGE_COLOR,
   AGENT_POLL_IDLE_MS,
   AGENT_POLL_OPEN_MS,
+  agentAccountChoicesFor,
   agentBadge,
+  agentLaunchChoicesFor,
+  agentStartBody,
+  launchPicksAfterAgent,
+  launchValueAfterAgentPick,
   agentIndicatorTooltip,
   agentStateLines,
   agentPollMs,
@@ -564,7 +569,7 @@ describe('the Start dialog account picker', () => {
   const opts = (over: Partial<AgentLaunchOptions> = {}): AgentLaunchOptions => ({
     account: 'work', accounts: ['default', 'work', 'spare'], model: 'default', models: [], effort: 'default', efforts: [],
     usage: [entry('work'), entry('default', { at: ago(3600) })], usage_stale_after_s: 240, env: [],
-    repository: { id: 'r', name: 'weaver', full_name: null, home: false }, ...over,
+    repository: { id: 'r', name: 'weaver', full_name: null, home: false }, agents: [], ...over,
   })
   const option = (over: Partial<AgentAccountOption> = {}): AgentAccountOption => ({
     name: 'work', isDefault: false, usage: entry('work'), stale: false, ...over,
@@ -662,5 +667,64 @@ describe('the Start dialog model and effort pickers', () => {
     expect(agentLaunchOptionLabel({ value: 'opus', isDefault: true }, t)).toBe('opus (default)')
     expect(agentLaunchOptionLabel({ value: 'default', isDefault: true }, t)).toBe('Claude decides (default)')
     expect(agentLaunchOptionLabel({ value: 'high', isDefault: false }, t)).toBe('high')
+  })
+})
+
+describe('the Start dialog "Run as" agent', () => {
+  const agent = (over: Partial<AgentLaunchAgent> = {}): AgentLaunchAgent => ({
+    key: 'reviewer', name: 'Reviewer', description: '', icon: '', model: null, effort: null, account: null, permission_mode: null, ...over,
+  })
+
+  it('offers an agent model outside loom\'s list, and leaves the list alone otherwise', () => {
+    expect(agentLaunchChoicesFor(['default', 'opus'], 'default', 'claude-x')!.options.map((o) => o.value)).toContain('claude-x')
+    expect(agentLaunchChoicesFor(['default', 'opus'], 'default', 'claude-x')!.options.find((o) => o.value === 'claude-x')!.isDefault).toBe(false)
+    expect(agentLaunchChoicesFor(['default', 'opus'], 'default', 'opus')!.options).toHaveLength(2)
+    expect(agentLaunchChoicesFor(['default', 'opus'], 'default', null)).toEqual(agentLaunchChoices(['default', 'opus'], 'default'))
+  })
+
+  it('keeps a picker hidden when loom lists no values, whatever the agent sets', () => {
+    expect(agentLaunchChoicesFor(undefined, undefined, 'opus')).toBeNull()
+    expect(agentLaunchChoicesFor([], 'default', 'opus')).toBeNull()
+  })
+
+  it('offers an agent account outside loom\'s list, and keeps the account picker hidden', () => {
+    const c = agentAccountChoices(
+      { account: 'work', accounts: ['work', 'spare'], usage: [], usage_stale_after_s: 0 } as unknown as AgentLaunchOptions, 0)
+    expect(agentAccountChoicesFor(c, 'other')!.options.map((o) => o.name)).toEqual(['work', 'spare', 'other'])
+    expect(agentAccountChoicesFor(c, 'spare')).toBe(c)
+    expect(agentAccountChoicesFor(c, null)).toBe(c)
+    expect(agentAccountChoicesFor(null, 'other')).toBeNull()
+  })
+
+  it('shows the agent value when it sets one, else what was chosen', () => {
+    expect(launchValueAfterAgentPick('opus', 'sonnet')).toBe('opus')
+    expect(launchValueAfterAgentPick(null, 'sonnet')).toBe('sonnet')
+  })
+
+  it('moves the picks to the agent, and back to loom\'s defaults on "Agent"', () => {
+    const a = agent({ key: 'a', model: 'opus', effort: 'high', account: 'work' })
+    const b = agent({ key: 'b' })
+    expect(launchPicksAfterAgent(a)).toEqual({ account: 'work', model: 'opus', effort: 'high' })
+    // B sets nothing: its picks are loom's defaults, not what A or the user had picked.
+    expect(launchPicksAfterAgent(b)).toEqual({ account: '', model: '', effort: '' })
+    expect(launchPicksAfterAgent(null)).toEqual({ account: '', model: '', effort: '' })
+  })
+
+  it('shows opus after the pick, keeps a later manual choice, and returns to the default on another pick', () => {
+    const models = agentLaunchChoicesFor(['default', 'sonnet', 'opus'], 'default', 'opus')
+    let model = launchPicksAfterAgent(agent({ model: 'opus' })).model
+    expect(agentSelectedLaunchValue(models, model)).toBe('opus')
+    model = 'sonnet' // the user changes the model after the pick
+    expect(agentSelectedLaunchValue(models, model)).toBe('sonnet')
+    model = launchPicksAfterAgent(agent({ key: 'b' })).model
+    expect(agentSelectedLaunchValue(agentLaunchChoicesFor(['default', 'sonnet', 'opus'], 'default', null), model)).toBe('default')
+  })
+
+  it('sends no agent key for a plain start, and the key for an agent', () => {
+    const fields = { repositoryId: 'r1', instructions: ' go ', account: '', model: 'opus', effort: '', env: ['A'] }
+    const plain = agentStartBody(fields, '')
+    expect(plain).not.toHaveProperty('agent')
+    expect(plain).toEqual({ source_repository_id: 'r1', instructions: 'go', account: undefined, model: 'opus', effort: undefined, env: ['A'] })
+    expect(agentStartBody(fields, 'reviewer')).toHaveProperty('agent', 'reviewer')
   })
 })

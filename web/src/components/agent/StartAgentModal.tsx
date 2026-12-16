@@ -9,13 +9,16 @@ import { useItemRepos } from '@/hooks/useRepositories'
 import { useAgentLaunchOptions, useStartAgentSession } from '@/hooks/useAgentSession'
 import {
   agentAccountChoices,
+  agentAccountChoicesFor,
   agentAccountLabel,
-  agentLaunchChoices,
+  agentLaunchChoicesFor,
   agentLaunchOptionLabel,
   agentRepoChoices,
   agentSelectedAccount,
   agentSelectedLaunchValue,
+  agentStartBody,
   agentStartView,
+  launchPicksAfterAgent,
   repoDisplayName,
 } from '@/utils/agentSession'
 import { agentEnvOwnerText, agentEnvSelection, toggleAgentEnvPick } from '@/utils/agentEnv'
@@ -47,13 +50,19 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
   // to the workspace's setting. While a picker shows, its selection is sent, the default included.
   // The fetch time stands in for "now" when judging a stale sample (Date.now() in render is impure).
   const launch = useAgentLaunchOptions(projectKey, itemNumber, resolve ? '' : selected, namespace, resolve)
-  const accounts = agentAccountChoices(launch.data, launch.dataUpdatedAt)
+  // "Run as": the session agents loom's read lists (absent on an older API). Picking one moves the pickers
+  // below to its values; the dialog then sends what they show, plus the agent's key. A picker that is not
+  // shown sends nothing, and the server applies the agent's value for it.
+  const agents = launch.data?.agents ?? []
+  const [agentKey, setAgentKey] = useState('')
+  const agent = agents.find((a) => a.key === agentKey) ?? null
+  const accounts = agentAccountChoicesFor(agentAccountChoices(launch.data, launch.dataUpdatedAt), agent?.account ?? null)
   const [account, setAccount] = useState('')
   const selectedAccount = agentSelectedAccount(accounts, account)
-  const models = agentLaunchChoices(launch.data?.models, launch.data?.model)
+  const models = agentLaunchChoicesFor(launch.data?.models, launch.data?.model, agent?.model ?? null)
   const [model, setModel] = useState('')
   const selectedModel = agentSelectedLaunchValue(models, model)
-  const efforts = agentLaunchChoices(launch.data?.efforts, launch.data?.effort)
+  const efforts = agentLaunchChoicesFor(launch.data?.efforts, launch.data?.effort, agent?.effort ?? null)
   const [effort, setEffort] = useState('')
   const selectedEffort = agentSelectedLaunchValue(efforts, effort)
   // The ticked variables follow the repository: picks made on another repository no longer apply, and
@@ -80,19 +89,27 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
     e.preventDefault()
     setError('')
     try {
-      await start.mutateAsync({
-        source_repository_id: startRepoId || undefined,
-        instructions: instructions.trim() || undefined,
-        account: selectedAccount || undefined,
-        model: selectedModel || undefined,
-        effort: selectedEffort || undefined,
+      await start.mutateAsync(agentStartBody({
+        repositoryId: startRepoId,
+        instructions,
+        account: selectedAccount,
+        model: selectedModel,
+        effort: selectedEffort,
         env: launch.data ? envSelection : undefined,
-      })
+      }, agent?.key ?? ''))
     } catch (err) {
       setError(getLocalizedError(err, t, 'agent.startFailed'))
       return
     }
     onStarted()
+  }
+
+  function pickAgent(key: string) {
+    const picks = launchPicksAfterAgent(agents.find((a) => a.key === key) ?? null)
+    setAgentKey(key)
+    setAccount(picks.account)
+    setModel(picks.model)
+    setEffort(picks.effort)
   }
 
   if (splitting) {
@@ -124,6 +141,18 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
   return (
     <Modal open onClose={onClose} title={t('agent.startTitle', { displayId })}>
       <form onSubmit={(e) => void submit(e)} className="space-y-4">
+        {agents.length > 0 && (
+          <div className="space-y-1">
+            <Select label={t('agent.runAs.label')} value={agent?.key ?? ''} onChange={(e) => pickAgent(e.target.value)}>
+              <option value="">{t('agent.runAs.plain')}</option>
+              {agents.map((a) => (
+                <option key={a.key} value={a.key}>{a.name}</option>
+              ))}
+            </Select>
+            {agent?.description && <p className={`text-xs ${MUTED}`}>{agent.description}</p>}
+            {agent?.permission_mode && <p className={`text-xs ${MUTED}`}>{t('agent.runAs.permissionMode', { mode: agent.permission_mode })}</p>}
+          </div>
+        )}
         {view === 'loading' ? (
           <Spinner />
         ) : view === 'none' || (view === 'single' && choices.usable.length === 0) ? (

@@ -229,6 +229,8 @@ export interface StartAgentInput {
   effort?: string
   /** The variable names to give the session; left out, the repository's defaults. An empty list gives none. */
   env?: string[]
+  /** A session agent's key: the start runs as that agent. Left out (not sent), a plain session. */
+  agent?: string
 }
 
 /** One plan window: the share used, 0 to 100, and when it resets (RFC 3339, '' when loom gave none). */
@@ -260,6 +262,18 @@ export interface AgentLaunchRepo {
   home: boolean
 }
 
+/** A session agent the Start dialog offers; model, effort, account and permission_mode are null where it sets none. */
+export interface AgentLaunchAgent {
+  key: string
+  name: string
+  description: string
+  icon: string
+  model: string | null
+  effort: string | null
+  account: string | null
+  permission_mode: string | null
+}
+
 /**
  * What the Start dialog's account, model and effort pickers offer: loom's default account, its accounts and
  * their usage, and its default model and effort with the values it takes for each.
@@ -278,6 +292,8 @@ export interface AgentLaunchOptions {
   env: AgentEnvOption[]
   /** The repository a start would run in: the one asked for, else the one the item resolves to (the home repository). */
   repository: AgentLaunchRepo
+  /** The session agents a start may run as; an API older than agents leaves it out, so read it as `[]`. */
+  agents: AgentLaunchAgent[]
 }
 
 const sessionPath = (projectKey: string, itemNumber: number, namespace?: string) =>

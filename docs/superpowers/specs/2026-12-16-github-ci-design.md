@@ -114,6 +114,11 @@ designing session made.
     sync to a few requests per repository.
 17. *(Builder's call.)* **The gate lists only GitHub workflows that still exist and are active**, so
     a removed or disabled workflow's last failure does not hold the gate red.
+18. *(Found by the final review.)* **The gate leaves out runs that came from a fork.** A pull
+    request from a fork whose branch is named like the default branch reports that name as its
+    `head_branch`, so without this a stranger's pull request could turn the gate red, or green
+    over a red default branch. A run is from a fork when GitHub's `head_repository` is another
+    repository than `repository` (stored as `from_fork`); such runs stay in the runs list.
 
 ## Approaches
 
@@ -153,17 +158,21 @@ In order, each step spending from one request budget (30 with a credential, 5 wi
    newest 100 runs are unchanged, and steps 2 and 3 are skipped unless the seed is owed. Otherwise
    every listed run is upserted by run ID, and `list_floor_at` is set to the creation time of the
    oldest run listed (null when fewer than 100 came back: the page covers every run).
-2. **GitHub workflows.** When step 1 was not a 304: `GET …/actions/workflows?per_page=100`, and
-   the IDs of those whose `state` is `active` are stored (`active_workflow_ids`). Until it has
-   been read once the gate lists every workflow.
+2. **GitHub workflows.** When step 1 was not a 304 and the workflows were never read or were
+   last read more than 10 minutes ago (`workflows_read_at`): `GET …/actions/workflows?per_page=100`,
+   and the IDs of those whose `state` is `active` are stored (`active_workflow_ids`). Until it has
+   been read once the gate lists every workflow. (The run list changes every active interval
+   while a run is in flight; reading the workflows each time would cost a charged request per
+   poll for a list that changes when someone edits a workflow file.)
 3. **Seed.** When the repository's default branch is known and differs from `seeded_branch`: read
    `…/actions/runs?branch=<default branch>&per_page=100`, upsert, and store the branch in
    `seeded_branch`. So the gate knows a workflow that last ran on the default branch before the
    newest 100 runs, and a renamed default branch is seeded again.
 4. **Unfinished runs below the floor.** A stored run that is not `completed` and was created
    before `list_floor_at` is no longer covered by step 1. Up to 5 of them per sync, the least
-   recently read first (`checked_at`), are read alone (`GET …/actions/runs/{id}`), so none stays
-   "running" for good. A 404 deletes the stored run and its jobs.
+   recently read first (`checked_at`) and none read in the last 10 minutes, are read alone
+   (`GET …/actions/runs/{id}`), so none stays "running" for good and a run stuck for days does
+   not cost a request on every sync. A 404 deletes the stored run and its jobs.
 5. **Jobs.** `GET …/actions/runs/{id}/jobs?per_page=100&filter=latest`, with the run's saved jobs
    ETag, for runs that are `jobs_wanted` and not `jobs_final`: first up to 15 unfinished runs, the
    least recently read first, so a long queue is read in turns; then finished ones, failed first,
@@ -212,7 +221,8 @@ and failed runs' jobs. "Has a credential" is what the last sync found, since the
 the credential is resolved after it. A repository that gains a token or an installation is
 therefore picked up at its next anonymous-interval sync, or at once with "Sync now".
 
-**Pruning**, at the start of each run of the task: runs GitHub last updated more than 90 days ago
+**Pruning**, at the start of a run of the task, at most once every 10 minutes per worker process
+(the prune scans the runs table, and the task runs every poll interval): runs GitHub last updated more than 90 days ago
 (`github_updated_at`, which a re-run moves), with their jobs; and the runs, jobs and sync row of
 soft-deleted repositories whose lease is free. A workflow whose only default-branch run is pruned
 leaves the gate.
@@ -321,6 +331,7 @@ CREATE TABLE github_ci_syncs (
     runs_etag            TEXT,
     list_floor_at        TIMESTAMPTZ,                       -- creation time of the oldest run the list page covers
     active_workflow_ids  BIGINT[],                          -- NULL until the workflows were read
+    workflows_read_at    TIMESTAMPTZ,                       -- when they were last read
     seeded_branch        TEXT,                              -- the default branch the seed last read
     caught_up            BOOLEAN NOT NULL DEFAULT false,
     active               BOOLEAN NOT NULL DEFAULT false,    -- has an unfinished run
@@ -350,6 +361,7 @@ CREATE TABLE github_ci_runs (
     conclusion           TEXT,
     head_branch          TEXT,
     head_sha             TEXT NOT NULL,
+    from_fork            BOOLEAN NOT NULL DEFAULT false, -- head_repository is another repository (decision 18)
     actor_login          TEXT,
     actor_avatar_url     TEXT,
     html_url             TEXT NOT NULL,
@@ -445,7 +457,8 @@ the project's own namespace). No route calls GitHub.
 - **The summary's JSON:** `repositories [{repository, sync {status, error, caught_up, anonymous,
   active, last_synced_at, changed_at}, gate [run]}]`, `sync_enabled`. **The gate** of a repository
   is the newest run of each `workflow_id` among its runs whose `head_branch` is the repository's
-  default branch, leaving out a workflow that is not in `active_workflow_ids` once that is set;
+  default branch and that did not come from a fork (`from_fork`, decision 18), leaving out a
+  workflow that is not in `active_workflow_ids` once that is set;
   empty when the default branch is unknown. Repositories are in name order, a
   gate's runs in workflow name order.
 - **One run's JSON:** the run, plus `jobs [{job_id, name, status, conclusion, state, started_at,
@@ -481,7 +494,9 @@ loom     main   ✓ CI  6m ago
                                                                               [Load more]
 ```
 
-- **Sync line**: when the newest sync finished; each repository whose sync failed with its error
+- **Sync line**: when the newest sync finished (and, on the gate strip, a repository's own sync
+  time on its row when it is more than a minute behind the newest, so an old gate never reads
+  as fresh); each repository whose sync failed with its error
   (`repo_actions_forbidden` says which permission to add); "CI sync is turned off." when
   `sync_enabled` is false; "Sync now". It is CI's own component: `IssueSyncLine` is bound to a
   project.
@@ -495,8 +510,9 @@ loom     main   ✓ CI  6m ago
   reload and can be shared. No filter is written by default. Returning from a run keeps them, as
   "Back to issues" does.
 - **Updating**: the summary polls every 5 s while a repository in scope is `active`, pending or
-  not caught up, else every 30 s (60 s when sync is off). The list refetches when the newest
-  `changed_at` moves.
+  not caught up (a repository read without a credential counts only while `active` or pending:
+  its next sync is an anonymous interval away), else every 30 s (60 s when sync is off). The
+  list, and an open run's page, refetch when the newest `changed_at` moves.
 - **Empty states**: no GitHub repository in scope; repositories but no runs yet.
 
 ### The run page
@@ -505,7 +521,10 @@ Header: state, name and number, title, repository, branch, commit, event, who tr
 duration, attempt, and "Open on GitHub". Then each job with its state and duration, and its steps;
 a failed job is open, its failed steps marked, and its log excerpt below in a plain `<pre>` (a
 note when lines were dropped, when GitHub no longer has the log, when it was too large, or when it
-needs a credential). A run whose jobs were not copied (`jobs_read` false) says so. The page polls every 5 s while the run is unfinished. A run that is unknown
+needs a credential). A run whose jobs were not copied (`jobs_read` false) says so. The page polls
+every 5 s while the run is unfinished, and after it failed for as long as its jobs are not yet
+copied, a job is still shown running or a log is still pending: a sync writes the run, then its
+jobs, then the logs, up to a minute apart, and the page must not stop between them. A run that is unknown
 or out of scope shows the not-found state, and a malformed address does too.
 
 ### The settings card

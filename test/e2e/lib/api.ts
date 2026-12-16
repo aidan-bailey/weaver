@@ -2512,6 +2512,27 @@ export async function updateNamespaceRepository(
   return body.data;
 }
 
+/** A repository's loom state (GET .../repositories/{id}/loom): its workspace, what that is cloned from, and the set-up. */
+export interface RepositoryLoomState {
+  workspace: string | null;
+  origin: 'weaver' | 'github' | 'other_copy' | 'none' | 'unknown' | null;
+  setup: { state: 'pending' | 'cloning' | 'failed' | null; error: string | null; detail: string | null; at: string | null };
+  warning: string;
+}
+
+export async function getRepositoryLoomState(
+  request: APIRequestContext,
+  token: string,
+  slug: string,
+  repoId: string,
+): Promise<RepositoryLoomState> {
+  const res = await request.get(`${BASE_URL}/api/v1/namespaces/${slug}/repositories/${repoId}/loom`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`Read repository loom state failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
 /** Like updateNamespaceRepository, but returns the status and error key instead of throwing, for tests of a refusal. */
 export async function tryUpdateNamespaceRepository(
   request: APIRequestContext,

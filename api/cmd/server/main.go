@@ -536,11 +536,20 @@ func main() {
 	// key, started beside the HTTP server; nil when loom is off. Only the API runs
 	// it, not the worker: each run revokes the keys an earlier one minted.
 	var loomWeaver *service.LoomWeaverConnector
+	// loomWorkspaceClient stays a nil interface with loom off: a nil
+	// *loom.Client assigned to it would not be nil.
+	var loomWorkspaceClient service.LoomWorkspaceClient
 	if loomCfg != nil {
 		// Set Loom only when configured: a nil *loom.Client in the interface
 		// would not be nil.
 		loomClient := loom.New(loomCfg.URL, loomCfg.Token)
 		agentDeps.Loom = loomClient
+		loomWorkspaceClient = loomClient
+		// A repository created from now on gets its loom workspace set up by
+		// the worker, which clones from Weaver's copy: only with hosting on.
+		if mirrorCfg.Enabled() {
+			sourceRepoService.SetLoomSetups(repository.NewLoomSetupRepository(db))
+		}
 		// Only the API streams from loom; the worker's deps never set Stream.
 		agentDeps.Stream = loomClient
 		agentDeps.AgentUserEmail = loomCfg.AgentUser
@@ -568,6 +577,20 @@ func main() {
 		// A continuing start checks the branch it would continue in the mirror.
 		agentDeps.BranchMirror = pullRequestDeps.Mirror
 	}
+	// The repository settings' loom workspace routes answer loom_not_configured
+	// themselves when Loom is nil.
+	loomWorkspaces := handler.NewLoomWorkspaceHandler(service.NewLoomWorkspaceService(service.LoomWorkspaceDeps{
+		Loom:           loomWorkspaceClient,
+		Repos:          sourceRepoRepo,
+		Namespaces:     namespaceRepo,
+		NSMembers:      namespaceMemberRepo,
+		Access:         projectSourceRepoRepo,
+		Mirrors:        repository.NewRepoMirrorRepository(db),
+		Setups:         repository.NewLoomSetupRepository(db),
+		Users:          userRepo,
+		AgentUserEmail: agentDeps.AgentUserEmail,
+		Hosting:        mirrorCfg.Enabled(),
+	}))
 	agentSessionService := service.NewAgentSessionService(agentDeps)
 	pullRequestDeps.Lander = agentSessionService
 	pullRequestDeps.Log = activityLog
@@ -1087,6 +1110,9 @@ func main() {
 							r.Patch("/", sourceRepos.UpdateNamespace)
 							r.Delete("/", sourceRepos.DeleteNamespace)
 							r.Post("/sync", sourceRepos.SyncNamespace)
+							r.Get("/loom", loomWorkspaces.State)
+							r.Post("/loom/setup", loomWorkspaces.Setup)
+							r.Put("/loom/origin", loomWorkspaces.MoveOrigin)
 							r.Route("/"+handler.PathLabels, labels.ScopeRoutes(model.LabelScopeRepository))
 							r.Route("/"+handler.PathAgentEnv, agentEnv.ScopeRoutes(model.AgentEnvScopeRepository))
 							r.Route("/"+handler.PathAgentEnvDefaults, agentEnv.DefaultsRoutes)

@@ -19,6 +19,47 @@ export function statusBoardColumns(statuses: WorkflowStatus[], label: (s: Workfl
     .map((s) => ({ key: s.name, label: label(s), category: s.category }))
 }
 
+/**
+ * `columns`, with a column added for each status an item holds that has none, so the board drops no
+ * item: a project's board columns are its default workflow's, and an item of a type mapped to another
+ * workflow can hold a status outside it. An added column takes its label and category from `known`
+ * (a status no workflow knows: its name, and the item's category) and goes after the last column of
+ * its category, or of an earlier one; added columns of one category are in position order.
+ */
+export function withHeldStatusColumns(
+  columns: BoardColumn[],
+  items: { status: string; status_category?: string }[],
+  known: WorkflowStatus[],
+  label: (s: WorkflowStatus) => string,
+): BoardColumn[] {
+  const have = new Set(columns.map((c) => c.key))
+  const added: WorkflowStatus[] = []
+  for (const item of items) {
+    if (have.has(item.status)) continue
+    have.add(item.status)
+    added.push(known.find((s) => s.name === item.status) ?? {
+      id: item.status,
+      name: item.status,
+      display_name: item.status,
+      category: categoryColumnOf(item),
+      position: Number.MAX_SAFE_INTEGER,
+      color: null,
+    })
+  }
+  if (added.length === 0) return columns
+  const rank = (category: string) => {
+    const i = STATUS_CATEGORIES.findIndex((c) => c === category)
+    return i < 0 ? 0 : i
+  }
+  const out = [...columns]
+  for (const s of added.sort((a, b) => a.position - b.position || a.name.localeCompare(b.name))) {
+    let at = out.length
+    while (at > 0 && rank(out[at - 1].category) > rank(s.category)) at--
+    out.splice(at, 0, { key: s.name, label: label(s), category: s.category })
+  }
+  return out
+}
+
 /** One column per status category, in the order the global views show them. */
 export function categoryBoardColumns(label: (c: StatusCategory) => string): BoardColumn[] {
   return STATUS_CATEGORIES.map((c) => ({ key: c, label: label(c), category: c }))

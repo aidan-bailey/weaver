@@ -1399,3 +1399,100 @@ func TestSourceRepoReach_RefusesWithoutLabelOps(t *testing.T) {
 		t.Errorf("the refused delete removed the repository: %v", err)
 	}
 }
+
+// --- automatic loom set-up ---
+
+func TestCreateNamespaceRepo_RequestsALoomSetup(t *testing.T) {
+	create := func(e *srTestEnv) (*model.SourceRepo, error) {
+		return e.svc.CreateNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleOwner), "acme",
+			CreateSourceRepoInput{URL: "github.com/a/b"})
+	}
+	t.Run("with loom on, the new repository is requested without retry", func(t *testing.T) {
+		e := newSRTestEnv(t)
+		setups := &lwFakeSetups{}
+		e.svc.SetLoomSetups(setups)
+		repo, err := create(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := setups.requests[repo.ID]; !ok || got.retry || len(setups.requests) != 1 {
+			t.Fatalf("requests = %+v, want one for %s without retry", setups.requests, repo.ID)
+		}
+	})
+	t.Run("without loom, the create succeeds and nothing is requested", func(t *testing.T) {
+		e := newSRTestEnv(t)
+		if _, err := create(e); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("a failed request still returns the repository", func(t *testing.T) {
+		e := newSRTestEnv(t)
+		setups := &lwFakeSetups{requestErr: errors.New("db down")}
+		e.svc.SetLoomSetups(setups)
+		repo, err := create(e)
+		if err != nil || repo == nil {
+			t.Fatalf("create = %v, %v", repo, err)
+		}
+	})
+	t.Run("a rejected create requests nothing", func(t *testing.T) {
+		e := newSRTestEnv(t)
+		setups := &lwFakeSetups{}
+		e.svc.SetLoomSetups(setups)
+		_, err := e.svc.CreateNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleOwner), "acme",
+			CreateSourceRepoInput{URL: "not a url"})
+		if err == nil || len(setups.requests) != 0 {
+			t.Fatalf("err %v, requests %+v", err, setups.requests)
+		}
+	})
+}
+
+func TestUpdateNamespaceRepo_LoomWorkspaceClearsTheSetup(t *testing.T) {
+	update := func(t *testing.T, input UpdateSourceRepoInput, setups *lwFakeSetups) {
+		t.Helper()
+		e := newSRTestEnv(t)
+		if setups != nil {
+			e.svc.SetLoomSetups(setups)
+		}
+		repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+		if setups != nil {
+			setups.Request(context.Background(), repo.ID, false)
+		}
+		if _, err := e.svc.UpdateNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleAdmin), "acme", repo.ID, input); err != nil {
+			t.Fatal(err)
+		}
+		if setups != nil && len(setups.cleared) > 0 && setups.cleared[0] != repo.ID {
+			t.Fatalf("cleared %v, want %s", setups.cleared, repo.ID)
+		}
+	}
+	t.Run("setting a workspace clears the set-up", func(t *testing.T) {
+		s := &lwFakeSetups{}
+		update(t, UpdateSourceRepoInput{LoomWorkspaceSet: true, LoomWorkspace: strPtrSR("w")}, s)
+		if len(s.cleared) != 1 {
+			t.Fatalf("cleared = %v", s.cleared)
+		}
+	})
+	t.Run("unmapping clears the set-up", func(t *testing.T) {
+		s := &lwFakeSetups{}
+		update(t, UpdateSourceRepoInput{LoomWorkspaceSet: true}, s)
+		if len(s.cleared) != 1 {
+			t.Fatalf("cleared = %v", s.cleared)
+		}
+	})
+	t.Run("an update that leaves loom_workspace out does not", func(t *testing.T) {
+		s := &lwFakeSetups{}
+		update(t, UpdateSourceRepoInput{Name: strPtrSR("Renamed")}, s)
+		if len(s.cleared) != 0 {
+			t.Fatalf("cleared = %v", s.cleared)
+		}
+	})
+	t.Run("a failing clear does not fail the update", func(t *testing.T) {
+		s := &lwFakeSetups{clearErr: errors.New("db down")}
+		update(t, UpdateSourceRepoInput{LoomWorkspaceSet: true, LoomWorkspace: strPtrSR("w")}, s)
+		if len(s.cleared) != 1 {
+			t.Fatalf("cleared = %v", s.cleared)
+		}
+	})
+	t.Run("without loom the update works", func(t *testing.T) {
+		update(t, UpdateSourceRepoInput{LoomWorkspaceSet: true, LoomWorkspace: strPtrSR("w")}, nil)
+	})
+}

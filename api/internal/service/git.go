@@ -129,19 +129,18 @@ func (s *GitService) Authenticate(ctx context.Context, authorization string) (*m
 }
 
 // Open checks that the caller may clone (push false) or push (push true) the
-// repository named name, and that Weaver's copy is ready for it. It returns a
+// repository with ID repoID, and that Weaver's copy is ready for it. The ID
+// alone identifies the repository: the name in a clone URL is not checked, so
+// renaming a repository breaks no checkout. It returns a
 // *GitError for every answer a git client should read; any other error is a
 // failure of a dependency.
-func (s *GitService) Open(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, name string, push bool) error {
-	repo, canWrite, err := resolveRepoWriteAccess(ctx, s.repos, s.members, s.access, info, repoID)
+func (s *GitService) Open(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, push bool) error {
+	_, canWrite, err := resolveRepoWriteAccess(ctx, s.repos, s.members, s.access, info, repoID)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
 			return gitErr(http.StatusNotFound, "repository not found")
 		}
 		return fmt.Errorf("checking repository access: %w", err)
-	}
-	if repo.Name != name {
-		return gitErr(http.StatusNotFound, "repository not found")
 	}
 	if push {
 		if !info.HasPermission(http.MethodPost) {

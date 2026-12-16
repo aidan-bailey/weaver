@@ -163,6 +163,7 @@ export function RepositoryCatalog({ slug, canManage, description }: RepositoryCa
           error={formError}
           loomWorkspaces={showLoom ? (loomWorkspaces.data ?? []) : undefined}
           loomWorkspacesError={loomWorkspaces.isError}
+          slug={slug}
           showCodeIntelligence={showCodeIntelligence}
         />
       )}

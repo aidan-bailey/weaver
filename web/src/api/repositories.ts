@@ -112,6 +112,38 @@ export async function syncNamespaceRepo(slug: string, repoId: string) {
   await api.post(`/namespaces/${slug}/repositories/${repoId}/sync`)
 }
 
+// --- Loom workspace ---
+
+/** What a loom workspace pushes to: Weaver's copy, GitHub, another repository's copy in Weaver, nowhere, or what loom did not report. */
+export type RepoLoomOrigin = 'weaver' | 'github' | 'other_copy' | 'none' | 'unknown'
+
+/** A repository's loom workspace and the automatic set-up of one. */
+export interface RepoLoomState {
+  workspace: string | null
+  /** Null while there is no workspace. */
+  origin: RepoLoomOrigin | null
+  /** state is null when no set-up is wanted; error is an error key (translate as `errors.<key>`) and detail is loom's own text. */
+  setup: { state: 'pending' | 'cloning' | 'failed' | null; error: string | null; detail: string | null; at: string | null }
+  /** Set when the move left something for the user to check; empty otherwise. */
+  warning: string
+}
+
+export async function getRepoLoomState(slug: string, repoId: string) {
+  const res = await api.get<DataResponse<RepoLoomState>>(`/namespaces/${slug}/repositories/${repoId}/loom`)
+  return res.data.data
+}
+
+/** Asks for the automatic set-up (a clone from Weaver's copy) of a repository with no workspace. */
+export async function requestRepoLoomSetup(slug: string, repoId: string) {
+  const res = await api.post<DataResponse<RepoLoomState>>(`/namespaces/${slug}/repositories/${repoId}/loom/setup`)
+  return res.data.data
+}
+
+export async function moveRepoLoomOrigin(slug: string, repoId: string, target: 'weaver' | 'github') {
+  const res = await api.put<DataResponse<RepoLoomState>>(`/namespaces/${slug}/repositories/${repoId}/loom/origin`, { target })
+  return res.data.data
+}
+
 // --- Project assignment ---
 
 export async function listProjectRepos(projectKey: string, namespaceSlug?: string) {

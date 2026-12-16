@@ -11,6 +11,10 @@
 - An E2E spec that maps a type to a custom workflow (`setProjectTypeWorkflow` in `test/e2e/lib/api.ts`) must also set that workflow as the project default (`setProjectDefaultWorkflow`, same file), or the board never offers its transitions. `test/e2e/tests/workitems/transition-actions-trigger.spec.ts` does both.
 - A real project that maps a type to a workflow other than its default sees board columns and "Move to" targets that don't match what the API allows for that type's items. Fixing it means resolving the workflow per item on the board, which the board doesn't do today.
 
+## An item outside the default workflow still has a column
+
+`BoardView` (`web/src/components/workitems/BoardView.tsx`) adds a column for each status its items hold that the default workflow lacks, through `withHeldStatusColumns` (`web/src/utils/workItemBoard.ts`), named from the project's available statuses and placed after the last column of its category. Without it `groupIntoColumns` drops the item and the board shows nothing for it, with no error: a task in `plan` on a project whose default workflow has no `plan`. The added column exists only while an item holds its status, and its cards have no "Move to" targets, because the transitions are still the default workflow's. `an item whose status is outside the default workflow has a column` in `test/e2e/tests/workitems/board-drag.spec.ts` covers it.
+
 ## What the gates won't tell you
 
 Vitest has no DOM and no API, and the Go tests never render a board, so only an E2E spec that drags a card of a mapped type shows the mismatch.

@@ -66,7 +66,7 @@ No built-in session agent ships today. To add one:
 
 1. **A `BuiltinAgents` entry** (`api/internal/assistant/agents.go`) with `Place: PlaceSession`, a tool set from `SessionToolSets`, an optional `PermissionMode` from `assistant.PermissionModes`, and its default instructions from an embedded file (an admin's edit of them is held to `MaxSessionAgentInstructionsBytes`). Its tool set, place and permission mode come from code at run time (`overlayBuiltin`), and code finds it by its stored key. Set its unattended rule to off: a session agent's is forced to that.
 2. **Two tests assume chat agents** and fail on the entry. `TestBuiltinAgents_AreChatAgents` says no built-in has a place but chat or a permission mode: change it to hold the new entry. `TestBuiltinAgents_AreWellFormed` looks the tool set up in the runner's table (`ToolSetByName`), which a session set isn't in, and holds every built-in's instructions to the chat cap `MaxAgentInstructionsBytes`: branch it on the place for the tool set and for the cap.
-3. **A migration** that inserts the row with the same name, description and icon as the entry and `place = 'session'` (models in "Adding a built-in agent"; the columns come from `000116_assistant_agent_place`). The `assistant_agents_session_fields` CHECK allows `account` and `permission_mode` only on a session row.
+3. **A migration** that inserts the row with the same name, description and icon as the entry and `place = 'session'` (models in "Adding a built-in agent"; the columns come from `000117_assistant_agent_place`). The `assistant_agents_session_fields` CHECK allows `account` and `permission_mode` only on a session row.
 4. **`RESERVED_AGENT_KEYS`** (`web/src/utils/assistantAgents.ts`), as for a chat agent.
 
 ### Traps

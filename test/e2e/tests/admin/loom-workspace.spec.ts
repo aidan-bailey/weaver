@@ -40,6 +40,14 @@ async function useInProject(request: APIRequestContext, testUser: TestUser, proj
   await api.assignProjectRepository(request, testUser.token, project.key, repoId);
 }
 
+/**
+ * Removes the project a test made. The admin Directory lists every project of the instance by name, 20 to a page, and
+ * specs that run after this one look for their own project in it: leaving seven projects behind pushed one off its first page.
+ */
+async function removeProject(request: APIRequestContext, projectKey: string) {
+  await api.deleteProject(request, getAdminToken(), projectKey).catch(() => undefined);
+}
+
 async function workspaceOf(request: APIRequestContext, repoId: string): Promise<string | null> {
   const repos = await api.listNamespaceRepositories(request, getAdminToken(), 'default');
   return repos.find((r) => r.id === repoId)?.loom_workspace ?? null;
@@ -96,6 +104,7 @@ test.describe('Loom workspaces cloned from Weaver (admin)', () => {
       expect(state.setup.state).toBeNull();
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      await removeProject(request, testProject.key);
     }
   });
 
@@ -120,6 +129,7 @@ test.describe('Loom workspaces cloned from Weaver (admin)', () => {
       expect(await workspaceOf(request, repo.id)).toBe(expected);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      await removeProject(request, testProject.key);
     }
   });
 
@@ -157,6 +167,7 @@ test.describe('Loom workspaces cloned from Weaver (admin)', () => {
       ]);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      await removeProject(request, testProject.key);
     }
   });
 
@@ -183,6 +194,7 @@ test.describe('Loom workspaces cloned from Weaver (admin)', () => {
       await expect(panel.getByText('Weaver', { exact: true })).toHaveCount(0);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      await removeProject(request, testProject.key);
     }
   });
 
@@ -212,6 +224,7 @@ test.describe('Loom workspaces cloned from Weaver (admin)', () => {
       await expect(panel.getByRole('button', { name: 'Move back to GitHub', exact: true })).toBeVisible();
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      await removeProject(request, testProject.key);
     }
   });
 
@@ -237,6 +250,7 @@ test.describe('Loom workspaces cloned from Weaver (admin)', () => {
       await expect.poll(() => workspaceOf(request, repo.id), { timeout: 90000 }).toBe(`e2e-${repo.id.slice(0, 8)}`);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      await removeProject(request, testProject.key);
     }
   });
 

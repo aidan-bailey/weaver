@@ -71,6 +71,19 @@ export async function createProject(
   return body.data;
 }
 
+/** Deletes a project (DELETE /api/v1/{namespace}/projects/{key}); as the system admin or the project's owner. */
+export async function deleteProject(
+  request: APIRequestContext,
+  token: string,
+  key: string,
+  namespace = 'default',
+): Promise<void> {
+  const res = await request.delete(`${BASE_URL}/api/v1/${namespace}/projects/${key}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`Delete project failed (${res.status()}): ${await res.text()}`);
+}
+
 export async function listUsers(
   request: APIRequestContext,
   adminToken: string,

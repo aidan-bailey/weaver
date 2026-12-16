@@ -52,6 +52,17 @@ type BuiltinAgent struct {
 	Key, Name, Description, Icon string
 	ToolSet, UnattendedRule      string
 	Instructions                 string
+	// Place is where the agent runs; "" reads as PlaceChat (PlaceOrChat).
+	// PermissionMode is a session agent's loom permission mode.
+	Place, PermissionMode string
+}
+
+// PlaceOrChat returns the agent's place, PlaceChat when it has none.
+func (b BuiltinAgent) PlaceOrChat() string {
+	if b.Place == "" {
+		return PlaceChat
+	}
+	return b.Place
 }
 
 //go:embed assistant_instructions.txt

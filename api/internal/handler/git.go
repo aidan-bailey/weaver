@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -262,12 +263,20 @@ const settleDeadline = 10 * time.Second
 
 // setConnDeadlines sets the connection's read and write deadlines. A
 // response writer that cannot (a test recorder) is left alone; any other
-// failure is logged and the request carries on.
+// failure is logged and the request carries on. A client that hung up leaves
+// a closed connection and a done context, which every call after it fails on:
+// that is logged at debug, the rest as a warning.
 func setConnDeadlines(ctx context.Context, rc *http.ResponseController, t time.Time) {
 	for name, set := range map[string]func(time.Time) error{"read": rc.SetReadDeadline, "write": rc.SetWriteDeadline} {
-		if err := set(t); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			log.Ctx(ctx).Warn().Err(err).Str("deadline", name).Msg("git: setting a connection deadline failed")
+		err := set(t)
+		if err == nil || errors.Is(err, http.ErrNotSupported) {
+			continue
 		}
+		ev := log.Ctx(ctx).Warn()
+		if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+			ev = log.Ctx(ctx).Debug()
+		}
+		ev.Err(err).Str("deadline", name).Msg("git: setting a connection deadline failed")
 	}
 }
 

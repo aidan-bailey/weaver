@@ -1237,6 +1237,59 @@ func TestGit_ResponseHeaders(t *testing.T) {
 	}
 }
 
+// deadlineWriter is a response writer whose connection refuses deadlines
+// with err.
+type deadlineWriter struct {
+	http.ResponseWriter
+	err error
+}
+
+func (d deadlineWriter) SetReadDeadline(time.Time) error  { return d.err }
+func (d deadlineWriter) SetWriteDeadline(time.Time) error { return d.err }
+
+// A deadline that cannot be set because the client hung up is routine and
+// logged at debug; any other failure is a warning.
+func TestSetConnDeadlines_LogLevel(t *testing.T) {
+	gone, cancelGone := context.WithCancel(context.Background())
+	cancelGone()
+	closed := &net.OpError{Op: "set", Net: "tcp", Err: net.ErrClosed}
+	tests := []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want string // the level of both lines; "" = nothing logged
+	}{
+		{"another failure", context.Background(), errors.New("boom"), "warn"},
+		{"a closed connection", context.Background(), closed, "debug"},
+		{"the request's context is done", gone, errors.New("boom"), "debug"},
+		{"not supported", context.Background(), http.ErrNotSupported, ""},
+		{"no failure", context.Background(), nil, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			ctx := zerolog.New(&buf).WithContext(tt.ctx)
+			rc := http.NewResponseController(deadlineWriter{ResponseWriter: httptest.NewRecorder(), err: tt.err})
+			setConnDeadlines(ctx, rc, time.Now())
+			lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+			if tt.want == "" {
+				if buf.Len() != 0 {
+					t.Errorf("logged %q, want nothing", buf.String())
+				}
+				return
+			}
+			if len(lines) != 2 {
+				t.Fatalf("logged %d lines, want one per deadline: %q", len(lines), buf.String())
+			}
+			for _, l := range lines {
+				if !strings.Contains(l, `"level":"`+tt.want+`"`) {
+					t.Errorf("line %s, want level %s", l, tt.want)
+				}
+			}
+		})
+	}
+}
+
 func TestStopStreams_WaitsForACallInFlight(t *testing.T) {
 	var g guard
 	g.mu.Lock() // a Read blocked on a client that stopped sending

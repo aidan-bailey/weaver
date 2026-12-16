@@ -130,6 +130,43 @@ export async function stubWeaver(request: APIRequestContext): Promise<StubWeaver
   return res.json();
 }
 
+/** What the stub lists as a workspace's `origin`: a kind (`other` is a checkout not on Weaver), or the whole object. */
+export type StubOrigin = 'weaver' | 'other' | 'none' | 'unknown' | { kind: string; repository_id: string };
+
+/** Adds a workspace to the stub's list (POST /__stub/workspaces); it stays for the life of the stub, so name it uniquely. */
+export async function addStubWorkspace(request: APIRequestContext, name: string, origin: StubOrigin): Promise<void> {
+  const res = await request.post(`${LOOM_STUB_URL}/__stub/workspaces`, { data: { name, origin } });
+  if (!res.ok()) throw new Error(`Stub workspace add failed (${res.status()}): ${await res.text()}`);
+}
+
+/**
+ * Scripts how the stub answers one repository (POST /__stub/setups), replacing any script before it: `fail` makes the
+ * workspace route answer `failed` with that text until a call carries `retry: true`, `refuse` makes it a 409 with that
+ * text, and `moveRefuse` makes the origin route a 409 with that text.
+ */
+export async function scriptStubSetup(
+  request: APIRequestContext,
+  repoId: string,
+  script: { fail?: string; refuse?: string; moveRefuse?: string },
+): Promise<void> {
+  const res = await request.post(`${LOOM_STUB_URL}/__stub/setups`, { data: { repository_id: repoId, ...script } });
+  if (!res.ok()) throw new Error(`Stub setup script failed (${res.status()}): ${await res.text()}`);
+}
+
+/** A call of the stub's workspace or origin route; `body` is what Weaver sent. */
+export interface StubWorkspaceCall {
+  route: 'workspace' | 'origin';
+  repository_id: string;
+  body: { retry?: boolean; workspace?: string; target?: string } | null;
+}
+
+/** Every call the stub's two Weaver routes received, in order. */
+export async function stubWorkspaceCalls(request: APIRequestContext): Promise<StubWorkspaceCall[]> {
+  const res = await request.get(`${LOOM_STUB_URL}/__stub/workspace-calls`);
+  if (!res.ok()) throw new Error(`Loom stub workspace calls failed (${res.status()})`);
+  return res.json();
+}
+
 /** The loom session behind the item's agent session (GET .../agent-session as testUser). */
 export async function loomSessionId(
   request: APIRequestContext,

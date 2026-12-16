@@ -233,25 +233,6 @@ func TestEnsure_UnknownLayoutIsNotConverted(t *testing.T) {
 	}
 }
 
-func TestEnsure_ConvertedMirrorIsLeftAlone(t *testing.T) {
-	ctx := context.Background()
-	up := newUpstream(t)
-	dir := mirrorDir(t)
-	m := testMirror()
-	if err := m.Ensure(ctx, dir, fileURL(up)); err != nil {
-		t.Fatal(err)
-	}
-	moved := gitT(t, up, "rev-parse", "main~1")
-	gitT(t, dir, "fetch", "--quiet", "origin")
-	gitT(t, dir, "update-ref", "refs/upstream/heads/main", moved)
-	if err := m.Ensure(ctx, dir, fileURL(up)); err != nil {
-		t.Fatalf("second Ensure: %v", err)
-	}
-	if got := gitT(t, dir, "rev-parse", "refs/upstream/heads/main"); got != moved {
-		t.Errorf("refs/upstream/heads/main = %s, want %s untouched", got, moved)
-	}
-}
-
 // The layout file is what says a mirror is converted. A converted mirror's
 // refspecs already make a second conversion a no-op for its refs, so the state
 // here is built to show it: the old fetch refspec, which conversion would

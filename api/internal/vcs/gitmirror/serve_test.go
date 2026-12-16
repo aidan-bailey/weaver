@@ -149,9 +149,22 @@ func TestServer_EnvCarriesPushRules(t *testing.T) {
 	if vars["GIT_CONFIG_NOSYSTEM"] != "1" || vars["GIT_CONFIG_GLOBAL"] != "/dev/null" {
 		t.Errorf("NOSYSTEM = %q, GLOBAL = %q, want 1 and /dev/null", vars["GIT_CONFIG_NOSYSTEM"], vars["GIT_CONFIG_GLOBAL"])
 	}
-	for _, leaked := range []string{"WEAVER_SERVE_TEST_LEAK", "GIT_DIR", "GIT_PROTOCOL", "GITHUB_TOKEN"} {
-		if v, ok := vars[leaked]; ok {
-			t.Errorf("%s=%q reached git from the worker's environment", leaked, v)
+	// Every name git sees is one Server.env builds on purpose: a name added
+	// there is added here, and a variable of the worker's own never gets in.
+	allowed := map[string]bool{
+		"PATH": true, "HOME": true, "LC_ALL": true,
+		"GIT_CONFIG_GLOBAL": true, "GIT_CONFIG_NOSYSTEM": true, "GIT_TERMINAL_PROMPT": true,
+		"GIT_CONFIG_COUNT": true,
+		// Set by the shell that starts the fake git, not by Server.env.
+		"PWD": true, "OLDPWD": true, "SHLVL": true, "_": true,
+	}
+	for i := range pairs {
+		allowed["GIT_CONFIG_KEY_"+strconv.Itoa(i)] = true
+		allowed["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] = true
+	}
+	for name, v := range vars {
+		if !allowed[name] {
+			t.Errorf("%s=%q is in git's environment but not in the allowed set", name, v)
 		}
 	}
 	if vars["PATH"] != os.Getenv("PATH") {

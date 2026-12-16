@@ -234,7 +234,9 @@ frame.
 - `elsewhere` when the dock shows an item and the page has none, except on the Agents workspace,
   which is `none`: its bare page keeps an agent the URL does not name, and its rail marks the
   current one. A workspace URL that selects an item is a page with that item, so `differs` applies
-  there as on an item page.
+  there as on an item page. A page's own selection is exempt in the same way (amended during the
+  build): while the dock shows the item the graph's selection (`showItem`) named on this page, the
+  result is `none`; picking another item from the dock's list there is `elsewhere` again.
 
 For `differs`, `Dock` draws a line under the top line (above the tabs), `role="status"`:
 "Showing ADEVT-12. This page is ADEVT-40." and a button "Show this page's chat"

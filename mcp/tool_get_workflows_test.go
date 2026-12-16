@@ -201,3 +201,49 @@ func TestFormatActionRules_SaysWhenNoAgentIsRunnable(t *testing.T) {
 		t.Errorf("the rules print an agents line though no type needs an agent:\n%s", got)
 	}
 }
+
+func TestGetWorkflows_PrintsAgentSettings(t *testing.T) {
+	statuses := gwStatuses
+	t.Run("one workflow", func(t *testing.T) {
+		api := newFakeAPI(t)
+		api.data("GET /api/v1/admin/workflows", []map[string]any{
+			{"id": "wf-1", "name": "Flow", "statuses": statuses, "agent_moves_items": true, "merged_status": "done"},
+			{"id": "wf-2", "name": "Plain", "statuses": statuses, "agent_moves_items": false, "merged_status": nil},
+		})
+		for ref, want := range map[string][]string{
+			"wf-1": {"Agent sessions move items: yes", "On merge, items move to: Done (done)"},
+			"wf-2": {"Agent sessions move items: no", "On merge, items move to: (nothing)"},
+		} {
+			api.data("GET /api/v1/admin/workflows/"+ref, map[string]any{
+				"id": ref, "name": map[string]string{"wf-1": "Flow", "wf-2": "Plain"}[ref], "statuses": statuses, "transitions": []any{},
+				"agent_moves_items": ref == "wf-1", "merged_status": map[bool]any{true: "done", false: nil}[ref == "wf-1"],
+			})
+			text, isErr := runTool(t, handleGetWorkflows, map[string]any{"workflows": []any{ref}})
+			if isErr {
+				t.Fatalf("%s: error result: %s", ref, text)
+			}
+			for _, w := range want {
+				if !strings.Contains(text, w) {
+					t.Errorf("%s: result lacks %q:\n%s", ref, w, text)
+				}
+			}
+		}
+	})
+	t.Run("the list marks a workflow whose sessions move items", func(t *testing.T) {
+		api := newFakeAPI(t)
+		api.data("GET /api/v1/admin/workflows", []map[string]any{
+			{"id": "wf-1", "name": "Flow", "statuses": statuses, "agent_moves_items": true, "merged_status": "done"},
+			{"id": "wf-2", "name": "Plain", "statuses": statuses},
+		})
+		text, isErr := runTool(t, handleGetWorkflows, map[string]any{})
+		if isErr {
+			t.Fatalf("error result: %s", text)
+		}
+		if !strings.Contains(text, "- **Flow** (agent sessions move items)\n") {
+			t.Errorf("result lacks the mark on Flow:\n%s", text)
+		}
+		if !strings.Contains(text, "- **Plain**\n") {
+			t.Errorf("Plain should carry no mark:\n%s", text)
+		}
+	})
+}

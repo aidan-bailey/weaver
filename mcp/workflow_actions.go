@@ -24,6 +24,11 @@ type WorkflowDetail struct {
 	IsDefault   bool                 `json:"is_default"`
 	Statuses    []WorkflowStatus     `json:"statuses"`
 	Transitions []WorkflowTransition `json:"transitions"`
+	// AgentMovesItems and MergedStatus are the workflow's two agent settings:
+	// whether a session started on an item moves it through the statuses, and
+	// the status (by name) the item moves to when its pull request merges.
+	AgentMovesItems bool    `json:"agent_moves_items"`
+	MergedStatus    *string `json:"merged_status"`
 }
 
 // workflowStatusBody, workflowTransitionBody and workflowSaveBody are what
@@ -46,10 +51,14 @@ type workflowTransitionBody struct {
 }
 
 type workflowSaveBody struct {
-	Name        *string                  `json:"name,omitempty"`
-	Description *string                  `json:"description,omitempty"`
-	Statuses    []workflowStatusBody     `json:"statuses"`
-	Transitions []workflowTransitionBody `json:"transitions"`
+	Name        *string `json:"name,omitempty"`
+	Description *string `json:"description,omitempty"`
+	// AgentMovesItems and MergedStatus are left out when nil, which keeps the
+	// stored value; a MergedStatus of "" clears it.
+	AgentMovesItems *bool                    `json:"agent_moves_items,omitempty"`
+	MergedStatus    *string                  `json:"merged_status,omitempty"`
+	Statuses        []workflowStatusBody     `json:"statuses"`
+	Transitions     []workflowTransitionBody `json:"transitions"`
 }
 
 // WorkflowTransition is a move between two statuses, named by status name.

@@ -13,9 +13,9 @@ import (
 
 func getWorkflowsTool(string) mcp.Tool {
 	return rawTool("get_workflows",
-		"Without workflows: every workflow with its statuses. With workflows: each one's statuses, transitions (with IDs) and every transition's actions with their prompts, then the rules actions follow. Needs a system administrator.",
+		"Lists workflows' statuses; given workflows, also their agent settings, transitions, each transition's actions with prompts, and the action rules. System admins only.",
 		`{"type":"object","properties":{
-"workflows":{"type":"array","items":{"type":"string"},"description":"Workflow names or IDs"}}}`)
+"workflows":{"type":"array","items":{"type":"string"},"description":"Names or IDs"}}}`)
 }
 
 // isForbidden reports whether err is the API's HTTP 403.
@@ -85,6 +85,9 @@ func listWorkflowsResult(c *Client) *mcp.CallToolResult {
 		if w.ProjectID != nil {
 			sb.WriteString(" (project workflow)")
 		}
+		if w.AgentMovesItems {
+			sb.WriteString(" (agent sessions move items)")
+		}
 		sb.WriteString("\n")
 		for _, s := range w.Statuses {
 			fmt.Fprintf(&sb, "  - %s (%s, %s)\n", s.Name, s.DisplayName, s.Category)
@@ -97,6 +100,27 @@ func listWorkflowsResult(c *Client) *mcp.CallToolResult {
 		out.left("workflows not shown, call get_workflows with them: " + strings.Join(notShown, ", "))
 	}
 	return out.result()
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+// mergedStatusLabel names the status a merge moves items to, as "Display
+// (name)", or "(nothing)" when none is set.
+func mergedStatusLabel(w *WorkflowDetail) string {
+	if w.MergedStatus == nil || *w.MergedStatus == "" {
+		return "(nothing)"
+	}
+	for _, s := range w.Statuses {
+		if s.Name == *w.MergedStatus {
+			return fmt.Sprintf("%s (%s)", s.DisplayName, s.Name)
+		}
+	}
+	return *w.MergedStatus
 }
 
 // resolveWorkflow resolves a workflow by name or ID to its ID.
@@ -233,6 +257,7 @@ func workflowDetailsResult(c *Client, refs []string) *mcp.CallToolResult {
 		if w.ProjectID != nil {
 			head.WriteString("A project workflow: actions can't attach to it, so none are listed.\n")
 		}
+		fmt.Fprintf(&head, "\nAgent sessions move items: %s\nOn merge, items move to: %s\n", yesNo(w.AgentMovesItems), mergedStatusLabel(w))
 		head.WriteString("\n### Statuses\n\n")
 		for _, s := range w.Statuses {
 			fmt.Fprintf(&head, "- %s (%s, %s)\n", s.Name, s.DisplayName, s.Category)

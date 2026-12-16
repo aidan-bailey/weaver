@@ -2188,7 +2188,8 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   them.
 - The assistant builds actions through three MCP tools: `get_workflows`
   (`mcp/tool_get_workflows.go`) reads a workflow's transitions, their actions and the valid
-  types, policies, fields and placeholders in one call, without approval;
+  types, policies, fields and placeholders in one call, without approval, and prints its two agent
+  settings, `agent_moves_items` and `merged_status`;
   `save_transition_actions` (`mcp/tool_save_transition_actions.go`) creates, changes and reorders
   the actions of one transition in one call, and `delete` with kind `transition_action` removes
   them; both ask, and the approval card lists every action the call changes.
@@ -2441,6 +2442,9 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   creates or edits one system workflow per call (`workflow` omitted creates). An edit lists only
   what changes (statuses and transitions to add, change or remove), and the tool reads the
   workflow, applies the list and sends the full lists to `PATCH /api/v1/admin/workflows/{id}`.
+  It also sets the workflow's two agent settings, `agent_moves_items` and `merged_status` (empty
+  clears it), and refuses before any request an edit that leaves `merged_status` naming a status
+  the final list lacks.
   Every removed transition that has actions must be named in `drops_actions_on`; after approval the
   tool checks that list against Weaver and saves nothing when it differs. The assistant's card
   (`web/src/components/assistant/WorkflowApproval.tsx`) draws from the input alone, and the runner

@@ -136,10 +136,15 @@ export function startAgentOptions(
   return options
 }
 
+/** The agent a form starts with for the type: the Assistant for run_agent, none for every other type (a start_session's agent is a session agent, which the Assistant is not). */
+export function defaultAgentFor(type: TransitionActionType): string {
+  return type === 'run_agent' ? ASSISTANT_AGENT_KEY : ''
+}
+
 /** The form's agent after a type change: run_agent's and start_session's lists share no agent, so a change to a type that takes another kind of agent resets it (the Assistant for a run, none otherwise). */
 export function agentAfterTypeChange(from: TransitionActionType, to: TransitionActionType, current: string): string {
   if (actionTakesAgent(from) === actionTakesAgent(to)) return current
-  return to === 'run_agent' ? ASSISTANT_AGENT_KEY : ''
+  return defaultAgentFor(to)
 }
 
 /** The i18n key for a run_agent action with neither a skill nor a prompt, or null; mirrors the server's transition_action_run_needs_skill_or_prompt. */

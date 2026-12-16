@@ -3,7 +3,7 @@ import {
   ACTION_TYPES, CONTEXT_FIELDS, PLACEHOLDERS, MAX_PROMPT_LENGTH, POLICIES_BY_TYPE,
   defaultPolicy, policyAfterTypeChange, usesSession, skillNameError, actionContinuesBranch, actionTakesSkill, agentError, runContentError, SKILL_NAME_PATTERN, promptRequired, promptLength, tokenizePrompt, validatePrompt, promptError,
   placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary, postOutputTaken, actionAllowsHomeRepo,
-  actionTakesAgent, agentToSend, agentPatch, startAgentOptions, agentAfterTypeChange,
+  actionTakesAgent, agentToSend, agentPatch, startAgentOptions, agentAfterTypeChange, defaultAgentFor,
 } from './transitionActions'
 
 describe('rule tables', () => {
@@ -141,6 +141,20 @@ describe('startAgentOptions', () => {
 
   it('does not repeat an agent the list has', () => {
     expect(startAgentOptions(agents, 'reviewer', 'No agent')).toHaveLength(3)
+  })
+})
+
+describe('defaultAgentFor', () => {
+  it('is the Assistant for run_agent and none for every other type', () => {
+    expect(defaultAgentFor('run_agent')).toBe('assistant')
+    expect(defaultAgentFor('start_session')).toBe('')
+    expect(defaultAgentFor('prompt_session')).toBe('')
+    expect(defaultAgentFor('end_session')).toBe('')
+  })
+
+  it('makes a create form of the default start_session send no agent', () => {
+    expect(agentToSend('start_session', defaultAgentFor('start_session'))).toBeNull()
+    expect(startAgentOptions([], defaultAgentFor('start_session'), 'No agent').map((o) => o.key)).toEqual([''])
   })
 })
 

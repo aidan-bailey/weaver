@@ -24,6 +24,7 @@ import {
   agentPatch,
   agentToSend,
   CONTEXT_FIELDS,
+  defaultAgentFor,
   POLICIES_BY_TYPE,
   policyAfterTypeChange,
   postOutputTaken,
@@ -34,7 +35,6 @@ import {
   usesSession,
 } from '@/utils/transitionActions'
 import { getLocalizedError } from '@/utils/apiError'
-import { ASSISTANT_AGENT_KEY } from '@/api/assistantTypes'
 import {
   useCreateTransitionAction,
   useTransitionActionOptions,
@@ -74,7 +74,7 @@ function initialState(action: TransitionAction | null, postTaken: boolean): Form
       action_type: 'start_session',
       session_policy: 'reuse_or_new',
       prompt: '',
-      agent: ASSISTANT_AGENT_KEY,
+      agent: defaultAgentFor('start_session'),
       skill_name: '',
       context_fields: [],
       post_output_as_comment: !postTaken,
@@ -87,7 +87,7 @@ function initialState(action: TransitionAction | null, postTaken: boolean): Form
     action_type: action.action_type,
     session_policy: action.session_policy,
     prompt: action.prompt ?? '',
-    agent: action.agent ?? (action.action_type === 'start_session' ? '' : ASSISTANT_AGENT_KEY),
+    agent: action.agent ?? defaultAgentFor(action.action_type),
     skill_name: action.skill_name ?? '',
     context_fields: action.context_fields,
     // A row from before the one-per-transition rule may post alongside another; saving it clears the flag.

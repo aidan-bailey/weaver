@@ -8,12 +8,39 @@ import { NamespaceBadge } from '@/components/NamespaceBadge'
 import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useDockActions } from '@/hooks/useDock'
+import { useNow } from '@/hooks/useNow'
 import { AGENT_CHAT_COLOR, AGENT_CHAT_LABEL, agentChatStatus } from '@/utils/agentChats'
 import { spansNamespaces, type DockItem } from '@/utils/agentDock'
 import { AGENT_BADGE_COLOR, agentBadge } from '@/utils/agentSession'
-import { currentEntryKey, railEntries, workspacePath } from '@/utils/agentWorkspace'
+import { currentEntryKey, railEntries, railGroups, workspacePath, type RailEntry, type RailGroup } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
+import { chatWait, sessionWait, waitedFor, type Wait } from '@/utils/needsYou'
 import { AGENT_DOT, BORDER, ERROR_TEXT, MUTED } from './styles'
+
+/** The heading of each group of rows. */
+const GROUP_LABEL: Record<RailGroup, string> = {
+  answer: 'assistant.list.answer',
+  review: 'assistant.list.review',
+  other: 'assistant.list.agents',
+}
+
+/** How often the waits' durations are read again. */
+const CLOCK_TICK_MS = 30_000
+
+/** What a waiting row adds under its title: what is asked (or that an approval waits), then for how long; no time when unknown, nothing when neither is. */
+function WaitLines({ wait, now }: { wait: Wait; now: number }): ReactElement | null {
+  const { t } = useTranslation()
+  const reason = wait.approval ? t('feed.chat.approval') : wait.reason
+  const when = waitedFor(wait.since, now)
+  if (reason === '' && when === null) return null
+  const key = wait.kind === 'answer' ? 'feed.needsYou.waiting' : 'agent.wait.finished'
+  return (
+    <span data-testid="agent-rail-wait" className={`block space-y-0.5 text-xs ${MUTED}`}>
+      {reason !== '' && <span className="line-clamp-2 block break-words">{reason}</span>}
+      {when !== null && <span className="block truncate">{t(key, { when })}</span>}
+    </span>
+  )
+}
 
 interface AgentRailProps {
   /** The user's agents in the order to list them; undefined while they load. */
@@ -35,6 +62,7 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
   const { t } = useTranslation()
   const { namespaces } = useNamespaceContext()
   const { showChat } = useDockActions()
+  const now = useNow(CLOCK_TICK_MS)
   const entries = railEntries(rows ?? [], chats ?? [])
   const currentKey = currentEntryKey(entries, current)
   const labelled = spansNamespaces(entries.map((e) => ({ namespace_slug: e.item.namespace })))
@@ -46,6 +74,76 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
       {getLocalizedError(error, t, 'agentDock.loadFailed')}
     </p>
   )
+
+  const renderEntry = (entry: RailEntry): ReactElement => {
+    const isCurrent = entry.key === currentKey
+    const linkClass = `block space-y-0.5 rounded-md px-3 py-2 text-sm ${
+      isCurrent
+        ? 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-300 dark:bg-indigo-900/30 dark:text-indigo-300 dark:ring-indigo-700'
+        : 'text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
+    }`
+    if (entry.kind === 'chat') {
+      const { tab } = entry
+      const item = tab.item!
+      const status = agentChatStatus(tab)
+      const wait = chatWait(tab)
+      const namespace = namespaces.find((ns) => ns.slug === item.namespace)
+      return (
+        <li key={entry.key}>
+          <Link
+            to={workspacePath(entry.item)}
+            onClick={() => showChat(entry.item, tab.agent.key)}
+            aria-current={isCurrent ? 'true' : undefined}
+            data-testid="agent-workspace-chat-row"
+            className={linkClass}
+          >
+            <span className="flex items-center gap-1.5 text-xs">
+              <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${AGENT_DOT[AGENT_CHAT_COLOR[status]]}`} />
+              <span className="font-mono font-medium">{item.display_id}</span>
+              <span className={MUTED}>{t(AGENT_CHAT_LABEL[status])}</span>
+            </span>
+            <span className="line-clamp-2 block break-words font-medium">{item.title}</span>
+            <AgentMark agent={tab.agent} className={`text-xs ${MUTED}`} />
+            {wait && <WaitLines wait={wait} now={now} />}
+            {labelled &&
+              (namespace ? (
+                <NamespaceBadge slug={namespace.slug} name={namespace.display_name} icon={namespace.icon} color={namespace.color} />
+              ) : (
+                <span className={`block truncate text-xs ${MUTED}`}>{item.namespace}</span>
+              ))}
+          </Link>
+        </li>
+      )
+    }
+    const { row } = entry
+    const badge = agentBadge(row)
+    const wait = sessionWait(row)
+    const namespace = namespaces.find((ns) => ns.slug === row.namespace_slug)
+    return (
+      <li key={entry.key}>
+        <Link
+          to={workspacePath(entry.item)}
+          aria-current={isCurrent ? 'true' : undefined}
+          data-testid="agent-workspace-row"
+          className={linkClass}
+        >
+          <span className="flex items-center gap-1.5 text-xs">
+            <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${AGENT_DOT[AGENT_BADGE_COLOR[badge]]}`} />
+            <span className="font-mono font-medium">{`${row.project_key}-${row.item_number}`}</span>
+            <span className={MUTED}>{t(`agent.status.${badge}`)}</span>
+          </span>
+          <span className="line-clamp-2 block break-words font-medium">{row.item_title}</span>
+          {wait && <WaitLines wait={wait} now={now} />}
+          {labelled &&
+            (namespace ? (
+              <NamespaceBadge slug={namespace.slug} name={row.namespace_name} icon={namespace.icon} color={namespace.color} />
+            ) : (
+              <span className={`block truncate text-xs ${MUTED}`}>{row.namespace_name}</span>
+            ))}
+        </Link>
+      </li>
+    )
+  }
 
   return (
     <nav aria-label={yourAgents} className={`min-h-0 flex-col ${BORDER} ${className}`}>
@@ -63,77 +161,19 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
       ) : (
         <>
           {loomError && errorLine}
-          <ul className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain">
-            {entries.map((entry) => {
-              const isCurrent = entry.key === currentKey
-              const linkClass = `block space-y-0.5 rounded-md px-3 py-2 text-sm ${
-                isCurrent
-                  ? 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-300 dark:bg-indigo-900/30 dark:text-indigo-300 dark:ring-indigo-700'
-                  : 'text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
-              }`
-              if (entry.kind === 'chat') {
-                const { tab } = entry
-                const item = tab.item!
-                const status = agentChatStatus(tab)
-                const namespace = namespaces.find((ns) => ns.slug === item.namespace)
-                return (
-                  <li key={entry.key}>
-                    <Link
-                      to={workspacePath(entry.item)}
-                      onClick={() => showChat(entry.item, tab.agent.key)}
-                      aria-current={isCurrent ? 'true' : undefined}
-                      data-testid="agent-workspace-chat-row"
-                      className={linkClass}
-                    >
-                      <span className="flex items-center gap-1.5 text-xs">
-                        <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${AGENT_DOT[AGENT_CHAT_COLOR[status]]}`} />
-                        <span className="font-mono font-medium">{item.display_id}</span>
-                        <span className={MUTED}>{t(AGENT_CHAT_LABEL[status])}</span>
-                      </span>
-                      <span className="line-clamp-2 block break-words font-medium">{item.title}</span>
-                      <AgentMark agent={tab.agent} className={`text-xs ${MUTED}`} />
-                      {status === 'needs_you' && tab.attention?.gist && (
-                        <span className={`line-clamp-2 block break-words text-xs ${MUTED}`}>{tab.attention.gist}</span>
-                      )}
-                      {labelled &&
-                        (namespace ? (
-                          <NamespaceBadge slug={namespace.slug} name={namespace.display_name} icon={namespace.icon} color={namespace.color} />
-                        ) : (
-                          <span className={`block truncate text-xs ${MUTED}`}>{item.namespace}</span>
-                        ))}
-                    </Link>
-                  </li>
-                )
-              }
-              const { row } = entry
-              const badge = agentBadge(row)
-              const namespace = namespaces.find((ns) => ns.slug === row.namespace_slug)
+          <div data-testid="agent-rail-scroll" className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain">
+            {railGroups(entries).map(({ group, entries: inGroup }) => {
+              const labelId = `agent-rail-${group}`
               return (
-                <li key={row.id}>
-                  <Link
-                    to={workspacePath(entry.item)}
-                    aria-current={isCurrent ? 'true' : undefined}
-                    data-testid="agent-workspace-row"
-                    className={linkClass}
-                  >
-                    <span className="flex items-center gap-1.5 text-xs">
-                      <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${AGENT_DOT[AGENT_BADGE_COLOR[badge]]}`} />
-                      <span className="font-mono font-medium">{`${row.project_key}-${row.item_number}`}</span>
-                      <span className={MUTED}>{t(`agent.status.${badge}`)}</span>
-                    </span>
-                    <span className="line-clamp-2 block break-words font-medium">{row.item_title}</span>
-                    {row.wait_reason && <span className={`line-clamp-2 block break-words text-xs ${MUTED}`}>{row.wait_reason}</span>}
-                    {labelled &&
-                      (namespace ? (
-                        <NamespaceBadge slug={namespace.slug} name={row.namespace_name} icon={namespace.icon} color={namespace.color} />
-                      ) : (
-                        <span className={`block truncate text-xs ${MUTED}`}>{row.namespace_name}</span>
-                      ))}
-                  </Link>
-                </li>
+                <div key={group} role="group" aria-labelledby={labelId} data-testid="agent-rail-group">
+                  <h3 id={labelId} className={`px-3 pb-1 text-[11px] font-semibold uppercase tracking-wide ${MUTED}`}>
+                    {t(GROUP_LABEL[group])}
+                  </h3>
+                  <ul className="space-y-1">{inGroup.map((entry) => renderEntry(entry))}</ul>
+                </div>
               )
             })}
-          </ul>
+          </div>
         </>
       )}
     </nav>

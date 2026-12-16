@@ -2,7 +2,7 @@ import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { randomUUID } from 'crypto';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { createLoggedInUser, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
+import { createLoggedInUser, driveAgent, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -53,6 +53,39 @@ test.describe('Agents workspace', () => {
           await expect(rowOf(page, idB)).not.toHaveAttribute('aria-current', 'true');
           await expect(titleOf(page, TITLE_A)).toBeVisible();
         }
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('the rail groups agents that need an answer apart from finished ones, and says how long each has waited', async ({ page, request, testUser, testProject }) => {
+      const { repo, item: asking, displayId: idAsking } = await setUpAgentItem(request, testUser, testProject);
+      try {
+        // No space in the title, so only the rail's own clamping keeps the row inside it.
+        await api.updateWorkItem(request, testUser.token, testProject.key, asking.item_number, { title: 'x'.repeat(300) });
+        const finished = await api.createWorkItem(request, testUser.token, testProject.key, {
+          title: TITLE_B, type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+        });
+        const idFinished = `${testProject.key}-${finished.item_number}`;
+        await startAgentAndWait(request, testUser, testProject.key, asking.item_number);
+        await startAgentAndWait(request, testUser, testProject.key, finished.item_number);
+        await driveAgent(request, testUser, testProject.key, finished.item_number, 'finished');
+
+        await page.goto('/user/agents');
+        const rail = railOf(page);
+        await expect(rowsOf(page)).toHaveCount(2, { timeout: 15000 });
+        const answer = rail.getByRole('group', { name: 'Needs your answer', exact: true });
+        const review = rail.getByRole('group', { name: 'Finished, to review', exact: true });
+        await expect(rail.getByTestId('agent-rail-group')).toHaveCount(2);
+        await expect(answer.getByTestId('agent-workspace-row')).toHaveCount(1);
+        await expect(answer.getByTestId('agent-workspace-row')).toContainText(idAsking);
+        await expect(answer.getByTestId('agent-workspace-row')).toHaveText(/Waiting (< 1m|\d+m)/);
+        await expect(review.getByTestId('agent-workspace-row')).toHaveCount(1);
+        await expect(review.getByTestId('agent-workspace-row')).toContainText(idFinished);
+        await expect(review.getByTestId('agent-workspace-row')).toHaveText(/Finished (< 1m|\d+m) ago/);
+
+        const fits = await rail.getByTestId('agent-rail-scroll').evaluate((el) => el.scrollWidth <= el.clientWidth);
+        expect(fits).toBe(true);
       } finally {
         await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
       }

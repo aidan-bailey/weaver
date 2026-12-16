@@ -5,6 +5,7 @@ import { Sparkles, X } from 'lucide-react'
 import { ASSISTANT_AGENT_KEY } from '@/api/assistantTypes'
 import { agentIcon, agentLabel } from '@/utils/agentIcons'
 import { AGENT_DOT } from '@/components/agent/styles'
+import { useNow } from '@/hooks/useNow'
 import { AGENT_BADGE_COLOR } from '@/utils/agentSession'
 import { filterList, type ListGroup, type ListModel, type ListRow } from '@/utils/assistantList'
 import { waitedFor, type Wait } from '@/utils/needsYou'
@@ -76,11 +77,7 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
 
   useEffect(() => inputRef.current?.focus(), [])
   // One clock for every row's wait, moved on while the list is open so "5m" does not stand still.
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), CLOCK_TICK_MS)
-    return () => clearInterval(timer)
-  }, [])
+  const now = useNow(CLOCK_TICK_MS)
 
   const picks = () => Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>(`[${PICK_ATTR}]`) ?? [])
 

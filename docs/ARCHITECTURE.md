@@ -1050,9 +1050,14 @@ and worker reach its integration listener at `LOOM_URL` with a bearer token (`ap
 through `host.docker.internal` in Compose. The two Agents pages and the workspace also list your
 open Weaver agent chats (any assistant agent but the Assistant, told apart by key, from `GET
 /assistant/conversations` through `web/src/utils/agentChats.ts`), the pages' tables above the loom
-rows and the workspace's rail with its waiting rows first (loom, then chats), while loom is on or
-you have the assistant; with loom off they show those chats alone and ask loom nothing, and their
-sidebar entry, palette entries and workspace link show for that user too.
+rows and the workspace's rail, while loom is on or you have the assistant; with loom off they show
+those chats alone and ask loom nothing, and their sidebar entry, palette entries and workspace link
+show for that user too. The rail (`web/src/components/agent/AgentRail.tsx`) draws three groups, as
+the dock's list does: Needs your answer, then Finished, to review, then Agents (the rest), each
+holding its loom rows before its chats (`railEntries`, `railGroups` in
+`web/src/utils/agentWorkspace.ts`). A waiting row adds its reason and how long it has waited
+(`feed.needsYou.waiting`, or `agent.wait.finished` for a finished one) under its title, read
+against a 30-second clock (`useNow`, `web/src/hooks/useNow.ts`).
 
 - `AgentSessionService` (`api/internal/service/agent_session.go`) owns the rules. A start
   inserts the `loom_sessions` row first (the partial unique index `loom_sessions_active` allows

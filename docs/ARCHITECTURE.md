@@ -2059,6 +2059,36 @@ its pull request merges). The response always carries both, `merged_status` as `
   drops the merged status without clearing it is refused too.
   `TestWorkflowHandler_MergedStatusUnknown` pins the cases.
 
+### Built-in workflows
+
+`WorkflowService.SeedDefaultWorkflows` (`api/internal/service/workflow.go`) runs at startup and creates
+three system-wide workflows with `is_default` on (a "built-in"): Task Workflow, Ticket Workflow and
+Superpowers Workflow. Each is created only when no built-in of that name exists, so a restart never
+rewrites one an admin edited.
+
+- **Superpowers Workflow** (`superpowersWorkflow`, `api/internal/service/workflow_superpowers.go`) is the
+  one whose sessions move items: `agent_moves_items` on, `merged_status` `done`, nine statuses (`new`,
+  `backlog`, `open`, `design`, `plan`, `execution`, `review`, `done`, `cancelled`) and 26 transitions.
+  It ships with eight transition actions: a `start_session` (policy `new`, skill `superpowers-workflow`,
+  `continue_branch`) on each move from `new`, `backlog` and `open` to `design`, and an `end_session` on
+  `design`, `plan`, `execution` and `review` to `cancelled` (a final prompt to commit and push) and on
+  `review` to `done` (no prompt).
+- **The actions are seeded once, with the workflow**, through `WorkflowRepository.CreateWithActions`: one
+  transaction inserts the workflow, its statuses, its transitions and the actions, and an action naming a
+  transition outside the workflow fails the call with no workflow row left. Nothing re-adds an action or
+  a transition an admin removed, because the seed stops at the first system-wide workflow whose name
+  matches (`strings.EqualFold`). A match that is not built in is also left alone and logged as a warning,
+  and the built-in is then missing. `TestDB_Workflow_CreateWithActions` pins the storage and
+  `TestSeedDefaultWorkflows_Superpowers` the seed.
+- **A new project's default workflow is still Task Workflow.** `WorkflowRepository.List` orders by
+  `is_default DESC, name`, which puts Superpowers Workflow first, so taking the first built-in would make
+  every new project agent-driven. `pickDefaultWorkflow` (`api/internal/service/project.go`) takes "Task
+  Workflow" by name, else the first built-in whose sessions don't move items, else the first built-in. It
+  serves the project's default and the fallbacks of both default type-workflow seeds
+  (`SeedDefaultTypeWorkflows` and a new project's own); the type map stays tasks, bugs and epics on Task
+  Workflow and tickets and feedback on Ticket Workflow (`TestPickDefaultWorkflow`,
+  `TestProjectService_Create_DefaultStaysTaskWorkflow`).
+
 ### Transition actions
 
 Agentic actions attached to a workflow transition (`workflow_transition_actions`, one row per

@@ -55,8 +55,8 @@ func TestWorkflowHandler_List(t *testing.T) {
 
 	var workflows []json.RawMessage
 	json.Unmarshal(resp["data"], &workflows)
-	if len(workflows) != 2 {
-		t.Fatalf("expected 2 workflows, got %d", len(workflows))
+	if len(workflows) != 3 {
+		t.Fatalf("expected the 3 built-in workflows, got %d", len(workflows))
 	}
 }
 

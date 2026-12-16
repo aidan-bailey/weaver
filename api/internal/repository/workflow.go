@@ -29,7 +29,62 @@ func (r *WorkflowRepository) Create(ctx context.Context, wf *model.Workflow) err
 	}
 	defer tx.Rollback()
 
-	_, err = tx.ExecContext(ctx,
+	if err := insertWorkflow(ctx, tx, wf); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// CreateWithActions inserts a workflow, its statuses, its transitions and the
+// given transition actions in one transaction. Each action's TransitionID names
+// a transition of wf, whose ID the caller set; its Position is its order among
+// the actions of that transition, as given. An action naming any other
+// transition fails the call and leaves no workflow row.
+func (r *WorkflowRepository) CreateWithActions(ctx context.Context, wf *model.Workflow, actions []model.TransitionAction) error {
+	// The foreign key accepts any transition, so check here that each belongs to wf.
+	own := make(map[uuid.UUID]bool, len(wf.Transitions))
+	for _, t := range wf.Transitions {
+		own[t.ID] = true
+	}
+	for i := range actions {
+		if !own[actions[i].TransitionID] {
+			return fmt.Errorf("transition action %s names transition %s, which is not one of the workflow's", actions[i].ID, actions[i].TransitionID)
+		}
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	if err := insertWorkflow(ctx, tx, wf); err != nil {
+		return err
+	}
+	for i := range actions {
+		a := &actions[i]
+		if a.ID == uuid.Nil {
+			a.ID = uuid.New()
+		}
+		contextFields := a.ContextFields
+		if contextFields == nil {
+			contextFields = []string{} // the column is NOT NULL
+		}
+		err = tx.QueryRowContext(ctx, insertTransitionActionQuery,
+			a.ID, a.TransitionID, a.ActionType, a.Prompt, pq.Array(contextFields), a.SessionPolicy,
+			a.PostOutputAsComment, a.AllowHomeRepo, a.Enabled, a.Position, a.CreatedBy, a.SkillName, a.AgentID, a.ContinueBranch,
+		).Scan(&a.CreatedAt, &a.UpdatedAt)
+		if err != nil {
+			return fmt.Errorf("inserting transition action %s: %w", a.ID, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// insertWorkflow inserts wf, its statuses and its transitions in tx, giving
+// each status and transition without an ID a new one.
+func insertWorkflow(ctx context.Context, tx *sql.Tx, wf *model.Workflow) error {
+	_, err := tx.ExecContext(ctx,
 		`INSERT INTO workflows (id, project_id, name, description, is_default, agent_moves_items, merged_status)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 		wf.ID, wf.ProjectID, wf.Name, wf.Description, wf.IsDefault, wf.AgentMovesItems, wf.MergedStatus)
@@ -66,8 +121,7 @@ func (r *WorkflowRepository) Create(ctx context.Context, wf *model.Workflow) err
 			return fmt.Errorf("inserting workflow transition %q->%q: %w", t.FromStatus, t.ToStatus, err)
 		}
 	}
-
-	return tx.Commit()
+	return nil
 }
 
 // workflowColumns is the column list every workflow read selects, in the

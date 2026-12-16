@@ -308,13 +308,13 @@ func TestSeedDefaultWorkflows(t *testing.T) {
 		t.Fatalf("expected no error, got %v", err)
 	}
 
-	// Should have created two workflows
+	// Should have created the three built-in workflows
 	workflows, err := svc.List(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(workflows) != 2 {
-		t.Fatalf("expected 2 seeded workflows, got %d", len(workflows))
+	if len(workflows) != 3 {
+		t.Fatalf("expected 3 seeded workflows, got %d", len(workflows))
 	}
 
 	// Seed again should be idempotent
@@ -327,8 +327,8 @@ func TestSeedDefaultWorkflows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(workflows) != 2 {
-		t.Fatalf("expected still 2 workflows after re-seed, got %d", len(workflows))
+	if len(workflows) != 3 {
+		t.Fatalf("expected still 3 workflows after re-seed, got %d", len(workflows))
 	}
 }
 

@@ -188,13 +188,10 @@ func (s *ProjectService) Create(ctx context.Context, info *model.AuthInfo, name,
 		return nil, fmt.Errorf("listing workflows: %w", err)
 	}
 
-	// Auto-assign the first default workflow if none specified
+	// Auto-assign the default workflow if none specified
 	if defaultWorkflowID == nil {
-		for i := range workflows {
-			if workflows[i].IsDefault {
-				defaultWorkflowID = &workflows[i].ID
-				break
-			}
+		if wf := pickDefaultWorkflow(workflows); wf != nil {
+			defaultWorkflowID = &wf.ID
 		}
 	}
 
@@ -799,6 +796,34 @@ func (s *ProjectService) UpdateTypeWorkflow(ctx context.Context, info *model.Aut
 	return mapping, nil
 }
 
+// pickDefaultWorkflow is the workflow a new project gets when none is named:
+// "Task Workflow" by name; else the first built-in whose sessions don't move
+// items; else the first built-in; else nil. The list is in the repository's
+// order (is_default DESC, name), which puts "Superpowers Workflow" before
+// "Task Workflow", so the first built-in alone would make an agent-driven
+// workflow every new project's default.
+func pickDefaultWorkflow(workflows []model.Workflow) *model.Workflow {
+	var firstBuiltIn *model.Workflow
+	for i := range workflows {
+		wf := &workflows[i]
+		if !wf.IsDefault {
+			continue
+		}
+		if wf.Name == "Task Workflow" {
+			return wf
+		}
+		if firstBuiltIn == nil {
+			firstBuiltIn = wf
+		}
+	}
+	for i := range workflows {
+		if workflows[i].IsDefault && !workflows[i].AgentMovesItems {
+			return &workflows[i]
+		}
+	}
+	return firstBuiltIn
+}
+
 // SeedDefaultTypeWorkflows ensures the default_type_workflows system setting exists.
 // If the setting is absent, it builds the default mapping from the seeded Task and Ticket workflows.
 // This is idempotent and safe to call on every startup.
@@ -828,11 +853,8 @@ func (s *ProjectService) SeedDefaultTypeWorkflows(ctx context.Context) error {
 		}
 	}
 	if taskWfID == uuid.Nil {
-		for _, wf := range workflows {
-			if wf.IsDefault {
-				taskWfID = wf.ID
-				break
-			}
+		if wf := pickDefaultWorkflow(workflows); wf != nil {
+			taskWfID = wf.ID
 		}
 	}
 	if ticketWfID == uuid.Nil {
@@ -933,11 +955,8 @@ func (s *ProjectService) seedTypeWorkflows(ctx context.Context, projectID uuid.U
 			}
 		}
 		if taskWfID == uuid.Nil {
-			for _, wf := range workflows {
-				if wf.IsDefault {
-					taskWfID = wf.ID
-					break
-				}
+			if wf := pickDefaultWorkflow(workflows); wf != nil {
+				taskWfID = wf.ID
 			}
 		}
 		if ticketWfID == uuid.Nil {

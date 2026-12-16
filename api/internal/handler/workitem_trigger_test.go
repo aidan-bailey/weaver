@@ -345,3 +345,90 @@ func TestWorkItemHandler_Update_TransientStartWarnsRetrying(t *testing.T) {
 		t.Errorf("reason_params.until = %v, want %s", got, until)
 	}
 }
+
+// failingSessions is a session executor that answers every action with err, and
+// counts the calls.
+type failingSessions struct {
+	err   error
+	calls *int
+}
+
+func (f failingSessions) ApplyTransitionAction(context.Context, *model.AuthInfo, string, int,
+	model.TransitionAction, string, service.ActionMove) (*service.SessionDispatch, error) {
+	*f.calls++
+	return nil, f.err
+}
+
+// A move that can't run its start action still saves: a mover who is not the
+// item's assignee gets transition_action_not_assignee and no session starts,
+// and an item whose session is live under policy "new" gets
+// transition_action_session_active. The service tests pin each link (the
+// trigger's assignee gate, the executor's keyed conflict for a live session,
+// and a warning never stopping the update); this sends the PATCH through them.
+func TestWorkItemHandler_Update_StartThatCannotRunKeepsTheMove(t *testing.T) {
+	tests := []struct {
+		name       string
+		assignedTo func(env *workItemTestEnv) *uuid.UUID
+		sessionErr error
+		wantReason string
+		wantCalls  int
+	}{
+		{
+			name:       "mover is not the assignee",
+			assignedTo: func(*workItemTestEnv) *uuid.UUID { other := uuid.New(); return &other },
+			wantReason: "transition_action_not_assignee",
+			wantCalls:  0,
+		},
+		{
+			name:       "a live session under policy new",
+			assignedTo: func(env *workItemTestEnv) *uuid.UUID { return &env.info.UserID },
+			sessionErr: model.NewKeyedError(model.ErrConflict, "transition_action_session_active", "this work item already has an active agent session", nil),
+			wantReason: "transition_action_session_active",
+			wantCalls:  1,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+			env.withWorkflow(t)
+			action := model.TransitionAction{
+				ID: uuid.New(), ActionType: model.TransitionActionStartSession,
+				SessionPolicy: model.SessionPolicyNew, ContinueBranch: true, Enabled: true,
+			}
+			calls := 0
+			env.handler.items.SetTransitionTrigger(service.NewTransitionTriggerService(service.TransitionTriggerDeps{
+				Actions:  &skillTriggerActions{list: []model.TransitionAction{action}},
+				Renderer: skillTriggerRenderer{},
+				Sessions: failingSessions{err: tc.sessionErr, calls: &calls},
+				Recorder: skillTriggerRecorder{t},
+				Events:   env.eventRepo,
+				Statuses: skillTriggerStatuses{},
+			}))
+			item := env.addItem(t, env.projectID, "start that cannot run")
+			env.itemRepo.items[item.ID].AssigneeID = tc.assignedTo(env)
+
+			data := env.patchItem(t, item.ItemNumber, `{"status":"in_progress"}`)
+
+			if data["status"] != "in_progress" {
+				t.Errorf("status = %v, want in_progress: the move stands", data["status"])
+			}
+			if saved := env.itemRepo.items[item.ID].Status; saved != "in_progress" {
+				t.Errorf("stored status = %q, want in_progress", saved)
+			}
+			warnings, _ := data["warnings"].([]interface{})
+			if len(warnings) != 1 {
+				t.Fatalf("warnings = %v, want one", data["warnings"])
+			}
+			w := warnings[0].(map[string]interface{})
+			if w["code"] != "transition_action_failed" {
+				t.Errorf("code = %v, want transition_action_failed", w["code"])
+			}
+			if got := w["params"].(map[string]interface{})["reason"]; got != tc.wantReason {
+				t.Errorf("params.reason = %v, want %s", got, tc.wantReason)
+			}
+			if calls != tc.wantCalls {
+				t.Errorf("session executor calls = %d, want %d", calls, tc.wantCalls)
+			}
+		})
+	}
+}

@@ -14,6 +14,7 @@ import (
 // WorkflowRepository defines persistence operations for workflows.
 type WorkflowRepository interface {
 	Create(ctx context.Context, wf *model.Workflow) error
+	CreateWithActions(ctx context.Context, wf *model.Workflow, actions []model.TransitionAction) error
 	GetByID(ctx context.Context, id uuid.UUID) (*model.Workflow, error)
 	List(ctx context.Context) ([]model.Workflow, error)
 	ListByProject(ctx context.Context, projectID uuid.UUID) ([]model.Workflow, error)
@@ -379,13 +380,16 @@ func (s *WorkflowService) GetDefaultTaskWorkflowID(ctx context.Context) (uuid.UU
 	return wf.ID, nil
 }
 
-// SeedDefaultWorkflows creates the Task and Ticket workflows if they don't exist.
+// SeedDefaultWorkflows creates the Task, Ticket and Superpowers workflows if they don't exist.
 func (s *WorkflowService) SeedDefaultWorkflows(ctx context.Context) error {
 	if err := s.seedTaskWorkflow(ctx); err != nil {
 		return fmt.Errorf("seeding task workflow: %w", err)
 	}
 	if err := s.seedTicketWorkflow(ctx); err != nil {
 		return fmt.Errorf("seeding ticket workflow: %w", err)
+	}
+	if err := s.seedSuperpowersWorkflow(ctx); err != nil {
+		return fmt.Errorf("seeding superpowers workflow: %w", err)
 	}
 	return nil
 }

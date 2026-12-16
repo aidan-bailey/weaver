@@ -44,7 +44,7 @@ test.describe('GitHub App', () => {
     await expect(card.getByText('Active', { exact: true })).toBeVisible();
     await expect(
       page.getByText(
-        'To copy the issues of private repositories, the App also needs the repository permission "Issues: Read-only". After you add it on GitHub, each installation must accept the new permission.',
+        'To copy the issues of private repositories, the App also needs the repository permission "Issues: Read-only"; to copy their CI runs, it needs "Actions: Read-only". After you add them on GitHub, each installation must accept the new permissions.',
       ),
     ).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get('github_app')).toBeNull();

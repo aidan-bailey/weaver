@@ -38,7 +38,6 @@ read. Everything is read-only: Weaver sends GitHub only `GET`.
 - Whole logs, artifacts, annotations, deployments and environments; a run's earlier attempts.
 - Webhooks.
 - CI systems other than GitHub Actions; checks that other apps report on a commit.
-- An admin card for the sync's switch and intervals: they are environment variables in this item.
 - Runs of repositories that no project uses: the copy follows the same "wanted" test as mirrors
   and issues.
 - Search over runs; a filter by GitHub workflow or by event.
@@ -100,8 +99,12 @@ designing session made.
     button asks for a sync at once, as the issues page does.
 13. *(Builder's call.)* **Retention.** Runs GitHub last updated more than 90 days ago are deleted
     from the copy.
-14. *(Builder's call.)* **Settings are environment variables** (`CI_SYNC_*`), with defaults that
-    need no change to an existing install. `CI_SYNC_INTERVAL=0` turns the sync off.
+14. **The sync's switch and its three intervals are set in Admin → Integrations**, in a "GitHub
+    CI" card beside the "GitHub issues" card, and apply without a restart. *(Builder's call:)* the
+    environment variables (`CI_SYNC_*`) are the defaults until an administrator saves a value, as
+    `ISSUE_SYNC_*` are for issue sync, so an existing install needs no change; how often the worker
+    looks, the timeout and the concurrency stay environment variables, since they belong to a
+    worker process.
 15. *(Builder's call.)* **A run is addressed by its GitHub run ID**, which is unique on GitHub:
     `/ci/<repoId>/<runId>`. A run number repeats across a repository's workflows, so it is shown
     and never used as an address.
@@ -219,17 +222,35 @@ claims due repositories into a pool of `CI_SYNC_CONCURRENCY` and returns without
 is a lease on the sync row (the timeout plus a minute, no renewal); every write carries the lease
 token and a lost lease records nothing.
 
+**The setting.** Whether CI sync is on, and its three intervals, are the system setting
+`github_ci_sync` (`model.SettingGitHubCISync`):
+`{"enabled", "interval_seconds", "active_interval_seconds", "anon_interval_seconds"}`, all four
+required, whole seconds.
+
+| Field | Range | Default, from | Meaning |
+|---|---|---|---|
+| `enabled` | | true unless `CI_SYNC_INTERVAL=0` | Whether anything is synced |
+| `interval_seconds` | 15 to 86400 | `CI_SYNC_INTERVAL`, `60s` | Age of the last attempt before an idle repository is synced again |
+| `active_interval_seconds` | 5 to 3600, at most `interval_seconds` | `CI_SYNC_ACTIVE_INTERVAL`, `15s` | The same while the repository has an active run and a credential |
+| `anon_interval_seconds` | 60 to 86400 | `CI_SYNC_ANON_INTERVAL`, `30m` | The same for a repository synced without a credential |
+
+- `service.CISyncSettingsReader`, the shape of `IssueSyncSettingsReader`, returns the saved value,
+  or the environment's defaults until one is saved and also when the saved row is invalid (a
+  warning is logged). It keeps no cache. The task calls it before every claim, in `Run` and in the
+  pool goroutines, so a change applies to the next claim; the API calls it for the summary's
+  `sync_enabled`.
+- Switched off, `Run` still prunes and claims nothing, and a sync under way finishes and records
+  its result. A failure to read the setting claims nothing and is returned from `Run`.
+- A zero `CI_SYNC_INTERVAL` means off by default, with the 60 s interval, as a zero
+  `ISSUE_SYNC_INTERVAL` does for issue sync.
+
+These stay environment variables only:
+
 | Variable | Default | Meaning |
 |---|---|---|
-| `CI_SYNC_INTERVAL` | `60s` | Age of the last attempt before an idle repository is synced again; `0` turns CI sync off |
-| `CI_SYNC_ACTIVE_INTERVAL` | `15s` | The same while the repository has an unfinished run and a credential |
-| `CI_SYNC_ANON_INTERVAL` | `30m` | The same for a repository synced without a credential |
-| `CI_SYNC_POLL_INTERVAL` | `5s` | How often the worker looks for due repositories |
+| `CI_SYNC_POLL_INTERVAL` | `5s` | How often the worker looks for due repositories; an interval set below it behaves as it |
 | `CI_SYNC_TIMEOUT` | `2m` | Limit on one repository's sync |
 | `CI_SYNC_CONCURRENCY` | `2` | Concurrent syncs per worker |
-
-Switched off, `Run` still prunes and claims nothing, and the summary answers `sync_enabled: false`.
-The API process reads `CI_SYNC_INTERVAL` too, for that one field.
 
 **Reserves**, as issue sync holds them:
 
@@ -400,8 +421,11 @@ the project's own namespace). No route calls GitHub.
 | `GET /ci-runs/summary?namespace=&project=&repository=` | Per repository in scope: its sync state and its gate; and `sync_enabled` |
 | `GET /ci-runs/{repoId}/{runId}` | One run with its jobs, steps and log excerpts |
 | `POST /ci-runs/sync?namespace=&project=` | Asks for a sync of every repository in scope: 202 with the number queued; one attempted under 10 s ago is left alone; nothing syncs while CI sync is off |
+| `GET`, `PUT`, `DELETE /admin/settings/github_ci_sync` | The setting, for administrators only, as the `github_issue_sync` routes are: `GET` answers the values in force, `PUT` takes all four fields (400 for a missing one, one out of range, or an active interval above the interval), `DELETE` removes the saved value (204 even when none is saved) so the environment's apply again |
 
-- **Who.** Any authenticated caller: the scope decides what they see, with no handling of its
+- The generic `PUT /api/v1/admin/settings/{key}` validates `github_ci_sync` the same way
+  (`SystemSettingService.Set`), so the setting cannot be saved invalid through it.
+- **Who** (the `ci-runs` routes). Any authenticated caller: the scope decides what they see, with no handling of its
   own for any kind of caller, as `GlobalHandler.Items` has none. A customer's memberships are
   never in a scope, so a customer-only user gets empty lists and 404 for a run.
 - `GET /ci-runs/{repoId}/{runId}` answers 404 unless a project in the caller's whole scope uses the
@@ -481,6 +505,14 @@ note when lines were dropped, when GitHub no longer has the log, when it was too
 needs a credential). A run whose jobs were not copied (`jobs_read` false) says so. The page polls every 5 s while the run is unfinished. A run that is unknown
 or out of scope shows the not-found state, and a malformed address does too.
 
+### The settings card
+
+"GitHub CI" (`CISyncSettingsCard`) on Admin → Integrations, below "GitHub issues" and built like
+it: a switch for the sync, the interval and the active interval in seconds, the anonymous interval
+in minutes, Save with the inline green check, and a way back to the environment's defaults.
+Saving refetches the open CI pages' queries, so "CI sync is turned off." shows at once. The API's
+400 is shown through `getLocalizedError`.
+
 **Text from GitHub.** A run's name and title, a branch, a commit, an actor's login, job and step
 names and the excerpt are React text children: no Markdown, no HTML, no link made from their
 content. An avatar loads only from an absolute `https` URL with no referrer, as issue avatars do.
@@ -517,6 +549,10 @@ One read tool, `find_ci_runs`, in `mcp/toolset.json` with sets `full`, `assistan
   one; logs with and without a credential, and after one is added; both reserves, with the shared
   anonymous gate closed by issue sync; `caught_up` and `active` in each case of step 7; a lost
   lease; pruning.
+- **The setting**: parsing and validation (each range, the active interval above the interval, a
+  missing field); the reader's defaults, a saved value and an invalid row; the three admin routes
+  and the generic `PUT`, for an administrator and for anyone else; the task claiming nothing while
+  switched off and picking up a changed interval at its next claim.
 - **The due rule**: a repository without a credential that still owes jobs is not due before its
   anonymous interval, and one with a credential that has caught up is not due before its interval.
 - **SQL**: the claim, the upserts, the list, the gate and the prune each run against Postgres in
@@ -537,14 +573,17 @@ One read tool, `find_ci_runs`, in `mcp/toolset.json` with sets `full`, `assistan
   `Authorization` header, so the spec fails if the credential follows the redirect. One spec reads the copy
   back through the API; one drives the pages: the gate, the list, a filter across a reload, the
   run page with its failed step and log, CI text that cannot run script, the sidebar entry below
-  Pull requests in a project and under All, `/d/ci`, and a customer who cannot read runs.
+  Pull requests in a project and under All, `/d/ci`, and a customer who cannot read runs. The
+  settings card gets a spec under `tests/admin/`, since it changes global state: it switches the
+  sync off, sees the CI page say so, and restores the saved value.
 
 ## Docs and release
 
 - `docs/ARCHITECTURE.md`: a "GitHub CI" section beside "GitHub issues", and the MCP tool.
 - `MANUAL_INSTALL.md`: the GitHub App permission **Actions: Read-only** for private repositories,
   which each installation must accept on GitHub; a fine-grained token needs the same.
-- `README.md` (features, MCP tool count), `RELEASE_NOTES.md`, `.env.template` (`CI_SYNC_*`).
+- `README.md` (features, MCP tool count), `RELEASE_NOTES.md`, `.env.template` (`CI_SYNC_*`, as
+  the defaults until the setting is saved).
 - `api/CLAUDE.md`: its `GET`-only rule names `ActionsClient` and its test.
 - After release, by hand: add the permission to the GitHub App and accept it on each installation;
   rebuild the loom host's `weaver-mcp`. The defaults need no change to a vendored compose file.

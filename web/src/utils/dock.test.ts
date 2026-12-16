@@ -16,6 +16,7 @@ import {
   draftShown,
   pinFoldedLabelKey,
   pinQuestion,
+  pageMismatch,
   pinShown,
   refOfAgentRow,
   refOfDockItem,
@@ -403,5 +404,36 @@ describe('pinFoldedLabelKey', () => {
   it('names a finished agent apart from one that needs you', () => {
     expect(pinFoldedLabelKey(agent(ref(1), 'your_turn', { verdict: 'done' }))).toBe('dock.pin.foldedDone')
     expect(pinFoldedLabelKey(agent(ref(1), 'needs_you'))).toBe('dock.pin.foldedNeedsYou')
+  })
+})
+
+describe('pageMismatch: the dock shows an item that is not the page\'s', () => {
+  const item = (r: AssistantItemRef) => ({ kind: 'item', item: r }) as const
+
+  it('says nothing for General or the agent view with no item, whatever the page', () => {
+    expect(pageMismatch({ kind: 'general' }, ref(1), false)).toEqual({ kind: 'none' })
+    expect(pageMismatch({ kind: 'agents' }, ref(1), false)).toEqual({ kind: 'none' })
+  })
+
+  it('says nothing while the shown item is the page\'s', () => {
+    expect(pageMismatch(item(ref(1)), ref(1), false)).toEqual({ kind: 'none' })
+  })
+
+  it('names the page\'s item when the shown one is another', () => {
+    expect(pageMismatch(item(ref(1)), ref(2), false)).toEqual({ kind: 'differs', page: ref(2) })
+  })
+
+  it('marks a page with no item as elsewhere, except the Agents workspace, where the shown item is the subject', () => {
+    expect(pageMismatch(item(ref(1)), null, false)).toEqual({ kind: 'elsewhere' })
+    expect(pageMismatch(item(ref(1)), null, true)).toEqual({ kind: 'none' })
+  })
+
+  it('still names a differing page item on the workspace', () => {
+    expect(pageMismatch(item(ref(1)), ref(2), true)).toEqual({ kind: 'differs', page: ref(2) })
+  })
+
+  it('tells the same number in another project, and the same item in another namespace, apart', () => {
+    expect(pageMismatch(item(ref(1)), { ...ref(1), project_key: 'OTHR' }, false)).toEqual({ kind: 'differs', page: { ...ref(1), project_key: 'OTHR' } })
+    expect(pageMismatch(item(ref(1)), ref(1, 'other'), false)).toEqual({ kind: 'differs', page: ref(1, 'other') })
   })
 })

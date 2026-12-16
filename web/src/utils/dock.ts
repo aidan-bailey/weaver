@@ -199,3 +199,21 @@ export function pinQuestion(row: NeedsYouSession, loom: Session | null): string 
 export function pinFoldedLabelKey(session: AgentSession): 'dock.pin.foldedDone' | 'dock.pin.foldedNeedsYou' {
   return agentBadge(session) === 'done' ? 'dock.pin.foldedDone' : 'dock.pin.foldedNeedsYou'
 }
+
+/**
+ * What the dock says about the page: nothing, that it shows another item than the page's (`page`),
+ * or that the page has no item at all.
+ */
+export type PageMismatch = { kind: 'none' } | { kind: 'differs'; page: AssistantItemRef } | { kind: 'elsewhere' }
+
+/**
+ * pageMismatch: the dock follows the page's item, but a pick in its list can show another. Only an
+ * item shown can disagree with the page (General and the agent view with no item are not "of" any page).
+ * With no page item the dock is elsewhere, except on the Agents workspace, where the shown item is the
+ * page's subject by design.
+ */
+export function pageMismatch(shown: DockShown, pageItem: AssistantItemRef | null, onWorkspace: boolean): PageMismatch {
+  if (shown.kind !== 'item') return { kind: 'none' }
+  if (!pageItem) return onWorkspace ? { kind: 'none' } : { kind: 'elsewhere' }
+  return itemKey(shown.item) === itemKey(pageItem) ? { kind: 'none' } : { kind: 'differs', page: pageItem }
+}

@@ -1,5 +1,5 @@
-import type { Locator, Page } from '@playwright/test';
-import { test, expect, getAdminToken } from '../../lib/fixtures';
+import type { APIRequestContext, Locator, Page } from '@playwright/test';
+import { test, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { driveAgent, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
 import { reloadReadingPreferences } from '../../lib/preferences';
@@ -106,6 +106,163 @@ test.describe('Agents dock', () => {
         await dialog.getByRole('button', { name: 'Keep editing', exact: true }).click();
         await expect(dialog).not.toBeVisible();
         await expect(page).toHaveURL(pageA);
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    /** Two items of the project, each with a started agent; B is A's sub-item, so B's page links up to A's. */
+    async function twoAgentItems(request: APIRequestContext, testUser: TestUser, project: { key: string }) {
+      const { repo, item: a, displayId: idA } = await setUpAgentItem(request, testUser, project);
+      const b = await api.createWorkItem(request, testUser.token, project.key, {
+        title: 'Second agent item', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+      });
+      const idB = `${project.key}-${b.item_number}`;
+      await startAgentAndWait(request, testUser, project.key, a.item_number);
+      await startAgentAndWait(request, testUser, project.key, b.item_number);
+      await api.linkSubItem(request, testUser.token, project.key, a.item_number, { child_display_id: idB });
+      return { repo, a, b, idA, idB };
+    }
+
+    test("on an item page with another item's chat open, the dock says so and returns in one click", async ({ page, request, testUser, testProject }) => {
+      const { repo, b, idA, idB } = await twoAgentItems(request, testUser, testProject);
+      try {
+        // A member has no assistant, so nothing here may ask for or make a chat: every POST to /assistant/ is recorded.
+        const posts: string[] = [];
+        page.on('request', (r) => {
+          if (r.method() === 'POST' && new URL(r.url()).pathname.includes('/assistant/')) posts.push(r.url());
+        });
+
+        await page.goto(`/d/projects/${testProject.key}/items/${b.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await expect(topLineOf(dock)).toHaveText(names(idB), { timeout: 15000 });
+        await expect(dock.getByTestId('dock-mismatch')).toHaveCount(0);
+
+        await pickAgent(dock, idA);
+        const line = dock.getByTestId('dock-mismatch');
+        await expect(line).toHaveText(new RegExp(`^Showing ${idA}\\. This page is ${idB}\\.`));
+        await expect(line).toHaveAttribute('role', 'status');
+        const before = posts.length;
+
+        await line.getByTestId('dock-mismatch-back').click();
+        await expect(topLineOf(dock)).toHaveText(names(idB));
+        await expect(line).toHaveCount(0);
+        // The view the dock was on: the agent view, now B's.
+        await expect(dock.getByTestId('agent-view')).toBeVisible();
+        await expect(dock.getByText(FIRST_TURN)).toBeVisible({ timeout: 15000 });
+        expect(posts.slice(before)).toEqual([]);
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('at its narrowest the dock wraps the line and keeps its button in reach', async ({ page, request, testUser, testProject }) => {
+      const { repo, b, idA, idB } = await twoAgentItems(request, testUser, testProject);
+      try {
+        await page.goto(`/d/projects/${testProject.key}/items/${b.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await expect(topLineOf(dock)).toHaveText(names(idB), { timeout: 15000 });
+
+        // Drag the dock's left edge far to the right: it stops at its minimum width.
+        const handle = page.getByRole('separator', { name: 'Resize the Agents panel', exact: true });
+        const box = (await handle.boundingBox())!;
+        const y = box.y + box.height / 2;
+        await page.mouse.move(box.x + box.width / 2, y);
+        await page.mouse.down();
+        await page.mouse.move(box.x + box.width / 2 + 600, y, { steps: 10 });
+        await page.mouse.up();
+        await expect.poll(async () => (await dock.boundingBox())!.width).toBeCloseTo(320, 0);
+
+        await pickAgent(dock, idA);
+        const line = dock.getByTestId('dock-mismatch');
+        await expect(line).toBeVisible();
+        const back = line.getByTestId('dock-mismatch-back');
+        await expect(back).toBeInViewport({ ratio: 1 });
+        expect(await line.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+        expect((await dock.boundingBox())!.width).toBeCloseTo(320, 0);
+        await back.click();
+        await expect(topLineOf(dock)).toHaveText(names(idB));
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('no line while the dock and the page agree', async ({ page, request, testUser, testProject }) => {
+      const { repo, b, idA, idB } = await twoAgentItems(request, testUser, testProject);
+      try {
+        await page.goto(`/d/projects/${testProject.key}/items/${b.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await expect(topLineOf(dock)).toHaveText(names(idB), { timeout: 15000 });
+        await expect(dock.getByTestId('dock-mismatch')).toHaveCount(0);
+
+        // Picked away and back: the line comes and goes with the disagreement.
+        await pickAgent(dock, idA);
+        await expect(dock.getByTestId('dock-mismatch')).toBeVisible();
+        await pickAgent(dock, idB);
+        await expect(dock.getByTestId('dock-mismatch')).toHaveCount(0);
+        await expect(dock.getByTestId('dock-elsewhere')).toHaveCount(0);
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('on a page with no item the top line is marked, with no button', async ({ page, request, testUser, testProject }) => {
+      const { repo, a, idA } = await twoAgentItems(request, testUser, testProject);
+      try {
+        await page.goto(`/d/projects/${testProject.key}/items/${a.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await expect(topLineOf(dock)).toHaveText(names(idA), { timeout: 15000 });
+        await expect(dock.getByTestId('dock-elsewhere')).toHaveCount(0);
+
+        // To the project's list page by the sidebar, which keeps the app mounted and the dock on A.
+        await page.locator('nav.hidden.sm\\:block').getByRole('link', { name: 'Items', exact: true }).click();
+        await expect(page).toHaveURL(new RegExp(`/projects/${testProject.key}/items$`));
+        const mark = dock.getByTestId('dock-elsewhere');
+        await expect(mark).toBeVisible();
+        await expect(mark).toHaveAccessibleName('Not the page you are on');
+        await expect(topLineOf(dock)).toHaveText(names(idA));
+        await expect(dock.getByTestId('dock-mismatch')).toHaveCount(0);
+        // The mark is not inside the heading button, whose name stays the item's.
+        await expect(topLineOf(dock).getByTestId('dock-elsewhere')).toHaveCount(0);
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('moving from one item page to the next never shows the line', async ({ page, request, testUser, testProject }) => {
+      const { repo, a, b, idA, idB } = await twoAgentItems(request, testUser, testProject);
+      try {
+        await page.goto(`/d/projects/${testProject.key}/items/${b.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await expect(topLineOf(dock)).toHaveText(names(idB), { timeout: 15000 });
+
+        // Records any line or mark that is ever put on the page, however briefly.
+        await page.evaluate(() => {
+          const seen: string[] = [];
+          (window as unknown as { __seenMismatch: string[] }).__seenMismatch = seen;
+          const note = (el: Element) => {
+            for (const hit of [el, ...Array.from(el.querySelectorAll('[data-testid]'))]) {
+              const id = hit.getAttribute('data-testid');
+              if (id === 'dock-mismatch' || id === 'dock-elsewhere') seen.push(id);
+            }
+          };
+          new MutationObserver((records) => {
+            for (const r of records) r.addedNodes.forEach((n) => n instanceof Element && note(n));
+          }).observe(document.body, { childList: true, subtree: true });
+        });
+
+        // B is A's sub-item: its parent breadcrumb is a link to A's page.
+        await page.getByRole('navigation', { name: 'Parent' }).getByRole('link').click();
+        await expect(page).toHaveURL(new RegExp(`/items/${a.item_number}$`));
+        await expect(topLineOf(dock)).toHaveText(names(idA), { timeout: 15000 });
+        // Let the lookups and polls settle: the line must not show late either.
+        await page.waitForTimeout(1500);
+        expect(await page.evaluate(() => (window as unknown as { __seenMismatch: string[] }).__seenMismatch)).toEqual([]);
       } finally {
         await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
       }

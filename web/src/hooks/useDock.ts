@@ -29,6 +29,7 @@ const closedActions: DockActions = {
   toggleList: () => {},
   pickGeneral: () => {},
   pickRow: () => Promise.resolve(),
+  showPageItem: () => Promise.resolve(),
   chooseChat: () => Promise.resolve(),
   closeChats: () => Promise.resolve(),
   adoptDraft: () => {},
@@ -64,6 +65,8 @@ const closedLists: DockLists = {
   prefill: null,
   agents: undefined,
   agentsError: null,
+  mismatch: { kind: 'none' },
+  pagePullRequest: null,
 }
 
 /** The dock's actions; they never change, so reading them never re-renders. setExtras is useAssistantPageExtras's. */

@@ -1127,6 +1127,57 @@ test.describe('AI assistant (admin)', () => {
     }
   });
 
+  test("another item's chat in the dock says so and returns in one click, on the view the dock was on, sending nothing", async ({ page, request }) => {
+    await freshChat(request);
+    const token = specAdmin().token;
+    const { key, repo, displayId: idA, url } = await adminAgentItem(request);
+    try {
+      const chat = await itemIn(request, 'Chat only', key);
+      await openItemChat(request, key, Number(url.split('/').pop()));
+      await openItemChat(request, key, chat.number);
+      const keptView = (view: string) => expect.poll(() => api.getPreference(request, token, 'dock_view'), { timeout: 10000 }).toBe(view);
+
+      await page.goto(url);
+      const panel = await openPanel(page);
+      const sides = switchOf(panel);
+      await sides.agent.click();
+      await keptView('agent');
+      await expect(topLine(panel)).toHaveText(new RegExp(`^${idA}( |$)`));
+      await expect(panel.getByTestId('dock-mismatch')).toHaveCount(0);
+
+      // A Chats row shows its chat on the assistant side, whatever the kept view; the page stays on the agent item.
+      await pick(panel, chat.displayId);
+      const line = panel.getByTestId('dock-mismatch');
+      await expect(line).toContainText(`Showing ${chat.displayId}. This page is ${idA}.`);
+      await expect(sides.assistant).toHaveAttribute('aria-pressed', 'true');
+
+      // One click returns to the page's item on the view the dock was on (the chat side), and asks the server for nothing:
+      // the item's chat is open already.
+      const chatRequests: string[] = [];
+      page.on('request', (r) => {
+        const path = new URL(r.url()).pathname;
+        if (r.method() === 'POST' && path.startsWith('/api/v1/assistant/')) chatRequests.push(`${r.method()} ${path}`);
+      });
+      await line.getByTestId('dock-mismatch-back').click();
+      await expect(topLine(panel)).toHaveText(new RegExp(`^${idA}( |$)`));
+      await expect(line).toHaveCount(0);
+      await expect(sides.assistant).toHaveAttribute('aria-pressed', 'true');
+      await expect(panel.getByTestId('assistant-input')).toBeVisible();
+      await page.waitForTimeout(1000);
+      expect(chatRequests).toEqual([]);
+      // The kept view is the user's, and the return left it alone.
+      await keptView('agent');
+
+      // General is no item: no line, whatever the page.
+      await pick(panel, 'general');
+      await expect(topLine(panel)).toHaveText('General');
+      await expect(panel.getByTestId('dock-mismatch')).toHaveCount(0);
+      await expect(panel.getByTestId('dock-elsewhere')).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
   test('switching to the agent and back keeps the chat where the user was reading, earlier messages included', async ({ page, request }) => {
     test.setTimeout(180000);
     await freshChat(request);

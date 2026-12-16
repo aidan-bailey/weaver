@@ -674,8 +674,10 @@ The worker keeps a read-only copy of the issues and comments of every wanted Git
 #### GitHub CI
 
 The worker keeps a read-only copy of the GitHub Actions runs of every wanted GitHub repository
-(the same "wanted" test as the mirrors and issue sync), with their jobs and the end of each
-failed job's log (design: `docs/superpowers/specs/2026-12-16-github-ci-design.md`). Weaver
+(the same "wanted" test as the mirrors and issue sync), with the jobs of the runs it sees
+unfinished or failed and the end of each failed job's log (original design:
+`docs/superpowers/specs/2026-12-16-github-ci-design.md`, which the build amended; this section is
+current). Weaver
 never writes to GitHub: `api/internal/vcs/github/actions.go` sends only `GET`
 (`TestActionsClient_OnlySendsGET`).
 
@@ -811,11 +813,11 @@ never writes to GitHub: `api/internal/vcs/github/actions.go` sends only `GET`
   state, its gate, and `sync_enabled`: false while an administrator has switched CI sync off, so
   the copy is a snapshot), `GET /ci-runs/{repoId}/{runId}` (one run with its jobs, steps and log
   excerpts) and `POST /ci-runs/sync` (202 with the number of repositories queued; one attempted
-  under 10 seconds ago is left alone; nothing syncs while CI sync is off). The list and the
-  summary take `namespace` and `project` like `GET /api/v1/items`, and read what
+  under 10 seconds ago is left alone; nothing syncs while CI sync is off). The list, the
+  summary and the sync take `namespace` and `project` like `GET /api/v1/items`, and read what
   `ProjectService.ResolveScope` gives the caller: a repository's CI is visible to whoever may
   see a project that uses it, and a customer-only user gets empty lists and a 404 for a run. A
-  repository's **gate** is the newest run of each active workflow among its runs on its default
+  repository's **gate** is the newest run of each active GitHub workflow among its runs on its default
   branch. `ci-runs` is in `reservedSlugs`, since the route is a first path segment.
   Responses name the repository through `ciRepoResponse`, never `model.SourceRepo`.
 - E2E: `test/e2e/stubs/github/server.mjs` serves Actions fixtures for repositories named
@@ -824,7 +826,9 @@ never writes to GitHub: `api/internal/vcs/github/actions.go` sends only `GET`
   `docker-compose.e2e.yml`. `test/e2e/tests/projects/github-ci.spec.ts` reads the sync back
   through the API, `test/e2e/tests/projects/github-ci-page.spec.ts` and
   `test/e2e/tests/projects/github-ci-namespace.spec.ts` drive the pages (and the CI text rule's
-  test), and `test/e2e/tests/admin/github-ci-sync.spec.ts` the admin card; they run the sync's and the read API's SQL and the log download, which no Go test does.
+  test), and `test/e2e/tests/admin/github-ci-sync.spec.ts` the admin card; they run the sync's and the
+  read API's SQL and the log download end to end, which the fakes and the `TestDB_*` tests do
+  not.
 - **Pages**: `ProjectCIPage` and `ProjectCIRunPage` (routes of `ProjectDetailPage`, at `/ci` and
   `/ci/{repoId}/{runId}`) and `GlobalCIPage` and `GlobalCIRunPage` (at `/{namespace}/ci`, for a
   namespace's projects, and `/d/ci`, for every visible project) all draw `CIRunsView` and

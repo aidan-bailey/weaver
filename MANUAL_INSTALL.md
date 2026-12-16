@@ -196,7 +196,7 @@ first sync is slow; a repository token or a GitHub App (below) lifts that.
 ### GitHub CI
 
 The worker keeps a read-only copy of the GitHub Actions runs of every GitHub repository linked to
-a project, with their jobs and the end of each failed job's log, and the API serves it to the
+a project, with the jobs of the runs it sees running or failed and the end of each failed job's log, and the API serves it to the
 projects' non-customer members (project, namespace and Global CI pages, and the MCP tool
 `find_ci_runs`). It needs neither `git` nor `MIRROR_DIR`. Weaver never writes to GitHub.
 `CI_SYNC_INTERVAL=0` turns the copy off, and `CI_SYNC_INTERVAL`, `CI_SYNC_ACTIVE_INTERVAL` and
@@ -213,7 +213,7 @@ App (section 8) lifts that. Logs of failed jobs are downloaded only with a crede
 | Variable | Default | Meaning |
 |---|---|---|
 | `CI_SYNC_INTERVAL` | `60s` | the default for how old a repository's last attempt must be before its runs are synced again; `0` turns CI sync off until the Integrations card is saved |
-| `CI_SYNC_ACTIVE_INTERVAL` | `15s` | the same while the repository has an unfinished run and a credential; not more than the interval |
+| `CI_SYNC_ACTIVE_INTERVAL` | `15s` | the same while the repository has an unfinished run GitHub created or updated in the last hour, and a credential; not more than the interval |
 | `CI_SYNC_ANON_INTERVAL` | `30m` | the same for a repository synced without a credential |
 | `CI_SYNC_TIMEOUT` | `2m` | the limit on one repository's sync |
 | `CI_SYNC_POLL_INTERVAL` | `5s` | how often the worker looks for due repositories |

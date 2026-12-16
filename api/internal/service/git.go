@@ -86,9 +86,11 @@ func NewGitService(d GitDeps) *GitService {
 
 // Authenticate turns an Authorization header into the caller. It takes a user
 // API key (wvk_) as the password of Basic auth, with any username, or as a
-// Bearer token. A missing header is a 401 that does not count against the
-// caller; a header that fails to give a valid key is a 401 with BadKey. System
-// keys and JWTs are not accepted.
+// Bearer token. A missing header, or a Basic one that holds no credential
+// (not base64, no colon), is a 401 that does not count against the caller: no
+// key was guessed. A credential that is not a valid key is a 401 with BadKey.
+// A key lookup that failed is a 503 without either, since the key may be
+// good. System keys and JWTs are not accepted.
 func (s *GitService) Authenticate(ctx context.Context, authorization string) (*model.AuthInfo, error) {
 	if strings.TrimSpace(authorization) == "" {
 		return nil, errGitAuth(false)
@@ -101,11 +103,11 @@ func (s *GitService) Authenticate(ctx context.Context, authorization string) (*m
 	case strings.EqualFold(scheme, "Basic"):
 		raw, err := base64.StdEncoding.DecodeString(value)
 		if err != nil {
-			return nil, errGitAuth(true)
+			return nil, errGitAuth(false)
 		}
 		_, password, ok := strings.Cut(string(raw), ":")
 		if !ok {
-			return nil, errGitAuth(true)
+			return nil, errGitAuth(false)
 		}
 		key = password
 	case strings.EqualFold(scheme, "Bearer"):
@@ -119,13 +121,18 @@ func (s *GitService) Authenticate(ctx context.Context, authorization string) (*m
 		return nil, errGitAuth(true)
 	}
 	info, err := s.keys.ValidateAPIKey(ctx, key)
-	if err != nil {
-		// The error cannot tell an unknown key from a failed lookup, so both
-		// are a bad key. The key stays out of the log.
+	switch {
+	case err == nil:
+		return info, nil
+	case errors.Is(err, model.ErrUnauthorized):
+		// The key stays out of the log.
 		log.Ctx(ctx).Debug().Err(err).Msg("git: API key rejected")
 		return nil, errGitAuth(true)
+	default:
+		// The cause stays out of the answer; the key out of both.
+		log.Ctx(ctx).Error().Err(err).Msg("git: checking an API key failed")
+		return nil, gitErr(http.StatusServiceUnavailable, "Weaver could not check the API key, try again")
 	}
-	return info, nil
 }
 
 // Open checks that the caller may clone (push false) or push (push true) the

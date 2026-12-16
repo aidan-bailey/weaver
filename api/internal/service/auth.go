@@ -399,13 +399,19 @@ func (s *AuthService) ValidateJWT(tokenString string) (*model.AuthInfo, error) {
 	}, nil
 }
 
-// ValidateAPIKey validates a user API key and returns auth info.
+// ValidateAPIKey validates a user API key and returns auth info. A key it
+// refuses (unknown, expired, of no user or of an inactive one) is
+// model.ErrUnauthorized; a lookup that failed is any other error, wrapping the
+// cause, so a caller can tell an outage from a bad key.
 func (s *AuthService) ValidateAPIKey(ctx context.Context, key string) (*model.AuthInfo, error) {
 	keyHash := HashAPIKey(key)
 
 	apiKey, err := s.apiKeys.GetByKeyHash(ctx, keyHash)
 	if err != nil {
-		return nil, model.ErrUnauthorized
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, model.ErrUnauthorized
+		}
+		return nil, fmt.Errorf("looking up api key: %w", err)
 	}
 
 	if apiKey.ExpiresAt != nil && apiKey.ExpiresAt.Before(time.Now()) {
@@ -418,7 +424,10 @@ func (s *AuthService) ValidateAPIKey(ctx context.Context, key string) (*model.Au
 
 	user, err := s.users.GetByID(ctx, *apiKey.UserID)
 	if err != nil {
-		return nil, model.ErrUnauthorized
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, model.ErrUnauthorized
+		}
+		return nil, fmt.Errorf("looking up api key's user: %w", err)
 	}
 
 	if !user.IsActive {

@@ -2805,6 +2805,62 @@ func TestValidateAPIKey_RefusedKeyNeverLooksUp(t *testing.T) {
 	}
 }
 
+// failingKeyRepo is a key store whose lookup fails, as while the database is
+// unreachable.
+type failingKeyRepo struct {
+	*mockAPIKeyRepo
+	err error
+}
+
+func (f failingKeyRepo) GetByKeyHash(context.Context, string) (*model.APIKey, error) {
+	return nil, f.err
+}
+
+// failingUserRepo is a user store whose lookup by ID fails.
+type failingUserRepo struct {
+	*mockUserRepo
+	err error
+}
+
+func (f failingUserRepo) GetByID(context.Context, uuid.UUID) (*model.User, error) {
+	return nil, f.err
+}
+
+// A lookup that fails is not a refused key: the error wraps the cause and is
+// not model.ErrUnauthorized, so a caller can answer it as an outage.
+func TestValidateAPIKey_LookupFailureIsNotARefusal(t *testing.T) {
+	boom := errors.New("dial tcp: connection refused")
+	t.Run("the key", func(t *testing.T) {
+		svc := NewAuthService(newMockUserRepo(), failingKeyRepo{newMockAPIKeyRepo(), boom}, newMockOAuthAccountRepo(), "test-secret-at-least-32-chars!!", 24*time.Hour, nil)
+		_, err := svc.ValidateAPIKey(context.Background(), "wvk_any")
+		if !errors.Is(err, boom) || errors.Is(err, model.ErrUnauthorized) {
+			t.Fatalf("err = %v, want boom wrapped and not ErrUnauthorized", err)
+		}
+	})
+	t.Run("the key's user", func(t *testing.T) {
+		svc, userRepo, apiKeys := newTestAuthService()
+		user := createTestUser(t, userRepo, "owner@example.com", "password123", model.RoleUser)
+		_, fullKey, err := svc.CreateAPIKey(context.Background(), user.ID, "Key", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc = NewAuthService(failingUserRepo{userRepo, boom}, apiKeys, newMockOAuthAccountRepo(), "test-secret-at-least-32-chars!!", 24*time.Hour, nil)
+		_, err = svc.ValidateAPIKey(context.Background(), fullKey)
+		if !errors.Is(err, boom) || errors.Is(err, model.ErrUnauthorized) {
+			t.Fatalf("err = %v, want boom wrapped and not ErrUnauthorized", err)
+		}
+	})
+	t.Run("a deleted user is still a refusal", func(t *testing.T) {
+		svc, userRepo, apiKeys := newTestAuthService()
+		user := createTestUser(t, userRepo, "gone@example.com", "password123", model.RoleUser)
+		_, fullKey, _ := svc.CreateAPIKey(context.Background(), user.ID, "Key", nil, nil)
+		svc = NewAuthService(failingUserRepo{userRepo, model.ErrNotFound}, apiKeys, newMockOAuthAccountRepo(), "test-secret-at-least-32-chars!!", 24*time.Hour, nil)
+		if _, err := svc.ValidateAPIKey(context.Background(), fullKey); err != model.ErrUnauthorized {
+			t.Fatalf("err = %v, want ErrUnauthorized", err)
+		}
+	})
+}
+
 func TestValidateSystemAPIKey_NeverLooksUpAnAgent(t *testing.T) {
 	svc, userRepo, _ := newTestAuthService()
 	admin := createTestUser(t, userRepo, "sysadmin@test.com", "password123", model.RoleAdmin)

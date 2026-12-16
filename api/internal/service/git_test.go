@@ -17,14 +17,18 @@ import (
 )
 
 type gitKeysFake struct {
-	keys  map[string]*model.AuthInfo
-	calls []string
+	keys      map[string]*model.AuthInfo
+	lookupErr map[string]error // a lookup that fails, not a refusal
+	calls     []string
 }
 
 func (f *gitKeysFake) ValidateAPIKey(_ context.Context, key string) (*model.AuthInfo, error) {
 	f.calls = append(f.calls, key)
 	if info, ok := f.keys[key]; ok {
 		return info, nil
+	}
+	if err, ok := f.lookupErr[key]; ok {
+		return nil, err
 	}
 	return nil, model.ErrUnauthorized
 }
@@ -70,6 +74,7 @@ func TestGitService_Authenticate(t *testing.T) {
 		want       *model.AuthInfo
 		badKey     bool
 		wantLookup bool
+		lookupDown bool // the key lookup failed: 503, no challenge, not counted
 	}{
 		{name: "no header", header: ""},
 		{name: "basic", header: basic("x:wvk_good"), want: good, wantLookup: true},
@@ -78,9 +83,12 @@ func TestGitService_Authenticate(t *testing.T) {
 		{name: "bearer", header: "Bearer wvk_good", want: good, wantLookup: true},
 		{name: "bearer scheme in upper case", header: "BEARER wvk_good", want: good, wantLookup: true},
 		{name: "unknown key", header: basic("x:wvk_bad"), badKey: true, wantLookup: true},
-		{name: "bad base64", header: "Basic !!!", badKey: true},
-		{name: "no colon", header: basic("nocolon"), badKey: true},
-		{name: "no credentials", header: "Basic ", badKey: true},
+		{name: "lookup fails", header: basic("x:wvk_down"), wantLookup: true, lookupDown: true},
+		// A header that is not a credential at all guesses no key, so it is
+		// refused without counting.
+		{name: "bad base64", header: "Basic !!!"},
+		{name: "no colon", header: basic("nocolon")},
+		{name: "no credentials", header: "Basic "},
 		{name: "empty key", header: basic("x:"), badKey: true},
 		{name: "system key bearer", header: "Bearer wvks_system", badKey: true},
 		{name: "system key basic", header: basic("x:wvks_system"), badKey: true},
@@ -89,14 +97,26 @@ func TestGitService_Authenticate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			keys := &gitKeysFake{keys: map[string]*model.AuthInfo{"wvk_good": good}}
+			keys := &gitKeysFake{
+				keys:      map[string]*model.AuthInfo{"wvk_good": good},
+				lookupErr: map[string]error{"wvk_down": errors.New("dial tcp: connection refused")},
+			}
 			svc := NewGitService(GitDeps{Keys: keys})
 			info, err := svc.Authenticate(context.Background(), tt.header)
-			if tt.want != nil {
+			switch {
+			case tt.want != nil:
 				if err != nil || info != tt.want {
 					t.Fatalf("got %v, %v; want the key's AuthInfo", info, err)
 				}
-			} else {
+			case tt.lookupDown:
+				ge := wantGitError(t, err, http.StatusServiceUnavailable, "Weaver could not check the API key, try again")
+				if ge.Challenge || ge.BadKey {
+					t.Errorf("Challenge = %v, BadKey = %v; want both false", ge.Challenge, ge.BadKey)
+				}
+				if strings.Contains(err.Error(), "wvk_") || strings.Contains(err.Error(), "refused") {
+					t.Errorf("error %q carries the key or the cause", err.Error())
+				}
+			default:
 				ge := wantGitError(t, err, http.StatusUnauthorized, "authentication required")
 				if !ge.Challenge || ge.BadKey != tt.badKey {
 					t.Errorf("Challenge = %v, BadKey = %v; want true, %v", ge.Challenge, ge.BadKey, tt.badKey)
@@ -121,7 +141,6 @@ func TestGitService_Authenticate(t *testing.T) {
 // gitFixture is a service over fakes where a plain user is a namespace member
 // of the repository "My Repo", whose mirror is ready.
 type gitFixture struct {
-	svc     *GitService
 	repo    *model.SourceRepo
 	repos   *rcRepos
 	members *rcMembers
@@ -148,9 +167,12 @@ func newGitFixture() *gitFixture {
 		Repos: f.repos, NamespaceMembers: f.members, ProjectAccess: f.access,
 		Mirrors: f.mirrors, Mirror: f.mirror,
 	}
-	f.svc = NewGitService(f.deps)
 	return f
 }
+
+// service builds the service from the fixture's dependencies as they are
+// now, so a case changes them first and builds it after.
+func (f *gitFixture) service() *GitService { return NewGitService(f.deps) }
 
 func TestGitService_Open(t *testing.T) {
 	const (
@@ -239,8 +261,7 @@ func TestGitService_Open(t *testing.T) {
 			if tt.mutate != nil {
 				tt.mutate(f)
 			}
-			svc := NewGitService(f.deps)
-			err := svc.Open(context.Background(), tt.info, f.repo.ID, tt.repoNm, tt.push)
+			err := f.service().Open(context.Background(), tt.info, f.repo.ID, tt.repoNm, tt.push)
 			if tt.status == 0 {
 				if err != nil {
 					t.Fatalf("err = %v, want nil", err)
@@ -269,7 +290,7 @@ func TestGitService_Open_DependencyErrorsAreNotGitErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newGitFixture()
 			tt.mutate(f)
-			err := NewGitService(f.deps).Open(context.Background(), plainUser(), f.repo.ID, "My Repo", true)
+			err := f.service().Open(context.Background(), plainUser(), f.repo.ID, "My Repo", true)
 			var ge *GitError
 			if !errors.Is(err, boom) || errors.As(err, &ge) {
 				t.Fatalf("err = %v, want boom wrapped and no GitError", err)
@@ -281,7 +302,7 @@ func TestGitService_Open_DependencyErrorsAreNotGitErrors(t *testing.T) {
 func TestGitService_Serve_MapsBusy(t *testing.T) {
 	f := newGitFixture()
 	f.mirror.serveErr = gitmirror.ErrServeBusy
-	err := f.svc.Serve(context.Background(), gitmirror.ServeRequest{RepoID: f.repo.ID, Service: gitmirror.ServiceUploadPack})
+	err := f.service().Serve(context.Background(), gitmirror.ServeRequest{RepoID: f.repo.ID, Service: gitmirror.ServiceUploadPack})
 	wantGitError(t, err, http.StatusServiceUnavailable, "Weaver's copy is busy, try again")
 	if len(f.mirror.served) != 1 || f.mirror.served[0].RepoID != f.repo.ID {
 		t.Errorf("mirror served %v, want the one request", f.mirror.served)
@@ -292,7 +313,7 @@ func TestGitService_Serve_PassesOtherErrorsThroughWrapped(t *testing.T) {
 	f := newGitFixture()
 	boom := errors.New("git died")
 	f.mirror.serveErr = boom
-	err := f.svc.Serve(context.Background(), gitmirror.ServeRequest{RepoID: f.repo.ID})
+	err := f.service().Serve(context.Background(), gitmirror.ServeRequest{RepoID: f.repo.ID})
 	var ge *GitError
 	if !errors.Is(err, boom) || errors.As(err, &ge) {
 		t.Fatalf("err = %v, want boom wrapped and no GitError", err)
@@ -302,14 +323,13 @@ func TestGitService_Serve_PassesOtherErrorsThroughWrapped(t *testing.T) {
 func TestGitService_Serve_HostingOff(t *testing.T) {
 	f := newGitFixture()
 	f.deps.Mirror = nil // a nil interface, as main.go leaves it when MIRROR_DIR is unset
-	svc := NewGitService(f.deps)
-	err := svc.Serve(context.Background(), gitmirror.ServeRequest{RepoID: f.repo.ID, Service: gitmirror.ServiceUploadPack})
+	err := f.service().Serve(context.Background(), gitmirror.ServeRequest{RepoID: f.repo.ID, Service: gitmirror.ServiceUploadPack})
 	wantGitError(t, err, http.StatusServiceUnavailable, "repository hosting is not available")
 }
 
 func TestGitService_Serve_Success(t *testing.T) {
 	f := newGitFixture()
-	if err := f.svc.Serve(context.Background(), gitmirror.ServeRequest{RepoID: f.repo.ID}); err != nil {
+	if err := f.service().Serve(context.Background(), gitmirror.ServeRequest{RepoID: f.repo.ID}); err != nil {
 		t.Fatalf("err = %v, want nil", err)
 	}
 }

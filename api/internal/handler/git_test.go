@@ -44,6 +44,9 @@ func (k *gitTestKeys) ValidateAPIKey(_ context.Context, key string) (*model.Auth
 	if info, ok := k.byKey[key]; ok {
 		return info, nil
 	}
+	if key == keyLookupFails {
+		return nil, errors.New("getting api key: dial tcp: connection refused")
+	}
 	return nil, model.ErrUnauthorized
 }
 
@@ -98,6 +101,8 @@ const (
 	keyReadOnly = "wvk_readonly" // the same member, a read-only key
 	keyViewer   = "wvk_viewer"   // a project viewer
 	keyStranger = "wvk_stranger" // no access at all
+
+	keyLookupFails = "wvk_dbdown" // its lookup fails, as while the database is unreachable
 )
 
 type gitEnvConfig struct {
@@ -1113,6 +1118,43 @@ func TestGit_RateLimit_ConcurrentBadKeys(t *testing.T) {
 	if count[http.StatusUnauthorized] != int(got) || count[http.StatusTooManyRequests] != n-int(got) {
 		t.Errorf("statuses = %v, want %d of 401 and the rest 429", count, got)
 	}
+}
+
+// What is not a guessed key does not count: a key lookup that failed answers
+// 503 and a header that holds no credential answers 401, and neither spends
+// the address's one token, so the good key after them is served.
+func TestGit_RateLimit_OnlyRefusedKeysCount(t *testing.T) {
+	const upload = "/info/refs?service=git-upload-pack"
+	t.Run("a failed key lookup", func(t *testing.T) {
+		env := newGitTestServer(t, func(c *gitEnvConfig) { c.failBurst = 1 })
+		for i := range 3 {
+			resp, body := env.get(upload, keyLookupFails)
+			if resp.StatusCode != http.StatusServiceUnavailable || body != "Weaver could not check the API key, try again\n" {
+				t.Fatalf("request %d = %d %q, want 503 and the plain-text message", i+1, resp.StatusCode, body)
+			}
+			if got := resp.Header.Get("Content-Type"); got != "text/plain; charset=utf-8" {
+				t.Errorf("Content-Type = %q, want plain text", got)
+			}
+			if got := resp.Header.Get("WWW-Authenticate"); got != "" {
+				t.Errorf("WWW-Authenticate = %q on an outage, want none: the key may be good", got)
+			}
+		}
+		if resp, body := env.get(upload, keyOwner); resp.StatusCode != http.StatusOK {
+			t.Errorf("a good key after three failed lookups = %d (%q), want 200", resp.StatusCode, body)
+		}
+	})
+	t.Run("a malformed Basic header", func(t *testing.T) {
+		env := newGitTestServer(t, func(c *gitEnvConfig) { c.failBurst = 1 })
+		for i, h := range []string{"Basic !!!", "Basic ", "Basic " + base64.StdEncoding.EncodeToString([]byte("nocolon"))} {
+			resp, _ := env.do(rawReq{method: http.MethodGet, path: env.repoPath("demo.git", upload), header: map[string]string{"Authorization": h}})
+			if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") != `Basic realm="Weaver"` {
+				t.Fatalf("header %d = %d, WWW-Authenticate %q; want 401 with the challenge", i+1, resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
+			}
+		}
+		if resp, body := env.get(upload, keyOwner); resp.StatusCode != http.StatusOK {
+			t.Errorf("a good key after three malformed headers = %d (%q), want 200", resp.StatusCode, body)
+		}
+	})
 }
 
 func equalInts(a, b []int) bool {

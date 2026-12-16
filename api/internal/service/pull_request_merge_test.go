@@ -608,3 +608,30 @@ func TestPullRequestService_Merge_FailedRereadAfterAnUnrecordedMergeFails(t *tes
 		t.Fatalf("Merge err = %v, want the re-read error", err)
 	}
 }
+
+// An item that can't be read has no workflow to name a target status, so its
+// entry's status is "" and its server log entry still names the pull
+// request's project.
+func TestPullRequestService_Merge_UnreadableItemLogEntryNamesTheProject(t *testing.T) {
+	fx, pr, _ := moveFixture(t)
+	act := &fakeActivity{}
+	fx.svc.log = act
+	// The read fails once the land has run, so the merge's own checks pass.
+	fx.svc.lander.(*prLander).afterLand = func() { fx.items.getErr = errors.New("items store down") }
+
+	res, err := fx.svc.Merge(context.Background(), fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	want := []PullRequestItemMove{{DisplayID: "PROJ-7", Reason: "failed"}}
+	if !reflect.DeepEqual(res.ItemMoves, want) {
+		t.Fatalf("ItemMoves = %+v, want %+v", res.ItemMoves, want)
+	}
+	e := act.only(t, "pull_request.item_move")
+	if e.ProjectID == nil || *e.ProjectID != fx.project.ID {
+		t.Errorf("entry project = %v, want %s", e.ProjectID, fx.project.ID)
+	}
+	if e.WorkItemID == nil || *e.WorkItemID != fx.item.ID || e.ErrorKey != "failed" {
+		t.Errorf("entry = %+v", e)
+	}
+}

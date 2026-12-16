@@ -246,7 +246,10 @@ func (s *prSessions) ListBranchedForItem(_ context.Context, itemID uuid.UUID) ([
 	return out, nil
 }
 
-type prItems struct{ items map[uuid.UUID]*model.WorkItem }
+type prItems struct {
+	items  map[uuid.UUID]*model.WorkItem
+	getErr error // returned by GetByID when set
+}
 
 func (i *prItems) GetByProjectAndNumber(_ context.Context, projectID uuid.UUID, n int) (*model.WorkItem, error) {
 	for _, it := range i.items {
@@ -258,6 +261,9 @@ func (i *prItems) GetByProjectAndNumber(_ context.Context, projectID uuid.UUID, 
 }
 
 func (i *prItems) GetByID(_ context.Context, id uuid.UUID) (*model.WorkItem, error) {
+	if i.getErr != nil {
+		return nil, i.getErr
+	}
 	if it, ok := i.items[id]; ok {
 		return it, nil
 	}

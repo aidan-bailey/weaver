@@ -173,6 +173,8 @@ func (s *PullRequestService) moveMergedItems(ctx context.Context, info *model.Au
 // moveMergedItem moves one linked item. It answers false when the item needs
 // no move and no entry.
 func (s *PullRequestService) moveMergedItem(ctx context.Context, info *model.AuthInfo, pr *model.PullRequest, link model.PullRequestItem) (PullRequestItemMove, bool) {
+	// Status stays "" until the item's workflow names the target: an item that
+	// can't be read has no workflow to ask.
 	move := PullRequestItemMove{DisplayID: link.DisplayID}
 	item, err := s.items.GetByID(ctx, link.WorkItemID)
 	if err != nil {
@@ -228,7 +230,7 @@ func (s *PullRequestService) itemMoveFailed(ctx context.Context, info *model.Aut
 
 // recordItemMove files one server log entry for an item's move: errorKey ""
 // for a move that was made. item is nil when the item could not be read, and
-// the entry then names no project.
+// the entry then takes its project from the pull request.
 func (s *PullRequestService) recordItemMove(ctx context.Context, info *model.AuthInfo, pr *model.PullRequest, link model.PullRequestItem, item *model.WorkItem, move PullRequestItemMove, errorKey string) {
 	e := actorFromInfo(actionEntry("pull_request.item_move", model.ServerLogTriggerRequest), info)
 	e.Metadata = map[string]any{"pull_request_id": pr.ID.String()}
@@ -237,8 +239,11 @@ func (s *PullRequestService) recordItemMove(ctx context.Context, info *model.Aut
 	}
 	id := link.WorkItemID
 	e.WorkItemID = &id
+	projectID := pr.ProjectID
 	if item != nil {
-		projectID := item.ProjectID
+		projectID = item.ProjectID
+	}
+	if projectID != uuid.Nil {
 		e.ProjectID = &projectID
 	}
 	if errorKey != "" {

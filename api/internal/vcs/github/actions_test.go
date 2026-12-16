@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,7 +20,7 @@ func newTestActionsClient(t *testing.T, h http.HandlerFunc) *ActionsClient {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return NewActionsClient(srv.URL, srv.Client())
+	return NewActionsClient(srv.URL, srv.Client(), srv.Client())
 }
 
 const runFixture = `{"id":4242,"name":"CI","display_title":"Fix the build","path":".github/workflows/ci.yml@refs/heads/main",
@@ -361,6 +362,10 @@ func TestActionsClient_OnlySendsGET(t *testing.T) {
 		methods = append(methods, r.Method)
 		mu.Unlock()
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/logs"):
+			http.Redirect(w, r, "http://"+r.Host+"/storage/log", http.StatusFound)
+		case strings.HasPrefix(r.URL.Path, "/storage/"):
+			_, _ = io.WriteString(w, "log")
 		case strings.HasSuffix(r.URL.Path, "/jobs"):
 			writeJSON(w, `{"total_count":0,"jobs":[]}`)
 		case strings.HasSuffix(r.URL.Path, "/workflows"):
@@ -384,7 +389,12 @@ func TestActionsClient_OnlySendsGET(t *testing.T) {
 	if _, err := c.ListWorkflows(ctx, testRepoURL, "t"); err != nil {
 		t.Fatal(err)
 	}
-	if len(methods) != 4 {
+	rc, _, err := c.JobLog(ctx, testRepoURL, "t", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rc.Close()
+	if len(methods) != 6 { // the four calls, and both hops of the log download
 		t.Fatalf("requests = %v", methods)
 	}
 	for _, m := range methods {

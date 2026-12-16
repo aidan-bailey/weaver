@@ -17,21 +17,32 @@ import (
 // REST API. It only sends GET requests.
 type ActionsClient struct {
 	getter
+	logClient *http.Client
 }
 
+// logTimeout bounds a job log download, which streams more than a JSON page.
+const logTimeout = 60 * time.Second
+
 // NewActionsClient returns a client calling the API at baseURL (DefaultBaseURL
-// in production, an httptest server in tests). A nil client uses
-// http.DefaultClient.
-func NewActionsClient(baseURL string, client *http.Client) *ActionsClient {
+// in production, an httptest server in tests). client carries the JSON calls
+// and logClient the log download from GitHub's storage host. A nil client uses
+// http.DefaultClient, a nil logClient one with a 60 s timeout.
+func NewActionsClient(baseURL string, client, logClient *http.Client) *ActionsClient {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return &ActionsClient{getter: getter{
-		baseURL:   strings.TrimRight(baseURL, "/"),
-		client:    client,
-		forbidden: vcs.ErrActionsForbidden,
-		gone:      vcs.ErrNotFound,
-	}}
+	if logClient == nil {
+		logClient = &http.Client{Timeout: logTimeout}
+	}
+	return &ActionsClient{
+		getter: getter{
+			baseURL:   strings.TrimRight(baseURL, "/"),
+			client:    client,
+			forbidden: vcs.ErrActionsForbidden,
+			gone:      vcs.ErrNotFound,
+		},
+		logClient: logClient,
+	}
 }
 
 // RunPage is the newest page of CI runs.

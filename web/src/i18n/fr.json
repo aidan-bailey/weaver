@@ -2745,6 +2745,7 @@
   "errors.transition_action_post_output_unsupported": "Une action {{type}} ne peut pas publier sa sortie en commentaire.",
   "errors.transition_action_agent_unknown": "Il n'existe aucun agent assistant {{agent}}.",
   "errors.transition_action_agent_not_unattended": "L'agent {{agent}} ne peut pas s'exécuter depuis un changement de statut : sa règle sans surveillance est désactivée.",
+  "errors.transition_action_agent_place": "Une action {{type}} requiert un agent dont le lieu est {{place}}, et {{agent}} n'en est pas un.",
   "errors.transition_action_agent_required": "Une action d'exécution d'agent a besoin d'un agent.",
   "errors.transition_action_agent_unsupported": "Une action {{type}} n'exécute pas d'agent.",
   "errors.transition_action_run_needs_skill_or_prompt": "Une action d'exécution d'agent a besoin d'une compétence, d'un prompt ou des deux.",

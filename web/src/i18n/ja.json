@@ -2745,6 +2745,7 @@
   "errors.transition_action_post_output_unsupported": "{{type}} アクションは出力をコメントとして投稿できません。",
   "errors.transition_action_agent_unknown": "アシスタントエージェント {{agent}} は存在しません。",
   "errors.transition_action_agent_not_unattended": "エージェント {{agent}} はステータス移動からは実行できません。無人実行ルールがオフになっています。",
+  "errors.transition_action_agent_place": "{{type}} アクションには、場所が {{place}} のエージェントが必要ですが、{{agent}} は該当しません。",
   "errors.transition_action_agent_required": "エージェント実行アクションにはエージェントが必要です。",
   "errors.transition_action_agent_unsupported": "{{type}} アクションはエージェントを実行しません。",
   "errors.transition_action_run_needs_skill_or_prompt": "エージェント実行アクションにはスキル、プロンプト、またはその両方が必要です。",

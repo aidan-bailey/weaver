@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/middleware"
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/service"
@@ -109,20 +112,25 @@ func (m *mockTransitionActionRepo) ActionsFor(context.Context, uuid.UUID, string
 }
 
 // fakeActionAgents is the service.TransitionActionAgents of these tests: the
-// built-in Assistant (standard), reader-bot (read_only) and parked (off). A
-// deleted agent answers as the real service does, with assistant_agent_unknown.
+// built-in Assistant (standard), reader-bot (read_only), parked (off) and
+// implementer, a session agent whose stored rule reads "standard" so that only
+// its place keeps it out of a run_agent action. A deleted agent answers as the real service does, with assistant_agent_unknown.
 type fakeActionAgents struct {
 	agents []service.ResolvedAgent
 }
 
 func newFakeActionAgents() *fakeActionAgents {
 	mk := func(key, name, rule string, builtin bool) service.ResolvedAgent {
-		return service.ResolvedAgent{AssistantAgent: model.AssistantAgent{ID: uuid.New(), Key: key, Name: name, Builtin: builtin}, Rule: rule}
+		return service.ResolvedAgent{AssistantAgent: model.AssistantAgent{ID: uuid.New(), Key: key, Name: name, Builtin: builtin,
+			Place: assistant.PlaceChat}, Rule: rule}
 	}
+	implementer := mk("implementer", "Implementer", "standard", false)
+	implementer.Place = assistant.PlaceSession
 	return &fakeActionAgents{agents: []service.ResolvedAgent{
 		mk("assistant", "Assistant", "standard", true),
 		mk("reader-bot", "Reader Bot", "read_only", false),
 		mk("parked", "Parked", "off", false),
+		implementer,
 	}}
 }
 
@@ -360,6 +368,30 @@ func TestTransitionActionHandler_CreateRunAgent(t *testing.T) {
 			t.Errorf("end_session agent = %v (present %v), want null", v, ok)
 		}
 	})
+}
+
+func TestTransitionActionHandler_RunAgent_SessionAgentRefused(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"run_agent","agent":"implementer","skill_name":"triage"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Error struct {
+			Key    string            `json:"error_key"`
+			Params map[string]string `json:"params"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"agent": "implementer", "type": "run_agent", "place": "chat"}
+	if resp.Error.Key != "transition_action_agent_place" || fmt.Sprint(resp.Error.Params) != fmt.Sprint(want) {
+		t.Errorf("error %+v, want transition_action_agent_place %v", resp.Error, want)
+	}
+	if len(e.repo.actions) != 0 {
+		t.Errorf("%d actions stored", len(e.repo.actions))
+	}
 }
 
 func TestTransitionActionHandler_AliasOnCreate(t *testing.T) {
@@ -889,6 +921,39 @@ func TestTransitionActionHandler_Options(t *testing.T) {
 	}
 	if len(d.Placeholders) == 0 {
 		t.Error("placeholders is empty")
+	}
+}
+
+// TestTransitionActionHandler_Options_AgentsAreChatAgents: the implementer's
+// stored rule is "standard", so a filter on the rule alone would offer it.
+func TestTransitionActionHandler_Options_AgentsAreChatAgents(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	if r := e.agents.byKey("implementer"); r == nil || r.Rule != "standard" || r.Place != assistant.PlaceSession {
+		t.Fatalf("the fixture's session agent is %+v", r)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/workflows/transition-action-options", nil)
+	req = req.WithContext(model.ContextWithAuthInfo(req.Context(), e.admin))
+	w := httptest.NewRecorder()
+	e.optionsRouter().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Data struct {
+			Agents []struct {
+				Key string `json:"key"`
+			} `json:"agents"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, a := range resp.Data.Agents {
+		keys = append(keys, a.Key)
+	}
+	if !slices.Equal(keys, []string{"assistant", "reader-bot"}) {
+		t.Fatalf("options.agents = %v, want [assistant reader-bot]", keys)
 	}
 }
 

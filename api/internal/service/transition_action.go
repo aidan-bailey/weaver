@@ -306,8 +306,8 @@ func warnDeprecatedType(ctx context.Context, actionID string) {
 		Msg("the transition action type run_assistant_skill is deprecated and saved as run_agent naming the Assistant; use run_agent")
 }
 
-// resolveActionAgent checks a run_agent action's agent exists and may run
-// unattended, and sets the action's AgentID and Agent key from it. It resolves
+// resolveActionAgent checks a run_agent action's agent exists, is a chat agent
+// and may run unattended, and sets the action's AgentID and Agent key from it. It resolves
 // by the stored row id when there is one, so a kept agent whose row was deleted
 // is unknown even if a new agent has taken its key. Other types pass.
 func (s *TransitionActionService) resolveActionAgent(ctx context.Context, a *model.TransitionAction) error {
@@ -335,6 +335,9 @@ func (s *TransitionActionService) resolveActionAgent(ctx context.Context, a *mod
 			return errTransitionActionAgentUnknown(key)
 		}
 		return fmt.Errorf("resolving the action's agent: %w", err)
+	}
+	if rowPlace(&r.AssistantAgent) != assistant.PlaceChat {
+		return errTransitionActionAgentPlace(r.Key, a.ActionType, assistant.PlaceChat)
 	}
 	if r.Rule == assistant.UnattendedOff {
 		return errTransitionActionAgentNotUnattended(r.Key)
@@ -425,8 +428,8 @@ func (s *TransitionActionService) Options(ctx context.Context, info *model.AuthI
 	}, nil
 }
 
-// runnableAgents lists the agents an action may name: those whose unattended
-// rule isn't off, in ListResolved's order.
+// runnableAgents lists the agents a run_agent action may name: the chat agents
+// whose unattended rule isn't off, in ListResolved's order.
 func (s *TransitionActionService) runnableAgents(ctx context.Context) ([]model.TransitionActionAgentOption, error) {
 	out := []model.TransitionActionAgentOption{}
 	if s.agents == nil {
@@ -437,7 +440,7 @@ func (s *TransitionActionService) runnableAgents(ctx context.Context) ([]model.T
 		return nil, fmt.Errorf("listing assistant agents: %w", err)
 	}
 	for _, a := range all {
-		if a.Rule == assistant.UnattendedOff {
+		if rowPlace(&a.AssistantAgent) != assistant.PlaceChat || a.Rule == assistant.UnattendedOff {
 			continue
 		}
 		out = append(out, model.TransitionActionAgentOption{Key: a.Key, Name: a.Name, UnattendedRule: a.Rule})

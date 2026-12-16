@@ -651,7 +651,7 @@ func main() {
 		Namespaces:    namespaceRepo,
 		WorkItems:     workItemRepo,
 		Users:         userRepo,
-		Agents:        assistantAgents,
+		Agents:        assistantAgents.In(assistant.PlaceChat),
 		Screens:       assistantRepo,
 		Judge:         service.NewAttentionJudge(systemSettingRepo, encryptor),
 		BaseURL:       cfg.BaseURL,
@@ -707,7 +707,7 @@ func main() {
 		assistantRuns = service.NewAssistantRunService(service.AssistantRunDeps{
 			Runs:        repository.NewAssistantRunRepository(db),
 			Chats:       assistantService,
-			Agents:      assistantAgents,
+			Agents:      assistantAgents.In(assistant.PlaceChat),
 			Skills:      assistantSkillService,
 			ItemRefs:    assistantRepo,
 			Items:       workItemRepo,

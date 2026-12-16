@@ -1600,6 +1600,20 @@ a turn finds on the other value.
   chat on an item names its agent in `POST /assistant/conversations/items` (none means the
   Assistant); General and temp chats are always the Assistant's. Guide:
   [`docs/claude/assistant-agents.md`](claude/assistant-agents.md).
+- An agent has a place (`chat` or `session`; migration `000116`, `assistant.Places`). A chat agent
+  is the one above: a tool set from `assistant.ToolSets`, an unattended rule, optional model and
+  effort. A session agent is the instructions of a loom agent session that Weaver starts: its tool
+  set is one of `assistant.SessionToolSets`, its rule is always `off`, it may name a loom account
+  and a permission mode (`assistant.PermissionModes`), and its instructions are required and at
+  most `assistant.MaxSessionAgentInstructionsBytes` (16,384 bytes). The chat runner never starts a
+  session agent, so `resolveAgent` gives it an empty `Set`. Everything on the chat side reads
+  agents through `AssistantAgentService.In(assistant.PlaceChat)` (`PlacedAgents`): an agent of
+  another place answers `assistant_agent_unknown`, as a key that was never stored does, and
+  `ListResolved` holds that place only. `api/cmd/server/main.go` gives `AssistantService` and
+  `AssistantRunService` that view, and keeps the whole service for `TransitionActionService`,
+  which names agents of both places: a `run_agent` action naming a session agent is refused with
+  `transition_action_agent_place` (`agent`, `type` and the `place` the type needs), and the options'
+  `agents` list holds chat agents only.
 - What an agent writes is marked "via <agent>" (migration `000102_via_agent`). `ValidateAPIKey`
   looks up the chat key it authenticated (`AssistantRepository.AgentByAPIKey`, an indexed read
   through `AgentKeyLookup`) and sets `AuthInfo.ViaAgent`; nothing in a request body can set it,

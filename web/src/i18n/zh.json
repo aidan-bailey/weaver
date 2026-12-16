@@ -2745,6 +2745,7 @@
   "errors.transition_action_post_output_unsupported": "{{type}} 操作不能将其输出发布为评论。",
   "errors.transition_action_agent_unknown": "不存在名为 {{agent}} 的助手代理。",
   "errors.transition_action_agent_not_unattended": "代理 {{agent}} 不能由状态流转触发运行：其无人值守规则已关闭。",
+  "errors.transition_action_agent_place": "{{type}} 动作需要位置为 {{place}} 的代理，而 {{agent}} 不是。",
   "errors.transition_action_agent_required": "运行代理动作需要指定一个代理。",
   "errors.transition_action_agent_unsupported": "{{type}} 动作不运行代理。",
   "errors.transition_action_run_needs_skill_or_prompt": "运行代理动作需要技能、提示词或两者兼备。",

@@ -268,6 +268,86 @@ func TestListResolved_AssistantFirstThenByName(t *testing.T) {
 	}
 }
 
+// aagSession is a custom session agent's row.
+func aagSession(name string) model.AssistantAgent {
+	row := aagCustom(name, assistant.ToolSetAgent, assistant.UnattendedOff, "Implement the item.")
+	row.Place = assistant.PlaceSession
+	return row
+}
+
+func TestPlacedAgents_OtherPlaceIsUnknown(t *testing.T) {
+	chat := aagCustom("Critic", assistant.ToolSetReader, assistant.UnattendedReadOnly, "Critique.")
+	sess := aagSession("Implementer")
+	s := NewAssistantAgentService(AssistantAgentDeps{Repo: newAagRepo(aagBuiltinAssistant(uuid.New()), chat, sess)})
+	ctx := context.Background()
+	inChat, inSession := s.In(assistant.PlaceChat), s.In(assistant.PlaceSession)
+
+	// The whole service still sees both places.
+	if _, err := s.ResolveByKey(ctx, "implementer"); err != nil {
+		t.Fatalf("the whole service: %v", err)
+	}
+
+	checks := map[string]error{}
+	_, checks["chat view, session key"] = inChat.ResolveByKey(ctx, "implementer")
+	_, checks["chat view, session id"] = inChat.ResolveByID(ctx, sess.ID)
+	_, checks["session view, chat key"] = inSession.ResolveByKey(ctx, "critic")
+	_, checks["session view, chat id"] = inSession.ResolveByID(ctx, chat.ID)
+	_, checks["chat view, no such key"] = inChat.ResolveByKey(ctx, "nope")
+	_, checks["chat view, no such id"] = inChat.ResolveByID(ctx, uuid.New())
+	for name, err := range checks {
+		if !errors.Is(err, model.ErrNotFound) || errKey(err) != "assistant_agent_unknown" || !errors.Is(err, errAssistantAgentUnknown) {
+			t.Errorf("%s: err = %v, want errAssistantAgentUnknown", name, err)
+		}
+	}
+
+	if a, err := inChat.ResolveByKey(ctx, "critic"); err != nil || a.Key != "critic" {
+		t.Errorf("chat view, chat key: %v %v", a, err)
+	}
+	if a, err := inChat.ResolveByID(ctx, chat.ID); err != nil || a.ID != chat.ID {
+		t.Errorf("chat view, chat id: %v %v", a, err)
+	}
+	if a, err := inSession.ResolveByKey(ctx, "implementer"); err != nil || a.ID != sess.ID {
+		t.Errorf("session view, session key: %v %v", a, err)
+	}
+	if a, err := inSession.ResolveByID(ctx, sess.ID); err != nil || a.Key != "implementer" {
+		t.Errorf("session view, session id: %v %v", a, err)
+	}
+
+	keys := func(p *PlacedAgents) []string {
+		got, err := p.ListResolved(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, a := range got {
+			out = append(out, a.Key)
+		}
+		return out
+	}
+	if got := keys(inChat); !slices.Equal(got, []string{"assistant", "critic"}) {
+		t.Errorf("chat ListResolved = %q, want [assistant critic]", got)
+	}
+	if got := keys(inSession); !slices.Equal(got, []string{"implementer"}) {
+		t.Errorf("session ListResolved = %q, want [implementer]", got)
+	}
+}
+
+func TestPlacedAgents_RepoErrorPassesThrough(t *testing.T) {
+	repo := newAagRepo()
+	repo.err = errors.New("db down")
+	p := NewAssistantAgentService(AssistantAgentDeps{Repo: repo}).In(assistant.PlaceChat)
+	ctx := context.Background()
+	if _, err := p.ResolveByKey(ctx, "x"); err == nil || errors.Is(err, model.ErrNotFound) {
+		t.Errorf("ResolveByKey: err = %v, want the repository's error", err)
+	}
+	if _, err := p.ResolveByID(ctx, uuid.New()); err == nil || errors.Is(err, model.ErrNotFound) {
+		t.Errorf("ResolveByID: err = %v, want the repository's error", err)
+	}
+	if _, err := p.ListResolved(ctx); err == nil {
+		t.Error("ListResolved: want the repository's error")
+	}
+}
+
 // TestAssistant_NoAgentResolver pins the worker's AssistantService (no Agents):
 // a path that needs an agent answers assistant_agent_unknown, never panics.
 func TestAssistant_NoAgentResolver(t *testing.T) {

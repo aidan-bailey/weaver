@@ -155,6 +155,72 @@ func (s *AssistantAgentService) ListResolved(ctx context.Context) ([]ResolvedAge
 	return out, nil
 }
 
+// PlacedAgents is the agents of one place: an agent of another place is
+// unknown to it, as a key or id that was never stored is. The chat side (the
+// picker, item chats, runs) reads agents only through In(assistant.PlaceChat),
+// so a session agent, whose Set is empty, never reaches it.
+type PlacedAgents struct {
+	agents *AssistantAgentService
+	place  string
+}
+
+var (
+	_ AssistantAgentResolver = (*PlacedAgents)(nil)
+	_ AssistantRunAgents     = (*PlacedAgents)(nil)
+)
+
+// In returns the agents of one place.
+func (s *AssistantAgentService) In(place string) *PlacedAgents {
+	return &PlacedAgents{agents: s, place: place}
+}
+
+// holds reports whether the resolved agent is of the view's place; a row that
+// holds no place is a chat agent's.
+func (p *PlacedAgents) holds(a *ResolvedAgent) bool {
+	return rowPlace(&a.AssistantAgent) == p.place
+}
+
+// ResolveByKey resolves as the service does, with an agent of another place
+// answering errAssistantAgentUnknown.
+func (p *PlacedAgents) ResolveByKey(ctx context.Context, key string) (*ResolvedAgent, error) {
+	a, err := p.agents.ResolveByKey(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if !p.holds(a) {
+		return nil, errAssistantAgentUnknown
+	}
+	return a, nil
+}
+
+// ResolveByID resolves as the service does, with an agent of another place
+// answering errAssistantAgentUnknown.
+func (p *PlacedAgents) ResolveByID(ctx context.Context, id uuid.UUID) (*ResolvedAgent, error) {
+	a, err := p.agents.ResolveByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !p.holds(a) {
+		return nil, errAssistantAgentUnknown
+	}
+	return a, nil
+}
+
+// ListResolved lists the service's agents of this place, in its order.
+func (p *PlacedAgents) ListResolved(ctx context.Context) ([]ResolvedAgent, error) {
+	all, err := p.agents.ListResolved(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ResolvedAgent, 0, len(all))
+	for i := range all {
+		if p.holds(&all[i]) {
+			out = append(out, all[i])
+		}
+	}
+	return out, nil
+}
+
 // resolveAgent overlays a stored row with code. A built-in takes its tool set,
 // unattended rule, place and permission mode from the built-in agent of its key
 // (one code doesn't know is errAssistantAgentUnknown) and runs its stored

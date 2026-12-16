@@ -2745,6 +2745,7 @@
   "errors.transition_action_post_output_unsupported": "Uma ação {{type}} não pode postar sua saída como comentário.",
   "errors.transition_action_agent_unknown": "Não existe nenhum agente assistente {{agent}}.",
   "errors.transition_action_agent_not_unattended": "O agente {{agent}} não pode ser executado a partir de uma movimentação: a regra de execução sem supervisão está desativada.",
+  "errors.transition_action_agent_place": "Uma ação {{type}} precisa de um agente cujo local seja {{place}}, e {{agent}} não é um.",
   "errors.transition_action_agent_required": "Uma ação de executar agente precisa de um agente.",
   "errors.transition_action_agent_unsupported": "Uma ação {{type}} não executa um agente.",
   "errors.transition_action_run_needs_skill_or_prompt": "Uma ação de executar agente precisa de uma habilidade, de um prompt ou de ambos.",

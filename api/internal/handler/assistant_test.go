@@ -579,7 +579,7 @@ func newAhtEnvSettings(t *testing.T, settings ahtSettings, heartbeat time.Durati
 	svc := service.NewAssistantService(service.AssistantDeps{
 		Repo: repo, Runner: runner,
 		Settings: settings, Namespaces: ahtNamespaces{}, Projects: ahtProjects{}, WorkItems: ahtWorkItems{}, Skills: skills, Tags: tags, KeyMinter: keys, KeyRevoker: keys, BaseURL: "https://weaver.example",
-		Agents: service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: agents}),
+		Agents: service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: agents}).In(assistant.PlaceChat),
 	})
 	t.Cleanup(svc.Close)
 	return &ahtEnv{
@@ -1570,6 +1570,18 @@ func (e *ahtEnv) addAgent(t *testing.T, key, name, instructions string) uuid.UUI
 	return a.ID
 }
 
+// addSessionAgent adds a custom session agent: it never resolves in a chat.
+func (e *ahtEnv) addSessionAgent(t *testing.T, key, name string) uuid.UUID {
+	t.Helper()
+	instructions := "Implement the item."
+	a := model.AssistantAgent{Key: key, Name: name, Description: "Runs as a session", Icon: "search", ToolSet: assistant.ToolSetAgent,
+		UnattendedRule: "off", Instructions: &instructions, Place: assistant.PlaceSession}
+	if err := e.agents.Create(context.Background(), &a); err != nil {
+		t.Fatal(err)
+	}
+	return a.ID
+}
+
 // sendTo sends "hi" to the conversation.
 func (e *ahtEnv) sendTo(conv uuid.UUID) *httptest.ResponseRecorder {
 	return e.serve("POST", ahtBase+"/conversations/"+conv.String()+"/messages", `{"text":"hi"}`, e.admin)
@@ -1839,6 +1851,45 @@ func TestAssistantHandler_Agents(t *testing.T) {
 	off := newAhtEnv(t, false, time.Second)
 	if w := off.serve("GET", ahtBase+"/agents", "", off.admin); w.Code != http.StatusConflict || errorKeyOf(t, w) != "assistant_unavailable" {
 		t.Errorf("assistant off: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestAssistantHandler_Agents_LeavesSessionAgentsOut(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	e.addExplainer(t)
+	e.addSessionAgent(t, "implementer", "Implementer")
+	w := e.serve("GET", ahtBase+"/agents", "", e.admin)
+	if w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	var resp struct {
+		Data []struct {
+			Key string `json:"key"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, a := range resp.Data {
+		keys = append(keys, a.Key)
+	}
+	if !slices.Equal(keys, []string{"assistant", "explainer"}) {
+		t.Fatalf("agents %v, want [assistant explainer]", keys)
+	}
+}
+
+func TestAssistantHandler_OpenItemChat_SessionAgentIsUnknown(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	e.addSessionAgent(t, "implementer", "Implementer")
+	for _, path := range []string{"/conversations/items/open", "/conversations/items"} {
+		w := e.serve("POST", ahtBase+path, itemAgentBody(7, "implementer"), e.admin)
+		if w.Code != http.StatusNotFound || errorKeyOf(t, w) != "assistant_agent_unknown" {
+			t.Errorf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	if n := e.keys.mintCount(); n != 0 {
+		t.Errorf("%d keys minted", n)
 	}
 }
 

@@ -2745,6 +2745,7 @@
   "errors.transition_action_post_output_unsupported": "{{type}} 작업은 출력을 댓글로 게시할 수 없습니다.",
   "errors.transition_action_agent_unknown": "어시스턴트 에이전트 {{agent}}이(가) 없습니다.",
   "errors.transition_action_agent_not_unattended": "에이전트 {{agent}}은(는) 상태 이동으로 실행할 수 없습니다. 무인 실행 규칙이 꺼져 있습니다.",
+  "errors.transition_action_agent_place": "{{type}} 작업에는 위치가 {{place}}인 에이전트가 필요하지만 {{agent}}은(는) 해당하지 않습니다.",
   "errors.transition_action_agent_required": "에이전트 실행 동작에는 에이전트가 필요합니다.",
   "errors.transition_action_agent_unsupported": "{{type}} 동작은 에이전트를 실행하지 않습니다.",
   "errors.transition_action_run_needs_skill_or_prompt": "에이전트 실행 동작에는 스킬, 프롬프트 또는 둘 다 필요합니다.",

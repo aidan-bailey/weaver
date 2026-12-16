@@ -2745,6 +2745,7 @@
   "errors.transition_action_post_output_unsupported": "Eine {{type}}-Aktion kann ihre Ausgabe nicht als Kommentar posten.",
   "errors.transition_action_agent_unknown": "Es gibt keinen Assistenten-Agenten {{agent}}.",
   "errors.transition_action_agent_not_unattended": "Der Agent {{agent}} kann nicht durch einen Wechsel laufen: Seine Regel für unbeaufsichtigte Läufe ist „aus“.",
+  "errors.transition_action_agent_place": "Eine {{type}}-Aktion braucht einen Agenten mit dem Einsatzort {{place}}, und {{agent}} ist keiner.",
   "errors.transition_action_agent_required": "Eine Aktion „Agent ausführen“ braucht einen Agenten.",
   "errors.transition_action_agent_unsupported": "Eine Aktion vom Typ {{type}} führt keinen Agenten aus.",
   "errors.transition_action_run_needs_skill_or_prompt": "Eine Aktion „Agent ausführen“ braucht einen Skill, einen Prompt oder beides.",

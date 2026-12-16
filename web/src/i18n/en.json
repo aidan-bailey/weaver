@@ -342,6 +342,7 @@
   "errors.transition_action_post_output_unsupported": "A {{type}} action can't post its output as a comment.",
   "errors.transition_action_agent_unknown": "There is no assistant agent {{agent}}.",
   "errors.transition_action_agent_not_unattended": "The agent {{agent}} can't run from a move: its unattended rule is off.",
+  "errors.transition_action_agent_place": "A {{type}} action needs an agent whose place is {{place}}, and {{agent}} is not one.",
   "errors.transition_action_agent_required": "A run agent action needs an agent.",
   "errors.transition_action_agent_unsupported": "A {{type}} action doesn't run an agent.",
   "errors.transition_action_run_needs_skill_or_prompt": "A run agent action needs a skill, a prompt, or both.",

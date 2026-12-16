@@ -757,3 +757,42 @@ func TestGetItems_HistoryLineShowsTheAgent(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatProblems_ListsAtMostMaxProblemFindingsAndCountsTheRest(t *testing.T) {
+	findings := func(n int) []Finding {
+		out := make([]Finding, n)
+		for i := range out {
+			out[i] = findFinding(findingJSON("duplicate", "high", fmt.Sprintf("Why %d.", i+1), "a", "b", fmt.Sprintf("TF-%d", i+100), "Other"))
+		}
+		return out
+	}
+	t.Run("25 print 20, in order, then the rest counted", func(t *testing.T) {
+		got := formatProblems("TF-7", findings(25))
+		if n := strings.Count(got, "\n- duplicate of "); n != 20 {
+			t.Errorf("listed %d findings, want 20:\n%s", n, got)
+		}
+		for _, want := range []string{": Why 1.\n", ": Why 20.\n", "\n…and 5 more open findings.\n"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("result lacks %q:\n%s", want, got)
+			}
+		}
+		if strings.Contains(got, "Why 21.") {
+			t.Errorf("a finding past the 20th is listed:\n%s", got)
+		}
+		if !strings.HasSuffix(got, "…and 5 more open findings.\n") {
+			t.Errorf("the count is not the last line:\n%s", got)
+		}
+	})
+	t.Run("20 print all and no count", func(t *testing.T) {
+		got := formatProblems("TF-7", findings(20))
+		if strings.Contains(got, "more open finding") || strings.Count(got, "\n- duplicate of ") != 20 {
+			t.Errorf("want all 20 and no count:\n%s", got)
+		}
+	})
+	t.Run("21 leave one, said in the singular", func(t *testing.T) {
+		got := formatProblems("TF-7", findings(21))
+		if !strings.HasSuffix(got, "…and 1 more open finding.\n") {
+			t.Errorf("want the singular count last:\n%s", got)
+		}
+	})
+}

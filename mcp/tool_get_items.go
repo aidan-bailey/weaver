@@ -233,13 +233,19 @@ func loadItemView(c *Client, ref string, include []string, commentsSkip int) ite
 	return v
 }
 
-// formatProblems renders the Problems section's body, one finding per entry.
-// Finding text is item text, so each statement and explanation is put on one
-// line.
+// maxProblemFindings caps the findings the Problems section lists, so an item
+// with a long run of them does not fill the result.
+const maxProblemFindings = 20
+
+// formatProblems renders the Problems section's body, one finding per entry,
+// at most maxProblemFindings of them in the order given, then a line counting
+// the rest. Finding text is item text, so each statement and explanation is
+// put on one line.
 func formatProblems(displayID string, findings []Finding) string {
 	var sb strings.Builder
 	sb.WriteString("Found by Weaver's automatic item check, which can be wrong: read the other item before relying on a finding.\n\n")
-	for _, f := range findings {
+	shown := findings[:min(len(findings), maxProblemFindings)]
+	for _, f := range shown {
 		lead := f.Kind
 		// A self_stale finding's other is the item itself, so its line names
 		// no other item.
@@ -270,6 +276,13 @@ func formatProblems(displayID string, findings []Finding) string {
 		if f.OtherStatement != "" {
 			fmt.Fprintf(&sb, "  %s: %q\n", theirs, oneLineWhole(f.OtherStatement))
 		}
+	}
+	switch rest := len(findings) - len(shown); rest {
+	case 0:
+	case 1:
+		sb.WriteString("…and 1 more open finding.\n")
+	default:
+		fmt.Fprintf(&sb, "…and %d more open findings.\n", rest)
 	}
 	return sb.String()
 }

@@ -53,7 +53,7 @@ func (h *AssistantHandler) ShowScreen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil || dec.Decode(&struct{}{}) != io.EOF {
-		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		writeErrorKeyed(w, http.StatusBadRequest, CodeValidationError, "assistant_screen_body_invalid", "invalid request body", nil)
 		return
 	}
 	s, err := h.svc.ShowScreen(r.Context(), model.AuthInfoFromContext(r.Context()), req.Title, req.HTML)

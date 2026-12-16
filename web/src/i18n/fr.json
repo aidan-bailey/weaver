@@ -658,6 +658,7 @@
   "errors.assistant_screen_title_invalid": "Le titre d'un écran doit comporter de 1 à {{max}} caractères.",
   "errors.assistant_screen_too_large": "Le HTML d'un écran doit faire au moins 1 octet et au plus {{max}}.",
   "errors.assistant_screen_unknown": "Un choix désigne un écran que ce chat n'a pas. Choisis à nouveau sur un écran actuel.",
+  "errors.assistant_screen_body_invalid": "La requête d'écran n'a pas pu être lue. Envoyez un objet JSON contenant uniquement title et html.",
   "errors.assistant_picks_too_many": "Un message peut contenir au plus {{max}} choix.",
   "errors.assistant_screen_limit": "Ce chat contient déjà {{max}} écrans. Démarrez un nouveau chat pour en afficher d'autres.",
   "errors.label_name_required": "Une étiquette doit avoir un nom.",

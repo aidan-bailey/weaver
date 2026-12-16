@@ -658,6 +658,7 @@
   "errors.assistant_screen_title_invalid": "El título de una pantalla debe tener de 1 a {{max}} caracteres.",
   "errors.assistant_screen_too_large": "El HTML de una pantalla debe tener al menos 1 byte y como máximo {{max}}.",
   "errors.assistant_screen_unknown": "Una elección nombra una pantalla que este chat no tiene. Vuelve a elegir en una pantalla actual.",
+  "errors.assistant_screen_body_invalid": "No se pudo leer la solicitud de pantalla. Envía un objeto JSON que contenga solo title y html.",
   "errors.assistant_picks_too_many": "Un mensaje puede llevar como máximo {{max}} elecciones.",
   "errors.assistant_screen_limit": "Este chat ya tiene {{max}} pantallas. Inicia un chat nuevo para mostrar más.",
   "errors.label_name_required": "Una etiqueta necesita un nombre.",

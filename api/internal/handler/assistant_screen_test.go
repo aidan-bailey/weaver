@@ -424,8 +424,12 @@ func TestShowScreen_UnknownBodyKey(t *testing.T) {
 		"a wrong type":       `{"title":5,"html":"y"}`,
 		"empty body":         ``,
 	} {
-		if w := e.serve("POST", hscShow, body, info); w.Code != http.StatusBadRequest {
+		w := e.serve("POST", hscShow, body, info)
+		if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "assistant_screen_body_invalid" {
 			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+		if msg := decodeMap(t, w)["error"].(map[string]any)["message"]; msg != "invalid request body" {
+			t.Errorf("%s: message %q, want the unchanged \"invalid request body\"", name, msg)
 		}
 	}
 	if e.store.count(chat)+e.store.count(other) != 0 {

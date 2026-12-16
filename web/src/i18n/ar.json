@@ -658,6 +658,7 @@
   "errors.assistant_screen_title_invalid": "يجب أن يتراوح طول عنوان الشاشة بين 1 و{{max}} حرفًا.",
   "errors.assistant_screen_too_large": "يجب أن يكون حجم HTML الشاشة بايتًا واحدًا على الأقل و{{max}} على الأكثر.",
   "errors.assistant_screen_unknown": "يشير اختيار إلى شاشة ليست في هذه المحادثة. اختر مرة أخرى على شاشة حالية.",
+  "errors.assistant_screen_body_invalid": "تعذّرت قراءة طلب الشاشة. أرسل كائن JSON يحتوي على title وhtml فقط.",
   "errors.assistant_picks_too_many": "يمكن أن تحمل الرسالة {{max}} اختيارًا كحد أقصى.",
   "errors.assistant_screen_limit": "تحتوي هذه المحادثة بالفعل على {{max}} شاشة. ابدأ محادثة جديدة لعرض المزيد.",
   "errors.label_name_required": "يحتاج التصنيف إلى اسم.",

@@ -38,3 +38,25 @@ func TestAssistantAgentQueries_Shape(t *testing.T) {
 		t.Errorf("insertAssistantAgentQuery does not insert builtin = false: %s", insertAssistantAgentQuery)
 	}
 }
+
+// TestAssistantAgentQueries_PlaceColumns pins the place, account and
+// permission mode columns: every read lists them, the insert writes them, and
+// the update writes account and permission mode but never the place (an agent
+// does not change place).
+func TestAssistantAgentQueries_PlaceColumns(t *testing.T) {
+	if !strings.Contains(assistantAgentColumns, "place, account, permission_mode, created_at, updated_at, deleted_at") {
+		t.Errorf("assistantAgentColumns lacks place, account, permission_mode before the timestamps: %s", assistantAgentColumns)
+	}
+	if !strings.Contains(insertAssistantAgentQuery, "place, account, permission_mode") {
+		t.Errorf("insertAssistantAgentQuery does not insert place, account, permission_mode: %s", insertAssistantAgentQuery)
+	}
+	set := updateAssistantAgentQuery[strings.Index(updateAssistantAgentQuery, "SET"):strings.Index(updateAssistantAgentQuery, "WHERE")]
+	for _, col := range []string{"account =", "permission_mode ="} {
+		if !strings.Contains(set, col) {
+			t.Errorf("updateAssistantAgentQuery's SET lacks %q: %s", col, set)
+		}
+	}
+	if strings.Contains(set, "place") {
+		t.Errorf("updateAssistantAgentQuery's SET writes place: %s", set)
+	}
+}

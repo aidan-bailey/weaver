@@ -25,7 +25,7 @@ func NewAssistantAgentRepository(db *sql.DB) *AssistantAgentRepository {
 }
 
 const assistantAgentColumns = `id, key, name, description, icon, instructions, tool_set, unattended_rule,
-	model, effort, builtin, created_at, updated_at, deleted_at`
+	model, effort, builtin, place, account, permission_mode, created_at, updated_at, deleted_at`
 
 const (
 	listAssistantAgentsQuery = `SELECT ` + assistantAgentColumns + ` FROM assistant_agents
@@ -41,13 +41,13 @@ const (
 	// insertAssistantAgentQuery never inserts a built-in agent: those ship in
 	// migrations.
 	insertAssistantAgentQuery = `INSERT INTO assistant_agents
-	(key, name, description, icon, instructions, tool_set, unattended_rule, model, effort, builtin)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false)
+	(key, name, description, icon, instructions, tool_set, unattended_rule, model, effort, place, account, permission_mode, builtin)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, false)
 	RETURNING id, created_at, updated_at`
 
 	updateAssistantAgentQuery = `UPDATE assistant_agents
 	SET name = $2, description = $3, icon = $4, instructions = $5, tool_set = $6, unattended_rule = $7,
-	    model = $8, effort = $9, updated_at = now()
+	    model = $8, effort = $9, account = $10, permission_mode = $11, updated_at = now()
 	WHERE id = $1 AND deleted_at IS NULL
 	RETURNING updated_at`
 
@@ -60,15 +60,17 @@ const (
 
 func scanAssistantAgent(s interface{ Scan(dest ...any) error }) (*model.AssistantAgent, error) {
 	var a model.AssistantAgent
-	var instructions, modelName, effort sql.NullString
+	var instructions, modelName, effort, account, permissionMode sql.NullString
 	var deletedAt sql.NullTime
 	if err := s.Scan(&a.ID, &a.Key, &a.Name, &a.Description, &a.Icon, &instructions, &a.ToolSet, &a.UnattendedRule,
-		&modelName, &effort, &a.Builtin, &a.CreatedAt, &a.UpdatedAt, &deletedAt); err != nil {
+		&modelName, &effort, &a.Builtin, &a.Place, &account, &permissionMode, &a.CreatedAt, &a.UpdatedAt, &deletedAt); err != nil {
 		return nil, err
 	}
 	a.Instructions = sourceRepoNullString(instructions)
 	a.Model = sourceRepoNullString(modelName)
 	a.Effort = sourceRepoNullString(effort)
+	a.Account = sourceRepoNullString(account)
+	a.PermissionMode = sourceRepoNullString(permissionMode)
 	a.CreatedAt = a.CreatedAt.UTC()
 	a.UpdatedAt = a.UpdatedAt.UTC()
 	if deletedAt.Valid {
@@ -121,10 +123,16 @@ func (r *AssistantAgentRepository) GetByID(ctx context.Context, id uuid.UUID) (*
 }
 
 // Create inserts a custom agent (never a built-in), setting a's ID, CreatedAt
-// and UpdatedAt. A key a live agent holds answers model.ErrConflict.
+// and UpdatedAt. An empty Place is stored, and set on a, as "chat". A key a
+// live agent holds answers model.ErrConflict, and an account or permission
+// mode on a chat agent is refused by the database's check.
 func (r *AssistantAgentRepository) Create(ctx context.Context, a *model.AssistantAgent) error {
+	if a.Place == "" {
+		a.Place = "chat"
+	}
 	err := r.db.QueryRowContext(ctx, insertAssistantAgentQuery,
-		a.Key, a.Name, a.Description, a.Icon, a.Instructions, a.ToolSet, a.UnattendedRule, a.Model, a.Effort).
+		a.Key, a.Name, a.Description, a.Icon, a.Instructions, a.ToolSet, a.UnattendedRule, a.Model, a.Effort,
+		a.Place, a.Account, a.PermissionMode).
 		Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
 	var pqErr *pq.Error
 	if errors.As(err, &pqErr) && pqErr.Code == "23505" {
@@ -140,11 +148,13 @@ func (r *AssistantAgentRepository) Create(ctx context.Context, a *model.Assistan
 }
 
 // Update writes a live agent's name, description, icon, instructions, tool
-// set, unattended rule, model and effort, and sets a.UpdatedAt. A missing or
-// deleted agent answers model.ErrNotFound.
+// set, unattended rule, model, effort, account and permission mode, and sets
+// a.UpdatedAt. It never writes the place: an agent stays where it was made.
+// A missing or deleted agent answers model.ErrNotFound.
 func (r *AssistantAgentRepository) Update(ctx context.Context, a *model.AssistantAgent) error {
 	err := r.db.QueryRowContext(ctx, updateAssistantAgentQuery,
-		a.ID, a.Name, a.Description, a.Icon, a.Instructions, a.ToolSet, a.UnattendedRule, a.Model, a.Effort).
+		a.ID, a.Name, a.Description, a.Icon, a.Instructions, a.ToolSet, a.UnattendedRule, a.Model, a.Effort,
+		a.Account, a.PermissionMode).
 		Scan(&a.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.ErrNotFound

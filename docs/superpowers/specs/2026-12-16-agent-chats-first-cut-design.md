@@ -124,9 +124,12 @@ web type `AgentSession` gains `status_since: string | null`, and every read trea
 as null (an API older than the field, or a row no sync has touched since the migration). The
 migration is made with `make migrate-new`, which takes the next free number.
 
-**No time, no clock.** A wait with no `since` shows its reason and no time. The components pass
-`Date.now()` to `waitedFor` when they render; the lists re-render with each poll (every 30 s), and
-nothing adds a timer.
+**No time without a `since`; one slow clock.** A wait with no `since` shows its reason and no time.
+A list that shows waiting times keeps the current time in state and refreshes it every 30 s, the
+way `AgentPushStatus` and `AgentJobs` do, and passes it to `waitedFor`. (Amended during the build:
+the first draft read `Date.now()` at render and added no timer. The `react-hooks/purity` lint
+refuses that, and a poll that returns unchanged data re-renders nothing, so the time would have
+stood still.)
 
 **One helper.** `web/src/utils/needsYou.ts` gains:
 

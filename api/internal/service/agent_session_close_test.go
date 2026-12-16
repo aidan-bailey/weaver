@@ -708,6 +708,32 @@ func TestAgentClose_GoneUsesTheStoredArchivedAt(t *testing.T) {
 	}
 }
 
+// The read just before the kill is the last loom gives: a pushed head first
+// seen there is stored and requests the mirror sync, which most likely carries
+// the session's final commit.
+func TestAgentClose_ReadBeforeTheKillRequestsAMirrorSyncOnANewPushedHead(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepKilling)
+	// The run's own read sees no push; only the read before the kill does.
+	e.loom.sessions = []loom.SessionState{
+		{Status: "Paused"},
+		{Status: "Paused", Whereabouts: model.LoomWhereaboutsRead{Push: &model.LoomPushRead{Head: "p1"}}},
+	}
+	e.advance(t)
+	if len(e.loom.sessions) != 0 {
+		t.Fatalf("%d queued loom reads were never made", len(e.loom.sessions))
+	}
+	if !reflect.DeepEqual(e.mirrors.calls, []uuid.UUID{e.repo.ID}) {
+		t.Fatalf("mirror syncs %v, want exactly one for %s", e.mirrors.calls, e.repo.ID)
+	}
+	if got := strVal(row.LoomPushHead); got != "p1" {
+		t.Errorf("stored pushed head %s, want p1", got)
+	}
+	if e.loom.called("kill") != 1 || row.EndedAt == nil || strVal(row.CloseStep) != "closed" {
+		t.Errorf("kills %d, ended %v, step %s; want the session killed and closed", e.loom.called("kill"), row.EndedAt, strVal(row.CloseStep))
+	}
+}
+
 func TestAgentClose_KillNotFoundCountsAsDone(t *testing.T) {
 	e := newASEnv(t)
 	row := e.closingRow(t, model.LoomCloseStepKilling)
@@ -1398,5 +1424,45 @@ func TestAgentClose_AnUnreachableDocumentReadNeverHoldsTheClose(t *testing.T) {
 	e.advance(t)
 	if len(e.docs.rows) != 0 || row.CloseError != nil || strVal(row.CloseStep) == model.LoomCloseStepCopying {
 		t.Errorf("rows %d, error %s, step %s", len(e.docs.rows), strVal(row.CloseError), strVal(row.CloseStep))
+	}
+}
+
+// Every close view carries the session's pull request (withPullRequest):
+// Close's two returns here, CopyNow's and SkipWrapUp's below.
+func TestAgentSessionService_Close_CarriesThePullRequest(t *testing.T) {
+	e := newASEnv(t)
+	row := e.start(t)
+	e.pulls.bySession[row.ID] = &model.PullRequest{Number: 9, State: model.PullRequestOpen}
+	member := e.user(model.ProjectRoleMember)
+
+	view, err := e.svc.Close(context.Background(), member, "PROJ", 23)
+	if err != nil || view.PullRequest == nil || view.PullRequest.Number != 9 {
+		t.Fatalf("close view %+v, %v", view, err)
+	}
+	// The same session already closing takes the other return.
+	view, err = e.svc.Close(context.Background(), member, "PROJ", 23)
+	if err != nil || view.PullRequest == nil || view.PullRequest.Number != 9 {
+		t.Fatalf("repeated close view %+v, %v", view, err)
+	}
+}
+
+func TestAgentCopyNowAndSkipWrapUp_CarryThePullRequest(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	member := e.user(model.ProjectRoleMember)
+	row := e.sessions.rows[e.start(t).ID]
+	e.pulls.bySession[row.ID] = &model.PullRequest{Number: 9, State: model.PullRequestOpen}
+
+	at, step := e.now, model.LoomCloseStepWaitingJobs
+	row.CloseRequestedAt, row.CloseStep = &at, &step
+	view, err := e.svc.CopyNow(ctx, member, "PROJ", 23)
+	if err != nil || view.PullRequest == nil || view.PullRequest.Number != 9 {
+		t.Fatalf("copy now view %+v, %v", view, err)
+	}
+
+	step = model.LoomCloseStepWrappingUp
+	view, err = e.svc.SkipWrapUp(ctx, member, "PROJ", 23)
+	if err != nil || view.PullRequest == nil || view.PullRequest.Number != 9 {
+		t.Fatalf("skip wrap-up view %+v, %v", view, err)
 	}
 }

@@ -29,7 +29,7 @@ func mergedEvents(e *prhEnv) []*model.PullRequestEvent {
 
 // doRaw posts raw, unparsed, to path as info.
 func (e *prhEnv) doRaw(path, raw string, info *model.AuthInfo) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/acme/projects/TEST"+path, strings.NewReader(raw))
+	req := httptest.NewRequest(http.MethodPost, prhProjectRoute+path, strings.NewReader(raw))
 	if info != nil {
 		req = req.WithContext(model.ContextWithAuthInfo(req.Context(), info))
 	}
@@ -133,19 +133,21 @@ func TestPullRequestHandler_Merge_Refusals(t *testing.T) {
 		head    string
 		wantKey string
 		want    int
+		// wantState is the pull request's state after the refusal.
+		wantState string
 	}{
 		{"closed", func(e *prhEnv, t *testing.T, path string) {
 			if w := e.do(http.MethodPost, path+"/close", nil, e.user(model.ProjectRoleMember)); w.Code != http.StatusOK {
 				t.Fatalf("close: %d %s", w.Code, w.Body.String())
 			}
-		}, prhHead, "pull_request_closed", 409},
-		{"no stored head", func(e *prhEnv, _ *testing.T, _ string) { e.store.prs[0].HeadCommit = nil }, prhHead, "pull_request_not_in_mirror", 409},
-		{"head moved", nil, prhBase, "pull_request_head_moved", 409},
-		{"session ended", func(e *prhEnv, _ *testing.T, _ string) { e.session.EndedAt = &now }, prhHead, "pull_request_session_ended", 409},
-		{"row gone", func(e *prhEnv, _ *testing.T, _ string) { delete(e.sessions.rows, e.session.ID) }, prhHead, "pull_request_session_ended", 409},
-		{"no session", func(e *prhEnv, _ *testing.T, _ string) { e.store.prs[0].SessionID = nil }, prhHead, "pull_request_session_ended", 409},
-		{"never reached loom", func(e *prhEnv, _ *testing.T, _ string) { e.session.LoomSessionID = nil }, prhHead, "pull_request_session_ended", 409},
-		{"closing", func(e *prhEnv, _ *testing.T, _ string) { e.session.CloseRequestedAt = &now }, prhHead, "agent_session_closing", 409},
+		}, prhHead, "pull_request_closed", 409, model.PullRequestClosed},
+		{"no stored head", func(e *prhEnv, _ *testing.T, _ string) { e.store.prs[0].HeadCommit = nil }, prhHead, "pull_request_not_in_mirror", 409, model.PullRequestOpen},
+		{"head moved", nil, prhBase, "pull_request_head_moved", 409, model.PullRequestOpen},
+		{"session ended", func(e *prhEnv, _ *testing.T, _ string) { e.session.EndedAt = &now }, prhHead, "pull_request_session_ended", 409, model.PullRequestOpen},
+		{"row gone", func(e *prhEnv, _ *testing.T, _ string) { delete(e.sessions.rows, e.session.ID) }, prhHead, "pull_request_session_ended", 409, model.PullRequestOpen},
+		{"no session", func(e *prhEnv, _ *testing.T, _ string) { e.store.prs[0].SessionID = nil }, prhHead, "pull_request_session_ended", 409, model.PullRequestOpen},
+		{"never reached loom", func(e *prhEnv, _ *testing.T, _ string) { e.session.LoomSessionID = nil }, prhHead, "pull_request_session_ended", 409, model.PullRequestOpen},
+		{"closing", func(e *prhEnv, _ *testing.T, _ string) { e.session.CloseRequestedAt = &now }, prhHead, "agent_session_closing", 409, model.PullRequestOpen},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newPRHEnv(t)
@@ -160,8 +162,8 @@ func TestPullRequestHandler_Merge_Refusals(t *testing.T) {
 			if len(e.loom.landHeads) != 0 {
 				t.Errorf("a refused merge reached loom: %q", e.loom.landHeads)
 			}
-			if tt.name != "closed" && e.store.prs[0].State != model.PullRequestOpen {
-				t.Errorf("state = %q, want open", e.store.prs[0].State)
+			if got := e.store.prs[0].State; got != tt.wantState {
+				t.Errorf("state = %q, want %q", got, tt.wantState)
 			}
 			if got := mergedEvents(e); len(got) != 0 {
 				t.Errorf("merged events = %d, want none", len(got))

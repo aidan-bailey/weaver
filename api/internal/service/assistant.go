@@ -670,8 +670,9 @@ type assistantConv struct {
 
 // resolve finds the caller's conversation conv. General (conv is the caller's
 // ID) is created when ensure is set, and otherwise may have no row yet. Any
-// other ID must be the caller's conversation on an undeleted item, or it
-// answers errAssistantConversationNotFound, so IDs cannot be probed.
+// other ID must be the caller's own temp chat or their conversation on an
+// undeleted item, or it answers errAssistantConversationNotFound, so IDs
+// cannot be probed.
 func (s *AssistantService) resolve(ctx context.Context, info *model.AuthInfo, conv uuid.UUID, ensure bool) (*assistantConv, error) {
 	c := &assistantConv{id: conv, user: info.UserID}
 	if conv == info.UserID {
@@ -1556,6 +1557,9 @@ type AssistantTabView struct {
 	TurnInFlight     bool                    `json:"turn_in_flight"`
 	AwaitingApproval bool                    `json:"awaiting_approval"`
 	LastActiveAt     time.Time               `json:"last_active_at"`
+	// CreatedAt is when the conversation was created (UTC); zero for a General
+	// chat with no row yet.
+	CreatedAt time.Time `json:"created_at"`
 	// Attention is an item chat's stored verdict on its last turn; nil with
 	// none, on General and temp chats, and while feature_assistant_waiting is off.
 	Attention *AssistantTabAttention `json:"attention"`
@@ -1587,6 +1591,7 @@ func (s *AssistantService) tabView(conv uuid.UUID, row *model.AssistantConversat
 	}
 	if row != nil {
 		v.LastActiveAt = row.LastActiveAt
+		v.CreatedAt = row.CreatedAt.UTC()
 		if a := row.Attention; a != nil && item != nil && waiting {
 			v.Attention = &AssistantTabAttention{Verdict: a.Verdict, Gist: a.Gist, At: a.At.UTC()}
 		}
@@ -2169,7 +2174,11 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 			answer = func() {
 				a := assistant.ApprovalAnswer{Allow: d.Allow, Message: d.Message()}
 				if err := s.runner.Answer(s.bg, conv, approvalID, a); err != nil {
-					log.Ctx(ctx).Error().Err(err).Str("approval", approvalID).Msg("answering a run's approval")
+					level := zerolog.ErrorLevel
+					if errors.Is(err, assistant.ErrApprovalGone) {
+						level = zerolog.WarnLevel // the turn ended or was stopped first: an expected race
+					}
+					log.Ctx(ctx).WithLevel(level).Err(err).Str("approval", approvalID).Msg("answering a run's approval")
 				}
 			}
 			if !d.Allow {

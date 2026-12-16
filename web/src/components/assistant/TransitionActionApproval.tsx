@@ -28,6 +28,7 @@ const FIELD_LABEL_KEY: Record<SettingField, string> = {
   enabled: 'admin.workflowActions.enabled',
   post_output_as_comment: 'admin.workflowActions.postOutputAsComment',
   allow_home_repo: 'admin.workflowActions.allowHomeRepo',
+  continue_branch: 'admin.workflowActions.continueBranch',
 }
 
 function settingValue(t: TFunction, field: SettingField, value: unknown): ReactNode {
@@ -137,6 +138,11 @@ function ActionBlock({ edit }: { edit: ActionEdit }): ReactElement {
           {(f.action_type === 'start_session' || f.allow_home_repo) && (
             <Row label={t('admin.workflowActions.allowHomeRepo')}>
               {f.allow_home_repo ? t('assistant.actionCard.on') : t('assistant.actionCard.off')}
+            </Row>
+          )}
+          {(f.action_type === 'start_session' || f.continue_branch) && (
+            <Row label={t('admin.workflowActions.continueBranch')}>
+              {f.continue_branch ? t('assistant.actionCard.on') : t('assistant.actionCard.off')}
             </Row>
           )}
           {f.prompt ? (

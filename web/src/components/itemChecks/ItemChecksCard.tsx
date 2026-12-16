@@ -52,6 +52,9 @@ export function ItemChecksCard() {
     setToggleError(null)
     try {
       await setSetting.mutateAsync({ key: SETTING_KEY, value })
+      // Close before the refetch: the confirm button is enabled again once the save settles, and a
+      // second click during the refetch would send the save twice.
+      setConfirming(false)
       await qc.invalidateQueries({ queryKey: itemChecksStatusKey })
     } catch (err) {
       setToggleError(err)

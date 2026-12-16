@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { MyAgentSession } from '@/api/agentSessions'
 import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
-import { filterList, listModel, shownItem, type ListModel } from './assistantList'
+import { filterList, listModel, markerOf, shownItem, type ListModel } from './assistantList'
 import { initialTabState, type TabState } from './assistantTabs'
 
 function ref(number: number, namespace = 'acme', project_key = 'PROJ'): AssistantItemRef {
@@ -13,7 +13,7 @@ const READER = { key: 'reader', name: 'Reader', icon: 'book-open' }
 const WRITER = { key: 'writer', name: 'Writer', icon: 'pen-tool' }
 
 function general(extra: Partial<AssistantTab> = {}): AssistantTab {
-  return { id: 'g', kind: 'general', agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' }, turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', ...extra }
+  return { id: 'g', kind: 'general', agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' }, turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', created_at: '2026-01-01T00:00:00Z', ...extra }
 }
 
 function chat(id: string, r: AssistantItemRef, extra: Partial<AssistantTab> = {}): AssistantTab {
@@ -25,6 +25,7 @@ function chat(id: string, r: AssistantItemRef, extra: Partial<AssistantTab> = {}
     turn_in_flight: false,
     awaiting_approval: false,
     last_active_at: '2026-01-01T00:00:00Z',
+    created_at: '2026-01-01T00:00:00Z',
     ...extra,
   }
 }
@@ -382,4 +383,20 @@ describe('shownItem', () => {
   it('is null while the active chat is not in the list yet', () => {
     expect(shownItem(st({ activeId: 'gone' }), tabs, agents)).toBeNull()
   })
+})
+
+describe('markerOf', () => {
+  const asks = { verdict: 'needs_you', gist: 'pick', at: '2026-12-15T12:40:00Z' } as const
+  const waiting = chat('w', ref(1), { attention: asks })
+  it('marks the chat that waits', () => expect(markerOf(waiting, NONE)).toBe('waiting'))
+  it('puts a pending approval first', () => expect(markerOf({ ...waiting, awaiting_approval: true }, NONE)).toBe('approval'))
+  it('puts waiting before unread', () => expect(markerOf(waiting, new Set(['w']))).toBe('waiting'))
+  it('calls a turn in flight busy, not waiting', () => expect(markerOf({ ...waiting, turn_in_flight: true }, NONE)).toBe('busy'))
+  it('gives a done verdict no marker', () => expect(markerOf(chat('d', ref(1), { attention: { ...asks, verdict: 'done' } }), NONE)).toBeNull())
+})
+
+it("listModel marks only the waiting chat of a row's chats", () => {
+  const m = listModel([general(), chat('a', ref(1)), chat('r', ref(1), { agent: READER, attention: { verdict: 'needs_you', gist: '', at: '2026-12-15T12:40:00Z' } })], [], st(), NONE, LISTED)
+  expect(m.groups[0].group).toBe('waiting')
+  expect(m.groups[0].rows[0].chats.map((c) => [c.id, c.marker])).toEqual([['a', null], ['r', 'waiting']])
 })

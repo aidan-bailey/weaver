@@ -9,6 +9,7 @@ import {
   AGENT_STREAM_STABLE_MS,
   agentLiveKey,
   agentStreamDelay,
+  agentStreamOpened,
   createRefetchThrottle,
   parseAgentLiveFrame,
 } from '@/utils/agentLive'
@@ -65,10 +66,8 @@ async function runLoop(qc: QueryClient, item: LiveItem, key: string, signal: Abo
           const sig = parseAgentLiveFrame(frame)
           if (!sig) return
           if (sig.kind === 'ready' || sig.kind === 'live') {
-            // The server signals a change only when loom reports one, never on a subscribe, so a change
-            // in the gap before `ready` or across a reconnect is read here. `live` frames that do not
-            // connect the feed need nothing: the polls cover them.
-            const opened = sig.live && (sig.kind === 'ready' || !agentLive.get(key).live)
+            // A change in the gap before `ready` or across a reconnect is read here (see agentStreamOpened).
+            const opened = agentStreamOpened(sig, agentLive.get(key).live)
             agentLive.setLive(key, sig.live)
             if (opened) {
               refetch.signal()
@@ -85,8 +84,9 @@ async function runLoop(qc: QueryClient, item: LiveItem, key: string, signal: Abo
     } catch (err) {
       if (err instanceof AgentStreamError) status = err.status
     }
-    agentLive.setLive(key, false)
+    // Aborted first: a release followed at once by a new acquire of the same item must not write into the new entry.
     if (signal.aborted) return
+    agentLive.setLive(key, false)
     // A refusal (auth, a route this API lacks) will not change by retrying; the polls carry the page.
     if (status >= 400 && status < 500) return
     failures = Date.now() - openedAt >= AGENT_STREAM_STABLE_MS ? 0 : failures + 1

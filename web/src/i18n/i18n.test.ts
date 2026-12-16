@@ -35,7 +35,6 @@ const SAME_VALUE_ALLOWED = new Set([
   'workitems.graph.card.agentHeading', // de, fr: "Agent" is the word there too, as in agent.indicator.label
   'workitems.graph.card.descriptionHeading', // fr: "Description" is the French word too
   'itemChecks.problems.description', // fr: "Description" is the French word too
-  'assistant.workflowCard.description', // fr: "Description" is the French word too
   'assistant.workflowCard.transitions', // fr: "Transitions" is the French word too
   'assistant.workflowCard.position', // fr: "position {{n}}" is the French phrase too
   'workitems.graph.card.repositoriesHeading', // de: the loanword "Repositories", as in repositories.url
@@ -165,8 +164,8 @@ const SAME_VALUE_ALLOWED = new Set([
   'admin.workflowActions.fields.relations', // fr: "Relations" is the French word too
   'admin.workflowActions.fields.repositories', // de: the loanword "Repositories", as in repositories.url
   'admin.workflowActions.prompt', // de, es, fr, pt: "Prompt" is the loanword, as in admin.workflowActions.noPrompt
-  'admin.workflowActions.skillName', // de: "Skill" is the loanword, as in assistant.skills.shared
-  'admin.workflowActions.skillOptional', // de: "Skill (optional)": the loanword, as in admin.workflowActions.skillName
+  'admin.workflowActions.promptOptionalRun', // de: "Prompt (optional)": the loanword, as in admin.workflowActions.prompt
+  'admin.workflowActions.skillOptional', // de: "Skill (optional)": the loanword, as in assistant.skills.shared
   'admin.workflowActions.agent', // de, fr: "Agent" is the word there too, as in workitems.graph.card.agentHeading
   'assistant.actionCard.skillName', // de: "Skill" is the loanword, as in assistant.skills.shared
   'assistant.actionCard.agent', // de, fr: "Agent" is the word there too, as in admin.workflowActions.agent
@@ -266,7 +265,7 @@ const SAME_VALUE_ALLOWED = new Set([
   // Directory column headers: "Status" is a cognate in German and Portuguese
   'admin.directory.col.status',
 
-  // The dock's switch and pin: "Agent" is the word in German and French too
+  // The dock's tab row and pin: "Agent" is the word in German and French too
   'dock.tabs.agent',
   'dock.pin.agent',
 

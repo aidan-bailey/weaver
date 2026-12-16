@@ -108,13 +108,13 @@ export function WorkflowApproval({ save }: { save: WorkflowSave }): ReactElement
       <p className="text-sm font-medium text-gray-900 dark:text-gray-100 break-words">{title}</p>
       {!creating && save.name !== undefined && (
         <div className={BODY}>
-          <span className={`font-medium ${MUTED}`}>{t('assistant.workflowCard.renameTo')}: </span>
+          <span className={`font-medium ${MUTED}`}>{t('assistant.workflowCard.renameTo')} </span>
           {save.name}
         </div>
       )}
       {save.description !== undefined && (
         <div className={BODY}>
-          <span className={`font-medium ${MUTED}`}>{t('assistant.workflowCard.description')}: </span>
+          <span className={`font-medium ${MUTED}`}>{t('assistant.workflowCard.description')} </span>
           {save.description === '' ? t('assistant.workflowCard.cleared') : save.description}
         </div>
       )}

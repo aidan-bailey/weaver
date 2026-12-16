@@ -5,6 +5,7 @@ import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { useScope } from '@/hooks/useScope'
 import { useLoomSettings } from '@/hooks/useAgentSession'
+import { useDockHalves } from '@/hooks/useDock'
 import { toUrlSegment } from '@/utils/namespaceUrl'
 import { buildNavigationCatalog } from '@/utils/navigationCatalog'
 import type { NavigationEntry } from '@/utils/navigationCatalog'
@@ -24,6 +25,7 @@ export function useNavigationCatalog(): NavigationEntry[] {
   const { namespaces } = useNamespaceContext()
   const { scope } = useScope()
   const { enabled: agentsEnabled } = useLoomSettings()
+  const { assistant } = useDockHalves()
 
   return useMemo(
     () =>
@@ -35,7 +37,8 @@ export function useNavigationCatalog(): NavigationEntry[] {
         scope,
         namespaces,
         agentsEnabled,
+        assistant,
       }),
-    [t, p, user, scope, namespaces, agentsEnabled],
+    [t, p, user, scope, namespaces, agentsEnabled, assistant],
   )
 }

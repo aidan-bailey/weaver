@@ -933,7 +933,7 @@ func TestRunRetryable(t *testing.T) {
 func TestAssistantRunService_RunPassesOnWakeAndStopsWithItsContext(t *testing.T) {
 	e := newRunSvcEnv(t, 2)
 	e.svc.interval = time.Hour
-	r := e.queue(t)
+	e.queue(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { e.svc.Run(ctx); close(done) }()
@@ -958,7 +958,6 @@ func TestAssistantRunService_RunPassesOnWakeAndStopsWithItsContext(t *testing.T)
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not stop with its context")
 	}
-	_ = r
 }
 
 func TestNewAssistantRunService_Defaults(t *testing.T) {
@@ -1220,7 +1219,7 @@ func TestAssistantRunNote_NoMoverSkipsTheCommentButKeepsTheEvent(t *testing.T) {
 	}
 }
 
-func TestAssistantRunEnded_StoreErrorsLeaveTheChatAlone(t *testing.T) {
+func TestAssistantRunEnded_ARunTheStoreCannotLoadIsNotNotedAndItsChatStops(t *testing.T) {
 	e := newRunSvcEnv(t, 2)
 	r := model.AssistantRun{ID: uuid.New()} // not in the store: GetByID is not found
 	conv := uuid.New()
@@ -1287,9 +1286,8 @@ func TestAssistantRunRecover_AnUnreadableRunnerInterruptsTheRun(t *testing.T) {
 
 func TestAssistantRunRecover_ARunWithoutAChatIsInterrupted(t *testing.T) {
 	e := newRunSvcEnv(t, 2)
-	r := e.runningRun()
+	e.runningRun()
 	e.store.running[0].ConversationID = nil
-	_ = r
 	if err := e.svc.Recover(context.Background()); err != nil {
 		t.Fatal(err)
 	}

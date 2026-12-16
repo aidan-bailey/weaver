@@ -124,9 +124,8 @@ func TestFactView_InvalidNeedsLiveInvalidator(t *testing.T) {
 func TestFactView_InvalidIsSticky(t *testing.T) {
 	x := newFactFixture()
 	_, va := x.file("a.md", 1)
-	b, vb2 := x.file("b.md", 2)
+	b, _ := x.file("b.md", 2) // b's newer version no longer states the replacing line: no fact cites it
 	vb1 := x.version(b, 1, true)
-	_ = vb2 // b's newer version no longer states the replacing line: no fact cites it
 	e1, e2 := uuid.New(), uuid.New()
 	x.fact("old claim", e1, e2, &vb1, va)
 	v := computeFactView(x.g)
@@ -143,9 +142,8 @@ func TestFactView_ResolvedPairs(t *testing.T) {
 	x := newFactFixture()
 	a, va1 := x.file("a.md", 1)
 	b, vb1 := x.file("b.md", 1)
-	other, vo := x.file("c.md", 1)
+	other, _ := x.file("c.md", 1)
 	inv := x.version(other, 1, true)
-	_ = vo
 	fact := x.fact("dup", uuid.New(), uuid.New(), &inv, va1, vb1)
 	// Curation rewrote A (version 2) for this fact, so it is settled for A only.
 	x.resolve(fact, a, 2)
@@ -469,11 +467,10 @@ func TestMemoryService_FactsOfAFile(t *testing.T) {
 func TestMemoryService_ListAddsStatusWhenEnabled(t *testing.T) {
 	ctx := context.Background()
 	x := newFactFixture()
-	a, va := x.file("a.md", 1)
+	_, va := x.file("a.md", 1)
 	b, _ := x.file("b.md", 1)
 	inv := x.version(b, 1, true)
 	x.fact("stale", uuid.New(), uuid.New(), &inv, va)
-	_ = a
 	facts := &memFacts{graph: x.g, status: &model.MemoryGraphRepoStatus{CaughtUp: true, Total: 9, Done: 7, Failed: 1, OpenProposals: 2}}
 	gs := &memGraphStatus{up: true}
 	e := newFactsEnv(facts, gs)

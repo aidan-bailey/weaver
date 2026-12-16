@@ -60,7 +60,7 @@ func TestDB_ServerLog_WriteStoresEveryField(t *testing.T) {
 	ptr := func() *uuid.UUID { id := uuid.New(); return &id }
 	at := time.Date(2026, 12, 13, 9, 30, 15, 123456000, time.UTC)
 	e := model.ServerLogEntry{
-		ID: uuid.Must(uuid.NewV7()), Time: at, Kind: model.ServerLogKindAction, Source: model.ServerLogSourceWorker,
+		ID: model.NewServerLogID(at), Time: at, Kind: model.ServerLogKindAction, Source: model.ServerLogSourceWorker,
 		Name: "start_session", Trigger: model.ServerLogTriggerTransition, Outcome: model.ServerLogOutcomeError,
 		ErrorKey: "no_loom", DurationMS: 1234, RequestID: "req-1", Method: "POST", Path: "/api/v1/things/{id}",
 		Status: 502, RemoteAddr: "203.0.113.7", UserAgent: "weaver-test/1.0", Attempt: 3,

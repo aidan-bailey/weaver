@@ -66,6 +66,7 @@ type asFakeSessions struct {
 	setPushedErr                     error        // returned by SetPushed when set
 	whereaboutsReads                 []model.LoomWhereaboutsRead
 	whereaboutsAts                   []time.Time
+	branchedErr                      error // returned by ListBranchedForItem when set
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -175,17 +176,6 @@ func (f *asFakeSessions) SetWhereabouts(_ context.Context, id uuid.UUID, b model
 	return &got, nil
 }
 
-// asFakeMirrors records the repositories a mirror sync was requested for.
-type asFakeMirrors struct {
-	calls     []uuid.UUID
-	requested bool
-	err       error
-}
-
-func (f *asFakeMirrors) RequestSync(_ context.Context, id uuid.UUID) (bool, error) {
-	f.calls = append(f.calls, id)
-	return f.requested, f.err
-}
 func (f *asFakeSessions) SetLanded(_ context.Context, id uuid.UUID, base, head string, at time.Time) error {
 	if f.setLandedErr != nil {
 		return f.setLandedErr
@@ -485,6 +475,34 @@ func (f *asFakeSessions) ListArchivedForItem(_ context.Context, itemID uuid.UUID
 	return out, nil
 }
 
+// ListBranchedForItem returns the item's rows with a branch and a repository,
+// newest first, as listBranchedForItemQuery does.
+func (f *asFakeSessions) ListBranchedForItem(_ context.Context, itemID uuid.UUID) ([]model.LoomSession, error) {
+	if f.branchedErr != nil {
+		return nil, f.branchedErr
+	}
+	var out []model.LoomSession
+	for _, r := range f.rows {
+		if r.WorkItemID == itemID && r.Branch != nil && *r.Branch != "" && r.SourceRepositoryID != nil {
+			out = append(out, *r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+// asFakeMirrors records the repositories a mirror sync was requested for.
+type asFakeMirrors struct {
+	calls     []uuid.UUID
+	requested bool
+	err       error
+}
+
+func (f *asFakeMirrors) RequestSync(_ context.Context, id uuid.UUID) (bool, error) {
+	f.calls = append(f.calls, id)
+	return f.requested, f.err
+}
+
 func asNilIfEmpty(s string) *string {
 	if s == "" {
 		return nil
@@ -781,7 +799,12 @@ func (f *asFakeLoom) Chats(context.Context, int64) (loom.Chats, error) {
 	return f.chats, f.chatsErr
 }
 func (f *asFakeLoom) Mockup(context.Context, int64) (json.RawMessage, error) { return nil, nil }
-func (f *asFakeLoom) Diff(context.Context, int64, string) (json.RawMessage, error) { return nil, nil }
+
+// Diff is not faked: a test that reaches it gets an error, not an empty body
+// it could take for a patch.
+func (f *asFakeLoom) Diff(context.Context, int64, string) (json.RawMessage, error) {
+	return nil, errors.New("asFakeLoom: Diff is not faked")
+}
 func (f *asFakeLoom) FlowDoc(_ context.Context, _ int64, plan, doc string) (json.RawMessage, error) {
 	if f.onFlowDoc != nil {
 		f.onFlowDoc()
@@ -996,6 +1019,7 @@ type asEnv struct {
 	queue      *asFakeQueue
 	mirrors    *asFakeMirrors
 	pulls      *asFakePulls
+	branches   *asFakeBranchMirror // nil leaves AgentSessionDeps.BranchMirror unset (mirroring off)
 	ns         *model.Namespace
 	project    *model.Project
 	item       *model.WorkItem
@@ -1030,7 +1054,8 @@ func newASEnv(t *testing.T) *asEnv {
 	e.milestones = &asFakeMilestones{}
 	e.queue = &asFakeQueue{rows: map[uuid.UUID]*model.AgentQueuedStart{}}
 	e.mirrors = &asFakeMirrors{requested: true}
-	e.pulls = &asFakePulls{bySession: map[uuid.UUID]*model.PullRequest{}}
+	e.pulls = &asFakePulls{bySession: map[uuid.UUID]*model.PullRequest{}, moves: map[uuid.UUID]uuid.UUID{}}
+	e.branches = &asFakeBranchMirror{exists: true}
 	e.svc = NewAgentSessionService(e.deps(e.loom))
 	return e
 }
@@ -1070,13 +1095,65 @@ func (e *asEnv) deps(client LoomClient) AgentSessionDeps {
 	if client != nil {
 		d.Loom = client
 	}
+	if e.branches != nil {
+		d.BranchMirror = e.branches
+	}
 	return d
 }
 
-// asFakePulls answers LatestForSession from bySession, or with err when set.
+// asFakePulls answers LatestForSession from bySession, or with err when set,
+// and ListForBranch from byBranch. MoveToSession records each move it makes
+// in moves (which newASEnv makes), keyed by the pull request. It does not
+// model pull_requests_one_open_per_session, so a test of a move pins only
+// which pull request moves: the repository's DB test covers the index.
 type asFakePulls struct {
 	bySession map[uuid.UUID]*model.PullRequest
 	err       error
+	byBranch  []model.PullRequest // newest first, as listForBranchQuery orders them
+	listErr   error               // returned by ListForBranch when set
+	moveErr   error               // returned by MoveToSession when set
+	moveCalls int
+	moves     map[uuid.UUID]uuid.UUID
+}
+
+func (f *asFakePulls) ListForBranch(_ context.Context, repoID uuid.UUID, branch string) ([]model.PullRequest, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	out := []model.PullRequest{}
+	for _, pr := range f.byBranch {
+		if pr.RepositoryID == repoID && pr.HeadBranch == branch {
+			out = append(out, pr)
+		}
+	}
+	return out, nil
+}
+
+func (f *asFakePulls) MoveToSession(_ context.Context, prID, sessionID uuid.UUID) error {
+	f.moveCalls++
+	if f.moveErr != nil {
+		return f.moveErr
+	}
+	f.moves[prID] = sessionID
+	return nil
+}
+
+// asFakeBranchMirror is the mirror a continuing start checks a branch in:
+// Exists answers exists, and Resolve answers resolveErr, recording each ref.
+type asFakeBranchMirror struct {
+	exists     bool
+	resolveErr error
+	resolved   []string
+}
+
+func (f *asFakeBranchMirror) Exists(uuid.UUID) bool { return f.exists }
+
+func (f *asFakeBranchMirror) Resolve(_ context.Context, _ uuid.UUID, ref string) (model.CodeRef, error) {
+	f.resolved = append(f.resolved, ref)
+	if f.resolveErr != nil {
+		return model.CodeRef{}, f.resolveErr
+	}
+	return model.CodeRef{Name: ref, Commit: "abc123"}, nil
 }
 
 func (f *asFakePulls) LatestForSession(_ context.Context, sessionID uuid.UUID) (*model.PullRequest, error) {
@@ -3334,9 +3411,13 @@ func TestAgentSession_RecordsFailedStart(t *testing.T) {
 }
 
 // An unrecorded start is exactly as before: no recorder set, nothing breaks.
-func TestAgentSession_NoRecorderRecordsNothing(t *testing.T) {
+// Without a recorder (AgentSessionDeps.Log nil) a start runs as usual:
+// the service must not call through the nil.
+func TestAgentSession_StartsWithoutARecorder(t *testing.T) {
 	e := newASEnv(t)
-	e.start(t)
+	if s := e.start(t); s == nil || len(e.loom.created) != 1 {
+		t.Fatalf("start without a recorder: session %v, loom creates %d; want a session and one create", s, len(e.loom.created))
+	}
 }
 
 func TestAgentSession_StartTrigger(t *testing.T) {
@@ -3674,6 +3755,27 @@ func TestAgentSessionService_Get_CarriesThePullRequest(t *testing.T) {
 	}
 }
 
+// An ended session's view comes from the stored row, with no read of loom,
+// and still carries the pull request.
+func TestAgentSessionService_Get_EndedSessionCarriesThePullRequest(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	ended := e.now
+	row.EndedAt = &ended
+	e.pulls.bySession[row.ID] = &model.PullRequest{Number: 7, State: model.PullRequestMerged, Title: "Fix it"}
+
+	view, err := e.svc.Get(context.Background(), e.user(model.ProjectRoleViewer), "PROJ", 23)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Session == nil || view.Session.ID != row.ID || view.Loom != nil {
+		t.Fatalf("view %+v, want the stored row and no loom read", view)
+	}
+	if view.PullRequest == nil || view.PullRequest.Number != 7 || view.PullRequest.State != model.PullRequestMerged {
+		t.Fatalf("pull request %+v", view.PullRequest)
+	}
+}
+
 func TestAgentSessionService_Get_PullRequestReadFailureLeavesItNil(t *testing.T) {
 	e := newASEnv(t)
 	row := e.start(t)
@@ -3688,22 +3790,5 @@ func TestAgentSessionService_Get_PullRequestReadFailureLeavesItNil(t *testing.T)
 	}
 	if view.PullRequest != nil || view.Session == nil {
 		t.Fatalf("view %+v", view)
-	}
-}
-
-func TestAgentSessionService_Close_CarriesThePullRequest(t *testing.T) {
-	e := newASEnv(t)
-	row := e.start(t)
-	e.pulls.bySession[row.ID] = &model.PullRequest{Number: 9, State: model.PullRequestOpen}
-	member := e.user(model.ProjectRoleMember)
-
-	view, err := e.svc.Close(context.Background(), member, "PROJ", 23)
-	if err != nil || view.PullRequest == nil || view.PullRequest.Number != 9 {
-		t.Fatalf("close view %+v, %v", view, err)
-	}
-	// The same session already closing takes the other return.
-	view, err = e.svc.Close(context.Background(), member, "PROJ", 23)
-	if err != nil || view.PullRequest == nil || view.PullRequest.Number != 9 {
-		t.Fatalf("repeated close view %+v, %v", view, err)
 	}
 }

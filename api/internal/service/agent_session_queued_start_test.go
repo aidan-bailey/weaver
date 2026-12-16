@@ -1068,6 +1068,34 @@ func TestQueuedStart_HomeRepoSwitch(t *testing.T) {
 	}
 }
 
+// A queued start's continue-branch switch reaches the start's input, and the
+// input the retry's confirm creates again from.
+func TestQueuedStart_ContinueBranchSwitch(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		t.Run(fmt.Sprint(on), func(t *testing.T) {
+			x := newQSTest(t)
+			x.q.ContinueBranch = on
+			x.starter.startErrs = []error{qsUnconfirmed()}
+			x.starter.onStart = func() {
+				own := x.addOwn(x.now)
+				own.QueuedStartID = x.starter.calls[0].in.QueuedStartID
+			}
+			x.starter.confirms = []qsResult{{adopted: true}}
+			x.advance()
+			x.untilDue()
+			x.advance()
+
+			if len(x.starter.calls) != 1 || x.starter.calls[0].in.ContinueBranch != on {
+				t.Fatalf("starts %+v, want one with ContinueBranch %v", x.starter.calls, on)
+			}
+			if len(x.starter.confirmCalls) != 1 || x.starter.confirmCalls[0].create == nil ||
+				x.starter.confirmCalls[0].create.In.ContinueBranch != on {
+				t.Fatalf("confirms %+v, want one creating with ContinueBranch %v", x.starter.confirmCalls, on)
+			}
+		})
+	}
+}
+
 // qsNotSent and qsUnconfirmed are Start's errors for a create that never
 // connected and one loom gave no clear answer to.
 func qsNotSent() error     { return fmt.Errorf("%w: %w", errStartNotSent, errLoomUnreachable()) }

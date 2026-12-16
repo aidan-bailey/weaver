@@ -84,11 +84,17 @@ func (s *AssistantService) resolvePicks(ctx context.Context, conv uuid.UUID, pic
 }
 
 // personTurnPrompt is what the attention judge is told a person's turn was:
-// their text, or for a turn of picks alone, the last pick.
+// their text, or for a turn of picks alone, the last pick. The pick's words
+// are the agent-written page's, so they are quoted with %q as in the picks
+// block; a pick with no words is named by its screen alone.
 func personTurnPrompt(text string, picks []model.AssistantStoredPick) string {
 	if text != "" || len(picks) == 0 {
 		return text
 	}
 	last := picks[len(picks)-1]
-	return fmt.Sprintf("Picked on screen %d: %s", last.ScreenNumber, cmp.Or(last.Text, last.Choice))
+	picked := cmp.Or(last.Text, last.Choice)
+	if picked == "" {
+		return fmt.Sprintf("Picked a choice on screen %d", last.ScreenNumber)
+	}
+	return fmt.Sprintf("Picked on screen %d: %q", last.ScreenNumber, picked)
 }

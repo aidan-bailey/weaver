@@ -384,16 +384,16 @@ type MemorySearchResult struct {
 
 // Search finds the memory files any of whose versions match query, best first,
 // one hit per file: the current version if it matches, else the newest match,
-// so a hit may be a superseded version or belong to a deleted file. With repoID it
-// searches that repository, after the same read check as List. Without, it
-// searches every repository the caller may read: those of the caller's
-// namespaces and of the projects in their scope, or all of them for an admin.
-// That set equals resolveRepoAccess's, except that an admin with
+// so a hit may be a superseded version or belong to a deleted file. With
+// repoID it searches that repository, after the same read check as List.
+// Without, it searches every repository the caller may read: those of the
+// caller's namespaces and of the projects in their scope, or all of them for
+// an admin. That set equals resolveRepoAccess's, except that an admin with
 // hide_non_member_projects sees only their memberships. A system key that is
 // not an admin searches nothing. The facts section ranks the facts of the same
-// repositories (see searchFacts); a fault there is logged and leaves the
-// facts section off, with the file hits intact. A limit outside 1 to MemorySearchMaxLimit
-// becomes the default or the maximum.
+// repositories (see searchFacts); a fault there is logged and leaves the facts
+// section off, with the file hits intact. A limit outside 1 to
+// MemorySearchMaxLimit becomes the default or the maximum.
 func (s *MemoryService) Search(ctx context.Context, info *model.AuthInfo, query string, repoID *uuid.UUID, limit int) (*MemorySearchResult, error) {
 	switch {
 	case limit <= 0:

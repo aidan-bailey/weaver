@@ -79,9 +79,14 @@ export function usesSession(type: TransitionActionType): boolean {
   return type !== 'run_agent'
 }
 
-/** The i18n key of what is wrong with a run_agent action's skill name, or null; a blank name is allowed (a prompt can stand alone). */
+/** True for the types that take a shared skill: run_agent runs it, start_session appends its text to the prompt. */
+export function actionTakesSkill(type: TransitionActionType): boolean {
+  return type === 'run_agent' || type === 'start_session'
+}
+
+/** The i18n key of what is wrong with a skill name on a type that takes one, or null; a blank name is allowed (a prompt can stand alone). */
 export function skillNameError(type: TransitionActionType, name: string): string | null {
-  if (type !== 'run_agent' || name.trim() === '') return null
+  if (!actionTakesSkill(type) || name.trim() === '') return null
   return SKILL_NAME_PATTERN.test(name) ? null : 'admin.workflowActions.skillNameInvalid'
 }
 
@@ -102,6 +107,14 @@ export function runContentError(type: TransitionActionType, skill: string, promp
  * and the server refuses it on any other type, so a type change away from start_session sends false.
  */
 export function actionAllowsHomeRepo(actionType: string, checked: boolean): boolean {
+  return actionType === 'start_session' && checked
+}
+
+/**
+ * Whether a request may carry `continue_branch: true`: only a start_session action takes the switch,
+ * and the server refuses it on any other type, so a type change away from start_session sends false.
+ */
+export function actionContinuesBranch(actionType: string, checked: boolean): boolean {
   return actionType === 'start_session' && checked
 }
 

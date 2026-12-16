@@ -8,6 +8,7 @@ import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
 import { AgentSidePanel } from '@/components/agent/AgentSidePanel'
 import { Spinner } from '@/components/ui/Spinner'
 import { useDockHalves } from '@/hooks/useDock'
+import { useAgentChats } from '@/hooks/useAssistant'
 import { useAgentLand } from '@/hooks/useAgentLand'
 import { useAgentPush } from '@/hooks/useAgentPush'
 import { useMyAgentSessions } from '@/hooks/useAgentSession'
@@ -18,7 +19,8 @@ import { useWorkspacePanel } from '@/hooks/useWorkspacePanel'
 import { documentsOfKind } from '@/utils/agentDocuments'
 import { dockItemOfRow, resolveDockItem, sameDockItem, type DockItem } from '@/utils/agentDock'
 import { jobsButton } from '@/utils/agentPanel'
-import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath } from '@/utils/agentWorkspace'
+import { dockItemOf } from '@/utils/dock'
+import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath, workspaceMiddle } from '@/utils/agentWorkspace'
 
 /**
  * The Agents workspace: the user's agents in a rail, and the selected agent's item header and chat beside it.
@@ -27,13 +29,19 @@ import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath } from '
  * A live agent's side panel (its Mockup, Design, Plan, Changes and Jobs tabs, `AgentSidePanel`) shows as a third
  * column from xl, widened over the conversation, or behind buttons in the item header. The rules for which are in
  * `utils/agentPanel`.
+ * The rail also lists the user's agent chats (Designer, Planner, ...). An item with chats and no loom session shows its
+ * header with the description open where the loom pane would be; the chat itself opens in the dock.
  */
 export function AgentWorkspacePage() {
   const { t } = useTranslation()
   const { pathname } = useLocation()
-  const available = useDockHalves().agents
+  const { agents: loom, assistant } = useDockHalves()
+  const available = loom || assistant
   const { isPending: settingsPending } = usePublicSettings()
-  const { data: rows, error } = useMyAgentSessions(available)
+  const { data: rows, error } = useMyAgentSessions(loom)
+  const { data: chats, error: chatsError } = useAgentChats(assistant)
+  // undefined only while the assistant's list loads: the rail waits on it and the middle column holds the item header.
+  const chatList = assistant ? (chats ?? (chatsError ? [] : undefined)) : []
   const selection = useMemo(() => workspaceItemFromPath(pathname), [pathname])
   const [kept, setKept] = useState<DockItem | null>(null)
   const nextKept = keptWorkspaceItem(selection, kept, rows)
@@ -44,17 +52,25 @@ export function AgentWorkspacePage() {
   const isLg = useMediaQuery(LG_MEDIA_QUERY)
   // The chat column shows the selected agent, or while the list loads with nothing selected, a spinner. Below lg it
   // takes the rail's place, so with nothing selected it isn't rendered at all: no hidden chat polls its session.
-  const chatColumn = !!selection || (isLg && (!!shown || (rows === undefined && !error)))
+  const chatColumn = !!selection || (isLg && (!!shown || (loom && rows === undefined && !error)))
+  // 'item' when the shown item has agent chats but no loom session: its header stands where the loom pane would.
+  const middle = shown ? workspaceMiddle(loom, shown, rows, chatList) : 'loom'
   // The hook polls the shown agent's session, so it runs only while that chat shows: not while the page is off
   // (loom off, a customer-only user, settings still loading), nor below lg with nothing selected.
   // It returns that view, so the side panel below reads it from the same query as the pane: no second request.
-  const view = useRefreshStaleAgentRows(available && chatColumn ? shown : null, rows)
+  const view = useRefreshStaleAgentRows(loom && chatColumn && middle === 'loom' ? shown : null, rows)
   const isXl = useMediaQuery(XL_MEDIA_QUERY)
   const itemKey = shown ? `${shown.namespace}/${shown.projectKey}-${shown.itemNumber}` : null
   const panel = useWorkspacePanel(itemKey, view, isXl)
   const agentLand = useAgentLand()
   const agentPush = useAgentPush()
   const [descriptionOpen, setDescriptionOpen] = useState(false)
+  // The chat-only header shows its description open for each item: the item a user collapsed it on is the one remembered.
+  const [collapsedItemKey, setCollapsedItemKey] = useState<string | null>(null)
+  const itemDescriptionOpen = collapsedItemKey !== itemKey
+
+  // The shown item's title as its loom session row has it.
+  const rowItemTitle = shown ? rows?.find((r) => sameDockItem(dockItemOfRow(r), shown))?.item_title : undefined
 
   const heading = <h1 className="sr-only">{t('agentWorkspace.title')}</h1>
 
@@ -90,7 +106,14 @@ export function AgentWorkspacePage() {
     <>
       {heading}
       <div className="flex h-(--app-fill-h) min-h-0 gap-4">
-        <AgentRail rows={rows} error={error} current={shown} className={`${railClass}${chatColumn ? ' lg:border-r' : ''}`} />
+        <AgentRail
+          rows={loom ? rows : []}
+          chats={chatList}
+          loom={loom}
+          error={error}
+          current={shown}
+          className={`${railClass}${chatColumn ? ' lg:border-r' : ''}`}
+        />
         {chatColumn && (
           <div className="flex min-w-0 flex-1 flex-col">
             {shown ? (
@@ -104,11 +127,17 @@ export function AgentWorkspacePage() {
                 </Link>
                 <AgentItemHeader
                   item={shown}
-                  rowTitle={rows?.find((r) => sameDockItem(dockItemOfRow(r), shown))?.item_title}
-                  descriptionOpen={descriptionOpen}
-                  onToggleDescription={() => setDescriptionOpen((o) => !o)}
+                  rowTitle={
+                    middle === 'item'
+                      ? chats?.find((c) => c.item && sameDockItem(dockItemOf(c.item), shown))?.item?.title
+                      : rowItemTitle
+                  }
+                  descriptionOpen={middle === 'item' ? itemDescriptionOpen : descriptionOpen}
+                  onToggleDescription={() =>
+                    middle === 'item' ? setCollapsedItemKey(itemDescriptionOpen ? itemKey : null) : setDescriptionOpen((o) => !o)
+                  }
                   panelButtons={
-                    panel.form === 'buttons'
+                    middle === 'loom' && panel.form === 'buttons'
                       ? {
                           mockup: panel.facts.mockup,
                           design: documentsOfKind(panel.facts.documents, 'design').length > 0,
@@ -122,40 +151,42 @@ export function AgentWorkspacePage() {
                       : undefined
                   }
                 />
-                <div className="flex min-h-0 flex-1 flex-col">
-                  <AgentSessionPane
-                    key={`${shown.namespace}/${shown.projectKey}-${shown.itemNumber}`}
-                    namespace={shown.namespace}
-                    projectKey={shown.projectKey}
-                    itemNumber={shown.itemNumber}
-                    cover={
-                      panel.form === 'widened' && panel.tab && itemKey ? (
-                        <AgentSidePanel
-                          key={itemKey}
-                          item={shown}
-                          facts={panel.facts}
-                          tabs={panel.tabs}
-                          tab={panel.tab}
-                          onSelectTab={panel.selectTab}
-                          widened
-                          onToggleWidened={panel.showChat}
-                          changesOpen={panel.changesOpen}
-                          onChangesOpenChange={panel.setChangesOpen}
-                          jobPick={panel.jobPick}
-                          lastJob={panel.lastJob}
-                          onJobPick={panel.setJobPick}
-                          onJobShown={panel.setLastJob}
-                          land={agentLand.stateOf(itemKey)}
-                          onLand={(head) => agentLand.land(shown, itemKey, head)}
-                          push={agentPush.stateOf(itemKey)}
-                          onPush={() => agentPush.push(shown, itemKey)}
-                          itemTitle={rows?.find((r) => sameDockItem(dockItemOfRow(r), shown))?.item_title ?? ''}
-                          className="flex min-h-48 flex-1 flex-col"
-                        />
-                      ) : undefined
-                    }
-                  />
-                </div>
+                {middle === 'loom' && (
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    <AgentSessionPane
+                      key={`${shown.namespace}/${shown.projectKey}-${shown.itemNumber}`}
+                      namespace={shown.namespace}
+                      projectKey={shown.projectKey}
+                      itemNumber={shown.itemNumber}
+                      cover={
+                        panel.form === 'widened' && panel.tab && itemKey ? (
+                          <AgentSidePanel
+                            key={itemKey}
+                            item={shown}
+                            facts={panel.facts}
+                            tabs={panel.tabs}
+                            tab={panel.tab}
+                            onSelectTab={panel.selectTab}
+                            widened
+                            onToggleWidened={panel.showChat}
+                            changesOpen={panel.changesOpen}
+                            onChangesOpenChange={panel.setChangesOpen}
+                            jobPick={panel.jobPick}
+                            lastJob={panel.lastJob}
+                            onJobPick={panel.setJobPick}
+                            onJobShown={panel.setLastJob}
+                            land={agentLand.stateOf(itemKey)}
+                            onLand={(head) => agentLand.land(shown, itemKey, head)}
+                            push={agentPush.stateOf(itemKey)}
+                            onPush={() => agentPush.push(shown, itemKey)}
+                            itemTitle={rowItemTitle ?? ''}
+                            className="flex min-h-48 flex-1 flex-col"
+                          />
+                        ) : undefined
+                      }
+                    />
+                  </div>
+                )}
               </>
             ) : (
               <div className="flex flex-1 items-center justify-center">
@@ -164,7 +195,7 @@ export function AgentWorkspacePage() {
             )}
           </div>
         )}
-        {chatColumn && shown && itemKey && panel.form === 'beside' && panel.tab && (
+        {chatColumn && shown && itemKey && middle === 'loom' && panel.form === 'beside' && panel.tab && (
           <AgentSidePanel
             key={itemKey}
             item={shown}
@@ -185,7 +216,7 @@ export function AgentWorkspacePage() {
             onLand={(head) => agentLand.land(shown, itemKey, head)}
             push={agentPush.stateOf(itemKey)}
             onPush={() => agentPush.push(shown, itemKey)}
-            itemTitle={rows?.find((r) => sameDockItem(dockItemOfRow(r), shown))?.item_title ?? ''}
+            itemTitle={rowItemTitle ?? ''}
             className="flex min-w-0 flex-1 flex-col border-l pl-4 border-gray-200 dark:border-gray-700"
           />
         )}

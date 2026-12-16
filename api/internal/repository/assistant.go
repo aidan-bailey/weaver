@@ -301,8 +301,8 @@ func (r *AssistantRepository) GetItemRefByWorkItem(ctx context.Context, workItem
 	return &ref, nil
 }
 
-// ListUserConversationIDs returns the ids of all the user's conversations,
-// General and item, open and closed.
+// ListUserConversationIDs returns the ids of all the user's conversations:
+// General, item and temp chats, open and closed.
 func (r *AssistantRepository) ListUserConversationIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT id FROM assistant_conversations WHERE user_id = $1`, userID)
 	if err != nil {

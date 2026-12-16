@@ -18,4 +18,8 @@ if [ "$ready" -ne 1 ]; then
   exit 1
 fi
 export WEAVER_TEST_DATABASE_URL="postgres://postgres:test@127.0.0.1:${port}/postgres?sslmode=disable"
-cd api && go test ./internal/database/... ./internal/repository/... -run '^TestDB_' -count=1 -v
+# An explicit timeout: under host load the repository package passes Go's
+# 10-minute default and panics with no clear cause. GOFLAGS=-timeout=... overrides it.
+timeout="-timeout=30m"
+case " ${GOFLAGS:-} " in *" -timeout="*) timeout="" ;; esac
+cd api && go test ./internal/database/... ./internal/repository/... -run '^TestDB_' -count=1 -v ${timeout:+"$timeout"}

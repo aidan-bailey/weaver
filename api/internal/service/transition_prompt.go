@@ -55,7 +55,14 @@ type TransitionPromptWorkflows interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*model.Workflow, error)
 }
 
+// TransitionPromptSkills finds the assistant skill a start_session action
+// names. *AssistantSkillService implements it.
+type TransitionPromptSkills interface {
+	Find(ctx context.Context, info *model.AuthInfo, namespace, projectKey string, personal bool, name string) (*model.AssistantSkill, error)
+}
+
 var (
+	_ TransitionPromptSkills        = (*AssistantSkillService)(nil)
 	_ TransitionPromptItems         = (*WorkItemService)(nil)
 	_ TransitionPromptMembers       = (*ProjectService)(nil)
 	_ TransitionPromptProjects      = ProjectRepository(nil)
@@ -71,7 +78,8 @@ type TransitionPromptDeps struct {
 	TypeWorkflows TransitionPromptTypeWorkflows
 	Workflows     TransitionPromptWorkflows
 	Namespaces    AgentNamespaceResolver
-	BaseURL       string // the public web base, for {{url}}
+	Skills        TransitionPromptSkills // nil until SetSkills: a skill then reads as not found
+	BaseURL       string                 // the public web base, for {{url}}
 }
 
 // TransitionPromptService renders a transition action's prompt for one work
@@ -84,6 +92,7 @@ type TransitionPromptService struct {
 	typeWorkflows TransitionPromptTypeWorkflows
 	workflows     TransitionPromptWorkflows
 	namespaces    AgentNamespaceResolver
+	skills        TransitionPromptSkills
 	baseURL       string
 }
 
@@ -91,8 +100,18 @@ type TransitionPromptService struct {
 func NewTransitionPromptService(d TransitionPromptDeps) *TransitionPromptService {
 	return &TransitionPromptService{
 		items: d.Items, members: d.Members, projects: d.Projects, typeWorkflows: d.TypeWorkflows,
-		workflows: d.Workflows, namespaces: d.Namespaces, baseURL: d.BaseURL,
+		workflows: d.Workflows, namespaces: d.Namespaces, skills: d.Skills, baseURL: d.BaseURL,
 	}
+}
+
+// SetSkills sets the skill finder, for a service built before the skill
+// service exists.
+func (s *TransitionPromptService) SetSkills(sk TransitionPromptSkills) { s.skills = sk }
+
+func errTransitionSkillNotFound(name string) error {
+	return model.NewKeyedError(model.ErrUnprocessable, "transition_action_skill_not_found",
+		"the action's skill does not exist for this item, or its mover cannot use it",
+		map[string]string{"skill": name})
 }
 
 func errTransitionPromptTooLarge() error {
@@ -126,7 +145,11 @@ var contextHeadings = map[string]string{
 // shows is loaded. The result is trimmed and fits agentMaxTransitionPrompt:
 // the oldest comments are dropped first, then the description is cut, each
 // with a note; a prompt that still does not fit is an error keyed
-// transition_action_prompt_too_large. An action without a prompt (an
+// transition_action_prompt_too_large. A start_session action that names a
+// skill ends with the skill's body after a blank line (the body alone when
+// the prompt renders empty), and the body counts toward that limit; a skill
+// the mover cannot find in the item's project is an error keyed
+// transition_action_skill_not_found. An action without a prompt (an
 // end_session with no final prompt) renders "".
 func (s *TransitionPromptService) RenderTransitionPrompt(ctx context.Context, info *model.AuthInfo,
 	item *model.WorkItem, action model.TransitionAction, from, to string) (string, error) {
@@ -151,15 +174,46 @@ func (s *TransitionPromptService) RenderTransitionPrompt(ctx context.Context, in
 	if err != nil {
 		return "", fmt.Errorf("loading the work item's project: %w", err)
 	}
+	skill, err := s.skillBody(ctx, info, project, action)
+	if err != nil {
+		return "", err
+	}
 	d, err := s.load(ctx, info, project, item, need, from, to)
 	if err != nil {
 		return "", fmt.Errorf("rendering the prompt of transition action %s: %w", action.ID, err)
 	}
-	out, err := d.fit(tokens, sections)
+	out, err := d.fit(tokens, sections, skill)
 	if err != nil {
 		return "", fmt.Errorf("rendering the prompt of transition action %s: %w", action.ID, err)
 	}
 	return out, nil
+}
+
+// skillBody is the trimmed body of the shared skill a start_session action
+// names, or "" when it names none. The skill is looked up as the mover and
+// never as a personal one, so the prompt does not depend on whose skills the
+// mover has.
+func (s *TransitionPromptService) skillBody(ctx context.Context, info *model.AuthInfo, project *model.Project,
+	action model.TransitionAction) (string, error) {
+	if action.ActionType != model.TransitionActionStartSession || action.SkillName == nil {
+		return "", nil
+	}
+	name := *action.SkillName
+	if s.skills == nil {
+		return "", errTransitionSkillNotFound(name)
+	}
+	slug, err := s.namespaceSlug(ctx, project.ID)
+	if err != nil {
+		return "", err
+	}
+	sk, err := s.skills.Find(ctx, info, slug, project.Key, false, name)
+	switch {
+	case errors.Is(err, model.ErrNotFound):
+		return "", errTransitionSkillNotFound(name)
+	case err != nil:
+		return "", fmt.Errorf("finding the skill of transition action %s: %w", action.ID, err)
+	}
+	return strings.TrimSpace(sk.Body), nil
 }
 
 // transitionContextSections lists the context fields the context section
@@ -355,11 +409,13 @@ type transitionPromptData struct {
 }
 
 // fit renders the prompt, dropping the oldest comments and then cutting the
-// description until it fits agentMaxTransitionPrompt. Each pass drops at
-// least one comment or shortens the description, so it ends.
-func (d *transitionPromptData) fit(tokens []promptToken, sections []string) (string, error) {
+// description until it fits agentMaxTransitionPrompt. skill, the trimmed
+// body of a start_session's skill or "", ends every pass's output, so it
+// counts toward the limit and is never cut. Each pass drops at least one
+// comment or shortens the description, so it ends.
+func (d *transitionPromptData) fit(tokens []promptToken, sections []string, skill string) (string, error) {
 	for {
-		out := d.render(tokens, sections)
+		out := d.render(tokens, sections, skill)
 		over := len(out) - agentMaxTransitionPrompt
 		switch {
 		case over <= 0:
@@ -387,7 +443,7 @@ func (d *transitionPromptData) dropComments(n int) {
 	d.omittedComments += i
 }
 
-func (d *transitionPromptData) render(tokens []promptToken, sections []string) string {
+func (d *transitionPromptData) render(tokens []promptToken, sections []string, skill string) string {
 	hasData := false
 	body := renderPromptTokens(tokens, func(name string) string {
 		v, userText := d.inline(name)
@@ -406,7 +462,15 @@ func (d *transitionPromptData) render(tokens []promptToken, sections []string) s
 	} else if hasData {
 		b.WriteString("\n\n" + d.dataNote())
 	}
-	return strings.TrimSpace(b.String())
+	out := strings.TrimSpace(b.String())
+	// The skill's body is appended as written, never parsed for placeholders.
+	switch {
+	case skill == "":
+		return out
+	case out == "":
+		return skill
+	}
+	return out + "\n\n" + skill
 }
 
 // dataNote labels the item's title, labels and <work_item_data> blocks as

@@ -32,15 +32,17 @@ function withHelper(doc: string): string {
  * composeScreen is the page to give mockupFrameProps: a fragment wrapped in the frame with the helper, a full
  * document as is with the helper. The theme sets the frame's colours; a full document keeps its own.
  * The page is spliced from slices, never through String.replace, whose `$` patterns would rewrite it.
+ * A fragment's helper sits in the frame's head, ahead of the fragment: one that leaves a script, style, textarea
+ * or comment open would swallow a helper placed after it. The helper listens on the document, so it needs no body.
  */
 export function composeScreen(html: string, theme: 'light' | 'dark'): string {
   if (isFullDocument(html)) return withHelper(html)
   const cls = theme === 'dark' ? ` class="${DARK_CLASS}"` : ''
   return (
-    `<!DOCTYPE html>\n<html${cls}>\n<head>\n<meta charset="utf-8">\n<style>${FRAME_CSS}</style>\n</head>\n<body>\n` +
+    `<!DOCTYPE html>\n<html${cls}>\n<head>\n<meta charset="utf-8">\n<style>${FRAME_CSS}</style>\n${HELPER_TAG}\n</head>\n<body>\n` +
     `<div class="main">\n<div id="frame-content">\n` +
     html +
-    `\n</div>\n</div>\n${HELPER_TAG}\n</body>\n</html>\n`
+    `\n</div>\n</div>\n</body>\n</html>\n`
   )
 }
 

@@ -53,6 +53,10 @@ type ConfirmCreate struct {
 //
 // A revoked new key leaves the pending list.
 //
+// When create continues the item's branch (create.In.ContinueBranch), the
+// create sends it, and the branch's open pull request moves to the row once
+// loom has the session by any of these paths: created again, or adopted.
+//
 // A failed lookup, the first or the one after a 409, returns
 // errLookupUnsupported for a loom without the lookup, else errLookupFailed
 // joined to loom's keyed error. A session loom has but the row failed to record
@@ -79,6 +83,9 @@ func (s *AgentSessionService) confirm(ctx context.Context, row *model.LoomSessio
 	if loomID != nil {
 		if err := s.adopt(ctx, row, *loomID); err != nil {
 			return false, err
+		}
+		if create != nil && create.In.ContinueBranch {
+			s.takeAdoptedPullRequest(ctx, row)
 		}
 		return true, nil
 	}
@@ -147,6 +154,32 @@ func (s *AgentSessionService) adopt(ctx context.Context, row *model.LoomSession,
 	return nil
 }
 
+// takeAdoptedPullRequest moves the open pull request of the branch an adopted
+// continuing start runs on to row's session. The adopted session was created
+// by an earlier try, whose branch pick isn't kept, so it is picked again from
+// the row's repository. A failed pick is logged: the session is adopted
+// either way. When the row's branch is known and isn't the picked one (a newer
+// session of the item pushed another), nothing moves: the pull request would
+// go to a session on another branch.
+func (s *AgentSessionService) takeAdoptedPullRequest(ctx context.Context, row *model.LoomSession) {
+	if row.SourceRepositoryID == nil {
+		return
+	}
+	cont, err := s.continueBranch(ctx, row.WorkItemID, *row.SourceRepositoryID)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("loom_session_row", row.ID.String()).
+			Msg("finding the adopted start's pull request to move to its session")
+		return
+	}
+	if cont != nil && cont.PullRequest != nil && row.Branch != nil && *row.Branch != "" && *row.Branch != cont.Branch {
+		log.Ctx(ctx).Warn().Str("loom_session_row", row.ID.String()).Str("branch", *row.Branch).
+			Str("continued_branch", cont.Branch).Str("pull_request_id", cont.PullRequest.ID.String()).
+			Msg("the adopted start runs on another branch; leaving the continued branch's pull request where it is")
+		return
+	}
+	s.takePullRequest(ctx, row, cont)
+}
+
 // createAgain runs Start's checks for create and asks loom to create the
 // session on row, under the row's title and workspace, with a new key; see
 // ConfirmStart.
@@ -173,6 +206,7 @@ func (s *AgentSessionService) createAgain(ctx context.Context, row *model.LoomSe
 		if err := s.takeCreated(ctx, row, loomID, key.ID); err != nil {
 			return false, err
 		}
+		s.takePullRequest(ctx, row, plan.continued)
 		return true, nil
 	}
 
@@ -195,6 +229,7 @@ func (s *AgentSessionService) createAgain(ctx context.Context, row *model.LoomSe
 		if err := s.adopt(cctx, row, *found); err != nil {
 			return false, err
 		}
+		s.takePullRequest(cctx, row, plan.continued)
 		return true, nil
 	case errors.Is(err, loom.ErrNotSent):
 		s.dropPending(cctx, row, key.ID)

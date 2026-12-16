@@ -30,10 +30,12 @@ type prStore struct {
 	setStateCalls  int
 	setMergedCalls int
 	mergeRace      bool
+	closeRace      bool
 	stateErr       error
 	stateRace      bool
 	closedBy       *uuid.UUID
 	onCreate       func(s *prStore) // runs in Create before createErr is answered
+	branchErr      error            // returned by ListForBranch when set
 }
 
 func (s *prStore) Create(_ context.Context, pr *model.PullRequest, sessionItemID uuid.UUID, opened *model.PullRequestEvent) error {
@@ -77,6 +79,21 @@ func (s *prStore) OpenForSession(_ context.Context, sessionID uuid.UUID) (*model
 		}
 	}
 	return nil, model.ErrNotFound
+}
+
+// ListForBranch answers the repository's pull requests from branch, in every
+// state, newest (last stored) first, as the repository does.
+func (s *prStore) ListForBranch(_ context.Context, repoID uuid.UUID, branch string) ([]model.PullRequest, error) {
+	if s.branchErr != nil {
+		return nil, s.branchErr
+	}
+	out := []model.PullRequest{}
+	for i := len(s.prs) - 1; i >= 0; i-- {
+		if p := s.prs[i]; p.RepositoryID == repoID && p.HeadBranch == branch {
+			out = append(out, *p)
+		}
+	}
+	return out, nil
 }
 
 func (s *prStore) List(_ context.Context, f model.PullRequestFilter) ([]model.PullRequest, bool, error) {
@@ -128,8 +145,9 @@ func (s *prStore) SetState(_ context.Context, id uuid.UUID, from, to string, by 
 }
 
 // SetMerged moves only an open row, like the repository. mergeRace makes it
-// merge the row as a concurrent Merge would, recording no ev, and answer false.
-// A done context fails it with ctx.Err(), as a database call would.
+// merge the row as a concurrent Merge would, recording no ev, and answer false;
+// closeRace closes the row first as a concurrent Close would, so the move finds
+// it not open. A done context fails it with ctx.Err(), as a database call would.
 func (s *prStore) SetMerged(ctx context.Context, id uuid.UUID, landedCommit string, ev *model.PullRequestEvent) (bool, error) {
 	s.setMergedCalls++
 	if err := ctx.Err(); err != nil {
@@ -143,6 +161,9 @@ func (s *prStore) SetMerged(ctx context.Context, id uuid.UUID, landedCommit stri
 	if s.mergeRace {
 		p.State, p.LandedCommit, p.MergedAt = model.PullRequestMerged, &landedCommit, &now
 		return false, nil
+	}
+	if s.closeRace {
+		p.State = model.PullRequestClosed
 	}
 	if p.State != model.PullRequestOpen {
 		return false, nil
@@ -606,6 +627,51 @@ func TestPullRequestService_Open_RaceIsAlreadyOpen(t *testing.T) {
 	}
 }
 
+// seedOnBranch stores an open pull request from the fixture session's branch
+// that another session holds, as a continuing start leaves it: the pull
+// request moved to the new session, and the old one is still listed.
+func (fx *prFixture) seedOnBranch(number int) *model.PullRequest {
+	pr := fx.seed(model.PullRequestOpen)
+	pr.HeadBranch, pr.Number, pr.RepositoryName = *fx.session.Branch, number, "weaver"
+	return pr
+}
+
+// One open pull request per repository and head branch: an open on a branch
+// whose open pull request another session holds is refused, naming it.
+func TestPullRequestService_Open_BranchAlreadyOpenIsRefused(t *testing.T) {
+	fx := newPRFixture(t)
+	fx.seedOnBranch(5)
+	seeded := len(fx.store.prs)
+	_, err := fx.open(OpenPullRequestInput{})
+	if !errors.Is(err, model.ErrConflict) || keyOf(t, err) != "pull_request_already_open" {
+		t.Fatalf("err = %v, want 409 pull_request_already_open", err)
+	}
+	if _, params := model.ErrorKey(err); params["number"] != "5" {
+		t.Errorf("params = %v, want number=5", params)
+	}
+	if len(fx.store.prs) != seeded || len(fx.itemEvents.events) != 0 || len(fx.sync.ids) != 0 {
+		t.Errorf("a refused open left effects: prs=%d events=%d syncs=%d", len(fx.store.prs), len(fx.itemEvents.events), len(fx.sync.ids))
+	}
+}
+
+// Only an open pull request on the same repository's branch refuses an open.
+func TestPullRequestService_Open_BranchWithoutAnOpenPullRequestOpens(t *testing.T) {
+	cases := map[string]func(fx *prFixture){
+		"closed on the branch":       func(fx *prFixture) { fx.seedOnBranch(5).State = model.PullRequestClosed },
+		"merged on the branch":       func(fx *prFixture) { fx.seedOnBranch(5).State = model.PullRequestMerged },
+		"open in another repository": func(fx *prFixture) { fx.seedOnBranch(5).RepositoryID = uuid.New() },
+	}
+	for name, seed := range cases {
+		t.Run(name, func(t *testing.T) {
+			fx := newPRFixture(t)
+			seed(fx)
+			if _, err := fx.open(OpenPullRequestInput{}); err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+		})
+	}
+}
+
 func TestPullRequestService_Roles(t *testing.T) {
 	ctx := context.Background()
 	type call struct {
@@ -825,6 +891,86 @@ func TestPullRequestService_OpenableSessions_MarksOpenOne(t *testing.T) {
 	}
 	if o := byID[second.ID]; o.OpenPullRequest == nil || o.OpenPullRequest.Number != 4 {
 		t.Errorf("second session's open pull request = %+v, want number 4", o.OpenPullRequest)
+	}
+}
+
+// A session whose branch has an open pull request another session holds (the
+// one a continuing start moved it to) is listed with that pull request, so the
+// Open dialog never offers it.
+func TestPullRequestService_OpenableSessions_MarksBranchsOpenOne(t *testing.T) {
+	fx := newPRFixture(t)
+	later := &model.LoomSession{ID: uuid.New(), WorkItemID: fx.item.ID, SourceRepositoryID: &fx.repo.ID,
+		Branch: fx.session.Branch, CreatedAt: fx.session.CreatedAt.Add(time.Hour)}
+	fx.sessions.rows[later.ID] = later
+	open := fx.seedOnBranch(6)
+	open.SessionID = &later.ID
+
+	got, err := fx.svc.OpenableSessions(context.Background(), fx.member, "PROJ", fx.item.ItemNumber)
+	if err != nil {
+		t.Fatalf("OpenableSessions: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d sessions, want 2: %+v", len(got), got)
+	}
+	for _, o := range got {
+		if o.OpenPullRequest == nil || o.OpenPullRequest.Number != 6 {
+			t.Errorf("session %s's open pull request = %+v, want number 6", o.Session.ID, o.OpenPullRequest)
+		}
+	}
+}
+
+// A branch check that can't read the branch's pull requests fails the call
+// with the store's error wrapped, on each path that runs it, and nothing is
+// opened, reopened or moved.
+func TestPullRequestService_BranchCheckFailureIsReturned(t *testing.T) {
+	ctx := context.Background()
+	boom := errors.New("boom")
+	cases := map[string]func(fx *prFixture) error{
+		"Open": func(fx *prFixture) error {
+			_, err := fx.open(OpenPullRequestInput{})
+			return err
+		},
+		"OpenForAgentSession": func(fx *prFixture) error {
+			_, err := fx.openAsAgent("T")
+			return err
+		},
+		"Reopen": func(fx *prFixture) error {
+			closed := fx.seedOwn()
+			closed.State = model.PullRequestClosed
+			_, err := fx.svc.Reopen(ctx, fx.member, "PROJ", fx.repo.ID, closed.Number)
+			return err
+		},
+		"OpenableSessions": func(fx *prFixture) error {
+			_, err := fx.svc.OpenableSessions(ctx, fx.member, "PROJ", fx.item.ItemNumber)
+			return err
+		},
+	}
+	for name, call := range cases {
+		t.Run(name, func(t *testing.T) {
+			fx := newPRFixture(t)
+			held := fx.seedOnBranch(5)
+			holder := *held.SessionID
+			fx.store.branchErr = boom
+			err := call(fx)
+			if !errors.Is(err, boom) || !strings.Contains(err.Error(), "listing the branch's pull requests") {
+				t.Fatalf("err = %v, want boom wrapped by the branch listing", err)
+			}
+			open := 0
+			for _, p := range fx.store.prs {
+				if p.State == model.PullRequestOpen {
+					open++
+				}
+			}
+			if open != 1 || fx.store.setStateCalls != 0 || len(fx.store.events) != 0 {
+				t.Errorf("a failed check left effects: open=%d SetState calls=%d events=%d", open, fx.store.setStateCalls, len(fx.store.events))
+			}
+			if len(fx.itemEvents.events) != 0 || len(fx.sync.ids) != 0 {
+				t.Errorf("a failed check left effects: item events=%d syncs=%d", len(fx.itemEvents.events), len(fx.sync.ids))
+			}
+			if p := fx.store.find(held.ID); p.SessionID == nil || *p.SessionID != holder {
+				t.Errorf("the branch's pull request moved to %v", p.SessionID)
+			}
+		})
 	}
 }
 
@@ -1082,6 +1228,22 @@ func TestPullRequestService_CloseReopen(t *testing.T) {
 			t.Fatalf("err = %v, want 409 pull_request_already_open", err)
 		}
 	})
+	t.Run("reopen on a branch with another open pull request", func(t *testing.T) {
+		fx := newPRFixture(t)
+		closed := fx.seedOnBranch(1)
+		closed.State = model.PullRequestClosed
+		fx.seedOnBranch(2)
+		_, err := fx.svc.Reopen(ctx, fx.member, "PROJ", fx.repo.ID, 1)
+		if !errors.Is(err, model.ErrConflict) || keyOf(t, err) != "pull_request_already_open" {
+			t.Fatalf("err = %v, want 409 pull_request_already_open", err)
+		}
+		if _, params := model.ErrorKey(err); params["number"] != "2" {
+			t.Errorf("params = %v, want number=2", params)
+		}
+		if fx.store.setStateCalls != 0 {
+			t.Error("a refused reopen reached SetState")
+		}
+	})
 	t.Run("a concurrent change answers the current detail", func(t *testing.T) {
 		fx := newPRFixture(t)
 		fx.seedOwn()
@@ -1271,6 +1433,54 @@ func TestPullRequestService_OpenForAgentSession_AlreadyOpenReturnsItUnchanged(t 
 	}
 }
 
+// A retry is answered the session's open pull request whatever the call would
+// be refused for as a new open: a blank title, a branch or repository that no
+// longer passes Open's checks.
+func TestPullRequestService_OpenForAgentSession_AlreadyOpenAnswersBeforeOpensChecks(t *testing.T) {
+	tests := []struct {
+		name   string
+		title  string
+		mutate func(fx *prFixture)
+	}{
+		{name: "blank title", title: " "},
+		{name: "no branch", title: "T", mutate: func(fx *prFixture) { fx.session.Branch = nil }},
+		{name: "unassigned repository", title: "T", mutate: func(fx *prFixture) { fx.projRepos.assigned = false }},
+		{name: "branch on base", title: "T", mutate: func(fx *prFixture) { fx.mirror.mergeBase = tipHead }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fx := newPRFixture(t)
+			kept := fx.seed(model.PullRequestOpen)
+			kept.SessionID = &fx.session.ID
+			rows := len(fx.store.prs)
+			if tt.mutate != nil {
+				tt.mutate(fx)
+			}
+			res, err := fx.openAsAgent(tt.title)
+			if err != nil {
+				t.Fatalf("OpenForAgentSession: %v", err)
+			}
+			if !res.AlreadyOpen || res.Detail.Number != kept.Number || res.Detail.Title != "seeded" {
+				t.Errorf("result = already_open %v, #%d %q; want the seeded pull request", res.AlreadyOpen, res.Detail.Number, res.Detail.Title)
+			}
+			if len(fx.store.prs) != rows || len(fx.itemEvents.events) != 0 || len(fx.sync.ids) != 0 {
+				t.Errorf("an already-open answer left effects: prs=%d events=%d syncs=%d", len(fx.store.prs), len(fx.itemEvents.events), len(fx.sync.ids))
+			}
+		})
+	}
+}
+
+// A caller without write access is refused before the already-open answer.
+func TestPullRequestService_OpenForAgentSession_AlreadyOpenStillNeedsWriteAccess(t *testing.T) {
+	fx := newPRFixture(t)
+	kept := fx.seed(model.PullRequestOpen)
+	kept.SessionID = &fx.session.ID
+	fx.bot.UserID = fx.roleOf[model.ProjectRoleViewer].UserID
+	if _, err := fx.openAsAgent("T"); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("err = %v, want ErrForbidden", err)
+	}
+}
+
 func TestPullRequestService_OpenForAgentSession_LostRaceReturnsTheWinner(t *testing.T) {
 	fx := newPRFixture(t)
 	fx.store.createErr = model.ErrAlreadyExists
@@ -1292,6 +1502,32 @@ func TestPullRequestService_OpenForAgentSession_LostRaceReturnsTheWinner(t *test
 	}
 	if !res.AlreadyOpen || res.Detail.Number != 4 || res.Detail.Title != "winner" {
 		t.Errorf("result = already_open %v, #%d %q; want the winner's #4", res.AlreadyOpen, res.Detail.Number, res.Detail.Title)
+	}
+}
+
+// A session with no open pull request of its own, on a branch that has one
+// (the continuing start's move failed, or raced), is answered that one with
+// AlreadyOpen: nothing is opened, and nothing moves.
+func TestPullRequestService_OpenForAgentSession_BranchsOpenPullRequestIsReturned(t *testing.T) {
+	fx := newPRFixture(t)
+	kept := fx.seedOnBranch(5)
+	holder := *kept.SessionID
+	rows := len(fx.store.prs)
+	res, err := fx.openAsAgent("T")
+	if err != nil {
+		t.Fatalf("OpenForAgentSession: %v", err)
+	}
+	if !res.AlreadyOpen || res.Detail.Number != 5 || res.Detail.Title != "seeded" {
+		t.Errorf("result = already_open %v, #%d %q; want the branch's #5", res.AlreadyOpen, res.Detail.Number, res.Detail.Title)
+	}
+	if len(fx.store.prs) != rows || len(fx.itemEvents.events) != 0 || len(fx.sync.ids) != 0 {
+		t.Errorf("an already-open answer left effects: prs=%d events=%d syncs=%d", len(fx.store.prs), len(fx.itemEvents.events), len(fx.sync.ids))
+	}
+	if p := fx.store.find(kept.ID); p.SessionID == nil || *p.SessionID != holder {
+		t.Errorf("the pull request's session = %v, want %v: the agent path moves nothing", p.SessionID, holder)
+	}
+	if res.URL == "" {
+		t.Error("URL is empty, want the existing pull request's link")
 	}
 }
 

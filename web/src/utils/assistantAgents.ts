@@ -141,8 +141,20 @@ const DRAFT_FIELDS: readonly (keyof AgentDraft)[] = [
   'effort',
 ]
 
+/** The fields a save sends trimmed (see agentPatch): whitespace around them alone is no change. */
+const TRIMMED_FIELDS: ReadonlySet<keyof AgentDraft> = new Set<keyof AgentDraft>(['name', 'description', 'model'])
+
+/** Whether a save of `a` over `b` would send nothing: name, description and model are compared trimmed. */
 export function draftsEqual(a: AgentDraft, b: AgentDraft): boolean {
-  return DRAFT_FIELDS.every((f) => a[f] === b[f])
+  return DRAFT_FIELDS.every((f) => (TRIMMED_FIELDS.has(f) ? a[f].trim() === b[f].trim() : a[f] === b[f]))
+}
+
+/**
+ * The Effort select's levels: the ones this build knows, then the agent's own when it is not among them (a newer
+ * server and a stale tab), so the select shows it and not the default.
+ */
+export function effortOptions(known: readonly string[], value: string): readonly string[] {
+  return value && !known.includes(value) ? [...known, value] : known
 }
 
 /** The create body: lines and model trimmed, an unset model or effort left out. */

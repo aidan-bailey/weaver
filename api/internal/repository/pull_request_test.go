@@ -154,3 +154,13 @@ func TestPullRequestHeadWrites_AreConditional(t *testing.T) {
 		}
 	}
 }
+
+func TestPullRequestQueries_Branch(t *testing.T) {
+	requireAll(t, "listPullRequestsForBranchQuery", listPullRequestsForBranchQuery,
+		"pr.source_repository_id = $1 AND pr.head_branch = $2", "ORDER BY pr.created_at DESC, pr.id DESC")
+	requireAll(t, "movePullRequestSessionQuery", movePullRequestSessionQuery,
+		"SET session_id = $2", "WHERE id = $1 AND state = 'open'")
+	if strings.Contains(movePullRequestSessionQuery, "updated_at") {
+		t.Errorf("moving a pull request to a session must leave updated_at alone:\n%s", movePullRequestSessionQuery)
+	}
+}

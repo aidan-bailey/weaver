@@ -98,12 +98,18 @@ func inlineContent(a addAttachmentArg) ([]byte, error) {
 	case a.Content == nil && a.ContentBase64 == nil:
 		return nil, fmt.Errorf("give content (text) or content_base64 (any other file)")
 	}
+	// The type goes into the upload's part header as it is, where a line
+	// break would end the header: only a media type gets that far.
+	if given := strings.TrimSpace(a.ContentType); given != "" {
+		if mt, _, err := mime.ParseMediaType(given); err != nil || !strings.Contains(mt, "/") {
+			return nil, fmt.Errorf("content_type %q is not a media type such as text/plain", given)
+		}
+	}
 	var content []byte
 	if a.Content != nil {
 		content = []byte(*a.Content)
 	} else {
-		// Models often wrap base64 in lines; the whitespace carries nothing.
-		decoded, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(*a.ContentBase64), ""))
+		decoded, err := decodeBase64(*a.ContentBase64)
 		if err != nil {
 			return nil, fmt.Errorf("content_base64 is not valid base64: %v", err)
 		}
@@ -113,6 +119,25 @@ func inlineContent(a addAttachmentArg) ([]byte, error) {
 		return nil, fmt.Errorf("%d bytes, over the 1 MiB limit; upload it in the web app", len(content))
 	}
 	return content, nil
+}
+
+// decodeBase64 reads base64 in the standard or the URL-safe alphabet, padded
+// or not, as different tools emit it. Models often wrap base64 in lines; the
+// whitespace carries nothing and is removed first. The error is the standard
+// encoding's when none of the four decodes it.
+func decodeBase64(s string) ([]byte, error) {
+	s = strings.Join(strings.Fields(s), "")
+	var first error
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.RawURLEncoding} {
+		decoded, err := enc.DecodeString(s)
+		if err == nil {
+			return decoded, nil
+		}
+		if first == nil {
+			first = err
+		}
+	}
+	return nil, first
 }
 
 // inlineContentType is the type an inline upload is sent with: the one given,

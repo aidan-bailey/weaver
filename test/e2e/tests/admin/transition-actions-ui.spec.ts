@@ -393,6 +393,69 @@ adminTest('the workflow editor warns before a save drops transitions with action
   }
 });
 
+adminTest('a start-session action takes a skill and the continue-branch switch', async ({ page, request }) => {
+  const adminToken = getAdminToken();
+  const wf = await createExampleWorkflow(request);
+  try {
+    const transitionId = tid(wf, 'open', 'in_progress');
+    await page.goto(`${BASE_URL}/admin/workflows/${wf.id}/actions`);
+    const s = section(page, 'Open', 'In Progress');
+    await expand(s);
+    await s.getByRole('button', { name: 'Add action' }).click();
+    const dialog = page.getByRole('dialog');
+    const branch = dialog.getByRole('switch', { name: "Continue the item's branch", exact: true });
+    const skill = dialog.getByRole('textbox', { name: 'Skill (optional)', exact: true });
+
+    // The switch is for a start-session action only; the skill is for it and a run-agent action.
+    const type = dialog.getByLabel('Action type', { exact: true });
+    await expect(type).toHaveValue('start_session');
+    await expect(branch).toBeVisible();
+    await expect(branch).toHaveAttribute('aria-checked', 'false');
+    await expect(skill).toBeVisible();
+    await type.selectOption('prompt_session');
+    await expect(branch).toHaveCount(0);
+    await expect(skill).toHaveCount(0);
+    await type.selectOption('end_session');
+    await expect(branch).toHaveCount(0);
+    await expect(skill).toHaveCount(0);
+    await type.selectOption('run_agent');
+    await expect(branch).toHaveCount(0);
+    await expect(skill).toBeVisible();
+    await type.selectOption('start_session');
+    await expect(branch).toBeVisible();
+
+    await dialog.getByLabel('Session policy', { exact: true }).selectOption('new');
+    await dialog.getByRole('textbox', { name: 'Prompt', exact: true }).fill('Implement {{display_id}}');
+    await skill.fill('implement');
+    await branch.click();
+    await expect(branch).toHaveAttribute('aria-checked', 'true');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toBeHidden();
+
+    const row = s.getByRole('listitem').first();
+    await expect(row).toContainText('/implement');
+    await expect(row).toContainText('continues branch');
+    const saved = await api.listTransitionActions(request, adminToken, wf.id, transitionId);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ action_type: 'start_session', skill_name: 'implement', continue_branch: true });
+
+    // Switching the type away saves the skill and the switch cleared.
+    await page.reload();
+    await expand(s);
+    await s.getByRole('listitem').first().getByRole('button', { name: 'Edit action' }).click();
+    await expect(branch).toHaveAttribute('aria-checked', 'true');
+    await expect(skill).toHaveValue('implement');
+    await type.selectOption('prompt_session');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(s.getByRole('listitem').first()).not.toContainText('continues branch');
+    const after = await api.listTransitionActions(request, adminToken, wf.id, transitionId);
+    expect(after[0]).toMatchObject({ action_type: 'prompt_session', skill_name: null, continue_branch: false });
+  } finally {
+    await api.deleteWorkflow(request, adminToken, wf.id);
+  }
+});
+
 adminTest('the home-repository switch shows for a start-session action only, and its badge and value persist', async ({ page, request }) => {
   const adminToken = getAdminToken();
   const wf = await createExampleWorkflow(request);

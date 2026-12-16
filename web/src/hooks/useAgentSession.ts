@@ -4,22 +4,22 @@ import {
   answerAgentAsk,
   closeAgentSession,
   copyAgentNow,
-  getAgentLaunchOptions,
   getAgentDiff,
   getAgentDocument,
   getAgentJobLog,
+  getAgentLaunchOptions,
   getAgentMockup,
   getAgentSession,
-  getArchivedChat,
-  getStoredAgentDocument,
   getAgentTurns,
+  getArchivedChat,
   getLoomStatus,
+  getStoredAgentDocument,
   listActiveAgentSessions,
   listAgentArchives,
   listAgentDocuments,
   listLoomWorkspaces,
-  listNeedsYou,
   listMyAgentSessions,
+  listNeedsYou,
   listProjectAgentSessions,
   sendAgentReply,
   skipAgentWrapUp,
@@ -33,9 +33,9 @@ import {
   AGENT_POLL_IDLE_MS,
   AGENT_POLL_OPEN_MS,
   agentPollMs,
+  agentSessionQueryKey,
   agentStreamCovers,
   agentStreamPollMs,
-  agentSessionQueryKey,
   sessionsByItem,
 } from '@/utils/agentSession'
 import { agentDiffQueryKey } from '@/utils/agentChanges'
@@ -155,8 +155,10 @@ export function useNeedsYouCount(): number | undefined {
 }
 
 /**
- * useAgentLaunchOptions reads loom's accounts and their usage for the Start dialog, per repository.
- * A failure is final (no retry): the dialog then hides the picker and loom uses its default account.
+ * useAgentLaunchOptions reads what the Start dialog offers, per repository: loom's accounts with their usage, and
+ * its model and effort choices with their defaults.
+ * A failure is final (no retry): the dialog then hides the three pickers and loom uses the workspace's account,
+ * model and effort settings.
  * With `resolve` and no repository, it asks the API which repository a start would run in (the home repository).
  */
 export function useAgentLaunchOptions(projectKey: string, itemNumber: number, repoId: string, namespace?: string, resolve = false) {

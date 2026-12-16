@@ -345,7 +345,9 @@ func TestTransitionActionHandler_CreateRunAgent(t *testing.T) {
 				Params map[string]string `json:"params"`
 			}
 		}
-		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decoding the response: %v", err)
+		}
 		if resp.Error.Params["agent"] != "nobody" {
 			t.Errorf("params = %v, want agent=nobody", resp.Error.Params)
 		}
@@ -373,7 +375,9 @@ func TestTransitionActionHandler_AliasOnCreate(t *testing.T) {
 
 	w = e.do(t, e.admin, http.MethodGet, e.base(), "")
 	var list struct{ Data []transitionActionResponse }
-	_ = json.Unmarshal(w.Body.Bytes(), &list)
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decoding the response: %v", err)
+	}
 	if len(list.Data) != 1 || list.Data[0].ActionType != "run_agent" || list.Data[0].Agent == nil || *list.Data[0].Agent != "assistant" {
 		t.Errorf("list = %+v, want one run_agent naming assistant", list.Data)
 	}
@@ -406,7 +410,9 @@ func TestTransitionActionUpdate_AliasNeverRepointsAnAgent(t *testing.T) {
 		}
 		list := e.do(t, e.admin, http.MethodGet, e.base(), "")
 		var resp struct{ Data []transitionActionResponse }
-		_ = json.Unmarshal(list.Body.Bytes(), &resp)
+		if err := json.Unmarshal(list.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decoding the response: %v", err)
+		}
 		if len(resp.Data) != 1 || resp.Data[0].Agent == nil || *resp.Data[0].Agent != "reader-bot" {
 			t.Errorf("list = %+v, want the action still naming reader-bot", resp.Data)
 		}
@@ -529,7 +535,9 @@ func TestTransitionActionHandler_CreateEndSessionHasNullPrompt(t *testing.T) {
 	var resp struct {
 		Data map[string]any `json:"data"`
 	}
-	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decoding the response: %v", err)
+	}
 	if v, ok := resp.Data["prompt"]; !ok || v != nil {
 		t.Errorf("prompt = %v (present %v), want null", v, ok)
 	}
@@ -569,7 +577,9 @@ func TestTransitionActionHandler_UnknownContextFieldErrorNamesField(t *testing.T
 			Params  map[string]string `json:"params"`
 		}
 	}
-	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decoding the response: %v", err)
+	}
 	if resp.Error.Params["field"] != "secrets" {
 		t.Errorf("params = %v, want field=secrets (message %q)", resp.Error.Params, resp.Error.Message)
 	}
@@ -683,7 +693,9 @@ func TestTransitionActionHandler_List(t *testing.T) {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
 	var resp struct{ Data []transitionActionResponse }
-	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decoding the response: %v", err)
+	}
 	if len(resp.Data) != 2 || resp.Data[0].ID != a.ID || resp.Data[1].ID != b.ID {
 		t.Fatalf("got %+v, want [a b] with the disabled one included", resp.Data)
 	}
@@ -707,7 +719,9 @@ func TestTransitionActionHandler_Update(t *testing.T) {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
 	var resp struct{ Data transitionActionResponse }
-	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decoding the response: %v", err)
+	}
 	if resp.Data.Prompt != nil || resp.Data.Enabled || len(resp.Data.ContextFields) != 1 {
 		t.Fatalf("got %+v", resp.Data)
 	}
@@ -748,7 +762,9 @@ func TestTransitionActionHandler_Reorder(t *testing.T) {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
 	var resp struct{ Data []transitionActionResponse }
-	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decoding the response: %v", err)
+	}
 	if len(resp.Data) != 2 || resp.Data[0].ID != b.ID || resp.Data[0].Position != 0 || resp.Data[1].ID != a.ID {
 		t.Fatalf("got %+v, want [b a]", resp.Data)
 	}
@@ -935,11 +951,76 @@ func TestTransitionActionHandler_HomeRepoSwitch(t *testing.T) {
 		t.Fatalf("expected 400 transition_action_home_repo_type, got %d: %s", w.Code, w.Body.String())
 	}
 
+	// Nor can the action's own type change while its switch stays on.
+	w = e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(), `{"action_type":"prompt_session"}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_home_repo_type" {
+		t.Fatalf("type change: expected 400 transition_action_home_repo_type, got %d: %s", w.Code, w.Body.String())
+	}
+	if kept := e.repo.actions[a.ID]; kept == nil || kept.ActionType != model.TransitionActionStartSession || !kept.AllowHomeRepo {
+		t.Fatalf("a refused type change altered the action: %+v", kept)
+	}
+
 	// A patch switches it off.
 	w = e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(), `{"allow_home_repo":false}`)
 	var upd struct{ Data transitionActionResponse }
-	_ = json.Unmarshal(w.Body.Bytes(), &upd)
+	if err := json.Unmarshal(w.Body.Bytes(), &upd); err != nil {
+		t.Fatalf("decoding the response: %v", err)
+	}
 	if w.Code != http.StatusOK || upd.Data.AllowHomeRepo {
 		t.Fatalf("patch: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestTransitionActionHandler_ContinueBranchSwitch(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	a := e.create(t, `{"action_type":"start_session","prompt":"go","continue_branch":true}`)
+	if !a.ContinueBranch {
+		t.Fatalf("created %+v, want continue_branch echoed", a)
+	}
+	if off := e.create(t, `{"action_type":"start_session","prompt":"go"}`); off.ContinueBranch {
+		t.Error("the switch defaults to off")
+	}
+
+	w := e.do(t, e.admin, http.MethodGet, e.base(), "")
+	var list struct{ Data []transitionActionResponse }
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Data) != 2 || !list.Data[0].ContinueBranch || list.Data[1].ContinueBranch {
+		t.Fatalf("list %+v", list.Data)
+	}
+	if !strings.Contains(w.Body.String(), `"continue_branch":true`) {
+		t.Errorf("body lacks continue_branch: %s", w.Body.String())
+	}
+
+	// Another action type cannot carry the switch.
+	w = e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"prompt_session","prompt":"x","continue_branch":true}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_continue_branch_type" {
+		t.Fatalf("expected 400 transition_action_continue_branch_type, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// A patch switches it off.
+	w = e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(), `{"continue_branch":false}`)
+	var upd struct{ Data transitionActionResponse }
+	if err := json.Unmarshal(w.Body.Bytes(), &upd); err != nil {
+		t.Fatalf("decoding the response: %v", err)
+	}
+	if w.Code != http.StatusOK || upd.Data.ContinueBranch {
+		t.Fatalf("patch: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestTransitionActionHandler_StartSessionSkillEchoed(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"start_session","session_policy":"new","prompt":"go","skill_name":"implement"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct{ Data transitionActionResponse }
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Data.SkillName == nil || *resp.Data.SkillName != "implement" {
+		t.Errorf("skill_name = %v, want implement", resp.Data.SkillName)
 	}
 }

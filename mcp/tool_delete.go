@@ -200,16 +200,15 @@ func deleteOne(c *Client, kind string, t map[string]string) (string, error) {
 			}
 			return fmt.Sprintf("deleted queue %s (id %s) from %s", q.Label, q.ID, ref), nc.DeleteQueue(p.Key, q.ID)
 		}
-	}
 
-	if kind == "workflow" {
+	case "workflow":
 		w, err := resolveWorkflowByRef(c, t["workflow"])
 		if err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("deleted workflow %s (id %s)", w.Label, w.ID), needsSystemAdmin(c.DeleteWorkflow(w.ID))
-	}
-	if kind == "label" {
+
+	case "label":
 		return deleteLabel(c, t)
 	}
 

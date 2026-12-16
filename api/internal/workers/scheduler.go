@@ -32,7 +32,10 @@ func NewScheduler(logger zerolog.Logger) *Scheduler {
 }
 
 // SetRecorder makes the scheduler record one entry per run. Must be called
-// before Start; without a recorder nothing is recorded.
+// before Start; without a recorder nothing is recorded. For none, pass no
+// recorder or an untyped nil: a nil pointer of a concrete type (a nil
+// *serverlog.Pipeline) is a non-nil interface, and the scheduler would call
+// it.
 func (s *Scheduler) SetRecorder(rec ActivityRecorder) { s.rec = rec }
 
 // Add registers a periodic task. Must be called before Start.

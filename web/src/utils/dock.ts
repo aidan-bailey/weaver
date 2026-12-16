@@ -177,9 +177,9 @@ export function dockLabelKeys(halves: DockHalves): DockLabelKeys {
 
 /**
  * pinShown: the assistant view pins the item's agent's question while the Inbox would list the agent
- * ("The pin"): where the switch shows (both halves, an item, not the Agents workspace), the agent's
- * row waits on the user, and its live view hasn't stopped waiting. The row is needed as well, since
- * stillWaiting counts a missing view as waiting.
+ * ("The pin"): where the loom agent's tab shows (both halves, an item, not the Agents workspace),
+ * the agent's row waits on the user, and its live view hasn't stopped waiting. The row is needed as
+ * well, since stillWaiting counts a missing view as waiting.
  */
 export function pinShown(display: DockDisplay, row: MyAgentSession | undefined, view: AgentSessionView | null | undefined): boolean {
   return display.view === 'assistant' && display.loomTabShown && !!row && isWaitingOnUser(row) && stillWaiting(view)

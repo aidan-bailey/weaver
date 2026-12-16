@@ -315,15 +315,21 @@ func leadingNumber(s []byte) (int, []byte, bool) {
 	return n, s[i:], i > 0
 }
 
-// capLine cuts a line at n bytes, back to a rune boundary.
+// capLine cuts a line at n bytes, back to a rune boundary. It backs up over
+// the three bytes a rune's tail can take at most, and never past byte 1, so a
+// line of invalid UTF-8 is cut at n and keeps its leading +, - or space.
 func capLine(l []byte, n int) ([]byte, bool) {
 	if len(l) <= n {
 		return l, false
 	}
-	for n > 0 && !utf8.RuneStart(l[n]) {
-		n--
+	cut := n
+	for cut > 1 && n-cut < utf8.UTFMax-1 && !utf8.RuneStart(l[cut]) {
+		cut--
 	}
-	return l[:n], true
+	if !utf8.RuneStart(l[cut]) {
+		cut = n // no rune starts within reach: the bytes are not UTF-8
+	}
+	return l[:cut], true
 }
 
 // patchSide is the path a ---/+++ line names, without its a/ or b/ prefix, or

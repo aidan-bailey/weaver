@@ -121,6 +121,20 @@ func TestBuiltinAgents_PlannerInstructions(t *testing.T) {
 			t.Errorf("the planner's instructions still say %q", s)
 		}
 	}
+	// The plan's head lines come in the order the spec fixes, right after
+	// the "For agentic workers" line: Implement reads them in that order.
+	const workers = "**For agentic workers:**"
+	prev, at := workers, strings.Index(b.Instructions, workers)
+	if at < 0 {
+		t.Fatalf("the planner's instructions lack %q", workers)
+	}
+	for _, s := range []string{"**Item:**", "**Planned against:**", "**Spec:**", "**Execution:**"} {
+		i := strings.Index(b.Instructions, s)
+		if i < at {
+			t.Errorf("%q is at %d, before %q at %d", s, i, prev, at)
+		}
+		prev, at = s, i
+	}
 }
 
 // What the tools really do: get_items' include replaces its default

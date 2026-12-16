@@ -80,6 +80,8 @@ export interface NavigationCatalogInput {
   namespaces: readonly CatalogNamespace[]
   /** Whether the loom integration is on, which adds the Agents pages. */
   agentsEnabled?: boolean
+  /** Whether the user has the assistant, which adds the Agents pages too. */
+  assistant?: boolean
 }
 
 function fromSidebar(group: NavigationGroupId, items: SidebarNavItem[]): NavigationEntry[] {
@@ -97,7 +99,8 @@ function fromSidebar(group: NavigationGroupId, items: SidebarNavItem[]): Navigat
  * pages, personal pages, preferences, system settings, namespaces.
  */
 export function buildNavigationCatalog(input: NavigationCatalogInput): NavigationEntry[] {
-  const { t, p, toSegment, user, scope, namespaces, agentsEnabled } = input
+  const { t, p, toSegment, user, scope, namespaces, agentsEnabled, assistant } = input
+  const agentPages = !!agentsEnabled || !!assistant
   const entries: NavigationEntry[] = []
 
   // The scope's pages, the sidebar's list minus its greyed-out entries (a
@@ -107,7 +110,7 @@ export function buildNavigationCatalog(input: NavigationCatalogInput): Navigatio
   entries.push(
     ...fromSidebar(
       'scope',
-      scopedNavItems(t, scope, user, agentsEnabled).filter((item) => !item.disabled),
+      scopedNavItems(t, scope, user, agentPages).filter((item) => !item.disabled),
     ),
   )
 
@@ -130,7 +133,7 @@ export function buildNavigationCatalog(input: NavigationCatalogInput): Navigatio
     // The Agents workspace has no sidebar entry (it is a full-width page with
     // its own rail), so no builder in `@/utils/sidebarNav` yields it and the
     // palette needs a hand-written one (docs/claude/adding-a-page.md, step 2).
-    if (agentsEnabled) {
+    if (agentPages) {
       entries.push({
         id: `user:${AGENT_WORKSPACE_PATH}`,
         label: t('agentWorkspace.title'),

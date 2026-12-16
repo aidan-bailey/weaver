@@ -33,6 +33,9 @@ import { LandAgentModal } from './LandAgentModal'
 import { PushAgentModal } from './PushAgentModal'
 import { ERROR_TEXT, MUTED } from './styles'
 
+/** The open files of a patch that hasn't seeded them: one Set, so the list's prop keeps its identity across renders. */
+const NO_OPEN_FILES: Set<string> = new Set()
+
 /**
  * The Changes tab's body: what the session hasn't committed, on the head it sits on (an older loom's answer is its whole
  * change against the base commit), as a file list, each file a fold that opens to its hunks; then the push status from
@@ -237,7 +240,7 @@ export function AgentChanges({
         </div>
       )}
       {files.length > 0 && (
-        <PatchFileList files={files} open={effective ?? new Set()} onToggle={toggle} />
+        <PatchFileList files={files} open={effective ?? NO_OPEN_FILES} onToggle={toggle} />
       )}
       {confirm && (
         <LandAgentModal

@@ -43,7 +43,7 @@ export interface TabState {
   /**
    * The view this state shows whatever the kept view: 'assistant' after a Chats row or General,
    * 'agent' after closing the shown chat of an item with an active agent. Null follows the kept
-   * view; the switch, the buttons, the shortcuts, the ways in and a move to another item clear it.
+   * view; the tab row, the buttons, the shortcuts, the ways in and a move to another item clear it.
    */
   override: DockView | null
 }
@@ -191,22 +191,20 @@ function draftOf(s: TabState, draft: ChatDraft): TabState {
 
 /**
  * The tab row or the `+` menu chose `agent`'s chat on `item`, the one shown. An open chat (`chatId`)
- * shows at once, clearing the override. With none, the Assistant's is asked for, as a pick does (once
- * for an item already wanted, and not at all while the Assistant's draft of the item shows), and any other agent's shows as an empty draft, which the first send
- * creates: opening it for another agent must not make a chat nobody wrote in.
+ * shows at once, clearing the override. With none, a draft of the item for that agent that already
+ * shows stays as it is. Otherwise the Assistant's chat is asked for, as a pick does (once for an item
+ * already wanted), and any other agent's shows as an empty draft, which the first send creates:
+ * opening it for another agent must not make a chat nobody wrote in.
  */
 export function onChooseChat(s: TabState, item: AssistantItemRef, agent: string, chatId: string | null): RouteStep {
   if (chatId !== null) return { state: showing(chatId), lookup: null }
-  if (agent === ASSISTANT_AGENT_KEY) {
-    // The Assistant's own draft of this item already shows: nothing to ask for, as the switch never re-asks.
-    if (s.draft && sameItem(s.draft.item, item) && s.draft.agent === ASSISTANT_AGENT_KEY) {
-      return { state: s.override === null ? s : { ...s, override: null }, lookup: null }
-    }
-    if (sameItem(s.want, item)) return { state: { ...s, wantFrom: 'pick', override: null }, lookup: null }
-    return { state: wanting(s, item, 'pick'), lookup: item }
-  }
+  // This agent's own draft of the item already shows: nothing to ask for or to draft again.
   if (s.draft && sameItem(s.draft.item, item) && s.draft.agent === agent) {
     return { state: s.override === null ? s : { ...s, override: null }, lookup: null }
+  }
+  if (agent === ASSISTANT_AGENT_KEY) {
+    if (sameItem(s.want, item)) return { state: { ...s, wantFrom: 'pick', override: null }, lookup: null }
+    return { state: wanting(s, item, 'pick'), lookup: item }
   }
   return { state: draftOf(s, { item, agent }), lookup: null }
 }
@@ -296,7 +294,7 @@ export function onGeneral(): TabState {
   return { ...showing(null), override: 'assistant' }
 }
 
-/** The user chose a view (the switch, a button, a shortcut, a way in): the kept view applies again. */
+/** The user chose a view (the tab row, a button, a shortcut, a way in): the kept view applies again. */
 export function onViewChosen(s: TabState): TabState {
   return s.override === null ? s : { ...s, override: null }
 }

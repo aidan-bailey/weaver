@@ -32,7 +32,7 @@
 //     both parameters), and POST /api/v1/sessions/{id}/resume makes a paused session Ready (409 `the session is
 //     not paused (<status>)` otherwise).
 // GET /__stub/sessions (no auth) returns what Weaver sent, for assertions; it
-// still lists a killed session, flagged killed, and reports paused.
+// still lists a killed session, flagged killed, and reports paused and the git branch the session reports.
 // PUT /__stub/create-faults (no auth) with {drop_before, drop_after, title_prefix?} makes creates fail as a dropped
 // connection does: the next `drop_before` creates destroy the socket without creating, and the `drop_after` after
 // those create the session, then destroy the socket without answering. Only a create whose title starts with
@@ -40,7 +40,9 @@
 // The body replaces the faults of its prefix: zero counts clear them.
 // PUT /__stub/branches (no auth) with {title_prefix, branch} gives the sessions created from now on whose title starts
 // with `title_prefix` that git branch, in place of `agent/<id>`; `branch: ''` clears the prefix's. Set apart by prefix, as
-// the create faults are, so a spec's branch reaches only its own session. The longest matching prefix wins.
+// the create faults are, so a spec's branch reaches only its own session. The longest matching prefix wins. A create that
+// sends a `branch` (a start that continues an item's branch, ADEVT-752) makes the session report that branch, ahead of
+// the prefix's and `agent/<id>`, and the create is recorded with it in `created.branch`.
 // GET /__stub/weaver (no auth) returns the last connection Weaver gave
 // ({url, api_key} or nulls) and how many PUTs it accepted.
 // PUT /__stub/sessions/{id}/mockup (no auth) with {screen, html, refuse?} sets the session's brainstorm
@@ -253,7 +255,7 @@ const PUSH_DEFAULTS = { auto: false, head: '', at: '', error: '', error_at: '' }
 
 function inspect(s) {
   return {
-    id: s.id, title: s.title, status: s.status, group: s.group, created: s.created, answers: s.answers, replies: s.replies,
+    id: s.id, title: s.title, branch: s.branch, status: s.status, group: s.group, created: s.created, answers: s.answers, replies: s.replies,
     paused: s.paused, killed: killed.has(s.id), resumes: s.resumes, created_at: s.createdAt,
   }
 }
@@ -651,7 +653,7 @@ function create(req, res, body) {
   if (fault === 'before') return req.socket.destroy()
   const id = nextId++
   const s = {
-    id, title: body.title, branch: branchFor(body.title) || `agent/${id}`, status: 'Prompting', group: 'needs_you', verdict: 'needs_you',
+    id, title: body.title, branch: (typeof body.branch === 'string' && body.branch) || branchFor(body.title) || `agent/${id}`, status: 'Prompting', group: 'needs_you', verdict: 'needs_you',
     since: now(), lastMessage: 'Claude asked a question',
     asks: [{ id: 'ask-1', kind: 'question', agent: '', opened: now(), answering: false, questions: [QUESTION] }],
     turns: [], nextTurn: 100, created: body, answers: [], replies: [],

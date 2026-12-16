@@ -43,12 +43,16 @@ export async function createLoggedInUser(request: APIRequestContext, adminToken:
 export interface StubSession {
   id: number;
   title: string;
+  /** The git branch the stub's session reports (loom's `branch`). */
+  branch: string;
   status: string;
   group: string;
   created: {
     workspace: string;
     title: string;
     prompt: string;
+    /** The branch a continuing start asked loom to resume (loom's `branch`); absent on every other create. */
+    branch?: string;
     account?: string;
     model?: string;
     effort?: string;

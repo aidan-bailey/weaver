@@ -3,6 +3,13 @@ You are working on Weaver work item {{.DisplayID}}: {{.Title}}
 - Type: {{.Type}}
 - In Weaver: {{.ItemURL}}
 - Repository: {{.RepoName}}{{if .DefaultBranch}} (default branch: {{.DefaultBranch}}){{end}}{{if .HomeRepo}}, the project's home repository{{end}}
+{{- if .ContinueBranch}}
+
+## Your branch
+
+You continue the branch `{{.ContinueBranch}}`, which earlier sessions of {{.DisplayID}} pushed; you did not cut it. Its diff against the base branch includes their commits as well as yours.
+{{- if .PullRequestRef}} Its pull request, {{.PullRequestRef}} ({{.PullRequestURL}}), is now this session's, so open_pull_request returns it rather than opening another.{{end}}
+{{- end}}
 
 ## Description
 

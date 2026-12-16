@@ -31,11 +31,15 @@ type hscScreenAgents struct{ service.AssistantAgentResolver }
 
 var hscScreenSet = assistant.ToolSet{Name: "screens", Tools: []assistant.Tool{{Name: assistant.ToolShowScreen, Kind: assistant.ToolWrite}}}
 
+// hscPatch answers a, or for the Designer a copy with the screen tool set: the
+// agent the real resolver returned is never changed in place.
 func hscPatch(a *service.ResolvedAgent) *service.ResolvedAgent {
-	if a != nil && a.Key == "designer" {
-		a.Set = hscScreenSet
+	if a == nil || a.Key != "designer" {
+		return a
 	}
-	return a
+	cp := *a
+	cp.Set = hscScreenSet
+	return &cp
 }
 
 func (r hscScreenAgents) ResolveByKey(ctx context.Context, key string) (*service.ResolvedAgent, error) {
@@ -50,10 +54,11 @@ func (r hscScreenAgents) ResolveByID(ctx context.Context, id uuid.UUID) (*servic
 
 func (r hscScreenAgents) ListResolved(ctx context.Context) ([]service.ResolvedAgent, error) {
 	list, err := r.AssistantAgentResolver.ListResolved(ctx)
+	out := make([]service.ResolvedAgent, len(list))
 	for i := range list {
-		hscPatch(&list[i])
+		out[i] = *hscPatch(&list[i])
 	}
-	return list, err
+	return out, err
 }
 
 // hscStore is an in-memory service.AssistantScreenStore over ahtRepo's chats.
@@ -227,6 +232,20 @@ func hscDecode(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
 	return resp.Data
 }
 
+// hscParams reads the error's params from a refused request's body.
+func hscParams(t *testing.T, w *httptest.ResponseRecorder) map[string]string {
+	t.Helper()
+	var resp struct {
+		Error struct {
+			Params map[string]string `json:"params"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("%v: %s", err, w.Body)
+	}
+	return resp.Error.Params
+}
+
 const hscShow = ahtBase + "/screens"
 
 // --- POST /screens ---
@@ -309,14 +328,8 @@ func TestShowScreen_TitleChecks(t *testing.T) {
 		if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "assistant_screen_title_invalid" {
 			t.Errorf("%s: %d %s", name, w.Code, w.Body)
 		}
-		var resp struct {
-			Error struct {
-				Params map[string]string `json:"params"`
-			} `json:"error"`
-		}
-		_ = json.Unmarshal(w.Body.Bytes(), &resp)
-		if resp.Error.Params["max"] != "80" {
-			t.Errorf("%s: params %v, want max 80: %s", name, resp.Error.Params, w.Body)
+		if params := hscParams(t, w); params["max"] != "80" {
+			t.Errorf("%s: params %v, want max 80: %s", name, params, w.Body)
 		}
 	}
 	if n := e.store.count(chat); n != 0 {
@@ -374,14 +387,8 @@ func TestShowScreen_BodyOverTheRouteCap(t *testing.T) {
 	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "assistant_screen_too_large" {
 		t.Fatalf("%d %.200s", w.Code, w.Body)
 	}
-	var resp struct {
-		Error struct {
-			Params map[string]string `json:"params"`
-		} `json:"error"`
-	}
-	_ = json.Unmarshal(w.Body.Bytes(), &resp)
-	if resp.Error.Params["max"] != "256 KiB" {
-		t.Errorf("params %v, want max 256 KiB", resp.Error.Params)
+	if params := hscParams(t, w); params["max"] != "256 KiB" {
+		t.Errorf("params %v, want max 256 KiB", params)
 	}
 	if n := e.store.count(chat); n != 0 {
 		t.Errorf("%d screens stored", n)
@@ -546,6 +553,32 @@ func TestScreenRoutes_AdminOnly(t *testing.T) {
 	} {
 		if w := e.serve("GET", target, "", user); w.Code != http.StatusForbidden {
 			t.Errorf("GET %s: %d", target, w.Code)
+		}
+	}
+}
+
+// The service's own gate refuses a non-admin with an error that has no key.
+// The routes reach it only if they are ever mounted without RequireAdmin, as
+// here; its 403 then reads as on the other assistant routes, not with the
+// gate's own words.
+func TestScreenRoutes_UnkeyedForbiddenSaysInsufficientPermissions(t *testing.T) {
+	e := newHscEnv(t)
+	chat, _ := e.chat(t, e.designer)
+	user := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
+	r := chi.NewRouter()
+	r.Route("/api/v1/"+PathAssistant, e.h.Routes)
+	for _, target := range []string{
+		ahtBase + "/conversations/" + chat.String() + "/screens",
+		ahtBase + "/conversations/" + chat.String() + "/screens/" + uuid.NewString(),
+	} {
+		req := httptest.NewRequest("GET", target, nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req.WithContext(model.ContextWithAuthInfo(req.Context(), user)))
+		if w.Code != http.StatusForbidden {
+			t.Errorf("GET %s: %d %s", target, w.Code, w.Body)
+		}
+		if key := errorKeyOf(t, w); key != "" || !strings.Contains(w.Body.String(), "insufficient permissions") {
+			t.Errorf("GET %s: key %q, body %s; want no key and \"insufficient permissions\"", target, key, w.Body)
 		}
 	}
 }

@@ -10,8 +10,8 @@ import {
   orderTagResults,
   storedFromResult,
   tagKeyAction,
-  tagResultsCurrent,
   tagQuery,
+  tagResultsCurrent,
   tagRowKey,
   tagSegments,
 } from './assistantTags'

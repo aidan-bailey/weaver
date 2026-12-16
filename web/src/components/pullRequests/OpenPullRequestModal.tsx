@@ -102,7 +102,7 @@ export function OpenPullRequestModal({ projectKey, itemNumber, defaultTitle, onC
     if (session) {
       return (
         <>
-          <p className={`font-mono text-xs ${MUTED}`}>{session.label}</p>
+          <p className={`font-mono text-xs ${MUTED}`}>{t('agent.branch', { branch: session.label })}</p>
           {fields}
         </>
       )

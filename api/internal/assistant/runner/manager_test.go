@@ -312,7 +312,7 @@ func TestManager_TextTurn(t *testing.T) {
 	}
 	wantArgs := ClaudeArgs(ProcessSpec{
 		MCPConfigPath: filepath.Join(h.cfg.WorkRoot, h.conv.String(), ".assistant", "mcp.json"), SystemPrompt: "prompt",
-		Model: "opus", Effort: "medium", ToolSet: toolSet(t, "assistant"),
+		Model: "opus", Effort: "medium", ToolSet: toolSet(t, assistant.ToolSetAssistant),
 	})
 	if !slices.Equal(st[0].Args, wantArgs) {
 		t.Fatalf("argv\n got %q\nwant %q", st[0].Args, wantArgs)
@@ -346,7 +346,7 @@ func TestManager_RequestModelSettingsOverrideConfig(t *testing.T) {
 			}
 			wantArgs := ClaudeArgs(ProcessSpec{
 				MCPConfigPath: filepath.Join(h.cfg.WorkRoot, h.conv.String(), ".assistant", "mcp.json"), SystemPrompt: "prompt",
-				Model: tc.wantModel, Effort: tc.wantEffort, ToolSet: toolSet(t, "assistant"),
+				Model: tc.wantModel, Effort: tc.wantEffort, ToolSet: toolSet(t, assistant.ToolSetAssistant),
 			})
 			if !slices.Equal(st[0].Args, wantArgs) {
 				t.Fatalf("argv\n got %q\nwant %q", st[0].Args, wantArgs)
@@ -1037,7 +1037,7 @@ func TestManager_Context7ReachesConfigAndArgs(t *testing.T) {
 	if len(st) != 1 {
 		t.Fatalf("want one process start, got %d", len(st))
 	}
-	wantArgs := ClaudeArgs(ProcessSpec{MCPConfigPath: cfgPath, SystemPrompt: "prompt", Model: "opus", Effort: "medium", Context7: true, ToolSet: toolSet(t, "assistant")})
+	wantArgs := ClaudeArgs(ProcessSpec{MCPConfigPath: cfgPath, SystemPrompt: "prompt", Model: "opus", Effort: "medium", Context7: true, ToolSet: toolSet(t, assistant.ToolSetAssistant)})
 	if !slices.Equal(st[0].Args, wantArgs) {
 		t.Fatalf("argv\n got %q\nwant %q", st[0].Args, wantArgs)
 	}
@@ -1171,10 +1171,10 @@ func TestManager_EmptyToolSetIsAssistant(t *testing.T) {
 	}
 	r := h.record(t, 0)
 	r.waitFor(t, assistant.EventTurnDone, 1)
-	if got := h.weaverToolSet(t); got != "assistant" {
+	if got := h.weaverToolSet(t); got != assistant.ToolSetAssistant {
 		t.Fatalf("WEAVER_TOOLSET %q, want assistant", got)
 	}
-	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "two", ToolSet: "assistant"}); err != nil {
+	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "two", ToolSet: assistant.ToolSetAssistant}); err != nil {
 		t.Fatal(err)
 	}
 	r.waitFor(t, assistant.EventTurnDone, 2)
@@ -1195,7 +1195,7 @@ func TestManager_TurnOnOtherToolSetRestartsProcess(t *testing.T) {
 	}
 	r.waitFor(t, assistant.EventTurnDone, 1)
 
-	_, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "two", ToolSet: "reader"})
+	_, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "two", ToolSet: assistant.ToolSetReader})
 	if !errors.Is(err, ErrKeyRequired) {
 		t.Fatalf("turn on the reader set, no Weaver key: %v, want ErrKeyRequired", err)
 	}
@@ -1204,7 +1204,7 @@ func TestManager_TurnOnOtherToolSetRestartsProcess(t *testing.T) {
 	}
 
 	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{
-		Text: "two", SystemPrompt: "prompt", WeaverAPIKey: "wvk_2", ResumeSessionID: "fake-session", ToolSet: "reader",
+		Text: "two", SystemPrompt: "prompt", WeaverAPIKey: "wvk_2", ResumeSessionID: "fake-session", ToolSet: assistant.ToolSetReader,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1217,15 +1217,15 @@ func TestManager_TurnOnOtherToolSetRestartsProcess(t *testing.T) {
 	if a[len(a)-2] != "--resume" || a[len(a)-1] != "fake-session" {
 		t.Fatalf("second start argv %q", a)
 	}
-	if got, want := argAfter(a, "--allowedTools"), prefixed(toolSet(t, "reader").NoAsk()); got != want {
+	if got, want := argAfter(a, "--allowedTools"), prefixed(toolSet(t, assistant.ToolSetReader).NoAsk()); got != want {
 		t.Fatalf("second start --allowedTools %q, want %q", got, want)
 	}
-	if got := h.weaverToolSet(t); got != "reader" {
+	if got := h.weaverToolSet(t); got != assistant.ToolSetReader {
 		t.Fatalf("WEAVER_TOOLSET %q, want reader", got)
 	}
 
 	// The same set again goes to the running process.
-	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "three", ToolSet: "reader"}); err != nil {
+	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "three", ToolSet: assistant.ToolSetReader}); err != nil {
 		t.Fatal(err)
 	}
 	r.waitFor(t, assistant.EventTurnDone, 3)
@@ -1235,7 +1235,7 @@ func TestManager_TurnOnOtherToolSetRestartsProcess(t *testing.T) {
 
 	// Back to the assistant set: a third process, which asks again.
 	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{
-		Text: "write it", SystemPrompt: "prompt", WeaverAPIKey: "wvk_3", ResumeSessionID: "fake-session", ToolSet: "assistant",
+		Text: "write it", SystemPrompt: "prompt", WeaverAPIKey: "wvk_3", ResumeSessionID: "fake-session", ToolSet: assistant.ToolSetAssistant,
 	}); err != nil {
 		t.Fatal(err)
 	}

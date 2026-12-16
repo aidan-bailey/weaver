@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import type { MyAgentSession } from '@/api/agentSessions'
-import { dockRouteItem, isWorkspacePath, keptWorkspaceItem, workspaceItemFromPath, workspacePath } from './agentWorkspace'
+import type { AssistantTab } from '@/api/assistantTypes'
+import {
+  currentEntryKey,
+  dockRouteItem,
+  isWorkspacePath,
+  keptWorkspaceItem,
+  railEntries,
+  workspaceItemFromPath,
+  workspaceMiddle,
+  workspacePath,
+} from './agentWorkspace'
 
 const ours = { namespace: 'default', projectKey: 'ADEVT', itemNumber: 405 }
 const acme = { namespace: 'acme', projectKey: 'ADEVT', itemNumber: 405 }
@@ -62,4 +72,61 @@ describe('keptWorkspaceItem', () => {
     expect(keptWorkspaceItem(null, null, undefined)).toBeNull()
     expect(keptWorkspaceItem(null, null, [])).toBeNull()
   })
+})
+
+const item = (n: number) => ({ namespace: 'default', projectKey: 'PROJ', itemNumber: n })
+const loom = (id: string, n: number, group: MyAgentSession['session_group']) =>
+  ({ id, namespace_slug: 'default', project_key: 'PROJ', item_number: n, session_group: group, verdict: null, ended_at: null }) as unknown as MyAgentSession
+const loomWorking = (id: string, n: number) => loom(id, n, 'working')
+const loomWaiting = (id: string, n: number) => loom(id, n, 'needs_you')
+const DESIGNER = { key: 'designer', name: 'Designer', icon: 'compass' }
+const PLANNER = { key: 'planner', name: 'Planner', icon: 'map' }
+const chat = (id: string, n: number, over: Partial<AssistantTab> = {}): AssistantTab => ({
+  id,
+  kind: 'item',
+  agent: DESIGNER,
+  item: { namespace: 'default', project_key: 'PROJ', number: n, display_id: `PROJ-${n}`, title: 't' },
+  turn_in_flight: false,
+  awaiting_approval: false,
+  last_active_at: '2026-12-15T09:00:00Z',
+  created_at: '2026-12-15T09:00:00Z',
+  attention: null,
+  ...over,
+})
+const chatAsks = (id: string, n: number) => chat(id, n, { awaiting_approval: true })
+const chatIdle = (id: string, n: number, agent = DESIGNER) => chat(id, n, { agent })
+
+describe('railEntries', () => {
+  it('lists waiting loom rows, waiting chats, the other loom rows, then the other chats', () => {
+    expect(railEntries([loomWorking('lk', 1), loomWaiting('lw', 2)], [chatAsks('cn', 3), chatIdle('ci', 4)]).map((e) => e.key))
+      .toEqual(['loom:lw', 'chat:cn', 'loom:lk', 'chat:ci'])
+  })
+  it('gives every chat on one item its own row', () => {
+    const keys = railEntries([loomWorking('l1', 1)], [chatIdle('d', 1), chatIdle('p', 1, PLANNER)]).map((e) => e.key)
+    expect(keys).toEqual(['loom:l1', 'chat:d', 'chat:p'])
+  })
+})
+
+describe('currentEntryKey', () => {
+  const entries = railEntries([loomWorking('l1', 1)], [chatAsks('c1', 1), chatIdle('c2', 2), chatIdle('c3', 2, PLANNER)])
+  it("marks the item's loom row over its chats", () => expect(currentEntryKey(entries, item(1))).toBe('loom:l1'))
+  it("marks the item's first chat row without one", () => expect(currentEntryKey(entries, item(2))).toBe('chat:c2'))
+  it('marks nothing for no item or an unlisted one', () => {
+    expect(currentEntryKey(entries, null)).toBeNull()
+    expect(currentEntryKey(entries, item(9))).toBeNull()
+  })
+})
+
+describe('workspaceMiddle', () => {
+  it('shows the item with loom off', () => expect(workspaceMiddle(false, item(1), undefined, [])).toBe('item'))
+  it('keeps the loom pane while loom rows load', () => expect(workspaceMiddle(true, item(1), undefined, [chatIdle('c', 1)])).toBe('loom'))
+  it('keeps the loom pane for an item with a loom row', () =>
+    expect(workspaceMiddle(true, item(1), [loomWorking('l', 1)], [chatIdle('c', 1)])).toBe('loom'))
+  it('shows the item for a chat-only item', () => expect(workspaceMiddle(true, item(1), [], [chatIdle('c', 1)])).toBe('item'))
+  it("shows the item while chats load and no loom row is the item's", () =>
+    expect(workspaceMiddle(true, item(1), [loomWorking('l', 2)], undefined)).toBe('item'))
+  it("keeps the loom pane while chats load and the item's loom row exists", () =>
+    expect(workspaceMiddle(true, item(1), [loomWorking('l', 1)], undefined)).toBe('loom'))
+  it('keeps the loom pane while both lists load', () => expect(workspaceMiddle(true, item(1), undefined, undefined)).toBe('loom'))
+  it("keeps today's pane for an item with neither", () => expect(workspaceMiddle(true, item(1), [], [])).toBe('loom'))
 })

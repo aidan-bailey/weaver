@@ -194,9 +194,10 @@ func TestCleanBlockText_MarkerVariants(t *testing.T) {
 }
 
 func TestAssembleTagBlock_ShortsStayWithinBudget(t *testing.T) {
-	// The first two fulls fill the block to about 31.6 KiB; the others no longer
-	// fit and their shorts (about 0.85 KiB each) would overshoot unless the
-	// earlier sections left room for them.
+	// The first two fulls come to about 30.8 KiB of the 32 KiB budget. They
+	// would fit by themselves, but the shorts of the sections after them (about
+	// 0.8 KiB each) would then overshoot, so a full is used only when the later
+	// shorts still fit beside it.
 	full := func(n int) string { return "### F\n" + strings.Repeat("x", n) }
 	short := "### S (details left out for size)\nLink: " + strings.Repeat("l", 800)
 	secs := []tagSection{

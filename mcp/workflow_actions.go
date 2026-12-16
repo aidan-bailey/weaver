@@ -72,6 +72,7 @@ type TransitionAction struct {
 	SkillName           *string  `json:"skill_name"`
 	PostOutputAsComment bool     `json:"post_output_as_comment"`
 	AllowHomeRepo       bool     `json:"allow_home_repo"`
+	ContinueBranch      bool     `json:"continue_branch"`
 	Enabled             bool     `json:"enabled"`
 	Position            int      `json:"position"`
 }
@@ -250,7 +251,7 @@ func actionBody(args map[string]any) (map[string]any, error) {
 		}
 		body["context_fields"] = fields
 	}
-	for _, key := range []string{"post_output_as_comment", "allow_home_repo", "enabled"} {
+	for _, key := range []string{"post_output_as_comment", "allow_home_repo", "continue_branch", "enabled"} {
 		v, ok := args[key]
 		if !ok {
 			continue
@@ -298,12 +299,14 @@ func formatTransitionAction(sb *strings.Builder, a TransitionAction) {
 		if hasSkill {
 			session += ", skill /" + *a.SkillName
 		}
+	case hasSkill && a.ActionType == "start_session":
+		session += ", skill /" + *a.SkillName
 	case hasSkill:
 		session = "skill /" + *a.SkillName
 	}
 	home := ""
 	if a.ActionType == "start_session" {
-		home = fmt.Sprintf(", may run in the home repository: %t", a.AllowHomeRepo)
+		home = fmt.Sprintf(", may run in the home repository: %t, continues the item's branch: %t", a.AllowHomeRepo, a.ContinueBranch)
 	}
 	fmt.Fprintf(sb, "- Action %s: %s, %s, %s, position %d, post output as comment: %t%s\n",
 		a.ID, a.ActionType, session, state, a.Position, a.PostOutputAsComment, home)
@@ -335,9 +338,14 @@ func promptFence(text string) string {
 	return strings.Repeat("`", max(4, longest+1))
 }
 
+// formatActionRules prints the rules a transition action is saved under. The
+// agents line reads "none" when a type needs an agent and no agent may run
+// from a move, so the reader can tell that from a server that lists no agents.
 func formatActionRules(sb *strings.Builder, o *TransitionActionOptions) {
 	sb.WriteString("\n## Rules\n\nAction types and their session policies:\n")
+	agentRequired := false
 	for _, r := range o.ActionTypes {
+		agentRequired = agentRequired || r.AgentRequired
 		suffix := ""
 		if !r.PromptRequired {
 			suffix = " (prompt optional)"
@@ -356,6 +364,8 @@ func formatActionRules(sb *strings.Builder, o *TransitionActionOptions) {
 			agents[i] = fmt.Sprintf("%s (%s, %s)", ag.Key, ag.Name, ag.UnattendedRule)
 		}
 		fmt.Fprintf(sb, "\nAgents a move may run: %s\n", strings.Join(agents, ", "))
+	} else if agentRequired {
+		sb.WriteString("\nAgents a move may run: none\n")
 	}
 	fmt.Fprintf(sb, "\nContext fields: %s\n", strings.Join(o.ContextFields, ", "))
 	fmt.Fprintf(sb, "Placeholders: %s\n", strings.Join(o.Placeholders, ", "))

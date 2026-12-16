@@ -85,6 +85,8 @@ test.describe('Model provider card', () => {
     const adminToken = getAdminToken();
 
     const raw = await api.getSystemSettingRaw(request, adminToken, 'model_provider');
+    // An unset setting has no value: say so, instead of a TypeError on the next line.
+    expect(raw.value, 'the model_provider setting is stored').toBeDefined();
     expect(raw.value.api_key).toBe(MASK);
     expect(raw.text).not.toContain(KEY);
 

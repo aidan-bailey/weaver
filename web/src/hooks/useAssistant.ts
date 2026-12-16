@@ -23,6 +23,7 @@ import type {
   AssistantTagRef,
 } from '@/api/assistantTypes'
 import { AGENT_POLL_IDLE_MS } from '@/utils/agentSession'
+import { agentChats } from '@/utils/agentChats'
 import { waitingChats } from '@/utils/needsYou'
 import { assistantScreensKey } from '@/hooks/useAssistantScreens'
 import { assistantEventChangesData, bareToolName } from '@/utils/assistantRefresh'
@@ -105,6 +106,20 @@ export function useWaitingChatCount(enabled: boolean): number | undefined {
     refetchInterval: AGENT_POLL_IDLE_MS,
     select: (tabs: AssistantTab[]) => waitingChats(tabs).length || undefined,
   }).data
+}
+
+/**
+ * The caller's open agent chats (item chats of any agent but the plain Assistant), those that need
+ * them first. It shares the chat list's cache entry and polls it at the loom lists' idle rate.
+ */
+export function useAgentChats(enabled: boolean): UseQueryResult<AssistantTab[]> {
+  return useQuery({
+    queryKey: ASSISTANT_TABS_KEY,
+    queryFn: listAssistantTabs,
+    enabled,
+    refetchInterval: AGENT_POLL_IDLE_MS,
+    select: agentChats,
+  })
 }
 
 function pause(ms: number, signal: AbortSignal): Promise<void> {

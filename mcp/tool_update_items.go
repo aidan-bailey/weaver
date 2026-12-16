@@ -232,14 +232,16 @@ func (r *updateRun) patchBody(nc *Client, loc itemLoc, u itemUpdate) (map[string
 	if u.Status != nil {
 		set("status", *u.Status, "status → "+*u.Status)
 	}
+	// Priority and complexity are trimmed, as create_items trims them.
 	if u.Priority != nil {
-		set("priority", *u.Priority, "priority → "+*u.Priority)
+		priority := strings.TrimSpace(*u.Priority)
+		set("priority", priority, "priority → "+priority)
 	}
 	if u.Complexity != nil {
-		if isNone(*u.Complexity) {
+		if complexity := strings.TrimSpace(*u.Complexity); isNone(complexity) {
 			set("complexity", nil, "complexity cleared")
 		} else {
-			set("complexity", *u.Complexity, "complexity → "+*u.Complexity)
+			set("complexity", complexity, "complexity → "+complexity)
 		}
 	}
 	if u.Description != nil {

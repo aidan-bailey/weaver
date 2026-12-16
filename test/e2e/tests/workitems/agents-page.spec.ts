@@ -82,4 +82,16 @@ test.describe('Agents page', () => {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
     }
   });
+
+  test('a user without the assistant makes no chat-list request', async ({ page, testProject }) => {
+    const asked: string[] = [];
+    page.on('request', (r) => { if (new URL(r.url()).pathname === '/api/v1/assistant/conversations') asked.push(r.url()); });
+    const listed = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/agent-sessions/active'));
+    await page.goto(`/d/projects/${testProject.key}/agents`);
+    await listed;
+    await expect(page.getByText('No agents are running in this project.')).toBeVisible();
+    await page.waitForTimeout(2000);
+    expect(asked).toEqual([]);
+    await expect(page.getByTestId('agent-chat-row')).toHaveCount(0);
+  });
 });

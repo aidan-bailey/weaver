@@ -77,6 +77,11 @@ func TestSummarize_ShowScreenIsItsTitle(t *testing.T) {
 	if got := Summarize("show_screen", []byte(`{"title":"`+long+`","html":"<p>x</p>"}`)); got != long {
 		t.Errorf("80-rune title: got %q, want it whole", got)
 	}
+	// A title over the cap is refused by the tool and the API, so its line is cut.
+	over := strings.Repeat("é", 500)
+	if got := Summarize("show_screen", []byte(`{"title":"`+over+`","html":"<p>x</p>"}`)); got != long+"…" {
+		t.Errorf("500-rune title: got %d runes, want the first %d and an ellipsis", utf8.RuneCountInString(got), model.AssistantScreenTitleMaxRunes)
+	}
 	// A tab and surrounding spaces and newlines: the line reads as the stored title does.
 	got := Summarize("show_screen", []byte(`{"title":"  \tTwo layouts\n ","html":"<p>x</p>"}`))
 	if want := model.NormalizeScreenTitle("  \tTwo layouts\n "); got != want || got != "Two layouts" {

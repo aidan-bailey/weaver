@@ -2,8 +2,7 @@ import { useEffect, useState, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
-import { pushNowOffered, pushStatusParts, type PushStatus } from '@/utils/agentPush'
-import { relativeTime } from '@/utils/relativeTime'
+import { pushNowOffered, pushStatusParts, pushedWhen, type PushStatus } from '@/utils/agentPush'
 import { ERROR_TEXT, MUTED } from './styles'
 
 // The relative time ("2 minutes ago") is worded again this often while the line shows.
@@ -29,7 +28,7 @@ export function AgentPushStatus({ status, offerPushNow, busy, onPushNow }: {
     return () => clearInterval(timer)
   }, [])
 
-  const parts = pushStatusParts(status, (iso) => relativeTime(iso, now, i18n.language))
+  const parts = pushStatusParts(status, (iso) => pushedWhen(iso, now, i18n.language))
   const offered = offerPushNow && pushNowOffered(status)
   if (parts.length === 0 && !offered) return null
   const text = parts.map((p) => t(p.key, p.params)).join(' ')

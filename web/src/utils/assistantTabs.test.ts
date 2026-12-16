@@ -40,7 +40,7 @@ function draftOf(item: AssistantItemRef, agent = 'assistant'): { item: Assistant
 const CLOSE = { next: null, agentItem: null } as const
 
 function general(extra: Partial<AssistantTab> = {}): AssistantTab {
-  return { id: 'g', kind: 'general', agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' }, turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', ...extra }
+  return { id: 'g', kind: 'general', agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' }, turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', created_at: '2026-01-01T00:00:00Z', ...extra }
 }
 
 function itemTab(id: string, ref: AssistantItemRef, extra: Partial<AssistantTab> = {}): AssistantTab {
@@ -52,6 +52,7 @@ function itemTab(id: string, ref: AssistantItemRef, extra: Partial<AssistantTab>
     turn_in_flight: false,
     awaiting_approval: false,
     last_active_at: '2026-01-01T00:00:00Z',
+    created_at: '2026-01-01T00:00:00Z',
     ...extra,
   }
 }

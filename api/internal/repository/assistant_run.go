@@ -227,7 +227,9 @@ const requeueAssistantRunQuery = `UPDATE assistant_runs
 // Requeue returns a running run to queued, for a run that could not start its
 // turn. It returns model.ErrConflict when a newer move has queued the same
 // action for the item meanwhile (the unique queued index refuses the row); the
-// caller then ends the run instead.
+// caller then ends the run instead. It returns nil, changing nothing, for a
+// run that is not running (one that has ended, or is queued already), so a
+// nil error does not say the run was requeued.
 func (r *AssistantRunRepository) Requeue(ctx context.Context, id uuid.UUID) error {
 	_, err := r.db.ExecContext(ctx, requeueAssistantRunQuery, id)
 	var pqErr *pq.Error

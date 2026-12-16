@@ -72,6 +72,10 @@ function parseFields(input: Record<string, unknown>): TransitionActionPatch | nu
     if (typeof input.allow_home_repo !== 'boolean') return null
     out.allow_home_repo = input.allow_home_repo
   }
+  if ('continue_branch' in input) {
+    if (typeof input.continue_branch !== 'boolean') return null
+    out.continue_branch = input.continue_branch
+  }
   if ('enabled' in input) {
     if (typeof input.enabled !== 'boolean') return null
     out.enabled = input.enabled
@@ -136,6 +140,7 @@ export type SettingField =
   | 'enabled'
   | 'post_output_as_comment'
   | 'allow_home_repo'
+  | 'continue_branch'
 
 const SETTING_FIELDS: SettingField[] = [
   'action_type',
@@ -146,6 +151,7 @@ const SETTING_FIELDS: SettingField[] = [
   'enabled',
   'post_output_as_comment',
   'allow_home_repo',
+  'continue_branch',
 ]
 
 /** The non-prompt fields a change sets, in the card's order, with their new value. */

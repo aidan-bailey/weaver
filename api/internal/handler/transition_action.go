@@ -45,6 +45,7 @@ type createTransitionActionRequest struct {
 	SessionPolicy       string   `json:"session_policy"`
 	PostOutputAsComment *bool    `json:"post_output_as_comment"`
 	AllowHomeRepo       *bool    `json:"allow_home_repo"`
+	ContinueBranch      *bool    `json:"continue_branch"`
 	Enabled             *bool    `json:"enabled"`
 	SkillName           *string  `json:"skill_name"`
 	Agent               *string  `json:"agent"`
@@ -61,6 +62,7 @@ type updateTransitionActionRequest struct {
 	SessionPolicy       *string  `json:"session_policy"`
 	PostOutputAsComment *bool    `json:"post_output_as_comment"`
 	AllowHomeRepo       *bool    `json:"allow_home_repo"`
+	ContinueBranch      *bool    `json:"continue_branch"`
 	Enabled             *bool    `json:"enabled"`
 	SkillName           *string  `json:"skill_name"`
 	Agent               *string  `json:"agent"`
@@ -81,6 +83,7 @@ type transitionActionResponse struct {
 	SkillName           *string    `json:"skill_name"`
 	Agent               *string    `json:"agent"`
 	AllowHomeRepo       bool       `json:"allow_home_repo"`
+	ContinueBranch      bool       `json:"continue_branch"`
 	Enabled             bool       `json:"enabled"`
 	Position            int        `json:"position"`
 	CreatedBy           *uuid.UUID `json:"created_by"`
@@ -104,6 +107,7 @@ func toTransitionActionResponse(a *model.TransitionAction) transitionActionRespo
 		SkillName:           a.SkillName,
 		Agent:               a.Agent,
 		AllowHomeRepo:       a.AllowHomeRepo,
+		ContinueBranch:      a.ContinueBranch,
 		Enabled:             a.Enabled,
 		Position:            a.Position,
 		CreatedBy:           a.CreatedBy,
@@ -155,6 +159,7 @@ func (h *TransitionActionHandler) Create(w http.ResponseWriter, r *http.Request)
 			SessionPolicy:       req.SessionPolicy,
 			PostOutputAsComment: req.PostOutputAsComment,
 			AllowHomeRepo:       req.AllowHomeRepo,
+			ContinueBranch:      req.ContinueBranch,
 			Enabled:             req.Enabled,
 			SkillName:           req.SkillName,
 			Agent:               req.Agent,
@@ -189,6 +194,7 @@ func (h *TransitionActionHandler) Update(w http.ResponseWriter, r *http.Request)
 			SessionPolicy:       req.SessionPolicy,
 			PostOutputAsComment: req.PostOutputAsComment,
 			AllowHomeRepo:       req.AllowHomeRepo,
+			ContinueBranch:      req.ContinueBranch,
 			Enabled:             req.Enabled,
 			SkillName:           req.SkillName,
 			Agent:               req.Agent,

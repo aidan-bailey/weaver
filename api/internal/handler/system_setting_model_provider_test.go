@@ -255,8 +255,11 @@ func TestModelProvider_PutKeepingUnreadableKey(t *testing.T) {
 	r, repo, enc, _ := modelProviderRouter(t)
 	storeUnreadableModelProvider(repo)
 
-	if got := mpErrorKey(t, mpPut(r, `{"api_key":""}`, sysAdminCtx()), http.StatusBadRequest); got != "model_provider_key_required" {
-		t.Fatalf("error_key = %q", got)
+	// Both ways of keeping the stored key: an empty one, and the mask the form sends back.
+	for _, kept := range []string{"", model.PasswordMask} {
+		if got := mpErrorKey(t, mpPut(r, `{"api_key":"`+kept+`"}`, sysAdminCtx()), http.StatusBadRequest); got != "model_provider_key_required" {
+			t.Fatalf("api_key %q: error_key = %q", kept, got)
+		}
 	}
 	d := mpDecode(t, mpPut(r, `{"api_key":"sk-ant-test-1"}`, sysAdminCtx()), http.StatusOK)
 	if d.APIKey != model.PasswordMask || d.KeyUnreadable {

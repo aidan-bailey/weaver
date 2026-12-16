@@ -73,10 +73,11 @@ type TransitionAction struct {
 	ContextFields       []string   `json:"context_fields"`
 	SessionPolicy       string     `json:"session_policy"`
 	PostOutputAsComment bool       `json:"post_output_as_comment"`
-	SkillName           *string    `json:"skill_name"`      // run_agent only: the skill it runs, if any
+	SkillName           *string    `json:"skill_name"`      // run_agent or start_session: the skill it runs, if any
 	Agent               *string    `json:"agent"`           // run_agent only: the key of the agent it runs, read through the join, so a deleted agent's key stays
 	AgentID             *uuid.UUID `json:"-"`               // run_agent only: the agent's row id
 	AllowHomeRepo       bool       `json:"allow_home_repo"` // start_session only: run in the project's home repository when the item has none or several
+	ContinueBranch      bool       `json:"continue_branch"` // start_session only: continue the item's open pull request's branch, when it has one
 	Enabled             bool       `json:"enabled"`
 	Position            int        `json:"position"`
 	CreatedBy           *uuid.UUID `json:"created_by,omitempty"`

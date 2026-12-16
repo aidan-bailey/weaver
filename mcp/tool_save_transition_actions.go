@@ -16,14 +16,14 @@ import (
 
 func saveTransitionActionsTool(string) mcp.Tool {
 	return rawTool("save_transition_actions",
-		"Create, change and reorder agentic actions of one system-workflow transition (see get_workflows). An action with id changes it and keeps what it omits (an empty prompt or context_fields clears it, enabled: false disables it); one without id is added last. "+
-			"action_type: start_session starts an agent session with the prompt; prompt_session prompts that session; end_session ends it (prompt optional); run_agent runs agent (a get_workflows key) unattended in the mover's item chat, with skill_name (shared, no slash), prompt or both. "+
-			promptGrammarSentence+". Only one action per transition may post its output as a comment. order runs last. Needs a system admin. A failure does not stop the rest; nothing is rolled back.",
+		"Create, change, reorder actions of one system-workflow transition. An action with id changes it, keeping what it omits (an empty prompt or context_fields clears it); one without id is added last. "+
+			"action_type: start_session starts a session with the prompt, then skill_name's text (shared, no slash); prompt_session prompts that session; end_session ends it (prompt optional); run_agent runs agent (a get_workflows key) unattended in the item chat, with skill_name and/or prompt. "+
+			promptGrammarSentence+". Only one action per transition may comment. order runs last. Needs a system admin. A failure doesn't stop the rest; nothing is rolled back.",
 		`{"type":"object","required":["workflow","transition"],"properties":{
 "workflow":{"type":"string","description":"Name or ID"},
 "transition":{"type":"string","description":"Transition ID, or 'from_status -> to_status'"},
 "actions":{"type":"array","items":{"type":"object","properties":{
-"id":{"type":"string","description":"Existing action ID; omit to create (needs action_type)"},
+"id":{"type":"string","description":"Omit to create"},
 "action_type":{"type":"string"},
 "agent":{"type":"string","description":"Key, for run_agent"},
 "session_policy":{"type":"string","description":"Per type: get_workflows' rules"},
@@ -31,9 +31,10 @@ func saveTransitionActionsTool(string) mcp.Tool {
 "skill_name":{"type":"string"},
 "context_fields":{"type":"array","items":{"type":"string"}},
 "post_output_as_comment":{"type":"boolean"},
-"allow_home_repo":{"type":"boolean","description":"start_session only: for an item linked to no repository or several, run in the project's home repository. Leave off when the work needs the item's own."},
+"allow_home_repo":{"type":"boolean","description":"start_session only: for an item with no or several repositories, use the project's home repository; leave off if the work needs the item's own."},
+"continue_branch":{"type":"boolean","description":"start_session only: continue the item's earlier branch and take over its open pull request, instead of a new branch."},
 "enabled":{"type":"boolean"}}}},
-"order":{"type":"array","items":{"type":"string"},"description":"Every action ID, in the new run order"}}}`)
+"order":{"type":"array","items":{"type":"string"},"description":"Every action ID, in run order"}}}`)
 }
 
 func handleSaveTransitionActions(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {

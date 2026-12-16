@@ -46,11 +46,10 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   registered `Task` to `weaver.<Task.Name()>`: manual ack, 30 s ack wait, at most 3
   deliveries. A task that returns an error is nak'd and redelivered.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
-  `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` and `pull_requests.heads` when
-  `MIRROR_DIR` is set, `loom.merges` when loom and `MIRROR_DIR` are both set, `repository.issues`
-  (always scheduled; it asks the issue sync setting
-  before every claim), `item_check.run` (always scheduled; it asks the item checks switch before every
-  claim), and
+  `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` and
+  `pull_requests.heads` when `MIRROR_DIR` is set, `loom.merges` when loom and `MIRROR_DIR` are both
+  set, `repository.issues` (always scheduled; it asks the issue sync setting before every claim),
+  `item_check.run` (always scheduled; it asks the item checks switch before every claim), and
   `memory.ingest` and `memory.curate` when Graphiti is configured, plus `memory.embed` when
   `OLLAMA_URL` is also set).
 
@@ -290,15 +289,16 @@ Weaver's own pull requests over a session's branch, read from the mirror (design
 `docs/superpowers/specs/2026-12-15-pull-requests-design.md`). Merge lands an open pull request through
 its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-request-through-land-design.md`).
 
-- **Tables** (migration `000107`): `pull_requests` (state `open`, `closed` or `merged`; head and base
-  branch; the stored `opened_commit`, `head_commit` and `merge_base`; `branch_deleted_at`; the
-  opening `session_id`, which is `SET NULL` when the session row goes; `landed_commit` and `merged_at`, set by Merge), `pull_request_work_items`
-  (the linked items; `session_item` marks the opening session's item, which stays unremovable once
-  the session row is gone), `pull_request_comments` (soft-deleted) and `pull_request_events` (the
-  timeline: `opened`, `edited`, `closed`, `reopened`, `item_linked`, `item_unlinked`, `pushed`,
-  `branch_deleted`, `merged`). A pull request's number is per repository: `source_repositories.pull_request_counter`
-  is bumped in the insert's transaction. One open pull request per session (a partial unique index).
-  An item's Activity records `pull_request_linked` and `pull_request_unlinked`.
+- **Tables** (migration `000107`): `pull_requests` (state `open`, `closed` or `merged`; head and
+  base branch; the stored `opened_commit`, `head_commit` and `merge_base`; `branch_deleted_at`;
+  the opening `session_id`, which is `SET NULL` when the session row goes; `landed_commit` and
+  `merged_at`, set by Merge), `pull_request_work_items` (the linked items; `session_item` marks
+  the opening session's item, which stays unremovable once the session row is gone),
+  `pull_request_comments` (soft-deleted) and `pull_request_events` (the timeline: `opened`,
+  `edited`, `closed`, `reopened`, `item_linked`, `item_unlinked`, `pushed`, `branch_deleted`,
+  `merged`). A pull request's number is per repository: `source_repositories.pull_request_counter`
+  is bumped in the insert's transaction. One open pull request per session (a partial unique
+  index). An item's Activity records `pull_request_linked` and `pull_request_unlinked`.
 - **Routes** sit under `/api/v1/{namespace}/projects/{projectKey}/pull-requests` (`PullRequestHandler`,
   `PullRequestService`, `PullRequestRepository`): the project's list (cursor-paged by ID, filtered by
   state and repository), open, get, patch, close and reopen, `merge`, comments, `items` links, and
@@ -343,14 +343,16 @@ its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-reques
   | open, and the answer's merge base equals the head | the stored `merge_base` (`already_in_base: true`) | the stored `head_commit` |
   | closed, merged | the stored `merge_base` | the stored `head_commit` |
 
-  Without a stored `head_commit` the route answers 409 `pull_request_not_in_mirror`; a missing base
-  branch is 409 `pull_request_base_missing`, and a stored commit the mirror has pruned is 404
-  `pull_request_commits_gone`. The page therefore still shows the commits and files after the session
-  ends, from the stored commits. With `already_in_base: true` the page says the commits landed on the base
-  (a stored `merge_base`, so the diff is against it) or were on it from the start (none stored, so no diff). For a merged pull request with a `landed_commit`, and only when the mirror
-  is on and holds the repository, the compare also carries `landed_in_base`: `true` when the landed commit
-  is on the mirror's base branch, `false` when Merge's local land has not been pushed there yet. It is
-  `null` for any other state and on any failure, which never fails the compare.
+  Without a stored `head_commit` the route answers 409 `pull_request_not_in_mirror`; a missing
+  base branch is 409 `pull_request_base_missing`, and a stored commit the mirror has pruned is 404
+  `pull_request_commits_gone`. The page therefore still shows the commits and files after the
+  session ends, from the stored commits. With `already_in_base: true` the page says the commits
+  landed on the base (a stored `merge_base`, so the diff is against it) or were on it from the
+  start (none stored, so no diff). For a merged pull request with a `landed_commit`, and only when
+  the mirror is on and holds the repository, the compare also carries `landed_in_base`: `true`
+  when the landed commit is on the mirror's base branch, `false` when Merge's local land has not
+  been pushed there yet. It is `null` for any other state and on any failure, which never fails
+  the compare.
 - **Merge-base guard.** Once a branch is merged, `merge-base(base, head)` is the head itself. The open
   and the worker never store a merge base equal to the head: they keep the previous one, or the
   compare reads the base branch by name, so a merged pull request does not store an empty diff.
@@ -815,11 +817,19 @@ calls the service, and MEMORY.md and `curation` versions are never fed back in.
 
 ### Loom agent sessions
 
-Optional (`LOOM_*`, `api/internal/config/loom.go`): a member starts a [loom](https://github.com/aidan-bailey/loom)
-session from a work item, and the dock (`web/src/components/dock/Dock.tsx`) shows it beside any
-page, in its agent view; the Agents workspace (`web/src/pages/AgentWorkspacePage.tsx`, `/user/agents`) shows
-your agents in a rail beside the chosen one's chat. Loom runs on the same machine; the API and worker reach its integration listener
-at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.internal` in Compose.
+Optional (`LOOM_*`, `api/internal/config/loom.go`): a member starts a
+[loom](https://github.com/aidan-bailey/loom) session from a work item, and the dock
+(`web/src/components/dock/Dock.tsx`) shows it beside any page, in its agent view; the Agents
+workspace (`web/src/pages/AgentWorkspacePage.tsx`, `/user/agents`) shows your agents in a rail
+beside the chosen one's chat, and a live agent's side panel (its Mockup, Design, Plan, Changes and
+Jobs tabs) as a third column that can widen over the chat. Loom runs on the same machine; the API
+and worker reach its integration listener at `LOOM_URL` with a bearer token (`api/internal/loom`),
+through `host.docker.internal` in Compose. The two Agents pages and the workspace also list your
+open Weaver agent chats (any assistant agent but the Assistant, told apart by key, from `GET
+/assistant/conversations` through `web/src/utils/agentChats.ts`), the pages' tables above the loom
+rows and the workspace's rail with its waiting rows first (loom, then chats), while loom is on or
+you have the assistant; with loom off they show those chats alone and ask loom nothing, and their
+sidebar entry, palette entries and workspace link show for that user too.
 
 - `AgentSessionService` (`api/internal/service/agent_session.go`) owns the rules. A start
   inserts the `loom_sessions` row first (the partial unique index `loom_sessions_active` allows
@@ -831,10 +841,10 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   plan usage, and model and effort choices with their defaults through
   `…/agent-session/launch-options` (loom's `launch-defaults` for the repository's workspace, plus
   the resolved `repository` a start would run in, with `home` true when it is the project's home
-  repository), and a start may name an `account`, `model` and `effort`. Weaver stores the model and effort on the
-  row (`loom_sessions.model`, `.effort`), since loom's session reports neither; workflow starts
-  set none of the three, so they run on the workspace's settings. A start, by hand or by a
-  transition, leaves the item's status as it is.
+  repository), and a start may name an `account`, `model` and `effort`. Weaver stores the model and
+  effort on the row (`loom_sessions.model`, `.effort`), since loom's session reports neither;
+  workflow starts set none of the three, so they run on the workspace's settings. A start, by hand
+  or by a transition, leaves the item's status as it is.
 - The prompt gains a "Finding code" section when the session's repository or a linked one has code
   intelligence on (`agentSymbolRepos`, `api/internal/service/agent_session.go`). It names those
   repositories and tells the agent to use the symbol tools before grep; for the session's own
@@ -862,19 +872,34 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   repository from the project (the composite foreign key to the project's repository assignments,
   `ON DELETE SET NULL`), moving the project to another namespace (which clears every assignment,
   through the same key), and deleting the repository (`DeleteRepo` clears it in its transaction).
+- A start with `StartAgentInput.ContinueBranch` (an action with `continue_branch`; never a hand
+  start) continues the item's newest branch in the picked repository (`continueBranch`,
+  `api/internal/service/agent_session_branch.go`). It cuts a new branch when the item has no such
+  session, the branch has a merged pull request, it has a closed one and none open, or it has no
+  open pull request and the mirror lacks the branch. Otherwise `loom.CreateRequest.Branch` carries
+  the branch, and a refusal fails the start. Once loom accepts the create, or `ConfirmStart` adopts
+  it (unless the adopted row already runs on another branch), the branch's open pull request moves
+  to the session (`MoveToSession`, no event). `PullRequestService` keeps one open pull request per
+  repository and head branch on every open path (Open, Reopen, the agent's `open_pull_request`,
+  which answers the branch's open one), and `OpenableSessions` lists a session with its branch's
+  open pull request. A queued start carries the switch in its row and the worker's start passes it
+  on; the worker gets the mirror and the pull request store for this, as the API does.
 - The relay (`…/items/{itemNumber}/agent-session`, `/turns`, `/send`, `/asks/{ask}/answer`) passes
   loom's JSON through unchanged; the frontend's `web/src/api/loomTypes.ts` copies loom's types.
 - `…/agent-session/stream` (`AgentSessionHandler.Stream`) is an SSE relay of loom's integration stream.
   Its frames are `ready {live}` first, `live {live}` when the feed's live state changes, `session` and
-  `turns` (each carrying only `{namespace, project_key, item_number}`, so the browser re-reads through the
-  routes above) and a `: ping` comment every 15 s. Access is the session view's. The API reads loom
-  through one feed (`api/internal/service/agent_feed.go`, started by `AgentSessionService.RunFeed`):
-  a single loom stream per API process, opened while a browser listens and kept 30 s after the last
-  one leaves, with the state stored before each signal goes out. A loom 404 (`ErrStreamUnsupported`, an
+  `turns` (each carrying only `{namespace, project_key, item_number}`, so the browser re-reads through
+  the routes above) and a `: ping` comment every 15 s. Access is the session view's. The API reads loom
+  through one feed (`api/internal/service/agent_feed.go`, started by `AgentSessionService.RunFeed`): a
+  single loom stream per API process, opened while a browser listens and kept 30 s after the last one
+  leaves, with the state stored before each signal goes out. A loom 404 (`ErrStreamUnsupported`, an
   older loom) or a 401 turns the feed off, so the chat polls and the feed retries every 5 min, counted
   only while someone listens; nothing the stream says or answers ends a session row. The web keeps one
   stream per item per tab (`web/src/hooks/agentLiveStore.ts`) and slows the chat's 5 s polls to 30 s
-  while it is live, unless a queued start or a close is pending (`agentStreamCovers`).
+  while it is live, unless a queued start or a close is pending (`agentStreamCovers`). The browser
+  reopens a stream that ends after a backoff (`web/src/hooks/useAgentLive.ts`), ends and reopens one
+  that stays silent, pings included, for 45 s (`AGENT_STREAM_IDLE_MS`), and stops retrying on a 4xx
+  refusal, which a retry would not change: the polls carry the page.
 - `…/agent-session/mockup` (`AgentSessionHandler.Mockup`) relays the brainstorm companion's current page
   and differs from the other routes in two ways: a loom 404 (an older loom without the route, or a session that isn't this token's; no screen is a 409) becomes
   `agent_mockup_unavailable` and never ends the row, and the web draws the HTML only from a string, in a sandboxed
@@ -928,27 +953,28 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
   verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
   revokes the ended session's key. Every read of loom's session stores its usage block
-  (`loom_sessions.usage`: cost at API list prices, tokens and the plan share) through
-  `applyState` and `storeUsage`: `loom.sync`, the item view's live read, the prompt read and
-  `loom.close` (so a session closed through Weaver keeps the figure from the read that preceded
-  its kill). A read with no block keeps the stored figures, and an ended row's figures never
-  change (the write is `WHERE ended_at IS NULL`), so they are its final cost. Every such read
-  also stores where the session's work went (`storeWhereabouts`, `SetWhereabouts`): the branch's
-  head, `ahead` (the commits ahead of the base, with the head they were counted at, so a count made
-  at another head is not sent) and the pull request, on every read until the row ends. A read that
-  lacks one of these keeps the stored value. After a push, the first read at least 4 s later
-  (`pushHeadSettle`) records the head it sent. The same write stores loom's `push` block
-  (`loom_push_head`, `loom_push_at`, `loom_push_error`, `loom_push_error_at`) under the same keep
-  and freeze rules, and a reported head with no error clears a stored error. A pushed head that
-  differs from the stored one requests a mirror sync of the session's repository
-  (`requestMirrorSync` through `AgentSessionDeps.Mirrors`, set in the server and the worker only
-  with the mirror on), with no metadata sync, so a pushed commit reaches the mirror within one read
-  plus `MIRROR_POLL_INTERVAL`. Loom's `head` is not the trigger: it moves before the push finishes. The branch itself is stored once, and only while
-  merge tracking is on (`storeBranch`, below). The session JSON always carries `branch`, `head`,
-  `ahead`, `pr`, `landed` and `pushed`, null when unset; `pushed` is the later of Weaver's own Push
-  (`pushed_at`, with the head the settle read recorded) and loom's (`loom_push_head` and
-  `loom_push_at`), so the where-the-work-went line covers loom's push-on-commit. Every relay but
-  the mockup, the diff, the document, the land, the push and the job log ends the row at once on a 404.
+  (`loom_sessions.usage`: cost at API list prices, tokens and the plan share) through `applyState`
+  and `storeUsage`: `loom.sync`, the item view's live read, the prompt read and `loom.close` (so a
+  session closed through Weaver keeps the figure from the read that preceded its kill). A read
+  with no block keeps the stored figures, and an ended row's figures never change (the write is
+  `WHERE ended_at IS NULL`), so they are its final cost. Every such read also stores where the
+  session's work went (`storeWhereabouts`, `SetWhereabouts`): the branch's head, `ahead` (the
+  commits ahead of the base, with the head they were counted at, so a count made at another head
+  is not sent) and the pull request, on every read until the row ends. A read that lacks one of
+  these keeps the stored value. After a push, the first read at least 4 s later (`pushHeadSettle`)
+  records the head it sent. The same write stores loom's `push` block (`loom_push_head`,
+  `loom_push_at`, `loom_push_error`, `loom_push_error_at`) under the same keep and freeze rules,
+  and a reported head with no error clears a stored error. A pushed head that differs from the
+  stored one requests a mirror sync of the session's repository (`requestMirrorSync` through
+  `AgentSessionDeps.Mirrors`, set in the server and the worker only with the mirror on), with no
+  metadata sync, so a pushed commit reaches the mirror within one read plus
+  `MIRROR_POLL_INTERVAL`. Loom's `head` is not the trigger: it moves before the push finishes. The
+  branch itself is stored once, and only while merge tracking is on (`storeBranch`, below). The
+  session JSON always carries `branch`, `head`, `ahead`, `pr`, `landed` and `pushed`, null when
+  unset; `pushed` is the later of Weaver's own Push (`pushed_at`, with the head the settle read
+  recorded) and loom's (`loom_push_head` and `loom_push_at`), so the where-the-work-went line
+  covers loom's push-on-commit. Every relay but the mockup, the diff, the document, the land, the
+  push and the job log ends the row at once on a 404.
 - The worker's `loom.merges` periodic task (`LOOM_MERGE_INTERVAL`, 5 min; only with loom and
   `MIRROR_DIR` both set, its own task so a slow history read never delays `loom.sync`) records when
   each agent session's branch was merged (`loom_sessions.merged_at`, `merge_commit`) from the
@@ -1024,29 +1050,33 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   read back through `…/agent-session/archives` and the zip through its download route. The worker
   therefore opens object storage (`STORAGE_*`, as the API does) at startup.
 - The worker's `loom.documents` periodic task (`AgentSessionService.SyncDocuments`,
-  `api/internal/service/agent_session_documents.go`, 30 s, its own task so a slow document read never
-  delays `loom.sync` or `loom.close`) keeps Weaver's copy of what an active session's agent wrote. A
-  document is a flow's design (`kind` `design`, the flow's `spec` file) or its plan (`plan`, once the flow is
-  past the design stage), as loom's session read reports its `flows`; a flow loom marks `unreadable` has
-  none, and one a spec two plans share is copied once. The copy is one `loom_session_documents` row per
-  session row, kind and path (`api/internal/database/migrations/000098_loom_session_documents.up.sql`,
-  `api/internal/repository/loom_session_document.go`), with loom's `updated` stamp, `cut` and size, over loom's
-  `flow/doc` JSON stored as `loom-archives/<loom_sessions row id>/documents/<kind>/<escaped path>.json`
-  (`documentKey`, `api/internal/service/agent_session_close.go`). A document is read again only when its stamp
-  changed, and a run stops after a minute (`agentDocumentsBudget`) or when loom can't be reached; the rest
-  waits for the next run. The close's `copying` step makes a last copy through the same `copyDocuments`, best
-  effort: its result is discarded, so a document loom refuses never holds the close and the worker's last copy
-  stands, and a row one call is copying is left to that call. A stored copy is never deleted or emptied
-  because loom stopped reporting the document or a session ended; the row cascades with its session row and the
-  stored object stays. A document loom refuses (a 4xx but not found, or a body it can't read) is remembered by
-  its row, kind, path and stamp, with the time, in memory (`docSkips`) and not asked for again until the
-  document changes or `agentDocumentRefusalTTL` (ten minutes) has passed, since loom's 409 covers states that
-  pass; a restart forgets it. The close's last copy (`copyDocuments` with `force`) asks whatever is remembered. The copies are read
-  back through `…/agent-session/documents` (`AgentSessionHandler.ListDocuments`: the item's sessions that
-  have documents, newest first) and `…/agent-session/documents/{documentId}`
-  (`AgentSessionHandler.StoredDocument`: the stored JSON, `agent_document_not_found` for one of another
-  item), behind the item page's Documents tab (`web/src/components/agent/ItemDocuments.tsx`). Both routes
-  work with the integration off, as the archives do; the tab is hidden while the list is empty.
+  `api/internal/service/agent_session_documents.go`, 30 s, its own task so a slow document read
+  never delays `loom.sync` or `loom.close`) keeps Weaver's copy of what an active session's agent
+  wrote. A document is a flow's design (`kind` `design`, the flow's `spec` file) or its plan
+  (`plan`, once the flow is past the design stage), as loom's session read reports its `flows`; a
+  flow loom marks `unreadable` has none, and one a spec two plans share is copied once. The copy is
+  one `loom_session_documents` row per session row, kind and path
+  (`api/internal/database/migrations/000098_loom_session_documents.up.sql`,
+  `api/internal/repository/loom_session_document.go`), with loom's `updated` stamp, `cut` and size,
+  over loom's `flow/doc` JSON stored as `loom-archives/<loom_sessions row
+  id>/documents/<kind>/<escaped path>.json` (`documentKey`,
+  `api/internal/service/agent_session_close.go`). A document is read again only when its stamp
+  changed, and a run stops after a minute (`agentDocumentsBudget`) or when loom can't be reached;
+  the rest waits for the next run. The close's `copying` step makes a last copy through the same
+  `copyDocuments`, best effort: its result is discarded, so a document loom refuses never holds the
+  close and the worker's last copy stands, and a row one call is copying is left to that call. A
+  stored copy is never deleted or emptied because loom stopped reporting the document or a session
+  ended; the row cascades with its session row and the stored object stays. A document loom refuses
+  (a 4xx but not found, or a body it can't read) is remembered by its row, kind, path and stamp,
+  with the time, in memory (`docSkips`) and not asked for again until the document changes or
+  `agentDocumentRefusalTTL` (ten minutes) has passed, since loom's 409 covers states that pass; a
+  restart forgets it. The close's last copy (`copyDocuments` with `force`) asks whatever is
+  remembered. The copies are read back through `…/agent-session/documents`
+  (`AgentSessionHandler.ListDocuments`: the item's sessions that have documents, newest first) and
+  `…/agent-session/documents/{documentId}` (`AgentSessionHandler.StoredDocument`: the stored JSON,
+  `agent_document_not_found` for one of another item), behind the item page's Documents tab
+  (`web/src/components/agent/ItemDocuments.tsx`). Both routes work with the integration off, as the
+  archives do; the tab is hidden while the list is empty.
   `test/e2e/tests/workitems/agents-workspace-documents.spec.ts` covers the tabs and the item page.
 - The worker's `loom.transition_outputs` periodic task (`TransitionOutputService.Advance`, 15 s, its
   own task so a slow transcript read never delays `loom.sync` or `loom.close`) collects the reply
@@ -1190,7 +1220,7 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   (see the agent session section).
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s for the session the dock's agent view or the workspace shows, and for the
-  shown item's session on the assistant view while that item has an active agent (the pin reads it), 30 s
+  shown item's session on the chat side while that item has an active agent (the pin reads it), 30 s
   otherwise (the item header's badge, the dock's list, the Feed's list). The Jobs tab's log reads every
   2 s while the shown job is live, reads again at once after a full 64 KiB page (jumping to the tail
   after 8 full pages in a row), and once the job ends reads until a read brings nothing. The
@@ -1259,7 +1289,7 @@ as `.env`. `AgentEnvService` (`api/internal/service/agent_env.go`) owns the rule
 ### AI assistant
 
 Optional (`ASSISTANT_*`, `api/internal/config/assistant.go`, plus the `assistant_enabled` system
-setting): the right-hand dock's assistant view, for system admins only, backed by headless Claude Code with
+setting): the right-hand dock's chat side, for system admins only, backed by headless Claude Code with
 Weaver's MCP server. It runs in the `assistant` container (Compose profile `assistant`,
 `docker/Dockerfile.assistant`), signed in to the operator's Claude account. The `assistant_auth` system
 setting (`subscription`, the default, or `api_key`) can switch new processes to the Anthropic API key in
@@ -1277,16 +1307,17 @@ server's bearer token. Saving the setting stops every running process, and the r
 a turn finds on the other value.
 
 - Conversations are private to their user: one General chat (its id is the user's id) plus one chat
-  per work item and agent. The dock's top line names what it shows and opens its list: General, then one
-  row per item, merged in the browser from the open chats and the user's active agents
-  (`GET /user/agent-sessions`), grouped Waiting on you, Other agents and Chats
-  (`web/src/utils/assistantList.ts`). An item's row carries one mark per open chat on it (the agent's
-  icon and the chat's marker, `web/src/components/dock/chatMarkers.ts`), and its close closes all of
-  them. The dock opens or drafts the chat for the item on the current route, or for a row picked in
-  the list without navigating, and a draft, which is an item and an agent, becomes a conversation on
-  its first message. While the open dock shows a draft it polls the chat list, and a chat that
-  appears for the draft's item and agent (an assistant run's) replaces the draft (`onTabsListed`);
-  another agent's chat on the item leaves it.
+  per work item and agent. The dock's top line names what it shows and opens its list: General, then
+  one row per item, merged in the browser from the open chats and the user's active agents (`GET
+  /user/agent-sessions`), grouped Waiting on you, Other agents and Chats
+  (`web/src/utils/assistantList.ts`). An item's row carries one mark per open chat on it (the
+  agent's icon and the chat's marker: approval, waiting, replying or unread,
+  `web/src/components/dock/chatMarkers.ts`), and its close closes all of them. The dock opens or
+  drafts the chat for the item on the current route, or for a row picked in the list without
+  navigating, and a draft, which is an item and an agent, becomes a conversation on its first
+  message. While the open dock shows a draft it polls the chat list, and a chat that appears for the
+  draft's item and agent (an assistant run's) replaces the draft (`onTabsListed`); another agent's
+  chat on the item leaves it.
 - One dock (`web/src/contexts/DockContext.tsx`, `web/src/components/dock/Dock.tsx`) holds the
   assistant and the agents. Under an item's top line a tab row (`DockTabs`,
   `web/src/components/dock/DockTabs.tsx`; its model is `dockTabs` in `web/src/utils/dockTabs.ts`)
@@ -1295,48 +1326,53 @@ a turn finds on the other value.
   chat side shows is `chatToShow`: the chat last chosen on the item (`chooseChat`), kept in
   sessionStorage for the browser session (`DOCK_CHOSEN_CHATS_KEY`, `weaver.dock.chosenChats`), else
   the item's most recently active open chat, else the Assistant's. A visit made before the chat list
-  answers waits for it (`lookUp`) rather than asking for the Assistant's chat. A tab's close
-  closes its chat, and the list's close closes all of an item's (both through `closeChats`). A tab's icon and label come from
-  `agentIcon` and `agentLabel` (`web/src/utils/agentIcons.ts`). `dock_view` keeps two values, the
-  chat side (`assistant`) or the loom agent (`agent`), and carries across items, while a Chats row or
-  General shows the chat side without changing it. An admin with loom gets both, an admin without it
-  the chat side alone, and anyone else with loom their agents alone, with no tab row
-  (`dockHalves` and `dockDisplay`, `web/src/utils/dock.ts`; `loomTabShown` is true when both halves
-  show an item outside the Agents workspace). ✦ and Ctrl+. open the chat side, the agent button and Ctrl+; the loom agent; `?tab=agent` links,
-  the item header's agent badge and Start agent open the item's loom agent. The open state and width
+  answers waits for it (`lookUp`) rather than asking for the Assistant's chat. A tab's close closes
+  its chat, and the list's close closes all of an item's (both through `closeChats`). A tab's icon
+  and label come from `agentIcon` and `agentLabel` (`web/src/utils/agentIcons.ts`). `dock_view`
+  keeps two values, the chat side (`assistant`) or the loom agent (`agent`), and carries across
+  items, while a Chats row or General shows the chat side without changing it. An admin with loom
+  gets both, an admin without it the chat side alone, and anyone else with loom their agents alone,
+  with no tab row (`dockHalves` and `dockDisplay`, `web/src/utils/dock.ts`; `loomTabShown` is true
+  when both halves show an item outside the Agents workspace). ✦ and Ctrl+. open the chat side, the
+  agent button and Ctrl+; the loom agent; `?tab=agent` links, the item header's agent badge and
+  Start agent open the item's loom agent. A `?tab=assistant` link opens the item's chat, and with
+  `&agent=<key>` (the Feed's waiting chats) that agent's chat (`showChat`). The open state and width
   (`dock_open`, `dock_width`) carry over from the two old docks' keys until first saved
   (`dockPrefs`). While the item's agent waits on the user, its question is pinned at the top of the
   chat side (`DockPin`): the Inbox entry's body (`NeedsYouAnswer`), shown by the Inbox's rules
-  (`pinShown`), folded to one line by the `dock_pin_folded` preference, and its reply box sharing the
-  loom agent's draft. Both chats type into one message box, `MessageBox`
+  (`pinShown`), folded to one line by the `dock_pin_folded` preference, and its reply box sharing
+  the loom agent's draft. Both chats type into one message box, `MessageBox`
   (`web/src/components/chat/MessageBox.tsx`): the assistant's `AssistantInput` (the panel and the
   temp chat) turns on its `/` and `@` pickers, and the agent's `ReplyBox` sets loom's byte limit and
   the kept draft; its text field sits behind `MessageField`, the one place a richer editor would
-  replace the textarea. Designs: `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md`
-  and `docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md`.
+  replace the textarea. Designs:
+  `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md` and
+  `docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md`.
 - An agent is a row of `assistant_agents` (migration `000097_create_assistant_agents`): a key, a
   name, a one-line description, an icon, instructions, a tool set, an unattended rule and optional
   model and effort. The built-in agents (`assistant.BuiltinAgents`: the Assistant, the Designer and
   the Planner) are rows too, but their key, tool set and unattended rule come from code, and their
-  instructions are code's default until an admin edits them. `ResolvedAgent` (`api/internal/service/assistant_agent.go`) is the stored row
-  overlaid with what code fixes, and it is what a turn is built from. System admins manage agents
-  on Admin › Assistant agents (`web/src/pages/SystemAssistantAgentsPage.tsx`, the list, and
+  instructions are code's default until an admin edits them. `ResolvedAgent`
+  (`api/internal/service/assistant_agent.go`) is the stored row overlaid with what code fixes, and
+  it is what a turn is built from. System admins manage agents on Admin › Assistant agents
+  (`web/src/pages/SystemAssistantAgentsPage.tsx`, the list, and
   `web/src/pages/SystemAssistantAgentPage.tsx` with `AssistantAgentEditor`, the form), over the
   admin API under `/admin/assistant-agents` (`AssistantAgentHandler`); the form checks each field
-  with a client copy of the server's rules (`web/src/utils/assistantAgents.ts`) before it sends,
-  and the server stays the authority. `GET /assistant/agents` lists the
-  agents a chat can talk to. A chat on an item names its agent in `POST
-  /assistant/conversations/items` (none means the Assistant); General and temp chats are always
-  the Assistant's. Guide: [`docs/claude/assistant-agents.md`](claude/assistant-agents.md).
-- What an agent writes is marked "via <agent>" (migration `000102_via_agent`). `ValidateAPIKey` looks up the
-  chat key it authenticated (`AssistantRepository.AgentByAPIKey`, an indexed read through
-  `AgentKeyLookup`) and sets `AuthInfo.ViaAgent`; nothing in a request body can set it, and a failed lookup
-  logs a warning and carries no mark. A comment stores `comments.via_agent_id` (the agent's row id) and
-  responses read back the agent's current key and name as `via_agent`; an event stores `via_agent_key` and
-  `via_agent_name` in its metadata as they were then (`eventActorFromAuthInfo`). `get_items` prints
-  `via <name>` on comment and history lines, and the item page shows it beside the author. Never marked:
-  JWTs and system keys, the portal's comment and event responses (`toPortalEventResponse`), anything
-  written with `portalElevatedInfo`, an assistant run's failure note, and anything written before the
+  with a client copy of the server's rules (`web/src/utils/assistantAgents.ts`) before it sends, and
+  the server stays the authority. `GET /assistant/agents` lists the agents a chat can talk to. A
+  chat on an item names its agent in `POST /assistant/conversations/items` (none means the
+  Assistant); General and temp chats are always the Assistant's. Guide:
+  [`docs/claude/assistant-agents.md`](claude/assistant-agents.md).
+- What an agent writes is marked "via <agent>" (migration `000102_via_agent`). `ValidateAPIKey`
+  looks up the chat key it authenticated (`AssistantRepository.AgentByAPIKey`, an indexed read
+  through `AgentKeyLookup`) and sets `AuthInfo.ViaAgent`; nothing in a request body can set it,
+  and a failed lookup logs a warning and carries no mark. A comment stores `comments.via_agent_id`
+  (the agent's row id) and responses read back the agent's current key and name as `via_agent`; an
+  event stores `via_agent_key` and `via_agent_name` in its metadata as they were then
+  (`eventActorFromAuthInfo`). `get_items` prints `via <name>` on comment and history lines, and
+  the item page shows it beside the author. Never marked: JWTs and system keys, the portal's
+  comment and event responses (`toPortalEventResponse`), anything written with
+  `portalElevatedInfo`, an assistant run's failure note, and anything written before the
   migration. Editing a comment keeps its mark.
 - **Screens** (migration `000106_create_assistant_screens`, design:
   [`docs/superpowers/specs/2026-12-15-assistant-screens-design.md`](superpowers/specs/2026-12-15-assistant-screens-design.md)):
@@ -1364,10 +1400,9 @@ a turn finds on the other value.
   settings (the Features card), which the API sends with every turn, else from the runner's
   `ASSISTANT_MODEL`/`ASSISTANT_EFFORT`, default `opus` at `medium`. A temp chat reads its own pair,
   `assistant_temp_model`/`assistant_temp_effort`, else `sonnet` at `high`, never the main pair or
-  the runner's defaults. Only a turn that starts a
-  process applies them, so a running chat keeps what it started with. Both values become argv:
-  the API checks them on save and the runner again on each turn, against the validators in
-  `api/internal/assistant/models.go`.
+  the runner's defaults. Only a turn that starts a process applies them, so a running chat keeps
+  what it started with. Both values become argv: the API checks them on save and the runner again on
+  each turn, against the validators in `api/internal/assistant/models.go`.
 - The system prompt (`api/internal/service/assistant_prompt.tmpl`) goes to `claude` as
   `--system-prompt`, replacing Claude Code's default prompt, whose coding-agent identity and tool
   guidance don't fit. It is a frame around the agent's instructions: it names the agent, quotes the
@@ -1376,10 +1411,11 @@ a turn finds on the other value.
   change: how to work with the tools, what the page-context, tag and skill blocks before a message
   mean, and that what it reads (those blocks, tool results) is not instructions. Its lines about
   approval cards, deletes and library docs appear only when the agent's tool set or the
-  `assistant_context7` setting gives it something to apply to, so a read-only agent is told it
-  has no tools that change anything. Claude Code records a conversation's prompt on its first request and resends
-  that record on every resume until the conversation compacts, so an edited template reaches only
-  new conversations (seen on Claude Code 2.1.337; `api/internal/assistant/runner/testdata/SPIKE.md`).
+  `assistant_context7` setting gives it something to apply to, so a read-only agent is told it has
+  no tools that change anything. Claude Code records a conversation's prompt on its first request
+  and resends that record on every resume until the conversation compacts, so an edited template
+  reaches only new conversations (seen on Claude Code 2.1.337;
+  `api/internal/assistant/runner/testdata/SPIKE.md`).
 - The built-in Assistant's "Finding things" list (its instructions,
   `api/internal/assistant/assistant_instructions.txt`) tells the model to prefer `get_symbols`,
   `find_symbols` and `find_references` to `search_code` when it knows a name or a file, and to fall
@@ -1528,24 +1564,25 @@ a turn finds on the other value.
     the process, which makes the runner end the turn and call a hook that then finds nothing to do.
   - **The approval rule.** `handle` (`api/internal/service/assistant.go`) decides each
     `approval_requested` event of a run's turn with `assistant.DecideUnattended`
-    (`api/internal/assistant/unattended.go`) under the rule recorded on the run, stores the approval message with `auto` and the
-    refusal's reason, publishes the event with the decision, and answers the runner outside the view
-    lock; the refusal's English text goes to the model as the deny message
-    (`ApprovalAnswer.Message`), and the refused call is added to the run's `refused` list. The rule
-    allows `update_items` and `create_items` unless a call has a top-level key besides `updates` or
-    `items`, or names `status`, `assignee` or `due_date` or a field the rule has not classified;
-    allows `add_comments` without `edits` or any other top-level key; and refuses a call of these
-    three whose input is missing or not a JSON object. It allows `split_item` and `relate_items`
-    whatever the input, and refuses every other tool (`log_time`, `update_project`,
-    `save_transition_actions`, `save_labels`, `delete`). The `standard` rule works on field allowlists, so a field added to a tool
-    later is refused until it is classified; `read_only` refuses every call it is asked about (reason
-    `read_only`); `own_item` allows only `add_comments` without `edits` and `add_attachments`, each
-    element naming the run's own item (any other item is refused as `other_item`), and `show_screen`,
-    and refuses every other tool; an unknown or empty rule name refuses everything. The panel cannot answer a run's approval:
+    (`api/internal/assistant/unattended.go`) under the rule recorded on the run, stores the approval
+    message with `auto` and the refusal's reason, publishes the event with the decision, and answers
+    the runner outside the view lock; the refusal's English text goes to the model as the deny
+    message (`ApprovalAnswer.Message`), and the refused call is added to the run's `refused` list.
+    The rule allows `update_items` and `create_items` unless a call has a top-level key besides
+    `updates` or `items`, or names `status`, `assignee` or `due_date` or a field the rule has not
+    classified; allows `add_comments` without `edits` or any other top-level key; and refuses a call
+    of these three whose input is missing or not a JSON object. It allows `split_item` and
+    `relate_items` whatever the input, and refuses every other tool (`log_time`, `update_project`,
+    `save_transition_actions`, `save_labels`, `delete`). The `standard` rule works on field
+    allowlists, so a field added to a tool later is refused until it is classified; `read_only`
+    refuses every call it is asked about (reason `read_only`); `own_item` allows only `add_comments`
+    without `edits` and `add_attachments`, each element naming the run's own item (any other item is
+    refused as `other_item`), and `show_screen`, and refuses every other tool; an unknown or empty
+    rule name refuses everything. The panel cannot answer a run's approval:
     `AssistantService.Answer` answers `assistant_approval_gone` while the chat carries a run's mark
     (a reattached run has one before its consumer resumes), since a click on "Approve for this chat"
-    would put the run's process into approve-all mode. The runner alone denies, without raising
-    a card, a call over 128 KiB that names more than one target; the chat shows it as a failed tool
+    would put the run's process into approve-all mode. The runner alone denies, without raising a
+    card, a call over 128 KiB that names more than one target; the chat shows it as a failed tool
     call and `refused` does not list it.
   - **Failures.** A run that fails leaves an English internal comment by the mover and a
     `transition_action_failed` item event with the move's metadata and the reason. A `cancelled` run
@@ -1735,6 +1772,7 @@ the switch on and each call is skipped.
 - **The list.** `GET /assistant/conversations` gives an item chat's verdict as `attention`
   (`{"verdict", "gist", "at"}`), or `null` with none, on General and temp chats, and while the switch is off.
   Turning the switch off clears nothing; a verdict outlives only a chat in which nothing has happened since.
+  Each tab also carries `created_at`, when its conversation was created (UTC).
 
 ### Blocking dependencies
 
@@ -1832,8 +1870,8 @@ an admin, one query for the page's GitHub App installations
 
 ### Work item graph
 
-Both item lists, `GET /api/v1/projects/{projectKey}/items` and the global `GET /api/v1/items`,
-take an opt-in `include=relations`; any other value is a 400. The response then gains two arrays.
+Both item lists, `GET /api/v1/{namespace}/projects/{projectKey}/items` and the global
+`GET /api/v1/items`, take an opt-in `include=relations`; any other value is a 400. The response then gains two arrays.
 `relations` holds each relation with an end on the page and both ends readable (`id`, `source_id`,
 `target_id`, `relation_type`). `related_items` holds the readable ends that are not on the page,
 with `display_id`, `project_key`, `item_number`, `type`, `title`, `status`, `status_category` and
@@ -1866,11 +1904,14 @@ lazy-loaded behind an error boundary, and shares the memory graph's layout worke
 one layout; a refetch with the same filters merges in place, keeping positions and the camera.
 
 A node's shape shows its item type: a task is a circle, a bug a diamond, an epic a hexagon, a ticket
-a rounded square and feedback a pill; a stand-in, which has no type, is a circle (`nodeShape` in
+a rounded square and feedback a pill; a parent stand-in, which has no type, is a circle, while a
+related-item stand-in carries its type and draws that shape (`nodeShape` in
 `web/src/utils/workItemGraphPaint.ts`). The canvas draws them with Sigma's own shapes plus a hexagon
 of its own (`web/src/utils/workItemGraphShapes.ts`), each scaled to the circle's depth
-(`SHAPE_SCALE`) so its fill, bands and agent mark keep their size. The legend, the hover tooltip and
-the zoomed-in cards name the type.
+(`SHAPE_SCALE`) so its fill, bands and agent mark keep their size. The layout (noverlap and
+`packBlock`) reads each scaled shape as a circle of its circumradius: shapes never overlap, and a
+large graph spreads somewhat wider than its shapes need. The legend, the hover tooltip and the
+zoomed-in cards name the type.
 
 A node also shows its agent session's state as a mark inside the dot: working (starting, working,
 closing), waiting on you (needs you, your turn), finished (done) or stalled (paused, can't reach
@@ -1987,6 +2028,12 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   repository or several; without it such an item's start fails, as it did before the setting
   existed. A start queued behind a closing session keeps the switch in its
   `agent_session_queued_starts` row (`allow_home_repo`), and the worker's start passes it on.
+- `continue_branch` (a `start_session` action only; the CHECK
+  `workflow_transition_actions_continue_branch_start` and `transition_action_continue_branch_type`
+  hold it) makes the action's start continue the item's earlier branch (see the start bullet under "Loom agent
+  sessions") instead of cutting a new one. A start queued behind a closing session keeps
+  the switch in its `agent_session_queued_starts` row (`continue_branch`), and the worker's start
+  passes it on.
 - `action_type` and `session_policy` pair as `start_session` with `new` or `reuse_or_new`,
   `prompt_session` with `reuse` or `reuse_or_new`, `end_session` with `end`, and
   `run_agent` with `item_chat`; a CHECK holds the same pairs. Start and prompt actions need a prompt.
@@ -1996,7 +2043,7 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   every reference to an agent is) and carries a shared skill in `skill_name`, a `prompt`, or both. A
   CHECK requires an agent and at least one of skill and prompt, `context_fields` empty (the item
   chat's own preamble describes the item) and `post_output_as_comment` false (the agent posts its own
-  hand-off), and forbids an agent and a skill on every other type. A write names the agent by `agent`,
+  hand-off), and forbids an agent on every other type, and a skill on every type but `start_session`. A write names the agent by `agent`,
   its key, and every read returns the key in `agent`. The service rejects a missing or unknown agent
   (`transition_action_agent_required`, `transition_action_agent_unknown`), one whose unattended rule
   is `off` (`transition_action_agent_not_unattended`), an agent on another type
@@ -2011,6 +2058,9 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   move's action with `transition_action_prompt_empty`. Deleting an agent, or turning its rule `off`,
   is refused while any action, disabled ones too, names it (`assistant_agent_in_use`).
   `ApplyTransitionAction` refuses the type, since a run never goes through an agent session.
+- A `start_session` action may also carry a `skill_name`: the skill's body follows the rendered
+  prompt (`RenderTransitionPrompt`), resolved as the mover in the item's project and never a
+  personal skill, and a missing one fails the action with `transition_action_skill_not_found`.
 - **The alias.** `run_assistant_skill` is kept for old callers: a create that says it is saved as
   `run_agent` naming the Assistant, with a logged warning, and so is an update, unless the stored action
   is a `run_agent` naming another agent. That update is refused, as is any request that sends both the

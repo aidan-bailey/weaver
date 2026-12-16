@@ -11,8 +11,8 @@ import { chatWaitsOnYou, isWaitingOnUser } from '@/utils/needsYou'
 /** The list's groups, in the order they show. */
 export type ListGroup = 'waiting' | 'agents' | 'chats'
 
-/** A chat's ✦ marker: waiting for an approval, replying, or a reply not seen yet. */
-export type ChatMarker = 'approval' | 'busy' | 'unread'
+/** A chat's ✦ marker: waiting for an approval, waiting on you, replying, or a reply not seen yet. */
+export type ChatMarker = 'approval' | 'waiting' | 'busy' | 'unread'
 
 /** What the open transcript knows about one chat, fresher than the polled chat list. */
 export interface LiveTabState {
@@ -61,9 +61,10 @@ export interface ListModel {
   labelled: boolean
 }
 
-/** A chat's marker: an approval it waits on, else a reply under way, else a reply not seen yet. */
+/** A chat's marker: an approval it waits on, else a question or a verdict that waits on you, else a reply under way, else a reply not seen yet. */
 export function markerOf(tab: AssistantTab, unread: ReadonlySet<string>): ChatMarker | null {
   if (tab.awaiting_approval) return 'approval'
+  if (chatWaitsOnYou(tab)) return 'waiting'
   if (tab.turn_in_flight) return 'busy'
   return unread.has(tab.id) ? 'unread' : null
 }

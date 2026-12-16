@@ -34,7 +34,7 @@ export default defineConfig({
       // first so other tests that depend on that state don't race.
       name: 'admin',
       testMatch: /tests\/admin\//,
-      testIgnore: /assistant-agentic-workflow|assistant-runs|assistant-waiting|tests\/admin\/(item-checks|item-findings|assistant-agents|assistant-agents-dock|assistant-agent-runs|assistant-screens)\.spec\.ts$/,
+      testIgnore: /tests\/admin\/(assistant-agentic-workflow|assistant-runs|assistant-waiting|item-checks|item-findings|assistant-agents|assistant-agents-dock|assistant-agent-runs|assistant-screens)\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
     },
@@ -43,7 +43,7 @@ export default defineConfig({
       // the global assistant_enabled setting, so the second runs after the first's
       // project: in parallel, one turns the panel off under the other.
       name: 'admin-assistant',
-      testMatch: /assistant-agentic-workflow/,
+      testMatch: /tests\/admin\/assistant-agentic-workflow\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['admin'],
     },
@@ -51,7 +51,7 @@ export default defineConfig({
       // Transition actions that run an assistant skill: the spec switches the same global
       // assistant_enabled setting, so it runs after admin-assistant, never beside it.
       name: 'admin-assistant-runs',
-      testMatch: /assistant-runs/,
+      testMatch: /tests\/admin\/assistant-runs\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['admin-assistant'],
     },
@@ -59,7 +59,7 @@ export default defineConfig({
       // An item chat waiting on the user (ADEVT-921): the spec switches the global assistant_enabled and
       // feature_assistant_waiting settings and the model provider, so it runs after admin-assistant-runs.
       name: 'admin-assistant-waiting',
-      testMatch: /assistant-waiting/,
+      testMatch: /tests\/admin\/assistant-waiting\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['admin-assistant-runs'],
     },

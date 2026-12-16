@@ -97,9 +97,18 @@ func TestCountTransitionActionsQuery_Shape(t *testing.T) {
 func TestTransitionActionQueries_CarrySkillName(t *testing.T) {
 	requireAll(t, "transitionActionColumns", transitionActionColumns, "a.allow_home_repo", "a.skill_name")
 	requireAll(t, "insertTransitionActionQuery", insertTransitionActionQuery,
-		"allow_home_repo", "skill_name", "agent_id", "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)")
+		"allow_home_repo", "skill_name", "agent_id", "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)")
 	requireAll(t, "updateTransitionActionQuery", updateTransitionActionQuery,
 		"allow_home_repo = $6", "skill_name = $8", "agent_id = $9")
+}
+
+// TestTransitionActionQueries_CarryContinueBranch pins that the continue-branch
+// switch is read, inserted and updated with the rest of the row.
+func TestTransitionActionQueries_CarryContinueBranch(t *testing.T) {
+	requireAll(t, "transitionActionColumns", transitionActionColumns, "a.continue_branch")
+	requireAll(t, "insertTransitionActionQuery", insertTransitionActionQuery, "continue_branch", "$13, $14)")
+	requireAll(t, "updateTransitionActionQuery", updateTransitionActionQuery,
+		"continue_branch = $12", "WHERE id = $10 AND transition_id = $11")
 }
 
 // TestTransitionActionQueries_ReadTheAgentKey pins that every read joins the

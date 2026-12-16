@@ -43,7 +43,10 @@ func NewDispatcher(nc *nats.Conn, pool *Pool, logger zerolog.Logger) (*Dispatche
 }
 
 // SetRecorder makes the dispatcher record one entry per delivery. Must be
-// called before Start; without a recorder nothing is recorded.
+// called before Start; without a recorder nothing is recorded. For none, pass
+// no recorder or an untyped nil: a nil pointer of a concrete type (a nil
+// *serverlog.Pipeline) is a non-nil interface, and the dispatcher would call
+// it.
 func (d *Dispatcher) SetRecorder(rec ActivityRecorder) { d.rec = rec }
 
 // Register adds a task handler. Must be called before Start.

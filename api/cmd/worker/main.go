@@ -520,12 +520,17 @@ func main() {
 		})
 		// An interface var, so the mirror off leaves it an untyped nil; loom.sync then requests no mirror syncs.
 		var agentMirrors service.AgentMirrorSyncs
+		// The same for the branch check of a queued start that continues the item's branch.
+		var agentBranchMirror service.AgentBranchMirror
 		if mirrorCfg.Enabled() {
 			agentMirrors = repository.NewRepoMirrorRepository(db)
+			agentBranchMirror = gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
 		}
 		agentSessions := service.NewAgentSessionService(service.AgentSessionDeps{
 			TrackMerges:       mirrorCfg.Enabled(),
 			Mirrors:           agentMirrors,
+			BranchMirror:      agentBranchMirror,
+			PullRequests:      repository.NewPullRequestRepository(db),
 			Sessions:          loomSessions,
 			Chats:             repository.NewLoomSessionChatRepository(db),
 			Documents:         repository.NewLoomSessionDocumentRepository(db),

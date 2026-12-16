@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
+
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
@@ -95,6 +97,24 @@ func TestCreate(t *testing.T) {
 	}
 	if _, ok := body["account"]; ok {
 		t.Fatal("an empty account must be omitted, so loom uses the workspace default")
+	}
+	if _, ok := body["branch"]; ok {
+		t.Fatal("an empty branch must be omitted, so loom cuts a new one")
+	}
+}
+
+func TestCreate_Branch(t *testing.T) {
+	s, c := newStub(t)
+	s.on("POST", "/api/v1/sessions", 201, `{"id":1}`)
+	if _, err := c.Create(context.Background(), CreateRequest{Workspace: "weaver", Title: "t", Prompt: "p", Branch: "agent/7"}); err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(s.lastBody), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["branch"] != "agent/7" {
+		t.Fatalf("request body %s", s.lastBody)
 	}
 }
 
@@ -551,9 +571,15 @@ func TestSession_MalformedUsageKeepsState(t *testing.T) {
 	for _, usage := range []string{`{"usd":"x"}`, `"x"`} {
 		s, c := newStub(t)
 		s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","usage":`+usage+`}`)
-		_, st, err := c.Session(context.Background(), 7)
+		var logged bytes.Buffer
+		_, st, err := c.Session(zerolog.New(&logged).WithContext(context.Background()), 7)
 		if err != nil || st.Status != "Running" || st.Usage != nil {
 			t.Fatalf("usage %s: status %q, usage %+v, err %v", usage, st.Status, st.Usage, err)
+		}
+		// The dropped block leaves a trace: without the warning, a loom that
+		// changed its usage shape would show no cost and say nothing.
+		if !strings.Contains(logged.String(), "loom sent an unreadable usage block; ignoring it") {
+			t.Errorf("usage %s: no warning logged, got %q", usage, logged.String())
 		}
 	}
 }
@@ -970,7 +996,10 @@ func newLandServer(t *testing.T, status int, answer string) (*landRecorder, *Cli
 	t.Helper()
 	rec := &landRecorder{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("reading the request body: %v", err)
+		}
 		rec.method, rec.path, rec.contentType, rec.body = r.Method, r.URL.Path, r.Header.Get("Content-Type"), string(b)
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(answer))
@@ -1126,6 +1155,22 @@ func TestPush_MapsLoomsStatuses(t *testing.T) {
 				t.Fatalf("got %v", err)
 			}
 		}},
+		{"a 200 array is invalid", 200, ` []`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrInvalidBody) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"a 200 string is invalid", 200, `"ok"`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrInvalidBody) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"400 is a rejection", 400, `{"error":"invalid body"}`, func(t *testing.T, err error) {
+			var rej *RejectedError
+			if !errors.As(err, &rej) || rej.Status != 400 || rej.Message != "invalid body" {
+				t.Fatalf("got %v", err)
+			}
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1145,6 +1190,27 @@ func TestPush_UsesItsOwnTimeout(t *testing.T) {
 	}
 	if PushTimeout <= 30*time.Second {
 		t.Fatalf("PushTimeout %v does not outlast loom's 30 s token 503", PushTimeout)
+	}
+}
+
+// refusingTransport fails every request: the transport of a client that must
+// not be the one to send.
+type refusingTransport struct{}
+
+func (refusingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("sent through the default client")
+}
+
+// Push and Land outlast loom's 30 s token 503 only on their own clients, so
+// with the default client broken both must still get through.
+func TestPushAndLand_SendThroughTheirOwnClients(t *testing.T) {
+	_, c := newLandServer(t, 200, ` {"notices":null}`)
+	c.http = &http.Client{Transport: refusingTransport{}}
+	if _, err := c.Push(context.Background(), 7); err != nil {
+		t.Errorf("Push used the default client: %v", err)
+	}
+	if _, err := c.Land(context.Background(), 7, ""); err != nil {
+		t.Errorf("Land used the default client: %v", err)
 	}
 }
 

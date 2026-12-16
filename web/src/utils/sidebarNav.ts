@@ -151,7 +151,7 @@ const PROJECT_ONLY_PAGES: ScopePage[] = ['overview', 'issues', 'pull-requests', 
  * project-only pages disabled. Paths come from `scopePath`. A customer in the
  * scope's project gets Support and nothing else; a customer-only user gets no
  * list under All. Agents is listed only when `agentsEnabled` (the loom
- * integration is on).
+ * integration is on, or the user has the assistant, whose agent chats it lists).
  */
 export function scopedNavItems(
   t: Translate,

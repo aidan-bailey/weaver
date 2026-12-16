@@ -235,6 +235,10 @@ func (f *ashSessions) ListArchivedForItem(_ context.Context, itemID uuid.UUID) (
 	return out, nil
 }
 
+func (f *ashSessions) ListBranchedForItem(context.Context, uuid.UUID) ([]model.LoomSession, error) {
+	return nil, nil
+}
+
 // ashChats is the chat index fake, keyed by session row.
 type ashChats struct {
 	rows map[uuid.UUID][]model.LoomSessionChat
@@ -505,6 +509,10 @@ func (f *ashLoom) Diff(_ context.Context, _ int64, against string) (json.RawMess
 	if f.diffErr != nil {
 		return nil, f.diffErr
 	}
+	// A test that forgot to set a diff fails here, not on an empty body.
+	if f.diffRaw == "" {
+		return nil, errors.New("ashLoom: no diff set")
+	}
 	return json.RawMessage(f.diffRaw), nil
 }
 func (f *ashLoom) FlowDoc(_ context.Context, _ int64, plan, doc string) (json.RawMessage, error) {
@@ -598,6 +606,10 @@ func (f *ashPulls) LatestForSession(_ context.Context, id uuid.UUID) (*model.Pul
 	}
 	return nil, model.ErrNotFound
 }
+func (f *ashPulls) ListForBranch(context.Context, uuid.UUID, string) ([]model.PullRequest, error) {
+	return []model.PullRequest{}, nil
+}
+func (f *ashPulls) MoveToSession(context.Context, uuid.UUID, uuid.UUID) error { return nil }
 
 // ashQueuedStarts is the one method of the queued-start repository that the
 // item's GET reads; any other call panics on the nil embedded interface.
@@ -1721,6 +1733,31 @@ func TestAgentSessionHandler_Close(t *testing.T) {
 	}
 }
 
+// The 202 of a close carries the session's pull request, as the item's GET does.
+func TestAgentSessionHandler_Close_CarriesThePullRequest(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.startAgent(t)
+	var sessionID uuid.UUID
+	for id := range e.sessions.rows {
+		sessionID = id
+	}
+	repoID := uuid.New()
+	e.pulls.bySession[sessionID] = &model.PullRequest{RepositoryID: repoID, RepositoryName: "weaver", Number: 12, State: model.PullRequestOpen, Title: "Fix login"}
+
+	w := e.serve(http.MethodPost, ashBase+"/close", "", member)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("close: %d %s", w.Code, w.Body.String())
+	}
+	var view struct {
+		PullRequest map[string]any `json:"pull_request"`
+	}
+	srData(t, w, &view)
+	want := map[string]any{"repository_id": repoID.String(), "repository_name": "weaver", "number": float64(12), "state": "open", "title": "Fix login"}
+	if !reflect.DeepEqual(view.PullRequest, want) {
+		t.Fatalf("pull_request %v, want %v", view.PullRequest, want)
+	}
+}
+
 func TestAgentSessionHandler_CopyNow(t *testing.T) {
 	e := newASHEnv(t, true)
 	member := e.startAgent(t)
@@ -2236,6 +2273,22 @@ func TestAgentSessionHandler_Mockup(t *testing.T) {
 	w = e.serve(http.MethodGet, ashBase+"/mockup", "", stranger)
 	if w.Code == http.StatusOK || w.Code != turns.Code {
 		t.Fatalf("stranger: mockup %d, turns %d", w.Code, turns.Code)
+	}
+	refusal := func(w *httptest.ResponseRecorder) string {
+		t.Helper()
+		var body struct {
+			Error struct {
+				Code     string `json:"code"`
+				ErrorKey string `json:"error_key"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Error.Code == "" {
+			t.Fatalf("no error code in %s (%v)", w.Body.String(), err)
+		}
+		return body.Error.Code + " " + body.Error.ErrorKey
+	}
+	if got, want := refusal(w), refusal(turns); got != want {
+		t.Fatalf("stranger: mockup refused with %q, turns with %q", got, want)
 	}
 }
 
@@ -3497,19 +3550,43 @@ func TestAgentSessionHandler_Stream_EndsWhenFeedStops(t *testing.T) {
 
 func TestAgentSessionHandler_Stream_EndsWhenClientLeaves(t *testing.T) {
 	e, _, _ := newASHStreamEnv(t)
+	router := e.router(e.user(model.ProjectRoleViewer))
+	returned := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(returned)
+		router.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	req := httptest.NewRequest(http.MethodGet, ashBase+"/stream", nil).WithContext(ctx)
-	returned := make(chan struct{})
-	go func() {
-		e.router(e.user(model.ProjectRoleViewer)).ServeHTTP(httptest.NewRecorder(), req)
-		close(returned)
-	}()
-	time.Sleep(50 * time.Millisecond) // let the handler reach its loop
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+ashBase+"/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	// The ready frame is the handler's last write before its loop, so the
+	// client leaves only once the loop is what must notice it.
+	body := bufio.NewReader(resp.Body)
+	for first := true; ; first = false {
+		line, err := body.ReadString('\n')
+		if err != nil {
+			t.Fatalf("reading the ready frame: %v", err)
+		}
+		if first && line != "event: ready\n" {
+			t.Fatalf("first line = %q, want the ready frame", line)
+		}
+		if line == "\n" {
+			break
+		}
+	}
 	cancel()
 	select {
 	case <-returned:
-	case <-time.After(time.Second):
+	case <-time.After(ashStreamWait):
 		t.Fatal("the handler outlived its client")
 	}
 }

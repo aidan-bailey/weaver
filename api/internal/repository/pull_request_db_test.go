@@ -209,6 +209,56 @@ func TestDB_PullRequest_OneOpenPerSession(t *testing.T) {
 	}
 }
 
+// LatestForSession answers the session's open pull request ahead of a newer
+// closed one, and the newest when none is open.
+func TestDB_PullRequest_LatestForSessionPrefersTheOpenOne(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+
+	session := seedSessionOn(t, db, w.I1)
+	if _, err := r.LatestForSession(ctx, *session); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("LatestForSession with no pull request = %v; want ErrNotFound", err)
+	}
+	by := w.User
+	closeIt := func(pr *model.PullRequest) {
+		t.Helper()
+		if moved, err := r.SetState(ctx, pr.ID, model.PullRequestOpen, model.PullRequestClosed, &by, nil); err != nil || !moved {
+			t.Fatalf("closing #%d = %v, %v; want true", pr.Number, moved, err)
+		}
+	}
+	latest := func() *model.PullRequest {
+		t.Helper()
+		pr, err := r.LatestForSession(ctx, *session)
+		if err != nil {
+			t.Fatalf("LatestForSession: %v", err)
+		}
+		return pr
+	}
+
+	older := newPullRequestFor(w, w.R1, w.P1, session)
+	if err := r.Create(ctx, older, w.I1, openedEvent(older)); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	closeIt(older)
+	newer := newPullRequestFor(w, w.R1, w.P1, session)
+	if err := r.Create(ctx, newer, w.I1, openedEvent(newer)); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	closeIt(newer)
+	if got := latest(); got.ID != newer.ID {
+		t.Errorf("with both closed, latest = #%d; want the newer #%d", got.Number, newer.Number)
+	}
+
+	if moved, err := r.SetState(ctx, older.ID, model.PullRequestClosed, model.PullRequestOpen, &by, nil); err != nil || !moved {
+		t.Fatalf("reopening #%d = %v, %v; want true", older.Number, moved, err)
+	}
+	if got := latest(); got.ID != older.ID || got.State != model.PullRequestOpen {
+		t.Errorf("latest = #%d (%s); want the open #%d ahead of the newer closed one", got.Number, got.State, older.Number)
+	}
+}
+
 func TestDB_PullRequest_SessionItemCannotBeUnlinked(t *testing.T) {
 	db := dbtest.Migrated(t)
 	w := seedLabelWorld(t, db)
@@ -712,7 +762,11 @@ func TestDB_PullRequest_SetMerged(t *testing.T) {
 	if moved, err := r.SetMerged(ctx, closed.ID, commit, merged(closed.ID)); err != nil || moved {
 		t.Errorf("SetMerged of a closed one = %v, %v; want false", moved, err)
 	}
-	if got, _ := r.GetByNumber(ctx, w.R1, closed.Number); got.State != model.PullRequestClosed || got.LandedCommit != nil || got.MergedAt != nil {
+	got, err = r.GetByNumber(ctx, w.R1, closed.Number)
+	if err != nil {
+		t.Fatalf("reading the closed pull request back: %v", err)
+	}
+	if got.State != model.PullRequestClosed || got.LandedCommit != nil || got.MergedAt != nil {
 		t.Errorf("closed pull request = %+v; want it untouched", got)
 	}
 }

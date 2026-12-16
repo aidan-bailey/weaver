@@ -92,7 +92,10 @@ type MCPServer struct {
 }
 
 // CreateRequest is POST /sessions' body. An empty Account, Model or Effort is
-// left out, so loom launches the session with the workspace's setting.
+// left out, so loom launches the session with the workspace's setting. Branch
+// names an existing branch, local or on origin, for the session to start on;
+// empty, loom cuts a new one. Loom refuses a branch it can't use (400, 409 or
+// 502) rather than cut a new one.
 type CreateRequest struct {
 	Workspace  string               `json:"workspace"`
 	Title      string               `json:"title"`
@@ -100,6 +103,7 @@ type CreateRequest struct {
 	Account    string               `json:"account,omitempty"`
 	Model      string               `json:"model,omitempty"`
 	Effort     string               `json:"effort,omitempty"`
+	Branch     string               `json:"branch,omitempty"`
 	MCPServers map[string]MCPServer `json:"mcp_servers,omitempty"`
 }
 
@@ -238,9 +242,8 @@ func (c *Client) Workspaces(ctx context.Context) ([]Workspace, error) {
 
 // LaunchDefaults returns the accounts, models and efforts, the defaults among
 // them, and the plan usage loom would launch a session of workspace (a
-// registered name) with. A loom too
-// old to serve the route on the integration listener answers 404
-// (ErrNotFound).
+// registered name) with. A loom too old to serve the route on the integration
+// listener answers 404 (ErrNotFound).
 func (c *Client) LaunchDefaults(ctx context.Context, workspace string) (LaunchDefaults, error) {
 	data, err := c.do(ctx, c.http, http.MethodGet, "/launch-defaults", url.Values{"workspace": {workspace}}, nil)
 	if err != nil {
@@ -556,14 +559,15 @@ func (c *Client) Land(ctx context.Context, id int64, head string) (json.RawMessa
 // and answers as loom does ({notices}), unchanged. It sends no body. A refusal
 // is a RejectedError (409); a 503, loom's answer once a push has run 30 s while
 // it carries on, is ErrUnreachable, never ErrNotFinished. A body that is not
-// valid JSON is ErrInvalidBody and is never relayed.
+// a JSON object is ErrInvalidBody and is never relayed: valid JSON of another
+// shape ([], "ok") says no more about whether loom pushed than a cut body.
 func (c *Client) Push(ctx context.Context, id int64) (json.RawMessage, error) {
 	path := sessionPath(id, "/push")
 	data, err := c.do(ctx, c.pushHTTP, http.MethodPost, path, nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	if !json.Valid(data) {
+	if !json.Valid(data) || !bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte("{")) {
 		return nil, fmt.Errorf("%w: POST %s", ErrInvalidBody, path)
 	}
 	return json.RawMessage(data), nil

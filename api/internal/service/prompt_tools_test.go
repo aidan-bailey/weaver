@@ -169,7 +169,8 @@ func checkPromptTools(t *testing.T, ts toolSets, set string, texts []promptText)
 // screensGated matches the parts of the frame only an agent whose set has
 // show_screen gets. They name that tool, which the assistant set lacks, so the
 // raw-template check leaves them out; the frame test below renders them for
-// the set that has it.
+// the set that has it. It stops at the first {{end}}, so it assumes a gated
+// part nests no {{if}} or other block of its own.
 var screensGated = regexp.MustCompile(`(?s)\{\{if \.Screens\}\}.*?\{\{end\}\}`)
 
 func TestPromptTools_AssistantTextsNameAssistantTools(t *testing.T) {

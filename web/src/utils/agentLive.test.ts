@@ -5,6 +5,7 @@ import {
   NO_AGENT_LIVE,
   agentLiveKey,
   agentStreamDelay,
+  agentStreamOpened,
   createAgentLiveRegistry,
   createLoadGate,
   createRefetchThrottle,
@@ -28,6 +29,22 @@ describe('parseAgentLiveFrame', () => {
     expect(parseAgentLiveFrame({ event: 'ready', data: 'null' })).toBeNull()
     expect(parseAgentLiveFrame({ event: 'other', data: item })).toBeNull()
     expect(parseAgentLiveFrame({ event: 'message', data: item })).toBeNull()
+  })
+})
+
+describe('agentStreamOpened', () => {
+  it('is true for a ready frame that says live, whatever the registry held', () => {
+    expect(agentStreamOpened({ kind: 'ready', live: true }, false)).toBe(true)
+    expect(agentStreamOpened({ kind: 'ready', live: true }, true)).toBe(true)
+  })
+  it('is true for a live frame only when it turns a feed live that was not', () => {
+    expect(agentStreamOpened({ kind: 'live', live: true }, false)).toBe(true)
+    expect(agentStreamOpened({ kind: 'live', live: true }, true)).toBe(false)
+  })
+  it('is false for any frame that says not live', () => {
+    expect(agentStreamOpened({ kind: 'ready', live: false }, false)).toBe(false)
+    expect(agentStreamOpened({ kind: 'ready', live: false }, true)).toBe(false)
+    expect(agentStreamOpened({ kind: 'live', live: false }, true)).toBe(false)
   })
 })
 

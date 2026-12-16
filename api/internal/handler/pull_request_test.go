@@ -64,6 +64,16 @@ func (s *prhStore) OpenForSession(_ context.Context, id uuid.UUID) (*model.PullR
 	return nil, model.ErrNotFound
 }
 
+func (s *prhStore) ListForBranch(_ context.Context, repoID uuid.UUID, branch string) ([]model.PullRequest, error) {
+	out := []model.PullRequest{}
+	for i := len(s.prs) - 1; i >= 0; i-- {
+		if p := s.prs[i]; p.RepositoryID == repoID && p.HeadBranch == branch {
+			out = append(out, *p)
+		}
+	}
+	return out, nil
+}
+
 func (s *prhStore) List(_ context.Context, f model.PullRequestFilter) ([]model.PullRequest, bool, error) {
 	s.listF = f
 	return s.listOut, s.listMore, nil
@@ -363,6 +373,9 @@ func (e *prhEnv) user(role string) *model.AuthInfo {
 	return info
 }
 
+// prhProjectRoute is the project route the env's request helpers post under.
+const prhProjectRoute = "/api/v1/acme/projects/TEST"
+
 func (e *prhEnv) do(method, path string, body any, info *model.AuthInfo) *httptest.ResponseRecorder {
 	var buf bytes.Buffer
 	if body != nil {
@@ -370,7 +383,7 @@ func (e *prhEnv) do(method, path string, body any, info *model.AuthInfo) *httpte
 			panic(err)
 		}
 	}
-	req := httptest.NewRequest(method, "/api/v1/acme/projects/TEST"+path, &buf)
+	req := httptest.NewRequest(method, prhProjectRoute+path, &buf)
 	if info != nil {
 		req = req.WithContext(model.ContextWithAuthInfo(req.Context(), info))
 	}
@@ -477,6 +490,31 @@ func TestPullRequestHandler_Open_ErrorKeys(t *testing.T) {
 	}
 }
 
+// The Open dialog's request for a session whose branch's open pull request
+// another session holds (a continuing start moved it there) is the keyed 409
+// naming that pull request, and stores nothing: one open pull request per
+// repository and branch.
+func TestPullRequestHandler_Open_BranchAlreadyOpenIs409(t *testing.T) {
+	e := newPRHEnv(t)
+	holder := uuid.New()
+	e.store.prs = append(e.store.prs, &model.PullRequest{ID: uuid.New(), RepositoryID: e.repo.ID, Number: 5,
+		SessionID: &holder, HeadBranch: *e.session.Branch, State: model.PullRequestOpen})
+	w := e.do(http.MethodPost, "/pull-requests", e.openBody(nil), e.user(model.ProjectRoleMember))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("status %d, want 409: %s", w.Code, w.Body.String())
+	}
+	errObj := decodeMap(t, w)["error"].(map[string]any)
+	if errObj["error_key"] != "pull_request_already_open" {
+		t.Errorf("error_key = %v, want pull_request_already_open", errObj["error_key"])
+	}
+	if params, _ := errObj["params"].(map[string]any); params["number"] != "5" {
+		t.Errorf("params = %v, want number=5", errObj["params"])
+	}
+	if len(e.store.prs) != 1 {
+		t.Errorf("%d pull requests stored, want the one seeded", len(e.store.prs))
+	}
+}
+
 func TestPullRequestHandler_Open_MirrorBusyIs503(t *testing.T) {
 	e := newPRHEnv(t)
 	e.mirror.resolve = gitmirror.ErrBusy
@@ -508,7 +546,7 @@ func TestPullRequestHandler_Open_BadRequests(t *testing.T) {
 	if w := e.do(http.MethodPost, "/pull-requests", e.openBody(func(m map[string]any) { m["session_id"] = "nope" }), member); w.Code != http.StatusBadRequest {
 		t.Errorf("bad session_id: status %d", w.Code)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/acme/projects/TEST/pull-requests", strings.NewReader("{"))
+	req := httptest.NewRequest(http.MethodPost, prhProjectRoute+"/pull-requests", strings.NewReader("{"))
 	req = req.WithContext(model.ContextWithAuthInfo(req.Context(), member))
 	w := httptest.NewRecorder()
 	e.router.ServeHTTP(w, req)
@@ -786,7 +824,7 @@ func TestPullRequestHandler_Update(t *testing.T) {
 	if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != "pull_request_title_required" {
 		t.Errorf("error_key = %v", k)
 	}
-	req := httptest.NewRequest(http.MethodPatch, "/api/v1/acme/projects/TEST"+path, strings.NewReader("{"))
+	req := httptest.NewRequest(http.MethodPatch, prhProjectRoute+path, strings.NewReader("{"))
 	req = req.WithContext(model.ContextWithAuthInfo(req.Context(), member))
 	rec := httptest.NewRecorder()
 	e.router.ServeHTTP(rec, req)
@@ -1161,22 +1199,34 @@ func TestPullRequestHandler_Compare_LandedInBase(t *testing.T) {
 			t.Errorf("landed_in_base = %v (present %v), want a null key", v, present)
 		}
 	})
-	t.Run("merged and pushed", func(t *testing.T) {
-		e := newPRHEnv(t)
-		path := e.openedPullRequest(t)
-		e.code.fn = ok
-		landed := prhHead
-		e.store.prs[0].State = model.PullRequestMerged
-		e.store.prs[0].LandedCommit = &landed
-		e.mirror.mergeBase = prhHead
-		w := e.do(http.MethodGet, path+"/compare", nil, e.user(model.ProjectRoleViewer))
-		if w.Code != http.StatusOK {
-			t.Fatalf("status %d: %s", w.Code, w.Body.String())
-		}
-		if v := decodeMap(t, w)["data"].(map[string]any)["landed_in_base"]; v != true {
-			t.Errorf("landed_in_base = %v, want true", v)
-		}
-	})
+	// A merged pull request's landed commit is on the mirror's base branch
+	// when the two's merge base is that commit: pushed. Any other merge base
+	// means Merge's local land has not been pushed there.
+	for _, tt := range []struct {
+		name      string
+		mergeBase string
+		want      bool
+	}{
+		{"merged and pushed", prhHead, true},
+		{"merged, not pushed", prhMerge, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newPRHEnv(t)
+			path := e.openedPullRequest(t)
+			e.code.fn = ok
+			landed := prhHead
+			e.store.prs[0].State = model.PullRequestMerged
+			e.store.prs[0].LandedCommit = &landed
+			e.mirror.mergeBase = tt.mergeBase
+			w := e.do(http.MethodGet, path+"/compare", nil, e.user(model.ProjectRoleViewer))
+			if w.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", w.Code, w.Body.String())
+			}
+			if v, present := decodeMap(t, w)["data"].(map[string]any)["landed_in_base"]; !present || v != tt.want {
+				t.Errorf("landed_in_base = %v (present %v), want %v", v, present, tt.want)
+			}
+		})
+	}
 }
 
 func TestPullRequestHandler_Compare(t *testing.T) {
@@ -1324,6 +1374,18 @@ func TestPullRequestHandler_OpenForAgentSession_201ThenAlreadyOpen200(t *testing
 	data = decodeMap(t, w)["data"].(map[string]any)
 	if data["already_open"] != true || data["number"] != float64(1) || data["title"] != "T" {
 		t.Errorf("second: already_open/number/title = %v / %v / %v", data["already_open"], data["number"], data["title"])
+	}
+
+	// A retry is answered the open pull request before a new one's checks: a
+	// blank title and a branch that has since landed on the base refuse nothing.
+	e.mirror.mergeBase = prhHead
+	w = e.doAgent(`{"title":" "}`, key)
+	if w.Code != http.StatusOK {
+		t.Fatalf("retry with a blank title on a landed branch: status %d, want 200: %s", w.Code, w.Body.String())
+	}
+	data = decodeMap(t, w)["data"].(map[string]any)
+	if data["already_open"] != true || data["number"] != float64(1) {
+		t.Errorf("retry: already_open/number = %v / %v", data["already_open"], data["number"])
 	}
 }
 

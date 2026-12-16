@@ -4,7 +4,10 @@ package database_test
 
 import (
 	"context"
+	"errors"
 	"testing"
+
+	"github.com/lib/pq"
 
 	"github.com/aidan-bailey/weaver/internal/database"
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
@@ -85,23 +88,29 @@ func TestDB_RunAgentMigration(t *testing.T) {
 		t.Errorf("idx_workflow_transition_actions_agent count = %s, want 1", n)
 	}
 
-	for name, q := range map[string]string{
-		"run_agent with no agent": `INSERT INTO workflow_transition_actions (transition_id, action_type, session_policy, skill_name, post_output_as_comment)
-			VALUES ('` + transition + `', 'run_agent', 'item_chat', 'triage', false)`,
-		"run_agent with neither skill nor prompt": `INSERT INTO workflow_transition_actions (transition_id, action_type, session_policy, agent_id, post_output_as_comment)
-			VALUES ('` + transition + `', 'run_agent', 'item_chat', '` + assistantID + `', false)`,
-		"start_session with an agent": `INSERT INTO workflow_transition_actions (transition_id, action_type, session_policy, prompt, agent_id)
-			VALUES ('` + transition + `', 'start_session', 'new', 'go', '` + assistantID + `')`,
-		"the old type": `INSERT INTO workflow_transition_actions (transition_id, action_type, session_policy, skill_name, post_output_as_comment)
-			VALUES ('` + transition + `', 'run_assistant_skill', 'item_chat', 'triage', false)`,
+	// Each case names the check it must break: any other insert error (a NOT
+	// NULL, a foreign key) would say the row was wrong for another reason.
+	const typePolicy, typeCheck = "workflow_transition_actions_type_policy", "workflow_transition_actions_action_type_check"
+	for name, c := range map[string]struct{ query, constraint string }{
+		"run_agent with no agent": {`INSERT INTO workflow_transition_actions (transition_id, action_type, session_policy, skill_name, post_output_as_comment)
+			VALUES ('` + transition + `', 'run_agent', 'item_chat', 'triage', false)`, typePolicy},
+		"run_agent with neither skill nor prompt": {`INSERT INTO workflow_transition_actions (transition_id, action_type, session_policy, agent_id, post_output_as_comment)
+			VALUES ('` + transition + `', 'run_agent', 'item_chat', '` + assistantID + `', false)`, typePolicy},
+		"start_session with an agent": {`INSERT INTO workflow_transition_actions (transition_id, action_type, session_policy, prompt, agent_id)
+			VALUES ('` + transition + `', 'start_session', 'new', 'go', '` + assistantID + `')`, typePolicy},
+		"the old type": {`INSERT INTO workflow_transition_actions (transition_id, action_type, session_policy, skill_name, post_output_as_comment)
+			VALUES ('` + transition + `', 'run_assistant_skill', 'item_chat', 'triage', false)`, typeCheck},
 	} {
-		if _, err := db.Exec(q); err == nil {
-			t.Errorf("%s was accepted, want a check violation", name)
+		_, err := db.Exec(c.query)
+		var pqErr *pq.Error
+		if !errors.As(err, &pqErr) || pqErr.Code != "23514" || pqErr.Constraint != c.constraint {
+			t.Errorf("%s: err = %v, want a check violation (23514) of %s", name, err, c.constraint)
 		}
 	}
 
 	// What the old shape cannot hold: a prompt-only action of the Assistant, a
-	// skill action of another agent, and a run of a prompt alone.
+	// skill action of another agent, a run of a prompt alone, and a skill run
+	// of another agent.
 	custom := scan(`INSERT INTO assistant_agents (key, name, description, icon, instructions, tool_set, unattended_rule)
 		VALUES ('reviewer', 'Reviewer', 'd', 'search', 'Review.', 'assistant', 'read_only') RETURNING id`)
 	promptOnly := scan(`INSERT INTO workflow_transition_actions (transition_id, action_type, session_policy, prompt, agent_id, post_output_as_comment)
@@ -112,6 +121,10 @@ func TestDB_RunAgentMigration(t *testing.T) {
 			message, state, agent_id, agent_name)
 		VALUES (gen_random_uuid(), $1, 2, $2, $3, 'backlog', 'triage', 'Backlog', 'Triage', 'Look.', 'done', $4, 'Assistant')`,
 		promptOnly, item, user, assistantID)
+	otherAgentRun := scan(`INSERT INTO assistant_runs (id, action_id, action_number, work_item_id, user_id, from_status, to_status, from_name, to_name,
+			skill_name, message, state, agent_id, agent_name)
+		VALUES (gen_random_uuid(), $1, 3, $2, $3, 'backlog', 'triage', 'Backlog', 'Triage', 'triage', '/triage', 'done', $4, 'Reviewer') RETURNING id`,
+		otherAgent, item, user, custom)
 
 	if err := database.MigrateTo(ctx, db, 103); err != nil {
 		t.Fatalf("migrating back to 103: %v", err)
@@ -130,6 +143,9 @@ func TestDB_RunAgentMigration(t *testing.T) {
 	}
 	if n := scan(`SELECT count(*) FROM assistant_runs WHERE skill_name IS NULL OR message = 'Look.'`); n != "0" {
 		t.Errorf("%s runs of a prompt alone remain, want 0", n)
+	}
+	if n := scan(`SELECT count(*) FROM assistant_runs WHERE id = $1`, otherAgentRun); n != "0" {
+		t.Errorf("the other agent's skill run survived the down migration")
 	}
 	if n := scan(`SELECT count(*) FROM information_schema.columns
 		WHERE (table_name = 'workflow_transition_actions' AND column_name = 'agent_id')

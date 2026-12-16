@@ -1,6 +1,5 @@
 import type { EdgeKind, GraphNode } from './workItemGraph'
-import { AGENT_GLYPH } from './workItemGraphAgentLayer'
-import type { AgentMark, ReadyRule } from './workItemGraphAgents'
+import { AGENT_GLYPH, type AgentMark, type ReadyRule } from './workItemGraphAgents'
 
 /** The graph's colours for one theme. The canvas and labels match the memory graph's, so both sit on one surface. */
 export interface WorkItemGraphColors {
@@ -138,7 +137,7 @@ export const TYPE_SHAPES: readonly { type: string; shape: NodeShape }[] = [
   { type: 'feedback', shape: 'rectangle' },
 ]
 
-/** The shape of an item of `type`: a circle for a stand-in (no type) or a type the list doesn't name. */
+/** The shape of an item of `type`: a circle for a parent stand-in (no type) or a type the list doesn't name. */
 export function nodeShape(type: string | null): NodeShape {
   return TYPE_SHAPES.find((t) => t.type === type)?.shape ?? 'circle'
 }

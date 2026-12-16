@@ -30,6 +30,17 @@ export function parseAgentLiveFrame(frame: SSEFrame): AgentLiveSignal | null {
   }
 }
 
+/**
+ * agentStreamOpened is whether a `ready` or `live` frame connects the page to a live feed, so the chat must be read
+ * again: the server signals a change only when loom reports one, never on a subscribe, so a change in the gap
+ * before `ready`, or while the feed was not live, would otherwise be missed. True for a `ready` that says live (a
+ * stream that opened or reconnected) and for a `live` that turns a feed live that was not; a `live` frame for a
+ * feed already live, and any frame that says not live, need nothing: the polls cover them.
+ */
+export function agentStreamOpened(sig: { kind: 'ready' | 'live'; live: boolean }, wasLive: boolean): boolean {
+  return sig.live && (sig.kind === 'ready' || !wasLive)
+}
+
 /** The stream is dropped and reopened when nothing, not even a ping, arrives for this long. */
 export const AGENT_STREAM_IDLE_MS = 45000
 /** A stream that stayed open this long counts as healthy: the backoff starts over. */

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -535,4 +536,174 @@ func TestDiscardUnconfirmed_RecordsTheDiscard(t *testing.T) {
 	en := act.only(t, "session.start_discarded")
 	wantSessionEntry(t, en, "session.start_discarded", model.ServerLogTriggerQueuedStart, model.ServerLogOutcomeOK, "", e.item.ID, &e.row.ID)
 	wantSystemActor(t, en, e.row.StartedBy)
+}
+
+// continuing is create() for a start that continues the item's branch.
+func (e *confirmEnv) continuing() *ConfirmCreate {
+	c := e.create()
+	c.In.ContinueBranch = true
+	return c
+}
+
+// An adopted continuing start moves the branch's open pull request to the
+// adopted row, as a start that loom answered does; one that doesn't continue
+// moves nothing.
+func TestConfirmStart_AdoptedContinuingStartMovesPullRequest(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		t.Run(fmt.Sprint(on), func(t *testing.T) {
+			e := newConfirmEnv(t)
+			s1 := e.seedBranched(e.repo.ID, "agent/1", 2*time.Hour)
+			pr := e.seedPull("agent/1", model.PullRequestOpen, 3, s1.ID, time.Hour)
+			e.loom.found = []loom.FoundSession{{ID: 9, CreatedAt: e.at(0)}}
+			create := e.create()
+			create.In.ContinueBranch = on
+			adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), create)
+			if err != nil || !adopted {
+				t.Fatalf("ConfirmStart = %v, %v; want adopted", adopted, err)
+			}
+			if len(e.loom.created) != 0 {
+				t.Fatalf("created %d, want none: the session was found", len(e.loom.created))
+			}
+			if !on {
+				if e.pulls.moveCalls != 0 {
+					t.Fatalf("moves %v, want none", e.pulls.moves)
+				}
+				return
+			}
+			if len(e.pulls.moves) != 1 || e.pulls.moves[pr.ID] != e.row.ID {
+				t.Fatalf("moves %v, want %s -> %s", e.pulls.moves, pr.ID, e.row.ID)
+			}
+		})
+	}
+}
+
+// An adopted row whose branch is known and isn't the branch the pick would
+// continue (a newer session of the item pushed another) takes no pull request:
+// it would leave the pull request with a session on another branch.
+func TestConfirmStart_AdoptedOnAnotherBranchMovesNothing(t *testing.T) {
+	e := newConfirmEnv(t)
+	newer := e.seedBranched(e.repo.ID, "agent/1", -time.Hour) // started after the row
+	e.seedPull("agent/1", model.PullRequestOpen, 3, newer.ID, time.Minute)
+	own := "agent/0"
+	e.row.Branch = &own
+	e.loom.found = []loom.FoundSession{{ID: 9, CreatedAt: e.at(0)}}
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.continuing())
+	if err != nil || !adopted {
+		t.Fatalf("ConfirmStart = %v, %v; want adopted", adopted, err)
+	}
+	if e.pulls.moveCalls != 0 {
+		t.Fatalf("moves %v, want none: the row runs on agent/0", e.pulls.moves)
+	}
+}
+
+// An adopted row with no repository has no branch to pick: it is adopted and
+// nothing is asked of the pull requests.
+func TestConfirmStart_AdoptedWithoutRepositoryMovesNothing(t *testing.T) {
+	e := newConfirmEnv(t)
+	s1 := e.seedBranched(e.repo.ID, "agent/1", 2*time.Hour)
+	e.seedPull("agent/1", model.PullRequestOpen, 3, s1.ID, time.Hour)
+	e.row.SourceRepositoryID = nil
+	e.loom.found = []loom.FoundSession{{ID: 9, CreatedAt: e.at(0)}}
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.continuing())
+	if err != nil || !adopted {
+		t.Fatalf("ConfirmStart = %v, %v; want adopted", adopted, err)
+	}
+	if e.pulls.moveCalls != 0 {
+		t.Fatalf("moves %v, want none: the row has no repository", e.pulls.moves)
+	}
+}
+
+// A branch pick that fails after the adoption is logged, not returned: loom
+// has the session, so the row keeps it and no pull request moves.
+func TestConfirmStart_AdoptedStandsWhenTheBranchPickFails(t *testing.T) {
+	boom := errors.New("boom")
+	cases := map[string]func(e *confirmEnv){
+		"sessions":      func(e *confirmEnv) { e.sessions.branchedErr = boom },
+		"pull requests": func(e *confirmEnv) { e.pulls.listErr = boom },
+	}
+	for name, fail := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newConfirmEnv(t)
+			s1 := e.seedBranched(e.repo.ID, "agent/1", 2*time.Hour)
+			e.seedPull("agent/1", model.PullRequestOpen, 3, s1.ID, time.Hour)
+			e.loom.found = []loom.FoundSession{{ID: 9, CreatedAt: e.at(0)}}
+			fail(e)
+			adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.continuing())
+			if err != nil || !adopted {
+				t.Fatalf("ConfirmStart = %v, %v; want adopted", adopted, err)
+			}
+			if got := e.row.LoomSessionID; got == nil || *got != 9 {
+				t.Fatalf("stored loom session id %v, want 9", got)
+			}
+			if e.pulls.moveCalls != 0 {
+				t.Fatalf("moves %v, want none", e.pulls.moves)
+			}
+		})
+	}
+}
+
+// A lookup that only confirms (no create) moves nothing: it cannot tell
+// whether the start continued.
+func TestConfirmStart_AdoptedWithoutCreateMovesNothing(t *testing.T) {
+	e := newConfirmEnv(t)
+	s1 := e.seedBranched(e.repo.ID, "agent/1", 2*time.Hour)
+	e.seedPull("agent/1", model.PullRequestOpen, 3, s1.ID, time.Hour)
+	e.loom.found = []loom.FoundSession{{ID: 9, CreatedAt: e.at(0)}}
+	if adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), nil); err != nil || !adopted {
+		t.Fatalf("ConfirmStart = %v, %v; want adopted", adopted, err)
+	}
+	if e.pulls.moveCalls != 0 {
+		t.Fatalf("moves %v, want none", e.pulls.moves)
+	}
+}
+
+// A create sent again goes on the same branch the first would have, and moves
+// the pull request once loom answers.
+func TestConfirmStart_RetriedCreateSendsTheSameBranch(t *testing.T) {
+	e := newConfirmEnv(t)
+	s1 := e.seedBranched(e.repo.ID, "agent/1", 2*time.Hour)
+	pr := e.seedPull("agent/1", model.PullRequestOpen, 3, s1.ID, time.Hour)
+	e.loom.createID = 12
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.continuing())
+	if err != nil || !adopted {
+		t.Fatalf("ConfirmStart = %v, %v; want adopted", adopted, err)
+	}
+	if len(e.loom.created) != 1 || e.loom.created[len(e.loom.created)-1].Branch != "agent/1" {
+		t.Fatalf("created %+v, want one on agent/1", e.loom.created)
+	}
+	if len(e.pulls.moves) != 1 || e.pulls.moves[pr.ID] != e.row.ID {
+		t.Fatalf("moves %v, want %s -> %s", e.pulls.moves, pr.ID, e.row.ID)
+	}
+}
+
+// A create loom refuses as a taken title, whose session is then found, is
+// adopted; the pull request moves to it.
+func TestConfirmStart_409AdoptedContinuingStartMovesPullRequest(t *testing.T) {
+	e := newConfirmEnv(t)
+	s1 := e.seedBranched(e.repo.ID, "agent/1", 2*time.Hour)
+	pr := e.seedPull("agent/1", model.PullRequestOpen, 3, s1.ID, time.Hour)
+	e.loom.createErr = &loom.RejectedError{Status: 409, Message: "title taken"}
+	e.loom.onCreate = func() { e.loom.found = []loom.FoundSession{{ID: 9, CreatedAt: e.at(20)}} }
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.continuing())
+	if err != nil || !adopted {
+		t.Fatalf("ConfirmStart = %v, %v; want adopted", adopted, err)
+	}
+	if len(e.pulls.moves) != 1 || e.pulls.moves[pr.ID] != e.row.ID {
+		t.Fatalf("moves %v, want %s -> %s", e.pulls.moves, pr.ID, e.row.ID)
+	}
+}
+
+// A create loom never answered moves nothing: the pull request moves with the
+// session a later try finds.
+func TestConfirmStart_UnclearRetriedCreateMovesNothing(t *testing.T) {
+	e := newConfirmEnv(t)
+	s1 := e.seedBranched(e.repo.ID, "agent/1", 2*time.Hour)
+	e.seedPull("agent/1", model.PullRequestOpen, 3, s1.ID, time.Hour)
+	e.loom.createErr = loom.ErrUnreachable
+	if _, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.continuing()); !errors.Is(err, errStartUnconfirmed) {
+		t.Fatalf("err = %v, want errStartUnconfirmed", err)
+	}
+	if e.pulls.moveCalls != 0 {
+		t.Fatalf("moves %v, want none", e.pulls.moves)
+	}
 }

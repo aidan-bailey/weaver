@@ -867,6 +867,7 @@ export interface TransitionAction {
   session_policy: 'new' | 'reuse' | 'reuse_or_new' | 'end' | 'item_chat';
   post_output_as_comment: boolean;
   allow_home_repo: boolean;
+  continue_branch: boolean;
   enabled: boolean;
   position: number;
   created_by: string | null;
@@ -1126,18 +1127,6 @@ export async function getItemChecksStatus(
     headers: { Authorization: `Bearer ${adminToken}` },
   });
   if (!res.ok()) throw new Error(`Get item checks status failed (${res.status()}): ${await res.text()}`);
-  return (await res.json()).data;
-}
-
-/** Marks every open item due again; it answers 400 `item_checks_off` while the switch is off. */
-export async function recheckItemChecks(
-  request: APIRequestContext,
-  adminToken: string,
-): Promise<ItemChecksStatus> {
-  const res = await request.post(`${BASE_URL}/api/v1/admin/item-checks/recheck`, {
-    headers: { Authorization: `Bearer ${adminToken}` },
-  });
-  if (!res.ok()) throw new Error(`Recheck item checks failed (${res.status()}): ${await res.text()}`);
   return (await res.json()).data;
 }
 

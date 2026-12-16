@@ -7,13 +7,14 @@ import (
 )
 
 const (
-	gwEngineering  = "0198f1a0-aaaa-7000-8000-0000000000e1"
-	gwSupport      = "0198f1a0-aaaa-7000-8000-0000000000e2"
-	gwTransOne     = "0198f1a0-bbbb-7000-8000-0000000000f1"
-	gwTransTwo     = "0198f1a0-bbbb-7000-8000-0000000000f2"
-	gwAction       = "0198f1a0-cccc-7000-8000-0000000000a1"
-	gwSkillAction  = "0198f1a0-cccc-7000-8000-0000000000a2"
-	gwPromptAction = "0198f1a0-cccc-7000-8000-0000000000a3"
+	gwEngineering      = "0198f1a0-aaaa-7000-8000-0000000000e1"
+	gwSupport          = "0198f1a0-aaaa-7000-8000-0000000000e2"
+	gwTransOne         = "0198f1a0-bbbb-7000-8000-0000000000f1"
+	gwTransTwo         = "0198f1a0-bbbb-7000-8000-0000000000f2"
+	gwAction           = "0198f1a0-cccc-7000-8000-0000000000a1"
+	gwStartSkillAction = "0198f1a0-cccc-7000-8000-0000000000a4"
+	gwSkillAction      = "0198f1a0-cccc-7000-8000-0000000000a2"
+	gwPromptAction     = "0198f1a0-cccc-7000-8000-0000000000a3"
 )
 
 var gwStatuses = []map[string]any{
@@ -60,6 +61,8 @@ func gwServe(api *fakeAPI, prompt string) {
 			"session_policy": "item_chat", "skill_name": "triage", "post_output_as_comment": false, "enabled": true, "position": 1},
 		{"id": gwPromptAction, "transition_id": gwTransOne, "action_type": "run_agent", "agent": "designer", "prompt": "Design {{title}}", "context_fields": []string{},
 			"session_policy": "item_chat", "skill_name": nil, "post_output_as_comment": false, "enabled": true, "position": 2},
+		{"id": gwStartSkillAction, "transition_id": gwTransOne, "action_type": "start_session", "prompt": "Go", "context_fields": []string{},
+			"session_policy": "new", "skill_name": "implement", "post_output_as_comment": false, "allow_home_repo": false, "continue_branch": true, "enabled": true, "position": 3},
 	})
 	api.data("GET /api/v1/admin/workflows/"+gwEngineering+"/transitions/"+gwTransTwo+"/actions", []map[string]any{})
 	api.data("GET /api/v1/admin/workflows/transition-action-options", gwOptions)
@@ -105,6 +108,7 @@ func TestGetWorkflows_ByNameReadsTransitionsActionsAndTheRulesOnce(t *testing.T)
 		"start_session: new, reuse_or_new", "end_session: end (prompt optional)",
 		"run_agent: item_chat (prompt optional) (agent required)",
 		"Action " + gwSkillAction + ": run_agent, agent assistant, skill /triage",
+		"Action " + gwStartSkillAction + ": start_session, session policy new, skill /implement", "continues the item's branch: true",
 		"Action " + gwPromptAction + ": run_agent, agent designer, enabled",
 		"Agents a move may run: assistant (Assistant, standard), designer (Designer, read_only)",
 		"Prompt limit: 20000 characters",
@@ -116,8 +120,17 @@ func TestGetWorkflows_ByNameReadsTransitionsActionsAndTheRulesOnce(t *testing.T)
 	if n := strings.Count(text, "## Rules"); n != 1 {
 		t.Errorf("the rules print %d times, want once:\n%s", n, text)
 	}
-	if n := strings.Count(text, "may run in the home repository"); n != 1 {
-		t.Errorf("the home-repository switch prints %d times, want once (start_session only):\n%s", n, text)
+	// The prompt-only action names no skill: its line has no skill part at all.
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "Action "+gwPromptAction+":") && strings.Contains(line, "skill /") {
+			t.Errorf("the prompt-only action prints a skill part: %q", line)
+		}
+	}
+	if n := strings.Count(text, "may run in the home repository"); n != 2 {
+		t.Errorf("the home-repository switch prints %d times, want twice (the two start_session actions only):\n%s", n, text)
+	}
+	if n := strings.Count(text, "continues the item's branch"); n != 2 {
+		t.Errorf("the branch switch prints %d times, want twice (the two start_session actions only):\n%s", n, text)
 	}
 	if n := len(api.sent("GET /api/v1/admin/workflows/" + gwEngineering + "/transitions/")); n != 2 {
 		t.Errorf("read %d transitions' actions, want 2 (none for the project workflow)", n)
@@ -168,5 +181,23 @@ func TestGetWorkflows_UnknownOrAmbiguousNames(t *testing.T) {
 	text, isErr = runTool(t, handleGetWorkflows, map[string]any{"workflows": []string{"Engineering"}})
 	if !isErr || !strings.Contains(text, "matches several") || !strings.Contains(text, "id wf-2") {
 		t.Errorf("want the ambiguous candidates with IDs, got %v: %s", isErr, text)
+	}
+}
+
+// A type that needs an agent with no agent runnable says "none"; options with
+// no such type print no agents line.
+func TestFormatActionRules_SaysWhenNoAgentIsRunnable(t *testing.T) {
+	rules := func(agentRequired bool) string {
+		var sb strings.Builder
+		formatActionRules(&sb, &TransitionActionOptions{
+			ActionTypes: []TransitionActionTypeRule{{Type: "run_agent", SessionPolicies: []string{"item_chat"}, AgentRequired: agentRequired}},
+		})
+		return sb.String()
+	}
+	if got := rules(true); !strings.Contains(got, "\nAgents a move may run: none\n") {
+		t.Errorf("the rules lack the none line:\n%s", got)
+	}
+	if got := rules(false); strings.Contains(got, "Agents a move may run") {
+		t.Errorf("the rules print an agents line though no type needs an agent:\n%s", got)
 	}
 }

@@ -127,6 +127,37 @@ func (f *tpFakeNamespaces) ResolveNamespacesByIDs(_ context.Context, ids []uuid.
 	return out, nil
 }
 
+// tpFakeSkills holds shared and personal skills by name, and records each
+// Find call.
+type tpFakeSkills struct {
+	shared   map[string]string // name -> body
+	personal map[string]string
+	calls    []tpSkillCall
+	err      error
+}
+
+type tpSkillCall struct {
+	info           *model.AuthInfo
+	namespace, key string
+	personal       bool
+	name           string
+}
+
+func (f *tpFakeSkills) Find(_ context.Context, info *model.AuthInfo, namespace, projectKey string, personal bool, name string) (*model.AssistantSkill, error) {
+	f.calls = append(f.calls, tpSkillCall{info, namespace, projectKey, personal, name})
+	if f.err != nil {
+		return nil, f.err
+	}
+	list := f.shared
+	if personal {
+		list = f.personal
+	}
+	if body, ok := list[name]; ok {
+		return &model.AssistantSkill{Name: name, Body: body}, nil
+	}
+	return nil, errAssistantSkillNotFound
+}
+
 // --- fixture ---
 
 type tpFixture struct {
@@ -135,6 +166,7 @@ type tpFixture struct {
 	members   *tpFakeMembers
 	workflows *tpFakeWorkflows
 	types     *tpFakeTypeWorkflows
+	skills    *tpFakeSkills
 	project   *model.Project
 	item      *model.WorkItem
 	info      *model.AuthInfo
@@ -184,10 +216,11 @@ func newTPFixture() *tpFixture {
 			{Name: "todo", DisplayName: "To Do"}, {Name: "in_progress", DisplayName: "In Progress"},
 		}}}},
 	}
+	f.skills = &tpFakeSkills{}
 	f.svc = NewTransitionPromptService(TransitionPromptDeps{
 		Items: f.items, Members: f.members, Projects: &tpFakeProjects{project: f.project},
 		TypeWorkflows: f.types, Workflows: f.workflows, Namespaces: &tpFakeNamespaces{slug: "acme"},
-		BaseURL: "https://weaver.test",
+		Skills: f.skills, BaseURL: "https://weaver.test",
 	})
 	return f
 }
@@ -744,4 +777,128 @@ func TestRenderTransitionPrompt_StartSessionKeepsAgentGuidance(t *testing.T) {
 		t.Fatalf("prompt is %d bytes, over loom's %d", len(out), loomMaxPromptBytes)
 	}
 	wantContains(t, out, "## How to work", "Prefix every commit message with [PROJ-23].", "## Task\n\nWork on PROJ-23: Add the export", "### Comments")
+}
+
+// --- a start_session action's skill ---
+
+func tpSkillAction(actionType, prompt, skill string, fields ...string) model.TransitionAction {
+	a := tpAction(actionType, prompt, fields...)
+	a.SkillName = strPtr(skill)
+	return a
+}
+
+func TestRenderTransitionPrompt_StartSessionSkillFollowsPrompt(t *testing.T) {
+	f := newTPFixture()
+	f.skills.shared = map[string]string{"implement": "  Read the item.\nCommit the documents.  "}
+	a := tpSkillAction(model.TransitionActionStartSession, "Moved from {{from_status}} to {{to_status}}.", "implement")
+	out := f.render(t, a)
+	want := "Moved from To Do to In Progress.\n\nRead the item.\nCommit the documents."
+	if out != want {
+		t.Fatalf("got  %q\nwant %q", out, want)
+	}
+	if len(f.skills.calls) != 1 {
+		t.Fatalf("Find calls = %d, want 1", len(f.skills.calls))
+	}
+	c := f.skills.calls[0]
+	if c.info != f.info || c.namespace != "acme" || c.key != "PROJ" || c.personal || c.name != "implement" {
+		t.Fatalf("Find called with %+v", c)
+	}
+}
+
+func TestRenderTransitionPrompt_StartSessionSkillMissing(t *testing.T) {
+	f := newTPFixture()
+	a := tpSkillAction(model.TransitionActionStartSession, "Go.", "implement")
+	_, err := f.svc.RenderTransitionPrompt(context.Background(), f.info, f.item, a, "todo", "in_progress")
+	if asKey(err) != "transition_action_skill_not_found" || !errors.Is(err, model.ErrUnprocessable) {
+		t.Fatalf("err = %v, want transition_action_skill_not_found", err)
+	}
+	var ke *model.KeyedError
+	if !errors.As(err, &ke) || ke.Params["skill"] != "implement" {
+		t.Fatalf("params = %+v, want skill=implement", ke)
+	}
+}
+
+func TestRenderTransitionPrompt_StartSessionSkillNeverPersonal(t *testing.T) {
+	f := newTPFixture()
+	f.skills.personal = map[string]string{"implement": "mine"}
+	a := tpSkillAction(model.TransitionActionStartSession, "Go.", "implement")
+	_, err := f.svc.RenderTransitionPrompt(context.Background(), f.info, f.item, a, "todo", "in_progress")
+	if asKey(err) != "transition_action_skill_not_found" {
+		t.Fatalf("err = %v, want transition_action_skill_not_found", err)
+	}
+}
+
+func TestRenderTransitionPrompt_StartSessionSkillOtherErrorsAreWrapped(t *testing.T) {
+	f := newTPFixture()
+	boom := errors.New("boom")
+	f.skills.err = boom
+	a := tpSkillAction(model.TransitionActionStartSession, "Go.", "implement")
+	_, err := f.svc.RenderTransitionPrompt(context.Background(), f.info, f.item, a, "todo", "in_progress")
+	if !errors.Is(err, boom) || asKey(err) == "transition_action_skill_not_found" {
+		t.Fatalf("err = %v, want the wrapped failure", err)
+	}
+}
+
+func TestRenderTransitionPrompt_StartSessionSkillWithoutSkillService(t *testing.T) {
+	f := newTPFixture()
+	f.svc.skills = nil
+	a := tpSkillAction(model.TransitionActionStartSession, "Go.", "implement")
+	_, err := f.svc.RenderTransitionPrompt(context.Background(), f.info, f.item, a, "todo", "in_progress")
+	if asKey(err) != "transition_action_skill_not_found" {
+		t.Fatalf("err = %v, want transition_action_skill_not_found", err)
+	}
+}
+
+func TestRenderTransitionPrompt_StartSessionSkillCountsTowardTheLimit(t *testing.T) {
+	f := newTPFixture()
+	body := strings.Repeat("s", 20000)
+	f.skills.shared = map[string]string{"implement": body}
+	f.items.comments = nil
+	const comments = 50
+	commentBody := strings.Repeat("c", 1000)
+	for i := range comments {
+		f.items.comments = append(f.items.comments, model.Comment{
+			AuthorID: &f.alice, Body: commentBody, CreatedAt: tpEpoch.Add(time.Duration(i) * time.Minute),
+		})
+	}
+	out := f.render(t, tpSkillAction(model.TransitionActionStartSession, "{{comments}}", "implement"))
+	if len(out) > agentMaxTransitionPrompt {
+		t.Fatalf("len(out) = %d, over %d", len(out), agentMaxTransitionPrompt)
+	}
+	if !strings.HasSuffix(out, body) {
+		t.Fatal("the skill body must end the prompt, whole")
+	}
+	// Counted by body, not by the note's words, so rewording the note leaves
+	// this test alone.
+	if shown := strings.Count(out, commentBody); shown == 0 || shown >= comments {
+		t.Fatalf("%d of %d comments shown, want some dropped to make room for the skill and some kept", shown, comments)
+	}
+}
+
+func TestRenderTransitionPrompt_StartSessionSkillAloneWhenThePromptRendersEmpty(t *testing.T) {
+	f := newTPFixture()
+	f.item.Complexity = nil
+	f.skills.shared = map[string]string{"implement": "Read the item."}
+	out := f.render(t, tpSkillAction(model.TransitionActionStartSession, "{{complexity}}", "implement"))
+	if out != "Read the item." {
+		t.Fatalf("got %q, want the skill's body alone", out)
+	}
+}
+
+func TestRenderTransitionPrompt_StartSessionSkillBodyIsVerbatim(t *testing.T) {
+	f := newTPFixture()
+	f.skills.shared = map[string]string{"implement": "Use {{display_id}} and }} as written."}
+	out := f.render(t, tpSkillAction(model.TransitionActionStartSession, "Go.", "implement"))
+	if !strings.HasSuffix(out, "\n\nUse {{display_id}} and }} as written.") {
+		t.Fatalf("got %q", out)
+	}
+}
+
+func TestRenderTransitionPrompt_RunAgentSkillNotAppended(t *testing.T) {
+	f := newTPFixture()
+	f.skills.shared = map[string]string{"implement": "body"}
+	out := f.render(t, tpSkillAction(model.TransitionActionRunAgent, "Go.", "implement"))
+	if out != "Go." || len(f.skills.calls) != 0 {
+		t.Fatalf("out = %q, Find calls = %d", out, len(f.skills.calls))
+	}
 }

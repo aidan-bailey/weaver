@@ -503,7 +503,10 @@ func (s *AgentSessionService) closeKilling(ctx context.Context, r *closeRun) boo
 		return false
 	}
 	// One more read, so the branch facts stored are the last loom had: the kill removes
-	// the worktree. A failed read never holds the close back.
+	// the worktree. A failed read never holds the close back, and neither does a read
+	// answering not found: the kill below settles a session loom no longer has. The read
+	// repeats on each ErrNotFinished retry, one GET per retry; marking it done once
+	// would need state kept across the worker's passes.
 	if _, st, rerr := s.loom.Session(ctx, *r.row.LoomSessionID); rerr != nil {
 		log.Ctx(ctx).Warn().Err(rerr).Str("loom_session_row", r.row.ID.String()).Msg("closing an agent session: reading loom before the kill failed; killing with what is stored")
 	} else {

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -1011,6 +1013,53 @@ func TestAgentClose_KillsWhenThePreKillReadFails(t *testing.T) {
 
 	if len(e.loom.killed) != 1 || strVal(row.CloseStep) != "closed" {
 		t.Fatalf("killed %v step %s, want one kill and closed", e.loom.killed, strVal(row.CloseStep))
+	}
+}
+
+// A pre-kill read answering not found is not a reason to skip the kill: the
+// kill's own not-found settles a session loom no longer has, and the close ends.
+func TestAgentClose_KillsWhenThePreKillReadAnswersNotFound(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepKilling)
+	e.loom.sessionErrs = []error{nil, loom.ErrNotFound}
+
+	e.advance(t)
+
+	if len(e.loom.killed) != 1 || strVal(row.CloseStep) != "closed" || row.EndedAt == nil {
+		t.Fatalf("killed %v step %s ended %v, want one kill and closed", e.loom.killed, strVal(row.CloseStep), row.EndedAt)
+	}
+}
+
+// A failed pre-kill read is logged at warn level with the row's id, so a close
+// that killed with stale branch facts can be traced.
+func TestAgentClose_PreKillReadFailureLogsAWarningWithTheRow(t *testing.T) {
+	for name, readErr := range map[string]error{"unreachable": loom.ErrUnreachable, "not found": loom.ErrNotFound} {
+		t.Run(name, func(t *testing.T) {
+			e := newASEnv(t)
+			row := e.closingRow(t, model.LoomCloseStepKilling)
+			e.loom.sessionErrs = []error{nil, readErr}
+			var logs bytes.Buffer
+			ctx := zerolog.New(&logs).WithContext(context.Background())
+
+			if err := e.svc.AdvanceCloses(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			var warned []string
+			for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+				if strings.Contains(line, "reading loom before the kill failed") {
+					warned = append(warned, line)
+				}
+			}
+			if len(warned) != 1 {
+				t.Fatalf("log lines about the pre-kill read = %d, want 1; log: %s", len(warned), logs.String())
+			}
+			for _, want := range []string{`"level":"warn"`, `"loom_session_row":"` + row.ID.String() + `"`} {
+				if !strings.Contains(warned[0], want) {
+					t.Errorf("log line %s lacks %s", warned[0], want)
+				}
+			}
+		})
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -1578,5 +1579,122 @@ func TestAgentSession_RecordsTransitionCloseRequest(t *testing.T) {
 	}
 	if got := noneLog.all(); len(got) != 0 {
 		t.Fatalf("entries = %+v, want none", got)
+	}
+}
+
+// transitionAgentEnv is an asEnv whose session service resolves the given
+// session agents, as main wires it.
+func transitionAgentEnv(t *testing.T, agents ...model.AssistantAgent) *asEnv {
+	t.Helper()
+	e := newASEnv(t)
+	d := e.deps(e.loom)
+	d.Agents = NewAssistantAgentService(AssistantAgentDeps{Repo: newAagRepo(agents...)}).In(assistant.PlaceSession)
+	e.svc = NewAgentSessionService(d)
+	return e
+}
+
+// startWithAgent applies a start_session action naming agentID.
+func (e *asEnv) startWithAgent(t *testing.T, policy string, agentID *uuid.UUID) (*SessionDispatch, error) {
+	t.Helper()
+	return e.svc.ApplyTransitionAction(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23,
+		model.TransitionAction{ID: uuid.New(), ActionType: model.TransitionActionStartSession, SessionPolicy: policy,
+			AgentID: agentID, Position: 1}, startPrompt, testMove)
+}
+
+// A start_session action that names a session agent starts the session as it:
+// loom's create carries the agent's settings and the first prompt its role next
+// to the action's own prompt, and the row names the agent.
+func TestStartForTransition_RunsAsTheActionsAgent(t *testing.T) {
+	agent := qsSessionAgent("implementer")
+	agent.Name = "Implementer"
+	e := transitionAgentEnv(t, agent)
+
+	d, err := e.startWithAgent(t, model.SessionPolicyNew, &agent.ID)
+	if err != nil || d.Outcome != DispatchStarted {
+		t.Fatalf("dispatch %+v, err %v", d, err)
+	}
+	if len(e.loom.created) != 1 {
+		t.Fatalf("loom creates = %d, want 1", len(e.loom.created))
+	}
+	req := e.loom.created[0]
+	if req.Model != "opus" || req.Effort != "high" || req.Account != "work" || req.PermissionMode != "auto" ||
+		req.MCPServers["weaver"].Env["WEAVER_TOOLSET"] != assistant.ToolSetAgent {
+		t.Errorf("create = %+v, want the agent's settings", req)
+	}
+	role, task := strings.Index(req.Prompt, "## Your role: Implementer"), strings.Index(req.Prompt, "## Task")
+	if role < 0 || task < role || !strings.Contains(req.Prompt, "Build it.") || !strings.Contains(req.Prompt[task:], startPrompt) {
+		t.Errorf("the first prompt lacks the role section or the action's task:\n%.800s", req.Prompt)
+	}
+	row := e.sessions.rows[d.RowID]
+	if row == nil || row.AgentID == nil || *row.AgentID != agent.ID {
+		t.Fatalf("the session row = %+v, want AgentID %s", row, agent.ID)
+	}
+}
+
+// An action whose agent was deleted after the save fails its start, with the
+// agent's id as the key's parameter, before loom is called or a row written.
+func TestStartForTransition_AgentGoneFailsTheStart(t *testing.T) {
+	e := transitionAgentEnv(t) // no session agent at all
+	gone := uuid.New()
+
+	_, err := e.startWithAgent(t, model.SessionPolicyNew, &gone)
+	if _, params := model.ErrorKey(err); asKey(err) != "agent_session_agent_unknown" || params["agent"] != gone.String() {
+		t.Fatalf("err = %v, want agent_session_agent_unknown naming %s", err, gone)
+	}
+	if len(e.loom.created) != 0 || len(e.sessions.rows) != 0 || len(e.queue.rows) != 0 {
+		t.Errorf("a failed start left loom creates %d, rows %d, queued starts %d", len(e.loom.created), len(e.sessions.rows), len(e.queue.rows))
+	}
+}
+
+// A start queued behind a closing session keeps the action's agent, for the
+// worker's start to run as.
+func TestStartForTransition_QueuedStartKeepsTheAgent(t *testing.T) {
+	agent := qsSessionAgent("implementer")
+	for name, want := range map[string]*uuid.UUID{"an agent": &agent.ID, "no agent": nil} {
+		t.Run(name, func(t *testing.T) {
+			e := transitionAgentEnv(t, agent)
+			e.seed(t, "closing")
+			d, err := e.startWithAgent(t, model.SessionPolicyNew, want)
+			if err != nil || d.Outcome != DispatchQueued {
+				t.Fatalf("dispatch %+v, err %v", d, err)
+			}
+			q := e.queue.rows[e.item.ID]
+			if q == nil || (q.AgentID == nil) != (want == nil) || (want != nil && *q.AgentID != *want) {
+				t.Fatalf("queued start %+v, want AgentID %v", q, want)
+			}
+		})
+	}
+}
+
+// A start that cannot connect is queued with the action's agent too.
+func TestStartForTransition_RetryQueuedStartKeepsTheAgent(t *testing.T) {
+	agent := qsSessionAgent("implementer")
+	e := transitionAgentEnv(t, agent)
+	e.loom.createErr = loom.ErrNotSent
+	_, err := e.startWithAgent(t, model.SessionPolicyNew, &agent.ID)
+	wantRetryingUntil(t, err, e.now.Add(time.Hour))
+	if q := e.queue.rows[e.item.ID]; q == nil || q.AgentID == nil || *q.AgentID != agent.ID {
+		t.Fatalf("queued start %+v, want AgentID %s", q, agent.ID)
+	}
+}
+
+// With reuse_or_new on a live session that runs as no agent, the action's
+// agent changes nothing: the session is prompted as it is, and is not started
+// again or given the agent.
+func TestApplyTransitionAction_ReuseKeepsTheSessionsAgent(t *testing.T) {
+	agent := qsSessionAgent("implementer")
+	e := transitionAgentEnv(t, agent)
+	row := e.seed(t, "Ready")
+	created, sent := len(e.loom.created), len(e.loom.sent)
+
+	d, err := e.startWithAgent(t, model.SessionPolicyReuseOrNew, &agent.ID)
+	if err != nil || d.Outcome != DispatchPrompted || d.RowID != row.ID {
+		t.Fatalf("dispatch %+v, err %v, want the live session prompted", d, err)
+	}
+	if len(e.loom.created) != created || len(e.loom.sent) != sent+1 {
+		t.Errorf("loom creates %d -> %d, sends %d -> %d; want a send only", created, len(e.loom.created), sent, len(e.loom.sent))
+	}
+	if row.AgentID != nil {
+		t.Errorf("the session's AgentID = %v, want nil", row.AgentID)
 	}
 }

@@ -2368,10 +2368,10 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   every reference to an agent is) and carries a shared skill in `skill_name`, a `prompt`, or both. A
   CHECK requires an agent and at least one of skill and prompt, `context_fields` empty (the item
   chat's own preamble describes the item) and `post_output_as_comment` false (the agent posts its own
-  hand-off), and forbids an agent on every other type, and a skill on every type but `start_session`. A write names the agent by `agent`,
+  hand-off), and forbids an agent on `prompt_session` and `end_session`, and a skill on every type but `start_session`. A write names the agent by `agent`,
   its key, and every read returns the key in `agent`. The service rejects a missing or unknown agent
   (`transition_action_agent_required`, `transition_action_agent_unknown`), one whose unattended rule
-  is `off` (`transition_action_agent_not_unattended`), an agent on another type
+  is `off` (`transition_action_agent_not_unattended`), an agent on `prompt_session` or `end_session`
   (`transition_action_agent_unsupported`), neither skill nor prompt
   (`transition_action_run_needs_skill_or_prompt`) and the context-fields and post-output cases
   (`transition_action_context_fields_unsupported`, `transition_action_post_output_unsupported`).
@@ -2383,6 +2383,21 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   move's action with `transition_action_prompt_empty`. Deleting an agent, or turning its rule `off`,
   is refused while any action, disabled ones too, names it (`assistant_agent_in_use`).
   `ApplyTransitionAction` refuses the type, since a run never goes through an agent session.
+- A `start_session` action may name a session agent (migration `000118_start_session_agent` dropped
+  `agent_id IS NULL` from its arm of the CHECK `workflow_transition_actions_type_policy`; the down
+  migration clears those agents first). The agent is optional, and a write names it by `agent`, its key, as
+  `run_agent`'s is: `""` on an update clears it, and a type change clears a kept one unless the request
+  names one. `resolveActionAgent` refuses a key that names no agent (`transition_action_agent_unknown`) and a
+  chat agent (`transition_action_agent_place`, `place` `session`), as it refuses a session agent on a
+  `run_agent`; the unattended rule is `run_agent`'s alone, and a save checks no sizes (the start checks
+  the agent's instructions and the prompt against `agentMaxTransitionPrompt`). `startForTransition` and
+  `newQueuedStart` pass the action's `AgentID` on, so the session, or the queued start the worker later
+  runs, is started as that agent (see "Loom agent sessions"); with `reuse_or_new` a live session is
+  prompted as it is, whatever agent the action names. An agent deleted after the save fails the start
+  with `agent_session_agent_unknown`. The options list the choices: `session_agents` (`key` and `name`,
+  never null) beside `agents`, which stays the chat agents a `run_agent` may name, and each type's rule
+  has `agent_optional` (true for `start_session`) beside `agent_required`, which stays true for
+  `run_agent` only.
 - A `start_session` action may also carry a `skill_name`: the skill's body follows the rendered
   prompt (`RenderTransitionPrompt`), resolved as the mover in the item's project and never a
   personal skill, and a missing one fails the action with `transition_action_skill_not_found`.

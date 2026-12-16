@@ -330,7 +330,8 @@ func TestTransitionActionHandler_CreateRunAgent(t *testing.T) {
 		"no agent":                 {`{"action_type":"run_agent","skill_name":"triage"}`, "transition_action_agent_required"},
 		"unknown agent":            {`{"action_type":"run_agent","agent":"nobody","skill_name":"triage"}`, "transition_action_agent_unknown"},
 		"agent that is off":        {`{"action_type":"run_agent","agent":"parked","skill_name":"triage"}`, "transition_action_agent_not_unattended"},
-		"agent on start_session":   {`{"action_type":"start_session","agent":"assistant","prompt":"x"}`, "transition_action_agent_unsupported"},
+		"agent on prompt_session":  {`{"action_type":"prompt_session","agent":"implementer","prompt":"x"}`, "transition_action_agent_unsupported"},
+		"agent on end_session":     {`{"action_type":"end_session","agent":"implementer"}`, "transition_action_agent_unsupported"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -539,6 +540,122 @@ func TestTransitionActionUpdate_KeptAgentResolvedByID(t *testing.T) {
 	}
 	if got := e.repo.actions[a.ID]; got.AgentID == nil || *got.AgentID != before || !got.Enabled {
 		t.Errorf("stored agent id = %v enabled = %v, want %s and true", got.AgentID, got.Enabled, before)
+	}
+}
+
+func TestTransitionActionHandler_StartSession_WithSessionAgent(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"start_session","agent":"implementer","prompt":"Build {{title}}"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", w.Code, w.Body.String())
+	}
+	d := actionData(t, w)
+	if d["agent"] != "implementer" || d["action_type"] != "start_session" {
+		t.Errorf("created %v, want a start_session naming implementer", d)
+	}
+	stored := e.repo.actions[uuid.MustParse(d["id"].(string))]
+	if stored.AgentID == nil || *stored.AgentID != e.agents.byKey("implementer").ID {
+		t.Errorf("stored agent id = %v, want implementer's row id", stored.AgentID)
+	}
+}
+
+func TestTransitionActionHandler_StartSession_ChatAgentRefused(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"start_session","agent":"reader-bot","prompt":"x"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Error struct {
+			Key    string            `json:"error_key"`
+			Params map[string]string `json:"params"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"agent": "reader-bot", "type": "start_session", "place": "session"}
+	if resp.Error.Key != "transition_action_agent_place" || resp.Error.Params["place"] != "session" || fmt.Sprint(resp.Error.Params) != fmt.Sprint(want) {
+		t.Errorf("error %+v, want transition_action_agent_place %v", resp.Error, want)
+	}
+	if len(e.repo.actions) != 0 {
+		t.Errorf("%d actions stored", len(e.repo.actions))
+	}
+}
+
+func TestTransitionActionHandler_StartSession_UnknownAgentRefused(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"start_session","agent":"nobody","prompt":"x"}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_agent_unknown" {
+		t.Fatalf("expected 400 transition_action_agent_unknown, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestTransitionActionHandler_StartSession_NoAgentField(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"start_session","prompt":"x"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", w.Code, w.Body.String())
+	}
+	if v, ok := actionData(t, w)["agent"]; !ok || v != nil {
+		t.Errorf("agent = %v (present %v), want null", v, ok)
+	}
+}
+
+func TestTransitionActionHandler_StartSession_ClearsItsAgent(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	a := e.create(t, `{"action_type":"start_session","agent":"implementer","prompt":"x"}`)
+	w := e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(), `{"agent":""}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if v := actionData(t, w)["agent"]; v != nil {
+		t.Errorf("agent = %v, want null", v)
+	}
+	if stored := e.repo.actions[a.ID]; stored.AgentID != nil || stored.Agent != nil {
+		t.Errorf("stored agent = %v / %v, want none", stored.Agent, stored.AgentID)
+	}
+}
+
+func TestTransitionActionHandler_StartSession_KeepsItsAgentOnAPartialUpdate(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	a := e.create(t, `{"action_type":"start_session","agent":"implementer","prompt":"x"}`)
+	w := e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(), `{"prompt":"y"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if d := actionData(t, w); d["agent"] != "implementer" || d["prompt"] != "y" {
+		t.Errorf("got %v, want the agent kept", d)
+	}
+}
+
+// A start_session that names an agent can change to another type only by
+// dropping the agent: prompt_session takes none.
+func TestTransitionActionHandler_StartSession_TypeChangeClearsItsAgent(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	a := e.create(t, `{"action_type":"start_session","agent":"implementer","prompt":"x"}`)
+	w := e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(), `{"action_type":"prompt_session","session_policy":"reuse"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if d := actionData(t, w); d["action_type"] != "prompt_session" || d["agent"] != nil {
+		t.Errorf("got %v, want a prompt_session with no agent", d)
+	}
+	if stored := e.repo.actions[a.ID]; stored.AgentID != nil {
+		t.Errorf("stored agent id = %v, want nil", stored.AgentID)
+	}
+}
+
+func TestTransitionActionHandler_PromptSession_AgentStillRefused(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"prompt_session","agent":"implementer","prompt":"x"}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_agent_unsupported" {
+		t.Fatalf("expected 400 transition_action_agent_unsupported, got %d: %s", w.Code, w.Body.String())
+	}
+	a := e.create(t, `{"action_type":"prompt_session","prompt":"x"}`)
+	w = e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(), `{"agent":"implementer"}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_agent_unsupported" {
+		t.Fatalf("expected 400 transition_action_agent_unsupported on update, got %d: %s", w.Code, w.Body.String())
 	}
 }
 
@@ -882,6 +999,7 @@ func TestTransitionActionHandler_Options(t *testing.T) {
 				PromptRequired  bool     `json:"prompt_required"`
 				SkillRequired   bool     `json:"skill_required"`
 				AgentRequired   bool     `json:"agent_required"`
+				AgentOptional   bool     `json:"agent_optional"`
 			} `json:"action_types"`
 			Agents []struct {
 				Key            string `json:"key"`
@@ -906,7 +1024,7 @@ func TestTransitionActionHandler_Options(t *testing.T) {
 	if d.ActionTypes[2].PromptRequired {
 		t.Error("action_types[2].prompt_required = true, want false")
 	}
-	if last := d.ActionTypes[3]; last.Type != "run_agent" || !last.AgentRequired || last.SkillRequired || last.PromptRequired {
+	if last := d.ActionTypes[3]; last.Type != "run_agent" || !last.AgentRequired || last.AgentOptional || last.SkillRequired || last.PromptRequired {
 		t.Errorf("action_types[3] = %+v", last)
 	}
 	if len(d.Agents) != 2 || d.Agents[0].Key != "assistant" || d.Agents[0].Name != "Assistant" || d.Agents[0].UnattendedRule != "standard" ||
@@ -954,6 +1072,80 @@ func TestTransitionActionHandler_Options_AgentsAreChatAgents(t *testing.T) {
 	}
 	if !slices.Equal(keys, []string{"assistant", "reader-bot"}) {
 		t.Fatalf("options.agents = %v, want [assistant reader-bot]", keys)
+	}
+}
+
+// getOptions reads the options as the admin and returns the raw data object.
+func (e *transitionActionEnv) getOptions(t *testing.T) map[string]json.RawMessage {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/workflows/transition-action-options", nil)
+	req = req.WithContext(model.ContextWithAuthInfo(req.Context(), e.admin))
+	w := httptest.NewRecorder()
+	e.optionsRouter().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	return resp.Data
+}
+
+// session_agents lists the session agents by key and name; the start_session
+// rule says its agent is optional while run_agent's stays required.
+func TestTransitionActionHandler_Options_SessionAgents(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	data := e.getOptions(t)
+
+	var sessionAgents []map[string]string
+	if err := json.Unmarshal(data["session_agents"], &sessionAgents); err != nil {
+		t.Fatal(err)
+	}
+	want := []map[string]string{{"key": "implementer", "name": "Implementer"}}
+	if fmt.Sprint(sessionAgents) != fmt.Sprint(want) {
+		t.Errorf("session_agents = %v, want %v", sessionAgents, want)
+	}
+
+	var types []struct {
+		Type          string `json:"type"`
+		AgentRequired bool   `json:"agent_required"`
+		AgentOptional bool   `json:"agent_optional"`
+	}
+	if err := json.Unmarshal(data["action_types"], &types); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][2]bool{}
+	for _, ty := range types {
+		got[ty.Type] = [2]bool{ty.AgentRequired, ty.AgentOptional}
+	}
+	wantFlags := map[string][2]bool{"start_session": {false, true}, "prompt_session": {false, false},
+		"end_session": {false, false}, "run_agent": {true, false}}
+	if fmt.Sprint(got) != fmt.Sprint(wantFlags) {
+		t.Errorf("agent_required/agent_optional by type = %v, want %v", got, wantFlags)
+	}
+
+	var agents []struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(data["agents"], &agents); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range agents {
+		if a.Key == "implementer" {
+			t.Errorf("options.agents lists the session agent: %+v", agents)
+		}
+	}
+}
+
+// With no session agent, session_agents is an empty array, not null.
+func TestTransitionActionHandler_Options_NoSessionAgentsIsEmptyArray(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	e.agents.agents = e.agents.agents[:3]
+	if got := string(e.getOptions(t)["session_agents"]); got != "[]" {
+		t.Errorf("session_agents = %s, want []", got)
 	}
 }
 

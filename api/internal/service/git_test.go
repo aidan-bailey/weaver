@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -30,13 +31,16 @@ func (f *gitKeysFake) ValidateAPIKey(_ context.Context, key string) (*model.Auth
 
 type gitMirrorFake struct {
 	exists, layout, writable bool
+	layoutErr                error
 	serveErr                 error
 	served                   []gitmirror.ServeRequest
 }
 
-func (f *gitMirrorFake) Exists(uuid.UUID) bool    { return f.exists }
-func (f *gitMirrorFake) HasLayout(uuid.UUID) bool { return f.layout }
-func (f *gitMirrorFake) Writable(uuid.UUID) bool  { return f.writable }
+func (f *gitMirrorFake) Exists(uuid.UUID) bool { return f.exists }
+func (f *gitMirrorFake) CheckLayout(uuid.UUID) (bool, error) {
+	return f.layout && f.layoutErr == nil, f.layoutErr
+}
+func (f *gitMirrorFake) Writable(uuid.UUID) bool { return f.writable }
 func (f *gitMirrorFake) Serve(_ context.Context, req gitmirror.ServeRequest) error {
 	f.served = append(f.served, req)
 	return f.serveErr
@@ -216,6 +220,13 @@ func TestGitService_Open(t *testing.T) {
 			mutate:  func(f *gitFixture) { f.mirror.layout = false }},
 		{name: "no layout, clone", info: plainUser(), repoNm: "My Repo",
 			mutate: func(f *gitFixture) { f.mirror.layout = false }},
+		{name: "unknown layout version, push", info: plainUser(), repoNm: "My Repo", push: true, status: 409,
+			message: "Weaver's copy is in a layout this version of Weaver does not know, so it cannot take pushes",
+			mutate: func(f *gitFixture) {
+				f.mirror.layoutErr = fmt.Errorf("%w: weaver-layout holds \"3\"", gitmirror.ErrUnknownLayout)
+			}},
+		{name: "unknown layout version, clone", info: plainUser(), repoNm: "My Repo",
+			mutate: func(f *gitFixture) { f.mirror.layoutErr = gitmirror.ErrUnknownLayout }},
 		{name: "read-only mount, push", info: plainUser(), repoNm: "My Repo", push: true, status: 503,
 			message: "the API's mirror mount is read-only",
 			mutate:  func(f *gitFixture) { f.mirror.writable = false }},
@@ -252,12 +263,13 @@ func TestGitService_Open_DependencyErrorsAreNotGitErrors(t *testing.T) {
 	}{
 		{"repository lookup", func(f *gitFixture) { f.repos.repo, f.repos.err = nil, boom }},
 		{"mirror status", func(f *gitFixture) { f.mirrors.err = boom }},
+		{"layout file read", func(f *gitFixture) { f.mirror.layoutErr = boom }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newGitFixture()
 			tt.mutate(f)
-			err := NewGitService(f.deps).Open(context.Background(), plainUser(), f.repo.ID, "My Repo", false)
+			err := NewGitService(f.deps).Open(context.Background(), plainUser(), f.repo.ID, "My Repo", true)
 			var ge *GitError
 			if !errors.Is(err, boom) || errors.As(err, &ge) {
 				t.Fatalf("err = %v, want boom wrapped and no GitError", err)

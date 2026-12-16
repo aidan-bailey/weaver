@@ -24,7 +24,7 @@ type GitKeys interface {
 // (*gitmirror.Server).
 type GitMirror interface {
 	Exists(repoID uuid.UUID) bool
-	HasLayout(repoID uuid.UUID) bool
+	CheckLayout(repoID uuid.UUID) (bool, error)
 	Writable(repoID uuid.UUID) bool
 	Serve(ctx context.Context, req gitmirror.ServeRequest) error
 }
@@ -166,7 +166,15 @@ func (s *GitService) Open(ctx context.Context, info *model.AuthInfo, repoID uuid
 		return gitErr(http.StatusConflict, "Weaver's copy is not ready yet")
 	}
 	if push {
-		if !s.mirror.HasLayout(repoID) {
+		converted, err := s.mirror.CheckLayout(repoID)
+		switch {
+		case errors.Is(err, gitmirror.ErrUnknownLayout):
+			// A newer Weaver may have written it; the sync fails on it
+			// rather than converting, so it never becomes ready by itself.
+			return gitErr(http.StatusConflict, "Weaver's copy is in a layout this version of Weaver does not know, so it cannot take pushes")
+		case err != nil:
+			return fmt.Errorf("checking the copy's layout: %w", err)
+		case !converted:
 			return gitErr(http.StatusConflict, "Weaver's copy is not ready for pushes yet; it converts at its next sync")
 		}
 		if !s.mirror.Writable(repoID) {

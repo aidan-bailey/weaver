@@ -316,30 +316,30 @@ func TestServer_StderrStaysOutOfOut(t *testing.T) {
 	}
 }
 
-func TestServer_ExistsAndHasLayout(t *testing.T) {
+func TestServer_ExistsAndCheckLayout(t *testing.T) {
 	s, root := newServerT(t, "true", nil)
 	id := uuid.New()
-	if s.Exists(id) || s.HasLayout(id) {
-		t.Error("Exists or HasLayout for a repository with no directory")
+	if ok, err := s.CheckLayout(id); s.Exists(id) || ok || err != nil {
+		t.Errorf("Exists = %v, CheckLayout = %v, %v for a repository with no directory, want false, false, nil", s.Exists(id), ok, err)
 	}
 	dir := filepath.Join(root, id.String()+".git")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if !s.Exists(id) || s.HasLayout(id) {
-		t.Errorf("Exists = %v, HasLayout = %v for a bare directory, want true and false", s.Exists(id), s.HasLayout(id))
+	if ok, err := s.CheckLayout(id); !s.Exists(id) || ok || err != nil {
+		t.Errorf("Exists = %v, CheckLayout = %v, %v for a bare directory, want true, false, nil", s.Exists(id), ok, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, LayoutFile), []byte(layoutVersion+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !s.HasLayout(id) {
-		t.Error("HasLayout = false for a directory with the layout file")
+	if ok, err := s.CheckLayout(id); !ok || err != nil {
+		t.Errorf("CheckLayout = %v, %v for a directory with the layout file, want true, nil", ok, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, LayoutFile), []byte("3\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if s.HasLayout(id) {
-		t.Error("HasLayout = true for a layout version this build does not know")
+	if ok, err := s.CheckLayout(id); ok || !errors.Is(err, ErrUnknownLayout) {
+		t.Errorf("CheckLayout = %v, %v for a layout version this build does not know, want false and ErrUnknownLayout", ok, err)
 	}
 	if !s.RootWritable() {
 		t.Error("RootWritable = false for a temp directory")

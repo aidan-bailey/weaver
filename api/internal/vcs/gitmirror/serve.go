@@ -216,8 +216,10 @@ func (s *Server) Exists(repoID uuid.UUID) bool {
 	return err == nil && fi.IsDir()
 }
 
-// HasLayout reports whether the repository's directory holds the fork layout.
-func (s *Server) HasLayout(repoID uuid.UUID) bool { return HasLayout(s.dir(repoID)) }
+// CheckLayout is CheckLayout of the repository's directory: whether it holds
+// the fork layout, and an error wrapping ErrUnknownLayout for a version this
+// build does not know.
+func (s *Server) CheckLayout(repoID uuid.UUID) (bool, error) { return CheckLayout(s.dir(repoID)) }
 
 // Writable reports whether the repository's directory exists and this process
 // may write it. A push into a directory it cannot write fails inside git with

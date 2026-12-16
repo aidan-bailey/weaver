@@ -659,7 +659,7 @@ func TestGit_ReadinessRefusals(t *testing.T) {
 		{"a copy not yet converted to the hosted layout", func(c *gitEnvConfig) { c.noLayout = true }, true, 409,
 			"Weaver's copy is not ready for pushes yet; it converts at its next sync"},
 		{"a copy whose layout version is unknown", func(c *gitEnvConfig) { c.layoutText = "3\n" }, true, 409,
-			"Weaver's copy is not ready for pushes yet; it converts at its next sync"},
+			"Weaver's copy is in a layout this version of Weaver does not know, so it cannot take pushes"},
 		{"MIRROR_DIR unset", func(c *gitEnvConfig) { c.hostingOff = true }, false, 503,
 			"repository hosting is not available"},
 		{"a read-only mirror directory", func(c *gitEnvConfig) { c.readOnlyDir = true }, true, 503,

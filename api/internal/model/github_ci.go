@@ -125,3 +125,63 @@ type GitHubCIJob struct {
 	LogTruncated bool
 	LogAttempts  int
 }
+
+// CISyncProgress is what one sync of a repository carries from one attempt to
+// the next, stored on its github_ci_syncs row.
+type CISyncProgress struct {
+	RunsETag          string
+	ListFloorAt       *time.Time // creation time of the oldest run the list page covers; nil when it covers every run
+	ActiveWorkflowIDs []int64    // nil: the workflows were never read
+	SeededBranch      *string    // the default branch the seed last read
+	CaughtUp          bool
+	Active            bool // has an unfinished run
+	Anonymous         bool // the sync had no credential
+}
+
+// CISyncClaim is a repository leased for one CI sync, with the progress its
+// sync row held when it was claimed.
+type CISyncClaim struct {
+	Repo     SourceRepo
+	Token    uuid.UUID
+	Progress CISyncProgress
+}
+
+// CISyncResult is the outcome of one sync. Status is CISyncOK or CISyncError;
+// ErrorKey is set only for an error. Progress is stored either way.
+type CISyncResult struct {
+	Status   string
+	ErrorKey *string
+	Progress CISyncProgress
+	Changed  bool // the sync wrote a run, job or log change
+}
+
+// CISyncState is the client-facing sync state of one repository. Status is
+// derived as DeriveIssueSyncStatus derives it.
+type CISyncState struct {
+	Status                      string
+	ErrorKey                    *string
+	LastSyncedAt, ChangedAt     *time.Time
+	CaughtUp, Anonymous, Active bool
+}
+
+// CIJobsTarget is a run whose jobs are to be read: its saved jobs ETag (empty
+// when none) and whether the run has finished.
+type CIJobsTarget struct {
+	RunID    int64
+	ETag     string
+	Finished bool
+}
+
+// CILogTarget is a job whose failed-step log is to be fetched, with its
+// stored steps and the downloads already tried.
+type CILogTarget struct {
+	JobID    int64
+	Steps    []GitHubCIStep
+	Attempts int
+}
+
+// CIBacklog is the work a repository still owes: finished runs whose jobs are
+// not read whole, failed jobs whose log is pending, and a recent unfinished run.
+type CIBacklog struct {
+	JobsOwed, LogsPending, Active bool
+}

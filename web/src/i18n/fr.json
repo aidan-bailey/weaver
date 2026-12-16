@@ -702,6 +702,8 @@
   "errors.agent_job_log_unavailable": "Loom ne peut pas fournir les journaux de tâches de cette session.",
   "errors.agent_job_log_gone": "Le journal de cette tâche n'est plus disponible.",
   "errors.agent_session_active": "Cet élément a déjà une session d'agent active.",
+  "errors.agent_session_agent_unknown": "Il n'existe aucun agent de session \"{{agent}}\".",
+  "errors.agent_session_agent_refused": "Un agent ne peut pas démarrer une session sous un autre agent.",
   "errors.agent_session_ask_closed": "Cette question n'est plus ouverte : {{message}}",
   "errors.agent_session_closing": "Cette session d'agent est en cours de fermeture.",
   "errors.queued_start_close_failed": "La fermeture de la session a échoué, la session suivante n'a donc pas été démarrée.",

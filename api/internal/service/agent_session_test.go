@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/storage"
@@ -3790,5 +3791,48 @@ func TestAgentSessionService_Get_PullRequestReadFailureLeavesItNil(t *testing.T)
 	}
 	if view.PullRequest != nil || view.Session == nil {
 		t.Fatalf("view %+v", view)
+	}
+}
+
+// createInLoom sends the plan's tool set as WEAVER_TOOLSET, whatever it is: a
+// session agent's set is validated when it is saved (only agent is valid end
+// to end), so this is the one place a different name can be seen.
+func TestStartToolSet_IsTheAgents(t *testing.T) {
+	e := newASEnv(t)
+	plan := &startPlan{prompt: "go", toolSet: "other", permissionMode: "plan", slug: "acme"}
+	row := &model.LoomSession{Title: "PROJ-23", LoomWorkspace: "weaver"}
+	if _, err := e.svc.createInLoom(context.Background(), plan, row, "secret"); err != nil {
+		t.Fatal(err)
+	}
+	req := e.loom.created[0]
+	if got := req.MCPServers["weaver"].Env["WEAVER_TOOLSET"]; got != "other" {
+		t.Fatalf("WEAVER_TOOLSET = %q, want the plan's", got)
+	}
+	if req.PermissionMode != "plan" {
+		t.Fatalf("PermissionMode = %q, want the plan's", req.PermissionMode)
+	}
+}
+
+// A start that names both an id and a key runs as the id's agent: AgentID wins.
+func TestAgentStart_AgentIDWinsOverAgent(t *testing.T) {
+	e := newASEnv(t)
+	agent := qsSessionAgent("implementer")
+	d := e.deps(e.loom)
+	d.Agents = NewAssistantAgentService(AssistantAgentDeps{Repo: newAagRepo(agent)}).In(assistant.PlaceSession)
+	e.svc = NewAgentSessionService(d)
+
+	row, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23,
+		StartAgentInput{Agent: "someone-else", AgentID: &agent.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.AgentID == nil || *row.AgentID != agent.ID {
+		t.Fatalf("row AgentID = %v, want %s", row.AgentID, agent.ID)
+	}
+	// An id that names nothing reports the id's text as the agent.
+	missing := uuid.New()
+	_, err = e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{AgentID: &missing})
+	if _, params := model.ErrorKey(err); asKey(err) != "agent_session_agent_unknown" || params["agent"] != missing.String() {
+		t.Fatalf("missing id: %v", err)
 	}
 }

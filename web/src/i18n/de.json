@@ -702,6 +702,8 @@
   "errors.agent_job_log_unavailable": "Loom kann die Job-Logs dieser Sitzung nicht bereitstellen.",
   "errors.agent_job_log_gone": "Das Log dieses Jobs ist nicht mehr verfügbar.",
   "errors.agent_session_active": "Dieses Element hat bereits eine aktive Agentensitzung.",
+  "errors.agent_session_agent_unknown": "Es gibt keinen Sitzungs-Agenten \"{{agent}}\".",
+  "errors.agent_session_agent_refused": "Ein Agent kann keine Sitzung als anderer Agent starten.",
   "errors.agent_session_ask_closed": "Diese Frage ist nicht mehr offen: {{message}}",
   "errors.agent_session_closing": "Diese Agent-Sitzung wird gerade geschlossen.",
   "errors.queued_start_close_failed": "Das Schließen der Sitzung ist fehlgeschlagen, daher wurde die nächste Sitzung nicht gestartet.",

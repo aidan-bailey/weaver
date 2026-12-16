@@ -702,6 +702,8 @@
   "errors.agent_job_log_unavailable": "O loom não consegue fornecer os logs de tarefas desta sessão.",
   "errors.agent_job_log_gone": "O log desta tarefa não está mais disponível.",
   "errors.agent_session_active": "Este item já tem uma sessão de agente ativa.",
+  "errors.agent_session_agent_unknown": "Não existe nenhum agente de sessão \"{{agent}}\".",
+  "errors.agent_session_agent_refused": "Um agente não pode iniciar uma sessão como outro agente.",
   "errors.agent_session_ask_closed": "Essa pergunta não está mais aberta: {{message}}",
   "errors.agent_session_closing": "Esta sessão do agente está sendo encerrada.",
   "errors.queued_start_close_failed": "O encerramento da sessão falhou, então a próxima sessão não foi iniciada.",

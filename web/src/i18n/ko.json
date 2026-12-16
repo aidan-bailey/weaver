@@ -702,6 +702,8 @@
   "errors.agent_job_log_unavailable": "loom이 이 세션의 작업 로그를 제공할 수 없습니다.",
   "errors.agent_job_log_gone": "이 작업의 로그를 더 이상 사용할 수 없습니다.",
   "errors.agent_session_active": "이 항목에는 이미 활성 에이전트 세션이 있습니다.",
+  "errors.agent_session_agent_unknown": "세션 에이전트 \"{{agent}}\"이(가) 없습니다.",
+  "errors.agent_session_agent_refused": "에이전트는 다른 에이전트로 세션을 시작할 수 없습니다.",
   "errors.agent_session_ask_closed": "해당 질문은 더 이상 열려 있지 않습니다: {{message}}",
   "errors.agent_session_closing": "이 에이전트 세션을 닫는 중입니다.",
   "errors.queued_start_close_failed": "세션 닫기에 실패하여 다음 세션을 시작하지 않았습니다.",

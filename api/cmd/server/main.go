@@ -497,6 +497,10 @@ func main() {
 	itemCheckRepo := repository.NewItemCheckRepository(db)
 	itemCheckCache := service.NewFeatureFlagCache(model.SettingFeatureItemChecks, 60*time.Second, systemSettingRepo)
 
+	// The assistant agents come first: a session start resolves its session agent through them.
+	assistantAgentRepo := repository.NewAssistantAgentRepository(db)
+	assistantAgents := service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: assistantAgentRepo, Actions: transitionActionRepo})
+
 	// Chats and Storage are set even when loom is off: archives stay readable.
 	agentDeps := service.AgentSessionDeps{
 		TrackMerges:       mirrorCfg.Enabled(),
@@ -520,6 +524,7 @@ func main() {
 		KeyMinter:         authService,
 		KeyRevoker:        apiKeyRepo,
 		Env:               agentEnvService,
+		Agents:            assistantAgents.In(assistant.PlaceSession),
 		QueuedStarts:      repository.NewAgentQueuedStartRepository(db),
 		Milestones:        milestoneService,
 		WrapUpItems:       workItemRepo,
@@ -638,8 +643,6 @@ func main() {
 	}
 	assistantRepo := repository.NewAssistantRepository(db)
 	authService.SetAgentLookup(assistantRepo) // sets the "via <agent>" mark on requests made with a chat's key
-	assistantAgentRepo := repository.NewAssistantAgentRepository(db)
-	assistantAgents := service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: assistantAgentRepo, Actions: transitionActionRepo})
 	assistantDeps := service.AssistantDeps{
 		Repo:          assistantRepo,
 		Settings:      systemSettingRepo,

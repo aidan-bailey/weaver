@@ -702,6 +702,8 @@
   "errors.agent_job_log_unavailable": "لا يستطيع loom تقديم سجلات مهام هذه الجلسة.",
   "errors.agent_job_log_gone": "سجل هذه المهمة لم يعد متاحًا.",
   "errors.agent_session_active": "لهذا العنصر جلسة وكيل نشطة بالفعل.",
+  "errors.agent_session_agent_unknown": "لا يوجد وكيل جلسة باسم \"{{agent}}\".",
+  "errors.agent_session_agent_refused": "لا يمكن لوكيل أن يبدأ جلسة باسم وكيل آخر.",
   "errors.agent_session_ask_closed": "لم يعد هذا السؤال مفتوحًا: {{message}}",
   "errors.agent_session_closing": "يجري إغلاق جلسة الوكيل هذه.",
   "errors.queued_start_close_failed": "فشل إغلاق الجلسة، لذا لم تبدأ الجلسة التالية.",

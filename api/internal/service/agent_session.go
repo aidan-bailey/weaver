@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 
+	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/storage"
@@ -253,6 +254,9 @@ type AgentSessionEnvOptions interface {
 type AgentLaunchOptions struct {
 	loom.LaunchDefaults
 	Env []AgentEnvOption
+	// Agents are the session agents a start may run as, in ListResolved's
+	// order; never nil.
+	Agents []ResolvedAgent
 	// Repo is the repository a session started now would run in; HomeRepo
 	// says it is the project's home repository, not the item's linked one.
 	Repo     model.SourceRepo
@@ -268,6 +272,15 @@ type AgentSessionPullRequests interface {
 	LatestForSession(ctx context.Context, sessionID uuid.UUID) (*model.PullRequest, error)
 	ListForBranch(ctx context.Context, repoID uuid.UUID, branch string) ([]model.PullRequest, error)
 	MoveToSession(ctx context.Context, prID, sessionID uuid.UUID) error
+}
+
+// AgentSessionAgents resolves the session agents a start may run as
+// (AssistantAgentService.In(assistant.PlaceSession)). An agent that is
+// missing, deleted or of another place answers errAssistantAgentUnknown.
+type AgentSessionAgents interface {
+	ResolveByKey(ctx context.Context, key string) (*ResolvedAgent, error)
+	ResolveByID(ctx context.Context, id uuid.UUID) (*ResolvedAgent, error)
+	ListResolved(ctx context.Context) ([]ResolvedAgent, error)
 }
 
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
@@ -309,6 +322,7 @@ type AgentSessionDeps struct {
 	AgentWeaverURL    string
 	AgentMCPCommand   string
 	Env               AgentSessionEnvOptions
+	Agents            AgentSessionAgents // optional: unset, a start that names an agent fails with agent_session_agent_unknown and the launch options list none
 	Milestones        AgentMilestones
 	WrapUpItems       AgentWrapUpItems
 	WrapUpProjects    AgentWrapUpProjects
@@ -362,6 +376,7 @@ type AgentSessionService struct {
 	agentWeaverURL    string
 	agentMCPCommand   string
 	env               AgentSessionEnvOptions
+	agents            AgentSessionAgents
 	baseURL           string
 	milestones        AgentMilestones
 	wrapUpItems       AgentWrapUpItems
@@ -386,7 +401,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 		repoLinks: d.RepoLinks, findings: d.Findings, workflows: d.Workflows, pullRequests: d.PullRequests, branchMirror: d.BranchMirror, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
-		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, log: d.Log, now: now, trackMerges: d.TrackMerges,
+		env: d.Env, agents: d.Agents, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, log: d.Log, now: now, trackMerges: d.TrackMerges,
 		mirrors: d.Mirrors,
 	}
 	if d.Stream != nil {
@@ -599,6 +614,20 @@ func errAgentTransitionPromptTooLong() error {
 		map[string]string{"max": fmt.Sprint(agentMaxTransitionPrompt)})
 }
 
+// errAgentSessionAgentRefused refuses the agent bot a start that names an
+// agent.
+func errAgentSessionAgentRefused() error {
+	return model.NewKeyedError(model.ErrForbidden, "agent_session_agent_refused",
+		"an agent can't start a session as another agent", nil)
+}
+
+// errAgentSessionAgentUnknown is a start naming a session agent that is
+// missing, deleted or not a session agent; named is its key, or its id.
+func errAgentSessionAgentUnknown(named string) error {
+	return model.NewKeyedError(model.ErrValidation, "agent_session_agent_unknown",
+		"there is no session agent "+named, map[string]string{"agent": named})
+}
+
 func errAgentNotAssignee() error {
 	return model.NewKeyedError(model.ErrForbidden, "agent_not_assignee",
 		"only the item's assignee can start an agent; assign it to yourself first", nil)
@@ -701,6 +730,13 @@ type StartAgentInput struct {
 	// each to the workspace's setting. Workflow starts never set them.
 	Model  string
 	Effort string
+	// Agent is the key of the session agent to run as (the hand start's), and
+	// AgentID its id (an action's or a queued start's); "" and nil run as no
+	// agent. Callers set at most one; AgentID wins when both are set. The
+	// agent is resolved when the session starts, and its model, effort and
+	// account are the defaults of the ones above.
+	Agent   string
+	AgentID *uuid.UUID
 	// TransitionPrompt is the agent's task, rendered by the caller. It is
 	// trimmed and capped at agentMaxTransitionPrompt bytes.
 	TransitionPrompt string
@@ -810,18 +846,24 @@ func (s *AgentSessionService) start(ctx context.Context, info *model.AuthInfo, p
 // startPlan is what a start's checks resolve: the row to record (not yet
 // recorded) and what the create sends loom besides the row's workspace and
 // title. continued is the earlier branch a ContinueBranch start sends loom,
-// nil for a new branch.
+// nil for a new branch. agent is the session agent the start runs as, nil for
+// a plain session; permissionMode is its permission mode ("" leaves it to the
+// workspace) and toolSet the tool set of the session's MCP server: the
+// agent's, else assistant.ToolSetAgent.
 type startPlan struct {
-	item      *model.WorkItem
-	row       *model.LoomSession
-	prompt    string
-	account   string
-	model     string
-	effort    string
-	botID     uuid.UUID
-	displayID string
-	slug      string
-	continued *continuedBranch
+	item           *model.WorkItem
+	row            *model.LoomSession
+	prompt         string
+	account        string
+	model          string
+	effort         string
+	agent          *ResolvedAgent
+	permissionMode string
+	toolSet        string
+	botID          uuid.UUID
+	displayID      string
+	slug           string
+	continued      *continuedBranch
 }
 
 // startTarget resolves the project and item a start is for, checking that loom
@@ -848,8 +890,14 @@ func (s *AgentSessionService) planStartFor(ctx context.Context, info *model.Auth
 	// The agent bot may start a session (on an item it assigned itself) but
 	// never choose its variables: it gets the repository's defaults, so a
 	// prompt-injected session can't hand a sibling a variable nobody picked.
-	if in.EnvPicked && s.agentUserEmail != "" && strings.EqualFold(info.Email, s.agentUserEmail) {
+	isBot := s.agentUserEmail != "" && strings.EqualFold(info.Email, s.agentUserEmail)
+	if in.EnvPicked && isBot {
 		return nil, errAgentEnvAgentRefused()
+	}
+	// Nor may it name an agent: a session could then start another under a
+	// looser permission mode than its own.
+	if isBot && (in.AgentID != nil || strings.TrimSpace(in.Agent) != "") {
+		return nil, errAgentSessionAgentRefused()
 	}
 	if item.AssigneeID == nil || *item.AssigneeID != info.UserID {
 		return nil, errAgentNotAssignee()
@@ -865,6 +913,18 @@ func (s *AgentSessionService) planStartFor(ctx context.Context, info *model.Auth
 	launchModel, launchEffort := strings.TrimSpace(in.Model), strings.TrimSpace(in.Effort)
 	if len(launchModel) > agentMaxLaunchOption || len(launchEffort) > agentMaxLaunchOption {
 		return nil, errAgentLaunchOptionTooLong()
+	}
+	agent, err := s.resolveStartAgent(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	launchAccount, permissionMode, toolSet := strings.TrimSpace(in.Account), "", assistant.ToolSetAgent
+	if agent != nil {
+		launchAccount = firstNonEmpty(launchAccount, deref(agent.Account))
+		launchModel = firstNonEmpty(launchModel, deref(agent.Model))
+		launchEffort = firstNonEmpty(launchEffort, deref(agent.Effort))
+		permissionMode = deref(agent.PermissionMode)
+		toolSet = firstNonEmpty(agent.ToolSet, toolSet)
 	}
 	picked, err := s.pickRepo(ctx, project, item, in.SourceRepositoryID, in.AllowHomeRepo)
 	if err != nil {
@@ -973,16 +1033,73 @@ func (s *AgentSessionService) planStartFor(ctx context.Context, info *model.Auth
 			StartedBy:          &info.UserID,
 			Status:             model.LoomSessionStarting,
 			QueuedStartID:      in.QueuedStartID,
+			AgentID:            agentID(agent),
 		},
-		prompt:    prompt,
-		account:   strings.TrimSpace(in.Account),
-		model:     launchModel,
-		effort:    launchEffort,
-		botID:     bot.ID,
-		displayID: displayID,
-		slug:      slug,
-		continued: continued,
+		prompt:         prompt,
+		account:        launchAccount,
+		model:          launchModel,
+		effort:         launchEffort,
+		agent:          agent,
+		permissionMode: permissionMode,
+		toolSet:        toolSet,
+		botID:          bot.ID,
+		displayID:      displayID,
+		slug:           slug,
+		continued:      continued,
 	}, nil
+}
+
+// resolveStartAgent resolves the session agent in names, nil when it names
+// none. An agent that is gone, of another place, or that is looked up with no
+// agent service wired is agent_session_agent_unknown; a failed lookup is
+// returned as such.
+func (s *AgentSessionService) resolveStartAgent(ctx context.Context, in StartAgentInput) (*ResolvedAgent, error) {
+	key := strings.TrimSpace(in.Agent)
+	if in.AgentID == nil && key == "" {
+		return nil, nil
+	}
+	named := key
+	if in.AgentID != nil {
+		named = in.AgentID.String()
+	}
+	if s.agents == nil {
+		return nil, errAgentSessionAgentUnknown(named)
+	}
+	var (
+		agent *ResolvedAgent
+		err   error
+	)
+	if in.AgentID != nil {
+		agent, err = s.agents.ResolveByID(ctx, *in.AgentID)
+	} else {
+		agent, err = s.agents.ResolveByKey(ctx, key)
+	}
+	switch {
+	case isAgentGone(err):
+		return nil, errAgentSessionAgentUnknown(named)
+	case err != nil:
+		return nil, fmt.Errorf("resolving the session agent %q: %w", named, err)
+	}
+	return agent, nil
+}
+
+// agentID is the agent's id, nil for no agent.
+func agentID(a *ResolvedAgent) *uuid.UUID {
+	if a == nil {
+		return nil
+	}
+	id := a.ID
+	return &id
+}
+
+// firstNonEmpty is the first of values that is not "", or "".
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // mintAgentKey mints the agent bot's key for a session of plan's item.
@@ -1013,13 +1130,15 @@ func (s *AgentSessionService) createInLoom(ctx context.Context, plan *startPlan,
 		Model:     plan.model,
 		Effort:    plan.effort,
 		Branch:    branch,
+		// The agent's mode; "" leaves it to the workspace.
+		PermissionMode: plan.permissionMode,
 		MCPServers: map[string]loom.MCPServer{"weaver": {
 			Command: s.agentMCPCommand,
 			Env: map[string]string{
 				"WEAVER_URL":       s.agentWeaverURL,
 				"WEAVER_API_KEY":   secret,
 				"WEAVER_NAMESPACE": plan.slug, // breaks a tie when a bare key exists in two namespaces
-				"WEAVER_TOOLSET":   "agent",
+				"WEAVER_TOOLSET":   plan.toolSet,
 				"WEAVER_ENV_FILE":  ".env", // the MCP server writes the session's variables there at startup
 			},
 		}},
@@ -1061,7 +1180,13 @@ func (s *AgentSessionService) LaunchOptions(ctx context.Context, info *model.Aut
 		}
 		return nil, loomError(err)
 	}
-	return &AgentLaunchOptions{LaunchDefaults: opts, Env: env, Repo: picked.Repo, HomeRepo: picked.Home}, nil
+	agents := []ResolvedAgent{}
+	if s.agents != nil {
+		if agents, err = s.agents.ListResolved(ctx); err != nil {
+			return nil, fmt.Errorf("listing the session agents: %w", err)
+		}
+	}
+	return &AgentLaunchOptions{LaunchDefaults: opts, Env: env, Agents: agents, Repo: picked.Repo, HomeRepo: picked.Home}, nil
 }
 
 // AgentAccounts is every loom account's plan usage, for the Agents pages'

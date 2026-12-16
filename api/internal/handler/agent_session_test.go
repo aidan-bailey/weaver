@@ -20,6 +20,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/crypto"
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -3933,4 +3934,242 @@ func TestAgentSessionHandler_Start_StatusSection(t *testing.T) {
 			t.Errorf("prompt should have no Status section and forbid a status change:\n%s", prompt)
 		}
 	})
+}
+
+// --- starting as a session agent ---
+
+// withAgents puts the given agent rows behind the handler's service, as the
+// server wires its session agents, and returns the repository.
+func (e *ashEnv) withAgents(rows ...model.AssistantAgent) *aahRepo {
+	repo := &aahRepo{rows: rows}
+	e.deps.Agents = service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: repo}).In(assistant.PlaceSession)
+	e.h = NewAgentSessionHandler(service.NewAgentSessionService(e.deps))
+	return repo
+}
+
+// ashSessionAgent is a custom session agent that sets every setting.
+func ashSessionAgent(key, name string) model.AssistantAgent {
+	instructions, mdl, effort, account, mode := "Build it.", "opus", "high", "work", "auto"
+	return model.AssistantAgent{
+		ID: uuid.New(), Key: key, Name: name, Description: name + " builds", Icon: "hammer",
+		Instructions: &instructions, ToolSet: assistant.ToolSetAgent, UnattendedRule: assistant.UnattendedOff,
+		Model: &mdl, Effort: &effort, Account: &account, PermissionMode: &mode, Place: assistant.PlaceSession,
+	}
+}
+
+// ashChatAgent is a custom chat agent.
+func ashChatAgent(key, name string) model.AssistantAgent {
+	instructions := "Design it."
+	return model.AssistantAgent{
+		ID: uuid.New(), Key: key, Name: name, Instructions: &instructions,
+		ToolSet: assistant.ToolSetAssistant, UnattendedRule: assistant.UnattendedStandard, Place: assistant.PlaceChat,
+	}
+}
+
+func TestAgentSessionHandler_Start_AsAnAgent(t *testing.T) {
+	e := newASHEnv(t, true)
+	agent := ashSessionAgent("implementer", "Implementer")
+	e.withAgents(agent)
+
+	w := e.serve(http.MethodPost, ashBase+"/", `{"agent":"implementer"}`, e.starter(model.ProjectRoleMember))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start as an agent: %d %s", w.Code, w.Body.String())
+	}
+	if len(e.loom.created) != 1 {
+		t.Fatalf("loom creates = %d, want 1", len(e.loom.created))
+	}
+	req := e.loom.created[0]
+	if req.Model != "opus" || req.Effort != "high" || req.Account != "work" || req.PermissionMode != "auto" {
+		t.Fatalf("create = model %q effort %q account %q mode %q, want the agent's", req.Model, req.Effort, req.Account, req.PermissionMode)
+	}
+	if got := req.MCPServers["weaver"].Env["WEAVER_TOOLSET"]; got != "agent" {
+		t.Fatalf("WEAVER_TOOLSET = %q, want the agent's tool set", got)
+	}
+	row := e.onlyRow(t)
+	if row.AgentID == nil || *row.AgentID != agent.ID {
+		t.Fatalf("row AgentID = %v, want %s", row.AgentID, agent.ID)
+	}
+	if row.Model == nil || *row.Model != "opus" || row.Effort == nil || *row.Effort != "high" {
+		t.Fatalf("row model/effort = %v/%v, want what was sent", row.Model, row.Effort)
+	}
+}
+
+func TestAgentSessionHandler_Start_DialogValueWins(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.withAgents(ashSessionAgent("implementer", "Implementer"))
+
+	w := e.serve(http.MethodPost, ashBase+"/", `{"agent":"implementer","model":" sonnet "}`, e.starter(model.ProjectRoleMember))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
+	req := e.loom.created[0]
+	if req.Model != "sonnet" || req.Effort != "high" || req.Account != "work" {
+		t.Fatalf("create = model %q effort %q account %q, want the dialog's sonnet over the agent's high and work", req.Model, req.Effort, req.Account)
+	}
+	if row := e.onlyRow(t); row.Model == nil || *row.Model != "sonnet" {
+		t.Fatalf("row model = %v, want sonnet", row.Model)
+	}
+}
+
+func TestAgentSessionHandler_Start_UnknownAgent(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.withAgents(ashSessionAgent("implementer", "Implementer"))
+
+	w := e.serve(http.MethodPost, ashBase+"/", `{"agent":"nobody"}`, e.starter(model.ProjectRoleMember))
+	if w.Code != http.StatusBadRequest || ashErrorKey(t, w) != "agent_session_agent_unknown" {
+		t.Fatalf("unknown agent: %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"agent":"nobody"`) {
+		t.Fatalf("the error should carry the key as its agent param: %s", w.Body.String())
+	}
+	e.nothingCreated(t)
+}
+
+func TestAgentSessionHandler_Start_NoAgentServiceIsUnknown(t *testing.T) {
+	e := newASHEnv(t, true) // no Agents dep
+	w := e.serve(http.MethodPost, ashBase+"/", `{"agent":"implementer"}`, e.starter(model.ProjectRoleMember))
+	if w.Code != http.StatusBadRequest || ashErrorKey(t, w) != "agent_session_agent_unknown" {
+		t.Fatalf("agent without a service: %d %s", w.Code, w.Body.String())
+	}
+	e.nothingCreated(t)
+}
+
+func TestAgentSessionHandler_Start_ChatAgentIsUnknown(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.withAgents(ashSessionAgent("implementer", "Implementer"), ashChatAgent("designer", "Designer"))
+
+	w := e.serve(http.MethodPost, ashBase+"/", `{"agent":"designer"}`, e.starter(model.ProjectRoleMember))
+	if w.Code != http.StatusBadRequest || ashErrorKey(t, w) != "agent_session_agent_unknown" {
+		t.Fatalf("chat agent: %d %s", w.Code, w.Body.String())
+	}
+	e.nothingCreated(t)
+}
+
+// The bot may start a plain session, never one as an agent: a session could
+// otherwise start another under a looser permission mode than its own.
+func TestAgentSessionHandler_Start_BotMayNotNameAnAgent(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.withAgents(ashSessionAgent("implementer", "Implementer"))
+	bot := e.starter(model.ProjectRoleMember)
+	bot.Email = "Agent@Example.com" // the configured agent user, matched case-insensitively
+	bot.KeyType = model.KeyTypeUser
+
+	w := e.serve(http.MethodPost, ashBase+"/", `{"agent":"implementer"}`, bot)
+	if w.Code != http.StatusForbidden || ashErrorKey(t, w) != "agent_session_agent_refused" {
+		t.Fatalf("bot start as an agent: %d %s", w.Code, w.Body.String())
+	}
+	e.nothingCreated(t)
+
+	// Refused before the key is looked up, so an unknown key tells the bot nothing.
+	w = e.serve(http.MethodPost, ashBase+"/", `{"agent":"nobody"}`, bot)
+	if w.Code != http.StatusForbidden || ashErrorKey(t, w) != "agent_session_agent_refused" {
+		t.Fatalf("bot start as an unknown agent: %d %s", w.Code, w.Body.String())
+	}
+	e.nothingCreated(t)
+
+	if w := e.serve(http.MethodPost, ashBase+"/", `{}`, bot); w.Code != http.StatusCreated {
+		t.Fatalf("bot plain start: %d %s", w.Code, w.Body.String())
+	}
+	if row := e.onlyRow(t); row.AgentID != nil {
+		t.Fatalf("a plain bot start stored AgentID %v", row.AgentID)
+	}
+}
+
+// A start that names no agent sends loom what it always did, with the agent
+// service wired or not.
+func TestAgentSessionHandler_Start_PlainIsUnchanged(t *testing.T) {
+	for _, wired := range []bool{false, true} {
+		t.Run(fmt.Sprint("agents wired: ", wired), func(t *testing.T) {
+			e := newASHEnv(t, true)
+			if wired {
+				e.withAgents(ashSessionAgent("implementer", "Implementer"))
+			}
+			w := e.serve(http.MethodPost, ashBase+"/", `{"account":"work","model":"opus","effort":"high"}`, e.starter(model.ProjectRoleMember))
+			if w.Code != http.StatusCreated {
+				t.Fatalf("plain start: %d %s", w.Code, w.Body.String())
+			}
+			req := e.loom.created[0]
+			raw, err := json.Marshal(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var keys map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &keys); err != nil {
+				t.Fatal(err)
+			}
+			names := make([]string, 0, len(keys))
+			for k := range keys {
+				names = append(names, k)
+			}
+			sort.Strings(names)
+			if got := strings.Join(names, ","); got != "account,effort,mcp_servers,model,prompt,title,workspace" {
+				t.Fatalf("create's keys = %s; a plain start has no permission_mode or branch", got)
+			}
+			if req.Account != "work" || req.Model != "opus" || req.Effort != "high" {
+				t.Fatalf("create = %+v, want the dialog's values", req)
+			}
+			if got := req.MCPServers["weaver"].Env["WEAVER_TOOLSET"]; got != "agent" {
+				t.Fatalf("WEAVER_TOOLSET = %q, want agent", got)
+			}
+			if row := e.onlyRow(t); row.AgentID != nil {
+				t.Fatalf("row AgentID = %v, want nil", row.AgentID)
+			}
+		})
+	}
+}
+
+func TestAgentSessionHandler_LaunchOptions_ListsSessionAgents(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.user(model.ProjectRoleMember) // not the assignee: reading starts nothing
+	type agentOut struct {
+		Key            string  `json:"key"`
+		Name           string  `json:"name"`
+		Description    string  `json:"description"`
+		Icon           string  `json:"icon"`
+		Model          *string `json:"model"`
+		Effort         *string `json:"effort"`
+		Account        *string `json:"account"`
+		PermissionMode *string `json:"permission_mode"`
+	}
+	read := func() (raw string, agents []agentOut) {
+		t.Helper()
+		w := e.serve(http.MethodGet, ashBase+"/launch-options", "", member)
+		if w.Code != http.StatusOK {
+			t.Fatalf("launch options: %d %s", w.Code, w.Body.String())
+		}
+		var got struct {
+			Agents []agentOut `json:"agents"`
+		}
+		srData(t, w, &got)
+		return w.Body.String(), got.Agents
+	}
+
+	// Without the agent service, or with no session agent, agents is [].
+	if raw, agents := read(); len(agents) != 0 || !strings.Contains(raw, `"agents":[]`) {
+		t.Fatalf("no agent service: %s", raw)
+	}
+	bare := ashSessionAgent("bare", "Bare")
+	bare.Model, bare.Effort, bare.Account, bare.PermissionMode = nil, nil, nil, nil
+	e.withAgents(ashChatAgent("designer", "Designer"))
+	if raw, _ := read(); !strings.Contains(raw, `"agents":[]`) {
+		t.Fatalf("only a chat agent: %s", raw)
+	}
+
+	implementer := ashSessionAgent("implementer", "Implementer")
+	e.withAgents(implementer, ashChatAgent("designer", "Designer"), bare)
+	raw, agents := read()
+	if len(agents) != 2 || agents[0].Key != "bare" || agents[1].Key != "implementer" {
+		t.Fatalf("agents = %+v, want the two session agents by name", agents)
+	}
+	if a := agents[1]; a.Name != "Implementer" || a.Description != "Implementer builds" || a.Icon != "hammer" ||
+		a.Model == nil || *a.Model != "opus" || a.Effort == nil || *a.Effort != "high" ||
+		a.Account == nil || *a.Account != "work" || a.PermissionMode == nil || *a.PermissionMode != "auto" {
+		t.Fatalf("implementer = %+v", a)
+	}
+	if a := agents[0]; a.Model != nil || a.Effort != nil || a.Account != nil || a.PermissionMode != nil {
+		t.Fatalf("bare = %+v, want unset settings", a)
+	}
+	if !strings.Contains(raw, `"model":null`) || strings.Contains(raw, "Build it.") {
+		t.Fatalf("unset settings are null and the instructions are not listed: %s", raw)
+	}
 }

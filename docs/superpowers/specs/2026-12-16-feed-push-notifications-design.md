@@ -339,10 +339,10 @@ waiting) and `wait_notified_at` (when the check claimed it; null until then).
 "Waits" is the Feed's predicate on group and verdict. `since` is loom's `since` for the session
 (`loom.SessionState.Since`, an RFC 3339 string that `applyState` now passes down;
 `model.LoomSessionState` gains the field), null when loom sent none or it does not parse. `start`
-is the later of `since` and the row's previous `synced_at` (the last time Weaver saw the session,
-when it did not wait), never in the future; without a `since` it is now. The floor matters when a
-session's verdict changes long after its status did: the minute then counts from when it can first
-have waited, not from a `since` that is already old.
+is the later of `since` and the row's previous `synced_at` (the last time Weaver tried to read the
+session, when it did not wait; a failed read writes it too), never in the future; without a `since`
+it is now. The floor matters when a session's verdict changes long after its status did: the minute
+then counts from when it can first have waited, not from a `since` that is already old.
 
 | Row before | State being stored | `wait_since` | `wait_notified_at` |
 |---|---|---|---|
@@ -359,12 +359,13 @@ its own row lock, two callers storing the same change agree: the first starts th
 leaves it unchanged.
 
 A session that goes from asking (`needs_you`) to finished (`your_turn`, `done`) with no change of
-`since` is one wait and buzzes once. When loom or the worker has been down, every wait that began
-meanwhile is already a minute old when Weaver first sees it, and each buzzes at the next check:
-they are real waits, and that burst is accepted.
+`since` is one wait and buzzes once. When the worker has been down, every wait that began
+meanwhile is already a minute old when Weaver first sees it, and each buzzes at the next check.
+When loom has been down, Weaver kept trying and each failed read moved `synced_at`, so those waits
+buzz about a minute after loom answers again. They are real waits, and that burst is accepted.
 
-An ended row is left alone, as today. `UpdateState` is a method of an interface the service
-declares, so its test fakes change with its signature.
+An ended row is left alone, as today. `UpdateState` keeps its signature: `since` travels as a field
+of the state it is given, so the test fakes of the interface the service declares still compile.
 
 **The check** claims every due session in one statement and gets back what it needs to write the
 notification: sessions that are on someone's Feed by `needsYouForUserQuery`'s rules (joined to the

@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 item: personal/ADEVT-951
 repository: aidan-bailey/weaver
 commit: a242f04
@@ -428,8 +428,9 @@ On today's loom the agent's instructions go into the session's first prompt.
 - **The instructions are inserted as a value**, never parsed as a template: an admin's `{{`
   renders as written.
 - **Size.** The agent's instructions and the rendered task together fit the task's existing cap
-  (`agentMaxTransitionPrompt`). A start over it fails with the existing
-  `transition_action_prompt_too_large`. The rest of the prompt's arithmetic is then unchanged. A
+  (`agentMaxTransitionPrompt`). A start over it fails with a keyed error of its own: the existing
+  `transition_action_prompt_too_large` says "even with the comments and description left out",
+  which isn't what happened. The rest of the prompt's arithmetic is then unchanged. A
   hand start has no task, so its instructions always fit, and the Start dialog's extra
   instructions keep their own cap.
 - **A plain session's prompt is today's, byte for byte.** A test pins it.

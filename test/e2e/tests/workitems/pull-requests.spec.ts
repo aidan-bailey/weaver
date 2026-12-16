@@ -433,6 +433,48 @@ test.describe('Pull requests', () => {
     });
   });
 
+  test('merge by someone other than the assignee moves the item and runs none of its actions', async ({ page, browser, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    await withMergedStatusWorkflow(request, testUser, testProject, async () => {
+      const { item, displayId } = await setUpStartedItem(request, testUser, testProject);
+      const pr = await openThroughApi(request, testUser, testProject, item, 'Merged by a teammate');
+      await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { status: 'review' });
+      expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('review');
+
+      // The item is assigned to testUser; a member who is not its assignee presses Merge.
+      const teammate = await createLoggedInUser(request, getAdminToken(), `e2e-merger-${randomUUID().slice(0, 8)}@test.local`, 'E2E Merger');
+      try {
+        await api.addMember(request, testUser.token, testProject.key, teammate.id, 'member');
+        const context = await browser.newContext({
+          viewport: { width: 1440, height: 900 },
+          storageState: { cookies: [], origins: [{ origin: BASE_URL, localStorage: [{ name: 'weaver_token', value: teammate.token }] }] },
+        });
+        try {
+          const teammatePage = await context.newPage();
+          await mergeThroughPage(teammatePage, request, testUser, testProject, item, pr);
+          // The move is made, and its Review -> Done action is refused for want of the assignee.
+          await expect(teammatePage.getByTestId('pull-request-item-move-notices')).toContainText(
+            `${displayId}: Moved from Review to Done, but action 1 of 1 (End session) failed: Assign the item to yourself to run its transition actions.`,
+          );
+        } finally {
+          await context.close();
+        }
+      } finally {
+        await api.deactivateUser(request, getAdminToken(), teammate.id);
+      }
+
+      expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('done');
+      // The end_session action would have asked for the close within the merge's request; the session is still live.
+      const res = await request.get(`${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/agent-session`, {
+        headers: { Authorization: `Bearer ${testUser.token}` },
+      });
+      expect(res.ok(), `GET agent-session: ${res.status()}`).toBe(true);
+      const session = (await res.json()).data.session;
+      expect(session).not.toBeNull();
+      expect({ close_requested_at: session.close_requested_at, ended_at: session.ended_at }).toEqual({ close_requested_at: null, ended_at: null });
+    });
+  });
+
   test('merge succeeds and says so when the workflow has no move to the merged status', async ({ page, request, testUser, testProject }) => {
     test.setTimeout(120_000);
     await withMergedStatusWorkflow(request, testUser, testProject, async () => {

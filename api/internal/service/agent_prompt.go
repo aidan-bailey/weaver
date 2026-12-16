@@ -220,8 +220,11 @@ func agentPromptFindingLines(findings []model.ItemFinding) []string {
 		default:
 			title := neutralizeDataTags(oneLine(cutRunes(f.Other.Title, agentPromptFindingTitleCap)))
 			verb := f.Kind + " with"
-			if f.Kind == model.FindingStale {
+			switch f.Kind {
+			case model.FindingStale:
 				verb = "stale since"
+			case model.FindingDuplicate:
+				verb = "duplicate of"
 			}
 			subject = verb + " " + f.Other.DisplayID + ` "` + title + `"`
 		}

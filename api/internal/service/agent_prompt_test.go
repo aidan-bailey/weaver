@@ -509,7 +509,7 @@ func TestAgentPromptFindingLines(t *testing.T) {
 		})
 		want := []string{
 			`conflict with P-7 "Other title": Explanation.`,
-			`duplicate with P-7 "Other title": Explanation.`,
+			`duplicate of P-7 "Other title": Explanation.`,
 			`overlap with P-7 "Other title": Explanation.`,
 			`stale since P-7 "Other title": Explanation.`,
 			`self_stale (its own comments contradict its description): Explanation.`,

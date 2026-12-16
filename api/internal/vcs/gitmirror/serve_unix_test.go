@@ -83,6 +83,47 @@ wait`
 	}
 }
 
+// A cancelled request still carries what git said before it died, so the log
+// line for a timed-out clone says why git was slow; the text stays out of Out.
+func TestServer_CancelKeepsGitsStderr(t *testing.T) {
+	s, _ := newServerT(t, "echo '  fatal: pack is corrupt  ' >&2\necho up\nsleep 60", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	out := newSignalWriter()
+	done := make(chan error, 1)
+	go func() {
+		done <- s.Serve(ctx, ServeRequest{RepoID: uuid.New(), Service: ServiceUploadPack, Out: out})
+	}()
+	<-out.started
+	cancel()
+	err := <-done
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Serve after cancel = %v, want it to wrap context.Canceled", err)
+	}
+	if err == nil || !strings.HasSuffix(err.Error(), ": fatal: pack is corrupt") {
+		t.Errorf("error %q does not end with git's trimmed stderr", err)
+	}
+	if strings.Contains(out.String(), "fatal") {
+		t.Errorf("Out = %q, want git's stderr kept out of it", out.String())
+	}
+}
+
+// With nothing on stderr the cancelled error is the bare wrapped context error.
+func TestServer_CancelWithoutStderrAddsNothing(t *testing.T) {
+	s, _ := newServerT(t, "echo up\nsleep 60", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	out := newSignalWriter()
+	done := make(chan error, 1)
+	go func() {
+		done <- s.Serve(ctx, ServeRequest{RepoID: uuid.New(), Service: ServiceUploadPack, Out: out})
+	}()
+	<-out.started
+	cancel()
+	err := <-done
+	if want := "git upload-pack: context canceled"; err == nil || err.Error() != want {
+		t.Errorf("Serve after cancel = %v, want %q", err, want)
+	}
+}
+
 func TestServer_TimeoutWrapsDeadline(t *testing.T) {
 	s, _ := newServerT(t, "sleep 60", nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)

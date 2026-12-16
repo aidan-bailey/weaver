@@ -124,8 +124,8 @@ func (s *Server) dir(repoID uuid.UUID) string {
 // Serve runs git <service> --stateless-rpc on the repository, streaming
 // req.In to git and git's stdout to req.Out. It returns ErrServeBusy at once
 // when every slot is taken. When ctx ends it kills git and its children and
-// returns an error wrapping ctx's error; when git exits non-zero the error
-// carries at most 8 KiB of git's stderr, which never reaches req.Out.
+// returns an error wrapping ctx's error; either error carries at most 8 KiB
+// of git's trimmed stderr when it said anything, and that never reaches req.Out.
 func (s *Server) Serve(ctx context.Context, req ServeRequest) error {
 	if !servedServices[req.Service] {
 		return fmt.Errorf("%w: %q", ErrSubcommandNotAllowed, req.Service)
@@ -156,10 +156,14 @@ func (s *Server) Serve(ctx context.Context, req ServeRequest) error {
 	if err == nil {
 		return nil
 	}
+	msg := strings.TrimSpace(stderr.String())
 	if ctx.Err() != nil {
-		return fmt.Errorf("git %s: %w", req.Service, ctx.Err())
+		if msg == "" {
+			return fmt.Errorf("git %s: %w", req.Service, ctx.Err())
+		}
+		return fmt.Errorf("git %s: %w: %s", req.Service, ctx.Err(), msg)
 	}
-	return fmt.Errorf("git %s: %w: %s", req.Service, err, strings.TrimSpace(stderr.String()))
+	return fmt.Errorf("git %s: %w: %s", req.Service, err, msg)
 }
 
 // env builds git's environment from scratch, as runner.env does, with the

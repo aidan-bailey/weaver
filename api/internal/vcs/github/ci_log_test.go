@@ -423,6 +423,11 @@ func TestActionsClient_JobLog_Statuses(t *testing.T) {
 			if want != nil && !errors.Is(err, want) {
 				t.Errorf("storage %d: err = %v, want %v", status, err, want)
 			}
+			// Not found marks the log gone for good, so a storage failure must
+			// never read as one.
+			if want == nil && errors.Is(err, vcs.ErrNotFound) {
+				t.Errorf("storage %d: err = %v, must not be vcs.ErrNotFound", status, err)
+			}
 		}
 	})
 	t.Run("a bad repository URL", func(t *testing.T) {

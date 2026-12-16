@@ -1080,6 +1080,8 @@ sidebar entry, palette entries and workspace link show for that user too.
   below). The agent's instructions travel in the first prompt as a `## Your role: <Name>` section
   between the Environment block and `## Task`; a start whose agent instructions plus task text pass
   `agentMaxTransitionPrompt` fails with `agent_session_agent_too_large`, before loom is called.
+  Every session object the API returns carries `agent` (`key`, `name`, `icon`, or `null`), filled
+  by `attachAgents` with one lookup per response, and a deleted agent still names its sessions.
 - The prompt gains a "Status" section when the item's workflow has `agent_moves_items` on
   (`ItemWorkflowResolver`, `api/internal/service/item_workflow.go`, finds the workflow: the type's
   mapping in the project, else the project's default; `agentPromptStatusFor`,

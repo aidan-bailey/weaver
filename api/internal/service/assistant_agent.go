@@ -56,6 +56,9 @@ type AssistantAgentRepo interface {
 	List(ctx context.Context) ([]model.AssistantAgent, error)
 	GetByKey(ctx context.Context, key string) (*model.AssistantAgent, error)
 	GetByID(ctx context.Context, id uuid.UUID) (*model.AssistantAgent, error)
+	// RefsByID returns the key, name and icon of each agent in ids that
+	// exists, deleted ones included (the one method that sees a deleted agent).
+	RefsByID(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]model.AssistantAgentRef, error)
 	// Create inserts a custom agent; a taken key answers model.ErrConflict.
 	Create(ctx context.Context, a *model.AssistantAgent) error
 	Update(ctx context.Context, a *model.AssistantAgent) error
@@ -128,6 +131,18 @@ func (s *AssistantAgentService) ResolveByID(ctx context.Context, id uuid.UUID) (
 		return nil, fmt.Errorf("loading assistant agent %s: %w", id, err)
 	}
 	return resolveAgent(row)
+}
+
+// Refs returns the key, name and icon of each agent in ids that exists, for
+// what shows who a stored row ran as. It filters neither a place nor the
+// deleted mark: a deleted agent still names the sessions it ran, and the
+// stored rows are not resolved against code. An unknown id is absent.
+func (s *AssistantAgentService) Refs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]model.AssistantAgentRef, error) {
+	refs, err := s.repo.RefsByID(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("loading assistant agent names: %w", err)
+	}
+	return refs, nil
 }
 
 // ListResolved returns every live agent that resolves: the built-in Assistant
@@ -204,6 +219,12 @@ func (p *PlacedAgents) ResolveByID(ctx context.Context, id uuid.UUID) (*Resolved
 		return nil, errAssistantAgentUnknown
 	}
 	return a, nil
+}
+
+// Refs answers as the service does and ignores the place: a session that ran
+// as an agent still shows the name it has, whatever the agent is now.
+func (p *PlacedAgents) Refs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]model.AssistantAgentRef, error) {
+	return p.agents.Refs(ctx, ids)
 }
 
 // ListResolved lists the service's agents of this place, in its order.

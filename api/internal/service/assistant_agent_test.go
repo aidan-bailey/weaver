@@ -78,6 +78,23 @@ func (r *aagRepo) GetByID(_ context.Context, id uuid.UUID) (*model.AssistantAgen
 	return r.find(func(a *model.AssistantAgent) bool { return a.ID == id })
 }
 
+// RefsByID returns every row asked for, deleted ones included, as the real
+// query does.
+func (r *aagRepo) RefsByID(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]model.AssistantAgentRef, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return nil, r.err
+	}
+	out := map[uuid.UUID]model.AssistantAgentRef{}
+	for _, a := range r.rows {
+		if slices.Contains(ids, a.ID) {
+			out[a.ID] = model.AssistantAgentRef{ID: a.ID, Key: a.Key, Name: a.Name, Icon: a.Icon}
+		}
+	}
+	return out, nil
+}
+
 func (r *aagRepo) Create(_ context.Context, a *model.AssistantAgent) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -329,6 +346,43 @@ func TestPlacedAgents_OtherPlaceIsUnknown(t *testing.T) {
 	}
 	if got := keys(inSession); !slices.Equal(got, []string{"implementer"}) {
 		t.Errorf("session ListResolved = %q, want [implementer]", got)
+	}
+}
+
+// Refs names the agents of stored rows whatever their place and deleted mark;
+// an unknown id is absent and a repository error passes through wrapped.
+func TestPlacedAgents_RefsIgnoresPlaceAndDeletedMark(t *testing.T) {
+	chat := aagCustom("Critic", assistant.ToolSetReader, assistant.UnattendedReadOnly, "Critique.")
+	sess := aagSession("Implementer")
+	sess.Icon = "hammer"
+	gone := aagSession("Retired")
+	deleted := gone.UpdatedAt
+	gone.DeletedAt = &deleted
+	repo := newAagRepo(chat, sess, gone)
+	s := NewAssistantAgentService(AssistantAgentDeps{Repo: repo})
+	ctx := context.Background()
+
+	unknown := uuid.New()
+	for name, refs := range map[string]interface {
+		Refs(context.Context, []uuid.UUID) (map[uuid.UUID]model.AssistantAgentRef, error)
+	}{"the service": s, "a chat view": s.In(assistant.PlaceChat), "a session view": s.In(assistant.PlaceSession)} {
+		got, err := refs.Refs(ctx, []uuid.UUID{chat.ID, sess.ID, gone.ID, unknown})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		want := map[uuid.UUID]model.AssistantAgentRef{
+			chat.ID: {ID: chat.ID, Key: "critic", Name: "Critic", Icon: "search"},
+			sess.ID: {ID: sess.ID, Key: "implementer", Name: "Implementer", Icon: "hammer"},
+			gone.ID: {ID: gone.ID, Key: "retired", Name: "Retired", Icon: "search"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: refs = %v, want %v", name, got, want)
+		}
+	}
+
+	repo.err = errors.New("db down")
+	if _, err := s.In(assistant.PlaceSession).Refs(ctx, []uuid.UUID{sess.ID}); err == nil || !strings.Contains(err.Error(), "db down") {
+		t.Errorf("repository error: err = %v, want it wrapped", err)
 	}
 }
 

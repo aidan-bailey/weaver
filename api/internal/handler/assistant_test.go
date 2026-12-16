@@ -76,6 +76,18 @@ func (r *ahtAgentRepo) GetByID(_ context.Context, id uuid.UUID) (*model.Assistan
 	return r.find(func(a model.AssistantAgent) bool { return a.ID == id })
 }
 
+func (r *ahtAgentRepo) RefsByID(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]model.AssistantAgentRef, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := map[uuid.UUID]model.AssistantAgentRef{}
+	for _, a := range r.rows {
+		if slices.Contains(ids, a.ID) {
+			out[a.ID] = model.AssistantAgentRef{ID: a.ID, Key: a.Key, Name: a.Name, Icon: a.Icon}
+		}
+	}
+	return out, nil
+}
+
 func (r *ahtAgentRepo) Create(_ context.Context, a *model.AssistantAgent) error {
 	if _, err := r.GetByKey(context.Background(), a.Key); err == nil {
 		return model.ErrConflict

@@ -67,6 +67,20 @@ func (r *aahRepo) GetByID(_ context.Context, id uuid.UUID) (*model.AssistantAgen
 	return r.find(func(a *model.AssistantAgent) bool { return a.ID == id })
 }
 
+// RefsByID returns every row asked for, deleted ones included, as the real
+// query does.
+func (r *aahRepo) RefsByID(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]model.AssistantAgentRef, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := map[uuid.UUID]model.AssistantAgentRef{}
+	for _, a := range r.rows {
+		if slices.Contains(ids, a.ID) {
+			out[a.ID] = model.AssistantAgentRef{ID: a.ID, Key: a.Key, Name: a.Name, Icon: a.Icon}
+		}
+	}
+	return out, nil
+}
+
 func (r *aahRepo) Create(_ context.Context, a *model.AssistantAgent) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

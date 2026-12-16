@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/service"
@@ -1388,4 +1390,57 @@ func TestGlobalAgentAccounts_Unauthenticated401(t *testing.T) {
 	if w := e.getPath(t, "/api/v1/agent-sessions/accounts", "", false); w.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401, body %s", w.Code, w.Body.String())
 	}
+}
+
+// withSessionAgent rebuilds the env's agent service over a session agent
+// (the implementer, as the agent session tests use it) and returns it, with
+// the lookups counted.
+func (e *globalTestEnv) withSessionAgent() (model.AssistantAgent, *ashAgentRefs) {
+	agent := ashSessionAgent("implementer", "Implementer")
+	agents := service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: &aahRepo{rows: []model.AssistantAgent{agent}}}).In(assistant.PlaceSession)
+	refs := &ashAgentRefs{AgentSessionAgents: agents}
+	e.handler.agents = service.NewAgentSessionService(service.AgentSessionDeps{Sessions: e.sessions, Loom: &ashLoom{}, Agents: refs})
+	return agent, refs
+}
+
+// Every row of the global list carries agent: the key, name and icon of the
+// session agent it runs as, or null; the active and the include_ended lists
+// both name it, with one lookup each.
+func TestGlobalAgentSessions_NamesTheAgent(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	agent, refs := e.withSessionAgent()
+
+	with := e.addActiveSession(e.adevt, 23)
+	with.AgentID = &agent.ID
+	plain := e.addActiveSession(e.tf, 7)
+	endedWith := e.addLatestSession(e.adevt, 24)
+	endedWith.AgentID = &agent.ID
+	endedPlain := e.addLatestSession(e.tf, 8)
+
+	check := func(query string, withID, plainID uuid.UUID) {
+		t.Helper()
+		before := refs.calls
+		w := e.getAgentSessions(t, query)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+		}
+		got := map[string]any{}
+		for _, row := range decodeGlobalItems(t, w).Data {
+			got[row["id"].(string)] = row["agent"]
+			if _, ok := row["agent"]; !ok {
+				t.Fatalf("row %v has no agent key", row)
+			}
+		}
+		if want := (map[string]any{"key": "implementer", "name": "Implementer", "icon": "hammer"}); !reflect.DeepEqual(got[withID.String()], want) {
+			t.Errorf("agent of the session with one = %v, want %v", got[withID.String()], want)
+		}
+		if got[plainID.String()] != nil {
+			t.Errorf("agent of the plain session = %v, want null", got[plainID.String()])
+		}
+		if refs.calls != before+1 {
+			t.Errorf("Refs calls = %d, want one per response", refs.calls-before)
+		}
+	}
+	check("", with.ID, plain.ID)
+	check("?include_ended=true", endedWith.ID, endedPlain.ID)
 }

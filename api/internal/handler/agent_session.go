@@ -88,6 +88,16 @@ type agentSessionResponse struct {
 	PR     *agentSessionPR     `json:"pr"`
 	Landed *agentSessionLanded `json:"landed"`
 	Pushed *agentSessionPushed `json:"pushed"`
+	// Agent is the session agent the session runs or ran as, null for a plain
+	// session. The key is always present; a deleted agent still names its sessions.
+	Agent *agentSessionAgent `json:"agent"`
+}
+
+// agentSessionAgent is the session agent a session runs as; Icon is empty when it has none.
+type agentSessionAgent struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
+	Icon string `json:"icon"`
 }
 
 // agentSessionPR is the session's pull request; URL is null when loom sent none.
@@ -135,6 +145,9 @@ func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
 		out.Landed = &agentSessionLanded{Base: *s.LandedBase, Head: *s.LandedHead, At: s.LandedAt.UTC()}
 	}
 	out.Pushed = lastPush(s)
+	if s.Agent != nil {
+		out.Agent = &agentSessionAgent{Key: s.Agent.Key, Name: s.Agent.Name, Icon: s.Agent.Icon}
+	}
 	return out
 }
 

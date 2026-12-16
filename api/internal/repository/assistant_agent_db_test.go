@@ -284,6 +284,43 @@ func TestDB_AssistantAgent_Place(t *testing.T) {
 	}
 }
 
+// TestDB_AssistantAgents_RefsByID reads the key, name and icon of a live agent
+// and of a soft-deleted one, and finds nothing for an id no agent has: the one
+// read that sees a deleted agent, so a session it ran still names it.
+func TestDB_AssistantAgents_RefsByID(t *testing.T) {
+	db := dbtest.Migrated(t)
+	agents := NewAssistantAgentRepository(db)
+	ctx := context.Background()
+
+	text := "Read and summarise."
+	live := &model.AssistantAgent{Key: "live", Name: "Live", Description: "d", Icon: "book-open", Instructions: &text, ToolSet: "reader", UnattendedRule: "off"}
+	gone := &model.AssistantAgent{Key: "gone", Name: "Gone", Description: "d", Icon: "search", Instructions: &text, ToolSet: "reader", UnattendedRule: "off"}
+	for _, a := range []*model.AssistantAgent{live, gone} {
+		if err := agents.Create(ctx, a); err != nil {
+			t.Fatalf("Create(%s): %v", a.Key, err)
+		}
+	}
+	if err := agents.SoftDelete(ctx, gone.ID); err != nil {
+		t.Fatalf("SoftDelete(gone): %v", err)
+	}
+	unknown := uuid.New()
+
+	got, err := agents.RefsByID(ctx, []uuid.UUID{live.ID, gone.ID, unknown})
+	if err != nil {
+		t.Fatalf("RefsByID: %v", err)
+	}
+	want := map[uuid.UUID]model.AssistantAgentRef{
+		live.ID: {ID: live.ID, Key: "live", Name: "Live", Icon: "book-open"},
+		gone.ID: {ID: gone.ID, Key: "gone", Name: "Gone", Icon: "search"},
+	}
+	if len(got) != len(want) || got[live.ID] != want[live.ID] || got[gone.ID] != want[gone.ID] {
+		t.Fatalf("RefsByID = %+v, want the live and the deleted agent and not the unknown id", got)
+	}
+	if _, ok := got[unknown]; ok {
+		t.Fatalf("RefsByID holds the unknown id: %+v", got)
+	}
+}
+
 func isCheckViolation(err error) bool {
 	var pqErr *pq.Error
 	return errors.As(err, &pqErr) && pqErr.Code == "23514"

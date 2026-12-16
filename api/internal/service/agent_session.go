@@ -281,6 +281,9 @@ type AgentSessionAgents interface {
 	ResolveByKey(ctx context.Context, key string) (*ResolvedAgent, error)
 	ResolveByID(ctx context.Context, id uuid.UUID) (*ResolvedAgent, error)
 	ListResolved(ctx context.Context) ([]ResolvedAgent, error)
+	// Refs names the agents of stored rows, whatever their place and deleted
+	// mark (PlacedAgents.Refs); an unknown id is absent.
+	Refs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]model.AssistantAgentRef, error)
 }
 
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
@@ -780,7 +783,12 @@ type StartAgentInput struct {
 // create loom gave no clear answer to returns errStartUnconfirmed and keeps the
 // row and key when in.QueuedStartID is set, and undoes the start when not.
 func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput) (*model.LoomSession, error) {
-	return s.start(ctx, info, projectKey, itemNumber, in, startTrigger(in, false))
+	row, err := s.start(ctx, info, projectKey, itemNumber, in, startTrigger(in, false))
+	if err != nil {
+		return row, err
+	}
+	s.attachAgents(ctx, row)
+	return row, nil
 }
 
 // start is Start for a start of the given trigger (a model.ServerLogTrigger…
@@ -1490,6 +1498,60 @@ type AgentSessionView struct {
 	PullRequest *model.PullRequest
 }
 
+// attachAgents sets each row's Agent to the agent its AgentID names, with one
+// lookup for the rows' distinct ids and none when no row has one. A row whose
+// agent is gone from the table, a service without agents and a failed lookup
+// all leave Agent nil: the failure is logged, and a response never fails for a
+// name.
+func (s *AgentSessionService) attachAgents(ctx context.Context, rows ...*model.LoomSession) {
+	if s.agents == nil {
+		return
+	}
+	var ids []uuid.UUID
+	seen := map[uuid.UUID]bool{}
+	for _, row := range rows {
+		if row == nil || row.AgentID == nil || seen[*row.AgentID] {
+			continue
+		}
+		seen[*row.AgentID] = true
+		ids = append(ids, *row.AgentID)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	refs, err := s.agents.Refs(ctx, ids)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("reading the names of the agents sessions ran as")
+		return
+	}
+	for _, row := range rows {
+		if row == nil || row.AgentID == nil {
+			continue
+		}
+		if ref, ok := refs[*row.AgentID]; ok {
+			row.Agent = &ref
+		}
+	}
+}
+
+// attachActiveAgents is attachAgents for a list of active rows.
+func (s *AgentSessionService) attachActiveAgents(ctx context.Context, rows []model.ActiveLoomSession) {
+	ptrs := make([]*model.LoomSession, len(rows))
+	for i := range rows {
+		ptrs[i] = &rows[i].LoomSession
+	}
+	s.attachAgents(ctx, ptrs...)
+}
+
+// completeView names the view's session's agent and fills its pull request:
+// the last step of every view an agent session route answers with.
+func (s *AgentSessionService) completeView(ctx context.Context, view *AgentSessionView) *AgentSessionView {
+	if view.Session != nil {
+		s.attachAgents(ctx, view.Session)
+	}
+	return s.withPullRequest(ctx, view)
+}
+
 // withPullRequest fills view.PullRequest from the view's session and returns
 // view. A view with no session, or a service without the dependency, is left
 // as it is, and so is one whose read failed: the view then shows no pull
@@ -1532,14 +1594,14 @@ func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, pro
 		if view.QueuedStart == nil {
 			return nil, errAgentSessionNotFound()
 		}
-		return s.withPullRequest(ctx, view), nil
+		return s.completeView(ctx, view), nil
 	}
 	if row.EndedAt != nil || row.LoomSessionID == nil {
-		return s.withPullRequest(ctx, view), nil
+		return s.completeView(ctx, view), nil
 	}
 	if !s.Enabled() {
 		view.LoomError = "loom_not_configured"
-		return s.withPullRequest(ctx, view), nil
+		return s.completeView(ctx, view), nil
 	}
 	raw, st, err := s.loom.Session(ctx, *row.LoomSessionID)
 	switch {
@@ -1554,7 +1616,7 @@ func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, pro
 		view.LoomError = syncErrorKey(err)
 		log.Ctx(ctx).Warn().Err(err).Int64("loom_session_id", *row.LoomSessionID).Msg("reading a loom session")
 	}
-	return s.withPullRequest(ctx, view), nil
+	return s.completeView(ctx, view), nil
 }
 
 // queuedStartFor is the item's queued start as the Agent tab shows it; latest
@@ -1657,6 +1719,11 @@ func (s *AgentSessionService) ListForProject(ctx context.Context, info *model.Au
 	if err != nil {
 		return nil, fmt.Errorf("listing the project's agent sessions: %w", err)
 	}
+	ptrs := make([]*model.LoomSession, len(rows))
+	for i := range rows {
+		ptrs[i] = &rows[i]
+	}
+	s.attachAgents(ctx, ptrs...)
 	return rows, nil
 }
 
@@ -1673,6 +1740,7 @@ func (s *AgentSessionService) ListActiveForProject(ctx context.Context, info *mo
 	if err != nil {
 		return nil, fmt.Errorf("listing the project's active agent sessions: %w", err)
 	}
+	s.attachActiveAgents(ctx, rows)
 	return rows, nil
 }
 
@@ -1690,6 +1758,7 @@ func (s *AgentSessionService) ListActiveAcross(ctx context.Context, scope *model
 	if err != nil {
 		return nil, false, fmt.Errorf("listing active agent sessions across projects: %w", err)
 	}
+	s.attachActiveAgents(ctx, rows)
 	return rows, hasMore, nil
 }
 
@@ -1705,6 +1774,7 @@ func (s *AgentSessionService) ListLatestAcross(ctx context.Context, scope *model
 	if err != nil {
 		return nil, false, fmt.Errorf("listing latest agent sessions across projects: %w", err)
 	}
+	s.attachActiveAgents(ctx, rows)
 	return rows, hasMore, nil
 }
 
@@ -1724,6 +1794,11 @@ func (s *AgentSessionService) ListNeedsYou(ctx context.Context, info *model.Auth
 	if err != nil {
 		return nil, fmt.Errorf("listing the user's waiting agent sessions: %w", err)
 	}
+	ptrs := make([]*model.LoomSession, len(rows))
+	for i := range rows {
+		ptrs[i] = &rows[i].LoomSession
+	}
+	s.attachAgents(ctx, ptrs...)
 	return rows, nil
 }
 
@@ -1742,6 +1817,11 @@ func (s *AgentSessionService) ListMine(ctx context.Context, info *model.AuthInfo
 	if err != nil {
 		return nil, fmt.Errorf("listing the user's agent sessions: %w", err)
 	}
+	ptrs := make([]*model.LoomSession, len(rows))
+	for i := range rows {
+		ptrs[i] = &rows[i].LoomSession
+	}
+	s.attachAgents(ctx, ptrs...)
 	return rows, nil
 }
 

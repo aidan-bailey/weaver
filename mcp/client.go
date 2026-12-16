@@ -225,8 +225,11 @@ type Workflow struct {
 	Description *string          `json:"description,omitempty"`
 	IsDefault   bool             `json:"is_default"`
 	Statuses    []WorkflowStatus `json:"statuses"`
-	CreatedAt   string           `json:"created_at"`
-	UpdatedAt   string           `json:"updated_at"`
+	// AgentMovesItems and MergedStatus are the workflow's two agent settings.
+	AgentMovesItems bool    `json:"agent_moves_items"`
+	MergedStatus    *string `json:"merged_status"`
+	CreatedAt       string  `json:"created_at"`
+	UpdatedAt       string  `json:"updated_at"`
 }
 
 type WorkflowStatus struct {

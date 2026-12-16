@@ -59,6 +59,9 @@ func (m *mockTypeWorkflowRepo) Upsert(_ context.Context, mapping *model.ProjectT
 
 type mockWorkflowRepo struct {
 	workflows map[uuid.UUID]*model.Workflow
+
+	withActions []model.TransitionAction // the actions CreateWithActions stored, in call order
+	withCalls   int                      // calls to CreateWithActions
 }
 
 func newMockWorkflowRepo() *mockWorkflowRepo {
@@ -73,6 +76,16 @@ func (m *mockWorkflowRepo) Create(_ context.Context, wf *model.Workflow) error {
 	return nil
 }
 
+// CreateWithActions stores the workflow as Create does and records the actions.
+func (m *mockWorkflowRepo) CreateWithActions(ctx context.Context, wf *model.Workflow, actions []model.TransitionAction) error {
+	if err := m.Create(ctx, wf); err != nil {
+		return err
+	}
+	m.withCalls++
+	m.withActions = append(m.withActions, actions...)
+	return nil
+}
+
 func (m *mockWorkflowRepo) GetByID(_ context.Context, id uuid.UUID) (*model.Workflow, error) {
 	wf, ok := m.workflows[id]
 	if !ok {
@@ -81,11 +94,21 @@ func (m *mockWorkflowRepo) GetByID(_ context.Context, id uuid.UUID) (*model.Work
 	return wf, nil
 }
 
+// List returns every workflow in the real query's order: is_default DESC, name.
 func (m *mockWorkflowRepo) List(_ context.Context) ([]model.Workflow, error) {
 	var result []model.Workflow
 	for _, wf := range m.workflows {
 		result = append(result, *wf)
 	}
+	slices.SortFunc(result, func(a, b model.Workflow) int {
+		if a.IsDefault != b.IsDefault {
+			if a.IsDefault {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
 	return result, nil
 }
 

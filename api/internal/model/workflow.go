@@ -16,15 +16,17 @@ const (
 
 // Workflow defines a set of statuses and transitions for work items.
 type Workflow struct {
-	ID          uuid.UUID            `json:"id"`
-	ProjectID   *uuid.UUID           `json:"project_id,omitempty"`
-	Name        string               `json:"name"`
-	Description *string              `json:"description,omitempty"`
-	IsDefault   bool                 `json:"is_default"`
-	Statuses    []WorkflowStatus     `json:"statuses,omitempty"`
-	Transitions []WorkflowTransition `json:"transitions,omitempty"`
-	CreatedAt   time.Time            `json:"created_at"`
-	UpdatedAt   time.Time            `json:"updated_at"`
+	ID              uuid.UUID            `json:"id"`
+	ProjectID       *uuid.UUID           `json:"project_id,omitempty"`
+	Name            string               `json:"name"`
+	Description     *string              `json:"description,omitempty"`
+	IsDefault       bool                 `json:"is_default"`
+	AgentMovesItems bool                 `json:"agent_moves_items"` // an agent session may move the items it works on
+	MergedStatus    *string              `json:"merged_status"`     // status an item moves to when its pull request merges; nil: none
+	Statuses        []WorkflowStatus     `json:"statuses,omitempty"`
+	Transitions     []WorkflowTransition `json:"transitions,omitempty"`
+	CreatedAt       time.Time            `json:"created_at"`
+	UpdatedAt       time.Time            `json:"updated_at"`
 }
 
 // WorkflowStatus is a single status within a workflow.

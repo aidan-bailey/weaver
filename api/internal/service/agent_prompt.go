@@ -28,6 +28,19 @@ const (
 	// agentPromptFindingTitleCap is the longest other-item title a finding line
 	// quotes, in runes.
 	agentPromptFindingTitleCap = 200
+	// agentPromptMaxMoves is how many allowed status moves the Status section
+	// lists; the rest are counted.
+	agentPromptMaxMoves = 60
+	// agentPromptNameCap and agentPromptNameBytes cap each workflow, status and
+	// move name the Status section quotes, in runes and in bytes (both, so a
+	// name of 4-byte runes stays bounded too). With them, the section's worst
+	// case (50 statuses listed twice and agentPromptMaxMoves moves) is about
+	// 53 KB, inside loomMaxPromptBytes without touching the description. A
+	// status's name is what update_items takes, so a cut name would be wrong:
+	// the caps are far above the 50 characters the API's tools allow a status
+	// name, and only a name that long is cut.
+	agentPromptNameCap   = 100
+	agentPromptNameBytes = 160
 )
 
 //go:embed agent_prompt.tmpl
@@ -77,6 +90,81 @@ type agentPromptData struct {
 	ContinueBranch string
 	PullRequestRef string
 	PullRequestURL string
+	// Status is set when the item's workflow lets the session move the item
+	// (agent_moves_items); nil leaves the Status section out and keeps the
+	// instruction never to change the status.
+	Status *agentPromptStatus
+}
+
+// agentPromptStatus is what the Status section tells a session that moves its
+// item. Every name is one line with data tags neutralised.
+type agentPromptStatus struct {
+	Workflow  string                  // the workflow's name
+	Current   string                  // display name of the item's status; the raw name when the workflow lacks it
+	Statuses  []agentPromptStatusName // in position order
+	Moves     []agentPromptMove       // at most agentPromptMaxMoves, in the workflow's order
+	MovesMore int                     // moves left out
+	Merged    string                  // display name of merged_status, "" for none
+	Cancelled []string                // display names of cancelled-category statuses
+}
+
+// agentPromptStatusName is one status of the workflow: the name a person sees
+// and the name update_items takes.
+type agentPromptStatusName struct{ DisplayName, Name string }
+
+// agentPromptMove is one allowed move, by display names; Name is the
+// transition's own name, "" for none.
+type agentPromptMove struct{ From, To, Name string }
+
+// agentPromptStatusFor is the prompt's Status data for an item in the status
+// current, on workflow wf. It is nil when wf is nil or its agent_moves_items
+// is off. Status, move and workflow names are written by Weaver's users, so
+// each is put on one line, stripped of data tags and cut to agentPromptNameCap runes.
+func agentPromptStatusFor(wf *model.Workflow, current string) *agentPromptStatus {
+	if wf == nil || !wf.AgentMovesItems {
+		return nil
+	}
+	clean := func(s string) string {
+		// Neutralise first, so the caps bound what is written.
+		return cutUTF8(cutRunes(neutralizeDataTags(oneLine(s)), agentPromptNameCap), agentPromptNameBytes)
+	}
+	statuses := slices.Clone(wf.Statuses)
+	slices.SortStableFunc(statuses, func(a, b model.WorkflowStatus) int { return a.Position - b.Position })
+	display := make(map[string]string, len(statuses))
+	st := &agentPromptStatus{Workflow: clean(wf.Name)}
+	for _, s := range statuses {
+		shown := s.DisplayName
+		if shown == "" {
+			shown = s.Name
+		}
+		display[s.Name] = clean(shown)
+		st.Statuses = append(st.Statuses, agentPromptStatusName{DisplayName: display[s.Name], Name: clean(s.Name)})
+		if s.Category == model.CategoryCancelled {
+			st.Cancelled = append(st.Cancelled, display[s.Name])
+		}
+	}
+	shown := func(name string) string {
+		if d, ok := display[name]; ok {
+			return d
+		}
+		return clean(name)
+	}
+	st.Current = shown(current)
+	if wf.MergedStatus != nil {
+		st.Merged = shown(*wf.MergedStatus)
+	}
+	for _, t := range wf.Transitions {
+		if len(st.Moves) == agentPromptMaxMoves {
+			st.MovesMore++
+			continue
+		}
+		m := agentPromptMove{From: shown(t.FromStatus), To: shown(t.ToStatus)}
+		if t.Name != nil {
+			m.Name = clean(*t.Name)
+		}
+		st.Moves = append(st.Moves, m)
+	}
+	return st
 }
 
 // agentEnvPromptList is the prompt's list of variable names: the first

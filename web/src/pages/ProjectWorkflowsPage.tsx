@@ -33,6 +33,8 @@ import { Tooltip } from '@/components/ui/Tooltip'
 import { SLAConfigModal } from '@/components/SLAConfigModal'
 import { EscalationListModal } from '@/components/EscalationListModal'
 import { WorkflowStatusesEditor } from '@/components/workflows/WorkflowStatusesEditor'
+import { WorkflowAgentSettings, WorkflowAgentSettingsView } from '@/components/workflows/WorkflowAgentSettings'
+import { agentSettingsInput, keptMergedStatus } from '@/utils/workflowSettings'
 import { firstBlankDisplayName, type StatusDraft, type TransitionDraft } from '@/utils/workflowStatusDraft'
 import { getLocalizedError } from '@/utils/apiError'
 import { statusLabel, statusText } from '@/utils/workflowStatus'
@@ -910,6 +912,12 @@ function WorkflowDetailModal({
             <p className="text-sm text-gray-600 dark:text-gray-300">{workflow.description}</p>
           )}
 
+          <WorkflowAgentSettingsView
+            agentMovesItems={workflow.agent_moves_items}
+            mergedStatus={workflow.merged_status}
+            statuses={workflow.statuses}
+          />
+
           <div>
             <h4 className="text-sm font-medium text-gray-900 dark:text-gray-100 mb-2">{t('workflows.statuses')}</h4>
             <div className="flex flex-wrap gap-1.5">
@@ -979,6 +987,8 @@ function WorkflowEditorModal({
 
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
+  const [agentMovesItems, setAgentMovesItems] = useState(false)
+  const [mergedStatus, setMergedStatus] = useState('')
   const [statuses, setStatuses] = useState<StatusDraft[]>([])
   const [transitions, setTransitions] = useState<TransitionDraft[]>([])
   const [initialized, setInitialized] = useState(false)
@@ -988,6 +998,8 @@ function WorkflowEditorModal({
   if (isEdit && existingWorkflow && !initialized) {
     setName(existingWorkflow.name)
     setDescription(existingWorkflow.description ?? '')
+    setAgentMovesItems(existingWorkflow.agent_moves_items)
+    setMergedStatus(existingWorkflow.merged_status ?? '')
     setStatuses(
       existingWorkflow.statuses.map((s) => ({
         name: s.name,
@@ -1072,6 +1084,7 @@ function WorkflowEditorModal({
     const input = {
       name: name.trim(),
       description: description.trim() || undefined,
+      ...agentSettingsInput(agentMovesItems, mergedStatus),
       statuses: reindexedStatuses.map((s) => ({
         name: s.name,
         display_name: s.display_name.trim(),
@@ -1148,6 +1161,17 @@ function WorkflowEditorModal({
           />
         </div>
 
+        {/* Agent settings */}
+        <WorkflowAgentSettings
+          agentMovesItems={agentMovesItems}
+          mergedStatus={mergedStatus}
+          statuses={statuses}
+          onChange={(next) => {
+            setAgentMovesItems(next.agentMovesItems)
+            setMergedStatus(next.mergedStatus)
+          }}
+        />
+
         {/* Status Selection */}
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
@@ -1159,6 +1183,7 @@ function WorkflowEditorModal({
             pool={statusPool}
             onChange={(next) => {
               setStatuses(next.statuses)
+              setMergedStatus((merged) => keptMergedStatus(merged, next.statuses.map((s) => s.name)))
               setTransitions(next.transitions)
             }}
           />

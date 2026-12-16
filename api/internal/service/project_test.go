@@ -1264,6 +1264,134 @@ func TestCreateProject_SeedsTypeWorkflows(t *testing.T) {
 	}
 }
 
+// TestPickDefaultWorkflow pins the default a new project gets when none is
+// named. The lists are in the repository's order (is_default DESC, name), so
+// "Superpowers Workflow" comes before "Task Workflow".
+func TestPickDefaultWorkflow(t *testing.T) {
+	superpowers := model.Workflow{ID: uuid.New(), Name: "Superpowers Workflow", IsDefault: true, AgentMovesItems: true}
+	task := model.Workflow{ID: uuid.New(), Name: "Task Workflow", IsDefault: true}
+	ticket := model.Workflow{ID: uuid.New(), Name: "Ticket Workflow", IsDefault: true}
+	work := model.Workflow{ID: uuid.New(), Name: "Work", IsDefault: true}
+	custom := model.Workflow{ID: uuid.New(), Name: "Aardvark", IsDefault: false}
+
+	tests := []struct {
+		name  string
+		in    []model.Workflow
+		wantN string // the picked workflow's name; "" for nil
+	}{
+		{"Task Workflow by name, though Superpowers is listed first", []model.Workflow{superpowers, task, ticket}, "Task Workflow"},
+		{"Task Workflow renamed: the built-in whose sessions don't move items", []model.Workflow{superpowers, ticket, work}, "Ticket Workflow"},
+		{"every built-in moves items: the first", []model.Workflow{superpowers, {ID: uuid.New(), Name: "Zed", IsDefault: true, AgentMovesItems: true}}, "Superpowers Workflow"},
+		{"a workflow that is not built in is never picked", []model.Workflow{custom}, ""},
+		{"a custom workflow before the built-ins is passed over", []model.Workflow{custom, superpowers, task}, "Task Workflow"},
+		{"no workflows", nil, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := pickDefaultWorkflow(tc.in)
+			switch {
+			case tc.wantN == "" && got != nil:
+				t.Fatalf("picked %q, want nil", got.Name)
+			case tc.wantN != "" && got == nil:
+				t.Fatalf("picked nil, want %q", tc.wantN)
+			case tc.wantN != "" && got.Name != tc.wantN:
+				t.Fatalf("picked %q, want %q", got.Name, tc.wantN)
+			}
+		})
+	}
+}
+
+// TestProjectService_Create_DefaultStaysTaskWorkflow pins that adding the
+// Superpowers Workflow to the built-ins leaves a new project on Task
+// Workflow, with tasks on Task Workflow and tickets on Ticket Workflow.
+func TestProjectService_Create_DefaultStaysTaskWorkflow(t *testing.T) {
+	s := newTestProjectSetup()
+	ctx := context.Background()
+	if err := NewWorkflowService(s.workflowRepo).SeedDefaultWorkflows(ctx); err != nil {
+		t.Fatal(err)
+	}
+	idOf := func(name string) uuid.UUID {
+		t.Helper()
+		wf, err := s.workflowRepo.GetDefaultByName(ctx, name)
+		if err != nil {
+			t.Fatalf("%s is not seeded: %v", name, err)
+		}
+		return wf.ID
+	}
+	taskID, ticketID := idOf("Task Workflow"), idOf("Ticket Workflow")
+	idOf("Superpowers Workflow")
+
+	project, err := s.svc.Create(ctx, userAuthInfo(), "Test", "TT", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if project.DefaultWorkflowID == nil || *project.DefaultWorkflowID != taskID {
+		t.Errorf("default workflow = %v, want Task Workflow %s", project.DefaultWorkflowID, taskID)
+	}
+
+	mappings, err := s.typeWorkflowRepo.ListByProject(ctx, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byType := map[string]uuid.UUID{}
+	for _, m := range mappings {
+		byType[m.WorkItemType] = m.WorkflowID
+	}
+	want := map[string]uuid.UUID{
+		model.WorkItemTypeTask:     taskID,
+		model.WorkItemTypeBug:      taskID,
+		model.WorkItemTypeEpic:     taskID,
+		model.WorkItemTypeTicket:   ticketID,
+		model.WorkItemTypeFeedback: ticketID,
+	}
+	for typ, id := range want {
+		if byType[typ] != id {
+			t.Errorf("type %s maps to %v, want %v", typ, byType[typ], id)
+		}
+	}
+}
+
+// TestSeedDefaultTypeWorkflows_TaskWorkflowMissingFallsBackPastSuperpowers
+// pins the two type-map seeds' fallback when "Task Workflow" is gone: the
+// built-in whose sessions don't move items, not the first built-in listed.
+func TestSeedDefaultTypeWorkflows_TaskWorkflowMissingFallsBackPastSuperpowers(t *testing.T) {
+	s := newTestProjectSetup()
+	ctx := context.Background()
+	superpowers := &model.Workflow{ID: uuid.New(), Name: "Superpowers Workflow", IsDefault: true, AgentMovesItems: true}
+	work := &model.Workflow{ID: uuid.New(), Name: "Work", IsDefault: true}
+	s.workflowRepo.Create(ctx, superpowers)
+	s.workflowRepo.Create(ctx, work)
+
+	if err := s.svc.SeedDefaultTypeWorkflows(ctx); err != nil {
+		t.Fatal(err)
+	}
+	setting, err := s.settingsRepo.Get(ctx, model.SettingDefaultTypeWorkflows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(setting.Value), work.ID.String()) || strings.Contains(string(setting.Value), superpowers.ID.String()) {
+		t.Errorf("the setting = %s, want every type on Work (%s)", setting.Value, work.ID)
+	}
+
+	// With no setting, a new project's own seed takes the same fallback.
+	s2 := newTestProjectSetup()
+	s2.workflowRepo.Create(ctx, superpowers)
+	s2.workflowRepo.Create(ctx, work)
+	project, err := s2.svc.Create(ctx, userAuthInfo(), "Test", "TT", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mappings, _ := s2.typeWorkflowRepo.ListByProject(ctx, project.ID)
+	if len(mappings) != 5 {
+		t.Fatalf("%d mappings, want 5", len(mappings))
+	}
+	for _, m := range mappings {
+		if m.WorkflowID != work.ID {
+			t.Errorf("type %s maps to %v, want Work", m.WorkItemType, m.WorkflowID)
+		}
+	}
+}
+
 func TestCreateProject_SeedsWithSingleWorkflow(t *testing.T) {
 	s := newTestProjectSetup()
 	info := userAuthInfo()

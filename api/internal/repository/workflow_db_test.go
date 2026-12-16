@@ -5,6 +5,8 @@ package repository
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -77,5 +79,217 @@ func TestDB_ListAllStatuses_EverySystemWorkflowBuiltInWins(t *testing.T) {
 	}
 	if _, ok := byName["project_only"]; ok {
 		t.Errorf("project_only is in the pool; a project workflow's statuses must not be")
+	}
+}
+
+// TestDB_Workflow_AgentSettingsRoundTrip pins that agent_moves_items and
+// merged_status are written by Create, Update and
+// ReplaceStatusesAndTransitions and come back from each of the five reads.
+func TestDB_Workflow_AgentSettingsRoundTrip(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	ctx := context.Background()
+	repo := NewWorkflowRepository(db)
+
+	merged := "done"
+	wf := &model.Workflow{
+		ID: uuid.New(), ProjectID: &w.P1, Name: "Agent Settings Round Trip", IsDefault: true,
+		AgentMovesItems: true, MergedStatus: &merged,
+		Statuses: []model.WorkflowStatus{
+			{Name: "open", DisplayName: "Open", Category: model.CategoryTodo, Position: 0},
+			{Name: "done", DisplayName: "Done", Category: model.CategoryDone, Position: 1},
+		},
+	}
+	if err := repo.Create(ctx, wf); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	// settings reports what every read returns for wf.
+	settings := func(want bool, wantMerged *string) {
+		t.Helper()
+		check := func(read string, got *model.Workflow) {
+			t.Helper()
+			if got.AgentMovesItems != want {
+				t.Errorf("%s: AgentMovesItems = %v, want %v", read, got.AgentMovesItems, want)
+			}
+			switch {
+			case wantMerged == nil && got.MergedStatus != nil:
+				t.Errorf("%s: MergedStatus = %q, want nil", read, *got.MergedStatus)
+			case wantMerged != nil && (got.MergedStatus == nil || *got.MergedStatus != *wantMerged):
+				t.Errorf("%s: MergedStatus = %v, want %q", read, got.MergedStatus, *wantMerged)
+			}
+		}
+		find := func(read string, list []model.Workflow, err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatalf("%s: %v", read, err)
+			}
+			for i := range list {
+				if list[i].ID == wf.ID {
+					check(read, &list[i])
+					return
+				}
+			}
+			t.Errorf("%s did not return the workflow", read)
+		}
+
+		byID, err := repo.GetByID(ctx, wf.ID)
+		if err != nil {
+			t.Fatalf("GetByID: %v", err)
+		}
+		check("GetByID", byID)
+
+		byName, err := repo.GetDefaultByName(ctx, wf.Name)
+		if err != nil {
+			t.Fatalf("GetDefaultByName: %v", err)
+		}
+		check("GetDefaultByName", byName)
+
+		onlyProject, err := repo.ListProjectOnly(ctx, w.P1)
+		find("ListProjectOnly", onlyProject, err)
+		byProject, err := repo.ListByProject(ctx, w.P1)
+		find("ListByProject", byProject, err)
+
+		// List reads system-wide workflows, so check it with a system copy.
+		sys := &model.Workflow{
+			ID: uuid.New(), Name: "System " + wf.Name,
+			AgentMovesItems: want, MergedStatus: wantMerged,
+			Statuses: []model.WorkflowStatus{
+				{Name: "open", DisplayName: "Open", Category: model.CategoryTodo, Position: 0},
+				{Name: "done", DisplayName: "Done", Category: model.CategoryDone, Position: 1},
+			},
+		}
+		if err := repo.Create(ctx, sys); err != nil {
+			t.Fatalf("Create system copy: %v", err)
+		}
+		system, err := repo.List(ctx)
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		found := false
+		for i := range system {
+			if system[i].ID == sys.ID {
+				found = true
+				check("List", &system[i])
+			}
+		}
+		if !found {
+			t.Errorf("List did not return the system workflow")
+		}
+		if err := repo.Delete(ctx, sys.ID); err != nil {
+			t.Fatalf("deleting the system copy: %v", err)
+		}
+	}
+
+	settings(true, &merged)
+
+	// Update writes both settings, and a nil merged status stores NULL.
+	wf.AgentMovesItems = false
+	wf.MergedStatus = nil
+	if err := repo.Update(ctx, wf); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	settings(false, nil)
+
+	// ReplaceStatusesAndTransitions writes them too.
+	open := "open"
+	wf.AgentMovesItems = true
+	wf.MergedStatus = &open
+	if err := repo.ReplaceStatusesAndTransitions(ctx, wf); err != nil {
+		t.Fatalf("ReplaceStatusesAndTransitions: %v", err)
+	}
+	settings(true, &open)
+}
+
+// TestDB_Workflow_CreateWithActions pins that the built-in Superpowers
+// Workflow and its eight actions are stored together and read back through
+// TransitionActionRepository, and that an action naming a transition outside
+// the workflow fails and leaves no workflow row.
+func TestDB_Workflow_CreateWithActions(t *testing.T) {
+	db := dbtest.Migrated(t)
+	ctx := context.Background()
+	repo := NewWorkflowRepository(db)
+	actionRepo := NewTransitionActionRepository(db)
+
+	if err := service.NewWorkflowService(repo).SeedDefaultWorkflows(ctx); err != nil {
+		t.Fatalf("seeding the built-in workflows: %v", err)
+	}
+	seeded, err := repo.GetDefaultByName(ctx, service.SuperpowersWorkflowName)
+	if err != nil {
+		t.Fatalf("the Superpowers Workflow was not seeded: %v", err)
+	}
+	full, err := repo.GetByID(ctx, seeded.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !full.IsDefault || !full.AgentMovesItems || full.MergedStatus == nil || *full.MergedStatus != "done" {
+		t.Errorf("stored settings = default %v, agent_moves_items %v, merged_status %v", full.IsDefault, full.AgentMovesItems, full.MergedStatus)
+	}
+	if len(full.Statuses) != 9 || len(full.Transitions) != 26 {
+		t.Errorf("stored %d statuses and %d transitions, want 9 and 26", len(full.Statuses), len(full.Transitions))
+	}
+
+	// Each action, read back by its transition, as "from>to action_type/policy".
+	var got []string
+	for _, tr := range full.Transitions {
+		actions, err := actionRepo.ListByTransition(ctx, tr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range actions {
+			got = append(got, tr.FromStatus+">"+tr.ToStatus+" "+a.ActionType+"/"+a.SessionPolicy)
+			if a.ActionType == model.TransitionActionStartSession {
+				if a.SkillName == nil || *a.SkillName != service.SuperpowersWorkflowSkill || !a.ContinueBranch || !a.Enabled {
+					t.Errorf("%s>%s: start action = skill %v, continue_branch %v, enabled %v", tr.FromStatus, tr.ToStatus, a.SkillName, a.ContinueBranch, a.Enabled)
+				}
+			}
+		}
+	}
+	slices.Sort(got)
+	want := []string{
+		"backlog>design start_session/new",
+		"design>cancelled end_session/end",
+		"execution>cancelled end_session/end",
+		"new>design start_session/new",
+		"open>design start_session/new",
+		"plan>cancelled end_session/end",
+		"review>cancelled end_session/end",
+		"review>done end_session/end",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("stored actions\n got: %v\nwant: %v", got, want)
+	}
+
+	// An action must name a transition of its own workflow: a random ID, and a
+	// transition of another workflow (which the foreign key would accept).
+	other := full.Transitions[0].ID
+	for name, transitionID := range map[string]uuid.UUID{"unknown transition": uuid.New(), "another workflow's transition": other} {
+		wf := &model.Workflow{
+			ID: uuid.New(), Name: "Rejected " + name,
+			Statuses: []model.WorkflowStatus{
+				{Name: "open", DisplayName: "Open", Category: model.CategoryTodo, Position: 0},
+				{Name: "done", DisplayName: "Done", Category: model.CategoryDone, Position: 1},
+			},
+			Transitions: []model.WorkflowTransition{{ID: uuid.New(), FromStatus: "open", ToStatus: "done"}},
+		}
+		action := model.TransitionAction{
+			ID: uuid.New(), TransitionID: transitionID, ActionType: model.TransitionActionEndSession,
+			SessionPolicy: model.SessionPolicyEnd, ContextFields: []string{}, Enabled: true,
+		}
+		if err := repo.CreateWithActions(ctx, wf, []model.TransitionAction{action}); err == nil {
+			t.Errorf("%s: CreateWithActions succeeded", name)
+		}
+		if _, err := repo.GetByID(ctx, wf.ID); !errors.Is(err, model.ErrNotFound) {
+			t.Errorf("%s: GetByID after the failure = %v, want ErrNotFound (no workflow row)", name, err)
+		}
+	}
+	actions, err := actionRepo.ListByTransition(ctx, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range actions {
+		if a.Position != 0 {
+			t.Errorf("the other workflow's transition gained action %s at position %d", a.ID, a.Position)
+		}
 	}
 }

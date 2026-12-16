@@ -29,6 +29,7 @@ import {
 } from '@/hooks/usePullRequests'
 import type { Notice } from '@/api/loomTypes'
 import { getErrorKey, getLocalizedError, isNotFound } from '@/utils/apiError'
+import { localTimeFormatter } from '@/utils/localTime'
 import { initialOpenKeys } from '@/utils/patchKeys'
 import {
   commentEditUnsaved,
@@ -40,6 +41,7 @@ import {
   pullTabFromParam,
   type CompareView,
 } from '@/utils/pullRequests'
+import { itemMoveNotices } from '@/utils/workflowSettings'
 
 /** The tab's label with its count after it; no count while the compare has not answered. */
 function tabLabel(label: string, count: string | null): string {
@@ -48,7 +50,7 @@ function tabLabel(label: string, count: string | null): string {
 
 /** A pull request: header, notices, the Conversation, Commits and Files tabs, and the sidebar. */
 export function PullRequestPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { projectKey = '', repoId, number } = useParams<{ projectKey: string; repoId: string; number: string }>()
   const { p } = useNamespacePath()
   const { user } = useAuth()
@@ -77,8 +79,9 @@ export function PullRequestPage() {
   const [stateError, setStateError] = useState('')
   // The head the open merge dialog asks to land, read when Merge was pressed and never from a later refetch.
   const [mergeHead, setMergeHead] = useState<string | null>(null)
-  // Loom's own lines after the last merge.
+  // Loom's own lines after the last merge, and the lines for the linked items the merge did not move.
   const [landNotices, setLandNotices] = useState<Notice[]>([])
+  const [moveNotices, setMoveNotices] = useState<Notice[]>([])
   const [draft, setDraft] = useState('')
   const [editing, setEditing] = useState<CommentEdit | null>(null)
   // The files open once the first compare answer arrives, then are the reader's.
@@ -137,9 +140,11 @@ export function PullRequestPage() {
   async function merge(head: string) {
     setStateError('')
     setLandNotices([])
+    setMoveNotices([])
     try {
       const merged = await mergeMutation.mutateAsync(head)
       setLandNotices(merged.land?.notices ?? [])
+      setMoveNotices(itemMoveNotices(merged.item_moves ?? [], t, localTimeFormatter(i18n.language)))
     } catch (err) {
       setStateError(getLocalizedError(err, t, 'pullRequests.merge.failed'))
     } finally {
@@ -205,6 +210,11 @@ export function PullRequestPage() {
       {landNotices.length > 0 && (
         <div data-testid="pull-request-land-notices" className="space-y-1">
           <AgentNotices notices={landNotices} />
+        </div>
+      )}
+      {moveNotices.length > 0 && (
+        <div data-testid="pull-request-item-move-notices" className="space-y-1">
+          <AgentNotices notices={moveNotices} />
         </div>
       )}
       <PullRequestNotices pr={pr} notices={notices} />

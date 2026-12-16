@@ -328,6 +328,20 @@ its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-reques
   `head`) and `merged_at` and records one `merged` event (metadata `commit`, `base`, `already`). The
   answer is `{"data": <pull request + "land": loom's answer>}`, where `land` is `null` when it was
   already merged. Merge lands on the owner's local base and pushes nothing.
+- **The merge moves the linked items** (`PullRequestService.moveMergedItems`), only in the call whose
+  `SetMerged` recorded the merge, so an already merged pull request, a lost race and a failed land move
+  nothing. Each linked item (the session's and any hand-linked one) runs on a workflow
+  (`ItemWorkflowResolver`); when that workflow's `merged_status` is set and the item is not in it
+  already, the merge moves the item there through `WorkItemService.UpdateWithWarnings`, as the merging
+  user, with `RunTransitionActions` set. The transition's actions then run under the trigger engine's
+  unchanged rules: a signed-in person (an API key runs none) who is the item's assignee, else a
+  `transition_action_not_assignee` warning and no action. An item with no workflow, a workflow with no
+  merged status and an item already there get no entry. The move never fails the merge: the answer
+  carries `item_moves`, always an array, of `{"item", "status", "moved", "reason", "warnings"}`, where
+  `reason` is `no_transition` for a status the workflow does not allow from the item's, the work item
+  service's error key (`sub_items_incomplete` for a done status over open sub-items) or `failed`, and
+  `warnings` is the move's `WorkItemWarning`s. Each move or failure also files a `pull_request.item_move`
+  server log entry (ids, the status and the error key, no item text).
 - **Open** stores the session's branch as the head branch and the mirror's default branch (else the
   catalog's) as the base, and requests a mirror sync. If the mirror already has the branch it stores
   the tip as `opened_commit` and `head_commit`, with the merge base; otherwise those stay null and the
@@ -1060,6 +1074,20 @@ sidebar entry, palette entries and workspace link show for that user too.
   effort on the row (`loom_sessions.model`, `.effort`), since loom's session reports neither;
   workflow starts set none of the three, so they run on the workspace's settings. A start, by hand
   or by a transition, leaves the item's status as it is.
+- The prompt gains a "Status" section when the item's workflow has `agent_moves_items` on
+  (`ItemWorkflowResolver`, `api/internal/service/item_workflow.go`, finds the workflow: the type's
+  mapping in the project, else the project's default; `agentPromptStatusFor`,
+  `api/internal/service/agent_prompt.go`, builds the data). The section names the workflow and the
+  item's status, lists the workflow's statuses by display name and name and its allowed moves (at
+  most `agentPromptMaxMoves`, then a count), and tells the session to move the item itself with
+  `update_items`, to keep to its task's stages (or to the moves above when it has no task), and
+  never to move it to the workflow's merged status (Weaver does that when the pull request merges)
+  or to a cancelled-category status. The "How to work" list then no longer forbids a status
+  change, and still forbids changing the assignee. With the setting off, or no workflow, the prompt
+  is unchanged. Names are users' text, so each goes on one line with data tags neutralised, and a
+  workflow that can't be read leaves the section out rather than fail the start. The API and the
+  worker both build the resolver (`AgentSessionDeps.Workflows`), since the worker starts queued
+  sessions.
 - The prompt gains a "Finding code" section when the session's repository or a linked one has code
   intelligence on (`agentSymbolRepos`, `api/internal/service/agent_session.go`). It names those
   repositories and tells the agent to use the symbol tools before grep; for the session's own
@@ -2289,6 +2317,61 @@ Agents dock through `showItem` (`web/src/contexts/DockContext.tsx`): it selects 
 the dock shows now, opens a closed dock from `lg` up, and never asks the chat lookup, which reopens
 a closed chat.
 
+### Workflow settings
+
+Two settings on a `workflows` row (migration `000114_workflow_agent_settings`), read with every
+workflow (list and detail, admin and project routes) and written by the same `POST` and `PATCH`
+routes: `agent_moves_items` (`BOOLEAN NOT NULL DEFAULT false`: whether an agent session may move the
+items it works on) and `merged_status` (`TEXT`, `NULL` for none: the status an item moves to when
+its pull request merges). The response always carries both, `merged_status` as `null` when unset.
+
+- A `PATCH` that leaves a field out keeps the stored value; `merged_status: ""` clears it. A
+  `POST` that leaves them out creates the workflow with `false` and none, and its `merged_status: ""`
+  also means none.
+- `checkMergedStatus` (`api/internal/service/workflow.go`) refuses a `merged_status` that names no
+  status of the workflow as the write leaves it with `workflow_merged_status_unknown` (400, param
+  `status`): the new statuses when the write replaces them, else the stored ones. So a `PATCH` that
+  drops the merged status without clearing it is refused too.
+  `TestWorkflowHandler_MergedStatusUnknown` pins the cases.
+
+### Built-in workflows
+
+`WorkflowService.SeedDefaultWorkflows` (`api/internal/service/workflow.go`) runs at startup and creates
+three system-wide workflows with `is_default` on (a "built-in"): Task Workflow, Ticket Workflow and
+Superpowers Workflow. Task Workflow and Ticket Workflow are each created only when no built-in of that
+name exists; Superpowers Workflow is skipped when any system-wide workflow has its name, in any letter
+case (below). Either way a restart never rewrites one an admin edited.
+
+- **Superpowers Workflow** (`superpowersWorkflow`, `api/internal/service/workflow_superpowers.go`) is the
+  one whose sessions move items: `agent_moves_items` on, `merged_status` `done`, nine statuses (`new`,
+  `backlog`, `open`, `design`, `plan`, `execution`, `review`, `done`, `cancelled`) and 26 transitions.
+  It ships with eight transition actions: a `start_session` (policy `new`, skill `superpowers-workflow`,
+  `continue_branch`) on each move from `new`, `backlog` and `open` to `design`, and an `end_session` on
+  `design`, `plan`, `execution` and `review` to `cancelled` (a final prompt to commit and push) and on
+  `review` to `done` (no prompt).
+- **The `superpowers-workflow` skill** (migration `000115_seed_superpowers_workflow_skill`) is the global
+  assistant skill, with no author, that the start action names. Its body holds the stage rules a loom
+  agent session follows (design, plan, execution, review, going back, uploads, questions and the
+  always/never list), and its status names are the workflow's. Its description says it is not for the
+  assistant chat. An admin edits it at `/admin/assistant-skills`, and the migration never rewrites a live
+  global skill of that name, so a later change to the shipped text needs a new migration (the old one has
+  run once on every install). `TestDB_SuperpowersWorkflowSkillMigration` pins it (`make test-db`).
+- **The actions are seeded once, with the workflow**, through `WorkflowRepository.CreateWithActions`: one
+  transaction inserts the workflow, its statuses, its transitions and the actions, and an action naming a
+  transition outside the workflow fails the call with no workflow row left. Nothing re-adds an action or
+  a transition an admin removed, because the seed stops at the first system-wide workflow whose name
+  matches (`strings.EqualFold`). A match that is not built in is also left alone and logged as a warning,
+  and the built-in is then missing. `TestDB_Workflow_CreateWithActions` pins the storage and
+  `TestSeedDefaultWorkflows_Superpowers` the seed.
+- **A new project's default workflow is still Task Workflow.** `WorkflowRepository.List` orders by
+  `is_default DESC, name`, which puts Superpowers Workflow first, so taking the first built-in would make
+  every new project agent-driven. `pickDefaultWorkflow` (`api/internal/service/project.go`) takes "Task
+  Workflow" by name, else the first built-in whose sessions don't move items, else the first built-in. It
+  serves the project's default and the fallbacks of both default type-workflow seeds
+  (`SeedDefaultTypeWorkflows` and a new project's own); the type map stays tasks, bugs and epics on Task
+  Workflow and tickets and feedback on Ticket Workflow (`TestPickDefaultWorkflow`,
+  `TestProjectService_Create_DefaultStaysTaskWorkflow`).
+
 ### Transition actions
 
 Agentic actions attached to a workflow transition (`workflow_transition_actions`, one row per
@@ -2380,7 +2463,8 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   them.
 - The assistant builds actions through three MCP tools: `get_workflows`
   (`mcp/tool_get_workflows.go`) reads a workflow's transitions, their actions and the valid
-  types, policies, fields and placeholders in one call, without approval;
+  types, policies, fields and placeholders in one call, without approval, and prints its two agent
+  settings, `agent_moves_items` and `merged_status`;
   `save_transition_actions` (`mcp/tool_save_transition_actions.go`) creates, changes and reorders
   the actions of one transition in one call, and `delete` with kind `transition_action` removes
   them; both ask, and the approval card lists every action the call changes.
@@ -2633,6 +2717,9 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   creates or edits one system workflow per call (`workflow` omitted creates). An edit lists only
   what changes (statuses and transitions to add, change or remove), and the tool reads the
   workflow, applies the list and sends the full lists to `PATCH /api/v1/admin/workflows/{id}`.
+  It also sets the workflow's two agent settings, `agent_moves_items` and `merged_status` (empty
+  clears it), and refuses before any request an edit that leaves `merged_status` naming a status
+  the final list lacks.
   Every removed transition that has actions must be named in `drops_actions_on`; after approval the
   tool checks that list against Weaver and saves nothing when it differs. The assistant's card
   (`web/src/components/assistant/WorkflowApproval.tsx`) draws from the input alone, and the runner

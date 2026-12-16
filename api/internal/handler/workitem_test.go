@@ -76,6 +76,10 @@ func (m *mockWorkflowRepo) Create(_ context.Context, wf *model.Workflow) error {
 	return nil
 }
 
+func (m *mockWorkflowRepo) CreateWithActions(ctx context.Context, wf *model.Workflow, _ []model.TransitionAction) error {
+	return m.Create(ctx, wf)
+}
+
 func (m *mockWorkflowRepo) GetByID(_ context.Context, id uuid.UUID) (*model.Workflow, error) {
 	wf, ok := m.workflows[id]
 	if !ok {
@@ -84,11 +88,21 @@ func (m *mockWorkflowRepo) GetByID(_ context.Context, id uuid.UUID) (*model.Work
 	return wf, nil
 }
 
+// List returns every workflow in the real query's order: is_default DESC, name.
 func (m *mockWorkflowRepo) List(_ context.Context) ([]model.Workflow, error) {
 	var result []model.Workflow
 	for _, wf := range m.workflows {
 		result = append(result, *wf)
 	}
+	slices.SortFunc(result, func(a, b model.Workflow) int {
+		if a.IsDefault != b.IsDefault {
+			if a.IsDefault {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
 	return result, nil
 }
 

@@ -682,12 +682,18 @@ export interface CreateWorkflowInput {
   description?: string | null;
   statuses: WorkflowStatus[];
   transitions: WorkflowTransition[];
+  /** Whether agent sessions move the workflow's items. A write that leaves it out keeps the stored value. */
+  agent_moves_items?: boolean;
+  /** The status key a merged pull request moves its items to; '' clears it on an update, and a write that leaves it out keeps it. */
+  merged_status?: string;
 }
 
 export async function listWorkflows(
   request: APIRequestContext,
   adminToken: string,
-): Promise<{ id: string; name: string; description: string | null; is_default: boolean }[]> {
+): Promise<
+  { id: string; name: string; description: string | null; is_default: boolean; agent_moves_items: boolean; merged_status: string | null }[]
+> {
   const res = await request.get(`${BASE_URL}/api/v1/admin/workflows`, {
     headers: { Authorization: `Bearer ${adminToken}` },
   });
@@ -819,6 +825,8 @@ export interface WorkflowDetail {
   id: string;
   project_id?: string;
   name: string;
+  agent_moves_items: boolean;
+  merged_status: string | null;
   statuses: WorkflowStatusDetail[];
   transitions: { id: string; from_status: string; to_status: string; name?: string | null }[];
 }

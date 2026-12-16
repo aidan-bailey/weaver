@@ -25,6 +25,10 @@ export type WorkflowSave = {
   name?: string
   /** The empty string means the description is cleared. */
   description?: string
+  /** Whether agent sessions move the workflow's items; false switches it off. */
+  agentMovesItems?: boolean
+  /** The status a merged pull request moves its items to; the empty string clears it. */
+  mergedStatus?: string
   statuses: StatusChange[]
   transitions: TransitionChange[]
   dropsActionsOn: string[]
@@ -45,7 +49,7 @@ function optional(o: Record<string, unknown>, key: string, ok: (v: unknown) => b
 }
 
 // The keys the tool takes, exactly (mcp/tool_save_workflow.go's saveWorkflowKeys).
-const SAVE_KEYS = ['workflow', 'name', 'description', 'statuses', 'transitions', 'drops_actions_on']
+export const SAVE_KEYS = ['workflow', 'name', 'description', 'agent_moves_items', 'merged_status', 'statuses', 'transitions', 'drops_actions_on']
 const STATUS_KEYS = ['name', 'display_name', 'category', 'position', 'remove']
 const TRANSITION_KEYS = ['from', 'to', 'name', 'remove']
 
@@ -103,6 +107,7 @@ export function parseWorkflowSave(tool: string, input: unknown): WorkflowSave | 
   if (bareToolName(tool) !== SAVE_WORKFLOW || !isRecord(input) || !onlyKeys(input, SAVE_KEYS)) return null
   if (!optional(input, 'workflow', isString)) return null
   if (!optional(input, 'name', isName) || !optional(input, 'description', isString)) return null
+  if (!optional(input, 'agent_moves_items', isBool) || !optional(input, 'merged_status', isString)) return null
 
   const statuses = parseList(input, 'statuses', parseStatus)
   const transitions = parseList(input, 'transitions', parseTransition)
@@ -116,12 +121,21 @@ export function parseWorkflowSave(tool: string, input: unknown): WorkflowSave | 
   const mode = workflow === undefined ? 'create' : 'edit'
   const name = typeof input.name === 'string' ? input.name : undefined
   const description = typeof input.description === 'string' ? input.description : undefined
+  const agentMovesItems = typeof input.agent_moves_items === 'boolean' ? input.agent_moves_items : undefined
+  const mergedStatus = typeof input.merged_status === 'string' ? input.merged_status : undefined
 
   if (mode === 'create') {
     // A create has nothing to remove, so a card for one would mislead.
     if (name === undefined) return null
     if (statuses.some((s) => s.remove) || transitions.some((tr) => tr.remove)) return null
-  } else if (name === undefined && description === undefined && statuses.length === 0 && transitions.length === 0) {
+  } else if (
+    name === undefined &&
+    description === undefined &&
+    agentMovesItems === undefined &&
+    mergedStatus === undefined &&
+    statuses.length === 0 &&
+    transitions.length === 0
+  ) {
     return null
   }
 
@@ -130,6 +144,8 @@ export function parseWorkflowSave(tool: string, input: unknown): WorkflowSave | 
     ...(workflow !== undefined && { workflow }),
     ...(name !== undefined && { name }),
     ...(description !== undefined && { description }),
+    ...(agentMovesItems !== undefined && { agentMovesItems }),
+    ...(mergedStatus !== undefined && { mergedStatus }),
     statuses,
     transitions,
     dropsActionsOn: drops as string[],

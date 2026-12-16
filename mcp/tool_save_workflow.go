@@ -17,13 +17,15 @@ import (
 
 func saveWorkflowTool(string) mcp.Tool {
 	return rawTool("save_workflow",
-		"Create a system workflow (omit workflow) or change one; an edit lists only changes. Statuses match by name: a new name adds, remove: true removes it and its transitions. Transitions match by from and to (name or display name): a new pair adds, remove: true removes. Removing a transition deletes its actions: list each with actions in drops_actions_on, or nothing is saved. Needs a system admin.",
+		"Create (omit workflow) or edit a system workflow, listing only changes. Statuses match by name, transitions by from and to (name or display name): a new one adds, remove: true removes it and its transitions. Removing a transition deletes its actions: list each in drops_actions_on, or nothing is saved.",
 		`{"type":"object","properties":{
-"workflow":{"type":"string","description":"Name or ID to change; omit to create"},
+"workflow":{"type":"string","description":"Name or ID; omit to create"},
 "name":{"type":"string"},
 "description":{"type":"string","description":"Empty clears it"},
+"agent_moves_items":{"type":"boolean","description":"Agent sessions move items"},
+"merged_status":{"type":"string","description":"Status items move to on PR merge; empty clears"},
 "statuses":{"type":"array","items":{"type":"object","required":["name"],"properties":{
-"name":{"type":"string","description":"Lowercase key, e.g. in_review"},
+"name":{"type":"string","description":"Lowercase, e.g. in_review"},
 "display_name":{"type":"string"},
 "category":{"type":"string","enum":["todo","in_progress","done","cancelled"]},
 "position":{"type":"integer","description":"Edit only: 0-based, in the final list"},
@@ -36,12 +38,14 @@ func saveWorkflowTool(string) mcp.Tool {
 }
 
 type saveWorkflowArgs struct {
-	Workflow       string             `json:"workflow"`
-	Name           *string            `json:"name"`
-	Description    *string            `json:"description"`
-	Statuses       []statusChange     `json:"statuses"`
-	Transitions    []transitionChange `json:"transitions"`
-	DropsActionsOn []string           `json:"drops_actions_on"`
+	Workflow        string             `json:"workflow"`
+	Name            *string            `json:"name"`
+	Description     *string            `json:"description"`
+	AgentMovesItems *bool              `json:"agent_moves_items"`
+	MergedStatus    *string            `json:"merged_status"`
+	Statuses        []statusChange     `json:"statuses"`
+	Transitions     []transitionChange `json:"transitions"`
+	DropsActionsOn  []string           `json:"drops_actions_on"`
 }
 
 type statusChange struct {
@@ -74,7 +78,7 @@ const maxWorkflowStatuses = 50
 // case, and the approval card (web/src/utils/workflowApproval.ts) reads exact
 // keys only, so checkSaveWorkflowKeys refuses any other key before binding.
 var (
-	saveWorkflowKeys = []string{"workflow", "name", "description", "statuses", "transitions", "drops_actions_on"}
+	saveWorkflowKeys = []string{"workflow", "name", "description", "agent_moves_items", "merged_status", "statuses", "transitions", "drops_actions_on"}
 	statusKeys       = []string{"name", "display_name", "category", "position", "remove"}
 	transitionKeys   = []string{"from", "to", "name", "remove"}
 )
@@ -166,8 +170,8 @@ func checkSaveWorkflowArgs(args saveWorkflowArgs, creating bool) error {
 	if creating {
 		return checkNewWorkflow(args)
 	}
-	if args.Name == nil && args.Description == nil && len(args.Statuses) == 0 && len(args.Transitions) == 0 {
-		return fmt.Errorf("nothing to do: give name, description, statuses or transitions (drops_actions_on only names transitions that statuses or transitions remove)")
+	if args.Name == nil && args.Description == nil && args.AgentMovesItems == nil && args.MergedStatus == nil && len(args.Statuses) == 0 && len(args.Transitions) == 0 {
+		return fmt.Errorf("nothing to do: give name, description, agent_moves_items, merged_status, statuses or transitions (drops_actions_on only names transitions that statuses or transitions remove)")
 	}
 	return nil
 }
@@ -223,6 +227,9 @@ func checkNewWorkflow(args saveWorkflowArgs) error {
 			return fmt.Errorf("statuses[%d]: the name %q is listed twice", i, st.Name)
 		}
 		seen[st.Name] = true
+	}
+	if args.MergedStatus != nil && *args.MergedStatus != "" && !seen[*args.MergedStatus] {
+		return fmt.Errorf("merged_status %q is not a status of this workflow (statuses: %s): name one of them, or leave merged_status out", *args.MergedStatus, newStatusNames(args))
 	}
 	_, err := newWorkflowTransitions(args)
 	return err
@@ -300,7 +307,10 @@ func createWorkflow(args saveWorkflowArgs) (*mcp.CallToolResult, error) {
 			return mcp.NewToolResultError(fmt.Sprintf("the workflow name %q is taken (by %q, id %s): pick another name, or give workflow to change that one", name, w.Name, w.ID)), nil
 		}
 	}
-	body := workflowSaveBody{Name: &name, Description: args.Description, Transitions: transitions}
+	body := workflowSaveBody{Name: &name, Description: args.Description, AgentMovesItems: args.AgentMovesItems, Transitions: transitions}
+	if args.MergedStatus != nil && *args.MergedStatus != "" { // "" is none, which an absent field also means
+		body.MergedStatus = args.MergedStatus
+	}
 	body.Statuses = make([]workflowStatusBody, len(args.Statuses))
 	for i, st := range args.Statuses {
 		body.Statuses[i] = workflowStatusBody{
@@ -472,6 +482,31 @@ func applyWorkflowChanges(cur *WorkflowDetail, args saveWorkflowArgs) (workflowE
 		}
 	}
 
+	if args.AgentMovesItems != nil {
+		edit.Body.AgentMovesItems = args.AgentMovesItems
+		switch {
+		case *args.AgentMovesItems == cur.AgentMovesItems:
+		case *args.AgentMovesItems:
+			edit.Changes = append(edit.Changes, "agent sessions now move items")
+		default:
+			edit.Changes = append(edit.Changes, "agent sessions no longer move items")
+		}
+	}
+	storedMerged := ""
+	if cur.MergedStatus != nil {
+		storedMerged = *cur.MergedStatus
+	}
+	if args.MergedStatus != nil {
+		edit.Body.MergedStatus = args.MergedStatus
+		switch {
+		case *args.MergedStatus == storedMerged:
+		case *args.MergedStatus == "":
+			edit.Changes = append(edit.Changes, "cleared the merged status")
+		default:
+			edit.Changes = append(edit.Changes, "set the merged status to "+*args.MergedStatus)
+		}
+	}
+
 	base := make([]workflowStatusBody, len(cur.Statuses))
 	for i, s := range cur.Statuses {
 		base[i] = workflowStatusBody{Name: s.Name, DisplayName: s.DisplayName, Category: s.Category, Position: s.Position, Color: s.Color}
@@ -483,6 +518,9 @@ func applyWorkflowChanges(cur *WorkflowDetail, args saveWorkflowArgs) (workflowE
 	}
 	edit.Body.Statuses = statuses
 	edit.Changes = append(edit.Changes, lines...)
+	if err := checkMergedStatus(args.MergedStatus, storedMerged, statuses); err != nil {
+		return workflowEdit{}, err
+	}
 
 	transitions, lines, err := applyTransitionChanges(cur, base, statuses, removedStatuses, args.Transitions)
 	if err != nil {
@@ -504,6 +542,23 @@ func applyWorkflowChanges(cur *WorkflowDetail, args saveWorkflowArgs) (workflowE
 		return workflowEdit{}, fmt.Errorf("nothing to change: the workflow already is as this call describes")
 	}
 	return edit, nil
+}
+
+// checkMergedStatus refuses an edit that leaves merged_status naming a status
+// the final list lacks, as the API would (workflow_merged_status_unknown),
+// before any request. given is the call's merged_status (nil keeps stored).
+func checkMergedStatus(given *string, stored string, statuses []workflowStatusBody) error {
+	merged := stored
+	if given != nil {
+		merged = *given
+	}
+	if merged == "" || slices.ContainsFunc(statuses, func(s workflowStatusBody) bool { return s.Name == merged }) {
+		return nil
+	}
+	if given == nil {
+		return fmt.Errorf("this edit removes the status %q, which the workflow's merged_status names: set merged_status to another status or to \"\" in the same call", merged)
+	}
+	return fmt.Errorf("merged_status %q is not a status of this workflow after this edit (its statuses: %s): name one of them, or give \"\" to clear it", merged, statusBodyNames(statuses))
 }
 
 // applyStatusChanges applies the status changes to base, the workflow's

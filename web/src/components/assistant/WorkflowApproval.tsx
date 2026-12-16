@@ -118,6 +118,18 @@ export function WorkflowApproval({ save }: { save: WorkflowSave }): ReactElement
           {save.description === '' ? t('assistant.workflowCard.cleared') : save.description}
         </div>
       )}
+      {save.agentMovesItems !== undefined && (
+        <div className={BODY} data-testid="assistant-workflow-agent-moves-items">
+          <span className={`font-medium ${MUTED}`}>{t('assistant.workflowCard.agentMovesItems')} </span>
+          {save.agentMovesItems ? t('assistant.workflowCard.on') : t('assistant.workflowCard.off')}
+        </div>
+      )}
+      {save.mergedStatus !== undefined && (
+        <div className={BODY} data-testid="assistant-workflow-merged-status">
+          <span className={`font-medium ${MUTED}`}>{t('assistant.workflowCard.mergedStatus')} </span>
+          {save.mergedStatus === '' ? t('assistant.workflowCard.mergedStatusCleared') : save.mergedStatus}
+        </div>
+      )}
       {save.statuses.length > 0 && (
         <div data-testid="assistant-workflow-statuses">
           <Heading>{t('assistant.workflowCard.statuses')}</Heading>

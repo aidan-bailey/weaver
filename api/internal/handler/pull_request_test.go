@@ -277,7 +277,36 @@ func (c *prhCode) Compare(context.Context, *model.AuthInfo, uuid.UUID, string, s
 	return c.fn()
 }
 
+// prhMover is a service.PullRequestItemMover that records the status it was
+// asked for and answers err, or warns.
+type prhMover struct {
+	statuses []string
+	err      error
+	warns    []model.WorkItemWarning
+}
+
+func (m *prhMover) UpdateWithWarnings(_ context.Context, _ *model.AuthInfo, _ string, _ int, in service.UpdateWorkItemInput) (*model.WorkItem, []model.WorkItemWarning, error) {
+	m.statuses = append(m.statuses, *in.Status)
+	if m.err != nil {
+		return nil, nil, m.err
+	}
+	return &model.WorkItem{}, m.warns, nil
+}
+
+// prhWorkflows is a service.PullRequestItemWorkflows: every item runs on wf,
+// or on none while wf is nil.
+type prhWorkflows struct{ wf *model.Workflow }
+
+func (w *prhWorkflows) For(context.Context, *model.Project, string) (*model.Workflow, error) {
+	if w.wf == nil {
+		return nil, model.ErrNotFound
+	}
+	return w.wf, nil
+}
+
 type prhEnv struct {
+	mover    *prhMover
+	workflow *prhWorkflows
 	code     *prhCode
 	store    *prhStore
 	comments *prhComments
@@ -310,6 +339,8 @@ func newPRHEnv(t *testing.T) *prhEnv {
 		project:  &model.Project{ID: uuid.New(), Key: "TEST", Name: "Test"},
 		repo:     &model.SourceRepo{ID: uuid.New(), Name: "api", FullName: &fullName, TokenEnc: &token, DefaultBranch: &branchName},
 		code:     &prhCode{},
+		mover:    &prhMover{},
+		workflow: &prhWorkflows{},
 		mirror:   &prhMirror{refs: map[string]string{"main": prhBase, branch: prhHead}, mergeBase: prhMerge},
 	}
 	loomID := int64(42)
@@ -331,8 +362,9 @@ func newPRHEnv(t *testing.T) *prhEnv {
 		PullRequests: e.store, Comments: e.comments, Sessions: e.sessions, Projects: projects, Members: e.members,
 		Items: &prhItems{items: []*model.WorkItem{e.item, e.other}}, Repos: e.repos, ProjectRepos: e.assigned,
 		ItemEvents: &prhItemEvents{}, MirrorSync: &prhMirrorSync{}, Mirror: e.mirror, Code: e.code,
-		BaseURL: "https://w.example",
-		Lander:  service.NewAgentSessionService(service.AgentSessionDeps{Sessions: e.landRows, Loom: e.loom}),
+		BaseURL:   "https://w.example",
+		ItemMover: e.mover, ItemWorkflows: e.workflow,
+		Lander: service.NewAgentSessionService(service.AgentSessionDeps{Sessions: e.landRows, Loom: e.loom}),
 	}))
 	r := chi.NewRouter()
 	r.Post("/api/v1/user/"+PathAgentPullRequest, h.OpenForAgentSession)

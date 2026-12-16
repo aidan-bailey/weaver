@@ -3862,3 +3862,75 @@ func TestAgentSessionHandler_ListArchives_BranchFields(t *testing.T) {
 		t.Fatalf("archive branch facts: %s", w.Body.String())
 	}
 }
+
+// ashTypeWorkflows maps the item's type to one workflow; any other type has no mapping.
+type ashTypeWorkflows struct {
+	service.ProjectTypeWorkflowRepository
+	itemType   string
+	workflowID uuid.UUID
+}
+
+func (f ashTypeWorkflows) GetByProjectAndType(_ context.Context, projectID uuid.UUID, itemType string) (*model.ProjectTypeWorkflow, error) {
+	if itemType != f.itemType {
+		return nil, model.ErrNotFound
+	}
+	return &model.ProjectTypeWorkflow{ProjectID: projectID, WorkItemType: itemType, WorkflowID: f.workflowID}, nil
+}
+
+type ashWorkflows struct{ wf *model.Workflow }
+
+func (f ashWorkflows) GetByID(_ context.Context, id uuid.UUID) (*model.Workflow, error) {
+	if id == f.wf.ID {
+		return f.wf, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+func TestAgentSessionHandler_Start_StatusSection(t *testing.T) {
+	const noStatusLine = "Never change the item's status"
+	start := func(t *testing.T, itemType string, movesItems bool) string {
+		t.Helper()
+		e := newASHEnv(t, true)
+		wf := &model.Workflow{
+			ID: uuid.New(), Name: "Superpowers Workflow", AgentMovesItems: movesItems,
+			Statuses: []model.WorkflowStatus{
+				{Name: "design", DisplayName: "Design", Category: model.CategoryInProgress},
+				{Name: "plan", DisplayName: "Plan", Category: model.CategoryInProgress, Position: 1},
+			},
+			Transitions: []model.WorkflowTransition{{FromStatus: "design", ToStatus: "plan"}},
+		}
+		e.item.Status = "design"
+		deps := e.deps
+		deps.Workflows = service.NewItemWorkflowResolver(ashTypeWorkflows{itemType: itemType, workflowID: wf.ID}, ashWorkflows{wf})
+		e.h = NewAgentSessionHandler(service.NewAgentSessionService(deps))
+		w := e.serve(http.MethodPost, ashBase+"/", `{}`, e.starter(model.ProjectRoleMember))
+		if w.Code != http.StatusCreated || len(e.loom.created) != 1 {
+			t.Fatalf("start: %d %s", w.Code, w.Body.String())
+		}
+		return e.loom.created[0].Prompt
+	}
+
+	t.Run("a workflow whose sessions move items gives a Status section", func(t *testing.T) {
+		prompt := start(t, "bug", true)
+		for _, want := range []string{"## Status", "runs on Superpowers Workflow", "It is now Design.", "- Design → Plan"} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("prompt should contain %q:\n%s", want, prompt)
+			}
+		}
+		if strings.Contains(prompt, noStatusLine) {
+			t.Errorf("prompt should not forbid a status change:\n%s", prompt)
+		}
+	})
+	t.Run("the setting off keeps the old rule", func(t *testing.T) {
+		prompt := start(t, "bug", false)
+		if strings.Contains(prompt, "## Status") || !strings.Contains(prompt, noStatusLine) {
+			t.Errorf("prompt should have no Status section and forbid a status change:\n%s", prompt)
+		}
+	})
+	t.Run("an item with no workflow keeps the old rule", func(t *testing.T) {
+		prompt := start(t, "task", true) // the mapping is for bugs; the project has no default
+		if strings.Contains(prompt, "## Status") || !strings.Contains(prompt, noStatusLine) {
+			t.Errorf("prompt should have no Status section and forbid a status change:\n%s", prompt)
+		}
+	})
+}

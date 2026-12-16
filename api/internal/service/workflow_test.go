@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -204,6 +205,49 @@ func TestWorkflowUpdate_Success(t *testing.T) {
 	}
 }
 
+func TestWorkflowService_Update_MergedStatusChecksStoredStatuses(t *testing.T) {
+	svc, _ := newTestWorkflowService()
+	ctx := context.Background()
+
+	created, err := svc.Create(ctx, CreateWorkflowInput{
+		Name: "Merged",
+		Statuses: []model.WorkflowStatus{
+			{Name: "todo", DisplayName: "To Do", Category: model.CategoryTodo, Position: 0},
+			{Name: "done", DisplayName: "Done", Category: model.CategoryDone, Position: 1},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// An update that sends only a merged status is checked against the
+	// statuses the repository holds.
+	nope := "nope"
+	_, err = svc.Update(ctx, created.ID, UpdateWorkflowInput{MergedStatus: &nope})
+	key, params := model.ErrorKey(err)
+	if !errors.Is(err, model.ErrValidation) || key != "workflow_merged_status_unknown" || params["status"] != "nope" {
+		t.Fatalf("expected workflow_merged_status_unknown for %q, got %v (key %q, params %v)", nope, err, key, params)
+	}
+
+	// A stored status passes, and an empty string clears it.
+	done := "done"
+	wf, err := svc.Update(ctx, created.ID, UpdateWorkflowInput{MergedStatus: &done})
+	if err != nil {
+		t.Fatalf("expected a stored status to pass, got %v", err)
+	}
+	if wf.MergedStatus == nil || *wf.MergedStatus != "done" {
+		t.Fatalf("merged status = %v, want done", wf.MergedStatus)
+	}
+	empty := ""
+	wf, err = svc.Update(ctx, created.ID, UpdateWorkflowInput{MergedStatus: &empty})
+	if err != nil {
+		t.Fatalf("expected an empty string to clear, got %v", err)
+	}
+	if wf.MergedStatus != nil {
+		t.Fatalf("merged status = %q, want nil", *wf.MergedStatus)
+	}
+}
+
 func TestWorkflowUpdate_EmptyName(t *testing.T) {
 	svc, _ := newTestWorkflowService()
 
@@ -264,13 +308,13 @@ func TestSeedDefaultWorkflows(t *testing.T) {
 		t.Fatalf("expected no error, got %v", err)
 	}
 
-	// Should have created two workflows
+	// Should have created the three built-in workflows
 	workflows, err := svc.List(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(workflows) != 2 {
-		t.Fatalf("expected 2 seeded workflows, got %d", len(workflows))
+	if len(workflows) != 3 {
+		t.Fatalf("expected 3 seeded workflows, got %d", len(workflows))
 	}
 
 	// Seed again should be idempotent
@@ -283,8 +327,8 @@ func TestSeedDefaultWorkflows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(workflows) != 2 {
-		t.Fatalf("expected still 2 workflows after re-seed, got %d", len(workflows))
+	if len(workflows) != 3 {
+		t.Fatalf("expected still 3 workflows after re-seed, got %d", len(workflows))
 	}
 }
 

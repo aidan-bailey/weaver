@@ -27,11 +27,14 @@ func NewWorkflowHandler(workflows *service.WorkflowService, projects *service.Pr
 
 // --- Request DTOs ---
 
+// An absent AgentMovesItems is false and an absent or "" MergedStatus is none.
 type createWorkflowRequest struct {
-	Name        string                    `json:"name"`
-	Description *string                   `json:"description,omitempty"`
-	Statuses    []createWorkflowStatusDTO `json:"statuses"`
-	Transitions []createWorkflowTransDTO  `json:"transitions"`
+	Name            string                    `json:"name"`
+	Description     *string                   `json:"description,omitempty"`
+	AgentMovesItems *bool                     `json:"agent_moves_items,omitempty"`
+	MergedStatus    *string                   `json:"merged_status,omitempty"`
+	Statuses        []createWorkflowStatusDTO `json:"statuses"`
+	Transitions     []createWorkflowTransDTO  `json:"transitions"`
 }
 
 type createWorkflowStatusDTO struct {
@@ -48,36 +51,44 @@ type createWorkflowTransDTO struct {
 	Name       *string `json:"name,omitempty"`
 }
 
+// An absent AgentMovesItems or MergedStatus keeps the stored value; a
+// MergedStatus of "" clears it.
 type updateWorkflowRequest struct {
-	Name        *string                   `json:"name,omitempty"`
-	Description *string                   `json:"description,omitempty"`
-	Statuses    []createWorkflowStatusDTO `json:"statuses,omitempty"`
-	Transitions []createWorkflowTransDTO  `json:"transitions,omitempty"`
+	Name            *string                   `json:"name,omitempty"`
+	Description     *string                   `json:"description,omitempty"`
+	AgentMovesItems *bool                     `json:"agent_moves_items,omitempty"`
+	MergedStatus    *string                   `json:"merged_status,omitempty"`
+	Statuses        []createWorkflowStatusDTO `json:"statuses,omitempty"`
+	Transitions     []createWorkflowTransDTO  `json:"transitions,omitempty"`
 }
 
 // --- Response DTOs ---
 
 type workflowResponse struct {
-	ID          uuid.UUID                `json:"id"`
-	ProjectID   *uuid.UUID               `json:"project_id,omitempty"`
-	Name        string                   `json:"name"`
-	Description *string                  `json:"description,omitempty"`
-	IsDefault   bool                     `json:"is_default"`
-	Statuses    []workflowStatusResponse `json:"statuses"`
-	CreatedAt   time.Time                `json:"created_at"`
-	UpdatedAt   time.Time                `json:"updated_at"`
+	ID              uuid.UUID                `json:"id"`
+	ProjectID       *uuid.UUID               `json:"project_id,omitempty"`
+	Name            string                   `json:"name"`
+	Description     *string                  `json:"description,omitempty"`
+	IsDefault       bool                     `json:"is_default"`
+	AgentMovesItems bool                     `json:"agent_moves_items"`
+	MergedStatus    *string                  `json:"merged_status"`
+	Statuses        []workflowStatusResponse `json:"statuses"`
+	CreatedAt       time.Time                `json:"created_at"`
+	UpdatedAt       time.Time                `json:"updated_at"`
 }
 
 type workflowDetailResponse struct {
-	ID          uuid.UUID                    `json:"id"`
-	ProjectID   *uuid.UUID                   `json:"project_id,omitempty"`
-	Name        string                       `json:"name"`
-	Description *string                      `json:"description,omitempty"`
-	IsDefault   bool                         `json:"is_default"`
-	Statuses    []workflowStatusResponse     `json:"statuses"`
-	Transitions []workflowTransitionResponse `json:"transitions"`
-	CreatedAt   time.Time                    `json:"created_at"`
-	UpdatedAt   time.Time                    `json:"updated_at"`
+	ID              uuid.UUID                    `json:"id"`
+	ProjectID       *uuid.UUID                   `json:"project_id,omitempty"`
+	Name            string                       `json:"name"`
+	Description     *string                      `json:"description,omitempty"`
+	IsDefault       bool                         `json:"is_default"`
+	AgentMovesItems bool                         `json:"agent_moves_items"`
+	MergedStatus    *string                      `json:"merged_status"`
+	Statuses        []workflowStatusResponse     `json:"statuses"`
+	Transitions     []workflowTransitionResponse `json:"transitions"`
+	CreatedAt       time.Time                    `json:"created_at"`
+	UpdatedAt       time.Time                    `json:"updated_at"`
 }
 
 type workflowStatusResponse struct {
@@ -109,14 +120,16 @@ func toWorkflowResponse(wf *model.Workflow) workflowResponse {
 		})
 	}
 	return workflowResponse{
-		ID:          wf.ID,
-		ProjectID:   wf.ProjectID,
-		Name:        wf.Name,
-		Description: wf.Description,
-		IsDefault:   wf.IsDefault,
-		Statuses:    statuses,
-		CreatedAt:   wf.CreatedAt,
-		UpdatedAt:   wf.UpdatedAt,
+		ID:              wf.ID,
+		ProjectID:       wf.ProjectID,
+		Name:            wf.Name,
+		Description:     wf.Description,
+		IsDefault:       wf.IsDefault,
+		AgentMovesItems: wf.AgentMovesItems,
+		MergedStatus:    wf.MergedStatus,
+		Statuses:        statuses,
+		CreatedAt:       wf.CreatedAt,
+		UpdatedAt:       wf.UpdatedAt,
 	}
 }
 
@@ -142,15 +155,17 @@ func toWorkflowDetailResponse(wf *model.Workflow) workflowDetailResponse {
 		})
 	}
 	return workflowDetailResponse{
-		ID:          wf.ID,
-		ProjectID:   wf.ProjectID,
-		Name:        wf.Name,
-		Description: wf.Description,
-		IsDefault:   wf.IsDefault,
-		Statuses:    statuses,
-		Transitions: transitions,
-		CreatedAt:   wf.CreatedAt,
-		UpdatedAt:   wf.UpdatedAt,
+		ID:              wf.ID,
+		ProjectID:       wf.ProjectID,
+		Name:            wf.Name,
+		Description:     wf.Description,
+		IsDefault:       wf.IsDefault,
+		AgentMovesItems: wf.AgentMovesItems,
+		MergedStatus:    wf.MergedStatus,
+		Statuses:        statuses,
+		Transitions:     transitions,
+		CreatedAt:       wf.CreatedAt,
+		UpdatedAt:       wf.UpdatedAt,
 	}
 }
 
@@ -219,10 +234,12 @@ func (h *WorkflowHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wf, err := h.workflows.Create(r.Context(), service.CreateWorkflowInput{
-		Name:        req.Name,
-		Description: req.Description,
-		Statuses:    statuses,
-		Transitions: transitions,
+		Name:            req.Name,
+		Description:     req.Description,
+		AgentMovesItems: req.AgentMovesItems != nil && *req.AgentMovesItems,
+		MergedStatus:    req.MergedStatus,
+		Statuses:        statuses,
+		Transitions:     transitions,
 	})
 	if err != nil {
 		handleWorkflowError(w, r, err, "failed to create workflow")
@@ -274,8 +291,10 @@ func (h *WorkflowHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	input := service.UpdateWorkflowInput{
-		Name:        req.Name,
-		Description: req.Description,
+		Name:            req.Name,
+		Description:     req.Description,
+		AgentMovesItems: req.AgentMovesItems,
+		MergedStatus:    req.MergedStatus,
 	}
 
 	if req.Statuses != nil {
@@ -513,11 +532,13 @@ func (h *WorkflowHandler) CreateProjectWorkflow(w http.ResponseWriter, r *http.R
 	}
 
 	wf, err := h.workflows.Create(r.Context(), service.CreateWorkflowInput{
-		ProjectID:   &project.ID,
-		Name:        req.Name,
-		Description: req.Description,
-		Statuses:    statuses,
-		Transitions: transitions,
+		ProjectID:       &project.ID,
+		Name:            req.Name,
+		Description:     req.Description,
+		AgentMovesItems: req.AgentMovesItems != nil && *req.AgentMovesItems,
+		MergedStatus:    req.MergedStatus,
+		Statuses:        statuses,
+		Transitions:     transitions,
 	})
 	if err != nil {
 		handleWorkflowError(w, r, err, "failed to create project workflow")
@@ -569,8 +590,10 @@ func (h *WorkflowHandler) UpdateProjectWorkflow(w http.ResponseWriter, r *http.R
 	}
 
 	input := service.UpdateWorkflowInput{
-		Name:        req.Name,
-		Description: req.Description,
+		Name:            req.Name,
+		Description:     req.Description,
+		AgentMovesItems: req.AgentMovesItems,
+		MergedStatus:    req.MergedStatus,
 	}
 
 	if req.Statuses != nil {

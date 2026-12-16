@@ -354,6 +354,9 @@ func main() {
 		Mirrors:          repository.NewRepoMirrorRepository(db),
 	}
 	mirrorCfg := config.LoadMirror(os.Getenv)
+	// One resolver answers which workflow an item runs on, for the agent
+	// sessions and for the pull requests' merge.
+	itemWorkflows := service.NewItemWorkflowResolver(typeWorkflowRepo, workflowRepo)
 	// Pull requests read the same mirrors; their Mirror stays a nil interface
 	// with mirroring off, for the same reason.
 	pullRequestDeps := service.PullRequestDeps{
@@ -368,6 +371,9 @@ func main() {
 		ItemEvents:   workItemEventRepo,
 		MirrorSync:   repository.NewRepoMirrorRepository(db),
 		BaseURL:      cfg.BaseURL,
+		// A merge moves its linked items to their workflows' merged status.
+		ItemMover:     workItemService,
+		ItemWorkflows: itemWorkflows,
 	}
 	// The git routes serve the same mirrors. Their Mirror is a nil interface
 	// until a server exists, never a typed nil *gitmirror.Server.
@@ -498,6 +504,7 @@ func main() {
 		Chats:             repository.NewLoomSessionChatRepository(db),
 		Documents:         repository.NewLoomSessionDocumentRepository(db),
 		Findings:          service.NewItemFindingsReader(itemCheckRepo, itemCheckCache),
+		Workflows:         itemWorkflows,
 		PullRequests:      repository.NewPullRequestRepository(db),
 		Storage:           store,
 		Projects:          projectRepo,
@@ -577,6 +584,7 @@ func main() {
 	}))
 	agentSessionService := service.NewAgentSessionService(agentDeps)
 	pullRequestDeps.Lander = agentSessionService
+	pullRequestDeps.Log = activityLog
 	workItemService.SetAgentSessions(agentSessionService)
 
 	// Transition triggers: after a person's status change, run the exact

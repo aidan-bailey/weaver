@@ -184,7 +184,8 @@ export function useReopenPullRequest(projectKey: string, repoId: string, number:
 /**
  * Merges the pull request; the mutation takes the head the page reviewed. It settles by refreshing the project's pull
  * requests (the detail, events, compare and lists; after a failure the detail shows a head that moved) and, when the
- * pull request has a session item, that item's session, which the merge's land recorded.
+ * pull request has a session item, that item's session, which the merge's land recorded. The merge can also move the
+ * linked items to the workflow's merged status, so the project's item queries refresh too.
  */
 export function useMergePullRequest(projectKey: string, repoId: string, number: number, sessionItemNumber: number | null) {
   const qc = useQueryClient()
@@ -196,6 +197,8 @@ export function useMergePullRequest(projectKey: string, repoId: string, number: 
         sessionItemNumber === null
           ? undefined
           : qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, sessionItemNumber) }),
+        qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items'] }),
+        qc.invalidateQueries({ queryKey: ['global', 'items'] }),
       ]),
   })
 }

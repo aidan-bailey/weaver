@@ -280,3 +280,105 @@ func TestPullRequestHandler_Merge_Loom404LeavesTheSessionLive(t *testing.T) {
 		t.Errorf("state = %q, want open", e.store.prs[0].State)
 	}
 }
+
+// mergeItemMoves merges the opened pull request and answers its item_moves.
+func mergeItemMoves(t *testing.T, e *prhEnv, path string) []any {
+	t.Helper()
+	w := e.do(http.MethodPost, path+"/merge", mergeBody(prhHead), e.user(model.ProjectRoleMember))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	data := decodeMap(t, w)["data"].(map[string]any)
+	moves, ok := data["item_moves"].([]any)
+	if !ok {
+		t.Fatalf("item_moves = %v (%T), want an array: %s", data["item_moves"], data["item_moves"], w.Body.String())
+	}
+	return moves
+}
+
+func TestPullRequestHandler_Merge_ItemMoves(t *testing.T) {
+	done := "done"
+	withMergedStatus := &model.Workflow{Name: "Superpowers", MergedStatus: &done}
+
+	t.Run("moved", func(t *testing.T) {
+		e := newPRHEnv(t)
+		e.item.Status = "review"
+		e.workflow.wf = withMergedStatus
+		path := e.openedPullRequest(t)
+		moves := mergeItemMoves(t, e, path)
+		want := []any{map[string]any{"item": "TEST-7", "status": "done", "moved": true, "reason": "", "warnings": []any{}}}
+		if !reflect.DeepEqual(moves, want) {
+			t.Errorf("item_moves = %v, want %v", moves, want)
+		}
+		if !reflect.DeepEqual(e.mover.statuses, []string{"done"}) {
+			t.Errorf("mover statuses = %v", e.mover.statuses)
+		}
+	})
+
+	t.Run("nothing to move", func(t *testing.T) {
+		e := newPRHEnv(t)
+		path := e.openedPullRequest(t) // no workflow for the item
+		if moves := mergeItemMoves(t, e, path); len(moves) != 0 {
+			t.Errorf("item_moves = %v, want []", moves)
+		}
+		if len(e.mover.statuses) != 0 {
+			t.Errorf("mover called: %v", e.mover.statuses)
+		}
+	})
+
+	t.Run("already merged", func(t *testing.T) {
+		e := newPRHEnv(t)
+		e.item.Status = "review"
+		e.workflow.wf = withMergedStatus
+		path := e.openedPullRequest(t)
+		mergeItemMoves(t, e, path)
+		w := e.do(http.MethodPost, path+"/merge", mergeBody(prhBase), e.user(model.ProjectRoleMember))
+		data := decodeMap(t, w)["data"].(map[string]any)
+		if moves, ok := data["item_moves"].([]any); !ok || len(moves) != 0 {
+			t.Errorf("item_moves = %v, want [] for a pull request merged already", data["item_moves"])
+		}
+		if len(e.mover.statuses) != 1 {
+			t.Errorf("mover statuses = %v, want the first merge's only", e.mover.statuses)
+		}
+	})
+
+	t.Run("failed move", func(t *testing.T) {
+		for name, tt := range map[string]struct {
+			err    error
+			reason string
+		}{
+			"keyed":      {model.NewKeyedError(model.ErrConflict, "sub_items_incomplete", "2 sub-items open", nil), "sub_items_incomplete"},
+			"transition": {fmt.Errorf("review to done: %w", model.ErrInvalidTransition), "no_transition"},
+			"plain":      {fmt.Errorf("database is down"), "failed"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				e := newPRHEnv(t)
+				e.item.Status = "review"
+				e.workflow.wf = withMergedStatus
+				e.mover.err = tt.err
+				path := e.openedPullRequest(t)
+				moves := mergeItemMoves(t, e, path)
+				want := []any{map[string]any{"item": "TEST-7", "status": "done", "moved": false, "reason": tt.reason, "warnings": []any{}}}
+				if !reflect.DeepEqual(moves, want) {
+					t.Errorf("item_moves = %v, want %v", moves, want)
+				}
+				if e.store.prs[0].State != model.PullRequestMerged {
+					t.Errorf("state = %s, want a merge that stands", e.store.prs[0].State)
+				}
+			})
+		}
+	})
+
+	t.Run("warnings", func(t *testing.T) {
+		e := newPRHEnv(t)
+		e.item.Status = "review"
+		e.workflow.wf = withMergedStatus
+		e.mover.warns = []model.WorkItemWarning{{Code: "transition_action_not_assignee"}}
+		path := e.openedPullRequest(t)
+		moves := mergeItemMoves(t, e, path)
+		warns := moves[0].(map[string]any)["warnings"].([]any)
+		if len(warns) != 1 || warns[0].(map[string]any)["code"] != "transition_action_not_assignee" {
+			t.Errorf("warnings = %v", warns)
+		}
+	})
+}

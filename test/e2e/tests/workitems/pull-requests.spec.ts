@@ -71,6 +71,48 @@ async function openThroughApi(request: APIRequestContext, testUser: TestUser, te
   return { repoId: pr.repository.id as string, number: pr.number as number, path: `/d/projects/${testProject.key}/pull-requests/${pr.repository.id}/${pr.number}` };
 }
 
+/**
+ * A system workflow whose merged status is Done, set as the project's Task and default workflow, with a Merge move
+ * (Review -> Done) that ends the session, and none from Open to Done. The workflow is removed afterwards.
+ */
+async function withMergedStatusWorkflow(request: APIRequestContext, testUser: TestUser, testProject: TestProject, body: () => Promise<void>) {
+  const adminToken = getAdminToken();
+  const created = await api.createWorkflow(request, adminToken, {
+    name: `E2E Merge Moves ${randomUUID().slice(0, 8)}`,
+    statuses: [
+      { name: 'open', display_name: 'Open', category: 'todo', position: 0 },
+      { name: 'review', display_name: 'Review', category: 'in_progress', position: 1 },
+      { name: 'done', display_name: 'Done', category: 'done', position: 2 },
+    ],
+    transitions: [
+      { from_status: 'open', to_status: 'review', name: 'Submit' },
+      { from_status: 'review', to_status: 'done', name: 'Merge' },
+    ],
+    merged_status: 'done',
+  });
+  try {
+    const wf = await api.getWorkflow(request, adminToken, created.id);
+    expect(wf.merged_status).toBe('done');
+    const merge = wf.transitions.find((t) => t.from_status === 'review' && t.to_status === 'done')!;
+    await api.createTransitionAction(request, adminToken, wf.id, merge.id, { action_type: 'end_session' });
+    await api.setProjectTypeWorkflow(request, testUser.token, testProject.key, 'task', wf.id);
+    await api.setProjectDefaultWorkflow(request, testUser.token, testProject.key, wf.id);
+    await body();
+  } finally {
+    await api.deleteWorkflow(request, adminToken, created.id).catch(() => {});
+  }
+}
+
+/** Presses Merge on the pull request's page and confirms, with the stub's session given the head the page names. */
+async function mergeThroughPage(page: Page, request: APIRequestContext, testUser: TestUser, testProject: TestProject, item: Item, pr: { repoId: string; number: number; path: string }) {
+  const head = await pullHead(request, testUser, testProject.key, pr.repoId, pr.number);
+  await setStubDiff(request, await loomSessionId(request, testUser, testProject.key, item.item_number), { head });
+  await page.goto(pr.path);
+  await page.getByTestId('pull-request-merge').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Merge', exact: true }).click();
+  await expect(page.getByText('Merged', { exact: true })).toBeVisible();
+}
+
 const REFUSAL = 'land e2e: the branch is behind main: merge main into the session first';
 
 test.describe('Pull requests', () => {
@@ -342,6 +384,52 @@ test.describe('Pull requests', () => {
     await expect(page.getByText(/Merged into your local main only/)).toBeVisible();
     await expect(merge).toHaveCount(0);
     expect(await stubLandCalls(request, loomId)).toEqual([{ head }, { head }]);
+  });
+
+  test('merge moves the item to the workflow\'s merged status and ends its session', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    await withMergedStatusWorkflow(request, testUser, testProject, async () => {
+      const { item } = await setUpStartedItem(request, testUser, testProject);
+      const pr = await openThroughApi(request, testUser, testProject, item, 'Merge moves the item');
+      // The item is assigned to testUser, who presses Merge: the move runs the Review -> Done action as a person.
+      await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { status: 'review' });
+      expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('review');
+
+      await mergeThroughPage(page, request, testUser, testProject, item, pr);
+      // Nothing is left to say about a move that worked.
+      await expect(page.getByTestId('pull-request-item-move-notices')).toHaveCount(0);
+
+      expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('done');
+      // The end_session action closed the item's session: closing now, ended once the worker has finished the close.
+      await expect
+        .poll(
+          async () => {
+            const res = await request.get(`${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/agent-session`, {
+              headers: { Authorization: `Bearer ${testUser.token}` },
+            });
+            const session = res.ok() ? (await res.json()).data.session : null;
+            return session !== null && (session.close_requested_at !== null || session.ended_at !== null);
+          },
+          { timeout: 30_000, message: "the merge's move did not end the session" },
+        )
+        .toBe(true);
+    });
+  });
+
+  test('merge succeeds and says so when the workflow has no move to the merged status', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    await withMergedStatusWorkflow(request, testUser, testProject, async () => {
+      const { item, displayId } = await setUpStartedItem(request, testUser, testProject);
+      const pr = await openThroughApi(request, testUser, testProject, item, 'Merge cannot move the item');
+      // The item sits in Open, which has no move to Done.
+      expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('open');
+
+      await mergeThroughPage(page, request, testUser, testProject, item, pr);
+      await expect(page.getByTestId('pull-request-item-move-notices')).toContainText(
+        `${displayId} was not moved to Done: its workflow has no move there from its current status.`,
+      );
+      expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('open');
+    });
   });
 
   test('a viewer reads the page and changes nothing', async ({ page, browser, request, testUser, testProject }) => {

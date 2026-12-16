@@ -97,12 +97,27 @@ type PullRequestLander interface {
 	LandSession(ctx context.Context, row *model.LoomSession, head string) (json.RawMessage, error)
 }
 
+// PullRequestItemMover moves a linked item at the merge (WorkItemService).
+type PullRequestItemMover interface {
+	UpdateWithWarnings(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int,
+		input UpdateWorkItemInput) (*model.WorkItem, []model.WorkItemWarning, error)
+}
+
+// PullRequestItemWorkflows finds a linked item's workflow (ItemWorkflowResolver).
+// It answers model.ErrNotFound for an item with no workflow.
+type PullRequestItemWorkflows interface {
+	For(ctx context.Context, project *model.Project, itemType string) (*model.Workflow, error)
+}
+
 // PullRequestDeps groups PullRequestService's dependencies. Mirror is nil
 // when mirroring is off. Lander is the agent session service, set whether or
 // not loom is configured (LandSession answers loom_not_configured itself).
 // Code is the repository code service, which reads the compare. BaseURL is
 // Weaver's web URL, for the link an agent's open returns; "" leaves the link
-// out.
+// out. ItemMover and ItemWorkflows together let a merge move the linked items
+// to their workflows' merged status; with either nil no item moves. Log is
+// optional: it gets one server log entry per item the merge moved or failed
+// to move.
 type PullRequestDeps struct {
 	PullRequests PullRequestStore
 	Comments     PullRequestCommentStore
@@ -118,6 +133,10 @@ type PullRequestDeps struct {
 	Lander       PullRequestLander
 	Code         PullRequestCode
 	BaseURL      string
+
+	ItemMover     PullRequestItemMover
+	ItemWorkflows PullRequestItemWorkflows
+	Log           ActivityRecorder
 }
 
 // PullRequestService serves pull requests: a session branch's request to land
@@ -138,6 +157,10 @@ type PullRequestService struct {
 	lander       PullRequestLander
 	code         PullRequestCode
 	baseURL      string
+
+	itemMover     PullRequestItemMover
+	itemWorkflows PullRequestItemWorkflows
+	log           ActivityRecorder
 }
 
 // NewPullRequestService creates a PullRequestService.
@@ -157,6 +180,10 @@ func NewPullRequestService(d PullRequestDeps) *PullRequestService {
 		lander:       d.Lander,
 		code:         d.Code,
 		baseURL:      d.BaseURL,
+
+		itemMover:     d.ItemMover,
+		itemWorkflows: d.ItemWorkflows,
+		log:           d.Log,
 	}
 }
 

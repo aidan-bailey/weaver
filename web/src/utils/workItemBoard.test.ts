@@ -7,6 +7,7 @@ import {
   groupIntoColumns,
   isClosedCategory,
   statusBoardColumns,
+  withHeldStatusColumns,
   type BoardColumn,
 } from './workItemBoard'
 
@@ -27,6 +28,54 @@ describe('statusBoardColumns', () => {
     const input = [status('b', 2), status('a', 1)]
     statusBoardColumns(input, (s) => s.name)
     expect(input.map((s) => s.name)).toEqual(['b', 'a'])
+  })
+})
+
+describe('withHeldStatusColumns', () => {
+  const base: BoardColumn[] = [
+    { key: 'backlog', label: 'BACKLOG', category: 'todo' },
+    { key: 'in_progress', label: 'IN_PROGRESS', category: 'in_progress' },
+    { key: 'done', label: 'DONE', category: 'done' },
+  ]
+  const known = [status('execution', 5, 'in_progress'), status('plan', 4, 'in_progress'), status('new', 0, 'todo'), status('backlog', 1)]
+  const label = (s: WorkflowStatus) => s.display_name
+
+  it('returns the columns unchanged when every item has one', () => {
+    expect(withHeldStatusColumns(base, [{ status: 'backlog' }, { status: 'done' }], known, label)).toEqual(base)
+  })
+
+  it('adds a column for a status outside the columns, after the last column of its category', () => {
+    const cols = withHeldStatusColumns(base, [{ status: 'plan' }, { status: 'backlog' }, { status: 'plan' }], known, label)
+    expect(cols).toEqual([
+      base[0],
+      base[1],
+      { key: 'plan', label: 'PLAN', category: 'in_progress' },
+      base[2],
+    ])
+  })
+
+  it('orders added columns of one category by position', () => {
+    const cols = withHeldStatusColumns(base, [{ status: 'execution' }, { status: 'new' }, { status: 'plan' }], known, label)
+    expect(cols.map((c) => c.key)).toEqual(['backlog', 'new', 'in_progress', 'plan', 'execution', 'done'])
+  })
+
+  it('files a status no workflow knows under the item\'s category, named as it is', () => {
+    const cols = withHeldStatusColumns(base, [{ status: 'gone', status_category: 'cancelled' }, { status: 'odd' }], known, label)
+    expect(cols.map((c) => c.key)).toEqual(['backlog', 'odd', 'in_progress', 'done', 'gone'])
+    expect(cols[4]).toEqual({ key: 'gone', label: 'gone', category: 'cancelled' })
+    expect(cols[1].category).toBe('todo')
+  })
+
+  it('leaves no item without a column', () => {
+    const items = [{ status: 'plan' }, { status: 'gone' }, { status: 'done' }]
+    const cols = withHeldStatusColumns(base, items, known, label)
+    const grouped = groupIntoColumns(items, cols, (i) => i.status)
+    expect([...grouped.values()].flat()).toHaveLength(items.length)
+  })
+
+  it('does not change its input', () => {
+    withHeldStatusColumns(base, [{ status: 'plan' }], known, label)
+    expect(base.map((c) => c.key)).toEqual(['backlog', 'in_progress', 'done'])
   })
 })
 

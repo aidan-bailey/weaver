@@ -696,3 +696,191 @@ func TestSaveWorkflow_EditNonAdminIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// --- Agent settings ---
+
+// serveEditWorkflowWith is serveEditWorkflow with extra fields (the settings)
+// merged into wf1's detail.
+func serveEditWorkflowWith(api *fakeAPI, extra map[string]any) {
+	serveWorkflowList(api, "Dev", "Other")
+	detail := editWorkflowDetail()
+	for k, v := range extra {
+		detail[k] = v
+	}
+	api.data("GET "+testWorkflowRoute, detail)
+	api.data("PATCH "+testWorkflowRoute, map[string]any{"id": "wf1", "name": "Dev", "statuses": []any{}, "transitions": []any{}})
+}
+
+func TestSaveWorkflow_AgentSettings(t *testing.T) {
+	t.Run("a create sends both fields", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveWorkflowList(api, "Default")
+		api.data("POST "+testWorkflowsRoute, map[string]any{"id": "wf9", "name": "Dev", "statuses": []any{}, "transitions": []any{}})
+		text, isErr := runTool(t, handleSaveWorkflow, map[string]any{
+			"name": "Dev", "statuses": devStatuses(), "agent_moves_items": true, "merged_status": "done",
+		})
+		if isErr {
+			t.Fatalf("error result: %s", text)
+		}
+		body := bodyOf(t, onlyOne(t, api, "POST "+testWorkflowsRoute))
+		if body["agent_moves_items"] != true || body["merged_status"] != "done" {
+			t.Errorf("POST body = %v, want agent_moves_items true and merged_status done", body)
+		}
+	})
+
+	t.Run("a create with an empty merged_status sends none", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveWorkflowList(api, "Default")
+		api.data("POST "+testWorkflowsRoute, map[string]any{"id": "wf9", "name": "Dev", "statuses": []any{}, "transitions": []any{}})
+		text, isErr := runTool(t, handleSaveWorkflow, map[string]any{
+			"name": "Dev", "statuses": devStatuses(), "agent_moves_items": false, "merged_status": "",
+		})
+		if isErr {
+			t.Fatalf("error result: %s", text)
+		}
+		body := bodyOf(t, onlyOne(t, api, "POST "+testWorkflowsRoute))
+		if v, has := body["agent_moves_items"]; !has || v != false {
+			t.Errorf("POST body = %v, want agent_moves_items false", body)
+		}
+		if _, has := body["merged_status"]; has {
+			t.Errorf("POST body = %v, want no merged_status", body)
+		}
+	})
+
+	// Each case edits wf1, whose settings are stored, with one call.
+	cases := []struct {
+		name   string
+		stored map[string]any
+		args   map[string]any
+		want   map[string]any // the PATCH body's settings
+		lines  []string
+		absent []string // report text that must not appear
+	}{
+		{"sets the merged status", map[string]any{"agent_moves_items": false},
+			map[string]any{"merged_status": "done"}, map[string]any{"merged_status": "done"},
+			[]string{"set the merged status to done"}, nil},
+		{"changes the merged status", map[string]any{"merged_status": "done"},
+			map[string]any{"merged_status": "blocked"}, map[string]any{"merged_status": "blocked"},
+			[]string{"set the merged status to blocked"}, nil},
+		{"clears the merged status", map[string]any{"merged_status": "done"},
+			map[string]any{"merged_status": ""}, map[string]any{"merged_status": ""},
+			[]string{"cleared the merged status"}, nil},
+		{"turns the setting on", map[string]any{"agent_moves_items": false},
+			map[string]any{"agent_moves_items": true}, map[string]any{"agent_moves_items": true},
+			[]string{"agent sessions now move items"}, nil},
+		{"turns the setting off", map[string]any{"agent_moves_items": true},
+			map[string]any{"agent_moves_items": false}, map[string]any{"agent_moves_items": false},
+			[]string{"agent sessions no longer move items"}, nil},
+		{"a value equal to the stored one reports nothing", map[string]any{"agent_moves_items": true, "merged_status": "done"},
+			map[string]any{"agent_moves_items": true, "merged_status": "done", "description": "New"},
+			map[string]any{"agent_moves_items": true, "merged_status": "done"},
+			[]string{"set the description"}, []string{"merged status", "move items"}},
+		{"clearing a merged status that is not set reports nothing", nil,
+			map[string]any{"merged_status": "", "description": "New"}, map[string]any{"merged_status": ""},
+			[]string{"set the description"}, []string{"merged status"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			serveEditWorkflowWith(api, tc.stored)
+			args := map[string]any{"workflow": "Dev"}
+			for k, v := range tc.args {
+				args[k] = v
+			}
+			text, isErr := runTool(t, handleSaveWorkflow, args)
+			if isErr {
+				t.Fatalf("error result: %s", text)
+			}
+			body := bodyOf(t, onlyOne(t, api, "PATCH "+testWorkflowRoute))
+			for k, v := range tc.want {
+				if body[k] != v {
+					t.Errorf("PATCH %s = %v, want %v (body %v)", k, body[k], v, body)
+				}
+			}
+			for _, w := range tc.lines {
+				if !strings.Contains(text, w) {
+					t.Errorf("result lacks %q:\n%s", w, text)
+				}
+			}
+			for _, w := range tc.absent {
+				if strings.Contains(text, w) {
+					t.Errorf("result has %q, want nothing about it:\n%s", w, text)
+				}
+			}
+		})
+	}
+}
+
+func TestSaveWorkflow_AgentSettingsAloneIsAChange(t *testing.T) {
+	for name, args := range map[string]map[string]any{
+		"agent_moves_items": {"agent_moves_items": true},
+		"merged_status":     {"merged_status": "done"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			serveEditWorkflow(api)
+			args["workflow"] = "Dev"
+			text, isErr := runTool(t, handleSaveWorkflow, args)
+			if isErr {
+				t.Fatalf("error result: %s", text)
+			}
+			onlyOne(t, api, "PATCH "+testWorkflowRoute)
+		})
+	}
+}
+
+func TestSaveWorkflow_RemovingTheMergedStatus(t *testing.T) {
+	api := newFakeAPI(t)
+	serveEditWorkflowWith(api, map[string]any{"merged_status": "done"})
+	text, isErr := runTool(t, handleSaveWorkflow, map[string]any{
+		"workflow": "Dev",
+		"statuses": []any{map[string]any{"name": "done", "remove": true}},
+	})
+	wantRefusedBeforeWriting(t, api, text, isErr, `set merged_status to another status or to "" in the same call`)
+	if !strings.Contains(text, "done") {
+		t.Errorf("the refusal should name the status:\n%s", text)
+	}
+
+	// The same call with merged_status moved or cleared goes through.
+	for _, merged := range []string{"blocked", ""} {
+		api := newFakeAPI(t)
+		serveEditWorkflowWith(api, map[string]any{"merged_status": "done"})
+		serveActions(api, "t2", 0)
+		text, isErr := runTool(t, handleSaveWorkflow, map[string]any{
+			"workflow":      "Dev",
+			"merged_status": merged,
+			"statuses":      []any{map[string]any{"name": "done", "remove": true}},
+		})
+		if isErr {
+			t.Fatalf("merged_status %q: error result: %s", merged, text)
+		}
+		if got := bodyOf(t, onlyOne(t, api, "PATCH "+testWorkflowRoute))["merged_status"]; got != merged {
+			t.Errorf("merged_status %q: PATCH merged_status = %v", merged, got)
+		}
+	}
+}
+
+func TestSaveWorkflow_UnknownMergedStatus(t *testing.T) {
+	t.Run("an edit", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveEditWorkflow(api)
+		text, isErr := runTool(t, handleSaveWorkflow, map[string]any{"workflow": "Dev", "merged_status": "shipped"})
+		wantRefusedBeforeWriting(t, api, text, isErr, `merged_status "shipped" is not a status of this workflow`)
+	})
+	t.Run("an edit naming a status it removes", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveEditWorkflow(api)
+		text, isErr := runTool(t, handleSaveWorkflow, map[string]any{
+			"workflow": "Dev", "merged_status": "blocked",
+			"statuses": []any{map[string]any{"name": "blocked", "remove": true}},
+		})
+		wantRefusedBeforeWriting(t, api, text, isErr, `merged_status "blocked" is not a status of this workflow`)
+	})
+	t.Run("a create", func(t *testing.T) {
+		api := newFakeAPI(t)
+		text, isErr := runTool(t, handleSaveWorkflow, map[string]any{
+			"name": "Dev", "statuses": devStatuses(), "merged_status": "shipped",
+		})
+		wantRefusedBeforeWriting(t, api, text, isErr, `merged_status "shipped" is not a status of this workflow`)
+	})
+}

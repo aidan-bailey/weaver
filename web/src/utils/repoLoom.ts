@@ -54,12 +54,19 @@ export function followWorkspace(formValue: string, openedWith: string, stateWork
 }
 
 /**
- * The state the panel may show and hand to the form: only an answer the API
- * gave after the panel mounted. The query's cache outlives the dialog, so on a
- * reopen it still holds an older answer (the workspace before a save, or
- * before a clone finished), which would flip the select back to a value the
- * user had changed or cleared.
+ * The state the panel may show and hand to the form: only data the API gave
+ * after the panel mounted, from a read that did not fail. The query's cache
+ * outlives the dialog, so on a reopen it still holds an older answer (the
+ * workspace before a save, or before a clone finished), which would flip the
+ * select back to a value the user had changed or cleared. A failed read keeps
+ * that older data in the cache and still counts as fetched after mount, so it
+ * is refused too; a later successful read (the poll, or a mutation's answer)
+ * clears the failure and is used.
  */
-export function freshLoomState(state: RepoLoomState | undefined, fetchedAfterMount: boolean): RepoLoomState | undefined {
-  return fetchedAfterMount ? state : undefined
+export function freshLoomState(
+  state: RepoLoomState | undefined,
+  fetchedAfterMount: boolean,
+  failed: boolean,
+): RepoLoomState | undefined {
+  return fetchedAfterMount && !failed ? state : undefined
 }

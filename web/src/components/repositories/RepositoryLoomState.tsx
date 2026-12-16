@@ -33,7 +33,7 @@ export function RepositoryLoomState({ slug, repo, onWorkspace }: RepositoryLoomS
   const [confirming, setConfirming] = useState<MoveTarget | null>(null)
 
   // Not the cache's answer from an earlier open: it would flip the select back to a stale workspace.
-  const state = freshLoomState(query.data, query.isFetchedAfterMount)
+  const state = freshLoomState(query.data, query.isFetchedAfterMount, query.isError)
   const workspace = state ? state.workspace : undefined
   useEffect(() => {
     if (workspace !== undefined) onWorkspace(workspace)

@@ -96,14 +96,18 @@ describe('freshLoomState', () => {
   const cached = state({ workspace: 'a', origin: 'github' })
 
   it('drops a cached answer that was there before the panel mounted', () => {
-    expect(freshLoomState(cached, false)).toBeUndefined()
+    expect(freshLoomState(cached, false, false)).toBeUndefined()
   })
 
   it('keeps an answer fetched after the panel mounted', () => {
-    expect(freshLoomState(cached, true)).toBe(cached)
+    expect(freshLoomState(cached, true, false)).toBe(cached)
+  })
+
+  it('drops the older data a failed read leaves in the cache, though the failure counts as fetched', () => {
+    expect(freshLoomState(cached, true, true)).toBeUndefined()
   })
 
   it('has nothing before any answer', () => {
-    expect(freshLoomState(undefined, true)).toBeUndefined()
+    expect(freshLoomState(undefined, true, false)).toBeUndefined()
   })
 })

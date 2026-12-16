@@ -535,6 +535,7 @@ func main() {
 			Chats:             repository.NewLoomSessionChatRepository(db),
 			Documents:         repository.NewLoomSessionDocumentRepository(db),
 			Findings:          service.NewItemFindingsReader(itemCheckRepo, itemCheckCache),
+			Workflows:         service.NewItemWorkflowResolver(typeWorkflowRepo, workflowRepo),
 			Storage:           archiveStore,
 			Loom:              loomClient,
 			Projects:          projectRepo,

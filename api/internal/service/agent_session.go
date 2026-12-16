@@ -172,6 +172,13 @@ type AgentItemFindings interface {
 	OpenFindings(ctx context.Context, itemID uuid.UUID) ([]model.ItemFinding, error)
 }
 
+// AgentItemWorkflows finds the workflow an item of itemType in project runs
+// on, for the prompt's Status section: model.ErrNotFound when it has none.
+// *ItemWorkflowResolver implements it.
+type AgentItemWorkflows interface {
+	For(ctx context.Context, project *model.Project, itemType string) (*model.Workflow, error)
+}
+
 // AgentRepoLinks lists a work item's linked repositories.
 type AgentRepoLinks interface {
 	ListByWorkItem(ctx context.Context, workItemID, projectID uuid.UUID) ([]model.WorkItemSourceRepo, error)
@@ -287,6 +294,7 @@ type AgentSessionDeps struct {
 	Items             AgentWorkItems
 	RepoLinks         AgentRepoLinks
 	Findings          AgentItemFindings        // optional: unset, the prompt has no findings section
+	Workflows         AgentItemWorkflows       // optional: unset, the prompt has no status section
 	PullRequests      AgentSessionPullRequests // optional: unset, a view carries no pull request, and a continuing start checks and moves none
 	BranchMirror      AgentBranchMirror        // optional: nil when mirroring is off, and a continuing start then sends the branch unchecked
 	HomeRepos         AgentHomeRepos
@@ -339,6 +347,7 @@ type AgentSessionService struct {
 	items             AgentWorkItems
 	repoLinks         AgentRepoLinks
 	findings          AgentItemFindings
+	workflows         AgentItemWorkflows
 	pullRequests      AgentSessionPullRequests
 	branchMirror      AgentBranchMirror
 	homeRepos         AgentHomeRepos
@@ -374,7 +383,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 	}
 	s := &AgentSessionService{
 		sessions: d.Sessions, chats: d.Chats, documents: d.Documents, docSkips: newDocSkips(), docInflight: newDocInflight(), storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
-		repoLinks: d.RepoLinks, findings: d.Findings, pullRequests: d.PullRequests, branchMirror: d.BranchMirror, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
+		repoLinks: d.RepoLinks, findings: d.Findings, workflows: d.Workflows, pullRequests: d.PullRequests, branchMirror: d.BranchMirror, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
 		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, log: d.Log, now: now, trackMerges: d.TrackMerges,
@@ -932,6 +941,17 @@ func (s *AgentSessionService) planStartFor(ctx context.Context, info *model.Auth
 			log.Ctx(ctx).Warn().Err(err).Msg("reading item findings for the agent prompt")
 		} else {
 			data.Findings = agentPromptFindingLines(findings)
+		}
+	}
+	if s.workflows != nil {
+		wf, err := s.workflows.For(ctx, project, item.Type)
+		switch {
+		case errors.Is(err, model.ErrNotFound):
+			// The item has no workflow: no status section.
+		case err != nil:
+			log.Ctx(ctx).Warn().Err(err).Msg("reading the item's workflow for the agent prompt")
+		default:
+			data.Status = agentPromptStatusFor(wf, item.Status)
 		}
 	}
 	prompt, err := renderAgentPrompt(data)

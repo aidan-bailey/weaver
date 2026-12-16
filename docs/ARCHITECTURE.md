@@ -845,6 +845,20 @@ sidebar entry, palette entries and workspace link show for that user too.
   effort on the row (`loom_sessions.model`, `.effort`), since loom's session reports neither;
   workflow starts set none of the three, so they run on the workspace's settings. A start, by hand
   or by a transition, leaves the item's status as it is.
+- The prompt gains a "Status" section when the item's workflow has `agent_moves_items` on
+  (`ItemWorkflowResolver`, `api/internal/service/item_workflow.go`, finds the workflow: the type's
+  mapping in the project, else the project's default; `agentPromptStatusFor`,
+  `api/internal/service/agent_prompt.go`, builds the data). The section names the workflow and the
+  item's status, lists the workflow's statuses by display name and name and its allowed moves (at
+  most `agentPromptMaxMoves`, then a count), and tells the session to move the item itself with
+  `update_items`, to keep to its task's stages (or to the moves above when it has no task), and
+  never to move it to the workflow's merged status (Weaver does that when the pull request merges)
+  or to a cancelled-category status. The "How to work" list then no longer forbids a status
+  change, and still forbids changing the assignee. With the setting off, or no workflow, the prompt
+  is unchanged. Names are users' text, so each goes on one line with data tags neutralised, and a
+  workflow that can't be read leaves the section out rather than fail the start. The API and the
+  worker both build the resolver (`AgentSessionDeps.Workflows`), since the worker starts queued
+  sessions.
 - The prompt gains a "Finding code" section when the session's repository or a linked one has code
   intelligence on (`agentSymbolRepos`, `api/internal/service/agent_session.go`). It names those
   repositories and tells the agent to use the symbol tools before grep; for the session's own

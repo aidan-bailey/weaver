@@ -1,12 +1,16 @@
 package gitmirror
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/rs/zerolog"
 )
 
 func TestDecideFollow(t *testing.T) {
@@ -246,6 +250,66 @@ func TestFetch_PushDuringFollowWins(t *testing.T) {
 	}
 	fetchT(t, m, dir)
 	wantRef(t, dir, "refs/heads/feature", pushed)
+}
+
+// followLogT fetches with a logger in the context and returns the sync's log
+// lines that name branch, as level by message.
+func followLogT(t *testing.T, m *Mirror, dir, branch string) map[string]string {
+	t.Helper()
+	var buf bytes.Buffer
+	ctx := zerolog.New(&buf).Level(zerolog.DebugLevel).WithContext(context.Background())
+	if err := m.Fetch(ctx, dir, ""); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	got := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var e struct {
+			Level   string `json:"level"`
+			Branch  string `json:"branch"`
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		if e.Branch == branch {
+			got[e.Message] = e.Level
+		}
+	}
+	return got
+}
+
+// A branch a push moved since the sync read it is the expected race, logged
+// at debug; a write that failed for any other reason is a warning.
+func TestFetch_FollowLogLevels(t *testing.T) {
+	t.Run("a push won the race", func(t *testing.T) {
+		up := newUpstream(t)
+		m, dir := syncedT(t, up)
+		clone := weaverCloneT(t, dir)
+		gitT(t, clone, "checkout", "--quiet", "-B", "feature", "origin/feature")
+		gitT(t, clone, "commit", "--allow-empty", "--quiet", "-m", "weaver, mid-sync")
+		upCommitT(t, up, "feature", "f2")
+		m.afterFollowRead = func() {
+			m.afterFollowRead = nil
+			weaverPushT(t, dir, clone, "feature")
+		}
+		got := followLogT(t, m, dir, "feature")
+		want := map[string]string{"mirror follow: branch changed since it was read; left as is": "debug"}
+		if len(got) != 1 || got["mirror follow: branch changed since it was read; left as is"] != "debug" {
+			t.Errorf("log lines for feature = %v, want %v", got, want)
+		}
+	})
+	t.Run("the write failed for another reason", func(t *testing.T) {
+		up := newUpstream(t)
+		m, dir := syncedT(t, up)
+		clone := weaverCloneT(t, dir)
+		weaverCommitT(t, dir, clone, "feat", "origin/main")
+		gitT(t, up, "branch", "feat/x") // refs/heads/feat/x cannot sit beside refs/heads/feat
+		got := followLogT(t, m, dir, "feat/x")
+		want := map[string]string{"mirror follow: could not update branch; left as is": "warn"}
+		if len(got) != 1 || got["mirror follow: could not update branch; left as is"] != "warn" {
+			t.Errorf("log lines for feat/x = %v, want %v", got, want)
+		}
+	})
 }
 
 func TestFetch_ConflictingBranchNameIsSkipped(t *testing.T) {

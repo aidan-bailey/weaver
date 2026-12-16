@@ -750,3 +750,36 @@ func TestAssistantAgentHandler_Options_ListsPlaces(t *testing.T) {
 		t.Errorf("session_instructions_max_bytes %v", o["session_instructions_max_bytes"])
 	}
 }
+
+func TestAssistantAgentHandler_Create_SessionAgentNeedsInstructions(t *testing.T) {
+	e := newAahEnv(t)
+	for name, text := range map[string]string{"empty": "", "white space": "  \n "} {
+		t.Run(name, func(t *testing.T) {
+			aahRefusal(t, e.do(e.admin, "POST", aahPath, aahSessionBody(t, map[string]any{"instructions": text})),
+				http.StatusBadRequest, CodeValidationError, "assistant_agent_instructions_required")
+		})
+	}
+	// An absent field is empty too; a chat agent still takes empty instructions.
+	aahRefusal(t, e.do(e.admin, "POST", aahPath, aahSessionBody(t, map[string]any{"instructions": nil})),
+		http.StatusBadRequest, CodeValidationError, "assistant_agent_instructions_required")
+	aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, map[string]any{"instructions": ""})), http.StatusCreated)
+}
+
+func TestAssistantAgentHandler_Update_SessionAgentNeedsInstructions(t *testing.T) {
+	e := newAahEnv(t)
+	aahData(t, e.do(e.admin, "POST", aahPath, aahSessionBody(t, nil)), http.StatusCreated)
+	aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, nil)), http.StatusCreated)
+
+	for _, body := range []string{`{"instructions":""}`, `{"instructions":" \n"}`} {
+		aahRefusal(t, e.do(e.admin, "PATCH", aahPath+"/implementer", body), http.StatusBadRequest, CodeValidationError, "assistant_agent_instructions_required")
+	}
+	if got := aahData(t, e.do(e.admin, "GET", aahPath+"/implementer", ""), http.StatusOK); got["instructions"] != "Build it." {
+		t.Errorf("a refused patch changed the instructions: %v", got["instructions"])
+	}
+	// A patch without instructions leaves them alone, and a chat agent may clear its own.
+	aahData(t, e.do(e.admin, "PATCH", aahPath+"/implementer", `{"name":"Builder"}`), http.StatusOK)
+	d := aahData(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"instructions":""}`), http.StatusOK)
+	if d["instructions"] != "" {
+		t.Errorf("chat instructions %v, want empty", d["instructions"])
+	}
+}

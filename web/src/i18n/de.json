@@ -639,6 +639,7 @@
   "errors.assistant_agent_toolset_invalid": "Wählen Sie eines der aufgeführten Toolsets.",
   "errors.assistant_agent_rule_invalid": "Wählen Sie eine der aufgeführten Regeln für den unbeaufsichtigten Betrieb.",
   "errors.assistant_agent_instructions_too_large": "Die Anweisungen sind zu lang (höchstens {{max}} Bytes).",
+  "errors.assistant_agent_instructions_required": "Geben Sie Anweisungen ein: Ein Sitzungs-Agent benötigt sie.",
   "errors.assistant_agent_place_invalid": "Wählen Sie einen der aufgeführten Einsatzorte.",
   "errors.assistant_agent_place_fixed": "Der Einsatzort eines Agenten kann nach dem Anlegen nicht mehr geändert werden.",
   "errors.assistant_agent_field_place": "Die Einstellung {{field}} gilt nicht für Agenten mit dem Einsatzort {{place}}.",

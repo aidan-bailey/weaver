@@ -639,6 +639,7 @@
   "errors.assistant_agent_toolset_invalid": "목록에 있는 도구 세트 중에서 선택하세요.",
   "errors.assistant_agent_rule_invalid": "목록에 있는 무인 실행 규칙 중에서 선택하세요.",
   "errors.assistant_agent_instructions_too_large": "지침이 너무 깁니다(최대 {{max}}바이트).",
+  "errors.assistant_agent_instructions_required": "지침을 입력하세요. 세션 에이전트에는 지침이 필요합니다.",
   "errors.assistant_agent_place_invalid": "목록에서 실행 위치를 선택하세요.",
   "errors.assistant_agent_place_fixed": "에이전트의 실행 위치는 만든 뒤에는 변경할 수 없습니다.",
   "errors.assistant_agent_field_place": "{{field}} 설정은 실행 위치가 {{place}}인 에이전트에는 적용되지 않습니다.",

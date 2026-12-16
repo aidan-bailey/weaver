@@ -639,6 +639,7 @@
   "errors.assistant_agent_toolset_invalid": "一覧のツールセットから選んでください。",
   "errors.assistant_agent_rule_invalid": "一覧の無人実行ルールから選んでください。",
   "errors.assistant_agent_instructions_too_large": "指示が長すぎます(最大{{max}}バイト)。",
+  "errors.assistant_agent_instructions_required": "指示を入力してください。セッションエージェントには指示が必要です。",
   "errors.assistant_agent_place_invalid": "一覧の実行場所から選んでください。",
   "errors.assistant_agent_place_fixed": "エージェントの実行場所は、作成後に変更できません。",
   "errors.assistant_agent_field_place": "{{field}} の設定は、実行場所が {{place}} のエージェントには適用されません。",

@@ -252,7 +252,9 @@ var (
 		"an agent's unattended rule must be one of "+strings.Join(assistant.UnattendedRules, ", "), nil)
 	errAssistantAgentChatInstructionsTooLarge    = errAssistantAgentInstructionsTooLarge(assistant.MaxAgentInstructionsBytes)
 	errAssistantAgentSessionInstructionsTooLarge = errAssistantAgentInstructionsTooLarge(assistant.MaxSessionAgentInstructionsBytes)
-	errAssistantAgentPlaceInvalid                = model.NewKeyedError(model.ErrValidation, "assistant_agent_place_invalid",
+	errAssistantAgentInstructionsRequired        = model.NewKeyedError(model.ErrValidation, "assistant_agent_instructions_required",
+		"a session agent needs instructions", nil)
+	errAssistantAgentPlaceInvalid = model.NewKeyedError(model.ErrValidation, "assistant_agent_place_invalid",
 		"an agent's place must be one of "+strings.Join(assistant.Places, ", "), nil)
 	errAssistantAgentPlaceFixed = model.NewKeyedError(model.ErrValidation, "assistant_agent_place_fixed",
 		"an agent stays where it was made: its place can't be changed", nil)
@@ -704,9 +706,14 @@ func agentRule(rule string) (string, error) {
 	return rule, nil
 }
 
-// checkAgentInstructions checks the instructions against the place's limit.
+// checkAgentInstructions checks the instructions against the place's limit. A
+// session agent also needs some: instructions that are empty or white space are
+// refused. A chat agent's may be empty.
 func checkAgentInstructions(place, s string) error {
 	if place == assistant.PlaceSession {
+		if strings.TrimSpace(s) == "" {
+			return errAssistantAgentInstructionsRequired
+		}
 		if len(s) > assistant.MaxSessionAgentInstructionsBytes {
 			return errAssistantAgentSessionInstructionsTooLarge
 		}

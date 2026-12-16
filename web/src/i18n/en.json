@@ -149,6 +149,7 @@
   "errors.assistant_agent_toolset_invalid": "Choose one of the listed tool sets.",
   "errors.assistant_agent_rule_invalid": "Choose one of the listed unattended rules.",
   "errors.assistant_agent_instructions_too_large": "The instructions are too long (at most {{max}} bytes).",
+  "errors.assistant_agent_instructions_required": "Enter instructions: a session agent needs them.",
   "errors.assistant_agent_place_invalid": "Choose one of the listed places.",
   "errors.assistant_agent_place_fixed": "An agent's place can't be changed after it is created.",
   "errors.assistant_agent_field_place": "The {{field}} setting doesn't apply to {{place}} agents.",

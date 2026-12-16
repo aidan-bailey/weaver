@@ -639,6 +639,7 @@
   "errors.assistant_agent_toolset_invalid": "请从列表中选择一个工具集。",
   "errors.assistant_agent_rule_invalid": "请从列表中选择一条无人值守规则。",
   "errors.assistant_agent_instructions_too_large": "指令太长（最多 {{max}} 字节）。",
+  "errors.assistant_agent_instructions_required": "请输入指令:会话智能体必须有指令。",
   "errors.assistant_agent_place_invalid": "请选择列表中的运行位置。",
   "errors.assistant_agent_place_fixed": "智能体创建后,其运行位置无法更改。",
   "errors.assistant_agent_field_place": "{{field}} 设置不适用于运行位置为 {{place}} 的智能体。",

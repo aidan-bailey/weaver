@@ -639,6 +639,7 @@
   "errors.assistant_agent_toolset_invalid": "Elige uno de los conjuntos de herramientas de la lista.",
   "errors.assistant_agent_rule_invalid": "Elige una de las reglas sin supervisión de la lista.",
   "errors.assistant_agent_instructions_too_large": "Las instrucciones son demasiado largas (máximo {{max}} bytes).",
+  "errors.assistant_agent_instructions_required": "Escriba instrucciones: un agente de sesión las necesita.",
   "errors.assistant_agent_place_invalid": "Elija uno de los lugares de la lista.",
   "errors.assistant_agent_place_fixed": "El lugar de un agente no se puede cambiar una vez creado.",
   "errors.assistant_agent_field_place": "El ajuste {{field}} no se aplica a los agentes del lugar {{place}}.",

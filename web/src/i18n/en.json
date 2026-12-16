@@ -3597,6 +3597,8 @@
   "ci.gate.label": "Default branches",
   "ci.gate.noBranch": "Default branch not known yet",
   "ci.gate.noRuns": "No runs on {{branch}} yet",
+  "ci.gate.syncedAgo": "synced {{time}}",
+  "ci.gate.notSynced": "not synced yet",
   "ci.column.state": "State",
   "ci.column.run": "Run",
   "ci.column.repository": "Repository",

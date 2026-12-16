@@ -86,6 +86,23 @@ export function latestCIChange(repos: { sync: CISyncLike }[]): string | null {
   return newest(repos.map((r) => r.sync.changed_at))
 }
 
+/** How far a gate row's own sync may trail the newest before the row shows it. */
+const GATE_ROW_SYNC_LAG_MS = 60000
+
+/**
+ * What a gate row says of its own repository's sync, given `newest` (latestCISync of the summary): its
+ * `last_synced_at` when that is more than a minute behind the newest, `{ syncedAt: null }` when it was never synced
+ * while another was, else null (the sync line's time holds for it). So an old gate never reads as fresh.
+ */
+export function ciGateRowSync(sync: CISyncLike, newest: string | null): { syncedAt: string | null } | null {
+  if (newest === null) return null
+  if (sync.last_synced_at === null) return { syncedAt: null }
+  const own = Date.parse(sync.last_synced_at)
+  const best = Date.parse(newest)
+  if (Number.isNaN(own) || Number.isNaN(best)) return null
+  return best - own > GATE_ROW_SYNC_LAG_MS ? { syncedAt: sync.last_synced_at } : null
+}
+
 /**
  * Whole seconds a run took: start to `updated_at` when it is finished, start to `now` (epoch ms) while it runs.
  * Null without a start or with an unparseable date; never negative.

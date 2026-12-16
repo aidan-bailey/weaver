@@ -3492,6 +3492,8 @@
   "ci.gate.label": "الفروع الافتراضية",
   "ci.gate.noBranch": "الفرع الافتراضي غير معروف بعد",
   "ci.gate.noRuns": "لا توجد تشغيلات على {{branch}} بعد",
+  "ci.gate.syncedAgo": "تمت المزامنة {{time}}",
+  "ci.gate.notSynced": "لم تتم المزامنة بعد",
   "ci.column.state": "الحالة",
   "ci.column.run": "التشغيل",
   "ci.column.repository": "المستودع",

@@ -7,6 +7,7 @@ import {
   ciFilterFromParams,
   ciFilterToParams,
   ciFormToSettings,
+  ciGateRowSync,
   ciJobDurationSeconds,
   ciJobsNoteKey,
   ciLogNoteKeys,
@@ -126,6 +127,32 @@ describe('latestCISync and latestCIChange', () => {
     expect(latestCIChange([sync()])).toBeNull()
     expect(latestCISync([])).toBeNull()
     expect(latestCIChange([])).toBeNull()
+  })
+})
+
+describe('ciGateRowSync', () => {
+  const newest = '2026-12-10T12:00:00Z'
+  const at = (iso: string | null) => sync({ last_synced_at: iso }).sync
+
+  it('says nothing for the newest sync, or one up to a minute behind it', () => {
+    expect(ciGateRowSync(at(newest), newest)).toBeNull()
+    expect(ciGateRowSync(at('2026-12-10T11:59:30Z'), newest)).toBeNull()
+    expect(ciGateRowSync(at('2026-12-10T11:59:00Z'), newest)).toBeNull()
+  })
+  it('carries a sync more than a minute behind the newest', () => {
+    expect(ciGateRowSync(at('2026-12-10T11:58:59Z'), newest)).toEqual({ syncedAt: '2026-12-10T11:58:59Z' })
+    expect(ciGateRowSync(at('2026-12-10T11:32:00Z'), newest)).toEqual({ syncedAt: '2026-12-10T11:32:00Z' })
+  })
+  it('compares instants, not strings', () => {
+    expect(ciGateRowSync(at('2026-12-10T13:59:30+02:00'), newest)).toBeNull()
+    expect(ciGateRowSync(at('2026-12-10T13:30:00+02:00'), newest)).toEqual({ syncedAt: '2026-12-10T13:30:00+02:00' })
+  })
+  it('says a repository was never synced while another was', () => {
+    expect(ciGateRowSync(at(null), newest)).toEqual({ syncedAt: null })
+  })
+  it('says nothing when no repository was synced, or a date does not parse', () => {
+    expect(ciGateRowSync(at(null), null)).toBeNull()
+    expect(ciGateRowSync(at('nonsense'), newest)).toBeNull()
   })
 })
 

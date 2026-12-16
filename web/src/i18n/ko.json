@@ -3492,6 +3492,8 @@
   "ci.gate.label": "기본 브랜치",
   "ci.gate.noBranch": "기본 브랜치를 아직 알 수 없음",
   "ci.gate.noRuns": "{{branch}}에 아직 실행이 없습니다",
+  "ci.gate.syncedAgo": "{{time}} 동기화됨",
+  "ci.gate.notSynced": "아직 동기화되지 않음",
   "ci.column.state": "상태",
   "ci.column.run": "실행",
   "ci.column.repository": "저장소",

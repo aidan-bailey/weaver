@@ -3492,6 +3492,8 @@
   "ci.gate.label": "默认分支",
   "ci.gate.noBranch": "默认分支尚不可知",
   "ci.gate.noRuns": "{{branch}} 上还没有运行",
+  "ci.gate.syncedAgo": "已于{{time}}同步",
+  "ci.gate.notSynced": "尚未同步",
   "ci.column.state": "状态",
   "ci.column.run": "运行",
   "ci.column.repository": "仓库",

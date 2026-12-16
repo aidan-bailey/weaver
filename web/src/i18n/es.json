@@ -3492,6 +3492,8 @@
   "ci.gate.label": "Ramas predeterminadas",
   "ci.gate.noBranch": "Rama predeterminada aún desconocida",
   "ci.gate.noRuns": "Aún no hay ejecuciones en {{branch}}",
+  "ci.gate.syncedAgo": "sincronizado {{time}}",
+  "ci.gate.notSynced": "aún no sincronizado",
   "ci.column.state": "Estado",
   "ci.column.run": "Ejecución",
   "ci.column.repository": "Repositorio",

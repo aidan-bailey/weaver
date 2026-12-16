@@ -3492,6 +3492,8 @@
   "ci.gate.label": "デフォルトブランチ",
   "ci.gate.noBranch": "デフォルトブランチはまだ不明です",
   "ci.gate.noRuns": "{{branch}} の実行はまだありません",
+  "ci.gate.syncedAgo": "{{time}}に同期",
+  "ci.gate.notSynced": "まだ同期されていません",
   "ci.column.state": "状態",
   "ci.column.run": "実行",
   "ci.column.repository": "リポジトリ",

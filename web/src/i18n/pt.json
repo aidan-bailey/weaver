@@ -3492,6 +3492,8 @@
   "ci.gate.label": "Branches padrão",
   "ci.gate.noBranch": "Branch padrão ainda desconhecido",
   "ci.gate.noRuns": "Ainda não há execuções em {{branch}}",
+  "ci.gate.syncedAgo": "sincronizado {{time}}",
+  "ci.gate.notSynced": "ainda não sincronizado",
   "ci.column.state": "Estado",
   "ci.column.run": "Execução",
   "ci.column.repository": "Repositório",

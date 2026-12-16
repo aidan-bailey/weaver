@@ -299,6 +299,11 @@ describe('buildNavigationCatalog — system admin gate', () => {
   })
 
   it('keeps the agent environment page on loom alone', () => {
+    // With loom on the entry shows; the assistant alone, with loom off, leaves it out while the scope's Agents pages stay.
+    expect(labels(inGroup(build({ user: ADMIN, agentsEnabled: true }), 'admin'))).toContain('admin.sidebar.agentEnv')
+    const assistantOnly = build({ user: ADMIN, scope: TF, agentsEnabled: false, assistant: true })
+    expect(labels(inGroup(assistantOnly, 'admin'))).not.toContain('admin.sidebar.agentEnv')
+    expect(routes(inGroup(assistantOnly, 'scope'))).toContain('/d/projects/TF/agents')
     expect(labels(inGroup(build({ user: ADMIN, assistant: true }), 'admin'))).not.toContain('admin.sidebar.agentEnv')
   })
 

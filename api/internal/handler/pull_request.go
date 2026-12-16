@@ -337,12 +337,19 @@ func (h *PullRequestHandler) OpenForAgentSession(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
 		return
 	}
+	// The caller is resolved before the body is read: a caller that is not a
+	// live session's key gets the same 404 whatever it sends.
+	sess, err := h.svc.AgentSession(r.Context(), info)
+	if err != nil {
+		handlePullRequestError(w, r, err, "failed to open a pull request for the agent session")
+		return
+	}
 	var req openAgentPullRequestRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
 		return
 	}
-	res, err := h.svc.OpenForAgentSession(r.Context(), info, service.AgentPullRequestInput{Title: req.Title, Description: req.Description})
+	res, err := h.svc.OpenForResolvedSession(r.Context(), info, sess, service.AgentPullRequestInput{Title: req.Title, Description: req.Description})
 	if err != nil {
 		handlePullRequestError(w, r, err, "failed to open a pull request for the agent session")
 		return

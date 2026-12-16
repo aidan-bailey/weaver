@@ -1425,6 +1425,7 @@ func TestPullRequestHandler_OpenForAgentSession_Refusals(t *testing.T) {
 	const notSession = "agent_env_session_not_found"
 	tests := []struct {
 		name    string
+		body    string                          // "" sends a valid body
 		setup   func(e *prhEnv) *model.AuthInfo // nil info sends no auth info
 		status  int
 		wantKey string // "" when the status carries no key
@@ -1447,6 +1448,21 @@ func TestPullRequestHandler_OpenForAgentSession_Refusals(t *testing.T) {
 			e.session.EndedAt = &ended
 			return info
 		}, status: http.StatusNotFound, wantKey: notSession},
+		// The caller is resolved before the body is read, so a caller that is
+		// not a live session's key gets the same 404 whatever it sends.
+		{name: "login with a malformed body", body: "{", setup: func(e *prhEnv) *model.AuthInfo { return e.user(model.ProjectRoleMember) }, status: http.StatusNotFound, wantKey: notSession},
+		{name: "system key with a malformed body", body: "{", setup: func(e *prhEnv) *model.AuthInfo {
+			info := e.agentKey()
+			info.KeyType = model.KeyTypeSystem
+			return info
+		}, status: http.StatusNotFound, wantKey: notSession},
+		{name: "ended session's key with a malformed body", body: "{", setup: func(e *prhEnv) *model.AuthInfo {
+			info := e.agentKey()
+			ended := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+			e.session.EndedAt = &ended
+			return info
+		}, status: http.StatusNotFound, wantKey: notSession},
+		{name: "live session with a malformed body", body: "{", setup: func(e *prhEnv) *model.AuthInfo { return e.agentKey() }, status: http.StatusBadRequest},
 		{name: "session without a branch", setup: func(e *prhEnv) *model.AuthInfo {
 			info := e.agentKey()
 			e.session.Branch = nil
@@ -1461,7 +1477,11 @@ func TestPullRequestHandler_OpenForAgentSession_Refusals(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newPRHEnv(t)
-			w := e.doAgent(`{"title":"T"}`, tt.setup(e))
+			body := tt.body
+			if body == "" {
+				body = `{"title":"T"}`
+			}
+			w := e.doAgent(body, tt.setup(e))
 			if w.Code != tt.status {
 				t.Fatalf("status %d, want %d: %s", w.Code, tt.status, w.Body.String())
 			}

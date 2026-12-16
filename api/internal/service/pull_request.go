@@ -594,16 +594,12 @@ type AgentPullRequest struct {
 	URL         string
 }
 
-// OpenForAgentSession opens a pull request for the running session the
-// caller's own API key was minted for, as the key's user. Any other caller (a
-// login, a system key, a key of no running session) gets the keyed 404
-// agent_env_session_not_found. When the session already has an open pull
-// request, that one is returned unchanged with AlreadyOpen set, whatever the
-// title sent and whatever state the branch and repository are in now, and
-// also when a concurrent open wins the race. So is its branch's open pull
-// request when another session holds it (a continuing start's move failed or
-// raced): it is answered, not moved.
-func (s *PullRequestService) OpenForAgentSession(ctx context.Context, info *model.AuthInfo, in AgentPullRequestInput) (*AgentPullRequest, error) {
+// AgentSession resolves the running session the caller's own API key was
+// minted for. Any other caller (a login, a system key, a key of no running
+// session) gets the keyed 404 agent_env_session_not_found. A handler calls it
+// before reading the request body, so such a caller gets that 404 whatever it
+// sends.
+func (s *PullRequestService) AgentSession(ctx context.Context, info *model.AuthInfo) (*model.LoomSession, error) {
 	if info == nil || info.KeyType != model.KeyTypeUser || info.KeyID == uuid.Nil {
 		return nil, agentEnvSessionNotFound()
 	}
@@ -614,6 +610,27 @@ func (s *PullRequestService) OpenForAgentSession(ctx context.Context, info *mode
 		}
 		return nil, fmt.Errorf("finding the key's session: %w", err)
 	}
+	return sess, nil
+}
+
+// OpenForAgentSession opens a pull request for the session AgentSession
+// resolves for the caller, as the key's user.
+func (s *PullRequestService) OpenForAgentSession(ctx context.Context, info *model.AuthInfo, in AgentPullRequestInput) (*AgentPullRequest, error) {
+	sess, err := s.AgentSession(ctx, info)
+	if err != nil {
+		return nil, err
+	}
+	return s.OpenForResolvedSession(ctx, info, sess, in)
+}
+
+// OpenForResolvedSession opens a pull request for sess, the session
+// AgentSession resolved for info. When the session already has an open pull
+// request, that one is returned unchanged with AlreadyOpen set, whatever the
+// title sent and whatever state the branch and repository are in now, and
+// also when a concurrent open wins the race. So is its branch's open pull
+// request when another session holds it (a continuing start's move failed or
+// raced): it is answered, not moved.
+func (s *PullRequestService) OpenForResolvedSession(ctx context.Context, info *model.AuthInfo, sess *model.LoomSession, in AgentPullRequestInput) (*AgentPullRequest, error) {
 	item, err := s.sessionItem(ctx, sess)
 	if err != nil {
 		return nil, err

@@ -674,8 +674,8 @@ func renderCIRuns(all []ciRunView) *mcp.CallToolResult {
 	}
 
 	// The estimate above guesses what a fence and a cut note take. Measure the
-	// real text, and while it overflows halve the largest excerpt (to nothing
-	// below ciExcerptMin): the bare forms alone fit, so this ends.
+	// real text, and while it overflows halve the largest excerpt (down to
+	// ciExcerptMin, then to nothing): the bare forms alone fit, so this ends.
 	texts := make([]string, len(views))
 	for {
 		total := 0
@@ -697,8 +697,11 @@ func renderCIRuns(all []ciRunView) *mcp.CallToolResult {
 		if bi < 0 {
 			break // nothing left to cut; the bare forms fit by construction
 		}
-		allot[bi][bj] = most / 2
-		if allot[bi][bj] < ciExcerptMin {
+		// Halving stops at ciExcerptMin, so a step that would cross it keeps
+		// an excerpt that still fits there; only one already at the minimum
+		// is left out.
+		allot[bi][bj] = max(most/2, ciExcerptMin)
+		if most <= ciExcerptMin {
 			allot[bi][bj] = 0
 		}
 	}

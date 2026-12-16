@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -616,5 +618,78 @@ func TestFindCIRuns_ALongBacktickRunNeverLosesARun(t *testing.T) {
 		if !printed && !named {
 			t.Errorf("run %d is neither printed nor named in the trailer", id)
 		}
+	}
+}
+
+// ciBareSize is how many bytes a run's header, jobs and steps take with every
+// excerpt left out, as renderCIRuns measures them.
+func ciBareSize(t *testing.T, detail map[string]any) int {
+	t.Helper()
+	raw, err := json.Marshal(detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d ciRunDetail
+	if err := json.Unmarshal(raw, &d); err != nil {
+		t.Fatal(err)
+	}
+	return len(viewCIRun(d).render(nil))
+}
+
+func TestFindCIRuns_AnExcerptThatHalvesBelowTheMinimumKeepsTheMinimum(t *testing.T) {
+	// The run's steps leave room for an excerpt of about 350 bytes. Its fence
+	// is a long backtick run, so the first print overflows, and halving 350
+	// would jump past ciExcerptMin to 175 and drop an excerpt that fits at
+	// ciExcerptMin.
+	api := newFakeAPI(t)
+	weaver := ciRepoJSON(ciWeaverID, "weaver", "acme/weaver", "main")
+	run := ciRunJSON(weaver, 7, "failed", map[string]any{"jobs_read": true, "failed_jobs": []string{"j"}})
+	api.on("GET /api/v1/ci-runs", ciList([]map[string]any{run}, ""))
+
+	var sb strings.Builder
+	for n := 0; n < 100; n++ {
+		fmt.Fprintf(&sb, "line %06d some output of the failing test\n", n)
+	}
+	sb.WriteString(strings.Repeat("`", 99) + " LAST LINE")
+	ex := sb.String()
+
+	detailWith := func(steps []map[string]any) map[string]any {
+		return ciDetailJSON(run, ciJobJSON(1, "j", "failed", steps, "stored", &ex, true))
+	}
+	// Fill the result with steps until what is left is the room for 350 bytes
+	// of excerpt, after the 120 bytes the sharing step reserves for a fence.
+	target := maxResultChars - trailerReserve - 470
+	steps := []map[string]any{ciStepJSON(1, "boom", "failed")}
+	for len(steps) < 2000 {
+		next := append(slices.Clone(steps), ciStepJSON(len(steps)+1, strings.Repeat("x", 80), "succeeded"))
+		if ciBareSize(t, detailWith(next)) > target {
+			break
+		}
+		steps = next
+	}
+	for k := 80; k >= 1; k-- {
+		next := append(slices.Clone(steps), ciStepJSON(len(steps)+1, strings.Repeat("y", k), "succeeded"))
+		if ciBareSize(t, detailWith(next)) <= target {
+			steps = next
+			break
+		}
+	}
+	if gap := target - ciBareSize(t, detailWith(steps)); gap < 0 || gap > 60 {
+		t.Fatalf("the fixture leaves %d bytes short of the target: the test no longer shapes the room it needs", gap)
+	}
+	api.data(fmt.Sprintf("GET /api/v1/ci-runs/%s/7", ciWeaverID), detailWith(steps))
+
+	text, isErr := runTool(t, handleFindCIRuns, map[string]any{"runs": []int64{7}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if len(text) > maxResultChars {
+		t.Errorf("result is %d bytes, over %d", len(text), maxResultChars)
+	}
+	if strings.Contains(text, "excerpt left out to fit") {
+		t.Errorf("an excerpt that fits at the minimum was left out:\n%s", text[max(0, len(text)-900):])
+	}
+	if !strings.Contains(text, "LAST LINE") {
+		t.Errorf("the excerpt's last line is missing:\n%s", text[max(0, len(text)-900):])
 	}
 }

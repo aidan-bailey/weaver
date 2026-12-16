@@ -58,6 +58,10 @@ const (
 	WHERE id = $1 AND deleted_at IS NULL AND NOT builtin`
 )
 
+// refsByIDQuery reads agents by id with no deleted_at filter: a session that
+// ran as an agent later deleted still names it.
+const refsByIDQuery = `SELECT id, key, name, icon FROM assistant_agents WHERE id = ANY($1)`
+
 func scanAssistantAgent(s interface{ Scan(dest ...any) error }) (*model.AssistantAgent, error) {
 	var a model.AssistantAgent
 	var instructions, modelName, effort, account, permissionMode sql.NullString
@@ -181,4 +185,30 @@ func (r *AssistantAgentRepository) SoftDelete(ctx context.Context, id uuid.UUID)
 		return model.ErrNotFound
 	}
 	return nil
+}
+
+// RefsByID returns the name and icon of each agent in ids that exists, deleted
+// ones included, by id. An id with no agent is absent from the map, and an empty
+// ids answers an empty map without a query.
+func (r *AssistantAgentRepository) RefsByID(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]model.AssistantAgentRef, error) {
+	out := map[uuid.UUID]model.AssistantAgentRef{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := r.db.QueryContext(ctx, refsByIDQuery, pq.Array(ids))
+	if err != nil {
+		return nil, fmt.Errorf("listing assistant agents by id: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ref model.AssistantAgentRef
+		if err := rows.Scan(&ref.ID, &ref.Key, &ref.Name, &ref.Icon); err != nil {
+			return nil, fmt.Errorf("scanning assistant agent: %w", err)
+		}
+		out[ref.ID] = ref
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing assistant agents by id: %w", err)
+	}
+	return out, nil
 }

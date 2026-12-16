@@ -34,7 +34,7 @@ const loomSessionColumns = `id, work_item_id, source_repository_id, loom_workspa
 	queued_start_id, pending_key_ids, usage, branch, merged_at, merge_commit,
 	head_commit, ahead, ahead_head, pr_number, pr_url,
 	landed_base, landed_head, landed_at, pushed_at, pushed_head,
-	loom_push_head, loom_push_at, loom_push_error, loom_push_error_at, created_at, updated_at`
+	loom_push_head, loom_push_at, loom_push_error, loom_push_error_at, agent_id, created_at, updated_at`
 
 type loomSessionScanner interface {
 	Scan(dest ...any) error
@@ -73,13 +73,14 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	var headCommit, aheadHead, prURL, landedBase, landedHead, pushedHead, loomPushHead, loomPushErr sql.NullString
 	var ahead, prNumber sql.NullInt64
 	var landedAt, pushedAt, loomPushAt, loomPushErrAt sql.NullTime
+	var agentID uuid.NullUUID
 	if err := s.Scan(&r.ID, &r.WorkItemID, &srcRepo, &r.LoomWorkspace, &loomID, &r.Title, &launchModel, &launchEffort,
 		&startedBy, &keyID, &r.Status, &group, &verdict, &wait, &synced, &syncErr, &ended,
 		&closeAt, &closeBy, &closeStep, &closeErr, &r.CloseSkipJobs, &wrapSent, &wrapSince, &r.CloseSkipWrapUp,
 		&promptText, &promptSent, &promptSince, &zipKey, &zipBytes, &archived,
 		&queuedStart, pq.Array(&pendingKeys), &usage, &branch, &mergedAt, &mergeCommit,
 		&headCommit, &ahead, &aheadHead, &prNumber, &prURL, &landedBase, &landedHead, &landedAt, &pushedAt, &pushedHead,
-		&loomPushHead, &loomPushAt, &loomPushErr, &loomPushErrAt,
+		&loomPushHead, &loomPushAt, &loomPushErr, &loomPushErrAt, &agentID,
 		&r.CreatedAt, &r.UpdatedAt); err != nil {
 		return err
 	}
@@ -172,6 +173,9 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 		r.QueuedStartID = &queuedStart.UUID
 	}
 	r.PendingKeyIDs = pendingKeys
+	if agentID.Valid {
+		r.AgentID = &agentID.UUID
+	}
 	r.CreatedAt = r.CreatedAt.UTC()
 	r.UpdatedAt = r.UpdatedAt.UTC()
 	return nil
@@ -181,8 +185,8 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 // model and effort the start asked loom for.
 const createLoomSessionQuery = `INSERT INTO loom_sessions
 	(id, work_item_id, source_repository_id, loom_workspace, title, started_by, status, model, effort, env_names,
-		queued_start_id)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		queued_start_id, agent_id)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 	RETURNING created_at, updated_at`
 
 // Create inserts s. It returns model.ErrConflict when the work item already
@@ -193,7 +197,7 @@ func (r *LoomSessionRepository) Create(ctx context.Context, s *model.LoomSession
 		envNames = []string{}
 	}
 	err := r.db.QueryRowContext(ctx, createLoomSessionQuery,
-		s.ID, s.WorkItemID, s.SourceRepositoryID, s.LoomWorkspace, s.Title, s.StartedBy, s.Status, s.Model, s.Effort, pq.Array(envNames), s.QueuedStartID,
+		s.ID, s.WorkItemID, s.SourceRepositoryID, s.LoomWorkspace, s.Title, s.StartedBy, s.Status, s.Model, s.Effort, pq.Array(envNames), s.QueuedStartID, s.AgentID,
 	).Scan(&s.CreatedAt, &s.UpdatedAt)
 	if err != nil {
 		var pqErr *pq.Error

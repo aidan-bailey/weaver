@@ -92,8 +92,13 @@ type LoomSession struct {
 	LandedHead *string
 	LandedAt   *time.Time
 	PushedAt   *time.Time
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// AgentID is the assistant agent the session runs as; nil for none. Agent is
+	// its name and icon, which no repository query reads: the service fills it
+	// (AssistantAgentRepository.RefsByID) when a response needs it.
+	AgentID   *uuid.UUID
+	Agent     *AssistantAgentRef `json:"-"`
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // LoomWhereaboutsRead is what one read of loom's session said about where its work is.
@@ -308,6 +313,7 @@ type AgentQueuedStart struct {
 	FromStatus, ToStatus         string
 	FromName, ToName             string
 	RequestedBy                  uuid.UUID
+	AgentID                      *uuid.UUID // the assistant agent the session will run as; nil for none
 	State                        string
 	Error                        *string // an error key, when State is failed
 	FailedAt                     *time.Time

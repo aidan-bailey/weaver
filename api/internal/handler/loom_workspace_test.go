@@ -228,6 +228,7 @@ func TestLoomWorkspaceHandler_Errors(t *testing.T) {
 		{"loom_agent_no_repo_access", model.ErrConflict, http.StatusConflict, CodeConflict},
 		{"loom_repo_not_synced", model.ErrConflict, http.StatusConflict, CodeConflict},
 		{"loom_setup_has_workspace", model.ErrConflict, http.StatusConflict, CodeConflict},
+		{"loom_hosting_off", model.ErrConflict, http.StatusConflict, CodeConflict},
 		{"loom_origin_target_invalid", model.ErrValidation, http.StatusBadRequest, CodeValidationError},
 		{"loom_not_configured", model.ErrUnavailable, http.StatusServiceUnavailable, CodeUnavailable},
 		{"loom_unreachable", model.ErrUnavailable, http.StatusServiceUnavailable, CodeUnavailable},
@@ -260,6 +261,22 @@ func TestLoomWorkspaceHandler_Errors(t *testing.T) {
 			t.Fatalf("status %d", w.Code)
 		}
 	})
+
+	// What a plain namespace member meets: the service's bare ErrForbidden,
+	// which takes a different branch from a keyed error.
+	for _, rt := range routes {
+		t.Run("a member is refused "+rt.method+rt.path, func(t *testing.T) {
+			f := &fakeLoomWorkspace{err: model.ErrForbidden}
+			w := lwServe(f, rt.method, lwRepoID+rt.path, rt.body, owner)
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("status %d, want 403: %s", w.Code, w.Body.String())
+			}
+			e, _ := lwBody(t, w)["error"].(map[string]any)
+			if e["code"] != CodeForbidden || e["message"] != "insufficient permissions" {
+				t.Fatalf("error %v, want code %s and \"insufficient permissions\"", e, CodeForbidden)
+			}
+		})
+	}
 
 	t.Run("an unexpected error is a 500 that leaks nothing", func(t *testing.T) {
 		f := &fakeLoomWorkspace{err: context.DeadlineExceeded}

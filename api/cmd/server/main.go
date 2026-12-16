@@ -540,8 +540,11 @@ func main() {
 		loomClient := loom.New(loomCfg.URL, loomCfg.Token)
 		agentDeps.Loom = loomClient
 		loomWorkspaceClient = loomClient
-		// A repository created from now on gets its loom workspace set up by the worker.
-		sourceRepoService.SetLoomSetups(repository.NewLoomSetupRepository(db))
+		// A repository created from now on gets its loom workspace set up by
+		// the worker, which clones from Weaver's copy: only with hosting on.
+		if mirrorCfg.Enabled() {
+			sourceRepoService.SetLoomSetups(repository.NewLoomSetupRepository(db))
+		}
 		// Only the API streams from loom; the worker's deps never set Stream.
 		agentDeps.Stream = loomClient
 		agentDeps.AgentUserEmail = loomCfg.AgentUser
@@ -581,6 +584,7 @@ func main() {
 		Setups:         repository.NewLoomSetupRepository(db),
 		Users:          userRepo,
 		AgentUserEmail: agentDeps.AgentUserEmail,
+		Hosting:        mirrorCfg.Enabled(),
 	}))
 	agentSessionService := service.NewAgentSessionService(agentDeps)
 	pullRequestDeps.Lander = agentSessionService

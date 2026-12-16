@@ -58,6 +58,12 @@ const recordLoomSetupFailedQuery = `UPDATE repository_loom_setups
 	    next_attempt_at = $5, attempted_at = now(), updated_at = now()
 	WHERE source_repository_id = $1`
 
+// postponeLoomSetupQuery moves the next call to $2 and leaves the state, the
+// error and the failure count as they are.
+const postponeLoomSetupQuery = `UPDATE repository_loom_setups
+	SET next_attempt_at = $2, updated_at = now()
+	WHERE source_repository_id = $1`
+
 // completeLoomSetupQuery is one statement: it sets the workspace only where
 // none is set (a workspace set by hand is never overwritten) and the
 // repository is live, drops the set-up row either way, and returns a row only
@@ -145,6 +151,15 @@ func (r *LoomSetupRepository) RecordCloning(ctx context.Context, repoID uuid.UUI
 func (r *LoomSetupRepository) RecordFailed(ctx context.Context, repoID uuid.UUID, key, detail string, countAttempt bool, next time.Time) error {
 	if _, err := r.db.ExecContext(ctx, recordLoomSetupFailedQuery, repoID, key, detail, countAttempt, next.UTC()); err != nil {
 		return fmt.Errorf("recording loom set-up failure: %w", err)
+	}
+	return nil
+}
+
+// Postpone moves the next call to next without touching the state, the error
+// or the failure count, for an answer that records nothing.
+func (r *LoomSetupRepository) Postpone(ctx context.Context, repoID uuid.UUID, next time.Time) error {
+	if _, err := r.db.ExecContext(ctx, postponeLoomSetupQuery, repoID, next.UTC()); err != nil {
+		return fmt.Errorf("postponing loom set-up: %w", err)
 	}
 	return nil
 }

@@ -56,7 +56,7 @@ func (f *lwFakeLoom) SetWorkspaceOrigin(_ context.Context, repoID uuid.UUID, wor
 
 type lwRequest struct{ retry bool }
 
-// lwSetupCall is one RecordCloning, RecordFailed or Complete call.
+// lwSetupCall is one RecordCloning, RecordFailed, Complete or Postpone call.
 type lwSetupCall struct {
 	repoID       uuid.UUID
 	key, detail  string // RecordFailed
@@ -79,11 +79,13 @@ type lwFakeSetups struct {
 	cloning   []lwSetupCall
 	failed    []lwSetupCall
 	completed []lwSetupCall
+	postponed []lwSetupCall
 	// completeSet is Complete's answer; the *Err fields fail the calls.
 	completeSet bool
 	cloningErr  error
 	failedErr   error
 	completeErr error
+	postponeErr error
 	requestErr  error
 	clearErr    error
 }
@@ -135,6 +137,11 @@ func (f *lwFakeSetups) RecordFailed(_ context.Context, id uuid.UUID, key, detail
 func (f *lwFakeSetups) Complete(_ context.Context, id uuid.UUID, workspace string) (bool, error) {
 	f.completed = append(f.completed, lwSetupCall{repoID: id, workspace: workspace})
 	return f.completeSet, f.completeErr
+}
+
+func (f *lwFakeSetups) Postpone(_ context.Context, id uuid.UUID, next time.Time) error {
+	f.postponed = append(f.postponed, lwSetupCall{repoID: id, next: next})
+	return f.postponeErr
 }
 
 type lwFakeRepos struct {
@@ -238,7 +245,7 @@ func (e *lwWorkEnv) build() {
 	e.svc = NewLoomWorkspaceService(LoomWorkspaceDeps{
 		Loom: e.loom, Repos: e.repos, Namespaces: &asFakeNamespaces{ns: e.ns},
 		NSMembers: &asFakeNSMembers{roles: e.nsRole}, Access: e.access, Mirrors: e.mirror,
-		Setups: e.setups, Users: e.users, AgentUserEmail: lwBotEmail,
+		Setups: e.setups, Users: e.users, AgentUserEmail: lwBotEmail, Hosting: true,
 	})
 }
 
@@ -480,6 +487,40 @@ func TestLoomWorkspace_MoveOrigin(t *testing.T) {
 	}
 }
 
+func TestLoomWorkspace_HostingOff(t *testing.T) {
+	ctx := context.Background()
+	e := newLWSEnv(t)
+	e.noWorkspace()
+	e.svc.d.Hosting = false
+	_, err := e.svc.RequestSetup(ctx, e.owner, "acme", e.repo.ID)
+	if lwKey(err) != "loom_hosting_off" || !errors.Is(err, model.ErrConflict) {
+		t.Errorf("RequestSetup: err = %v, want loom_hosting_off (conflict)", err)
+	}
+	if len(e.setups.requests) != 0 {
+		t.Error("a set-up was requested with hosting off")
+	}
+
+	e = newLWSEnv(t)
+	e.svc.d.Hosting = false
+	_, err = e.svc.MoveOrigin(ctx, e.owner, "acme", e.repo.ID, loom.TargetWeaver)
+	if lwKey(err) != "loom_hosting_off" || !errors.Is(err, model.ErrConflict) {
+		t.Errorf("MoveOrigin onto Weaver: err = %v, want loom_hosting_off (conflict)", err)
+	}
+	if len(e.loom.moves) != 0 {
+		t.Error("loom's move was called with hosting off")
+	}
+
+	// The way back and the read do not depend on hosting.
+	e = newLWSEnv(t)
+	e.svc.d.Hosting = false
+	if _, err := e.svc.MoveOrigin(ctx, e.owner, "acme", e.repo.ID, loom.TargetGitHub); err != nil {
+		t.Errorf("MoveOrigin onto GitHub: %v", err)
+	}
+	if _, err := e.svc.State(ctx, e.owner, "acme", e.repo.ID); err != nil {
+		t.Errorf("State: %v", err)
+	}
+}
+
 func TestLoomWorkspace_MoveOrigin_Refusals(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -688,7 +729,10 @@ func TestLoomWorkspace_Advance(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(e.setups.completed) != 0 || len(e.setups.failed)+len(e.setups.cloning) != 0 {
-			t.Fatalf("no store call expected: %+v", e.setups)
+			t.Fatalf("no state recorded and nothing completed: %+v", e.setups)
+		}
+		if len(e.setups.postponed) != 2 {
+			t.Fatalf("an unusable answer is postponed: %+v", e.setups.postponed)
 		}
 		if e.loom.ensureCalls != 2 {
 			t.Fatalf("the next row must be tried: %d loom calls", e.loom.ensureCalls)
@@ -755,15 +799,52 @@ func TestLoomWorkspace_Advance(t *testing.T) {
 			}
 		}
 	})
-	t.Run("any other error records nothing and goes on to the next row", func(t *testing.T) {
+	t.Run("any other error is postponed by the floor and the next row is tried", func(t *testing.T) {
 		e := advanceEnv(t)
-		e.setups.due = []model.LoomSetup{e.row(model.LoomSetupPending, false, 0), {RepoID: e.secondRepo(), State: model.LoomSetupPending}}
+		second := e.secondRepo()
+		e.setups.due = []model.LoomSetup{e.row(model.LoomSetupPending, false, 3), {RepoID: second, State: model.LoomSetupPending}}
 		e.loom.ensureErr = loom.ErrInvalidBody
 		if err := e.svc.Advance(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if e.loom.ensureCalls != 2 || len(e.setups.failed)+len(e.setups.cloning)+len(e.setups.completed) != 0 {
-			t.Fatalf("loom calls %d, store %+v", e.loom.ensureCalls, e.setups)
+		floor := lwAdvanceNow.Add(loomSetupRetryFloor)
+		want := []lwSetupCall{{repoID: e.repo.ID, next: floor}, {repoID: second, next: floor}}
+		if e.loom.ensureCalls != 2 || !reflect.DeepEqual(e.setups.postponed, want) {
+			t.Fatalf("loom calls %d, postponed %+v, want %+v", e.loom.ensureCalls, e.setups.postponed, want)
+		}
+		if len(e.setups.failed)+len(e.setups.cloning)+len(e.setups.completed) != 0 {
+			t.Fatalf("the state, error and attempts stay as they are: %+v", e.setups)
+		}
+	})
+	t.Run("a loom 5xx is postponed", func(t *testing.T) {
+		e := advanceEnv(t)
+		e.setups.due = []model.LoomSetup{e.row(model.LoomSetupPending, false, 0)}
+		e.loom.ensureErr = errors.New("loom answered 500")
+		if err := e.svc.Advance(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if want := []lwSetupCall{{repoID: e.repo.ID, next: lwAdvanceNow.Add(loomSetupRetryFloor)}}; !reflect.DeepEqual(e.setups.postponed, want) {
+			t.Fatalf("postponed = %+v, want %+v", e.setups.postponed, want)
+		}
+	})
+	t.Run("an unknown state is postponed", func(t *testing.T) {
+		e := advanceEnv(t)
+		e.setups.due = []model.LoomSetup{e.row(model.LoomSetupPending, false, 0)}
+		e.loom.ensureRes = loom.WorkspaceSetup{State: "paused"}
+		if err := e.svc.Advance(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if want := []lwSetupCall{{repoID: e.repo.ID, next: lwAdvanceNow.Add(loomSetupRetryFloor)}}; !reflect.DeepEqual(e.setups.postponed, want) {
+			t.Fatalf("postponed = %+v, want %+v", e.setups.postponed, want)
+		}
+	})
+	t.Run("a failing postponement is logged and the next row still runs", func(t *testing.T) {
+		e := advanceEnv(t)
+		e.setups.due = []model.LoomSetup{e.row(model.LoomSetupPending, false, 0), {RepoID: e.secondRepo(), State: model.LoomSetupPending}}
+		e.loom.ensureErr = loom.ErrInvalidBody
+		e.setups.postponeErr = errors.New("db down")
+		if err := e.svc.Advance(context.Background()); err != nil || e.loom.ensureCalls != 2 {
+			t.Fatalf("err %v, loom calls %d", err, e.loom.ensureCalls)
 		}
 	})
 	t.Run("a failing store call is logged and the next row still runs", func(t *testing.T) {

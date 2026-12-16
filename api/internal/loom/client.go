@@ -648,7 +648,7 @@ func (c *Client) EnsureWorkspace(ctx context.Context, repoID uuid.UUID, retry bo
 	switch out.State {
 	case SetupReady, SetupCloning, SetupFailed:
 	default:
-		return WorkspaceSetup{}, fmt.Errorf("%w: PUT %s: unknown state %q", ErrInvalidBody, path, out.State)
+		return WorkspaceSetup{}, fmt.Errorf("%w: PUT %s: an unknown state", ErrInvalidBody, path)
 	}
 	return out, nil
 }

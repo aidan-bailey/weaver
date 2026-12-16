@@ -1,6 +1,9 @@
 package repository
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestLoomSetupQueries_Shape pins the clauses the set-up state's guarantees
 // rest on. The queries are checked against Postgres with scripts/pg-scratch.sh
@@ -22,6 +25,14 @@ func TestLoomSetupQueries_Shape(t *testing.T) {
 	requireAll(t, "requestLoomSetupQuery", requestLoomSetupQuery,
 		"ON CONFLICT (source_repository_id) DO UPDATE",
 	)
+	requireAll(t, "postponeLoomSetupQuery", postponeLoomSetupQuery,
+		"SET next_attempt_at = $2",
+		"WHERE source_repository_id = $1",
+	)
+	if strings.Contains(postponeLoomSetupQuery, "state") || strings.Contains(postponeLoomSetupQuery, "attempts") ||
+		strings.Contains(postponeLoomSetupQuery, "error_key") {
+		t.Errorf("postponeLoomSetupQuery must leave the state, the error and the attempts alone: %s", postponeLoomSetupQuery)
+	}
 	requireAll(t, "recordLoomSetupFailedQuery", recordLoomSetupFailedQuery,
 		"CASE WHEN $4::bool THEN attempts + 1 ELSE attempts END",
 	)

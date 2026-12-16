@@ -32,6 +32,7 @@ type LoomSetupStore interface {
 	RecordCloning(ctx context.Context, repoID uuid.UUID, next time.Time) error
 	RecordFailed(ctx context.Context, repoID uuid.UUID, key, detail string, countAttempt bool, next time.Time) error
 	Complete(ctx context.Context, repoID uuid.UUID, workspace string) (bool, error)
+	Postpone(ctx context.Context, repoID uuid.UUID, next time.Time) error
 }
 
 // LoomWorkspaceUsers finds the Loom Agent's user.
@@ -50,6 +51,7 @@ type LoomWorkspaceDeps struct {
 	Setups         LoomSetupStore
 	Users          LoomWorkspaceUsers
 	AgentUserEmail string
+	Hosting        bool             // Weaver hosts copies of repositories (MIRROR_DIR is set); loom clones from them
 	Now            func() time.Time // nil = time.Now
 }
 
@@ -97,7 +99,7 @@ type LoomRepoState struct {
 const (
 	loomWorkspaceBudget   = time.Minute // one loom.workspaces run
 	loomWorkspaceBatch    = 20
-	loomSetupPoll         = 30 * time.Second // a pending or cloning repository is asked about this often
+	loomSetupPoll         = 15 * time.Second // a pending or cloning repository is asked about this often: under the task's 30 s interval, so the next run finds it due
 	loomSetupRetryFloor   = 10 * time.Minute // a failed one is retried no sooner
 	loomSetupRetryCeiling = 6 * time.Hour
 	loomSetupUnsupported  = time.Hour // an older loom is asked again this often
@@ -140,6 +142,11 @@ func errLoomSetupHasWorkspace() error {
 		"this repository already has a loom workspace", nil)
 }
 
+func errLoomHostingOff() error {
+	return model.NewKeyedError(model.ErrConflict, "loom_hosting_off",
+		"Weaver does not host copies of repositories (MIRROR_DIR is unset), so loom cannot clone from it", nil)
+}
+
 func errLoomOriginTargetInvalid() error {
 	return model.NewKeyedError(model.ErrValidation, "loom_origin_target_invalid",
 		"the target must be weaver or github", nil)
@@ -168,6 +175,9 @@ func (s *LoomWorkspaceService) RequestSetup(ctx context.Context, info *model.Aut
 	if workspaceOf(repo) != "" {
 		return nil, errLoomSetupHasWorkspace()
 	}
+	if !s.d.Hosting {
+		return nil, errLoomHostingOff()
+	}
 	if err := s.d.Setups.Request(ctx, repoID, true); err != nil {
 		return nil, fmt.Errorf("requesting loom set-up: %w", err)
 	}
@@ -189,6 +199,9 @@ func (s *LoomWorkspaceService) MoveOrigin(ctx context.Context, info *model.AuthI
 		return nil, errAgentRepoNoWorkspace()
 	}
 	if target == loom.TargetWeaver {
+		if !s.d.Hosting {
+			return nil, errLoomHostingOff()
+		}
 		if err := s.checkMoveToWeaver(ctx, repoID); err != nil {
 			return nil, err
 		}
@@ -302,6 +315,9 @@ func (s *LoomWorkspaceService) advanceOne(ctx context.Context, row model.LoomSet
 		return true
 	case err != nil:
 		logger.Error().Err(err).Msg("asking loom to set up a workspace")
+		// Such an answer won't heal in a poll, and a row left first in line
+		// would be re-asked every run, starving the rest of the batch.
+		record("postponement", s.d.Setups.Postpone(ctx, row.RepoID, s.d.Now().Add(loomSetupRetryFloor)))
 	case answer.State == loom.SetupReady && answer.Workspace != "":
 		set, err := s.d.Setups.Complete(ctx, row.RepoID, answer.Workspace)
 		if err != nil {
@@ -315,6 +331,7 @@ func (s *LoomWorkspaceService) advanceOne(ctx context.Context, row model.LoomSet
 		record("failure", s.d.Setups.RecordFailed(ctx, row.RepoID, "loom_clone_failed", answer.Error, true, s.d.Now().Add(loomSetupBackoff(row.Attempts))))
 	default:
 		logger.Error().Str("state", answer.State).Str("workspace", answer.Workspace).Msg("loom answered a set-up with a state or workspace Weaver cannot use")
+		record("postponement", s.d.Setups.Postpone(ctx, row.RepoID, s.d.Now().Add(loomSetupRetryFloor)))
 	}
 	return false
 }

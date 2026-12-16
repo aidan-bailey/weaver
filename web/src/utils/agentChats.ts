@@ -50,6 +50,11 @@ export function agentChats(tabs: AssistantTab[]): AssistantTab[] {
     .map((x) => x.tab)
 }
 
+/** The agent chats that wait for an answer: what the workspace rail lists under "Needs your answer" beside loom's rows. Undefined when none, or before the list loads. */
+export function waitingAgentChatCount(tabs: AssistantTab[] | undefined): number | undefined {
+  return (tabs ?? []).filter((tab) => isAgentChat(tab) && chatWaitsOnYou(tab)).length || undefined
+}
+
 /** chatsInProject keeps the chats on items of one project. */
 export function chatsInProject(chats: AssistantTab[], namespace: string, projectKey: string): AssistantTab[] {
   return chats.filter((c) => c.item?.namespace === namespace && c.item.project_key === projectKey)

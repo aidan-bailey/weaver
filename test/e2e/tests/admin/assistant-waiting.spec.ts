@@ -431,7 +431,8 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await expect(page.getByTestId('agent-chat-row')).toHaveCount(1, { timeout: 15000 });
     await expect(page.getByText("Agents aren't enabled on this Weaver instance.")).toHaveCount(0);
 
-    await page.getByRole('link', { name: 'Agent workspace', exact: true }).click();
+    // Not the sidebar's entry for the workspace, which has the same name while nothing needs an answer.
+    await page.getByRole('link', { name: 'Agent workspace', exact: true }).and(page.locator(':not([data-app-sidebar] *)')).click();
     await expect(page.getByTestId('agent-workspace-chat-row').filter({ hasText: item.displayId })).toBeVisible({ timeout: 15000 });
     await expect(page.getByText("Agents aren't enabled on this Weaver instance.")).toHaveCount(0);
 

@@ -17,6 +17,7 @@
 import {
   Inbox,
   Rss,
+  BotMessageSquare,
   Bookmark,
   Headphones,
   LayoutDashboard,
@@ -46,6 +47,7 @@ import {
   UserCog,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
+import { AGENT_WORKSPACE_PATH } from '@/utils/agentWorkspace'
 import { projectPath } from '@/utils/globalView'
 import { scopePath } from '@/utils/scope'
 import type { Scope, ScopePage } from '@/utils/scope'
@@ -97,12 +99,18 @@ export function isCustomerProject(user: NavUser | null | undefined, projectKey: 
   return !isSystemAdmin(user) && (user?.portal_projects ?? []).some((pp) => pp.project_key === projectKey)
 }
 
-/** Personal pages: Inbox, Watchlist, Feed. Hidden when `isCustomerOnly`. */
-export function userNavItems(t: Translate): SidebarNavItem[] {
+/**
+ * Personal pages: Inbox, Watchlist, Feed. Hidden when `isCustomerOnly`. `opts.agentWorkspace` adds the
+ * Agent workspace, for a user who has agents (loom is on) or the assistant, whose agent chats it lists.
+ */
+export function userNavItems(t: Translate, opts: { agentWorkspace?: boolean } = {}): SidebarNavItem[] {
   return [
     { to: '/user/inbox', label: t('user.sidebar.inbox'), icon: Inbox, end: true },
     { to: '/user/watchlist', label: t('user.sidebar.watchlist'), icon: Bookmark, end: false },
     { to: '/user/feed', label: t('user.sidebar.feed'), icon: Rss, end: false },
+    ...(opts.agentWorkspace
+      ? [{ to: AGENT_WORKSPACE_PATH, label: t('agentWorkspace.title'), icon: BotMessageSquare, end: false }]
+      : []),
   ]
 }
 

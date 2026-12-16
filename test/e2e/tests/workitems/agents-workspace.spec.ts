@@ -2,6 +2,7 @@ import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { randomUUID } from 'crypto';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
+import { navRows, openPalette } from '../../lib/palette';
 import { createLoggedInUser, driveAgent, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
@@ -17,6 +18,9 @@ const rowsOf = (page: Page) => railOf(page).getByTestId('agent-workspace-row');
 const rowOf = (page: Page, displayId: string) => rowsOf(page).filter({ has: page.getByText(displayId, { exact: true }) });
 const titleOf = (page: Page, title: string) => page.getByRole('heading', { level: 2, name: title, exact: true });
 const replyOf = (scope: Page | Locator) => scope.getByRole('textbox', { name: 'Reply', exact: true });
+/** The Agents pages' link to the workspace, not the sidebar's entry for it, which has the same name while no agent needs an answer. */
+const pageLink = (page: Page) =>
+  page.getByRole('link', { name: 'Agent workspace', exact: true }).and(page.locator(':not([data-app-sidebar] *)'));
 const dockOf = (page: Page) => page.getByRole('complementary', { name: 'Agents', exact: true });
 const workspaceUrl = (key: string, n: number) => new RegExp(`/user/agents/d/${key}-${n}$`);
 
@@ -46,13 +50,52 @@ test.describe('Agents workspace', () => {
 
         for (const from of ['/d/agents', `/d/projects/${testProject.key}/agents`]) {
           await page.goto(from);
-          await page.getByRole('link', { name: 'Agent workspace', exact: true }).click();
+          await pageLink(page).click();
           await expect(page).toHaveURL(/\/user\/agents$/);
           await expect(rowsOf(page)).toHaveCount(2, { timeout: 15000 });
           await expect(rowOf(page, idA)).toHaveAttribute('aria-current', 'true');
           await expect(rowOf(page, idB)).not.toHaveAttribute('aria-current', 'true');
           await expect(titleOf(page, TITLE_A)).toBeVisible();
         }
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('the sidebar opens the Agent workspace from any page, with the count of agents that need an answer', async ({ page, request, testUser, testProject }) => {
+      const { repo, item, displayId: idAsking } = await setUpAgentItem(request, testUser, testProject);
+      try {
+        const finished = await api.createWorkItem(request, testUser.token, testProject.key, {
+          title: TITLE_B, type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+        });
+        await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+        await startAgentAndWait(request, testUser, testProject.key, finished.item_number);
+        await driveAgent(request, testUser, testProject.key, finished.item_number, 'finished');
+
+        const sidebar = page.getByTestId('app-sidebar');
+        // The link's name is its label and, when agents need an answer, their count.
+        const workspace = sidebar.getByRole('link', { name: /^Agent workspace/ });
+        const scopedAgents = sidebar.getByRole('link', { name: 'Agents', exact: true });
+
+        // From a project's list page: the badge counts the asking agent, not the finished one.
+        await page.goto(`/d/projects/${testProject.key}/items`);
+        await expect(workspace).toHaveText(/^Agent workspace\s*1$/, { timeout: 15000 });
+        await expect(workspace).not.toHaveAttribute('aria-current', 'page');
+        await workspace.click();
+        await expect(page).toHaveURL(/\/user\/agents$/);
+        await expect(rowOf(page, idAsking)).toHaveAttribute('aria-current', 'true', { timeout: 15000 });
+        // Only the workspace entry is current; the scoped Agents link is not.
+        await expect(workspace).toHaveAttribute('aria-current', 'page');
+        await expect(scopedAgents).not.toHaveAttribute('aria-current', 'page');
+
+        // On a project's Agents page only the scoped link is.
+        await page.goto(`/d/projects/${testProject.key}/agents`);
+        await expect(scopedAgents).toHaveAttribute('aria-current', 'page', { timeout: 15000 });
+        await expect(workspace).not.toHaveAttribute('aria-current', 'page');
+
+        // The palette lists the page once.
+        await openPalette(page);
+        await expect(navRows(page).filter({ hasText: /^Agent workspace$/ })).toHaveCount(1);
       } finally {
         await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
       }

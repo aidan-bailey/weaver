@@ -1052,8 +1052,11 @@ open Weaver agent chats (any assistant agent but the Assistant, told apart by ke
 /assistant/conversations` through `web/src/utils/agentChats.ts`), the pages' tables above the loom
 rows and the workspace's rail, while loom is on or you have the assistant; with loom off they show
 those chats alone and ask loom nothing, and their sidebar entry, palette entries and workspace link
-show for that user too. The rail (`web/src/components/agent/AgentRail.tsx`) draws three groups, as
-the dock's list does: Needs your answer, then Finished, to review, then Agents (the rest), each
+show for that user too. The workspace has its own sidebar entry, after Feed (`userNavItems`'s
+`agentWorkspace` option, which the sidebar and the palette's catalog both pass while loom is on or
+the user has the assistant), badged with the agents that need an answer: loom's sessions plus the
+agent chats, not the Assistant's own (`useNeedsYouCount`, `useWaitingAgentChatCount`). The rail
+(`web/src/components/agent/AgentRail.tsx`) draws three groups, as the dock's list does: Needs your answer, then Finished, to review, then Agents (the rest), each
 holding its loom rows before its chats (`railEntries`, `railGroups` in
 `web/src/utils/agentWorkspace.ts`). A waiting row adds its reason and how long it has waited
 (`feed.needsYou.waiting`, or `agent.wait.finished` for a finished one) under its title, read

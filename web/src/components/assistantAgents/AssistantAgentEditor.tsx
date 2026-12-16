@@ -3,7 +3,13 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft, Check } from 'lucide-react'
 import type { AssistantAgentDetail, AssistantAgentOptions } from '@/api/assistantAgents'
-import { AgentIconPicker, ToolSetPicker, UnattendedRulePicker } from '@/components/assistantAgents/AssistantAgentFields'
+import {
+  AgentIconPicker,
+  PlacePicker,
+  SessionToolSetPicker,
+  ToolSetPicker,
+  UnattendedRulePicker,
+} from '@/components/assistantAgents/AssistantAgentFields'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
@@ -23,10 +29,16 @@ import {
   draftFromAgent,
   draftProblems,
   draftsEqual,
+  agentPlaces,
   effortOptions,
+  instructionsMaxBytes,
   newAgentDraft,
+  permissionModes,
+  sessionToolSets,
   suggestAgentKey,
+  withPlace,
   type AgentDraft,
+  type AgentPlace,
   type DraftProblem,
 } from '@/utils/assistantAgents'
 import { utf8Bytes } from '@/utils/assistantSkills'
@@ -60,7 +72,7 @@ export function AssistantAgentEditor({
   const navigate = useNavigate()
   const creating = agent === null
   const [current, setCurrent] = useState(agent)
-  const [baseline, setBaseline] = useState<AgentDraft>(() => (agent ? draftFromAgent(agent) : newAgentDraft(options)))
+  const [baseline, setBaseline] = useState<AgentDraft>(() => (agent ? draftFromAgent(agent) : newAgentDraft(options, 'chat')))
   const [draft, setDraft] = useState<AgentDraft>(baseline)
   const [keyTouched, setKeyTouched] = useState(false)
   const [showErrors, setShowErrors] = useState(false)
@@ -88,13 +100,23 @@ export function AssistantAgentEditor({
   }, [savedCount])
 
   const builtin = current?.builtin ?? false
-  const maxBytes = options.instructions_max_bytes
-  const problems = draftProblems(draft, { creating, maxBytes })
+  const session = draft.place === 'session'
+  const maxBytes = instructionsMaxBytes(options, draft.place)
+  const problems = draftProblems(draft, {
+    creating,
+    maxBytes: options.instructions_max_bytes,
+    sessionMaxBytes: instructionsMaxBytes(options, 'session'),
+  })
   const shown = (p: DraftProblem | undefined) => (showErrors && p ? t(p.key, p.params) : undefined)
   const bytes = utf8Bytes(draft.instructions)
   const pending = create.isPending || update.isPending
 
   const set = <K extends keyof AgentDraft>(field: K, value: AgentDraft[K]) => setDraft((d) => ({ ...d, [field]: value }))
+  // The place's own fields start over; on a new agent the baseline moves with them, so choosing a place is no edit.
+  const setPlace = (place: AgentPlace) => {
+    setBaseline((b) => withPlace(b, place, options))
+    setDraft((d) => withPlace(d, place, options))
+  }
   const setName = (name: string) =>
     setDraft((d) => ({ ...d, name, key: creating && !keyTouched ? suggestAgentKey(name) : d.key }))
 
@@ -163,7 +185,9 @@ export function AssistantAgentEditor({
     }
   }
 
-  const effortLabel = effortDefaultLabel(defaultEffort)
+  const places = agentPlaces(options)
+  // A session agent's unset effort is loom's to settle, not the chat default the Features card sets.
+  const effortLabel = effortDefaultLabel(session ? undefined : defaultEffort)
   const name = current?.name ?? ''
 
   return (
@@ -187,6 +211,9 @@ export function AssistantAgentEditor({
       </div>
 
       <form className="space-y-6" onSubmit={submit} noValidate>
+        {(!creating || places.length > 1) && (
+          <PlacePicker places={places} value={draft.place} onChange={creating ? setPlace : undefined} />
+        )}
         <Input
           id="agent-name"
           label={t('assistantAgents.form.name')}
@@ -261,23 +288,33 @@ export function AssistantAgentEditor({
             </p>
           </div>
           <p id="agent-instructions-note" className={hintClass}>
-            {t('assistantAgents.form.instructionsNewChats')}
+            {t(session ? 'assistantAgents.form.sessionInstructionsNote' : 'assistantAgents.form.instructionsNewChats')}
           </p>
         </div>
 
-        <ToolSetPicker
-          sets={options.tool_sets}
-          value={draft.tool_set}
-          onChange={(name) => set('tool_set', name)}
-          builtin={builtin}
-          changedNote={!creating && draft.tool_set !== baseline.tool_set ? t('assistantAgents.form.toolSetChanged') : undefined}
-        />
-        <UnattendedRulePicker
-          rules={options.unattended_rules}
-          value={draft.unattended_rule}
-          onChange={(rule) => set('unattended_rule', rule)}
-          builtin={builtin}
-        />
+        {session ? (
+          <SessionToolSetPicker
+            sets={sessionToolSets(options)}
+            value={draft.tool_set}
+            onChange={(name) => set('tool_set', name)}
+          />
+        ) : (
+          <>
+            <ToolSetPicker
+              sets={options.tool_sets}
+              value={draft.tool_set}
+              onChange={(name) => set('tool_set', name)}
+              builtin={builtin}
+              changedNote={!creating && draft.tool_set !== baseline.tool_set ? t('assistantAgents.form.toolSetChanged') : undefined}
+            />
+            <UnattendedRulePicker
+              rules={options.unattended_rules}
+              value={draft.unattended_rule}
+              onChange={(rule) => set('unattended_rule', rule)}
+              builtin={builtin}
+            />
+          </>
+        )}
 
         <div>
           <div className="flex flex-wrap items-end gap-4">
@@ -300,14 +337,45 @@ export function AssistantAgentEditor({
               <Input
                 id="agent-model"
                 label={t('assistantAgents.form.model')}
-                placeholder={defaultModel}
+                placeholder={session ? undefined : defaultModel}
                 value={draft.model}
                 onChange={(e) => set('model', e.target.value)}
               />
             </div>
           </div>
-          <p className={hintClass}>{t('assistantAgents.form.modelHint')}</p>
+          <p className={hintClass}>{t(session ? 'assistantAgents.form.sessionModelHint' : 'assistantAgents.form.modelHint')}</p>
         </div>
+
+        {session && (
+          <div className="flex flex-wrap items-start gap-4">
+            <div className="w-64">
+              <Input
+                id="agent-account"
+                label={t('assistantAgents.form.account')}
+                placeholder={t('assistantAgents.form.accountPlaceholder')}
+                value={draft.account}
+                onChange={(e) => set('account', e.target.value)}
+                error={shown(problems.account)}
+              />
+            </div>
+            <div className="w-64">
+              <Select
+                id="agent-permission-mode"
+                label={t('assistantAgents.form.permissionMode')}
+                value={draft.permission_mode}
+                onChange={(e) => set('permission_mode', e.target.value)}
+              >
+                <option value="">{t('assistantAgents.form.permissionModeDefault')}</option>
+                {/* a mode a newer loom stored and this list lacks stays selectable, as an effort does */}
+                {effortOptions(permissionModes(options), draft.permission_mode).map((mode) => (
+                  <option key={mode} value={mode}>
+                    {mode}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+        )}
 
         <div className="flex items-center gap-3">
           <Button type="submit" disabled={pending || (!creating && !dirty)}>
@@ -334,7 +402,7 @@ export function AssistantAgentEditor({
           <div className="p-4 flex items-center justify-between gap-4">
             <div>
               <p className="text-sm font-medium text-gray-900 dark:text-gray-100">{t('assistantAgents.delete.heading')}</p>
-              <p className="text-sm text-gray-500 dark:text-gray-400">{t('assistantAgents.delete.warning')}</p>
+              <p className="text-sm text-gray-500 dark:text-gray-400">{t(session ? 'assistantAgents.delete.warningSession' : 'assistantAgents.delete.warning')}</p>
             </div>
             <Button
               variant="danger"
@@ -372,7 +440,7 @@ export function AssistantAgentEditor({
 
       <Modal open={confirmDelete} onClose={() => setConfirmDelete(false)} title={t('assistantAgents.delete.title', { name })}>
         <div className="space-y-4">
-          <p className="text-sm text-gray-700 dark:text-gray-300">{t('assistantAgents.delete.warning')}</p>
+          <p className="text-sm text-gray-700 dark:text-gray-300">{t(session ? 'assistantAgents.delete.warningSession' : 'assistantAgents.delete.warning')}</p>
           {deleteError && (
             <p role="alert" className="text-sm text-red-600 dark:text-red-400">
               {deleteError}

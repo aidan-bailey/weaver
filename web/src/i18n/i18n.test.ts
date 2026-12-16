@@ -57,6 +57,7 @@ const SAME_VALUE_ALLOWED = new Set([
   'workflows.newStatus.name', // de: "Name" is the word there too, as in labels.form.name
   'agent.indicator.label', // "Agent: {{status}}": "Agent" is the German word too
   'sidebar.agents', // "Agents" is the French word too
+  'admin.sidebar.assistantAgents', // fr: "Agents" is the French word too, as in sidebar.agents
   'sidebar.ci', // the abbreviation, the same in every locale
   'ci.title', // as in sidebar.ci
   'ci.settings.title', // the product name "GitHub CI", the same in every locale

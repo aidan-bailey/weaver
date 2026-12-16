@@ -772,6 +772,7 @@
   "errors.namespace_slug_invalid": "Le slug du namespace doit contenir 2 à 30 caractères alphanumériques minuscules ou tirets, commençant par une lettre.",
   "errors.namespace_slug_reserved": "Le slug de namespace \"{{slug}}\" est réservé.",
   "errors.project_key_in_use": "La clé de projet \"{{key}}\" est déjà utilisée.",
+  "errors.workflow_merged_status_unknown": "« {{status}} » ne fait pas partie des statuts de ce workflow. Choisissez un autre statut pour les pull requests fusionnées, ou Aucun.",
   "errors.project_ref_ambiguous": "La clé de projet \"{{key}}\" existe dans plusieurs espaces de noms. Utilisez <namespace>/{{key}}.",
   "errors.parent_needs_project": "Le filtre parent:<id> ne fonctionne que dans un projet. Ouvrez le projet pour filtrer par élément parent.",
   "errors.project_key_invalid": "La clé du projet doit contenir 2 à 5 caractères alphanumériques majuscules commençant par une lettre.",

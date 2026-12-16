@@ -772,6 +772,7 @@
   "errors.namespace_slug_invalid": "El identificador del namespace debe tener 2-30 caracteres alfanuméricos en minúsculas o guiones, comenzando con una letra.",
   "errors.namespace_slug_reserved": "El identificador de namespace \"{{slug}}\" está reservado.",
   "errors.project_key_in_use": "La clave de proyecto \"{{key}}\" ya está en uso.",
+  "errors.workflow_merged_status_unknown": "\"{{status}}\" no es uno de los estados de este flujo de trabajo. Elige otro estado para las pull requests fusionadas, o Ninguno.",
   "errors.project_ref_ambiguous": "La clave de proyecto \"{{key}}\" existe en más de un espacio de nombres. Usa <namespace>/{{key}}.",
   "errors.parent_needs_project": "Filtrar por parent:<id> solo funciona dentro de un proyecto. Abre el proyecto para filtrar por elemento padre.",
   "errors.project_key_invalid": "La clave del proyecto debe tener 2-5 caracteres alfanuméricos en mayúsculas comenzando con una letra.",

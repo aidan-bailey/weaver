@@ -30,8 +30,9 @@ func (r *WorkflowRepository) Create(ctx context.Context, wf *model.Workflow) err
 	defer tx.Rollback()
 
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO workflows (id, project_id, name, description, is_default) VALUES ($1, $2, $3, $4, $5)`,
-		wf.ID, wf.ProjectID, wf.Name, wf.Description, wf.IsDefault)
+		`INSERT INTO workflows (id, project_id, name, description, is_default, agent_moves_items, merged_status)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		wf.ID, wf.ProjectID, wf.Name, wf.Description, wf.IsDefault, wf.AgentMovesItems, wf.MergedStatus)
 	if err != nil {
 		return fmt.Errorf("inserting workflow: %w", err)
 	}
@@ -69,18 +70,26 @@ func (r *WorkflowRepository) Create(ctx context.Context, wf *model.Workflow) err
 	return tx.Commit()
 }
 
+// workflowColumns is the column list every workflow read selects, in the
+// order scanWorkflow scans it.
+const workflowColumns = `id, project_id, name, description, is_default, agent_moves_items, merged_status, created_at, updated_at`
+
 // scanWorkflow scans a workflow row including project_id.
 func scanWorkflow(row interface{ Scan(dest ...interface{}) error }) (*model.Workflow, error) {
 	var wf model.Workflow
 	var description sql.NullString
 	var projectID sql.NullString
+	var mergedStatus sql.NullString
 
-	err := row.Scan(&wf.ID, &projectID, &wf.Name, &description, &wf.IsDefault, &wf.CreatedAt, &wf.UpdatedAt)
+	err := row.Scan(&wf.ID, &projectID, &wf.Name, &description, &wf.IsDefault, &wf.AgentMovesItems, &mergedStatus, &wf.CreatedAt, &wf.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
 	if description.Valid {
 		wf.Description = &description.String
+	}
+	if mergedStatus.Valid {
+		wf.MergedStatus = &mergedStatus.String
 	}
 	if projectID.Valid {
 		pid, err := uuid.Parse(projectID.String)
@@ -94,7 +103,7 @@ func scanWorkflow(row interface{ Scan(dest ...interface{}) error }) (*model.Work
 // GetByID returns a workflow by ID, including statuses and transitions.
 func (r *WorkflowRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.Workflow, error) {
 	row := r.db.QueryRowContext(ctx,
-		`SELECT id, project_id, name, description, is_default, created_at, updated_at
+		`SELECT `+workflowColumns+`
 		 FROM workflows WHERE id = $1`, id)
 
 	wf, err := scanWorkflow(row)
@@ -123,7 +132,7 @@ func (r *WorkflowRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.
 // List returns all system-wide workflows (project_id IS NULL).
 func (r *WorkflowRepository) List(ctx context.Context) ([]model.Workflow, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, project_id, name, description, is_default, created_at, updated_at
+		`SELECT `+workflowColumns+`
 		 FROM workflows WHERE project_id IS NULL ORDER BY is_default DESC, name`)
 	if err != nil {
 		return nil, fmt.Errorf("querying workflows: %w", err)
@@ -136,7 +145,7 @@ func (r *WorkflowRepository) List(ctx context.Context) ([]model.Workflow, error)
 // ListByProject returns workflows available to a project (system-wide + project-specific).
 func (r *WorkflowRepository) ListByProject(ctx context.Context, projectID uuid.UUID) ([]model.Workflow, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, project_id, name, description, is_default, created_at, updated_at
+		`SELECT `+workflowColumns+`
 		 FROM workflows WHERE project_id IS NULL OR project_id = $1
 		 ORDER BY is_default DESC, project_id NULLS FIRST, name`, projectID)
 	if err != nil {
@@ -150,7 +159,7 @@ func (r *WorkflowRepository) ListByProject(ctx context.Context, projectID uuid.U
 // ListProjectOnly returns only project-scoped workflows (not system-wide).
 func (r *WorkflowRepository) ListProjectOnly(ctx context.Context, projectID uuid.UUID) ([]model.Workflow, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, project_id, name, description, is_default, created_at, updated_at
+		`SELECT `+workflowColumns+`
 		 FROM workflows WHERE project_id = $1 ORDER BY name`, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("querying project-only workflows: %w", err)
@@ -172,12 +181,12 @@ func (r *WorkflowRepository) scanWorkflowRows(rows *sql.Rows) ([]model.Workflow,
 	return workflows, rows.Err()
 }
 
-// Update modifies a workflow's name and description.
+// Update modifies a workflow's name, description and agent settings.
 func (r *WorkflowRepository) Update(ctx context.Context, wf *model.Workflow) error {
 	result, err := r.db.ExecContext(ctx,
-		`UPDATE workflows SET name = $1, description = $2, updated_at = now()
-		 WHERE id = $3`,
-		wf.Name, wf.Description, wf.ID)
+		`UPDATE workflows SET name = $1, description = $2, agent_moves_items = $3, merged_status = $4, updated_at = now()
+		 WHERE id = $5`,
+		wf.Name, wf.Description, wf.AgentMovesItems, wf.MergedStatus, wf.ID)
 	if err != nil {
 		return fmt.Errorf("updating workflow: %w", err)
 	}
@@ -201,10 +210,11 @@ func (r *WorkflowRepository) ReplaceStatusesAndTransitions(ctx context.Context, 
 	}
 	defer tx.Rollback()
 
-	// Update name/description
+	// Update name, description and agent settings
 	_, err = tx.ExecContext(ctx,
-		`UPDATE workflows SET name = $1, description = $2, updated_at = now() WHERE id = $3`,
-		wf.Name, wf.Description, wf.ID)
+		`UPDATE workflows SET name = $1, description = $2, agent_moves_items = $3, merged_status = $4, updated_at = now()
+		 WHERE id = $5`,
+		wf.Name, wf.Description, wf.AgentMovesItems, wf.MergedStatus, wf.ID)
 	if err != nil {
 		return fmt.Errorf("updating workflow: %w", err)
 	}
@@ -304,7 +314,7 @@ func (r *WorkflowRepository) IsInUse(ctx context.Context, id uuid.UUID) (bool, e
 // GetDefaultByName returns a default workflow by name, or ErrNotFound.
 func (r *WorkflowRepository) GetDefaultByName(ctx context.Context, name string) (*model.Workflow, error) {
 	row := r.db.QueryRowContext(ctx,
-		`SELECT id, project_id, name, description, is_default, created_at, updated_at
+		`SELECT `+workflowColumns+`
 		 FROM workflows WHERE name = $1 AND is_default = true`, name)
 
 	wf, err := scanWorkflow(row)

@@ -108,13 +108,30 @@ func validateStatusList(statuses []model.WorkflowStatus) error {
 	return nil
 }
 
+// checkMergedStatus refuses a merged status that names no status of the
+// workflow as the write leaves it. A nil merged status (none) always passes.
+func checkMergedStatus(merged *string, statuses []model.WorkflowStatus) error {
+	if merged == nil {
+		return nil
+	}
+	for _, s := range statuses {
+		if s.Name == *merged {
+			return nil
+		}
+	}
+	return model.NewKeyedError(model.ErrValidation, "workflow_merged_status_unknown",
+		"the merged status is not one of the workflow's statuses", map[string]string{"status": *merged})
+}
+
 // CreateWorkflowInput holds input for creating a custom workflow.
 type CreateWorkflowInput struct {
-	ProjectID   *uuid.UUID
-	Name        string
-	Description *string
-	Statuses    []model.WorkflowStatus
-	Transitions []model.WorkflowTransition
+	ProjectID       *uuid.UUID
+	Name            string
+	Description     *string
+	AgentMovesItems bool
+	MergedStatus    *string // nil or "" means none
+	Statuses        []model.WorkflowStatus
+	Transitions     []model.WorkflowTransition
 }
 
 // Create creates a custom workflow.
@@ -161,14 +178,24 @@ func (s *WorkflowService) Create(ctx context.Context, input CreateWorkflowInput)
 		seenTransitions[key] = true
 	}
 
+	mergedStatus := input.MergedStatus
+	if mergedStatus != nil && *mergedStatus == "" {
+		mergedStatus = nil
+	}
+	if err := checkMergedStatus(mergedStatus, input.Statuses); err != nil {
+		return nil, err
+	}
+
 	wf := &model.Workflow{
-		ID:          uuid.New(),
-		ProjectID:   input.ProjectID,
-		Name:        input.Name,
-		Description: input.Description,
-		IsDefault:   false,
-		Statuses:    input.Statuses,
-		Transitions: input.Transitions,
+		ID:              uuid.New(),
+		ProjectID:       input.ProjectID,
+		Name:            input.Name,
+		Description:     input.Description,
+		IsDefault:       false,
+		AgentMovesItems: input.AgentMovesItems,
+		MergedStatus:    mergedStatus,
+		Statuses:        input.Statuses,
+		Transitions:     input.Transitions,
 	}
 
 	if err := s.workflows.Create(ctx, wf); err != nil {
@@ -185,13 +212,16 @@ func (s *WorkflowService) Create(ctx context.Context, input CreateWorkflowInput)
 
 // UpdateWorkflowInput holds input for updating a workflow.
 type UpdateWorkflowInput struct {
-	Name        *string
-	Description *string
-	Statuses    []model.WorkflowStatus
-	Transitions []model.WorkflowTransition
+	Name            *string
+	Description     *string
+	AgentMovesItems *bool   // nil keeps the stored value
+	MergedStatus    *string // nil keeps the stored value; "" clears it
+	Statuses        []model.WorkflowStatus
+	Transitions     []model.WorkflowTransition
 }
 
-// Update modifies a workflow's name and/or description.
+// Update modifies a workflow's name, description, agent settings and, when
+// sent, its statuses and transitions.
 func (s *WorkflowService) Update(ctx context.Context, id uuid.UUID, input UpdateWorkflowInput) (*model.Workflow, error) {
 	wf, err := s.workflows.GetByID(ctx, id)
 	if err != nil {
@@ -212,6 +242,16 @@ func (s *WorkflowService) Update(ctx context.Context, id uuid.UUID, input Update
 	}
 	if input.Description != nil {
 		wf.Description = input.Description
+	}
+	if input.AgentMovesItems != nil {
+		wf.AgentMovesItems = *input.AgentMovesItems
+	}
+	if input.MergedStatus != nil {
+		if *input.MergedStatus == "" {
+			wf.MergedStatus = nil
+		} else {
+			wf.MergedStatus = input.MergedStatus
+		}
 	}
 
 	// If statuses and transitions are provided, do a full replace
@@ -246,6 +286,10 @@ func (s *WorkflowService) Update(ctx context.Context, id uuid.UUID, input Update
 			seenTransitions[key] = true
 		}
 
+		if err := checkMergedStatus(wf.MergedStatus, input.Statuses); err != nil {
+			return nil, err
+		}
+
 		wf.Statuses = input.Statuses
 		wf.Transitions = input.Transitions
 
@@ -253,6 +297,9 @@ func (s *WorkflowService) Update(ctx context.Context, id uuid.UUID, input Update
 			return nil, fmt.Errorf("replacing workflow statuses and transitions: %w", err)
 		}
 	} else {
+		if err := checkMergedStatus(wf.MergedStatus, wf.Statuses); err != nil {
+			return nil, err
+		}
 		if err := s.workflows.Update(ctx, wf); err != nil {
 			return nil, fmt.Errorf("updating workflow: %w", err)
 		}

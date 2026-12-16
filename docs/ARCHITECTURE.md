@@ -2014,6 +2014,23 @@ Agents dock through `showItem` (`web/src/contexts/DockContext.tsx`): it selects 
 the dock shows now, opens a closed dock from `lg` up, and never asks the chat lookup, which reopens
 a closed chat.
 
+### Workflow settings
+
+Two settings on a `workflows` row (migration `000113_workflow_agent_settings`), read with every
+workflow (list and detail, admin and project routes) and written by the same `POST` and `PATCH`
+routes: `agent_moves_items` (`BOOLEAN NOT NULL DEFAULT false`: whether an agent session may move the
+items it works on) and `merged_status` (`TEXT`, `NULL` for none: the status an item moves to when
+its pull request merges). The response always carries both, `merged_status` as `null` when unset.
+
+- A `PATCH` that leaves a field out keeps the stored value; `merged_status: ""` clears it. A
+  `POST` that leaves them out creates the workflow with `false` and none, and its `merged_status: ""`
+  also means none.
+- `checkMergedStatus` (`api/internal/service/workflow.go`) refuses a `merged_status` that names no
+  status of the workflow as the write leaves it with `workflow_merged_status_unknown` (400, param
+  `status`): the new statuses when the write replaces them, else the stored ones. So a `PATCH` that
+  drops the merged status without clearing it is refused too.
+  `TestWorkflowHandler_MergedStatusUnknown` pins the cases.
+
 ### Transition actions
 
 Agentic actions attached to a workflow transition (`workflow_transition_actions`, one row per

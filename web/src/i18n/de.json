@@ -772,6 +772,7 @@
   "errors.namespace_slug_invalid": "Der Namespace-Slug muss 2-30 kleingeschriebene alphanumerische Zeichen oder Bindestriche enthalten und mit einem Buchstaben beginnen.",
   "errors.namespace_slug_reserved": "Der Namespace-Slug \"{{slug}}\" ist reserviert.",
   "errors.project_key_in_use": "Der Projektschlüssel \"{{key}}\" wird bereits verwendet.",
+  "errors.workflow_merged_status_unknown": "„{{status}}“ ist kein Status dieses Workflows. Wähle einen anderen Status für zusammengeführte Pull Requests oder „Keiner“.",
   "errors.project_ref_ambiguous": "Der Projektschlüssel \"{{key}}\" existiert in mehr als einem Namespace. Verwende <namespace>/{{key}}.",
   "errors.parent_needs_project": "Die Filterung nach parent:<id> funktioniert nur innerhalb eines Projekts. Öffne das Projekt, um nach dem übergeordneten Element zu filtern.",
   "errors.project_key_invalid": "Der Projektschlüssel muss 2-5 großgeschriebene alphanumerische Zeichen enthalten und mit einem Buchstaben beginnen.",

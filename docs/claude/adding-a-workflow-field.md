@@ -37,7 +37,7 @@ Tests: a handler test per request shape (absent keeps, a value sets, `""` clears
 
 ## Traps
 
-- **Built-in workflows list before Task Workflow.** A spec or a page that takes the first `is_default` workflow gets whichever lists first by name, which is "Superpowers Workflow", not "Task Workflow". The server's pick of a new project's default (`pickDefaultWorkflow` in `api/internal/service/project.go`) and the web's `pickDefaultWorkflow` (`web/src/utils/workflowSettings.ts`) prefer Task Workflow, then a built-in whose sessions do not move items; a spec picks `'Task Workflow'` by name, as `test/e2e/tests/workitems/dependencies-api.spec.ts` does.
+- **Built-in workflows list before Task Workflow.** The list is ordered `is_default DESC, name`, so a spec or a page that takes the first workflow gets the first built-in by name, which is "Superpowers Workflow", not "Task Workflow"; that holds because every built-in is a default today, and a non-default workflow lists after all of them whatever its name. The server's pick of a new project's default (`pickDefaultWorkflow` in `api/internal/service/project.go`) and the web's `pickDefaultWorkflow` (`web/src/utils/workflowSettings.ts`) prefer Task Workflow, then a built-in whose sessions do not move items; a spec picks `'Task Workflow'` by name, as `test/e2e/tests/workitems/dependencies-api.spec.ts` does.
 - **A seeded workflow is created once.** The seed skips a name that exists, so a change to a seeded default reaches only new installs; an existing install needs a migration, as the skill's seed (`000115`) is.
 - **`api/CLAUDE.md` is at its size budget.** A rule for a new field goes in this guide and `docs/claude/INDEX.md`, not in a package `CLAUDE.md`.
 

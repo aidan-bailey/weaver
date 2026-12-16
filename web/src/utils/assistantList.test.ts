@@ -494,3 +494,24 @@ describe('listModel: the four groups and their waits', () => {
     expect(m.groups[0].rows[0].wait).toMatchObject({ kind: 'answer', reason: 'y' })
   })
 })
+
+describe('listModel: closable', () => {
+  const rowOf = (m: ListModel, displayId: string) => m.groups.flatMap((g) => g.rows).find((r) => r.displayId === displayId)!
+  it('is true for a live agent whose viewer may answer it', () => {
+    const m = listModel([general()], [agent('s1', ref(1), 'working', null, { can_answer: true })], st(), NONE, LISTED)
+    expect(rowOf(m, 'PROJ-1').closable).toBe(true)
+  })
+  it('is false without can_answer', () => {
+    const m = listModel([general()], [agent('s1', ref(1), 'working', null, { can_answer: false })], st(), NONE, LISTED)
+    expect(rowOf(m, 'PROJ-1').closable).toBe(false)
+  })
+  it('is false while the agent is closing', () => {
+    const closing = agent('s1', ref(1), 'working', null, { can_answer: true, close_requested_at: '2026-12-03T00:00:00Z' })
+    const m = listModel([general()], [closing], st(), NONE, LISTED)
+    expect(rowOf(m, 'PROJ-1').closable).toBe(false)
+  })
+  it('is false for a row with chats and no live agent', () => {
+    const m = listModel([general(), chat('c1', ref(2))], [agent('s1', ref(1), 'working', null, { can_answer: true })], st(), NONE, LISTED)
+    expect(rowOf(m, 'PROJ-2').closable).toBe(false)
+  })
+})

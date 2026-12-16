@@ -19,6 +19,7 @@ import {
   agentStartableBy,
   agentRepoChoices,
   groupArchiveChats,
+  canCloseAgent,
   isClosing,
   liveJobCount,
   canReply,
@@ -662,5 +663,25 @@ describe('the Start dialog model and effort pickers', () => {
     expect(agentLaunchOptionLabel({ value: 'opus', isDefault: true }, t)).toBe('opus (default)')
     expect(agentLaunchOptionLabel({ value: 'default', isDefault: true }, t)).toBe('Claude decides (default)')
     expect(agentLaunchOptionLabel({ value: 'high', isDefault: false }, t)).toBe('high')
+  })
+})
+
+describe('canCloseAgent', () => {
+  it('is a live session that is not closing, for a viewer who may manage it', () => {
+    expect(canCloseAgent(row(), true)).toBe(true)
+  })
+  it('is not without the permission, nor without a session', () => {
+    expect(canCloseAgent(row(), false)).toBe(false)
+    expect(canCloseAgent(null, true)).toBe(false)
+    expect(canCloseAgent(undefined, true)).toBe(false)
+  })
+  it('is not once the session ended', () => {
+    expect(canCloseAgent(row({ ended_at: '2026-12-03T00:01:00Z' }), true)).toBe(false)
+  })
+  it('is not while a close is under way', () => {
+    expect(canCloseAgent(row({ close_requested_at: '2026-12-03T00:00:00Z', close_step: 'pausing' }), true)).toBe(false)
+  })
+  it('is not after a failed close that nothing retries, where the pane offers Retry close instead', () => {
+    expect(canCloseAgent(row({ close_step: 'failed' }), true)).toBe(false)
   })
 })

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Sparkles, X } from 'lucide-react'
 import { ASSISTANT_AGENT_KEY } from '@/api/assistantTypes'
 import { agentIcon, agentLabel } from '@/utils/agentIcons'
+import { CloseAgentIcon } from '@/components/agent/CloseAgentButton'
 import { AGENT_DOT } from '@/components/agent/styles'
 import { useNow } from '@/hooks/useNow'
 import { AGENT_BADGE_COLOR } from '@/utils/agentSession'
@@ -25,6 +26,8 @@ interface DockListProps {
   onPickGeneral: () => void
   onPick: (row: ListRow) => void
   onCloseChat: (row: ListRow) => void
+  /** The row's agent session close control was used; the owner draws the confirm. */
+  onCloseAgent: (row: ListRow) => void
   /** Escape: close the list without picking. */
   onDismiss: () => void
 }
@@ -38,6 +41,9 @@ const GROUP_LABEL: Record<ListGroup, string> = {
 
 /** How often the waits' durations are read again. */
 const CLOCK_TICK_MS = 30_000
+
+/** The pick button's right padding by how many controls (the agent's close, the chats' ✕) sit over its end. */
+const PICK_PADDING = ['pr-2', 'pr-8', 'pr-14']
 
 /** Every row's pick button carries this, so the arrow keys can walk them in order. */
 const PICK_ATTR = 'data-list-pick'
@@ -68,7 +74,7 @@ function WaitLine({ wait, now }: { wait: Wait; now: number }): ReactElement {
  * dock and never navigate; ArrowUp and ArrowDown walk them, Enter in the filter picks the first,
  * Escape closes.
  */
-export function DockList({ id, model, label, filterLabel, emptyText, namespaceName, onPickGeneral, onPick, onCloseChat, onDismiss }: DockListProps): ReactElement {
+export function DockList({ id, model, label, filterLabel, emptyText, namespaceName, onPickGeneral, onPick, onCloseChat, onCloseAgent, onDismiss }: DockListProps): ReactElement {
   const { t } = useTranslation()
   const [query, setQuery] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
@@ -170,7 +176,7 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
                       aria-current={row.active ? 'true' : undefined}
                       data-testid="dock-row"
                       data-row-key={row.key}
-                      className={`flex w-full min-w-0 flex-col gap-0.5 rounded-md py-1.5 pl-2 text-left text-sm ${row.chats.length > 0 ? 'pr-8' : 'pr-2'} ${rowClass(row.active)}`}
+                      className={`flex w-full min-w-0 flex-col gap-0.5 rounded-md py-1.5 pl-2 text-left text-sm ${PICK_PADDING[(row.chats.length > 0 ? 1 : 0) + (row.closable ? 1 : 0)]} ${rowClass(row.active)}`}
                     >
                       {/* The ID and title lead the row's name; the status word follows them. */}
                       <span className="flex min-w-0 items-center gap-2">
@@ -220,6 +226,14 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
                       </span>
                       {row.wait && <WaitLine wait={row.wait} now={now} />}
                     </button>
+                    {row.closable && (
+                      // Left of the chats' ✕ when the row has both; shown on hover and focus, and always for the active row.
+                      <CloseAgentIcon
+                        displayId={row.displayId}
+                        onClick={() => onCloseAgent(row)}
+                        className={`absolute ${row.chats.length > 0 ? 'right-8' : 'right-1'} group-hover/row:opacity-100 ${row.active ? 'opacity-100' : 'can-hover:opacity-0'}`}
+                      />
+                    )}
                     {row.chats.length > 0 && (
                       <button
                         type="button"

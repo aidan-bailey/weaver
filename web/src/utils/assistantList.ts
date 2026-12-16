@@ -1,6 +1,6 @@
 import type { MyAgentSession } from '@/api/agentSessions'
 import { ASSISTANT_AGENT_KEY, type AssistantAgent, type AssistantAgentRef, type AssistantItemRef, type AssistantTab } from '@/api/assistantTypes'
-import { agentBadge, type AgentBadge } from '@/utils/agentSession'
+import { agentBadge, canCloseAgent, type AgentBadge } from '@/utils/agentSession'
 import { itemKey, shownRef, type TabState } from '@/utils/assistantTabs'
 import { chatWait, chatWaitKind, chatWaitsOnYou, sessionWait, waitKind, type Wait, type WaitKind } from '@/utils/needsYou'
 
@@ -45,6 +45,8 @@ export interface ListRow {
   active: boolean
   /** Why and since when the row waits on the user, of the kind of its group; null in the agents and chats groups. */
   wait: Wait | null
+  /** The row's agent may be closed from the list: it is live, not closing, with no failed close, and the viewer may manage it. */
+  closable: boolean
 }
 
 export interface GeneralRow {
@@ -176,6 +178,7 @@ export function listModel(
       badge: agentBadge(a),
       active: key === shown,
       wait: group === 'answer' || group === 'review' ? rowWait(group, a, of) : null,
+      closable: canCloseAgent(a, a.can_answer),
     })
   }
 
@@ -194,6 +197,7 @@ export function listModel(
       badge: null,
       active: key === shown,
       wait: group === 'answer' || group === 'review' ? rowWait(group, null, of) : null,
+      closable: false,
     })
   }
 

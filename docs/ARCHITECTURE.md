@@ -1058,6 +1058,12 @@ holding its loom rows before its chats (`railEntries`, `railGroups` in
 `web/src/utils/agentWorkspace.ts`). A waiting row adds its reason and how long it has waited
 (`feed.needsYou.waiting`, or `agent.wait.finished` for a finished one) under its title, read
 against a 30-second clock (`useNow`, `web/src/hooks/useNow.ts`).
+A live session can be closed from its row as well as from its pane: the dock list's rows (`ListRow.closable`),
+the rail's loom rows and both Agents tables carry a Close session control (`CloseAgentButton`,
+`AgentRowClose` in `web/src/components/agent/`), each with its own confirm (`CloseAgentModal`). The list and the
+rail read the permission from the row's `can_answer`, the tables from the project's members
+(`useAgentCanManage`); all of them gate on `canCloseAgent` (`web/src/utils/agentSession.ts`), so a closing
+session or one whose close failed (the pane's Retry close) shows none.
 
 - `AgentSessionService` (`api/internal/service/agent_session.go`) owns the rules. A start
   inserts the `loom_sessions` row first (the partial unique index `loom_sessions_active` allows

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import type { MyAgentSession } from '@/api/agentSessions'
 import type { AssistantTab } from '@/api/assistantTypes'
 import { AgentMark } from '@/components/agent/AgentMark'
+import { CloseAgentButton } from '@/components/agent/CloseAgentButton'
 import { NamespaceBadge } from '@/components/NamespaceBadge'
 import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
@@ -11,7 +12,7 @@ import { useDockActions } from '@/hooks/useDock'
 import { useNow } from '@/hooks/useNow'
 import { AGENT_CHAT_COLOR, AGENT_CHAT_LABEL, agentChatStatus } from '@/utils/agentChats'
 import { spansNamespaces, type DockItem } from '@/utils/agentDock'
-import { AGENT_BADGE_COLOR, agentBadge } from '@/utils/agentSession'
+import { AGENT_BADGE_COLOR, agentBadge, canCloseAgent } from '@/utils/agentSession'
 import { currentEntryKey, railEntries, railGroups, workspacePath, type RailEntry, type RailGroup } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
 import { chatWait, sessionWait, waitedFor, type Wait } from '@/utils/needsYou'
@@ -77,7 +78,8 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
 
   const renderEntry = (entry: RailEntry): ReactElement => {
     const isCurrent = entry.key === currentKey
-    const linkClass = `block space-y-0.5 rounded-md px-3 py-2 text-sm ${
+    // pr-9 on a row with a close control leaves its corner clear of the title.
+    const linkClass = (closable: boolean) => `block space-y-0.5 rounded-md py-2 pl-3 text-sm ${closable ? 'pr-9' : 'pr-3'} ${
       isCurrent
         ? 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-300 dark:bg-indigo-900/30 dark:text-indigo-300 dark:ring-indigo-700'
         : 'text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
@@ -95,7 +97,7 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
             onClick={() => showChat(entry.item, tab.agent.key)}
             aria-current={isCurrent ? 'true' : undefined}
             data-testid="agent-workspace-chat-row"
-            className={linkClass}
+            className={linkClass(false)}
           >
             <span className="flex items-center gap-1.5 text-xs">
               <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${AGENT_DOT[AGENT_CHAT_COLOR[status]]}`} />
@@ -119,17 +121,19 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
     const badge = agentBadge(row)
     const wait = sessionWait(row)
     const namespace = namespaces.find((ns) => ns.slug === row.namespace_slug)
+    const displayId = `${row.project_key}-${row.item_number}`
+    const closable = canCloseAgent(row, row.can_answer)
     return (
-      <li key={entry.key}>
+      <li key={entry.key} className="relative">
         <Link
           to={workspacePath(entry.item)}
           aria-current={isCurrent ? 'true' : undefined}
           data-testid="agent-workspace-row"
-          className={linkClass}
+          className={linkClass(closable)}
         >
           <span className="flex items-center gap-1.5 text-xs">
             <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${AGENT_DOT[AGENT_BADGE_COLOR[badge]]}`} />
-            <span className="font-mono font-medium">{`${row.project_key}-${row.item_number}`}</span>
+            <span className="font-mono font-medium">{displayId}</span>
             <span className={MUTED}>{t(`agent.status.${badge}`)}</span>
           </span>
           <span className="line-clamp-2 block break-words font-medium">{row.item_title}</span>
@@ -141,6 +145,16 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
               <span className={`block truncate text-xs ${MUTED}`}>{row.namespace_name}</span>
             ))}
         </Link>
+        {/* A sibling of the link, so a click on it never follows the row's link. */}
+        <CloseAgentButton
+          projectKey={row.project_key}
+          itemNumber={row.item_number}
+          namespace={row.namespace_slug}
+          displayId={displayId}
+          show={closable}
+          variant="icon"
+          className="absolute right-1.5 top-1.5"
+        />
       </li>
     )
   }

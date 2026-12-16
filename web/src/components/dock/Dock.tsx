@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
+import { CloseAgentModal } from '@/components/agent/CloseAgentModal'
 import { AssistantChatPane } from '@/components/assistant/AssistantChatPane'
 import { AssistantResizeHandle } from '@/components/assistant/AssistantResizeHandle'
 import { DOCK_ASIDE_CLASS, dockWidthStyle } from '@/components/ui/dockFrame'
@@ -59,6 +60,9 @@ export function Dock(): ReactElement {
   const [error, setError] = useState<string | null>(null)
   // The chats a busy-close modal waits to close.
   const [closing, setClosing] = useState<string[] | null>(null)
+  // The row whose agent session a confirm waits to close. The dock owns it, not the list or the row: the close's
+  // refetch re-renders the row (or removes it) and the list can be dismissed, and the dialog must outlive both.
+  const [closingAgent, setClosingAgent] = useState<ListRow | null>(null)
   // What the open transcript knows about its chat being busy, sooner than the polled chat list.
   const [liveBusy, setLiveBusy] = useState<LiveTabState | null>(null)
 
@@ -198,10 +202,17 @@ export function Dock(): ReactElement {
       liveBusy?.id === x.id ? liveBusy.turnInFlight || liveBusy.awaitingApproval : x.turn_in_flight || x.awaiting_approval,
     )
     const openIds = open.map((x) => x.id)
-    if (busy) setClosing(openIds)
-    else void closeNow(openIds)
+    if (busy) {
+      // One dialog at a time.
+      setClosingAgent(null)
+      setClosing(openIds)
+    } else void closeNow(openIds)
   }
   const onCloseChat = (row: ListRow) => closeChatsById(row.chats.map((c) => c.id))
+  const onCloseAgent = (row: ListRow) => {
+    setClosing(null)
+    setClosingAgent(row)
+  }
 
   // The tab row's chat side picks: a failed lookup shows under the top line, as a list pick's does.
   const onChooseChat = async (agent: string) => {
@@ -293,6 +304,7 @@ export function Dock(): ReactElement {
             onPickGeneral={onPickGeneral}
             onPick={(row) => void onPickRow(row)}
             onCloseChat={onCloseChat}
+            onCloseAgent={onCloseAgent}
             onDismiss={closeList}
           />
         )}
@@ -348,6 +360,14 @@ export function Dock(): ReactElement {
         )}
       </div>
 
+      {closingAgent && (
+        <CloseAgentModal
+          projectKey={closingAgent.item.project_key}
+          itemNumber={closingAgent.item.number}
+          namespace={paneNamespace(closingAgent.item.namespace, activeNamespace?.slug)}
+          onClose={() => setClosingAgent(null)}
+        />
+      )}
       <Modal open={closing !== null} onClose={() => setClosing(null)} title={t('assistant.closeBusyTitle')}>
         <p className="text-sm text-gray-700 dark:text-gray-300">{t('assistant.closeBusyConfirm')}</p>
         <div className="mt-4 flex justify-end gap-2">

@@ -9,6 +9,7 @@ import { useGlobalScope } from '@/hooks/useGlobalScope'
 import { AgentChatRow } from '@/components/agent/AgentChatRow'
 import { AgentAccountBar } from '@/components/agent/AgentAccountBar'
 import { AgentCost } from '@/components/agent/AgentCost'
+import { AgentRowClose } from '@/components/agent/AgentRowClose'
 import { AgentWorkspaceLink } from '@/components/agent/AgentWorkspaceLink'
 import { AgentStatusBadge } from '@/components/agent/AgentStatusBadge'
 import { GlobalPageBody, GlobalPageHeader } from '@/components/GlobalPage'
@@ -71,7 +72,7 @@ export function GlobalAgentsPage() {
             onLoadMore={() => void query.fetchNextPage()}
           >
             <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
-              <table className="w-full min-w-[880px]">
+              <table className="w-full min-w-[1008px]">
                 <thead className="bg-gray-50 dark:bg-gray-800">
                   <tr>
                     <th className={TH_CLASS}>{t('agents.column.item')}</th>
@@ -79,6 +80,9 @@ export function GlobalAgentsPage() {
                     <th className={`${TH_CLASS} w-44`}>{t('agents.column.status')}</th>
                     <th className={`${TH_CLASS} w-32`}>{t('agents.column.started')}</th>
                     <th className={`${TH_CLASS} w-40`}>{t('agents.column.cost')}</th>
+                    <th className={`${TH_CLASS} w-32`}>
+                      <span className="sr-only">{t('agents.column.actions')}</span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
@@ -108,6 +112,9 @@ export function GlobalAgentsPage() {
                       </td>
                       <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300`}>
                         <AgentCost usage={s.usage} />
+                      </td>
+                      <td className={TD_CLASS}>
+                        <AgentRowClose session={s} projectKey={s.project_key} itemNumber={s.item_number} namespace={s.namespace_slug} displayId={s.display_id} />
                       </td>
                     </tr>
                   ))}

@@ -11,7 +11,7 @@ import { useAgentLiveStream } from '@/hooks/useAgentLive'
 import { useDockActions } from '@/hooks/useDock'
 import { useWorkItem } from '@/hooks/useWorkItems'
 import { paneNamespace } from '@/utils/agentDock'
-import { agentLaunchValueLabel, agentStartableBy, isCloseFailed, isClosing, isLive, loomSessionUrl } from '@/utils/agentSession'
+import { agentLaunchValueLabel, agentStartableBy, canCloseAgent, isClosing, isLive, loomSessionUrl } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { toUrlSegment } from '@/utils/namespaceUrl'
 import { AgentCost } from './AgentCost'
@@ -135,7 +135,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
         {session.model && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.sessionModel', { model: agentLaunchValueLabel(session.model, t) })}</span>}
         {session.effort && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.sessionEffort', { effort: agentLaunchValueLabel(session.effort, t) })}</span>}
         {session.usage && <span className={`text-xs ${MUTED}`}><AgentCost usage={session.usage} /></span>}
-        {live && !closingNow && !isCloseFailed(session) && canManage && (
+        {canCloseAgent(session, canManage) && (
           <Button variant="secondary" size="sm" onClick={() => setClosing(true)}>{t('agent.close.button')}</Button>
         )}
         {live && archiveCount > 0 && !covered && (

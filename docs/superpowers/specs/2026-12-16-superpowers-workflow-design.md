@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 item: personal/ADEVT-1465
 repository: aidan-bailey/weaver
 commit: a73c6cb

@@ -1,8 +1,11 @@
 /** The minutes an administrator may set a GitHub sync interval to that the settings show in minutes (1 to 1440). */
 export const SYNC_MINUTES_RANGE = [1, 1440] as const
 
-/** A number of minutes: digits, with up to two decimals. */
-const MINUTES_TEXT = /^[0-9]+(\.[0-9]{1,2})?$/
+/**
+ * A number of minutes: digits, with up to two decimals after one dot or one comma. A phone keypad in a comma locale
+ * has no dot, so the comma is a decimal separator; a grouped number (1.234,5) is refused, never guessed at.
+ */
+const MINUTES_TEXT = /^[0-9]+([.,][0-9]{1,2})?$/
 
 /**
  * The text a minutes field shows for an interval in seconds: decimal minutes with up to two decimals and no trailing
@@ -22,7 +25,7 @@ export function formatSyncMinutes(seconds: number): string {
 export function syncMinutesToSeconds(text: string, range: readonly [number, number], stored?: number): number | null {
   const trimmed = text.trim()
   if (!MINUTES_TEXT.test(trimmed)) return null
-  const minutes = Number(trimmed)
+  const minutes = Number(trimmed.replace(',', '.'))
   if (stored !== undefined && minutes === Number(formatSyncMinutes(stored))) return stored
   const seconds = Math.round(minutes * 60)
   return seconds >= range[0] * 60 && seconds <= range[1] * 60 ? seconds : null

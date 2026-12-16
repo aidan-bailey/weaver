@@ -26,12 +26,15 @@ describe('syncMinutesToSeconds', () => {
     ['1.67', 100],
     ['1.01', 61],
     ['1.23', 74],
+    ['1,5', 90],
+    [' 1,67 ', 100],
+    ['2,0', 120],
   ])('converts %j', (text, seconds) => expect(syncMinutesToSeconds(text, SYNC_MINUTES_RANGE)).toBe(seconds))
   it('accepts both ends of the range', () => {
     expect(syncMinutesToSeconds('1', SYNC_MINUTES_RANGE)).toBe(60)
     expect(syncMinutesToSeconds('1440', SYNC_MINUTES_RANGE)).toBe(86400)
   })
-  it.each(['', ' ', '0', '0.5', '0.99', '1441', '1440.01', '-3', '5e2', 'abc', '1,5', '.5', '1.', '1.234', '1.5.2', '0x10', '٥'])(
+  it.each(['', ' ', '0', '0.5', '0.99', '1441', '1440.01', '-3', '5e2', 'abc', '.5', ',5', '1,', '1,234', '1.234,5', '1,234.5', '1,234,5', '1,5,2', '1,5.2', '1 ,5', '1.', '1.234', '1.5.2', '0x10', '٥'])(
     'refuses %j',
     (bad) => expect(syncMinutesToSeconds(bad, SYNC_MINUTES_RANGE)).toBeNull(),
   )
@@ -46,6 +49,11 @@ describe('syncMinutesToSeconds', () => {
       expect(syncMinutesToSeconds(' 1.5 ', SYNC_MINUTES_RANGE, 90)).toBe(90)
       expect(syncMinutesToSeconds('1.50', SYNC_MINUTES_RANGE, 90)).toBe(90)
       expect(syncMinutesToSeconds('2', SYNC_MINUTES_RANGE, 120)).toBe(120)
+    })
+    it('reads a decimal comma like a dot, so 1,5 over a stored 90 s is unchanged', () => {
+      expect(syncMinutesToSeconds('1,5', SYNC_MINUTES_RANGE, 90)).toBe(90)
+      expect(syncMinutesToSeconds('1,67', SYNC_MINUTES_RANGE, 100)).toBe(100)
+      expect(syncMinutesToSeconds('1,6', SYNC_MINUTES_RANGE, 100)).toBe(96)
     })
     it('converts any other text, and still refuses a bad one', () => {
       expect(syncMinutesToSeconds('1.6', SYNC_MINUTES_RANGE, 100)).toBe(96)

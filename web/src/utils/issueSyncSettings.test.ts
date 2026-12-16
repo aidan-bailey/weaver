@@ -63,6 +63,7 @@ describe('issueSettingsError', () => {
     expect(issueSettingsError(ok)).toBeNull()
     expect(issueSettingsError({ ...ok, interval: '1', anonInterval: '1440' })).toBeNull()
     expect(issueSettingsError({ ...ok, interval: '1.5', anonInterval: '2.25' })).toBeNull()
+    expect(issueSettingsError({ ...ok, interval: '1,5', anonInterval: '2,25' })).toBeNull()
   })
   it('names the interval field first', () => {
     expect(issueSettingsError({ ...ok, interval: '0', anonInterval: '0' })).toBe('interval')
@@ -72,7 +73,7 @@ describe('issueSettingsError', () => {
     expect(issueSettingsError({ ...ok, anonInterval: '' })).toBe('anonInterval')
     expect(issueSettingsError({ ...ok, anonInterval: 'abc' })).toBe('anonInterval')
   })
-  it.each(['', ' ', '0', '0.99', '1441', '1.234', '-3', '5e2', 'abc', '1,5', '0x10', '٥'])('refuses %j', (bad) => {
+  it.each(['', ' ', '0', '0.99', '1441', '1.234', '-3', '5e2', 'abc', '1,234', '1.234,5', '0x10', '٥'])('refuses %j', (bad) => {
     expect(issueSettingsError({ ...ok, interval: bad })).toBe('interval')
   })
 })

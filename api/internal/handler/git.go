@@ -27,7 +27,7 @@ import (
 // gitService is the part of *service.GitService the handler uses.
 type gitService interface {
 	Authenticate(ctx context.Context, authorization string) (*model.AuthInfo, error)
-	Open(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, name string, push bool) error
+	Open(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, push bool) error
 	Serve(ctx context.Context, req gitmirror.ServeRequest) error
 }
 
@@ -113,8 +113,7 @@ func (h *GitHandler) serve(w http.ResponseWriter, r *http.Request, svcName strin
 		writeGitText(w, http.StatusNotFound, "not found")
 		return
 	}
-	name, ok := repoNameFromParam(r)
-	if !ok {
+	if _, ok := repoNameFromParam(r); !ok {
 		writeGitText(w, http.StatusNotFound, "not found")
 		return
 	}
@@ -146,7 +145,7 @@ func (h *GitHandler) serve(w http.ResponseWriter, r *http.Request, svcName strin
 	// recorded nobody.
 	middleware.NoteAuth(r.Context(), info)
 	push := svcName == gitmirror.ServiceReceivePack
-	if err := h.svc.Open(r.Context(), info, repoID, name, push); err != nil {
+	if err := h.svc.Open(r.Context(), info, repoID, push); err != nil {
 		writeGitError(r.Context(), w, err, false)
 		return
 	}

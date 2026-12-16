@@ -45,7 +45,7 @@
 ### Task 1: `status_since` on session rows (API)
 
 **Files:**
-- Create: `api/internal/database/migrations/<next>_loom_session_status_since.up.sql`, `.down.sql` (`make migrate-new name=loom_session_status_since`; `000116` at the time of writing)
+- Create: `api/internal/database/migrations/<next>_loom_session_status_since.up.sql`, `.down.sql` (`make migrate-new name=loom_session_status_since`; `000116` at the time of writing, `000117` after the merge with `main`)
 - Modify: `api/internal/model/loom_session.go`, `api/internal/repository/loom_session.go`, `api/internal/service/agent_session.go` (`applyState`), `api/internal/handler/agent_session.go` (`agentSessionResponse`, `toAgentSessionResponse`), `web/src/api/agentSessions.ts`, `docs/ARCHITECTURE.md`
 - Test: `api/internal/handler/agent_session_test.go`, `api/internal/service/agent_session_test.go`, `api/internal/repository/loom_session_test.go`, `api/internal/repository/loom_session_db_test.go`
 

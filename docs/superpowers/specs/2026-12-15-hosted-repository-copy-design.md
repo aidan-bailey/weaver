@@ -204,7 +204,10 @@ Outside `/api/v1`, mounted on the API's router:
 | `POST /git/{repoId}/{name}.git/git-receive-pack` | `git receive-pack --stateless-rpc` |
 
 - `{repoId}` is the repository's UUID and names the directory. `{name}` must equal the
-  repository's `name`, so a clone lands in a directory of that name; a mismatch is a 404. Any
+  repository's `name`, so a clone lands in a directory of that name; a mismatch is a 404
+  (**changed 2026-12-16 by project 2, ADEVT-1406: any name ending in `.git` is accepted and only
+  `{repoId}` identifies the repository, so a rename breaks no clone; `clone_url` still carries the
+  current name**). Any
   other path or `service` under `/git/` is a 404, and an `info/refs` without `service` (the dumb
   protocol) is a 403.
 - **Layering:** `handler.GitHandler` → `service.GitService` (authentication, access, readiness) →
@@ -311,6 +314,11 @@ any output means some branch of Weaver's reaches a commit no upstream branch doe
 
 ### 7. Loom, by hand, until project 2
 
+*Replaced by project 2's design (`2026-12-16-loom-clones-from-weaver-design.md`, built under
+ADEVT-1406 and, for loom's half, ADEVT-1552): loom clones from Weaver by itself, a button moves a
+workspace's origin both ways, loom's memory sync names the repository by the ID in the URL, and the
+git routes no longer check the name. What follows is the plan as it stood before.*
+
 Nothing in loom changes here. To move a workspace onto Weaver by hand: clone from the clone URL
 (or `git remote set-url origin <clone URL>` in an existing checkout), and give git the API key
 through a credential helper. Loom's push on commit, its fetch before a session and its land then
@@ -350,7 +358,7 @@ keeps a second remote with the GitHub URL. The docs say so.
   header), a bad key, a system key, a non-member (404), a read-only key and a viewer pushing
   (403), a push to `refs/upstream/…`, to a tag and to `refs/notes/x`, deleting the default branch,
   a mirror without `weaver-layout`, an unmirrored repository, `MIRROR_DIR` unset, a mirror
-  directory that can't be written, a `{name}` that doesn't match, a body over the cap, the
+  directory that can't be written, a `{name}` that doesn't match (replaced 2026-12-16: any name is accepted), a body over the cap, the
   concurrency cap's 503, and the rate limit (a run of bad keys reaches 429; credential-less
   requests never do). A fetch of `refs/upstream/heads/*` succeeds.
 - **Service tests** for the access matrix with mocks, and the shared write rule still passing

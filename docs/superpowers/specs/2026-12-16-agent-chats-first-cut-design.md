@@ -1,5 +1,5 @@
 ---
-status: draft
+status: implemented
 item: ADEVT-1418
 ---
 

@@ -575,6 +575,7 @@ export function WorkItemListPage() {
           projectKey={projectKey ?? ''}
           items={allItems}
           statuses={statuses}
+          allStatuses={allStatuses}
           transitionsMap={transitionsMap}
           readOnly={readOnly}
           strikethroughCompleted={strikethroughEnabled}

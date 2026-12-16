@@ -263,6 +263,11 @@ export function ciChangeStep(seen: CIChangeSeen, key: string, latest: string | n
   return { seen: { key, value: latest }, refresh: true }
 }
 
+/** The branch a run is shown under, or null when it has none (a run GitHub reports without a head branch): the page leaves the row out. */
+export function ciRunBranch(run: { head_branch: string | null }): string | null {
+  return run.head_branch !== null && run.head_branch.trim() !== '' ? run.head_branch : null
+}
+
 /** The CI sync settings as the card's fields hold them: text for the numbers, the anonymous interval in minutes. */
 export interface CISyncForm {
   enabled: boolean

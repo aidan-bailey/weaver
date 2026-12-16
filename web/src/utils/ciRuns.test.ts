@@ -7,6 +7,7 @@ import {
   ciFilterFromParams,
   ciFilterToParams,
   ciDraftChanged,
+  ciRunBranch,
   ciFormToSettings,
   ciGateRowSync,
   ciJobDurationSeconds,
@@ -441,6 +442,13 @@ describe('ciSettingsToForm and ciFormToSettings', () => {
     it('still returns null for a form with an error', () => {
       expect(ciFormToSettings({ ...ciSettingsToForm(base), interval: '1' }, base)).toBeNull()
     })
+  })
+})
+
+describe('ciRunBranch', () => {
+  it('is the branch name', () => expect(ciRunBranch({ head_branch: 'feature/x' })).toBe('feature/x'))
+  it.each([[null], [''], ['  ']])('is null for %j, so the Branch row is left out', (head_branch) => {
+    expect(ciRunBranch({ head_branch })).toBeNull()
   })
 })
 

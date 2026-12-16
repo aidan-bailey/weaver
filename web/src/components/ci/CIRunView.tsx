@@ -7,7 +7,7 @@ import { CIActor, CIDuration, CIJobDuration, CINamespaceBadge, CIStateMark, CITi
 import type { CIJob } from '@/api/ciRuns'
 import { useCIRun } from '@/hooks/useCIRuns'
 import { getLocalizedError, isNotFound } from '@/utils/apiError'
-import { ciBackSearch, ciJobsNoteKey, ciLogNoteKeys, ciRunLabel, shortSha } from '@/utils/ciRuns'
+import { ciBackSearch, ciJobsNoteKey, ciLogNoteKeys, ciRunBranch, ciRunLabel, shortSha } from '@/utils/ciRuns'
 import { safeLinkHref } from '@/utils/githubIssues'
 
 const NOTE_CLASS = 'text-sm text-gray-500 dark:text-gray-400'
@@ -140,6 +140,7 @@ export function CIRunView({ repoId, runId, backTo }: { repoId: string; runId: nu
     if (!run) return errorLine ?? (isLoading ? <Spinner size="lg" /> : null)
 
     const jobsNote = ciJobsNoteKey(run)
+    const branch = ciRunBranch(run)
     const fields: { label: string; value: ReactNode }[] = [
       {
         label: t('ci.run.repository'),
@@ -150,7 +151,8 @@ export function CIRunView({ repoId, runId, backTo }: { repoId: string; runId: nu
           </span>
         ),
       },
-      { label: t('ci.run.branch'), value: <span className="break-all font-mono text-xs">{run.head_branch ?? ''}</span> },
+      // A run with no head branch has nothing to put beside the label.
+      ...(branch !== null ? [{ label: t('ci.run.branch'), value: <span className="break-all font-mono text-xs">{branch}</span> }] : []),
       { label: t('ci.run.commit'), value: <span className="font-mono text-xs">{shortSha(run.head_sha)}</span> },
       { label: t('ci.run.event'), value: run.event },
       { label: t('ci.run.actor'), value: <CIActor actor={run.actor} /> },

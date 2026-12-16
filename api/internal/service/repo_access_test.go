@@ -128,6 +128,7 @@ func TestResolveRepoWriteAccess(t *testing.T) {
 		wantErr    error // matched with errors.Is
 		wantBare   bool  // err must be exactly model.ErrNotFound
 		wantWCalls int
+		missing    bool // the lookup finds no repository: none has the ID, or it is soft-deleted
 	}{
 		{name: "system admin", info: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}, wantRepo: true, wantWrite: true},
 		{name: "namespace member", info: plainUser(), inNS: true, wantRepo: true, wantWrite: true},
@@ -136,16 +137,26 @@ func TestResolveRepoWriteAccess(t *testing.T) {
 		{name: "stranger", info: plainUser(), wantBare: true},
 		{name: "system key", info: &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeSystem}, wantBare: true},
 		{name: "write query fails", info: plainUser(), read: true, writeErr: boom, wantErr: boom, wantWCalls: 1},
+		// SourceRepoRepository.GetByID reads only rows with no deleted_at, so a
+		// soft-deleted repository reaches the service as the same
+		// model.ErrNotFound a missing one does, before any role is looked at.
+		{name: "soft-deleted, namespace member", info: plainUser(), inNS: true, missing: true, wantBare: true},
+		{name: "soft-deleted, project member with write", info: plainUser(), read: true, write: true, missing: true, wantBare: true},
+		{name: "soft-deleted, system admin", info: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}, missing: true, wantBare: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			repos, members, _ := accessFakes()
+			repoID := repos.repo.ID
 			if !tt.inNS {
 				members.member, members.err = nil, model.ErrNotFound
 			}
+			if tt.missing {
+				repos.repo, repos.err = nil, model.ErrNotFound
+			}
 			access := &writeAccessFake{write: tt.write, writeErr: tt.writeErr}
 			access.ok = tt.read
-			repo, canWrite, err := resolveRepoWriteAccess(context.Background(), repos, members, access, tt.info, repos.repo.ID)
+			repo, canWrite, err := resolveRepoWriteAccess(context.Background(), repos, members, access, tt.info, repoID)
 			switch {
 			case tt.wantBare:
 				if err != model.ErrNotFound {
@@ -166,6 +177,9 @@ func TestResolveRepoWriteAccess(t *testing.T) {
 			}
 			if access.writeCalls != tt.wantWCalls {
 				t.Errorf("write query ran %d times, want %d", access.writeCalls, tt.wantWCalls)
+			}
+			if tt.missing && (members.calls != 0 || access.calls != 0) {
+				t.Errorf("a repository the lookup did not find had its access checked (%d membership, %d project)", members.calls, access.calls)
 			}
 		})
 	}

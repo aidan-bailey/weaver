@@ -48,7 +48,7 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
   `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` and
   `pull_requests.heads` when `MIRROR_DIR` is set, `loom.merges` when loom and `MIRROR_DIR` are both
-  set, `repository.issues` and `repository.ci` (always scheduled; each asks its sync setting before
+  set, `loom.workspaces` when loom is configured, `repository.issues` and `repository.ci` (always scheduled; each asks its sync setting before
   every claim), `item_check.run` (always scheduled; it asks the item checks switch before every claim), and
   `memory.ingest` and `memory.curate` when Graphiti is configured, plus `memory.embed` when
   `OLLAMA_URL` is also set).
@@ -176,8 +176,8 @@ and stay.
 - **Git routes** (`api/internal/handler/git.go`, outside `/api/v1`):
   `GET /git/{repoId}/{name}.git/info/refs?service=git-upload-pack|git-receive-pack`, and
   `POST …/git-upload-pack` and `POST …/git-receive-pack`. `{repoId}` is the repository's UUID and
-  `{name}` must equal its name (a mismatch, any other path or service is 404; `info/refs` without
-  `service`, the dumb protocol, is 403). `handler.GitHandler` → `service.GitService` (authentication,
+  `{name}` is any name ending in `.git`, not compared with the repository's (any other path or
+  service is 404; `info/refs` without `service`, the dumb protocol, is 403). `handler.GitHandler` → `service.GitService` (authentication,
   access, readiness) → `gitmirror.Server`, the third runner, which starts `git upload-pack` and
   `git receive-pack` with `--stateless-rpc` and nothing else, under the fetcher's `oomWrapper`, with
   the process group killed at the deadline or when the client goes away. Its environment is built
@@ -199,6 +199,10 @@ and stay.
   pattern needs the UUID, so a namespace whose slug is `git` keeps its pages. A push to a mirror
   directory the API cannot write (a mount still `:ro`) answers 503 before git starts, and the API
   logs that once at startup.
+- **The name in the URL is not checked.** `GitService.Open` identifies the repository by `{repoId}`
+  alone, so a clone URL keeps working after the repository is renamed; `{name}` only has to be a
+  non-empty name ending in `.git` (`TestGit_AnyNameIsAccepted`). Git still names a clone's
+  directory after it, which is why `clone_url` carries the current name.
 - **Git authentication and access.** `GitService` authenticates, not `middleware.Auth` (which reads
   only `Bearer` and judges an API key's permission by HTTP method, and a fetch is a `POST`): `Basic`
   with any username and a user API key (`wvk_…`) as the password, or `Bearer wvk_…`. A missing,
@@ -221,10 +225,12 @@ and stay.
   without `weaver-layout` holds no own work. An unlinked repository's kept copy is not served (the
   routes answer "not mirrored") and comes back with its work when it is linked again; a deleted
   repository's stays on the volume until someone removes it by hand.
-- **Not built yet** (the hosting design's section 7 and its order): loom cloning from Weaver by
-  itself, so a workspace is moved onto Weaver by hand and its memory sync, which finds the
-  repository by the checkout's remote URLs, matches nothing unless the checkout keeps a second
-  remote with the GitHub URL; sending a branch to GitHub; ahead and diverged shown in the UI.
+- **Loom and the copy.** Loom cloning from the copy and moving a workspace's origin between the
+  copy and GitHub are built (design:
+  `docs/superpowers/specs/2026-12-16-loom-clones-from-weaver-design.md`; Weaver's half is under
+  Loom agent sessions below, and loom's half is ADEVT-1552 in loom's repository). **Not built
+  yet** (the hosting design's section 7 and its order): sending a branch to GitHub; ahead and
+  diverged shown in the UI.
 - `repository.mirror` (`workers.MirrorTask`) is a `PeriodicTask` that runs every
   `MIRROR_POLL_INTERVAL`, not a NATS task, because a clone outlasts the dispatcher's 30 s ack wait.
   Each run prunes unwanted, unleased mirrors and orphan directories. It then claims due mirrors
@@ -1202,6 +1208,66 @@ sidebar entry, palette entries and workspace link show for that user too.
   its sessions stay unknown. Accepted limits: a squash or fast-forward leaves no merge commit, a
   rewritten subject or a merge into another branch does not match, and work committed after the
   merge is not seen.
+- **Loom's workspace for a repository** (`LoomWorkspaceService`, `api/internal/service/loom_workspace.go`):
+  loom clones a repository from Weaver's hosted copy, and a workspace's origin moves between the copy
+  and GitHub. Weaver's half is described here; loom's (the clone, the credential helper, the remote
+  `github` it keeps beside `origin`) is built under ADEVT-1552 in loom's repository, against section 3
+  of `docs/superpowers/specs/2026-12-16-loom-clones-from-weaver-design.md`. Weaver asks through
+  `loom.Client.EnsureWorkspace` (`PUT /api/v1/weaver/repositories/{repo}/workspace`) and
+  `SetWorkspaceOrigin` (`PUT …/origin`), each bounded by `loom.OriginTimeout`, and reads each
+  workspace's `origin` from loom's workspace list. A loom 404 or 405 on either route is
+  `loom.ErrWorkspaceSetupUnsupported`, an older loom, and a workspace entry without `origin` is read as
+  `unknown`; neither ends or changes any `loom_sessions` row, and `loomError` does not map `ErrNotFound`.
+  - **`repository_loom_setups`** (migration `000114`) holds one row per repository whose workspace is
+    being set up, and exists only while a set-up is wanted: `state` (`pending`, `cloning`, `failed`),
+    `error_key`, `detail` (loom's own text), `retry`, `attempts`, `next_attempt_at`, `attempted_at`. The
+    row is created by `SourceRepoService.CreateNamespaceRepo` when `SetLoomSetups` was called, which
+    `api/cmd/server/main.go` does only with loom configured. A repository created with loom off, or before
+    the migration, therefore has none and is never set up by itself; only "Set up in loom" gives it one.
+    `UpdateNamespaceRepo` drops the row whenever its input sets or clears `loom_workspace`, so a
+    workspace removed on purpose is not made again, and `Complete` drops it once the workspace is
+    stored. `Complete` is one statement that sets `loom_workspace` only where none is set, so a
+    workspace picked by hand is never overwritten.
+  - **The worker's `loom.workspaces`** (`LoomWorkspaceService.Advance`, every 30 s, its own task so a slow
+    clone request never delays `loom.sync`, registered only with loom configured) takes up to
+    `loomWorkspaceBatch` due rows of live repositories that a project uses, that have no workspace and
+    whose copy has synced once, and stops after `loomWorkspaceBudget`. It first checks that the Loom
+    Agent may push to the repository (`resolveRepoWriteAccess` for that user): if not, the row is
+    `failed` with `loom_agent_no_repo_access` (or `agent_user_missing`), loom is not called, and the
+    row is checked again in `loomSetupPoll`, with no failure counted. Otherwise it calls
+    `EnsureWorkspace` with `retry` true when the row asks for it or has failed, and by the answer:
+    `ready` stores the workspace's name; `cloning` records `cloning` and asks again in
+    `loomSetupPoll`; `failed` records `loom_clone_failed` with loom's text; a 409 (`RejectedError`)
+    records `loom_setup_refused` with loom's reason; a loom 404 or 405 records
+    `loom_workspace_setup_unsupported`, asks again in `loomSetupUnsupported` and ends the run; an
+    unreachable or unauthorized loom records nothing and ends the run, so the next run tries again.
+    A failure that loom answered counts toward the backoff: the next call waits
+    `loomSetupRetryFloor` doubled per earlier failure, up to `loomSetupRetryCeiling`. Clicking "Set
+    up in loom" or "Try again" makes the row `pending`, due now, with the failure count cleared and
+    `retry` true. A set-up takes two runs: one answers `cloning`, a later one `ready`.
+  - **Routes**, under `/api/v1/namespaces/{slug}/repositories/{repoId}`, for a namespace owner or
+    admin (`resolveNamespace`, the rule for setting `loom_workspace`; a repository of another
+    namespace is 404, and loom off is 503 `loom_not_configured`). Each answers
+    `{workspace, origin, setup: {state, error, detail, at}, warning}` through named response structs:
+    `GET …/loom` reads it; `POST …/loom/setup` makes the repository's row `pending` with `retry` true
+    (409 `loom_setup_has_workspace` when it has a workspace); `PUT …/loom/origin` with `{target}` of
+    `weaver` or `github` (400 `loom_origin_target_invalid` otherwise) asks loom to move the
+    repository's workspace and answers the state read again, with loom's `warning`. A move needs a
+    workspace (422 `agent_repo_no_workspace`), and a move to Weaver is refused before loom is called
+    when the copy has never synced (409 `loom_repo_not_synced`) or the Loom Agent may not push
+    (409 `loom_agent_no_repo_access`, or `agent_user_missing`); loom's own refusal comes through as
+    `loom_rejected`. A move whose answer never arrived or can't be read is 503
+    `loom_origin_unconfirmed`, since it may still be running, and an older loom is 503
+    `loom_workspace_setup_unsupported`.
+  - **`origin`** is one of `weaver` (loom's `weaver` with this repository's ID), `other_copy` (on Weaver,
+    but another repository's copy), `github` (loom's `other`), `none` and `unknown`, or `null` with no
+    workspace. It is read from loom's workspace list on every call, and a loom that can't be asked or
+    doesn't list the workspace makes it `unknown`, never an error.
+  - The repository edit dialog's Loom area (`web/src/components/repositories/RepositoryLoomState.tsx`,
+    its choices in `repoLoomView`, `web/src/utils/repoLoom.ts`) shows the state line under the workspace
+    picker: "Pushes to" Weaver or GitHub with the move button and its confirmation, or the set-up's
+    state with "Set up in loom" or "Try again", polling while a set-up is `pending` or `cloning`.
+    `other_copy`, `none` and `unknown` show a line and no button.
 - `GET /{namespace}/projects/{projectKey}/agent-sessions` (`AgentSessionService.ListForProject`)
   returns each item's latest row, as `LatestForItem` picks it, for the List and Board status pill
   (`web/src/components/agent/AgentIndicator.tsx`). It reads only the rows `loom.sync` keeps

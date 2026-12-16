@@ -45,8 +45,9 @@
 //     repository's ID, or `other`) and answers {origin, warning: ""}. Neither route answers 404: Weaver reads that as a
 //     loom older than the routes.
 // POST /__stub/workspaces (no auth) with {name, origin} adds a workspace (`origin` is a kind such as "other", or
-// {kind, repository_id}); POST /__stub/setups with {repository_id, fail?, refuse?, moveRefuse?} scripts one repository's
-// answers (replacing any script before it); GET /__stub/workspace-calls lists the calls both routes received, in order, as
+// {kind, repository_id}); POST /__stub/setups with {repository_id, fail?, refuse?, moveRefuse?, moveUnconfirmed?} scripts one
+// repository's answers (replacing any script before it; `moveUnconfirmed: true` makes the origin route make the move and then
+// answer 503, as loom does when its call runs out of time while it carries on); GET /__stub/workspace-calls lists the calls both routes received, in order, as
 // [{route: "workspace"|"origin", repository_id, body}].
 // GET /__stub/sessions (no auth) returns what Weaver sent, for assertions; it
 // still lists a killed session, flagged killed, and reports paused and the git branch the session reports.
@@ -210,7 +211,7 @@ function connectWeaver(res, body) {
   res.end()
 }
 
-// setups is what POST /__stub/setups scripted, by repository ID: {fail, refuse, moveRefuse, retried}.
+// setups is what POST /__stub/setups scripted, by repository ID: {fail, refuse, moveRefuse, moveUnconfirmed, retried}.
 const setups = new Map()
 // clones holds the repositories whose first workspace call answered `cloning`.
 const clones = new Set()
@@ -252,6 +253,8 @@ function moveOrigin(res, repo, body) {
   if (script.moveRefuse) return send(res, 409, { error: script.moveRefuse })
   if (body?.target !== 'weaver' && body?.target !== 'github') return send(res, 400, { error: 'target must be weaver or github' })
   ws.origin = body.target === 'weaver' ? { kind: 'weaver', repository_id: repo } : { kind: 'other', repository_id: '' }
+  // The move is made; loom's answer never arrives in time.
+  if (script.moveUnconfirmed) return send(res, 503, { error: 'the move is still running' })
   send(res, 200, { origin: ws.origin, warning: '' })
 }
 
@@ -272,6 +275,7 @@ function stubSetup(res, body) {
     fail: typeof body.fail === 'string' ? body.fail : '',
     refuse: typeof body.refuse === 'string' ? body.refuse : '',
     moveRefuse: typeof body.moveRefuse === 'string' ? body.moveRefuse : '',
+    moveUnconfirmed: body.moveUnconfirmed === true,
     retried: false,
   })
   send(res, 200, {})

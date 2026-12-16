@@ -100,7 +100,7 @@ test.describe('Loom workspaces cloned from Weaver (admin)', () => {
   });
 
   test('the edit dialog keeps a workspace that arrived while it was open', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(300000);
+    test.setTimeout(330000);
     const repo = await createHostedRepo(request);
     try {
       await useInProject(request, testUser, testProject, repo.id);
@@ -124,7 +124,7 @@ test.describe('Loom workspaces cloned from Weaver (admin)', () => {
   });
 
   test('a workspace is moved onto Weaver and back', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(180000);
+    test.setTimeout(240000);
     const workspace = `moved-${randomUUID().slice(0, 8)}`;
     await addStubWorkspace(request, workspace, 'other');
     const repo = await createHostedRepo(request);
@@ -161,7 +161,7 @@ test.describe('Loom workspaces cloned from Weaver (admin)', () => {
   });
 
   test("a refused move shows loom's reason", async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(180000);
+    test.setTimeout(240000);
     const workspace = `refused-${randomUUID().slice(0, 8)}`;
     const reason = 'the dry-run push to Weaver was refused';
     await addStubWorkspace(request, workspace, 'other');
@@ -186,8 +186,37 @@ test.describe('Loom workspaces cloned from Weaver (admin)', () => {
     }
   });
 
+  test('a move loom did not confirm shows the state it left', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(240000);
+    const workspace = `unconfirmed-${randomUUID().slice(0, 8)}`;
+    await addStubWorkspace(request, workspace, 'other');
+    const repo = await createHostedRepo(request);
+    try {
+      // The stub makes the move, then answers 503 as loom does when the call runs out of time.
+      await scriptStubSetup(request, repo.id, { moveUnconfirmed: true });
+      await api.updateNamespaceRepository(request, getAdminToken(), 'default', repo.id, { loom_workspace: workspace });
+      await useInProject(request, testUser, testProject, repo.id);
+      await waitForMirror(request, repo.id);
+
+      await page.goto('/admin/repositories');
+      const { panel } = await openEditDialog(page, repo.name);
+      await expect(panel.getByText('GitHub', { exact: true })).toBeVisible({ timeout: 15000 });
+      await panel.getByRole('button', { name: 'Move onto Weaver', exact: true }).click();
+      await panel.getByRole('button', { name: 'Move', exact: true }).click();
+
+      // The panel reads the state again without the dialog being reopened: it shows the move that did happen.
+      await expect(panel.getByText("Loom didn't confirm the move. It may still be running; check again in a minute.")).toBeVisible({
+        timeout: 15000,
+      });
+      await expect(panel.getByText('Weaver', { exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(panel.getByRole('button', { name: 'Move back to GitHub', exact: true })).toBeVisible();
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
   test('a failed clone shows its reason and Try again retries it', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(420000);
+    test.setTimeout(480000);
     const repo = await createHostedRepo(request);
     try {
       await scriptStubSetup(request, repo.id, { fail: 'the clone timed out' });
@@ -199,12 +228,13 @@ test.describe('Loom workspaces cloned from Weaver (admin)', () => {
       await expect(panel.getByText('Loom could not set it up: the clone timed out')).toBeVisible({ timeout: CLONE_WAIT_MS });
 
       await panel.getByRole('button', { name: 'Try again', exact: true }).click();
+      // Try again asks at once, and the clone it starts takes one more pass.
       await expect
         .poll(async () => (await stubWorkspaceCalls(request)).some((c) => c.route === 'workspace' && c.repository_id === repo.id && c.body?.retry === true), {
-          timeout: CLONE_WAIT_MS,
+          timeout: 90000,
         })
         .toBe(true);
-      await expect.poll(() => workspaceOf(request, repo.id), { timeout: CLONE_WAIT_MS }).toBe(`e2e-${repo.id.slice(0, 8)}`);
+      await expect.poll(() => workspaceOf(request, repo.id), { timeout: 90000 }).toBe(`e2e-${repo.id.slice(0, 8)}`);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

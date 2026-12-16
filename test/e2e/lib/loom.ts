@@ -142,12 +142,13 @@ export async function addStubWorkspace(request: APIRequestContext, name: string,
 /**
  * Scripts how the stub answers one repository (POST /__stub/setups), replacing any script before it: `fail` makes the
  * workspace route answer `failed` with that text until a call carries `retry: true`, `refuse` makes it a 409 with that
- * text, and `moveRefuse` makes the origin route a 409 with that text.
+ * text, `moveRefuse` makes the origin route a 409 with that text, and `moveUnconfirmed` makes the origin route make the move
+ * and then answer 503, so Weaver reports it as unconfirmed.
  */
 export async function scriptStubSetup(
   request: APIRequestContext,
   repoId: string,
-  script: { fail?: string; refuse?: string; moveRefuse?: string },
+  script: { fail?: string; refuse?: string; moveRefuse?: string; moveUnconfirmed?: boolean },
 ): Promise<void> {
   const res = await request.post(`${LOOM_STUB_URL}/__stub/setups`, { data: { repository_id: repoId, ...script } });
   if (!res.ok()) throw new Error(`Stub setup script failed (${res.status()}): ${await res.text()}`);

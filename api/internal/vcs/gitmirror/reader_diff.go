@@ -3,6 +3,7 @@ package gitmirror
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -30,7 +32,8 @@ var diffOptions = []string{"--no-color", "--no-ext-diff", "--no-textconv", "-M",
 // lists every file with its status, paths and counts (`--raw --numstat -z`),
 // and the files the patch did not read whole come from that list with Omitted
 // "budget". Truncated is set when the files are more than maxDiffFiles, or the
-// list itself was cut. The error wraps ErrInvalidRef, ErrRefNotFound or
+// list itself was cut. A timeout or a busy reader on that second call leaves
+// the patch's files alone, with Truncated set. The error wraps ErrInvalidRef, ErrRefNotFound or
 // ErrMirrorMissing where one applies.
 func (r *Reader) Diff(ctx context.Context, repoID uuid.UUID, from, to string) (model.CodeDiff, error) {
 	dir, err := r.commitsTarget(repoID, from, to)
@@ -44,16 +47,23 @@ func (r *Reader) Diff(ctx context.Context, repoID uuid.UUID, from, to string) (m
 	diff := model.CodeDiff{Files: r.splitPatch(out, cut)}
 	if cut {
 		index, indexCut, err := r.runDiff(ctx, dir, r.maxDiffIndexOut, from, to, "--raw", "--numstat", "-z")
-		if err != nil {
+		switch {
+		case errors.Is(err, ErrTimeout) || errors.Is(err, ErrBusy):
+			// The files the patch read whole are still a true answer, and a
+			// compare that fails for a slow second call hides them all.
+			log.Ctx(ctx).Warn().Err(err).Msg("listing the rest of a cut diff failed; answering with the files the patch read")
+			diff.Truncated = true
+		case err != nil:
 			return model.CodeDiff{}, err
+		default:
+			entries, err := parseDiffIndex(index, indexCut)
+			if err != nil {
+				return model.CodeDiff{}, fmt.Errorf("reading the diff's file list: %w", err)
+			}
+			var short bool
+			diff.Files, short = alignIndex(diff.Files, entries)
+			diff.Truncated = indexCut || short
 		}
-		entries, err := parseDiffIndex(index, indexCut)
-		if err != nil {
-			return model.CodeDiff{}, fmt.Errorf("reading the diff's file list: %w", err)
-		}
-		var short bool
-		diff.Files, short = alignIndex(diff.Files, entries)
-		diff.Truncated = indexCut || short
 	}
 	if len(diff.Files) > r.maxDiffFiles {
 		diff.Files, diff.Truncated = diff.Files[:r.maxDiffFiles], true

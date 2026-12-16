@@ -1,6 +1,7 @@
 package gitmirror
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,8 +11,10 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -467,6 +470,37 @@ esac`)
 	}
 	if got := calls(); !reflect.DeepEqual(got, [][]string{patch, index}) {
 		t.Errorf("cut patch: calls = %q, want %q then %q", got, patch, index)
+	}
+}
+
+// When the file list that finishes a cut patch cannot be read in time, the
+// diff keeps the files the patch read whole and says it is truncated, instead
+// of failing the whole compare.
+func TestReader_Diff_IndexCallTimingOutKeepsThePatchFiles(t *testing.T) {
+	root, id, _ := newCompareMirror(t)
+	from, to := strings.Repeat("ab", 20), strings.Repeat("cd", 20)
+	first := "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
+	second := "diff --git a/y b/y\n--- a/y\n+++ b/y\n@@ -1 +1 @@\n-c\n+d\n"
+	patch := filepath.Join(t.TempDir(), "patch")
+	must(t, os.WriteFile(patch, []byte(first+second), 0o644))
+	git := fakeGit(t, `case "$*" in
+*--raw*) sleep 30 ;;
+*) cat `+patch+` ;;
+esac`)
+	r := NewReader(ReaderOptions{Root: root, GitPath: git, Timeout: 300 * time.Millisecond})
+	r.maxDiffOut = len(first) + 12 // the patch ends inside the second file's header
+
+	var logs bytes.Buffer
+	ctx := zerolog.New(&logs).WithContext(context.Background())
+	diff, err := r.Diff(ctx, id, from, to)
+	if err != nil {
+		t.Fatalf("Diff = %v, want the patch's files and no error", err)
+	}
+	if !diff.Truncated || len(diff.Files) != 1 || diff.Files[0].Path != "x" || diff.Files[0].Added != 1 || diff.Files[0].Removed != 1 {
+		t.Fatalf("diff = %+v, want the file x read whole and Truncated", diff)
+	}
+	if line := logs.String(); !strings.Contains(line, `"level":"warn"`) || !strings.Contains(line, "mirror fetch timed out") {
+		t.Errorf("log = %q, want a warning that names the timeout", line)
 	}
 }
 

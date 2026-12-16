@@ -50,10 +50,11 @@ const ciClaimDueQuery = `WITH candidate AS (
 	    last_attempt_at = now(), updated_at = now()
 	WHERE github_ci_syncs.lease_until IS NULL OR github_ci_syncs.lease_until < now()
 	RETURNING source_repository_id, lease_token, runs_etag, list_floor_at, active_workflow_ids,
-	          seeded_branch, caught_up, active, anonymous
+	          workflows_read_at, seeded_branch, caught_up, active, anonymous
 )
 SELECT ` + sourceRepoColumns + `, claimed.lease_token, claimed.runs_etag, claimed.list_floor_at,
-	claimed.active_workflow_ids, claimed.seeded_branch, claimed.caught_up, claimed.active, claimed.anonymous
+	claimed.active_workflow_ids, claimed.workflows_read_at, claimed.seeded_branch, claimed.caught_up,
+	claimed.active, claimed.anonymous
 FROM claimed JOIN source_repositories sr ON sr.id = claimed.source_repository_id AND sr.deleted_at IS NULL`
 
 // ciUpsertRunQuery writes one run by (repository, run ID). $1..$21 are the
@@ -106,11 +107,14 @@ WHERE (github_ci_runs.workflow_id, github_ci_runs.name, github_ci_runs.title, gi
 // $2 = GitHub run ID.
 const ciDeleteRunQuery = `DELETE FROM github_ci_runs WHERE source_repository_id = $1 AND run_id = $2`
 
-// ciUnfinishedBelowFloorQuery lists runs that are not completed and were
-// created before the list page's floor, least recently read alone first.
-// $1 = repository ID, $2 = floor, $3 = limit.
+// ciUnfinishedBelowFloorQuery lists runs that are not completed, were
+// created before the list page's floor and were never read alone or last
+// read alone before $4, least recently read alone first, so a run stuck for
+// days costs a request at most once per interval. $1 = repository ID,
+// $2 = floor, $3 = limit, $4 = checked-before cutoff.
 const ciUnfinishedBelowFloorQuery = `SELECT run_id FROM github_ci_runs
 	WHERE source_repository_id = $1 AND status <> 'completed' AND github_created_at < $2
+	  AND (checked_at IS NULL OR checked_at < $4::timestamptz)
 	ORDER BY checked_at NULLS FIRST, github_created_at, id
 	LIMIT $3`
 
@@ -228,12 +232,13 @@ const ciBacklogQuery = `SELECT
 
 // ciRecordResultQuery stores a sync outcome and its progress, and releases the
 // lease, only while the caller holds it ($2). A nil workflow list ($7) is
-// stored as NULL, an empty one as {}. last_synced_at moves only for status ok
+// stored as NULL, an empty one as {}; $13 is when the workflows were last read. last_synced_at moves only for status ok
 // ($3) and changed_at only when the sync changed something ($12). An empty
 // ETag is stored as NULL.
 const ciRecordResultQuery = `UPDATE github_ci_syncs
 	SET status = $3::text, error_key = $4, runs_etag = NULLIF($5, ''), list_floor_at = $6,
-	    active_workflow_ids = $7::bigint[], seeded_branch = $8, caught_up = $9, active = $10, anonymous = $11,
+	    active_workflow_ids = $7::bigint[], workflows_read_at = $13::timestamptz, seeded_branch = $8, caught_up = $9, active = $10,
+	    anonymous = $11,
 	    last_synced_at = CASE WHEN $3::text = 'ok' THEN now() ELSE last_synced_at END,
 	    changed_at = CASE WHEN $12::bool THEN now() ELSE changed_at END,
 	    lease_token = NULL, lease_until = NULL, updated_at = now()
@@ -293,12 +298,12 @@ func NewGitHubCISyncRepository(db *sql.DB) *GitHubCISyncRepository {
 // anonymously, which is a candidate only when allowAnonymous is true.
 func (r *GitHubCISyncRepository) ClaimDue(ctx context.Context, staleBefore, activeStaleBefore, anonStaleBefore time.Time, allowAnonymous bool, lease time.Duration) (*model.CISyncClaim, error) {
 	var claim model.CISyncClaim
-	var floor sql.NullTime
+	var floor, workflowsRead sql.NullTime
 	var etag, branch sql.NullString
 	var workflows pq.Int64Array
 	row := r.db.QueryRowContext(ctx, ciClaimDueQuery, staleBefore.UTC(), activeStaleBefore.UTC(), anonStaleBefore.UTC(),
 		allowAnonymous, uuid.New(), lease.Seconds())
-	if err := scanSourceRepo(row, &claim.Repo, &claim.Token, &etag, &floor, &workflows, &branch,
+	if err := scanSourceRepo(row, &claim.Repo, &claim.Token, &etag, &floor, &workflows, &workflowsRead, &branch,
 		&claim.Progress.CaughtUp, &claim.Progress.Active, &claim.Progress.Anonymous); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -308,6 +313,7 @@ func (r *GitHubCISyncRepository) ClaimDue(ctx context.Context, staleBefore, acti
 	claim.Progress.RunsETag = etag.String
 	claim.Progress.ListFloorAt = nullTimeUTC(floor)
 	claim.Progress.ActiveWorkflowIDs = []int64(workflows)
+	claim.Progress.WorkflowsReadAt = nullTimeUTC(workflowsRead)
 	claim.Progress.SeededBranch = sourceRepoNullString(branch)
 	return &claim, nil
 }
@@ -359,10 +365,11 @@ func (r *GitHubCISyncRepository) DeleteRun(ctx context.Context, repoID uuid.UUID
 }
 
 // ListUnfinishedBelowFloor returns the GitHub IDs of up to limit stored runs
-// that are not completed and were created before floor, least recently read
-// alone first. It marks nothing: MarkChecked does.
-func (r *GitHubCISyncRepository) ListUnfinishedBelowFloor(ctx context.Context, repoID uuid.UUID, floor time.Time, limit int) ([]int64, error) {
-	rows, err := r.db.QueryContext(ctx, ciUnfinishedBelowFloorQuery, repoID, floor.UTC(), limit)
+// that are not completed, were created before floor and were not read alone
+// since checkedBefore, least recently read alone first. It marks nothing:
+// MarkChecked does.
+func (r *GitHubCISyncRepository) ListUnfinishedBelowFloor(ctx context.Context, repoID uuid.UUID, floor, checkedBefore time.Time, limit int) ([]int64, error) {
+	rows, err := r.db.QueryContext(ctx, ciUnfinishedBelowFloorQuery, repoID, floor.UTC(), limit, checkedBefore.UTC())
 	if err != nil {
 		return nil, fmt.Errorf("listing unfinished CI runs below the floor: %w", err)
 	}
@@ -603,7 +610,8 @@ func (r *GitHubCISyncRepository) Backlog(ctx context.Context, repoID uuid.UUID, 
 func (r *GitHubCISyncRepository) RecordResult(ctx context.Context, repoID, token uuid.UUID, res model.CISyncResult) error {
 	p := res.Progress
 	result, err := r.db.ExecContext(ctx, ciRecordResultQuery, repoID, token, res.Status, res.ErrorKey, p.RunsETag,
-		timeArgUTC(p.ListFloorAt), pq.Int64Array(p.ActiveWorkflowIDs), p.SeededBranch, p.CaughtUp, p.Active, p.Anonymous, res.Changed)
+		timeArgUTC(p.ListFloorAt), pq.Int64Array(p.ActiveWorkflowIDs), p.SeededBranch, p.CaughtUp, p.Active, p.Anonymous, res.Changed,
+		timeArgUTC(p.WorkflowsReadAt))
 	if err != nil {
 		return fmt.Errorf("recording CI sync result: %w", err)
 	}

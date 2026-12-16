@@ -84,7 +84,7 @@ describe('ciBackSearch', () => {
 })
 
 const sync = (over: Partial<CISyncLike> = {}): { sync: CISyncLike } => ({
-  sync: { status: 'ok', error: null, caught_up: true, active: false, last_synced_at: null, changed_at: null, ...over },
+  sync: { status: 'ok', error: null, caught_up: true, anonymous: false, active: false, last_synced_at: null, changed_at: null, ...over },
 })
 
 describe('ciSummaryPollMs', () => {
@@ -97,6 +97,14 @@ describe('ciSummaryPollMs', () => {
   it('does not treat a failing repository that is not caught up as a first sync', () => {
     expect(ciSummaryPollMs([sync({ status: 'error', error: 'rate_limited', caught_up: false })], true)).toBe(30000)
     expect(ciSummaryPollMs([sync({ error: 'rate_limited', caught_up: false })], true)).toBe(30000)
+  })
+  it('counts a repository read without a credential only while it is active, pending or syncing', () => {
+    // Its next sync is an anonymous interval away, so owing jobs or a log is no reason to poll every 5 s.
+    expect(ciSummaryPollMs([sync({ anonymous: true, caught_up: false })], true)).toBe(30000)
+    expect(ciSummaryPollMs([sync({ anonymous: true, caught_up: false, active: true })], true)).toBe(5000)
+    expect(ciSummaryPollMs([sync({ anonymous: true, caught_up: false, status: 'pending' })], true)).toBe(5000)
+    expect(ciSummaryPollMs([sync({ anonymous: true, caught_up: false, status: 'syncing' })], true)).toBe(5000)
+    expect(ciSummaryPollMs([sync({ anonymous: true, caught_up: false }), sync({ caught_up: false })], true)).toBe(5000)
   })
   it('polls every 30 s otherwise, and for no repositories', () => {
     expect(ciSummaryPollMs([sync(), sync()], true)).toBe(30000)

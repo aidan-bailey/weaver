@@ -34,6 +34,17 @@ const (
 	ciSyncLogAttempts         = 3         // downloads of one log before it is given up as gone
 	ciSyncActiveWindow        = time.Hour // an unfinished run updated this recently makes the repository active
 	ciSyncRetention           = 90 * 24 * time.Hour
+	// ciSyncWorkflowsEvery is how often a repository's workflows are read at
+	// most: its runs list changes every active interval while a run is in
+	// flight, its workflows only when someone edits a workflow file.
+	ciSyncWorkflowsEvery = 10 * time.Minute
+	// ciSyncBelowFloorEvery is how often an unfinished run below the list's
+	// floor is read alone at most, so a run stuck for days does not cost a
+	// request on every sync.
+	ciSyncBelowFloorEvery = 10 * time.Minute
+	// ciSyncPruneEvery is how often one task prunes at most: the prune scans
+	// the runs table, and the task runs every poll interval.
+	ciSyncPruneEvery = 10 * time.Minute
 )
 
 // ciReserveError ends a sync that stopped, with work left, to keep the
@@ -54,7 +65,7 @@ type ciSyncStore interface {
 	ClaimDue(ctx context.Context, staleBefore, activeStaleBefore, anonStaleBefore time.Time, allowAnonymous bool, lease time.Duration) (*model.CISyncClaim, error)
 	UpsertRuns(ctx context.Context, repoID uuid.UUID, runs []model.GitHubCIRun) (int, error)
 	DeleteRun(ctx context.Context, repoID uuid.UUID, runID int64) error
-	ListUnfinishedBelowFloor(ctx context.Context, repoID uuid.UUID, floor time.Time, limit int) ([]int64, error)
+	ListUnfinishedBelowFloor(ctx context.Context, repoID uuid.UUID, floor, checkedBefore time.Time, limit int) ([]int64, error)
 	MarkChecked(ctx context.Context, repoID uuid.UUID, runID int64) error
 	ListJobsTargets(ctx context.Context, repoID uuid.UUID, unfinishedLimit, finishedLimit int) ([]model.CIJobsTarget, error)
 	ReplaceJobs(ctx context.Context, repoID uuid.UUID, runID int64, jobs []model.GitHubCIJob, etag string, final bool) (bool, error)
@@ -108,6 +119,9 @@ type CISyncTask struct {
 	logger   zerolog.Logger
 	now      func() time.Time
 
+	pruneMu    sync.Mutex
+	lastPruned time.Time // when Run last pruned; zero: never
+
 	slots   chan struct{}
 	wg      sync.WaitGroup
 	baseCtx context.Context
@@ -128,20 +142,18 @@ func NewCISyncTask(store ciSyncStore, client ciClient, creds credentialResolver,
 	}
 }
 
-// Run prunes old runs and deleted repositories' copies, then claims due
-// repositories for every free pool slot and starts their syncs. It returns
-// without waiting for them; each pool goroutine goes on claiming due
-// repositories (see start). With CI sync switched off it still prunes, and
-// claims nothing.
+// Run prunes old runs and deleted repositories' copies (at most every
+// ciSyncPruneEvery), then claims due repositories for every free pool slot and
+// starts their syncs. It returns without waiting for them; each pool goroutine
+// goes on claiming due repositories (see start). With CI sync switched off it
+// still prunes, and claims nothing.
 func (t *CISyncTask) Run(ctx context.Context) error {
 	if t.baseCtx.Err() != nil {
 		return nil // shut down
 	}
 	var errs []error
-	if n, err := t.store.Prune(ctx, t.now().UTC().Add(-ciSyncRetention)); err != nil {
-		errs = append(errs, fmt.Errorf("pruning CI runs: %w", err))
-	} else if n > 0 {
-		t.logger.Info().Int64("runs_removed", n).Msg("removed old CI runs and those of deleted repositories")
+	if err := t.prune(ctx); err != nil {
+		errs = append(errs, err)
 	}
 	for ctx.Err() == nil && t.baseCtx.Err() == nil {
 		select {
@@ -160,6 +172,29 @@ func (t *CISyncTask) Run(ctx context.Context) error {
 		t.start(claim)
 	}
 	return errors.Join(errs...)
+}
+
+// prune removes runs past ciSyncRetention and deleted repositories' copies,
+// unless this task pruned less than ciSyncPruneEvery ago. The time is taken
+// before the prune, so a failed prune also waits out the interval: the next
+// try comes with the next interval, not the next poll.
+func (t *CISyncTask) prune(ctx context.Context) error {
+	now := t.now().UTC()
+	t.pruneMu.Lock()
+	if !t.lastPruned.IsZero() && now.Sub(t.lastPruned) < ciSyncPruneEvery {
+		t.pruneMu.Unlock()
+		return nil
+	}
+	t.lastPruned = now
+	t.pruneMu.Unlock()
+	n, err := t.store.Prune(ctx, now.Add(-ciSyncRetention))
+	if err != nil {
+		return fmt.Errorf("pruning CI runs: %w", err)
+	}
+	if n > 0 {
+		t.logger.Info().Int64("runs_removed", n).Msg("removed old CI runs and those of deleted repositories")
+	}
+	return nil
 }
 
 // Shutdown cancels in-flight syncs and waits for them. A cancelled sync
@@ -443,9 +478,15 @@ func (r *ciRun) list() error {
 }
 
 // workflows reads which GitHub workflows are active, unless the list was
-// unchanged. A listing longer than one page keeps the stored IDs.
+// unchanged or they were read less than ciSyncWorkflowsEvery ago. A listing
+// longer than one page keeps the stored IDs; it still counts as a read, since
+// reading it again would not make it shorter.
 func (r *ciRun) workflows() error {
 	if r.listUnchanged || !r.send() {
+		return nil
+	}
+	now := r.t.now().UTC()
+	if at := r.p.WorkflowsReadAt; at != nil && now.Sub(*at) < ciSyncWorkflowsEvery {
 		return nil
 	}
 	wl, err := r.t.client.ListWorkflows(r.ctx, r.claim.Repo.URL, r.token)
@@ -459,6 +500,7 @@ func (r *ciRun) workflows() error {
 		ids := make([]int64, 0, len(wl.ActiveIDs)) // non-nil: nil means never read
 		r.p.ActiveWorkflowIDs = append(ids, wl.ActiveIDs...)
 	}
+	r.p.WorkflowsReadAt = &now
 	return nil
 }
 
@@ -489,13 +531,15 @@ func (r *ciRun) seed() error {
 }
 
 // belowFloor reads alone the unfinished runs the list no longer covers, the
-// least recently read first, so none stays running for good. A 404 deletes
-// the stored run.
+// least recently read first and none read alone in the last
+// ciSyncBelowFloorEvery, so none stays running for good and a stuck one costs
+// little. A 404 deletes the stored run.
 func (r *ciRun) belowFloor() error {
 	if r.p.ListFloorAt == nil {
 		return nil
 	}
-	ids, err := r.t.store.ListUnfinishedBelowFloor(r.ctx, r.repoID(), *r.p.ListFloorAt, ciSyncBelowFloorLimit)
+	checkedBefore := r.t.now().UTC().Add(-ciSyncBelowFloorEvery)
+	ids, err := r.t.store.ListUnfinishedBelowFloor(r.ctx, r.repoID(), *r.p.ListFloorAt, checkedBefore, ciSyncBelowFloorLimit)
 	if err != nil {
 		return fmt.Errorf("listing unfinished CI runs below the floor: %w", err)
 	}

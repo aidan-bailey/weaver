@@ -5,6 +5,7 @@ CREATE TABLE github_ci_syncs (
     runs_etag            TEXT,
     list_floor_at        TIMESTAMPTZ,                       -- creation time of the oldest run the list page covers
     active_workflow_ids  BIGINT[],                          -- NULL until the workflows were read
+    workflows_read_at    TIMESTAMPTZ,                       -- when they were last read (read at most every 10 minutes)
     seeded_branch        TEXT,                              -- the default branch the seed last read
     caught_up            BOOLEAN NOT NULL DEFAULT false,
     active               BOOLEAN NOT NULL DEFAULT false,    -- has an unfinished run

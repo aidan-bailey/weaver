@@ -72,10 +72,11 @@ type fakeCIStore struct {
 	upsertRunsErr error
 	deleted       []int64
 
-	belowFloor []int64
-	floorArgs  []time.Time
-	floorLimit int
-	checked    []int64
+	belowFloor   []int64
+	floorArgs    []time.Time
+	floorChecked []time.Time // the checked-before cutoff of each ListUnfinishedBelowFloor
+	floorLimit   int
+	checked      []int64
 
 	jobsTargets   []model.CIJobsTarget // unfinished and finished, each kind in the queries' order
 	jobsLimits    [][2]int             // (unfinished, finished) limits of each ListJobsTargets
@@ -149,11 +150,12 @@ func (s *fakeCIStore) DeleteRun(_ context.Context, _ uuid.UUID, runID int64) err
 	return nil
 }
 
-func (s *fakeCIStore) ListUnfinishedBelowFloor(_ context.Context, _ uuid.UUID, floor time.Time, limit int) ([]int64, error) {
+func (s *fakeCIStore) ListUnfinishedBelowFloor(_ context.Context, _ uuid.UUID, floor, checkedBefore time.Time, limit int) ([]int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.note("ListUnfinishedBelowFloor")
 	s.floorArgs = append(s.floorArgs, floor)
+	s.floorChecked = append(s.floorChecked, checkedBefore)
 	s.floorLimit = limit
 	return slices.Clone(s.belowFloor[:min(limit, len(s.belowFloor))]), nil
 }
@@ -800,6 +802,59 @@ func TestCISync_WorkflowsIncomplete(t *testing.T) {
 	}
 }
 
+// The workflows are read on a sync whose list changed only when they were
+// never read or were read more than 10 minutes ago: the list changes every
+// active interval while a run is in flight, the workflows when someone edits
+// a workflow file.
+func TestCISync_WorkflowsReadAtMostEvery10Minutes(t *testing.T) {
+	p := ciSeeded()
+	p.WorkflowsReadAt = nil // never read, though IDs are stored
+	claim := ciClaim(p, "main")
+	client := &fakeCIClient{
+		runs: []ciScripted[github.RunPage]{
+			ciRunPage(ciRuns(1, 1), "e1"), ciRunPage(ciRuns(1, 2), "e2"), ciRunPage(ciRuns(1, 3), "e3"),
+		},
+		workflows: []ciScripted[github.WorkflowList]{ciWorkflows(true, 7), ciWorkflows(true, 7, 8)},
+	}
+	workflowReads := func() int {
+		n := 0
+		for _, r := range client.sequence() {
+			if r == "workflows" {
+				n++
+			}
+		}
+		return n
+	}
+	for _, step := range []struct {
+		after     time.Duration
+		reads     int
+		readAt    time.Duration
+		workflows []int64
+	}{
+		{0, 1, 0, []int64{7}},                                  // never read: read
+		{time.Minute, 1, 0, []int64{7}},                        // a minute later: not again
+		{11 * time.Minute, 2, 11 * time.Minute, []int64{7, 8}}, // 11 minutes after the read: again
+	} {
+		store := newFakeCIStore(claim)
+		task := newTestCITask(store, client, fakeCreds{token: "t"}, zerolog.Nop())
+		now := ciNow.Add(step.after)
+		task.now = func() time.Time { return now }
+		runCITask(t, task)
+		res := store.singleResult(t)
+		assertCIOK(t, res)
+		if got := workflowReads(); got != step.reads {
+			t.Errorf("after the sync at +%v: %d workflows requests, want %d (requests %v)", step.after, got, step.reads, client.sequence())
+		}
+		if at := res.Progress.WorkflowsReadAt; at == nil || !at.Equal(ciNow.Add(step.readAt)) {
+			t.Errorf("after the sync at +%v: WorkflowsReadAt = %v, want %v", step.after, at, ciNow.Add(step.readAt))
+		}
+		if !slices.Equal(res.Progress.ActiveWorkflowIDs, step.workflows) {
+			t.Errorf("after the sync at +%v: ActiveWorkflowIDs = %v, want %v", step.after, res.Progress.ActiveWorkflowIDs, step.workflows)
+		}
+		claim = ciClaim(res.Progress, "main") // the next claim carries what this sync recorded
+	}
+}
+
 func TestCISync_BelowFloor(t *testing.T) {
 	floor := ciT0.Add(-time.Hour)
 	p := ciSeeded()
@@ -826,6 +881,11 @@ func TestCISync_BelowFloor(t *testing.T) {
 	assertSeq(t, client, "runs", "run:1", "run:2", "run:3", "run:4", "run:5")
 	if len(store.floorArgs) != 1 || !store.floorArgs[0].Equal(floor) || store.floorLimit != ciSyncBelowFloorLimit {
 		t.Errorf("below-floor listed with %v limit %d, want floor %v limit %d", store.floorArgs, store.floorLimit, floor, ciSyncBelowFloorLimit)
+	}
+	// A run read alone in the last 10 minutes is not read again: a run stuck
+	// for days costs one request per interval, not one per sync.
+	if want := ciNow.Add(-ciSyncBelowFloorEvery); len(store.floorChecked) != 1 || !store.floorChecked[0].Equal(want) {
+		t.Errorf("below-floor checked-before = %v, want now - %v (%v)", store.floorChecked, ciSyncBelowFloorEvery, want)
 	}
 	if !slices.Equal(store.deleted, []int64{1}) {
 		t.Errorf("deleted = %v, want the run GitHub answered 404 for", store.deleted)
@@ -1715,6 +1775,35 @@ func TestCISync_DisabledStillPrunes(t *testing.T) {
 		}
 		if n := store.count("ClaimDue"); n != 0 {
 			t.Errorf("ClaimDue called %d times", n)
+		}
+	})
+
+	t.Run("at most once every 10 minutes per task", func(t *testing.T) {
+		// The task runs every poll interval and the prune scans the runs
+		// table, so most runs skip it.
+		store := newFakeCIStore()
+		task := newTestCITask(store, &fakeCIClient{}, fakeCreds{token: "t"}, zerolog.Nop())
+		var want []time.Time
+		for _, step := range []struct {
+			after  time.Duration
+			prunes bool
+		}{
+			{0, true},
+			{5 * time.Second, false},
+			{ciSyncPruneEvery - time.Second, false},
+			{ciSyncPruneEvery, true},
+			{ciSyncPruneEvery + time.Minute, false},
+			{2*ciSyncPruneEvery + time.Second, true},
+		} {
+			now := ciNow.Add(step.after)
+			task.now = func() time.Time { return now }
+			runCITask(t, task)
+			if step.prunes {
+				want = append(want, now.Add(-ciSyncRetention))
+			}
+			if !slices.EqualFunc(store.pruneBefore, want, time.Time.Equal) {
+				t.Fatalf("after the run at +%v: Prune called with %v, want %v", step.after, store.pruneBefore, want)
+			}
 		}
 	})
 

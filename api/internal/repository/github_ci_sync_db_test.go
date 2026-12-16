@@ -1045,7 +1045,9 @@ func TestDB_CIRecordResult(t *testing.T) {
 		return r
 	}
 	floor := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Microsecond)
-	progress := model.CISyncProgress{RunsETag: `W/"r"`, ListFloorAt: &floor, ActiveWorkflowIDs: []int64{5, 6}, SeededBranch: ciPtr("main"), CaughtUp: true, Active: true, Anonymous: true}
+	workflowsRead := time.Now().UTC().Add(-3 * time.Minute).Truncate(time.Microsecond)
+	progress := model.CISyncProgress{RunsETag: `W/"r"`, ListFloorAt: &floor, ActiveWorkflowIDs: []int64{5, 6}, WorkflowsReadAt: &workflowsRead,
+		SeededBranch: ciPtr("main"), CaughtUp: true, Active: true, Anonymous: true}
 
 	c := claimNow()
 	// A wrong token writes nothing.
@@ -1075,6 +1077,10 @@ func TestDB_CIRecordResult(t *testing.T) {
 	// An error with no change keeps last_synced_at and changed_at, stores the
 	// progress (nil workflow IDs as NULL, none as a nil array) and an error key.
 	c = claimNow()
+	// The claim carries when the workflows were last read.
+	if at := c.Progress.WorkflowsReadAt; at == nil || !at.Equal(workflowsRead) {
+		t.Errorf("claimed WorkflowsReadAt = %v, want the recorded %v", at, workflowsRead)
+	}
 	if err := repo.RecordResult(ctx, w.Repo, c.Token, model.CISyncResult{Status: model.CISyncError, ErrorKey: ciPtr("rate_limited"),
 		Progress: model.CISyncProgress{CaughtUp: false}}); err != nil {
 		t.Fatalf("RecordResult error: %v", err)
@@ -1314,9 +1320,11 @@ func TestDB_CIRuns_BelowFloorCheckedAndDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	floor := at(10)
+	// A cutoff in the future keeps runs read alone just now, so the order of
+	// the reads shows; the last part of the test uses a real one.
 	list := func(limit int) []int64 {
 		t.Helper()
-		ids, err := repo.ListUnfinishedBelowFloor(ctx, w.Repo, floor, limit)
+		ids, err := repo.ListUnfinishedBelowFloor(ctx, w.Repo, floor, now.Add(time.Hour), limit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1346,5 +1354,27 @@ func TestDB_CIRuns_BelowFloorCheckedAndDeleted(t *testing.T) {
 	}
 	if got := list(10); !reflect.DeepEqual(got, []int64{2}) {
 		t.Errorf("after deleting run 1 = %v, want [2]", got)
+	}
+
+	// A run read alone after the cutoff is left out until the cutoff passes it.
+	ten := func() []int64 {
+		t.Helper()
+		ids, err := repo.ListUnfinishedBelowFloor(ctx, w.Repo, floor, time.Now().UTC().Add(-10*time.Minute), 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	if err := repo.MarkChecked(ctx, w.Repo, 2); err != nil {
+		t.Fatal(err)
+	}
+	if got := ten(); len(got) != 0 {
+		t.Errorf("a run read alone just now is listed again: %v", got)
+	}
+	if _, err := db.Exec(`UPDATE github_ci_runs SET checked_at = now() - interval '11 minutes' WHERE source_repository_id = $1 AND run_id = 2`, w.Repo); err != nil {
+		t.Fatal(err)
+	}
+	if got := ten(); !reflect.DeepEqual(got, []int64{2}) {
+		t.Errorf("a run read alone 11 minutes ago = %v, want [2]", got)
 	}
 }

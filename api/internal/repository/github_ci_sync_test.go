@@ -92,3 +92,9 @@ func TestCIGateQuery_LeavesOutForks(t *testing.T) {
 		t.Error("ciUpsertRunQuery never updates from_fork")
 	}
 }
+
+func TestCIUnfinishedBelowFloorQuery_SkipsRecentlyChecked(t *testing.T) {
+	if !strings.Contains(ciUnfinishedBelowFloorQuery, "checked_at IS NULL OR checked_at < $4::timestamptz") {
+		t.Error("ciUnfinishedBelowFloorQuery reads a stuck run on every sync")
+	}
+}

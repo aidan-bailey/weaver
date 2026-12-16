@@ -10,6 +10,8 @@ export type CISyncLike = {
   status: string
   error: string | null
   caught_up: boolean
+  /** The last sync had no credential: the next is an anonymous interval away. */
+  anonymous: boolean
   active: boolean
   last_synced_at: string | null
   changed_at: string | null
@@ -58,12 +60,17 @@ export function ciBackSearch(search: unknown): string {
   return typeof search === 'string' && search.startsWith('?') && !search.includes('#') ? search : ''
 }
 
-/** How often to refetch the summary: 5000 while a repository is active, pending, syncing or on its first read (not caught up, no error), else 30000; always 60000 when `syncEnabled` is false. */
+/**
+ * How often to refetch the summary: 5000 while a repository is active, pending, syncing or, read with a credential,
+ * not caught up without an error (its next sync comes at once), else 30000; always 60000 when `syncEnabled` is false.
+ * A repository read without a credential that is not caught up waits an anonymous interval for its next sync, so it
+ * is no reason to poll every 5 s.
+ */
 export function ciSummaryPollMs(repos: { sync: CISyncLike }[], syncEnabled: boolean): number {
   if (!syncEnabled) return 60000
   const busy = repos.some(({ sync }) => {
     if (sync.active || sync.status === 'pending' || sync.status === 'syncing') return true
-    return !sync.caught_up && sync.status !== 'error' && !sync.error
+    return !sync.anonymous && !sync.caught_up && sync.status !== 'error' && !sync.error
   })
   return busy ? 5000 : 30000
 }

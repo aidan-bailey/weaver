@@ -133,6 +133,7 @@ type CISyncProgress struct {
 	RunsETag          string
 	ListFloorAt       *time.Time // creation time of the oldest run the list page covers; nil when it covers every run
 	ActiveWorkflowIDs []int64    // nil: the workflows were never read
+	WorkflowsReadAt   *time.Time // when the workflows were last read; nil: never
 	SeededBranch      *string    // the default branch the seed last read
 	CaughtUp          bool
 	Active            bool // has an unfinished run

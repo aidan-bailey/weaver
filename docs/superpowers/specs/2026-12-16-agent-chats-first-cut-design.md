@@ -159,10 +159,12 @@ rows and chat rows.
 - `canCloseAgent(session, canManage)` in `web/src/utils/agentSession.ts`: live, not closing, no
   failed close, and `canManage`. `AgentSessionPane` uses it for its existing button.
 - `CloseAgentButton` (`web/src/components/agent/CloseAgentButton.tsx`): props `projectKey`,
-  `itemNumber`, `namespace` (already through `paneNamespace`), `displayId`, `show` and
-  `variant: 'icon' | 'text'`. It draws the button while `show`, and `CloseAgentModal` while its
-  dialog is open, whether or not `show` still holds, so the refetch that flips the row to
-  "Closing" never unmounts an open dialog. The icon variant is lucide's `CircleX` with the app's
+  `itemNumber`, `namespace` (the item's real slug; the button applies `paneNamespace`), `displayId`,
+  `show` and `variant: 'icon' | 'text'`. It draws the button while `show`, and `CloseAgentModal`
+  while its dialog is open, whether or not `show` still holds, so the refetch that flips the row to
+  "Closing" never unmounts an open dialog. The same file exports the bare icon button
+  (`CloseAgentIcon`) for the dock's list, whose dialog `Dock` owns: a dialog inside the list would
+  send its Escape to the list's own key handler, and close with the list. The icon variant is lucide's `CircleX` with the app's
   tooltip ("Close session") and the accessible name "Close the agent session for {{item}}"
   (`agent.close.rowLabel`); the text variant is the pane's "Close session" button.
 - `CloseAgentModal` reads its result with `await close.mutateAsync()` (the web rule for a mutation
@@ -216,11 +218,13 @@ an item page for the route effect (`itemPage: true`), so a visit asks for the it
 as the item's own page does, and leaving the pull request page takes the path leaving an item page
 takes. A pull request with no session item reports nothing.
 
-**What the frame exposes.** `DockFrame` gains `pageItem: AssistantItemRef | null` (stable while its
-key is) and `pagePullRequest: number | null`. They change on navigation only, so they belong to the
+**What the provider exposes.** `DockLists` gains `mismatch` (below) and `pagePullRequest: number |
+null`. Both follow from `display.shown`, so they change as often as it does and belong with it. The
+page's item they are judged against is the one the route effect last applied, set in that effect
+beside the state it commits, so moving from one item page to the next never draws the line for a
 frame.
 
-**The mismatch.** `pageMismatch(shown, pageItem)` in `web/src/utils/dock.ts`:
+**The mismatch.** `pageMismatch(shown, pageItem, onWorkspace)` in `web/src/utils/dock.ts`:
 
 - `none` when the dock shows General or the agents view with no item, or shows the page's item;
 - `differs` (with the page's item) when the dock shows an item and the page has another;
@@ -235,14 +239,15 @@ For `differs`, `Dock` draws a line under the top line (above the tabs), `role="s
 icon after the title (lucide `Unlink`) with the tooltip and accessible text "Not the page you are
 on" (`dock.mismatch.elsewhere`), and no button. The list being open hides neither.
 
-**The way back.** A new action `showPageItem()` runs the route effect's own step for the page's
+**The way back.** A new action `showPageItem()` (a promise that rejects when its lookup fails, as
+`pickRow` does; the dock shows the failure under the top line) runs the route effect's own step for the page's
 item (`onRouteChange` with the same `ask`), starts its lookup if it returns one, and then keeps the
 view the dock shows now as the override when it differs from the kept view, as a graph selection
 does. It never calls `openItemConversation` beyond what that step's lookup does. The reducer part is
 a pure function in `web/src/utils/assistantTabs.ts` with unit tests.
 
-**The pull request in the top line.** When the dock shows the page's item and `pagePullRequest` is
-set, the top line reads "ADEVT-12 · PR #4" (`dock.topLine.pullRequest`), before the title.
+**The pull request in the top line.** `pagePullRequest` is the reported number while the dock shows
+the reported item, else null. When it is set, the top line reads "ADEVT-12 · PR #4" (`dock.topLine.pullRequest`), before the title.
 
 ### 5. The sidebar entry (ADEVT-1435)
 

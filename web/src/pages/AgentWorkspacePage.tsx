@@ -67,6 +67,12 @@ export function AgentWorkspacePage() {
   const [descriptionOpen, setDescriptionOpen] = useState(false)
   // The chat-only header shows its description open for each item: the item a user collapsed it on is the one remembered.
   const [collapsedItemKey, setCollapsedItemKey] = useState<string | null>(null)
+  // Picking another item forgets the collapse, so coming back to the first one finds its description open again.
+  const [lastItemKey, setLastItemKey] = useState(itemKey)
+  if (lastItemKey !== itemKey) {
+    setLastItemKey(itemKey)
+    setCollapsedItemKey(null)
+  }
   const itemDescriptionOpen = collapsedItemKey !== itemKey
 
   // The shown item's title as its loom session row has it.

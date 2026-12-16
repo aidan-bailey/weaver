@@ -463,6 +463,25 @@ func main() {
 		Interval: issueCfg.PollInterval,
 		Fn:       issueTask.Run,
 	})
+	// Read-only copy of GitHub Actions: every wanted GitHub repository's runs,
+	// their jobs and the excerpts of failed jobs' logs. Like issue sync it is
+	// always scheduled and asks the settings (Admin > Integrations) before every
+	// claim; the CI_SYNC_* variables are the defaults until a setting is saved.
+	ciCfg := config.LoadCISync(os.Getenv)
+	ciSettings := service.NewCISyncSettingsReader(systemSettingRepo, ciCfg.Defaults(), log.Logger)
+	ciTask := workers.NewCISyncTask(
+		repository.NewGitHubCISyncRepository(db),
+		vcsgithub.NewActionsClient(cfg.GitHubAPIURL, &http.Client{Timeout: 15 * time.Second}, nil),
+		repoSyncer.Credentials(),
+		ciSettings,
+		workers.CISyncConfig{Timeout: ciCfg.Timeout, Concurrency: ciCfg.Concurrency},
+		anonGate,
+		log.Logger)
+	scheduler.Add(workers.PeriodicTask{
+		Name:     "repository.ci",
+		Interval: ciCfg.PollInterval,
+		Fn:       ciTask.Run,
+	})
 	// Trim the server log to its retention (the saved setting, else the
 	// SERVER_LOG_* variables), reading it on every run. It is its own task with
 	// its own budget: a log far over a lowered limit takes several runs to
@@ -480,6 +499,13 @@ func main() {
 	} else {
 		log.Info().Bool("enabled", now.Enabled).Dur("interval", now.Interval).Dur("anon_interval", now.AnonInterval).
 			Msg("GitHub issue sync scheduled; an administrator can change these under Admin > Integrations")
+	}
+	if now, err := ciSettings.Effective(ctx); err != nil {
+		log.Warn().Err(err).Msg("GitHub CI sync scheduled; could not read whether it is on")
+	} else {
+		log.Info().Bool("enabled", now.Enabled).Dur("interval", now.Interval).Dur("active_interval", now.ActiveInterval).
+			Dur("anon_interval", now.AnonInterval).
+			Msg("GitHub CI sync scheduled; an administrator can change these under Admin > Integrations")
 	}
 
 	// Loom agent sessions (optional): refresh their state, end gone ones, revoke
@@ -744,6 +770,7 @@ func main() {
 		mirrorTask.Shutdown()
 	}
 	issueTask.Shutdown()
+	ciTask.Shutdown()
 	// Flush the activity log, then stop the consumer, both before the NATS
 	// connection and the database close. Entries published while shutting
 	// down are consumed at the next start.

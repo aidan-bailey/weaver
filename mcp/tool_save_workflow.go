@@ -17,18 +17,18 @@ import (
 
 func saveWorkflowTool(string) mcp.Tool {
 	return rawTool("save_workflow",
-		"Create (omit workflow) or edit a system workflow, listing only changes. Statuses match by name, transitions by from and to (name or display name): a new one adds, remove: true removes. Removing a transition deletes its actions: list each in drops_actions_on, or nothing is saved.",
+		"Create (omit workflow) or edit a system workflow, listing only changes. Statuses match by name, transitions by from and to (name or display name): a new one adds, remove: true removes it and its transitions. Removing a transition deletes its actions: list each in drops_actions_on, or nothing is saved.",
 		`{"type":"object","properties":{
 "workflow":{"type":"string","description":"Name or ID; omit to create"},
 "name":{"type":"string"},
 "description":{"type":"string","description":"Empty clears it"},
-"agent_moves_items":{"type":"boolean","description":"A session started on an item moves it through the statuses"},
-"merged_status":{"type":"string","description":"Status name an item moves to when its pull request merges; empty clears it"},
+"agent_moves_items":{"type":"boolean","description":"Agent sessions move the items"},
+"merged_status":{"type":"string","description":"Status name items move to when their PR merges; empty clears"},
 "statuses":{"type":"array","items":{"type":"object","required":["name"],"properties":{
 "name":{"type":"string","description":"Lowercase, e.g. in_review"},
 "display_name":{"type":"string"},
 "category":{"type":"string","enum":["todo","in_progress","done","cancelled"]},
-"position":{"type":"integer","description":"Edit only: 0-based"},
+"position":{"type":"integer","description":"Edit only: 0-based, in the final list"},
 "remove":{"type":"boolean"}}}},
 "transitions":{"type":"array","items":{"type":"object","required":["from","to"],"properties":{
 "from":{"type":"string"},"to":{"type":"string"},

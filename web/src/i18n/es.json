@@ -704,6 +704,7 @@
   "errors.agent_session_active": "Este elemento ya tiene una sesión de agente activa.",
   "errors.agent_session_agent_unknown": "No existe ningún agente de sesión \"{{agent}}\".",
   "errors.agent_session_agent_refused": "Un agente no puede iniciar una sesión como otro agente.",
+  "errors.agent_session_agent_too_large": "Las instrucciones del agente y la tarea juntas son demasiado grandes para enviarlas (máximo {{max}} bytes).",
   "errors.agent_session_ask_closed": "Esa pregunta ya no está abierta: {{message}}",
   "errors.agent_session_closing": "Esta sesión del agente se está cerrando.",
   "errors.queued_start_close_failed": "El cierre de la sesión falló, así que no se inició la siguiente sesión.",

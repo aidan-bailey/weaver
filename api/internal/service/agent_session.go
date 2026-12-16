@@ -614,6 +614,14 @@ func errAgentTransitionPromptTooLong() error {
 		map[string]string{"max": fmt.Sprint(agentMaxTransitionPrompt)})
 }
 
+// errAgentSessionAgentTooLarge refuses a start whose agent's instructions and
+// task text together pass agentMaxTransitionPrompt.
+func errAgentSessionAgentTooLarge() error {
+	return model.NewKeyedError(model.ErrUnprocessable, "agent_session_agent_too_large",
+		"the agent's instructions and the task together are too large to send to the session",
+		map[string]string{"max": fmt.Sprint(agentMaxTransitionPrompt)})
+}
+
 // errAgentSessionAgentRefused refuses the agent bot a start that names an
 // agent.
 func errAgentSessionAgentRefused() error {
@@ -918,6 +926,11 @@ func (s *AgentSessionService) planStartFor(ctx context.Context, info *model.Auth
 	if err != nil {
 		return nil, err
 	}
+	// The agent's instructions travel in the prompt beside the task, so the two
+	// share the transition prompt's cap.
+	if agent != nil && len(agent.Text)+len(transitionPrompt) > agentMaxTransitionPrompt {
+		return nil, errAgentSessionAgentTooLarge()
+	}
 	launchAccount, permissionMode, toolSet := strings.TrimSpace(in.Account), "", assistant.ToolSetAgent
 	if agent != nil {
 		launchAccount = firstNonEmpty(launchAccount, deref(agent.Account))
@@ -966,6 +979,11 @@ func (s *AgentSessionService) planStartFor(ctx context.Context, info *model.Auth
 		TransitionPrompt: transitionPrompt,
 		PostOutput:       in.PostOutput && transitionPrompt != "",
 		HomeRepo:         picked.Home,
+	}
+	if agent != nil {
+		// Where the agent's instructions travel: in the first prompt, as a
+		// section of their own.
+		data.Agent = &agentPromptAgent{Name: agent.Name, Instructions: agent.Text}
 	}
 	for i := range picked.Linked {
 		l := agentPromptRepo{Name: agentRepoName(&picked.Linked[i])}

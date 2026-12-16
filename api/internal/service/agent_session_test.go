@@ -3836,3 +3836,48 @@ func TestAgentStart_AgentIDWinsOverAgent(t *testing.T) {
 		t.Fatalf("missing id: %v", err)
 	}
 }
+
+// A start whose agent's instructions and task together pass the transition
+// prompt cap fails before loom is called or a row is written; one byte fewer
+// starts, with the agent's section in the first prompt.
+func TestStart_AgentAndTaskOverTheCap(t *testing.T) {
+	const instructionsLen = 16384
+	agent := qsSessionAgent("implementer")
+	text := strings.Repeat("i", instructionsLen)
+	agent.Instructions = &text
+	start := func(e *asEnv, in StartAgentInput) error {
+		d := e.deps(e.loom)
+		d.Agents = NewAssistantAgentService(AssistantAgentDeps{Repo: newAagRepo(agent)}).In(assistant.PlaceSession)
+		e.svc = NewAgentSessionService(d)
+		_, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, in)
+		return err
+	}
+
+	e := newASEnv(t)
+	err := start(e, StartAgentInput{Agent: "implementer", TransitionPrompt: strings.Repeat("t", agentMaxTransitionPrompt-instructionsLen+1)})
+	_, params := model.ErrorKey(err)
+	if !errors.Is(err, model.ErrUnprocessable) || asKey(err) != "agent_session_agent_too_large" || params["max"] != fmt.Sprint(agentMaxTransitionPrompt) {
+		t.Fatalf("got %v %v", err, params)
+	}
+	if len(e.sessions.rows) != 0 || len(e.keys.minted) != 0 || len(e.loom.created) != 0 {
+		t.Fatalf("a refused start must write nothing: rows %d keys %d creates %d", len(e.sessions.rows), len(e.keys.minted), len(e.loom.created))
+	}
+
+	e = newASEnv(t)
+	if err := start(e, StartAgentInput{Agent: "implementer", TransitionPrompt: strings.Repeat("t", agentMaxTransitionPrompt-instructionsLen)}); err != nil {
+		t.Fatalf("one byte fewer must start: %v", err)
+	}
+	if len(e.loom.created) != 1 {
+		t.Fatalf("loom creates: %d", len(e.loom.created))
+	}
+	if p := e.loom.created[0].Prompt; !strings.Contains(p, "## Your role: implementer\n") || !strings.Contains(p, "[Instructions]\n"+text+"\n[End instructions]") {
+		t.Fatalf("the first prompt lacks the agent's section:\n%.600s", p)
+	}
+
+	// No agent, no rule: a task at the cap on its own starts.
+	e = newASEnv(t)
+	if _, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23,
+		StartAgentInput{TransitionPrompt: strings.Repeat("t", agentMaxTransitionPrompt)}); err != nil {
+		t.Fatalf("a plain start's task at the cap must start: %v", err)
+	}
+}

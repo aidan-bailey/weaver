@@ -1077,7 +1077,9 @@ sidebar entry, palette entries and workspace link show for that user too.
   the start's value, else the agent's, else the workspace's; the permission mode is the agent's
   (none leaves it to the workspace); the tool set the session's MCP server gets as `WEAVER_TOOLSET`
   is the agent's, else `agent`. What the session writes with its key is marked "via <agent>" (see
-  below).
+  below). The agent's instructions travel in the first prompt as a `## Your role: <Name>` section
+  between the Environment block and `## Task`; a start whose agent instructions plus task text pass
+  `agentMaxTransitionPrompt` fails with `agent_session_agent_too_large`, before loom is called.
 - The prompt gains a "Status" section when the item's workflow has `agent_moves_items` on
   (`ItemWorkflowResolver`, `api/internal/service/item_workflow.go`, finds the workflow: the type's
   mapping in the project, else the project's default; `agentPromptStatusFor`,

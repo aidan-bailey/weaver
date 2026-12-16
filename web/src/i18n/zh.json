@@ -704,6 +704,7 @@
   "errors.agent_session_active": "此事项已有一个活动的代理会话。",
   "errors.agent_session_agent_unknown": "没有名为 \"{{agent}}\" 的会话代理。",
   "errors.agent_session_agent_refused": "代理不能以另一个代理的身份启动会话。",
+  "errors.agent_session_agent_too_large": "代理的指令和任务加在一起过大，无法发送（最多 {{max}} 字节）。",
   "errors.agent_session_ask_closed": "该问题已不再开放：{{message}}",
   "errors.agent_session_closing": "此代理会话正在关闭。",
   "errors.queued_start_close_failed": "会话关闭失败，因此未启动下一个会话。",

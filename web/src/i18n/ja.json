@@ -704,6 +704,7 @@
   "errors.agent_session_active": "このアイテムには既にアクティブなエージェントセッションがあります。",
   "errors.agent_session_agent_unknown": "セッションエージェント \"{{agent}}\" はありません。",
   "errors.agent_session_agent_refused": "エージェントは別のエージェントとしてセッションを開始できません。",
+  "errors.agent_session_agent_too_large": "エージェントの指示とタスクを合わせると大きすぎて送信できません（最大 {{max}} バイト）。",
   "errors.agent_session_ask_closed": "その質問はもう受け付けていません: {{message}}",
   "errors.agent_session_closing": "このエージェントセッションは閉じている途中です。",
   "errors.queued_start_close_failed": "セッションを閉じる処理に失敗したため、次のセッションは開始されませんでした。",

@@ -214,6 +214,7 @@
   "errors.agent_session_active": "This item already has an active agent session.",
   "errors.agent_session_agent_unknown": "There is no session agent \"{{agent}}\".",
   "errors.agent_session_agent_refused": "An agent can't start a session as another agent.",
+  "errors.agent_session_agent_too_large": "The agent's instructions and the task together are too large to send (at most {{max}} bytes).",
   "errors.agent_session_ask_closed": "That question is no longer open: {{message}}",
   "errors.agent_session_closing": "This agent session is being closed.",
   "errors.queued_start_close_failed": "The session's close failed, so the next session wasn't started.",

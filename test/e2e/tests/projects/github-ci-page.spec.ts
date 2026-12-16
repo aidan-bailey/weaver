@@ -7,7 +7,7 @@ const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
 // The GitHub stub's Actions fixtures for a ci-* repository (see github-ci.spec.ts): CI #812 (run 9000000001) failed
 // on main in job test-api's step "Run tests", with a title of HTML; CI #813 runs on feature/x; Docs #311 succeeded
-// on main. withSyncedCI waits for the copy, so each test spends up to 30 s there before the page loads.
+// on main; CI #814 is a fork's pull request on a branch named main, succeeded, and never the gate's. withSyncedCI waits for the copy, so each test spends up to 30 s there before the page loads.
 const RUN_FAILED = 9000000001;
 const TITLE = 'Merge <b>bold</b> <script>window.__ci_xss=1</script>';
 
@@ -65,13 +65,14 @@ test.describe('GitHub CI page', () => {
       await expect(failedCI).toContainText('test-api');
       const docs = row.getByRole('link').filter({ hasText: 'Docs' });
       await expect(docs.getByRole('img', { name: 'Succeeded', exact: true })).toBeVisible();
-      await expect(row.getByRole('link')).toHaveCount(2); // not the run on feature/x
+      await expect(row.getByRole('link')).toHaveCount(2); // not the run on feature/x, nor the fork's newer CI #814
 
-      await expect(runRows(page)).toHaveCount(3);
+      await expect(runRows(page)).toHaveCount(4);
       await expect(runRow(page, 'CI #813').getByRole('img', { name: 'Running', exact: true })).toBeVisible();
       await expect(runRow(page, 'CI #813')).toContainText('feature/x');
       await expect(runRow(page, 'Docs #311').getByRole('img', { name: 'Succeeded', exact: true })).toBeVisible();
       await expect(runRow(page, 'CI #812').getByRole('img', { name: 'Failed', exact: true })).toBeVisible();
+      await expect(runRow(page, 'CI #814').getByRole('img', { name: 'Succeeded', exact: true })).toBeVisible();
 
       // Sync now asks the API; the router sends /ci-runs/sync to the sync handler, not to /{repoId}/{runId}.
       await expect(page.getByText(/^Synced /)).toBeVisible();
@@ -89,7 +90,7 @@ test.describe('GitHub CI page', () => {
     await api.withSyncedCI(request, getAdminToken(), testUser.token, testProject.key, async () => {
       await page.goto(`/d/projects/${testProject.key}/ci`);
       await waitForPageReady(page);
-      await expect(runRows(page)).toHaveCount(3);
+      await expect(runRows(page)).toHaveCount(4);
 
       const state = page.getByRole('combobox', { name: 'State', exact: true });
       await state.selectOption('failed');
@@ -199,7 +200,7 @@ test.describe('GitHub CI page', () => {
       await expect(page).toHaveURL(/\/d\/projects$/);
       await sidebar(page).getByRole('link', { name: 'CI', exact: true }).click();
       await expect(page).toHaveURL(/\/d\/ci$/);
-      await expect(runRows(page).filter({ hasText: repo.name })).toHaveCount(3);
+      await expect(runRows(page).filter({ hasText: repo.name })).toHaveCount(4);
     });
   });
 

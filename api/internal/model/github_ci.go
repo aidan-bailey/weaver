@@ -81,6 +81,7 @@ type GitHubCIRun struct {
 	Conclusion     *string
 	HeadBranch     *string
 	HeadSHA        string
+	FromFork       bool // head_repository is another repository than repository: never in the gate
 	ActorLogin     *string
 	ActorAvatarURL *string
 	HTMLURL        string

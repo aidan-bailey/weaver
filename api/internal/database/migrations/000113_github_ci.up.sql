@@ -34,6 +34,7 @@ CREATE TABLE github_ci_runs (
     conclusion           TEXT,
     head_branch          TEXT,
     head_sha             TEXT NOT NULL,
+    from_fork            BOOLEAN NOT NULL DEFAULT false, -- head_repository is another repository: never in the gate
     actor_login          TEXT,
     actor_avatar_url     TEXT,
     html_url             TEXT NOT NULL,

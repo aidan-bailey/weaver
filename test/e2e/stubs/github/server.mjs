@@ -225,6 +225,9 @@ function serveIssues(req, res, url, repo, kind, number) {
 //     (its step "Run tests" failed) and test-web succeeded.
 //   - 9000000002: CI on feature/x, a pull request, in progress, one job.
 //   - 9000000003: workflow Docs (12) on main, completed with success.
+//   - 9000000004: CI on main from a fork (head_repository is another
+//     repository), a pull request, completed with success, newer than
+//     9000000001: it must not turn CI's gate green.
 // Workflow 13 is disabled_manually. Times are fixed at the stub's start, hours
 // back, so no run is "active" (unfinished and updated in the last hour) and
 // none is old enough to be pruned.
@@ -246,7 +249,11 @@ const CI_RUNS = [
   { id: 9000000001, workflow: 11, number: 812, title: 'Merge <b>bold</b> <script>window.__ci_xss=1</script>', branch: 'main', sha: 'a73c6cb0a1b2c3d4e5f60718293a4b5c6d7e8f90', event: 'push', status: 'completed', conclusion: 'failure', created: 0, updated: 362 },
   { id: 9000000002, workflow: 11, number: 813, title: 'Add the feature', branch: 'feature/x', sha: '1f0e2aa0a1b2c3d4e5f60718293a4b5c6d7e8f90', event: 'pull_request', status: 'in_progress', conclusion: null, created: 3600, updated: 3610 },
   { id: 9000000003, workflow: 12, number: 311, title: 'Publish the docs', branch: 'main', sha: 'a73c6cb0a1b2c3d4e5f60718293a4b5c6d7e8f90', event: 'push', status: 'completed', conclusion: 'success', created: 7200, updated: 7241 },
+  { id: 9000000004, workflow: 11, number: 814, title: 'Tidy the README from a fork', branch: 'main', sha: '0f0f0f0fa1b2c3d4e5f60718293a4b5c6d7e8f90', event: 'pull_request', status: 'completed', conclusion: 'success', created: 5400, updated: 5460, fork: true },
 ]
+// GitHub's repository IDs: every ci-* repository's own, and the fork's.
+const CI_REPO_ID = 77000001
+const CI_FORK_REPO_ID = 77000002
 // Steps' and jobs' times are seconds after their run's creation.
 const CI_JOBS = {
   9000000001: [
@@ -288,6 +295,8 @@ function ciRunJSON(repo, r) {
     updated_at: ciTime(r.updated, r.t0),
     run_started_at: ciTime(r.created, r.t0),
     actor: ghUser,
+    repository: { id: CI_REPO_ID },
+    head_repository: { id: r.fork ? CI_FORK_REPO_ID : CI_REPO_ID },
   }
 }
 

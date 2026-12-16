@@ -25,7 +25,7 @@ import (
 // DISTINCT ON), so the subselect runs once per returned run and not per
 // candidate row.
 const ciRunColumns = `r.id, r.source_repository_id, r.run_id, r.workflow_id, r.name, r.title, r.path,
-	r.run_number, r.run_attempt, r.event, r.status, r.conclusion, r.head_branch, r.head_sha,
+	r.run_number, r.run_attempt, r.event, r.status, r.conclusion, r.head_branch, r.head_sha, r.from_fork,
 	r.actor_login, r.actor_avatar_url, r.html_url, r.github_created_at, r.github_updated_at,
 	r.run_started_at, r.jobs_read_at, r.jobs_wanted, r.jobs_final,
 	COALESCE((SELECT array_agg(j.name ORDER BY j.started_at, j.id) FROM github_ci_jobs j
@@ -58,7 +58,10 @@ ORDER BY lower(sr.name), sr.id`
 
 // ciGateQuery returns the newest run of each workflow among the runs on a
 // repository's branch, for the repositories and branches in the parallel
-// arrays $1 and $2 (newest by creation time, then ID, as the list orders).
+// arrays $1 and $2 (newest by creation time, then ID, as the list orders),
+// leaving out runs from a fork: a fork's pull request reports its own branch
+// name as head_branch, so one named like the default branch would otherwise
+// set the gate.
 // DISTINCT ON runs in a subquery so the failed-jobs subselect of
 // ciRunColumns runs only for the rows it keeps. The order matches
 // idx_github_ci_runs_gate.
@@ -66,6 +69,7 @@ const ciGateQuery = `SELECT ` + ciRunColumns + ` FROM (
 	SELECT DISTINCT ON (r.source_repository_id, r.workflow_id) r.*
 	FROM unnest($1::uuid[], $2::text[]) AS g(repo_id, branch)
 	JOIN github_ci_runs r ON r.source_repository_id = g.repo_id AND r.head_branch = g.branch
+	WHERE NOT r.from_fork
 	ORDER BY r.source_repository_id, r.workflow_id, r.github_created_at DESC, r.id DESC
 ) r`
 
@@ -127,7 +131,7 @@ func scanCIRun(s sourceRepoScanner) (model.GitHubCIRun, error) {
 	var started, jobsRead sql.NullTime
 	var failed pq.StringArray
 	if err := s.Scan(&run.ID, &run.RepositoryID, &run.RunID, &run.WorkflowID, &run.Name, &run.Title, &run.Path,
-		&run.RunNumber, &run.RunAttempt, &run.Event, &run.Status, &conclusion, &headBranch, &run.HeadSHA,
+		&run.RunNumber, &run.RunAttempt, &run.Event, &run.Status, &conclusion, &headBranch, &run.HeadSHA, &run.FromFork,
 		&actor, &avatar, &run.HTMLURL, &run.GitHubCreatedAt, &run.GitHubUpdatedAt,
 		&started, &jobsRead, &run.JobsWanted, &run.JobsFinal, &failed); err != nil {
 		return model.GitHubCIRun{}, err

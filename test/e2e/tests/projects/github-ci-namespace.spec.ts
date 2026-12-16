@@ -36,7 +36,7 @@ test.describe('GitHub CI in a namespace', () => {
           await expect(page).toHaveURL(new RegExp(`/${slug}/ci$`));
 
           const rows = page.getByRole('row').filter({ has: page.getByRole('link', { name: /#\d+$/ }) });
-          await expect(rows).toHaveCount(3);
+          await expect(rows).toHaveCount(4); // the stub's four ci-* runs, one from a fork
           await rows.filter({ has: page.getByRole('link', { name: 'CI #812', exact: true }) }).getByText(TITLE, { exact: true }).click();
           await expect(page).toHaveURL(new RegExp(`/${slug}/ci/${repo.id}/${RUN_FAILED}$`));
           await expect(page.getByRole('heading', { level: 1, name: TITLE, exact: true })).toBeVisible();

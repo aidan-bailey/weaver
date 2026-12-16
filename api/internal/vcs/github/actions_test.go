@@ -171,6 +171,54 @@ func TestActionsClient_NullableFields(t *testing.T) {
 	}
 }
 
+// A run is from a fork when its head_repository is another repository than
+// its repository, or, for a pull request, when GitHub sends head_repository as
+// null (the fork was deleted); a missing key is not a fork. ListRuns and
+// GetRun decode the same row.
+func TestActionsClient_FromFork(t *testing.T) {
+	cases := []struct {
+		name, fields string
+		want         bool
+	}{
+		{"same repository", `"event":"push","repository":{"id":10},"head_repository":{"id":10}`, false},
+		{"another repository", `"event":"pull_request","repository":{"id":10},"head_repository":{"id":11}`, true},
+		{"another repository, pull_request_target", `"event":"pull_request_target","repository":{"id":10},"head_repository":{"id":11}`, true},
+		{"head_repository null on a pull request", `"event":"pull_request","repository":{"id":10},"head_repository":null`, true},
+		{"head_repository null on a pull_request_review", `"event":"pull_request_review","repository":{"id":10},"head_repository":null`, true},
+		{"head_repository null on a push", `"event":"push","repository":{"id":10},"head_repository":null`, false},
+		{"head_repository missing on a pull request", `"event":"pull_request","repository":{"id":10}`, false},
+		{"head_repository without an id", `"event":"pull_request","repository":{"id":10},"head_repository":{}`, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			row := `{"id":1,"name":"CI","display_title":"t","path":"p","run_number":1,"status":"completed",
+				"conclusion":"success","workflow_id":2,"head_branch":"main","head_sha":"s","html_url":"u",
+				"created_at":"2026-12-10T08:00:00Z","updated_at":"2026-12-10T08:00:00Z",` + c.fields + `}`
+			cl := newTestActionsClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/runs") {
+					writeJSON(w, `{"total_count":1,"workflow_runs":[`+row+`]}`)
+					return
+				}
+				writeJSON(w, row)
+			})
+			page, err := cl.ListRuns(context.Background(), testRepoURL, "", "", "")
+			if err != nil {
+				t.Fatalf("ListRuns: %v", err)
+			}
+			if got := page.Runs[0].FromFork; got != c.want {
+				t.Errorf("ListRuns: FromFork = %v, want %v", got, c.want)
+			}
+			run, _, err := cl.GetRun(context.Background(), testRepoURL, "", 1)
+			if err != nil {
+				t.Fatalf("GetRun: %v", err)
+			}
+			if run.FromFork != c.want {
+				t.Errorf("GetRun: FromFork = %v, want %v", run.FromFork, c.want)
+			}
+		})
+	}
+}
+
 func TestActionsClient_GetRun(t *testing.T) {
 	var path string
 	c := newTestActionsClient(t, func(w http.ResponseWriter, r *http.Request) {

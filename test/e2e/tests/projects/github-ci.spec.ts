@@ -7,7 +7,8 @@ const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
 // The GitHub stub serves Actions fixtures for any weaver-e2e repository named ci-*: run 9000000001 (CI on main,
 // failed: job test-api failed in its step "Run tests", test-web succeeded), 9000000002 (CI on feature/x, in
-// progress) and 9000000003 (Docs on main, succeeded); workflows CI and Docs active, a third disabled. A job's log
+// progress), 9000000003 (Docs on main, succeeded) and 9000000004 (CI on main from a fork's pull request,
+// succeeded: never the gate's); workflows CI and Docs active, a third disabled. A job's log
 // needs a credential and sits behind a redirect whose target refuses an Authorization header. The worker syncs a
 // new repository within seconds (CI_SYNC_POLL_INTERVAL in docker-compose.e2e.yml). Nothing but E2E runs the sync's
 // and the read API's SQL against Postgres, or the log download against a redirect: this spec proves them through
@@ -15,6 +16,7 @@ const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 const RUN_FAILED = 9000000001;
 const RUN_RUNNING = 9000000002;
 const RUN_DOCS = 9000000003;
+const RUN_FORK = 9000000004;
 
 // Same sign-in as the testUser fixture: change the temporary password first.
 async function signIn(request: APIRequestContext, email: string, password: string): Promise<string> {
@@ -29,7 +31,7 @@ test.describe('GitHub CI', () => {
       const scope = { project: `default/${testProject.key}` };
       const list = await api.listCIRuns(request, testUser.token, scope);
       expect(list.status).toBe(200);
-      expect(list.data.map((r) => r.run_id)).toEqual([RUN_DOCS, RUN_RUNNING, RUN_FAILED]); // newest first
+      expect(list.data.map((r) => r.run_id)).toEqual([RUN_DOCS, RUN_FORK, RUN_RUNNING, RUN_FAILED]); // newest first
       const failed = list.data.find((r) => r.run_id === RUN_FAILED)!;
       expect(failed.state).toBe('failed');
       expect(failed.failed_jobs).toEqual(['test-api']);
@@ -91,13 +93,19 @@ test.describe('GitHub CI', () => {
       const r = data.repositories.find((x) => x.repository.id === repo.id)!;
       expect(r.sync.anonymous).toBe(false);
       expect(r.sync.error).toBeNull();
-      // Workflow name order; run 2 is on feature/x, so not in the gate.
+      // Workflow name order; run 2 is on feature/x, so not in the gate, and the fork's newer CI run on a branch
+      // named main is left out, so CI stays failed.
       expect(r.gate.map((run) => [run.name, run.run_id])).toEqual([
         ['CI', RUN_FAILED],
         ['Docs', RUN_DOCS],
       ]);
       expect(r.gate[0].failed_jobs).toEqual(['test-api']);
       expect(r.gate[1].state).toBe('succeeded');
+      // The fork's run stays in the list.
+      const list = await api.listCIRuns(request, testUser.token, { project: `default/${testProject.key}` });
+      expect(list.data).toHaveLength(4);
+      const fork = list.data.find((run) => run.run_id === RUN_FORK)!;
+      expect([fork.head_branch, fork.state, fork.event]).toEqual(['main', 'succeeded', 'pull_request']);
     });
   });
 
@@ -110,20 +118,20 @@ test.describe('GitHub CI', () => {
       };
       expect(await ids({ state: 'running' })).toEqual([RUN_RUNNING]);
       expect(await ids({ state: 'failed' })).toEqual([RUN_FAILED]);
-      expect(await ids({ branch: 'main' })).toEqual([RUN_DOCS, RUN_FAILED]);
+      expect(await ids({ branch: 'main' })).toEqual([RUN_DOCS, RUN_FORK, RUN_FAILED]);
       expect(await ids({ run_id: String(RUN_RUNNING) })).toEqual([RUN_RUNNING]);
       expect(await ids({ run_id: `${RUN_FAILED},${RUN_DOCS}` })).toEqual([RUN_DOCS, RUN_FAILED]);
       expect(await ids({ repository: repo.id, branch: 'feature/x' })).toEqual([RUN_RUNNING]);
 
       const page1 = await api.listCIRuns(request, testUser.token, { project: `default/${testProject.key}`, limit: '2' });
-      expect(page1.data.map((r) => r.run_id)).toEqual([RUN_DOCS, RUN_RUNNING]);
+      expect(page1.data.map((r) => r.run_id)).toEqual([RUN_DOCS, RUN_FORK]);
       expect(page1.meta.has_more).toBe(true);
       const page2 = await api.listCIRuns(request, testUser.token, {
         project: `default/${testProject.key}`,
         limit: '2',
         cursor: page1.meta.cursor,
       });
-      expect(page2.data.map((r) => r.run_id)).toEqual([RUN_FAILED]);
+      expect(page2.data.map((r) => r.run_id)).toEqual([RUN_RUNNING, RUN_FAILED]);
       expect(page2.meta.has_more).toBe(false);
 
       expect((await api.listCIRuns(request, testUser.token, { state: 'nope' })).status).toBe(400);
@@ -165,9 +173,9 @@ test.describe('GitHub CI', () => {
     try {
       await api.withSyncedCI(request, getAdminToken(), testUser.token, testProject.key, async (repo) => {
         const mine = await api.listCIRuns(request, testUser.token, { project: `default/${testProject.key}` });
-        expect(mine.data.map((r) => r.run_id)).toEqual([RUN_DOCS, RUN_RUNNING, RUN_FAILED]);
+        expect(mine.data.map((r) => r.run_id)).toEqual([RUN_DOCS, RUN_FORK, RUN_RUNNING, RUN_FAILED]);
         const bare = await api.listCIRuns(request, testUser.token, { project: testProject.key });
-        expect(bare.data.map((r) => r.run_id)).toEqual([RUN_DOCS, RUN_RUNNING, RUN_FAILED]);
+        expect(bare.data.map((r) => r.run_id)).toEqual([RUN_DOCS, RUN_FORK, RUN_RUNNING, RUN_FAILED]);
 
         const theirs = await api.listCIRuns(request, testUser.token, { project: `default/${other.key}` });
         expect(theirs.status).toBe(200);
@@ -180,7 +188,7 @@ test.describe('GitHub CI', () => {
 
         // The whole scope of a user in both projects holds the repository once.
         const everywhere = await api.listCIRuns(request, testUser.token, {});
-        expect(everywhere.data.filter((r) => r.repository.id === repo.id).map((r) => r.run_id)).toEqual([RUN_DOCS, RUN_RUNNING, RUN_FAILED]);
+        expect(everywhere.data.filter((r) => r.repository.id === repo.id).map((r) => r.run_id)).toEqual([RUN_DOCS, RUN_FORK, RUN_RUNNING, RUN_FAILED]);
       });
     } finally {
       await api.deleteProject(request, testUser.token, other.key).catch(() => {});

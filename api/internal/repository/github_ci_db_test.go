@@ -479,6 +479,38 @@ func TestDB_CIGate(t *testing.T) {
 		}
 	})
 
+	t.Run("a run from a fork never sets the gate, and the list keeps it", func(t *testing.T) {
+		// A fork's pull request whose branch is named main, newer than the
+		// default branch's own run of Build (2), and one of a workflow only a
+		// fork ran.
+		fork := run(30, 10, "Build", "main", "completed", ciPtr("success"), 8*time.Hour)
+		fork.Event, fork.FromFork = "pull_request", true
+		forkOnly := run(31, 60, "Fork only", "main", "completed", ciPtr("failure"), 8*time.Hour)
+		forkOnly.FromFork = true
+		ciSeedRuns(t, db, w.Repo, fork, forkOnly)
+		if ids := ciRunIDs(gate(nil)[w.Repo]); !slices.Equal(ids, []int64{4, 2, 5, 6}) {
+			t.Errorf("gate with fork runs = %v, want 4 2 5 6 (the fork runs left out)", ids)
+		}
+		listed, _, err := repo.List(ctx, []uuid.UUID{w.Repo}, model.GitHubCIRunFilter{})
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		forks := 0
+		for _, r := range listed {
+			if r.RunID == 30 || r.RunID == 31 {
+				forks++
+				if !r.FromFork {
+					t.Errorf("listed fork run %d has FromFork false", r.RunID)
+				}
+			} else if r.FromFork {
+				t.Errorf("run %d has FromFork true", r.RunID)
+			}
+		}
+		if forks != 2 {
+			t.Errorf("the list holds %d of the 2 fork runs: %v", forks, ciRunIDs(listed))
+		}
+	})
+
 	t.Run("no repositories, no entries", func(t *testing.T) {
 		got, err := repo.Gate(ctx, nil, nil)
 		if err != nil || len(got) != 0 {

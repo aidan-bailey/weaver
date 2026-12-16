@@ -83,3 +83,12 @@ func TestCISyncStatesQuery_FiltersDeleted(t *testing.T) {
 		t.Error("ciSyncStatesQuery shows deleted repositories")
 	}
 }
+
+func TestCIGateQuery_LeavesOutForks(t *testing.T) {
+	if !strings.Contains(ciGateQuery, "WHERE NOT r.from_fork") {
+		t.Error("ciGateQuery lets a fork's run set the gate")
+	}
+	if !strings.Contains(ciUpsertRunQuery, "from_fork = EXCLUDED.from_fork") {
+		t.Error("ciUpsertRunQuery never updates from_fork")
+	}
+}

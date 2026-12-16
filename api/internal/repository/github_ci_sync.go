@@ -56,7 +56,7 @@ SELECT ` + sourceRepoColumns + `, claimed.lease_token, claimed.runs_etag, claime
 	claimed.active_workflow_ids, claimed.seeded_branch, claimed.caught_up, claimed.active, claimed.anonymous
 FROM claimed JOIN source_repositories sr ON sr.id = claimed.source_repository_id AND sr.deleted_at IS NULL`
 
-// ciUpsertRunQuery writes one run by (repository, run ID). $1..$20 are the
+// ciUpsertRunQuery writes one run by (repository, run ID). $1..$21 are the
 // columns in the order below. The inserted jobs_wanted is true for a run whose
 // status is not completed, or whose conclusion is failure, timed_out or
 // startup_failure: it must equal model.CIState(status, conclusion) being
@@ -73,8 +73,8 @@ FROM claimed JOIN source_repositories sr ON sr.id = claimed.source_repository_id
 // reuses them.
 const ciUpsertRunQuery = `INSERT INTO github_ci_runs (id, source_repository_id, run_id, workflow_id, name, title, path,
 	run_number, run_attempt, event, status, conclusion, head_branch, head_sha, actor_login, actor_avatar_url,
-	html_url, github_created_at, github_updated_at, run_started_at, jobs_wanted)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::text, $12::text, $13, $14, $15, $16, $17, $18, $19, $20,
+	html_url, github_created_at, github_updated_at, run_started_at, from_fork, jobs_wanted)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::text, $12::text, $13, $14, $15, $16, $17, $18, $19, $20, $21,
 	$11::text <> 'completed' OR COALESCE($12::text IN ('failure', 'timed_out', 'startup_failure'), false))
 ON CONFLICT (source_repository_id, run_id) DO UPDATE
 SET workflow_id = EXCLUDED.workflow_id, name = EXCLUDED.name, title = EXCLUDED.title, path = EXCLUDED.path,
@@ -83,6 +83,7 @@ SET workflow_id = EXCLUDED.workflow_id, name = EXCLUDED.name, title = EXCLUDED.t
     head_sha = EXCLUDED.head_sha, actor_login = EXCLUDED.actor_login, actor_avatar_url = EXCLUDED.actor_avatar_url,
     html_url = EXCLUDED.html_url, github_created_at = EXCLUDED.github_created_at,
     github_updated_at = EXCLUDED.github_updated_at, run_started_at = EXCLUDED.run_started_at,
+    from_fork = EXCLUDED.from_fork,
     jobs_wanted = github_ci_runs.jobs_wanted OR EXCLUDED.jobs_wanted,
     jobs_final = github_ci_runs.jobs_final AND EXCLUDED.status = 'completed'
                  AND github_ci_runs.run_attempt = EXCLUDED.run_attempt,
@@ -91,13 +92,15 @@ WHERE (github_ci_runs.workflow_id, github_ci_runs.name, github_ci_runs.title, gi
        github_ci_runs.run_number, github_ci_runs.run_attempt, github_ci_runs.event, github_ci_runs.status,
        github_ci_runs.conclusion, github_ci_runs.head_branch, github_ci_runs.head_sha,
        github_ci_runs.actor_login, github_ci_runs.actor_avatar_url, github_ci_runs.html_url,
-       github_ci_runs.github_created_at, github_ci_runs.github_updated_at, github_ci_runs.run_started_at)
+       github_ci_runs.github_created_at, github_ci_runs.github_updated_at, github_ci_runs.run_started_at,
+       github_ci_runs.from_fork)
   IS DISTINCT FROM
       (EXCLUDED.workflow_id, EXCLUDED.name, EXCLUDED.title, EXCLUDED.path,
        EXCLUDED.run_number, EXCLUDED.run_attempt, EXCLUDED.event, EXCLUDED.status,
        EXCLUDED.conclusion, EXCLUDED.head_branch, EXCLUDED.head_sha,
        EXCLUDED.actor_login, EXCLUDED.actor_avatar_url, EXCLUDED.html_url,
-       EXCLUDED.github_created_at, EXCLUDED.github_updated_at, EXCLUDED.run_started_at)`
+       EXCLUDED.github_created_at, EXCLUDED.github_updated_at, EXCLUDED.run_started_at,
+       EXCLUDED.from_fork)`
 
 // ciDeleteRunQuery removes one run; its jobs cascade. $1 = repository ID,
 // $2 = GitHub run ID.
@@ -330,7 +333,7 @@ func (r *GitHubCISyncRepository) UpsertRuns(ctx context.Context, repoID uuid.UUI
 		res, err := tx.ExecContext(ctx, ciUpsertRunQuery, id, repoID, run.RunID, run.WorkflowID, run.Name, run.Title,
 			run.Path, run.RunNumber, run.RunAttempt, run.Event, run.Status, run.Conclusion, run.HeadBranch, run.HeadSHA,
 			run.ActorLogin, run.ActorAvatarURL, run.HTMLURL, run.GitHubCreatedAt.UTC(), run.GitHubUpdatedAt.UTC(),
-			timeArgUTC(run.RunStartedAt))
+			timeArgUTC(run.RunStartedAt), run.FromFork)
 		if err != nil {
 			return 0, fmt.Errorf("upserting CI run %d: %w", run.RunID, err)
 		}

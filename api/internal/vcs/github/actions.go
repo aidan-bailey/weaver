@@ -1,7 +1,9 @@
 package github
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -91,6 +93,31 @@ type runRowJSON struct {
 		Login     string `json:"login"`
 		AvatarURL string `json:"avatar_url"`
 	} `json:"actor"`
+	Repository *struct {
+		ID *int64 `json:"id"`
+	} `json:"repository"`
+	// HeadRepository stays raw so a missing key (nil) and JSON null differ.
+	HeadRepository json.RawMessage `json:"head_repository"`
+}
+
+// fromFork reports whether the run came from a fork: head_repository names
+// another repository than repository, or is null on a pull request event (a
+// deleted fork). A missing head_repository, or one without an ID, is not a
+// fork, and neither is a null one on any other event.
+func (r runRowJSON) fromFork() bool {
+	if len(r.HeadRepository) == 0 {
+		return false
+	}
+	if bytes.Equal(bytes.TrimSpace(r.HeadRepository), []byte("null")) {
+		return strings.HasPrefix(r.Event, "pull_request")
+	}
+	var head struct {
+		ID *int64 `json:"id"`
+	}
+	if err := json.Unmarshal(r.HeadRepository, &head); err != nil || head.ID == nil {
+		return false
+	}
+	return r.Repository == nil || r.Repository.ID == nil || *head.ID != *r.Repository.ID
 }
 
 type jobRowJSON struct {
@@ -216,6 +243,7 @@ func (r runRowJSON) toRun() model.GitHubCIRun {
 		GitHubCreatedAt: r.CreatedAt.UTC(),
 		GitHubUpdatedAt: r.UpdatedAt.UTC(),
 		RunStartedAt:    utcPtr(r.RunStartedAt),
+		FromFork:        r.fromFork(),
 	}
 	if run.RunAttempt < 1 {
 		run.RunAttempt = 1

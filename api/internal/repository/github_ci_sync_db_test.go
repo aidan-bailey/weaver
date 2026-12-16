@@ -319,6 +319,25 @@ func TestDB_CIRuns_Upsert(t *testing.T) {
 		t.Errorf("an unchanged poll changed %d, want 0", n)
 	}
 
+	// from_fork is stored, and an update that changes only it writes it.
+	fromFork := func(runID int64) bool {
+		t.Helper()
+		var v bool
+		if err := db.QueryRow(`SELECT from_fork FROM github_ci_runs WHERE source_repository_id = $1 AND run_id = $2`, w.Repo, runID).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	forked := ciRun(12, "completed", ciPtr("success"), created)
+	forked.FromFork = true
+	if n := upsert(forked); n != 1 || !fromFork(12) {
+		t.Errorf("inserting a fork run changed %d with from_fork %v, want 1 and true", n, fromFork(12))
+	}
+	forked.FromFork = false
+	if n := upsert(forked); n != 1 || fromFork(12) {
+		t.Errorf("clearing from_fork changed %d with from_fork %v, want 1 and false", n, fromFork(12))
+	}
+
 	// A change to one run counts one, and the run keeps its stored ID.
 	var idBefore uuid.UUID
 	if err := db.QueryRow(`SELECT id FROM github_ci_runs WHERE source_repository_id = $1 AND run_id = 2`, w.Repo).Scan(&idBefore); err != nil {

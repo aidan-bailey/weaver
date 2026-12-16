@@ -813,6 +813,32 @@ export async function setProjectDefaultWorkflow(
   if (!res.ok()) throw new Error(`Set project default workflow failed (${res.status()}): ${await res.text()}`);
 }
 
+/** The project's default workflow, or null when it has none. */
+export async function getProjectDefaultWorkflow(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+): Promise<string | null> {
+  const res = await request.get(`${BASE_URL}/api/v1/default/projects/${projectKey}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`Get project failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data.default_workflow_id ?? null;
+}
+
+/** The workflow the project maps each work item type to. */
+export async function listProjectTypeWorkflows(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+): Promise<{ work_item_type: string; workflow_id: string }[]> {
+  const res = await request.get(`${BASE_URL}/api/v1/default/projects/${projectKey}/type-workflows`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`List type workflows failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
 /** A workflow status as the API returns it. */
 export interface WorkflowStatusDetail {
   name: string;

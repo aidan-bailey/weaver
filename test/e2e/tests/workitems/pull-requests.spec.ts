@@ -73,10 +73,14 @@ async function openThroughApi(request: APIRequestContext, testUser: TestUser, te
 
 /**
  * A system workflow whose merged status is Done, set as the project's Task and default workflow, with a Merge move
- * (Review -> Done) that ends the session, and none from Open to Done. The workflow is removed afterwards.
+ * (Review -> Done) that ends the session, and none from Open to Done. Afterwards the project gets its own Task and
+ * default workflows back and the workflow is removed. A failed clean-up fails the test, unless the body failed first:
+ * then it is logged, and the body's error is the one reported.
  */
 async function withMergedStatusWorkflow(request: APIRequestContext, testUser: TestUser, testProject: TestProject, body: () => Promise<void>) {
   const adminToken = getAdminToken();
+  const taskWorkflow = (await api.listProjectTypeWorkflows(request, testUser.token, testProject.key)).find((m) => m.work_item_type === 'task')?.workflow_id;
+  const defaultWorkflow = await api.getProjectDefaultWorkflow(request, testUser.token, testProject.key);
   const created = await api.createWorkflow(request, adminToken, {
     name: `E2E Merge Moves ${randomUUID().slice(0, 8)}`,
     statuses: [
@@ -90,6 +94,7 @@ async function withMergedStatusWorkflow(request: APIRequestContext, testUser: Te
     ],
     merged_status: 'done',
   });
+  let bodyFailed = false;
   try {
     const wf = await api.getWorkflow(request, adminToken, created.id);
     expect(wf.merged_status).toBe('done');
@@ -98,8 +103,20 @@ async function withMergedStatusWorkflow(request: APIRequestContext, testUser: Te
     await api.setProjectTypeWorkflow(request, testUser.token, testProject.key, 'task', wf.id);
     await api.setProjectDefaultWorkflow(request, testUser.token, testProject.key, wf.id);
     await body();
+  } catch (err) {
+    bodyFailed = true;
+    throw err;
   } finally {
-    await api.deleteWorkflow(request, adminToken, created.id).catch(() => {});
+    try {
+      // The API refuses to delete a workflow any project still maps a type to or has as its default, and a
+      // deleted project keeps its type mappings: map the project back first.
+      if (taskWorkflow) await api.setProjectTypeWorkflow(request, testUser.token, testProject.key, 'task', taskWorkflow);
+      if (defaultWorkflow) await api.setProjectDefaultWorkflow(request, testUser.token, testProject.key, defaultWorkflow);
+      await api.deleteWorkflow(request, adminToken, created.id);
+    } catch (cleanupErr) {
+      if (!bodyFailed) throw cleanupErr;
+      console.error(`withMergedStatusWorkflow: clean-up failed after the test had failed: ${cleanupErr}`);
+    }
   }
 }
 

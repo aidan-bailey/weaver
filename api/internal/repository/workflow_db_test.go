@@ -201,6 +201,81 @@ func TestDB_Workflow_AgentSettingsRoundTrip(t *testing.T) {
 	settings(true, &open)
 }
 
+// TestDB_Workflow_UnknownMergedStatusLeavesTheStoredWorkflow pins that a
+// WorkflowService.Update whose merged_status names a status the workflow lacks
+// is refused and leaves the stored workflow as it was. The service refuses
+// before it calls the repository's write, so what this proves is that no
+// earlier step of Update (a settings change sent beside the bad value, or a
+// status replace) reaches the database either; the refusal itself is the
+// service and handler tests' subject.
+func TestDB_Workflow_UnknownMergedStatusLeavesTheStoredWorkflow(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	ctx := context.Background()
+	repo := NewWorkflowRepository(db)
+	svc := service.NewWorkflowService(repo)
+
+	merged := "done"
+	wf := &model.Workflow{
+		ID: uuid.New(), ProjectID: &w.P1, Name: "Merged Status Refusal",
+		AgentMovesItems: true, MergedStatus: &merged,
+		Statuses: []model.WorkflowStatus{
+			{Name: "open", DisplayName: "Open", Category: model.CategoryTodo, Position: 0},
+			{Name: "done", DisplayName: "Done", Category: model.CategoryDone, Position: 1},
+		},
+	}
+	if err := repo.Create(ctx, wf); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	unchanged := func(when string) {
+		t.Helper()
+		got, err := repo.GetByID(ctx, wf.ID)
+		if err != nil {
+			t.Fatalf("%s: GetByID: %v", when, err)
+		}
+		if got.MergedStatus == nil || *got.MergedStatus != "done" {
+			t.Errorf("%s: merged status = %v, want done", when, got.MergedStatus)
+		}
+		if got.Name != "Merged Status Refusal" || !got.AgentMovesItems || len(got.Statuses) != 2 {
+			t.Errorf("%s: workflow changed: name %q, agent_moves_items %v, %d statuses", when, got.Name, got.AgentMovesItems, len(got.Statuses))
+		}
+	}
+	refused := func(when string, err error) {
+		t.Helper()
+		key, _ := model.ErrorKey(err)
+		if !errors.Is(err, model.ErrValidation) || key != "workflow_merged_status_unknown" {
+			t.Fatalf("%s: err = %v (key %q), want workflow_merged_status_unknown", when, err, key)
+		}
+		unchanged(when)
+	}
+
+	nope, renamed, off := "nope", "Renamed", false
+	_, err := svc.Update(ctx, wf.ID, service.UpdateWorkflowInput{MergedStatus: &nope})
+	refused("merged status alone", err)
+
+	_, err = svc.Update(ctx, wf.ID, service.UpdateWorkflowInput{Name: &renamed, AgentMovesItems: &off, MergedStatus: &nope})
+	refused("with a rename and agent_moves_items off", err)
+
+	_, err = svc.Update(ctx, wf.ID, service.UpdateWorkflowInput{
+		MergedStatus: &nope,
+		Statuses: []model.WorkflowStatus{
+			{Name: "open", DisplayName: "Open", Category: model.CategoryTodo, Position: 0},
+			{Name: "closed", DisplayName: "Closed", Category: model.CategoryDone, Position: 1},
+		},
+	})
+	refused("with a status replace", err)
+
+	// A replace that drops the stored merged status is refused the same way.
+	_, err = svc.Update(ctx, wf.ID, service.UpdateWorkflowInput{
+		Statuses: []model.WorkflowStatus{
+			{Name: "open", DisplayName: "Open", Category: model.CategoryTodo, Position: 0},
+			{Name: "closed", DisplayName: "Closed", Category: model.CategoryDone, Position: 1},
+		},
+	})
+	refused("a replace that drops the stored merged status", err)
+}
+
 // TestDB_Workflow_CreateWithActions pins that the built-in Superpowers
 // Workflow and its eight actions are stored together and read back through
 // TransitionActionRepository, and that an action naming a transition outside

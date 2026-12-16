@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import type { ActiveAgentSession } from '@/api/agentSessions'
+import { AgentMark } from '@/components/agent/AgentMark'
 import { AgentChatRow } from '@/components/agent/AgentChatRow'
 import { AgentAccountBar } from '@/components/agent/AgentAccountBar'
 import { AgentCost } from '@/components/agent/AgentCost'
@@ -104,6 +105,7 @@ function AgentRow({ projectKey, session }: { projectKey: string; session: Active
           <span className="shrink-0 font-mono text-gray-500 dark:text-gray-400">{displayId}</span>
           <span className="truncate">{session.item_title}</span>
         </Link>
+        {session.agent && <AgentMark agent={session.agent} className="mt-0.5 text-xs text-gray-500 dark:text-gray-400" />}
       </td>
       <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300 break-all`}>{session.repository_name ?? '—'}</td>
       <td className={TD_CLASS}>

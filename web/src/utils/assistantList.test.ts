@@ -91,6 +91,18 @@ describe('listModel: the merge', () => {
     })
   })
 
+  it('carries the agent a session runs as, null for a plain session or an API that sends none', () => {
+    const named = { key: 'implementer', name: 'Implementer', icon: 'wrench' }
+    const m = listModel(
+      [general()],
+      [agent('s1', ref(1), 'working', null, { agent: named }), agent('s2', ref(2), 'working', null, { agent: null }), agent('s3', ref(3), 'working')],
+      st(),
+      NONE,
+      LISTED,
+    )
+    expect(m.groups[0].rows.map((r) => r.agent)).toEqual([named, null, null])
+  })
+
   it('makes one row of an item with both a chat and an agent, in the agent group', () => {
     const m = listModel([general(), chat('c1', ref(1), { turn_in_flight: true })], [agent('s1', ref(1), 'needs_you', 'needs_you')], st(), NONE, LISTED)
     expect(shape(m)).toEqual([['waiting', ['PROJ-1']]])

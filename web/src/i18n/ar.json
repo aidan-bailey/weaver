@@ -1645,6 +1645,7 @@
   "agents.accounts.at": "حتى {{when}}",
   "agent.statusTooltip": "فتح جلسة الوكيل",
   "agent.indicator.label": "الوكيل: {{status}}",
+  "agent.indicator.named": "{{name}}: {{status}}",
   "agent.indicator.waiting": "في الانتظار: {{reason}}",
   "agent.indicator.updated": "آخر تحديث {{when}}",
   "agent.indicator.endedAt": "انتهى {{when}}",

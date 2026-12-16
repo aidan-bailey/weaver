@@ -5,6 +5,7 @@ import { createSSEParser, type SSEFrame } from '@/utils/sseParser'
 import type { AnswerBody, JobLog, Landed, MdNode, Patch, Pushed, Session, Turn, Turns, TurnsParams } from './loomTypes'
 import type { DocumentKind } from '@/utils/agentDocuments'
 import type { AgentEnvOption } from './agentEnvTypes'
+import type { AssistantAgentRef } from './assistantTypes'
 import type { PullRequestState } from './pullRequests'
 
 interface DataResponse<T> {
@@ -60,6 +61,8 @@ export interface AgentSession {
   landed: AgentSessionLanded | null
   /** The last Push through Weaver; its `head` is null until the push's head is read. */
   pushed: AgentSessionPushed | null
+  /** The session agent the session runs as; null for a plain session. An API older than agents sends none: read it as null. */
+  agent: AssistantAgentRef | null
 }
 
 /** The session's pull request; `url` is null when loom sent none. */

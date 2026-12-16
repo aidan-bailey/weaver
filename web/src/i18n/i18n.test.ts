@@ -56,6 +56,7 @@ const SAME_VALUE_ALLOWED = new Set([
   'agentEnv.form.name', // de: "Name" is the word there too, as in labels.form.name
   'workflows.newStatus.name', // de: "Name" is the word there too, as in labels.form.name
   'agent.indicator.label', // "Agent: {{status}}": "Agent" is the German word too
+  'agent.indicator.named', // "{{name}}: {{status}}": format only, the words are the agent's name and the status
   'agent.runAs.plain', // de, fr: "Agent" is the word there too, as in agent.indicator.label
   'sidebar.agents', // "Agents" is the French word too
   'admin.sidebar.assistantAgents', // fr: "Agents" is the French word too, as in sidebar.agents

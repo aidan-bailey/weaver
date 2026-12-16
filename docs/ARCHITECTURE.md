@@ -1082,6 +1082,11 @@ sidebar entry, palette entries and workspace link show for that user too.
   `agentMaxTransitionPrompt` fails with `agent_session_agent_too_large`, before loom is called.
   Every session object the API returns carries `agent` (`key`, `name`, `icon`, or `null`), filled
   by `attachAgents` with one lookup per response, and a deleted agent still names its sessions.
+  The web app shows a session that runs as an agent by its icon and name on the dock's loom tab
+  (`web/src/components/dock/DockTabs.tsx`, from `dockTabs`' `loomAgent`), the session pane's header, the Agents pages' rows,
+  the workspace rail and the needs-you feed (`web/src/components/agent/AgentMark.tsx`), and in the status label
+  `agentStatusLabel` words, "<name>: <status>" (`web/src/utils/agentSession.ts`); an API older than
+  agents sends none, which reads as a plain session, drawn as before.
 - The prompt gains a "Status" section when the item's workflow has `agent_moves_items` on
   (`ItemWorkflowResolver`, `api/internal/service/item_workflow.go`, finds the workflow: the type's
   mapping in the project, else the project's default; `agentPromptStatusFor`,

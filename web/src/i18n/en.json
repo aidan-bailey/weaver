@@ -1181,6 +1181,7 @@
   "agents.accounts.at": "As of {{when}}",
   "agent.statusTooltip": "Open the agent session",
   "agent.indicator.label": "Agent: {{status}}",
+  "agent.indicator.named": "{{name}}: {{status}}",
   "agent.indicator.waiting": "Waiting: {{reason}}",
   "agent.indicator.updated": "Updated {{when}}",
   "agent.indicator.endedAt": "Ended {{when}}",

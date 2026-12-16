@@ -16,6 +16,7 @@ import {
   launchValueAfterAgentPick,
   agentIndicatorTooltip,
   agentStateLines,
+  agentStatusLabel,
   agentPollMs,
   agentStreamCovers,
   agentStreamPollMs,
@@ -51,7 +52,7 @@ const row = (over: Partial<AgentSession> = {}): AgentSession => ({
   wait_reason: null, synced_at: null, sync_error: null, ended_at: null, created_at: '', updated_at: '',
   close_requested_at: null, close_step: null, close_error: null, close_skip_jobs: false, close_wrap_up_sent_at: null, close_skip_wrap_up: false, archived_at: null,
   model: null, effort: null, usage: null, branch: null, merged_at: null, merge_commit: null,
-  head: null, ahead: null, pr: null, landed: null, pushed: null,
+  head: null, ahead: null, pr: null, landed: null, pushed: null, agent: null,
   ...over,
 })
 
@@ -388,6 +389,23 @@ describe('agentIndicatorTooltip', () => {
   })
 })
 
+describe('agentStatusLabel', () => {
+  const t = (key: string, opts?: Record<string, unknown>) => (opts ? `${key}${JSON.stringify(opts)}` : key)
+
+  it('names the agent a session runs as', () => {
+    const s = row({ agent: { key: 'implementer', name: 'Implementer' } })
+    expect(agentStatusLabel(s, 'Working', t)).toBe('agent.indicator.named{"name":"Implementer","status":"Working"}')
+  })
+
+  it('keeps today\'s label for a plain session, whether the API sends null or (older) nothing', () => {
+    const plain = t('agent.indicator.label', { status: 'Working' })
+    expect(agentStatusLabel(row({ agent: null }), 'Working', t)).toBe(plain)
+    const older = row()
+    delete (older as Partial<AgentSession>).agent
+    expect(agentStatusLabel(older, 'Working', t)).toBe(plain)
+  })
+})
+
 describe('agentStateLines', () => {
   const t = (key: string, opts?: Record<string, unknown>) => (opts ? `${key}${JSON.stringify(opts)}` : key)
 
@@ -397,6 +415,11 @@ describe('agentStateLines', () => {
       'agent.indicator.label{"status":"agent.status.needs_you"}',
       'agent.indicator.waiting{"reason":"Claude asked a question"}',
     ])
+  })
+
+  it('leads with the agent\'s name for a session that runs as one', () => {
+    const s = row({ session_group: 'needs_you', agent: { key: 'implementer', name: 'Implementer', icon: 'wrench' } })
+    expect(agentStateLines(s, t)).toEqual(['agent.indicator.named{"name":"Implementer","status":"agent.status.needs_you"}'])
   })
 
   it('words an ended session without its stale wait reason', () => {

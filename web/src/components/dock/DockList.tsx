@@ -5,7 +5,7 @@ import { Sparkles, X } from 'lucide-react'
 import { ASSISTANT_AGENT_KEY } from '@/api/assistantTypes'
 import { agentIcon, agentLabel } from '@/utils/agentIcons'
 import { AGENT_DOT } from '@/components/agent/styles'
-import { AGENT_BADGE_COLOR } from '@/utils/agentSession'
+import { AGENT_BADGE_COLOR, agentStatusLabel } from '@/utils/agentSession'
 import { filterList, type ListGroup, type ListModel, type ListRow } from '@/utils/assistantList'
 import { MARKER_CLASS, MARKER_LABEL } from './chatMarkers'
 
@@ -166,7 +166,7 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
                       )}
                       {row.badge && (
                         <>
-                          <span className="sr-only">{t('agent.indicator.label', { status: t(`agent.status.${row.badge}`) })}</span>{' '}
+                          <span className="sr-only">{agentStatusLabel(row, t(`agent.status.${row.badge}`), t)}</span>{' '}
                         </>
                       )}
                       {row.chats.length > 0 && (

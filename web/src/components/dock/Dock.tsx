@@ -222,11 +222,12 @@ export function Dock(): ReactElement {
             state: tabState,
             view: display.view,
             loom: display.loomTabShown,
+            loomAgent: agentRow?.agent ?? null,
             unread,
             live: liveBusy,
           })
         : null,
-    [shownRef, tabs, assistantAgents, tabState, display.view, display.loomTabShown, unread, liveBusy],
+    [shownRef, tabs, assistantAgents, tabState, display.view, display.loomTabShown, agentRow?.agent, unread, liveBusy],
   )
 
   const hasActiveAgent = agents?.some((r) => !r.ended_at) ?? false

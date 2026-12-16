@@ -1645,6 +1645,7 @@
   "agents.accounts.at": "Stand: {{when}}",
   "agent.statusTooltip": "Agentensitzung öffnen",
   "agent.indicator.label": "Agent: {{status}}",
+  "agent.indicator.named": "{{name}}: {{status}}",
   "agent.indicator.waiting": "Wartet: {{reason}}",
   "agent.indicator.updated": "Aktualisiert {{when}}",
   "agent.indicator.endedAt": "Beendet {{when}}",

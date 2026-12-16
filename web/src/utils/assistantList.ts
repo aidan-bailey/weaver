@@ -41,6 +41,8 @@ export interface ListRow {
   chats: RowChat[]
   /** The agent's status; null with no active agent. */
   badge: AgentBadge | null
+  /** The agent the item's active session runs as; null for a plain session and with no active session. */
+  agent: AssistantAgentRef | null
   /** The dock shows this item. */
   active: boolean
 }
@@ -155,6 +157,7 @@ export function listModel(
       namespaceName: a.namespace_name,
       chats: rowChats(of),
       badge: agentBadge(a),
+      agent: a.agent ?? null,
       active: key === shown,
     }
     ;(isWaitingOnUser(a) || of.some(chatWaitsOnYou) ? waiting : others).push(row)
@@ -174,6 +177,7 @@ export function listModel(
       namespaceName: null,
       chats: rowChats(of),
       badge: null,
+      agent: null,
       active: key === shown,
     })
   }

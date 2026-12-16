@@ -202,9 +202,18 @@ export function sessionsByItem(rows: AgentSession[] | undefined): Map<string, Ag
 
 type Translate = (key: string, opts?: Record<string, unknown>) => string
 
+/**
+ * agentStatusLabel is a session's status in words: "<agent's name>: <status>" for a session that runs
+ * as an agent, else today's "Agent: <status>". An API older than agents sends no `agent`: a plain session.
+ */
+export function agentStatusLabel(s: Pick<AgentSession, 'agent'>, status: string, t: Translate): string {
+  const agent = s.agent ?? null
+  return agent ? t('agent.indicator.named', { name: agent.name, status }) : t('agent.indicator.label', { status })
+}
+
 /** agentStateLines is the session's state in words: its status, and what a live session waits on. */
 export function agentStateLines(s: AgentSession, t: Translate): string[] {
-  const lines = [t('agent.indicator.label', { status: t(`agent.status.${agentBadge(s)}`) })]
+  const lines = [agentStatusLabel(s, t(`agent.status.${agentBadge(s)}`), t)]
   if (isLive(s) && s.wait_reason) lines.push(t('agent.indicator.waiting', { reason: s.wait_reason }))
   return lines
 }

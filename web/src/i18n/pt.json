@@ -1645,6 +1645,7 @@
   "agents.accounts.at": "Em {{when}}",
   "agent.statusTooltip": "Abrir a sessão do agente",
   "agent.indicator.label": "Agente: {{status}}",
+  "agent.indicator.named": "{{name}}: {{status}}",
   "agent.indicator.waiting": "Aguardando: {{reason}}",
   "agent.indicator.updated": "Atualizado {{when}}",
   "agent.indicator.endedAt": "Encerrado {{when}}",

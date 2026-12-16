@@ -1,22 +1,34 @@
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 interface CopyButtonProps {
   text: string
   className?: string
   tooltip?: string
+  /** Called after the text reached the clipboard; not called when the copy failed. */
+  onCopied?: () => void
 }
 
-export function CopyButton({ text, className = '', tooltip }: CopyButtonProps) {
+export function CopyButton({ text, className = '', tooltip, onCopied }: CopyButtonProps) {
   const { t } = useTranslation()
   const [copied, setCopied] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  // A pending reset must not fire into an unmounted button.
+  useEffect(() => () => clearTimeout(timer.current), [])
+
+  const markCopied = useCallback(() => {
+    setCopied(true)
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => setCopied(false), 2000)
+    onCopied?.()
+  }, [onCopied])
 
   const handleCopy = useCallback(async (e: React.MouseEvent) => {
     e.stopPropagation()
     try {
       await navigator.clipboard.writeText(text)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
+      markCopied()
     } catch {
       // fallback
       const ta = document.createElement('textarea')
@@ -25,12 +37,11 @@ export function CopyButton({ text, className = '', tooltip }: CopyButtonProps) {
       ta.style.opacity = '0'
       document.body.appendChild(ta)
       ta.select()
-      document.execCommand('copy')
+      const ok = document.execCommand('copy')
       document.body.removeChild(ta)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
+      if (ok) markCopied()
     }
-  }, [text])
+  }, [text, markCopied])
 
   return (
     <button

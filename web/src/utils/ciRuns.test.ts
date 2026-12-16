@@ -333,6 +333,31 @@ describe('ciSettingsToForm and ciFormToSettings', () => {
   it('returns null for a form with an error', () => {
     expect(ciFormToSettings({ enabled: true, interval: '', activeInterval: '10', anonMinutes: '30' })).toBeNull()
   })
+  describe('with the server settings as the base', () => {
+    const base = { enabled: true, interval_seconds: 60, active_interval_seconds: 10, anon_interval_seconds: 90 }
+
+    it('sends the base anonymous seconds while the minutes field still shows what the base produced', () => {
+      const form = { ...ciSettingsToForm(base), enabled: false }
+      expect(form.anonMinutes).toBe('2')
+      expect(ciFormToSettings(form, base)).toEqual({ ...base, enabled: false })
+    })
+    it('sends the base seconds when the same number of minutes is typed again, spaces and all', () => {
+      expect(ciFormToSettings({ ...ciSettingsToForm(base), anonMinutes: ' 2 ' }, base)?.anon_interval_seconds).toBe(90)
+    })
+    it('converts a different number of minutes', () => {
+      expect(ciFormToSettings({ ...ciSettingsToForm(base), anonMinutes: '3' }, base)?.anon_interval_seconds).toBe(180)
+    })
+    it('sends whole-minute base seconds unchanged', () => {
+      const whole = { ...base, anon_interval_seconds: 1800 }
+      expect(ciFormToSettings(ciSettingsToForm(whole), whole)?.anon_interval_seconds).toBe(1800)
+    })
+    it('converts the minutes when there is no base', () => {
+      expect(ciFormToSettings(ciSettingsToForm(base))?.anon_interval_seconds).toBe(120)
+    })
+    it('still returns null for a form with an error', () => {
+      expect(ciFormToSettings({ ...ciSettingsToForm(base), interval: '1' }, base)).toBeNull()
+    })
+  })
 })
 
 describe('ciSettingsError', () => {

@@ -47,7 +47,7 @@ export function CISyncSettingsCard() {
   }
 
   function handleSave() {
-    const toSave = form && ciFormToSettings(form)
+    const toSave = form && ciFormToSettings(form, settings)
     if (!canSave || !toSave) return
     setNotice('')
     setError('')

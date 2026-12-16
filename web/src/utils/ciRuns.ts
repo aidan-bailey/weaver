@@ -268,13 +268,19 @@ export function ciSettingsError(form: CISyncForm): CISettingsError | null {
   return active > interval ? 'activeAboveInterval' : null
 }
 
-/** The settings to send for the form (the anonymous interval in seconds), or null while it has an error. */
-export function ciFormToSettings(form: CISyncForm): CISyncSettings | null {
+/**
+ * The settings to send for the form, or null while it has an error. The anonymous interval is minutes × 60, except
+ * while the minutes still show what `base` (the server's settings) produced: then the server's own seconds are kept,
+ * so an edit elsewhere never turns a stored 90 s into 120 s.
+ */
+export function ciFormToSettings(form: CISyncForm, base?: CISyncSettings): CISyncSettings | null {
   if (ciSettingsError(form) !== null) return null
+  const anonMinutes = Number(form.anonMinutes.trim())
+  const keepBase = base !== undefined && anonMinutes === Number(ciSettingsToForm(base).anonMinutes)
   return {
     enabled: form.enabled,
     interval_seconds: Number(form.interval.trim()),
     active_interval_seconds: Number(form.activeInterval.trim()),
-    anon_interval_seconds: Number(form.anonMinutes.trim()) * 60,
+    anon_interval_seconds: keepBase ? base.anon_interval_seconds : anonMinutes * 60,
   }
 }

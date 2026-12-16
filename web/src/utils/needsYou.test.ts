@@ -9,6 +9,7 @@ import {
   chatWaitsOnYou,
   entryBody,
   entryReason,
+  finishedChats,
   isWaitingOnUser,
   itemAgentTabPath,
   itemChatPath,
@@ -188,8 +189,15 @@ describe('needsYouBadge', () => {
     expect(needsYouBadge(undefined)).toBeUndefined()
     expect(needsYouBadge([])).toBeUndefined()
   })
-  it('is the count otherwise', () => {
-    expect(needsYouBadge([{}, {}])).toBe(2)
+  it('counts the rows that need an answer, not the finished or the closing ones', () => {
+    const asking = needsYouRow()
+    const done = needsYouRow({ session_group: 'your_turn', verdict: 'done' })
+    const closing = needsYouRow({ close_requested_at: '2026-12-16T10:00:00Z' })
+    expect(needsYouBadge([asking, done, closing])).toBe(1)
+    expect(needsYouBadge([asking, needsYouRow()])).toBe(2)
+  })
+  it('is undefined when only finished rows wait', () => {
+    expect(needsYouBadge([needsYouRow({ session_group: 'your_turn', verdict: 'done' })])).toBeUndefined()
   })
 })
 
@@ -248,6 +256,35 @@ describe('waitingChats', () => {
       tab({ id: 'early', attention: needs('2026-12-13T10:00:00Z') }),
     ]
     expect(waitingChats(tabs).map((t) => t.id)).toEqual(['early', 'late', 'a1', 'a2'])
+  })
+})
+
+describe('finishedChats', () => {
+  const done = (at: string) => ({ verdict: 'done' as const, gist: 'g', at })
+  it('is empty for undefined', () => {
+    expect(finishedChats(undefined)).toEqual([])
+  })
+  it('keeps only idle item chats judged done, newest first', () => {
+    const tabs = [
+      tab({ id: 'idle' }),
+      tab({ id: 'old', attention: done('2026-12-13T10:00:00Z') }),
+      tab({ id: 'asks', attention: needs('2026-12-13T11:00:00Z') }),
+      tab({ id: 'busy', turn_in_flight: true, attention: done('2026-12-13T12:00:00Z') }),
+      tab({ id: 'gen', kind: 'general', item: undefined, attention: done('2026-12-13T12:30:00Z') }),
+      tab({ id: 'new', attention: done('2026-12-13T12:00:00Z') }),
+      tab({ id: 'stopped', attention: { verdict: 'stopped', gist: '', at: '2026-12-13T13:00:00Z' } }),
+    ]
+    expect(finishedChats(tabs).map((t) => t.id)).toEqual(['new', 'old'])
+  })
+  it('never holds a chat that waitingChats returns', () => {
+    const tabs = [
+      tab({ id: 'approval', awaiting_approval: true, attention: done('2026-12-13T10:00:00Z') }),
+      tab({ id: 'asks', attention: needs('2026-12-13T11:00:00Z') }),
+      tab({ id: 'fin', attention: done('2026-12-13T12:00:00Z') }),
+    ]
+    const waiting = new Set(waitingChats(tabs).map((t) => t.id))
+    expect(finishedChats(tabs).map((t) => t.id)).toEqual(['fin'])
+    for (const t of finishedChats(tabs)) expect(waiting.has(t.id)).toBe(false)
   })
 })
 

@@ -111,9 +111,14 @@ function waitingCount(page: Page) {
   return page.getByTestId('assistant-waiting-count');
 }
 
-/** The Feed's entries for chats waiting on the user. */
+/** The Feed's entries for chats that need an answer (its "Needs your answer" section). */
 function waitingEntries(page: Page) {
-  return page.getByTestId('waiting-chat-entry');
+  return page.getByTestId('feed-answer').getByTestId('waiting-chat-entry');
+}
+
+/** The Feed's entries for chats judged done (its "Finished, to review" section). */
+function finishedEntries(page: Page) {
+  return page.getByTestId('feed-review').getByTestId('waiting-chat-entry');
 }
 
 /**
@@ -210,6 +215,8 @@ test.describe('AI assistant: a chat waiting on you', () => {
     // The Feed shows the chat with the judge's gist and a way back into it.
     await page.goto('/user/feed');
     await expect(waitingEntries(page)).toHaveCount(1, { timeout: 15000 });
+    await expect(page.getByTestId('feed-answer').getByRole('heading', { name: 'Needs your answer', exact: true })).toBeVisible();
+    await expect(page.getByTestId('feed-review')).toHaveCount(0);
     const entry = waitingEntries(page).first();
     await expect(entry).toContainText("answer the stub's question");
     await expect(entry).toContainText(`${item.displayId} ${item.title}`);
@@ -232,6 +239,15 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await reloadUntil(page, async () => {
       await expect(waitingEntries(page)).toHaveCount(0, { timeout: 5000 });
     });
+    // The chat judged done is not gone: it lists under "Finished, to review", with the time it finished.
+    const review = page.getByTestId('feed-review');
+    await expect(review.getByRole('heading', { name: 'Finished, to review', exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(finishedEntries(page)).toHaveCount(1);
+    await expect(finishedEntries(page).first()).toContainText(`${item.displayId} ${item.title}`);
+    await expect(finishedEntries(page).first()).toContainText(/Finished (< 1m|\d+m) ago/);
+    await expect(page.getByTestId('feed-answer')).toHaveCount(0);
+    // And it does not count as waiting on an answer.
+    await expect(waitingCount(page)).toHaveCount(0);
 
     const calls = await modelCalls(request);
     expect(calls.map((c) => c.effort)).toEqual(['low', 'low']);

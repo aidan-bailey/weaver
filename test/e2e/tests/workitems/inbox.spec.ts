@@ -266,7 +266,8 @@ test.describe('Inbox', () => {
     const sidebar = page.locator('nav.hidden.sm\\:block');
     await sidebar.getByText('Feed').click();
     await expect(page).toHaveURL(/\/user\/feed/);
-    await expect(page.getByRole('heading', { name: 'Need yous', exact: true })).toBeVisible();
+    // The Feed has no title of its own: its sections show when something waits, else its empty text.
+    await expect(page.getByText('No agents are waiting on you.')).toBeVisible();
 
     // Click Watchlist in sidebar
     await sidebar.getByText('Watchlist').click();

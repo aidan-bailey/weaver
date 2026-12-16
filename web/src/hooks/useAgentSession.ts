@@ -141,7 +141,7 @@ export function useMyAgentSessions(enabled: boolean) {
   })
 }
 
-/** The number of waiting sessions for the sidebar badge (undefined when none); shares useNeedsYou's cache entry. */
+/** The number of agents that need an answer, for the sidebar badge and the top bar (undefined when none; finished agents do not count); shares useNeedsYou's cache entry. */
 export function useNeedsYouCount(): number | undefined {
   const { enabled } = useLoomSettings()
   const { data } = useQuery({

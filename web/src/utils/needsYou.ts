@@ -113,9 +113,10 @@ export function itemAgentTabPath(namespaceSlug: string, projectKey: string, item
   return `/${toUrlSegment(namespaceSlug)}/projects/${projectKey}/items/${itemNumber}?tab=agent`
 }
 
-/** needsYouBadge is the sidebar count: the number of rows, undefined when there are none. */
-export function needsYouBadge(rows: unknown[] | undefined): number | undefined {
-  return rows && rows.length > 0 ? rows.length : undefined
+/** needsYouBadge is the count of agents that need an answer (not the finished ones, nor a closing one); undefined when there are none. */
+export function needsYouBadge(rows: WaitingSession[] | undefined): number | undefined {
+  const n = (rows ?? []).filter((r) => waitKind(r) === 'answer').length
+  return n > 0 ? n : undefined
 }
 
 /** chatWaitsOnYou: an item chat's approval is pending, or its last turn asked something of the user. */
@@ -139,6 +140,13 @@ export function waitingChats(tabs: AssistantTab[] | undefined): AssistantTab[] {
     .sort((a, b) => Date.parse(a.attention!.at) - Date.parse(b.attention!.at))
   const approvalOnly = waiting.filter((t) => !verdictWait(t))
   return [...byVerdict, ...approvalOnly]
+}
+
+/** finishedChats keeps the idle item chats judged `done` (awaiting review), the newest `attention.at` first. */
+export function finishedChats(tabs: AssistantTab[] | undefined): AssistantTab[] {
+  return (tabs ?? [])
+    .filter((t) => chatWaitKind(t) === 'review')
+    .sort((a, b) => Date.parse(b.attention!.at) - Date.parse(a.attention!.at))
 }
 
 /** sumBadge adds badge counts: undefined when none of them is above zero. */

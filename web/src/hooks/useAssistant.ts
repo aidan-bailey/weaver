@@ -24,7 +24,7 @@ import type {
 } from '@/api/assistantTypes'
 import { AGENT_POLL_IDLE_MS } from '@/utils/agentSession'
 import { agentChats } from '@/utils/agentChats'
-import { waitingChats } from '@/utils/needsYou'
+import { finishedChats, waitingChats } from '@/utils/needsYou'
 import { assistantScreensKey } from '@/hooks/useAssistantScreens'
 import { assistantEventChangesData, bareToolName } from '@/utils/assistantRefresh'
 import {
@@ -97,7 +97,21 @@ export function useWaitingChats(enabled: boolean): UseQueryResult<AssistantTab[]
   })
 }
 
-/** The number of chats that wait on the user, undefined when none or before the list loads. */
+/**
+ * The idle item chats judged done and awaiting review, the newest first. It shares the chat list's
+ * cache entry and polls it at the loom lists' idle rate, as useWaitingChats does.
+ */
+export function useFinishedChats(enabled: boolean): UseQueryResult<AssistantTab[]> {
+  return useQuery({
+    queryKey: ASSISTANT_TABS_KEY,
+    queryFn: listAssistantTabs,
+    enabled,
+    refetchInterval: AGENT_POLL_IDLE_MS,
+    select: finishedChats,
+  })
+}
+
+/** The number of chats that need an answer (a finished chat does not count), undefined when none or before the list loads. */
 export function useWaitingChatCount(enabled: boolean): number | undefined {
   return useQuery({
     queryKey: ASSISTANT_TABS_KEY,

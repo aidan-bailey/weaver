@@ -1253,7 +1253,13 @@ against a 30-second clock (`useNow`, `web/src/hooks/useNow.ts`).
 - `GET /user/agent-sessions/needs-you` (`AgentSessionService.ListNeedsYou`) returns the active
   sessions waiting on the user (`needs_you`, or `your_turn` with verdict `done`) on items assigned
   to them, in projects where they hold a read role, across namespaces. It never calls loom. The
-  Feed polls it every 30 s and the nav badge shares the query. Each Feed entry reads its item's
+  Feed polls it every 30 s and the nav badge shares the query. The Feed lists them in two sections
+  (`NeedsYouFeed`): "Needs your answer" (`feed-answer`: the `answer` rows, then the item chats that
+  need an answer, `useWaitingChats`) and "Finished, to review" (`feed-review`: the `review` rows,
+  then the chats judged done, `useFinishedChats`), each left out when empty; a closing row is in
+  neither, and each entry's time reads from the one 30 s clock `useNow`. The sidebar's Feed badge
+  and the top bar's Agents count (`useNeedsYouCount`, `useWaitingChatCount`) count only the agents
+  and chats that need an answer (`needsYouBadge`), never a finished one. Each Feed entry reads its item's
   session live (5 s) and refreshes the list once loom shows it no longer waiting, because `Send`
   and `Answer` don't store state. While namespaces are disabled, sessions in non-default
   namespaces are still listed (as the Inbox lists them) but their per-item reads 404 until

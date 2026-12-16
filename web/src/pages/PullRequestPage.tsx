@@ -78,10 +78,13 @@ export function PullRequestPage() {
   )
 
   // The pull request is its session item's page: the dock follows that item, and its top line names the pull request.
+  // Until the pull request answers (while its query runs, as `usePullRequest` enables it) the page is pending, so the
+  // dock keeps the item it had instead of passing through a page with none.
   const sessionItem = pr?.items.find((i) => i.session_item)
   useDockPageItem(
     pr && sessionItem ? { namespace: activeNamespace?.slug ?? 'default', projectKey, itemNumber: sessionItem.item_number } : null,
     pr?.number ?? null,
+    !!projectKey && route !== null && !pr && !error,
   )
 
   const { confirmed: pullSaved, showConfirm: showPullSaved } = useConfirmFeedback(2000)

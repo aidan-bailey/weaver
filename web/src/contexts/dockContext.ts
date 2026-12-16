@@ -10,11 +10,17 @@ export interface AssistantPageExtras {
   savedSearchId?: string | null
 }
 
-/** What a page that names no item in its path reports about itself: the item it is about, and the pull request it shows (null for a page with no pull request). */
-export interface PageReport {
+/** What a page that names no item in its path says it is about: the item, and the pull request it shows (null for a page with no pull request). */
+export interface PageItemReport {
   item: DockItem
   pullRequest: number | null
 }
+
+/**
+ * What such a page reports about itself: its item, or that it is still finding out (the pull request page while
+ * its pull request loads), so the dock holds the route rather than pass through a page with no item.
+ */
+export type PageReport = PageItemReport | { pending: true }
 
 export interface AssistantPrefill {
   text: string
@@ -63,7 +69,7 @@ export interface DockActions {
   adoptDraft: (tab: AssistantTab) => void
   /** Sets what pages add to General's context; pages call it through useAssistantPageExtras. */
   setExtras: (e: AssistantPageExtras) => void
-  /** Tells the dock which item a page that names none in its path is about (the pull request page); null clears it. Pages call it through useDockPageItem. */
+  /** Tells the dock which item a page that names none in its path is about (the pull request page), or that the page is still finding out; null clears it. Pages call it through useDockPageItem. */
   reportPageItem: (report: PageReport | null) => void
   retryTabs: () => void
   /** Opens the dock on General and types `text` into its box; never sends. */

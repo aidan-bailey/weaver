@@ -1069,7 +1069,9 @@ holding its loom rows before its chats (`railEntries`, `railGroups` in
 against a 30-second clock (`useNow`, `web/src/hooks/useNow.ts`).
 A live session can be closed from its row as well as from its pane: the dock list's rows (`ListRow.closable`),
 the rail's loom rows and both Agents tables carry a Close session control (`CloseAgentButton`,
-`AgentRowClose` in `web/src/components/agent/`), each with its own confirm (`CloseAgentModal`). The list and the
+`AgentRowClose` in `web/src/components/agent/`), each with its own confirm (`CloseAgentModal`); the dock list's
+and the rail's rows draw only the icon (`CloseAgentIcon`), and the dock and the rail own the one dialog, so a row
+that re-renders, or moves to another group, never takes an open confirm with it. The list and the
 rail read the permission from the row's `can_answer`, the tables from the project's members
 (`useAgentCanManage`); all of them gate on `canCloseAgent` (`web/src/utils/agentSession.ts`), so a closing
 session or one whose close failed (the pane's Retry close) shows none. A finished agent (`agentBadge` `done`, body
@@ -1683,7 +1685,9 @@ a turn finds on the other value.
   `useDockPageItem` in `web/src/hooks/useDock.ts`: the pull request page reports its session item
   and the pull request, which the top line then names as `ADEVT-12 · PR #4` while the path names no
   item and the dock shows that item, `shownPullRequest`; a report counts only on the pathname it
-  was made on, and counts as an item page) beside the shown one, set in the same effect pass as the route's commit so moving between
+  was made on, and counts as an item page; while its pull request loads the page reports itself pending, and
+the route effect holds the route as it was, with no commit, so the way from an item's page to its pull request's
+never passes through a page with no item) beside the shown one, set in the same effect pass as the route's commit so moving between
   pages with items never shows a disagreement, and `pageMismatch` (`web/src/utils/dock.ts`) says which
   it is. Another item than the page's draws a line under the top line with a button, "Show this
   page's chat" (`showPageItem`, `onReturn` in `web/src/utils/assistantTabs.ts`), which shows the

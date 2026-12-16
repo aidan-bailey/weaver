@@ -142,11 +142,19 @@ export function waitingChats(tabs: AssistantTab[] | undefined): AssistantTab[] {
   return [...byVerdict, ...approvalOnly]
 }
 
-/** finishedChats keeps the idle item chats judged `done` (awaiting review), the newest `attention.at` first. */
+/** finishedChats keeps the idle item chats judged `done` (awaiting review), the newest `attention.at` first; a time missing or unreadable sorts last, in list order. */
 export function finishedChats(tabs: AssistantTab[] | undefined): AssistantTab[] {
+  const at = (t: AssistantTab): number => {
+    const ms = Date.parse(t.attention?.at ?? '')
+    return Number.isNaN(ms) ? -Infinity : ms
+  }
   return (tabs ?? [])
     .filter((t) => chatWaitKind(t) === 'review')
-    .sort((a, b) => Date.parse(b.attention!.at) - Date.parse(a.attention!.at))
+    .sort((a, b) => {
+      const x = at(a)
+      const y = at(b)
+      return x === y ? 0 : y > x ? 1 : -1
+    })
 }
 
 /** sumBadge adds badge counts: undefined when none of them is above zero. */

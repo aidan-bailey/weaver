@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import type { Page } from '@playwright/test';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { createLoggedInUser, sendAgentReply, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
+import { createLoggedInUser, driveAgent, sendAgentReply, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -162,10 +162,15 @@ test.describe('Closing an agent session', () => {
       const rowB = list.locator(`[data-row-key="default/${idB}"]`);
       await expect(rowB).toBeVisible({ timeout: 15000 });
 
-      // Hidden until the row is hovered (opacity, so only the computed style tells), then there.
+      // Hidden until the row is hovered (opacity, so only the computed style tells), then there; and there while
+      // the keyboard is anywhere in the row, its pick button included.
       const wrapper = closeControl(list, idB).locator('xpath=..');
       await expect(wrapper).toHaveCSS('opacity', '0');
       await list.locator('li').filter({ has: page.locator(`[data-row-key="default/${idB}"]`) }).hover();
+      await expect(wrapper).toHaveCSS('opacity', '1');
+      await page.mouse.move(0, 0);
+      await expect(wrapper).toHaveCSS('opacity', '0');
+      await rowB.focus();
       await expect(wrapper).toHaveCSS('opacity', '1');
 
       const closed = page.waitForRequest(isCloseOf(testProject.key, b.item_number));
@@ -185,14 +190,34 @@ test.describe('Closing an agent session', () => {
   });
 
   test('closes an agent from the workspace rail', async ({ page, request, testUser, testProject }) => {
-    const { repo, item, displayId } = await setUpAgentItem(request, testUser, testProject);
+    const { repo, item: a } = await setUpAgentItem(request, testUser, testProject);
     try {
-      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      const b = await api.createWorkItem(request, testUser.token, testProject.key, {
+        title: 'Second agent item', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+      });
+      await startAgentAndWait(request, testUser, testProject.key, a.item_number);
+      await startAgentAndWait(request, testUser, testProject.key, b.item_number);
       await page.goto('/user/agents');
       const rail = page.getByRole('navigation', { name: 'Your agents', exact: true });
-      const row = rail.getByTestId('agent-workspace-row').filter({ has: page.getByText(displayId, { exact: true }) });
-      await expect(row).toBeVisible({ timeout: 15000 });
+      // The bare workspace shows one of the two, whose row is current; the other's row is the one closed here.
+      await expect(rail.getByTestId('agent-workspace-row')).toHaveCount(2, { timeout: 15000 });
+      await expect(rail.locator('[data-testid="agent-workspace-row"][aria-current="true"]')).toHaveCount(1);
+      const otherRow = '[data-testid="agent-workspace-row"]:not([aria-current="true"])';
+      const row = rail.locator(otherRow);
+      const displayId = ((await row.textContent()) ?? '').match(new RegExp(`${testProject.key}-\\d+`))![0];
+      const item = displayId === `${testProject.key}-${a.item_number}` ? a : b;
       const url = page.url();
+
+      // Hidden until the row is hovered (opacity, so only the computed style tells), then there; and there while
+      // the keyboard is on the row's link.
+      const wrapper = closeControl(rail, displayId).locator('xpath=..');
+      await expect(wrapper).toHaveCSS('opacity', '0');
+      await rail.locator('li').filter({ has: page.locator(otherRow) }).hover();
+      await expect(wrapper).toHaveCSS('opacity', '1');
+      await page.mouse.move(0, 0);
+      await expect(wrapper).toHaveCSS('opacity', '0');
+      await row.focus();
+      await expect(wrapper).toHaveCSS('opacity', '1');
 
       const closed = page.waitForRequest(isCloseOf(testProject.key, item.item_number));
       await closeControl(rail, displayId).click();
@@ -203,6 +228,38 @@ test.describe('Closing an agent session', () => {
       await expect(closeControl(rail, displayId)).toHaveCount(0);
       // The control is not part of the row's link: no navigation happened.
       expect(page.url()).toBe(url);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test("the rail's close dialog stays open while the agent's row moves to another group", async ({ page, request, testUser, testProject }) => {
+    // The move shows on the rail's next poll of the agents list, every 30 s.
+    test.setTimeout(120_000);
+    const { repo, item, displayId } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      await page.goto('/user/agents');
+      const rail = page.getByRole('navigation', { name: 'Your agents', exact: true });
+      // By test ID and heading text: an open dialog may hide the rail's roles.
+      const group = (name: string) => rail.getByTestId('agent-rail-group').filter({ has: page.locator('h3', { hasText: name }) });
+      await expect(group('Needs your answer').getByTestId('agent-workspace-row')).toContainText(displayId, { timeout: 15000 });
+
+      await closeControl(rail, displayId).click();
+      const dialog = page.getByRole('dialog');
+      const heading = dialog.getByRole('heading', { name: 'Close this agent session?', exact: true });
+      await expect(heading).toBeVisible();
+
+      // The agent goes to work: its row leaves "Needs your answer" for "Other agents", a list of its own.
+      await driveAgent(request, testUser, testProject.key, item.item_number, 'working');
+      await expect(group('Other agents').getByTestId('agent-workspace-row')).toContainText(displayId, { timeout: 45000 });
+      await expect(group('Needs your answer')).toHaveCount(0);
+      await expect(heading).toBeVisible();
+
+      const closed = page.waitForRequest(isCloseOf(testProject.key, item.item_number));
+      await dialog.getByRole('button', { name: 'Close session', exact: true }).click();
+      await closed;
+      await expect(dialog).toHaveCount(0, { timeout: 15000 });
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

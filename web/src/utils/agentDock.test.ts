@@ -169,6 +169,17 @@ describe('rowOutOfDate', () => {
   it('is true when the row works and loom says done', () => {
     expect(rowOutOfDate(row({ session_group: 'working' }), view({ id: 's1' }, { group: 'your_turn', verdict: 'done' }))).toBe(true)
   })
+  it('is false while the session closes, whatever loom says of it: neither side waits on the user then', () => {
+    const closing = '2026-12-16T10:00:00Z'
+    const r = row({ session_group: 'needs_you', close_requested_at: closing })
+    expect(rowOutOfDate(r, view({ id: 's1', close_requested_at: closing }, { group: 'needs_you' }))).toBe(false)
+    const done = row({ session_group: 'your_turn', verdict: 'done', close_requested_at: closing })
+    expect(rowOutOfDate(done, view({ id: 's1', close_requested_at: closing }, { group: 'your_turn', verdict: 'done' }))).toBe(false)
+  })
+  it('is true when the view closes and the row does not know yet', () => {
+    const r = row({ session_group: 'needs_you', close_requested_at: null })
+    expect(rowOutOfDate(r, view({ id: 's1', close_requested_at: '2026-12-16T10:00:00Z' }, { group: 'needs_you' }))).toBe(true)
+  })
 })
 
 describe('spansNamespaces', () => {

@@ -54,11 +54,12 @@ function rowClass(active: boolean): string {
     : 'text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-800'
 }
 
-/** The second line of a waiting row: what is asked (or that an approval waits) and for how long; no time when unknown. */
-function WaitLine({ wait, now }: { wait: Wait; now: number }): ReactElement {
+/** The second line of a waiting row: what is asked (or that an approval waits) and for how long; no time when unknown, no line when neither is. */
+function WaitLine({ wait, now }: { wait: Wait; now: number }): ReactElement | null {
   const { t } = useTranslation()
   const reason = wait.approval ? t('feed.chat.approval') : wait.reason
   const when = waitedFor(wait.since, now)
+  if (reason === '' && when === null) return null
   const key = wait.kind === 'answer' ? 'feed.needsYou.waiting' : 'agent.wait.finished'
   return (
     <span data-testid="dock-row-wait" className="flex min-w-0 gap-1 pl-4 text-xs text-gray-500 dark:text-gray-400">
@@ -227,11 +228,12 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
                       {row.wait && <WaitLine wait={row.wait} now={now} />}
                     </button>
                     {row.closable && (
-                      // Left of the chats' ✕ when the row has both; shown on hover and focus, and always for the active row.
+                      // Left of the chats' ✕ when the row has both; shown on hover and on focus anywhere in the row (its
+                      // pick button included), and always for the active row.
                       <CloseAgentIcon
                         displayId={row.displayId}
                         onClick={() => onCloseAgent(row)}
-                        className={`absolute ${row.chats.length > 0 ? 'right-8' : 'right-1'} group-hover/row:opacity-100 ${row.active ? 'opacity-100' : 'can-hover:opacity-0'}`}
+                        className={`absolute ${row.chats.length > 0 ? 'right-8' : 'right-1'} group-hover/row:opacity-100 group-focus-within/row:opacity-100 ${row.active ? 'opacity-100' : 'can-hover:opacity-0'}`}
                       />
                     )}
                     {row.chats.length > 0 && (

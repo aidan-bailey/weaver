@@ -1,6 +1,6 @@
 import type { AgentSession, AgentSessionView, MyAgentSession, NeedsYouSession } from '@/api/agentSessions'
 import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
-import type { PageReport } from '@/contexts/dockContext'
+import type { PageItemReport } from '@/contexts/dockContext'
 import type { Session } from '@/api/loomTypes'
 import { dockAvailable, type DockItem } from '@/utils/agentDock'
 import { agentBadge } from '@/utils/agentSession'
@@ -226,7 +226,7 @@ export function pageMismatch(shown: DockShown, pageItem: AssistantItemRef | null
  * (`pathItem`) and the dock shows the reported item. Any other item shown, or an item page, is not the
  * pull request's page.
  */
-export function shownPullRequest(shown: DockShown, pathItem: AssistantItemRef | null, report: PageReport | null): number | null {
+export function shownPullRequest(shown: DockShown, pathItem: AssistantItemRef | null, report: PageItemReport | null): number | null {
   if (!report || report.pullRequest === null || pathItem !== null || shown.kind !== 'item') return null
   return itemKey(shown.item) === itemKey(refOfDockItem(report.item)) ? report.pullRequest : null
 }

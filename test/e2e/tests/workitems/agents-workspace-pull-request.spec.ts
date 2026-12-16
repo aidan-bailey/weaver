@@ -250,13 +250,13 @@ test.describe('Agents workspace pull request', () => {
     test('from one pull request to another the dock follows', async ({ page, request, testUser, testProject }) => {
       test.setTimeout(150_000);
       const a = await pullRequestItem(request, testUser, testProject, 'Pull request of A');
-      // One branch holds one open pull request, so the first is closed (its page still names its item).
-      const closed = await request.post(`${BASE_URL}/api/v1/default/projects/${testProject.key}/pull-requests/${a.repo.id}/${a.number}/close`, {
-        headers: { Authorization: `Bearer ${testUser.token}` },
-      });
-      if (!closed.ok()) throw new Error(`Close pull request failed (${closed.status()}): ${await closed.text()}`);
-      const c = await secondPullRequestItem(request, testUser, testProject, a.repo.id, 'Pull request of C');
       try {
+        // One branch holds one open pull request, so the first is closed (its page still names its item).
+        const closed = await request.post(`${BASE_URL}/api/v1/default/projects/${testProject.key}/pull-requests/${a.repo.id}/${a.number}/close`, {
+          headers: { Authorization: `Bearer ${testUser.token}` },
+        });
+        if (!closed.ok()) throw new Error(`Close pull request failed (${closed.status()}): ${await closed.text()}`);
+        const c = await secondPullRequestItem(request, testUser, testProject, a.repo.id, 'Pull request of C');
         await page.goto(a.path);
         await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
         await expect(topLineOf(page)).toHaveText(namesPull(a.displayId, a.number), { timeout: 15000 });

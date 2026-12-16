@@ -276,6 +276,16 @@ describe('finishedChats', () => {
     ]
     expect(finishedChats(tabs).map((t) => t.id)).toEqual(['new', 'old'])
   })
+  it('puts a chat whose time is missing or unreadable last, keeping the list order among them', () => {
+    const tabs = [
+      tab({ id: 'bad1', attention: done('not a date') }),
+      tab({ id: 'old', attention: done('2026-12-13T10:00:00Z') }),
+      tab({ id: 'empty', attention: done('') }),
+      tab({ id: 'new', attention: done('2026-12-13T12:00:00Z') }),
+      tab({ id: 'bad2', attention: done('soon') }),
+    ]
+    expect(finishedChats(tabs).map((t) => t.id)).toEqual(['new', 'old', 'bad1', 'empty', 'bad2'])
+  })
   it('never holds a chat that waitingChats returns', () => {
     const tabs = [
       tab({ id: 'approval', awaiting_approval: true, attention: done('2026-12-13T10:00:00Z') }),

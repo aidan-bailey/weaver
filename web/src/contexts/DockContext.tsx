@@ -157,12 +157,15 @@ export function DockProvider({ children }: { children: ReactNode }) {
   pathnameRef.current = location.pathname
   // What a page that names no item in its path says it is about (the pull request page), and the page it
   // said it on: it counts only there, so the moment the path changes the old report is gone, before the
-  // page's own cleanup runs.
+  // page's own cleanup runs. The ref holds the same at once: a page's effects run before the provider's in
+  // the commit that mounts it, so the route effect reads a report that this render's state does not hold yet.
   const [reported, setReported] = useState<{ pathname: string; report: PageReport } | null>(null)
-  const reportPageItem = useCallback(
-    (report: PageReport | null) => setReported(report ? { pathname: pathnameRef.current, report } : null),
-    [],
-  )
+  const reportRef = useRef<{ pathname: string; report: PageReport } | null>(null)
+  const reportPageItem = useCallback((report: PageReport | null) => {
+    const next = report ? { pathname: pathnameRef.current, report } : null
+    reportRef.current = next
+    setReported(next)
+  }, [])
   useEffect(() => {
     setSelection((sel) => (sel && sel.pathname !== location.pathname ? null : sel))
   }, [location.pathname])
@@ -220,7 +223,8 @@ export function DockProvider({ children }: { children: ReactNode }) {
   // the item's chat by itself; a selection waits for the assistant view to show it.
   // The item the path names, else the page's report (an item page's or a reported item counts as an item page).
   const pathDockItem = useMemo(() => dockItemFromPath(location.pathname), [location.pathname])
-  const report = reported && reported.pathname === location.pathname && pathDockItem === null ? reported.report : null
+  const reportedHere = reported !== null && reported.pathname === location.pathname && pathDockItem === null
+  const report = reportedHere && 'item' in reported.report ? reported.report : null
   const routeDockItem = useMemo(() => dockRouteItem(location.pathname) ?? report?.item ?? null, [location.pathname, report])
   const routeItemNow = routeDockItem ? refOfDockItem(routeDockItem) : null
   const route = useRef({ item: routeItemNow, itemPage: false })
@@ -318,10 +322,31 @@ export function DockProvider({ children }: { children: ReactNode }) {
   // The route's item shows in the dock, open or closed: an open chat at once, otherwise (on an item
   // page, with the assistant) the server is asked, else the item shows bare. Keyed on the item alone,
   // not on the lists, so a refetch never re-triggers it.
+  //
+  // A page that has reported on this path (pending, or with an item this render's state does not hold yet)
+  // holds the route as it was, with no commit and no new page item: the pull request page knows its item
+  // only once its pull request loads, and passing through "no item" meanwhile would leave the item's page
+  // and come back, marking the dock as elsewhere and asking for the chat again. When the report lands on the
+  // item the route held, as an item page again, nothing changed and the step is not run again; another item (or
+  // the same one held from a page that is no item page, the Agents workspace's selection) runs it, and a pending
+  // page that settles with no item clears its report (`reportedHere` turns false), which takes the leave path.
   const assistantHalf = halves.assistant
+  // The route the step last ran for: the item's key ('' for none) and whether it was an item page.
+  const applied = useRef<{ key: string; itemPage: boolean } | null>(null)
+  const held = useRef(false)
   useEffect(() => {
     if (!anyHalf) return
     const { item, itemPage } = route.current
+    if (!item && reportRef.current?.pathname === pathnameRef.current) {
+      held.current = true
+      return
+    }
+    const key = item ? itemKey(item) : ''
+    if (held.current) {
+      held.current = false
+      if (applied.current?.key === key && applied.current.itemPage === itemPage) return
+    }
+    applied.current = { key, itemPage }
     const step = onRouteChange(stateRef.current, item, item ? chatIdFor(item) : null, {
       ask: assistantHalf && itemPage,
       view: displayRef.current.view,
@@ -330,7 +355,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
     setPageItem(item)
     // A failed visit's lookup leaves what was shown, as it was.
     if (step.lookup) lookUp(step.lookup).catch(() => {})
-  }, [anyHalf, assistantHalf, routeKey, commit, lookUp, chatIdFor])
+  }, [anyHalf, assistantHalf, routeKey, reportedHere, commit, lookUp, chatIdFor])
 
   // A chat that appears for the draft's item (a run's, made after the lookup answered none) replaces
   // the draft.

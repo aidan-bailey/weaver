@@ -102,15 +102,23 @@ export function useAssistantPageExtras(extras: AssistantPageExtras): void {
   }, [setExtras, savedSearchId])
 }
 
-/** Tells the dock which item a page that names none in its path is about; cleared when the page unmounts or the item changes. */
-export function useDockPageItem(item: DockItem | null, pullRequest: number | null): void {
+/**
+ * Tells the dock which item a page that names none in its path is about; cleared when the page unmounts or the
+ * item changes. While `pending` (the page is still loading what names its item) it says so, and the dock holds
+ * the item it had rather than treat the page as one with none.
+ */
+export function useDockPageItem(item: DockItem | null, pullRequest: number | null, pending = false): void {
   const reportPageItem = useContext(DockActionsContext)?.reportPageItem
   const namespace = item?.namespace
   const projectKey = item?.projectKey
   const itemNumber = item?.itemNumber
   useEffect(() => {
-    if (!reportPageItem || namespace === undefined || projectKey === undefined || itemNumber === undefined) return
-    reportPageItem({ item: { namespace, projectKey, itemNumber }, pullRequest })
+    if (!reportPageItem) return
+    if (namespace !== undefined && projectKey !== undefined && itemNumber !== undefined) {
+      reportPageItem({ item: { namespace, projectKey, itemNumber }, pullRequest })
+    } else if (pending) {
+      reportPageItem({ pending: true })
+    } else return
     return () => reportPageItem(null)
-  }, [reportPageItem, namespace, projectKey, itemNumber, pullRequest])
+  }, [reportPageItem, namespace, projectKey, itemNumber, pullRequest, pending])
 }

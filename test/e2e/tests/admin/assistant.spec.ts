@@ -2,7 +2,15 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { answerAgentQuestion, createLoggedInUser, sendAgentReply, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
+import {
+  answerAgentQuestion,
+  createLoggedInUser,
+  sendAgentReply,
+  setUpAgentItem,
+  setUpPullRequestItem,
+  startAgentAndWait,
+  stubSessions,
+} from '../../lib/loom';
 import { createAssistantAdmin, resetDock, setAssistantEnabled, stubLive, stubTurns, type StubTurn } from '../../lib/assistant';
 import { reloadReadingPreferences } from '../../lib/preferences';
 import { clickNode, selectNode, selectedNode, waitReady } from '../../lib/workItemGraph';
@@ -1204,6 +1212,102 @@ test.describe('AI assistant (admin)', () => {
       await expect(line).toHaveCount(0);
       await expect(panel.getByTestId('assistant-input')).toBeVisible();
       await expect(page).toHaveURL(new RegExp(`/user/agents/d/${idA}$`));
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test("an item's pull request page is the item's page: the dock keeps the item while it loads, unmarked, and asks for its chat once", async ({ page, request }) => {
+    // Agent set-up and the mirror's first sync outrun Playwright's 30 s default.
+    test.setTimeout(150_000);
+    // Wide enough that the item page's pull request link keeps its width beside the open dock.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await freshChat(request);
+    const key = projectKey();
+    await api.createProject(request, specAdmin().token, key, `Dock ${key}`);
+    itemProjects.push(key);
+    const me = { ...specAdmin(), displayName: 'Assistant Admin', password: '' } as TestUser;
+    const { repo, item, displayId } = await setUpPullRequestItem(request, me, { key });
+    try {
+      await startAgentAndWait(request, me, key, item.item_number);
+      const title = 'Pull request of the item';
+      const headers = { Authorization: `Bearer ${specAdmin().token}` };
+      const sessions = await request.get(`${BASE_URL}/api/v1/default/projects/${key}/items/${item.item_number}/pull-requests/sessions`, { headers });
+      if (!sessions.ok()) throw new Error(`List sessions failed (${sessions.status()}): ${await sessions.text()}`);
+      const opened = await request.post(`${BASE_URL}/api/v1/default/projects/${key}/pull-requests`, {
+        headers,
+        data: { session_id: (await sessions.json()).data[0].id, title, description: 'Opened by the spec.' },
+      });
+      if (opened.status() !== 201) throw new Error(`Open pull request failed (${opened.status()}): ${await opened.text()}`);
+      const number: number = (await opened.json()).data.number;
+      const namesItem = new RegExp(`^${displayId}(?! · PR)( |$)`);
+      const namesPull = new RegExp(`^${displayId} · PR #${number}( |$)`);
+
+      // Every lookup of an item's chat, from the first visit on.
+      const lookups: string[] = [];
+      page.on('request', (r) => {
+        if (r.method() === 'POST' && new URL(r.url()).pathname === '/api/v1/assistant/conversations/items/open') lookups.push(r.url());
+      });
+      // The pull request's detail answers late, so the page knows its item well after the path changed.
+      await page.route(new RegExp(`/api/v1/.*/pull-requests/${repo.id}/${number}$`), async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        await route.fallback();
+      });
+
+      // The item's page, on the assistant view, with no chat for the item: the visit asks once and shows a draft.
+      await page.goto(`/d/projects/${key}/items/${item.item_number}?tab=pull-requests`);
+      const panel = await openPanel(page);
+      const sides = switchOf(panel);
+      await expect(topLine(panel)).toHaveText(namesItem, { timeout: 15000 });
+      await expect(sides.assistant).toHaveAttribute('aria-pressed', 'true');
+      await expect.poll(() => lookups.length, { timeout: 10000 }).toBe(1);
+
+      // Records every disagreement mark or line ever put on the page, however briefly.
+      await page.evaluate(() => {
+        const seen: string[] = [];
+        (window as unknown as { __seenMarks: string[] }).__seenMarks = seen;
+        const note = (el: Element) => {
+          for (const hit of [el, ...Array.from(el.querySelectorAll('[data-testid]'))]) {
+            const id = hit.getAttribute('data-testid');
+            if (id === 'dock-elsewhere' || id === 'dock-mismatch') seen.push(id);
+          }
+        };
+        new MutationObserver((records) => {
+          for (const r of records) r.addedNodes.forEach((n) => n instanceof Element && note(n));
+        }).observe(document.body, { childList: true, subtree: true });
+      });
+      const seenMarks = () => page.evaluate(() => (window as unknown as { __seenMarks: string[] }).__seenMarks.splice(0));
+
+      // To the pull request's page from the item's: while it loads the dock keeps the item, then names its pull request.
+      const itemLink = page.getByRole('link', { name: title, exact: true });
+      await itemLink.click();
+      await expect(page).toHaveURL(new RegExp(`/pull-requests/${repo.id}/${number}$`));
+      // The router has rendered the new page (the URL changes first), and the pull request has not answered yet.
+      await expect(itemLink).toHaveCount(0);
+      await expect(page.getByRole('heading', { name: title })).toHaveCount(0);
+      await expect(topLine(panel)).toHaveText(namesItem);
+      await expect(page.getByRole('heading', { name: title })).toBeVisible({ timeout: 15000 });
+      await expect(topLine(panel)).toHaveText(namesPull);
+      await expect(sides.assistant).toHaveAttribute('aria-pressed', 'true');
+      await page.waitForTimeout(1000);
+      expect(await seenMarks()).toEqual([]);
+      expect(lookups).toHaveLength(1);
+
+      // The same on the agent view, with the pull request's detail already loaded once: back to the item's page and
+      // in again never marks the page as not the dock's.
+      await sides.agent.click();
+      await expect(panel.getByTestId('agent-view')).toBeVisible();
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`/items/${item.item_number}$`));
+      await expect(topLine(panel)).toHaveText(namesItem);
+      // The page drops ?tab from its URL, so the way back opens on Comments.
+      await page.getByRole('button', { name: 'Pull requests', exact: true }).click();
+      await page.getByRole('link', { name: title, exact: true }).click();
+      await expect(page.getByRole('heading', { name: title })).toBeVisible({ timeout: 15000 });
+      await expect(topLine(panel)).toHaveText(namesPull);
+      await expect(panel.getByTestId('agent-view')).toBeVisible();
+      await page.waitForTimeout(1000);
+      expect(await seenMarks()).toEqual([]);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

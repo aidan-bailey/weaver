@@ -1,17 +1,18 @@
-import type { ReactElement } from 'react'
+import { useState, type ReactElement } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import type { MyAgentSession } from '@/api/agentSessions'
 import type { AssistantTab } from '@/api/assistantTypes'
 import { AgentMark } from '@/components/agent/AgentMark'
-import { CloseAgentButton } from '@/components/agent/CloseAgentButton'
+import { CloseAgentIcon } from '@/components/agent/CloseAgentButton'
+import { CloseAgentModal } from '@/components/agent/CloseAgentModal'
 import { NamespaceBadge } from '@/components/NamespaceBadge'
 import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useDockActions } from '@/hooks/useDock'
 import { useNow } from '@/hooks/useNow'
 import { AGENT_CHAT_COLOR, AGENT_CHAT_LABEL, agentChatStatus } from '@/utils/agentChats'
-import { spansNamespaces, type DockItem } from '@/utils/agentDock'
+import { paneNamespace, spansNamespaces, type DockItem } from '@/utils/agentDock'
 import { AGENT_BADGE_COLOR, agentBadge, canCloseAgent } from '@/utils/agentSession'
 import { currentEntryKey, railEntries, railGroups, workspacePath, type RailEntry, type RailGroup } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
@@ -61,8 +62,11 @@ interface AgentRailProps {
 /** The user's agents (loom sessions and agent chats) as a column of rows, each linking to the workspace with that item selected. */
 export function AgentRail({ rows, chats, loom, error, current, className = '' }: AgentRailProps): ReactElement {
   const { t } = useTranslation()
-  const { namespaces } = useNamespaceContext()
+  const { namespaces, activeNamespace } = useNamespaceContext()
   const { showChat } = useDockActions()
+  // The rail owns the close dialog, not the row: a row whose group changes (working to answer, answer to review)
+  // is a new element in another list, and a dialog inside it would go with the old one.
+  const [closing, setClosing] = useState<{ projectKey: string; itemNumber: number; namespace: string } | null>(null)
   const now = useNow(CLOCK_TICK_MS)
   const entries = railEntries(rows ?? [], chats ?? [])
   const currentKey = currentEntryKey(entries, current)
@@ -124,7 +128,7 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
     const displayId = `${row.project_key}-${row.item_number}`
     const closable = canCloseAgent(row, row.can_answer)
     return (
-      <li key={entry.key} className="relative">
+      <li key={entry.key} className="group/railrow relative">
         <Link
           to={workspacePath(entry.item)}
           aria-current={isCurrent ? 'true' : undefined}
@@ -145,16 +149,15 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
               <span className={`block truncate text-xs ${MUTED}`}>{row.namespace_name}</span>
             ))}
         </Link>
-        {/* A sibling of the link, so a click on it never follows the row's link. */}
-        <CloseAgentButton
-          projectKey={row.project_key}
-          itemNumber={row.item_number}
-          namespace={row.namespace_slug}
-          displayId={displayId}
-          show={closable}
-          variant="icon"
-          className="absolute right-1.5 top-1.5"
-        />
+        {closable && (
+          // A sibling of the link, so a click on it never follows the row's link; shown on hover and on focus
+          // anywhere in the row, and always for the current row.
+          <CloseAgentIcon
+            displayId={displayId}
+            onClick={() => setClosing({ projectKey: row.project_key, itemNumber: row.item_number, namespace: row.namespace_slug })}
+            className={`absolute right-1.5 top-1.5 group-hover/railrow:opacity-100 group-focus-within/railrow:opacity-100 ${isCurrent ? 'opacity-100' : 'can-hover:opacity-0'}`}
+          />
+        )}
       </li>
     )
   }
@@ -189,6 +192,14 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
             })}
           </div>
         </>
+      )}
+      {closing && (
+        <CloseAgentModal
+          projectKey={closing.projectKey}
+          itemNumber={closing.itemNumber}
+          namespace={paneNamespace(closing.namespace, activeNamespace?.slug)}
+          onClose={() => setClosing(null)}
+        />
       )}
     </nav>
   )

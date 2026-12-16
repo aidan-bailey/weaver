@@ -615,7 +615,7 @@ func TestDB_CIJobs_UpsertAndTouch(t *testing.T) {
 	if _, err := repo.UpsertRuns(ctx, w.Repo, []model.GitHubCIRun{ciRun(1, "completed", ciPtr("failure"), created)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.ReplaceJobs(ctx, w.Repo, 1, []model.GitHubCIJob{ciJob(10, "completed", ciPtr("failure")), ciJob(11, "completed", ciPtr("success"))}, "", false); err != nil {
+	if _, err := repo.ReplaceJobs(ctx, w.Repo, 1, []model.GitHubCIJob{ciJob(10, "completed", ciPtr("failure")), ciJob(11, "completed", ciPtr("success"))}, `W/"one-page"`, false); err != nil {
 		t.Fatal(err)
 	}
 	// Back-date the read, so the partial read's stamp shows.
@@ -626,7 +626,9 @@ func TestDB_CIJobs_UpsertAndTouch(t *testing.T) {
 
 	// A partial read deletes nothing and leaves jobs_final, but stamps
 	// jobs_read_at, so an unfinished run read in part moves back in the
-	// rotation of unfinished runs' reads.
+	// rotation of unfinished runs' reads, and clears the ETag: the saved one
+	// covered a one-page read, and the run now has more pages than it did, so
+	// a 304 on page 1 must not stand for pages the read never covered.
 	renamed := ciJob(10, "completed", ciPtr("failure"))
 	renamed.Name = "renamed"
 	if err := repo.UpsertJobs(ctx, w.Repo, 1, []model.GitHubCIJob{renamed, ciJob(12, "completed", ciPtr("failure"))}); err != nil {
@@ -636,8 +638,11 @@ func TestDB_CIJobs_UpsertAndTouch(t *testing.T) {
 	if len(rows) != 3 || rows[10].Name != "renamed" || rows[12].LogState != model.CILogPending {
 		t.Errorf("after a partial read: %+v", rows)
 	}
-	if after := runFlags(t, db, w.Repo, 1); after.Final != before.Final || after.ReadAt == nil || !after.ReadAt.After(*before.ReadAt) {
-		t.Errorf("a partial read: before %+v after %+v; want jobs_final kept and jobs_read_at moved", before, after)
+	if before.ETag == nil || *before.ETag != `W/"one-page"` {
+		t.Fatalf("before the partial read ETag = %v, want the one-page read's", before.ETag)
+	}
+	if after := runFlags(t, db, w.Repo, 1); after.Final != before.Final || after.ReadAt == nil || !after.ReadAt.After(*before.ReadAt) || after.ETag != nil {
+		t.Errorf("a partial read: before %+v after %+v; want jobs_final kept, jobs_read_at moved and no ETag", before, after)
 	}
 	if err := repo.UpsertJobs(ctx, w.Repo, 99, []model.GitHubCIJob{ciJob(13, "completed", nil)}); err != nil {
 		t.Errorf("UpsertJobs on an unknown run = %v, want nil", err)

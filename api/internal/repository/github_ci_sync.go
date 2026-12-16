@@ -146,9 +146,11 @@ const ciMarkJobsReadQuery = `UPDATE github_ci_runs
 	SET jobs_etag = NULLIF($3, ''), jobs_read_at = now(), jobs_final = $4
 	WHERE source_repository_id = $1 AND run_id = $2`
 
-// ciStampJobsReadQuery stamps a partial read of a run's jobs, keeping its ETag
-// and jobs_final. $1 = repository ID, $2 = GitHub run ID.
-const ciStampJobsReadQuery = `UPDATE github_ci_runs SET jobs_read_at = now()
+// ciStampJobsReadQuery stamps a partial read of a run's jobs and clears its
+// ETag, keeping jobs_final. A saved ETag covers a one-page read, and a run read
+// in part has more pages than that, so a 304 on page 1 must not stand for
+// pages no read covered. $1 = repository ID, $2 = GitHub run ID.
+const ciStampJobsReadQuery = `UPDATE github_ci_runs SET jobs_read_at = now(), jobs_etag = NULL
 	WHERE source_repository_id = $1 AND run_id = $2`
 
 // ciTouchJobsQuery stamps a 304 (the jobs are as stored) and sets jobs_final
@@ -479,9 +481,9 @@ func (r *GitHubCISyncRepository) ReplaceJobs(ctx context.Context, repoID uuid.UU
 }
 
 // UpsertJobs stores jobs of a run from a partial read: it deletes nothing and
-// leaves jobs_final and the ETag, but stamps jobs_read_at, so an unfinished
-// run read in part moves back in the rotation of unfinished runs' reads. A run
-// that is not stored stores nothing.
+// leaves jobs_final, but stamps jobs_read_at, so an unfinished run read in part
+// moves back in the rotation of unfinished runs' reads, and clears the ETag, so
+// the next read asks for every page. A run that is not stored stores nothing.
 func (r *GitHubCISyncRepository) UpsertJobs(ctx context.Context, repoID uuid.UUID, runID int64, jobs []model.GitHubCIJob) error {
 	if len(jobs) == 0 {
 		return nil

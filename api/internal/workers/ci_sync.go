@@ -580,7 +580,10 @@ func (r *ciRun) jobs() error {
 // unfinished run back in the rotation.
 //   - A 304 on the first page stamps the stored jobs as read.
 //   - A whole read replaces the stored jobs, and is final when the run has
-//     finished.
+//     finished. Its ETag is kept only when it took one page: page 1's ETag
+//     says nothing of later pages, so a 304 on it must never stand for them
+//     (a matrix run's later jobs finish while page 1 stays the same). A read
+//     of several pages keeps none, and the next one asks for every page.
 //   - A read the budget, the gate or the reserve cuts short stores the pages
 //     it got and deletes nothing.
 //   - A run with more pages than a whole budget less two can read stores the
@@ -598,7 +601,7 @@ func (r *ciRun) readJobs(target model.CIJobsTarget) error {
 	for page := 1; ; page++ {
 		if page > 1 && !r.send() {
 			if pages > maxPages {
-				return r.replaceJobs(target.RunID, jobs, etag, true)
+				return r.replaceJobs(target.RunID, jobs, "", true) // a partial read: no ETag covers it
 			}
 			return r.upsertJobs(target.RunID, jobs)
 		}
@@ -628,6 +631,9 @@ func (r *ciRun) readJobs(target model.CIJobsTarget) error {
 			}
 		}
 		jobs = append(jobs, pg.Jobs...)
+		if page > 1 {
+			etag = "" // page 1's ETag does not cover this page
+		}
 		switch {
 		case pages > maxPages && page >= maxPages:
 			return r.replaceJobs(target.RunID, jobs, etag, true)

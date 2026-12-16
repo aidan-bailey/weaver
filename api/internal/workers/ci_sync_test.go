@@ -190,6 +190,7 @@ func (s *fakeCIStore) ReplaceJobs(_ context.Context, _ uuid.UUID, runID int64, j
 		return false, model.ErrNotFound
 	}
 	s.replaced = append(s.replaced, ciReplaceCall{runID, len(jobs), etag, final})
+	s.setTargetETag(runID, etag)
 	return !s.jobsUnchanged, nil
 }
 
@@ -198,7 +199,18 @@ func (s *fakeCIStore) UpsertJobs(_ context.Context, _ uuid.UUID, runID int64, jo
 	defer s.mu.Unlock()
 	s.note("UpsertJobs")
 	s.upsertedJobs = append(s.upsertedJobs, ciUpsertJobsCall{runID, len(jobs)})
+	s.setTargetETag(runID, "") // as the store does: a partial read leaves no ETag
 	return nil
+}
+
+// setTargetETag keeps a target's ETag as the store keeps jobs_etag, so a later
+// sync sends what an earlier one saved.
+func (s *fakeCIStore) setTargetETag(runID int64, etag string) {
+	for i := range s.jobsTargets {
+		if s.jobsTargets[i].RunID == runID {
+			s.jobsTargets[i].ETag = etag
+		}
+	}
 }
 
 func (s *fakeCIStore) TouchJobs(_ context.Context, _ uuid.UUID, runID int64, final bool) error {
@@ -856,7 +868,8 @@ func TestCISync_Jobs(t *testing.T) {
 		if !slices.Equal(client.jobsCalls, wantCalls) {
 			t.Errorf("jobs calls = %+v, want %+v", client.jobsCalls, wantCalls)
 		}
-		wantReplaced := []ciReplaceCall{{1, 2, "n1", false}, {2, 0, "n2", true}, {5, 250, "n5", true}}
+		// Run 5 took three pages: page 1's ETag does not cover pages 2 and 3, so none is kept.
+		wantReplaced := []ciReplaceCall{{1, 2, "n1", false}, {2, 0, "n2", true}, {5, 250, "", true}}
 		if !slices.Equal(store.replaced, wantReplaced) {
 			t.Errorf("replaced = %+v, want %+v", store.replaced, wantReplaced)
 		}
@@ -895,6 +908,42 @@ func TestCISync_Jobs(t *testing.T) {
 			t.Error("Changed = true, but no job changed")
 		}
 	})
+}
+
+func TestCISync_JobsETagCoversTheWholeRead(t *testing.T) {
+	// Two syncs of one repository. Run 1 reads in one page, so its ETag is kept
+	// and the next sync's read is answered 304. Run 5 reads in three pages and
+	// once had a one-page ETag ("old"): its whole read keeps no ETag, so the
+	// next sync asks unconditionally and reads every page again, and a change
+	// on page 2 or 3 is never hidden behind a 304 on page 1.
+	store := newFakeCIStore(ciClaim(ciSeeded(), "main"), ciClaim(ciSeeded(), "main"))
+	store.jobsTargets = []model.CIJobsTarget{{RunID: 1}, {RunID: 5, ETag: "old"}}
+	client := &fakeCIClient{
+		runs: []ciScripted[github.RunPage]{ciRunsNotModified(), ciRunsNotModified()},
+		jobs: map[int64][]ciScripted[github.JobPage]{
+			1: {ciJobsPage(2, 2, "n1"), ciJobsNotModified()},
+			5: slices.Concat(ciJobsPages(250, "n5"), ciJobsPages(250, "n5b")),
+		},
+	}
+	runCITask(t, newTestCITask(store, client, fakeCreds{token: "t"}, zerolog.Nop()))
+
+	if len(store.results) != 2 {
+		t.Fatalf("recorded %d results, want 2", len(store.results))
+	}
+	want := []ciJobsCall{
+		{1, 1, ""}, {5, 1, "old"}, {5, 2, ""}, {5, 3, ""}, // first sync
+		{1, 1, "n1"}, {5, 1, ""}, {5, 2, ""}, {5, 3, ""}, // second sync
+	}
+	if !slices.Equal(client.jobsCalls, want) {
+		t.Errorf("jobs calls = %+v, want %+v", client.jobsCalls, want)
+	}
+	wantReplaced := []ciReplaceCall{{1, 2, "n1", false}, {5, 250, "", false}, {5, 250, "", false}}
+	if !slices.Equal(store.replaced, wantReplaced) {
+		t.Errorf("replaced = %+v, want %+v", store.replaced, wantReplaced)
+	}
+	if want := []ciTouchCall{{1, false}}; !slices.Equal(store.touched, want) {
+		t.Errorf("touched = %+v, want the one-page run's 304 %+v", store.touched, want)
+	}
 }
 
 func TestCISync_JobsBudget(t *testing.T) {
@@ -964,7 +1013,7 @@ func TestCISync_JobsOversized(t *testing.T) {
 
 		assertCIOK(t, res)
 		pages := ciSyncRequestBudget - 2
-		if want := []ciReplaceCall{{9, pages * github.IssuesPerPage, "n9", true}}; !slices.Equal(store.replaced, want) {
+		if want := []ciReplaceCall{{9, pages * github.IssuesPerPage, "", true}}; !slices.Equal(store.replaced, want) {
 			t.Errorf("finished=%v: replaced = %+v, want %+v", finished, store.replaced, want)
 		}
 		if len(client.jobsCalls) != pages {
@@ -973,6 +1022,28 @@ func TestCISync_JobsOversized(t *testing.T) {
 		if out := buf.String(); !strings.Contains(out, `"level":"warn"`) || !strings.Contains(out, `"run_id":9`) {
 			t.Errorf("log = %s, want a warning naming the run", out)
 		}
+	}
+}
+
+func TestCISync_JobsOversizedCutShort(t *testing.T) {
+	// 28 one-page runs leave one request: run 99, more than a whole budget can
+	// read, is cut after its page 1 and still stored as final, without page
+	// 1's ETag, which does not cover the pages it never read.
+	store := newFakeCIStore(ciClaim(ciSeeded(), "main"))
+	client := &fakeCIClient{runs: []ciScripted[github.RunPage]{ciRunsNotModified()}}
+	ciUnfinishedTargets(store, client, 1, ciSyncRequestBudget-2, true)
+	store.jobsTargets = append(store.jobsTargets, model.CIJobsTarget{RunID: 99, ETag: "old", Finished: true})
+	client.jobs[99] = ciJobsPages(3000, "n99")
+	res := runCISync(t, store, client, fakeCreds{token: "t"})
+
+	assertCIOK(t, res)
+	pages := 1
+	last := store.replaced[len(store.replaced)-1]
+	if want := (ciReplaceCall{99, pages * github.IssuesPerPage, "", true}); last != want {
+		t.Errorf("run 99 replaced %+v, want %+v", last, want)
+	}
+	if len(store.upsertedJobs) != 0 {
+		t.Errorf("an oversized run cut short was upserted: %+v", store.upsertedJobs)
 	}
 }
 

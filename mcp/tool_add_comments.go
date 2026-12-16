@@ -15,7 +15,7 @@ func addCommentsTool(string) mcp.Tool {
 		"Add comments to work items, or change a comment's text. Comments run first, then edits, in order; a failure does not stop the rest and nothing is rolled back.",
 		`{"type":"object","properties":{
 "comments":{"type":"array","items":{"type":"object","required":["item","body"],"properties":{
-"item":{"type":"string","description":"Item reference (KEY-N or namespace/KEY-N)"},
+"item":{"type":"string","description":"KEY-N or namespace/KEY-N"},
 "body":{"type":"string","description":"Markdown"},
 "internal":{"type":"boolean","description":"Hidden from external users (default false)"}}}},
 "edits":{"type":"array","items":{"type":"object","required":["item","comment_id","body"],"properties":{

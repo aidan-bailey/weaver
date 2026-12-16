@@ -17,8 +17,8 @@ import (
 func saveTransitionActionsTool(string) mcp.Tool {
 	return rawTool("save_transition_actions",
 		"Create, change, reorder actions of one system-workflow transition. An action with id changes it, keeping what it omits (an empty prompt or context_fields clears it); one without id is added last. "+
-			"action_type: start_session starts a session with the prompt, then skill_name's text (shared, no slash); prompt_session prompts that session; end_session ends it (prompt optional); run_agent runs agent (a get_workflows key) unattended in the item chat, with skill_name and/or prompt. "+
-			promptGrammarSentence+". Only one action per transition may comment. order runs last. Needs a system admin. A failure doesn't stop the rest; nothing is rolled back.",
+			"action_type: start_session starts a session with the prompt, then skill_name's text; prompt_session prompts that session; end_session ends it (prompt optional); run_agent runs agent (a get_workflows key) unattended in the item chat, with skill_name and/or prompt. "+
+			promptGrammarSentence+". Only one action per transition may post its output as a comment. order runs last. Needs a system admin. A failure doesn't stop the rest; nothing is rolled back.",
 		`{"type":"object","required":["workflow","transition"],"properties":{
 "workflow":{"type":"string","description":"Name or ID"},
 "transition":{"type":"string","description":"Transition ID, or 'from_status -> to_status'"},
@@ -28,7 +28,7 @@ func saveTransitionActionsTool(string) mcp.Tool {
 "agent":{"type":"string","description":"Key, for run_agent"},
 "session_policy":{"type":"string","description":"Per type: get_workflows' rules"},
 "prompt":{"type":"string"},
-"skill_name":{"type":"string"},
+"skill_name":{"type":"string","description":"Shared skill name, no slash"},
 "context_fields":{"type":"array","items":{"type":"string"}},
 "post_output_as_comment":{"type":"boolean"},
 "allow_home_repo":{"type":"boolean","description":"start_session only: for an item with no or several repositories, use the project's home repository; leave off if the work needs the item's own."},

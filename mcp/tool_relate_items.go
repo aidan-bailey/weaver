@@ -19,7 +19,7 @@ func relateItemsTool(string) mcp.Tool {
 }
 
 const relationSchema = `{"type":"object","required":["from","type","to"],"properties":{
-"from":{"type":"string","description":"Item reference (KEY-N or namespace/KEY-N)"},
+"from":{"type":"string","description":"KEY-N or namespace/KEY-N"},
 "type":{"type":"string","enum":["blocks","blocked_by","relates_to","duplicates","caused_by"]},
 "to":{"type":"string","description":"Item reference"}}}`
 

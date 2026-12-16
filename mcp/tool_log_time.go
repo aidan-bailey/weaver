@@ -16,7 +16,7 @@ func logTimeTool(string) mcp.Tool {
 		"Log time spent on work items, or change a logged entry. Entries run first, then edits, in order; a failure does not stop the rest and nothing is rolled back.",
 		`{"type":"object","properties":{
 "entries":{"type":"array","items":{"type":"object","required":["item","minutes"],"properties":{
-"item":{"type":"string","description":"Item reference (KEY-N or namespace/KEY-N)"},
+"item":{"type":"string","description":"KEY-N or namespace/KEY-N"},
 "minutes":{"type":"integer","minimum":1},
 "started_at":{"type":"string","description":"RFC 3339; default now minus minutes"},
 "description":{"type":"string"}}}},

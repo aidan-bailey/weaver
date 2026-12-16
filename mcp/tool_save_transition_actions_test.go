@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -283,5 +284,35 @@ func TestSaveTransitionActions_RefusesMalformedCallsBeforeAnyRequest(t *testing.
 func TestSaveTransitionActions_DescriptionCarriesThePromptGrammar(t *testing.T) {
 	if d := saveTransitionActionsTool(setFull).Description; !strings.Contains(d, promptGrammarSentence) {
 		t.Errorf("description lacks the prompt grammar sentence:\n%s", d)
+	}
+}
+
+// skill_name applies to start_session and run_agent alike, so the hint that it
+// names a shared skill without a slash belongs to the property, and the
+// start_session clause does not repeat it.
+func TestSaveTransitionActions_SkillNamePropertyCarriesNoSlash(t *testing.T) {
+	tool := saveTransitionActionsTool(setFull)
+	var schema struct {
+		Properties struct {
+			Actions struct {
+				Items struct {
+					Properties map[string]struct {
+						Description string `json:"description"`
+					} `json:"properties"`
+				} `json:"items"`
+			} `json:"actions"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(tool.RawInputSchema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	if got := schema.Properties.Actions.Items.Properties["skill_name"].Description; !strings.Contains(got, "no slash") {
+		t.Errorf("skill_name description = %q, want it to say \"no slash\"", got)
+	}
+	if strings.Contains(tool.Description, "no slash") {
+		t.Errorf("the start_session clause still carries the hint:\n%s", tool.Description)
+	}
+	if !strings.Contains(tool.Description, "may post its output as a comment") {
+		t.Errorf("description does not say what commenting means:\n%s", tool.Description)
 	}
 }

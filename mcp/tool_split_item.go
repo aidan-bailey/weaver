@@ -15,7 +15,7 @@ func splitItemTool(string) mcp.Tool {
 	return rawTool("split_item",
 		"Split a work item linked to several repositories into one new item per repository. Each new item takes its repository and blocks the original, which keeps no repository, so each can start its own agent session.",
 		`{"type":"object","required":["item"],"properties":{
-"item":{"type":"string","description":"Item reference (KEY-N or namespace/KEY-N)"},
+"item":{"type":"string","description":"KEY-N or namespace/KEY-N"},
 "titles":{"type":"object","additionalProperties":{"type":"string"},"description":"New items' titles keyed by repository name or full name; default \"<title> (<repository>)\""}}}`)
 }
 

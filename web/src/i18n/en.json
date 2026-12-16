@@ -2247,6 +2247,7 @@
   "workflows.agentMovesItemsHint": "A session started on an item moves it through this workflow's statuses.",
   "workflows.mergedStatus": "When a pull request merges, move the item to",
   "workflows.mergedStatusNone": "None",
+  "workflows.mergedStatusUnknown": "{{status}} (unknown status)",
   "workflows.selectStatuses": "Select statuses",
   "workflows.statusOrder": "Status order (determined by selection order):",
   "workflows.statusDisplayNameFor": "Display name of {{name}}",

@@ -2368,6 +2368,7 @@
   "workflows.agentMovesItemsHint": "Una sesión iniciada en un ítem lo mueve por los estados de este flujo de trabajo.",
   "workflows.mergedStatus": "Al fusionar una solicitud de incorporación, mover el ítem a",
   "workflows.mergedStatusNone": "Ninguno",
+  "workflows.mergedStatusUnknown": "{{status}} (estado desconocido)",
   "workflows.duplicateTransition": "Transición duplicada: {{from}} → {{to}}.",
   "workflows.editWorkflow": "Editar Flujo de Trabajo",
   "workflows.mappingDescription": "Asigne un flujo de trabajo a cada tipo de elemento de trabajo.",

@@ -2368,6 +2368,7 @@
   "workflows.agentMovesItemsHint": "Uma sessão iniciada em um item o move pelos status deste fluxo de trabalho.",
   "workflows.mergedStatus": "Quando um pull request for mesclado, mover o item para",
   "workflows.mergedStatusNone": "Nenhum",
+  "workflows.mergedStatusUnknown": "{{status}} (status desconhecido)",
   "workflows.duplicateTransition": "Transição duplicada: {{from}} → {{to}}.",
   "workflows.editWorkflow": "Editar Fluxo de Trabalho",
   "workflows.mappingDescription": "Atribua um fluxo de trabalho a cada tipo de item de trabalho.",

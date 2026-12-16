@@ -2368,6 +2368,7 @@
   "workflows.agentMovesItemsHint": "Eine auf einem Element gestartete Sitzung verschiebt es durch die Status dieses Workflows.",
   "workflows.mergedStatus": "Wenn ein Pull Request zusammengeführt wird, das Element verschieben nach",
   "workflows.mergedStatusNone": "Keiner",
+  "workflows.mergedStatusUnknown": "{{status}} (unbekannter Status)",
   "workflows.duplicateTransition": "Doppelter Übergang: {{from}} → {{to}}.",
   "workflows.editWorkflow": "Workflow bearbeiten",
   "workflows.mappingDescription": "Weisen Sie jedem Arbeitselementtyp einen Workflow zu.",

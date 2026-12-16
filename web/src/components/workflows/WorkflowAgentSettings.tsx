@@ -48,6 +48,10 @@ export function WorkflowAgentSettings({ agentMovesItems, mergedStatus, statuses,
         onChange={(e) => onChange({ agentMovesItems, mergedStatus: e.target.value })}
       >
         <option value="">{t('workflows.mergedStatusNone')}</option>
+        {/* A stored status the form no longer lists stays selectable, marked, so the admin sees what a save would send. */}
+        {mergedStatus !== '' && !statuses.some((s) => s.name === mergedStatus) && (
+          <option value={mergedStatus}>{t('workflows.mergedStatusUnknown', { status: mergedStatus })}</option>
+        )}
         {statuses.map((s) => (
           <option key={s.name} value={s.name}>
             {statusText(t, s.name, s.display_name)}

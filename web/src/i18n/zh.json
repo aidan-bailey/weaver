@@ -2368,6 +2368,7 @@
   "workflows.agentMovesItemsHint": "在条目上启动的会话会按此工作流的状态移动该条目。",
   "workflows.mergedStatus": "拉取请求合并后，将条目移动到",
   "workflows.mergedStatusNone": "无",
+  "workflows.mergedStatusUnknown": "{{status}}(未知状态)",
   "workflows.duplicateTransition": "重复的转换：{{from}} → {{to}}。",
   "workflows.editWorkflow": "编辑工作流",
   "workflows.mappingDescription": "为每种工作项类型分配工作流。",

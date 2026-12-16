@@ -2368,6 +2368,7 @@
   "workflows.agentMovesItemsHint": "الجلسة التي تبدأ على عنصر تنقله عبر حالات سير العمل هذا.",
   "workflows.mergedStatus": "عند دمج طلب السحب، انقل العنصر إلى",
   "workflows.mergedStatusNone": "بدون",
+  "workflows.mergedStatusUnknown": "{{status}} (حالة غير معروفة)",
   "workflows.duplicateTransition": "انتقال مكرر: {{from}} → {{to}}.",
   "workflows.editWorkflow": "تعديل سير العمل",
   "workflows.mappingDescription": "قم بتعيين سير عمل لكل نوع عنصر عمل.",

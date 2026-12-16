@@ -2368,6 +2368,7 @@
   "workflows.agentMovesItemsHint": "アイテムで開始したセッションが、このワークフローのステータスに沿ってそのアイテムを移動します。",
   "workflows.mergedStatus": "プルリクエストがマージされたら、アイテムの移動先",
   "workflows.mergedStatusNone": "なし",
+  "workflows.mergedStatusUnknown": "{{status}}(不明なステータス)",
   "workflows.duplicateTransition": "重複した遷移: {{from}} → {{to}}。",
   "workflows.editWorkflow": "ワークフローを編集",
   "workflows.mappingDescription": "各作業項目タイプにワークフローを割り当てます。",

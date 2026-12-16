@@ -2368,6 +2368,7 @@
   "workflows.agentMovesItemsHint": "Une session lancée sur un élément le fait passer par les statuts de ce workflow.",
   "workflows.mergedStatus": "Quand une demande de fusion est fusionnée, déplacer l'élément vers",
   "workflows.mergedStatusNone": "Aucun",
+  "workflows.mergedStatusUnknown": "{{status}} (statut inconnu)",
   "workflows.duplicateTransition": "Transition en double : {{from}} → {{to}}.",
   "workflows.editWorkflow": "Modifier le Workflow",
   "workflows.mappingDescription": "Attribuez un workflow à chaque type d'élément de travail.",

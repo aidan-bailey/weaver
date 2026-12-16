@@ -1068,6 +1068,16 @@ sidebar entry, palette entries and workspace link show for that user too.
   effort on the row (`loom_sessions.model`, `.effort`), since loom's session reports neither;
   workflow starts set none of the three, so they run on the workspace's settings. A start, by hand
   or by a transition, leaves the item's status as it is.
+- A session may run as a session agent (`loom_sessions.agent_id`, migration `000117`): a hand
+  start names it by key (`StartAgentInput.Agent`), a queued start by id (`agent_id`, as
+  `StartAgentInput.AgentID`), and `resolveStartAgent` refuses a gone one, or one of another place,
+  with `agent_session_agent_unknown`. The agent bot may not name one (`planStartFor` refuses it
+  with `agent_session_agent_refused`): a session could then start another under a looser
+  permission mode than its own. Each setting is resolved in order: account, model and effort are
+  the start's value, else the agent's, else the workspace's; the permission mode is the agent's
+  (none leaves it to the workspace); the tool set the session's MCP server gets as `WEAVER_TOOLSET`
+  is the agent's, else `agent`. What the session writes with its key is marked "via <agent>" (see
+  below).
 - The prompt gains a "Status" section when the item's workflow has `agent_moves_items` on
   (`ItemWorkflowResolver`, `api/internal/service/item_workflow.go`, finds the workflow: the type's
   mapping in the project, else the project's default; `agentPromptStatusFor`,
@@ -1617,7 +1627,12 @@ a turn finds on the other value.
 - What an agent writes is marked "via <agent>" (migration `000102_via_agent`). `ValidateAPIKey`
   looks up the chat key it authenticated (`AssistantRepository.AgentByAPIKey`, an indexed read
   through `AgentKeyLookup`) and sets `AuthInfo.ViaAgent`; nothing in a request body can set it,
-  and a failed lookup logs a warning and carries no mark. A comment stores `comments.via_agent_id`
+  and a failed lookup logs a warning and carries no mark. The key's agent has two sources: the
+  chat that holds the key, and a live loom session (`ended_at IS NULL`) that runs as a session
+  agent whose current key (`api_key_id`) or in-flight keys (`pending_key_ids`) it is, the
+  partial indexes `idx_loom_sessions_api_key` and `idx_loom_sessions_pending_keys` serving the
+  two. A plain session's key, and any key of an ended session, name no agent
+  (`TestDB_ViaAgent_SessionKeys`). A comment stores `comments.via_agent_id`
   (the agent's row id) and responses read back the agent's current key and name as `via_agent`; an
   event stores `via_agent_key` and `via_agent_name` in its metadata as they were then
   (`eventActorFromAuthInfo`). `get_items` prints `via <name>` on comment and history lines, and

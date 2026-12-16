@@ -48,6 +48,7 @@ Nothing is iPhone-only: any browser with Web Push gets the same.
 - A count on the app icon.
 - Withdrawing a notification when its entry is answered elsewhere. iOS shows every push, so none
   can be recalled silently; it stays until dismissed.
+- Reminders. A wait buzzes once; one that is ignored, or whose buzz was lost, does not buzz again.
 - Telling a second person when a waiting item is reassigned after its notification went out.
 - The installed app carrying the instance's configurable brand name. The manifest is a static file
   and says "Weaver"; iOS lets the user rename it when adding.
@@ -269,10 +270,12 @@ changes there.
   dock's `ScreenPanel`, the toast stack (`NotificationContext`), `Modal`, and the phone menu's
   overlay in `AppSidebar`. The builder sweeps `web/src` for others.
 
-**Caching.** `docker/nginx.conf` gets exact-match locations for `/sw.js` and
-`/manifest.webmanifest` that send `Cache-Control: no-cache`, and a prefix location for `/icons/`
-with a one-day lifetime, each taking precedence over the one-year rule. The manifest is served as
-`application/manifest+json`.
+**Caching.** `docker/nginx.conf` gets exact-match locations (`=`) for `/sw.js` and
+`/manifest.webmanifest` that send `Cache-Control: no-cache`, and a `^~ /icons/` location with a
+one-day lifetime. Those two forms are the ones that take precedence over the regex location with
+the one-year rule; a plain prefix location does not. An `add_header` inside a location drops the
+server block's security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`),
+so each new location repeats them. The manifest is served as `application/manifest+json`.
 
 ### 2. Devices and keys
 
@@ -301,10 +304,22 @@ and sending, and both processes construct one.
 `https` URL whose host is a known push service: `push.apple.com` and its subdomains,
 `fcm.googleapis.com`, `updates.push.services.mozilla.com`, and `notify.windows.com` and its
 subdomains. The check runs when a subscription is stored and again before each send, and the
-sender follows no redirects. The list is a constructor input, so a test can point the sender at a
-local receiver; it is not a setting.
+sender follows no redirects. A refused host answers with an error key of its own, so a browser
+whose push service is not on the list gets a message that says so. The list is a constructor
+input, so a test can point the sender at a local receiver; it is not a setting.
 
-A user holds at most 20 subscriptions; storing a 21st drops their oldest.
+A user holds at most 20 subscriptions; storing a 21st drops their oldest. The test route answers
+at most once every 10 seconds per user, and 429 with a keyed error otherwise.
+
+**Whose device it is.** A device's notifications belong to whoever is signed in on it:
+
+- When the app starts with a signed-in user and the browser holds a subscription with permission
+  granted, the app stores it again, wherever the user is (not only on the Preferences page). The
+  upsert moves the row to that user, so a phone handed to someone else stops showing the previous
+  user's notifications at the next sign-in. It also heals a row the server lost.
+- Signing out removes the subscription from the server and the browser, best effort.
+- A session that expires removes nothing: the phone keeps buzzing for its user, and a tap leads
+  through the sign-in page to the item (see [Signing in again](#6-signing-in-again)).
 
 ### 3. Waits: what is due, and claimed once
 
@@ -319,8 +334,12 @@ waiting) and `wait_notified_at` (when the check claimed it; null until then).
 
 `UpdateState` sets both in its one UPDATE, from the row's old values and the state being stored.
 "Waits" is the Feed's predicate on group and verdict. `since` is loom's `since` for the session
-(`loom.SessionState.Since`, which `applyState` now passes down), null when loom sent none or it
-does not parse. `start` is `since` when it is not in the future, else now.
+(`loom.SessionState.Since`, an RFC 3339 string that `applyState` now passes down;
+`model.LoomSessionState` gains the field), null when loom sent none or it does not parse. `start`
+is the later of `since` and the row's previous `synced_at` (the last time Weaver saw the session,
+when it did not wait), never in the future; without a `since` it is now. The floor matters when a
+session's verdict changes long after its status did: the minute then counts from when it can first
+have waited, not from a `since` that is already old.
 
 | Row before | State being stored | `wait_since` | `wait_notified_at` |
 |---|---|---|---|
@@ -336,7 +355,13 @@ more notification a minute later; that is accepted. Because the statement reads 
 its own row lock, two callers storing the same change agree: the first starts the wait, the second
 leaves it unchanged.
 
-An ended row is left alone, as today.
+A session that goes from asking (`needs_you`) to finished (`your_turn`, `done`) with no change of
+`since` is one wait and buzzes once. When loom or the worker has been down, every wait that began
+meanwhile is already a minute old when Weaver first sees it, and each buzzes at the next check:
+they are real waits, and that burst is accepted.
+
+An ended row is left alone, as today. `UpdateState` is a method of an interface the service
+declares, so its test fakes change with its signature.
 
 **The check** claims every due session in one statement and gets back what it needs to write the
 notification: sessions that are on someone's Feed by `needsYouForUserQuery`'s rules (joined to the
@@ -359,8 +384,10 @@ then assigned, the wait is already old and the new assignee is told at the next 
 The check claims, in one statement, the open item chats the Feed would list (the rules of
 `ListOpenItemConversations`: an undeleted item, an undeleted agent) whose verdict is `needs_you`,
 whose `attention_at` is at least a minute old and whose `attention_notified_at` is null, and gets
-back the owner, the item and the agent's name and key. It claims nothing while the
-`feature_assistant_waiting` setting is off, since the Feed shows no verdict then.
+back the owner, the item and the agent's name and key. The owner must still be an active admin:
+the assistant's routes are admin-only, and that list query does not check it because the route
+does. It claims nothing while the `feature_assistant_waiting` setting is off, since the Feed shows
+no verdict then.
 
 The migration sets `attention_notified_at` to now on every row that already holds a verdict.
 
@@ -380,6 +407,11 @@ stretch has waited a minute. Two approvals ten seconds apart where the first is 
 first timer finds its approval gone and does nothing, the second sends. An API restart loses the
 timers and the pending approvals together, as the Feed does.
 
+The pending list is emptied in several places in `AssistantService` (an approval resolved, the
+turn done, the turn crashed, a new turn started, the chat closed); the mark clears at each. The
+service has a clock seam (`s.now`) but none for timers, so this adds one for the tests. When the
+timer fires, the chat's owner is looked up and must still be an active admin.
+
 General and temporary chats never notify: the Feed lists item chats only. Approvals notify whether
 or not `feature_assistant_waiting` is on, as the Feed lists them either way.
 
@@ -398,11 +430,13 @@ header, a 12-hour TTL and high urgency.
 
 - **Payload.** JSON in the Declarative Web Push shape:
   `{"web_push": 8030, "notification": {"title", "body", "navigate", "tag"}}`. Safari 18.4 and
-  later shows it without waking the service worker; everywhere else `sw.js` reads the same object.
+  later can show it by itself, so a service worker that fails there costs neither the
+  notification nor the subscription; `sw.js` shows the same object there and in every other
+  browser (WebKit's own advice for serving both).
   `tag` names the wait (the session or chat, and its start), so a repeat replaces instead of
   stacking where the browser honours tags.
-- **VAPID subject.** A well-formed `https:` or `mailto:` URI derived from `BASE_URL`; Apple
-  refuses a malformed one.
+- **VAPID subject.** `BASE_URL` when it is `https`; otherwise `https://` plus `BASE_URL`'s host,
+  which only a desktop browser on `localhost` ever meets. Apple refuses a malformed subject.
 - **Answers.** 2xx: record the success time. 404 or 410: the subscription is gone, delete it.
   429 or 5xx: retry twice with a short pause, then log and drop. Anything else (a 403 for a bad
   signature, say): log and keep the subscription, since it is more likely the server's fault than
@@ -424,10 +458,25 @@ header, a 12-hour TTL and high urgency.
 - Every string is in `web/src/i18n/en.json` and each other locale file. The state logic is a pure
   module with unit tests; the section itself is covered by E2E.
 
+### 6. Signing in again
+
+A tap on a notification can find the app signed out: the sign-in token lasts `JWT_EXPIRY` (24
+hours unless the instance sets otherwise). Opening a link while signed out already returns to it
+after sign-in (`ProtectedRoute` adds `?next=`). An expired token does not: the API client's 401
+handler (`web/src/api/client.ts`) sends the browser to `/login` with no return address. That
+handler now carries the current path as `next`, with the same safe-path check the sign-in page
+applies, so a tap after expiry ends on the item. This changes the desktop too, for the better.
+
+### 7. Migration
+
+One migration, made with `make migrate-new` after merging `main` (two branches can take the same
+number): the new table, the two columns on `loom_sessions` and the one on
+`assistant_conversations`, and the two backfills.
+
 ## Tests
 
-- **Session wait rule**: the four rows of the table above, and two callers storing the same
-  change, against a real Postgres (the `TestDB_` suite, `make test-db`). Every new or changed
+- **Session wait rule**: the four rows of the table above, the `synced_at` floor, and two callers
+  storing the same change, against a real Postgres (the `TestDB_` suite, `make test-db`). Every new or changed
   query goes through `scripts/pg-scratch.sh` first, with casts on bare parameters in `CASE`.
 - **The check**: a due wait sends once; a second run sends nothing; a wait answered inside the
   minute sends nothing; a user with no device is claimed and sends nothing; the backfill leaves
@@ -437,10 +486,12 @@ header, a 12-hour TTL and high urgency.
   the payload decrypts with the subscription's keys, deletion on 404 and 410, retry on 5xx, and a
   refused endpoint host.
 - **Routes**: handler tests through a chi router that send the real requests: signed-out refused,
-  a bad endpoint host refused, the upsert moving a device to the caller, the test route's answers.
+  a bad endpoint host refused with its own key, the upsert moving a device to the caller, the test
+  route's answers and its limit.
 - **Web**: unit tests for the state module and the key conversion; the `i18n completeness` suite.
 - **E2E**: `/sw.js`, the manifest and an icon are served with the cache headers above; the
   Preferences section shows its states and a stubbed subscribe reaches the API and flips it to On;
+  an expired token on a deep link ends on that link after sign-in;
   the existing phone-layout, sticky-chrome and scroll-fit specs stay green with the viewport and
   inset changes.
 
@@ -486,7 +537,10 @@ within each file's size budget; `api/CLAUDE.md` is near its limit, so prefer the
 - A placeholder icon: a white "W" on indigo.
 - The default status bar, and `viewport-fit=cover` with explicit insets.
 - The Declarative Web Push payload shape.
-- At most once: a crash between claim and send loses that buzz.
+- At most once: a crash between claim and send loses that buzz. No reminders.
+- A device belongs to whoever is signed in on it; an expired session keeps its notifications.
+- An expired session returns to the page it was on after sign-in.
+- A burst after an outage is accepted.
 - A static manifest that says "Weaver".
 - The fixed values: 60 s delay, 15 s check, 12 h TTL, 100 and 200 character cuts, 20 devices.
 

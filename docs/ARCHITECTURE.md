@@ -195,7 +195,7 @@ and stay.
   (2 git processes per API, to fit the container's 512 MB; beyond that 503 with `Retry-After`) and
   `MIRROR_PUSH_MAX_BYTES` (1 GiB; the receive route's body cap and `receive.maxInputSize`). The
   upload route's body cap is 32 MiB. nginx proxies `^/git/<uuid>/` unbuffered, with
-  `client_max_body_size` at the push cap and the serve timeout as its read and send timeouts; the
+  `client_max_body_size 0` (no cap) and the serve timeout as its read and send timeouts; the
   pattern needs the UUID, so a namespace whose slug is `git` keeps its pages. A push to a mirror
   directory the API cannot write (a mount still `:ro`) answers 503 before git starts, and the API
   logs that once at startup.

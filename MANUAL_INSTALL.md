@@ -165,7 +165,7 @@ answers code requests with `mirror_unavailable` and serves no git.
 | `MIRROR_POLL_INTERVAL` | `1m` | how often the worker looks for due mirrors |
 | `MIRROR_SERVE_TIMEOUT` | `30m` | the limit on one clone, fetch or push over HTTP (API) |
 | `MIRROR_SERVE_CONCURRENCY` | `2` | git processes serving clones, fetches and pushes at once per API |
-| `MIRROR_PUSH_MAX_BYTES` | `1073741824` | the largest push the API accepts; keep nginx's `client_max_body_size` at or above it |
+| `MIRROR_PUSH_MAX_BYTES` | `1073741824` | the largest push the API accepts; the included `nginx.conf` sets no body cap on `/git/`, so this is the only one (a proxy of your own must not set a lower one) |
 
 ### GitHub issues
 
@@ -253,7 +253,7 @@ The included `nginx.conf` is a working reference configuration. Key points:
 
 - Serves static files from the `html/` directory
 - Proxies `/api/` and health endpoints (`/healthz`, `/readyz`) to the API backend
-- Proxies `/git/<repository uuid>/…` to the API for `git clone`, `fetch` and `push`, unbuffered (`proxy_buffering off`, `proxy_request_buffering off`), with a 1 GiB body limit and 30-minute timeouts. A proxy of your own must forward that path too, or a clone is answered with the web app's `index.html`
+- Proxies `/git/<repository uuid>/…` to the API for `git clone`, `fetch` and `push`, unbuffered (`proxy_buffering off`, `proxy_request_buffering off`), with no body limit of its own (`client_max_body_size 0`; the API's `MIRROR_PUSH_MAX_BYTES` caps a push) and 30-minute timeouts. A proxy of your own must forward that path too, or a clone is answered with the web app's `index.html`
 - SPA fallback: all non-file routes serve `index.html`
 - Static asset caching with `Cache-Control: public, immutable`
 - Upload limit set to 55 MB (`client_max_body_size`)

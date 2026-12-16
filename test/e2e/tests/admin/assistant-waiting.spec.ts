@@ -405,8 +405,32 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
     await expect(page.getByTestId('dock').getByText('Which do you want, A or B?', { exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Workspace chat', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Description', exact: true })).toHaveAttribute('aria-expanded', 'true');
+    const description = page.getByRole('button', { name: 'Description', exact: true });
+    await expect(description).toHaveAttribute('aria-expanded', 'true');
     await expect(row).toHaveAttribute('aria-current', 'true');
+
+    // A second chat-only item: collapsing the first's description holds for the first only, and picking the
+    // second and then the first again finds each open.
+    const second = await designerAsks(page, request, 'Workspace second chat');
+    await page.goto(`/user/agents/d/${item.displayId}`);
+    const secondRow = page.getByTestId('agent-workspace-chat-row').filter({ hasText: second.displayId });
+    await reloadUntil(page, async () => {
+      await expect(secondRow).toContainText('Needs you', { timeout: 5000 });
+    });
+    await expect(page.getByRole('heading', { name: 'Workspace chat', exact: true })).toBeVisible();
+    await expect(description).toHaveAttribute('aria-expanded', 'true');
+    await description.click();
+    await expect(description).toHaveAttribute('aria-expanded', 'false');
+
+    await secondRow.click();
+    await expect(page).toHaveURL(new RegExp(`/user/agents/d/${second.displayId}$`));
+    await expect(page.getByRole('heading', { name: 'Workspace second chat', exact: true })).toBeVisible();
+    await expect(description).toHaveAttribute('aria-expanded', 'true');
+
+    await row.click();
+    await expect(page).toHaveURL(new RegExp(`/user/agents/d/${item.displayId}$`));
+    await expect(page.getByRole('heading', { name: 'Workspace chat', exact: true })).toBeVisible();
+    await expect(description).toHaveAttribute('aria-expanded', 'true');
   });
 
   test('with loom off, the Agents pages show agent chats and ask loom nothing', async ({ page, request }) => {

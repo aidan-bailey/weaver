@@ -17,22 +17,22 @@ import (
 
 func saveWorkflowTool(string) mcp.Tool {
 	return rawTool("save_workflow",
-		"Create (omit workflow) or edit a system workflow, listing only changes. Statuses match by name, transitions by from and to (name or display name): a new one adds, remove: true removes it and its transitions. Removing a transition deletes its actions: list each in drops_actions_on, or nothing is saved.",
+		"Create or edit a system workflow, listing only changes; needs a system admin. Statuses match by name, transitions by from and to (name or display name): a new one adds, remove: true removes it and its transitions. Removing a transition deletes its actions: list each in drops_actions_on, or nothing saves.",
 		`{"type":"object","properties":{
 "workflow":{"type":"string","description":"Name or ID; omit to create"},
 "name":{"type":"string"},
-"description":{"type":"string","description":"Empty clears it"},
+"description":{"type":"string","description":"Empty clears"},
 "agent_moves_items":{"type":"boolean","description":"Agent sessions move items"},
-"merged_status":{"type":"string","description":"Status items move to on PR merge; empty clears"},
+"merged_status":{"type":"string","description":"Status for items on PR merge; empty clears"},
 "statuses":{"type":"array","items":{"type":"object","required":["name"],"properties":{
 "name":{"type":"string","description":"Lowercase, e.g. in_review"},
 "display_name":{"type":"string"},
 "category":{"type":"string","enum":["todo","in_progress","done","cancelled"]},
-"position":{"type":"integer","description":"Edit only: 0-based, in the final list"},
+"position":{"type":"integer","description":"Edit only: 0-based in the final list"},
 "remove":{"type":"boolean"}}}},
 "transitions":{"type":"array","items":{"type":"object","required":["from","to"],"properties":{
 "from":{"type":"string"},"to":{"type":"string"},
-"name":{"type":"string","description":"Empty clears it"},
+"name":{"type":"string","description":"Empty clears"},
 "remove":{"type":"boolean"}}}},
 "drops_actions_on":{"type":"array","items":{"type":"string"},"description":"'from -> to' of each"}}}`)
 }

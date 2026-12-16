@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -563,5 +565,46 @@ func TestPullRequestService_Merge_MoveLogIsOptionalAndQuietWhenIdle(t *testing.T
 	res, err := fx.svc.Merge(context.Background(), fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
 	if err != nil || len(mover.calls) != 1 || len(res.ItemMoves) != 1 {
 		t.Fatalf("a nil recorder: err = %v, calls = %d", err, len(mover.calls))
+	}
+}
+
+// A merge and its moves that happened are not undone by a failed re-read of
+// the pull request: the answer is the pull request as the call knows it, and
+// the moves.
+func TestPullRequestService_Merge_FailedRereadAnswersWithTheMergeAndItsMoves(t *testing.T) {
+	fx, pr, mover := moveFixture(t)
+	fx.store.rereadErr = errors.New("database is down")
+	var logs strings.Builder
+	ctx := zerolog.New(&logs).WithContext(context.Background())
+
+	res, err := fx.svc.Merge(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
+	if err != nil {
+		t.Fatalf("Merge: %v, want the merge that happened", err)
+	}
+	if res.Detail == nil || res.Detail.State != model.PullRequestMerged || res.Detail.ID != pr.ID ||
+		res.Detail.LandedCommit == nil || *res.Detail.LandedCommit != cmpHead {
+		t.Errorf("detail = %+v, want the pull request marked merged at the landed head", res.Detail)
+	}
+	if !strings.Contains(string(res.Land), `"base":"main"`) {
+		t.Errorf("land = %s, want loom's answer", res.Land)
+	}
+	want := []PullRequestItemMove{{DisplayID: "PROJ-7", Status: "done", Moved: true}}
+	if !reflect.DeepEqual(res.ItemMoves, want) || len(mover.calls) != 1 {
+		t.Errorf("ItemMoves = %+v (mover calls %d), want %+v", res.ItemMoves, len(mover.calls), want)
+	}
+	if !strings.Contains(logs.String(), `"level":"warn"`) || !strings.Contains(logs.String(), "database is down") {
+		t.Errorf("log = %s, want a warning with the re-read error", logs.String())
+	}
+}
+
+// When this call did not record the merge, it does not know what the row
+// became, so a failed re-read is still its error.
+func TestPullRequestService_Merge_FailedRereadAfterAnUnrecordedMergeFails(t *testing.T) {
+	fx, pr, _ := moveFixture(t)
+	fx.store.mergeRace = true
+	fx.store.rereadErr = errors.New("database is down")
+	if _, err := fx.svc.Merge(context.Background(), fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead); err == nil ||
+		!strings.Contains(err.Error(), "database is down") {
+		t.Fatalf("Merge err = %v, want the re-read error", err)
 	}
 }

@@ -135,7 +135,17 @@ func (s *PullRequestService) Merge(ctx context.Context, info *model.AuthInfo, pr
 	}
 	d, err := s.get(ctx, repoID, number)
 	if err != nil {
-		return nil, err
+		if !recorded {
+			return nil, err
+		}
+		// The merge and its moves happened, so the caller is not told the merge
+		// failed: it gets the pull request this call holds, marked merged, and
+		// the moves it made.
+		log.Ctx(ctx).Warn().Err(err).Str("pull_request_id", pr.ID.String()).Int("item_moves", len(moves)).
+			Msg("merge: could not re-read the pull request after recording the merge")
+		merged := *pr
+		merged.State, merged.LandedCommit = model.PullRequestMerged, &head
+		d = &PullRequestDetail{PullRequest: merged}
 	}
 	return &PullRequestMerge{Detail: d, Land: raw, ItemMoves: moves}, nil
 }

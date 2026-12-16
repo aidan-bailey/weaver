@@ -36,6 +36,7 @@ type prStore struct {
 	closedBy       *uuid.UUID
 	onCreate       func(s *prStore) // runs in Create before createErr is answered
 	branchErr      error            // returned by ListForBranch when set
+	rereadErr      error            // returned by GetByNumber once SetMerged has been called, when set
 }
 
 func (s *prStore) Create(_ context.Context, pr *model.PullRequest, sessionItemID uuid.UUID, opened *model.PullRequestEvent) error {
@@ -62,6 +63,9 @@ func (s *prStore) Create(_ context.Context, pr *model.PullRequest, sessionItemID
 }
 
 func (s *prStore) GetByNumber(_ context.Context, repoID uuid.UUID, number int) (*model.PullRequest, error) {
+	if s.rereadErr != nil && s.setMergedCalls > 0 {
+		return nil, s.rereadErr
+	}
 	for _, p := range s.prs {
 		if p.RepositoryID == repoID && p.Number == number {
 			cp := *p

@@ -3,6 +3,7 @@ import {
   ACTION_TYPES, CONTEXT_FIELDS, PLACEHOLDERS, MAX_PROMPT_LENGTH, POLICIES_BY_TYPE,
   defaultPolicy, policyAfterTypeChange, usesSession, skillNameError, actionContinuesBranch, actionTakesSkill, agentError, runContentError, SKILL_NAME_PATTERN, promptRequired, promptLength, tokenizePrompt, validatePrompt, promptError,
   placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary, postOutputTaken, actionAllowsHomeRepo,
+  actionTakesAgent, agentToSend, agentPatch, startAgentOptions, agentAfterTypeChange,
 } from './transitionActions'
 
 describe('rule tables', () => {
@@ -75,6 +76,85 @@ describe('agentError', () => {
     expect(agentError('run_agent', '')).toBe('errors.transition_action_agent_required')
     expect(agentError('run_agent', 'assistant')).toBeNull()
     expect(agentError('start_session', '')).toBeNull()
+  })
+})
+
+describe('actionTakesAgent', () => {
+  it('requires an agent on run_agent, allows one on start_session and takes none elsewhere', () => {
+    expect(actionTakesAgent('run_agent')).toBe('required')
+    expect(actionTakesAgent('start_session')).toBe('optional')
+    expect(actionTakesAgent('prompt_session')).toBe('none')
+    expect(actionTakesAgent('end_session')).toBe('none')
+  })
+})
+
+describe('agentToSend', () => {
+  it('sends the chosen agent for run_agent, the chosen agent or null for start_session, and null otherwise', () => {
+    expect(agentToSend('run_agent', 'assistant')).toBe('assistant')
+    expect(agentToSend('start_session', '')).toBeNull()
+    expect(agentToSend('start_session', 'implementer')).toBe('implementer')
+    expect(agentToSend('prompt_session', 'implementer')).toBeNull()
+    expect(agentToSend('end_session', 'implementer')).toBeNull()
+  })
+})
+
+describe('agentPatch', () => {
+  it('sends an empty string to clear the agent a start_session had, since null leaves it unchanged', () => {
+    expect(agentPatch('start_session', 'implementer', '')).toBe('')
+  })
+
+  it('sends null for a start_session that had no agent and has none', () => {
+    expect(agentPatch('start_session', null, '')).toBeNull()
+  })
+
+  it('sends the chosen key for a start_session, changed or not', () => {
+    expect(agentPatch('start_session', 'implementer', 'reviewer')).toBe('reviewer')
+    expect(agentPatch('start_session', null, 'reviewer')).toBe('reviewer')
+  })
+
+  it('follows agentToSend on the other types', () => {
+    expect(agentPatch('run_agent', 'assistant', 'planner')).toBe('planner')
+    expect(agentPatch('end_session', 'implementer', '')).toBeNull()
+    expect(agentPatch('prompt_session', 'implementer', 'implementer')).toBeNull()
+  })
+})
+
+describe('startAgentOptions', () => {
+  const agents = [{ key: 'implementer', name: 'Implementer' }, { key: 'reviewer', name: 'Reviewer' }]
+
+  it('lists the no-agent choice, then the session agents', () => {
+    expect(startAgentOptions(agents, '', 'No agent')).toEqual([
+      { key: '', name: 'No agent' },
+      { key: 'implementer', name: 'Implementer' },
+      { key: 'reviewer', name: 'Reviewer' },
+    ])
+  })
+
+  it('has only the no-agent choice without session agents', () => {
+    expect(startAgentOptions([], '', 'No agent')).toEqual([{ key: '', name: 'No agent' }])
+  })
+
+  it('keeps an action\'s own agent the list lacks, last, under its key', () => {
+    expect(startAgentOptions(agents, 'gone', 'No agent').map((o) => o.key)).toEqual(['', 'implementer', 'reviewer', 'gone'])
+    expect(startAgentOptions(agents, 'gone', 'No agent')[3]).toEqual({ key: 'gone', name: 'gone' })
+  })
+
+  it('does not repeat an agent the list has', () => {
+    expect(startAgentOptions(agents, 'reviewer', 'No agent')).toHaveLength(3)
+  })
+})
+
+describe('agentAfterTypeChange', () => {
+  it('resets between run_agent and start_session, which share no agent', () => {
+    expect(agentAfterTypeChange('run_agent', 'start_session', 'planner')).toBe('')
+    expect(agentAfterTypeChange('start_session', 'run_agent', 'implementer')).toBe('assistant')
+    expect(agentAfterTypeChange('prompt_session', 'run_agent', '')).toBe('assistant')
+    expect(agentAfterTypeChange('end_session', 'start_session', 'assistant')).toBe('')
+  })
+
+  it('keeps the agent when the type takes the same kind of agent', () => {
+    expect(agentAfterTypeChange('prompt_session', 'end_session', 'x')).toBe('x')
+    expect(agentAfterTypeChange('start_session', 'start_session', 'implementer')).toBe('implementer')
   })
 })
 

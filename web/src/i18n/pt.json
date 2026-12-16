@@ -395,6 +395,8 @@
   "admin.workflowActions.runPromptHelp": "Enviado depois da habilidade, quando houver uma; sem habilidade, é a mensagem inteira.",
   "admin.workflowActions.agent": "Agente",
   "admin.workflowActions.agentHelp": "Agentes cuja regra sem supervisão está desativada não aparecem na lista.",
+  "admin.workflowActions.noAgent": "Nenhum agente",
+  "admin.workflowActions.startAgentHelp": "A sessão é executada como este agente: com suas instruções, modelo, esforço, conta e modo de permissão.",
   "admin.workflowActions.skillOptional": "Habilidade (opcional)",
   "admin.workflowActions.skillNameHelp": "O nome de uma habilidade compartilhada, sem a barra inicial, por exemplo triage. Habilidades pessoais não podem ser usadas.",
   "admin.workflowActions.skillNameInvalid": "Use de 1 a 64 letras minúsculas, dígitos ou hífens, começando por uma letra ou um dígito, e sem barra.",

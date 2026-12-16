@@ -395,6 +395,8 @@
   "admin.workflowActions.runPromptHelp": "若有技能，则在技能之后发送；没有技能时，它就是完整的消息。",
   "admin.workflowActions.agent": "代理",
   "admin.workflowActions.agentHelp": "无人值守规则已关闭的代理不会列出。",
+  "admin.workflowActions.noAgent": "无代理",
+  "admin.workflowActions.startAgentHelp": "会话以此代理的身份运行：使用其指令、模型、投入程度、账户和权限模式。",
   "admin.workflowActions.skillOptional": "技能（可选）",
   "admin.workflowActions.skillNameHelp": "共享技能的名称，不带开头的斜杠，例如 triage。不能使用个人技能。",
   "admin.workflowActions.skillNameInvalid": "请使用 1 到 64 个小写字母、数字或连字符，并以字母或数字开头，且不能带斜杠。",

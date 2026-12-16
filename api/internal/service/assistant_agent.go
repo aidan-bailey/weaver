@@ -155,11 +155,13 @@ func (s *AssistantAgentService) ListResolved(ctx context.Context) ([]ResolvedAge
 	return out, nil
 }
 
-// resolveAgent overlays a stored row with code. A built-in takes its tool set
-// and unattended rule from the built-in agent of its key (one code doesn't know
-// is errAssistantAgentUnknown) and runs its stored instructions or code's
-// default. A custom agent runs its own, and a tool set ToolSetByName doesn't
-// know is errAssistantToolSetUnknown.
+// resolveAgent overlays a stored row with code. A built-in takes its tool set,
+// unattended rule, place and permission mode from the built-in agent of its key
+// (one code doesn't know is errAssistantAgentUnknown) and runs its stored
+// instructions or code's default. A custom agent runs its own. A chat agent's
+// tool set that ToolSetByName doesn't know is errAssistantToolSetUnknown. A
+// session agent's tool set must be in assistant.SessionToolSets, its rule is
+// always off and its Set is the zero ToolSet: the chat runner never starts it.
 func resolveAgent(row *model.AssistantAgent) (*ResolvedAgent, error) {
 	a := &ResolvedAgent{AssistantAgent: *row}
 	if row.Builtin {
@@ -167,14 +169,19 @@ func resolveAgent(row *model.AssistantAgent) (*ResolvedAgent, error) {
 		if !ok {
 			return nil, errAssistantAgentUnknown
 		}
-		a.ToolSet, a.UnattendedRule = b.ToolSet, b.UnattendedRule
+		overlayBuiltin(a, row, b)
+	} else {
+		a.Place = rowPlace(row)
 		if row.Instructions != nil {
 			a.Text = *row.Instructions
-		} else {
-			a.Text, a.InstructionsDefault = b.Instructions, true
 		}
-	} else if row.Instructions != nil {
-		a.Text = *row.Instructions
+	}
+	if a.Place == assistant.PlaceSession {
+		if !assistant.ValidSessionToolSet(a.ToolSet) {
+			return nil, errAssistantToolSetUnknown
+		}
+		a.UnattendedRule, a.Rule = assistant.UnattendedOff, assistant.UnattendedOff
+		return a, nil
 	}
 	set, ok := assistant.ToolSetByName(a.ToolSet)
 	if !ok {
@@ -184,11 +191,41 @@ func resolveAgent(row *model.AssistantAgent) (*ResolvedAgent, error) {
 	return a, nil
 }
 
+// overlayBuiltin sets on a what code fixes about a built-in agent: its tool
+// set, unattended rule (always off for a session agent), place and permission
+// mode, and the instructions that run (the stored edit, else b's default). row
+// is the stored row a was copied from; it is not changed.
+func overlayBuiltin(a *ResolvedAgent, row *model.AssistantAgent, b assistant.BuiltinAgent) {
+	a.ToolSet, a.UnattendedRule, a.Place = b.ToolSet, b.UnattendedRule, b.PlaceOrChat()
+	if a.Place == assistant.PlaceSession {
+		a.UnattendedRule = assistant.UnattendedOff
+	}
+	a.PermissionMode = nil
+	if b.PermissionMode != "" {
+		mode := b.PermissionMode
+		a.PermissionMode = &mode
+	}
+	if row.Instructions != nil {
+		a.Text = *row.Instructions
+	} else {
+		a.Text, a.InstructionsDefault = b.Instructions, true
+	}
+}
+
+// rowPlace is a stored agent's place: "chat" for a row that holds none.
+func rowPlace(row *model.AssistantAgent) string {
+	if row.Place == "" {
+		return assistant.PlaceChat
+	}
+	return row.Place
+}
+
 // The limits on what an admin gives an agent.
 const (
 	assistantAgentKeyPattern  = `^[a-z0-9][a-z0-9-]{0,63}$`
 	assistantAgentNameMax     = 40
 	assistantAgentDescMax     = 200
+	assistantAgentAccountMax  = 64 // bytes
 	assistantAgentReservedNew = "new"
 	assistantAgentReservedOpt = "options"
 )
@@ -213,14 +250,36 @@ var (
 		"an agent's tool set must be one of "+strings.Join(assistant.ToolSetNames(), ", "), nil)
 	errAssistantAgentRuleInvalid = model.NewKeyedError(model.ErrValidation, "assistant_agent_rule_invalid",
 		"an agent's unattended rule must be one of "+strings.Join(assistant.UnattendedRules, ", "), nil)
-	errAssistantAgentInstructionsTooLarge = model.NewKeyedError(model.ErrValidation, "assistant_agent_instructions_too_large",
-		"an agent's instructions must be at most "+strconv.Itoa(assistant.MaxAgentInstructionsBytes)+" bytes",
-		map[string]string{"max": strconv.Itoa(assistant.MaxAgentInstructionsBytes)})
+	errAssistantAgentChatInstructionsTooLarge    = errAssistantAgentInstructionsTooLarge(assistant.MaxAgentInstructionsBytes)
+	errAssistantAgentSessionInstructionsTooLarge = errAssistantAgentInstructionsTooLarge(assistant.MaxSessionAgentInstructionsBytes)
+	errAssistantAgentPlaceInvalid                = model.NewKeyedError(model.ErrValidation, "assistant_agent_place_invalid",
+		"an agent's place must be one of "+strings.Join(assistant.Places, ", "), nil)
+	errAssistantAgentPlaceFixed = model.NewKeyedError(model.ErrValidation, "assistant_agent_place_fixed",
+		"an agent stays where it was made: its place can't be changed", nil)
+	errAssistantAgentPermissionModeInvalid = model.NewKeyedError(model.ErrValidation, "assistant_agent_permission_mode_invalid",
+		"an agent's permission mode must be one of "+strings.Join(assistant.PermissionModes, ", "), nil)
+	errAssistantAgentAccountInvalid = model.NewKeyedError(model.ErrValidation, "assistant_agent_account_invalid",
+		"an agent's account must be at most "+strconv.Itoa(assistantAgentAccountMax)+" bytes on one line",
+		map[string]string{"max": strconv.Itoa(assistantAgentAccountMax)})
 	errAssistantAgentBuiltin = model.NewKeyedError(model.ErrValidation, "assistant_agent_builtin",
 		"a built-in agent's key, tool set and unattended rule come from code, and it can't be deleted", nil)
 	errAssistantAgentNotBuiltin = model.NewKeyedError(model.ErrValidation, "assistant_agent_not_builtin",
 		"only a built-in agent has default instructions to reset to", nil)
 )
+
+func errAssistantAgentInstructionsTooLarge(max int) error {
+	return model.NewKeyedError(model.ErrValidation, "assistant_agent_instructions_too_large",
+		"an agent's instructions must be at most "+strconv.Itoa(max)+" bytes",
+		map[string]string{"max": strconv.Itoa(max)})
+}
+
+// errAssistantAgentFieldPlace is the refusal of a field the agent's place has
+// no use for: field is its JSON name.
+func errAssistantAgentFieldPlace(field, place string) error {
+	return model.NewKeyedError(model.ErrValidation, "assistant_agent_field_place",
+		"a "+place+" agent has no "+field,
+		map[string]string{"field": field, "place": place})
+}
 
 // errAssistantAgentInUse is the refusal to delete or turn off an agent that n
 // transition actions run.
@@ -247,18 +306,20 @@ func (s *AssistantAgentService) checkNotInUse(ctx context.Context, row *model.As
 	return nil
 }
 
-// AssistantAgentInput is a create. Model and Effort "" mean unset;
-// UnattendedRule nil means off.
+// AssistantAgentInput is a create. Model, Effort, Account and PermissionMode
+// "" mean unset; UnattendedRule nil means off; Place "" means a chat agent.
 type AssistantAgentInput struct {
 	Key, Name, Description, Icon, Instructions, ToolSet string
 	UnattendedRule                                      *string
 	Model, Effort                                       string
+	Place, Account, PermissionMode                      string
 }
 
-// AssistantAgentPatch is an update: nil keeps a field; Model or Effort ""
-// clears it.
+// AssistantAgentPatch is an update: nil keeps a field; Model, Effort, Account
+// or PermissionMode "" clears it. Place may only repeat the agent's own.
 type AssistantAgentPatch struct {
 	Name, Description, Icon, Instructions, ToolSet, UnattendedRule, Model, Effort *string
+	Place, Account, PermissionMode                                                *string
 }
 
 // AssistantToolOption is one tool of a set, as the agent form shows it.
@@ -280,6 +341,11 @@ type AssistantAgentOptions struct {
 	UnattendedRules      []string                 `json:"unattended_rules"`
 	Icons                []string                 `json:"icons"`
 	InstructionsMaxBytes int                      `json:"instructions_max_bytes"`
+
+	Places                      []string `json:"places"`
+	SessionToolSets             []string `json:"session_tool_sets"`
+	PermissionModes             []string `json:"permission_modes"`
+	SessionInstructionsMaxBytes int      `json:"session_instructions_max_bytes"`
 }
 
 // List returns every live agent that resolves, the Assistant first.
@@ -306,7 +372,14 @@ func (s *AssistantAgentService) Create(ctx context.Context, info *model.AuthInfo
 	if !assistantAgentKey.MatchString(in.Key) || reservedAgentKey(in.Key) {
 		return nil, errAssistantAgentKeyInvalid
 	}
-	row := &model.AssistantAgent{Key: in.Key, Instructions: &in.Instructions, UnattendedRule: assistant.UnattendedOff}
+	row := &model.AssistantAgent{Key: in.Key, Instructions: &in.Instructions, UnattendedRule: assistant.UnattendedOff, Place: in.Place}
+	if row.Place == "" {
+		row.Place = assistant.PlaceChat
+	}
+	if !assistant.ValidPlace(row.Place) {
+		return nil, errAssistantAgentPlaceInvalid
+	}
+	session := row.Place == assistant.PlaceSession
 	var err error
 	if row.Name, err = agentLine(in.Name, assistantAgentNameMax, errAssistantAgentNameInvalid); err != nil {
 		return nil, err
@@ -317,15 +390,22 @@ func (s *AssistantAgentService) Create(ctx context.Context, info *model.AuthInfo
 	if row.Icon, err = agentIcon(in.Icon); err != nil {
 		return nil, err
 	}
-	if row.ToolSet, err = agentToolSet(in.ToolSet); err != nil {
+	if row.ToolSet, err = agentToolSet(row.Place, in.ToolSet); err != nil {
 		return nil, err
 	}
 	if in.UnattendedRule != nil {
-		if row.UnattendedRule, err = agentRule(*in.UnattendedRule); err != nil {
+		if session {
+			if *in.UnattendedRule != assistant.UnattendedOff {
+				return nil, errAssistantAgentFieldPlace("unattended_rule", row.Place)
+			}
+		} else if row.UnattendedRule, err = agentRule(*in.UnattendedRule); err != nil {
 			return nil, err
 		}
 	}
-	if err := checkAgentInstructions(in.Instructions); err != nil {
+	if err := checkAgentInstructions(row.Place, in.Instructions); err != nil {
+		return nil, err
+	}
+	if row.Account, row.PermissionMode, err = agentSessionSettings(row.Place, in.Account, in.PermissionMode); err != nil {
 		return nil, err
 	}
 	if row.Model, err = agentModelSetting(in.Model, assistant.ValidModel, errAssistantModelInvalid); err != nil {
@@ -363,6 +443,13 @@ func (s *AssistantAgentService) Update(ctx context.Context, info *model.AuthInfo
 	if err != nil {
 		return nil, err
 	}
+	place := rowPlace(row)
+	if row.Builtin {
+		place = b.PlaceOrChat()
+	}
+	if in.Place != nil && *in.Place != place {
+		return nil, errAssistantAgentPlaceFixed
+	}
 	if in.Name != nil {
 		if row.Name, err = agentLine(*in.Name, assistantAgentNameMax, errAssistantAgentNameInvalid); err != nil {
 			return nil, err
@@ -379,7 +466,7 @@ func (s *AssistantAgentService) Update(ctx context.Context, info *model.AuthInfo
 		}
 	}
 	if in.Instructions != nil {
-		if err := checkAgentInstructions(*in.Instructions); err != nil {
+		if err := checkAgentInstructions(place, *in.Instructions); err != nil {
 			return nil, err
 		}
 		text := *in.Instructions
@@ -388,20 +475,43 @@ func (s *AssistantAgentService) Update(ctx context.Context, info *model.AuthInfo
 			row.Instructions = nil
 		}
 	}
+	if in.Account != nil || in.PermissionMode != nil {
+		// Checked as a create is, whichever of the two the patch names.
+		account, mode, err := agentSessionSettings(place, deref(in.Account), deref(in.PermissionMode))
+		if err != nil {
+			return nil, err
+		}
+		if in.Account != nil {
+			row.Account = account
+		}
+		if in.PermissionMode != nil {
+			if row.Builtin {
+				// A built-in's permission mode comes from code: a patch may only repeat it.
+				if deref(mode) != b.PermissionMode {
+					return nil, errAssistantAgentBuiltin
+				}
+			} else {
+				row.PermissionMode = mode
+			}
+		}
+	}
 	setChanged := false
+	if place == assistant.PlaceSession && in.UnattendedRule != nil && *in.UnattendedRule != assistant.UnattendedOff {
+		return nil, errAssistantAgentFieldPlace("unattended_rule", place)
+	}
 	if row.Builtin {
-		if (in.ToolSet != nil && *in.ToolSet != b.ToolSet) || (in.UnattendedRule != nil && *in.UnattendedRule != b.UnattendedRule) {
+		if (in.ToolSet != nil && *in.ToolSet != b.ToolSet) || (in.UnattendedRule != nil && *in.UnattendedRule != b.UnattendedRule && place != assistant.PlaceSession) {
 			return nil, errAssistantAgentBuiltin
 		}
 	} else {
 		if in.ToolSet != nil {
-			set, err := agentToolSet(*in.ToolSet)
+			set, err := agentToolSet(place, *in.ToolSet)
 			if err != nil {
 				return nil, err
 			}
-			setChanged, row.ToolSet = set != row.ToolSet, set
+			setChanged, row.ToolSet = place == assistant.PlaceChat && set != row.ToolSet, set
 		}
-		if in.UnattendedRule != nil {
+		if in.UnattendedRule != nil && place == assistant.PlaceChat {
 			was := row.UnattendedRule
 			if row.UnattendedRule, err = agentRule(*in.UnattendedRule); err != nil {
 				return nil, err
@@ -458,7 +568,7 @@ func (s *AssistantAgentService) Delete(ctx context.Context, info *model.AuthInfo
 	} else if err != nil {
 		return fmt.Errorf("deleting assistant agent %q: %w", key, err)
 	}
-	if s.chats != nil {
+	if s.chats != nil && rowPlace(row) == assistant.PlaceChat { // a session agent has no chats
 		if err := s.chats.CloseAgentChats(ctx, row.ID); err != nil {
 			return fmt.Errorf("closing the chats of deleted assistant agent %q: %w", key, err)
 		}
@@ -486,8 +596,8 @@ func (s *AssistantAgentService) ResetInstructions(ctx context.Context, info *mod
 	return resolveAgent(row)
 }
 
-// Options returns the tool sets, unattended rules, icons and instructions
-// limit an agent can have.
+// Options returns the places, tool sets, unattended rules, icons, permission
+// modes and instructions limits an agent can have.
 func (s *AssistantAgentService) Options(_ context.Context, info *model.AuthInfo) (*AssistantAgentOptions, error) {
 	if err := requireAdmin(info); err != nil {
 		return nil, err
@@ -506,6 +616,11 @@ func (s *AssistantAgentService) Options(_ context.Context, info *model.AuthInfo)
 		UnattendedRules:      slices.Clone(assistant.UnattendedRules),
 		Icons:                slices.Clone(assistant.AgentIcons),
 		InstructionsMaxBytes: assistant.MaxAgentInstructionsBytes,
+
+		Places:                      slices.Clone(assistant.Places),
+		SessionToolSets:             slices.Clone(assistant.SessionToolSets),
+		PermissionModes:             slices.Clone(assistant.PermissionModes),
+		SessionInstructionsMaxBytes: assistant.MaxSessionAgentInstructionsBytes,
 	}, nil
 }
 
@@ -567,7 +682,15 @@ func agentIcon(icon string) (string, error) {
 	return icon, nil
 }
 
-func agentToolSet(name string) (string, error) {
+// agentToolSet checks a tool set name against the place's: the chat runner's
+// for a chat agent, assistant.SessionToolSets for a session agent.
+func agentToolSet(place, name string) (string, error) {
+	if place == assistant.PlaceSession {
+		if !assistant.ValidSessionToolSet(name) {
+			return "", errAssistantAgentToolSetInvalid
+		}
+		return name, nil
+	}
 	if _, ok := assistant.ToolSetByName(name); !ok {
 		return "", errAssistantAgentToolSetInvalid
 	}
@@ -581,11 +704,48 @@ func agentRule(rule string) (string, error) {
 	return rule, nil
 }
 
-func checkAgentInstructions(s string) error {
+// checkAgentInstructions checks the instructions against the place's limit.
+func checkAgentInstructions(place, s string) error {
+	if place == assistant.PlaceSession {
+		if len(s) > assistant.MaxSessionAgentInstructionsBytes {
+			return errAssistantAgentSessionInstructionsTooLarge
+		}
+		return nil
+	}
 	if len(s) > assistant.MaxAgentInstructionsBytes {
-		return errAssistantAgentInstructionsTooLarge
+		return errAssistantAgentChatInstructionsTooLarge
 	}
 	return nil
+}
+
+// agentSessionSettings checks an agent's loom account and permission mode for
+// its place. A chat agent has neither, so a non-empty one is refused; a session
+// agent's account is at most assistantAgentAccountMax bytes on one line and its
+// permission mode one of assistant.PermissionModes. "" is unset (nil).
+func agentSessionSettings(place, account, mode string) (acc, pm *string, err error) {
+	if place != assistant.PlaceSession {
+		if account != "" {
+			return nil, nil, errAssistantAgentFieldPlace("account", place)
+		}
+		if mode != "" {
+			return nil, nil, errAssistantAgentFieldPlace("permission_mode", place)
+		}
+		return nil, nil, nil
+	}
+	account = strings.TrimSpace(account)
+	if len(account) > assistantAgentAccountMax || strings.ContainsFunc(account, unicode.IsControl) {
+		return nil, nil, errAssistantAgentAccountInvalid
+	}
+	if mode != "" && !assistant.ValidPermissionMode(mode) {
+		return nil, nil, errAssistantAgentPermissionModeInvalid
+	}
+	if account != "" {
+		acc = &account
+	}
+	if mode != "" {
+		pm = &mode
+	}
+	return acc, pm, nil
 }
 
 // agentModelSetting checks an agent's model or effort: "" is unset (nil).

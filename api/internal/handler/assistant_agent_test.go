@@ -538,3 +538,215 @@ func TestAssistantAgentHandler_Options(t *testing.T) {
 	// "options" is the options route, and never an agent.
 	aahRefusal(t, e.do(e.admin, "PATCH", aahPath+"/options", `{"name":"X"}`), http.StatusNotFound, CodeNotFound, "assistant_agent_unknown")
 }
+
+// --- places ---
+
+// aahSessionBody is a create body for a session agent, with fields overridden.
+func aahSessionBody(t *testing.T, over map[string]any) string {
+	t.Helper()
+	m := map[string]any{
+		"key": "implementer", "place": "session", "tool_set": "agent", "instructions": "Build it.",
+		"model": "opus", "effort": "high", "account": "work", "permission_mode": "auto",
+	}
+	for k, v := range over {
+		m[k] = v
+	}
+	return aahBody(t, m)
+}
+
+// aahParams reads the refusal's params.
+func aahParams(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	errObj, _ := aahDecode(t, w)["error"].(map[string]any)
+	p, _ := errObj["params"].(map[string]any)
+	return p
+}
+
+func TestAssistantAgentHandler_Create_SessionAgent(t *testing.T) {
+	e := newAahEnv(t)
+	d := aahData(t, e.do(e.admin, "POST", aahPath, aahSessionBody(t, nil)), http.StatusCreated)
+	if d["place"] != "session" || d["account"] != "work" || d["permission_mode"] != "auto" ||
+		d["unattended_rule"] != "off" || d["tool_set"] != "agent" || d["model"] != "opus" || d["effort"] != "high" {
+		t.Errorf("created session agent %v", d)
+	}
+
+	// An empty account or permission mode is stored as unset, and shows as null.
+	d = aahData(t, e.do(e.admin, "POST", aahPath, aahSessionBody(t, map[string]any{"key": "bare", "account": "", "permission_mode": ""})), http.StatusCreated)
+	if v, has := d["account"]; !has || v != nil {
+		t.Errorf("account %v (present %v), want null", v, has)
+	}
+	if v, has := d["permission_mode"]; !has || v != nil {
+		t.Errorf("permission_mode %v (present %v), want null", v, has)
+	}
+	got := aahData(t, e.do(e.admin, "GET", aahPath+"/implementer", ""), http.StatusOK)
+	if got["place"] != "session" || got["account"] != "work" {
+		t.Errorf("got %v", got)
+	}
+	for _, a := range aahDecode(t, e.do(e.admin, "GET", aahPath, ""))["data"].([]any) {
+		m := a.(map[string]any)
+		if m["key"] == "implementer" && (m["place"] != "session" || m["permission_mode"] != "auto" || m["tool_set"] != "agent") {
+			t.Errorf("list entry %v", m)
+		}
+	}
+}
+
+func TestAssistantAgentHandler_Create_NoPlaceIsAChatAgent(t *testing.T) {
+	e := newAahEnv(t)
+	d := aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, nil)), http.StatusCreated)
+	if d["place"] != "chat" {
+		t.Errorf("place %v, want chat", d["place"])
+	}
+	if v, has := d["account"]; !has || v != nil {
+		t.Errorf("account %v (present %v), want null", v, has)
+	}
+	d = aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, map[string]any{"key": "blank", "place": ""})), http.StatusCreated)
+	if d["place"] != "chat" {
+		t.Errorf("an empty place gave %v, want chat", d["place"])
+	}
+	if a := aahData(t, e.do(e.admin, "GET", aahPath+"/assistant", ""), http.StatusOK); a["place"] != "chat" {
+		t.Errorf("the built-in Assistant's place %v, want chat", a["place"])
+	}
+}
+
+func TestAssistantAgentHandler_PlaceRefusals(t *testing.T) {
+	e := newAahEnv(t)
+	aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, nil)), http.StatusCreated)
+	aahData(t, e.do(e.admin, "POST", aahPath, aahSessionBody(t, nil)), http.StatusCreated)
+
+	type fieldPlace struct{ field, place string }
+	for name, c := range map[string]struct {
+		method, path, body string
+		status             int
+		code, key          string
+		params             *fieldPlace
+	}{
+		"create with an unknown place": {"POST", aahPath, aahBody(t, map[string]any{"key": "far", "place": "moon"}), 400, CodeValidationError, "assistant_agent_place_invalid", nil},
+		"update a chat agent's place":  {"PATCH", aahPath + "/explainer", `{"place":"session"}`, 400, CodeValidationError, "assistant_agent_place_fixed", nil},
+		"update a session agent's place": {"PATCH", aahPath + "/implementer", `{"place":"chat"}`, 400, CodeValidationError,
+			"assistant_agent_place_fixed", nil},
+		"update the built-in's place": {"PATCH", aahPath + "/assistant", `{"place":"session"}`, 400, CodeValidationError, "assistant_agent_place_fixed", nil},
+		"create a chat agent with an account": {"POST", aahPath, aahBody(t, map[string]any{"key": "c1", "account": "work"}), 400, CodeValidationError,
+			"assistant_agent_field_place", &fieldPlace{"account", "chat"}},
+		"create a chat agent with a permission mode": {"POST", aahPath, aahBody(t, map[string]any{"key": "c2", "permission_mode": "plan"}), 400, CodeValidationError,
+			"assistant_agent_field_place", &fieldPlace{"permission_mode", "chat"}},
+		"update a chat agent's account": {"PATCH", aahPath + "/explainer", `{"account":"work"}`, 400, CodeValidationError,
+			"assistant_agent_field_place", &fieldPlace{"account", "chat"}},
+		"update a chat agent's permission mode": {"PATCH", aahPath + "/explainer", `{"permission_mode":"plan"}`, 400, CodeValidationError,
+			"assistant_agent_field_place", &fieldPlace{"permission_mode", "chat"}},
+		"update the built-in's account": {"PATCH", aahPath + "/assistant", `{"account":"work"}`, 400, CodeValidationError,
+			"assistant_agent_field_place", &fieldPlace{"account", "chat"}},
+		"create a session agent with a rule": {"POST", aahPath, aahSessionBody(t, map[string]any{"key": "s1", "unattended_rule": "standard"}), 400, CodeValidationError,
+			"assistant_agent_field_place", &fieldPlace{"unattended_rule", "session"}},
+		"update a session agent's rule": {"PATCH", aahPath + "/implementer", `{"unattended_rule":"read_only"}`, 400, CodeValidationError,
+			"assistant_agent_field_place", &fieldPlace{"unattended_rule", "session"}},
+		"a session agent on a chat tool set": {"POST", aahPath, aahSessionBody(t, map[string]any{"key": "s2", "tool_set": "reader"}), 400, CodeValidationError,
+			"assistant_agent_toolset_invalid", nil},
+		"update a session agent's tool set": {"PATCH", aahPath + "/implementer", `{"tool_set":"reader"}`, 400, CodeValidationError,
+			"assistant_agent_toolset_invalid", nil},
+		"a chat agent on the agent tool set": {"POST", aahPath, aahBody(t, map[string]any{"key": "c3", "tool_set": "agent"}), 400, CodeValidationError,
+			"assistant_agent_toolset_invalid", nil},
+		"a session agent's instructions over its limit": {"POST", aahPath, aahSessionBody(t, map[string]any{
+			"key": "s3", "instructions": strings.Repeat("a", assistant.MaxSessionAgentInstructionsBytes+1)}), 400, CodeValidationError,
+			"assistant_agent_instructions_too_large", nil},
+		"a bad permission mode": {"POST", aahPath, aahSessionBody(t, map[string]any{"key": "s4", "permission_mode": "yolo"}), 400, CodeValidationError,
+			"assistant_agent_permission_mode_invalid", nil},
+		"update to a bad permission mode": {"PATCH", aahPath + "/implementer", `{"permission_mode":"yolo"}`, 400, CodeValidationError,
+			"assistant_agent_permission_mode_invalid", nil},
+		"an account of 65 bytes": {"POST", aahPath, aahSessionBody(t, map[string]any{"key": "s5", "account": strings.Repeat("a", 65)}), 400, CodeValidationError,
+			"assistant_agent_account_invalid", nil},
+		"an account over two lines": {"POST", aahPath, aahSessionBody(t, map[string]any{"key": "s6", "account": "a\nb"}), 400, CodeValidationError,
+			"assistant_agent_account_invalid", nil},
+		"update to a two-line account": {"PATCH", aahPath + "/implementer", `{"account":"a\nb"}`, 400, CodeValidationError,
+			"assistant_agent_account_invalid", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := e.do(e.admin, c.method, c.path, c.body)
+			aahRefusal(t, w, c.status, c.code, c.key)
+			if c.params != nil {
+				if p := aahParams(t, w); p["field"] != c.params.field || p["place"] != c.params.place {
+					t.Errorf("params %v, want field %s place %s", p, c.params.field, c.params.place)
+				}
+			}
+		})
+	}
+
+	// None of the refusals changed the stored agents.
+	got := aahData(t, e.do(e.admin, "GET", aahPath+"/implementer", ""), http.StatusOK)
+	if got["place"] != "session" || got["account"] != "work" || got["permission_mode"] != "auto" || got["tool_set"] != "agent" {
+		t.Errorf("a refused update changed the agent: %v", got)
+	}
+}
+
+func TestAssistantAgentHandler_SessionAgent_Limits(t *testing.T) {
+	e := newAahEnv(t)
+	max := assistant.MaxSessionAgentInstructionsBytes
+	aahData(t, e.do(e.admin, "POST", aahPath, aahSessionBody(t, map[string]any{"key": "exact", "instructions": strings.Repeat("a", max), "account": strings.Repeat("a", 64)})), http.StatusCreated)
+	for _, mode := range assistant.PermissionModes {
+		aahData(t, e.do(e.admin, "POST", aahPath, aahSessionBody(t, map[string]any{"key": "mode-" + strings.ToLower(mode), "permission_mode": mode})), http.StatusCreated)
+	}
+}
+
+func TestAssistantAgentHandler_Update_SessionAgentRepeatsOff(t *testing.T) {
+	e := newAahEnv(t)
+	aahData(t, e.do(e.admin, "POST", aahPath, aahSessionBody(t, nil)), http.StatusCreated)
+
+	d := aahData(t, e.do(e.admin, "PATCH", aahPath+"/implementer", `{"unattended_rule":"off","place":"session","tool_set":"agent"}`), http.StatusOK)
+	if d["unattended_rule"] != "off" || d["place"] != "session" {
+		t.Errorf("patched %v", d)
+	}
+
+	d = aahData(t, e.do(e.admin, "PATCH", aahPath+"/implementer", `{"account":"home","permission_mode":"plan","instructions":"Plan it."}`), http.StatusOK)
+	if d["account"] != "home" || d["permission_mode"] != "plan" || d["instructions"] != "Plan it." {
+		t.Errorf("patched %v", d)
+	}
+	d = aahData(t, e.do(e.admin, "PATCH", aahPath+"/implementer", `{"account":"","permission_mode":""}`), http.StatusOK)
+	if v := d["account"]; v != nil {
+		t.Errorf("account %v, want null", v)
+	}
+	if v := d["permission_mode"]; v != nil {
+		t.Errorf("permission_mode %v, want null", v)
+	}
+
+	// A chat agent may repeat its own place and empty account.
+	aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, nil)), http.StatusCreated)
+	aahData(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"place":"chat","account":"","permission_mode":""}`), http.StatusOK)
+}
+
+func TestAssistantAgentHandler_SessionAgent_HasNoChats(t *testing.T) {
+	e := newAahEnv(t)
+	aahData(t, e.do(e.admin, "POST", aahPath, aahSessionBody(t, nil)), http.StatusCreated)
+	aahData(t, e.do(e.admin, "PATCH", aahPath+"/implementer", `{"tool_set":"agent","name":"Builder"}`), http.StatusOK)
+	if stopped, _ := e.chats.counts(); stopped != 0 {
+		t.Errorf("a session agent's update stopped the chats of %d agents", stopped)
+	}
+	if w := e.do(e.admin, "DELETE", aahPath+"/implementer", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", w.Code, w.Body)
+	}
+	if _, shut := e.chats.counts(); shut != 0 {
+		t.Errorf("deleting a session agent closed the chats of %d agents", shut)
+	}
+}
+
+func TestAssistantAgentHandler_Options_ListsPlaces(t *testing.T) {
+	e := newAahEnv(t)
+	o := aahData(t, e.do(e.admin, "GET", aahPath+"/options", ""), http.StatusOK)
+	strs := func(field string) []string {
+		var out []string
+		for _, v := range o[field].([]any) {
+			out = append(out, v.(string))
+		}
+		return out
+	}
+	if got := strs("places"); !slices.Equal(got, []string{"chat", "session"}) {
+		t.Errorf("places %v", got)
+	}
+	if got := strs("session_tool_sets"); !slices.Equal(got, []string{"agent"}) {
+		t.Errorf("session_tool_sets %v", got)
+	}
+	if got := strs("permission_modes"); len(got) != 7 || !slices.Equal(got, assistant.PermissionModes) {
+		t.Errorf("permission_modes %v", got)
+	}
+	if o["session_instructions_max_bytes"] != float64(16384) {
+		t.Errorf("session_instructions_max_bytes %v", o["session_instructions_max_bytes"])
+	}
+}

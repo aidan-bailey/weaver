@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -887,5 +888,101 @@ func TestAssistantAgentService_AdminOnly(t *testing.T) {
 	}
 	if stops, closes := chats.calls(); len(stops) != 0 || len(closes) != 0 {
 		t.Fatalf("a refused call reached the chats: %v %v", stops, closes)
+	}
+}
+
+func TestOverlayBuiltin_SessionAgent(t *testing.T) {
+	other := "bypassPermissions"
+	row := model.AssistantAgent{ID: uuid.New(), Key: "implementer", Name: "Implementer", Builtin: true,
+		ToolSet: assistant.ToolSetReader, UnattendedRule: assistant.UnattendedStandard, PermissionMode: &other}
+	b := assistant.BuiltinAgent{Key: "implementer", Place: assistant.PlaceSession, ToolSet: assistant.ToolSetAgent,
+		UnattendedRule: assistant.UnattendedStandard, PermissionMode: "plan", Instructions: "Build it."}
+
+	a := &ResolvedAgent{AssistantAgent: row}
+	overlayBuiltin(a, &row, b)
+	if a.Place != assistant.PlaceSession || a.ToolSet != assistant.ToolSetAgent || a.UnattendedRule != assistant.UnattendedOff ||
+		a.PermissionMode == nil || *a.PermissionMode != "plan" || a.Text != "Build it." || !a.InstructionsDefault {
+		t.Fatalf("overlaid %+v", a)
+	}
+	if *row.PermissionMode != other {
+		t.Errorf("the row's permission mode changed to %q", *row.PermissionMode)
+	}
+
+	// A chat built-in takes its place from code too, and has no permission mode.
+	chat := assistant.BuiltinAgent{Key: "assistant", ToolSet: assistant.ToolSetAssistant, UnattendedRule: assistant.UnattendedStandard}
+	a = &ResolvedAgent{AssistantAgent: row}
+	overlayBuiltin(a, &row, chat)
+	if a.Place != assistant.PlaceChat || a.PermissionMode != nil || a.UnattendedRule != assistant.UnattendedStandard {
+		t.Errorf("overlaid chat built-in %+v", a)
+	}
+}
+
+func TestResolveAgent_SessionAgent(t *testing.T) {
+	text := "Build it."
+	row := model.AssistantAgent{ID: uuid.New(), Key: "implementer", Name: "Implementer", Place: assistant.PlaceSession,
+		ToolSet: assistant.ToolSetAgent, UnattendedRule: assistant.UnattendedStandard, Instructions: &text}
+	a, err := resolveAgent(&row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Place != assistant.PlaceSession || a.Rule != assistant.UnattendedOff || a.UnattendedRule != assistant.UnattendedOff ||
+		a.ToolSet != assistant.ToolSetAgent || a.Text != text {
+		t.Errorf("resolved %+v", a)
+	}
+	if !reflect.DeepEqual(a.Set, assistant.ToolSet{}) {
+		t.Errorf("a session agent has the chat tool set %+v", a.Set)
+	}
+
+	// A chat tool set is not a session agent's, and the agent tool set is not a chat agent's.
+	row.ToolSet = assistant.ToolSetReader
+	if _, err := resolveAgent(&row); !errors.Is(err, errAssistantToolSetUnknown) {
+		t.Errorf("a session agent on a chat tool set: err = %v", err)
+	}
+	row.Place, row.ToolSet = "", assistant.ToolSetAgent
+	if _, err := resolveAgent(&row); !errors.Is(err, errAssistantToolSetUnknown) {
+		t.Errorf("a chat agent on the agent tool set: err = %v", err)
+	}
+}
+
+func aagSessionInput() AssistantAgentInput {
+	return AssistantAgentInput{Key: "implementer", Name: "Implementer", Description: "Builds things", Icon: "wrench",
+		Instructions: "Build it.", ToolSet: assistant.ToolSetAgent, Place: assistant.PlaceSession, Account: "work", PermissionMode: "auto"}
+}
+
+func TestAssistantAgentOptions_Places(t *testing.T) {
+	s, _, _ := newAagManaged()
+	o, err := s.Options(context.Background(), aagAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(o.Places, assistant.Places) || !slices.Equal(o.SessionToolSets, assistant.SessionToolSets) ||
+		!slices.Equal(o.PermissionModes, assistant.PermissionModes) || o.SessionInstructionsMaxBytes != assistant.MaxSessionAgentInstructionsBytes {
+		t.Errorf("options %+v", o)
+	}
+}
+
+func TestAssistantAgentCreate_SessionAgentNeverReachesTheChatChecks(t *testing.T) {
+	s, repo, _ := newAagManaged()
+	a, err := s.Create(context.Background(), aagAdmin, aagSessionInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := repo.rows[1] // after the built-in Assistant
+	if stored.Place != assistant.PlaceSession || stored.UnattendedRule != assistant.UnattendedOff ||
+		stored.Account == nil || *stored.Account != "work" || stored.PermissionMode == nil || *stored.PermissionMode != "auto" {
+		t.Errorf("stored %+v", stored)
+	}
+	if a.Place != assistant.PlaceSession || a.Rule != assistant.UnattendedOff {
+		t.Errorf("resolved %+v", a)
+	}
+
+	// A chat agent refused for an account or permission mode is never written.
+	in := aagInput()
+	in.Account = "work"
+	if _, err := s.Create(context.Background(), aagAdmin, in); errKey(err) != "assistant_agent_field_place" {
+		t.Fatalf("err = %v", err)
+	}
+	if len(repo.rows) != 2 {
+		t.Errorf("%d rows, want 2", len(repo.rows))
 	}
 }

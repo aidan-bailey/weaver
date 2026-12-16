@@ -137,7 +137,7 @@ func (s *Server) Serve(ctx context.Context, req ServeRequest) error {
 	args = append(args, s.dir(req.RepoID))
 
 	cmd := exec.CommandContext(ctx, "/bin/sh", args...)
-	cmd.Env = s.env(req.Protocol)
+	cmd.Env = s.env(req.Protocol, s.dir(req.RepoID))
 	killGroupOnCancel(cmd)
 	cmd.WaitDelay = waitDelay
 	cmd.Stdin = req.In
@@ -158,8 +158,8 @@ func (s *Server) Serve(ctx context.Context, req ServeRequest) error {
 // env builds git's environment from scratch, as runner.env does, with the
 // rules a client's push must obey. Unlike the fetcher it sets
 // GIT_CONFIG_NOSYSTEM: nothing outside this list may change what a push is
-// allowed to do.
-func (s *Server) env(protocol string) []string {
+// allowed to do. dir is the one repository this process serves.
+func (s *Server) env(protocol, dir string) []string {
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + os.TempDir(),
@@ -176,6 +176,11 @@ func (s *Server) env(protocol string) []string {
 	// before !refs/heads/ (show branches again).
 	cfg := [][2]string{
 		{"core.hooksPath", "/dev/null"}, // a pushed repository holds no hooks, but never run one
+		// The worker made the directory, possibly as another user, and
+		// receive-pack refuses a repository it does not own ("dubious
+		// ownership"). Trusting this one directory, never "*", lets a push
+		// through without trusting anything else on the volume.
+		{"safe.directory", dir},
 		{"receive.hideRefs", "refs/"},
 		{"receive.hideRefs", "!refs/heads/"}, // a push may touch branches only
 		{"receive.denyDeleteCurrent", "refuse"},

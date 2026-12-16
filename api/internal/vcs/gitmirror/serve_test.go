@@ -139,7 +139,8 @@ func TestServer_EnvCarriesPushRules(t *testing.T) {
 	t.Setenv("GIT_PROTOCOL", "version=9")
 	t.Setenv("GITHUB_TOKEN", "t0ken")
 	s, _ := newServerT(t, "env", func(o *ServerOptions) { o.PushMaxBytes = 4096 })
-	out, err := serveT(t, s, ServeRequest{RepoID: uuid.New(), Service: ServiceReceivePack})
+	id := uuid.New()
+	out, err := serveT(t, s, ServeRequest{RepoID: id, Service: ServiceReceivePack})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,6 +160,7 @@ func TestServer_EnvCarriesPushRules(t *testing.T) {
 
 	want := [][2]string{
 		{"core.hooksPath", "/dev/null"},
+		{"safe.directory", s.dir(id)}, // this repository only, never "*"
 		{"receive.hideRefs", "refs/"},
 		{"receive.hideRefs", "!refs/heads/"},
 		{"receive.denyDeleteCurrent", "refuse"},

@@ -108,6 +108,7 @@ func (f *asFakeSessions) UpdateState(_ context.Context, id uuid.UUID, st model.L
 		return nil
 	}
 	r.Status, r.SessionGroup, r.Verdict, r.WaitReason = st.Status, asNilIfEmpty(st.Group), asNilIfEmpty(st.Verdict), asNilIfEmpty(st.WaitReason)
+	r.StatusSince = asNilIfEmpty(st.Since)
 	r.SyncedAt, r.SyncError = &at, nil
 	return nil
 }
@@ -1942,7 +1943,7 @@ func TestAgentGet(t *testing.T) {
 
 	row := e.start(t)
 	e.loom.raw[7001] = `{"id":7001,"status":"Prompting"}`
-	e.loom.states[7001] = loom.SessionState{Status: "Prompting", Group: "needs_you", WaitReason: "question"}
+	e.loom.states[7001] = loom.SessionState{Status: "Prompting", Group: "needs_you", WaitReason: "question", Since: "2026-12-16T08:00:00Z"}
 	view, err := e.svc.Get(ctx, viewer, "PROJ", 23)
 	if err != nil {
 		t.Fatal(err)
@@ -1953,6 +1954,12 @@ func TestAgentGet(t *testing.T) {
 	stored := e.sessions.rows[row.ID]
 	if stored.Status != "Prompting" || *stored.SessionGroup != "needs_you" || *stored.WaitReason != "question" || stored.SyncedAt == nil {
 		t.Fatalf("Get must store loom's state: %+v", stored)
+	}
+	if stored.StatusSince == nil || *stored.StatusSince != "2026-12-16T08:00:00Z" {
+		t.Fatalf("Get must store loom's since: %v", stored.StatusSince)
+	}
+	if view.Session.StatusSince == nil || *view.Session.StatusSince != "2026-12-16T08:00:00Z" {
+		t.Fatalf("the returned row must carry loom's since: %v", view.Session.StatusSince)
 	}
 	if view.Session.Status != "Prompting" {
 		t.Fatalf("the returned row must carry the new state: %+v", view.Session)

@@ -1188,8 +1188,9 @@ sidebar entry, palette entries and workspace link show for that user too.
   left the queue) is `agent_job_log_gone`. A `job` that isn't a positive int64, or an `after` that isn't a
   non-negative one, is a 400 and loom isn't called.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
-  verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
-  revokes the ended session's key. Every read of loom's session stores its usage block
+  verdict (and loom's `since` for the status, as loom wrote it, in `loom_sessions.status_since`;
+  every session row in the API answers it as `status_since`, null until loom sent one), ends a
+  session loom no longer has, gives up a start that never got loom's ID, and revokes the ended session's key. Every read of loom's session stores its usage block
   (`loom_sessions.usage`: cost at API list prices, tokens and the plan share) through `applyState`
   and `storeUsage`: `loom.sync`, the item view's live read, the prompt read and `loom.close` (so a
   session closed through Weaver keeps the figure from the read that preceded its kill). A read

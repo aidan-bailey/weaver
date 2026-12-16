@@ -274,7 +274,7 @@ export interface CISyncForm {
   anonMinutes: string
 }
 
-/** What is wrong with a form: the field out of range or not a whole number, or the order of the two intervals. */
+/** What is wrong with a form: the field out of range or not a number of the kind it takes, or the order of the two intervals. */
 export type CISettingsError = 'interval' | 'activeInterval' | 'anonInterval' | 'activeAboveInterval'
 
 // The ranges the API accepts (api/internal/model/ci_sync_settings.go).
@@ -289,7 +289,7 @@ function parseInRange(text: string, [min, max]: readonly [number, number]): numb
   return n >= min && n <= max ? n : null
 }
 
-/** The form for the server's settings; an anonymous interval that is not whole minutes shows rounded up. */
+/** The form for the server's settings; an anonymous interval that is not whole minutes shows as decimal minutes. */
 export function ciSettingsToForm(settings: CISyncSettings): CISyncForm {
   return {
     enabled: settings.enabled,

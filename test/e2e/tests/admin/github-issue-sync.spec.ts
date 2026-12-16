@@ -4,7 +4,7 @@ import { randomUUID } from 'crypto';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 const SETTING_PATH = '/api/v1/admin/settings/github_issue_sync';
-const RANGE = 'Enter a whole number of minutes from 1 to 1440.';
+const RANGE = 'Enter the minutes from 1 to 1440, with up to two decimals (for example 1.5).';
 
 // The sync's on/off switch and intervals are instance-wide, so this spec lives under admin/.
 const test = base.extend({
@@ -82,7 +82,7 @@ test.describe('GitHub issue sync settings', () => {
     const save = card(page).getByRole('button', { name: 'Save', exact: true });
     await expect(interval).toHaveValue('5');
 
-    for (const bad of ['0', '1441', '2.5', '']) {
+    for (const bad of ['0', '0.99', '1441', '2.555', '']) {
       await interval.fill(bad);
       await expect(card(page).getByText(RANGE, { exact: true })).toBeVisible();
       await expect(save).toBeDisabled();
@@ -93,6 +93,29 @@ test.describe('GitHub issue sync settings', () => {
     }
     await page.waitForTimeout(2000);
     expect(saves).toEqual([]);
+  });
+
+  test('a stored interval that is not whole minutes shows as decimal minutes and survives saving another field', async ({ page, request }) => {
+    await api.setIssueSyncSettings(request, getAdminToken(), { enabled: true, interval_seconds: 90, anon_interval_seconds: 1800 });
+    await page.goto('/admin/integrations');
+    await card(page).getByRole('heading', { name: 'GitHub issues', exact: true }).click();
+    const interval = card(page).getByRole('textbox', { name: 'Sync every (minutes)', exact: true });
+    const anon = card(page).getByRole('textbox', { name: 'Sync every (minutes), without a credential', exact: true });
+    await expect(interval).toHaveValue('1.5');
+
+    await anon.fill('45');
+    await card(page).getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(card(page).getByText('Issue sync settings saved.', { exact: true })).toBeVisible();
+    expect(await api.getIssueSyncSettings(request, getAdminToken())).toEqual({
+      enabled: true,
+      interval_seconds: 90,
+      anon_interval_seconds: 2700,
+    });
+
+    await interval.fill('2');
+    await card(page).getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(card(page).getByText('Issue sync settings saved.', { exact: true })).toBeVisible();
+    expect((await api.getIssueSyncSettings(request, getAdminToken())).interval_seconds).toBe(120);
   });
 
   test('turning sync off stops the worker and the Issues page says so; turning it on resumes', async ({ page, request }) => {

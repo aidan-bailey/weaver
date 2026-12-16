@@ -65,7 +65,7 @@ test.describe('GitHub CI sync settings', () => {
     await card(page).getByRole('heading', { name: 'GitHub CI', exact: true }).click();
     await expect(field(page, INTERVAL)).toHaveValue(String(defaults.interval_seconds));
     await expect(field(page, ACTIVE)).toHaveValue(String(defaults.active_interval_seconds));
-    await expect(field(page, ANON)).toHaveValue(String(Math.ceil(defaults.anon_interval_seconds / 60)));
+    await expect(field(page, ANON)).toHaveValue(String(Math.round((defaults.anon_interval_seconds / 60) * 100) / 100));
 
     const saved = page.waitForResponse((r) => new URL(r.url()).pathname === SETTING_PATH && r.request().method() === 'PUT');
     await field(page, INTERVAL).fill('120');

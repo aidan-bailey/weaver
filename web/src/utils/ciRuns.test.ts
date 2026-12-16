@@ -390,8 +390,9 @@ describe('ciSettingsToForm and ciFormToSettings', () => {
       anon_interval_seconds: 1800,
     })
   })
-  it('rounds an anonymous interval that is not whole minutes up, as the issue sync card does', () => {
-    expect(ciSettingsToForm({ ...settings, anon_interval_seconds: 90 }).anonMinutes).toBe('2')
+  it('shows an anonymous interval that is not whole minutes as decimal minutes, as the issue sync card does', () => {
+    expect(ciSettingsToForm({ ...settings, anon_interval_seconds: 90 }).anonMinutes).toBe('1.5')
+    expect(ciSettingsToForm({ ...settings, anon_interval_seconds: 100 }).anonMinutes).toBe('1.67')
   })
   it('ignores spaces around a number', () => {
     expect(ciFormToSettings({ enabled: true, interval: ' 60 ', activeInterval: '10', anonMinutes: ' 5' })).toMatchObject({
@@ -407,21 +408,34 @@ describe('ciSettingsToForm and ciFormToSettings', () => {
 
     it('sends the base anonymous seconds while the minutes field still shows what the base produced', () => {
       const form = { ...ciSettingsToForm(base), enabled: false }
-      expect(form.anonMinutes).toBe('2')
+      expect(form.anonMinutes).toBe('1.5')
       expect(ciFormToSettings(form, base)).toEqual({ ...base, enabled: false })
     })
     it('sends the base seconds when the same number of minutes is typed again, spaces and all', () => {
-      expect(ciFormToSettings({ ...ciSettingsToForm(base), anonMinutes: ' 2 ' }, base)?.anon_interval_seconds).toBe(90)
+      expect(ciFormToSettings({ ...ciSettingsToForm(base), anonMinutes: ' 1.5 ' }, base)?.anon_interval_seconds).toBe(90)
     })
     it('converts a different number of minutes', () => {
       expect(ciFormToSettings({ ...ciSettingsToForm(base), anonMinutes: '3' }, base)?.anon_interval_seconds).toBe(180)
+    })
+    it('stores 120 s when 2 is typed over a stored 90 s, which the field shows as 1.5', () => {
+      expect(ciFormToSettings({ ...ciSettingsToForm(base), anonMinutes: '2' }, base)?.anon_interval_seconds).toBe(120)
+    })
+    it('keeps 100 s while the untouched field still shows 1.67', () => {
+      const hundred = { ...base, anon_interval_seconds: 100 }
+      const form = { ...ciSettingsToForm(hundred), enabled: false }
+      expect(form.anonMinutes).toBe('1.67')
+      expect(ciFormToSettings(form, hundred)?.anon_interval_seconds).toBe(100)
+    })
+    it('converts typed decimal minutes to whole seconds', () => {
+      expect(ciFormToSettings({ ...ciSettingsToForm(base), anonMinutes: '2.5' }, base)?.anon_interval_seconds).toBe(150)
+      expect(ciFormToSettings({ ...ciSettingsToForm(base), anonMinutes: '1.23' }, base)?.anon_interval_seconds).toBe(74)
     })
     it('sends whole-minute base seconds unchanged', () => {
       const whole = { ...base, anon_interval_seconds: 1800 }
       expect(ciFormToSettings(ciSettingsToForm(whole), whole)?.anon_interval_seconds).toBe(1800)
     })
     it('converts the minutes when there is no base', () => {
-      expect(ciFormToSettings(ciSettingsToForm(base))?.anon_interval_seconds).toBe(120)
+      expect(ciFormToSettings(ciSettingsToForm(base))?.anon_interval_seconds).toBe(90)
     })
     it('still returns null for a form with an error', () => {
       expect(ciFormToSettings({ ...ciSettingsToForm(base), interval: '1' }, base)).toBeNull()
@@ -448,6 +462,9 @@ describe('ciSettingsError', () => {
   it('refuses an anonymous interval outside 1 to 1440 minutes', () => {
     expect(ciSettingsError({ ...ok, anonMinutes: '0' })).toBe('anonInterval')
     expect(ciSettingsError({ ...ok, anonMinutes: '1441' })).toBe('anonInterval')
+    expect(ciSettingsError({ ...ok, anonMinutes: '0.99' })).toBe('anonInterval')
+    expect(ciSettingsError({ ...ok, anonMinutes: '1.234' })).toBe('anonInterval')
+    expect(ciSettingsError({ ...ok, anonMinutes: '1.5' })).toBeNull()
   })
   it('refuses text that is not a whole number of digits', () => {
     for (const text of ['', ' ', '-5', '1.5', '1e2', 'abc', '０６０']) {

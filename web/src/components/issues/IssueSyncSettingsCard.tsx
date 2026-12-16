@@ -79,7 +79,7 @@ export function IssueSyncSettingsCard() {
           <Input
             label={t('admin.integrations.issueSync.interval')}
             type="text"
-            inputMode="numeric"
+            inputMode="decimal"
             value={form.interval}
             disabled={save.isPending}
             onChange={(e) => edit({ interval: e.target.value })}
@@ -91,7 +91,7 @@ export function IssueSyncSettingsCard() {
           <Input
             label={t('admin.integrations.issueSync.anonInterval')}
             type="text"
-            inputMode="numeric"
+            inputMode="decimal"
             value={form.anonInterval}
             disabled={save.isPending}
             onChange={(e) => edit({ anonInterval: e.target.value })}

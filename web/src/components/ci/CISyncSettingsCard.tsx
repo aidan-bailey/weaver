@@ -127,7 +127,7 @@ export function CISyncSettingsCard() {
             id="ci-sync-anon-interval"
             label={t('ci.settings.anonInterval')}
             type="text"
-            inputMode="numeric"
+            inputMode="decimal"
             value={form.anonMinutes}
             disabled={busy}
             onChange={(e) => edit({ anonMinutes: e.target.value })}

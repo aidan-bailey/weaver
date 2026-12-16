@@ -48,8 +48,8 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
   `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` and
   `pull_requests.heads` when `MIRROR_DIR` is set, `loom.merges` when loom and `MIRROR_DIR` are both
-  set, `repository.issues` (always scheduled; it asks the issue sync setting before every claim),
-  `item_check.run` (always scheduled; it asks the item checks switch before every claim), and
+  set, `repository.issues` and `repository.ci` (always scheduled; each asks its sync setting before
+  every claim), `item_check.run` (always scheduled; it asks the item checks switch before every claim), and
   `memory.ingest` and `memory.curate` when Graphiti is configured, plus `memory.embed` when
   `OLLAMA_URL` is also set).
 
@@ -670,6 +670,182 @@ The worker keeps a read-only copy of the issues and comments of every wanted Git
   `https` images with no referrer, and it never uses the shared `markdownComponents`, which
   fetch `/api/v1/…` images and links with the reader's login and render `mermaid` blocks. The
   title, labels and logins are plain text.
+
+#### GitHub CI
+
+The worker keeps a read-only copy of the GitHub Actions runs of every wanted GitHub repository
+(the same "wanted" test as the mirrors and issue sync), with their jobs and the end of each
+failed job's log (design: `docs/superpowers/specs/2026-12-16-github-ci-design.md`). Weaver
+never writes to GitHub: `api/internal/vcs/github/actions.go` sends only `GET`
+(`TestActionsClient_OnlySendsGET`).
+
+- **Tables** (migration `000113_github_ci`): `github_ci_runs` (one row per repository and GitHub
+  run ID, newest first by `idx_github_ci_runs_recent`; `jobs_wanted`, `jobs_etag`,
+  `jobs_read_at` and `jobs_final` say what has been read of its jobs), `github_ci_jobs` (one row
+  per repository and job ID, with its steps as JSONB and its log: `log_state`, `log_attempts`,
+  `log_excerpt`, `log_truncated`) and `github_ci_syncs` (one row per repository: status, error
+  key, the run list's ETag, the floor and seeded branch below, the active GitHub workflow IDs,
+  `caught_up`, `active`, whether the last sync ran without a credential, `changed_at`,
+  `sync_requested_at` and a lease). A run's state (`running`, `succeeded`, `failed`,
+  `cancelled`, `other`) is never stored: `model.CIState` derives it, and the SQL in
+  `api/internal/repository/github_ci.go` repeats it (`TestDB_CIList` compares the two). The copy
+  belongs to the catalog repository, so unassigning it from a project keeps it.
+- `repository.ci` (`workers.CISyncTask`, `api/internal/workers/ci_sync.go`) is a `PeriodicTask`,
+  always scheduled, that runs every `CI_SYNC_POLL_INTERVAL` and, like issue sync, claims due
+  repositories into a pool of `CI_SYNC_CONCURRENCY` and returns without waiting. It needs neither
+  `MIRROR_DIR` nor NATS. A repository is due (`ciClaimDueQuery`,
+  `api/internal/repository/github_ci_sync.go`) when it has never been tried, a sync was
+  requested since its last attempt, its last sync had a credential, did not fail and has not
+  caught up, its last sync had a credential and it is `active` and its last attempt is older
+  than the active interval, or its last attempt is older than the interval (the anonymous
+  interval when the last sync had no credential). A repository whose last sync failed therefore
+  waits out its interval, and one without a credential is due at the anonymous interval only,
+  whatever it still owes. "Has a credential" is what the last sync found, since the claim is SQL
+  and the credential is resolved after it: a repository that gains a token is picked up at its
+  next anonymous-interval sync, or at once with "Sync now". Requested repositories come first,
+  then the longest-waiting.
+- **The lease** is a claim on the sync row that lasts the task's timeout plus one minute, with
+  no renewal. Only the sync row's result write (`RecordResult`) carries the lease token and is
+  dropped when the lease was lost. The data writes (runs, jobs, logs) are idempotent copies of
+  what GitHub said and are not guarded: a sync's context ends at the timeout, a minute before
+  its lease, so they end before another worker can claim the repository.
+- **The setting**: whether sync is on and its three intervals are the system setting
+  `github_ci_sync` (`model.SettingGitHubCISync`), `{"enabled", "interval_seconds",
+  "active_interval_seconds", "anon_interval_seconds"}`, all four required:
+
+  | Field | Range (seconds) | Default from | Meaning |
+  |---|---|---|---|
+  | `enabled` | | on, unless `CI_SYNC_INTERVAL=0` | whether anything is synced |
+  | `interval_seconds` | 15 to 86400 | `CI_SYNC_INTERVAL` (`60s`) | age of the last attempt before an idle repository with a credential is synced again |
+  | `active_interval_seconds` | 5 to 3600, at most `interval_seconds` | `CI_SYNC_ACTIVE_INTERVAL` (`15s`) | the same while it has an active run |
+  | `anon_interval_seconds` | 60 to 86400 | `CI_SYNC_ANON_INTERVAL` (`30m`) | the same for a repository synced without a credential |
+
+  `service.CISyncSettingsReader` returns the saved value, or the defaults (`config.CISync.Defaults`;
+  a zero `CI_SYNC_INTERVAL` means off, with the 60 second interval) until one is saved, and also
+  when the saved row is invalid (a warning is logged). It keeps no cache: the task calls it
+  before every claim, so a change applies to the next one with no restart. Switched off, `Run`
+  still prunes and claims nothing, and a sync under way finishes and records its result. The API
+  and the worker both read `CI_SYNC_*`, for the card's defaults and the summary's
+  `sync_enabled`; `CI_SYNC_TIMEOUT` (`2m`), `CI_SYNC_POLL_INTERVAL` (`5s`) and
+  `CI_SYNC_CONCURRENCY` (`2`) are environment only. The routes are `GET`, `PUT` and `DELETE
+  /api/v1/admin/settings/github_ci_sync` (administrators only; `PUT` answers 400 for a missing
+  field, an interval out of range or an active interval above the interval, and `DELETE`
+  restores the environment's values); the generic `PUT /api/v1/admin/settings/{key}` holds the
+  same line.
+- **One sync** spends one request budget, 30 with a credential and 5 without
+  (`ciSyncRequestBudget`, `ciSyncAnonRequestBudget`), and stops at `CI_SYNC_TIMEOUT`. In order:
+  1. **List**: the newest 100 runs, with the saved ETag. A 304 skips only the workflows read
+     and the run upsert: the steps after it still run. Otherwise every run is upserted, and only
+     then are the new ETag and the **floor** saved: the creation time of the oldest listed run
+     when the page was full, none when it was not (the page covers every run).
+  2. **Workflows**: which GitHub workflows are active, stored only when they fit one page. Until
+     they were read once the gate counts every workflow.
+  3. **Seed**: the default branch's newest 100 runs, once per default branch (and again when it
+     is renamed), so the gate knows a workflow that last ran there before the newest 100 runs.
+  4. **Below the floor**: up to 5 unfinished runs created before the floor, the least recently
+     checked first, are read alone, so none stays "running" for good. A 404 deletes the stored
+     run.
+  5. **Jobs**, for the runs whose `jobs_wanted` is set and `jobs_final` is not. Jobs are copied
+     only for runs seen unfinished or failed (`jobs_wanted` is never cleared), so the API's
+     `jobs_read` says whether a run's jobs are copied: a run that only ever succeeded has none.
+     Up to 15 unfinished runs come first (`ciSyncUnfinishedJobsLimit`), the least recently read
+     first, then finished runs, failed first and newest first. Reading an unfinished run is
+     polling, which never ends while it runs, so the cap keeps a long queue read in turns. A
+     whole read replaces the run's jobs (those GitHub no longer lists are deleted, a job that
+     stays keeps its stored log), and is final once the run has finished. A read the budget, the
+     gate or the credential reserve cuts short stores the pages it got and deletes nothing. A
+     run with more pages than a whole budget less two can read is stored, as final, with the
+     pages it got, and a warning is logged, so it cannot take every sync. **A jobs ETag is kept
+     only for a whole read of exactly one page**: page 1's ETag says nothing of later pages, so a
+     304 on it must never stand for them (a matrix run's later jobs finish while page 1 stays the
+     same); a multi-page or partial read keeps none, and the next one asks for every page. A 404
+     deletes the stored run.
+  6. **Logs**: with a credential, up to 3 pending logs, the newest job first. The jobs step
+     leaves the logs step a request for each pending log (`reserveLogs`), so a long jobs queue
+     cannot take them all. Without a credential the pending logs are marked `needs_credential`
+     (the page says so), and a sync that has one puts them back to `pending`. Only a job whose
+     conclusion is `failure` or `timed_out` gets a log.
+  7. **Record**: `active` is true while an unfinished run was created or updated by GitHub in
+     the last hour. `caught_up` is false only while a finished, wanted run still owes its jobs
+     or a log is pending: work that ends. **Unfinished runs never count, however many there
+     are**, or a busy repository would be due again at once, sync after sync. A repository that
+     has not caught up is due again at once, unless its last sync failed. A sync that fails
+     records `caught_up` false, and a failed repository waits out its interval. `changed_at`
+     moves when the sync wrote any run, job or log.
+- **The log download and its excerpt** (`api/internal/vcs/github/ci_log.go`).
+  `GET …/actions/jobs/{id}/logs` answers 302 with a `Location` on GitHub's storage host. The
+  client sends that request with the credential and follows no redirect itself, accepts only an
+  absolute `http` or `https` `Location`, and requests it with a new request built from the URL
+  alone, so the credential (and every other header of the first) cannot follow, not even to the
+  same host; a second redirect is an error. Each request has a 60 s timeout, and the body is
+  read as a stream of at most 32 MiB (`CILogMaxBytes`): a longer log is `too_large`, since an
+  excerpt cut there would not be the end. A 404 or 410 is `gone`. Any other failure counts an
+  attempt and leaves the log `pending`; the third failed attempt marks it `gone`. A download
+  error's text may carry the signed storage URL, so it is never logged. The excerpt
+  (`LogExcerpt`) is the lines whose timestamp falls inside a failed step's window (its end plus
+  one second), else the last lines of the whole log, with timestamps, ANSI escapes and NUL bytes
+  removed, at most 400 lines and 64 KiB, cut at a line start; `log_truncated` says lines were
+  dropped. The log states are `none`, `pending`, `stored`, `gone`, `too_large` and
+  `needs_credential`.
+- **Anonymous reserve** (`workers.AnonGate`, `api/internal/workers/anon_gate.go`): requests
+  without a credential share GitHub's per-IP quota with repository metadata sync. **One gate**,
+  made in `api/cmd/worker/main.go`, is given to both issue sync and CI sync, so either task's
+  reading closes it for both: while fewer than 20 requests remain (until the reset), or for an
+  hour after a rate-limit answer, no credential-less request is sent, a repository last synced
+  anonymously is not claimed, and an anonymous sync that starts under a closed gate records
+  `repo_rate_limited`. The state is in memory, per worker process.
+- **Credential reserve** (`ciSyncTokenReserve`), as issue sync holds it: once a response to a
+  request with a credential reports fewer than 500 requests left, that sync sends nothing more.
+  A 304 never counts. If work that ends was left, the progress is saved and `repo_rate_limited`
+  recorded, so the repository waits out its interval; a sync with none left records `ok`.
+- **Errors** recorded in `github_ci_syncs.error_key`: `repo_not_found`, `repo_auth_failed`,
+  `repo_rate_limited`, `repo_fetch_failed`, the credential keys, and `repo_actions_forbidden`: the
+  credential may not read Actions (a GitHub App without **Actions: Read-only**, accepted on the
+  installation, or a token without it).
+- **Pruning**: each run of the task deletes the runs GitHub last updated more than 90 days ago
+  (`ciSyncRetention`), with their jobs, and the runs, jobs and sync row of soft-deleted
+  repositories whose lease is free.
+- **API** (`api/internal/handler/github_ci.go`, top-level, never under a project): `GET
+  /api/v1/ci-runs` (filters `repository`, `branch`, `state`, `run_id` (at most 20), `cursor`,
+  `limit`; newest created first, cursor-paged), `GET /ci-runs/summary` (each repository's sync
+  state, its gate, and `sync_enabled`: false while an administrator has switched CI sync off, so
+  the copy is a snapshot), `GET /ci-runs/{repoId}/{runId}` (one run with its jobs, steps and log
+  excerpts) and `POST /ci-runs/sync` (202 with the number of repositories queued; one attempted
+  under 10 seconds ago is left alone; nothing syncs while CI sync is off). The list and the
+  summary take `namespace` and `project` like `GET /api/v1/items`, and read what
+  `ProjectService.ResolveScope` gives the caller: a repository's CI is visible to whoever may
+  see a project that uses it, and a customer-only user gets empty lists and a 404 for a run. A
+  repository's **gate** is the newest run of each active workflow among its runs on its default
+  branch. `ci-runs` is in `reservedSlugs`, since the route is a first path segment.
+  Responses name the repository through `ciRepoResponse`, never `model.SourceRepo`.
+- E2E: `test/e2e/stubs/github/server.mjs` serves Actions fixtures for repositories named
+  `ci-*` of `weaver-e2e`: three runs, a failed job whose log sits behind a redirect that refuses
+  an `Authorization` header, and one disabled workflow. `CI_SYNC_POLL_INTERVAL` is 2 s in
+  `docker-compose.e2e.yml`. `test/e2e/tests/projects/github-ci.spec.ts` reads the sync back
+  through the API, `test/e2e/tests/projects/github-ci-page.spec.ts` and
+  `test/e2e/tests/projects/github-ci-namespace.spec.ts` drive the pages (and the CI text rule's
+  test), and `test/e2e/tests/admin/github-ci-sync.spec.ts` the admin card; they run the sync's and the read API's SQL and the log download, which no Go test does.
+- **Pages**: `ProjectCIPage` and `ProjectCIRunPage` (routes of `ProjectDetailPage`, at `/ci` and
+  `/ci/{repoId}/{runId}`) and `GlobalCIPage` and `GlobalCIRunPage` (at `/{namespace}/ci`, for a
+  namespace's projects, and `/d/ci`, for every visible project) all draw `CIRunsView` and
+  `CIRunView` (`web/src/components/ci/`). CI is not project-only: the sidebar's entry
+  (`web/src/utils/sidebarNav.ts`) is enabled under Project = All, and a customer sees Support
+  alone. **The page asks for the whole scope's summary**, whatever the filters, so the gate, the
+  sync line and the repository choices stay put while the list narrows; the list is requested
+  only once the summary lists a repository. **Filters live in the URL** (`repository`, `branch`,
+  `state`; `web/src/utils/ciRuns.ts` converts both ways), so a filtered list can be shared, and a
+  run's "Back to CI" returns to the list with them. A `repository` outside the scope is dropped
+  from the URL. `useCISummary` polls the summary every 5 s while a repository is active, pending,
+  syncing or on its first read, else every 30 s, and every 60 s while sync is off; when the newest
+  `changed_at` moves the lists are refetched (`useRefreshCIOnChange`). The run page polls every 5
+  s while the run is running. An administrator turns sync on and off and sets the intervals in
+  the "GitHub CI" card (`CISyncSettingsCard`) of Admin → Integrations.
+- **CI text is third-party text**: a run's name, title, branch, actor, job and step names and the
+  log excerpt are drawn as plain React text, never as Markdown or HTML (see
+  [`docs/claude/text-from-github.md`](claude/text-from-github.md)).
+- **The MCP tool** `find_ci_runs` (`mcp/tool_find_ci_runs.go`, kind `read`) reads the same routes: each
+  repository's gate and recent runs, or, given run IDs, those runs' jobs, steps and the end of each
+  failed job's log.
 
 #### Repository memories
 
@@ -2331,7 +2507,7 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   |---|---|---|
   | `full` (default) | Claude Code sessions, the Desktop bundle | all |
   | `assistant` | the assistant runner (`MCPConfigJSON`, `api/internal/assistant/runner/args.go`) | no `login`, `logout`, `upload_attachment`, `download_attachment`; `find_items` gains `query` |
-  | `reader` | the assistant runner, for a read-only agent | the read tools of `assistant`: `get_items`, `find_items` (with `query`), `get_projects`, `read_code`, `search_code`, `get_symbols`, `find_symbols`, `find_references`, `find_memories`, `get_workflows`, `find_users` |
+  | `reader` | the assistant runner, for a read-only agent | the read tools of `assistant`: `get_items`, `find_items` (with `query`), `get_projects`, `read_code`, `search_code`, `get_symbols`, `find_symbols`, `find_references`, `find_memories`, `get_workflows`, `find_users`, `find_ci_runs` |
   | `author` | the assistant runner, for agents that write documents (the Designer, the Planner) | the reader's tools, `add_comments`, and the inline attachment tools: `add_attachments` (the content in the call, at most 1 MiB a file) and `read_attachments` (paged text with line numbers) |
   | `agent` | loom agent sessions (`AgentSessionService.Start`, `api/internal/service/agent_session.go`) | no `delete`, `update_project`, `save_transition_actions`, `save_labels`, `save_workflow`, `get_workflows`, `login`, `logout` |
 
@@ -2381,6 +2557,17 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   session from the key), the second deliberate exception to "Tools take lists". Its result names the
   commit the pull request shows, and, from the agent's work tree (`worktreeState`), says when the
   local HEAD is ahead of it and how many tracked files are uncommitted; untracked files are not.
+- **`find_ci_runs`** (`mcp/tool_find_ci_runs.go`, kind `read`, in the `full`, `assistant`, `agent`,
+  `reader` and `author` sets) reads the copy of GitHub Actions runs (see "GitHub CI"), narrowed by
+  `project` (or `namespace`) and `repository`, `branch` and `state`. Without `runs` it prints each
+  repository's default-branch gate, then recent runs, one line each, from `GET /ci-runs/summary`
+  and `GET /ci-runs`, and says first when an administrator has switched CI sync off. With `runs`
+  (at most 5 run IDs from the list, which take no `branch`, `state` or `cursor`) it prints those
+  runs' jobs, steps and the end of each failed job's log, from `GET /ci-runs?run_id=` and then `GET
+  /ci-runs/{repoId}/{runId}` for each.
+  Everything GitHub wrote reaches the agent next to its instructions, so a line prints it through
+  `ciText` (one line, no control characters, cut to a length) and a log excerpt sits in a fence no
+  backtick run inside it can close.
 - **`write_env_file`** (kind `local`, `agent` set only) rewrites the session's `.env` block, and
   the server also writes it before serving when `WEAVER_ENV_FILE` is set (see "Agent environment
   variables" under Loom agent sessions).

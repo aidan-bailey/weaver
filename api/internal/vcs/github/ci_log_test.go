@@ -439,3 +439,50 @@ func TestNewActionsClient_DefaultLogClient(t *testing.T) {
 		t.Errorf("logClient = %+v", c.logClient)
 	}
 }
+
+// A failed storage request must not carry the signed URL into the error:
+// net/http's *url.Error names the whole URL, query string and all.
+func TestActionsClient_JobLog_StorageErrorHidesSignedURL(t *testing.T) {
+	dead := httptest.NewServer(http.NotFoundHandler())
+	signed := dead.URL + "/blob/secret-path/log.txt?sig=abc123&se=2026"
+	dead.Close() // nothing listens there now: the storage request fails in transport
+	ls := newLogServers(t, redirectTo(signed), func(http.ResponseWriter, *http.Request) {})
+	_, _, err := ls.client().JobLog(context.Background(), testRepoURL, "tok", 1)
+	if err == nil {
+		t.Fatal("JobLog succeeded against a closed storage host")
+	}
+	for _, leak := range []string{"sig=", "abc123", "/blob/secret-path", "secret-path"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Errorf("error %q holds %q of the signed URL", err, leak)
+		}
+	}
+	if !strings.Contains(err.Error(), "downloading job log") {
+		t.Errorf("error %q lacks its context", err)
+	}
+}
+
+// GitHub answers the logs endpoint with a redirect, but a 200 inline is
+// served too; its body is read past the JSON client's fixed timeout, bounded
+// by the log download's own deadline instead.
+func TestActionsClient_JobLog_InlineBodyOutlivesTheJSONClientTimeout(t *testing.T) {
+	const jsonTimeout = 150 * time.Millisecond
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		time.Sleep(3 * jsonTimeout) // the body arrives after the JSON client's timeout
+		_, _ = io.WriteString(w, "the late log body")
+	}))
+	t.Cleanup(srv.Close)
+	jsonClient := &http.Client{Transport: srv.Client().Transport, Timeout: jsonTimeout}
+	c := NewActionsClient(srv.URL, jsonClient, srv.Client())
+	rc, _, err := c.JobLog(context.Background(), testRepoURL, "tok", 1)
+	if err != nil {
+		t.Fatalf("JobLog: %v", err)
+	}
+	if got := readAll(t, rc); got != "the late log body" {
+		t.Errorf("body = %q", got)
+	}
+	if jsonClient.Timeout != jsonTimeout {
+		t.Errorf("JobLog changed the JSON client's timeout to %v", jsonClient.Timeout)
+	}
+}

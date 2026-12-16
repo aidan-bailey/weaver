@@ -1927,3 +1927,47 @@ func TestNewCISyncTask_ConcurrencyAtLeastOne(t *testing.T) {
 		t.Errorf("slots = %d, want 1", cap(task.slots))
 	}
 }
+
+// Neither a log download's error, whose text can carry the storage host's
+// signed URL, nor a failed sync's error ever puts that URL or the credential
+// into the worker's log.
+func TestCISync_SignedURLAndTokenNeverLogged(t *testing.T) {
+	const token, sig = "ghs_ci_secret_token", "sig=SIGNED_SECRET"
+	leaky := fmt.Errorf(`downloading job log: Get "https://storage.example/blob/secret-path?%s": %s refused: %w`, sig, token, errors.New("EOF"))
+	assertClean := func(t *testing.T, log string) {
+		t.Helper()
+		if log == "" {
+			t.Fatal("nothing was logged, want a failure line")
+		}
+		for _, secret := range []string{token, "SIGNED_SECRET", "sig=", "secret-path"} {
+			if strings.Contains(log, secret) {
+				t.Errorf("log holds %q: %s", secret, log)
+			}
+		}
+	}
+
+	t.Run("a log download error", func(t *testing.T) {
+		var buf bytes.Buffer
+		store := newFakeCIStore(ciClaim(ciSeeded(), "main"))
+		store.logTargets = []model.CILogTarget{{JobID: 1, Steps: ciLogSteps()}}
+		store.attempts[1] = ciSyncLogAttempts - 1 // this failure is the last: the log is given up as gone
+		client := &fakeCIClient{runs: []ciScripted[github.RunPage]{ciRunsNotModified()}, logs: map[int64]ciLog{1: {err: leaky}}}
+		runCITask(t, newTestCITask(store, client, fakeCreds{token: token}, zerolog.New(&buf).Level(zerolog.DebugLevel)))
+
+		assertCIOK(t, store.singleResult(t))
+		if len(store.savedLogs) != 1 || store.savedLogs[0].state != model.CILogGone {
+			t.Errorf("saved logs = %+v, want job 1 gone", store.savedLogs)
+		}
+		assertClean(t, buf.String())
+	})
+
+	t.Run("a failed sync", func(t *testing.T) {
+		var buf bytes.Buffer
+		store := newFakeCIStore(ciClaim(ciSeeded(), "main"))
+		client := &fakeCIClient{runs: []ciScripted[github.RunPage]{ciRunsErr(errors.New("github returned status 502"))}}
+		runCITask(t, newTestCITask(store, client, fakeCreds{token: token}, zerolog.New(&buf).Level(zerolog.DebugLevel)))
+
+		assertCIErrorKey(t, store.singleResult(t), model.SourceRepoErrFetchFailed)
+		assertClean(t, buf.String())
+	})
+}

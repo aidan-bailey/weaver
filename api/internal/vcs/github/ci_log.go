@@ -65,8 +65,12 @@ func (c *ActionsClient) JobLog(ctx context.Context, repoURL, token string, jobID
 		cancel1()
 		return nil, RateInfo{}, err
 	}
+	// A copy without the JSON client's fixed Timeout: GitHub may answer 200
+	// with the log inline, and that Timeout would cut the body while it is
+	// read. ctx1 (logTimeout) bounds the request and the read instead.
 	api := *c.client
 	api.CheckRedirect = noRedirects
+	api.Timeout = 0
 	resp, err := api.Do(req)
 	if err != nil {
 		cancel1()
@@ -104,7 +108,13 @@ func (c *ActionsClient) JobLog(ctx context.Context, repoURL, token string, jobID
 	resp2, err := storage.Do(req2)
 	if err != nil {
 		cancel2()
-		return nil, RateInfo{}, fmt.Errorf("downloading job log: %w", err)
+		// net/http's *url.Error names the URL, and the signed URL's query
+		// string is a credential to the log: keep only its inner error.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return nil, RateInfo{}, fmt.Errorf("downloading job log from storage: %w", err)
 	}
 	switch {
 	case resp2.StatusCode == http.StatusOK:

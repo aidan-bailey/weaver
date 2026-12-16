@@ -249,6 +249,13 @@ const ciRecordResultQuery = `UPDATE github_ci_syncs
 // in one statement; jobs cascade from runs. A repository that is merely
 // unassigned keeps its copy. It returns the number of runs removed. One DELETE
 // carries both conditions, so a run matching both is removed (and counted) once.
+//
+// The age condition scans github_ci_runs: no index covers github_updated_at,
+// by choice. Every update of a run rewrites github_updated_at, so an index on
+// it would end heap-only-tuple updates for the table's hottest write, and the
+// OR with the deleted repositories' runs would still need a second index path
+// beside it (a bitmap OR of the two). The prune runs at most every 10 minutes
+// per worker, so a scan costs less than the slower writes an index would bring.
 const ciPruneQuery = `WITH gone AS (
 	SELECT sr.id FROM source_repositories sr
 	LEFT JOIN github_ci_syncs s ON s.source_repository_id = sr.id

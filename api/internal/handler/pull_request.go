@@ -496,10 +496,35 @@ func (h *PullRequestHandler) Reopen(w http.ResponseWriter, r *http.Request) {
 
 // mergePullRequestResponse is the pull request after a merge, with loom's
 // answer to the land unchanged. Land is null when the pull request was already
-// merged, so nothing was landed.
+// merged, so nothing was landed. ItemMoves is what the merge did with the
+// linked items whose workflow names a merged status; it is an empty array,
+// never null, when there were none.
 type mergePullRequestResponse struct {
 	pullRequestResponse
-	Land json.RawMessage `json:"land"`
+	Land      json.RawMessage    `json:"land"`
+	ItemMoves []itemMoveResponse `json:"item_moves"`
+}
+
+// itemMoveResponse is one entry of item_moves. Reason is "" for a move that
+// was made, else "no_transition", a keyed error's key, or "failed".
+type itemMoveResponse struct {
+	Item     string                  `json:"item"`
+	Status   string                  `json:"status"`
+	Moved    bool                    `json:"moved"`
+	Reason   string                  `json:"reason"`
+	Warnings []model.WorkItemWarning `json:"warnings"`
+}
+
+func toMergePullRequestResponse(res *service.PullRequestMerge) mergePullRequestResponse {
+	moves := make([]itemMoveResponse, 0, len(res.ItemMoves))
+	for _, m := range res.ItemMoves {
+		warnings := m.Warnings
+		if warnings == nil {
+			warnings = []model.WorkItemWarning{}
+		}
+		moves = append(moves, itemMoveResponse{Item: m.DisplayID, Status: m.Status, Moved: m.Moved, Reason: m.Reason, Warnings: warnings})
+	}
+	return mergePullRequestResponse{pullRequestResponse: toPullRequestResponse(res.Detail), Land: res.Land, ItemMoves: moves}
 }
 
 // Merge handles POST /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/merge.
@@ -527,7 +552,7 @@ func (h *PullRequestHandler) Merge(w http.ResponseWriter, r *http.Request) {
 		handlePullRequestError(w, r, err, "failed to merge pull request")
 		return
 	}
-	writeData(w, http.StatusOK, mergePullRequestResponse{pullRequestResponse: toPullRequestResponse(res.Detail), Land: res.Land})
+	writeData(w, http.StatusOK, toMergePullRequestResponse(res))
 }
 
 func (h *PullRequestHandler) changeState(

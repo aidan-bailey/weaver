@@ -322,6 +322,20 @@ its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-reques
   `head`) and `merged_at` and records one `merged` event (metadata `commit`, `base`, `already`). The
   answer is `{"data": <pull request + "land": loom's answer>}`, where `land` is `null` when it was
   already merged. Merge lands on the owner's local base and pushes nothing.
+- **The merge moves the linked items** (`PullRequestService.moveMergedItems`), only in the call whose
+  `SetMerged` recorded the merge, so an already merged pull request, a lost race and a failed land move
+  nothing. Each linked item (the session's and any hand-linked one) runs on a workflow
+  (`ItemWorkflowResolver`); when that workflow's `merged_status` is set and the item is not in it
+  already, the merge moves the item there through `WorkItemService.UpdateWithWarnings`, as the merging
+  user, with `RunTransitionActions` set. The transition's actions then run under the trigger engine's
+  unchanged rules: a signed-in person (an API key runs none) who is the item's assignee, else a
+  `transition_action_not_assignee` warning and no action. An item with no workflow, a workflow with no
+  merged status and an item already there get no entry. The move never fails the merge: the answer
+  carries `item_moves`, always an array, of `{"item", "status", "moved", "reason", "warnings"}`, where
+  `reason` is `no_transition` for a status the workflow does not allow from the item's, the work item
+  service's error key (`sub_items_incomplete` for a done status over open sub-items) or `failed`, and
+  `warnings` is the move's `WorkItemWarning`s. Each move or failure also files a `pull_request.item_move`
+  server log entry (ids, the status and the error key, no item text).
 - **Open** stores the session's branch as the head branch and the mirror's default branch (else the
   catalog's) as the base, and requests a mirror sync. If the mirror already has the branch it stores
   the tip as `opened_commit` and `head_commit`, with the merge base; otherwise those stay null and the

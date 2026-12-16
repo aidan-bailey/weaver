@@ -299,6 +299,20 @@ func TestDB_CIRuns_Upsert(t *testing.T) {
 		}
 	}
 
+	// A completed run with no conclusion (GitHub can send one) stores, and is
+	// not wanted for jobs unless it was seen unfinished; a NULL must not reach NOT NULL jobs_wanted.
+	if n := upsert(ciRun(10, "completed", nil, created), ciRun(11, "in_progress", nil, created)); n != 2 {
+		t.Fatalf("inserting runs with a nil conclusion changed %d, want 2", n)
+	}
+	if n := upsert(ciRun(11, "completed", nil, created)); n != 1 {
+		t.Fatalf("a run completing with a nil conclusion changed %d, want 1", n)
+	}
+	for runID, want := range map[int64]bool{10: false, 11: true} {
+		if got := runFlags(t, db, w.Repo, runID).Wanted; got != want {
+			t.Errorf("run %d (completed, no conclusion) jobs_wanted = %v, want %v", runID, got, want)
+		}
+	}
+
 	// A poll that changes nothing writes nothing.
 	if n := upsert(ciRun(1, "in_progress", nil, created), ciRun(2, "completed", ciPtr("success"), created)); n != 0 {
 		t.Errorf("an unchanged poll changed %d, want 0", n)
@@ -331,7 +345,8 @@ func TestDB_CIRuns_Upsert(t *testing.T) {
 		t.Error("jobs_wanted was cleared when the run finished successfully")
 	}
 
-	// A re-run raising run_attempt clears jobs_final and sets jobs_wanted.
+	// A re-run raising run_attempt of a completed, successful run clears
+	// jobs_final and leaves jobs_wanted as it was: false stays false, true stays true.
 	setRunFlags(t, db, w.Repo, 2, false, true)
 	rerun := ciRun(2, "completed", ciPtr("success"), created)
 	rerun.Title = "renamed"
@@ -339,8 +354,16 @@ func TestDB_CIRuns_Upsert(t *testing.T) {
 	if n := upsert(rerun); n != 1 {
 		t.Errorf("a raised run_attempt changed %d, want 1", n)
 	}
-	if f := runFlags(t, db, w.Repo, 2); f.Final || f.Attempt != 2 {
-		t.Errorf("after a re-run: final %v attempt %d, want final false attempt 2", f.Final, f.Attempt)
+	if f := runFlags(t, db, w.Repo, 2); f.Final || f.Attempt != 2 || f.Wanted {
+		t.Errorf("after a re-run: final %v attempt %d wanted %v, want final false attempt 2 wanted false", f.Final, f.Attempt, f.Wanted)
+	}
+	setRunFlags(t, db, w.Repo, 2, true, true)
+	rerun.RunAttempt = 3
+	if n := upsert(rerun); n != 1 {
+		t.Errorf("a second raised run_attempt changed %d, want 1", n)
+	}
+	if f := runFlags(t, db, w.Repo, 2); f.Final || f.Attempt != 3 || !f.Wanted {
+		t.Errorf("after a second re-run: final %v attempt %d wanted %v, want final false attempt 3 wanted true", f.Final, f.Attempt, f.Wanted)
 	}
 
 	// A completed run returned to in_progress clears jobs_final and sets jobs_wanted.
@@ -638,12 +661,14 @@ func TestDB_CIJobsTargets_Order(t *testing.T) {
 		ciRun(6, "completed", ciPtr("success"), at(5)),    // finished, wanted by an earlier run, not failed
 		ciRun(7, "completed", ciPtr("failure"), at(2)),    // final: absent
 		ciRun(8, "completed", ciPtr("timed_out"), at(40)), // failed, middle
+		ciRun(9, "completed", nil, at(4)),                 // finished with no conclusion: not failed, newer than 6
 	}
 	if _, err := repo.UpsertRuns(ctx, w.Repo, runs); err != nil {
 		t.Fatal(err)
 	}
 	setRunFlags(t, db, w.Repo, 6, true, false)
 	setRunFlags(t, db, w.Repo, 7, true, true)
+	setRunFlags(t, db, w.Repo, 9, true, false)
 	if _, err := db.Exec(`UPDATE github_ci_runs SET jobs_etag = 'W/"e"' WHERE source_repository_id = $1 AND run_id = 4`, w.Repo); err != nil {
 		t.Fatal(err)
 	}
@@ -653,7 +678,7 @@ func TestDB_CIJobsTargets_Order(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Unfinished first (newest first), then failed (newest first), then the other finished.
-	want := []int64{5, 3, 4, 8, 2, 6}
+	want := []int64{5, 3, 4, 8, 2, 9, 6}
 	if ids := repoTargetIDs(got); !reflect.DeepEqual(ids, want) {
 		t.Errorf("order = %v, want %v", ids, want)
 	}

@@ -58,6 +58,10 @@ func TestCIUpsertQueries_WriteOnlyWhatChanged(t *testing.T) {
 	if !strings.Contains(ciUpsertRunQuery, "jobs_wanted = github_ci_runs.jobs_wanted OR EXCLUDED.jobs_wanted") {
 		t.Error("ciUpsertRunQuery can clear jobs_wanted")
 	}
+	// A run with no conclusion must not make jobs_wanted NULL.
+	if !strings.Contains(ciUpsertRunQuery, "COALESCE($12::text IN (") {
+		t.Error("ciUpsertRunQuery's jobs_wanted is NULL for a completed run with no conclusion")
+	}
 	// A stored job keeps its log.
 	for _, kept := range []string{"log_excerpt", "log_truncated", "log_attempts"} {
 		if strings.Contains(ciUpsertJobQuery[strings.Index(ciUpsertJobQuery, "DO UPDATE"):], kept) {

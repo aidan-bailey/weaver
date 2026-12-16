@@ -57,20 +57,25 @@ SELECT ` + sourceRepoColumns + `, claimed.lease_token, claimed.runs_etag, claime
 FROM claimed JOIN source_repositories sr ON sr.id = claimed.source_repository_id AND sr.deleted_at IS NULL`
 
 // ciUpsertRunQuery writes one run by (repository, run ID). $1..$20 are the
-// columns in the order below. jobs_wanted is true for a run whose status is
-// not completed, or whose conclusion is failure, timed_out or startup_failure
-// (a conclusion exists only on a completed run): it must equal
-// model.CIState(status, conclusion) being CIStateRunning or CIStateFailed. It
-// is never cleared. jobs_final survives only a poll that leaves the run
-// completed in the same attempt: a re-run (a raised run_attempt) or a run
-// returned to an unfinished status clears it. The WHERE writes nothing when no
-// stored column differs, so RowsAffected counts inserted or changed runs only.
-// $11 and $12 are cast because the jobs_wanted expression reuses them.
+// columns in the order below. The inserted jobs_wanted is true for a run whose
+// status is not completed, or whose conclusion is failure, timed_out or
+// startup_failure: it must equal model.CIState(status, conclusion) being
+// CIStateRunning or CIStateFailed. The COALESCE keeps a completed run with no
+// conclusion (NULL IN (...) is NULL) false instead of failing the NOT NULL
+// column. An update sets jobs_wanted to its stored value OR that same
+// expression on the new values (EXCLUDED.jobs_wanted), so it is never cleared:
+// returning a completed run to an unfinished status sets it, and a re-run that
+// only raises run_attempt on a successful run leaves it as it was. jobs_final
+// survives only a poll that leaves the run completed in the same attempt, so a
+// re-run or a return to an unfinished status clears it. The WHERE writes
+// nothing when no stored column differs, so RowsAffected counts inserted or
+// changed runs only. $11 and $12 are cast because the jobs_wanted expression
+// reuses them.
 const ciUpsertRunQuery = `INSERT INTO github_ci_runs (id, source_repository_id, run_id, workflow_id, name, title, path,
 	run_number, run_attempt, event, status, conclusion, head_branch, head_sha, actor_login, actor_avatar_url,
 	html_url, github_created_at, github_updated_at, run_started_at, jobs_wanted)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::text, $12::text, $13, $14, $15, $16, $17, $18, $19, $20,
-	$11::text <> 'completed' OR $12::text IN ('failure', 'timed_out', 'startup_failure'))
+	$11::text <> 'completed' OR COALESCE($12::text IN ('failure', 'timed_out', 'startup_failure'), false))
 ON CONFLICT (source_repository_id, run_id) DO UPDATE
 SET workflow_id = EXCLUDED.workflow_id, name = EXCLUDED.name, title = EXCLUDED.title, path = EXCLUDED.path,
     run_number = EXCLUDED.run_number, run_attempt = EXCLUDED.run_attempt, event = EXCLUDED.event,
@@ -112,11 +117,13 @@ const ciMarkCheckedQuery = `UPDATE github_ci_runs SET checked_at = now()
 // ciJobsTargetsQuery lists the runs whose jobs are to be read: wanted and not
 // final, unfinished runs first, then finished ones with the failed first (a
 // completed status with a failure, timed_out or startup_failure conclusion:
-// model.CIState == CIStateFailed), newest first within each.
+// model.CIState == CIStateFailed; the COALESCE keeps a completed run with no
+// conclusion among the others instead of sorting it by NULL), newest first
+// within each.
 // $1 = repository ID, $2 = limit.
 const ciJobsTargetsQuery = `SELECT run_id, COALESCE(jobs_etag, ''), status = 'completed' FROM github_ci_runs
 	WHERE source_repository_id = $1 AND jobs_wanted AND NOT jobs_final
-	ORDER BY (status = 'completed'), NOT (status = 'completed' AND conclusion IN ('failure', 'timed_out', 'startup_failure')),
+	ORDER BY (status = 'completed'), NOT COALESCE(status = 'completed' AND conclusion IN ('failure', 'timed_out', 'startup_failure'), false),
 	         github_created_at DESC, id DESC
 	LIMIT $2`
 

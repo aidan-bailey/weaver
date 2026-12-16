@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -52,6 +53,14 @@ func CleanProtocol(header string) string {
 		return header
 	}
 	return ""
+}
+
+// IsProtocolV2 reports whether a cleaned Git-Protocol value (CleanProtocol's
+// result) asks for protocol version 2: one of its colon-separated entries is
+// exactly "version=2". A value that only contains that text ("version=22",
+// "xversion=2") does not, because git reads the entries whole.
+func IsProtocolV2(cleaned string) bool {
+	return slices.Contains(strings.Split(cleaned, ":"), "version=2")
 }
 
 // ServerOptions configures a Server.

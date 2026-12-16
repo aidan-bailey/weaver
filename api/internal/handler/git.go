@@ -192,7 +192,7 @@ func (h *GitHandler) serve(w http.ResponseWriter, r *http.Request, svcName strin
 	var prefix []byte
 	if advertise {
 		kind = "advertisement"
-		if !(svcName == gitmirror.ServiceUploadPack && strings.Contains(req.Protocol, "version=2")) {
+		if !(svcName == gitmirror.ServiceUploadPack && gitmirror.IsProtocolV2(req.Protocol)) {
 			prefix = pktLine("# service=git-"+svcName+"\n", true)
 		}
 	}

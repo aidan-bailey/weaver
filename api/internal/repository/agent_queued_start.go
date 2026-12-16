@@ -59,12 +59,12 @@ func scanAgentQueuedStart(s agentQueuedStartScanner, q *model.AgentQueuedStart) 
 	if workflowID.Valid {
 		q.WorkflowID = &workflowID.UUID
 	}
-	q.Error = sourceRepoNullString(qErr)
+	q.Error = nullStringToPtr(qErr)
 	if failedAt.Valid {
 		t := failedAt.Time.UTC()
 		q.FailedAt = &t
 	}
-	q.RetryError = sourceRepoNullString(retryErr)
+	q.RetryError = nullStringToPtr(retryErr)
 	if nextAt.Valid {
 		t := nextAt.Time.UTC()
 		q.NextAttemptAt = &t

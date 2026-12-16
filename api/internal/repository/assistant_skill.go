@@ -128,7 +128,7 @@ func scanSkill(s skillScanner) (*model.AssistantSkill, error) {
 		t := deletedAt.Time.UTC()
 		k.DeletedAt = &t
 	}
-	k.UpdatedByName = sourceRepoNullString(updatedByName)
+	k.UpdatedByName = nullStringToPtr(updatedByName)
 	k.CreatedAt = k.CreatedAt.UTC()
 	k.UpdatedAt = k.UpdatedAt.UTC()
 	return &k, nil
@@ -166,7 +166,7 @@ func scanSkillVersion(s skillScanner) (*model.AssistantSkillVersion, error) {
 	if editedBy.Valid {
 		v.EditedBy = &editedBy.UUID
 	}
-	v.EditedByName = sourceRepoNullString(editedByName)
+	v.EditedByName = nullStringToPtr(editedByName)
 	v.EditedAt = v.EditedAt.UTC()
 	return &v, nil
 }

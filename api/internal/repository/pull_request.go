@@ -231,15 +231,15 @@ func scanPullRequest(row interface{ Scan(dest ...any) error }) (*model.PullReque
 		}
 		return nil, fmt.Errorf("scanning pull request: %w", err)
 	}
-	p.RepositoryFullName = sourceRepoNullString(fullName)
+	p.RepositoryFullName = nullStringToPtr(fullName)
 	p.SessionID = nullUUIDPtr(sessionID)
 	p.AuthorID = nullUUIDPtr(authorID)
-	p.AuthorName = sourceRepoNullString(authorName)
-	p.AuthorAvatarURL = sourceRepoNullString(avatar)
-	p.OpenedCommit = sourceRepoNullString(openedCommit)
-	p.HeadCommit = sourceRepoNullString(headCommit)
-	p.MergeBase = sourceRepoNullString(mergeBase)
-	p.LandedCommit = sourceRepoNullString(landedCommit)
+	p.AuthorName = nullStringToPtr(authorName)
+	p.AuthorAvatarURL = nullStringToPtr(avatar)
+	p.OpenedCommit = nullStringToPtr(openedCommit)
+	p.HeadCommit = nullStringToPtr(headCommit)
+	p.MergeBase = nullStringToPtr(mergeBase)
+	p.LandedCommit = nullStringToPtr(landedCommit)
 	p.BranchDeletedAt = nullTimeUTC(branchDeletedAt)
 	p.ClosedAt = nullTimeUTC(closedAt)
 	p.ClosedBy = nullUUIDPtr(closedBy)
@@ -612,8 +612,8 @@ func (r *PullRequestRepository) Events(ctx context.Context, prID uuid.UUID) ([]m
 			return nil, fmt.Errorf("decoding pull request event metadata: %w", err)
 		}
 		e.ActorID = nullUUIDPtr(actorID)
-		e.ActorName = sourceRepoNullString(name)
-		e.ActorAvatarURL = sourceRepoNullString(avatar)
+		e.ActorName = nullStringToPtr(name)
+		e.ActorAvatarURL = nullStringToPtr(avatar)
 		e.CreatedAt = e.CreatedAt.UTC()
 		events = append(events, e)
 	}

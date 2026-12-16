@@ -39,13 +39,13 @@ func scanSourceRepo(s sourceRepoScanner, r *model.SourceRepo, extra ...any) erro
 		return err
 	}
 
-	r.TokenEnc = sourceRepoNullString(tokenEnc)
-	r.FullName = sourceRepoNullString(fullName)
-	r.Description = sourceRepoNullString(description)
-	r.DefaultBranch = sourceRepoNullString(defaultBranch)
-	r.Visibility = sourceRepoNullString(visibility)
-	r.SyncError = sourceRepoNullString(syncError)
-	r.LoomWorkspace = sourceRepoNullString(loomWorkspace)
+	r.TokenEnc = nullStringToPtr(tokenEnc)
+	r.FullName = nullStringToPtr(fullName)
+	r.Description = nullStringToPtr(description)
+	r.DefaultBranch = nullStringToPtr(defaultBranch)
+	r.Visibility = nullStringToPtr(visibility)
+	r.SyncError = nullStringToPtr(syncError)
+	r.LoomWorkspace = nullStringToPtr(loomWorkspace)
 	if archived.Valid {
 		v := archived.Bool
 		r.Archived = &v
@@ -61,7 +61,7 @@ func scanSourceRepo(s sourceRepoScanner, r *model.SourceRepo, extra ...any) erro
 	return nil
 }
 
-func sourceRepoNullString(ns sql.NullString) *string {
+func nullStringToPtr(ns sql.NullString) *string {
 	if !ns.Valid {
 		return nil
 	}

@@ -324,8 +324,8 @@ func scanGitHubIssue(row interface{ Scan(dest ...any) error }, withBody bool) (*
 	if err := json.Unmarshal(assignees, &i.Assignees); err != nil {
 		return nil, fmt.Errorf("decoding github issue assignees: %w", err)
 	}
-	i.StateReason = sourceRepoNullString(stateReason)
-	i.MilestoneTitle = sourceRepoNullString(miles)
+	i.StateReason = nullStringToPtr(stateReason)
+	i.MilestoneTitle = nullStringToPtr(miles)
 	i.GitHubCreatedAt = i.GitHubCreatedAt.UTC()
 	i.GitHubUpdatedAt = i.GitHubUpdatedAt.UTC()
 	i.ClosedAt = nullTimeUTC(closedAt)

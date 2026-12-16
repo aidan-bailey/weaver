@@ -128,8 +128,8 @@ func scanPullRequestComment(row interface{ Scan(dest ...any) error }) (*model.Pu
 		return nil, fmt.Errorf("scanning pull request comment: %w", err)
 	}
 	c.AuthorID = nullUUIDPtr(authorID)
-	c.AuthorName = sourceRepoNullString(name)
-	c.AuthorAvatarURL = sourceRepoNullString(avatar)
+	c.AuthorName = nullStringToPtr(name)
+	c.AuthorAvatarURL = nullStringToPtr(avatar)
 	c.CreatedAt, c.UpdatedAt = c.CreatedAt.UTC(), c.UpdatedAt.UTC()
 	return &c, nil
 }

@@ -442,7 +442,7 @@ func (r *GitHubIssueSyncRepository) States(ctx context.Context, repoIDs []uuid.U
 		row.LastAttemptAt = nullTimeUTC(lastAttempt)
 		row.SyncRequestedAt = nullTimeUTC(requested)
 		st.Status = model.DeriveIssueSyncStatus(row)
-		st.ErrorKey = sourceRepoNullString(errorKey)
+		st.ErrorKey = nullStringToPtr(errorKey)
 		st.LastSyncedAt = nullTimeUTC(lastSynced)
 		out[id] = st
 	}

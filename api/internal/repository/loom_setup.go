@@ -190,8 +190,8 @@ func scanLoomSetup(s loomSetupScanner) (model.LoomSetup, error) {
 		&setup.Attempts, &next, &attempted); err != nil {
 		return model.LoomSetup{}, err
 	}
-	setup.ErrorKey = sourceRepoNullString(errorKey)
-	setup.Detail = sourceRepoNullString(detail)
+	setup.ErrorKey = nullStringToPtr(errorKey)
+	setup.Detail = nullStringToPtr(detail)
 	setup.NextAttemptAt = next.UTC()
 	setup.AttemptedAt = nullTimeUTC(attempted)
 	return setup, nil

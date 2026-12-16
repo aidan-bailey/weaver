@@ -26,20 +26,20 @@ func seedWhereaboutsSession(t *testing.T, db *sql.DB) (id, itemID uuid.UUID) {
 	return seedLoomSession(t, db, w.I1), w.I1
 }
 
-func strp(s string) *string { return &s }
-func intp(n int) *int       { return &n }
+func loomStrPtr(s string) *string { return &s }
+func loomIntPtr(n int) *int       { return &n }
 
 func eqStr(a, b *string) bool { return (a == nil && b == nil) || (a != nil && b != nil && *a == *b) }
 func eqInt(a, b *int) bool    { return (a == nil && b == nil) || (a != nil && b != nil && *a == *b) }
 
-func str(p *string) string {
+func loomStrText(p *string) string {
 	if p == nil {
 		return "<nil>"
 	}
 	return `"` + *p + `"`
 }
 
-func num(p *int) string {
+func loomIntText(p *int) string {
 	if p == nil {
 		return "<nil>"
 	}
@@ -63,8 +63,8 @@ func checkWhereabouts(t *testing.T, step string, got *model.LoomSessionWhereabou
 		!eqStr(got.AheadHead, w.aheadHead) || !eqInt(got.PRNumber, w.prNumber) || !eqStr(got.PRURL, w.prURL) ||
 		!eqStr(got.PushedHead, w.pushedHead) {
 		t.Errorf("%s: got head=%s ahead=%s aheadHead=%s pr=%s url=%s pushedHead=%s; want head=%s ahead=%s aheadHead=%s pr=%s url=%s pushedHead=%s", step,
-			str(got.HeadCommit), num(got.Ahead), str(got.AheadHead), num(got.PRNumber), str(got.PRURL), str(got.PushedHead),
-			str(w.head), num(w.ahead), str(w.aheadHead), num(w.prNumber), str(w.prURL), str(w.pushedHead))
+			loomStrText(got.HeadCommit), loomIntText(got.Ahead), loomStrText(got.AheadHead), loomIntText(got.PRNumber), loomStrText(got.PRURL), loomStrText(got.PushedHead),
+			loomStrText(w.head), loomIntText(w.ahead), loomStrText(w.aheadHead), loomIntText(w.prNumber), loomStrText(w.prURL), loomStrText(w.pushedHead))
 	}
 }
 
@@ -84,9 +84,9 @@ func TestDB_LoomSessionSetWhereabouts_KeepsWhatAReadLacks(t *testing.T) {
 		return got
 	}
 
-	full := wantWhereabouts{head: strp("h1"), ahead: intp(2), aheadHead: strp("h1"),
-		prNumber: intp(12), prURL: strp("https://gh/pr/12")}
-	got := set("full read", model.LoomWhereaboutsRead{Head: "h1", Ahead: intp(2),
+	full := wantWhereabouts{head: loomStrPtr("h1"), ahead: loomIntPtr(2), aheadHead: loomStrPtr("h1"),
+		prNumber: loomIntPtr(12), prURL: loomStrPtr("https://gh/pr/12")}
+	got := set("full read", model.LoomWhereaboutsRead{Head: "h1", Ahead: loomIntPtr(2),
 		PR: &model.LoomPullRequest{Number: 12, URL: "https://gh/pr/12"}})
 	checkWhereabouts(t, "full read", got, full)
 
@@ -94,29 +94,29 @@ func TestDB_LoomSessionSetWhereabouts_KeepsWhatAReadLacks(t *testing.T) {
 	checkWhereabouts(t, "empty read", got, full)
 
 	got = set("new head only", model.LoomWhereaboutsRead{Head: "h2"})
-	checkWhereabouts(t, "new head only", got, wantWhereabouts{head: strp("h2"), ahead: intp(2), aheadHead: strp("h1"),
-		prNumber: intp(12), prURL: strp("https://gh/pr/12")})
+	checkWhereabouts(t, "new head only", got, wantWhereabouts{head: loomStrPtr("h2"), ahead: loomIntPtr(2), aheadHead: loomStrPtr("h1"),
+		prNumber: loomIntPtr(12), prURL: loomStrPtr("https://gh/pr/12")})
 	if got.UsableAhead() != nil {
 		t.Errorf("new head only: UsableAhead = %d, want nil (counted at h1, head is h2)", *got.UsableAhead())
 	}
 
-	got = set("new head and count", model.LoomWhereaboutsRead{Head: "h2", Ahead: intp(0)})
-	checkWhereabouts(t, "new head and count", got, wantWhereabouts{head: strp("h2"), ahead: intp(0), aheadHead: strp("h2"),
-		prNumber: intp(12), prURL: strp("https://gh/pr/12")})
+	got = set("new head and count", model.LoomWhereaboutsRead{Head: "h2", Ahead: loomIntPtr(0)})
+	checkWhereabouts(t, "new head and count", got, wantWhereabouts{head: loomStrPtr("h2"), ahead: loomIntPtr(0), aheadHead: loomStrPtr("h2"),
+		prNumber: loomIntPtr(12), prURL: loomStrPtr("https://gh/pr/12")})
 	if u := got.UsableAhead(); u == nil || *u != 0 {
 		t.Errorf("new head and count: UsableAhead = %v, want 0", u)
 	}
 
-	got = set("count without a head", model.LoomWhereaboutsRead{Ahead: intp(5)})
-	checkWhereabouts(t, "count without a head", got, wantWhereabouts{head: strp("h2"), ahead: intp(5), aheadHead: nil,
-		prNumber: intp(12), prURL: strp("https://gh/pr/12")})
+	got = set("count without a head", model.LoomWhereaboutsRead{Ahead: loomIntPtr(5)})
+	checkWhereabouts(t, "count without a head", got, wantWhereabouts{head: loomStrPtr("h2"), ahead: loomIntPtr(5), aheadHead: nil,
+		prNumber: loomIntPtr(12), prURL: loomStrPtr("https://gh/pr/12")})
 	if got.UsableAhead() != nil {
 		t.Errorf("count without a head: UsableAhead = %d, want nil", *got.UsableAhead())
 	}
 
 	got = set("PR without a URL", model.LoomWhereaboutsRead{PR: &model.LoomPullRequest{Number: 13}})
-	checkWhereabouts(t, "PR without a URL", got, wantWhereabouts{head: strp("h2"), ahead: intp(5), aheadHead: nil,
-		prNumber: intp(13), prURL: nil})
+	checkWhereabouts(t, "PR without a URL", got, wantWhereabouts{head: loomStrPtr("h2"), ahead: loomIntPtr(5), aheadHead: nil,
+		prNumber: loomIntPtr(13), prURL: nil})
 }
 
 func TestDB_LoomSessionSetWhereabouts_PushedHead(t *testing.T) {
@@ -143,14 +143,14 @@ func TestDB_LoomSessionSetWhereabouts_PushedHead(t *testing.T) {
 	wantPushed := func(step string, got *model.LoomSessionWhereabouts, want *string) {
 		t.Helper()
 		if !eqStr(got.PushedHead, want) {
-			t.Errorf("%s: PushedHead = %s, want %s", step, str(got.PushedHead), str(want))
+			t.Errorf("%s: PushedHead = %s, want %s", step, loomStrText(got.PushedHead), loomStrText(want))
 		}
 	}
 
 	wantPushed("a read 3s after the push (inside the settle window)", read("hA", T.Add(3*time.Second)), nil)
 	wantPushed("a read 4s after the push with no head", read("", T.Add(4*time.Second)), nil)
-	wantPushed("a read 4s after the push", read("hB", T.Add(4*time.Second)), strp("hB"))
-	wantPushed("a later read", read("hC", T.Add(10*time.Second)), strp("hB"))
+	wantPushed("a read 4s after the push", read("hB", T.Add(4*time.Second)), loomStrPtr("hB"))
+	wantPushed("a later read", read("hC", T.Add(10*time.Second)), loomStrPtr("hB"))
 
 	if err := r.SetPushed(ctx, id, T.Add(20*time.Second)); err != nil {
 		t.Fatalf("second SetPushed: %v", err)
@@ -164,7 +164,7 @@ func TestDB_LoomSessionSetWhereabouts_PushedHead(t *testing.T) {
 	}
 	wantPushed("after a second push", &s.LoomSessionWhereabouts, nil)
 
-	wantPushed("a read after the second push", read("hC", T.Add(25*time.Second)), strp("hC"))
+	wantPushed("a read after the second push", read("hC", T.Add(25*time.Second)), loomStrPtr("hC"))
 }
 
 func eqTime(a, b *time.Time) bool {
@@ -185,8 +185,8 @@ func checkLoomPush(t *testing.T, step string, got *model.LoomSessionWhereabouts,
 	if !eqStr(got.LoomPushHead, w.head) || !eqTime(got.LoomPushAt, w.at) ||
 		!eqStr(got.LoomPushError, w.err) || !eqTime(got.LoomPushErrorAt, w.errorAt) {
 		t.Errorf("%s: got head=%s at=%v error=%s error_at=%v; want head=%s at=%v error=%s error_at=%v (times in UTC)", step,
-			str(got.LoomPushHead), got.LoomPushAt, str(got.LoomPushError), got.LoomPushErrorAt,
-			str(w.head), w.at, str(w.err), w.errorAt)
+			loomStrText(got.LoomPushHead), got.LoomPushAt, loomStrText(got.LoomPushError), got.LoomPushErrorAt,
+			loomStrText(w.head), w.at, loomStrText(w.err), w.errorAt)
 	}
 }
 
@@ -207,15 +207,15 @@ func TestDB_LoomSessionSetWhereabouts_LoomPush(t *testing.T) {
 		push *model.LoomPushRead
 		want wantLoomPush
 	}{
-		{"a pushed head", &model.LoomPushRead{Head: "p1", At: &t1}, wantLoomPush{head: strp("p1"), at: &t1}},
-		{"no block", nil, wantLoomPush{head: strp("p1"), at: &t1}},
-		{"a restarted daemon's empty block", &model.LoomPushRead{}, wantLoomPush{head: strp("p1"), at: &t1}},
+		{"a pushed head", &model.LoomPushRead{Head: "p1", At: &t1}, wantLoomPush{head: loomStrPtr("p1"), at: &t1}},
+		{"no block", nil, wantLoomPush{head: loomStrPtr("p1"), at: &t1}},
+		{"a restarted daemon's empty block", &model.LoomPushRead{}, wantLoomPush{head: loomStrPtr("p1"), at: &t1}},
 		{"a failure after the push", &model.LoomPushRead{Head: "p1", At: &t1, Error: "rejected", ErrorAt: &t2},
-			wantLoomPush{head: strp("p1"), at: &t1, err: strp("rejected"), errorAt: &t2}},
+			wantLoomPush{head: loomStrPtr("p1"), at: &t1, err: loomStrPtr("rejected"), errorAt: &t2}},
 		{"a failure without a head", &model.LoomPushRead{Error: "still rejected", ErrorAt: &t3},
-			wantLoomPush{head: strp("p1"), at: &t1, err: strp("still rejected"), errorAt: &t3}},
-		{"a new push clears the failure", &model.LoomPushRead{Head: "p2", At: &t3}, wantLoomPush{head: strp("p2"), at: &t3}},
-		{"a head with an unreadable time", &model.LoomPushRead{Head: "p3"}, wantLoomPush{head: strp("p3")}},
+			wantLoomPush{head: loomStrPtr("p1"), at: &t1, err: loomStrPtr("still rejected"), errorAt: &t3}},
+		{"a new push clears the failure", &model.LoomPushRead{Head: "p2", At: &t3}, wantLoomPush{head: loomStrPtr("p2"), at: &t3}},
+		{"a head with an unreadable time", &model.LoomPushRead{Head: "p3"}, wantLoomPush{head: loomStrPtr("p3")}},
 	}
 	for _, s := range steps {
 		got, err := r.SetWhereabouts(ctx, id, model.LoomWhereaboutsRead{Push: s.push}, at)
@@ -229,7 +229,7 @@ func TestDB_LoomSessionSetWhereabouts_LoomPush(t *testing.T) {
 	if err != nil || row == nil {
 		t.Fatalf("GetForItem: %v, %v", row, err)
 	}
-	checkLoomPush(t, "the row read back", &row.LoomSessionWhereabouts, wantLoomPush{head: strp("p3")})
+	checkLoomPush(t, "the row read back", &row.LoomSessionWhereabouts, wantLoomPush{head: loomStrPtr("p3")})
 }
 
 func TestDB_LoomSessionWhereabouts_EndedRowUnchanged(t *testing.T) {
@@ -240,7 +240,7 @@ func TestDB_LoomSessionWhereabouts_EndedRowUnchanged(t *testing.T) {
 	at := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
 
 	pushAt := at.Add(-time.Minute)
-	if _, err := r.SetWhereabouts(ctx, id, model.LoomWhereaboutsRead{Head: "h1", Ahead: intp(2),
+	if _, err := r.SetWhereabouts(ctx, id, model.LoomWhereaboutsRead{Head: "h1", Ahead: loomIntPtr(2),
 		PR: &model.LoomPullRequest{Number: 12, URL: "https://gh/pr/12"}, Push: &model.LoomPushRead{Head: "p1", At: &pushAt}}, at); err != nil {
 		t.Fatalf("seeding SetWhereabouts: %v", err)
 	}
@@ -248,7 +248,7 @@ func TestDB_LoomSessionWhereabouts_EndedRowUnchanged(t *testing.T) {
 		t.Fatalf("ending the session: %v", err)
 	}
 
-	got, err := r.SetWhereabouts(ctx, id, model.LoomWhereaboutsRead{Head: "h9", Ahead: intp(9),
+	got, err := r.SetWhereabouts(ctx, id, model.LoomWhereaboutsRead{Head: "h9", Ahead: loomIntPtr(9),
 		PR: &model.LoomPullRequest{Number: 99, URL: "https://gh/pr/99"}, Push: &model.LoomPushRead{Head: "p9", Error: "x", ErrorAt: &at}}, at.Add(time.Minute))
 	if err != nil || got != nil {
 		t.Errorf("SetWhereabouts on an ended row = %+v, %v; want nil, nil", got, err)
@@ -264,9 +264,9 @@ func TestDB_LoomSessionWhereabouts_EndedRowUnchanged(t *testing.T) {
 	if err != nil || s == nil {
 		t.Fatalf("GetForItem: %v, %v", s, err)
 	}
-	checkWhereabouts(t, "ended row", &s.LoomSessionWhereabouts, wantWhereabouts{head: strp("h1"), ahead: intp(2),
-		aheadHead: strp("h1"), prNumber: intp(12), prURL: strp("https://gh/pr/12")})
-	checkLoomPush(t, "ended row", &s.LoomSessionWhereabouts, wantLoomPush{head: strp("p1"), at: &pushAt})
+	checkWhereabouts(t, "ended row", &s.LoomSessionWhereabouts, wantWhereabouts{head: loomStrPtr("h1"), ahead: loomIntPtr(2),
+		aheadHead: loomStrPtr("h1"), prNumber: loomIntPtr(12), prURL: loomStrPtr("https://gh/pr/12")})
+	checkLoomPush(t, "ended row", &s.LoomSessionWhereabouts, wantLoomPush{head: loomStrPtr("p1"), at: &pushAt})
 	if s.LandedAt != nil || s.PushedAt != nil || s.LandedBase != nil || s.LandedHead != nil {
 		t.Errorf("ended row landed/pushed = %v %v %v %v, want all nil", s.LandedBase, s.LandedHead, s.LandedAt, s.PushedAt)
 	}
@@ -289,8 +289,8 @@ func TestDB_LoomSessionSetLanded_ReplacesAndScans(t *testing.T) {
 	if err != nil || s == nil {
 		t.Fatalf("GetForItem: %v, %v", s, err)
 	}
-	if !eqStr(s.LandedBase, strp("main")) || !eqStr(s.LandedHead, strp("h2")) {
-		t.Errorf("Landed = %s %s, want main h2", str(s.LandedBase), str(s.LandedHead))
+	if !eqStr(s.LandedBase, loomStrPtr("main")) || !eqStr(s.LandedHead, loomStrPtr("h2")) {
+		t.Errorf("Landed = %s %s, want main h2", loomStrText(s.LandedBase), loomStrText(s.LandedHead))
 	}
 	if s.LandedAt == nil || !s.LandedAt.Equal(T.Add(time.Minute)) || s.LandedAt.Location() != time.UTC {
 		t.Errorf("LandedAt = %v, want %v in UTC", s.LandedAt, T.Add(time.Minute))
@@ -318,10 +318,10 @@ func TestDB_LoomSession_GetByIDAndListBranchedForItem(t *testing.T) {
 	branch := "weaver/feature"
 	oldest := seed(w.I1, &branch, &w.R1, "2026-01-01T00:00:00Z")
 	newest := seed(w.I1, &branch, &w.R1, "2026-03-01T00:00:00Z")
-	seed(w.I1, nil, &w.R1, "2026-02-01T00:00:00Z")   // no branch
+	seed(w.I1, nil, &w.R1, "2026-02-01T00:00:00Z") // no branch
 	empty := ""
 	seed(w.I1, &empty, &w.R1, "2026-02-01T12:00:00Z") // an empty branch, which Open refuses
-	seed(w.I1, &branch, nil, "2026-02-02T00:00:00Z") // no repository
+	seed(w.I1, &branch, nil, "2026-02-02T00:00:00Z")  // no repository
 	seed(w.I2, &branch, &w.R1, "2026-02-03T00:00:00Z")
 
 	got, err := r.ListBranchedForItem(ctx, w.I1)

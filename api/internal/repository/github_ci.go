@@ -141,10 +141,10 @@ func scanCIRun(s sourceRepoScanner) (model.GitHubCIRun, error) {
 		&started, &jobsRead, &run.JobsWanted, &run.JobsFinal, &failed); err != nil {
 		return model.GitHubCIRun{}, err
 	}
-	run.Conclusion = sourceRepoNullString(conclusion)
-	run.HeadBranch = sourceRepoNullString(headBranch)
-	run.ActorLogin = sourceRepoNullString(actor)
-	run.ActorAvatarURL = sourceRepoNullString(avatar)
+	run.Conclusion = nullStringToPtr(conclusion)
+	run.HeadBranch = nullStringToPtr(headBranch)
+	run.ActorLogin = nullStringToPtr(actor)
+	run.ActorAvatarURL = nullStringToPtr(avatar)
 	run.GitHubCreatedAt = run.GitHubCreatedAt.UTC()
 	run.GitHubUpdatedAt = run.GitHubUpdatedAt.UTC()
 	run.RunStartedAt = nullTimeUTC(started)
@@ -375,8 +375,8 @@ func (r *GitHubCIRepository) ListJobs(ctx context.Context, ciRunID uuid.UUID) ([
 			&j.HTMLURL, &steps, &j.LogState, &excerpt, &j.LogTruncated, &j.LogAttempts); err != nil {
 			return nil, fmt.Errorf("scanning CI job: %w", err)
 		}
-		j.Conclusion = sourceRepoNullString(conclusion)
-		j.LogExcerpt = sourceRepoNullString(excerpt)
+		j.Conclusion = nullStringToPtr(conclusion)
+		j.LogExcerpt = nullStringToPtr(excerpt)
 		j.StartedAt = nullTimeUTC(started)
 		j.CompletedAt = nullTimeUTC(completed)
 		j.Steps = []model.GitHubCIStep{}

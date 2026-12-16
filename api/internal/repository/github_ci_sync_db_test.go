@@ -98,7 +98,7 @@ func runFlags(t *testing.T, db *sql.DB, repoID uuid.UUID, runID int64) ciRunFlag
 		t.Fatalf("reading run %d: %v", runID, err)
 	}
 	f.ReadAt = nullTimeUTC(readAt)
-	f.ETag = sourceRepoNullString(etag)
+	f.ETag = nullStringToPtr(etag)
 	return f
 }
 
@@ -570,7 +570,7 @@ func jobRows(t *testing.T, db *sql.DB, repoID uuid.UUID) map[int64]ciJobRow {
 		if err := rows.Scan(&id, &r.LogState, &excerpt, &r.Truncated, &r.Attempts, &r.Steps, &r.Name); err != nil {
 			t.Fatal(err)
 		}
-		r.Excerpt = sourceRepoNullString(excerpt)
+		r.Excerpt = nullStringToPtr(excerpt)
 		out[id] = r
 	}
 	if err := rows.Err(); err != nil {

@@ -538,9 +538,9 @@ func (r *MemoryGraphRepository) IngestInput(ctx context.Context, versionID uuid.
 	if err != nil {
 		return nil, fmt.Errorf("reading memory version for ingest: %w", err)
 	}
-	in.Agent = sourceRepoNullString(agent)
-	in.LoomSession = sourceRepoNullString(session)
-	in.PreviousEpisodeID = sourceRepoNullString(prev)
+	in.Agent = nullStringToPtr(agent)
+	in.LoomSession = nullStringToPtr(session)
+	in.PreviousEpisodeID = nullStringToPtr(prev)
 	in.CreatedAt = in.CreatedAt.UTC()
 	return &in, nil
 }
@@ -907,7 +907,7 @@ func readMemoryFactFiles(ctx context.Context, tx *sql.Tx, repoID uuid.UUID) ([]m
 		if nwID.Valid {
 			f.Newest = &model.MemoryFactFileState{
 				VersionID: nwID.UUID, Version: int(nwVersion.Int64), State: nwState.String, SkipReason: nwSkip.String,
-				LastError: sourceRepoNullString(nwErr),
+				LastError: nullStringToPtr(nwErr),
 			}
 		}
 		out = append(out, f)

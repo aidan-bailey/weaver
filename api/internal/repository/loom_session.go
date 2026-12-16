@@ -83,17 +83,17 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 		&r.CreatedAt, &r.UpdatedAt); err != nil {
 		return err
 	}
-	r.HeadCommit = sourceRepoNullString(headCommit)
+	r.HeadCommit = nullStringToPtr(headCommit)
 	r.Ahead = nullInt(ahead)
-	r.AheadHead = sourceRepoNullString(aheadHead)
+	r.AheadHead = nullStringToPtr(aheadHead)
 	r.PRNumber = nullInt(prNumber)
-	r.PRURL = sourceRepoNullString(prURL)
-	r.LandedBase = sourceRepoNullString(landedBase)
-	r.LandedHead = sourceRepoNullString(landedHead)
-	r.PushedHead = sourceRepoNullString(pushedHead)
-	r.LoomPushHead = sourceRepoNullString(loomPushHead)
+	r.PRURL = nullStringToPtr(prURL)
+	r.LandedBase = nullStringToPtr(landedBase)
+	r.LandedHead = nullStringToPtr(landedHead)
+	r.PushedHead = nullStringToPtr(pushedHead)
+	r.LoomPushHead = nullStringToPtr(loomPushHead)
 	r.LoomPushAt = nullTimeUTC(loomPushAt)
-	r.LoomPushError = sourceRepoNullString(loomPushErr)
+	r.LoomPushError = nullStringToPtr(loomPushErr)
 	r.LoomPushErrorAt = nullTimeUTC(loomPushErrAt)
 	if landedAt.Valid {
 		t := landedAt.Time.UTC()
@@ -115,12 +115,12 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	if loomID.Valid {
 		r.LoomSessionID = &loomID.Int64
 	}
-	r.Model = sourceRepoNullString(launchModel)
-	r.Effort = sourceRepoNullString(launchEffort)
-	r.SessionGroup = sourceRepoNullString(group)
-	r.Verdict = sourceRepoNullString(verdict)
-	r.WaitReason = sourceRepoNullString(wait)
-	r.SyncError = sourceRepoNullString(syncErr)
+	r.Model = nullStringToPtr(launchModel)
+	r.Effort = nullStringToPtr(launchEffort)
+	r.SessionGroup = nullStringToPtr(group)
+	r.Verdict = nullStringToPtr(verdict)
+	r.WaitReason = nullStringToPtr(wait)
+	r.SyncError = nullStringToPtr(syncErr)
 	if synced.Valid {
 		t := synced.Time.UTC()
 		r.SyncedAt = &t
@@ -137,19 +137,19 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 		t := wrapSent.Time.UTC()
 		r.CloseWrapUpSentAt = &t
 	}
-	r.CloseWrapUpSince = sourceRepoNullString(wrapSince)
-	r.ClosePrompt = sourceRepoNullString(promptText)
+	r.CloseWrapUpSince = nullStringToPtr(wrapSince)
+	r.ClosePrompt = nullStringToPtr(promptText)
 	if promptSent.Valid {
 		t := promptSent.Time.UTC()
 		r.ClosePromptSentAt = &t
 	}
-	r.ClosePromptSince = sourceRepoNullString(promptSince)
+	r.ClosePromptSince = nullStringToPtr(promptSince)
 	if closeBy.Valid {
 		r.CloseRequestedBy = &closeBy.UUID
 	}
-	r.CloseStep = sourceRepoNullString(closeStep)
-	r.CloseError = sourceRepoNullString(closeErr)
-	r.ArchiveZipKey = sourceRepoNullString(zipKey)
+	r.CloseStep = nullStringToPtr(closeStep)
+	r.CloseError = nullStringToPtr(closeErr)
+	r.ArchiveZipKey = nullStringToPtr(zipKey)
 	if zipBytes.Valid {
 		r.ArchiveZipBytes = &zipBytes.Int64
 	}
@@ -158,8 +158,8 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 		return err
 	}
 	r.Usage = u
-	r.Branch = sourceRepoNullString(branch)
-	r.MergeCommit = sourceRepoNullString(mergeCommit)
+	r.Branch = nullStringToPtr(branch)
+	r.MergeCommit = nullStringToPtr(mergeCommit)
 	if mergedAt.Valid {
 		t := mergedAt.Time.UTC()
 		r.MergedAt = &t
@@ -358,11 +358,11 @@ func (r *LoomSessionRepository) SetWhereabouts(ctx context.Context, id uuid.UUID
 		return nil, fmt.Errorf("storing loom session whereabouts: %w", err)
 	}
 	return &model.LoomSessionWhereabouts{
-		HeadCommit: sourceRepoNullString(head), Ahead: nullInt(aheadN), AheadHead: sourceRepoNullString(aheadHead),
-		PRNumber: nullInt(prN), PRURL: sourceRepoNullString(url),
-		PushedHead:   sourceRepoNullString(pushedHead),
-		LoomPushHead: sourceRepoNullString(loomPushHead), LoomPushAt: nullTimeUTC(loomPushAt),
-		LoomPushError: sourceRepoNullString(loomPushErr), LoomPushErrorAt: nullTimeUTC(loomPushErrAt),
+		HeadCommit: nullStringToPtr(head), Ahead: nullInt(aheadN), AheadHead: nullStringToPtr(aheadHead),
+		PRNumber: nullInt(prN), PRURL: nullStringToPtr(url),
+		PushedHead:   nullStringToPtr(pushedHead),
+		LoomPushHead: nullStringToPtr(loomPushHead), LoomPushAt: nullTimeUTC(loomPushAt),
+		LoomPushError: nullStringToPtr(loomPushErr), LoomPushErrorAt: nullTimeUTC(loomPushErrAt),
 	}, nil
 }
 
@@ -918,8 +918,8 @@ func scanActiveLoomSessions(rows *sql.Rows) ([]model.ActiveLoomSession, error) {
 		if err := scanLoomSession(activeLoomSessionScanner{rows: rows, r: &s, repo: &repo, full: &full}, &s.LoomSession); err != nil {
 			return nil, fmt.Errorf("scanning loom session: %w", err)
 		}
-		s.RepoName = sourceRepoNullString(repo)
-		s.RepoFullName = sourceRepoNullString(full)
+		s.RepoName = nullStringToPtr(repo)
+		s.RepoFullName = nullStringToPtr(full)
 		out = append(out, s)
 	}
 	if err := rows.Err(); err != nil {
@@ -1075,8 +1075,8 @@ func (r *LoomSessionRepository) queryUserSessions(ctx context.Context, query, wh
 		if err := scanLoomSession(needsYouLoomSessionScanner{rows: rows, r: &s, repo: &repo, full: &full}, &s.LoomSession); err != nil {
 			return nil, fmt.Errorf("scanning loom session: %w", err)
 		}
-		s.RepoName = sourceRepoNullString(repo)
-		s.RepoFullName = sourceRepoNullString(full)
+		s.RepoName = nullStringToPtr(repo)
+		s.RepoFullName = nullStringToPtr(full)
 		out = append(out, s)
 	}
 	if err := rows.Err(); err != nil {

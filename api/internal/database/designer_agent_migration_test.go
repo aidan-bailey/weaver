@@ -61,7 +61,7 @@ func TestDB_DesignerAgentMigration(t *testing.T) {
 	}
 	var (
 		designerID, name, description, icon, toolSet, rule, modelName, effort string
-		instructions                                                         sql.NullString
+		instructions                                                          sql.NullString
 	)
 	if err := db.QueryRow(`SELECT id, name, description, icon, instructions, tool_set, unattended_rule, model, effort
 		FROM assistant_agents WHERE key = 'designer' AND builtin`).Scan(&designerID, &name, &description, &icon, &instructions, &toolSet, &rule, &modelName, &effort); err != nil {

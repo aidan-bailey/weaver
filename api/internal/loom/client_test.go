@@ -440,19 +440,19 @@ func TestSession_NoUsage(t *testing.T) {
 	}
 }
 
-const sha40 = "0123456789abcdef0123456789abcdef01234567"
+const loomHeadSHA = "0123456789abcdef0123456789abcdef01234567"
 
-func intPtr(n int) *int { return &n }
+func loomIntPtr(n int) *int { return &n }
 
 func TestSession_DecodesWhereabouts(t *testing.T) {
 	s, c := newStub(t)
-	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","branch":"agent/7","head":"`+sha40+`",
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","branch":"agent/7","head":"`+loomHeadSHA+`",
 		"ahead":3,"behind":0,"parity_known":true,"pr":{"number":12,"state":"open","checks":"passing","url":"https://gh/pr/12"}}`)
 	_, st, err := c.Session(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := model.LoomWhereaboutsRead{Head: sha40, Ahead: intPtr(3), PR: &model.LoomPullRequest{Number: 12, URL: "https://gh/pr/12"}}
+	want := model.LoomWhereaboutsRead{Head: loomHeadSHA, Ahead: loomIntPtr(3), PR: &model.LoomPullRequest{Number: 12, URL: "https://gh/pr/12"}}
 	if st.Branch != "agent/7" || !reflect.DeepEqual(st.Whereabouts, want) {
 		t.Fatalf("branch %q whereabouts %+v, want agent/7 and %+v", st.Branch, st.Whereabouts, want)
 	}
@@ -461,7 +461,7 @@ func TestSession_DecodesWhereabouts(t *testing.T) {
 // Zero commits ahead is a known count, distinct from the unknown the other bodies give.
 func TestSession_DecodesAheadZero(t *testing.T) {
 	s, c := newStub(t)
-	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","branch":"agent/7","head":"`+sha40+`","ahead":0,"behind":0,"parity_known":true}`)
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","branch":"agent/7","head":"`+loomHeadSHA+`","ahead":0,"behind":0,"parity_known":true}`)
 	_, st, err := c.Session(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
@@ -473,8 +473,8 @@ func TestSession_DecodesAheadZero(t *testing.T) {
 
 func TestSession_DecodesPush(t *testing.T) {
 	s, c := newStub(t)
-	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","branch":"agent/7","head":"`+sha40+`",
-		"push":{"auto":true,"head":"`+sha40+`","at":"2026-12-15T10:00:00Z","error":"rejected","error_at":"2026-12-15T10:05:00+02:00"}}`)
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","branch":"agent/7","head":"`+loomHeadSHA+`",
+		"push":{"auto":true,"head":"`+loomHeadSHA+`","at":"2026-12-15T10:00:00Z","error":"rejected","error_at":"2026-12-15T10:05:00+02:00"}}`)
 	_, st, err := c.Session(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
@@ -484,8 +484,8 @@ func TestSession_DecodesPush(t *testing.T) {
 		t.Fatal("push is nil, want the block")
 	}
 	at, errAt := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 8, 5, 0, 0, time.UTC)
-	if p.Head != sha40 || p.Error != "rejected" || p.At == nil || !p.At.Equal(at) || p.ErrorAt == nil || !p.ErrorAt.Equal(errAt) {
-		t.Fatalf("push %+v (at %v, error_at %v), want head %s at %v error rejected at %v", p, p.At, p.ErrorAt, sha40, at, errAt)
+	if p.Head != loomHeadSHA || p.Error != "rejected" || p.At == nil || !p.At.Equal(at) || p.ErrorAt == nil || !p.ErrorAt.Equal(errAt) {
+		t.Fatalf("push %+v (at %v, error_at %v), want head %s at %v error rejected at %v", p, p.At, p.ErrorAt, loomHeadSHA, at, errAt)
 	}
 	if p.At.Location() != time.UTC || p.ErrorAt.Location() != time.UTC {
 		t.Fatalf("push times %v and %v, want UTC", p.At.Location(), p.ErrorAt.Location())
@@ -501,7 +501,7 @@ func TestSession_PushUnknowns(t *testing.T) {
 		{name: "no block", push: ``, wantNil: true},
 		{name: "null block", push: `,"push":null`, wantNil: true},
 		{name: "empty block", push: `,"push":{"auto":false,"head":"","at":"","error":"","error_at":""}`},
-		{name: "unreadable time", push: `,"push":{"head":"` + sha40 + `","at":"soon"}`, wantHead: sha40},
+		{name: "unreadable time", push: `,"push":{"head":"` + loomHeadSHA + `","at":"soon"}`, wantHead: loomHeadSHA},
 	} {
 		s, c := newStub(t)
 		s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running"`+tc.push+`}`)
@@ -527,13 +527,13 @@ func TestSession_PushUnknowns(t *testing.T) {
 func TestSession_MalformedPushIsIgnored(t *testing.T) {
 	for _, push := range []string{`"soon"`, `{"head":5}`, `{"at":1765792800}`, `[]`} {
 		s, c := newStub(t)
-		s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","branch":"agent/7","head":"`+sha40+`","push":`+push+`}`)
+		s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","branch":"agent/7","head":"`+loomHeadSHA+`","push":`+push+`}`)
 		_, st, err := c.Session(context.Background(), 7)
 		if err != nil {
 			t.Fatalf("push %s: %v, want the session decoded", push, err)
 		}
-		if st.Status != "Running" || st.Whereabouts.Head != sha40 || st.Whereabouts.Push != nil {
-			t.Fatalf("push %s: status %q head %q push %+v, want Running, %s and no push", push, st.Status, st.Whereabouts.Head, st.Whereabouts.Push, sha40)
+		if st.Status != "Running" || st.Whereabouts.Head != loomHeadSHA || st.Whereabouts.Push != nil {
+			t.Fatalf("push %s: status %q head %q push %+v, want Running, %s and no push", push, st.Status, st.Whereabouts.Head, st.Whereabouts.Push, loomHeadSHA)
 		}
 	}
 }

@@ -172,12 +172,12 @@ func scanMemoryVersion(s memoryScanner) (*model.MemoryVersion, error) {
 		&v.Author, &userID, &userName, &ws, &session, &agent, &v.CreatedAt); err != nil {
 		return nil, err
 	}
-	v.Content = sourceRepoNullString(content)
-	v.ContentHash = sourceRepoNullString(hash)
-	v.UserDisplayName = sourceRepoNullString(userName)
-	v.LoomWorkspace = sourceRepoNullString(ws)
-	v.LoomSession = sourceRepoNullString(session)
-	v.Agent = sourceRepoNullString(agent)
+	v.Content = nullStringToPtr(content)
+	v.ContentHash = nullStringToPtr(hash)
+	v.UserDisplayName = nullStringToPtr(userName)
+	v.LoomWorkspace = nullStringToPtr(ws)
+	v.LoomSession = nullStringToPtr(session)
+	v.Agent = nullStringToPtr(agent)
 	if userID.Valid {
 		v.UserID = &userID.UUID
 	}
@@ -517,8 +517,8 @@ func (r *MemoryRepository) Search(ctx context.Context, s model.MemorySearch) ([]
 		if userID.Valid {
 			v.UserID = &userID.UUID
 		}
-		v.UserDisplayName = sourceRepoNullString(userName)
-		v.Agent = sourceRepoNullString(agent)
+		v.UserDisplayName = nullStringToPtr(userName)
+		v.Agent = nullStringToPtr(agent)
 		v.CreatedAt = v.CreatedAt.UTC()
 		if deletedAt.Valid {
 			t := deletedAt.Time.UTC()

@@ -63,10 +63,10 @@ func scanTransitionActionRun(s transitionActionRunScanner, r *model.TransitionAc
 		t := posted.Time.UTC()
 		r.CommentPostedAt = &t
 	}
-	r.SinceBefore = sourceRepoNullString(sinceBefore)
-	r.StatusBefore = sourceRepoNullString(statusBefore)
-	r.CommentBody = sourceRepoNullString(body)
-	r.Error = sourceRepoNullString(runErr)
+	r.SinceBefore = nullStringToPtr(sinceBefore)
+	r.StatusBefore = nullStringToPtr(statusBefore)
+	r.CommentBody = nullStringToPtr(body)
+	r.Error = nullStringToPtr(runErr)
 	r.CreatedAt = r.CreatedAt.UTC()
 	r.UpdatedAt = r.UpdatedAt.UTC()
 	return nil

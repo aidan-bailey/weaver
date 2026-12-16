@@ -66,9 +66,9 @@ func scanAssistantAgent(s interface{ Scan(dest ...any) error }) (*model.Assistan
 		&modelName, &effort, &a.Builtin, &a.CreatedAt, &a.UpdatedAt, &deletedAt); err != nil {
 		return nil, err
 	}
-	a.Instructions = sourceRepoNullString(instructions)
-	a.Model = sourceRepoNullString(modelName)
-	a.Effort = sourceRepoNullString(effort)
+	a.Instructions = nullStringToPtr(instructions)
+	a.Model = nullStringToPtr(modelName)
+	a.Effort = nullStringToPtr(effort)
 	a.CreatedAt = a.CreatedAt.UTC()
 	a.UpdatedAt = a.UpdatedAt.UTC()
 	if deletedAt.Valid {

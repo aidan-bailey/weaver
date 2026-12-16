@@ -49,8 +49,8 @@ func scanAssistantRun(s assistantRunScanner, r *model.AssistantRun) error {
 	if conversationID.Valid {
 		r.ConversationID = &conversationID.UUID
 	}
-	r.Reason = sourceRepoNullString(reason)
-	r.SkillName = sourceRepoNullString(skillName)
+	r.Reason = nullStringToPtr(reason)
+	r.SkillName = nullStringToPtr(skillName)
 	r.UnattendedRule = rule.String
 	if len(reasonParams) > 0 {
 		if err := json.Unmarshal(reasonParams, &r.ReasonParams); err != nil {

@@ -238,9 +238,9 @@ func (r *RepoMirrorRepository) Statuses(ctx context.Context, ids []uuid.UUID) (m
 		st.SyncRequestedAt = nullTimeUTC(requested)
 		m := model.SourceRepoMirror{Status: model.DeriveMirrorStatus(st)}
 		if st.Wanted && st.HasRow {
-			m.ErrorKey = sourceRepoNullString(errorKey)
-			m.DefaultBranch = sourceRepoNullString(defaultBranch)
-			m.HeadSHA = sourceRepoNullString(headSHA)
+			m.ErrorKey = nullStringToPtr(errorKey)
+			m.DefaultBranch = nullStringToPtr(defaultBranch)
+			m.HeadSHA = nullStringToPtr(headSHA)
 			if branchCount.Valid {
 				v := int(branchCount.Int64)
 				m.BranchCount = &v

@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -368,12 +369,27 @@ func TestSetClosePromptSent_Query(t *testing.T) {
 	}
 }
 
-func TestLoomSessionColumns_IncludeUsage(t *testing.T) {
-	if !strings.Contains(loomSessionColumns, "pending_key_ids, usage, branch, merged_at, merge_commit,") {
-		t.Errorf("loomSessionColumns lacks usage, then the merge columns, after pending_key_ids: %s", loomSessionColumns)
+// loomSessionColumns is the list every session read selects and scanLoomSession
+// scans in order, so a column added anywhere but its place in the scan reads
+// into the wrong field.
+func TestLoomSessionColumns_ListIsPinnedInOrder(t *testing.T) {
+	want := []string{
+		"id", "work_item_id", "source_repository_id", "loom_workspace", "loom_session_id", "title", "model", "effort",
+		"started_by", "api_key_id", "status", "session_group", "verdict", "wait_reason", "synced_at", "sync_error", "ended_at",
+		"close_requested_at", "close_requested_by", "close_step", "close_error", "close_skip_jobs",
+		"close_wrap_up_sent_at", "close_wrap_up_since", "close_skip_wrap_up",
+		"close_prompt", "close_prompt_sent_at", "close_prompt_since", "archive_zip_key", "archive_zip_bytes", "archived_at",
+		"queued_start_id", "pending_key_ids", "usage", "branch", "merged_at", "merge_commit",
+		"head_commit", "ahead", "ahead_head", "pr_number", "pr_url",
+		"landed_base", "landed_head", "landed_at", "pushed_at", "pushed_head",
+		"loom_push_head", "loom_push_at", "loom_push_error", "loom_push_error_at", "created_at", "updated_at",
 	}
-	if !strings.Contains(loomSessionColumns, "pushed_at, pushed_head,\n\tloom_push_head, loom_push_at, loom_push_error, loom_push_error_at, created_at") {
-		t.Errorf("loomSessionColumns lacks the whereabouts columns, then loom's push columns, before created_at: %s", loomSessionColumns)
+	var got []string
+	for _, c := range strings.Split(loomSessionColumns, ",") {
+		got = append(got, strings.TrimSpace(c))
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("loomSessionColumns = %q, want %q", got, want)
 	}
 }
 

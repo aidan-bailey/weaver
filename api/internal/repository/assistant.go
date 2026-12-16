@@ -152,8 +152,8 @@ func scanAssistantConversation(s interface{ Scan(dest ...any) error }, c *model.
 	if verdict.Valid {
 		c.Attention = &model.AssistantAttention{Verdict: verdict.String, Gist: gist.String, At: attentionAt.Time.UTC()}
 	}
-	c.ClaudeSessionID = sourceRepoNullString(session)
-	c.RunnerEpoch = sourceRepoNullString(epoch)
+	c.ClaudeSessionID = nullStringToPtr(session)
+	c.RunnerEpoch = nullStringToPtr(epoch)
 	c.WorkItemID = nil
 	if itemID.Valid {
 		id := itemID.UUID

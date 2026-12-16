@@ -34,9 +34,9 @@ func scanLoomSessionChat(s loomSessionScanner, c *model.LoomSessionChat) error {
 		&c.CreatedAt); err != nil {
 		return err
 	}
-	c.Entrypoint = sourceRepoNullString(entrypoint)
-	c.AgentType = sourceRepoNullString(agentType)
-	c.Description = sourceRepoNullString(description)
+	c.Entrypoint = nullStringToPtr(entrypoint)
+	c.AgentType = nullStringToPtr(agentType)
+	c.Description = nullStringToPtr(description)
 	if started.Valid {
 		t := started.Time.UTC()
 		c.StartedAt = &t

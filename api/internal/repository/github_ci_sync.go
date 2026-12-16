@@ -327,7 +327,7 @@ func (r *GitHubCISyncRepository) ClaimDue(ctx context.Context, staleBefore, acti
 	claim.Progress.ListFloorAt = nullTimeUTC(floor)
 	claim.Progress.ActiveWorkflowIDs = []int64(workflows)
 	claim.Progress.WorkflowsReadAt = nullTimeUTC(workflowsRead)
-	claim.Progress.SeededBranch = sourceRepoNullString(branch)
+	claim.Progress.SeededBranch = nullStringToPtr(branch)
 	return &claim, nil
 }
 
@@ -667,7 +667,7 @@ func (r *GitHubCISyncRepository) States(ctx context.Context, repoIDs []uuid.UUID
 		row.LastAttemptAt = nullTimeUTC(lastAttempt)
 		row.SyncRequestedAt = nullTimeUTC(requested)
 		st.Status = model.DeriveIssueSyncStatus(row)
-		st.ErrorKey = sourceRepoNullString(errorKey)
+		st.ErrorKey = nullStringToPtr(errorKey)
 		st.LastSyncedAt = nullTimeUTC(lastSynced)
 		st.ChangedAt = nullTimeUTC(changed)
 		out[id] = st

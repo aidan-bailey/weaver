@@ -369,7 +369,7 @@ test.describe('Sub-items', () => {
     await page.locator('button[aria-label="Clear all filters"]').first().click();
     await expect(table.getByText('Standalone task')).toBeVisible({ timeout: 10000 });
 
-    const searchInput = page.getByPlaceholder('Search items... ( / )').first();
+    const searchInput = page.getByPlaceholder('Search items...').first();
     await searchInput.fill(`parent:${parent.display_id}`);
     await expect(table.getByText('Nested sub-item')).toBeVisible({ timeout: 10000 });
     await expect(table.getByText('Parent with children')).toHaveCount(0);

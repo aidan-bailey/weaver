@@ -20,6 +20,7 @@ import { labelFilterCount, rememberedLabelMode, setLabelLists, showLabelFilterSu
 import type { LabelFilterLists } from '@/utils/labelFilter'
 import { useAuth } from '@/contexts/AuthContext'
 import { statusText } from '@/utils/workflowStatus'
+import { useSearchPlaceholder } from '@/hooks/useSearchPlaceholder'
 
 interface WorkItemFiltersProps {
   filter: WorkItemFilter
@@ -69,6 +70,7 @@ const closedCategories = new Set(['done', 'cancelled'])
 
 export function WorkItemFilters({ filter, onFilterChange, statuses, milestones = [], repositories = [], labels, members = [], search, onSearchChange, sort, order, onSort, onOrderChange, showDates, onShowDatesChange, onSave, onClearFilters, hasUnsavedChanges, hasActiveSearch, savedSearchSelector, savedSearchMobileButton, leadingContent, leadingContentMobileButton, trailingContent, trailingContentMobileButton, hideTypeFilter, showHierarchyFilter = false, showDependencyFilter = false, showProblemsFilter = false, showComplexityFilter = false }: WorkItemFiltersProps) {
   const { t } = useTranslation()
+  const searchPlaceholder = useSearchPlaceholder(t('workitems.filters.search'))
   const { user } = useAuth()
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [sortOpen, setSortOpen] = useState(false)
@@ -309,7 +311,7 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
       <div className="flex flex-wrap lg:hidden items-center gap-2">
         <div className="flex-1 min-w-44 relative">
           <Input
-            placeholder={t('workitems.filters.search')}
+            placeholder={searchPlaceholder}
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
             className="!py-2.5 pr-8"

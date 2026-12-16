@@ -14,7 +14,7 @@ function graphPath(projectKey: string) {
 
 /** The search box the page shows at this width (the header's from `lg` up, the filter bar's below). */
 function searchBox(page: Page) {
-  return page.getByPlaceholder('Search items... ( / )').filter({ visible: true });
+  return page.getByPlaceholder('Search items...').filter({ visible: true });
 }
 
 /** How far the window can scroll down. */

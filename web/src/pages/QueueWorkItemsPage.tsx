@@ -39,6 +39,7 @@ import { localTimeFormatter } from '@/utils/localTime'
 import { formatTransitionWarning } from '@/utils/transitionWarnings'
 import type { WorkflowStatus } from '@/api/workflows'
 import { statusText } from '@/utils/workflowStatus'
+import { useSearchPlaceholder } from '@/hooks/useSearchPlaceholder'
 
 type ViewMode = 'list' | 'board'
 
@@ -57,6 +58,7 @@ function getDescriptionPreview(description: string): string {
 
 export function QueueWorkItemsPage() {
   const { t, i18n } = useTranslation()
+  const searchPlaceholder = useSearchPlaceholder(t('workitems.filters.search'))
   const { projectKey = '', queueId = '' } = useParams<{ projectKey: string; queueId: string }>()
   const navigate = useNavigate()
   const { p } = useNamespacePath()
@@ -401,7 +403,7 @@ export function QueueWorkItemsPage() {
             <div className="relative">
               <Input
                 ref={searchRef}
-                placeholder={t('workitems.filters.search')}
+                placeholder={searchPlaceholder}
                 value={search}
                 onChange={(e) => handleSearchChange(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Escape') searchRef.current?.blur() }}

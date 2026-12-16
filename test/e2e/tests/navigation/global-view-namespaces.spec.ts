@@ -304,7 +304,7 @@ test.describe('Global view', () => {
     await expect(row(page, world.a.itemTitle)).toBeVisible();
 
     // Filter to B alone, then leave the search box (Escape blurs it) so `j` is a shortcut.
-    await page.getByPlaceholder('Search items... ( / )').filter({ visible: true }).fill(world.b.itemTitle);
+    await page.getByPlaceholder('Search items...').filter({ visible: true }).fill(world.b.itemTitle);
     await expect(row(page, world.a.itemTitle)).toHaveCount(0);
     await expect(row(page, world.b.itemTitle)).toBeVisible();
     await page.keyboard.press('Escape');

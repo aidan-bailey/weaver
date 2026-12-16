@@ -4,18 +4,20 @@ import { X, LayoutList, LayoutGrid, Network } from 'lucide-react'
 import { useKeyboardShortcut } from '@/hooks/useKeyboardShortcut'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
+import { useSearchPlaceholder } from '@/hooks/useSearchPlaceholder'
 
 type ViewMode = 'list' | 'board' | 'graph'
 
 function WorkItemSearchBar({ search, onSearchChange }: { search: string; onSearchChange: (v: string) => void }) {
   const { t } = useTranslation()
+  const searchPlaceholder = useSearchPlaceholder(t('workitems.filters.search'))
   const searchRef = useRef<HTMLInputElement>(null)
   useKeyboardShortcut({ key: '/' }, () => searchRef.current?.focus())
   return (
     <div className="relative">
       <Input
         ref={searchRef}
-        placeholder={t('workitems.filters.search')}
+        placeholder={searchPlaceholder}
         value={search}
         onChange={(e) => onSearchChange(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Escape') searchRef.current?.blur() }}

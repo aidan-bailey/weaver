@@ -32,6 +32,7 @@ import { useMilestones } from '@/hooks/useMilestones'
 import { listWatchedItems, type WorkItem, type WorkItemFilter } from '@/api/workitems'
 import { openInNewWindow } from '@/utils/middleClick'
 import type { WorkflowStatus } from '@/api/workflows'
+import { useSearchPlaceholder } from '@/hooks/useSearchPlaceholder'
 
 function isItemCompleted(status: string, statuses: WorkflowStatus[]): boolean {
   const category = statuses.find((s) => s.name === status)?.category
@@ -46,13 +47,14 @@ function getDescriptionPreview(description: string): string {
 
 function WatchlistSearchBar({ search, onSearchChange }: { search: string; onSearchChange: (v: string) => void }) {
   const { t } = useTranslation()
+  const searchPlaceholder = useSearchPlaceholder(t('workitems.filters.search'))
   const searchRef = useRef<HTMLInputElement>(null)
   useKeyboardShortcut({ key: '/' }, () => searchRef.current?.focus())
   return (
     <div className="relative">
       <Input
         ref={searchRef}
-        placeholder={t('workitems.filters.search')}
+        placeholder={searchPlaceholder}
         value={search}
         onChange={(e) => onSearchChange(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Escape') searchRef.current?.blur() }}

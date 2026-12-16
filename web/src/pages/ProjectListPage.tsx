@@ -21,6 +21,7 @@ import type { Column } from '@/components/ui/DataTable'
 import type { Project } from '@/api/projects'
 import { groupByNamespace, projectPath } from '@/utils/globalView'
 import { fromUrlSegment } from '@/utils/namespaceUrl'
+import { useSearchPlaceholder } from '@/hooks/useSearchPlaceholder'
 
 function IconOpen({ className }: { className?: string }) {
   // Inbox/tray icon — items waiting to be picked up
@@ -63,6 +64,7 @@ function IconMembers({ className }: { className?: string }) {
 
 export function ProjectListPage() {
   const { t } = useTranslation()
+  const searchPlaceholder = useSearchPlaceholder(t('projects.searchPlaceholder'))
   // `d` lists every namespace's projects, grouped by namespace; any other namespace lists its own.
   const { namespace: routeSegment = 'd' } = useParams<{ namespace: string }>()
   const activeSlug = fromUrlSegment(routeSegment)
@@ -267,7 +269,7 @@ export function ProjectListPage() {
           ref={searchRef}
           value={searchInput}
           onChange={(e) => setSearchInput(e.target.value)}
-          placeholder={t('projects.searchPlaceholder')}
+          placeholder={searchPlaceholder}
           className="pl-10"
           onKeyDown={(e) => { if (e.key === 'Escape') searchRef.current?.blur() }}
         />

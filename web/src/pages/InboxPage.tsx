@@ -31,6 +31,7 @@ import { middleClickProps, openInNewWindow } from '@/utils/middleClick'
 import { formatRelativeTime } from '@/utils/duration'
 import WatchlistPage from '@/pages/WatchlistPage'
 import { statusText } from '@/utils/workflowStatus'
+import { useSearchPlaceholder } from '@/hooks/useSearchPlaceholder'
 
 const categoryColors = {
   todo: 'gray',
@@ -276,6 +277,7 @@ function InboxCard({ item, isCompleted, isFirst, isLast, isActive, editing, onRe
 
 function InboxListPage() {
   const { t } = useTranslation()
+  const searchPlaceholder = useSearchPlaceholder(t('inbox.searchPlaceholder'))
   const navigate = useNavigate()
 
   const [searchInput, setSearchInput] = useState('')
@@ -627,7 +629,7 @@ function InboxListPage() {
                 ref={searchRef}
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder={t('inbox.searchPlaceholder')}
+                placeholder={searchPlaceholder}
                 className="pr-8"
                 onFocus={() => setSearchFocused(true)}
                 onBlur={() => setSearchFocused(false)}
@@ -749,7 +751,7 @@ function InboxListPage() {
           <Input
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
-            placeholder={t('inbox.searchPlaceholder')}
+            placeholder={searchPlaceholder}
             className="pl-10 pr-8"
             onFocus={() => setSearchFocused(true)}
             onBlur={() => setSearchFocused(false)}

@@ -437,6 +437,31 @@ func TestGit_CloneFetchPush(t *testing.T) {
 	gitOK(t, dir, "fetch", "--quiet", "origin")
 }
 
+// A clone URL keeps working when its name is not the repository's: the ID
+// alone identifies it, so a rename in Weaver breaks no checkout.
+func TestGit_AnyNameIsAccepted(t *testing.T) {
+	env := newGitTestServer(t)
+	renamed := strings.Replace(env.url(keyOwner), "/"+env.repo.Name+".git", "/renamed.git", 1)
+	if renamed == env.url(keyOwner) {
+		t.Fatalf("url = %s, want it to carry the repository's name", renamed)
+	}
+
+	dir := filepath.Join(t.TempDir(), "clone")
+	gitOK(t, filepath.Dir(dir), "clone", "--quiet", renamed, dir)
+	commitFile(t, dir, "topic", "t\n")
+	head := gitOK(t, dir, "rev-parse", "HEAD")
+	gitOK(t, dir, "push", "--quiet", "origin", "HEAD:refs/heads/topic")
+	if got, _ := env.mirrorRef("refs/heads/topic"); got != head {
+		t.Fatalf("mirror topic = %q after the push, want %s", got, head)
+	}
+
+	// The shape check stays: a name without .git is still not found.
+	noSuffix := strings.TrimSuffix(renamed, ".git")
+	if out, err := gitClient(t, dir, "ls-remote", noSuffix); err == nil {
+		t.Fatalf("ls-remote of a name without .git succeeded: %s", out)
+	}
+}
+
 func TestGit_ProtocolV2(t *testing.T) {
 	env := newGitTestServer(t)
 	dir := t.TempDir()
@@ -766,12 +791,11 @@ func TestGit_RouteShape(t *testing.T) {
 		{"name that is only .git", "GET", "/git/" + id + "/.git/info/refs?service=git-upload-pack", 404},
 		{"repoId not a UUID", "GET", "/git/nope/demo.git/info/refs?service=git-upload-pack", 404},
 		{"another service", "GET", "/git/" + id + "/demo.git/info/refs?service=git-foo", 404},
-		{"another name", "GET", "/git/" + id + "/other.git/info/refs?service=git-upload-pack", 404},
 		{"no service (dumb protocol)", "GET", "/git/" + id + "/demo.git/info/refs", 403},
 		{"GET of upload-pack", "GET", "/git/" + id + "/demo.git/git-upload-pack", 405},
 		{"GET of receive-pack", "GET", "/git/" + id + "/demo.git/git-receive-pack", 405},
 		{"POST of info/refs", "POST", "/git/" + id + "/demo.git/info/refs?service=git-upload-pack", 405},
-		{"an escaped slash in the name", "GET", "/git/" + id + "/de%2Fmo.git/info/refs?service=git-upload-pack", 404},
+		{"an escaped slash in the name is only a name", "GET", "/git/" + id + "/de%2Fmo.git/info/refs?service=git-upload-pack", 200},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -827,7 +851,7 @@ func (s *stubGitService) Authenticate(_ context.Context, authorization string) (
 	return &model.AuthInfo{UserID: uuid.New()}, nil
 }
 
-func (s *stubGitService) Open(context.Context, *model.AuthInfo, uuid.UUID, string, bool) error {
+func (s *stubGitService) Open(context.Context, *model.AuthInfo, uuid.UUID, bool) error {
 	return s.open
 }
 

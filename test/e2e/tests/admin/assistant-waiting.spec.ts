@@ -158,6 +158,21 @@ async function designerAsks(page: Page, request: APIRequestContext, title: strin
   return item;
 }
 
+/**
+ * Every path through which the web app asks the API about loom (web/src/api/agentSessions.ts and global.ts): the
+ * global, the user's and a project's session lists, the accounts, one item's session and everything under it
+ * (launch options, stream, turns, documents, diff, land and the rest), a namespace's loom workspaces and the admin
+ * loom status.
+ */
+const LOOM_PATHS = [
+  /^\/api\/v1\/agent-sessions(\/accounts)?$/,
+  /^\/api\/v1\/user\/agent-sessions(\/needs-you)?$/,
+  /^\/api\/v1\/[^/]+\/projects\/[^/]+\/agent-sessions(\/active)?$/,
+  /^\/api\/v1\/[^/]+\/projects\/[^/]+\/items\/\d+\/agent-session(\/.*)?$/,
+  /^\/api\/v1\/namespaces\/[^/]+\/loom\/workspaces$/,
+  /^\/api\/v1\/admin\/loom$/,
+];
+
 test.describe('AI assistant: a chat waiting on you', () => {
   test.beforeAll(async ({ request }) => {
     const suffix = randomUUID().slice(0, 8);
@@ -408,7 +423,8 @@ test.describe('AI assistant: a chat waiting on you', () => {
     });
     const loomCalls: string[] = [];
     page.on('request', (r) => {
-      if (new URL(r.url()).pathname.includes('/agent-sessions')) loomCalls.push(r.url());
+      const path = new URL(r.url()).pathname;
+      if (LOOM_PATHS.some((p) => p.test(path))) loomCalls.push(r.url());
     });
 
     await page.goto(`/d/projects/${item.key}`);

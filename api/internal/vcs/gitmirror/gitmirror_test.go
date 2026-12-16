@@ -252,6 +252,30 @@ func TestEnsure_ConvertedMirrorIsLeftAlone(t *testing.T) {
 	}
 }
 
+// The layout file is what says a mirror is converted. A converted mirror's
+// refspecs already make a second conversion a no-op for its refs, so the state
+// here is built to show it: the old fetch refspec, which conversion would
+// answer by copying refs/heads/* into refs/upstream/heads/* and
+// refs/weaver/followed/*, beside a layout file holding 2.
+func TestEnsure_LayoutFileStopsAConversion(t *testing.T) {
+	up := newUpstream(t)
+	dir := oldMirrorT(t, up)
+	if err := writeLayout(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := testMirror().Ensure(context.Background(), dir, fileURL(up)); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	for _, ns := range []string{"refs/upstream", "refs/weaver"} {
+		if got := gitT(t, dir, "for-each-ref", ns); got != "" {
+			t.Errorf("%s holds %q after Ensure on a mirror with the layout file, want nothing: it converted again", ns, got)
+		}
+	}
+	if got := gitT(t, dir, "config", "--get-all", "remote.origin.fetch"); !strings.Contains(got, oldHeadsRefspec) {
+		t.Errorf("fetch refspecs = %q, want the old refspec left alone", got)
+	}
+}
+
 func TestEnsure_UpdatesChangedURL(t *testing.T) {
 	up, up2 := newUpstream(t), newUpstream(t)
 	dir := mirrorDir(t)

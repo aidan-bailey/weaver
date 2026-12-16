@@ -3,6 +3,8 @@ package config
 import (
 	"strconv"
 	"time"
+
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // IssueSync configures the worker's read-only copy of GitHub issues.
@@ -30,7 +32,10 @@ func (c IssueSync) Defaults() (enabled bool, interval, anonInterval time.Duratio
 
 // LoadIssueSync reads the ISSUE_SYNC_* variables. An invalid or negative value
 // keeps its default; only ISSUE_SYNC_INTERVAL accepts zero, which disables
-// issue sync.
+// issue sync. An interval outside the range the settings accept
+// (model.MinIssueSyncInterval, model.MaxIssueSyncInterval), or not in whole
+// seconds, keeps its default with a logged warning, so Defaults() always
+// passes IssueSyncSettings.Validate.
 func LoadIssueSync(getenv func(string) string) IssueSync {
 	c := IssueSync{
 		Interval:     5 * time.Minute,
@@ -39,15 +44,15 @@ func LoadIssueSync(getenv func(string) string) IssueSync {
 		PollInterval: time.Minute,
 		Concurrency:  2,
 	}
-	duration := func(key string, dst *time.Duration, allowZero bool) {
-		if d, err := time.ParseDuration(getenv(key)); err == nil && (d > 0 || (allowZero && d == 0)) {
+	duration := func(key string, dst *time.Duration) {
+		if d, err := time.ParseDuration(getenv(key)); err == nil && d > 0 {
 			*dst = d
 		}
 	}
-	duration("ISSUE_SYNC_INTERVAL", &c.Interval, true)
-	duration("ISSUE_SYNC_ANON_INTERVAL", &c.AnonInterval, false)
-	duration("ISSUE_SYNC_TIMEOUT", &c.Timeout, false)
-	duration("ISSUE_SYNC_POLL_INTERVAL", &c.PollInterval, false)
+	envSyncInterval(getenv, "ISSUE_SYNC_INTERVAL", &c.Interval, model.MinIssueSyncInterval, model.MaxIssueSyncInterval, true)
+	envSyncInterval(getenv, "ISSUE_SYNC_ANON_INTERVAL", &c.AnonInterval, model.MinIssueSyncInterval, model.MaxIssueSyncInterval, false)
+	duration("ISSUE_SYNC_TIMEOUT", &c.Timeout)
+	duration("ISSUE_SYNC_POLL_INTERVAL", &c.PollInterval)
 	if n, err := strconv.Atoi(getenv("ISSUE_SYNC_CONCURRENCY")); err == nil && n > 0 {
 		c.Concurrency = n
 	}

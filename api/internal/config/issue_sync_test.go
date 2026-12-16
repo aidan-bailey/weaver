@@ -66,7 +66,7 @@ func TestIssueSync_Defaults(t *testing.T) {
 	}{
 		{"unset", nil, true, 5 * time.Minute, 30 * time.Minute},
 		{"interval 0 turns it off and keeps the default interval", map[string]string{"ISSUE_SYNC_INTERVAL": "0"}, false, 5 * time.Minute, 30 * time.Minute},
-		{"overrides", map[string]string{"ISSUE_SYNC_INTERVAL": "45s", "ISSUE_SYNC_ANON_INTERVAL": "10m"}, true, 45 * time.Second, 10 * time.Minute},
+		{"overrides", map[string]string{"ISSUE_SYNC_INTERVAL": "90s", "ISSUE_SYNC_ANON_INTERVAL": "10m"}, true, 90 * time.Second, 10 * time.Minute},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

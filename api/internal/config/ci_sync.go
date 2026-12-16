@@ -37,8 +37,11 @@ const defaultCISyncInterval = time.Minute
 
 // LoadCISync reads the CI_SYNC_* variables. An invalid or negative value keeps
 // its default; only CI_SYNC_INTERVAL accepts zero, which disables CI sync. An
-// active interval above the interval (the 60-second default when the interval
-// is 0) is lowered to it.
+// interval outside the range the settings accept (model.MinCISyncInterval and
+// its neighbours), or not in whole seconds, keeps its default with a logged
+// warning, so Defaults() always passes CISyncSettings.Validate. An active
+// interval above the interval (the 60-second default when the interval is 0)
+// is lowered to it.
 func LoadCISync(getenv func(string) string) CISync {
 	c := CISync{
 		Interval:       defaultCISyncInterval,
@@ -48,16 +51,16 @@ func LoadCISync(getenv func(string) string) CISync {
 		PollInterval:   5 * time.Second,
 		Concurrency:    2,
 	}
-	duration := func(key string, dst *time.Duration, allowZero bool) {
-		if d, err := time.ParseDuration(getenv(key)); err == nil && (d > 0 || (allowZero && d == 0)) {
+	duration := func(key string, dst *time.Duration) {
+		if d, err := time.ParseDuration(getenv(key)); err == nil && d > 0 {
 			*dst = d
 		}
 	}
-	duration("CI_SYNC_INTERVAL", &c.Interval, true)
-	duration("CI_SYNC_ACTIVE_INTERVAL", &c.ActiveInterval, false)
-	duration("CI_SYNC_ANON_INTERVAL", &c.AnonInterval, false)
-	duration("CI_SYNC_TIMEOUT", &c.Timeout, false)
-	duration("CI_SYNC_POLL_INTERVAL", &c.PollInterval, false)
+	envSyncInterval(getenv, "CI_SYNC_INTERVAL", &c.Interval, model.MinCISyncInterval, model.MaxCISyncInterval, true)
+	envSyncInterval(getenv, "CI_SYNC_ACTIVE_INTERVAL", &c.ActiveInterval, model.MinCISyncActiveInterval, model.MaxCISyncActiveInterval, false)
+	envSyncInterval(getenv, "CI_SYNC_ANON_INTERVAL", &c.AnonInterval, model.MinCISyncAnonInterval, model.MaxCISyncAnonInterval, false)
+	duration("CI_SYNC_TIMEOUT", &c.Timeout)
+	duration("CI_SYNC_POLL_INTERVAL", &c.PollInterval)
 	if n, err := strconv.Atoi(getenv("CI_SYNC_CONCURRENCY")); err == nil && n > 0 {
 		c.Concurrency = n
 	}

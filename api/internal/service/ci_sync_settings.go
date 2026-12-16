@@ -21,7 +21,7 @@ type CISyncSettingsReader struct {
 	logger   zerolog.Logger
 }
 
-// NewCISyncSettingsReader creates an CISyncSettingsReader. defaults is
+// NewCISyncSettingsReader creates a CISyncSettingsReader. defaults is
 // what applies when nothing valid is saved.
 func NewCISyncSettingsReader(settings SystemSettingRepositoryInterface, defaults model.CISyncSettings, logger zerolog.Logger) *CISyncSettingsReader {
 	return &CISyncSettingsReader{settings: settings, defaults: defaults, logger: logger}

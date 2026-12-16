@@ -176,8 +176,10 @@ to a project, and the API serves it to the project's members. It needs neither `
 saves the issue sync card under Admin → Integrations, the saved switch and intervals win, even
 when `ISSUE_SYNC_INTERVAL=0`, take effect within a minute, and need no restart; resetting the card
 returns to these variables.
-The card works in whole minutes from 1 to 1440. An environment value outside that range shows in
-the card as the nearest of the two, and is saved as such when an administrator saves the card.
+The card shows each interval in minutes, with up to two decimals (90 seconds is 1.5), from 1 to
+1440, and saving it keeps the stored seconds of a field nobody edited. An interval variable that is
+not a whole number of seconds from 1 minute to 24 hours is not used: the API server and the worker
+each log a warning at start-up and take the built-in default for that variable.
 The API server reads `ISSUE_SYNC_INTERVAL` and `ISSUE_SYNC_ANON_INTERVAL` too, for the card's
 defaults and the Issues page's "sync is off" line, so give the API server and the worker the same
 values: otherwise the card shows the built-in defaults while the worker follows its own, and saving
@@ -187,8 +189,8 @@ first sync is slow; a repository token or a GitHub App (below) lifts that.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ISSUE_SYNC_INTERVAL` | `5m` | the default for how old a repository's last attempt must be before its issues are synced again; `0` turns issue sync off until the Integrations card is saved |
-| `ISSUE_SYNC_ANON_INTERVAL` | `30m` | the same default for a repository synced without a credential |
+| `ISSUE_SYNC_INTERVAL` | `5m` | the default for how old a repository's last attempt must be before its issues are synced again, from `1m` to `24h`; `0` turns issue sync off until the Integrations card is saved |
+| `ISSUE_SYNC_ANON_INTERVAL` | `30m` | the same default, with the same range, for a repository synced without a credential |
 | `ISSUE_SYNC_TIMEOUT` | `2m` | the limit on one repository's sync |
 | `ISSUE_SYNC_POLL_INTERVAL` | `1m` | how often the worker looks for due repositories |
 | `ISSUE_SYNC_CONCURRENCY` | `2` | concurrent syncs per worker |
@@ -202,19 +204,22 @@ projects' non-customer members (project, namespace and Global CI pages, and the 
 `CI_SYNC_INTERVAL=0` turns the copy off, and `CI_SYNC_INTERVAL`, `CI_SYNC_ACTIVE_INTERVAL` and
 `CI_SYNC_ANON_INTERVAL` are only the defaults: once an administrator saves the GitHub CI card under
 Admin → Integrations, the saved switch and intervals win, even when `CI_SYNC_INTERVAL=0`, take
-effect without a restart, and resetting the card returns to these variables. The card works in
-whole seconds for the first two intervals and whole minutes for the anonymous one. The API server
-reads the three interval variables too, for the card's defaults and the CI page's "sync is off"
-line, so give the API server and the worker the same values.
+effect without a restart, and resetting the card returns to these variables. The card shows the
+first two intervals in whole seconds and the anonymous one in minutes, with up to two decimals (90
+seconds is 1.5), and saving it keeps the stored seconds of a field nobody edited. An interval
+variable that is not a whole number of seconds inside its range (the table) is not used: the API
+server and the worker each log a warning at start-up and take the built-in default for that
+variable. The API server reads the three interval variables too, for the card's defaults and the CI
+page's "sync is off" line, so give the API server and the worker the same values.
 A public repository without a credential shares GitHub's 60 requests an hour per IP address with
 the repository metadata and issue syncs, so its first sync is slow; a repository token or a GitHub
 App (section 8) lifts that. Logs of failed jobs are downloaded only with a credential.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CI_SYNC_INTERVAL` | `60s` | the default for how old a repository's last attempt must be before its runs are synced again; `0` turns CI sync off until the Integrations card is saved |
-| `CI_SYNC_ACTIVE_INTERVAL` | `15s` | the same while the repository has an unfinished run GitHub created or updated in the last hour, and a credential; not more than the interval |
-| `CI_SYNC_ANON_INTERVAL` | `30m` | the same for a repository synced without a credential |
+| `CI_SYNC_INTERVAL` | `60s` | the default for how old a repository's last attempt must be before its runs are synced again, from `15s` to `24h`; `0` turns CI sync off until the Integrations card is saved |
+| `CI_SYNC_ACTIVE_INTERVAL` | `15s` | the same while the repository has an unfinished run GitHub created or updated in the last hour, and a credential, from `5s` to `1h`; not more than the interval |
+| `CI_SYNC_ANON_INTERVAL` | `30m` | the same for a repository synced without a credential, from `1m` to `24h` |
 | `CI_SYNC_TIMEOUT` | `2m` | the limit on one repository's sync |
 | `CI_SYNC_POLL_INTERVAL` | `5s` | how often the worker looks for due repositories |
 | `CI_SYNC_CONCURRENCY` | `2` | concurrent syncs per worker |

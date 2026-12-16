@@ -33,6 +33,7 @@ Weaver is a self-hosted task and ticket management system, forked from Taskwondo
 
 - `.env` is required: copy `.env.template`, or let `make setup` generate it (through `install.sh`).
 - **In a git worktree, give `.env` its own `COMPOSE_PROJECT_NAME` and `POSTGRES_PORT` before starting services.** Compose names the project from `.env`, so a copied file shares the main checkout's containers and database, and a branch's migrations land there. **Convention** — guide: [`docs/claude/worktree-dev-stack.md`](docs/claude/worktree-dev-stack.md).
+- **Before a pull request, merge `main` into the branch and run the gates on the merged tree, even when git reports no conflict.** Two branches can each take the next migration number, the same bytes of a size budget (`api/CLAUDE.md`, the MCP definitions' size target) or a template that a golden file pins, and none of those is a textual conflict. **Convention** — an API that stops at startup on a duplicate migration version once the branch lands; guide: [`docs/claude/merging-main-before-a-pull-request.md`](docs/claude/merging-main-before-a-pull-request.md).
 - `make test` runs `test-api` (`go test ./... -v -race -cover`), `test-mcp`, `test-web` (`npm ci`, eslint, Vitest, `tsc -b && vite build`), `lint-docs` and `lint-ci`.
 - One Go package or test: `cd api && mise exec -- go test ./internal/handler/... -v -race`, or `-run TestName` for one test.
 - Frontend lint and typecheck alone: `cd web && npm run lint`, `cd web && npm run typecheck` (`make test-web` runs both).

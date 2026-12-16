@@ -188,8 +188,8 @@ func TestServer_EnvCarriesPushRules(t *testing.T) {
 
 func TestServer_DefaultsFillZeroOptions(t *testing.T) {
 	s := NewServer(ServerOptions{Root: t.TempDir()})
-	if s.gitPath != "git" || cap(s.slots) != 2 || s.pushMaxBytes != 1<<30 {
-		t.Errorf("defaults = %q, %d, %d; want git, 2, %d", s.gitPath, cap(s.slots), s.pushMaxBytes, 1<<30)
+	if s.gitPath != "git" || cap(s.slots) != DefaultServeConcurrency || s.pushMaxBytes != DefaultPushMaxBytes {
+		t.Errorf("defaults = %q, %d, %d; want git, %d, %d", s.gitPath, cap(s.slots), s.pushMaxBytes, DefaultServeConcurrency, DefaultPushMaxBytes)
 	}
 }
 

@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
 )
 
 // Mirror configures the worker's read-only repository mirrors.
@@ -33,8 +35,8 @@ func LoadMirror(getenv func(string) string) Mirror {
 		Concurrency:  2,
 
 		ServeTimeout:     30 * time.Minute,
-		ServeConcurrency: 2,
-		PushMaxBytes:     1 << 30,
+		ServeConcurrency: gitmirror.DefaultServeConcurrency,
+		PushMaxBytes:     gitmirror.DefaultPushMaxBytes,
 	}
 	duration := func(key string, dst *time.Duration) {
 		if d, err := time.ParseDuration(getenv(key)); err == nil && d > 0 {

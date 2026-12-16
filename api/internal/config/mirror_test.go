@@ -3,6 +3,8 @@ package config
 import (
 	"testing"
 	"time"
+
+	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
 )
 
 func envMap(m map[string]string) func(string) string {
@@ -48,6 +50,15 @@ func TestLoadMirror_InvalidKeepsDefaults(t *testing.T) {
 	want := Mirror{Dir: "", SyncInterval: 15 * time.Minute, FetchTimeout: 10 * time.Minute, PollInterval: time.Minute, Concurrency: 2, ServeTimeout: 30 * time.Minute, ServeConcurrency: 2, PushMaxBytes: 1 << 30}
 	if got != want {
 		t.Errorf("LoadMirror() = %+v, want %+v", got, want)
+	}
+}
+
+// The serving defaults are gitmirror's own, so a Server given zero options and
+// a Mirror loaded from an empty environment cannot disagree.
+func TestLoadMirror_ServeDefaultsAreGitmirrors(t *testing.T) {
+	got := LoadMirror(envMap(nil))
+	if got.ServeConcurrency != gitmirror.DefaultServeConcurrency || got.PushMaxBytes != gitmirror.DefaultPushMaxBytes {
+		t.Errorf("serve defaults = %d, %d; want gitmirror's %d, %d", got.ServeConcurrency, got.PushMaxBytes, gitmirror.DefaultServeConcurrency, gitmirror.DefaultPushMaxBytes)
 	}
 }
 

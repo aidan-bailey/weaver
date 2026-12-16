@@ -36,6 +36,13 @@ var servedServices = map[string]bool{
 	ServiceReceivePack: true,
 }
 
+// The Server's defaults for a zero option; config uses the same values for
+// MIRROR_SERVE_CONCURRENCY and MIRROR_PUSH_MAX_BYTES.
+const (
+	DefaultServeConcurrency       = 2
+	DefaultPushMaxBytes     int64 = 1 << 30
+)
+
 // serveStderrCap is how much of git's stderr an error from Serve keeps.
 const serveStderrCap = 8 << 10
 
@@ -67,8 +74,8 @@ func IsProtocolV2(cleaned string) bool {
 type ServerOptions struct {
 	Root          string // directory holding <repo id>.git
 	GitPath       string // "" = "git" on PATH
-	MaxConcurrent int    // git processes at once; 0 = 2
-	PushMaxBytes  int64  // receive.maxInputSize; 0 = 1 << 30
+	MaxConcurrent int    // git processes at once; 0 = DefaultServeConcurrency
+	PushMaxBytes  int64  // receive.maxInputSize; 0 = DefaultPushMaxBytes
 }
 
 // Server starts git upload-pack and git receive-pack on a hosted repository.
@@ -87,10 +94,10 @@ func NewServer(o ServerOptions) *Server {
 		o.GitPath = "git"
 	}
 	if o.MaxConcurrent <= 0 {
-		o.MaxConcurrent = 2
+		o.MaxConcurrent = DefaultServeConcurrency
 	}
 	if o.PushMaxBytes <= 0 {
-		o.PushMaxBytes = 1 << 30
+		o.PushMaxBytes = DefaultPushMaxBytes
 	}
 	return &Server{
 		root:         o.Root,

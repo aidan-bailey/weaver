@@ -37,6 +37,16 @@ async function putMemory(request: APIRequestContext, token: string, repoId: stri
   expect(res.ok(), `PUT ${path}: ${res.status()}`).toBe(true);
 }
 
+/** The invalid fact count the memory list (what the sidebar draws) gives the file at `path`. */
+async function invalidFacts(request: APIRequestContext, token: string, repoId: string, path: string): Promise<number> {
+  const res = await request.get(`${BASE_URL}/api/v1/repositories/${repoId}/memories`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  expect(res.ok(), `GET memories: ${res.status()}`).toBe(true);
+  const files: { path: string; invalid_facts: number }[] = (await res.json()).data.files;
+  return files.find((f) => f.path === path)?.invalid_facts ?? 0;
+}
+
 function sidebar(page: Page) {
   return page.getByRole('navigation', { name: 'Memory files' });
 }
@@ -66,16 +76,22 @@ test.describe('Memory facts', () => {
     await putMemory(request, testUser.token, repo.id, FEEDBACK, `---\nname: Tests\n---\n- ${DEV_DB}\n- commits: small\n`);
     await putMemory(request, testUser.token, repo.id, 'db-setup.md', `---\nname: DB\n---\n- ${WORKTREE_DB}\n`);
 
+    // The worker ingests both versions on later ticks. The page reads the file list (the sidebar's flag) and
+    // the file's facts (the panel) in separate requests, and polls the list only every 10 s, and only until the
+    // repository has caught up: an ingest that lands between the two reads shows in the panel and not in the
+    // row. Wait for the API to count the flag, then load the page, which reads both after the ingest.
+    await expect
+      .poll(() => invalidFacts(request, testUser.token, repo.id, FEEDBACK), {
+        timeout: 60_000,
+        intervals: [1000, 2000],
+        message: `the worker never flagged a fact of ${FEEDBACK} invalid`,
+      })
+      .toBe(1);
     await page.goto(`/d/projects/${testProject.key}/repositories/${repo.id}/memories/${FEEDBACK}`);
 
-    // The worker ingests both versions on its next tick, and the page does not poll: reload until
-    // the panel shows the dev-DB fact as invalid.
     const facts = page.getByRole('complementary', { name: 'Facts' });
     const devDb = facts.getByRole('listitem').filter({ hasText: DEV_DB });
-    await expect(async () => {
-      await page.reload();
-      await expect(devDb).toContainText('Invalid', { timeout: 3000 });
-    }).toPass({ timeout: 60_000, intervals: [1000, 2000] });
+    await expect(devDb).toContainText('Invalid');
     await expect(devDb).toContainText('Replaced by');
     await expect(devDb).toContainText(WORKTREE_DB);
     await expect(facts.getByRole('listitem').filter({ hasText: 'commits: small' })).toContainText('Valid');

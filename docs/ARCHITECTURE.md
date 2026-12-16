@@ -1068,9 +1068,10 @@ holding its loom rows before its chats (`railEntries`, `railGroups` in
 (`feed.needsYou.waiting`, or `agent.wait.finished` for a finished one) under its title, read
 against a 30-second clock (`useNow`, `web/src/hooks/useNow.ts`).
 A live session can be closed from its row as well as from its pane: the dock list's rows (`ListRow.closable`),
-the rail's loom rows and both Agents tables carry a Close session control (`CloseAgentButton`,
-`AgentRowClose` in `web/src/components/agent/`), each with its own confirm (`CloseAgentModal`); the dock list's
-and the rail's rows draw only the icon (`CloseAgentIcon`), and the dock and the rail own the one dialog, so a row
+the rail's loom rows and both Agents tables carry a Close session control that asks first
+(`CloseAgentModal`). A table's row draws `CloseAgentButton` (through `AgentRowClose`, both in
+`web/src/components/agent/`), which owns its confirm; the dock list's and the rail's rows draw only the icon
+(`CloseAgentIcon`), and the dock and the rail each own one dialog for whichever row is being closed, so a row
 that re-renders, or moves to another group, never takes an open confirm with it. The list and the
 rail read the permission from the row's `can_answer`, the tables from the project's members
 (`useAgentCanManage`); all of them gate on `canCloseAgent` (`web/src/utils/agentSession.ts`), so a closing

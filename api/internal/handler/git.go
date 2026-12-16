@@ -32,7 +32,8 @@ type gitService interface {
 }
 
 // GitHandlerOptions are the limits of the git routes. A zero value takes the
-// default: 30 minutes, 32 MiB for an upload-pack body and 1 GiB for a push.
+// default: 30 minutes, 32 MiB for an upload-pack body and
+// gitmirror.DefaultPushMaxBytes for a push.
 type GitHandlerOptions struct {
 	Timeout        time.Duration // the deadline of one request, read and write
 	UploadMaxBytes int64         // the largest upload-pack body, decompressed
@@ -59,7 +60,7 @@ func NewGitHandler(svc gitService, limiter *middleware.FailureLimiter, o GitHand
 		o.UploadMaxBytes = 32 << 20
 	}
 	if o.PushMaxBytes <= 0 {
-		o.PushMaxBytes = 1 << 30
+		o.PushMaxBytes = gitmirror.DefaultPushMaxBytes
 	}
 	return &GitHandler{svc: svc, limiter: limiter, opts: o}
 }

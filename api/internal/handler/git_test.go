@@ -406,6 +406,15 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
+// A zero option takes the default; the push cap's is the serving runner's
+// own, so the handler's 413 and git's receive.maxInputSize agree.
+func TestNewGitHandler_Defaults(t *testing.T) {
+	h := NewGitHandler(nil, nil, GitHandlerOptions{})
+	if h.opts.Timeout != 30*time.Minute || h.opts.UploadMaxBytes != 32<<20 || h.opts.PushMaxBytes != gitmirror.DefaultPushMaxBytes {
+		t.Errorf("defaults = %+v, want 30m, 32 MiB and gitmirror.DefaultPushMaxBytes", h.opts)
+	}
+}
+
 func TestGit_CloneFetchPush(t *testing.T) {
 	env := newGitTestServer(t)
 	dir := env.clone(keyOwner)

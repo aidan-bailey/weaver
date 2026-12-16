@@ -61,11 +61,9 @@ function build(overrides: Partial<NavigationCatalogInput> = {}): NavigationEntry
 const labels = (entries: NavigationEntry[]) => entries.map((e) => e.label)
 const inGroup = (entries: NavigationEntry[], group: NavigationEntry['group']) =>
   entries.filter((e) => e.group === group)
+const routes = (entries: NavigationEntry[]) => entries.map((e) => (e.target.kind === 'route' ? e.target.to : ''))
 
 describe('buildNavigationCatalog — scope pages', () => {
-  const routes = (entries: NavigationEntry[]) =>
-    entries.map((e) => (e.target.kind === 'route' ? e.target.to : ''))
-
   it("lists the pages of the scope's project", () => {
     const scope = inGroup(build({ scope: TF }), 'scope')
     expect(labels(scope)).toEqual([

@@ -162,7 +162,6 @@ func TestConfirmStart_NotFoundCreatesAgainOnTheSameRow(t *testing.T) {
 	}
 }
 
-// An answered create's key is the session's: every earlier key goes.
 // A retried create sends the model and effort the row stored at the first
 // try, not those of an agent an admin has edited since.
 func TestConfirmStart_CreatesAgainWithTheRowsModelAndEffort(t *testing.T) {
@@ -191,6 +190,7 @@ func TestConfirmStart_CreatesAgainWithTheRowsModelAndEffort(t *testing.T) {
 	}
 }
 
+// An answered create's key is the session's: every earlier key goes.
 func TestConfirmStart_AnsweredCreateRevokesEveryEarlierKey(t *testing.T) {
 	e := newConfirmEnv(t)
 	p1 := uuid.New()

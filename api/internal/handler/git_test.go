@@ -1351,42 +1351,81 @@ echo "read $n"`)
 	}
 }
 
-// A client that promises a body and stalls must not hold the connection past
-// the request's deadline, whatever git did. The stub's Serve leaves a reader
-// blocked on the body, as exec's stdin goroutine does when git exits early
-// and a child keeps the pipe; the handler cuts it off and returns, and
-// net/http then drains the unread body, which needs a deadline to give up.
+// A client that sends part of a body and stalls, the request still open,
+// must not hold the connection past the request's deadline, whatever git did.
+// The stub's Serve reads what was sent and returns only once a reader is
+// blocked on the rest, as exec's stdin goroutine is when git exits early and a
+// child keeps the pipe. The handler must cut that read off with a deadline
+// and return.
+//
+// With 100 KiB promised, net/http then drains the unread body, which needs a
+// deadline to give up. With 1 MiB promised it closes the connection instead,
+// and the request's timeout is a minute, so only the deadline the handler sets
+// to end a read in flight gets the connection back in time.
 func TestGit_StalledBodyDoesNotHoldTheConnection(t *testing.T) {
-	svc := &stubGitService{serve: func(req gitmirror.ServeRequest) error {
-		go func() { _, _ = io.Copy(io.Discard, req.In) }()
-		return nil
-	}}
-	repo := &model.SourceRepo{ID: uuid.New(), Name: "demo"}
-	env := startGitRouter(t, svc, middleware.NewFailureLimiter(1, 5, nil),
-		GitHandlerOptions{Timeout: time.Second}, repo, "", "")
-
-	conn, err := net.Dial("tcp", strings.TrimPrefix(env.srv.URL, "http://"))
-	if err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name     string
+		timeout  time.Duration
+		promised int
+	}{
+		{"the unread body is drained", time.Second, 100 << 10},
+		{"a read in flight is cut off", time.Minute, 1 << 20},
 	}
-	defer conn.Close()
-	auth := base64.StdEncoding.EncodeToString([]byte("x:" + keyOwner))
-	// 100 KiB promised, 10 bytes sent. net/http drains an unread body of under
-	// 256 KiB; a bigger one it just closes the connection on.
-	fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nAuthorization: Basic %s\r\nContent-Type: application/x-git-upload-pack-request\r\nContent-Length: %d\r\n\r\n0123456789",
-		env.repoPath("demo.git", "/git-upload-pack"), auth, 100<<10)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			readErr := make(chan error, 1)
+			svc := &stubGitService{serve: func(req gitmirror.ServeRequest) error {
+				if _, err := io.ReadFull(req.In, make([]byte, 10)); err != nil {
+					return err
+				}
+				go func() {
+					_, err := io.Copy(io.Discard, req.In)
+					readErr <- err
+				}()
+				// The stream's lock is held only inside a read, so once it is
+				// taken the reader is blocked on the stalled body.
+				body := req.In.(*cappedBody)
+				for body.mu.TryLock() {
+					body.mu.Unlock()
+					time.Sleep(time.Millisecond)
+				}
+				return nil
+			}}
+			repo := &model.SourceRepo{ID: uuid.New(), Name: "demo"}
+			env := startGitRouter(t, svc, middleware.NewFailureLimiter(1, 5, nil),
+				GitHandlerOptions{Timeout: tt.timeout, UploadMaxBytes: 4 << 20}, repo, "", "")
 
-	// The response goes out at once; the connection is the server's again
-	// only when it has given up draining the body the client never sent.
-	start := time.Now()
-	_ = conn.SetReadDeadline(start.Add(8 * time.Second))
-	if _, err := http.ReadResponse(bufio.NewReader(conn), nil); err != nil {
-		t.Fatalf("no response: %v", err)
-	}
-	for env.released.Load() == 0 {
-		if time.Since(start) > 5*time.Second {
-			t.Fatalf("the server still held the connection %v after the response (the handler's timeout is 1 s)", time.Since(start))
-		}
-		time.Sleep(20 * time.Millisecond)
+			conn, err := net.Dial("tcp", strings.TrimPrefix(env.srv.URL, "http://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			auth := base64.StdEncoding.EncodeToString([]byte("x:" + keyOwner))
+			fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nAuthorization: Basic %s\r\nContent-Type: application/x-git-upload-pack-request\r\nContent-Length: %d\r\n\r\n0123456789",
+				env.repoPath("demo.git", "/git-upload-pack"), auth, tt.promised)
+
+			// Serve wrote nothing, so the response goes out when the handler
+			// returns; the connection is the server's again only when nothing
+			// waits on the body any more.
+			start := time.Now()
+			_ = conn.SetReadDeadline(start.Add(8 * time.Second))
+			if _, err := http.ReadResponse(bufio.NewReader(conn), nil); err != nil {
+				t.Fatalf("no response: %v", err)
+			}
+			for env.released.Load() == 0 {
+				if time.Since(start) > 5*time.Second {
+					t.Fatalf("the server still held the connection %v after the response (the handler's timeout is %v)", time.Since(start), tt.timeout)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			select {
+			case err := <-readErr:
+				if !errors.Is(err, os.ErrDeadlineExceeded) {
+					t.Errorf("the blocked read ended with %v, want a deadline", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("the blocked read never ended")
+			}
+		})
 	}
 }

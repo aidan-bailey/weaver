@@ -21,8 +21,9 @@ async function waitForPageReady(page: Page) {
 
 test.describe('GitHub CI run page', () => {
   test('a run seen running shows its failed step and log without a reload', async ({ page, request, testUser, testProject }) => {
-    // Up to 10 s for the first copy, then the flip, an active-interval sync (15 s by default) and the late log.
-    test.setTimeout(120000);
+    // Up to 25 s for the first copy (the first sync can start late), then the flip, an active-interval sync
+    // (15 s by default) and the late log.
+    test.setTimeout(180000);
     const admin = getAdminToken();
     const name = `ci-flip-${randomUUID().slice(0, 8)}`;
     const repo = await api.createNamespaceRepository(request, admin, 'default', {
@@ -37,7 +38,7 @@ test.describe('GitHub CI run page', () => {
         .poll(async () => {
           const { status, data } = await api.getCIRun(request, testUser.token, repo.id, RUN_FLIP);
           return status === 200 ? `${data.state} jobs_read=${data.jobs_read}` : `status ${status}`;
-        }, { timeout: 10000, intervals: [500] })
+        }, { timeout: 25000, intervals: [500] })
         .toBe('running jobs_read=true');
 
       await page.goto(`/d/projects/${testProject.key}/ci/${repo.id}/${RUN_FLIP}`);

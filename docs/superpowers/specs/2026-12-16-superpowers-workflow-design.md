@@ -154,6 +154,8 @@ When the item's workflow has `agent_moves_items` set, the session's prompt chang
    - when `merged_status` is set: never move the item there, since Weaver does at the merge;
    - never move the item to a status in the cancelled category.
 
+The section is general: it names no stage rules, which come from the task. A start with no task (a hand start) is told to keep the status on the stage its work is in, moving only along the listed moves, and to leave the status alone when unsure *(my call)*.
+
 The list of moves is bounded so a very large workflow can't crowd out the task *(my call; the builder picks the bound and what the prompt says past it)*.
 
 With the setting off, the rendered prompt doesn't change. `TestRenderAgentPrompt_Golden` pins that, and a second golden covers the setting on.
@@ -169,6 +171,7 @@ In `PullRequestService.Merge`, after `SetMerged` reports that *this* call record
   - otherwise move it there through the work item service, as the person who pressed Merge, with the transition's actions run (`RunTransitionActions`).
 - The move obeys the workflow. With no transition from the item's status to `merged_status`, the item stays put.
 - Running the actions is what ends the session: Review → Done carries an `end_session` action (Part D). The trigger engine's rules are unchanged, so the actions run only when the merger is a signed-in person and the item's assignee. A merge called with an API key moves the item and runs nothing.
+- When someone other than the assignee merges, the item moves, the session stays live, and the merge answer carries the engine's usual not-assignee warning. Merge has no second way to end a session *(my call: one mechanism, the same rule as a move by hand; the person closes the session themselves)*.
 - A failed or skipped move never fails the merge and never unrecords it. The merge answer gains a list saying, per item, whether it moved and why not, with any action warnings. The pull request page shows a failure the way the item page shows a move's warnings. The builder names the field and the keys.
 - Weaver records the move on the Logs page, as the guide for capture points describes (`docs/claude/adding-a-server-log-capture-point.md`).
 - Merging an already merged pull request, and a call whose `SetMerged` returned false, move nothing.
@@ -218,7 +221,13 @@ Transitions aren't per actor, so "who" is what the instructions and the actions 
 | Review → Done | `end_session`, no final prompt |
 
 - `post_output_as_comment` and `allow_home_repo` are off on all of them *(my call: as Dev Workflow's; an admin can turn them on)*.
-- `continue_branch` is on so that an item cancelled and started again keeps its branch and its pull request *(my call)*.
+- `continue_branch` is on so that an item cancelled and started again keeps its branch and its pull request *(my call)*. A reopened item whose pull request was merged gets a new branch: a continuing start already cuts one when the branch's pull request is merged, or closed with none open.
+
+**When the start can't run.** The move into Design is saved before its action runs, so these leave the item in Design with the engine's existing warning and no new mechanism *(my call)*:
+
+- the mover isn't the item's assignee, or the item has none (`transition_action_not_assignee`): assign the item, move it back and start again;
+- a session is already live on the item, for example one started by hand (`transition_session_active`): carry on in that session, or close it and move the item again;
+- the earlier session is still closing: the start is queued behind it, as any `start_session` is today.
 
 **Seeding rules.**
 
@@ -281,8 +290,10 @@ Each at the entry point the real client hits.
   - an item whose workflow has no merged status stays;
   - no transition from the item's status: the merge answers 200, the item stays, and the answer says why;
   - the merger is the assignee: the move's `end_session` action runs;
+  - the merger is not the assignee: the item moves, the session stays live, and the answer carries the warning;
   - an API-key merge: the item moves and no action runs;
   - an already merged pull request, and a lost `SetMerged` race, move nothing.
+- **Start** (handler tests that send the move into Design): the session starts with the skill's body as its task; a non-assignee and a live session each leave the item in Design with their warning; a restart after a merged pull request cuts a new branch.
 - **Seed:** a fresh database gets the workflow with its statuses, moves, settings and actions; a second run changes nothing; an admin-made workflow of the same name is left alone; a new project still defaults to Task Workflow.
 - **MCP:** `get_workflows` prints both settings; `save_workflow` accepts them and shows their diff lines; the key lists in Go and `workflowApproval.ts` agree.
 - **Web** (Vitest): the approval card parses and shows both fields; the editors' pure helpers reset the select when its status is removed.
@@ -322,4 +333,6 @@ For Aidan to check; each is marked *(my call)* where it appears.
 8. An admin-made workflow already named "Superpowers Workflow" is left alone, and nothing is seeded.
 9. The session never asks how to execute: it uses subagent-driven development, and never a supervised flow.
 10. The pull request is opened before the final checks, as in Dev Workflow.
-11. A hand start (the item's Start button) on such a workflow gets the `## Status` section but not the skill, which only the move into Design carries.
+11. A hand start (the item's Start button) on such a workflow gets the `## Status` section but not the skill, which only the move into Design carries. It is told to keep the status on the stage its work is in.
+12. Only the item's assignee starts or ends a session through a move, as today. A merge by anyone else moves the item and leaves the session live, with a warning.
+13. A move into Design that can't start a session (no assignee, a live session) leaves the item in Design with the existing warning.

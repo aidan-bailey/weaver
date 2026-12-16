@@ -202,8 +202,9 @@ func (s *SourceRepoService) SetCloneURLBase(baseURL string) {
 }
 
 // cloneURL is the URL git clones repo from: the git route's path under
-// baseURL. The route compares its last segment, less one ".git", with the
-// repository's name, so the name is escaped to a single segment.
+// baseURL. The route finds the repository by its ID and ignores the name,
+// which is for people: git names the clone's directory from the last segment,
+// so the name is escaped to a single segment.
 func cloneURL(baseURL string, repo *model.SourceRepo) string {
 	return strings.TrimRight(baseURL, "/") + "/git/" + repo.ID.String() + "/" + url.PathEscape(repo.Name) + ".git"
 }

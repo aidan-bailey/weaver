@@ -226,9 +226,9 @@ and stay.
   routes answer "not mirrored") and comes back with its work when it is linked again; a deleted
   repository's stays on the volume until someone removes it by hand.
 - **Loom and the copy.** Loom cloning from the copy and moving a workspace's origin between the
-  copy and GitHub are built (design:
-  `docs/superpowers/specs/2026-12-16-loom-clones-from-weaver-design.md`; Weaver's half is under
-  Loom agent sessions below, and loom's half is ADEVT-1552 in loom's repository). **Not built
+  copy and GitHub: Weaver's half is built (design:
+  `docs/superpowers/specs/2026-12-16-loom-clones-from-weaver-design.md`; it is under
+  Loom agent sessions below), and loom's half is ADEVT-1552 in loom's repository, not yet built. **Not built
   yet** (the hosting design's section 7 and its order): sending a branch to GitHub; ahead and
   diverged shown in the UI.
 - `repository.mirror` (`workers.MirrorTask`) is a `PeriodicTask` that runs every
@@ -1250,39 +1250,47 @@ sidebar entry, palette entries and workspace link show for that user too.
     being set up, and exists only while a set-up is wanted: `state` (`pending`, `cloning`, `failed`),
     `error_key`, `detail` (loom's own text), `retry`, `attempts`, `next_attempt_at`, `attempted_at`. The
     row is created by `SourceRepoService.CreateNamespaceRepo` when `SetLoomSetups` was called, which
-    `api/cmd/server/main.go` does only with loom configured. A repository created with loom off, or before
-    the migration, therefore has none and is never set up by itself; only "Set up in loom" gives it one.
-    `UpdateNamespaceRepo` drops the row whenever its input sets or clears `loom_workspace`, so a
-    workspace removed on purpose is not made again, and `Complete` drops it once the workspace is
-    stored. `Complete` is one statement that sets `loom_workspace` only where none is set, so a
-    workspace picked by hand is never overwritten.
+    `api/cmd/server/main.go` does only with loom configured and hosting on (`MIRROR_DIR` set: loom
+    clones from Weaver's copy, which with hosting off never exists). A repository created with loom
+    or hosting off, or before the migration, therefore has none and is never set up by itself; only
+    "Set up in loom" gives it one, and with hosting off that answers `loom_hosting_off`.
+    `UpdateNamespaceRepo` drops the row whenever its input carries `loom_workspace`, even unchanged,
+    so a workspace removed on purpose is not made again. `Complete` drops the row whether or not it
+    stores anything, and is one statement that sets `loom_workspace` only where none is set (and the
+    repository is live), so a workspace picked by hand is never overwritten.
   - **The worker's `loom.workspaces`** (`LoomWorkspaceService.Advance`, every 30 s, its own task so a slow
-    clone request never delays `loom.sync`, registered only with loom configured) takes up to
+    clone request never delays `loom.sync`, registered only with loom configured and `MIRROR_DIR` set) takes up to
     `loomWorkspaceBatch` due rows of live repositories that a project uses, that have no workspace and
     whose copy has synced once, and stops after `loomWorkspaceBudget`. It first checks that the Loom
     Agent may push to the repository (`resolveRepoWriteAccess` for that user): if not, the row is
     `failed` with `loom_agent_no_repo_access` (or `agent_user_missing`), loom is not called, and the
-    row is checked again in `loomSetupPoll`, with no failure counted. Otherwise it calls
+    row is checked again in `loomSetupPoll` (15 s, under the task's 30 s interval so the next run
+    finds the row due), with no failure counted. Otherwise it calls
     `EnsureWorkspace` with `retry` true when the row asks for it or has failed, and by the answer:
     `ready` stores the workspace's name; `cloning` records `cloning` and asks again in
     `loomSetupPoll`; `failed` records `loom_clone_failed` with loom's text; a 409 (`RejectedError`)
     records `loom_setup_refused` with loom's reason; a loom 404 or 405 records
     `loom_workspace_setup_unsupported`, asks again in `loomSetupUnsupported` and ends the run; an
-    unreachable or unauthorized loom records nothing and ends the run, so the next run tries again.
+    unreachable or unauthorized loom records nothing and ends the run, so the next run tries again;
+    any other answer (a loom 5xx, a body that can't be read, `ready` with no name, an unknown state)
+    is logged and the row is postponed by `loomSetupRetryFloor` (`LoomSetupRepository.Postpone`: its
+    state, error and failure count stay), so it neither starves the rest of the batch nor fills the log.
     A failure that loom answered counts toward the backoff: the next call waits
     `loomSetupRetryFloor` doubled per earlier failure, up to `loomSetupRetryCeiling`. Clicking "Set
     up in loom" or "Try again" makes the row `pending`, due now, with the failure count cleared and
-    `retry` true. A set-up takes two runs: one answers `cloning`, a later one `ready`.
+    `retry` true. A fresh clone takes two runs, one answering `cloning` and a later one `ready`; a
+    workspace loom already has for the repository (an adopted one) is `ready` on the first.
   - **Routes**, under `/api/v1/namespaces/{slug}/repositories/{repoId}`, for a namespace owner or
     admin (`resolveNamespace`, the rule for setting `loom_workspace`; a repository of another
     namespace is 404, and loom off is 503 `loom_not_configured`). Each answers
     `{workspace, origin, setup: {state, error, detail, at}, warning}` through named response structs:
     `GET …/loom` reads it; `POST …/loom/setup` makes the repository's row `pending` with `retry` true
-    (409 `loom_setup_has_workspace` when it has a workspace); `PUT …/loom/origin` with `{target}` of
+    (409 `loom_setup_has_workspace` when it has a workspace, 409 `loom_hosting_off` with hosting
+    off); `PUT …/loom/origin` with `{target}` of
     `weaver` or `github` (400 `loom_origin_target_invalid` otherwise) asks loom to move the
     repository's workspace and answers the state read again, with loom's `warning`. A move needs a
     workspace (422 `agent_repo_no_workspace`), and a move to Weaver is refused before loom is called
-    when the copy has never synced (409 `loom_repo_not_synced`) or the Loom Agent may not push
+    with hosting off (409 `loom_hosting_off`), when the copy has never synced (409 `loom_repo_not_synced`) or the Loom Agent may not push
     (409 `loom_agent_no_repo_access`, or `agent_user_missing`); loom's own refusal comes through as
     `loom_rejected`. A move whose answer never arrived or can't be read is 503
     `loom_origin_unconfirmed`, since it may still be running, and an older loom is 503

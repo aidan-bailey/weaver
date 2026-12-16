@@ -231,17 +231,22 @@ func TestFindCIRuns_Filters(t *testing.T) {
 		t.Errorf("list query = %v, want branch=main and state=failed", q)
 	}
 
-	// A later page asks the list alone, with its cursor.
+	// A later page lists with its cursor and reads the summary only for its sync flag.
 	api2 := newFakeAPI(t)
+	api2.data("GET /api/v1/ci-runs/summary", ciSummaryJSON(true, ciSummaryRepoJSON(ciRepoJSON(ciWeaverID, "weaver", "acme/weaver", "main"), nil)))
 	api2.on("GET /api/v1/ci-runs", ciList(nil, ""))
-	if _, isErr := runTool(t, handleFindCIRuns, map[string]any{"namespace": "personal", "cursor": "c-9"}); isErr {
+	text, isErr = runTool(t, handleFindCIRuns, map[string]any{"namespace": "personal", "cursor": "c-9"})
+	if isErr {
 		t.Fatal("cursor call failed")
 	}
 	if q := ciQuery(t, api2, "/api/v1/ci-runs"); q.Get("cursor") != "c-9" || q.Get("namespace") != "personal" {
 		t.Errorf("cursor call query = %v", q)
 	}
-	if len(api2.sent("GET /api/v1/ci-runs/summary")) != 0 {
-		t.Errorf("a later page repeats the summary: %v", api2.requests())
+	if q := ciQuery(t, api2, "/api/v1/ci-runs/summary"); q.Get("namespace") != "personal" || q.Get("cursor") != "" {
+		t.Errorf("the sync check's query = %v, want the scope alone", q)
+	}
+	if strings.Contains(text, "Default branches") || strings.Contains(text, "not being updated") {
+		t.Errorf("a later page with sync on repeats the first page's blocks:\n%s", text)
 	}
 
 	// An ambiguous name is refused before any ci-runs request, naming each full name.
@@ -748,5 +753,39 @@ func TestFindCIRuns_ManyRepositoriesNameHowManyDefaultBranchesWereLeftOut(t *tes
 	want := fmt.Sprintf("- default branches of %d more repositories: narrow with repository or project", len(repos)-shown)
 	if !strings.Contains(text, want) {
 		t.Errorf("the trailer lacks %q:\n%s", want, text[max(0, len(text)-400):])
+	}
+}
+
+func TestFindCIRuns_ALaterPageSaysWhenSyncIsOff(t *testing.T) {
+	api := newFakeAPI(t)
+	weaver := ciRepoJSON(ciWeaverID, "weaver", "acme/weaver", "main")
+	run := ciRunJSON(weaver, 7, "succeeded", nil)
+	api.data("GET /api/v1/ci-runs/summary", ciSummaryJSON(false, ciSummaryRepoJSON(weaver, nil)))
+	api.on("GET /api/v1/ci-runs", ciList([]map[string]any{run}, ""))
+	text, isErr := runTool(t, handleFindCIRuns, map[string]any{"cursor": "c-9"})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	first, _, _ := strings.Cut(text, "\n")
+	if !strings.Contains(first, "not being updated") {
+		t.Errorf("first line = %q, want it to say the copy is not being updated", first)
+	}
+	if strings.Contains(text, "Default branches") {
+		t.Errorf("a later page repeats the default-branch block:\n%s", text)
+	}
+	if !strings.Contains(text, "run 7") {
+		t.Errorf("the page's runs are missing:\n%s", text)
+	}
+}
+
+func TestFindCIRuns_ALaterPageListsRunsWhenTheSummaryFails(t *testing.T) {
+	// The sync note is advice; a summary that fails must not cost the page.
+	api := newFakeAPI(t)
+	weaver := ciRepoJSON(ciWeaverID, "weaver", "acme/weaver", "main")
+	api.fails("GET /api/v1/ci-runs/summary", http.StatusForbidden, "no")
+	api.on("GET /api/v1/ci-runs", ciList([]map[string]any{ciRunJSON(weaver, 7, "succeeded", nil)}, ""))
+	text, isErr := runTool(t, handleFindCIRuns, map[string]any{"cursor": "c-9"})
+	if isErr || !strings.Contains(text, "run 7") {
+		t.Errorf("isErr=%v, want the page's runs:\n%s", isErr, text)
 	}
 }

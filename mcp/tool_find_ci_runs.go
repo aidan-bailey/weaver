@@ -383,13 +383,20 @@ func encodeCIQuery(q url.Values) string {
 
 func listCIRuns(c *Client, scope url.Values, a findCIRunsArgs) *mcp.CallToolResult {
 	out := &output{}
-	if a.Cursor == "" {
+	const syncOffNote = "CI sync is turned off, so this copy is not being updated: what follows may be out of date.\n"
+	if a.Cursor != "" {
+		// The summary is read for its sync flag alone, and the page lists
+		// without it when it fails: the note is advice.
+		if summary, err := c.CIRunsSummary(scope); err == nil && !summary.SyncEnabled {
+			out.add(syncOffNote)
+		}
+	} else {
 		summary, err := c.CIRunsSummary(scope)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error())
 		}
 		if !summary.SyncEnabled {
-			out.add("CI sync is turned off, so this copy is not being updated: what follows may be out of date.\n")
+			out.add(syncOffNote)
 		}
 		if len(summary.Repositories) == 0 {
 			out.add("No GitHub repositories in scope, so there are no CI runs to read.\n")

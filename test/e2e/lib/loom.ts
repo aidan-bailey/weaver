@@ -56,6 +56,8 @@ export interface StubSession {
     account?: string;
     model?: string;
     effort?: string;
+    /** Set only for a session that runs as an agent with a permission mode. */
+    permission_mode?: string;
     mcp_servers?: Record<string, { command: string; env?: Record<string, string> }>;
   };
   answers: { ask: string; body: Record<string, unknown> }[];

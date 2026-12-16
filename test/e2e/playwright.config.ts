@@ -34,7 +34,7 @@ export default defineConfig({
       // first so other tests that depend on that state don't race.
       name: 'admin',
       testMatch: /tests\/admin\//,
-      testIgnore: /tests\/admin\/(assistant-agentic-workflow|assistant-runs|assistant-waiting|item-checks|item-findings|assistant-agents|assistant-agents-dock|assistant-agent-runs|assistant-screens)\.spec\.ts$/,
+      testIgnore: /tests\/admin\/(assistant-agentic-workflow|assistant-runs|assistant-waiting|item-checks|item-findings|assistant-agents|assistant-agents-dock|assistant-agent-runs|assistant-screens|session-agents)\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
     },
@@ -101,7 +101,7 @@ export default defineConfig({
       dependencies: ['admin-item-checks'],
     },
     {
-      // Admin › Assistant agents (ADEVT-917): agents are global and the spec edits the built-in Assistant's
+      // Admin › Agents (ADEVT-917): agents are global and the spec edits the built-in Assistant's
       // instructions, which every assistant spec's chats run with, so it runs alone, after the whole
       // assistant chain: after admin-assistant-agents-dock, whose docks would list its agents, and
       // admin-assistant-agent-runs, which makes an agent of its own.
@@ -121,6 +121,17 @@ export default defineConfig({
       dependencies: ['admin-assistant-agents'],
     },
     {
+      // Session agents (ADEVT-950): an admin makes an agent a loom session runs as, a session starts as it by hand and
+      // by a transition action, and shows its name. An agent is global (the Start dialog's "Run as" and every dock's
+      // tab read it), so the spec runs alone, after the whole agent chain, makes its agent in its first test and
+      // deletes it in afterAll.
+      name: 'admin-session-agents',
+      testMatch: /tests\/admin\/session-agents\.spec\.ts$/,
+      fullyParallel: false,
+      use: { ...devices['Desktop Chrome'] },
+      dependencies: ['admin-assistant-screens'],
+    },
+    {
       // After admin tests: configure SMTP (Mailpit) and enable auth providers
       // so chromium tests can use email registration without touching settings.
       name: 'chromium-setup',
@@ -136,6 +147,7 @@ export default defineConfig({
         'admin-assistant-agent-runs',
         'admin-assistant-agents',
         'admin-assistant-screens',
+        'admin-session-agents',
       ],
     },
     {

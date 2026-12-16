@@ -868,7 +868,7 @@ export interface TransitionAction {
   id: string;
   transition_id: string;
   action_type: 'start_session' | 'prompt_session' | 'end_session' | 'run_agent';
-  /** The assistant agent's key; set on a run_agent action only. */
+  /** The assistant agent's key: a chat agent on a run_agent action, a session agent on a start_session action (null for none). */
   agent: string | null;
   prompt: string | null;
   skill_name: string | null;
@@ -2915,6 +2915,12 @@ export interface AssistantAgentInput {
   unattended_rule?: string;
   model?: string;
   effort?: string;
+  /** Where the agent runs: 'chat' (the default) or 'session', a loom session's agent. */
+  place?: 'chat' | 'session';
+  /** A session agent's loom account; unset takes the workspace's. */
+  account?: string;
+  /** A session agent's loom permission mode; unset takes the workspace's. */
+  permission_mode?: string;
 }
 
 /** Creates an assistant agent through the admin API (POST /admin/assistant-agents). */
@@ -2964,6 +2970,11 @@ export interface AssistantAgentDetail {
   unattended_rule: string;
   model: string | null;
   effort: string | null;
+  /** 'chat' or 'session'. */
+  place: string;
+  /** A session agent's loom account and permission mode; null where it sets none. */
+  account: string | null;
+  permission_mode: string | null;
   instructions: string;
   instructions_default: boolean;
   default_instructions?: string;

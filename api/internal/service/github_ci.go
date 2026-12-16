@@ -237,13 +237,23 @@ func (s *GitHubCIService) Get(ctx context.Context, info *model.AuthInfo, repoID 
 }
 
 // RequestSync asks for a sync of every repository in scope, leaving alone one
-// attempted under ciSyncRequestMinAge ago, and returns how many it queued.
+// attempted under ciSyncRequestMinAge ago, and returns how many it queued. It
+// queues nothing while an administrator has CI sync switched off: no worker
+// would claim the repositories, and marking them due would leave them due the
+// moment sync is switched back on.
 func (s *GitHubCIService) RequestSync(ctx context.Context, info *model.AuthInfo, q model.ScopeQuery) (int64, error) {
 	repos, err := s.scopeRepos(ctx, info, q)
 	if err != nil {
 		return 0, err
 	}
 	if len(repos) == 0 {
+		return 0, nil
+	}
+	settings, err := s.settings.Effective(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("reading CI sync settings: %w", err)
+	}
+	if !settings.Enabled {
 		return 0, nil
 	}
 	n, err := s.syncs.RequestSync(ctx, ciRepoIDs(repos), ciSyncRequestMinAge)

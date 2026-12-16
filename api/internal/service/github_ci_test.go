@@ -345,3 +345,27 @@ func TestGitHubCIService_RequestSync_PassesScopeReposAndMinAge(t *testing.T) {
 		t.Errorf("scope calls = %+v", e.scope.calls)
 	}
 }
+
+func TestGitHubCIService_RequestSync_OffQueuesNothing(t *testing.T) {
+	e := newGCIEnv(3)
+	e.settings.s.Enabled = false
+	n, err := e.svc.RequestSync(context.Background(), gciInfo(), model.ScopeQuery{})
+	if err != nil || n != 0 {
+		t.Fatalf("RequestSync = %d, %v; want 0, nil", n, err)
+	}
+	if e.syncs.requestCall != 0 {
+		t.Errorf("RequestSync reached the repository %d times while CI sync is off", e.syncs.requestCall)
+	}
+}
+
+func TestGitHubCIService_RequestSync_SettingsErrorIsReturned(t *testing.T) {
+	e := newGCIEnv(1)
+	boom := errors.New("settings down")
+	e.settings.err = boom
+	if _, err := e.svc.RequestSync(context.Background(), gciInfo(), model.ScopeQuery{}); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the settings error", err)
+	}
+	if e.syncs.requestCall != 0 {
+		t.Errorf("RequestSync reached the repository %d times after a settings error", e.syncs.requestCall)
+	}
+}

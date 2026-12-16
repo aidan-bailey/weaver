@@ -619,6 +619,21 @@ func TestCIHandler_Sync(t *testing.T) {
 	}
 }
 
+func TestCIHandler_Sync_OffQueuesNothing(t *testing.T) {
+	e := newCIHEnv(t)
+	e.settings.enabled = false
+	w := e.do(http.MethodPost, "/sync", true)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	if q := decodeMap(t, w)["data"].(map[string]any)["queued"]; q != float64(0) {
+		t.Errorf("queued = %v, want 0 while CI sync is off", q)
+	}
+	if e.syncs.calls != 0 {
+		t.Errorf("RequestSync ran %d times, want none while CI sync is off", e.syncs.calls)
+	}
+}
+
 func TestCIHandler_Unauthenticated(t *testing.T) {
 	e := newCIHEnv(t)
 	id := e.repoA.Repo.ID.String()

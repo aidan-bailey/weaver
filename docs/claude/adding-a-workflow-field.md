@@ -21,7 +21,7 @@ API (`api/`):
 6. **Error key:** each new `model.NewKeyedError` key in every locale file under `web/src/i18n/` (`errors.workflow_merged_status_unknown`); the i18n completeness test fails a missing one.
 
 MCP (`mcp/`, its own module):
-7. `mcp/client.go` and `mcp/workflow_actions.go`: the field on the workflow type the client reads and on the save body (pointer plus `omitempty`, so the tool can send absent).
+7. `mcp/workflow_actions.go`: the field on `WorkflowDetail`, which `get_workflows` reads, and on the save body (pointer plus `omitempty`, so the tool can send absent). Add it to `Workflow` in `mcp/client.go`, the list type, only when a tool shows it from the list.
 8. `mcp/tool_save_workflow.go`: the key in `saveWorkflowKeys` (an unlisted key is refused as unknown), the schema and the description. `mcp/tool_get_workflows.go`: the field in the output.
 9. **The definition size target.** The new schema grows the tool definitions; shorten descriptions to fit, and never raise `maxDefinitionBytes` (`mcp/server_test.go`) for this. Follow [`adding-an-mcp-tool.md`](adding-an-mcp-tool.md) for anything else a tool change touches.
 

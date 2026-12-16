@@ -7,9 +7,11 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -366,5 +368,43 @@ func TestDB_Workflow_CreateWithActions(t *testing.T) {
 		if a.Position != 0 {
 			t.Errorf("the other workflow's transition gained action %s at position %d", a.ID, a.Position)
 		}
+	}
+
+	// An action on the workflow's own transition passes the Go check and fails
+	// in the database: an end_session action takes only the end policy, and the
+	// table's CHECK refuses another. The valid action before it is already
+	// inserted when that happens, so a leftover row would show the transaction
+	// did not roll back.
+	wf := &model.Workflow{
+		ID: uuid.New(), Name: "Rejected by the database",
+		Statuses: []model.WorkflowStatus{
+			{Name: "open", DisplayName: "Open", Category: model.CategoryTodo, Position: 0},
+			{Name: "done", DisplayName: "Done", Category: model.CategoryDone, Position: 1},
+		},
+		Transitions: []model.WorkflowTransition{{ID: uuid.New(), FromStatus: "open", ToStatus: "done"}},
+	}
+	good := model.TransitionAction{
+		ID: uuid.New(), TransitionID: wf.Transitions[0].ID, ActionType: model.TransitionActionEndSession,
+		SessionPolicy: model.SessionPolicyEnd, ContextFields: []string{}, Enabled: true,
+	}
+	bad := good
+	bad.ID, bad.Position, bad.SessionPolicy = uuid.New(), 1, model.SessionPolicyNew
+	err = repo.CreateWithActions(ctx, wf, []model.TransitionAction{good, bad})
+	if err == nil || !strings.Contains(err.Error(), "workflow_transition_actions_type_policy") {
+		t.Fatalf("CreateWithActions with an action the table refuses = %v, want the type/policy CHECK to fail", err)
+	}
+	if _, err := repo.GetByID(ctx, wf.ID); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("GetByID after the database failure = %v, want ErrNotFound (no workflow row)", err)
+	}
+	var rows int
+	if err := db.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM workflow_statuses WHERE workflow_id = $1) +
+		(SELECT count(*) FROM workflow_transitions WHERE workflow_id = $1) +
+		(SELECT count(*) FROM workflow_transition_actions WHERE id = ANY($2))`,
+		wf.ID, pq.Array([]uuid.UUID{good.ID, bad.ID})).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Errorf("%d status, transition or action rows remain after the rolled-back create", rows)
 	}
 }

@@ -194,6 +194,7 @@ func LogExcerpt(r io.Reader, failed []StepWindow) (excerpt string, truncated boo
 		}
 		line = ansiEscape.ReplaceAllString(line, "")
 		line = strings.ReplaceAll(line, "\x1b", "")
+		line = afterLastCR(line)
 		line = strings.ToValidUTF8(line, "�")
 
 		all.push(line, cut)
@@ -242,6 +243,17 @@ func readLine(br *bufio.Reader) (line []byte, cut bool, err error) {
 		line = bytes.TrimSuffix(line, []byte("\r"))
 		return line, cut, rerr
 	}
+}
+
+// afterLastCR returns what a terminal would show of the line once its
+// carriage returns ran: the text after the last CR, which is how a progress bar
+// redraws itself. CRs at the end of the line are its line ending, not a redraw.
+func afterLastCR(line string) string {
+	line = strings.TrimRight(line, "\r")
+	if i := strings.LastIndexByte(line, '\r'); i >= 0 {
+		return line[i+1:]
+	}
+	return line
 }
 
 // splitTimestamp splits "2026-12-16T08:00:01.1234567Z text" into the time and

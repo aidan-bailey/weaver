@@ -159,6 +159,26 @@ func TestLineRing_ClearsDroppedSlots(t *testing.T) {
 	}
 }
 
+func TestLogExcerpt_CarriageReturnKeepsTheLastRedraw(t *testing.T) {
+	tests := []struct{ name, in, want string }{
+		{"a progress bar keeps its last redraw", logLine(1, "10%\r50%\r100%"), "100%"},
+		{"the CR of a CRLF line ending is not a redraw", logLine(1, "done") + "\r\n" + logLine(2, "next") + "\r\n", "done\nnext"},
+		{"a redraw before a CRLF ending", logLine(1, "10%\r100%") + "\r\n", "100%"},
+		{"a CR at the end of the last line without LF ends the line", logLine(1, "last") + "\r", "last"},
+		{"CRs that end a line are all line ending", logLine(1, "kept") + "\r\r\n", "kept"},
+		{"the timestamp is not part of the redrawn text", logLine(1, "a\rb") + "\n" + logLine(2, "c"), "b\nc"},
+		{"a leading CR keeps what follows it", logLine(1, "\rtext"), "text"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, err := LogExcerpt(strings.NewReader(tc.in), nil)
+			if err != nil || got != tc.want {
+				t.Errorf("excerpt = %q, err = %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestLogExcerpt_OddInput(t *testing.T) {
 	t.Run("no timestamps", func(t *testing.T) {
 		got, _, err := LogExcerpt(strings.NewReader("alpha\nbeta\n"), []StepWindow{{Start: at(1), End: at(2)}})

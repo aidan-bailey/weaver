@@ -3,6 +3,8 @@ package model
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -130,6 +132,31 @@ func TestCISyncSettings_Validate(t *testing.T) {
 			}
 			if !tt.ok && !errors.Is(err, ErrValidation) {
 				t.Fatalf("Validate() = %v, want ErrValidation", err)
+			}
+		})
+	}
+}
+
+func TestParseCISyncSettings_NamesTheFirstFieldOutOfRange(t *testing.T) {
+	huge := int64(math.MaxInt64/int64(time.Second)) + 1
+	cases := []struct {
+		name  string
+		raw   string
+		field string
+	}{
+		{"all three", fmt.Sprintf(`{"enabled":true,"interval_seconds":%d,"active_interval_seconds":%d,"anon_interval_seconds":%d}`, huge, huge, huge), "interval_seconds"},
+		{"the last two", fmt.Sprintf(`{"enabled":true,"interval_seconds":60,"active_interval_seconds":%d,"anon_interval_seconds":%d}`, huge, -huge), "active_interval_seconds"},
+		{"the first and last", fmt.Sprintf(`{"enabled":true,"interval_seconds":%d,"active_interval_seconds":15,"anon_interval_seconds":%d}`, -huge, huge), "interval_seconds"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// A map's iteration order is random, so one run could name the
+			// first field by chance; many runs cannot.
+			for range 200 {
+				_, err := ParseCISyncSettings(json.RawMessage(c.raw))
+				if !errors.Is(err, ErrValidation) || !strings.HasSuffix(err.Error(), ": "+c.field+" is out of range") {
+					t.Fatalf("error = %v, want ErrValidation naming %s", err, c.field)
+				}
 			}
 		})
 	}

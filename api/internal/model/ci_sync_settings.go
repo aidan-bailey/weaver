@@ -106,13 +106,17 @@ func ParseCISyncSettings(raw json.RawMessage) (CISyncSettings, error) {
 	}
 	// A count of seconds beyond what a Duration holds would wrap into range.
 	const limit = math.MaxInt64 / int64(time.Second)
-	for field, n := range map[string]int64{
-		"interval_seconds":        *in.IntervalSeconds,
-		"active_interval_seconds": *in.ActiveIntervalSeconds,
-		"anon_interval_seconds":   *in.AnonIntervalSeconds,
+	// In the order Validate checks them, so the error names the first one wrong.
+	for _, f := range []struct {
+		field string
+		n     int64
+	}{
+		{"interval_seconds", *in.IntervalSeconds},
+		{"active_interval_seconds", *in.ActiveIntervalSeconds},
+		{"anon_interval_seconds", *in.AnonIntervalSeconds},
 	} {
-		if n > limit || n < -limit {
-			return CISyncSettings{}, fmt.Errorf("%w: %s is out of range", ErrValidation, field)
+		if f.n > limit || f.n < -limit {
+			return CISyncSettings{}, fmt.Errorf("%w: %s is out of range", ErrValidation, f.field)
 		}
 	}
 	return CISyncSettings{

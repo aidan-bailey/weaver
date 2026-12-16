@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { RepoLoomState } from '@/api/repositories'
-import { repoLoomView, followWorkspace } from './repoLoom'
+import { repoLoomView, followWorkspace, freshLoomState } from './repoLoom'
 
 const t = (key: string) => key
 
@@ -89,5 +89,21 @@ describe('followWorkspace', () => {
 
   it('keeps the value when the state agrees', () => {
     expect(followWorkspace('weaver', 'weaver', 'weaver')).toBe('weaver')
+  })
+})
+
+describe('freshLoomState', () => {
+  const cached = state({ workspace: 'a', origin: 'github' })
+
+  it('drops a cached answer that was there before the panel mounted', () => {
+    expect(freshLoomState(cached, false)).toBeUndefined()
+  })
+
+  it('keeps an answer fetched after the panel mounted', () => {
+    expect(freshLoomState(cached, true)).toBe(cached)
+  })
+
+  it('has nothing before any answer', () => {
+    expect(freshLoomState(undefined, true)).toBeUndefined()
   })
 })

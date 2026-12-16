@@ -52,3 +52,14 @@ export function followWorkspace(formValue: string, openedWith: string, stateWork
   if (stateWorkspace !== null && stateWorkspace !== formValue && formValue === openedWith) return stateWorkspace
   return formValue
 }
+
+/**
+ * The state the panel may show and hand to the form: only an answer the API
+ * gave after the panel mounted. The query's cache outlives the dialog, so on a
+ * reopen it still holds an older answer (the workspace before a save, or
+ * before a clone finished), which would flip the select back to a value the
+ * user had changed or cleared.
+ */
+export function freshLoomState(state: RepoLoomState | undefined, fetchedAfterMount: boolean): RepoLoomState | undefined {
+  return fetchedAfterMount ? state : undefined
+}

@@ -88,6 +88,9 @@ export function useRepoLoomState(slug: string, repoId: string, enabled: boolean)
     queryFn: () => getRepoLoomState(slug, repoId),
     enabled: enabled && !!slug && !!repoId,
     retry: false,
+    // Every open of the dialog reads the state again; the panel uses nothing from before it opened.
+    staleTime: 0,
+    refetchOnMount: 'always',
     refetchInterval: (query) => {
       const setup = query.state.data?.setup.state
       return setup === 'pending' || setup === 'cloning' ? LOOM_SETUP_POLL_MS : false

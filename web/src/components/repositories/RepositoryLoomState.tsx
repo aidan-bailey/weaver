@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/Button'
 import type { SourceRepo } from '@/api/repositories'
 import { useMoveRepoLoomOrigin, useRepoLoomState, useRequestRepoLoomSetup } from '@/hooks/useRepositories'
 import { getLocalizedError } from '@/utils/apiError'
-import { repoLoomView } from '@/utils/repoLoom'
+import { freshLoomState, repoLoomView } from '@/utils/repoLoom'
 
 interface RepositoryLoomStateProps {
   /** The namespace slug the repository belongs to. */
@@ -32,7 +32,8 @@ export function RepositoryLoomState({ slug, repo, onWorkspace }: RepositoryLoomS
   // The move the user pressed and has not yet confirmed.
   const [confirming, setConfirming] = useState<MoveTarget | null>(null)
 
-  const state = query.data
+  // Not the cache's answer from an earlier open: it would flip the select back to a stale workspace.
+  const state = freshLoomState(query.data, query.isFetchedAfterMount)
   const workspace = state ? state.workspace : undefined
   useEffect(() => {
     if (workspace !== undefined) onWorkspace(workspace)

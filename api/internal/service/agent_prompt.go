@@ -102,7 +102,7 @@ type agentPromptStatus struct {
 	Workflow  string                  // the workflow's name
 	Current   string                  // display name of the item's status; the raw name when the workflow lacks it
 	Statuses  []agentPromptStatusName // in position order
-	Moves     []agentPromptMove       // at most agentPromptMaxMoves, in the workflow's order
+	Moves     []agentPromptMove       // at most agentPromptMaxMoves: the current status's first, then the workflow's order
 	MovesMore int                     // moves left out
 	Merged    string                  // display name of merged_status, "" for none
 	Cancelled []string                // display names of cancelled-category statuses
@@ -166,7 +166,13 @@ func agentPromptStatusFor(wf *model.Workflow, current string) *agentPromptStatus
 		}
 		return d
 	}
-	for _, t := range wf.Transitions {
+	// The moves out of the item's status are the ones the session needs, so
+	// they come before the cut.
+	transitions := slices.Clone(wf.Transitions)
+	slices.SortStableFunc(transitions, func(a, b model.WorkflowTransition) int {
+		return outOfCurrent(a, current) - outOfCurrent(b, current)
+	})
+	for _, t := range transitions {
 		if len(st.Moves) == agentPromptMaxMoves {
 			st.MovesMore++
 			continue
@@ -178,6 +184,14 @@ func agentPromptStatusFor(wf *model.Workflow, current string) *agentPromptStatus
 		st.Moves = append(st.Moves, m)
 	}
 	return st
+}
+
+// outOfCurrent is 0 for a transition out of the status current, 1 for any other.
+func outOfCurrent(t model.WorkflowTransition, current string) int {
+	if t.FromStatus == current {
+		return 0
+	}
+	return 1
 }
 
 // agentEnvPromptList is the prompt's list of variable names: the first

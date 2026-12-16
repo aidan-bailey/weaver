@@ -75,6 +75,7 @@ describe('buildNavigationCatalog — scope pages', () => {
       'sidebar.milestones',
       'sidebar.issues',
       'sidebar.pullRequests',
+      'sidebar.ci',
       'sidebar.repositories',
       'sidebar.queues',
       'sidebar.workflows',
@@ -83,7 +84,7 @@ describe('buildNavigationCatalog — scope pages', () => {
     expect(scope[0].target).toEqual({ kind: 'route', to: '/d/projects/TF' })
     expect(scope[1].target).toEqual({ kind: 'route', to: '/d/projects/TF/graph' })
     expect(scope[2].target).toEqual({ kind: 'route', to: '/d/projects/TF/items' })
-    expect(scope[6].target).toEqual({ kind: 'route', to: '/d/projects/TF/repositories' })
+    expect(scope[7].target).toEqual({ kind: 'route', to: '/d/projects/TF/repositories' })
   })
 
   it('lists Agents between Repositories and Queues when agents are enabled', () => {
@@ -95,13 +96,14 @@ describe('buildNavigationCatalog — scope pages', () => {
       'sidebar.milestones',
       'sidebar.issues',
       'sidebar.pullRequests',
+      'sidebar.ci',
       'sidebar.repositories',
       'sidebar.agents',
       'sidebar.queues',
       'sidebar.workflows',
       'sidebar.settings',
     ])
-    expect(scope[7].target).toEqual({ kind: 'route', to: '/d/projects/TF/agents' })
+    expect(scope[8].target).toEqual({ kind: 'route', to: '/d/projects/TF/agents' })
   })
 
   it('lists Agents for a user with the assistant while loom is off', () => {
@@ -116,8 +118,8 @@ describe('buildNavigationCatalog — scope pages', () => {
 
   it('lists only the pages that work under All, with no project-only ones', () => {
     const scope = inGroup(build(), 'scope')
-    expect(labels(scope)).toEqual(['sidebar.graph', 'sidebar.items', 'sidebar.milestones', 'sidebar.repositories'])
-    expect(routes(scope)).toEqual(['/d/graph', '/d/items', '/d/milestones', '/d/repositories'])
+    expect(labels(scope)).toEqual(['sidebar.graph', 'sidebar.items', 'sidebar.milestones', 'sidebar.ci', 'sidebar.repositories'])
+    expect(routes(scope)).toEqual(['/d/graph', '/d/items', '/d/milestones', '/d/ci', '/d/repositories'])
     expect(labels(scope)).not.toContain('sidebar.overview')
     expect(labels(scope)).not.toContain('sidebar.issues')
     expect(labels(scope)).not.toContain('sidebar.pullRequests')
@@ -128,7 +130,7 @@ describe('buildNavigationCatalog — scope pages', () => {
 
   it("lists a namespace's pages under its All, with Settings only as a namespace row", () => {
     const entries = build({ scope: { namespace: 'acme', projectKey: null }, namespaces: [TEAM_NS] })
-    expect(routes(inGroup(entries, 'scope'))).toEqual(['/acme/graph', '/acme/items', '/acme/milestones', '/acme/repositories'])
+    expect(routes(inGroup(entries, 'scope'))).toEqual(['/acme/graph', '/acme/items', '/acme/milestones', '/acme/ci', '/acme/repositories'])
     const settings = entries.filter((e) => e.target.kind === 'route' && e.target.to === '/acme/settings')
     expect(settings.map((e) => e.group)).toEqual(['namespace'])
   })

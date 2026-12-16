@@ -2123,6 +2123,7 @@
   "sidebar.milestones": "Hitos",
   "sidebar.issues": "Incidencias",
   "sidebar.pullRequests": "Solicitudes de incorporación",
+  "sidebar.ci": "CI",
   "sidebar.repositories": "Repositorios",
   "sidebar.agents": "Agentes",
   "sidebar.overview": "Resumen",

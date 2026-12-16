@@ -27,7 +27,7 @@ const NS_ALL: Scope = { namespace: 'personal', projectKey: null }
 const MEMBER: NavUser = { global_role: 'member', total_project_count: 3 }
 const keys = (items: ScopedNavItem[]) => items.map((i) => i.label)
 const ALL_PAGES = ['[sidebar.overview]', '[sidebar.graph]', '[sidebar.items]', '[sidebar.milestones]', '[sidebar.issues]',
-  '[sidebar.pullRequests]', '[sidebar.repositories]',
+  '[sidebar.pullRequests]', '[sidebar.ci]', '[sidebar.repositories]',
   '[sidebar.queues]', '[sidebar.workflows]', '[sidebar.settings]']
 
 describe('scopedNavItems', () => {
@@ -37,15 +37,15 @@ describe('scopedNavItems', () => {
     expect(items.every((i) => !i.disabled)).toBe(true)
     expect(items.map((i) => i.to)).toEqual([
       '/personal/projects/ADEVT', '/personal/projects/ADEVT/graph', '/personal/projects/ADEVT/items', '/personal/projects/ADEVT/milestones',
-      '/personal/projects/ADEVT/issues', '/personal/projects/ADEVT/pull-requests', '/personal/projects/ADEVT/repositories',
+      '/personal/projects/ADEVT/issues', '/personal/projects/ADEVT/pull-requests', '/personal/projects/ADEVT/ci', '/personal/projects/ADEVT/repositories',
       '/personal/projects/ADEVT/queues',
       '/personal/projects/ADEVT/workflows', '/personal/projects/ADEVT/settings',
     ])
-    expect(items.map((i) => i.end)).toEqual([true, false, false, false, false, false, false, false, false, false])
+    expect(items.map((i) => i.end)).toEqual([true, false, false, false, false, false, false, false, false, false, false])
   })
   it('lists Agents between Repositories and Queues only while loom is on', () => {
-    expect(keys(scopedNavItems(t, PROJECT, MEMBER, true))[7]).toBe('[sidebar.agents]')
-    expect(scopedNavItems(t, PROJECT, MEMBER, true)[7].to).toBe('/personal/projects/ADEVT/agents')
+    expect(keys(scopedNavItems(t, PROJECT, MEMBER, true))[8]).toBe('[sidebar.agents]')
+    expect(scopedNavItems(t, PROJECT, MEMBER, true)[8].to).toBe('/personal/projects/ADEVT/agents')
     expect(keys(scopedNavItems(t, PROJECT, MEMBER, false))).not.toContain('[sidebar.agents]')
     expect(scopedNavItems(t, NS_ALL, MEMBER, true).find((i) => i.page === 'agents')?.to).toBe('/personal/agents')
   })
@@ -54,7 +54,7 @@ describe('scopedNavItems', () => {
     expect(keys(items)).toEqual(ALL_PAGES)
     expect(items.filter((i) => i.disabled).map((i) => i.page)).toEqual(['overview', 'issues', 'pull-requests', 'queues', 'workflows', 'settings'])
     expect(items.filter((i) => i.disabled).every((i) => i.to === '')).toBe(true)
-    expect(items.filter((i) => !i.disabled).map((i) => i.to)).toEqual(['/d/graph', '/d/items', '/d/milestones', '/d/repositories'])
+    expect(items.filter((i) => !i.disabled).map((i) => i.to)).toEqual(['/d/graph', '/d/items', '/d/milestones', '/d/ci', '/d/repositories'])
   })
   it("greys out Settings under a namespace's All", () => {
     const settings = scopedNavItems(t, NS_ALL, MEMBER).find((i) => i.page === 'settings')

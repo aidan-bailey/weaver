@@ -2123,6 +2123,7 @@
   "sidebar.milestones": "里程碑",
   "sidebar.issues": "议题",
   "sidebar.pullRequests": "拉取请求",
+  "sidebar.ci": "CI",
   "sidebar.repositories": "代码仓库",
   "sidebar.agents": "代理",
   "sidebar.overview": "概览",

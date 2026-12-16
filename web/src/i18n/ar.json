@@ -2123,6 +2123,7 @@
   "sidebar.milestones": "المراحل",
   "sidebar.issues": "المشكلات",
   "sidebar.pullRequests": "طلبات السحب",
+  "sidebar.ci": "CI",
   "sidebar.repositories": "المستودعات",
   "sidebar.agents": "الوكلاء",
   "sidebar.overview": "نظرة عامة",

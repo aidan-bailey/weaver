@@ -2123,6 +2123,7 @@
   "sidebar.milestones": "마일스톤",
   "sidebar.issues": "이슈",
   "sidebar.pullRequests": "풀 리퀘스트",
+  "sidebar.ci": "CI",
   "sidebar.repositories": "저장소",
   "sidebar.agents": "에이전트",
   "sidebar.overview": "개요",

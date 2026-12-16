@@ -2123,6 +2123,7 @@
   "sidebar.milestones": "マイルストーン",
   "sidebar.issues": "課題",
   "sidebar.pullRequests": "プルリクエスト",
+  "sidebar.ci": "CI",
   "sidebar.repositories": "リポジトリ",
   "sidebar.agents": "エージェント",
   "sidebar.overview": "概要",

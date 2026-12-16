@@ -563,6 +563,7 @@
   "sidebar.milestones": "Milestones",
   "sidebar.issues": "Issues",
   "sidebar.pullRequests": "Pull requests",
+  "sidebar.ci": "CI",
   "sidebar.repositories": "Repositories",
   "sidebar.agents": "Agents",
   "sidebar.workflows": "Workflows",

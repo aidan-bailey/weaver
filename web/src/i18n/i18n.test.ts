@@ -57,6 +57,7 @@ const SAME_VALUE_ALLOWED = new Set([
   'workflows.newStatus.name', // de: "Name" is the word there too, as in labels.form.name
   'agent.indicator.label', // "Agent: {{status}}": "Agent" is the German word too
   'sidebar.agents', // "Agents" is the French word too
+  'sidebar.ci', // the abbreviation, the same in every locale
   'sidebar.pullRequests', // pt: "Pull requests", the locale term for "pull request" is the English one
   'pullRequests.filter.repository', // de: the loanword "Repository", as in issues.filter.repository
   'pullRequests.title', // pt: as in sidebar.pullRequests

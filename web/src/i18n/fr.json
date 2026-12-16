@@ -2123,6 +2123,7 @@
   "sidebar.milestones": "Jalons",
   "sidebar.issues": "Tickets",
   "sidebar.pullRequests": "Demandes de fusion",
+  "sidebar.ci": "CI",
   "sidebar.repositories": "Dépôts",
   "sidebar.agents": "Agents",
   "sidebar.overview": "Aperçu",

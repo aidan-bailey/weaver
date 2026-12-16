@@ -613,28 +613,33 @@ func (v ciRunView) render(allot []int) string {
 	return sb.String()
 }
 
-// renderCIRuns builds the result: every run's bare form first (header, jobs,
-// steps), then what room remains is shared among the excerpts, each keeping
-// its end. A run whose bare form does not fit is left out and named.
+// renderCIRuns builds the result. Every requested run ends up printed (a
+// run not found prints its own line) or named in the trailer with the call
+// that returns it. Every run's bare form (header, jobs, steps) goes in first,
+// in order; a run whose bare form does not fit the room left is skipped and
+// named, and later runs that fit still print. What room remains is then shared
+// among the excerpts, each keeping its end.
 func renderCIRuns(all []ciRunView) *mcp.CallToolResult {
 	out := &output{}
 	var views []ciRunView
-	var dropped []string
+	var dropped []ciRunView
 	used := 0
 	for _, v := range all {
-		size := len(v.render(nil))
-		switch {
-		case len(dropped) == 0 && used+size <= out.room():
+		if size := len(v.render(nil)); used+size <= out.room() {
 			views = append(views, v)
 			used += size
-		case len(views) == 0:
-			// One run alone is bigger than a result may be: keep its start.
-			out.addCut(v.render(nil))
-			out.left(fmt.Sprintf("the rest of run %d (more jobs and steps than one result holds): its page on GitHub has them", v.id))
-			return out.result()
-		default:
-			dropped = append(dropped, strconv.FormatInt(v.id, 10))
+		} else {
+			dropped = append(dropped, v)
 		}
+	}
+	var notes []string
+	if len(views) == 0 && len(dropped) > 0 {
+		// The first run alone is bigger than a result may be: keep its start,
+		// so that asking for it alone returns something.
+		v := dropped[0]
+		dropped = dropped[1:]
+		out.addCut(v.render(nil))
+		notes = append(notes, fmt.Sprintf("the rest of run %d (more jobs and steps than one result holds): its page on GitHub has them", v.id))
 	}
 
 	// Share the room left among the excerpts, the shortest first.
@@ -660,21 +665,53 @@ func renderCIRuns(all []ciRunView) *mcp.CallToolResult {
 		avail -= take + ciExcerptOverhead
 	}
 
-	var cut []int64
+	// The estimate above guesses what a fence and a cut note take. Measure the
+	// real text, and while it overflows halve the largest excerpt (to nothing
+	// below ciExcerptMin): the bare forms alone fit, so this ends.
+	texts := make([]string, len(views))
+	for {
+		total := 0
+		for ri, v := range views {
+			texts[ri] = v.render(allot[ri])
+			total += len(texts[ri])
+		}
+		if total <= out.room() {
+			break
+		}
+		bi, bj, most := -1, -1, 0
+		for ri := range views {
+			for ji, n := range allot[ri] {
+				if n > most {
+					bi, bj, most = ri, ji, n
+				}
+			}
+		}
+		if bi < 0 {
+			break // nothing left to cut; the bare forms fit by construction
+		}
+		allot[bi][bj] = most / 2
+		if allot[bi][bj] < ciExcerptMin {
+			allot[bi][bj] = 0
+		}
+	}
+
 	for ri, v := range views {
-		out.add(v.render(allot[ri]))
+		if !out.add(texts[ri]) { // not reached while the bare forms fit; never lose a run if it is
+			dropped = append(dropped, v)
+			continue
+		}
 		for ji, j := range v.jobs {
 			if j.excerpt != "" && allot[ri][ji] < len(j.excerpt) {
-				cut = append(cut, v.id)
+				notes = append(notes, fmt.Sprintf("earlier log lines of run %d: call find_ci_runs with runs [%d] alone for more of them", v.id, v.id))
 				break
 			}
 		}
 	}
-	for _, id := range cut {
-		out.left(fmt.Sprintf("earlier log lines of run %d: call find_ci_runs with runs [%d] for more of them", id, id))
+	for _, v := range dropped {
+		notes = append(notes, fmt.Sprintf("run %d did not fit: call find_ci_runs with runs [%d] alone", v.id, v.id))
 	}
-	if len(dropped) > 0 {
-		out.left(fmt.Sprintf("runs %s did not fit: call find_ci_runs with runs [%s] one run at a time", strings.Join(dropped, ", "), dropped[0]))
+	for _, n := range notes {
+		out.left(n)
 	}
 	return out.result()
 }

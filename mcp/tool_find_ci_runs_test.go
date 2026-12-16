@@ -526,3 +526,91 @@ func TestCutToTail(t *testing.T) {
 		})
 	}
 }
+
+// ciBigRun registers a failed run with the given jobs, each of steps succeeded
+// steps, and returns its list entry.
+func ciBigRun(api *fakeAPI, repo map[string]any, id int64, jobs, steps int) map[string]any {
+	run := ciRunJSON(repo, id, "failed", map[string]any{"jobs_read": true})
+	var js []map[string]any
+	for j := 0; j < jobs; j++ {
+		var ss []map[string]any
+		for s := 1; s <= steps; s++ {
+			ss = append(ss, ciStepJSON(s, fmt.Sprintf("a rather long step name number %d of job %d", s, j), "succeeded"))
+		}
+		js = append(js, ciJobJSON(int64(j+1), fmt.Sprintf("job-%d", j), "succeeded", ss, "none", nil, false))
+	}
+	api.data(fmt.Sprintf("GET /api/v1/ci-runs/%s/%d", ciWeaverID, id), ciDetailJSON(run, js...))
+	return run
+}
+
+func TestFindCIRuns_AHugeFirstRunDoesNotHideTheOthers(t *testing.T) {
+	api := newFakeAPI(t)
+	weaver := ciRepoJSON(ciWeaverID, "weaver", "acme/weaver", "main")
+	huge := ciBigRun(api, weaver, ciBigRunID, 40, 40) // its bare form alone passes the limit
+	small := ciBigRun(api, weaver, 7, 1, 2)
+	api.on("GET /api/v1/ci-runs", ciList([]map[string]any{huge, small}, ""))
+
+	text, isErr := runTool(t, handleFindCIRuns, map[string]any{"runs": []int64{ciBigRunID, 7, 99}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if len(text) > maxResultChars {
+		t.Errorf("result is %d bytes, over %d", len(text), maxResultChars)
+	}
+	if !strings.Contains(text, "## run 7:") || !strings.Contains(text, "job job-0") {
+		t.Errorf("the small run after the huge one is missing:\n%.600s", text)
+	}
+	if !strings.Contains(text, "run 99: not found") {
+		t.Error("the unknown run is not reported")
+	}
+	_, trailer, ok := strings.Cut(text, "Left out to keep this result readable")
+	if !ok || !strings.Contains(trailer, "run 41234567890 did not fit") || !strings.Contains(trailer, "runs [41234567890] alone") {
+		t.Errorf("the huge run is not named in the trailer with its call:\n%s", trailer)
+	}
+	if strings.Contains(text, "## run 41234567890:") {
+		t.Error("the huge run printed although it does not fit")
+	}
+
+	// Asked for alone, it returns what fits, and says what was cut.
+	text, isErr = runTool(t, handleFindCIRuns, map[string]any{"runs": []int64{ciBigRunID}})
+	if isErr || len(text) > maxResultChars || !strings.Contains(text, "## run 41234567890:") || !strings.Contains(text, "the rest of run 41234567890") {
+		t.Errorf("a huge run alone: isErr=%v len=%d, want its start and a note naming the rest", isErr, len(text))
+	}
+}
+
+func TestFindCIRuns_ALongBacktickRunNeverLosesARun(t *testing.T) {
+	// A log line of 500 backticks makes its fence 501 long, far past the
+	// estimate of what a fence takes. Each run must still print or be named.
+	api := newFakeAPI(t)
+	weaver := ciRepoJSON(ciWeaverID, "weaver", "acme/weaver", "main")
+	var list []map[string]any
+	ids := []int64{ciBigRunID, 7, 8}
+	for _, id := range ids {
+		run := ciRunJSON(weaver, id, "failed", map[string]any{"jobs_read": true, "failed_jobs": []string{"j"}})
+		list = append(list, run)
+		var sb strings.Builder
+		for n := 0; sb.Len() < 60*1024; n++ {
+			fmt.Fprintf(&sb, "run %d line %06d some output of the failing test\n", id, n)
+		}
+		sb.WriteString(strings.Repeat("`", 500) + " LAST LINE")
+		ex := sb.String()
+		api.data(fmt.Sprintf("GET /api/v1/ci-runs/%s/%d", ciWeaverID, id), ciDetailJSON(run,
+			ciJobJSON(1, "j", "failed", []map[string]any{ciStepJSON(1, "boom", "failed")}, "stored", &ex, true)))
+	}
+	api.on("GET /api/v1/ci-runs", ciList(list, ""))
+
+	text, isErr := runTool(t, handleFindCIRuns, map[string]any{"runs": ids})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if len(text) > maxResultChars {
+		t.Errorf("result is %d bytes, over %d", len(text), maxResultChars)
+	}
+	for _, id := range ids {
+		printed := strings.Contains(text, fmt.Sprintf("## run %d:", id))
+		named := strings.Contains(text, fmt.Sprintf("run %d did not fit", id))
+		if !printed && !named {
+			t.Errorf("run %d is neither printed nor named in the trailer", id)
+		}
+	}
+}

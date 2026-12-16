@@ -16,20 +16,22 @@ import (
 
 // issueClaimDueQuery leases the wanted GitHub repository whose issue sync is
 // most overdue, in one statement: the ON CONFLICT ... WHERE re-checks the lease,
-// so two workers racing for the same row cannot both win, and FOR UPDATE OF sr
-// SKIP LOCKED makes the second worker take the next due repository instead of
-// the one the first is claiming (sr, because the outer join's side cannot be
-// locked). A repository is due
-// when it has no sync row, was never attempted, had a sync requested since its
-// last attempt, has an unfinished first pass that has not failed (a failing
-// repository waits out its interval), or was last attempted before the cutoff
-// for its kind. A row that last synced anonymously is a candidate only when
-// the caller allows it. $1 = stale-before time, $2 = stale-before time for an
-// anonymous row, $3 = allowAnonymous, $4 = lease token, $5 = lease length in
-// seconds. The CASE result is cast because Postgres types two bare parameters
-// in a CASE as text, which timestamptz cannot be compared with. A new row
-// takes the table defaults; a conflicting row keeps its cursors, ETags,
-// status, caught_up and anonymous.
+// so two workers racing for the same row cannot both win, and FOR NO KEY UPDATE
+// OF sr SKIP LOCKED makes the second worker take the next due repository
+// instead of the one the first is claiming (sr, because the outer join's side
+// cannot be locked). NO KEY UPDATE, not UPDATE, so the claim does not conflict
+// with the key-share lock that an insert of a child row (an issue, a run, a
+// link) takes on the repository. A repository is due when it has no sync row,
+// was never attempted, had a sync requested since its last attempt, has an
+// unfinished first pass that has not failed (a failing repository waits out its
+// interval), or was last attempted before the cutoff for its kind. A row that
+// last synced anonymously is a candidate only when the caller allows it. $1 =
+// stale-before time, $2 = stale-before time for an anonymous row, $3 =
+// allowAnonymous, $4 = lease token, $5 = lease length in seconds. The CASE
+// result is cast because Postgres types two bare parameters in a CASE as text,
+// which timestamptz cannot be compared with. A new row takes the table
+// defaults; a conflicting row keeps its cursors, ETags, status, caught_up and
+// anonymous.
 const issueClaimDueQuery = `WITH candidate AS (
 	SELECT sr.id FROM source_repositories sr
 	LEFT JOIN github_issue_syncs s ON s.source_repository_id = sr.id
@@ -43,7 +45,7 @@ const issueClaimDueQuery = `WITH candidate AS (
 	       OR s.last_attempt_at < (CASE WHEN s.anonymous THEN $2 ELSE $1 END)::timestamptz)
 	ORDER BY (s.sync_requested_at IS NOT NULL AND (s.last_attempt_at IS NULL OR s.sync_requested_at > s.last_attempt_at)) DESC, s.last_attempt_at NULLS FIRST
 	LIMIT 1
-	FOR UPDATE OF sr SKIP LOCKED
+	FOR NO KEY UPDATE OF sr SKIP LOCKED
 ), claimed AS (
 	INSERT INTO github_issue_syncs (source_repository_id, lease_token, lease_until, last_attempt_at)
 	SELECT id, $4, now() + make_interval(secs => $5), now() FROM candidate

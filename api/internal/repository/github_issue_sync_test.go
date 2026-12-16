@@ -33,7 +33,7 @@ func TestIssueClaimDueQuery_Shape(t *testing.T) {
 		"NOT s.caught_up AND s.status <> 'error'",
 		"CASE WHEN s.anonymous THEN $2 ELSE $1 END",
 		"NULLS FIRST",
-		"LIMIT 1\n\tFOR UPDATE OF sr SKIP LOCKED",
+		"LIMIT 1\n\tFOR NO KEY UPDATE OF sr SKIP LOCKED",
 		"last_attempt_at = now()",
 		// Requested syncs first.
 		"ORDER BY (s.sync_requested_at IS NOT NULL AND (s.last_attempt_at IS NULL OR s.sync_requested_at > s.last_attempt_at)) DESC",

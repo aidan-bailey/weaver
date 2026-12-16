@@ -208,16 +208,16 @@ and stay.
   refused counts against the rate limit (`middleware.FailureLimiter`, per `clientIP`, at
   `cfg.AuthRateLimit` and `cfg.AuthRateBurst`; over it, 429), because git's first request always
   comes without one; a `Basic` header that holds no credential (not base64, no colon) and a failed
-  lookup do not count. Each check holds its token while it runs, so requests checked together
-  share the burst; a request that finds every token held waits for a check to end (until its
-  context does) rather than being refused, so good keys sent at once are all served, burst at a
-  time, and only one that finds the tokens spent gets 429. Read access is `resolveRepoAccess`, as for the code routes; anyone else gets a
-  bare 404. A clone or fetch needs any valid key, a read-only one included. A push needs a key
-  with write permission (`info.HasPermission(http.MethodPost)`) and the memory write rule
-  (`resolveRepoWriteAccess`, `api/internal/service/repo_access.go`: a system admin, a namespace
-  member, or a project owner, admin or member); a project viewer or a read-only key gets 403 on
-  both `receive-pack` routes. After access, readiness: 503 when `MIRROR_DIR` is unset, 409 when
-  the repository is not mirrored or has never synced, and 409 for a push to a mirror without
+  lookup do not count. Each check holds its token while it runs, so requests checked together share
+  the burst; a request that finds every token held waits for a check to end (until its context does)
+  rather than being refused, so good keys sent at once are all served, burst at a time, and only one
+  that finds the tokens spent gets 429. Read access is `resolveRepoAccess`, as for the code routes;
+  anyone else gets a bare 404. A clone or fetch needs any valid key, a read-only one included. A
+  push needs a key with write permission (`info.HasPermission(http.MethodPost)`) and the memory
+  write rule (`resolveRepoWriteAccess`, `api/internal/service/repo_access.go`: a system admin, a
+  namespace member, or a project owner, admin or member); a project viewer or a read-only key gets
+  403 on both `receive-pack` routes. After access, readiness: 503 when `MIRROR_DIR` is unset, 409
+  when the repository is not mirrored or has never synced, and 409 for a push to a mirror without
   `weaver-layout` (plain text, with no error key), since an old-layout fetch would prune a pushed
   branch.
 - **Never deleting pushed work.** `MirrorTask.prune` skips a mirror that holds commits no upstream
@@ -336,11 +336,13 @@ its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-reques
   unchanged rules: a signed-in person (an API key runs none) who is the item's assignee, else a
   `transition_action_not_assignee` warning and no action. An item with no workflow, a workflow with no
   merged status and an item already there get no entry. The move never fails the merge: the answer
-  carries `item_moves`, always an array, of `{"item", "status", "status_name", "moved", "reason", "warnings"}`, where
-  `status_name` (left out when unknown) is the status's display name in the item's workflow, and `reason` is `no_transition` for a status the workflow does not allow from the item's, the work item
-  service's error key (`sub_items_incomplete` for a done status over open sub-items) or `failed`, and
-  `warnings` is the move's `WorkItemWarning`s. Each move or failure also files a `pull_request.item_move`
-  server log entry (ids, the status and the error key, no item text).
+  carries `item_moves`, always an array, of `{"item", "status", "status_name", "moved", "reason",
+  "warnings"}`, where `status_name` (left out when unknown) is the status's display name in the
+  item's workflow, or the status's own name when the status has no display name, and `reason` is
+  `no_transition` for a status the workflow does not allow from the item's, the work item service's
+  error key (`sub_items_incomplete` for a done status over open sub-items) or `failed`, and
+  `warnings` is the move's `WorkItemWarning`s. Each move or failure also files a
+  `pull_request.item_move` server log entry (ids, the status and the error key, no item text).
 - **Open** stores the session's branch as the head branch and the mirror's default branch (else the
   catalog's) as the base, and requests a mirror sync. If the mirror already has the branch it stores
   the tip as `opened_commit` and `head_commit`, with the merge base; otherwise those stay null and the

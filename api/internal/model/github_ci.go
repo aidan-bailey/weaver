@@ -185,3 +185,30 @@ type CILogTarget struct {
 type CIBacklog struct {
 	JobsOwed, LogsPending, Active bool
 }
+
+// Page sizes of the CI run list, and the most GitHub run IDs one list filter
+// takes. The caller validates a Limit; the repository holds it to these.
+const (
+	DefaultCIRunPageLimit = 50
+	MaxCIRunPageLimit     = 100
+	MaxCIRunIDFilter      = 20
+)
+
+// CIRepo is a GitHub repository in a CI scope with its namespace, as the
+// run list and the gate show it.
+type CIRepo struct {
+	Repo                         SourceRepo
+	NamespaceSlug, NamespaceName string
+}
+
+// GitHubCIRunFilter narrows the CI run list. A zero field filters nothing.
+// State is one of the CIState values. Cursor is the one the previous page
+// returned; a Limit of 0 or less is DefaultCIRunPageLimit.
+type GitHubCIRunFilter struct {
+	RepositoryID *uuid.UUID
+	Branch       string
+	State        string
+	RunIDs       []int64
+	Cursor       string
+	Limit        int
+}

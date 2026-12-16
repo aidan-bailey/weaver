@@ -29,7 +29,7 @@ export function whereaboutsParts(
   s: Pick<AgentSession, 'ended_at' | 'head' | 'ahead' | 'landed' | 'pushed' | 'merged_at'>,
   formatDate: (iso: string) => string,
 ): WhereaboutsPart[] {
-  const ended = s.ended_at != null
+  const ended = !!s.ended_at
   const { ahead, landed, pushed } = s
 
   // Nothing can be lost at ahead 0, so the line says only that.

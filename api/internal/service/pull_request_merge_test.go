@@ -104,16 +104,17 @@ func TestPullRequestService_Merge_Refusals(t *testing.T) {
 		want error
 		head string
 		prep func(fx *prFixture, pr *model.PullRequest)
+		role string // the caller's project role; "" is a member
 	}{
-		{"closed", "pull_request_closed", model.ErrConflict, cmpHead, func(_ *prFixture, pr *model.PullRequest) { pr.State = model.PullRequestClosed }},
-		{"no stored head", "pull_request_not_in_mirror", model.ErrConflict, cmpHead, func(_ *prFixture, pr *model.PullRequest) { pr.HeadCommit = nil }},
-		{"head moved", "pull_request_head_moved", model.ErrConflict, tipBase, nil},
-		{"no session", "pull_request_session_ended", model.ErrConflict, cmpHead, func(_ *prFixture, pr *model.PullRequest) { pr.SessionID = nil }},
-		{"session row gone", "pull_request_session_ended", model.ErrConflict, cmpHead, func(fx *prFixture, _ *model.PullRequest) { delete(fx.sessions.rows, fx.session.ID) }},
-		{"session ended", "pull_request_session_ended", model.ErrConflict, cmpHead, func(fx *prFixture, _ *model.PullRequest) { fx.session.EndedAt = &now }},
-		{"never reached loom", "pull_request_session_ended", model.ErrConflict, cmpHead, func(fx *prFixture, _ *model.PullRequest) { fx.session.LoomSessionID = nil }},
-		{"no lander", "loom_not_configured", model.ErrUnavailable, cmpHead, func(fx *prFixture, _ *model.PullRequest) { fx.svc.lander = nil }},
-		{"viewer", "", model.ErrForbidden, cmpHead, nil},
+		{"closed", "pull_request_closed", model.ErrConflict, cmpHead, func(_ *prFixture, pr *model.PullRequest) { pr.State = model.PullRequestClosed }, ""},
+		{"no stored head", "pull_request_not_in_mirror", model.ErrConflict, cmpHead, func(_ *prFixture, pr *model.PullRequest) { pr.HeadCommit = nil }, ""},
+		{"head moved", "pull_request_head_moved", model.ErrConflict, tipBase, nil, ""},
+		{"no session", "pull_request_session_ended", model.ErrConflict, cmpHead, func(_ *prFixture, pr *model.PullRequest) { pr.SessionID = nil }, ""},
+		{"session row gone", "pull_request_session_ended", model.ErrConflict, cmpHead, func(fx *prFixture, _ *model.PullRequest) { delete(fx.sessions.rows, fx.session.ID) }, ""},
+		{"session ended", "pull_request_session_ended", model.ErrConflict, cmpHead, func(fx *prFixture, _ *model.PullRequest) { fx.session.EndedAt = &now }, ""},
+		{"never reached loom", "pull_request_session_ended", model.ErrConflict, cmpHead, func(fx *prFixture, _ *model.PullRequest) { fx.session.LoomSessionID = nil }, ""},
+		{"no lander", "loom_not_configured", model.ErrUnavailable, cmpHead, func(fx *prFixture, _ *model.PullRequest) { fx.svc.lander = nil }, ""},
+		{"viewer", "", model.ErrForbidden, cmpHead, nil, model.ProjectRoleViewer},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,8 +123,8 @@ func TestPullRequestService_Merge_Refusals(t *testing.T) {
 				tc.prep(fx, pr)
 			}
 			info := fx.member
-			if tc.name == "viewer" {
-				info = fx.roleOf[model.ProjectRoleViewer]
+			if tc.role != "" {
+				info = fx.roleOf[tc.role]
 			}
 			_, err := fx.svc.Merge(ctx, info, "PROJ", fx.repo.ID, pr.Number, tc.head)
 			if !errors.Is(err, tc.want) {
@@ -181,6 +182,27 @@ func TestPullRequestService_Merge_ConcurrentMergeWins(t *testing.T) {
 	}
 	if len(fx.store.events) != 0 {
 		t.Errorf("events = %d, want 0: the winner recorded it", len(fx.store.events))
+	}
+}
+
+// A Close that lands between loom's land and the record wins the row: Merge
+// answers the closed pull request with loom's land, and records no merge.
+func TestPullRequestService_Merge_ConcurrentCloseWins(t *testing.T) {
+	ctx := context.Background()
+	fx, pr, lander := mergeFixture(t)
+	fx.store.closeRace = true
+	res, err := fx.svc.Merge(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if res.Detail.State != model.PullRequestClosed || string(res.Land) != lander.raw {
+		t.Errorf("state = %s, land = %s; want closed with loom's land", res.Detail.State, res.Land)
+	}
+	if res.Detail.LandedCommit != nil || res.Detail.MergedAt != nil {
+		t.Errorf("landed commit %v, merged at %v; want neither on a closed pull request", res.Detail.LandedCommit, res.Detail.MergedAt)
+	}
+	if fx.store.setMergedCalls != 1 || len(fx.store.events) != 0 {
+		t.Errorf("SetMerged calls = %d, events = %d; want 1 and 0", fx.store.setMergedCalls, len(fx.store.events))
 	}
 }
 

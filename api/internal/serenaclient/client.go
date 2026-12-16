@@ -45,8 +45,11 @@ const (
 
 // Options configures a Client.
 type Options struct {
-	URL, Token string        // the supervisor's, as config.Serena holds them
-	HTTPClient *http.Client  // nil: &http.Client{}; contexts bound each call, so it needs no timeout
+	URL, Token string // the supervisor's, as config.Serena holds them
+	// HTTPClient gives only its Transport (nil: the default one). The client
+	// builds its own http.Client for each call, with redirects refused, so
+	// Timeout, CheckRedirect and Jar are ignored; contexts bound each call.
+	HTTPClient *http.Client
 	Deadline   time.Duration // a call's bound for opening its session and asking; 0: 10 seconds
 	HoldBound  time.Duration // the longest a tool call may hold a repository's slot; 0: 245 seconds
 }
@@ -244,6 +247,9 @@ type callResult struct {
 // deadline: when the deadline passes first, call returns ErrWarming and the
 // goroutine keeps the slot, and the session open, until Serena answers or the
 // hold bound ends the call. It then frees the slot and closes the session.
+// A caller that cancels after the tool call was sent (a client that went
+// away) is treated the same, since Serena is still on the call: the slot is
+// held and the caller gets ErrWarming.
 func (c *Client) call(ctx context.Context, repoID uuid.UUID, tool string, args map[string]any) (text, commit string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, c.deadline)
 	defer cancel()
@@ -373,7 +379,9 @@ func recorded(rec *recorder) bool {
 
 // classify turns a failed step into one of the package's errors. err is
 // mcp-go's error, nil when only the recorder saw something; sent says the tool
-// call had been sent.
+// call had been sent. Every caller passes an err or a recorder that recorded
+// (a failure or an oversized answer), and the recorder's cases return first,
+// so err is never nil past them.
 func (c *Client) classify(ctx context.Context, rec *recorder, err error, sent bool) error {
 	_, f, tooLarge := rec.snapshot()
 	switch {
@@ -382,12 +390,7 @@ func (c *Client) classify(ctx context.Context, rec *recorder, err error, sent bo
 	case f != nil:
 		return supervisorError(f)
 	case !sent && (ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)):
-		if err == nil {
-			err = ctx.Err()
-		}
 		return fmt.Errorf("%w: %w", ErrBusy, err)
-	case err == nil:
-		return ErrUnavailable
 	}
 	return fmt.Errorf("%w: %w", ErrUnavailable, err)
 }

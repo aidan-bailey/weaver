@@ -49,24 +49,31 @@ const (
 	ItemCheckStateGone = "gone"
 )
 
+// findingKind is the one list of the finding kinds: ok says kind is one of
+// them, and bothWays that it describes both of its items equally. A new kind
+// is added here, which makes it choose a side.
+func findingKind(kind string) (bothWays, ok bool) {
+	switch kind {
+	case FindingDuplicate, FindingOverlap, FindingConflict:
+		return true, true
+	case FindingStale, FindingSelfStale:
+		return false, true
+	}
+	return false, false
+}
+
 // ValidFindingKind reports whether kind is one of the five finding kinds.
 func ValidFindingKind(kind string) bool {
-	switch kind {
-	case FindingDuplicate, FindingOverlap, FindingConflict, FindingStale, FindingSelfStale:
-		return true
-	}
-	return false
+	_, ok := findingKind(kind)
+	return ok
 }
 
 // FindingKindBothWays reports whether a finding of kind describes both of its
 // items equally (duplicate, overlap, conflict), so either item's report lands
 // on the same row. The other kinds describe only their subject.
 func FindingKindBothWays(kind string) bool {
-	switch kind {
-	case FindingDuplicate, FindingOverlap, FindingConflict:
-		return true
-	}
-	return false
+	bothWays, _ := findingKind(kind)
+	return bothWays
 }
 
 // FindingKey orders a finding's two items for storage: both-ways kinds by UUID

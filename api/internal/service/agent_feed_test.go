@@ -659,8 +659,15 @@ func TestAgentFeed_UnsupportedAndGoneEndNothing(t *testing.T) {
 	e := newFeedEnv(t)
 	sub := e.subscribe(t, e.itemA)
 	e.stream.waitOpen(t)
+	// Live first, so the check after the 404 can fail.
+	e.stream.send(t, loom.StreamEvent{Kind: loom.StreamSnapshot, Sessions: []loom.StreamSession{{ID: 42, State: loom.SessionState{Status: "Ready"}}}})
+	takeUntil(t, sub, AgentFeedPending{LiveChanged: true, Live: true, Session: true, Turns: true})
+	if !sub.Live() {
+		t.Fatal("Live() = false after a snapshot")
+	}
 
 	e.stream.end(t, loom.ErrStreamUnsupported)
+	takeUntil(t, sub, AgentFeedPending{LiveChanged: true})
 	e.stream.waitOpen(t)
 	if sub.Live() {
 		t.Fatal("Live() = true after a 404")

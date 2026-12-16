@@ -60,9 +60,9 @@ func TestDB_ContinueBranchStartSkillMigration(t *testing.T) {
 		}
 	}
 
-	start := scan(`INSERT INTO workflow_transition_actions (transition_id, action_type, prompt, session_policy, continue_branch, skill_name)
-		VALUES ($1, 'start_session', 'go', 'new', true, 'implement') RETURNING id`, transition)
+	start := scan(insert+` RETURNING id`, transition, "start_session", "go", "new", true, "implement")
 	checkViolation("prompt_session with continue_branch", insertErr("prompt_session", "go", "reuse", true, nil))
+	checkViolation("end_session with continue_branch", insertErr("end_session", nil, "end", true, nil))
 	checkViolation("prompt_session with a skill", insertErr("prompt_session", "go", "reuse", false, "implement"))
 	checkViolation("end_session with a skill", insertErr("end_session", nil, "end", false, "implement"))
 

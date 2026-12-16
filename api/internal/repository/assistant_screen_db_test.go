@@ -8,6 +8,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -47,7 +48,7 @@ func TestDB_AssistantScreens(t *testing.T) {
 	htmls := []string{"<h1>one</h1>", "<h1>zwei ü</h1>", "<h1>three</h1>"}
 	var made []*model.AssistantScreen
 	for i, h := range htmls {
-		s := create(convA, "Screen "+string(rune('1'+i)), h)
+		s := create(convA, fmt.Sprintf("Screen %d", i+1), h)
 		if s.Number != i+1 {
 			t.Errorf("screen %d: Number = %d, want %d", i+1, s.Number, i+1)
 		}

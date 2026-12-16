@@ -607,6 +607,26 @@ func TestRepoCodeService_Compare_RefNotFoundNamesTheRevision(t *testing.T) {
 	}
 }
 
+// The tag wraps the mirror's keyed error: the message is its own, and
+// errors.Is still finds it.
+func TestWithRevision_WrapsTheKeyedError(t *testing.T) {
+	notFound := mapRepoCodeError(fmt.Errorf("resolving: %w", gitmirror.ErrRefNotFound))
+	got := withRevision(notFound, "head")
+	if !errors.Is(got, notFound) || !errors.Is(got, model.ErrNotFound) {
+		t.Errorf("%v does not wrap the mirror's error", got)
+	}
+	if got.Error() != notFound.Error() {
+		t.Errorf("message %q, want the mirror's %q", got.Error(), notFound.Error())
+	}
+	if key, params := model.ErrorKey(got); key != "ref_not_found" || params["revision"] != "head" {
+		t.Errorf("key %q, params %v; want ref_not_found with revision head", key, params)
+	}
+	other := mapRepoCodeError(fmt.Errorf("resolving: %w", gitmirror.ErrInvalidRef))
+	if withRevision(other, "head") != other {
+		t.Error("an error that is not ref_not_found was changed")
+	}
+}
+
 func TestRepoCode_Compare_ErrorMapping(t *testing.T) {
 	for _, tt := range []struct {
 		reader  error

@@ -247,6 +247,42 @@ func TestWorkItemUpdate_RunAgentActionOfAnAgentTurnedOffWarns(t *testing.T) {
 	}
 }
 
+// A move through a run_agent action that names no skill and whose prompt
+// renders to nothing for the item warns with transition_action_prompt_empty,
+// and queues nothing.
+func TestWorkItemUpdate_RunAgentActionWhosePromptRendersEmptyWarns(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	env.withWorkflow(t)
+	env.info.GlobalRole = model.RoleAdmin
+	store := &skillRunStore{}
+	runs := service.NewAssistantRunService(service.AssistantRunDeps{
+		Runs: store, Chats: skillRunChats{}, Agents: skillRunAgents{rule: "standard"}, Skills: skillRunSkills{}, ItemRefs: skillRunItemRefs{},
+	})
+	action := runAgentAction()
+	prompt := "{{description}}"
+	action.SkillName, action.Prompt = nil, &prompt // skillTriggerRenderer renders every prompt to ""
+	env.handler.items.SetTransitionTrigger(newSkillTrigger(t, env, action, runs))
+	item := env.addItem(t, env.projectID, "empty prompt")
+	env.itemRepo.items[item.ID].AssigneeID = &env.info.UserID
+
+	data := env.patchItem(t, item.ItemNumber, `{"status":"in_progress"}`)
+
+	if data["status"] != "in_progress" {
+		t.Errorf("status = %v, want in_progress: the move stands", data["status"])
+	}
+	warnings, _ := data["warnings"].([]interface{})
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %v, want one", data["warnings"])
+	}
+	w := warnings[0].(map[string]interface{})
+	if got := w["params"].(map[string]interface{})["reason"]; got != "transition_action_prompt_empty" {
+		t.Errorf("params.reason = %v, want transition_action_prompt_empty", got)
+	}
+	if len(store.runs) != 0 {
+		t.Fatalf("queued runs = %d, want 0", len(store.runs))
+	}
+}
+
 func newSkillTrigger(t *testing.T, env *workItemTestEnv, action model.TransitionAction, runs service.TriggerAssistantRuns) *service.TransitionTriggerService {
 	t.Helper()
 	trig := service.NewTransitionTriggerService(service.TransitionTriggerDeps{

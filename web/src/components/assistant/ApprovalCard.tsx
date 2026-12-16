@@ -3,23 +3,12 @@ import { useTranslation } from 'react-i18next'
 import { ShieldQuestion } from 'lucide-react'
 import type { TranscriptItem } from '@/utils/assistantTranscript'
 import { parseApprovalBatch } from '@/utils/approvalBatch'
+import { autoRefusalReason, stringParams } from '@/utils/autoApproval'
 import { parseTransitionActionsSave } from '@/utils/transitionActionApproval'
 import { dropsOf, parseWorkflowSave } from '@/utils/workflowApproval'
 import { BatchApproval } from './BatchApproval'
 import { TransitionActionApproval } from './TransitionActionApproval'
 import { WorkflowApproval, WorkflowDrops } from './WorkflowApproval'
-
-// The refusal reasons of an unattended run (api/internal/assistant/unattended.go's RunRefused*).
-const AUTO_REASONS = new Set(['fields', 'unknown_field', 'comment_edit', 'tool', 'input', 'read_only', 'other_item'])
-
-/** The reason's params with only string values: the model's tool input can reach them, so anything else is left out. */
-function stringParams(params: unknown): Record<string, string> {
-  const out: Record<string, string> = {}
-  if (params && typeof params === 'object') {
-    for (const [k, v] of Object.entries(params)) out[k] = typeof v === 'string' ? v : ''
-  }
-  return out
-}
 
 interface ApprovalCardProps {
   item: TranscriptItem
@@ -31,9 +20,10 @@ interface ApprovalCardProps {
 export function ApprovalCard({ item, busy, onAnswer }: ApprovalCardProps): ReactElement {
   const { t } = useTranslation()
   if (item.auto) {
-    // Decided by the run's rule: a line, never buttons. An unknown reason shows the outcome alone.
+    // Decided by the run's rule: a line, never buttons. An unknown reason shows the outcome alone, and so does
+    // an approval that timed out or was cancelled.
     const refused = item.outcome !== 'allowed'
-    const reason = typeof item.reason === 'string' && AUTO_REASONS.has(item.reason) ? item.reason : ''
+    const reason = autoRefusalReason(item.outcome, item.reason)
     const text = refused
       ? reason
         ? t('assistant.autoApproval.refused', { reason: t(`assistant.autoApproval.reasons.${reason}`, stringParams(item.reasonParams)) })

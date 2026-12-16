@@ -219,7 +219,7 @@ func TestIngestTriggersCuration(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := ingestTriggersCuration(file1, tc.facts, versionFile, tc.open); got != tc.want {
+			if got := ingestTriggersCuration(tc.facts, versionFile, tc.open); got != tc.want {
 				t.Errorf("ingestTriggersCuration = %v, want %v", got, tc.want)
 			}
 		})

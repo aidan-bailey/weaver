@@ -238,11 +238,12 @@ func (s *RepoCodeService) Compare(ctx context.Context, info *model.AuthInfo, rep
 
 // withRevision tags a ref_not_found with the side of the comparison it was
 // raised for ("base" or "head"), so a pull request can tell a branch that is
-// gone from a commit that is. Any other error passes through.
+// gone from a commit that is. The tagged error wraps err, so its message and
+// its chain stay the mirror's. Any other error passes through.
 func withRevision(err error, side string) error {
 	var ke *model.KeyedError
 	if errors.As(err, &ke) && ke.Key == "ref_not_found" {
-		return model.NewKeyedError(model.ErrNotFound, ke.Key, "branch or tag not found", map[string]string{"revision": side})
+		return &model.KeyedError{Err: err, Key: ke.Key, Params: map[string]string{"revision": side}}
 	}
 	return err
 }

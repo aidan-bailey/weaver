@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { Notice, Session, SessionPush } from '@/api/loomTypes'
-import { NO_PUSH, branchFacts, pushNowOffered, pushOutcome, pushStatus, pushStatusParts, pushWaitsForTurn, pushedText, type PushStatus } from './agentPush'
+import { NO_PUSH, branchFacts, pushNowOffered, pushOutcome, pushStatus, pushStatusParts, pushWaitsForTurn, pushedText, pushedWhen, type PushStatus } from './agentPush'
 
 const notice: Notice = { text: 'pushed', error: false, at: 't' }
 
@@ -112,6 +112,23 @@ describe('pushNowOffered', () => {
       [{ kind: 'none' }, false],
     ]
     for (const [status, offered] of cases) expect(pushNowOffered(status)).toBe(offered)
+  })
+})
+
+describe('pushedWhen', () => {
+  const now = Date.parse('2026-12-15T10:00:00Z')
+
+  it('words a past push against now', () => {
+    expect(pushedWhen('2026-12-15T09:58:00Z', now, 'en')).toBe('2 minutes ago')
+  })
+
+  it('reads a time ahead of the browser clock as now, never as the future', () => {
+    expect(pushedWhen('2026-12-15T10:00:05Z', now, 'en')).toBe('now')
+    expect(pushedWhen('2026-12-15T12:00:00Z', now, 'en')).toBe('now')
+  })
+
+  it('is empty for a time that does not parse', () => {
+    expect(pushedWhen('soon', now, 'en')).toBe('')
   })
 })
 

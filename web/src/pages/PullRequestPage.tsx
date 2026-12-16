@@ -1,18 +1,16 @@
 import { useMemo, useState } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft } from 'lucide-react'
 import { Spinner } from '@/components/ui/Spinner'
 import { Tabs } from '@/components/ui/Tabs'
 import { ERROR_TEXT, MUTED } from '@/components/agent/styles'
 import { AgentNotices } from '@/components/agent/AgentNotices'
 import { EditPullRequestModal } from '@/components/pullRequests/EditPullRequestModal'
 import { MergePullRequestModal } from '@/components/pullRequests/MergePullRequestModal'
-import { GuardedLink } from '@/components/pullRequests/PullRequestBits'
 import { PullRequestCommits } from '@/components/pullRequests/PullRequestCommits'
 import { PullRequestConversation, type CommentEdit } from '@/components/pullRequests/PullRequestConversation'
 import { PullRequestFiles } from '@/components/pullRequests/PullRequestFiles'
-import { PullRequestHeader } from '@/components/pullRequests/PullRequestHeader'
+import { PullRequestBackLink, PullRequestHeader } from '@/components/pullRequests/PullRequestHeader'
 import { PullRequestNotices } from '@/components/pullRequests/PullRequestNotices'
 import { PullRequestSidebar } from '@/components/pullRequests/PullRequestSidebar'
 import { useAuth } from '@/contexts/AuthContext'
@@ -100,16 +98,6 @@ export function PullRequestPage() {
   const canModerate = user?.global_role === 'admin' || role === 'owner' || role === 'admin'
 
   const backTo = p(`/projects/${projectKey}/pull-requests`)
-  const backLink = (
-    <GuardedLink
-      to={backTo}
-      guard={guard}
-      className="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
-    >
-      <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-      {t('pullRequests.back')}
-    </GuardedLink>
-  )
 
   const view: CompareView = useMemo(
     () =>
@@ -163,7 +151,7 @@ export function PullRequestPage() {
   if (notFound || !pr) {
     return (
       <div className="max-w-6xl mx-auto space-y-6">
-        {backLink}
+        <PullRequestBackLink to={backTo} guard={guard} />
         {discardModal}
         {notFound ? (
           <p className={`text-sm ${MUTED}`}>{t('pullRequests.notFound')}</p>

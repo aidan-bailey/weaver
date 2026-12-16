@@ -41,7 +41,7 @@ func TestLoadSerena(t *testing.T) {
 				if err == nil || got != nil {
 					t.Fatalf("got %+v, %v; want an error naming %s", got, err, tt.wantErr)
 				}
-				if !contains(err.Error(), tt.wantErr) {
+				if !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("error %q does not name %s", err, tt.wantErr)
 				}
 				return
@@ -55,5 +55,3 @@ func TestLoadSerena(t *testing.T) {
 		})
 	}
 }
-
-func contains(s, sub string) bool { return strings.Contains(s, sub) }

@@ -264,16 +264,17 @@ type AgentSessionPullRequests interface {
 }
 
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
-// (and Stream) unset when the integration is off: a nil *loom.Client stored in the
-// interface would not compare equal to nil. The worker sets every field except
-// QueuedStarts and Now: it starts sessions only for queued starts and runs
-// closes, and never applies a transition action; it sets PullRequests and
-// BranchMirror for a queued start that continues the item's branch. Now defaults to time.Now. A
-// close without Milestones, WrapUpItems or WrapUpProjects skips the wrap-up
-// rather than block. Without QueuedStarts, a start_session action that finds
-// the session closing fails instead of queueing. Leave Env nil and no variable
-// is in reach of a session. Leave HomeRepos nil and no project has a home
-// repository: such an item is refused as before.
+// (and Stream) unset when the integration is off: a nil *loom.Client stored in
+// the interface would not compare equal to nil. The worker sets every field
+// except QueuedStarts and Now: it starts sessions only for queued starts and
+// runs closes, and never applies a transition action; it sets PullRequests and
+// BranchMirror for a queued start that continues the item's branch. Now
+// defaults to time.Now. A close without Milestones, WrapUpItems or
+// WrapUpProjects skips the wrap-up rather than block. Without QueuedStarts, a
+// start_session action that finds the session closing fails instead of
+// queueing. Leave Env nil and no variable is in reach of a session. Leave
+// HomeRepos nil and no project has a home repository: such an item is refused
+// as before.
 type AgentSessionDeps struct {
 	Sessions          AgentSessionRepository
 	Chats             AgentChatRepository
@@ -1005,15 +1006,17 @@ func (s *AgentSessionService) createInLoom(ctx context.Context, plan *startPlan,
 	})
 }
 
-// LaunchOptions returns loom's accounts, default account and plan usage for
-// the loom workspace of the repository a hand start would run in (repoID,
-// optional, as for Start, with the home repository allowed), and that
-// repository, for the Start dialog's account picker, and in Env the variables in
+// LaunchOptions returns what the Start dialog offers for a hand start of the
+// item. The repository is the one that start would run in (repoID, optional,
+// as for Start, with the home repository allowed), and it is returned too.
+// From loom come the accounts, default account and plan usage of that
+// repository's workspace, for the account picker. Env lists the variables in
 // reach of a session there: the effective list (a repository's variable over
 // a project's over a namespace's of one name), each marked Default when the
-// session gets it without a pick. Requires project owner/admin/member; unlike
-// Start, the caller need not be the assignee, since reading the options
-// starts nothing.
+// session gets it without a pick.
+//
+// Requires project owner/admin/member; unlike Start, the caller need not be
+// the assignee, since reading the options starts nothing.
 func (s *AgentSessionService) LaunchOptions(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, repoID *uuid.UUID) (*AgentLaunchOptions, error) {
 	if !s.Enabled() {
 		return nil, errLoomNotConfigured()

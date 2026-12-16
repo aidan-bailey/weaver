@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import type { AgentSession } from '@/api/agentSessions'
 import type { WorkflowStatus } from '@/api/workflows'
@@ -20,7 +20,7 @@ import { useResolvedTheme } from '@/hooks/useResolvedTheme'
 import { paneNamespace } from '@/utils/agentDock'
 import { agentStateLines } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
-import { localDateFormatter } from '@/utils/localTime'
+import { useLocalDateFormatter } from '@/hooks/useLocalDateFormatter'
 import type { Point } from '@/utils/memoryGraphModel'
 import {
   buildWorkItemGraph,
@@ -347,14 +347,14 @@ function progressLine(t: TFunction, rollup: GraphNode['subItems']): string | nul
  * words it) and neighbours by kind. It never takes the pointer.
  */
 function NodeTooltip({ hover, graph, agent }: { hover: Hover; graph: WorkItemGraph; agent: NodeAgent | undefined }) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const { node, point } = hover
   const links = useMemo(() => nodeLinks(graph, node.id), [graph, node.id])
   const status = statusText(t, node.status)
   // PriorityBadge's label, as text: the tooltip takes no pointer, so the badge's own tooltip can't show.
   const priority = node.priority ? t(`workitems.priorities.${node.priority}`, { defaultValue: node.priority }) : null
   const rule = readyRule(node, agent)
-  const formatDate = useMemo(() => localDateFormatter(i18n.language), [i18n.language])
+  const formatDate = useLocalDateFormatter()
   const branch = agent ? branchLine(agent.session, t, formatDate) : null
   return (
     <div
@@ -411,15 +411,6 @@ function NodeTooltip({ hover, graph, agent }: { hover: Hover; graph: WorkItemGra
   )
 }
 
-/**
- * The Graph view of work items: a toolbar (Find, the unlinked toggle, Fit, and Close all while a card
- * is pinned), the canvas with its legend, hover tooltip and cards, and a note instead of the canvas
- * while there is nothing to draw. A click on a node, or a Find, makes it current and opens its card
- * until Escape, a click on the empty canvas, or the node going away; a pinned card stays until it is
- * closed or its node goes away (`workItemGraphCards`).
- * The component stays mounted while its query is in error, and says so in place: an error over a
- * drawn graph shows above it, and the graph stays.
- */
 /** A failed move's or Assign to me's error, dismissable. */
 function ItemErrorBanner({ error, onDismiss }: { error: GraphMoveError; onDismiss: () => void }) {
   const { t } = useTranslation()
@@ -442,6 +433,15 @@ function ItemErrorBanner({ error, onDismiss }: { error: GraphMoveError; onDismis
   )
 }
 
+/**
+ * The Graph view of work items: a toolbar (Find, the unlinked toggle, Fit, and Close all while a card
+ * is pinned), the canvas with its legend, hover tooltip and cards, and a note instead of the canvas
+ * while there is nothing to draw. A click on a node, or a Find, makes it current and opens its card
+ * until Escape, a click on the empty canvas, or the node going away; a pinned card stays until it is
+ * closed or its node goes away (`workItemGraphCards`).
+ * The component stays mounted while its query is in error, and says so in place: an error over a
+ * drawn graph shows above it, and the graph stays.
+ */
 export function WorkItemGraphView({
   query,
   layoutKey,
@@ -529,6 +529,12 @@ export function WorkItemGraphView({
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [hasSelection])
+
+  const onShowUnlinkedChange = (e: ChangeEvent<HTMLInputElement>) => {
+    setShowUnlinked(e.target.checked)
+    // A canvas mounted again by the toggle must not serve an old Find request.
+    if (!e.target.checked) setFocusRequest(null)
+  }
 
   const state = graphViewState({ graph, isError: query.isError, showUnlinked })
   const toolbar = graph !== null && (state === 'graph' || state === 'nothingLinked')
@@ -691,11 +697,7 @@ export function WorkItemGraphView({
             }}
           />
           <label className="flex cursor-pointer items-center gap-2 py-2 text-sm text-gray-700 dark:text-gray-300">
-            <input type="checkbox" checked={showUnlinked} onChange={(e) => {
-                setShowUnlinked(e.target.checked)
-                // A canvas mounted again by the toggle must not serve an old Find request.
-                if (!e.target.checked) setFocusRequest(null)
-              }} className={CHECKBOX} />
+            <input type="checkbox" checked={showUnlinked} onChange={onShowUnlinkedChange} className={CHECKBOX} />
             {t('workitems.graph.showUnlinked', { count: graph.unlinked.size })}
           </label>
           <Button size="sm" variant="secondary" onClick={() => setFitSeq((n) => n + 1)} className="mb-1.5">

@@ -135,6 +135,48 @@ func TestSavedSearchHandler_Create(t *testing.T) {
 	}
 }
 
+// The Graph view is a view mode a saved search may hold, on create and on update.
+func TestSavedSearchHandler_GraphViewMode(t *testing.T) {
+	h, info, pk := savedSearchTestSetup(t)
+	viewMode := func(t *testing.T, w *httptest.ResponseRecorder, want int) (id, mode string) {
+		t.Helper()
+		if w.Code != want {
+			t.Fatalf("expected %d, got %d: %s", want, w.Code, w.Body.String())
+		}
+		var resp struct {
+			Data struct {
+				ID       string `json:"id"`
+				ViewMode string `json:"view_mode"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decoding the response: %v", err)
+		}
+		return resp.Data.ID, resp.Data.ViewMode
+	}
+
+	req, w := ssRequest(http.MethodPost, "/api/v1/default/projects/"+pk+"/saved-searches", `{"name":"As a graph","filters":{},"view_mode":"graph"}`, pk, info)
+	h.Create(w, req)
+	if _, mode := viewMode(t, w, http.StatusCreated); mode != "graph" {
+		t.Fatalf("created view_mode = %q, want graph", mode)
+	}
+
+	req, w = ssRequest(http.MethodPost, "/api/v1/default/projects/"+pk+"/saved-searches", `{"name":"As a list","filters":{},"view_mode":"list"}`, pk, info)
+	h.Create(w, req)
+	id, _ := viewMode(t, w, http.StatusCreated)
+	req, w = ssRequest(http.MethodPatch, "/api/v1/default/projects/"+pk+"/saved-searches/"+id, `{"view_mode":"graph"}`, pk, info, "searchId", id)
+	h.Update(w, req)
+	if _, mode := viewMode(t, w, http.StatusOK); mode != "graph" {
+		t.Fatalf("updated view_mode = %q, want graph", mode)
+	}
+
+	req, w = ssRequest(http.MethodPatch, "/api/v1/default/projects/"+pk+"/saved-searches/"+id, `{"view_mode":"galaxy"}`, pk, info, "searchId", id)
+	h.Update(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("an unknown view mode: expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
 // SavedSearchFilters is typed, so a filter missing from it is dropped on the way
 // in; has_problems must come back as it went in.
 func TestSavedSearchHandler_KeepsHasProblems(t *testing.T) {

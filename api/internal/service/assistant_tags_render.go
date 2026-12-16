@@ -513,9 +513,10 @@ func openMilestones(all []model.MilestoneWithProgress) []model.MilestoneWithProg
 	return firstN(open, tagOpenMilestonesLimit)
 }
 
-// categoryLine names the four status categories; a category missing from the
-// counts (and the "" category of a status its workflow lacks) prints as 0 or
-// is left out.
+// categoryLine is the item count of each status category, in a fixed order:
+// "to do N · in progress N · done N · cancelled N". A category missing from
+// the counts prints as 0, and the "" category (a status its workflow lacks) is
+// left out.
 func categoryLine(c map[string]int) string {
 	return fmt.Sprintf("to do %d · in progress %d · done %d · cancelled %d",
 		c[model.CategoryTodo], c[model.CategoryInProgress], c[model.CategoryDone], c[model.CategoryCancelled])

@@ -127,7 +127,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
       <div className="flex flex-wrap items-center gap-2">
         <AgentStatusBadge session={session} />
         <span className="text-sm font-medium text-gray-900 dark:text-gray-100">{session.title}</span>
-        <AgentBranchHead branch={session.branch ?? loom?.branch ?? null} head={session.head} />
+        <AgentBranchHead branch={session.branch || loom?.branch || null} head={session.head} />
         {session.pr && <AgentPR pr={session.pr} />}
         {view.pull_request && (
           <AgentPullRequestLink pr={view.pull_request} projectBase={`/${toUrlSegment(namespace)}/projects/${projectKey}`} />

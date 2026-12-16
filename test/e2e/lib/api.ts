@@ -1130,18 +1130,6 @@ export async function getItemChecksStatus(
   return (await res.json()).data;
 }
 
-/** Marks every open item due again; it answers 400 `item_checks_off` while the switch is off. */
-export async function recheckItemChecks(
-  request: APIRequestContext,
-  adminToken: string,
-): Promise<ItemChecksStatus> {
-  const res = await request.post(`${BASE_URL}/api/v1/admin/item-checks/recheck`, {
-    headers: { Authorization: `Bearer ${adminToken}` },
-  });
-  if (!res.ok()) throw new Error(`Recheck item checks failed (${res.status()}): ${await res.text()}`);
-  return (await res.json()).data;
-}
-
 /**
  * The Ollama stub answers no /api/tags, so the server keeps `ollama_available` false and rewrites
  * it every 60 s, and semantic search refuses to turn on without it. Set the flag and turn the

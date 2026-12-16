@@ -80,21 +80,24 @@ func TestStart_ContinueBranchCutsNewBranch(t *testing.T) {
 	cases := []struct {
 		name string
 		seed func(e *asEnv)
+		// mirrorAsked says the start resolved the branch in the mirror: only
+		// a case the sessions and pull requests don't settle gets that far.
+		mirrorAsked bool
 	}{
-		{"no session", func(*asEnv) {}},
+		{"no session", func(*asEnv) {}, false},
 		{"merged pull request", func(e *asEnv) {
 			s1 := e.seedBranched(e.repo.ID, "agent/1", 2*time.Hour)
 			e.seedPull("agent/1", model.PullRequestOpen, 4, s1.ID, time.Hour)
 			e.seedPull("agent/1", model.PullRequestMerged, 3, s1.ID, 2*time.Hour)
-		}},
+		}, false},
 		{"closed and none open", func(e *asEnv) {
 			s1 := e.seedBranched(e.repo.ID, "agent/1", 2*time.Hour)
 			e.seedPull("agent/1", model.PullRequestClosed, 3, s1.ID, time.Hour)
-		}},
+		}, false},
 		{"mirror lacks the branch", func(e *asEnv) {
 			e.seedBranched(e.repo.ID, "agent/1", 2*time.Hour)
 			e.branches.resolveErr = fmt.Errorf("x: %w", gitmirror.ErrRefNotFound)
-		}},
+		}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -109,6 +112,9 @@ func TestStart_ContinueBranchCutsNewBranch(t *testing.T) {
 			}
 			if e.pulls.moveCalls != 0 {
 				t.Fatalf("%d MoveToSession calls, want none", e.pulls.moveCalls)
+			}
+			if asked := len(e.branches.resolved) > 0; asked != tc.mirrorAsked {
+				t.Fatalf("mirror asked for %q, want asked = %v", e.branches.resolved, tc.mirrorAsked)
 			}
 		})
 	}

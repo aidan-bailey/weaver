@@ -15,7 +15,7 @@ export function ChangeCounts({ added, removed, className }: ChangeCountsProps) {
     <span className={className}>
       {added > 0 && <span className="text-green-700 dark:text-green-400">+{added}</span>}
       {added > 0 && removed > 0 && ' '}
-      {removed > 0 && <span className="text-red-700 dark:text-red-400">{'−'}{removed}</span>}
+      {removed > 0 && <span className="text-red-700 dark:text-red-400">−{removed}</span>}
     </span>
   )
 }

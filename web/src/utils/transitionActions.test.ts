@@ -40,7 +40,7 @@ describe('rule tables', () => {
     expect(promptRequired('run_agent')).toBe(false)
   })
 
-  it('uses an agent session for every type but the skill one', () => {
+  it('uses an agent session for every type but run_agent', () => {
     expect(ACTION_TYPES.filter((type) => !usesSession(type))).toEqual(['run_agent'])
   })
 })

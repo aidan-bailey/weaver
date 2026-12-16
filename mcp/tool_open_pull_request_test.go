@@ -109,6 +109,39 @@ func TestOpenPullRequest_HeadBehindSaysSo(t *testing.T) {
 	}
 }
 
+// An abbreviated hash from the API names the same commit as the full local
+// HEAD, so the branch does not read as ahead.
+func TestOpenPullRequest_AbbreviatedHeadIsNotBehind(t *testing.T) {
+	_, head := worktreeAt(t)
+	api := newFakeAPI(t)
+	api.on(agentPullRequestRoute, replyWith(http.StatusCreated, agentPullRequestReply(head[:12], false)))
+
+	text, isErr := runTool(t, handleOpenPullRequest, map[string]any{"title": "T", "description": "D"})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if !strings.Contains(text, "It shows "+head[:7]) || strings.Contains(text, "Your branch is at") {
+		t.Errorf("result = %s", text)
+	}
+}
+
+// The HEAD read and the status read fail apart: with an index git can't
+// read, status fails and HEAD is still compared.
+func TestOpenPullRequest_AFailedStatusReadKeepsTheHeadComparison(t *testing.T) {
+	dir, head := worktreeAt(t)
+	writeFile(t, filepath.Join(dir, ".git", "index"), "not an index", 0o644)
+	api := newFakeAPI(t)
+	api.on(agentPullRequestRoute, replyWith(http.StatusCreated, agentPullRequestReply(strings.Repeat("a", 40), false)))
+
+	text, isErr := runTool(t, handleOpenPullRequest, map[string]any{"title": "T", "description": "D"})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if !strings.Contains(text, "Your branch is at "+head[:7]) || strings.Contains(text, "uncommitted") {
+		t.Errorf("result = %s", text)
+	}
+}
+
 func TestOpenPullRequest_ShowsTheOpenedCommitWhenThereIsNoHead(t *testing.T) {
 	_, head := worktreeAt(t)
 	reply := agentPullRequestReply(head, false)

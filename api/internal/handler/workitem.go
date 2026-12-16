@@ -62,45 +62,45 @@ type createWorkItemRequest struct {
 // --- Response DTOs ---
 
 type workItemResponse struct {
-	ID               uuid.UUID              `json:"id"`
-	ProjectKey       string                 `json:"project_key"`
-	NamespaceSlug    string                 `json:"namespace_slug,omitempty"`
-	NamespaceName    string                 `json:"namespace_name,omitempty"`
-	NamespaceIcon    string                 `json:"namespace_icon,omitempty"`
-	NamespaceColor   string                 `json:"namespace_color,omitempty"`
-	ProjectName      string                 `json:"project_name,omitempty"`
-	ItemNumber       int                    `json:"item_number"`
-	DisplayID        string                 `json:"display_id"`
-	URL              string                 `json:"url,omitempty"`
-	Type             string                 `json:"type"`
-	Title            string                 `json:"title"`
-	Description      *string                `json:"description,omitempty"`
-	Status           string                 `json:"status"`
-	StatusCategory   string                 `json:"status_category,omitempty"`
-	Priority         string                 `json:"priority"`
-	AssigneeID       *uuid.UUID             `json:"assignee_id,omitempty"`
-	ReporterID       uuid.UUID              `json:"reporter_id"`
-	ReporterName     string                 `json:"reporter_name"`
-	QueueID          *uuid.UUID             `json:"queue_id,omitempty"`
-	MilestoneID      *uuid.UUID             `json:"milestone_id,omitempty"`
-	ParentID         *uuid.UUID             `json:"parent_id,omitempty"`
-	Parent           *model.ParentSummary   `json:"parent,omitempty"`
-	SubItemSummary   *model.SubItemSummary  `json:"sub_item_summary,omitempty"`
-	BlockerSummary   model.BlockerSummary   `json:"blocker_summary"`
-	OpenFindingsCount int                   `json:"open_findings_count"`
-	Visibility       string                     `json:"visibility"`
-	Labels           []string                   `json:"labels"`
-	LabelDetails     []model.ItemLabel          `json:"label_details"`
-	Repositories     []model.WorkItemRepoSummary `json:"repositories,omitempty"`
-	Complexity       *string                    `json:"complexity,omitempty"`
-	CustomFields     map[string]interface{} `json:"custom_fields"`
-	DueDate          *string                `json:"due_date,omitempty"`
-	EstimatedSeconds *int                   `json:"estimated_seconds,omitempty"`
-	SLA              *model.SLAInfo         `json:"sla,omitempty"`
-	SLATargetAt      *time.Time             `json:"sla_target_at,omitempty"`
-	ResolvedAt       *time.Time             `json:"resolved_at,omitempty"`
-	CreatedAt        time.Time              `json:"created_at"`
-	UpdatedAt        time.Time              `json:"updated_at"`
+	ID                uuid.UUID                   `json:"id"`
+	ProjectKey        string                      `json:"project_key"`
+	NamespaceSlug     string                      `json:"namespace_slug,omitempty"`
+	NamespaceName     string                      `json:"namespace_name,omitempty"`
+	NamespaceIcon     string                      `json:"namespace_icon,omitempty"`
+	NamespaceColor    string                      `json:"namespace_color,omitempty"`
+	ProjectName       string                      `json:"project_name,omitempty"`
+	ItemNumber        int                         `json:"item_number"`
+	DisplayID         string                      `json:"display_id"`
+	URL               string                      `json:"url,omitempty"`
+	Type              string                      `json:"type"`
+	Title             string                      `json:"title"`
+	Description       *string                     `json:"description,omitempty"`
+	Status            string                      `json:"status"`
+	StatusCategory    string                      `json:"status_category,omitempty"`
+	Priority          string                      `json:"priority"`
+	AssigneeID        *uuid.UUID                  `json:"assignee_id,omitempty"`
+	ReporterID        uuid.UUID                   `json:"reporter_id"`
+	ReporterName      string                      `json:"reporter_name"`
+	QueueID           *uuid.UUID                  `json:"queue_id,omitempty"`
+	MilestoneID       *uuid.UUID                  `json:"milestone_id,omitempty"`
+	ParentID          *uuid.UUID                  `json:"parent_id,omitempty"`
+	Parent            *model.ParentSummary        `json:"parent,omitempty"`
+	SubItemSummary    *model.SubItemSummary       `json:"sub_item_summary,omitempty"`
+	BlockerSummary    model.BlockerSummary        `json:"blocker_summary"`
+	OpenFindingsCount int                         `json:"open_findings_count"`
+	Visibility        string                      `json:"visibility"`
+	Labels            []string                    `json:"labels"`
+	LabelDetails      []model.ItemLabel           `json:"label_details"`
+	Repositories      []model.WorkItemRepoSummary `json:"repositories,omitempty"`
+	Complexity        *string                     `json:"complexity,omitempty"`
+	CustomFields      map[string]interface{}      `json:"custom_fields"`
+	DueDate           *string                     `json:"due_date,omitempty"`
+	EstimatedSeconds  *int                        `json:"estimated_seconds,omitempty"`
+	SLA               *model.SLAInfo              `json:"sla,omitempty"`
+	SLATargetAt       *time.Time                  `json:"sla_target_at,omitempty"`
+	ResolvedAt        *time.Time                  `json:"resolved_at,omitempty"`
+	CreatedAt         time.Time                   `json:"created_at"`
+	UpdatedAt         time.Time                   `json:"updated_at"`
 }
 
 // toWorkItemResponse builds the response DTO for a work item. baseURL and
@@ -109,38 +109,38 @@ type workItemResponse struct {
 // listings) and set resp.URL afterwards.
 func toWorkItemResponse(item *model.WorkItem, projectKey, baseURL, namespaceSlug string) workItemResponse {
 	resp := workItemResponse{
-		ID:               item.ID,
-		ProjectKey:       projectKey,
-		ItemNumber:       item.ItemNumber,
-		DisplayID:        item.DisplayID,
-		URL:              weburl.WorkItem(baseURL, namespaceSlug, projectKey, item.ItemNumber),
-		Type:             item.Type,
-		Title:            item.Title,
-		Description:      item.Description,
-		Status:           item.Status,
-		StatusCategory:   item.StatusCategory,
-		Priority:         item.Priority,
-		AssigneeID:       item.AssigneeID,
-		ReporterID:       item.ReporterID,
-		ReporterName:     item.ReporterName,
-		QueueID:          item.QueueID,
-		MilestoneID:      item.MilestoneID,
-		ParentID:         item.ParentID,
-		Parent:           item.Parent,
-		SubItemSummary:   item.SubItemSummary,
-		BlockerSummary:   item.BlockerSummary,
+		ID:                item.ID,
+		ProjectKey:        projectKey,
+		ItemNumber:        item.ItemNumber,
+		DisplayID:         item.DisplayID,
+		URL:               weburl.WorkItem(baseURL, namespaceSlug, projectKey, item.ItemNumber),
+		Type:              item.Type,
+		Title:             item.Title,
+		Description:       item.Description,
+		Status:            item.Status,
+		StatusCategory:    item.StatusCategory,
+		Priority:          item.Priority,
+		AssigneeID:        item.AssigneeID,
+		ReporterID:        item.ReporterID,
+		ReporterName:      item.ReporterName,
+		QueueID:           item.QueueID,
+		MilestoneID:       item.MilestoneID,
+		ParentID:          item.ParentID,
+		Parent:            item.Parent,
+		SubItemSummary:    item.SubItemSummary,
+		BlockerSummary:    item.BlockerSummary,
 		OpenFindingsCount: item.OpenFindingsCount,
-		Visibility:       item.Visibility,
-		Labels:           item.Labels,
-		LabelDetails:     item.LabelDetails,
-		Repositories:     item.Repositories,
-		Complexity:       item.Complexity,
-		CustomFields:     item.CustomFields,
-		EstimatedSeconds: item.EstimatedSeconds,
-		SLATargetAt:      item.SLATargetAt,
-		ResolvedAt:       item.ResolvedAt,
-		CreatedAt:        item.CreatedAt,
-		UpdatedAt:        item.UpdatedAt,
+		Visibility:        item.Visibility,
+		Labels:            item.Labels,
+		LabelDetails:      item.LabelDetails,
+		Repositories:      item.Repositories,
+		Complexity:        item.Complexity,
+		CustomFields:      item.CustomFields,
+		EstimatedSeconds:  item.EstimatedSeconds,
+		SLATargetAt:       item.SLATargetAt,
+		ResolvedAt:        item.ResolvedAt,
+		CreatedAt:         item.CreatedAt,
+		UpdatedAt:         item.UpdatedAt,
 	}
 	if item.DueDate != nil {
 		s := item.DueDate.Format("2006-01-02")

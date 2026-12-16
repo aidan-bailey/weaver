@@ -23,6 +23,7 @@ import {
   draftFromAgent,
   draftProblems,
   draftsEqual,
+  effortOptions,
   newAgentDraft,
   suggestAgentKey,
   type AgentDraft,
@@ -64,7 +65,9 @@ export function AssistantAgentEditor({
   const [keyTouched, setKeyTouched] = useState(false)
   const [showErrors, setShowErrors] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
-  const [saved, setSaved] = useState(false)
+  // The saved check shows while this is not 0. A count, not a flag: each save bumps it, so a second save
+  // restarts the check's timer.
+  const [savedCount, setSavedCount] = useState(0)
   const [confirmReset, setConfirmReset] = useState(false)
   const [resetError, setResetError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -79,10 +82,10 @@ export function AssistantAgentEditor({
   const { guard, modal: discardModal } = useDirtyGuard(dirty)
 
   useEffect(() => {
-    if (!saved) return
-    const timer = setTimeout(() => setSaved(false), SAVED_MS)
+    if (savedCount === 0) return
+    const timer = setTimeout(() => setSavedCount(0), SAVED_MS)
     return () => clearTimeout(timer)
-  }, [saved])
+  }, [savedCount])
 
   const builtin = current?.builtin ?? false
   const maxBytes = options.instructions_max_bytes
@@ -121,7 +124,7 @@ export function AssistantAgentEditor({
       setBaseline(next)
       setDraft(next)
       setShowErrors(false)
-      setSaved(true)
+      setSavedCount((n) => n + 1)
     } catch (err) {
       setSaveError(getLocalizedError(err, t, 'assistantAgents.form.saveFailed'))
     }
@@ -286,7 +289,7 @@ export function AssistantAgentEditor({
                 onChange={(e) => set('effort', e.target.value)}
               >
                 <option value="">{'params' in effortLabel ? t(effortLabel.key, effortLabel.params) : t(effortLabel.key)}</option>
-                {ASSISTANT_EFFORTS.map((level) => (
+                {effortOptions(ASSISTANT_EFFORTS, draft.effort).map((level) => (
                   <option key={level} value={level}>
                     {level}
                   </option>
@@ -310,7 +313,7 @@ export function AssistantAgentEditor({
           <Button type="submit" disabled={pending || (!creating && !dirty)}>
             {creating ? t('assistantAgents.form.create') : t('common.save')}
           </Button>
-          {saved && (
+          {savedCount > 0 && (
             <span role="status" aria-label={t('common.saved')}>
               <Check className="h-4 w-4 text-green-500" aria-hidden="true" />
             </span>

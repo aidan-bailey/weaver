@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -22,6 +23,20 @@ const (
 	screenMaxBytes      = 256 << 10
 	screenTitleMaxRunes = 80
 )
+
+// normalizeScreenTitle is a screen's title as the API stores it: control
+// characters (newlines included) removed, the rest trimmed. It repeats
+// model.NormalizeScreenTitle (api/internal/model/assistant_screen.go), which
+// this module cannot import, so the length check here counts what the API
+// counts.
+func normalizeScreenTitle(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s))
+}
 
 func showScreenTool(string) mcp.Tool {
 	return rawTool("show_screen",
@@ -42,9 +57,9 @@ func handleShowScreen(_ context.Context, request mcp.CallToolRequest) (*mcp.Call
 	if err := request.BindArguments(&args); err != nil {
 		return mcp.NewToolResultError("invalid arguments: " + err.Error()), nil
 	}
-	title := strings.TrimSpace(args.Title)
+	title := normalizeScreenTitle(args.Title)
 	if n := utf8.RuneCountInString(title); n < 1 || n > screenTitleMaxRunes {
-		return mcp.NewToolResultError(fmt.Sprintf("title must be 1 to %d characters after trimming (it has %d)", screenTitleMaxRunes, n)), nil
+		return mcp.NewToolResultError(fmt.Sprintf("title must be 1 to %d characters after trimming and without control characters (it has %d)", screenTitleMaxRunes, n)), nil
 	}
 	if args.HTML == "" {
 		return mcp.NewToolResultError("html is required"), nil
@@ -60,5 +75,5 @@ func handleShowScreen(_ context.Context, request mcp.CallToolRequest) (*mcp.Call
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	return mcp.NewToolResultText(fmt.Sprintf("Showed screen %d (%q) beside the chat. The user's clicks on it reach you with their next message.", screen.Number, screen.Title)), nil
+	return mcp.NewToolResultText(fmt.Sprintf("Showed screen %d (\"%s\") beside the chat. The user's clicks on it reach you with their next message.", screen.Number, screen.Title)), nil
 }

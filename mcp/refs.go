@@ -343,6 +343,9 @@ type named struct {
 // case-insensitively. what names the kind of thing, for errors.
 func pickNamed(what, ref string, candidates []named) (named, bool, error) {
 	ref = strings.TrimSpace(ref)
+	if isUUID(ref) {
+		ref = strings.ToLower(ref) // the API prints IDs in lower case
+	}
 	var matches []named
 	for _, c := range candidates {
 		if c.ID == ref {

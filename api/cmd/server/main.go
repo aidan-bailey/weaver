@@ -686,8 +686,9 @@ func main() {
 		if !service.AssistantSettingStopsChats(key, value) {
 			return
 		}
-		// Switched off, or the credential changed: stop every process and
-		// revoke its key, off the request. A chat picks up on its next message.
+		// Switched off, the credential changed, or Context7 was switched on or
+		// off: stop every process and revoke its key, off the request. A chat
+		// picks up on its next message.
 		go func() {
 			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()

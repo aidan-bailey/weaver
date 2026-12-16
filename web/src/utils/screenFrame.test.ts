@@ -49,6 +49,18 @@ describe('composeScreen: a fragment', () => {
     expect(page).not.toContain('prefers-color-scheme')
     expect(page).toContain('html.weaver-dark {')
   })
+  it('sets the dark colour scheme under the dark class only, so native controls follow the theme', () => {
+    expect(count(page, 'color-scheme: dark')).toBe(1)
+    expect(page).toMatch(/html\.weaver-dark \{\s*color-scheme: dark;/)
+  })
+  it('puts the helper in the head, where an unclosed tag in the fragment cannot swallow it', () => {
+    for (const open of ['<script>var x = 1', '<style>p {', '<textarea>', '<!-- note']) {
+      const out = composeScreen(`<p>x</p>${open}`, 'light')
+      expect(out.indexOf(HELPER_TAG)).toBeGreaterThan(-1)
+      expect(out.indexOf(HELPER_TAG)).toBeLessThan(out.indexOf('</head>'))
+      expect(out.indexOf(HELPER_TAG)).toBeLessThan(out.indexOf(open))
+    }
+  })
   it('gives the html element the dark class only for the dark theme', () => {
     expect(composeScreen(fragment, 'dark')).toMatch(/<html class="weaver-dark">/)
     expect(page).toMatch(/<html>/)

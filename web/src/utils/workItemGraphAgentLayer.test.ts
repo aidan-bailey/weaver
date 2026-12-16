@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { AGENT_MARKS } from './workItemGraphAgents'
-import { AGENT_GLYPH, layerAgentMark } from './workItemGraphAgentLayer'
+import { AGENT_GLYPH, AGENT_MARKS } from './workItemGraphAgents'
+import { layerAgentMark } from './workItemGraphAgentLayer'
 
 const layer = layerAgentMark({ glyphAttribute: 'agentGlyph', inkAttribute: 'agentInk', boxAttribute: 'agentBox' })
 

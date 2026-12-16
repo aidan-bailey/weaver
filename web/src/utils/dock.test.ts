@@ -107,7 +107,7 @@ describe('draftShown: the assistant view shows a draft', () => {
 })
 
 describe('dockDisplay: which view, and what it shows', () => {
-  it('shows an item on the kept view, with the switch', () => {
+  it("shows an item on the kept view, with the loom agent's tab", () => {
     expect(dockDisplay(BOTH, 'agent', st({ activeId: 'c1' }), tabs, false)).toEqual({
       view: 'agent',
       shown: { kind: 'item', item: ref(1) },
@@ -131,7 +131,7 @@ describe('dockDisplay: which view, and what it shows', () => {
     expect(dockDisplay(BOTH, 'agent', st(), tabs, false)).toEqual({ view: 'agent', shown: { kind: 'agents' }, loomTabShown: false })
   })
 
-  it('hides the switch on the Agents workspace, where the page shows the agent', () => {
+  it("hides the loom agent's tab on the Agents workspace, where the page shows the agent", () => {
     expect(dockDisplay(BOTH, 'assistant', st({ bare: ref(2) }), tabs, true).loomTabShown).toBe(false)
   })
 
@@ -363,7 +363,7 @@ describe('pinShown: the pin shows while the Inbox would list the agent', () => {
     expect(pinShown(ITEM, agent(ref(1), 'needs_you', { ended_at: '2026-12-09T10:00:00Z' }), undefined)).toBe(false)
   })
 
-  it('never shows in the agent view, on General, or where the switch is hidden (the Agents workspace)', () => {
+  it('never shows in the agent view, on General, or where the loom agent\'s tab is hidden (the Agents workspace)', () => {
     const view = liveView({ group: 'needs_you', verdict: 'needs_you' })
     expect(pinShown({ ...ITEM, view: 'agent' }, waiting, view)).toBe(false)
     expect(pinShown({ view: 'assistant', shown: { kind: 'general' }, loomTabShown: false }, waiting, view)).toBe(false)

@@ -69,6 +69,9 @@ export function AgentWorkspacePage() {
   const [collapsedItemKey, setCollapsedItemKey] = useState<string | null>(null)
   const itemDescriptionOpen = collapsedItemKey !== itemKey
 
+  // The shown item's title as its loom session row has it.
+  const rowItemTitle = shown ? rows?.find((r) => sameDockItem(dockItemOfRow(r), shown))?.item_title : undefined
+
   const heading = <h1 className="sr-only">{t('agentWorkspace.title')}</h1>
 
   if (settingsPending) {
@@ -127,7 +130,7 @@ export function AgentWorkspacePage() {
                   rowTitle={
                     middle === 'item'
                       ? chats?.find((c) => c.item && sameDockItem(dockItemOf(c.item), shown))?.item?.title
-                      : rows?.find((r) => sameDockItem(dockItemOfRow(r), shown))?.item_title
+                      : rowItemTitle
                   }
                   descriptionOpen={middle === 'item' ? itemDescriptionOpen : descriptionOpen}
                   onToggleDescription={() =>
@@ -176,7 +179,7 @@ export function AgentWorkspacePage() {
                             onLand={(head) => agentLand.land(shown, itemKey, head)}
                             push={agentPush.stateOf(itemKey)}
                             onPush={() => agentPush.push(shown, itemKey)}
-                            itemTitle={rows?.find((r) => sameDockItem(dockItemOfRow(r), shown))?.item_title ?? ''}
+                            itemTitle={rowItemTitle ?? ''}
                             className="flex min-h-48 flex-1 flex-col"
                           />
                         ) : undefined
@@ -213,7 +216,7 @@ export function AgentWorkspacePage() {
             onLand={(head) => agentLand.land(shown, itemKey, head)}
             push={agentPush.stateOf(itemKey)}
             onPush={() => agentPush.push(shown, itemKey)}
-            itemTitle={rows?.find((r) => sameDockItem(dockItemOfRow(r), shown))?.item_title ?? ''}
+            itemTitle={rowItemTitle ?? ''}
             className="flex min-w-0 flex-1 flex-col border-l pl-4 border-gray-200 dark:border-gray-700"
           />
         )}

@@ -69,6 +69,7 @@ export function ServerLogDetailPanel({ scope, entryId, onClose, onFilter }: Serv
       e.key_id ? { key: 'key', label: t('logs.detail.field.key'), value: filterButton(e.key_name || e.key_id, { key: e.key_id }) } : null,
       e.key_type ? { key: 'keyType', label: t('logs.detail.field.keyType'), value: e.key_type } : null,
       e.namespace_slug ? { key: 'namespace', label: t('logs.detail.field.namespace'), value: e.namespace_slug } : null,
+      e.namespace_id ? { key: 'namespaceId', label: t('logs.detail.field.namespaceId'), value: e.namespace_id } : null,
       e.project_id ? { key: 'project', label: t('logs.detail.field.project'), value: e.project_id } : null,
       e.work_item_id ? { key: 'workItem', label: t('logs.detail.field.workItem'), value: e.work_item_id } : null,
       e.item_display_id

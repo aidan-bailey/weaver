@@ -114,9 +114,11 @@ func Summarize(tool string, input json.RawMessage) string {
 	}
 	// A screen's summary is its title exactly as the API stores it (the page
 	// matches a line to its screen by that title); its html is a page, not a line.
+	// Only a title past the API's cap is cut: the tool and the API refuse it,
+	// so its line matches no screen either way.
 	if tool == "show_screen" {
 		if title, ok := fields["title"]; ok {
-			return model.NormalizeScreenTitle(valueString(title))
+			return cutRunes(model.NormalizeScreenTitle(valueString(title)), model.AssistantScreenTitleMaxRunes)
 		}
 		return tool
 	}

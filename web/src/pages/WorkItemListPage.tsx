@@ -285,7 +285,7 @@ export function WorkItemListPage() {
       sessionStorage.removeItem(activeRowStorageKey)
     }
     restoredRef.current = true
-  }, [allItems, activeRowStorageKey])
+  }, [allItems, activeRowStorageKey, setActiveRow])
 
   // x selects and # deletes the active row; the hook above owns movement, open and Escape.
   useKeyboardShortcut({ key: 'x' }, () => {

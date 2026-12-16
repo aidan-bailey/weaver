@@ -227,6 +227,16 @@ func TestServerLogTrimmer_DeletesOldestPastSize(t *testing.T) {
 	}
 }
 
+func TestServerLogTrimmer_UnderTheSizeLimitDeletesNothing(t *testing.T) {
+	tr, store, _ := newTrimmerFixture(recentRows(8, mb), `{"max_age_days":30,"max_size_mb":16}`)
+	if err := tr.Trim(context.Background()); err != nil {
+		t.Fatalf("Trim: %v", err)
+	}
+	if len(store.rows) != 8 || store.oldestCalls != 0 {
+		t.Fatalf("rows left = %d after %d DeleteOldest calls; want all 8 and no call", len(store.rows), store.oldestCalls)
+	}
+}
+
 func TestServerLogTrimmer_SlightlyOverTheLimitDeletesOnlyTheExcess(t *testing.T) {
 	const rowSize = 4096
 	rows := recentRows(16*1024*1024/rowSize+3, rowSize) // 3 rows (12 KB) over 16 MB

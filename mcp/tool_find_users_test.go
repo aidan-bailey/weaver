@@ -87,9 +87,21 @@ func TestFindUsers_NoMatchAndErrors(t *testing.T) {
 }
 
 // The four read tools' definitions are valid JSON Schema objects and stay
-// small: the whole set must fit in 24,000 bytes.
+// small. Each has its own cap, a little over its size when the cap was set
+// (noted beside it), so a tool that grows shows here and not only in the
+// whole set's budget (TestToolDefinitions_FitTheSizeTarget).
 func TestReadToolDefinitions_ValidAndSmall(t *testing.T) {
-	for _, tool := range []mcp.Tool{findItemsTool(setFull), findItemsTool(setAssistant), getProjectsTool(setFull), findUsersTool(setFull), getWorkflowsTool(setFull)} {
+	for _, tc := range []struct {
+		tool mcp.Tool
+		max  int
+	}{
+		{findItemsTool(setFull), 2400},      // 2,335
+		{findItemsTool(setAssistant), 2750}, // 2,704
+		{getProjectsTool(setFull), 600},     // 549
+		{findUsersTool(setFull), 300},       // 265
+		{getWorkflowsTool(setFull), 400},    // 363
+	} {
+		tool := tc.tool
 		var schema struct {
 			Type string `json:"type"`
 		}
@@ -98,8 +110,8 @@ func TestReadToolDefinitions_ValidAndSmall(t *testing.T) {
 		}
 		size := len(tool.Name) + len(tool.Description) + len(tool.RawInputSchema)
 		t.Logf("%s: %d bytes", tool.Name, size)
-		if size > 2750 {
-			t.Errorf("%s: definition is %d bytes; keep it under 2,750", tool.Name, size)
+		if size > tc.max {
+			t.Errorf("%s: definition is %d bytes; keep it under %d", tool.Name, size, tc.max)
 		}
 	}
 }

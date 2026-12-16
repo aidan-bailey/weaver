@@ -271,9 +271,9 @@ func TestRenderAssistantPrompt_FitsOneArgument(t *testing.T) {
 	}
 }
 
-// screensLines are the lines an agent whose tool set has show_screen gets: the
-// tool, the picks block, and the picks' values as information. The block's
-// markers come from the code that writes it.
+// TestRenderAssistantPrompt_ScreensLines pins the lines an agent whose tool
+// set has show_screen gets: the tool, the picks block, and the picks' values
+// as information. The block's markers come from the code that writes it.
 func TestRenderAssistantPrompt_ScreensLines(t *testing.T) {
 	set, ok := assistant.ToolSetByName(assistant.ToolSetAuthor)
 	if !ok || !set.Has(assistant.ToolShowScreen) {

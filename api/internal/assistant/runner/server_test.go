@@ -380,7 +380,7 @@ func TestServer_StatusListsToolSets(t *testing.T) {
 	if err := json.NewDecoder(do(t, srv, "GET", "/v1/status", testToken, "").Body).Decode(&st); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"assistant", "reader", "author"}; !slices.Equal(st.ToolSets, want) {
+	if want := []string{assistant.ToolSetAssistant, assistant.ToolSetReader, assistant.ToolSetAuthor}; !slices.Equal(st.ToolSets, want) {
 		t.Fatalf("tool_sets %v, want %v", st.ToolSets, want)
 	}
 }

@@ -216,6 +216,12 @@ Moved from {{from_status}} to {{to_status}}.
 
 On the two moves back, ADEVT-753 puts its end action before this one.
 
+Each action's `session_policy` is `item_chat` and its `post_output_as_comment` is false. Neither is
+a choice: the check constraint `workflow_transition_actions_type_policy` (migration
+`000104_run_agent`, kept by the later migrations that rewrite it) requires both of every
+`run_agent` action, so the Planner's end-of-turn summary is never posted a second time as a
+hand-off.
+
 ### Tests
 
 - `api/internal/assistant/agents_test.go`: `TestBuiltinAgents_ThePlanner`, as

@@ -65,6 +65,11 @@ func TestReader_ResolveRev(t *testing.T) {
 	if err != nil || got != (model.CodeRef{Name: "", Commit: h["T2"]}) {
 		t.Errorf("ResolveRev(T2) = %+v, %v; want T2 with no name", got, err)
 	}
+	// An uppercase object ID is the same commit, not a branch of that name.
+	got, err = r.ResolveRev(ctx, id, strings.ToUpper(h["T2"]))
+	if err != nil || got.Commit != h["T2"] || got.Name != "" {
+		t.Errorf("ResolveRev(uppercase T2) = %+v, %v; want T2 with no name", got, err)
+	}
 	got, err = r.ResolveRev(ctx, id, h["rel"])
 	if err != nil || got != (model.CodeRef{Name: "", Commit: h["T1"]}) {
 		t.Errorf("ResolveRev(tag object) = %+v, %v; want it peeled to T1", got, err)

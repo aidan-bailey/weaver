@@ -115,6 +115,30 @@ func TestServerLogEntry_Normalize_KeepsSmallMetadata(t *testing.T) {
 	}
 }
 
+// Cleaning runs before the size check: the NULs alone encode to 6,000 bytes,
+// over the limit, and clean to nothing.
+func TestServerLogEntry_Normalize_CleansMetadataBeforeTheSizeCheck(t *testing.T) {
+	e := ServerLogEntry{Metadata: map[string]any{"k": "a" + strings.Repeat("\x00", 1000) + "b"}}
+	e.Normalize()
+	if len(e.Metadata) != 1 || e.Metadata["k"] != "ab" {
+		t.Errorf("metadata = %v, want the cleaned string kept", e.Metadata)
+	}
+}
+
+// A metadata string has no cap of its own, as the entry's fields have: only
+// the whole encoding has one.
+func TestServerLogEntry_Normalize_KeepsALongMetadataStringUnderTheLimit(t *testing.T) {
+	long := strings.Repeat("x", serverLogMetadataMax-100)
+	if len(long) <= serverLogStringMax {
+		t.Fatalf("the string must be longer than a field's cap (%d) to show anything", serverLogStringMax)
+	}
+	e := ServerLogEntry{Metadata: map[string]any{"k": long}}
+	e.Normalize()
+	if e.Metadata["k"] != long {
+		t.Errorf("a %d-byte metadata string under the %d-byte limit was changed", len(long), serverLogMetadataMax)
+	}
+}
+
 func TestServerLogEntry_Normalize_UnencodableMetadataReplaced(t *testing.T) {
 	e := ServerLogEntry{Metadata: map[string]any{"f": func() {}}}
 	e.Normalize()

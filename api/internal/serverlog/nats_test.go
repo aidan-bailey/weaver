@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -132,7 +133,7 @@ type dropLog struct {
 func (d *dropLog) onDrop(reason string, n int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.drops = append(d.drops, reason+":"+string(rune('0'+n)))
+	d.drops = append(d.drops, reason+":"+strconv.Itoa(n))
 }
 
 func (d *dropLog) snapshot() []string {

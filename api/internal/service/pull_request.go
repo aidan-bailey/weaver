@@ -436,14 +436,15 @@ func (s *PullRequestService) Open(ctx context.Context, info *model.AuthInfo, pro
 		}
 		return nil, fmt.Errorf("loading session: %w", err)
 	}
-	return s.openSession(ctx, info, project, sess, title, in.Description)
+	item, err := s.sessionItem(ctx, sess)
+	if err != nil {
+		return nil, err
+	}
+	return s.openSession(ctx, info, project, sess, item, title, in.Description)
 }
 
-// openSession opens the pull request for sess, a session of project, whose
-// title is already validated and whose caller already holds write access. It
-// checks the session's branch and repository, then links the session's item,
-// queues a mirror sync and returns the pull request's detail.
-func (s *PullRequestService) openSession(ctx context.Context, info *model.AuthInfo, project *model.Project, sess *model.LoomSession, title, description string) (*PullRequestDetail, error) {
+// sessionItem loads the work item sess works on.
+func (s *PullRequestService) sessionItem(ctx context.Context, sess *model.LoomSession) (*model.WorkItem, error) {
 	item, err := s.items.GetByID(ctx, sess.WorkItemID)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
@@ -451,6 +452,14 @@ func (s *PullRequestService) openSession(ctx context.Context, info *model.AuthIn
 		}
 		return nil, fmt.Errorf("loading the session's item: %w", err)
 	}
+	return item, nil
+}
+
+// openSession opens the pull request for sess, a session of project working
+// on item, whose title is already validated and whose caller already holds
+// write access. It checks the session's branch and repository, then links
+// item, queues a mirror sync and returns the pull request's detail.
+func (s *PullRequestService) openSession(ctx context.Context, info *model.AuthInfo, project *model.Project, sess *model.LoomSession, item *model.WorkItem, title, description string) (*PullRequestDetail, error) {
 	if item.ProjectID != project.ID {
 		return nil, model.ErrNotFound
 	}
@@ -562,10 +571,11 @@ type AgentPullRequest struct {
 // caller's own API key was minted for, as the key's user. Any other caller (a
 // login, a system key, a key of no running session) gets the keyed 404
 // agent_env_session_not_found. When the session already has an open pull
-// request, that one is returned unchanged with AlreadyOpen set, also when a
-// concurrent open wins the race. So is its branch's open pull request when
-// another session holds it (a continuing start's move failed or raced): it
-// is answered, not moved.
+// request, that one is returned unchanged with AlreadyOpen set, whatever the
+// title sent and whatever state the branch and repository are in now, and
+// also when a concurrent open wins the race. So is its branch's open pull
+// request when another session holds it (a continuing start's move failed or
+// raced): it is answered, not moved.
 func (s *PullRequestService) OpenForAgentSession(ctx context.Context, info *model.AuthInfo, in AgentPullRequestInput) (*AgentPullRequest, error) {
 	if info == nil || info.KeyType != model.KeyTypeUser || info.KeyID == uuid.Nil {
 		return nil, agentEnvSessionNotFound()
@@ -577,12 +587,9 @@ func (s *PullRequestService) OpenForAgentSession(ctx context.Context, info *mode
 		}
 		return nil, fmt.Errorf("finding the key's session: %w", err)
 	}
-	item, err := s.items.GetByID(ctx, sess.WorkItemID)
+	item, err := s.sessionItem(ctx, sess)
 	if err != nil {
-		if errors.Is(err, model.ErrNotFound) {
-			return nil, model.ErrNotFound
-		}
-		return nil, fmt.Errorf("loading the session's item: %w", err)
+		return nil, err
 	}
 	project, err := s.projects.GetByID(ctx, item.ProjectID)
 	if err != nil {
@@ -594,6 +601,15 @@ func (s *PullRequestService) OpenForAgentSession(ctx context.Context, info *mode
 	if _, err := s.accessProject(ctx, info, project, true); err != nil {
 		return nil, err
 	}
+	// A retry is answered before the checks of a new pull request: its title
+	// goes unused, and the branch and repository may have changed since the
+	// pull request opened.
+	switch existing, err := s.prs.OpenForSession(ctx, sess.ID); {
+	case err == nil:
+		return s.agentAlreadyOpen(ctx, project, existing)
+	case !errors.Is(err, model.ErrNotFound):
+		return nil, fmt.Errorf("reading the session's open pull request: %w", err)
+	}
 	title, err := validatePullRequestTitle(in.Title)
 	if err != nil {
 		return nil, err
@@ -602,8 +618,7 @@ func (s *PullRequestService) OpenForAgentSession(ctx context.Context, info *mode
 		return nil, err
 	}
 
-	out := &AgentPullRequest{}
-	out.Detail, err = s.openSession(ctx, info, project, sess, title, in.Description)
+	detail, err := s.openSession(ctx, info, project, sess, item, title, in.Description)
 	if err != nil {
 		if key, _ := model.ErrorKey(err); key != "pull_request_already_open" {
 			return nil, err
@@ -620,13 +635,19 @@ func (s *PullRequestService) OpenForAgentSession(ctx context.Context, info *mode
 		case lookupErr != nil:
 			return nil, fmt.Errorf("reading the session's open pull request: %w", lookupErr)
 		}
-		if out.Detail, err = s.detail(ctx, existing); err != nil {
-			return nil, fmt.Errorf("loading the open pull request: %w", err)
-		}
-		out.AlreadyOpen = true
+		return s.agentAlreadyOpen(ctx, project, existing)
 	}
-	out.URL = s.pullRequestURL(ctx, project, out.Detail)
-	return out, nil
+	return &AgentPullRequest{Detail: detail, URL: s.pullRequestURL(ctx, project, detail)}, nil
+}
+
+// agentAlreadyOpen is OpenForAgentSession's answer for pr, a pull request
+// that was open before the call.
+func (s *PullRequestService) agentAlreadyOpen(ctx context.Context, project *model.Project, pr *model.PullRequest) (*AgentPullRequest, error) {
+	detail, err := s.detail(ctx, pr)
+	if err != nil {
+		return nil, fmt.Errorf("loading the open pull request: %w", err)
+	}
+	return &AgentPullRequest{Detail: detail, AlreadyOpen: true, URL: s.pullRequestURL(ctx, project, detail)}, nil
 }
 
 // pullRequestURL is the pull request's web URL, "" when there is no base URL

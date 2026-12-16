@@ -302,6 +302,26 @@ func TestUpdateItems_SetsAndClearsComplexity(t *testing.T) {
 	}
 }
 
+func TestUpdateItems_TrimsPriorityAndComplexity(t *testing.T) {
+	api := newFakeAPI(t)
+	serveItems(api)
+	text, isErr := runTool(t, handleUpdateItems, map[string]any{
+		"updates": []map[string]any{
+			{"items": []string{"TF-1"}, "priority": " high ", "complexity": " xhigh\n"},
+		},
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	body := bodyOf(t, api.sent("PATCH /api/v1/default/projects/TF/items/1")[0])
+	if len(body) != 2 || body["priority"] != "high" || body["complexity"] != "xhigh" {
+		t.Errorf("PATCH body = %v, want priority high and complexity xhigh, trimmed", body)
+	}
+	if want := "TF-1: priority → high, complexity → xhigh"; !strings.Contains(text, want) {
+		t.Errorf("result lacks %q:\n%s", want, text)
+	}
+}
+
 // writeValidationError answers like the API's writeErrorKeyed
 // (api/internal/handler/response.go): a message with its error_key and params.
 func writeValidationError(w http.ResponseWriter, status int, key, message string, params map[string]string) {

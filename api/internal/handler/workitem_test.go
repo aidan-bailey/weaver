@@ -2315,11 +2315,18 @@ func TestCreateWorkItem_Handler_Complexity(t *testing.T) {
 		}
 	})
 
-	t.Run("an unknown level is a 400", func(t *testing.T) {
-		h, info, key := workItemTestSetup(t)
+	t.Run("an unknown level is a keyed 400, and nothing is created", func(t *testing.T) {
+		repo := newMockWorkItemRepo()
+		h, info, key := workItemTestSetupWithItemRepo(t, repo)
 		w := complexityCreate(h, info, key, `{"type":"task","title":"x","complexity":"extreme"}`)
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+		}
+		if got := errorKeyOf(t, w); got != "complexity_invalid" {
+			t.Errorf("error_key = %q, want complexity_invalid", got)
+		}
+		if len(repo.items) != 0 {
+			t.Errorf("%d items were created", len(repo.items))
 		}
 	})
 
@@ -2381,11 +2388,36 @@ func TestUpdateWorkItem_Handler_Complexity(t *testing.T) {
 		}
 	})
 
-	t.Run("an unknown level is a 400", func(t *testing.T) {
-		h, info, key := setup(t)
+	t.Run("an unknown level is a keyed 400 that changes nothing and records no event", func(t *testing.T) {
+		env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+		h, info, key := env.handler, env.info, env.projectKey
+		createTestWorkItem(t, h, info, key)
+		if w := complexityPatch(h, info, key, `{"complexity":"low"}`); w.Code != http.StatusOK {
+			t.Fatalf("setting low: %d: %s", w.Code, w.Body.String())
+		}
+		events := func() int {
+			n := 0
+			for _, list := range env.eventRepo.events {
+				n += len(list)
+			}
+			return n
+		}
+		before := events()
+
 		w := complexityPatch(h, info, key, `{"complexity":"extreme"}`)
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+		}
+		if got := errorKeyOf(t, w); got != "complexity_invalid" {
+			t.Errorf("error_key = %q, want complexity_invalid", got)
+		}
+		if after := events(); after != before {
+			t.Errorf("the rejected patch recorded %d events", after-before)
+		}
+		for _, item := range env.itemRepo.items {
+			if item.Complexity == nil || *item.Complexity != "low" {
+				t.Errorf("complexity = %v after a rejected patch, want low", item.Complexity)
+			}
 		}
 	})
 }

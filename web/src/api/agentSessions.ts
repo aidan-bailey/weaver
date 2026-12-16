@@ -395,7 +395,8 @@ export class AgentStreamError extends Error {
  * Streams the item's agent session signals until the server ends the stream (a clean return) or
  * `signal` aborts (the abort error propagates). A stream that stays silent, pings included, for
  * `AGENT_STREAM_IDLE_MS` is dropped. Uses fetch, since EventSource cannot send the bearer token.
- * Throws `AgentStreamError`: the HTTP status of a refusal, else 0.
+ * Throws `AgentStreamError`: the HTTP status of a refusal, or of a 2xx answer with no body (which the caller
+ * retries, as it does a 0), else 0.
  */
 export async function streamAgentSession(
   projectKey: string,

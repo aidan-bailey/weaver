@@ -333,7 +333,7 @@ func (s *MemoryGraphService) ingestOne(ctx context.Context, repoID uuid.UUID, ge
 		EpisodeID:  res.EpisodeID,
 		Facts:      facts,
 	}
-	if ingestTriggersCuration(p.FileID, facts, versionFile, open) {
+	if ingestTriggersCuration(facts, versionFile, open) {
 		due := s.now().Add(s.curationDebounce)
 		apply.CurationDueAt = &due
 	}
@@ -535,7 +535,7 @@ func factsFromIngest(versionID uuid.UUID, edges []graphiti.Edge, eps map[string]
 // files may disagree), or an open proposal already rewrites the file, which
 // this ingest may have made stale. versionFile maps a version to its file; a
 // version it does not hold counts toward no file.
-func ingestTriggersCuration(_ uuid.UUID, facts []model.MemoryFactUpsert, versionFile map[uuid.UUID]uuid.UUID, hasOpenProposal bool) bool {
+func ingestTriggersCuration(facts []model.MemoryFactUpsert, versionFile map[uuid.UUID]uuid.UUID, hasOpenProposal bool) bool {
 	if hasOpenProposal {
 		return true
 	}

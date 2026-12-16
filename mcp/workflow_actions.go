@@ -338,9 +338,14 @@ func promptFence(text string) string {
 	return strings.Repeat("`", max(4, longest+1))
 }
 
+// formatActionRules prints the rules a transition action is saved under. The
+// agents line reads "none" when a type needs an agent and no agent may run
+// from a move, so the reader can tell that from a server that lists no agents.
 func formatActionRules(sb *strings.Builder, o *TransitionActionOptions) {
 	sb.WriteString("\n## Rules\n\nAction types and their session policies:\n")
+	agentRequired := false
 	for _, r := range o.ActionTypes {
+		agentRequired = agentRequired || r.AgentRequired
 		suffix := ""
 		if !r.PromptRequired {
 			suffix = " (prompt optional)"
@@ -359,6 +364,8 @@ func formatActionRules(sb *strings.Builder, o *TransitionActionOptions) {
 			agents[i] = fmt.Sprintf("%s (%s, %s)", ag.Key, ag.Name, ag.UnattendedRule)
 		}
 		fmt.Fprintf(sb, "\nAgents a move may run: %s\n", strings.Join(agents, ", "))
+	} else if agentRequired {
+		sb.WriteString("\nAgents a move may run: none\n")
 	}
 	fmt.Fprintf(sb, "\nContext fields: %s\n", strings.Join(o.ContextFields, ", "))
 	fmt.Fprintf(sb, "Placeholders: %s\n", strings.Join(o.Placeholders, ", "))

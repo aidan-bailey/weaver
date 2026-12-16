@@ -174,8 +174,11 @@ test.describe('AI assistant: a chat waiting on you', () => {
   });
 
   test.afterAll(async ({ request }) => {
-    await api.setSystemSetting(request, getAdminToken(), 'feature_assistant_waiting', false).catch(() => {});
-    await api.deleteModelProvider(request, getAdminToken()).catch(() => {});
+    // A failed restore is logged, not swallowed: it leaves the switch on or the provider set for the
+    // projects that run after this one. It does not throw, so the restores below still run.
+    const logged = (what: string) => (err: unknown) => console.warn(`assistant-waiting cleanup: ${what} failed: ${err}`);
+    await api.setSystemSetting(request, getAdminToken(), 'feature_assistant_waiting', false).catch(logged('turning feature_assistant_waiting off'));
+    await api.deleteModelProvider(request, getAdminToken()).catch(logged('deleting the model provider'));
     await setAssistantEnabled(request, getAdminToken(), false);
     for (const key of projectKeys) await api.deleteProject(request, specAdmin().token, key).catch(() => {});
   });
@@ -321,6 +324,8 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await reloadUntil(page, async () => {
       await expect(waitingEntries(page)).toHaveCount(0, { timeout: 5000 });
     });
+    // An absence check at the default timeout is safe only here, after the reloadUntil above has
+    // settled this page: without it, the count could be absent because the list hasn't loaded yet.
     await expect(waitingCount(page)).toHaveCount(0);
 
     expect(await modelCalls(request)).toEqual([]);

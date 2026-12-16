@@ -34,7 +34,7 @@ func prefixed(names []string) string {
 }
 
 func TestClaudeArgs_Fresh(t *testing.T) {
-	got := ClaudeArgs(ProcessSpec{ClaudePath: "claude", MCPConfigPath: "/w/mcp.json", SystemPrompt: "be helpful", ToolSet: toolSet(t, "assistant")})
+	got := ClaudeArgs(ProcessSpec{ClaudePath: "claude", MCPConfigPath: "/w/mcp.json", SystemPrompt: "be helpful", ToolSet: toolSet(t, assistant.ToolSetAssistant)})
 	want := []string{
 		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--include-partial-messages", "--tools", "", "--strict-mcp-config", "--mcp-config", "/w/mcp.json",
@@ -51,7 +51,7 @@ func TestClaudeArgs_Fresh(t *testing.T) {
 }
 
 func TestClaudeArgs_Resume(t *testing.T) {
-	got := ClaudeArgs(ProcessSpec{MCPConfigPath: "/w/mcp.json", ResumeSessionID: "sess-1", ToolSet: toolSet(t, "assistant")})
+	got := ClaudeArgs(ProcessSpec{MCPConfigPath: "/w/mcp.json", ResumeSessionID: "sess-1", ToolSet: toolSet(t, assistant.ToolSetAssistant)})
 	if n := len(got); n < 2 || got[n-2] != "--resume" || got[n-1] != "sess-1" {
 		t.Fatalf("want trailing --resume sess-1, got %q", got)
 	}
@@ -105,7 +105,7 @@ func TestMCPConfigJSON(t *testing.T) {
 	b, err := MCPConfigJSON(MCPConfigSpec{
 		WeaverMCPPath: "/usr/local/bin/weaver-mcp", WeaverURL: "http://api:8080", WeaverAPIKey: "wvk_secret",
 		WeaverConfigDir: "/w/.assistant/weaver", SelfPath: "/usr/local/bin/assistant",
-		ApprovalSocket: "/tmp/a.sock", ConversationID: conv, ToolSet: "assistant",
+		ApprovalSocket: "/tmp/a.sock", ConversationID: conv, ToolSet: assistant.ToolSetAssistant,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +122,7 @@ func TestMCPConfigJSON(t *testing.T) {
 	}
 	w := cfg.MCPServers["weaver"]
 	if w.Command != "/usr/local/bin/weaver-mcp" || w.Env["WEAVER_URL"] != "http://api:8080" ||
-		w.Env["WEAVER_API_KEY"] != "wvk_secret" || w.Env["WEAVER_TOOLSET"] != "assistant" ||
+		w.Env["WEAVER_API_KEY"] != "wvk_secret" || w.Env["WEAVER_TOOLSET"] != assistant.ToolSetAssistant ||
 		w.Env["WEAVER_CONFIG_DIR"] != "/w/.assistant/weaver" {
 		t.Fatalf("weaver server: %+v", w)
 	}
@@ -152,12 +152,12 @@ func TestMCPConfigJSON(t *testing.T) {
 // without asking, named one by one so a tool Context7 adds later still asks;
 // with it off nothing names Context7.
 func TestClaudeArgs_Context7(t *testing.T) {
-	on := ClaudeArgs(ProcessSpec{MCPConfigPath: "/w/mcp.json", Context7: true, ToolSet: toolSet(t, "assistant")})
+	on := ClaudeArgs(ProcessSpec{MCPConfigPath: "/w/mcp.json", Context7: true, ToolSet: toolSet(t, assistant.ToolSetAssistant)})
 	want := prefixed(assistantNoAsk(t)) + ",mcp__context7__resolve-library-id,mcp__context7__query-docs"
 	if got := argValue(on, "--allowedTools"); got != want {
 		t.Fatalf("--allowedTools\n got %q\nwant %q", got, want)
 	}
-	for _, a := range ClaudeArgs(ProcessSpec{MCPConfigPath: "/w/mcp.json", ToolSet: toolSet(t, "assistant")}) {
+	for _, a := range ClaudeArgs(ProcessSpec{MCPConfigPath: "/w/mcp.json", ToolSet: toolSet(t, assistant.ToolSetAssistant)}) {
 		if strings.Contains(a, "context7") {
 			t.Fatalf("Context7 off, but an argument names it: %q", a)
 		}
@@ -175,7 +175,7 @@ func TestMCPConfigJSON_Context7(t *testing.T) {
 	spec := MCPConfigSpec{
 		WeaverMCPPath: "/usr/local/bin/weaver-mcp", WeaverURL: "http://api:8080", WeaverAPIKey: "wvk_secret",
 		WeaverConfigDir: "/w/.assistant/weaver", SelfPath: "/usr/local/bin/assistant",
-		ApprovalSocket: "/tmp/a.sock", ConversationID: uuid.New(), Context7: true, ToolSet: "assistant",
+		ApprovalSocket: "/tmp/a.sock", ConversationID: uuid.New(), Context7: true, ToolSet: assistant.ToolSetAssistant,
 	}
 	decode := func(t *testing.T, b []byte) (map[string]map[string]json.RawMessage, map[string]struct {
 		Command string            `json:"command"`
@@ -224,7 +224,7 @@ func TestMCPConfigJSON_Context7(t *testing.T) {
 		if _, ok := raw["context7"]["command"]; ok {
 			t.Fatalf("an HTTP server must have no command: %s", b)
 		}
-		if w := typed["weaver"]; w.Command != "/usr/local/bin/weaver-mcp" || w.Env["WEAVER_API_KEY"] != "wvk_secret" || w.Env["WEAVER_TOOLSET"] != "assistant" {
+		if w := typed["weaver"]; w.Command != "/usr/local/bin/weaver-mcp" || w.Env["WEAVER_API_KEY"] != "wvk_secret" || w.Env["WEAVER_TOOLSET"] != assistant.ToolSetAssistant {
 			t.Fatalf("weaver server: %+v", w)
 		}
 		if a := typed["assistant"]; a.Command != "/usr/local/bin/assistant" || a.Env["ASSISTANT_APPROVAL_SOCKET"] != "/tmp/a.sock" {
@@ -273,7 +273,7 @@ func TestUserLine(t *testing.T) {
 func TestClaudeArgs_ToolSets(t *testing.T) {
 	const reads = "mcp__weaver__get_items,mcp__weaver__find_items,mcp__weaver__get_projects,mcp__weaver__read_code,mcp__weaver__search_code,mcp__weaver__get_symbols,mcp__weaver__find_symbols,mcp__weaver__find_references,mcp__weaver__find_memories,mcp__weaver__get_workflows,mcp__weaver__find_users"
 	const context7 = ",mcp__context7__resolve-library-id,mcp__context7__query-docs"
-	for name, want := range map[string]string{"assistant": reads, "reader": reads, "author": reads + ",mcp__weaver__read_attachments,mcp__weaver__show_screen"} {
+	for name, want := range map[string]string{assistant.ToolSetAssistant: reads, assistant.ToolSetReader: reads, assistant.ToolSetAuthor: reads + ",mcp__weaver__read_attachments,mcp__weaver__show_screen"} {
 		t.Run(name, func(t *testing.T) {
 			set := toolSet(t, name)
 			if got := argAfter(ClaudeArgs(ProcessSpec{MCPConfigPath: "/w/mcp.json", ToolSet: set}), "--allowedTools"); got != want {
@@ -287,7 +287,7 @@ func TestClaudeArgs_ToolSets(t *testing.T) {
 }
 
 func TestMCPConfigJSON_ToolSet(t *testing.T) {
-	for _, name := range []string{"reader", "assistant", "author"} {
+	for _, name := range []string{assistant.ToolSetReader, assistant.ToolSetAssistant, assistant.ToolSetAuthor} {
 		b, err := MCPConfigJSON(MCPConfigSpec{WeaverMCPPath: "weaver-mcp", ConversationID: uuid.New(), ToolSet: name})
 		if err != nil {
 			t.Fatal(err)

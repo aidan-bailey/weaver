@@ -343,9 +343,15 @@ func TestSaveWorkflow_DroppedActionsMustBeListed(t *testing.T) {
 		serveEditWorkflow(api)
 		serveActions(api, "t2", 1)
 		text, isErr := runTool(t, handleSaveWorkflow, remove)
-		for _, w := range []string{"in_progress -> done (1 action)", "drops_actions_on", "nothing was saved"} {
+		for _, w := range []string{"to go ahead, list each in drops_actions_on: in_progress -> done (1 action)", "nothing was saved"} {
 			if !isErr || !strings.Contains(text, w) {
 				t.Errorf("want an error result containing %q, got (error %v): %s", w, isErr, text)
+			}
+		}
+		// Nothing was listed, so the error has only its missing part.
+		for _, w := range []string{"take these off drops_actions_on", "not a transition ID"} {
+			if strings.Contains(text, w) {
+				t.Errorf("an error for a missing entry alone must not say %q:\n%s", w, text)
 			}
 		}
 		if got := writesOf(api); len(got) != 0 {
@@ -682,6 +688,10 @@ func TestSaveWorkflow_EditNonAdminIsRefused(t *testing.T) {
 			text, isErr := runTool(t, handleSaveWorkflow, edit)
 			if !isErr || !strings.Contains(text, "needs a system admin") {
 				t.Errorf("want a system admin refusal, got (error %v): %s", isErr, text)
+			}
+			// A refused read fails closed: the edit is not sent on what was read so far.
+			if got := writesOf(api); tc.name != "the PATCH" && len(got) != 0 {
+				t.Errorf("writes after a refused read = %v, want none", got)
 			}
 		})
 	}

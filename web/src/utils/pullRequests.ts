@@ -184,6 +184,11 @@ export function countLabel(count: number, truncated: boolean): string {
   return truncated ? `${count}+` : String(count)
 }
 
+/** A hash in an event's metadata, shortened; '' when the field is missing or not a string. */
+function metaHash(value: unknown): string {
+  return typeof value === 'string' ? shortHash(value) : ''
+}
+
 /**
  * The i18n key and params of a timeline event's line, after the actor's name. Hashes are shortened. A merged event's
  * `base` is the branch loom merged into; an event that has none (or an empty one) reads `baseBranch`, the pull request's.
@@ -192,8 +197,8 @@ export function eventLine(event: PullRequestEvent, projectKey: string, baseBranc
   const meta = event.metadata ?? {}
   switch (event.event_type) {
     case 'pushed': {
-      const from = typeof meta.from === 'string' ? shortHash(meta.from) : ''
-      const to = typeof meta.to === 'string' ? shortHash(meta.to) : ''
+      const from = metaHash(meta.from)
+      const to = metaHash(meta.to)
       return from === ''
         ? { key: 'pullRequests.event.pushedFirst', params: { to } }
         : { key: 'pullRequests.event.pushed', params: { from, to } }
@@ -205,7 +210,7 @@ export function eventLine(event: PullRequestEvent, projectKey: string, baseBranc
     }
     case 'merged': {
       const base = typeof meta.base === 'string' && meta.base !== '' ? meta.base : baseBranch
-      return { key: 'pullRequests.event.merged', params: { commit: typeof meta.commit === 'string' ? shortHash(meta.commit) : '', base } }
+      return { key: 'pullRequests.event.merged', params: { commit: metaHash(meta.commit), base } }
     }
     case 'opened':
     case 'edited':

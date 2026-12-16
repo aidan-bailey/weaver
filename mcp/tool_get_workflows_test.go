@@ -120,6 +120,12 @@ func TestGetWorkflows_ByNameReadsTransitionsActionsAndTheRulesOnce(t *testing.T)
 	if n := strings.Count(text, "## Rules"); n != 1 {
 		t.Errorf("the rules print %d times, want once:\n%s", n, text)
 	}
+	// The prompt-only action names no skill: its line has no skill part at all.
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "Action "+gwPromptAction+":") && strings.Contains(line, "skill /") {
+			t.Errorf("the prompt-only action prints a skill part: %q", line)
+		}
+	}
 	if n := strings.Count(text, "may run in the home repository"); n != 2 {
 		t.Errorf("the home-repository switch prints %d times, want twice (the two start_session actions only):\n%s", n, text)
 	}
@@ -175,5 +181,23 @@ func TestGetWorkflows_UnknownOrAmbiguousNames(t *testing.T) {
 	text, isErr = runTool(t, handleGetWorkflows, map[string]any{"workflows": []string{"Engineering"}})
 	if !isErr || !strings.Contains(text, "matches several") || !strings.Contains(text, "id wf-2") {
 		t.Errorf("want the ambiguous candidates with IDs, got %v: %s", isErr, text)
+	}
+}
+
+// A type that needs an agent with no agent runnable says "none"; options with
+// no such type print no agents line.
+func TestFormatActionRules_SaysWhenNoAgentIsRunnable(t *testing.T) {
+	rules := func(agentRequired bool) string {
+		var sb strings.Builder
+		formatActionRules(&sb, &TransitionActionOptions{
+			ActionTypes: []TransitionActionTypeRule{{Type: "run_agent", SessionPolicies: []string{"item_chat"}, AgentRequired: agentRequired}},
+		})
+		return sb.String()
+	}
+	if got := rules(true); !strings.Contains(got, "\nAgents a move may run: none\n") {
+		t.Errorf("the rules lack the none line:\n%s", got)
+	}
+	if got := rules(false); strings.Contains(got, "Agents a move may run") {
+		t.Errorf("the rules print an agents line though no type needs an agent:\n%s", got)
 	}
 }

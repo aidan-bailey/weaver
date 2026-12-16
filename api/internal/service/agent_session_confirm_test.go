@@ -596,6 +596,52 @@ func TestConfirmStart_AdoptedOnAnotherBranchMovesNothing(t *testing.T) {
 	}
 }
 
+// An adopted row with no repository has no branch to pick: it is adopted and
+// nothing is asked of the pull requests.
+func TestConfirmStart_AdoptedWithoutRepositoryMovesNothing(t *testing.T) {
+	e := newConfirmEnv(t)
+	s1 := e.seedBranched(e.repo.ID, "agent/1", 2*time.Hour)
+	e.seedPull("agent/1", model.PullRequestOpen, 3, s1.ID, time.Hour)
+	e.row.SourceRepositoryID = nil
+	e.loom.found = []loom.FoundSession{{ID: 9, CreatedAt: e.at(0)}}
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.continuing())
+	if err != nil || !adopted {
+		t.Fatalf("ConfirmStart = %v, %v; want adopted", adopted, err)
+	}
+	if e.pulls.moveCalls != 0 {
+		t.Fatalf("moves %v, want none: the row has no repository", e.pulls.moves)
+	}
+}
+
+// A branch pick that fails after the adoption is logged, not returned: loom
+// has the session, so the row keeps it and no pull request moves.
+func TestConfirmStart_AdoptedStandsWhenTheBranchPickFails(t *testing.T) {
+	boom := errors.New("boom")
+	cases := map[string]func(e *confirmEnv){
+		"sessions":      func(e *confirmEnv) { e.sessions.branchedErr = boom },
+		"pull requests": func(e *confirmEnv) { e.pulls.listErr = boom },
+	}
+	for name, fail := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newConfirmEnv(t)
+			s1 := e.seedBranched(e.repo.ID, "agent/1", 2*time.Hour)
+			e.seedPull("agent/1", model.PullRequestOpen, 3, s1.ID, time.Hour)
+			e.loom.found = []loom.FoundSession{{ID: 9, CreatedAt: e.at(0)}}
+			fail(e)
+			adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.continuing())
+			if err != nil || !adopted {
+				t.Fatalf("ConfirmStart = %v, %v; want adopted", adopted, err)
+			}
+			if got := e.row.LoomSessionID; got == nil || *got != 9 {
+				t.Fatalf("stored loom session id %v, want 9", got)
+			}
+			if e.pulls.moveCalls != 0 {
+				t.Fatalf("moves %v, want none", e.pulls.moves)
+			}
+		})
+	}
+}
+
 // A lookup that only confirms (no create) moves nothing: it cannot tell
 // whether the start continued.
 func TestConfirmStart_AdoptedWithoutCreateMovesNothing(t *testing.T) {

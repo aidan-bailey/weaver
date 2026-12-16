@@ -9,6 +9,7 @@ import {
   draftFromAgent,
   draftProblems,
   draftsEqual,
+  effortOptions,
   newAgentDraft,
   ruleLabelKeys,
   suggestAgentKey,
@@ -168,6 +169,23 @@ describe('draftsEqual', () => {
     expect(draftsEqual(d, { ...d })).toBe(true)
     expect(draftsEqual(d, { ...d, effort: 'low' })).toBe(false)
     expect(draftsEqual(d, { ...d, instructions: d.instructions + ' ' })).toBe(false)
+  })
+  it('compares name, description and model trimmed, as a save sends them', () => {
+    const d = draftFromAgent(agent())
+    expect(draftsEqual(d, { ...d, name: d.name + ' ' })).toBe(true)
+    expect(draftsEqual(d, { ...d, description: ' ' + d.description })).toBe(true)
+    expect(draftsEqual(d, { ...d, model: d.model + '  ' })).toBe(true)
+    expect(agentPatch(d, { ...d, name: d.name + ' ', model: d.model + ' ' }, false)).toEqual({})
+    expect(draftsEqual(d, { ...d, name: d.name + ' x' })).toBe(false)
+  })
+})
+
+describe('effortOptions', () => {
+  it('adds an effort this build does not list, and nothing for a listed or unset one', () => {
+    const known = ['low', 'high']
+    expect(effortOptions(known, 'ultra')).toEqual(['low', 'high', 'ultra'])
+    expect(effortOptions(known, 'high')).toBe(known)
+    expect(effortOptions(known, '')).toBe(known)
   })
 })
 

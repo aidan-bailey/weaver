@@ -568,3 +568,12 @@ func TestPipeline_ShutdownDeadlineBoundsTheDrain(t *testing.T) {
 		t.Errorf("dropped = %d, want all 6 (none were written)", got)
 	}
 }
+
+func TestNewPipeline_PanicsWithoutASink(t *testing.T) {
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("NewPipeline with no Sink must panic at construction, not at the first flush")
+		}
+	}()
+	NewPipeline(Options{Source: "api"})
+}

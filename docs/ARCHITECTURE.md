@@ -1063,7 +1063,10 @@ the rail's loom rows and both Agents tables carry a Close session control (`Clos
 `AgentRowClose` in `web/src/components/agent/`), each with its own confirm (`CloseAgentModal`). The list and the
 rail read the permission from the row's `can_answer`, the tables from the project's members
 (`useAgentCanManage`); all of them gate on `canCloseAgent` (`web/src/utils/agentSession.ts`), so a closing
-session or one whose close failed (the pane's Retry close) shows none.
+session or one whose close failed (the pane's Retry close) shows none. A finished agent (`agentBadge` `done`, body
+`reply`) is closed from its Feed entry and from the dock's pin, which both render `NeedsYouAnswer`: a text Close
+session button beside Approve, labelled Retry close with the pane's failure line above it after a failed close; an
+agent that asks shows none there (its pane has one), and a closing one leaves the Feed and the pin.
 
 - `AgentSessionService` (`api/internal/service/agent_session.go`) owns the rules. A start
   inserts the `loom_sessions` row first (the partial unique index `loom_sessions_active` allows

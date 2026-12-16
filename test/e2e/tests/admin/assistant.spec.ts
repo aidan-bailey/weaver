@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { createLoggedInUser, sendAgentReply, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
+import { answerAgentQuestion, createLoggedInUser, sendAgentReply, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
 import { createAssistantAdmin, resetDock, setAssistantEnabled, stubLive, stubTurns, type StubTurn } from '../../lib/assistant';
 import { reloadReadingPreferences } from '../../lib/preferences';
 import { clickNode, selectNode, selectedNode, waitReady } from '../../lib/workItemGraph';
@@ -1272,6 +1272,42 @@ test.describe('AI assistant (admin)', () => {
       await expect(replyBox(pin)).toHaveCount(0);
       await pin.getByRole('button', { name: 'Show', exact: true }).click();
       await expect(replyBox(pin)).toBeVisible();
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('a finished agent is closed from the pin', async ({ page, request }) => {
+    test.setTimeout(120000);
+    await freshChat(request);
+    const { key, repo, displayId, url } = await adminAgentItem(request);
+    const agentNumber = Number(displayId.split('-').pop());
+    try {
+      // The agent finishes, its question answered: the pin shows it for review, with Close session beside Approve.
+      await answerAgentQuestion(request, specAdmin().token, key, agentNumber);
+      await sendAgentReply(request, specAdmin().token, key, agentNumber, '[e2e] finish');
+      await page.goto(url);
+      const panel = await openPanel(page);
+      const pin = pinOf(panel);
+      await expect(switchOf(panel).assistant).toHaveAttribute('aria-pressed', 'true');
+      await expect(pin.getByText('Finished: PR is up')).toBeVisible({ timeout: 30000 });
+      await expect(pin.getByRole('button', { name: 'Approve', exact: true })).toBeVisible();
+      const close = pin.getByRole('button', { name: 'Close session', exact: true });
+      await expect(close).toBeVisible();
+
+      const closed = page.waitForRequest(
+        (r) => r.method() === 'POST' && r.url().includes(`/projects/${key}/items/${agentNumber}/agent-session/close`),
+      );
+      await close.click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: 'Close this agent session?', exact: true })).toBeVisible();
+      await dialog.getByRole('button', { name: 'Close session', exact: true }).click();
+      await closed;
+
+      // A closing agent waits on no one: the pin goes, and the chat is still there.
+      await expect(pin).toHaveCount(0, { timeout: 20000 });
+      await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 15000 });
+      await expect(panel.getByTestId('assistant-input')).toBeVisible();
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

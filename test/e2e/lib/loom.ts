@@ -396,6 +396,20 @@ export async function sendAgentReply(
   if (!res.ok()) throw new Error(`Agent reply failed (${res.status()}): ${await res.text()}`);
 }
 
+/** Answers the stub agent's first question ("Which approach should I take?") with its first option, as the Answer button does. */
+export async function answerAgentQuestion(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+): Promise<void> {
+  const res = await request.post(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/agent-session/asks/ask-1/answer`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { answers: { 'Which approach should I take?': { labels: ['Small fix'] } } },
+  });
+  if (!res.ok()) throw new Error(`Agent answer failed (${res.status()}): ${await res.text()}`);
+}
+
 /** Makes the loom agent bot a member of the project, so an agent can be started on its items. */
 export async function addAgentBot(
   request: APIRequestContext,

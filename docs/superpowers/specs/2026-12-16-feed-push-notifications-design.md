@@ -49,6 +49,9 @@ Nothing is iPhone-only: any browser with Web Push gets the same.
 - Withdrawing a notification when its entry is answered elsewhere. iOS shows every push, so none
   can be recalled silently; it stays until dismissed.
 - Reminders. A wait buzzes once; one that is ignored, or whose buzz was lost, does not buzz again.
+- A sign-in that renews itself. How long a sign-in lasts stays the instance's `JWT_EXPIRY`.
+- Signing in through an OAuth provider inside the installed app. iOS can hand the provider's page
+  to Safari, whose storage is separate; it is untested here. The owner signs in with a password.
 - Telling a second person when a waiting item is reassigned after its notification went out.
 - The installed app carrying the instance's configurable brand name. The manifest is a static file
   and says "Weaver"; iOS lets the user rename it when adding.
@@ -467,6 +470,10 @@ handler (`web/src/api/client.ts`) sends the browser to `/login` with no return a
 handler now carries the current path as `next`, with the same safe-path check the sign-in page
 applies, so a tap after expiry ends on the item. This changes the desktop too, for the better.
 
+Nothing else about sign-in changes. An instance whose users answer from a phone raises
+`JWT_EXPIRY` (to `720h`, say) so the installed app is not signed out daily; the owner does that on
+their own instance, and `MANUAL_INSTALL.md` says so.
+
 ### 7. Migration
 
 One migration, made with `make migrate-new` after merging `main` (two branches can take the same
@@ -502,7 +509,7 @@ HTTPS instance:
 1. Add to Home Screen from Safari; the icon and name are right.
 2. It opens full-screen; the top bar clears the island and the dock's reply box and the footer
    clear the home indicator, in both orientations and both themes.
-3. Sign in (and through an OAuth provider, if one is used).
+3. Sign in with a password.
 4. Preferences → Notifications → Turn on; iOS asks; Allow; the section shows On.
 5. Send a test: it arrives within seconds, and a tap opens the app.
 6. Start a session that asks something and leave it: one buzz about a minute later; the tap opens
@@ -514,8 +521,8 @@ HTTPS instance:
 ## Docs
 
 `README.md` (the feature), `MANUAL_INSTALL.md` (HTTPS is required, the worker and API need
-outbound HTTPS to the push services, `BASE_URL` must be the address phones use, and how to install
-on an iPhone), `docs/ARCHITECTURE.md` (the tables, the wait rule, the check, the sender, the
+outbound HTTPS to the push services, `BASE_URL` must be the address phones use, raising
+`JWT_EXPIRY` for phone use, and how to install on an iPhone), `docs/ARCHITECTURE.md` (the tables, the wait rule, the check, the sender, the
 service worker), `RELEASE_NOTES.md`, and a guide in `docs/claude/` with the traps found here
 (listed in `docs/claude/INDEX.md`). Rules that earn a place in a `CLAUDE.md` go in with the work,
 within each file's size budget; `api/CLAUDE.md` is near its limit, so prefer the guide.
@@ -527,6 +534,8 @@ within each file's size budget; `api/CLAUDE.md` is near its limit, so prefer the
 - Notifications are what the installed app is for.
 - Only the Feed notifies, for now.
 - A buzz comes only when the entry still waits after about a minute.
+- Sign-in length is the instance's `JWT_EXPIRY`, which the owner raises; no renewing sign-in.
+- The owner signs in with a password; OAuth inside the installed app is out of scope.
 
 **The designer's calls** (the owner left the how open; each can be overruled):
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -19,8 +18,7 @@ const (
 	// IssuesPerPage is the page size every list call asks for, GitHub's maximum.
 	IssuesPerPage = 100
 
-	issueBodyLimit = 32 << 20
-	sinceLayout    = "2006-01-02T15:04:05Z"
+	sinceLayout = "2006-01-02T15:04:05Z"
 )
 
 // PageQuery selects one page of a list call.
@@ -60,8 +58,7 @@ type CommentPage struct {
 // IssueClient reads issues and comments from the GitHub REST API. It only
 // sends GET requests.
 type IssueClient struct {
-	baseURL string
-	client  *http.Client
+	getter
 }
 
 // NewIssueClient returns a client calling the API at baseURL (DefaultBaseURL
@@ -71,7 +68,12 @@ func NewIssueClient(baseURL string, client *http.Client) *IssueClient {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return &IssueClient{baseURL: strings.TrimRight(baseURL, "/"), client: client}
+	return &IssueClient{getter: getter{
+		baseURL:   strings.TrimRight(baseURL, "/"),
+		client:    client,
+		forbidden: vcs.ErrIssuesForbidden,
+		gone:      vcs.ErrIssuesDisabled,
+	}}
 }
 
 type issueUserJSON struct {
@@ -184,80 +186,6 @@ func addPaging(params url.Values, q PageQuery) {
 	if q.Page >= 2 {
 		params.Set("page", strconv.Itoa(q.Page))
 	}
-}
-
-type getResult struct {
-	etag        string
-	notModified bool
-	rate        RateInfo
-}
-
-// get sends one GET to /repos/{owner}/{repo}/{suffix}, maps the status and
-// decodes a 200 body into out.
-func (c *IssueClient) get(ctx context.Context, repoURL, token, suffix string, params url.Values, etag string, out any) (getResult, error) {
-	owner, repo, err := ownerRepo(repoURL)
-	if err != nil {
-		return getResult{}, err
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
-	defer cancel()
-
-	endpoint := fmt.Sprintf("%s/repos/%s/%s/%s?%s", c.baseURL, url.PathEscape(owner), url.PathEscape(repo), suffix, params.Encode())
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return getResult{}, fmt.Errorf("building github request: %w", err)
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", apiVersion)
-	req.Header.Set("User-Agent", "Weaver")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	if etag != "" {
-		req.Header.Set("If-None-Match", etag)
-	}
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return getResult{}, fmt.Errorf("calling github: %w", err)
-	}
-	defer resp.Body.Close()
-
-	res := getResult{etag: resp.Header.Get("ETag"), rate: rateOf(resp.Header)}
-	switch {
-	case resp.StatusCode == http.StatusOK:
-	case resp.StatusCode == http.StatusNotModified:
-		res.notModified = true
-		return res, nil
-	case resp.StatusCode == http.StatusNotFound:
-		return getResult{}, vcs.ErrNotFound
-	case resp.StatusCode == http.StatusGone:
-		return getResult{}, vcs.ErrIssuesDisabled
-	case resp.StatusCode == http.StatusTooManyRequests,
-		resp.StatusCode == http.StatusForbidden && isRateLimited(resp.Header):
-		return getResult{}, vcs.ErrRateLimited
-	case resp.StatusCode == http.StatusUnauthorized:
-		return getResult{}, vcs.ErrAuth
-	case resp.StatusCode == http.StatusForbidden:
-		return getResult{}, vcs.ErrIssuesForbidden
-	default:
-		return getResult{}, fmt.Errorf("github returned status %d", resp.StatusCode)
-	}
-
-	if err := json.NewDecoder(io.LimitReader(resp.Body, issueBodyLimit)).Decode(out); err != nil {
-		return getResult{}, fmt.Errorf("decoding github response: %w", err)
-	}
-	return res, nil
-}
-
-func rateOf(h http.Header) RateInfo {
-	remaining, err1 := strconv.Atoi(h.Get("X-RateLimit-Remaining"))
-	reset, err2 := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64)
-	if err1 != nil || err2 != nil {
-		return RateInfo{}
-	}
-	return RateInfo{Known: true, Remaining: remaining, Reset: time.Unix(reset, 0)}
 }
 
 func newer(cur, t time.Time) time.Time {

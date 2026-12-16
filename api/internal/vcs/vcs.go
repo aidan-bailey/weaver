@@ -24,6 +24,10 @@ var (
 	// when the credential cannot read issues or the repository has them off.
 	ErrIssuesForbidden = errors.New("credential cannot read issues")
 	ErrIssuesDisabled  = errors.New("issues are disabled for the repository")
+
+	// ErrActionsForbidden is what the Actions reads return when the credential
+	// cannot read Actions.
+	ErrActionsForbidden = errors.New("credential cannot read actions")
 )
 
 // GitHub App sentinels. ErrInstallationGone and ErrInstallationSuspended mean

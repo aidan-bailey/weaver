@@ -211,75 +211,71 @@ func TestGitService_Open(t *testing.T) {
 		name    string
 		mutate  func(f *gitFixture) // runs before the service is built
 		info    *model.AuthInfo
-		repoNm  string
 		push    bool
 		status  int // 0 = nil error
 		message string
 	}{
-		{name: "member clones", info: plainUser(), repoNm: "My Repo"},
-		{name: "member pushes", info: plainUser(), repoNm: "My Repo", push: true},
-		{name: "stranger", info: plainUser(), repoNm: "My Repo", status: 404, message: notFound,
+		{name: "member clones", info: plainUser()},
+		{name: "member pushes", info: plainUser(), push: true},
+		{name: "stranger", info: plainUser(), status: 404, message: notFound,
 			mutate: func(f *gitFixture) { f.members.member, f.members.err = nil, model.ErrNotFound }},
-		{name: "wrong name", info: plainUser(), repoNm: "other", status: 404, message: notFound},
-		{name: "name is compared exactly", info: plainUser(), repoNm: "my repo", status: 404, message: notFound},
-		{name: "viewer pushes", info: plainUser(), repoNm: "My Repo", push: true, status: 403, message: viewer,
+		{name: "viewer pushes", info: plainUser(), push: true, status: 403, message: viewer,
 			mutate: func(f *gitFixture) {
 				f.members.member, f.members.err = nil, model.ErrNotFound
 				f.access.ok, f.access.write = true, false
 			}},
-		{name: "viewer clones", info: plainUser(), repoNm: "My Repo",
+		{name: "viewer clones", info: plainUser(),
 			mutate: func(f *gitFixture) {
 				f.members.member, f.members.err = nil, model.ErrNotFound
 				f.access.ok, f.access.write = true, false
 			}},
 		{name: "read-only key pushes", info: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser, Permissions: []string{model.PermissionRead}},
-			repoNm: "My Repo", push: true, status: 403, message: readOnly},
-		{name: "read-only key clones", info: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser, Permissions: []string{model.PermissionRead}},
-			repoNm: "My Repo"},
+			push: true, status: 403, message: readOnly},
+		{name: "read-only key clones", info: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser, Permissions: []string{model.PermissionRead}}},
 		{name: "read-only key of a viewer is told about the key first",
-			info:   &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser, Permissions: []string{model.PermissionRead}},
-			repoNm: "My Repo", push: true, status: 403, message: readOnly,
+			info: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser, Permissions: []string{model.PermissionRead}},
+			push: true, status: 403, message: readOnly,
 			mutate: func(f *gitFixture) {
 				f.members.member, f.members.err = nil, model.ErrNotFound
 				f.access.ok, f.access.write = true, false
 			}},
-		{name: "hosting off", info: plainUser(), repoNm: "My Repo", status: 503, message: "repository hosting is not available",
+		{name: "hosting off", info: plainUser(), status: 503, message: "repository hosting is not available",
 			mutate: func(f *gitFixture) { f.deps.Mirror = nil }},
-		{name: "stranger while hosting is off", info: plainUser(), repoNm: "My Repo", status: 404, message: notFound,
+		{name: "stranger while hosting is off", info: plainUser(), status: 404, message: notFound,
 			mutate: func(f *gitFixture) {
 				f.deps.Mirror = nil
 				f.members.member, f.members.err = nil, model.ErrNotFound
 			}},
-		{name: "status none", info: plainUser(), repoNm: "My Repo", status: 409,
+		{name: "status none", info: plainUser(), status: 409,
 			message: "this repository is not used by any project, so Weaver holds no copy of it",
 			mutate: func(f *gitFixture) {
 				f.mirrors.status[f.repo.ID] = model.SourceRepoMirror{Status: model.MirrorStatusNone}
 			}},
-		{name: "status absent", info: plainUser(), repoNm: "My Repo", status: 409,
+		{name: "status absent", info: plainUser(), status: 409,
 			message: "this repository is not used by any project, so Weaver holds no copy of it",
 			mutate:  func(f *gitFixture) { f.mirrors.status = map[uuid.UUID]model.SourceRepoMirror{} }},
-		{name: "never synced", info: plainUser(), repoNm: "My Repo", status: 409, message: "Weaver's copy is not ready yet",
+		{name: "never synced", info: plainUser(), status: 409, message: "Weaver's copy is not ready yet",
 			mutate: func(f *gitFixture) {
 				f.mirrors.status[f.repo.ID] = model.SourceRepoMirror{Status: model.MirrorStatusPending}
 			}},
-		{name: "copy missing on disk", info: plainUser(), repoNm: "My Repo", status: 409, message: "Weaver's copy is not ready yet",
+		{name: "copy missing on disk", info: plainUser(), status: 409, message: "Weaver's copy is not ready yet",
 			mutate: func(f *gitFixture) { f.mirror.exists = false }},
-		{name: "no layout, push", info: plainUser(), repoNm: "My Repo", push: true, status: 409,
+		{name: "no layout, push", info: plainUser(), push: true, status: 409,
 			message: "Weaver's copy is not ready for pushes yet; it converts at its next sync",
 			mutate:  func(f *gitFixture) { f.mirror.layout = false }},
-		{name: "no layout, clone", info: plainUser(), repoNm: "My Repo",
+		{name: "no layout, clone", info: plainUser(),
 			mutate: func(f *gitFixture) { f.mirror.layout = false }},
-		{name: "unknown layout version, push", info: plainUser(), repoNm: "My Repo", push: true, status: 409,
+		{name: "unknown layout version, push", info: plainUser(), push: true, status: 409,
 			message: "Weaver's copy is in a layout this version of Weaver does not know, so it cannot take pushes",
 			mutate: func(f *gitFixture) {
 				f.mirror.layoutErr = fmt.Errorf("%w: weaver-layout holds \"3\"", gitmirror.ErrUnknownLayout)
 			}},
-		{name: "unknown layout version, clone", info: plainUser(), repoNm: "My Repo",
+		{name: "unknown layout version, clone", info: plainUser(),
 			mutate: func(f *gitFixture) { f.mirror.layoutErr = gitmirror.ErrUnknownLayout }},
-		{name: "read-only mount, push", info: plainUser(), repoNm: "My Repo", push: true, status: 503,
+		{name: "read-only mount, push", info: plainUser(), push: true, status: 503,
 			message: "the API's mirror mount is read-only",
 			mutate:  func(f *gitFixture) { f.mirror.writable = false }},
-		{name: "read-only mount, clone", info: plainUser(), repoNm: "My Repo",
+		{name: "read-only mount, clone", info: plainUser(),
 			mutate: func(f *gitFixture) { f.mirror.writable = false }},
 	}
 	for _, tt := range tests {
@@ -288,7 +284,7 @@ func TestGitService_Open(t *testing.T) {
 			if tt.mutate != nil {
 				tt.mutate(f)
 			}
-			err := f.service().Open(context.Background(), tt.info, f.repo.ID, tt.repoNm, tt.push)
+			err := f.service().Open(context.Background(), tt.info, f.repo.ID, tt.push)
 			if tt.status == 0 {
 				if err != nil {
 					t.Fatalf("err = %v, want nil", err)
@@ -317,7 +313,7 @@ func TestGitService_Open_DependencyErrorsAreNotGitErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newGitFixture()
 			tt.mutate(f)
-			err := f.service().Open(context.Background(), plainUser(), f.repo.ID, "My Repo", true)
+			err := f.service().Open(context.Background(), plainUser(), f.repo.ID, true)
 			var ge *GitError
 			if !errors.Is(err, boom) || errors.As(err, &ge) {
 				t.Fatalf("err = %v, want boom wrapped and no GitError", err)

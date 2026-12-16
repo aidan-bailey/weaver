@@ -148,7 +148,7 @@ Weaver never pushes to an upstream. Copies refuse hosts that resolve to loopback
 addresses, and allow private networks, so internal git servers work.
 
 The API serves the copies' code to project members and to the AI assistant, and serves git itself
-at `<BASE_URL>/git/<repository uuid>/<name>.git`: `git clone`, `fetch` and `push` work with any
+at `<BASE_URL>/git/<repository uuid>/<name>.git` (only the UUID identifies the repository; the name is not checked, so renaming a repository breaks no clone): `git clone`, `fetch` and `push` work with any
 username and a Weaver API key as the password (a push needs a key with write permission and a
 role that may write: system admin, namespace member, or project owner, admin or member; a push may
 change branches only). It needs `git` 2.38 or newer on
@@ -320,7 +320,7 @@ With [loom](https://github.com/aidan-bailey/loom) running on the same machine, m
    - Docker Compose: listen on the Docker bridge, for example `loom integration enable --listen 172.17.0.1:7421`; Weaver reaches it as `http://host.docker.internal:7421` (`docker-compose.yml` maps `host.docker.internal` for the API and worker).
    - API on the host: `loom integration enable --listen 127.0.0.1:7421`.
    - `loom integration token add weaver` prints the token once. A token reaches only the sessions it created, so to rotate it, revoke and re-add **the same name**; a new name would leave Weaver's running sessions behind.
-2. **Create the agent user** in Weaver (System Settings → Directory), for example "Weaver Agent", and add it as a **member** of every project agents should work in. Its comments show under this name.
+2. **Create the agent user** in Weaver (System Settings → Directory), for example "Weaver Agent", and add it as a **member** of every project agents should work in. Its comments show under this name. It must also be able to push to each repository loom should clone from Weaver or push to, as a member of the repository's namespace or of a project that uses it: loom's pushes to Weaver's copy are made as this user. Weaver refuses a move onto Weaver's copy when it cannot push, and records an automatic set-up as failed, with the same message (the repository's edit dialog says `The Loom Agent can't push to this repository`).
 3. **Install `weaver-mcp`** on the loom host, on the loom daemon's `PATH` (see the MCP server section of the README).
 4. **Set the environment** for both the API and the worker:
 
@@ -336,7 +336,13 @@ With [loom](https://github.com/aidan-bailey/loom) running on the same machine, m
    | `LOOM_TRANSITION_ACTION_TIMEOUT` | Optional; default `70s`. How long one transition action may take to dispatch after a person's status change; keep it above `60s` so loom's own session-start timeout fires first |
    | `LOOM_WEB_URL` | Optional; loom's web app, for the **Open in loom** link |
 
-5. **Map repositories to loom workspaces**: in **Repositories**, edit a repository and pick its **Loom workspace**.
+5. **Map repositories to loom workspaces.**
+   - A repository you connect while loom is configured gets its workspace by itself once Weaver's copy of it has synced and a project uses it, the worker asks loom to clone it from Weaver and fills in the **Loom workspace**. The repository's edit dialog shows the progress ("Cloning from Weaver…") and updates when the workspace arrives.
+   - The automatic set-up and the move onto Weaver need `MIRROR_DIR` (section 5): loom clones from Weaver's copy, so with it unset nothing is set up by itself, and **Set up in loom** and **Move onto Weaver** answer that Weaver hosts no copies of repositories.
+   - A repository connected before loom was configured, or before this feature existed, is not set up by itself, so loom is never asked to clone anything at an upgrade. In **Repositories**, edit it and either pick an existing **Loom workspace**, or press **Set up in loom** to have loom clone one from Weaver. A workspace you pick or clear by hand is never replaced afterwards.
+   - **Move an existing workspace onto Weaver.** With a workspace mapped, the edit dialog's **Pushes to** line says whether loom's push on commit, its fetch before a session and its land use GitHub or Weaver's copy. **Move onto Weaver** points the workspace's `origin` at Weaver's copy (needs the copy to have synced) and keeps GitHub as a second remote named `github`; **Move back to GitHub** undoes it. Running sessions carry on, and loom does the git work in the checkout.
+   - A set-up that loom refuses or fails is retried by itself only after a wait, ten minutes at first and longer after repeated failures. **Try again** in the repository's edit dialog retries at once.
+   - **This needs a loom that has the workspace routes** (loom's ADEVT-1552). With an older loom, the edit dialog says loom needs an update, and nothing else changes: sessions, memory sync and a workspace picked by hand work as before.
 6. Check **System Settings → Integrations → Loom**: loom reachable, the agent user active.
 
 Each session gets its own key for the agent user, revoked when the session ends (and expiring after 30 days at the latest). Deleting a work item ends its session in Weaver; the loom session keeps running without Weaver access.

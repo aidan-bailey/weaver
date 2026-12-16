@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useCallback, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Modal } from '@/components/ui/Modal'
 import { Input } from '@/components/ui/Input'
@@ -8,6 +8,8 @@ import { Toggle } from '@/components/ui/Toggle'
 import type { LoomWorkspace } from '@/api/agentSessions'
 import type { CreateRepoInput, SourceRepo, UpdateRepoInput } from '@/api/repositories'
 import { buildUpdateRepoInput } from '@/components/repositories/repositoryForm'
+import { RepositoryLoomState } from '@/components/repositories/RepositoryLoomState'
+import { followWorkspace } from '@/utils/repoLoom'
 
 interface RepositoryFormModalProps {
   /** The repository to edit; null to add one. */
@@ -21,17 +23,27 @@ interface RepositoryFormModalProps {
   loomWorkspaces?: LoomWorkspace[]
   /** Loom's workspaces could not be loaded. */
   loomWorkspacesError?: boolean
+  /** The repository's namespace slug; with `loomWorkspaces`, shows where the workspace pushes and the move. */
+  slug?: string
   /** Show the code intelligence switch (Serena configured, a system administrator, editing). */
   showCodeIntelligence?: boolean
 }
 
-export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmitting, error, loomWorkspaces, loomWorkspacesError, showCodeIntelligence = false }: RepositoryFormModalProps) {
+export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmitting, error, loomWorkspaces, loomWorkspacesError, slug, showCodeIntelligence = false }: RepositoryFormModalProps) {
   const { t } = useTranslation()
   const [url, setUrl] = useState('')
   const [name, setName] = useState(repo?.name ?? '')
   const [token, setToken] = useState('')
   const [clearToken, setClearToken] = useState(false)
-  const [loomWorkspace, setLoomWorkspace] = useState(repo?.loom_workspace ?? '')
+  // What the select opened with: a clone that finishes while the dialog is open
+  // fills it in only while the user has not changed it, so Save never sends a
+  // stale empty value over the workspace the worker set.
+  const [openedWith] = useState(repo?.loom_workspace ?? '')
+  const [loomWorkspace, setLoomWorkspace] = useState(openedWith)
+  const followLoomWorkspace = useCallback(
+    (stateWorkspace: string | null) => setLoomWorkspace((current) => followWorkspace(current, openedWith, stateWorkspace)),
+    [openedWith],
+  )
   const [codeIntelligence, setCodeIntelligence] = useState(repo?.code_intelligence ?? false)
 
   // Tokens only apply to GitHub; the API rejects them for other hosts with a
@@ -112,6 +124,7 @@ export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmi
             <p className="text-xs text-gray-500 dark:text-gray-400">
               {loomWorkspacesError ? t('repositories.loomWorkspaceUnavailable') : t('repositories.loomWorkspaceHint')}
             </p>
+            {slug && <RepositoryLoomState slug={slug} repo={repo} onWorkspace={followLoomWorkspace} />}
           </div>
         )}
         {repo && showCodeIntelligence && (

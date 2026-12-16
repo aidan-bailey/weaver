@@ -140,4 +140,21 @@ test.describe('Board drag and drop', () => {
     expect(patches).toHaveLength(1);
     expect(await statusOf(request, testUser.token, testProject.key, blocked.item_number)).toBe('in_progress');
   });
+
+  test('an item whose status is outside the default workflow has a column', async ({ request, testUser, testProject, page }) => {
+    await api.setPreference(request, testUser.token, 'welcome_dismissed', true);
+    // A ticket follows the Ticket Workflow and starts in "new", which the board's default Task Workflow has no column for.
+    const ticket = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Ticket off the default workflow', type: 'ticket' });
+    expect(await statusOf(request, testUser.token, testProject.key, ticket.item_number)).toBe('new');
+    await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Task on the default workflow', type: 'task' });
+
+    await openBoard(page, testProject.key);
+
+    await expect(card(page, 'New', 'Ticket off the default workflow')).toBeVisible({ timeout: 10000 });
+    await expect(count(page, 'New')).toHaveText('1');
+    // The added column sits with the other to-do columns, before the first in-progress one.
+    const headings = await page.getByRole('region').getByRole('heading', { level: 3 }).allTextContents();
+    expect(headings.indexOf('New')).toBeGreaterThan(-1);
+    expect(headings.indexOf('New')).toBeLessThan(headings.indexOf('In Progress'));
+  });
 });

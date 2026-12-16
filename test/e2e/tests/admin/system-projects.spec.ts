@@ -252,6 +252,10 @@ test.describe('Admin Projects & Namespaces — UI', () => {
     // Wait for the admin page to fully render
     await expect(page.getByRole('heading', { name: 'Directory' })).toBeVisible({ timeout: 10000 });
 
+    // The table lists every project of the instance, 20 to a page by name, so this project is on its first page only
+    // while fewer than 20 projects sort before it: search for it by its unique name instead of assuming.
+    await page.getByPlaceholder('Search projects...').fill(name);
+
     // The DataTable should contain the project key
     await expect(page.getByText(key)).toBeVisible({ timeout: 10000 });
     await attach(page, testInfo, '01-projects-table');

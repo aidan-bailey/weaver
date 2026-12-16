@@ -28,7 +28,7 @@ MCP (`mcp/`, its own module):
 Web (`web/`):
 10. `web/src/api/workflows.ts`: the field on the workflow type and on the create and update inputs.
 11. **Both editors**, `web/src/pages/SystemWorkflowsPage.tsx` and `web/src/pages/ProjectWorkflowsPage.tsx`, through `agentSettingsInput` (`web/src/utils/workflowSettings.ts`), so both send both fields on create and on edit. A field that depends on the statuses (the merged status) passes through `keptMergedStatus` whenever the form's statuses change.
-12. **The assistant's approval card:** `SAVE_KEYS` in `web/src/utils/workflowApproval.ts` must equal the MCP's `saveWorkflowKeys` (a key one side lacks makes the card read the save as something else, or not at all), and `web/src/components/assistant/WorkflowApproval.tsx` draws a row per field, "cleared" for `''`.
+12. **The assistant's approval card:** `SAVE_KEYS` in `web/src/utils/workflowApproval.ts` must equal the MCP's `saveWorkflowKeys` (a key one side lacks makes the card read the save as something else, or not at all; `TestSaveWorkflowKeys_MatchTheApprovalCardsSaveKeys` in `mcp/` fails on a difference), and `web/src/components/assistant/WorkflowApproval.tsx` draws a row per field, "cleared" for `''`.
 13. Strings in every locale file: the editor label and hint, the detail view, the card row, and any message.
 
 Docs: the workflow section of `docs/ARCHITECTURE.md` (the column, the wire convention and what the field does).
@@ -43,4 +43,4 @@ Tests: a handler test per request shape (absent keeps, a value sets, `""` clears
 
 ## What the gates won't tell you
 
-No gate walks this list. A column missed in one UPDATE, an editor that sends `undefined` for a cleared field, a key in `saveWorkflowKeys` but not in `SAVE_KEYS` (or the reverse), and a project route that lacks the field all compile and pass their own package's tests. Only the E2E editor spec's save, reload and clear catches the editors, and nothing catches the project route but a handler test written for it; read the list against the diff.
+No gate walks this list (the key lists of the approval card and the tool excepted, item 12). A column missed in one UPDATE, an editor that sends `undefined` for a cleared field, and a project route that lacks the field all compile and pass their own package's tests. Only the E2E editor spec's save, reload and clear catches the editors, and nothing catches the project route but a handler test written for it; read the list against the diff.

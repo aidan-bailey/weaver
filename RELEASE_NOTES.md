@@ -65,6 +65,10 @@ Weaver forked from Taskwondo at `ac6bd4d` (2026-11-08); see `NOTICE.md`. The rel
   - **The API.** New routes: `GET`, `POST`, `PATCH …/{name}` and `DELETE …/{name}` on `…/agent-env` under a namespace (`/api/v1/namespaces/{slug}`), a project and a repository; `GET` and `PUT …/agent-env-defaults` under a repository; and `GET /api/v1/user/agent-env`, which answers only to a live session's own key. The launch options gain an `env` field, and a start takes an optional `env` list of names; without it the session gets the repository's defaults. Existing fields are unchanged.
   - **Redeploy `weaver-mcp` on the loom host.** An old binary writes no `.env` and has no `write_env_file` tool at all.
 
+## Bug Fixes
+
+- **The board shows every item** — a project's board and a queue's board build their columns from the project's default workflow, and an item whose type is mapped to another workflow could hold a status with no column there (a task in Plan on a project whose default is Task Workflow): the board left it out, with no sign that it had. The board now adds a column for each such status its items hold, beside the other columns of its category. The moves a card offers still come from the default workflow, so a card in an added column offers none; move it from the item page.
+
 ## Breaking Changes
 
 - **Complexity is a level, not a number** — an item's `complexity` is now `low`, `medium`, `high` or `xhigh` (or unset), the same scale in every project, and the project setting `allowed_complexity_values` is gone. In the API, a create or update that sends a number for `complexity` is a 400 that names the four levels, a project update that carries `allowed_complexity_values` at all is a 400 that says it was removed, and `null` still clears the field. What breaks:

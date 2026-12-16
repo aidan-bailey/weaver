@@ -23,13 +23,16 @@ import {
 import { hasIncompleteSubItems, remainingSubItems } from '@/utils/subItems'
 import { localTimeFormatter } from '@/utils/localTime'
 import { formatTransitionWarning, transitionActionWarnings } from '@/utils/transitionWarnings'
-import { statusBoardColumns } from '@/utils/workItemBoard'
+import { statusBoardColumns, withHeldStatusColumns } from '@/utils/workItemBoard'
 import { statusText } from '@/utils/workflowStatus'
 
 interface BoardViewProps {
   projectKey: string
   items: WorkItem[]
+  /** The project default workflow's statuses: a column each, and the moves the board offers. */
   statuses: WorkflowStatus[]
+  /** Every status an item can hold; an item whose status is outside `statuses` gets a column named from these. Absent: `statuses`. */
+  allStatuses?: WorkflowStatus[]
   transitionsMap?: Record<string, WorkflowTransition[]>
   onItemClick: (item: WorkItem) => void
   /** The detail page URL of an item: the card's title link and its middle click open it. */
@@ -41,7 +44,7 @@ interface BoardViewProps {
 }
 
 /** A project's board: one column per workflow status, with drag and drop and a "Move to" menu. */
-export function BoardView({ projectKey, items, statuses, transitionsMap, onItemClick, hrefFor, readOnly = false, strikethroughCompleted = true, agentSessions }: BoardViewProps) {
+export function BoardView({ projectKey, items, statuses, allStatuses, transitionsMap, onItemClick, hrefFor, readOnly = false, strikethroughCompleted = true, agentSessions }: BoardViewProps) {
   const { t, i18n } = useTranslation()
   const updateMutation = useUpdateWorkItem(projectKey)
   const { confirm: confirmStartBlocked, dialog: startBlockedDialog } = useStartBlockedConfirm()
@@ -54,10 +57,12 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
     setPending((prev) => pruneSettledMoves(prev, items))
   }, [items, pending])
 
-  const columns = useMemo(
-    () => statusBoardColumns(statuses, (s) => statusText(t, s.name, s.display_name)),
-    [statuses, t],
-  )
+  const columns = useMemo(() => {
+    const label = (s: WorkflowStatus) => statusText(t, s.name, s.display_name)
+    // No columns until the workflow loads; then an item of a type on another workflow still has one.
+    if (statuses.length === 0) return []
+    return withHeldStatusColumns(statusBoardColumns(statuses, label), items, allStatuses ?? statuses, label)
+  }, [statuses, allStatuses, items, t])
 
   /** Moves an item to `toStatus`, asking first when that starts a blocked item. Cancelling the confirm leaves the card where it was. */
   const moveItem = useCallback(

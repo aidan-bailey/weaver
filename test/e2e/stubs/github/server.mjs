@@ -231,9 +231,12 @@ function serveIssues(req, res, url, repo, kind, number) {
 // A job's log needs a credential (401 without one) and answers 302 to
 // /__stub/ci-logs/<job>, which refuses (400) a request that carries an
 // Authorization header: the credential must not follow GitHub's redirect.
+// A repository whose name starts with "ci-flip-" serves one run of its own
+// instead (ciFlipRun): see CI_FLIP_AFTER_MS.
 const CI_REPO = /^ci-/
+const CI_FLIP_REPO = /^ci-flip-/
 const CI_T0 = Math.floor(Date.now() / 60000) * 60000 - 3 * 60 * 60 * 1000
-const ciTime = (seconds) => new Date(CI_T0 + seconds * 1000).toISOString().replace('.000Z', 'Z')
+const ciTime = (seconds, t0 = CI_T0) => new Date(t0 + seconds * 1000).toISOString().replace('.000Z', 'Z')
 const CI_WORKFLOWS = [
   { id: 11, name: 'CI', path: '.github/workflows/ci.yml', state: 'active' },
   { id: 12, name: 'Docs', path: '.github/workflows/docs.yml', state: 'active' },
@@ -281,15 +284,15 @@ function ciRunJSON(repo, r) {
     head_branch: r.branch,
     head_sha: r.sha,
     html_url: `https://github.com/${OWNER}/${repo}/actions/runs/${r.id}`,
-    created_at: ciTime(r.created),
-    updated_at: ciTime(r.updated),
-    run_started_at: ciTime(r.created),
+    created_at: ciTime(r.created, r.t0),
+    updated_at: ciTime(r.updated, r.t0),
+    run_started_at: ciTime(r.created, r.t0),
     actor: ghUser,
   }
 }
 
 function ciJobJSON(repo, run, j) {
-  const at = (s) => (s === null ? null : ciTime(run.created + s))
+  const at = (s) => (s === null ? null : ciTime(run.created + s, run.t0))
   return {
     id: j.id,
     run_id: run.id,
@@ -304,9 +307,44 @@ function ciJobJSON(repo, run, j) {
   }
 }
 
+// The ci-flip-* run (CI #900 on main, a push): in progress, with its job
+// test-api running "Run tests", until CI_FLIP_AFTER_MS after the repository's
+// first Actions request; then completed with a failure, test-api failed in
+// "Run tests", and the runs list's ETag changes with it. Its log's storage hop
+// answers only after CI_FLIP_LOG_DELAY_MS, so a sync writes the failed run and
+// its jobs well before the log: a run page that stops polling once the run
+// has failed never shows the log.
+const CI_FLIP_AFTER_MS = 10000
+const CI_FLIP_LOG_DELAY_MS = 8000
+const CI_FLIP_RUN_ID = 9000000901
+const CI_FLIP_JOB_ID = 8000000901
+const ciFlipStart = new Map()
+
+function ciFlipDone(repo) {
+  return Date.now() - ciFlipStart.get(repo) >= CI_FLIP_AFTER_MS
+}
+
+function ciFlipRun(repo) {
+  const done = ciFlipDone(repo)
+  // Created two seconds before the first request, on a whole second.
+  const t0 = Math.floor(ciFlipStart.get(repo) / 1000) * 1000 - 2000
+  const after = CI_FLIP_AFTER_MS / 1000
+  return {
+    id: CI_FLIP_RUN_ID, workflow: 11, number: 900, title: 'Flip the gate', branch: 'main',
+    sha: 'f11af11aa1b2c3d4e5f60718293a4b5c6d7e8f90', event: 'push', t0, created: 0,
+    status: done ? 'completed' : 'in_progress', conclusion: done ? 'failure' : null, updated: done ? after + 2 : 1,
+    etag: done ? 'v2' : 'v1',
+    jobs: [{ id: CI_FLIP_JOB_ID, name: 'test-api', status: done ? 'completed' : 'in_progress', conclusion: done ? 'failure' : null, started: 1, completed: done ? after + 1 : null, steps: [
+      { number: 1, name: 'Set up job', status: 'completed', conclusion: 'success', started: 1, completed: 2 },
+      { number: 2, name: 'Run tests', status: done ? 'completed' : 'in_progress', conclusion: done ? 'failure' : null, started: 2, completed: done ? after + 1 : null },
+    ] }],
+  }
+}
+
 // A job's log: a line before its failed step, lines inside the step's window
 // ending with the failure and a line of HTML, and a line after it.
-function ciLog(jobId) {
+function ciLog(jobId, repo) {
+  if (jobId === CI_FLIP_JOB_ID) return ciFlipLog(repo)
   const run = CI_RUNS.find((r) => (CI_JOBS[r.id] || []).some((j) => j.id === jobId))
   const job = run && CI_JOBS[run.id].find((j) => j.id === jobId)
   if (!job) return null
@@ -323,22 +361,42 @@ function ciLog(jobId) {
   ].join('\n') + '\n'
 }
 
+// The flip run's log: lines inside "Run tests" end with the failure. The
+// redirect names the repository, so each ci-flip-* repository gets its own times.
+function ciFlipLog(repo) {
+  if (!repo || !ciFlipStart.has(repo)) return null
+  const t0 = ciFlipRun(repo).t0
+  const line = (s, text) => `${new Date(t0 + s * 1000).toISOString().replace('Z', '0000Z')} ${text}`
+  const after = CI_FLIP_AFTER_MS / 1000
+  return [
+    line(1, '##[group]Set up job'),
+    line(2, '##[group]Run tests'),
+    line(after - 1, 'ok  \tgithub.com/acme/api/internal/flip\t0.10s'),
+    line(after, '--- FAIL: TestFlip'),
+    line(after + 2, 'Post job cleanup.'),
+  ].join('\n') + '\n'
+}
+
 function serveActions(req, res, url, repo, rest) {
   const headers = { 'Content-Type': 'application/json', 'X-RateLimit-Remaining': '4999', 'X-RateLimit-Reset': String(Math.floor(Date.now() / 1000) + 3600) }
   const json = (status, body) => {
     res.writeHead(status, headers)
     res.end(JSON.stringify(body))
   }
+  const flip = CI_FLIP_REPO.test(repo)
+  if (flip && !ciFlipStart.has(repo)) ciFlipStart.set(repo, Date.now())
+  const runsOf = () => (flip ? [ciFlipRun(repo)] : CI_RUNS)
   if (rest === 'runs') {
     const branch = url.searchParams.get('branch')
-    const etag = branch ? `"ci-runs-${branch}-v1"` : '"ci-runs-v1"'
+    const version = flip ? `flip-${ciFlipRun(repo).etag}` : 'v1'
+    const etag = branch ? `"ci-runs-${branch}-${version}"` : `"ci-runs-${version}"`
     headers.ETag = etag
     if (req.headers['if-none-match'] === etag) {
       res.writeHead(304, headers)
       return res.end()
     }
     // Newest first, as GitHub lists them.
-    const runs = CI_RUNS.filter((r) => !branch || r.branch === branch).sort((a, b) => b.created - a.created).map((r) => ciRunJSON(repo, r))
+    const runs = runsOf().filter((r) => !branch || r.branch === branch).sort((a, b) => b.created - a.created).map((r) => ciRunJSON(repo, r))
     return json(200, { total_count: runs.length, workflow_runs: runs })
   }
   if (rest === 'workflows') {
@@ -346,17 +404,17 @@ function serveActions(req, res, url, repo, rest) {
   }
   const runPath = rest.match(/^runs\/(\d+)(\/jobs)?$/)
   if (runPath) {
-    const run = CI_RUNS.find((r) => r.id === Number(runPath[1]))
+    const run = runsOf().find((r) => r.id === Number(runPath[1]))
     if (!run) return json(404, notFound)
     if (!runPath[2]) return json(200, ciRunJSON(repo, run))
-    const jobs = (CI_JOBS[run.id] || []).map((j) => ciJobJSON(repo, run, j))
+    const jobs = (run.jobs || CI_JOBS[run.id] || []).map((j) => ciJobJSON(repo, run, j))
     return json(200, { total_count: jobs.length, jobs })
   }
   const logPath = rest.match(/^jobs\/(\d+)\/logs$/)
   if (logPath) {
     if (!req.headers.authorization) return json(401, { message: 'Must have admin rights to Repository.' })
-    if (!ciLog(Number(logPath[1]))) return json(404, notFound)
-    headers.Location = `http://${req.headers.host}/__stub/ci-logs/${logPath[1]}`
+    if (!ciLog(Number(logPath[1]), repo)) return json(404, notFound)
+    headers.Location = `http://${req.headers.host}/__stub/ci-logs/${logPath[1]}?repo=${encodeURIComponent(repo)}`
     res.writeHead(302, headers)
     return res.end()
   }
@@ -364,12 +422,16 @@ function serveActions(req, res, url, repo, rest) {
 }
 
 // The storage host GitHub redirects a log download to: it takes no credential.
-function serveCILog(req, res, jobId) {
+function serveCILog(req, res, jobId, repo) {
   if (req.headers.authorization) return send(res, 400, { message: 'Authorization header is not allowed on a signed URL' })
-  const log = ciLog(jobId)
+  const log = ciLog(jobId, repo)
   if (!log) return send(res, 404, notFound)
-  res.writeHead(200, { 'Content-Type': 'text/plain' })
-  res.end(log)
+  const answer = () => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' })
+    res.end(log)
+  }
+  if (jobId === CI_FLIP_JOB_ID) return setTimeout(answer, CI_FLIP_LOG_DELAY_MS)
+  answer()
 }
 
 const badCredentials = { message: 'Bad credentials' }
@@ -424,7 +486,7 @@ const server = http.createServer((req, res) => {
     return serveActions(req, res, new URL(req.url, 'http://stub'), actionsPath[2], actionsPath[3])
   }
   const ciLogPath = pathname.match(/^\/__stub\/ci-logs\/(\d+)$/)
-  if (req.method === 'GET' && ciLogPath) return serveCILog(req, res, Number(ciLogPath[1]))
+  if (req.method === 'GET' && ciLogPath) return serveCILog(req, res, Number(ciLogPath[1]), new URL(req.url, 'http://stub').searchParams.get('repo'))
 
   const repoPath = pathname.match(/^\/repos\/([^/]+)\/([^/]+)$/)
   if (req.method === 'GET' && repoPath) {

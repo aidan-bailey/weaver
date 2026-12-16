@@ -3,7 +3,7 @@ import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClie
 import { getCIRun, getCISummary, listCIRuns, requestCISync, type CIFilter, type CISummary } from '@/api/ciRuns'
 import type { GlobalScope } from '@/api/global'
 import { isNotFound } from '@/utils/apiError'
-import { ciChangeStep, ciPollStops, ciSummaryPollMs, latestCIChange, type CIChangeSeen } from '@/utils/ciRuns'
+import { ciChangeStep, ciPollStops, ciRunPollMs, ciSummaryPollMs, latestCIChange, type CIChangeSeen } from '@/utils/ciRuns'
 
 // Every key starts with 'ci'. The CI endpoints are global, so the keys carry the scope, not a project.
 export const ciKeys = {
@@ -11,10 +11,10 @@ export const ciKeys = {
   lists: () => [...ciKeys.all, 'list'] as const,
   list: (scope: GlobalScope, filter: CIFilter) => [...ciKeys.lists(), scope, filter] as const,
   summary: (scope: GlobalScope, repository?: string) => [...ciKeys.all, 'summary', scope, repository ?? ''] as const,
-  detail: (repoId: string, runId: number) => [...ciKeys.all, 'detail', repoId, runId] as const,
+  details: () => [...ciKeys.all, 'detail'] as const,
+  detail: (repoId: string, runId: number) => [...ciKeys.details(), repoId, runId] as const,
 }
 
-const RUN_POLL_MS = 5000
 /** The summary's poll while it has no data (its first read failed): it keeps asking, as the 30 s idle poll does. */
 const SUMMARY_RETRY_POLL_MS = 30000
 
@@ -48,14 +48,17 @@ export function useCISummary(scope: GlobalScope, repository?: string) {
   })
 }
 
-/** Refetches every 5 s while the run is running, and stops after a 403 or 404. A 404 is not retried. */
+/** Refetches at ciRunPollMs (while the run, its jobs or its logs are still to arrive), and stops after a 403 or 404. A 404 is not retried. */
 export function useCIRun(repoId: string, runId: number) {
   return useQuery({
     queryKey: ciKeys.detail(repoId, runId),
     queryFn: () => getCIRun(repoId, runId),
     retry: (count, err) => !isNotFound(err) && count < 1,
-    refetchInterval: (query) =>
-      !ciPollStops(query.state.error) && query.state.data?.state === 'running' ? RUN_POLL_MS : false,
+    refetchInterval: (query) => {
+      if (ciPollStops(query.state.error)) return false
+      const data = query.state.data
+      return data ? ciRunPollMs(data) : false
+    },
   })
 }
 
@@ -69,7 +72,8 @@ export function useRequestCISync(scope: GlobalScope) {
 }
 
 /**
- * Invalidates the run lists when latestCIChange of the scope's summary moves. The first summary of each scope and
+ * Invalidates the run lists, and every run page's query (an open one refetches), when latestCIChange of the scope's
+ * summary moves. The first summary of each scope and
  * repository is only remembered, so switching scope invalidates nothing. Pass the summary only when it is the
  * scope's own (not `isPlaceholderData`), or the previous scope's value is remembered under the new key.
  */
@@ -81,6 +85,8 @@ export function useRefreshCIOnChange(scope: GlobalScope, repository: string | un
     if (!summary) return
     const step = ciChangeStep(seen.current, key, latestCIChange(summary.repositories))
     seen.current = step.seen
-    if (step.refresh) qc.invalidateQueries({ queryKey: ciKeys.lists() })
+    if (!step.refresh) return
+    qc.invalidateQueries({ queryKey: ciKeys.lists() })
+    qc.invalidateQueries({ queryKey: ciKeys.details() })
   }, [qc, key, summary])
 }

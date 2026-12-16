@@ -13,6 +13,7 @@ import {
   ciPollStops,
   ciRunLabel,
   ciRunPath,
+  ciRunPollMs,
   ciStateLabelKey,
   ciSettingsError,
   ciSettingsToForm,
@@ -302,6 +303,39 @@ describe('ciJobsNoteKey', () => {
   it('says the jobs are not copied for any other run', () => {
     for (const state of ['succeeded', 'cancelled', 'other']) {
       expect(ciJobsNoteKey({ jobs_read: false, state })).toBe('ci.run.jobsNotCopied')
+    }
+  })
+})
+
+describe('ciRunPollMs', () => {
+  type PollJob = { state: string; log: { state: string } }
+  const job = (state: string, log = 'none'): PollJob => ({ state, log: { state: log } })
+  const run = (state: string, jobs_read: boolean, jobs: PollJob[] = []) => ({ state, jobs_read, jobs })
+
+  it('polls every 5 s while the run is running', () => {
+    expect(ciRunPollMs(run('running', false))).toBe(5000)
+    expect(ciRunPollMs(run('running', true, [job('succeeded')]))).toBe(5000)
+  })
+  it('keeps polling a failed run until its jobs are copied', () => {
+    expect(ciRunPollMs(run('failed', false))).toBe(5000)
+  })
+  it('keeps polling while a job is still shown running, whatever the run says', () => {
+    expect(ciRunPollMs(run('failed', true, [job('failed', 'stored'), job('running')]))).toBe(5000)
+    expect(ciRunPollMs(run('succeeded', true, [job('running')]))).toBe(5000)
+  })
+  it('keeps polling while a log is pending', () => {
+    expect(ciRunPollMs(run('failed', true, [job('failed', 'pending')]))).toBe(5000)
+  })
+  it('stops once a failed run has its jobs and every log settled', () => {
+    for (const log of ['stored', 'gone', 'too_large', 'needs_credential', 'none']) {
+      expect(ciRunPollMs(run('failed', true, [job('failed', log), job('succeeded')]))).toBe(false)
+    }
+    expect(ciRunPollMs(run('failed', true, []))).toBe(false)
+  })
+  it('does not poll another finished run, copied or not', () => {
+    for (const state of ['succeeded', 'cancelled', 'other']) {
+      expect(ciRunPollMs(run(state, false))).toBe(false)
+      expect(ciRunPollMs(run(state, true, [job(state)]))).toBe(false)
     }
   })
 })

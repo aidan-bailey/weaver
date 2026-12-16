@@ -124,7 +124,7 @@ function JobSection({ job }: { job: CIJob }) {
   )
 }
 
-/** One CI run: its header, then each job with its steps and, for a failed job, the end of its log. Polls while it runs. */
+/** One CI run: its header, then each job with its steps and, for a failed job, the end of its log. Polls while the run, its jobs or a log are still to arrive (ciRunPollMs). */
 export function CIRunView({ repoId, runId, backTo }: { repoId: string; runId: number; backTo: string }) {
   const { t } = useTranslation()
   const { data: run, error, isLoading } = useCIRun(repoId, runId)

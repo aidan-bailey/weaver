@@ -203,6 +203,23 @@ export function ciJobsNoteKey(run: { jobs_read: boolean; state: string }): strin
   return run.state === 'running' || run.state === 'failed' ? 'ci.run.jobsPending' : 'ci.run.jobsNotCopied'
 }
 
+/**
+ * How often to refetch a run's page: every 5 s while the run is running; after it failed, until its jobs are copied;
+ * and while a job is still shown running or a log is pending, whatever the run's state. Else false (no polling).
+ * A sync writes the run, then its jobs, then the logs, up to a minute apart, so a page that stopped at the first
+ * would keep "still being fetched" until a reload.
+ */
+export function ciRunPollMs(run: {
+  state: string
+  jobs_read: boolean
+  jobs: { state: string; log: { state: string } }[]
+}): number | false {
+  if (run.state === 'running') return 5000
+  if (run.state === 'failed' && !run.jobs_read) return 5000
+  if (run.jobs.some((job) => job.state === 'running' || job.log.state === 'pending')) return 5000
+  return false
+}
+
 /** Whether a CI query's polling stops on this error: only a 403 or a 404, which a retry will not change. */
 export function ciPollStops(err: unknown): boolean {
   return isForbidden(err) || isNotFound(err)

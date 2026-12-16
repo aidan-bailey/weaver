@@ -512,7 +512,9 @@ loom     main   ✓ CI  6m ago
 - **Updating**: the summary polls every 5 s while a repository in scope is `active`, pending or
   not caught up (a repository read without a credential counts only while `active` or pending:
   its next sync is an anonymous interval away), else every 30 s (60 s when sync is off). The
-  list, and an open run's page, refetch when the newest `changed_at` moves.
+  list refetches when the newest `changed_at` moves. (An open run's page does not watch the
+  summary: it refreshes by its own polling rule, below, so a settled run that is re-run on
+  GitHub shows the new attempt on the next reload or window refocus.)
 - **Empty states**: no GitHub repository in scope; repositories but no runs yet.
 
 ### The run page

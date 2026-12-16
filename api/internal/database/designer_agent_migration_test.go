@@ -16,7 +16,7 @@ import (
 // matches code, with opus at xhigh and no stored instructions; a custom agent
 // that held the key keeps its row and chats under a new key; the down migration
 // removes the Designer, everything that pointed at it and its chats' API keys, moves its runs to the
-// Assistant, and turns an own_item rule into read_only.
+// Assistant, and turns an own_item rule, on an agent or a run, into read_only.
 func TestDB_DesignerAgentMigration(t *testing.T) {
 	ctx := context.Background()
 	db := dbtest.Open(t)
@@ -99,6 +99,15 @@ func TestDB_DesignerAgentMigration(t *testing.T) {
 		VALUES (gen_random_uuid(), $1, 1, $2, $3, $4, 'backlog', 'triage', 'Backlog', 'Triage', 'Design it.', 'done', $5, 'Designer') RETURNING id`,
 		action, item, user, designerChat, designerID)
 	exec(`UPDATE assistant_agents SET unattended_rule = 'own_item' WHERE id = $1`, checker)
+	// A run of the checker that started under own_item, and one under standard that must stay.
+	runRule := func(rule string) string {
+		t.Helper()
+		return scan(`INSERT INTO assistant_runs (id, action_id, action_number, work_item_id, user_id, from_status, to_status, from_name, to_name,
+				message, state, agent_id, agent_name, unattended_rule)
+			VALUES (gen_random_uuid(), $1, 1, $2, $3, 'backlog', 'triage', 'Backlog', 'Triage', 'Check it.', 'done', $4, 'Checker', $5) RETURNING id`,
+			action, item, user, checker, rule)
+	}
+	ownItemRun, standardRun := runRule("own_item"), runRule("standard")
 
 	if err := database.MigrateTo(ctx, db, 107); err != nil {
 		t.Fatalf("migrating back to 107: %v", err)
@@ -128,6 +137,13 @@ func TestDB_DesignerAgentMigration(t *testing.T) {
 	}
 	if got := scan(`SELECT unattended_rule FROM assistant_agents WHERE id = $1`, checker); got != "read_only" {
 		t.Errorf("checker's rule = %s after the down migration, want read_only", got)
+	}
+	// An older build reattaching a run with a rule it does not know refuses every call.
+	if got := scan(`SELECT unattended_rule FROM assistant_runs WHERE id = $1`, ownItemRun); got != "read_only" {
+		t.Errorf("a run's own_item rule = %s after the down migration, want read_only", got)
+	}
+	if got := scan(`SELECT unattended_rule FROM assistant_runs WHERE id = $1`, standardRun); got != "standard" {
+		t.Errorf("a run's standard rule = %s after the down migration, want it kept", got)
 	}
 	if got := scan(`SELECT key FROM assistant_agents WHERE id = $1`, oldDesigner); got != renamed {
 		t.Errorf("the custom agent's key = %s after the down migration, want it to keep %s", got, renamed)

@@ -108,11 +108,11 @@ type gitEnvConfig struct {
 	uploadMax     int64
 	pushMax       int64
 	failBurst     int
-	unmirrored    bool // no project uses the repository, so there is no copy
-	noLayout      bool // the copy has not been converted to the hosted layout
+	unmirrored    bool   // no project uses the repository, so there is no copy
+	noLayout      bool   // the copy has not been converted to the hosted layout
 	layoutText    string // when set, the layout file holds this: a version this build does not know
-	hostingOff    bool // MIRROR_DIR is unset: the service has no mirror server
-	readOnlyDir   bool // the copy's directory is not writable (skips as root)
+	hostingOff    bool   // MIRROR_DIR is unset: the service has no mirror server
+	readOnlyDir   bool   // the copy's directory is not writable (skips as root)
 }
 
 // gitEnv is a running API router with the git routes, over a real mirror.

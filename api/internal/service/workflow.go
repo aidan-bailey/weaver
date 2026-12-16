@@ -109,6 +109,15 @@ func validateStatusList(statuses []model.WorkflowStatus) error {
 	return nil
 }
 
+// mergedStatusFromInput is the merged status a write stores for the value it
+// was sent: "" means none, so it stores nil, and nil (not sent) stays nil.
+func mergedStatusFromInput(sent *string) *string {
+	if sent == nil || *sent == "" {
+		return nil
+	}
+	return sent
+}
+
 // checkMergedStatus refuses a merged status that names no status of the
 // workflow as the write leaves it. A nil merged status (none) always passes.
 func checkMergedStatus(merged *string, statuses []model.WorkflowStatus) error {
@@ -179,10 +188,7 @@ func (s *WorkflowService) Create(ctx context.Context, input CreateWorkflowInput)
 		seenTransitions[key] = true
 	}
 
-	mergedStatus := input.MergedStatus
-	if mergedStatus != nil && *mergedStatus == "" {
-		mergedStatus = nil
-	}
+	mergedStatus := mergedStatusFromInput(input.MergedStatus)
 	if err := checkMergedStatus(mergedStatus, input.Statuses); err != nil {
 		return nil, err
 	}
@@ -248,11 +254,7 @@ func (s *WorkflowService) Update(ctx context.Context, id uuid.UUID, input Update
 		wf.AgentMovesItems = *input.AgentMovesItems
 	}
 	if input.MergedStatus != nil {
-		if *input.MergedStatus == "" {
-			wf.MergedStatus = nil
-		} else {
-			wf.MergedStatus = input.MergedStatus
-		}
+		wf.MergedStatus = mergedStatusFromInput(input.MergedStatus)
 	}
 
 	// If statuses and transitions are provided, do a full replace

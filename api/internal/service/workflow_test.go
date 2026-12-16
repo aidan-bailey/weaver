@@ -248,6 +248,38 @@ func TestWorkflowService_Update_MergedStatusChecksStoredStatuses(t *testing.T) {
 	}
 }
 
+func TestMergedStatusFromInput(t *testing.T) {
+	empty, done := "", "done"
+	if got := mergedStatusFromInput(nil); got != nil {
+		t.Errorf("not sent: got %q, want nil", *got)
+	}
+	if got := mergedStatusFromInput(&empty); got != nil {
+		t.Errorf("empty: got %q, want nil", *got)
+	}
+	if got := mergedStatusFromInput(&done); got == nil || *got != "done" {
+		t.Errorf("a name: got %v, want done", got)
+	}
+}
+
+func TestWorkflowService_Create_EmptyMergedStatusMeansNone(t *testing.T) {
+	svc, _ := newTestWorkflowService()
+	empty := ""
+	wf, err := svc.Create(context.Background(), CreateWorkflowInput{
+		Name:         "No merged status",
+		MergedStatus: &empty,
+		Statuses: []model.WorkflowStatus{
+			{Name: "todo", DisplayName: "To Do", Category: model.CategoryTodo, Position: 0},
+			{Name: "done", DisplayName: "Done", Category: model.CategoryDone, Position: 1},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wf.MergedStatus != nil {
+		t.Fatalf("merged status = %q, want nil", *wf.MergedStatus)
+	}
+}
+
 func TestWorkflowUpdate_EmptyName(t *testing.T) {
 	svc, _ := newTestWorkflowService()
 

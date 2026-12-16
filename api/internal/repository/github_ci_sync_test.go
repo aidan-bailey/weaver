@@ -32,7 +32,7 @@ func TestCIClaimDueQuery_Shape(t *testing.T) {
 		"CASE WHEN s.anonymous THEN $3::timestamptz ELSE $1::timestamptz END",
 		"$4::bool OR NOT COALESCE(s.anonymous, false)",
 		"NULLS FIRST",
-		"LIMIT 1",
+		"LIMIT 1\n\tFOR UPDATE OF sr SKIP LOCKED",
 		"ORDER BY (s.sync_requested_at IS NOT NULL AND (s.last_attempt_at IS NULL OR s.sync_requested_at > s.last_attempt_at)) DESC",
 	} {
 		if !strings.Contains(ciClaimDueQuery, want) {

@@ -271,6 +271,76 @@ func TestDB_CIClaimDue(t *testing.T) {
 	})
 }
 
+// TestDB_ClaimDue_SkipsARepositoryAnotherClaimHolds stands in for two workers
+// claiming at once: a transaction holding the row lock of the most overdue
+// repository is what a claim in flight holds on its candidate. A second claim
+// must take the next due repository, not wait for the first or return nothing,
+// and the held one is claimable once the lock is released.
+func TestDB_ClaimDue_SkipsARepositoryAnotherClaimHolds(t *testing.T) {
+	type claimFn func(ctx context.Context, db *sql.DB) (repoID uuid.UUID, claimed bool, err error)
+	now := time.Now().UTC()
+	stale := now.Add(-time.Minute)
+	kinds := []struct {
+		name  string
+		table string
+		claim claimFn
+	}{
+		{"CI sync", "github_ci_syncs", func(ctx context.Context, db *sql.DB) (uuid.UUID, bool, error) {
+			c, err := NewGitHubCISyncRepository(db).ClaimDue(ctx, stale, stale, stale, true, time.Minute)
+			if c == nil || err != nil {
+				return uuid.Nil, false, err
+			}
+			return c.Repo.ID, true, nil
+		}},
+		{"issue sync", "github_issue_syncs", func(ctx context.Context, db *sql.DB) (uuid.UUID, bool, error) {
+			c, err := NewGitHubIssueSyncRepository(db).ClaimDue(ctx, stale, stale, true, time.Minute)
+			if c == nil || err != nil {
+				return uuid.Nil, false, err
+			}
+			return c.Repo.ID, true, nil
+		}},
+	}
+	for _, k := range kinds {
+		t.Run(k.name, func(t *testing.T) {
+			db := dbtest.Migrated(t)
+			w := seedCIWorld(t, db)
+			// w.Repo has no sync row, so it is the most overdue; second is due
+			// too, its last attempt long past.
+			second := w.newRepo(t, db, "second", "github", true, false)
+			if _, err := db.Exec(`INSERT INTO `+k.table+` (source_repository_id, status, caught_up, last_attempt_at)
+				VALUES ($1, 'ok', true, $2)`, second, now.Add(-time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+
+			holder, err := db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback() }()
+			if _, err := holder.Exec(`SELECT id FROM source_repositories WHERE id = $1 FOR UPDATE`, w.Repo); err != nil {
+				t.Fatal(err)
+			}
+
+			// Without SKIP LOCKED this claim waits on the held row until the
+			// context ends.
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			got, ok, err := k.claim(ctx, db)
+			if err != nil || !ok || got != second {
+				t.Fatalf("claim while %v is held = %v, claimed %v, err %v; want the other due repository %v", w.Repo, got, ok, err, second)
+			}
+
+			if err := holder.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			got, ok, err = k.claim(ctx, db)
+			if err != nil || !ok || got != w.Repo {
+				t.Fatalf("claim after the lock is released = %v, claimed %v, err %v; want %v", got, ok, err, w.Repo)
+			}
+		})
+	}
+}
+
 func TestDB_CIRuns_Upsert(t *testing.T) {
 	db := dbtest.Migrated(t)
 	w := seedCIWorld(t, db)

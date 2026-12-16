@@ -16,7 +16,10 @@ import (
 
 // issueClaimDueQuery leases the wanted GitHub repository whose issue sync is
 // most overdue, in one statement: the ON CONFLICT ... WHERE re-checks the lease,
-// so two workers racing for the same row cannot both win. A repository is due
+// so two workers racing for the same row cannot both win, and FOR UPDATE OF sr
+// SKIP LOCKED makes the second worker take the next due repository instead of
+// the one the first is claiming (sr, because the outer join's side cannot be
+// locked). A repository is due
 // when it has no sync row, was never attempted, had a sync requested since its
 // last attempt, has an unfinished first pass that has not failed (a failing
 // repository waits out its interval), or was last attempted before the cutoff
@@ -40,6 +43,7 @@ const issueClaimDueQuery = `WITH candidate AS (
 	       OR s.last_attempt_at < (CASE WHEN s.anonymous THEN $2 ELSE $1 END)::timestamptz)
 	ORDER BY (s.sync_requested_at IS NOT NULL AND (s.last_attempt_at IS NULL OR s.sync_requested_at > s.last_attempt_at)) DESC, s.last_attempt_at NULLS FIRST
 	LIMIT 1
+	FOR UPDATE OF sr SKIP LOCKED
 ), claimed AS (
 	INSERT INTO github_issue_syncs (source_repository_id, lease_token, lease_until, last_attempt_at)
 	SELECT id, $4, now() + make_interval(secs => $5), now() FROM candidate

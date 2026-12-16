@@ -1,6 +1,7 @@
 import type { CIFilter } from '@/api/ciRuns'
 import type { CISyncSettings } from '@/api/systemSettings'
 import { isForbidden, isNotFound } from '@/utils/apiError'
+import { formatSyncMinutes, SYNC_MINUTES_RANGE, syncMinutesToSeconds } from '@/utils/syncMinutes'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const FILTER_STATES: readonly string[] = ['running', 'failed', 'succeeded', 'cancelled']
@@ -279,7 +280,6 @@ export type CISettingsError = 'interval' | 'activeInterval' | 'anonInterval' | '
 // The ranges the API accepts (api/internal/model/ci_sync_settings.go).
 const CI_INTERVAL_RANGE = [15, 86400] as const
 const CI_ACTIVE_INTERVAL_RANGE = [5, 3600] as const
-const CI_ANON_MINUTES_RANGE = [1, 1440] as const
 
 /** The number in `text` (surrounding spaces ignored) when it is ASCII digits only and within the range, else null. */
 function parseInRange(text: string, [min, max]: readonly [number, number]): number | null {
@@ -295,7 +295,7 @@ export function ciSettingsToForm(settings: CISyncSettings): CISyncForm {
     enabled: settings.enabled,
     interval: String(settings.interval_seconds),
     activeInterval: String(settings.active_interval_seconds),
-    anonMinutes: String(Math.ceil(settings.anon_interval_seconds / 60)),
+    anonMinutes: formatSyncMinutes(settings.anon_interval_seconds),
   }
 }
 
@@ -305,7 +305,7 @@ export function ciSettingsError(form: CISyncForm): CISettingsError | null {
   if (interval === null) return 'interval'
   const active = parseInRange(form.activeInterval, CI_ACTIVE_INTERVAL_RANGE)
   if (active === null) return 'activeInterval'
-  if (parseInRange(form.anonMinutes, CI_ANON_MINUTES_RANGE) === null) return 'anonInterval'
+  if (syncMinutesToSeconds(form.anonMinutes, SYNC_MINUTES_RANGE) === null) return 'anonInterval'
   return active > interval ? 'activeAboveInterval' : null
 }
 
@@ -316,12 +316,12 @@ export function ciSettingsError(form: CISyncForm): CISettingsError | null {
  */
 export function ciFormToSettings(form: CISyncForm, base?: CISyncSettings): CISyncSettings | null {
   if (ciSettingsError(form) !== null) return null
-  const anonMinutes = Number(form.anonMinutes.trim())
-  const keepBase = base !== undefined && anonMinutes === Number(ciSettingsToForm(base).anonMinutes)
+  const anon = syncMinutesToSeconds(form.anonMinutes, SYNC_MINUTES_RANGE, base?.anon_interval_seconds)
+  if (anon === null) return null
   return {
     enabled: form.enabled,
     interval_seconds: Number(form.interval.trim()),
     active_interval_seconds: Number(form.activeInterval.trim()),
-    anon_interval_seconds: keepBase ? base.anon_interval_seconds : anonMinutes * 60,
+    anon_interval_seconds: anon,
   }
 }

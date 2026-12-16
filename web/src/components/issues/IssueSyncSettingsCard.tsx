@@ -5,21 +5,10 @@ import { Input } from '@/components/ui/Input'
 import { Spinner } from '@/components/ui/Spinner'
 import { useIssueSyncSettings, useSetIssueSyncSettings } from '@/hooks/useSystemSettings'
 import { getLocalizedError } from '@/utils/apiError'
-import { minutesFromSeconds, parseSyncMinutes } from '@/utils/issueSyncSettings'
+import { issueFormToSettings, issueSettingsError, issueSettingsToForm, type IssueSyncForm } from '@/utils/issueSyncSettings'
 
 /** What the admin has changed and not saved; a field that is absent shows the server's value. */
-interface Draft {
-  enabled?: boolean
-  interval?: string
-  anonInterval?: string
-}
-
-/** Whether a field's text is a different value than the server's (an invalid text always is). */
-function fieldChanged(text: string | undefined, serverSeconds: number): boolean {
-  if (text === undefined) return false
-  const minutes = parseSyncMinutes(text)
-  return minutes === null || minutes !== minutesFromSeconds(serverSeconds)
-}
+type Draft = Partial<IssueSyncForm>
 
 /** System Settings → Integrations: whether GitHub issues are copied into Weaver, and how often. */
 export function IssueSyncSettingsCard() {
@@ -31,18 +20,17 @@ export function IssueSyncSettingsCard() {
   const [saved, setSaved] = useState(false)
   const [saveError, setSaveError] = useState('')
 
-  const enabled = draft.enabled ?? settings?.enabled ?? false
-  const intervalText = draft.interval ?? (settings ? String(minutesFromSeconds(settings.interval_seconds)) : '')
-  const anonText = draft.anonInterval ?? (settings ? String(minutesFromSeconds(settings.anon_interval_seconds)) : '')
-  const intervalMinutes = parseSyncMinutes(intervalText)
-  const anonMinutes = parseSyncMinutes(anonText)
-
-  const changed =
+  const serverForm = settings ? issueSettingsToForm(settings) : undefined
+  const form: IssueSyncForm | undefined = serverForm && { ...serverForm, ...draft }
+  const formError = form ? issueSettingsError(form) : null
+  // The settings the form would send, against the stored ones: a field that still shows the stored value sends it as stored.
+  const toSave = form && settings ? issueFormToSettings(form, settings) : null
+  const canSave =
     settings !== undefined &&
-    ((draft.enabled !== undefined && draft.enabled !== settings.enabled) ||
-      fieldChanged(draft.interval, settings.interval_seconds) ||
-      fieldChanged(draft.anonInterval, settings.anon_interval_seconds))
-  const canSave = changed && intervalMinutes !== null && anonMinutes !== null
+    toSave !== null &&
+    (toSave.enabled !== settings.enabled ||
+      toSave.interval_seconds !== settings.interval_seconds ||
+      toSave.anon_interval_seconds !== settings.anon_interval_seconds)
 
   function edit(patch: Draft) {
     setDraft((prev) => ({ ...prev, ...patch }))
@@ -60,28 +48,25 @@ export function IssueSyncSettingsCard() {
     if (!canSave) return
     setSaved(false)
     setSaveError('')
-    save.mutate(
-      { enabled, interval_seconds: intervalMinutes * 60, anon_interval_seconds: anonMinutes * 60 },
-      {
-        onSuccess: () => {
-          setDraft({})
-          setSaved(true)
-        },
-        onError: (err) => setSaveError(getLocalizedError(err, t, 'admin.integrations.issueSync.saveError')),
+    save.mutate(toSave, {
+      onSuccess: () => {
+        setDraft({})
+        setSaved(true)
       },
-    )
+      onError: (err) => setSaveError(getLocalizedError(err, t, 'admin.integrations.issueSync.saveError')),
+    })
   }
 
   function body() {
     // A failed refetch keeps the form while there is data to show.
-    if (loadFailed && !settings) {
+    if (loadFailed && !form) {
       return (
         <p role="alert" className="text-sm text-red-600 dark:text-red-400">
           {t('admin.integrations.issueSync.loadError')}
         </p>
       )
     }
-    if (!settings) {
+    if (!form) {
       return (
         <div className="flex justify-center py-4">
           <Spinner />
@@ -95,10 +80,10 @@ export function IssueSyncSettingsCard() {
             label={t('admin.integrations.issueSync.interval')}
             type="text"
             inputMode="numeric"
-            value={intervalText}
+            value={form.interval}
             disabled={save.isPending}
             onChange={(e) => edit({ interval: e.target.value })}
-            error={draft.interval !== undefined && intervalMinutes === null ? t('admin.integrations.issueSync.range') : undefined}
+            error={formError === 'interval' ? t('admin.integrations.issueSync.range') : undefined}
           />
           <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t('admin.integrations.issueSync.intervalHelp')}</p>
         </div>
@@ -107,10 +92,10 @@ export function IssueSyncSettingsCard() {
             label={t('admin.integrations.issueSync.anonInterval')}
             type="text"
             inputMode="numeric"
-            value={anonText}
+            value={form.anonInterval}
             disabled={save.isPending}
             onChange={(e) => edit({ anonInterval: e.target.value })}
-            error={draft.anonInterval !== undefined && anonMinutes === null ? t('admin.integrations.issueSync.range') : undefined}
+            error={formError === 'anonInterval' ? t('admin.integrations.issueSync.range') : undefined}
           />
           <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t('admin.integrations.issueSync.anonIntervalHelp')}</p>
         </div>
@@ -123,7 +108,7 @@ export function IssueSyncSettingsCard() {
       <ExpandableConfigCard
         title={t('admin.integrations.issueSync.title')}
         description={t('admin.integrations.issueSync.description')}
-        enabled={enabled}
+        enabled={form?.enabled ?? false}
         // Switching it on or off is a change to save: open the card so Save is in view.
         onToggle={(value) => {
           edit({ enabled: value })

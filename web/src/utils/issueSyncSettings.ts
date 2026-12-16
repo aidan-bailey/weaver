@@ -1,15 +1,39 @@
-export const ISSUE_SYNC_MIN_MINUTES = 1
-export const ISSUE_SYNC_MAX_MINUTES = 1440
+import type { IssueSyncSettings } from '@/api/systemSettings'
+import { formatSyncMinutes, SYNC_MINUTES_RANGE, syncMinutesToSeconds } from '@/utils/syncMinutes'
 
-/** Whole minutes for an interval in seconds: rounded up, at least 1 (an environment default under a minute shows as 1), at most 1440. */
-export function minutesFromSeconds(seconds: number): number {
-  return Math.min(ISSUE_SYNC_MAX_MINUTES, Math.max(ISSUE_SYNC_MIN_MINUTES, Math.ceil(seconds / 60)))
+/** The issue sync settings as the card's fields hold them: text for the two intervals, in minutes. */
+export interface IssueSyncForm {
+  enabled: boolean
+  interval: string
+  anonInterval: string
 }
 
-/** The minutes in `text` (surrounding spaces ignored), or null unless it is ASCII digits only and 1 to 1440. */
-export function parseSyncMinutes(text: string): number | null {
-  const trimmed = text.trim()
-  if (!/^[0-9]+$/.test(trimmed)) return null
-  const minutes = Number(trimmed)
-  return minutes >= ISSUE_SYNC_MIN_MINUTES && minutes <= ISSUE_SYNC_MAX_MINUTES ? minutes : null
+/** The field whose text is not a number of minutes in range. */
+export type IssueSettingsError = 'interval' | 'anonInterval'
+
+/** The form for the server's settings. */
+export function issueSettingsToForm(settings: IssueSyncSettings): IssueSyncForm {
+  return {
+    enabled: settings.enabled,
+    interval: formatSyncMinutes(settings.interval_seconds),
+    anonInterval: formatSyncMinutes(settings.anon_interval_seconds),
+  }
+}
+
+/** The first field the API would refuse, or null. */
+export function issueSettingsError(form: IssueSyncForm): IssueSettingsError | null {
+  if (syncMinutesToSeconds(form.interval, SYNC_MINUTES_RANGE) === null) return 'interval'
+  if (syncMinutesToSeconds(form.anonInterval, SYNC_MINUTES_RANGE) === null) return 'anonInterval'
+  return null
+}
+
+/**
+ * The settings to send for the form, or null while it has an error. An interval is minutes × 60, except while its
+ * field still shows what `base` (the server's settings) produced: then the server's own seconds are kept.
+ */
+export function issueFormToSettings(form: IssueSyncForm, base?: IssueSyncSettings): IssueSyncSettings | null {
+  const interval = syncMinutesToSeconds(form.interval, SYNC_MINUTES_RANGE, base?.interval_seconds)
+  const anon = syncMinutesToSeconds(form.anonInterval, SYNC_MINUTES_RANGE, base?.anon_interval_seconds)
+  if (interval === null || anon === null) return null
+  return { enabled: form.enabled, interval_seconds: interval, anon_interval_seconds: anon }
 }

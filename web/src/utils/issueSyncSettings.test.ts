@@ -1,22 +1,67 @@
 import { describe, it, expect } from 'vitest'
-import { minutesFromSeconds, parseSyncMinutes } from './issueSyncSettings'
+import { issueFormToSettings, issueSettingsError, issueSettingsToForm } from './issueSyncSettings'
 
-describe('minutesFromSeconds', () => {
-  it('converts whole minutes', () => {
-    expect(minutesFromSeconds(300)).toBe(5)
-    expect(minutesFromSeconds(86400)).toBe(1440)
+describe('issueSettingsToForm and issueFormToSettings', () => {
+  const settings = { enabled: true, interval_seconds: 300, anon_interval_seconds: 1800 }
+
+  it('shows both intervals in minutes', () => {
+    expect(issueSettingsToForm(settings)).toEqual({ enabled: true, interval: '5', anonInterval: '30' })
   })
-  it('shows an interval under a minute as 1', () => expect(minutesFromSeconds(45)).toBe(1))
-  it('rounds up', () => expect(minutesFromSeconds(90)).toBe(2))
-  it('stays within 1 to 1440', () => {
-    expect(minutesFromSeconds(0)).toBe(1)
-    expect(minutesFromSeconds(999999)).toBe(1440)
+  it('round-trips whole minutes', () => {
+    expect(issueFormToSettings(issueSettingsToForm(settings))).toEqual(settings)
+    expect(issueFormToSettings(issueSettingsToForm(settings), settings)).toEqual(settings)
+  })
+  it('ignores spaces around a number', () => {
+    expect(issueFormToSettings({ enabled: false, interval: ' 5 ', anonInterval: '30 ' })).toEqual({
+      enabled: false,
+      interval_seconds: 300,
+      anon_interval_seconds: 1800,
+    })
+  })
+  it('returns null for a form with an error', () => {
+    expect(issueFormToSettings({ enabled: true, interval: '', anonInterval: '30' })).toBeNull()
+    expect(issueFormToSettings({ enabled: true, interval: '5', anonInterval: '1441' }, settings)).toBeNull()
+  })
+
+  describe('with the server settings as the base', () => {
+    const base = { enabled: true, interval_seconds: 90, anon_interval_seconds: 1830 }
+
+    it('keeps stored seconds that are not whole minutes while the field still shows them', () => {
+      const form = { ...issueSettingsToForm(base), enabled: false }
+      expect(issueFormToSettings(form, base)).toEqual({ ...base, enabled: false })
+    })
+    it('keeps them when the same number of minutes is typed again, spaces and all', () => {
+      expect(issueFormToSettings({ ...issueSettingsToForm(base), interval: ' 2 ' }, base)?.interval_seconds).toBe(90)
+    })
+    it('converts a different number of minutes, leaving the other field at its stored seconds', () => {
+      expect(issueFormToSettings({ ...issueSettingsToForm(base), interval: '3' }, base)).toEqual({
+        enabled: true,
+        interval_seconds: 180,
+        anon_interval_seconds: 1830,
+      })
+    })
+    it('converts the minutes when there is no base', () => {
+      expect(issueFormToSettings(issueSettingsToForm(base))).toEqual({ enabled: true, interval_seconds: 120, anon_interval_seconds: 1860 })
+    })
   })
 })
 
-describe('parseSyncMinutes', () => {
-  it.each(['1', '5', '1440', ' 30 '])('accepts %j', (ok) => expect(parseSyncMinutes(ok)).not.toBeNull())
-  it('returns the number', () => expect(parseSyncMinutes('30')).toBe(30))
-  it.each(['', ' ', '0', '1441', '2.5', '-3', '5e2', 'abc', '1,5', '0x10', '٥'])('refuses %j', (bad) =>
-    expect(parseSyncMinutes(bad)).toBeNull())
+describe('issueSettingsError', () => {
+  const ok = { enabled: true, interval: '5', anonInterval: '30' }
+
+  it('is null at every end of the range', () => {
+    expect(issueSettingsError(ok)).toBeNull()
+    expect(issueSettingsError({ ...ok, interval: '1', anonInterval: '1440' })).toBeNull()
+  })
+  it('names the interval field first', () => {
+    expect(issueSettingsError({ ...ok, interval: '0', anonInterval: '0' })).toBe('interval')
+    expect(issueSettingsError({ ...ok, interval: '1441' })).toBe('interval')
+  })
+  it('names the anonymous field', () => {
+    expect(issueSettingsError({ ...ok, anonInterval: '' })).toBe('anonInterval')
+    expect(issueSettingsError({ ...ok, anonInterval: 'abc' })).toBe('anonInterval')
+  })
+  it.each(['', ' ', '0', '1441', '-3', '5e2', 'abc', '1,5', '0x10', '٥'])('refuses %j', (bad) => {
+    expect(issueSettingsError({ ...ok, interval: bad })).toBe('interval')
+  })
 })

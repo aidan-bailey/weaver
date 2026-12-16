@@ -1470,6 +1470,45 @@ func TestAgentStart_NoFindingsDepNoSection(t *testing.T) {
 	}
 }
 
+// asFakeWorkflows is an AgentItemWorkflows answering with a fixed workflow or error.
+type asFakeWorkflows struct {
+	wf  *model.Workflow
+	err error
+}
+
+func (f *asFakeWorkflows) For(context.Context, *model.Project, string) (*model.Workflow, error) {
+	return f.wf, f.err
+}
+
+func TestAgentStart_PromptHasTheStatusSection(t *testing.T) {
+	e := newASEnv(t)
+	e.svc.workflows = &asFakeWorkflows{wf: statusPromptWorkflow()}
+	e.start(t)
+	if prompt := e.loom.created[0].Prompt; !strings.Contains(prompt, "## Status\n") {
+		t.Errorf("prompt lacks the Status section for a workflow whose sessions move items:\n%s", prompt)
+	}
+}
+
+func TestAgentStart_WorkflowLookupFailureLeavesOutTheStatusSection(t *testing.T) {
+	for name, err := range map[string]error{
+		"the item has no workflow": model.ErrNotFound,
+		"the lookup fails":         errors.New("db down"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newASEnv(t)
+			e.svc.workflows = &asFakeWorkflows{err: err}
+			e.start(t)
+			if len(e.loom.created) != 1 {
+				t.Fatalf("the start sent %d sessions to loom, want 1", len(e.loom.created))
+			}
+			prompt := e.loom.created[0].Prompt
+			if strings.Contains(prompt, "## Status") || !strings.Contains(prompt, "Never change the item's status, assignee or other fields: comment only.") {
+				t.Errorf("prompt should keep the no-status-change rule and have no Status section:\n%s", prompt)
+			}
+		})
+	}
+}
+
 func TestAgentStart_Access(t *testing.T) {
 	e := newASEnv(t)
 	ctx := context.Background()

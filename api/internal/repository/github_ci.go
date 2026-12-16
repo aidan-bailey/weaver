@@ -182,8 +182,15 @@ func decodeCIRunCursor(cursor string) (time.Time, uuid.UUID, error) {
 // cursor of the next page, "" when there is none. A Limit of 0 or less is
 // model.DefaultCIRunPageLimit and one above model.MaxCIRunPageLimit is held to
 // it; the caller validates what it takes from a client. A cursor that does not
-// decode is model.ErrValidation. The inner query walks idx_github_ci_runs_recent
-// (see the commit that added it for the plan).
+// decode is model.ErrValidation.
+//
+// The inner query's plan depends on the filters. With no state filter it walks
+// idx_github_ci_runs_recent in list order, taking the repository IDs as a
+// filter and stopping at the page's end (with a cursor, the row comparison is
+// the index condition). With a state filter (ciStateSQL, an expression no index
+// holds) the planner reads the repositories' runs through the unique
+// (source_repository_id, run_id) index and sorts them, which is bounded by the
+// runs of the scope's repositories, so idx_github_ci_runs_recent does not apply.
 func (r *GitHubCIRepository) List(ctx context.Context, repoIDs []uuid.UUID, f model.GitHubCIRunFilter) ([]model.GitHubCIRun, string, error) {
 	var cursorAt time.Time
 	var cursorID uuid.UUID

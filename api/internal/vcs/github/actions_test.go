@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -125,8 +126,10 @@ func TestActionsClient_NullableFields(t *testing.T) {
 	c := newTestActionsClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/jobs"):
-			writeJSON(w, `{"total_count":1,"jobs":[{"id":5,"run_id":7,"run_attempt":1,"name":"build","status":"queued",
-				"conclusion":null,"started_at":null,"completed_at":null,"html_url":"https://x/j","steps":null}]}`)
+			writeJSON(w, `{"total_count":2,"jobs":[{"id":5,"run_id":7,"run_attempt":1,"name":"build","status":"queued",
+				"conclusion":null,"started_at":null,"completed_at":null,"html_url":"https://x/j","steps":null},
+				{"id":6,"run_id":7,"run_attempt":1,"name":"lint","status":"queued",
+				"conclusion":null,"started_at":null,"completed_at":null,"html_url":"https://x/k"}]}`)
 		default:
 			writeJSON(w, `{"total_count":1,"workflow_runs":[{"id":1,"name":null,"display_title":"t","path":"p",
 				"run_number":1,"event":"push","status":"queued","conclusion":null,"workflow_id":2,"head_branch":null,
@@ -150,9 +153,20 @@ func TestActionsClient_NullableFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListJobs: %v", err)
 	}
-	j := jobs.Jobs[0]
-	if j.Conclusion != nil || j.StartedAt != nil || j.CompletedAt != nil || len(j.Steps) != 0 {
-		t.Errorf("job = %+v", j)
+	if len(jobs.Jobs) != 2 {
+		t.Fatalf("jobs = %d, want 2", len(jobs.Jobs))
+	}
+	for i, how := range []string{"steps null", "steps absent"} {
+		j := jobs.Jobs[i]
+		if j.Conclusion != nil || j.StartedAt != nil || j.CompletedAt != nil {
+			t.Errorf("%s: job = %+v", how, j)
+		}
+		if j.Steps == nil || len(j.Steps) != 0 {
+			t.Errorf("%s: Steps = %#v, want an empty non-nil slice", how, j.Steps)
+		}
+		if b, err := json.Marshal(j.Steps); err != nil || string(b) != "[]" {
+			t.Errorf("%s: Steps marshal to %s (%v), want []", how, b, err)
+		}
 	}
 }
 

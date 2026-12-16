@@ -232,6 +232,7 @@ func (j jobRowJSON) toJob() model.GitHubCIJob {
 		StartedAt:   utcPtr(j.StartedAt),
 		CompletedAt: utcPtr(j.CompletedAt),
 		HTMLURL:     clean(j.HTMLURL),
+		Steps:       []model.GitHubCIStep{}, // stored as JSONB: [] rather than null
 	}
 	if job.RunAttempt < 1 {
 		job.RunAttempt = 1

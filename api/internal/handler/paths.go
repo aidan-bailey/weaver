@@ -42,4 +42,5 @@ const (
 	PathAgentEnvDefaults  = "agent-env-defaults"
 	PathIssues           = "issues"
 	PathPullRequests     = "pull-requests"
+	PathCIRuns           = "ci-runs"
 )

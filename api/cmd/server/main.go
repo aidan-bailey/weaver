@@ -296,6 +296,12 @@ func main() {
 		Encryptor:   encryptor,
 	})
 	namespaceService.SetProjectMover(labelRepo, workItemService)
+	githubCIService := service.NewGitHubCIService(service.GitHubCIDeps{
+		Projects: projectService,
+		Runs:     repository.NewGitHubCIRepository(db),
+		Syncs:    repository.NewGitHubCISyncRepository(db),
+		Settings: ciSyncSettings,
+	})
 	githubIssueService := service.NewGitHubIssueService(service.GitHubIssueDeps{
 		Issues:   repository.NewGitHubIssueRepository(db),
 		Syncs:    repository.NewGitHubIssueSyncRepository(db),
@@ -867,6 +873,7 @@ func main() {
 	namespaces := handler.NewNamespaceHandler(namespaceService, cfg.BaseURL)
 	sourceRepos := handler.NewSourceRepoHandler(sourceRepoService)
 	githubIssues := handler.NewGitHubIssueHandler(githubIssueService)
+	githubCI := handler.NewGitHubCIHandler(githubCIService)
 	pullRequests := handler.NewPullRequestHandler(service.NewPullRequestService(pullRequestDeps))
 	serverLogs := handler.NewServerLogHandler(service.NewServerLogService(service.ServerLogDeps{
 		Store:      serverLogRepo,
@@ -1094,6 +1101,12 @@ func main() {
 
 			// Repositories across the caller's namespace catalogs and projects
 			r.Get("/"+handler.PathRepositories, globalHandler.Repositories)
+
+			// CI runs of the GitHub repositories in the caller's scope
+			r.Get("/"+handler.PathCIRuns, githubCI.List)
+			r.Get("/"+handler.PathCIRuns+"/summary", githubCI.Summary)
+			r.Post("/"+handler.PathCIRuns+"/sync", githubCI.Sync)
+			r.Get("/"+handler.PathCIRuns+"/{repoId}/{runId}", githubCI.Get)
 
 			// Active agent sessions across every project the caller can see
 			r.Get("/"+handler.PathAgentSessions, globalHandler.AgentSessions)

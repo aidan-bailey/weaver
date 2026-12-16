@@ -193,14 +193,25 @@ func parseCursorLimit(q url.Values, maxLimit int) (cursor *uuid.UUID, limit int,
 		}
 		cursor = &id
 	}
+	limit, msg = parseLimit(q, maxLimit)
+	if msg != "" {
+		return nil, 0, msg
+	}
+	return cursor, limit, ""
+}
+
+// parseLimit reads the limit parameter: 0 when absent (the caller's default
+// applies), a message for one that is not a whole number of at least 1, and
+// otherwise the number held to maxLimit.
+func parseLimit(q url.Values, maxLimit int) (limit int, msg string) {
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 {
-			return nil, 0, "invalid limit parameter"
+			return 0, "invalid limit parameter"
 		}
 		limit = min(n, maxLimit)
 	}
-	return cursor, limit, ""
+	return limit, ""
 }
 
 // parseMilestonePage reads status, cursor and limit; it returns a message when

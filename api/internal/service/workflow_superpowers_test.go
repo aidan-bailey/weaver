@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -356,5 +358,69 @@ func TestSeedDefaultWorkflows_SuperpowersNameTaken(t *testing.T) {
 	out := logs.String()
 	if !strings.Contains(out, `"level":"warn"`) || !strings.Contains(out, "superpowers workflow") {
 		t.Errorf("no warning naming the workflow was logged: %q", out)
+	}
+}
+
+// superpowersSkillMigration is the migration that seeds the superpowers-workflow
+// skill whose body names the workflow's statuses.
+const superpowersSkillMigration = "../database/migrations/000115_seed_superpowers_workflow_skill.up.sql"
+
+// TestSuperpowersWorkflowSkill_NamesOnlyTheWorkflowsStatuses pins that every
+// status the seeded skill body tells a session to move to or work in is a
+// status of superpowersWorkflow(), and that the body names all six it is known
+// to (four stages, done and cancelled). The skill is seeded once by a migration,
+// so a status renamed in the workflow leaves an installed body naming one that
+// no longer exists unless this fails first.
+func TestSuperpowersWorkflowSkill_NamesOnlyTheWorkflowsStatuses(t *testing.T) {
+	raw, err := os.ReadFile(superpowersSkillMigration)
+	if err != nil {
+		t.Fatalf("reading %s: %v", superpowersSkillMigration, err)
+	}
+	const quote = "$superpowers_workflow_skill_body$"
+	_, rest, ok := strings.Cut(string(raw), quote)
+	if !ok {
+		t.Fatalf("%s has no %s body", superpowersSkillMigration, quote)
+	}
+	body, _, ok := strings.Cut(rest, quote)
+	if !ok {
+		t.Fatalf("%s: the body is not closed by %s", superpowersSkillMigration, quote)
+	}
+
+	// A stage heading "## Design (status: design)", an instruction "move the item
+	// to plan" and a prohibition "Never move it to cancelled" each name a status.
+	named := map[string]bool{}
+	for _, re := range []*regexp.Regexp{
+		regexp.MustCompile(`\(status: ([a-z_]+)\)`),
+		regexp.MustCompile(`[Mm]ove (?:the item|it)(?: back)? to ([a-z_]+)`),
+	} {
+		for _, m := range re.FindAllStringSubmatch(body, -1) {
+			if m[1] == "that" { // "move the item back to that stage" names no status
+				continue
+			}
+			named[m[1]] = true
+		}
+	}
+
+	wf, _ := superpowersWorkflow()
+	have := map[string]bool{}
+	for _, st := range wf.Statuses {
+		have[st.Name] = true
+	}
+	for name := range named {
+		if !have[name] {
+			t.Errorf("the skill body names the status %q, which superpowersWorkflow() lacks", name)
+		}
+	}
+
+	// Guard the matching itself: a body whose phrasing stopped matching would
+	// pass the loop above with nothing in it.
+	want := []string{"cancelled", "design", "done", "execution", "plan", "review"}
+	got := make([]string, 0, len(named))
+	for name := range named {
+		got = append(got, name)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("the statuses found in the skill body = %v, want %v", got, want)
 	}
 }

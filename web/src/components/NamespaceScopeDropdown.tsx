@@ -84,7 +84,7 @@ export function NamespaceScopeDropdown({ showLabels }: { showLabels: boolean }) 
         {open && (
           <div
             data-testid="scope-namespace-list"
-            className={`absolute z-50 w-64 max-w-[calc(100vw-2rem)] bg-white/40 dark:bg-gray-800/40 backdrop-blur-sm rounded-md shadow-lg border border-gray-200 dark:border-gray-600 py-1 ${
+            className={`absolute z-50 w-64 max-w-[calc(100vw-2rem)] bg-white/95 dark:bg-gray-800/95 sm:bg-white/40 sm:dark:bg-gray-800/40 backdrop-blur-sm rounded-md shadow-lg border border-gray-200 dark:border-gray-600 py-1 ${
               showLabels ? 'left-0 top-full mt-1' : 'left-full top-0 ml-2'
             }`}
           >

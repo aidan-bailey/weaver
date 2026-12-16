@@ -1,4 +1,4 @@
-import { NavLink, Routes, Route, Navigate } from 'react-router-dom'
+import { NavLink, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Palette, Lock, Bell, User, Settings, Sparkles } from 'lucide-react'
 import { useSidebar } from '@/contexts/SidebarContext'
@@ -6,6 +6,7 @@ import { useLayout } from '@/contexts/LayoutContext'
 import { useAuth } from '@/contexts/AuthContext'
 import { isSystemAdmin } from '@/utils/sidebarNav'
 import { PreferencesSidebar } from '@/components/PreferencesSidebar'
+import { ScrollableRow } from '@/components/ui/ScrollableRow'
 import { ProfilePage } from './ProfilePage'
 import { GeneralPage } from './GeneralPage'
 import { AppearancePage } from './AppearancePage'
@@ -19,6 +20,7 @@ export function PreferencesPage() {
   const { containerClass } = useLayout()
   const { user } = useAuth()
   const showAssistantSkills = isSystemAdmin(user)
+  const { pathname } = useLocation()
 
   const navItems = [
     { to: 'profile', label: t('preferences.sidebar.profile'), icon: User },
@@ -31,8 +33,10 @@ export function PreferencesPage() {
 
   return (
     <div className={`${containerClass(true)} py-6 overflow-x-clip`}>
-      {/* Mobile top bar with navigation icons */}
-      <nav className="flex sm:hidden mb-4 overflow-x-auto scrollbar-none -mx-4 px-4">
+      {/* Phone: the sections as a strip of icons, with an arrow at an end that has more and the current
+          section kept in view. */}
+      <nav className="sm:hidden mb-4">
+        <ScrollableRow contentClassName="!gap-0" gradientFrom="from-gray-50 dark:from-gray-900" revealCurrentOn={pathname}>
         {navItems.map((item) => (
           <NavLink
             key={item.to}
@@ -49,6 +53,7 @@ export function PreferencesPage() {
             <span className="whitespace-nowrap">{item.label}</span>
           </NavLink>
         ))}
+        </ScrollableRow>
       </nav>
 
       <div className={`flex transition-all duration-200 ${collapsed ? 'gap-4' : 'gap-8'}`}>

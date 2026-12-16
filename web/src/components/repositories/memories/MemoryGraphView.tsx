@@ -247,7 +247,7 @@ export function MemoryGraphView({
         {drawn && (
           <aside
             aria-label={t('memories.graph.details')}
-            className="w-full md:w-80 md:shrink-0 rounded-lg border border-gray-200 dark:border-gray-700 p-3 space-y-2 md:max-h-[60vh] md:overflow-y-auto"
+            className="w-full md:w-80 md:shrink-0 rounded-lg border border-gray-200 dark:border-gray-700 p-3 space-y-2 md:max-h-[60dvh] md:overflow-y-auto"
           >
             {selectedFact ? (
               <FactDetail fact={selectedFact} sourceHref={sourceHref} />

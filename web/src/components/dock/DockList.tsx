@@ -198,7 +198,7 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
                         type="button"
                         onClick={() => onCloseChat(row)}
                         aria-label={t(row.chats.length > 1 ? 'assistant.list.closeChats' : 'assistant.list.closeChat', { item: row.displayId })}
-                        className={`absolute right-1 rounded p-1 text-gray-500 hover:bg-gray-200 focus:opacity-100 group-hover/row:opacity-100 dark:text-gray-400 dark:hover:bg-gray-700 ${row.active ? 'opacity-100' : 'opacity-0'}`}
+                        className={`absolute right-1 rounded p-1 text-gray-500 hover:bg-gray-200 focus:opacity-100 group-hover/row:opacity-100 dark:text-gray-400 dark:hover:bg-gray-700 ${row.active ? 'opacity-100' : 'can-hover:opacity-0'}`}
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>

@@ -242,7 +242,7 @@ export function SavedSearchSelector({
             )}
           </button>
 
-          <Modal open={open} onClose={handleMobileClose} title={mobileTitle} position="top" containerClassName="!pt-[10.3rem]" className="!h-[60vh] !flex !flex-col !overflow-hidden">
+          <Modal open={open} onClose={handleMobileClose} title={mobileTitle} position="top" containerClassName="!pt-[10.3rem]" className="!h-[60dvh] !flex !flex-col !overflow-hidden">
             <div className="flex flex-col flex-1 min-h-0">
               {searchInput}
               <div className="flex-1 overflow-y-auto">

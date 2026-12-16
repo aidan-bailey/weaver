@@ -318,7 +318,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
     return (
       <>
         {mobileOpen && (
-          <div className="fixed inset-0 z-40 sm:hidden" onClick={closeMobile}>
+          <div className="fixed inset-0 z-40 bg-black/30 sm:hidden" onClick={closeMobile}>
             {/* No taller than the screen below the top bar: the list of pages scrolls inside it, under the
                 scope dropdowns, which a scrolling box would clip. */}
             <nav

@@ -3,6 +3,17 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* A device whose main pointer can hover. Tailwind applies hover: and group-hover:
+   only there, so a control hidden until its row is hovered (opacity-0
+   group-hover:opacity-100) never shows on a touch screen. Hide such a control
+   with can-hover:opacity-0 instead, which leaves it in view where no hover can
+   reveal it. Hover tooltips keep the plain opacity-0. */
+@custom-variant can-hover {
+  @media (hover: hover) {
+    @slot;
+  }
+}
+
 /* The app shell's top bar is sticky: h-14 plus its 1px bottom border. Anchor
    jumps and scrollIntoView stop below it rather than under it.
    --app-footer-h is the height of the footer under every page.
@@ -89,6 +100,16 @@ html:where(.dark) {
   scrollbar-color: #374151 #111827;
   background-color: #111827;
   color-scheme: dark;
+}
+
+/* iOS Safari zooms the page in when a focused field's text is under 16px, and
+   stays zoomed after the field loses focus. On a touch screen every field
+   whose text would be smaller is 16px; the line height stays the class's own,
+   so a field keeps its height. Unlayered, so it wins over text-sm and text-xs. */
+@media (hover: none) and (pointer: coarse) {
+  :is(input, select, textarea):not([type='checkbox'], [type='radio'], [type='range'], [type='color'], .text-base, .text-lg, .text-xl, .text-2xl) {
+    font-size: max(1rem, 16px);
+  }
 }
 
 .scrollbar-none {

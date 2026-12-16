@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -1387,5 +1388,40 @@ func TestGlobalAgentAccounts_Unauthenticated401(t *testing.T) {
 
 	if w := e.getPath(t, "/api/v1/agent-sessions/accounts", "", false); w.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401, body %s", w.Code, w.Body.String())
+	}
+}
+
+func TestParseLimit(t *testing.T) {
+	const maxLimit = 50
+	cases := []struct {
+		name    string
+		query   string
+		want    int
+		wantMsg string
+	}{
+		{"missing leaves the caller's default", "", 0, ""},
+		{"empty leaves the caller's default", "limit=", 0, ""},
+		{"one", "limit=1", 1, ""},
+		{"inside the range", "limit=20", 20, ""},
+		{"at the maximum", "limit=50", 50, ""},
+		{"above the maximum is clamped", "limit=51", maxLimit, ""},
+		{"far above the maximum is clamped", "limit=100000", maxLimit, ""},
+		{"zero", "limit=0", 0, "invalid limit parameter"},
+		{"negative", "limit=-5", 0, "invalid limit parameter"},
+		{"not a number", "limit=abc", 0, "invalid limit parameter"},
+		{"a fraction", "limit=2.5", 0, "invalid limit parameter"},
+		{"beyond int range", "limit=99999999999999999999", 0, "invalid limit parameter"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			q, err := url.ParseQuery(c.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, msg := parseLimit(q, maxLimit)
+			if got != c.want || msg != c.wantMsg {
+				t.Errorf("parseLimit(%q) = %d, %q; want %d, %q", c.query, got, msg, c.want, c.wantMsg)
+			}
+		})
 	}
 }

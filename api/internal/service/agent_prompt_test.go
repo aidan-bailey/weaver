@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/mattn/go-runewidth"
@@ -817,5 +818,67 @@ func TestAgentPromptStatusFor_Off(t *testing.T) {
 	}
 	if got := agentPromptStatusFor(nil, "design"); got != nil {
 		t.Errorf("no workflow gives %+v, want nil", got)
+	}
+}
+
+func TestAgentPromptStatusFor_LongNamesStayUnderTheLimit(t *testing.T) {
+	// Names are unbounded text, so the section caps each; the prompt must then fit
+	// loom's limit with a description and without one, whatever the names are.
+	for _, tc := range []struct {
+		name string
+		unit string
+	}{
+		{"ascii", "x"},
+		{"four-byte runes", "𝔘"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			long := func(prefix string, i int) string {
+				return fmt.Sprintf("%s%d", prefix, i) + strings.Repeat(tc.unit, 4000)
+			}
+			wf := &model.Workflow{Name: long("wf", 0), AgentMovesItems: true}
+			merged := long("s", 1)
+			wf.MergedStatus = &merged
+			for i := 0; i < 50; i++ {
+				cat := model.CategoryInProgress
+				if i%2 == 0 {
+					cat = model.CategoryCancelled
+				}
+				wf.Statuses = append(wf.Statuses, model.WorkflowStatus{
+					Name: long("s", i), DisplayName: long("Status ", i), Category: cat, Position: i,
+				})
+			}
+			for i := 0; i < 500; i++ {
+				name := long("move ", i)
+				wf.Transitions = append(wf.Transitions, model.WorkflowTransition{
+					FromStatus: long("s", i%50), ToStatus: long("s", (i+1)%50), Name: &name,
+				})
+			}
+			st := agentPromptStatusFor(wf, long("s", 7))
+			for _, n := range append([]string{st.Workflow, st.Current, st.Merged}, st.Cancelled...) {
+				if utf8.RuneCountInString(n) > agentPromptNameCap || len(n) > agentPromptNameBytes {
+					t.Fatalf("name of %d runes, %d bytes is over the cap", utf8.RuneCountInString(n), len(n))
+				}
+			}
+			for _, desc := range []string{"", strings.Repeat("d", 100000)} {
+				d := goldenPromptData()
+				d.Description = desc
+				d.Status = st
+				got, err := renderAgentPrompt(d)
+				if err != nil {
+					t.Fatalf("description of %d bytes: %v", len(desc), err)
+				}
+				if len(got) > loomMaxPromptBytes {
+					t.Fatalf("description of %d bytes: prompt is %d bytes, over %d", len(desc), len(got), loomMaxPromptBytes)
+				}
+			}
+		})
+	}
+}
+
+func TestAgentPromptStatusFor_RealNamesAreNotCut(t *testing.T) {
+	name := strings.Repeat("n", 50) // the API's tools cap a status name at 50 characters
+	wf := &model.Workflow{Name: "W", AgentMovesItems: true, Statuses: []model.WorkflowStatus{{Name: name, DisplayName: name}}}
+	if st := agentPromptStatusFor(wf, name); st.Statuses[0].Name != name || st.Current != name {
+		t.Fatalf("a 50-character name was cut: %+v", st)
 	}
 }

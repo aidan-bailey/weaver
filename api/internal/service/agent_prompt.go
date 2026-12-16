@@ -31,6 +31,16 @@ const (
 	// agentPromptMaxMoves is how many allowed status moves the Status section
 	// lists; the rest are counted.
 	agentPromptMaxMoves = 60
+	// agentPromptNameCap and agentPromptNameBytes cap each workflow, status and
+	// move name the Status section quotes, in runes and in bytes (both, so a
+	// name of 4-byte runes stays bounded too). With them, the section's worst
+	// case (50 statuses listed twice and agentPromptMaxMoves moves) is about
+	// 53 KB, inside loomMaxPromptBytes without touching the description. A
+	// status's name is what update_items takes, so a cut name would be wrong:
+	// the caps are far above the 50 characters the API's tools allow a status
+	// name, and only a name that long is cut.
+	agentPromptNameCap   = 100
+	agentPromptNameBytes = 160
 )
 
 //go:embed agent_prompt.tmpl
@@ -109,12 +119,15 @@ type agentPromptMove struct{ From, To, Name string }
 // agentPromptStatusFor is the prompt's Status data for an item in the status
 // current, on workflow wf. It is nil when wf is nil or its agent_moves_items
 // is off. Status, move and workflow names are written by Weaver's users, so
-// each is put on one line and stripped of data tags.
+// each is put on one line, stripped of data tags and cut to agentPromptNameCap runes.
 func agentPromptStatusFor(wf *model.Workflow, current string) *agentPromptStatus {
 	if wf == nil || !wf.AgentMovesItems {
 		return nil
 	}
-	clean := func(s string) string { return neutralizeDataTags(oneLine(s)) }
+	clean := func(s string) string {
+		// Neutralise first, so the caps bound what is written.
+		return cutUTF8(cutRunes(neutralizeDataTags(oneLine(s)), agentPromptNameCap), agentPromptNameBytes)
+	}
 	statuses := slices.Clone(wf.Statuses)
 	slices.SortStableFunc(statuses, func(a, b model.WorkflowStatus) int { return a.Position - b.Position })
 	display := make(map[string]string, len(statuses))

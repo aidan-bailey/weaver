@@ -22,8 +22,15 @@ type ActionsClient struct {
 	logClient *http.Client
 }
 
-// logTimeout bounds a job log download, which streams more than a JSON page.
-const logTimeout = 60 * time.Second
+const (
+	// ActionsPerPage is the page size the Actions list calls (runs, jobs,
+	// workflows) ask for, GitHub's maximum. It is the issues page size's own
+	// value, not a shared one, so that either can change alone.
+	ActionsPerPage = 100
+
+	// logTimeout bounds a job log download, which streams more than a JSON page.
+	logTimeout = 60 * time.Second
+)
 
 // NewActionsClient returns a client calling the API at baseURL (DefaultBaseURL
 // in production, an httptest server in tests). client carries the JSON calls
@@ -144,7 +151,7 @@ type stepRowJSON struct {
 // ListRuns calls GET /repos/{owner}/{repo}/actions/runs for the newest runs,
 // of one branch or, when branch is empty, of every branch.
 func (c *ActionsClient) ListRuns(ctx context.Context, repoURL, token, branch, etag string) (RunPage, error) {
-	params := url.Values{"per_page": {strconv.Itoa(IssuesPerPage)}}
+	params := url.Values{"per_page": {strconv.Itoa(ActionsPerPage)}}
 	if branch != "" {
 		params.Set("branch", branch)
 	}
@@ -175,7 +182,7 @@ func (c *ActionsClient) GetRun(ctx context.Context, repoURL, token string, runID
 // ListJobs calls GET /repos/{owner}/{repo}/actions/runs/{runID}/jobs for the
 // jobs of the run's latest attempt. The etag is sent for the first page only.
 func (c *ActionsClient) ListJobs(ctx context.Context, repoURL, token string, runID int64, page int, etag string) (JobPage, error) {
-	params := url.Values{"per_page": {strconv.Itoa(IssuesPerPage)}, "filter": {"latest"}}
+	params := url.Values{"per_page": {strconv.Itoa(ActionsPerPage)}, "filter": {"latest"}}
 	params.Set("page", strconv.Itoa(max(page, 1)))
 	if page >= 2 {
 		etag = ""
@@ -198,7 +205,7 @@ func (c *ActionsClient) ListJobs(ctx context.Context, repoURL, token string, run
 // ListWorkflows calls GET /repos/{owner}/{repo}/actions/workflows and keeps
 // the IDs of the active ones.
 func (c *ActionsClient) ListWorkflows(ctx context.Context, repoURL, token string) (WorkflowList, error) {
-	params := url.Values{"per_page": {strconv.Itoa(IssuesPerPage)}}
+	params := url.Values{"per_page": {strconv.Itoa(ActionsPerPage)}}
 	var body struct {
 		Total     int `json:"total_count"`
 		Workflows []struct {
@@ -210,7 +217,7 @@ func (c *ActionsClient) ListWorkflows(ctx context.Context, repoURL, token string
 	if err != nil {
 		return WorkflowList{}, fmt.Errorf("listing workflows: %w", err)
 	}
-	out := WorkflowList{Complete: body.Total <= IssuesPerPage, Rate: res.rate}
+	out := WorkflowList{Complete: body.Total <= ActionsPerPage, Rate: res.rate}
 	for _, w := range body.Workflows {
 		if w.State == "active" {
 			out.ActiveIDs = append(out.ActiveIDs, w.ID)

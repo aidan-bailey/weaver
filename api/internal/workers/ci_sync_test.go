@@ -524,13 +524,13 @@ func ciJobsPage(n, total int, etag string) ciScripted[github.JobPage] {
 // ciJobsPages is every page of a run with total jobs; the first carries etag.
 func ciJobsPages(total int, etag string) []ciScripted[github.JobPage] {
 	var out []ciScripted[github.JobPage]
-	for left := total; ; left -= github.IssuesPerPage {
-		p := ciJobsPage(min(left, github.IssuesPerPage), total, "")
+	for left := total; ; left -= github.ActionsPerPage {
+		p := ciJobsPage(min(left, github.ActionsPerPage), total, "")
 		if len(out) == 0 {
 			p.page.ETag = etag
 		}
 		out = append(out, p)
-		if left <= github.IssuesPerPage {
+		if left <= github.ActionsPerPage {
 			return out
 		}
 	}
@@ -679,13 +679,13 @@ func TestCISync_FirstSync(t *testing.T) {
 	t.Run("a full page sets the floor to its oldest run", func(t *testing.T) {
 		store := newFakeCIStore(ciClaim(model.CISyncProgress{SeededBranch: ciStr("main")}, "main"))
 		client := &fakeCIClient{
-			runs:      []ciScripted[github.RunPage]{ciRunPage(ciRuns(1, github.IssuesPerPage), "e1")},
+			runs:      []ciScripted[github.RunPage]{ciRunPage(ciRuns(1, github.ActionsPerPage), "e1")},
 			workflows: []ciScripted[github.WorkflowList]{ciWorkflows(true, 11)},
 		}
 		res := runCISync(t, store, client, fakeCreds{token: "t"})
 
 		assertCIOK(t, res)
-		oldest := ciT0.Add(-time.Duration(github.IssuesPerPage-1) * time.Minute)
+		oldest := ciT0.Add(-time.Duration(github.ActionsPerPage-1) * time.Minute)
 		if res.Progress.ListFloorAt == nil || !res.Progress.ListFloorAt.Equal(oldest) {
 			t.Errorf("ListFloorAt = %v, want the oldest run's creation %v", res.Progress.ListFloorAt, oldest)
 		}
@@ -1073,7 +1073,7 @@ func TestCISync_JobsOversized(t *testing.T) {
 
 		assertCIOK(t, res)
 		pages := ciSyncRequestBudget - 2
-		if want := []ciReplaceCall{{9, pages * github.IssuesPerPage, "", true}}; !slices.Equal(store.replaced, want) {
+		if want := []ciReplaceCall{{9, pages * github.ActionsPerPage, "", true}}; !slices.Equal(store.replaced, want) {
 			t.Errorf("finished=%v: replaced = %+v, want %+v", finished, store.replaced, want)
 		}
 		if len(client.jobsCalls) != pages {
@@ -1099,7 +1099,7 @@ func TestCISync_JobsOversizedCutShort(t *testing.T) {
 	assertCIOK(t, res)
 	pages := 1
 	last := store.replaced[len(store.replaced)-1]
-	if want := (ciReplaceCall{99, pages * github.IssuesPerPage, "", true}); last != want {
+	if want := (ciReplaceCall{99, pages * github.ActionsPerPage, "", true}); last != want {
 		t.Errorf("run 99 replaced %+v, want %+v", last, want)
 	}
 	if len(store.upsertedJobs) != 0 {
@@ -1631,7 +1631,7 @@ func TestCISync_ErrorKeepsOnlyAppliedProgress(t *testing.T) {
 	t.Run("a failed seed keeps the list's progress", func(t *testing.T) {
 		store := newFakeCIStore(ciClaim(model.CISyncProgress{RunsETag: "e0", SeededBranch: ciStr("master")}, "main"))
 		client := &fakeCIClient{
-			runs:      []ciScripted[github.RunPage]{ciRunPage(ciRuns(1, github.IssuesPerPage), "e1"), ciRunsErr(errors.New("boom"))},
+			runs:      []ciScripted[github.RunPage]{ciRunPage(ciRuns(1, github.ActionsPerPage), "e1"), ciRunsErr(errors.New("boom"))},
 			workflows: []ciScripted[github.WorkflowList]{ciWorkflows(true, 4)},
 		}
 		res := runCISync(t, store, client, fakeCreds{token: "t"})

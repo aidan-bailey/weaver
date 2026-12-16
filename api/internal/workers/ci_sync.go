@@ -464,7 +464,7 @@ func (r *ciRun) list() error {
 	}
 	r.p.RunsETag = pg.ETag
 	r.p.ListFloorAt = nil
-	if len(pg.Runs) >= github.IssuesPerPage {
+	if len(pg.Runs) >= github.ActionsPerPage {
 		floor := pg.Runs[0].GitHubCreatedAt
 		for _, run := range pg.Runs[1:] {
 			if run.GitHubCreatedAt.Before(floor) {
@@ -668,7 +668,7 @@ func (r *ciRun) readJobs(target model.CIJobsTarget) error {
 		}
 		if page == 1 {
 			etag = pg.ETag
-			pages = max(1, (pg.Total+github.IssuesPerPage-1)/github.IssuesPerPage)
+			pages = max(1, (pg.Total+github.ActionsPerPage-1)/github.ActionsPerPage)
 			if pages > maxPages {
 				r.log.Warn().Int64("run_id", target.RunID).Int("job_count", pg.Total).
 					Msg("CI run has more jobs than one sync can read; keeping the pages read as final")
@@ -681,7 +681,7 @@ func (r *ciRun) readJobs(target model.CIJobsTarget) error {
 		switch {
 		case pages > maxPages && page >= maxPages:
 			return r.replaceJobs(target.RunID, jobs, etag, true)
-		case page >= pages || len(pg.Jobs) < github.IssuesPerPage:
+		case page >= pages || len(pg.Jobs) < github.ActionsPerPage:
 			return r.replaceJobs(target.RunID, jobs, etag, target.Finished)
 		}
 	}

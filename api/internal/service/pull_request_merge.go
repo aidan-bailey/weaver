@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
@@ -142,12 +143,14 @@ func (s *PullRequestService) Merge(ctx context.Context, info *model.AuthInfo, pr
 			return nil, err
 		}
 		// The merge and its moves happened, so the caller is not told the merge
-		// failed: it gets the pull request this call holds, marked merged, and
-		// the moves it made.
+		// failed: it gets the pull request this call holds, marked merged at the time of this call
+		// (SetMerged stamps its own now(), which is as close as this can get),
+		// and the moves it made.
 		log.Ctx(ctx).Warn().Err(err).Str("pull_request_id", pr.ID.String()).Int("item_moves", len(moves)).
 			Msg("merge: could not re-read the pull request after recording the merge")
 		merged := *pr
-		merged.State, merged.LandedCommit = model.PullRequestMerged, &head
+		now := time.Now().UTC()
+		merged.State, merged.LandedCommit, merged.MergedAt = model.PullRequestMerged, &head, &now
 		d = &PullRequestDetail{PullRequest: merged}
 	}
 	return &PullRequestMerge{Detail: d, Land: raw, ItemMoves: moves}, nil

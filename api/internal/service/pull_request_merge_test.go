@@ -577,9 +577,14 @@ func TestPullRequestService_Merge_FailedRereadAnswersWithTheMergeAndItsMoves(t *
 	var logs strings.Builder
 	ctx := zerolog.New(&logs).WithContext(context.Background())
 
+	before := time.Now()
 	res, err := fx.svc.Merge(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
 	if err != nil {
 		t.Fatalf("Merge: %v, want the merge that happened", err)
+	}
+	if res.Detail != nil && (res.Detail.MergedAt == nil || res.Detail.MergedAt.Before(before.Add(-time.Second)) ||
+		res.Detail.MergedAt.After(time.Now().Add(time.Second)) || res.Detail.MergedAt.Location() != time.UTC) {
+		t.Errorf("merged_at = %v, want the time of this merge, in UTC", res.Detail.MergedAt)
 	}
 	if res.Detail == nil || res.Detail.State != model.PullRequestMerged || res.Detail.ID != pr.ID ||
 		res.Detail.LandedCommit == nil || *res.Detail.LandedCommit != cmpHead {

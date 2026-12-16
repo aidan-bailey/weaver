@@ -369,6 +369,9 @@ func TestSystemSettingCISync_GetWithoutReaderIsAnError(t *testing.T) {
 	}
 }
 
+// SetCISync's json.Marshal error branch has no test: CISyncSettings.MarshalJSON
+// encodes a struct of one bool and three int64s, which json.Marshal cannot fail
+// on for any value, so no input reaches the branch.
 func TestSystemSettingCISync_SetRejectsInvalid(t *testing.T) {
 	svc, repo := newCISyncSettingService()
 	ctx := context.Background()

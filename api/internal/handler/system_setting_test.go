@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -907,6 +908,21 @@ func TestCISyncSettings_UnauthenticatedIs401(t *testing.T) {
 		if w := serveCISync(r, method, ciSyncPath, "", context.Background()); w.Code != http.StatusUnauthorized {
 			t.Errorf("%s status = %d, want 401", method, w.Code)
 		}
+	}
+}
+
+func TestCISyncSettings_PutBodyReadErrorIs400(t *testing.T) {
+	r, repo := ciSyncRouter(t)
+	req := httptest.NewRequest(http.MethodPut, ciSyncPath, iotest.ErrReader(errors.New("connection reset"))).WithContext(sysAdminCtx())
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	// The message tells this branch from the parse failure an empty body would
+	// give, which is also a 400.
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), CodeValidationError) || !strings.Contains(w.Body.String(), "invalid request body") {
+		t.Fatalf("status = %d, body %s; want 400 %s \"invalid request body\"", w.Code, w.Body.String(), CodeValidationError)
+	}
+	if len(repo.settings) != 0 {
+		t.Errorf("a body that failed to read saved %v", repo.settings)
 	}
 }
 

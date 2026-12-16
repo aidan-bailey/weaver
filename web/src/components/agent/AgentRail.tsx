@@ -109,7 +109,7 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
               const badge = agentBadge(row)
               const namespace = namespaces.find((ns) => ns.slug === row.namespace_slug)
               return (
-                <li key={row.id}>
+                <li key={entry.key}>
                   <Link
                     to={workspacePath(entry.item)}
                     aria-current={isCurrent ? 'true' : undefined}

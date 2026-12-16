@@ -443,6 +443,7 @@ test.describe('Pull requests', () => {
 
       // The item is assigned to testUser; a member who is not its assignee presses Merge.
       const teammate = await createLoggedInUser(request, getAdminToken(), `e2e-merger-${randomUUID().slice(0, 8)}@test.local`, 'E2E Merger');
+      let teammateFlowFailed = false;
       try {
         await api.addMember(request, testUser.token, testProject.key, teammate.id, 'member');
         const context = await browser.newContext({
@@ -459,8 +460,16 @@ test.describe('Pull requests', () => {
         } finally {
           await context.close();
         }
+      } catch (err) {
+        teammateFlowFailed = true;
+        throw err;
       } finally {
-        await api.deactivateUser(request, getAdminToken(), teammate.id);
+        try {
+          await api.deactivateUser(request, getAdminToken(), teammate.id);
+        } catch (cleanupErr) {
+          if (!teammateFlowFailed) throw cleanupErr;
+          console.error(`deactivating the merging teammate failed after the test had failed: ${cleanupErr}`);
+        }
       }
 
       expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('done');

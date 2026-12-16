@@ -840,6 +840,7 @@ type stubGitService struct {
 	open      error
 	serve     func(gitmirror.ServeRequest) error
 	lastServe gitmirror.ServeRequest
+	mu        sync.Mutex // guards lastServe against concurrent requests
 }
 
 func (s *stubGitService) Authenticate(_ context.Context, authorization string) (*model.AuthInfo, error) {
@@ -854,7 +855,9 @@ func (s *stubGitService) Open(context.Context, *model.AuthInfo, uuid.UUID, strin
 }
 
 func (s *stubGitService) Serve(_ context.Context, req gitmirror.ServeRequest) error {
+	s.mu.Lock()
 	s.lastServe = req
+	s.mu.Unlock()
 	if s.serve != nil {
 		return s.serve(req)
 	}
@@ -1059,24 +1062,13 @@ func TestGit_RateLimit(t *testing.T) {
 	})
 }
 
-// Credentials checked at the same time share the burst: n bad keys sent
-// together from one address get at most burst checks between them. The fake's
-// check holds every request that reaches it until all n are either inside it
-// or refused, so none records its failure before the others are counted.
-func TestGit_RateLimit_ConcurrentBadKeys(t *testing.T) {
-	const burst, n = 3, 12
-	var checks, limited atomic.Int32
-	release := make(chan struct{})
-	svc := &stubGitService{auth: func(string) (*model.AuthInfo, error) {
-		checks.Add(1)
-		<-release
-		return nil, &service.GitError{Status: http.StatusUnauthorized, Message: "authentication required", Challenge: true, BadKey: true}
-	}}
-	repo := &model.SourceRepo{ID: uuid.New(), Name: "demo"}
-	env := startGitRouter(t, svc, middleware.NewFailureLimiter(0.0001, burst, nil), GitHandlerOptions{}, repo, "", "")
-
+// concurrentGets sends n info/refs requests with the key at once, counts the
+// 429s in limited as they arrive, and returns a func that waits for them all
+// and tallies their statuses.
+func concurrentGets(t *testing.T, env *gitEnv, n int, key string, limited *atomic.Int32) func() map[int]int {
+	t.Helper()
 	url := env.srv.URL + env.repoPath("demo.git", "/info/refs?service=git-upload-pack")
-	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("x:wvk_nope"))
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("x:"+key))
 	statuses := make(chan int, n)
 	var wg sync.WaitGroup
 	for range n {
@@ -1102,21 +1094,95 @@ func TestGit_RateLimit_ConcurrentBadKeys(t *testing.T) {
 			statuses <- resp.StatusCode
 		}()
 	}
-	waitFor(t, "every request to be checked or refused", func() bool { return checks.Load()+limited.Load() == n })
-	got := checks.Load()
-	close(release)
-	wg.Wait()
-	close(statuses)
+	return func() map[int]int {
+		wg.Wait()
+		close(statuses)
+		count := map[int]int{}
+		for st := range statuses {
+			count[st]++
+		}
+		return count
+	}
+}
 
-	if got > burst {
-		t.Errorf("%d credentials checked at once, want at most the burst of %d", got, burst)
+// gatedCheck is a credential check that holds every caller until release is
+// closed and records how many were inside it at once.
+type gatedCheck struct {
+	release      chan struct{}
+	inside, most atomic.Int32
+	calls        atomic.Int32
+}
+
+func (g *gatedCheck) enter() {
+	g.calls.Add(1)
+	now := g.inside.Add(1)
+	for {
+		m := g.most.Load()
+		if now <= m || g.most.CompareAndSwap(m, now) {
+			break
+		}
 	}
-	count := map[int]int{}
-	for st := range statuses {
-		count[st]++
+	<-g.release
+	g.inside.Add(-1)
+}
+
+// Credentials checked at the same time share the burst: n bad keys sent
+// together from one address get at most burst checks between them. The fake's
+// check holds the requests that reach it until all n are in the handler (or
+// refused), so none records its failure before the others are counted; the
+// rest wait for a check to end and then find the tokens spent.
+func TestGit_RateLimit_ConcurrentBadKeys(t *testing.T) {
+	const burst, n = 3, 12
+	gate := &gatedCheck{release: make(chan struct{})}
+	svc := &stubGitService{auth: func(string) (*model.AuthInfo, error) {
+		gate.enter()
+		return nil, &service.GitError{Status: http.StatusUnauthorized, Message: "authentication required", Challenge: true, BadKey: true}
+	}}
+	repo := &model.SourceRepo{ID: uuid.New(), Name: "demo"}
+	env := startGitRouter(t, svc, middleware.NewFailureLimiter(0.0001, burst, nil), GitHandlerOptions{}, repo, "", "")
+
+	var limited atomic.Int32
+	wait := concurrentGets(t, env, n, "wvk_nope", &limited)
+	waitFor(t, "the burst to be inside the check and every request in the handler or refused", func() bool {
+		return gate.calls.Load() >= burst && env.inflight.Load()+limited.Load() == n
+	})
+	close(gate.release)
+	count := wait()
+
+	if got := gate.calls.Load(); got > burst {
+		t.Errorf("%d credentials checked, want at most the burst of %d", got, burst)
 	}
-	if count[http.StatusUnauthorized] != int(got) || count[http.StatusTooManyRequests] != n-int(got) {
+	if got := int(gate.calls.Load()); count[http.StatusUnauthorized] != got || count[http.StatusTooManyRequests] != n-got {
 		t.Errorf("statuses = %v, want %d of 401 and the rest 429", count, got)
+	}
+}
+
+// Good keys are not refused for arriving together: a token held by a check
+// in flight is not spent, so the requests past the burst wait for one and
+// are all served, burst at a time.
+func TestGit_RateLimit_ConcurrentGoodKeysAreAllServed(t *testing.T) {
+	const burst, n = 2, 8
+	gate := &gatedCheck{release: make(chan struct{})}
+	svc := &stubGitService{auth: func(string) (*model.AuthInfo, error) {
+		gate.enter()
+		return &model.AuthInfo{UserID: uuid.New()}, nil
+	}}
+	repo := &model.SourceRepo{ID: uuid.New(), Name: "demo"}
+	env := startGitRouter(t, svc, middleware.NewFailureLimiter(0.0001, burst, nil), GitHandlerOptions{}, repo, "", "")
+
+	var limited atomic.Int32
+	wait := concurrentGets(t, env, n, keyOwner, &limited)
+	waitFor(t, "the burst to be inside the check and every request in the handler or refused", func() bool {
+		return gate.inside.Load() == burst && env.inflight.Load()+limited.Load() == n
+	})
+	close(gate.release)
+	count := wait()
+
+	if count[http.StatusOK] != n {
+		t.Errorf("statuses = %v, want all %d answered 200", count, n)
+	}
+	if got := gate.most.Load(); got > burst {
+		t.Errorf("%d checks ran at once, want at most the burst of %d", got, burst)
 	}
 }
 

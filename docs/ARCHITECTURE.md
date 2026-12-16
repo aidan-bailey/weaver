@@ -209,7 +209,9 @@ and stay.
   `cfg.AuthRateLimit` and `cfg.AuthRateBurst`; over it, 429), because git's first request always
   comes without one; a `Basic` header that holds no credential (not base64, no colon) and a failed
   lookup do not count. Each check holds its token while it runs, so requests checked together
-  share the burst. Read access is `resolveRepoAccess`, as for the code routes; anyone else gets a
+  share the burst; a request that finds every token held waits for a check to end (until its
+  context does) rather than being refused, so good keys sent at once are all served, burst at a
+  time, and only one that finds the tokens spent gets 429. Read access is `resolveRepoAccess`, as for the code routes; anyone else gets a
   bare 404. A clone or fetch needs any valid key, a read-only one included. A push needs a key
   with write permission (`info.HasPermission(http.MethodPost)`) and the memory write rule
   (`resolveRepoWriteAccess`, `api/internal/service/repo_access.go`: a system admin, a namespace

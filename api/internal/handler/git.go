@@ -236,8 +236,9 @@ func (h *GitHandler) serve(w http.ResponseWriter, r *http.Request, svcName strin
 // authenticate returns the caller r's credentials name. A presented
 // credential is checked on a token the limiter holds for the check, so that
 // requests arriving together cannot each get a guess past the burst: limited
-// is true when the address has no token left, and only a refused credential
-// spends the token; any other end of the check gives it back. A request with
+// is true when the address's tokens are spent (one that finds them all held
+// by other checks waits for one to end), and only a refused credential spends
+// the token; any other end of the check gives it back. A request with
 // no credentials is not counted at all: git's first request carries none.
 func (h *GitHandler) authenticate(r *http.Request) (info *model.AuthInfo, limited bool, err error) {
 	authorization := r.Header.Get("Authorization")

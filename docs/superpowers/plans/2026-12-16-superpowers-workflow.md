@@ -628,7 +628,7 @@ func TestSaveWorkflow_UnknownMergedStatus(t *testing.T)
 Run: `cd mcp && mise exec -- go test ./... -run 'TestGetWorkflows_PrintsAgentSettings|TestSaveWorkflow_' -race`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement.** Add the fields to `WorkflowDetail` (and the list type) and to `workflowSaveBody` (`*bool` and `*string`, `omitempty`); to the tool's schema with the descriptions `"A session started on an item moves it through the statuses"` and `"Status name an item moves to when its pull request merges; empty clears it"`; to `saveWorkflowArgs`, `saveWorkflowKeys`, the nothing-to-do check, the create body, and `applyWorkflowChanges` with the change lines of Step 1.
+- [ ] **Step 3: Implement.** Add the fields to `WorkflowDetail` (and the list type) and to `workflowSaveBody` (`*bool` and `*string`, `omitempty`); to the tool's schema with the descriptions `"Agent sessions move the items"` and `"Status name items move to when their PR merges; empty clears"` (short, because the tool definitions' total size is held to a byte target); to `saveWorkflowArgs`, `saveWorkflowKeys`, the nothing-to-do check, the create body, and `applyWorkflowChanges` with the change lines of Step 1.
 
 - [ ] **Step 4: Run the tests**
 

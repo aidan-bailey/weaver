@@ -200,6 +200,9 @@ func main() {
 	issueSyncSettings := service.NewIssueSyncSettingsReader(systemSettingRepo, model.IssueSyncSettings{
 		Enabled: issueSyncEnabled, Interval: issueSyncInterval, AnonInterval: issueSyncAnonInterval,
 	}, log.Logger)
+	// CI sync's switch and intervals: the saved setting, else the CI_SYNC_*
+	// variables. The worker builds its own reader the same way.
+	ciSyncSettings := service.NewCISyncSettingsReader(systemSettingRepo, config.LoadCISync(os.Getenv).Defaults(), log.Logger)
 	// The server log's retention: the saved setting, else the SERVER_LOG_*
 	// variables. The worker builds its own reader the same way.
 	serverLogCfg := config.LoadServerLog(os.Getenv)
@@ -256,6 +259,7 @@ func main() {
 	systemSettingService.SetBrandChangeHandler(namespaceService.UpdateDefaultNamespaceDisplayName)
 	systemSettingService.SetSignInGuard(authService.CheckSignInKept)
 	systemSettingService.SetIssueSyncReader(issueSyncSettings)
+	systemSettingService.SetCISyncReader(ciSyncSettings)
 	systemSettingService.SetServerLogRetentionReader(serverLogRetention)
 
 	// Initialize encryption
@@ -1467,6 +1471,11 @@ func main() {
 						r.Get("/", systemSettings.GetIssueSync)
 						r.Put("/", systemSettings.SetIssueSync)
 						r.Delete("/", systemSettings.ResetIssueSync)
+					})
+					r.Route("/github_ci_sync", func(r chi.Router) {
+						r.Get("/", systemSettings.GetCISync)
+						r.Put("/", systemSettings.SetCISync)
+						r.Delete("/", systemSettings.ResetCISync)
 					})
 					r.Route("/server_log_retention", func(r chi.Router) {
 						r.Get("/", systemSettings.GetServerLogRetention)

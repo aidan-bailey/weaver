@@ -507,6 +507,66 @@ func (h *SystemSettingHandler) ResetIssueSync(w http.ResponseWriter, r *http.Req
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// GetCISync handles GET /api/v1/admin/settings/github_ci_sync: the CI
+// sync settings in force, saved or from the environment.
+func (h *SystemSettingHandler) GetCISync(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+
+	settings, err := h.settings.GetCISync(r.Context(), info)
+	if err != nil {
+		handleSystemSettingError(w, r, err, "failed to get CI sync settings")
+		return
+	}
+	writeData(w, http.StatusOK, settings)
+}
+
+// SetCISync handles PUT /api/v1/admin/settings/github_ci_sync
+func (h *SystemSettingHandler) SetCISync(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return
+	}
+	req, err := model.ParseCISyncSettings(body)
+	if err != nil {
+		handleSystemSettingError(w, r, err, "invalid CI sync settings")
+		return
+	}
+
+	saved, err := h.settings.SetCISync(r.Context(), info, req)
+	if err != nil {
+		handleSystemSettingError(w, r, err, "failed to save CI sync settings")
+		return
+	}
+	writeData(w, http.StatusOK, saved)
+}
+
+// ResetCISync handles DELETE /api/v1/admin/settings/github_ci_sync: the
+// environment's values apply again. It answers 204 whether or not anything was saved.
+func (h *SystemSettingHandler) ResetCISync(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+
+	if err := h.settings.ResetCISync(r.Context(), info); err != nil {
+		handleSystemSettingError(w, r, err, "failed to reset CI sync settings")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // GetServerLogRetention handles GET /api/v1/admin/settings/server_log_retention:
 // the server log's retention in force, saved or from the environment.
 func (h *SystemSettingHandler) GetServerLogRetention(w http.ResponseWriter, r *http.Request) {

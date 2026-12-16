@@ -759,6 +759,157 @@ func TestSystemSettingHandler_PublicAssistantAvailable(t *testing.T) {
 	}
 }
 
+// --- CI sync setting ---
+
+const (
+	ciSyncPath       = "/api/v1/admin/settings/github_ci_sync"
+	ciSyncDefaultsJS = `{"enabled":true,"interval_seconds":60,"active_interval_seconds":15,"anon_interval_seconds":1800}`
+	ciSyncSavedJS    = `{"enabled":false,"interval_seconds":600,"active_interval_seconds":30,"anon_interval_seconds":3600}`
+)
+
+// ciSyncRouter wires the routes main.go registers, the generic /{key} routes
+// included, so a static path that lost to /{key} would show here.
+func ciSyncRouter(t *testing.T) (http.Handler, *mockSystemSettingRepo) {
+	t.Helper()
+	repo := newMockSystemSettingRepo()
+	svc := service.NewSystemSettingService(repo)
+	svc.SetCISyncReader(service.NewCISyncSettingsReader(repo,
+		model.CISyncSettings{Enabled: true, Interval: time.Minute, ActiveInterval: 15 * time.Second, AnonInterval: 30 * time.Minute}, zerolog.Nop()))
+	enc := testEncryptor(t)
+	h := NewSystemSettingHandler(svc, enc, email.NewSender(enc, repo), testMaxUploadSize)
+
+	r := chi.NewRouter()
+	r.Route("/api/v1/admin/settings", func(r chi.Router) {
+		r.Route("/github_ci_sync", func(r chi.Router) {
+			r.Get("/", h.GetCISync)
+			r.Put("/", h.SetCISync)
+			r.Delete("/", h.ResetCISync)
+		})
+		r.Route("/{key}", func(r chi.Router) {
+			r.Get("/", h.Get)
+			r.Put("/", h.Set)
+			r.Delete("/", h.Delete)
+		})
+	})
+	return r, repo
+}
+
+func serveCISync(r http.Handler, method, path, body string, ctx context.Context) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func TestCISyncSettings_GetReturnsDefaultsWhenNothingSaved(t *testing.T) {
+	r, _ := ciSyncRouter(t)
+	assertIssueSyncData(t, serveCISync(r, http.MethodGet, ciSyncPath, "", sysAdminCtx()), http.StatusOK, ciSyncDefaultsJS)
+}
+
+func TestCISyncSettings_PutSavesAndGetReturnsIt(t *testing.T) {
+	r, repo := ciSyncRouter(t)
+	assertIssueSyncData(t, serveCISync(r, http.MethodPut, ciSyncPath, ciSyncSavedJS, sysAdminCtx()), http.StatusOK, ciSyncSavedJS)
+	assertIssueSyncData(t, serveCISync(r, http.MethodGet, ciSyncPath, "", sysAdminCtx()), http.StatusOK, ciSyncSavedJS)
+	if got := string(repo.settings[model.SettingGitHubCISync].Value); got != ciSyncSavedJS {
+		t.Errorf("stored %s, want %s", got, ciSyncSavedJS)
+	}
+}
+
+func TestCISyncSettings_PutRejectsInvalid(t *testing.T) {
+	cases := map[string]string{
+		"interval 14":             `{"enabled":true,"interval_seconds":14,"active_interval_seconds":5,"anon_interval_seconds":1800}`,
+		"interval 86401":          `{"enabled":true,"interval_seconds":86401,"active_interval_seconds":15,"anon_interval_seconds":1800}`,
+		"active 4":                `{"enabled":true,"interval_seconds":60,"active_interval_seconds":4,"anon_interval_seconds":1800}`,
+		"active above interval":   `{"enabled":true,"interval_seconds":60,"active_interval_seconds":61,"anon_interval_seconds":1800}`,
+		"anon 59":                 `{"enabled":true,"interval_seconds":60,"active_interval_seconds":15,"anon_interval_seconds":59}`,
+		"missing enabled":         `{"interval_seconds":60,"active_interval_seconds":15,"anon_interval_seconds":1800}`,
+		"missing interval":        `{"enabled":true,"active_interval_seconds":15,"anon_interval_seconds":1800}`,
+		"missing active interval": `{"enabled":true,"interval_seconds":60,"anon_interval_seconds":1800}`,
+		"missing anon":            `{"enabled":true,"interval_seconds":60,"active_interval_seconds":15}`,
+		"fractional second":       `{"enabled":true,"interval_seconds":60.5,"active_interval_seconds":15,"anon_interval_seconds":1800}`,
+		"not an object":           `[]`,
+		"not json":                `nope`,
+		"empty body":              ``,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			r, repo := ciSyncRouter(t)
+			w := serveCISync(r, http.MethodPut, ciSyncPath, body, sysAdminCtx())
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), CodeValidationError) {
+				t.Fatalf("status = %d, body %s; want 400 %s", w.Code, w.Body.String(), CodeValidationError)
+			}
+			if len(repo.settings) != 0 {
+				t.Errorf("a rejected value was saved: %v", repo.settings)
+			}
+		})
+	}
+}
+
+func TestCISyncSettings_GenericPutRejectsInvalid(t *testing.T) {
+	repo := newMockSystemSettingRepo()
+	enc := testEncryptor(t)
+	h := NewSystemSettingHandler(service.NewSystemSettingService(repo), enc, email.NewSender(enc, repo), testMaxUploadSize)
+	// Only the generic route: the setting cannot be saved invalid through it.
+	r := chi.NewRouter()
+	r.Put("/api/v1/admin/settings/{key}", h.Set)
+
+	for name, value := range map[string]string{
+		"active above interval": `{"enabled":true,"interval_seconds":60,"active_interval_seconds":61,"anon_interval_seconds":1800}`,
+		"interval 14":           `{"enabled":true,"interval_seconds":14,"active_interval_seconds":5,"anon_interval_seconds":1800}`,
+		"missing field":         `{"enabled":true,"interval_seconds":60,"anon_interval_seconds":1800}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := serveCISync(r, http.MethodPut, ciSyncPath, `{"value":`+value+`}`, sysAdminCtx())
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), CodeValidationError) {
+				t.Fatalf("status = %d, body %s; want 400 %s", w.Code, w.Body.String(), CodeValidationError)
+			}
+			if len(repo.settings) != 0 {
+				t.Errorf("a rejected value was saved: %v", repo.settings)
+			}
+		})
+	}
+	valid := `{"value":` + ciSyncSavedJS + `}`
+	if w := serveCISync(r, http.MethodPut, ciSyncPath, valid, sysAdminCtx()); w.Code != http.StatusOK {
+		t.Fatalf("a valid value: status = %d, body %s", w.Code, w.Body.String())
+	}
+}
+
+func TestCISyncSettings_DeleteReturnsToDefaults(t *testing.T) {
+	r, repo := ciSyncRouter(t)
+	serveCISync(r, http.MethodPut, ciSyncPath, ciSyncSavedJS, sysAdminCtx())
+
+	for i := 0; i < 2; i++ { // the second time nothing is saved
+		if w := serveCISync(r, http.MethodDelete, ciSyncPath, "", sysAdminCtx()); w.Code != http.StatusNoContent {
+			t.Fatalf("DELETE #%d status = %d: %s", i+1, w.Code, w.Body.String())
+		}
+		if len(repo.settings) != 0 {
+			t.Fatalf("setting still saved: %v", repo.settings)
+		}
+		assertIssueSyncData(t, serveCISync(r, http.MethodGet, ciSyncPath, "", sysAdminCtx()), http.StatusOK, ciSyncDefaultsJS)
+	}
+}
+
+func TestCISyncSettings_NonAdminForbidden(t *testing.T) {
+	r, repo := ciSyncRouter(t)
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		if w := serveCISync(r, method, ciSyncPath, ciSyncSavedJS, sysUserCtx()); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), CodeForbidden) {
+			t.Errorf("%s status = %d, body %s; want 403 %s", method, w.Code, w.Body.String(), CodeForbidden)
+		}
+	}
+	if len(repo.settings) != 0 {
+		t.Errorf("a forbidden request saved %v", repo.settings)
+	}
+}
+
+func TestCISyncSettings_UnauthenticatedIs401(t *testing.T) {
+	r, _ := ciSyncRouter(t)
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		if w := serveCISync(r, method, ciSyncPath, "", context.Background()); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s status = %d, want 401", method, w.Code)
+		}
+	}
+}
+
 // --- Issue sync setting ---
 
 const (

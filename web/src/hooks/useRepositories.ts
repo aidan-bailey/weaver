@@ -110,10 +110,22 @@ function useRepoLoomSettled(slug: string, repoId: string) {
   }
 }
 
+/**
+ * A failed or unconfirmed move or set-up may still have changed loom, so the state is read again, as a push that was
+ * never confirmed is (spec section 7).
+ */
+function useRepoLoomReread(slug: string, repoId: string) {
+  const qc = useQueryClient()
+  return () => {
+    void qc.invalidateQueries({ queryKey: repoLoomKey(slug, repoId) })
+  }
+}
+
 export function useRequestRepoLoomSetup(slug: string, repoId: string) {
   return useMutation({
     mutationFn: () => requestRepoLoomSetup(slug, repoId),
     onSuccess: useRepoLoomSettled(slug, repoId),
+    onError: useRepoLoomReread(slug, repoId),
   })
 }
 
@@ -121,6 +133,7 @@ export function useMoveRepoLoomOrigin(slug: string, repoId: string) {
   return useMutation({
     mutationFn: (target: 'weaver' | 'github') => moveRepoLoomOrigin(slug, repoId, target),
     onSuccess: useRepoLoomSettled(slug, repoId),
+    onError: useRepoLoomReread(slug, repoId),
   })
 }
 

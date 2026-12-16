@@ -41,7 +41,7 @@ export function RepositoryLoomState({ slug, repo, onWorkspace }: RepositoryLoomS
 
   if (!state) {
     return query.isError ? (
-      <p className="text-xs text-red-600 dark:text-red-400">{getLocalizedError(query.error, t, 'repositories.saveFailed')}</p>
+      <p className="text-xs text-red-600 dark:text-red-400">{getLocalizedError(query.error, t, 'repositories.loom.stateFailed')}</p>
     ) : null
   }
 
@@ -70,7 +70,7 @@ export function RepositoryLoomState({ slug, repo, onWorkspace }: RepositoryLoomS
       </p>
       {view.hint && <p className="text-xs text-gray-500 dark:text-gray-400">{t(view.hint)}</p>}
       {warning && <p className="text-xs text-amber-700 dark:text-amber-400">{warning}</p>}
-      {mutationError && <p className="text-xs text-red-600 dark:text-red-400">{getLocalizedError(mutationError, t, 'repositories.saveFailed')}</p>}
+      {mutationError && <p className="text-xs text-red-600 dark:text-red-400">{getLocalizedError(mutationError, t, 'repositories.loom.actionFailed')}</p>}
       {moveTarget !== null && confirming === moveTarget ? (
         <div className="space-y-2">
           <p className="text-xs text-gray-600 dark:text-gray-300">

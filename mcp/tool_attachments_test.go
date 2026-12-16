@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -470,5 +471,67 @@ func TestReadAttachments_Definition(t *testing.T) {
 	}
 	if strings.Contains(string(tool.RawInputSchema), "file_path") {
 		t.Error("an inline tool must not take a file_path")
+	}
+}
+
+// A text file reads the same whatever its line endings: the lines are split on
+// the line break, a CR is never shown as part of a line, and one line after the
+// numbered lines says what the file does differently.
+func TestReadAttachments_LineEndings(t *testing.T) {
+	notes := []string{"(CRLF line endings)", "(mixed line endings)", "(no newline at end of file)"}
+	cases := []struct {
+		name, body string
+		wantLines  string   // the numbered lines, whole
+		wantNotes  []string // the notes printed after them, in order
+	}{
+		{"LF with a final newline", "a\nb\n", "     1\ta\n     2\tb\n", nil},
+		{"CRLF", "a\r\nb\r\n", "     1\ta\n     2\tb\n", []string{"(CRLF line endings)"}},
+		{"mixed", "a\r\nb\nc\r\n", "     1\ta\n     2\tb\n     3\tc\n", []string{"(mixed line endings)"}},
+		{"LF without a final newline", "a\nb", "     1\ta\n     2\tb\n", []string{"(no newline at end of file)"}},
+		{"CRLF without a final newline", "a\r\nb", "     1\ta\n     2\tb\n", []string{"(CRLF line endings)", "(no newline at end of file)"}},
+		{"one line with no newline", "a", "     1\ta\n", []string{"(no newline at end of file)"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			api.projects("acme/TF")
+			serveAttachments(api, textAttachment("att1", "f.txt", c.body))
+
+			text, isErr := runTool(t, handleReadAttachments, readArgs(map[string]any{"attachment_id": "att1"}))
+			if isErr {
+				t.Fatalf("error result: %s", text)
+			}
+			if strings.Contains(text, "\r") {
+				t.Errorf("a CR reaches the result: %q", text)
+			}
+			want := c.wantLines
+			for _, n := range c.wantNotes {
+				want += n + "\n"
+			}
+			if !strings.Contains(text, "\n"+want+"\n") {
+				t.Errorf("result lacks the lines and notes %q:\n%q", want, text)
+			}
+			for _, n := range notes {
+				if has := strings.Contains(text, n); has != slices.Contains(c.wantNotes, n) {
+					t.Errorf("note %q present = %v, want %v:\n%s", n, has, !has, text)
+				}
+			}
+		})
+	}
+}
+
+// A range that stops before the file's last line says nothing of the file's
+// final newline, which it does not show.
+func TestReadAttachments_RangeBeforeTheEndNotesNoMissingNewline(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("acme/TF")
+	serveAttachments(api, textAttachment("att1", "f.txt", "a\r\nb\r\nc"))
+
+	text, isErr := runTool(t, handleReadAttachments, readArgs(map[string]any{"attachment_id": "att1", "end_line": 2}))
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if !strings.Contains(text, "(CRLF line endings)") || strings.Contains(text, "no newline at end of file") {
+		t.Errorf("want the CRLF note and no missing-newline note:\n%s", text)
 	}
 }

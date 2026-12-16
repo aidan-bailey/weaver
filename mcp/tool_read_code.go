@@ -300,7 +300,7 @@ func readCodeFile(o *output, name string, f *RepoFile, want readCodePath) (cont 
 	if want.EndLine > 0 && want.EndLine < wantEnd {
 		wantEnd = want.EndLine
 	}
-	return addNumberedLines(o, head, lines, f.StartLine, f.TotalLines, wantEnd)
+	return addNumberedLines(o, head, lines, f.StartLine, f.TotalLines, wantEnd, "")
 }
 
 // noLinesText says a range asked for holds no line of a file of total lines.
@@ -317,11 +317,13 @@ func noLinesText(total int) string {
 // the room shows its start. wantEnd is the last line asked for. cont is the
 // line a cut continues from (0 when every line to wantEnd was shown), and
 // started is false when nothing was added because too little room was left.
-func addNumberedLines(o *output, head string, lines []string, first, total, wantEnd int) (cont int, started bool) {
+// notes, each line ending in a newline, follow the numbered lines when every
+// line to wantEnd was shown.
+func addNumberedLines(o *output, head string, lines []string, first, total, wantEnd int, notes string) (cont int, started bool) {
 	rangeLine := func(end int) string { return fmt.Sprintf("Lines %d-%d of %d\n\n", first, end, total) }
 	// The range printed never has more digits than the last line's, and the
 	// cut notice fits in the 160 bytes kept for it.
-	budget := o.room() - len(head) - len(rangeLine(first+len(lines)-1)) - 160
+	budget := o.room() - len(head) - len(rangeLine(first+len(lines)-1)) - len(notes) - 160
 	var body strings.Builder
 	shown := first - 1 // the last line number printed
 	for i, line := range lines {
@@ -344,7 +346,7 @@ func addNumberedLines(o *output, head string, lines []string, first, total, want
 	}
 
 	if shown >= wantEnd {
-		o.add(head + rangeLine(shown) + body.String() + "\n")
+		o.add(head + rangeLine(shown) + body.String() + notes + "\n")
 		return 0, true
 	}
 	if budget < readCodeMinRoom || shown < first {

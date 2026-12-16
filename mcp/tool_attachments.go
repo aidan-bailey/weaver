@@ -300,6 +300,9 @@ func handleReadAttachments(_ context.Context, request mcp.CallToolRequest) (*mcp
 			continue
 		}
 		lines := strings.Split(strings.TrimSuffix(string(r.content), "\n"), "\n")
+		for i, line := range lines {
+			lines[i] = strings.TrimSuffix(line, "\r")
+		}
 		start := max(1, a.StartLine)
 		if start > len(lines) {
 			succeeded++
@@ -312,7 +315,7 @@ func handleReadAttachments(_ context.Context, request mcp.CallToolRequest) (*mcp
 		if a.EndLine > 0 && a.EndLine < end {
 			end = a.EndLine
 		}
-		cont, started := addNumberedLines(&out, head, lines[start-1:end], start, len(lines), end)
+		cont, started := addNumberedLines(&out, head, lines[start-1:end], start, len(lines), end, lineEndingNotes(r.content, end == len(lines)))
 		if !started {
 			skip()
 			continue
@@ -346,6 +349,26 @@ func handleReadAttachments(_ context.Context, request mcp.CallToolRequest) (*mcp
 		return mcp.NewToolResultError(out.text()), nil
 	}
 	return out.result(), nil
+}
+
+// lineEndingNotes says, one note per line, what the line breaks of content do
+// that the numbered lines do not show: all CRLF, or a mix of CRLF and LF, and,
+// when the last line is among the lines shown, that the file ends without a
+// newline.
+func lineEndingNotes(content []byte, showsLastLine bool) string {
+	var notes strings.Builder
+	breaks := bytes.Count(content, []byte("\n"))
+	switch crlf := bytes.Count(content, []byte("\r\n")); {
+	case crlf == 0:
+	case crlf == breaks:
+		notes.WriteString("(CRLF line endings)\n")
+	default:
+		notes.WriteString("(mixed line endings)\n")
+	}
+	if showsLastLine && !bytes.HasSuffix(content, []byte("\n")) {
+		notes.WriteString("(no newline at end of file)\n")
+	}
+	return notes.String()
 }
 
 // isText reports whether content reads as text: valid UTF-8 with no NUL byte.

@@ -13,6 +13,10 @@ type Mirror struct {
 	FetchTimeout time.Duration // MIRROR_FETCH_TIMEOUT: limit on one repository's sync
 	PollInterval time.Duration // MIRROR_POLL_INTERVAL: how often the worker looks for due mirrors
 	Concurrency  int           // MIRROR_CONCURRENCY: concurrent fetches per worker
+
+	ServeTimeout     time.Duration // MIRROR_SERVE_TIMEOUT: limit on one clone, fetch or push over HTTP
+	ServeConcurrency int           // MIRROR_SERVE_CONCURRENCY: git processes serving clones, fetches and pushes at once per API process
+	PushMaxBytes     int64         // MIRROR_PUSH_MAX_BYTES: largest push git accepts (receive.maxInputSize)
 }
 
 // Enabled reports whether mirroring is configured.
@@ -27,6 +31,10 @@ func LoadMirror(getenv func(string) string) Mirror {
 		FetchTimeout: 10 * time.Minute,
 		PollInterval: time.Minute,
 		Concurrency:  2,
+
+		ServeTimeout:     30 * time.Minute,
+		ServeConcurrency: 2,
+		PushMaxBytes:     1 << 30,
 	}
 	duration := func(key string, dst *time.Duration) {
 		if d, err := time.ParseDuration(getenv(key)); err == nil && d > 0 {
@@ -36,8 +44,15 @@ func LoadMirror(getenv func(string) string) Mirror {
 	duration("MIRROR_SYNC_INTERVAL", &m.SyncInterval)
 	duration("MIRROR_FETCH_TIMEOUT", &m.FetchTimeout)
 	duration("MIRROR_POLL_INTERVAL", &m.PollInterval)
+	duration("MIRROR_SERVE_TIMEOUT", &m.ServeTimeout)
 	if n, err := strconv.Atoi(getenv("MIRROR_CONCURRENCY")); err == nil && n > 0 {
 		m.Concurrency = n
+	}
+	if n, err := strconv.Atoi(getenv("MIRROR_SERVE_CONCURRENCY")); err == nil && n > 0 {
+		m.ServeConcurrency = n
+	}
+	if n, err := strconv.ParseInt(getenv("MIRROR_PUSH_MAX_BYTES"), 10, 64); err == nil && n > 0 {
+		m.PushMaxBytes = n
 	}
 	return m
 }

@@ -68,7 +68,11 @@ type SourceRepo struct {
 	AuthSource string
 	// Mirror is the repository's mirror status, set by SourceRepoService on
 	// catalog and project responses; nil where it was not computed.
-	Mirror    *SourceRepoMirror
+	Mirror *SourceRepoMirror
+	// CloneURL is Weaver's git URL for the repository's copy, set by
+	// SourceRepoService where hosting is on and the response is annotated; nil
+	// otherwise.
+	CloneURL  *string
 	CreatedBy uuid.UUID
 	CreatedAt time.Time
 	UpdatedAt time.Time

@@ -9,10 +9,10 @@ export type RepoProvider = 'github' | 'generic'
 export type RepoSyncStatus = 'pending' | 'ok' | 'error' | 'unsupported'
 export type RepoVisibility = 'public' | 'private' | 'internal'
 
-/** A read-only mirror's state; 'none' means no project links the repository. */
+/** The state of Weaver's copy of a repository; 'none' means no project links the repository. */
 export type RepoMirrorStatus = 'none' | 'pending' | 'syncing' | 'ok' | 'error'
 
-/** The repository's read-only git mirror inside Weaver. */
+/** Weaver's copy of the repository: a git repository inside Weaver that follows the upstream and takes pushes. */
 export interface RepoMirror {
   status: RepoMirrorStatus
   /** An error key (translate as `errors.<key>`), set when status is 'error'. */
@@ -56,6 +56,8 @@ export interface SourceRepo {
   code_intelligence: boolean
   /** Set on catalog and project responses; absent on work item responses. */
   mirror?: RepoMirror
+  /** Weaver's git URL for the repository's copy; null or absent when Weaver does not host copies, or on work item responses. */
+  clone_url?: string | null
   created_at: string
   updated_at: string
 }

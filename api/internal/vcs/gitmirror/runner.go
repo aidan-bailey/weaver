@@ -16,10 +16,11 @@ import (
 	"github.com/aidan-bailey/weaver/internal/vcs"
 )
 
-// allowedSubcommands is every git subcommand the runner will start. None of
-// them writes to a remote; push, send-pack and anything else is refused
-// before a process starts. Keep it that way: a mirror that can push breaks
-// Weaver's read-only promise to upstreams.
+// allowedSubcommands is every git subcommand the runner will start. Some
+// write to the mirror's own refs (update-ref) but none writes to a remote;
+// push, send-pack and anything else is refused before a process starts. Keep
+// it that way: a mirror that can push to its upstream breaks Weaver's promise
+// never to write to one.
 var allowedSubcommands = map[string]bool{
 	"init":          true,
 	"config":        true,
@@ -29,6 +30,9 @@ var allowedSubcommands = map[string]bool{
 	"for-each-ref":  true,
 	"rev-parse":     true,
 	"count-objects": true,
+	"update-ref":    true,
+	"merge-base":    true,
+	"rev-list":      true,
 }
 
 // oomWrapper makes git, not the worker, the process the kernel kills first
@@ -53,7 +57,9 @@ type runOpts struct {
 
 // run starts git with args in o.dir and returns its stdout. The error wraps
 // ErrSubcommandNotAllowed, ErrTimeout, vcs.ErrNotFound or vcs.ErrAuth where
-// one applies, and never contains the token.
+// one applies, and otherwise the *exec.ExitError (for a command whose exit
+// status carries an answer, as merge-base --is-ancestor's does). It never
+// contains the token.
 func (r *runner) run(ctx context.Context, o runOpts, args ...string) (string, error) {
 	if len(args) == 0 || !allowedSubcommands[args[0]] {
 		sub := ""
@@ -84,7 +90,7 @@ func (r *runner) run(ctx context.Context, o runOpts, args ...string) (string, er
 	if sentinel := classify(msg); sentinel != nil {
 		return "", fmt.Errorf("git %s: %w: %s", args[0], sentinel, msg)
 	}
-	return "", fmt.Errorf("git %s: %v: %s", args[0], err, msg)
+	return "", fmt.Errorf("git %s: %w: %s", args[0], err, msg)
 }
 
 // env builds git's environment from scratch, so nothing from the worker's

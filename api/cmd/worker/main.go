@@ -405,8 +405,8 @@ func main() {
 		Fn:       repoRefresh.Run,
 	})
 
-	// Read-only repository mirrors (optional): keep a bare git mirror of every
-	// repository linked to a project, in MIRROR_DIR.
+	// Weaver's copies of repositories (optional): keep a bare git repository of
+	// every repository linked to a project, in MIRROR_DIR.
 	var mirrorTask *workers.MirrorTask
 	mirrorCfg := config.LoadMirror(os.Getenv)
 	if mirrorCfg.Enabled() {

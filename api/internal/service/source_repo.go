@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -142,6 +143,7 @@ type SourceRepoService struct {
 	publisher   EventPublisher
 	authSources SourceRepoAuthSources
 	mirrors     SourceRepoMirrors
+	cloneBase   string // Weaver's public base URL for git clones; "" = hosting is off
 	labelOps    RepoLabelOps
 	labelRec    LabelStripRecorder
 	embedCache  *FeatureFlagCache
@@ -176,6 +178,19 @@ func (s *SourceRepoService) SetAuthSources(a SourceRepoAuthSources) {
 // status.
 func (s *SourceRepoService) SetMirrors(m SourceRepoMirrors) {
 	s.mirrors = m
+}
+
+// SetCloneURLBase turns on the clone URL on catalog and project responses: the
+// URL is baseURL plus the git route's path. "" (the default) leaves it off.
+func (s *SourceRepoService) SetCloneURLBase(baseURL string) {
+	s.cloneBase = baseURL
+}
+
+// cloneURL is the URL git clones repo from: the git route's path under
+// baseURL. The route compares its last segment, less one ".git", with the
+// repository's name, so the name is escaped to a single segment.
+func cloneURL(baseURL string, repo *model.SourceRepo) string {
+	return strings.TrimRight(baseURL, "/") + "/git/" + repo.ID.String() + "/" + url.PathEscape(repo.Name) + ".git"
 }
 
 // SetLabelOps configures the writes that assign, unassign and delete
@@ -324,7 +339,7 @@ func (s *SourceRepoService) catalogNamespaceIDs(ctx context.Context, info *model
 	return ids, nil
 }
 
-// annotateRows sets AuthSource and Mirror on each row's repository. The App
+// annotateRows sets AuthSource, CloneURL and Mirror on each row's repository. The App
 // installations of every namespace on the page are looked up in one query.
 func (s *SourceRepoService) annotateRows(ctx context.Context, rows []model.ScopedSourceRepo) {
 	var nsIDs []uuid.UUID
@@ -800,7 +815,7 @@ func (s *SourceRepoService) authLoginsFor(ctx context.Context, namespaceIDs []uu
 	return logins
 }
 
-// annotateAuth sets AuthSource and Mirror on repos, which all belong to
+// annotateAuth sets AuthSource, CloneURL and Mirror on repos, which all belong to
 // namespaceID.
 func (s *SourceRepoService) annotateAuth(ctx context.Context, namespaceID *uuid.UUID, repos []model.SourceRepo) {
 	logins := s.authLogins(ctx, namespaceID)
@@ -810,17 +825,25 @@ func (s *SourceRepoService) annotateAuth(ctx context.Context, namespaceID *uuid.
 	s.annotateMirrors(ctx, repos)
 }
 
-// annotateRepo sets AuthSource and Mirror on one repository.
+// annotateRepo sets AuthSource, CloneURL and Mirror on one repository.
 func (s *SourceRepoService) annotateRepo(ctx context.Context, repo *model.SourceRepo) {
 	repo.AuthSource = authSourceFor(repo, s.authLogins(ctx, &repo.NamespaceID))
 	one := []model.SourceRepo{*repo}
 	s.annotateMirrors(ctx, one)
 	repo.Mirror = one[0].Mirror
+	repo.CloneURL = one[0].CloneURL
 }
 
-// annotateMirrors sets Mirror on repos. A lookup failure is logged and
-// leaves Mirror nil, so listings still work.
+// annotateMirrors sets CloneURL and Mirror on repos. The clone URL does not
+// depend on the mirror's status. A mirror lookup failure is logged and leaves
+// Mirror nil, so listings still work.
 func (s *SourceRepoService) annotateMirrors(ctx context.Context, repos []model.SourceRepo) {
+	if s.cloneBase != "" {
+		for i := range repos {
+			u := cloneURL(s.cloneBase, &repos[i])
+			repos[i].CloneURL = &u
+		}
+	}
 	if s.mirrors == nil || len(repos) == 0 {
 		return
 	}

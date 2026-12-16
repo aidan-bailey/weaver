@@ -36,9 +36,11 @@ func withActivityHolder(ctx context.Context) (context.Context, *activityHolder) 
 	return context.WithValue(ctx, activityHolderKey{}, h), h
 }
 
-// noteAuth tells the request's activity holder who authenticated. It does
-// nothing when Logging recorded no holder (no recorder, or no Logging).
-func noteAuth(ctx context.Context, info *model.AuthInfo) {
+// NoteAuth tells the request's activity holder who authenticated. Auth calls
+// it, and so does any route that authenticates on its own (the git routes),
+// once the credential has been accepted. It does nothing when Logging
+// recorded no holder (no recorder, or no Logging).
+func NoteAuth(ctx context.Context, info *model.AuthInfo) {
 	if h, ok := ctx.Value(activityHolderKey{}).(*activityHolder); ok {
 		h.auth.Store(info)
 	}

@@ -16,7 +16,7 @@ const searchCodeDefaultContext = 2
 
 func searchCodeTool(string) mcp.Tool {
 	return rawTool("search_code",
-		"Search code in Weaver's read-only mirrors: several patterns over several repositories, or every repository of a project, in one call. Results are grouped by repository and file, grep-style: N:text is a match line, N-text a context line.",
+		"Search code in Weaver's copies: several patterns over several repositories, or every repository of a project, in one call. Results are grouped by repository and file, grep-style: N:text is a match line, N-text a context line.",
 		`{"type":"object","required":["queries"],"properties":{
 "queries":{"type":"array","items":{"type":"string"},"description":"Patterns, literal unless regex"},
 "repositories":{"type":"array","items":{"type":"string"},"description":"Repository names, full names (owner/name) or UUIDs. Give this or project"},

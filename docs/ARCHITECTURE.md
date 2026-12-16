@@ -105,27 +105,126 @@ which catalog repositories they use (`project_source_repositories`), and work it
 - The default namespace's catalog is managed from System Settings → Repositories, and other
   namespaces' from Namespace Settings → Repositories.
 
-#### Read-only mirrors
+#### Hosted copies (mirrors)
 
-The worker keeps a read-only bare git mirror of every catalog repository linked to at least one
-project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design.md`).
+The worker keeps a bare git copy of every catalog repository linked to at least one project, and
+the API serves it over HTTP, so a copy is a fork Weaver hosts: GitHub's branches as last fetched
+beside Weaver's own, which clients push to (designs:
+`docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design.md`, the mirror and its readers,
+and `docs/superpowers/specs/2026-12-15-hosted-repository-copy-design.md`, the hosting). The code
+names (`gitmirror`, `MIRROR_*`, `repository_mirrors`, `mirror` in responses) predate the hosting
+and stay.
 
 - "Wanted" is computed, never stored: not deleted and assigned to a non-deleted project in the
   repository's own namespace (`mirrorWantedSQL`, `api/internal/repository/repo_mirror.go`).
   `repository_mirrors` holds one row per mirror: status, error key, last sync and attempt, head
   facts, and a lease.
-- `api/internal/vcs/gitmirror` is the only code that runs `git`. Its runner allows only
-  `init`, `config`, `fetch`, `ls-remote`, `symbolic-ref`, `for-each-ref`, `rev-parse` and
-  `count-objects`, so it cannot push. Each mirror's push URL is also unusable. Tokens travel
-  only in `GIT_CONFIG_*` environment variables (an `http.extraHeader`), and are scrubbed from
-  errors. Before git connects, the upstream host (after `insteadOf`) must not resolve to a
+- `api/internal/vcs/gitmirror` is the only code that runs `git`, through three runners, each with
+  its own subcommand allowlist. The fetcher's allows only `init`, `config`, `fetch`, `ls-remote`,
+  `symbolic-ref`, `for-each-ref`, `rev-parse`, `count-objects`, `update-ref`, `merge-base` and
+  `rev-list`: the last three only move or compare the copy's own refs, and none writes to a
+  remote, so Weaver never writes to an upstream. Each mirror's push URL is also unusable. Tokens
+  travel only in `GIT_CONFIG_*` environment variables (an `http.extraHeader`), and are scrubbed
+  from errors. Before git connects, the upstream host (after `insteadOf`) must not resolve to a
   loopback, link-local or unspecified address, and the checked address is pinned with
   `http.curloptResolve`. Redirects are off; a 3xx on a URL without `.git` (GitLab's answer) is
   retried once with `.git` appended, and the mirror keeps that URL. At the fetch deadline the
   runner kills git's whole process group, and a transfer under 1 KB/s for a minute aborts.
-- **On-disk contract** for readers (the code viewer and assistant code access):
-  `<MIRROR_DIR>/<source_repository_id>.git`, bare, holding `refs/heads/*` and `refs/tags/*` as
-  upstream has them, with `HEAD` a symref to upstream's default branch.
+- **On-disk layout.** `<MIRROR_DIR>/<source_repository_id>.git`, bare, holding:
+
+  | Refs | What | Who writes |
+  |---|---|---|
+  | `refs/upstream/heads/*` | upstream's branches as last fetched | the sync's fetch only |
+  | `refs/weaver/followed/*` | per branch, the upstream tip Weaver's branch was last judged against (**O**) | the sync's follow step only |
+  | `refs/heads/*` | Weaver's branches | pushes, and the sync's follow step |
+  | `refs/tags/*` | upstream's tags, pruned as upstream prunes them | the sync's fetch only |
+  | `HEAD` | a symref to Weaver's branch named as upstream's default | the sync |
+
+  The readers (`gitmirror.Reader`, `codeintel.Git`, `pull_requests.heads`, `loom.merges`) see only
+  `refs/heads/*` and `refs/tags/*`, so what they read is Weaver's branches. The fetch refspecs are
+  `+refs/heads/*:refs/upstream/heads/*` and `+refs/tags/*:refs/tags/*`, fetched with `--prune
+  --prune-tags`. A file `weaver-layout` holding `2` in the mirror's directory (`gitmirror.LayoutFile`)
+  marks a copy in this layout.
+- **Conversion.** `Mirror.Ensure` converts a mirror whose directory has no `weaver-layout`, in
+  place and without a re-clone: if the stored fetch refspec is still the old
+  `+refs/heads/*:refs/heads/*`, it copies every `refs/heads/X` to `refs/upstream/heads/X` and
+  `refs/weaver/followed/X`; it sets the new refspecs; it writes `weaver-layout` last. The missing
+  file is the trigger and the copy runs only while the refspec is old, so a run cut short is
+  finished by the next one without overwriting what a new-layout fetch stored. A new mirror is
+  built with the new refspecs and the file before it is renamed into place.
+- **The follow step** (`Mirror.Fetch`, `api/internal/vcs/gitmirror/follow.go`) runs after the
+  fetch. For each branch name in O (`refs/weaver/followed/*`) or in U (`refs/upstream/heads/*`),
+  it judges Weaver's branch L (`refs/heads/*`):
+  - U exists and L is missing: create L at U when O is missing (a new upstream branch) or the
+    branch is upstream's default; else nothing, because the branch was deleted in Weaver;
+  - L equals U: nothing. L equals O (untouched since the last sync), or is an ancestor of U
+    (`merge-base --is-ancestor`): move L to U, a forced move included. Anything else (ahead of
+    U or diverged): nothing;
+  - U is missing and L equals O (deleted upstream): delete L; otherwise nothing.
+
+  A branch only Weaver has is in neither O nor U, so the sync never touches it. Every create,
+  move and delete is `git update-ref <ref> <new> <old>` (the all-zero ID as `<old>` for a create),
+  so it changes nothing if a push moved the branch after the sync read it: a lost race is
+  skipped at debug level and the next sync decides again, and a push is therefore the second
+  writer the sync tolerates. A single branch's write that fails for another reason (Weaver has
+  `feat` and upstream creates `feat/x`, which git cannot hold together) is skipped with a
+  warning and retried next sync; it does not fail the sync. O is durable: after a branch is
+  judged and its write succeeded, was not needed or lost a race, the step sets its O to U (or
+  deletes it when U is missing), so a sync cut short anywhere loses nothing; the clients never
+  see O (`uploadpack.hideRefs=refs/weaver`). `HEAD` is pointed at upstream's default branch
+  after the creates, and only at a branch Weaver has, else it stays where it was.
+- **Git routes** (`api/internal/handler/git.go`, outside `/api/v1`):
+  `GET /git/{repoId}/{name}.git/info/refs?service=git-upload-pack|git-receive-pack`, and
+  `POST …/git-upload-pack` and `POST …/git-receive-pack`. `{repoId}` is the repository's UUID and
+  `{name}` must equal its name (a mismatch, any other path or service is 404; `info/refs` without
+  `service`, the dumb protocol, is 403). `handler.GitHandler` → `service.GitService` (authentication,
+  access, readiness) → `gitmirror.Server`, the third runner, which starts `git upload-pack` and
+  `git receive-pack` with `--stateless-rpc` and nothing else, under the fetcher's `oomWrapper`, with
+  the process group killed at the deadline or when the client goes away. Its environment is built
+  from scratch with no token, and `GIT_CONFIG_*` carries `core.hooksPath=/dev/null`,
+  `receive.hideRefs=refs/` then `!refs/heads/` (a push can change `refs/heads/*` and no other
+  ref), `receive.denyDeleteCurrent=refuse` (the default branch cannot be deleted),
+  `receive.autogc=false`, `receive.maxInputSize`, `pack.threads=1`, `pack.windowMemory`,
+  `uploadpack.allowFilter` and `uploadpack.hideRefs=refs/weaver`. A client can still fetch
+  upstream's branches as `refs/upstream/heads/*`, which is how a session merges them in; a plain
+  clone does not take them. The handler adds the `# service=` pkt-line for protocol v0 and v1 (not
+  v2), passes a `Git-Protocol` header to git only when it is `^[a-z0-9=:]{1,64}$`, decompresses a
+  gzip body under the body cap, and sends `Cache-Control: no-cache`. Errors are plain text.
+- **Git limits** (`MirrorConfig`, `api/internal/config/mirror.go`): `MIRROR_SERVE_TIMEOUT`
+  (30 m; the handler lifts the server's read and write deadlines to it), `MIRROR_SERVE_CONCURRENCY`
+  (2 git processes per API, to fit the container's 512 MB; beyond that 503 with `Retry-After`) and
+  `MIRROR_PUSH_MAX_BYTES` (1 GiB; the receive route's body cap and `receive.maxInputSize`). The
+  upload route's body cap is 32 MiB. nginx proxies `^/git/<uuid>/` unbuffered, with
+  `client_max_body_size` at the push cap and the serve timeout as its read and send timeouts; the
+  pattern needs the UUID, so a namespace whose slug is `git` keeps its pages. A push to a mirror
+  directory the API cannot write (a mount still `:ro`) answers 503 before git starts, and the API
+  logs that once at startup.
+- **Git authentication and access.** `GitService` authenticates, not `middleware.Auth` (which reads
+  only `Bearer` and judges an API key's permission by HTTP method, and a fetch is a `POST`): `Basic`
+  with any username and a user API key (`wvk_…`) as the password, or `Bearer wvk_…`. A missing,
+  malformed, unknown or expired key, a JWT and a system key (`wvks_`) are 401 with
+  `WWW-Authenticate: Basic realm="Weaver"`. Only a request that presents a credential that then
+  fails counts against the rate limit (`middleware.FailureLimiter`, per `clientIP`, at
+  `cfg.AuthRateLimit` and `cfg.AuthRateBurst`; over it, 429), because git's first request always
+  comes without one. Read access is `resolveRepoAccess`, as for the code routes; anyone else gets a
+  bare 404. A clone or fetch needs any valid key, a read-only one included. A push needs a key
+  with write permission (`info.HasPermission(http.MethodPost)`) and the memory write rule
+  (`resolveRepoWriteAccess`, `api/internal/service/repo_access.go`: a system admin, a namespace
+  member, or a project owner, admin or member); a project viewer or a read-only key gets 403 on
+  both `receive-pack` routes. After access, readiness: 503 when `MIRROR_DIR` is unset, 409 when
+  the repository is not mirrored or has never synced, and 409 for a push to a mirror without
+  `weaver-layout` (plain text, with no error key), since an old-layout fetch would prune a pushed
+  branch.
+- **Never deleting pushed work.** `MirrorTask.prune` skips a mirror that holds commits no upstream
+  branch has (`Mirror.HasOwnWork`: `git rev-list -n 1 --branches --not --glob=refs/upstream/heads/*`
+  prints something), leaving its directory and row and logging it once per run at info. A mirror
+  without `weaver-layout` holds no own work. An unlinked repository's kept copy is not served (the
+  routes answer "not mirrored") and comes back with its work when it is linked again; a deleted
+  repository's stays on the volume until someone removes it by hand.
+- **Not built yet** (the hosting design's section 7 and its order): loom cloning from Weaver by
+  itself, so a workspace is moved onto Weaver by hand and its memory sync, which finds the
+  repository by the checkout's remote URLs, matches nothing unless the checkout keeps a second
+  remote with the GitHub URL; sending a branch to GitHub; ahead and diverged shown in the UI.
 - `repository.mirror` (`workers.MirrorTask`) is a `PeriodicTask` that runs every
   `MIRROR_POLL_INTERVAL`, not a NATS task, because a clone outlasts the dispatcher's 30 s ack wait.
   Each run prunes unwanted, unleased mirrors and orphan directories. It then claims due mirrors
@@ -140,7 +239,10 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
 - The API annotates catalog and project responses with `mirror` (`none` when no project
   links the repository, else `pending`, `syncing`, `ok` or `error`). Work item responses
   leave it out. Sync (`POST …/repositories/{id}/sync`) also requests a mirror sync, and on a
-  generic repository that is all it does.
+  generic repository that is all it does. The same responses carry `clone_url`,
+  `<BASE_URL>/git/<id>/<name>.git` with the name path-escaped, or `null` when mirroring is off
+  (`toSourceRepoResponse`); the Repositories UI shows it with a copy button
+  (`web/src/components/repositories/CloneUrl.tsx`).
 - **API read path** (`api/internal/service/repo_code.go`, `api/internal/handler/repo_code.go`):
   `GET /api/v1/repositories/{repoId}/branches` (branches and tags, with `truncated` when a list was capped), `/tree`, `/file` and `/search` read a mirror
   through `gitmirror.Reader`, outside the namespace middleware (`repositories` is a reserved
@@ -174,9 +276,9 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   `diff --output` (each writes a file), and `diff --no-index` and `diff -O<file>` (each reads a file
   outside the mirror). Its git runs with a minimal environment (no token,
   no `insteadOf`), a 10 s deadline per call and at most 8 concurrent git processes per API
-  (`mirror_busy` beyond that). The API container therefore needs `git` and a read-only mount of
-  the worker's mirrors.
-- Compose mounts the `repomirrors` volume in `worker` (read-write) and `api` (`:ro`) and sets
+  (`mirror_busy` beyond that). The API container therefore needs `git` and a mount of
+  the worker's mirrors, which it writes only through a push over the git routes.
+- Compose mounts the `repomirrors` volume in `worker` (read-write) and `api` (also read-write, for pushes) and sets
   `MIRROR_DIR` in both. `MIRROR_DIR=` (empty) in `.env` turns mirroring and the API read path
   off. E2E points `https://github.com/` and `https://git.weaver-e2e.test/` at the GitHub stub's
   git fixture through `/etc/gitconfig` (`test/e2e/fixtures/git/`).
@@ -309,7 +411,7 @@ queries it for symbols (the routes below; design:
   malformed one changes nothing and is logged) and moves each listed repository toward a ready
   instance at its mirror's default-branch head, one repository at a time:
   - A listed repository with a head but no checkout is cloned (`git clone --shared --no-checkout`
-    from the read-only mirror, then a detached checkout of the head), prepared and started. A new
+    from the mirror, then a detached checkout of the head), prepared and started. A new
     head stops the instance, fetches into the checkout (untracked files such as `node_modules` stay),
     prepares and starts it again. A checkout git cannot update is deleted and cloned again.
   - A repository that is no longer listed, or whose mirror directory is gone, loses its instance,
@@ -1497,7 +1599,7 @@ a turn finds on the other value.
     `assistant.Event` gained `Auto` and `Reason`, which only the API sets.
 - `read_code` and `search_code` (`mcp/tool_read_code.go`, `mcp/tool_search_code.go`) and
   `find_memories` (`mcp/tool_find_memories.go`; see "Repository memories") call the API
-  (`/repositories/{repoId}/…`, see "Read-only mirrors", and `/memories/search`) with the user's
+  (`/repositories/{repoId}/…`, see "Hosted copies (mirrors)", and `/memories/search`) with the user's
   key, so the assistant sees only the repositories that user can see, the code at the mirror's
   last sync. A code search asks the API for context lines (`context=0..5`, which adds
   `context_before` and `context_after` to each match), so a match rarely needs a second read.

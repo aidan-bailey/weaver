@@ -27,7 +27,7 @@ func TestEnsure_CreatesReadOnlyBareMirror(t *testing.T) {
 	if got := gitT(t, dir, "config", "remote.origin.pushurl"); got != "no-push://weaver-mirror-is-read-only" {
 		t.Errorf("pushurl = %q", got)
 	}
-	if got := gitT(t, dir, "config", "--get-all", "remote.origin.fetch"); got != "+refs/heads/*:refs/heads/*\n+refs/tags/*:refs/tags/*" {
+	if got := gitT(t, dir, "config", "--get-all", "remote.origin.fetch"); got != strings.Join(fetchRefspecs, "\n") {
 		t.Errorf("fetch refspecs = %q", got)
 	}
 	if out, _ := os.ReadFile(filepath.Join(dir, "config")); strings.Contains(string(out), "mirror = true") {
@@ -42,6 +42,140 @@ func TestEnsure_CreatesReadOnlyBareMirror(t *testing.T) {
 	// Ensure on an existing mirror is a no-op.
 	if err := testMirror().Ensure(context.Background(), dir, fileURL(up)); err != nil {
 		t.Fatalf("second Ensure: %v", err)
+	}
+}
+
+func TestEnsure_NewMirrorHasNewLayout(t *testing.T) {
+	up := newUpstream(t)
+	dir := mirrorDir(t)
+	if err := testMirror().Ensure(context.Background(), dir, fileURL(up)); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if got := gitT(t, dir, "config", "--get-all", "remote.origin.fetch"); got != strings.Join(fetchRefspecs, "\n") {
+		t.Errorf("fetch refspecs = %q, want %q", got, fetchRefspecs)
+	}
+	if !HasLayout(dir) {
+		t.Error("HasLayout = false for a new mirror")
+	}
+	if got := gitT(t, dir, "config", "remote.origin.pushurl"); got != pushURL {
+		t.Errorf("pushurl = %q, want %q", got, pushURL)
+	}
+}
+
+// oldMirrorT builds a mirror the way the code before the fork layout did,
+// holding up's branches and tags in refs/heads and refs/tags, without a
+// layout file.
+func oldMirrorT(t *testing.T, up string) string {
+	t.Helper()
+	dir := mirrorDir(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, dir, "init", "--bare", "--quiet")
+	gitT(t, dir, "config", "remote.origin.url", fileURL(up))
+	gitT(t, dir, "config", "remote.origin.fetch", oldHeadsRefspec)
+	gitT(t, dir, "config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*")
+	gitT(t, dir, "config", "remote.origin.pushurl", pushURL)
+	gitT(t, dir, "fetch", "--quiet", "origin")
+	return dir
+}
+
+func setNewRefspecsT(t *testing.T, dir string) {
+	t.Helper()
+	gitT(t, dir, "config", "--replace-all", "remote.origin.fetch", fetchRefspecs[0])
+	gitT(t, dir, "config", "--add", "remote.origin.fetch", fetchRefspecs[1])
+}
+
+func TestEnsure_ConvertsOldLayout(t *testing.T) {
+	up := newUpstream(t)
+	dir := oldMirrorT(t, up)
+	if HasLayout(dir) {
+		t.Fatal("old mirror already has a layout")
+	}
+	before := gitT(t, dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads")
+	if err := testMirror().Ensure(context.Background(), dir, fileURL(up)); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	for _, b := range []string{"main", "feature"} {
+		want := gitT(t, dir, "rev-parse", "refs/heads/"+b)
+		for _, prefix := range []string{"refs/upstream/heads/", "refs/weaver/followed/"} {
+			if got := gitT(t, dir, "rev-parse", prefix+b); got != want {
+				t.Errorf("%s%s = %s, want %s", prefix, b, got, want)
+			}
+		}
+	}
+	if got := gitT(t, dir, "config", "--get-all", "remote.origin.fetch"); got != strings.Join(fetchRefspecs, "\n") {
+		t.Errorf("fetch refspecs = %q", got)
+	}
+	if !HasLayout(dir) {
+		t.Error("HasLayout = false after conversion")
+	}
+	if got := gitT(t, dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"); got != before {
+		t.Errorf("refs/heads changed: %q, was %q", got, before)
+	}
+}
+
+func TestEnsure_FinishesConversionCutShort(t *testing.T) {
+	tests := []struct {
+		name string
+		cut  func(t *testing.T, dir string) (moved string)
+	}{
+		{"nothing done", func(t *testing.T, dir string) string { return "" }},
+		{"refs copied, old refspec", func(t *testing.T, dir string) string {
+			for _, b := range []string{"main", "feature"} {
+				gitT(t, dir, "update-ref", "refs/upstream/heads/"+b, gitT(t, dir, "rev-parse", "refs/heads/"+b))
+			}
+			return ""
+		}},
+		{"new refspecs, upstream ref moved, no layout file", func(t *testing.T, dir string) string {
+			for _, b := range []string{"main", "feature"} {
+				gitT(t, dir, "update-ref", "refs/upstream/heads/"+b, gitT(t, dir, "rev-parse", "refs/heads/"+b))
+			}
+			setNewRefspecsT(t, dir)
+			moved := gitT(t, dir, "rev-parse", "refs/heads/main~1")
+			gitT(t, dir, "update-ref", "refs/upstream/heads/main", moved)
+			return moved
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			up := newUpstream(t)
+			dir := oldMirrorT(t, up)
+			moved := tt.cut(t, dir)
+			if err := testMirror().Ensure(context.Background(), dir, fileURL(up)); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+			if !HasLayout(dir) {
+				t.Error("HasLayout = false")
+			}
+			if got := gitT(t, dir, "config", "--get-all", "remote.origin.fetch"); got != strings.Join(fetchRefspecs, "\n") {
+				t.Errorf("fetch refspecs = %q", got)
+			}
+			if moved != "" {
+				if got := gitT(t, dir, "rev-parse", "refs/upstream/heads/main"); got != moved {
+					t.Errorf("refs/upstream/heads/main = %s, want %s kept (the copy step must be skipped)", got, moved)
+				}
+			}
+		})
+	}
+}
+
+func TestEnsure_ConvertedMirrorIsLeftAlone(t *testing.T) {
+	ctx := context.Background()
+	up := newUpstream(t)
+	dir := mirrorDir(t)
+	m := testMirror()
+	if err := m.Ensure(ctx, dir, fileURL(up)); err != nil {
+		t.Fatal(err)
+	}
+	moved := gitT(t, up, "rev-parse", "main~1")
+	gitT(t, dir, "fetch", "--quiet", "origin")
+	gitT(t, dir, "update-ref", "refs/upstream/heads/main", moved)
+	if err := m.Ensure(ctx, dir, fileURL(up)); err != nil {
+		t.Fatalf("second Ensure: %v", err)
+	}
+	if got := gitT(t, dir, "rev-parse", "refs/upstream/heads/main"); got != moved {
+		t.Errorf("refs/upstream/heads/main = %s, want %s untouched", got, moved)
 	}
 }
 
@@ -64,6 +198,15 @@ func refs(t *testing.T, dir string) string {
 	return gitT(t, dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/tags")
 }
 
+// upstreamRefs lists refs/upstream/heads as refs lists refs/heads and tags, so
+// the two read alike.
+func upstreamRefs(t *testing.T, dir string) string {
+	t.Helper()
+	heads := gitT(t, dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/upstream/heads")
+	tags := gitT(t, dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/tags")
+	return strings.TrimSpace(strings.ReplaceAll(heads, "refs/upstream/heads/", "refs/heads/") + "\n" + tags)
+}
+
 func TestFetch_FollowsUpstream(t *testing.T) {
 	ctx := context.Background()
 	up := newUpstream(t)
@@ -77,6 +220,15 @@ func TestFetch_FollowsUpstream(t *testing.T) {
 	}
 	if got, want := refs(t, dir), refs(t, up); got != want {
 		t.Fatalf("after first fetch refs = %q, want %q", got, want)
+	}
+	if got, want := upstreamRefs(t, dir), refs(t, up); got != want {
+		t.Fatalf("after first fetch refs/upstream/heads = %q, want upstream's %q", got, want)
+	}
+	if got := symrefT(t, dir); got != "refs/heads/main" {
+		t.Errorf("HEAD -> %s, want refs/heads/main", got)
+	}
+	if got, want := refT(t, dir, "refs/weaver/followed/main"), gitT(t, up, "rev-parse", "main"); got != want {
+		t.Errorf("refs/weaver/followed/main = %s, want upstream's %s", got, want)
 	}
 	info, err := m.Inspect(ctx, dir)
 	if err != nil {
@@ -99,6 +251,9 @@ func TestFetch_FollowsUpstream(t *testing.T) {
 	}
 	if got, want := refs(t, dir), refs(t, up); got != want {
 		t.Errorf("after second fetch refs = %q, want %q", got, want)
+	}
+	if got, want := upstreamRefs(t, dir), refs(t, up); got != want {
+		t.Errorf("after second fetch refs/upstream/heads = %q, want upstream's %q", got, want)
 	}
 	info, err = m.Inspect(ctx, dir)
 	if err != nil {
@@ -235,7 +390,7 @@ func TestFetch_NoSymrefFallsBack(t *testing.T) {
 	git := fakeGit(t, `echo "$*" >> `+log+`
 case "$1" in
 ls-remote) [ "$2" = --get-url ] && echo https://example.com/r.git ;;
-rev-parse) exit 128 ;;
+rev-parse) case "$*" in *HEAD*) exit 128 ;; *) echo 1111111111111111111111111111111111111111 ;; esac ;;
 for-each-ref) printf 'develop\nmaster\n' ;;
 esac
 exit 0`)

@@ -100,3 +100,73 @@ func TestResolveRepoAccess_LookupErrorsWrapped(t *testing.T) {
 		t.Errorf("project access: err = %v, want wrapped boom", err)
 	}
 }
+
+// writeAccessFake adds the write check to rcProjectAccess.
+type writeAccessFake struct {
+	rcProjectAccess
+	write      bool
+	writeErr   error
+	writeCalls int
+}
+
+func (f *writeAccessFake) UserHasProjectWriteAccess(_ context.Context, _, _ uuid.UUID) (bool, error) {
+	f.writeCalls++
+	return f.write, f.writeErr
+}
+
+func TestResolveRepoWriteAccess(t *testing.T) {
+	boom := errors.New("boom")
+	tests := []struct {
+		name       string
+		info       *model.AuthInfo
+		inNS       bool
+		read       bool
+		write      bool
+		writeErr   error
+		wantRepo   bool
+		wantWrite  bool
+		wantErr    error // matched with errors.Is
+		wantBare   bool  // err must be exactly model.ErrNotFound
+		wantWCalls int
+	}{
+		{name: "system admin", info: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}, wantRepo: true, wantWrite: true},
+		{name: "namespace member", info: plainUser(), inNS: true, wantRepo: true, wantWrite: true},
+		{name: "project member with write", info: plainUser(), read: true, write: true, wantRepo: true, wantWrite: true, wantWCalls: 1},
+		{name: "project viewer", info: plainUser(), read: true, write: false, wantRepo: true, wantWrite: false, wantWCalls: 1},
+		{name: "stranger", info: plainUser(), wantBare: true},
+		{name: "system key", info: &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeSystem}, wantBare: true},
+		{name: "write query fails", info: plainUser(), read: true, writeErr: boom, wantErr: boom, wantWCalls: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repos, members, _ := accessFakes()
+			if !tt.inNS {
+				members.member, members.err = nil, model.ErrNotFound
+			}
+			access := &writeAccessFake{write: tt.write, writeErr: tt.writeErr}
+			access.ok = tt.read
+			repo, canWrite, err := resolveRepoWriteAccess(context.Background(), repos, members, access, tt.info, repos.repo.ID)
+			switch {
+			case tt.wantBare:
+				if err != model.ErrNotFound {
+					t.Fatalf("err = %v, want bare model.ErrNotFound", err)
+				}
+			case tt.wantErr != nil:
+				if !errors.Is(err, tt.wantErr) || err == tt.wantErr {
+					t.Fatalf("err = %v, want wrapped %v", err, tt.wantErr)
+				}
+			case err != nil:
+				t.Fatalf("unexpected error %v", err)
+			}
+			if gotRepo := repo != nil; gotRepo != tt.wantRepo {
+				t.Errorf("repo returned = %v, want %v", gotRepo, tt.wantRepo)
+			}
+			if canWrite != tt.wantWrite {
+				t.Errorf("canWrite = %v, want %v", canWrite, tt.wantWrite)
+			}
+			if access.writeCalls != tt.wantWCalls {
+				t.Errorf("write query ran %d times, want %d", access.writeCalls, tt.wantWCalls)
+			}
+		})
+	}
+}

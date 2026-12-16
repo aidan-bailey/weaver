@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -921,6 +922,112 @@ func TestSyncNamespaceRepo_GenericNotWanted(t *testing.T) {
 	err := e.svc.SyncNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleOwner), "acme", generic.ID)
 	if srErrKey(err) != "repo_sync_unsupported" {
 		t.Fatalf("error = %v, want repo_sync_unsupported", err)
+	}
+}
+
+// --- Clone URL ---
+
+func TestCloneURL(t *testing.T) {
+	id := uuid.New()
+	repo := &model.SourceRepo{ID: id, Name: "My Repo"}
+	want := "http://localhost:3000/git/" + id.String() + "/My%20Repo.git"
+	for _, base := range []string{"http://localhost:3000/", "http://localhost:3000", "http://localhost:3000///"} {
+		if got := cloneURL(base, repo); got != want {
+			t.Errorf("cloneURL(%q) = %q, want %q", base, got, want)
+		}
+	}
+	// A slash or a dot in the name must stay inside the last path segment.
+	odd := &model.SourceRepo{ID: id, Name: "a/b.git?x#y"}
+	if got, want := cloneURL("https://w.example", odd), "https://w.example/git/"+id.String()+"/a%2Fb.git%3Fx%23y.git"; got != want {
+		t.Errorf("cloneURL(odd) = %q, want %q", got, want)
+	}
+}
+
+func TestListNamespaceRepos_SetsCloneURL(t *testing.T) {
+	ctx := context.Background()
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	repo.Name = "My Repo"
+	if err := e.catalog.Update(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	want := "https://weaver.example/git/" + repo.ID.String() + "/My%20Repo.git"
+	member := e.nsUser(model.NamespaceRoleMember)
+
+	repos, err := e.svc.ListNamespaceRepos(ctx, member, "acme", false)
+	if err != nil || len(repos) != 1 || repos[0].CloneURL != nil {
+		t.Fatalf("without a base: repos = %+v, err = %v; want CloneURL nil", repos, err)
+	}
+
+	// The clone URL does not depend on a mirror status, or on any mirrors being configured.
+	e.svc.SetCloneURLBase("https://weaver.example/")
+	repos, err = e.svc.ListNamespaceRepos(ctx, member, "acme", false)
+	if err != nil || len(repos) != 1 || repos[0].CloneURL == nil || *repos[0].CloneURL != want {
+		t.Fatalf("catalog list: repos = %+v, err = %v; want %q", repos, err, want)
+	}
+
+	// Still set when the mirror lookup fails.
+	e.svc.SetMirrors(&srFakeMirrors{err: errors.New("db down")})
+	repos, err = e.svc.ListNamespaceRepos(ctx, member, "acme", false)
+	if err != nil || repos[0].CloneURL == nil || *repos[0].CloneURL != want {
+		t.Fatalf("mirror lookup failing: repos = %+v, err = %v; want %q", repos, err, want)
+	}
+
+	got, err := e.svc.GetNamespaceRepo(ctx, member, "acme", repo.ID)
+	if err != nil || got.CloneURL == nil || *got.CloneURL != want {
+		t.Fatalf("GetNamespaceRepo = %+v, err = %v; want %q", got, err, want)
+	}
+
+	// With mirrors reporting a status, the copy into the original is not lost.
+	e.svc.SetMirrors(&srFakeMirrors{statuses: map[uuid.UUID]model.SourceRepoMirror{repo.ID: {Status: model.MirrorStatusOK}}})
+	got, err = e.svc.GetNamespaceRepo(ctx, member, "acme", repo.ID)
+	if err != nil || got.Mirror == nil || got.CloneURL == nil || *got.CloneURL != want {
+		t.Fatalf("GetNamespaceRepo with a mirror = %+v, err = %v; want %q", got, err, want)
+	}
+}
+
+func TestSourceRepoService_SetsCloneURLOnProjectLists(t *testing.T) {
+	ctx := context.Background()
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	e.svc.SetCloneURLBase("https://weaver.example")
+	want := "https://weaver.example/git/" + repo.ID.String() + "/" + url.PathEscape(repo.Name) + ".git"
+
+	assigned, _, err := e.svc.AssignProjectRepo(ctx, e.projectUser(model.ProjectRoleOwner), "TEST", repo.ID)
+	if err != nil || assigned.CloneURL == nil || *assigned.CloneURL != want {
+		t.Fatalf("AssignProjectRepo = %+v, err = %v; want %q", assigned, err, want)
+	}
+	listed, err := e.svc.ListProjectRepos(ctx, e.projectUser(model.ProjectRoleMember), "TEST")
+	if err != nil || len(listed) != 1 || listed[0].CloneURL == nil || *listed[0].CloneURL != want {
+		t.Fatalf("ListProjectRepos = %+v, err = %v; want %q", listed, err, want)
+	}
+	available, err := e.svc.ListAvailableProjectRepos(ctx, e.projectUser(model.ProjectRoleOwner), "TEST")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range available {
+		if r.CloneURL == nil || *r.CloneURL != "https://weaver.example/git/"+r.ID.String()+"/"+url.PathEscape(r.Name)+".git" {
+			t.Errorf("available repo %s: CloneURL = %v", r.ID, r.CloneURL)
+		}
+	}
+}
+
+func TestListAcross_SetsCloneURL(t *testing.T) {
+	ctx := context.Background()
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	member := e.nsUser(model.NamespaceRoleMember)
+
+	rows, _, err := e.svc.ListAcross(ctx, member, scopeOf(false), nil, true, nil, 10)
+	if err != nil || len(rows) != 1 || rows[0].Repo.CloneURL != nil {
+		t.Fatalf("without a base: rows = %+v, err = %v; want CloneURL nil", rows, err)
+	}
+
+	e.svc.SetCloneURLBase("https://weaver.example")
+	rows, _, err = e.svc.ListAcross(ctx, member, scopeOf(false), nil, true, nil, 10)
+	want := "https://weaver.example/git/" + repo.ID.String() + "/" + url.PathEscape(repo.Name) + ".git"
+	if err != nil || len(rows) != 1 || rows[0].Repo.CloneURL == nil || *rows[0].Repo.CloneURL != want {
+		t.Fatalf("rows = %+v, err = %v; want %q", rows, err, want)
 	}
 }
 

@@ -68,12 +68,15 @@ type sourceRepoResponse struct {
 	CodeIntelligence bool `json:"code_intelligence"`
 	// Mirror is set on catalog and project responses and left out of work
 	// item responses; status "none" means no project links the repository.
-	Mirror    *mirrorResponse `json:"mirror,omitempty"`
-	CreatedAt time.Time       `json:"created_at"`
-	UpdatedAt time.Time       `json:"updated_at"`
+	Mirror *mirrorResponse `json:"mirror,omitempty"`
+	// CloneURL is Weaver's git URL for the repository's copy; null where
+	// hosting is off or the response is not annotated.
+	CloneURL  *string   `json:"clone_url"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// mirrorResponse is the API shape of a repository's read-only mirror.
+// mirrorResponse is the API shape of Weaver's copy of a repository (its mirror).
 type mirrorResponse struct {
 	Status        string     `json:"status"` // none, pending, syncing, ok or error
 	Error         *string    `json:"error"`  // an error key, translated as errors.<key>
@@ -124,6 +127,7 @@ func toSourceRepoResponse(r *model.SourceRepo) sourceRepoResponse {
 		LoomWorkspace:    r.LoomWorkspace,
 		CodeIntelligence: r.CodeIntelligence,
 		Mirror:           toMirrorResponse(r.Mirror),
+		CloneURL:         r.CloneURL,
 		CreatedAt:        r.CreatedAt.UTC(),
 		UpdatedAt:        r.UpdatedAt.UTC(),
 	}

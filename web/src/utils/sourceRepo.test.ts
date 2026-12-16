@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { RepoMirror, RepoMirrorStatus } from '@/api/repositories'
-import { hasPendingSync, repoSyncAction, syncErrorI18nKey, mirrorErrorI18nKey, selectableRepos, safeRepoHref, repoHost, diffRepoSelection, itemRepoOptions } from './sourceRepo'
+import { cloneUrlToShow, hasPendingSync, repoSyncAction, syncErrorI18nKey, mirrorErrorI18nKey, selectableRepos, safeRepoHref, repoHost, diffRepoSelection, itemRepoOptions } from './sourceRepo'
 
 describe('hasPendingSync', () => {
   it('is true only while some repository waits for a sync', () => {
@@ -53,6 +53,27 @@ describe('mirrorErrorI18nKey', () => {
   it('is null when the mirror did not fail or carries no key', () => {
     expect(mirrorErrorI18nKey({ status: 'ok', error: 'mirror_timeout' })).toBeNull()
     expect(mirrorErrorI18nKey({ status: 'error', error: null })).toBeNull()
+  })
+})
+
+describe('cloneUrlToShow', () => {
+  const url = 'https://weaver.example/git/1/repo.git'
+  const mirror = (status: RepoMirrorStatus): RepoMirror => ({
+    status, error: null, default_branch: null, head_sha: null, branch_count: null,
+    size_bytes: null, last_synced_at: null, last_attempt_at: null,
+  })
+
+  it('shows the URL for every mirror status but none', () => {
+    for (const status of ['pending', 'syncing', 'ok', 'error'] as const) {
+      expect(cloneUrlToShow({ clone_url: url, mirror: mirror(status) })).toBe(url)
+    }
+    expect(cloneUrlToShow({ clone_url: url, mirror: mirror('none') })).toBeNull()
+  })
+
+  it('shows nothing without a URL or without a mirror', () => {
+    expect(cloneUrlToShow({ clone_url: null, mirror: mirror('ok') })).toBeNull()
+    expect(cloneUrlToShow({ mirror: mirror('ok') })).toBeNull()
+    expect(cloneUrlToShow({ clone_url: url })).toBeNull()
   })
 })
 

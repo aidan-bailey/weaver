@@ -26,14 +26,16 @@ services:
       - STORAGE_BUCKET=${MINIO_BUCKET:-weaver-attachments}
       - NATS_URL=nats://nats:4222
       - OLLAMA_URL=http://ollama:11434
-      # Reads the worker's mirrors for the repository code endpoints;
-      # MIRROR_DIR= (empty) in .env turns them off.
+      # Reads the worker's mirrors for the repository code endpoints and serves
+      # them over git (/git/...), taking pushes; MIRROR_DIR= (empty) in .env
+      # turns both off.
       - MIRROR_DIR=${MIRROR_DIR-/var/lib/weaver/mirrors}
     extra_hosts:
       # Lets the loom integration (LOOM_URL) reach a loom daemon on the host.
       - "host.docker.internal:host-gateway"
     volumes:
-      - repomirrors:/var/lib/weaver/mirrors:ro
+      # Writable: a push to /git/... lands in the copy. The worker's sync keeps it in step with upstream.
+      - repomirrors:/var/lib/weaver/mirrors
     networks:
       # default reaches postgres, minio and nats; serena reaches the code
       # intelligence service (profile "serena") and nothing else does.
@@ -105,7 +107,7 @@ services:
       - STORAGE_BUCKET=${MINIO_BUCKET:-weaver-attachments}
       - NATS_URL=nats://nats:4222
       - OLLAMA_URL=http://ollama:11434
-      # Read-only repository mirrors; MIRROR_DIR= (empty) in .env turns them off.
+      # Repository mirrors (the sync writes them); MIRROR_DIR= (empty) in .env turns them off.
       - MIRROR_DIR=${MIRROR_DIR-/var/lib/weaver/mirrors}
     extra_hosts:
       # Lets the loom integration (LOOM_URL) reach a loom daemon on the host.

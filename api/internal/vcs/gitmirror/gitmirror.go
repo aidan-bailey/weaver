@@ -1,6 +1,8 @@
-// Package gitmirror keeps read-only bare git mirrors of upstream
-// repositories. It is the only code in Weaver that runs git, and it cannot
-// push: its runner starts only the subcommands in allowedSubcommands.
+// Package gitmirror keeps bare git copies of upstream repositories that
+// Weaver hosts. Upstream's branches are fetched into refs/upstream/heads/*;
+// Weaver's own branches live in refs/heads/*. It is the only code in Weaver
+// that runs git, and it can never write to a remote: its runner starts only
+// the subcommands in allowedSubcommands, and none of them pushes.
 package gitmirror
 
 import (
@@ -11,8 +13,11 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -26,6 +31,34 @@ var (
 
 // pushURL makes even a hand-run git push from a mirror fail.
 const pushURL = "no-push://weaver-mirror-is-read-only"
+
+// LayoutFile, in a mirror's directory, holds layoutVersion once the mirror is
+// in the fork layout: upstream's branches in refs/upstream/heads/*, Weaver's
+// own in refs/heads/*. It is written last, so a conversion cut short is
+// finished by the next Ensure.
+const LayoutFile = "weaver-layout"
+
+const layoutVersion = "2"
+
+// followedPrefix holds, per branch, the upstream tip Weaver's branch was last
+// judged against: the follow step's memory, which a failed sync cannot lose.
+const followedPrefix = "refs/weaver/followed/"
+
+// upstreamHeadsPrefix is where a fetch stores upstream's branches.
+const upstreamHeadsPrefix = "refs/upstream/heads/"
+
+// oldHeadsRefspec is the fetch refspec of a mirror made before the fork
+// layout, which stored upstream's branches in refs/heads/*.
+const oldHeadsRefspec = "+refs/heads/*:refs/heads/*"
+
+// fetchRefspecs are the fetch refspecs of a mirror in the fork layout.
+var fetchRefspecs = []string{"+refs/heads/*:" + upstreamHeadsPrefix + "*", "+refs/tags/*:refs/tags/*"}
+
+// HasLayout reports whether dir holds a mirror in the fork layout.
+func HasLayout(dir string) bool {
+	b, err := os.ReadFile(filepath.Join(dir, LayoutFile))
+	return err == nil && strings.TrimSpace(string(b)) == layoutVersion
+}
 
 // Resolver looks up a host's addresses.
 type Resolver func(ctx context.Context, host string) ([]net.IP, error)
@@ -44,6 +77,9 @@ type Mirror struct {
 	// hostCheck is checkHost; in-package tests replace it to reach an
 	// httptest server on loopback.
 	hostCheck func(ctx context.Context, rawURL string, resolve Resolver) (string, error)
+	// afterFollowRead is a test hook, nil in production: follow calls it
+	// after reading the refs and before its first write.
+	afterFollowRead func()
 }
 
 // New creates a Mirror.
@@ -58,19 +94,22 @@ func New(opts Options) *Mirror {
 	return m
 }
 
-// Ensure makes dir a bare mirror of url. A new mirror is built in a
-// temporary sibling and renamed into place, so a crash never leaves a
-// half-made mirror at dir; an existing one has its URL updated if it changed
-// (url with .git appended, which Fetch may have switched to, counts as
-// unchanged).
+// Ensure makes dir a bare mirror of url in the fork layout. A new mirror is
+// built in a temporary sibling and renamed into place, so a crash never
+// leaves a half-made mirror at dir; an existing one has its URL updated if it
+// changed (url with .git appended, which Fetch may have switched to, counts
+// as unchanged) and is converted to the fork layout when LayoutFile is
+// missing.
 func (m *Mirror) Ensure(ctx context.Context, dir, url string) error {
 	if _, err := os.Stat(dir); err == nil {
 		cur, err := m.r.run(ctx, runOpts{dir: dir}, "config", "--get", "remote.origin.url")
-		if cur = strings.TrimSpace(cur); err == nil && (cur == url || cur == url+".git") {
-			return nil
+		if cur = strings.TrimSpace(cur); err != nil || (cur != url && cur != url+".git") {
+			if _, err := m.r.run(ctx, runOpts{dir: dir}, "config", "remote.origin.url", url); err != nil {
+				return fmt.Errorf("updating mirror url: %w", err)
+			}
 		}
-		if _, err := m.r.run(ctx, runOpts{dir: dir}, "config", "remote.origin.url", url); err != nil {
-			return fmt.Errorf("updating mirror url: %w", err)
+		if !HasLayout(dir) {
+			return m.convert(ctx, dir)
 		}
 		return nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -127,25 +166,88 @@ func (m *Mirror) initBare(ctx context.Context, dir, url string) error {
 	steps := [][]string{
 		{"init", "--bare", "--quiet"},
 		{"config", "remote.origin.url", url},
-		{"config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"},
-		{"config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*"},
 		{"config", "remote.origin.pushurl", pushURL},
 	}
+	steps = append(steps, fetchRefspecSteps()...)
 	for _, args := range steps {
 		if _, err := m.r.run(ctx, o, args...); err != nil {
 			return fmt.Errorf("initializing mirror: %w", err)
 		}
 	}
+	return writeLayout(dir)
+}
+
+// fetchRefspecSteps are the git config calls that store fetchRefspecs: the
+// first replaces any refspec already set, the rest add to it.
+func fetchRefspecSteps() [][]string {
+	var steps [][]string
+	for i, spec := range fetchRefspecs {
+		if i == 0 {
+			steps = append(steps, []string{"config", "--replace-all", "remote.origin.fetch", spec})
+		} else {
+			steps = append(steps, []string{"config", "--add", "remote.origin.fetch", spec})
+		}
+	}
+	return steps
+}
+
+func writeLayout(dir string) error {
+	if err := os.WriteFile(filepath.Join(dir, LayoutFile), []byte(layoutVersion+"\n"), 0o644); err != nil {
+		return fmt.Errorf("writing %s: %w", LayoutFile, err)
+	}
 	return nil
 }
 
-// Fetch brings the mirror at dir up to date with its upstream: branches and
-// tags, pruned, with HEAD following upstream's default branch. token may be
-// empty. The upstream's host (after any insteadOf rewrite) must pass
-// checkHost before git connects. An upstream that redirects a URL without
-// .git (GitLab does) is retried once with .git appended, and the mirror
-// keeps that URL when it works. A mirror made with a narrower mode than
-// mirrorDirMode is opened first.
+// convert moves a mirror made before the fork layout into it, in place. Each
+// step is safe to repeat and LayoutFile comes last, so a conversion cut short
+// is finished by the next call. The branch copy runs only while the fetch
+// refspec is still the old one: once it is new, refs/upstream/heads/* and
+// refs/weaver/followed/* may hold what a fetch and a follow step stored, which
+// a copy would overwrite. It copies each branch to both, so the first follow
+// step sees every branch as untouched.
+func (m *Mirror) convert(ctx context.Context, dir string) error {
+	o := runOpts{dir: dir}
+	out, err := m.r.run(ctx, o, "config", "--get-all", "remote.origin.fetch")
+	if err != nil {
+		return fmt.Errorf("reading mirror refspecs: %w", err)
+	}
+	if slices.Contains(strings.Fields(out), oldHeadsRefspec) {
+		out, err := m.r.run(ctx, o, "for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", "refs/heads")
+		if err != nil {
+			return fmt.Errorf("listing branches to convert: %w", err)
+		}
+		for _, line := range strings.Split(out, "\n") {
+			name, oid, ok := strings.Cut(strings.TrimSpace(line), " ")
+			if !ok {
+				continue
+			}
+			for _, prefix := range []string{upstreamHeadsPrefix, followedPrefix} {
+				if _, err := m.r.run(ctx, o, "update-ref", prefix+name, oid); err != nil {
+					return fmt.Errorf("copying branch %s to %s: %w", name, prefix, err)
+				}
+			}
+		}
+	}
+	for _, args := range fetchRefspecSteps() {
+		if _, err := m.r.run(ctx, o, args...); err != nil {
+			return fmt.Errorf("setting mirror refspecs: %w", err)
+		}
+	}
+	return writeLayout(dir)
+}
+
+// Fetch brings the mirror at dir up to date with its upstream. It fetches
+// upstream's branches (into refs/upstream/heads/*) and tags (pruned), then
+// moves Weaver's branches (refs/heads/*) to follow upstream's wherever they
+// hold nothing upstream lacks (see follow), and points HEAD at Weaver's
+// branch named as upstream's default when Weaver has it. A sync that fails
+// anywhere leaves what follow remembers (refs/weaver/followed/*) as it was,
+// so the next one judges every branch it didn't reach. token may be empty.
+// The upstream's host (after any insteadOf rewrite) must pass checkHost before
+// git connects. An upstream that redirects a URL without .git (GitLab does)
+// is retried once with .git appended, and the mirror keeps that URL when it
+// works. A mirror made with a narrower mode than mirrorDirMode is opened
+// first.
 func (m *Mirror) Fetch(ctx context.Context, dir, token string) error {
 	if err := openToReaders(dir); err != nil {
 		return err
@@ -162,13 +264,26 @@ func (m *Mirror) Fetch(ctx context.Context, dir, token string) error {
 		return fmt.Errorf("reading upstream HEAD: %w", err)
 	}
 	branch := parseSymref(out)
+	if err := m.follow(ctx, dir, branch); err != nil {
+		return err
+	}
 	if branch == "" {
 		branch, err = m.fallbackHead(ctx, dir)
 		if err != nil || branch == "" {
 			return err
 		}
 	}
-	if _, err := m.r.run(ctx, runOpts{dir: dir}, "symbolic-ref", "HEAD", "refs/heads/"+branch); err != nil {
+	// Weaver may lack the default branch (it was deleted in Weaver and the
+	// follow step couldn't recreate it): HEAD then stays where it was.
+	tip, err := m.readRef(ctx, dir, localHeadsPrefix+branch)
+	if err != nil {
+		return err
+	}
+	if tip == "" {
+		log.Ctx(ctx).Warn().Str("branch", branch).Msg("mirror: upstream's default branch is not among Weaver's branches; HEAD left as it was")
+		return nil
+	}
+	if _, err := m.r.run(ctx, runOpts{dir: dir}, "symbolic-ref", "HEAD", localHeadsPrefix+branch); err != nil {
 		return fmt.Errorf("pointing HEAD at %s: %w", branch, err)
 	}
 	return nil

@@ -6,7 +6,8 @@ import { Badge } from '@/components/ui/Badge'
 import { SyncStatusBadge } from '@/components/repositories/SyncStatusBadge'
 import { MirrorStatusBadge } from '@/components/repositories/MirrorStatusBadge'
 import type { SourceRepo } from '@/api/repositories'
-import { repoHost, safeRepoHref } from '@/utils/sourceRepo'
+import { CloneUrl } from '@/components/repositories/CloneUrl'
+import { cloneUrlToShow, repoHost, safeRepoHref } from '@/utils/sourceRepo'
 
 const NAME_CLASS =
   'truncate text-sm font-medium text-gray-900 dark:text-gray-100 hover:text-indigo-600 dark:hover:text-indigo-400'
@@ -23,6 +24,7 @@ interface RepositorySummaryProps {
 
 export function RepositorySummary({ repo, showSync = false, extra, to }: RepositorySummaryProps) {
   const { t } = useTranslation()
+  const cloneUrl = cloneUrlToShow(repo)
   return (
     <div className="min-w-0 space-y-1">
       <div className="flex items-center gap-2 min-w-0">
@@ -57,6 +59,7 @@ export function RepositorySummary({ repo, showSync = false, extra, to }: Reposit
         {repo.mirror && <MirrorStatusBadge mirror={repo.mirror} />}
         {extra}
       </div>
+      {cloneUrl && <CloneUrl url={cloneUrl} />}
       {repo.description && <p className="text-xs text-gray-500 dark:text-gray-400 line-clamp-2">{repo.description}</p>}
     </div>
   )

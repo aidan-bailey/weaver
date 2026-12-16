@@ -18,40 +18,54 @@ type ipLimiter struct {
 	lastSeen time.Time
 }
 
+// ipBuckets keeps one token bucket per client address and drops the ones
+// not seen for ten minutes. RateLimit and FailureLimiter share it.
+type ipBuckets struct {
+	mu       sync.Mutex
+	limiters map[string]*ipLimiter
+	rps      rate.Limit
+	burst    int
+}
+
+func newIPBuckets(rps rate.Limit, burst int) *ipBuckets {
+	b := &ipBuckets{limiters: make(map[string]*ipLimiter), rps: rps, burst: burst}
+
+	// Clean up stale entries every 5 minutes.
+	go func() {
+		for {
+			time.Sleep(5 * time.Minute)
+			b.mu.Lock()
+			for ip, l := range b.limiters {
+				if time.Since(l.lastSeen) > 10*time.Minute {
+					delete(b.limiters, ip)
+				}
+			}
+			b.mu.Unlock()
+		}
+	}()
+	return b
+}
+
+func (b *ipBuckets) get(ip string) *rate.Limiter {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if l, ok := b.limiters[ip]; ok {
+		l.lastSeen = time.Now()
+		return l.limiter
+	}
+	l := rate.NewLimiter(b.rps, b.burst)
+	b.limiters[ip] = &ipLimiter{limiter: l, lastSeen: time.Now()}
+	return l
+}
+
 // RateLimit returns middleware that enforces per-IP rate limiting using a token
 // bucket algorithm. rps is the sustained rate in requests per second; burst is
 // the maximum number of requests allowed in a single burst. trustedProxies
 // lists the peer networks whose X-Real-IP header names the client (see
 // clientIP); nil trusts no proxy and keys every request by its TCP peer.
 func RateLimit(rps rate.Limit, burst int, trustedProxies []netip.Prefix) func(http.Handler) http.Handler {
-	var mu sync.Mutex
-	limiters := make(map[string]*ipLimiter)
-
-	// Clean up stale entries every 5 minutes.
-	go func() {
-		for {
-			time.Sleep(5 * time.Minute)
-			mu.Lock()
-			for ip, l := range limiters {
-				if time.Since(l.lastSeen) > 10*time.Minute {
-					delete(limiters, ip)
-				}
-			}
-			mu.Unlock()
-		}
-	}()
-
-	getLimiter := func(ip string) *rate.Limiter {
-		mu.Lock()
-		defer mu.Unlock()
-		if l, ok := limiters[ip]; ok {
-			l.lastSeen = time.Now()
-			return l.limiter
-		}
-		l := rate.NewLimiter(rps, burst)
-		limiters[ip] = &ipLimiter{limiter: l, lastSeen: time.Now()}
-		return l
-	}
+	buckets := newIPBuckets(rps, burst)
+	getLimiter := buckets.get
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

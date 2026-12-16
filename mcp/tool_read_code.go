@@ -15,7 +15,7 @@ import (
 
 func readCodeTool(string) mcp.Tool {
 	return rawTool("read_code",
-		"Read files and list directories of a repository from Weaver's read-only mirror, with line numbers, many paths in one call. A directory path returns its listing. branches: true lists branches and tags. Paths print in order and share the result's size limit; a file cut short says the start_line that continues it.",
+		"Read files and list directories of a repository from Weaver's copy, with line numbers, many paths in one call. A directory path returns its listing. branches: true lists branches and tags. Paths print in order and share the result's size limit; a file cut short says the start_line that continues it.",
 		`{"type":"object","required":["repository"],"properties":{
 "repository":{"type":"string","description":"Repository name, full name (owner/name) or UUID"},
 "ref":{"type":"string","description":"Branch or tag. Default: the default branch"},

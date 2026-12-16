@@ -3,7 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { ExternalLink } from 'lucide-react'
 import { MirrorStatusBadge } from '@/components/repositories/MirrorStatusBadge'
 import type { SourceRepo } from '@/api/repositories'
-import { safeRepoHref } from '@/utils/sourceRepo'
+import { CloneUrl } from '@/components/repositories/CloneUrl'
+import { cloneUrlToShow, safeRepoHref } from '@/utils/sourceRepo'
 import { memoriesPath } from '@/utils/memoryUrls'
 
 const TAB_CLASS = 'px-2.5 py-1 text-sm font-medium rounded-md transition-colors'
@@ -27,7 +28,8 @@ export function RepoHeader({
   base?: string
 }) {
   const { t } = useTranslation()
-  return (
+  const cloneUrl = cloneUrlToShow(repo)
+  const bar = (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
       <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100 truncate">{repo.name}</h2>
       <a
@@ -70,6 +72,13 @@ export function RepoHeader({
           </Link>
         </nav>
       )}
+    </div>
+  )
+  if (!cloneUrl) return bar
+  return (
+    <div className="space-y-2 min-w-0">
+      {bar}
+      <CloneUrl url={cloneUrl} />
     </div>
   )
 }

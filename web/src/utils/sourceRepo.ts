@@ -29,6 +29,16 @@ export function mirrorErrorI18nKey(m: Pick<RepoMirror, 'status' | 'error'>): str
   return m.status === 'error' && m.error ? `errors.${m.error}` : null
 }
 
+/**
+ * The URL to clone the repository from, or null when there is none to show:
+ * Weaver hosts no copies, or the repository has no copy yet (no project links
+ * it, so its mirror status is 'none').
+ */
+export function cloneUrlToShow(repo: Pick<SourceRepo, 'clone_url' | 'mirror'>): string | null {
+  if (!repo.clone_url || !repo.mirror || repo.mirror.status === 'none') return null
+  return repo.clone_url
+}
+
 /** The i18n key for a failed sync's error (`errors.<key>`), or null. */
 export function syncErrorI18nKey(repo: Pick<SourceRepo, 'sync_status' | 'sync_error'>): string | null {
   return repo.sync_status === 'error' && repo.sync_error ? `errors.${repo.sync_error}` : null

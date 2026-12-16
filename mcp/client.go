@@ -1619,3 +1619,70 @@ func (c *Client) ReorderSubItems(projectKey string, itemNumber int, orderedIDs [
 	_, err := c.doRequest("PATCH", path, map[string][]string{"ordered_ids": orderedIDs})
 	return err
 }
+
+// --- CI runs ---
+
+// CIRunsSummary reads each repository's sync state and default-branch gate.
+func (c *Client) CIRunsSummary(q url.Values) (*ciSummary, error) {
+	path := "/api/v1/ci-runs/summary"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	data, err := c.doRequest("GET", path, nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var summary ciSummary
+	if err := json.Unmarshal(resp.Data, &summary); err != nil {
+		return nil, fmt.Errorf("decode CI summary: %w", err)
+	}
+	return &summary, nil
+}
+
+// ListCIRuns lists runs, newest first. A comma in run_id stays a comma.
+func (c *Client) ListCIRuns(q url.Values) (*ciRunList, error) {
+	path := "/api/v1/ci-runs"
+	if len(q) > 0 {
+		path += "?" + encodeCIQuery(q)
+	}
+	data, err := c.doRequest("GET", path, nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	list := &ciRunList{}
+	if err := json.Unmarshal(resp.Data, &list.Runs); err != nil {
+		return nil, fmt.Errorf("decode CI runs: %w", err)
+	}
+	if resp.Meta != nil {
+		list.HasMore = resp.Meta.HasMore
+		if resp.Meta.Cursor != nil {
+			list.Cursor = *resp.Meta.Cursor
+		}
+	}
+	return list, nil
+}
+
+// GetCIRun reads one run with its jobs, steps and log excerpts.
+func (c *Client) GetCIRun(repoID string, runID int64) (*ciRunDetail, error) {
+	data, err := c.doRequest("GET", fmt.Sprintf("/api/v1/ci-runs/%s/%d", url.PathEscape(repoID), runID), nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var detail ciRunDetail
+	if err := json.Unmarshal(resp.Data, &detail); err != nil {
+		return nil, fmt.Errorf("decode CI run: %w", err)
+	}
+	return &detail, nil
+}

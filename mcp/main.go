@@ -41,6 +41,7 @@ var toolImpls = map[string]toolImpl{
 	"find_memories":           {findMemoriesTool, handleFindMemories},
 	"get_workflows":           {getWorkflowsTool, handleGetWorkflows},
 	"find_users":              {findUsersTool, handleFindUsers},
+	"find_ci_runs":            {findCIRunsTool, handleFindCIRuns},
 	"create_items":            {createItemsTool, handleCreateItems},
 	"update_items":            {updateItemsTool, handleUpdateItems},
 	"add_comments":            {addCommentsTool, handleAddComments},

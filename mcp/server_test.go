@@ -15,8 +15,10 @@ import (
 // ADEVT-644 (get_symbols, find_symbols, find_references) raised it. The label
 // tools of ADEVT-703 (save_labels, delete's label kind) raised it, and
 // ADEVT-1055's save_workflow raised it, and ADEVT-10's complexity levels
-// on create_items, update_items and find_items raised it again.
-const maxDefinitionBytes = 28500
+// on create_items, update_items and find_items raised it again, and
+// ADEVT-1464's find_ci_runs (the shortest schema its seven arguments allow)
+// raised it by what remained after that.
+const maxDefinitionBytes = 29200
 
 func env(vars map[string]string) func(string) string {
 	return func(k string) string { return vars[k] }
@@ -150,7 +152,7 @@ func TestNewServer_ReaderRegistersTheReadTools(t *testing.T) {
 		got = append(got, name)
 	}
 	sort.Strings(got)
-	want := []string{"find_items", "find_memories", "find_references", "find_symbols", "find_users", "get_items", "get_projects", "get_symbols", "get_workflows", "read_code", "search_code"}
+	want := []string{"find_ci_runs", "find_items", "find_memories", "find_references", "find_symbols", "find_users", "get_items", "get_projects", "get_symbols", "get_workflows", "read_code", "search_code"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("reader tools %v, want %v", got, want)
 	}
@@ -168,7 +170,7 @@ func TestNewServer_AuthorRegistersItsTools(t *testing.T) {
 		got = append(got, name)
 	}
 	sort.Strings(got)
-	want := []string{"add_attachments", "add_comments", "find_items", "find_memories", "find_references", "find_symbols", "find_users", "get_items", "get_projects", "get_symbols", "get_workflows", "read_attachments", "read_code", "search_code", "show_screen"}
+	want := []string{"add_attachments", "add_comments", "find_ci_runs", "find_items", "find_memories", "find_references", "find_symbols", "find_users", "get_items", "get_projects", "get_symbols", "get_workflows", "read_attachments", "read_code", "search_code", "show_screen"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("author tools %v, want %v", got, want)
 	}

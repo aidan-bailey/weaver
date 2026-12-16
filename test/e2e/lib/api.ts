@@ -1,4 +1,4 @@
-import { APIRequestContext } from '@playwright/test';
+import { APIRequestContext, APIResponse } from '@playwright/test';
 import { randomUUID } from 'crypto';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
@@ -2594,6 +2594,19 @@ const ciQuery = (params: CIParams) => {
   return q ? `?${q}` : '';
 };
 
+/**
+ * A ci-runs answer's JSON body. The API answers a refusal in JSON too, so a body that is not JSON (a proxy's error
+ * page, an empty 502) throws with the status and the body, instead of leaving the caller an undefined `data`.
+ */
+async function ciJSON(res: APIResponse, route: string): Promise<{ data?: any; meta?: any }> {
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`GET ${route} answered ${res.status()} with a body that is not JSON: ${text.slice(0, 500)}`);
+  }
+}
+
 /** GET /ci-runs/summary; the status as well, for a test of a refusal. */
 export async function getCISummary(
   request: APIRequestContext,
@@ -2603,7 +2616,7 @@ export async function getCISummary(
   const res = await request.get(`${BASE_URL}/api/v1/ci-runs/summary${ciQuery(params)}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  const body = await res.json().catch(() => ({}));
+  const body = await ciJSON(res, '/ci-runs/summary');
   return { status: res.status(), data: body.data };
 }
 
@@ -2616,7 +2629,7 @@ export async function listCIRuns(
   const res = await request.get(`${BASE_URL}/api/v1/ci-runs${ciQuery(params)}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  const body = await res.json().catch(() => ({}));
+  const body = await ciJSON(res, '/ci-runs');
   return { status: res.status(), data: body.data, meta: body.meta };
 }
 
@@ -2630,7 +2643,7 @@ export async function getCIRun(
   const res = await request.get(`${BASE_URL}/api/v1/ci-runs/${repoId}/${runId}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  const body = await res.json().catch(() => ({}));
+  const body = await ciJSON(res, `/ci-runs/${repoId}/${runId}`);
   return { status: res.status(), data: body.data };
 }
 
@@ -2638,7 +2651,8 @@ export async function getCIRun(
  * Registers weaver-e2e/ci-<8 hex> in the namespace with a repository token (the stub serves its Actions fixtures,
  * and its job logs only with a credential), assigns it to the project, and waits up to 30 s until the summary,
  * read as `token` (a member of the project), shows its default branch and a sync that is `ok` and caught up:
- * runs, jobs and the failed job's log copied. Then runs `fn`, and deletes the repository in `finally`.
+ * runs, jobs and the failed job's log copied. Then runs `fn`, and deletes the repository in `finally`: a failed
+ * delete fails the test when `fn` passed, and is logged when `fn` failed, so `fn`'s error is the one reported.
  * `adminToken` registers and deletes the repository; `token` assigns it, so it must be the project's owner or admin.
  */
 export async function withSyncedCI(
@@ -2655,6 +2669,7 @@ export async function withSyncedCI(
     name,
     token: 'ghp_e2e_ci_repository_token',
   });
+  let failed = false;
   try {
     await assignProjectRepository(request, token, projectKey, repo.id, namespace);
     const deadline = Date.now() + 30000;
@@ -2668,8 +2683,17 @@ export async function withSyncedCI(
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
     await fn({ id: repo.id, name });
+  } catch (err) {
+    failed = true;
+    throw err;
   } finally {
-    await deleteNamespaceRepository(request, adminToken, namespace, repo.id);
+    // A clean-up that throws in `finally` would replace the test's own error, so after a failure it is logged.
+    try {
+      await deleteNamespaceRepository(request, adminToken, namespace, repo.id);
+    } catch (cleanupErr) {
+      if (!failed) throw cleanupErr;
+      console.error(`withSyncedCI: deleting ${name} failed after the test had failed: ${cleanupErr}`);
+    }
   }
 }
 

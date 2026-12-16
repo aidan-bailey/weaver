@@ -78,6 +78,8 @@ export interface ItemMove {
   item: string
   /** The status key it was to move to; empty for an item that could not be read. */
   status: string
+  /** The status's display name in the item's workflow, its own name when it has none; absent when the workflow lacks the status or `status` is empty. Show it in place of `status` when present. */
+  status_name?: string
   moved: boolean
   /** Empty when moved; else `no_transition`, a keyed error's key (`sub_items_incomplete`) or `failed`. */
   reason: string

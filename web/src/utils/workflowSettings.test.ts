@@ -60,6 +60,21 @@ describe('itemMoveNotices', () => {
     expect(notices[0].text).toContain('"status":"done"')
   })
 
+  it('names a custom status by its display name, not its key', () => {
+    const notices = itemMoveNotices(
+      [move({ status: 'ready_for_qa', status_name: 'Ready for QA', moved: false, reason: 'no_transition' })],
+      t,
+      formatTime,
+    )
+    expect(notices[0].text).toContain('"status":"Ready for QA"')
+    expect(notices[0].text).not.toContain('ready_for_qa')
+  })
+
+  it('names a status with no display name by its key', () => {
+    const notices = itemMoveNotices([move({ status: 'ready_for_qa', moved: false, reason: 'failed' })], t, formatTime)
+    expect(notices[0].text).toContain('"status":"ready_for_qa"')
+  })
+
   it('gives the generic notice for another reason', () => {
     for (const reason of ['sub_items_incomplete', 'failed']) {
       const notices = itemMoveNotices([move({ moved: false, reason })], t, formatTime)

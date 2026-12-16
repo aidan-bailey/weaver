@@ -34,7 +34,7 @@ export function itemMoveNotices(moves: ItemMove[], t: TranslateFn, formatTime: F
       if (move.status === '') {
         text = t('pullRequests.merge.itemNotMovedAnywhere', { item: move.item })
       } else {
-        const params = { item: move.item, status: statusText(t, move.status) }
+        const params = { item: move.item, status: statusText(t, move.status, move.status_name) }
         text = t(move.reason === 'no_transition' ? 'pullRequests.merge.itemNotMovedNoTransition' : 'pullRequests.merge.itemNotMoved', params)
       }
       notices.push({ text, error: true, at: '' })

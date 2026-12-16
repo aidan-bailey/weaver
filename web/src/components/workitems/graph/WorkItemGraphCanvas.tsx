@@ -492,7 +492,7 @@ function mergeGraph(
 }
 
 /** The canvas container: 60% of the window high, and never under 20rem. */
-const CONTAINER_CLASS = 'h-[60vh] min-h-80 w-full overflow-hidden rounded-lg'
+const CONTAINER_CLASS = 'h-[60dvh] min-h-80 w-full overflow-hidden rounded-lg'
 
 /**
  * Draws the graph. The first data is laid out once in a worker, with a spinner meanwhile; later data

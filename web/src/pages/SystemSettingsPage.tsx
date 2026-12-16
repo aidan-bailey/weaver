@@ -1,16 +1,18 @@
-import { NavLink, Outlet } from 'react-router-dom'
+import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Settings, Users, Route as RouteIcon, Plug, Lock, ToggleRight, Key, FolderGit2, Sparkles, ScrollText } from 'lucide-react'
 import { useSidebar } from '@/contexts/SidebarContext'
 import { useLayout } from '@/contexts/LayoutContext'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { SystemSettingsSidebar } from '@/components/SystemSettingsSidebar'
+import { ScrollableRow } from '@/components/ui/ScrollableRow'
 
 export function SystemSettingsPage() {
   const { t } = useTranslation()
   const { collapsed } = useSidebar('settings')
   const { containerClass } = useLayout()
   const { guardRef, guardedNavigate } = useNavigationGuard()
+  const { pathname } = useLocation()
 
   const navItems = [
     { to: 'general', label: t('admin.sidebar.general'), icon: Settings },
@@ -27,8 +29,10 @@ export function SystemSettingsPage() {
 
   return (
     <div className={`${containerClass(true)} py-6`}>
-      {/* Mobile top bar with navigation icons */}
-      <nav className="flex sm:hidden mb-4 overflow-x-auto scrollbar-none -mx-4 px-4">
+      {/* Phone: the sections as a strip of icons. It holds more than a screen's width, so it shows an
+          arrow at an end that has more and keeps the current section in view. */}
+      <nav className="sm:hidden mb-4">
+        <ScrollableRow contentClassName="!gap-0" gradientFrom="from-gray-50 dark:from-gray-900" revealCurrentOn={pathname}>
         {navItems.map((item) => (
           <NavLink
             key={item.to}
@@ -51,6 +55,7 @@ export function SystemSettingsPage() {
             <span className="whitespace-nowrap">{item.label}</span>
           </NavLink>
         ))}
+        </ScrollableRow>
       </nav>
 
       <div className={`flex transition-all duration-200 ${collapsed ? 'gap-4' : 'gap-8'}`}>

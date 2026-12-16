@@ -156,7 +156,7 @@ export function DockTabs({ model, badge, onChooseChat, onChooseLoom, onCloseChat
                   aria-label={t('dock.tabs.close', { agent: label })}
                   onClick={() => chat.chatId && onCloseChat(chat.chatId)}
                   className={`absolute right-1 top-1/2 -translate-y-1/2 rounded p-0.5 text-gray-500 hover:bg-gray-200 hover:text-gray-700 focus:opacity-100 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-gray-200 ${
-                    chat.selected ? 'opacity-100' : 'opacity-0 group-hover/tab:opacity-100'
+                    chat.selected ? 'opacity-100' : 'can-hover:opacity-0 group-hover/tab:opacity-100'
                   }`}
                 >
                   <X className="h-3 w-3" aria-hidden />

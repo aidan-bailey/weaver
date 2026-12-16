@@ -447,7 +447,7 @@ export default function WatchlistPage() {
                 </span>
               )}
             </button>
-            <Modal open={projectModalOpen} onClose={() => { setProjectModalOpen(false); setProjectSearch('') }} position="top" containerClassName="!pt-[10.3rem]" className="!h-[60vh] !flex !flex-col !overflow-hidden" title={
+            <Modal open={projectModalOpen} onClose={() => { setProjectModalOpen(false); setProjectSearch('') }} position="top" containerClassName="!pt-[10.3rem]" className="!h-[60dvh] !flex !flex-col !overflow-hidden" title={
               <span className="flex items-center flex-1 min-w-0">
                 <span className="truncate">{t('watchlist.filterByProject')}</span>
                 <span className="flex items-center ml-auto shrink-0">

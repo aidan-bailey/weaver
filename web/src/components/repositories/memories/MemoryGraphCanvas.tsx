@@ -729,7 +729,7 @@ export default function MemoryGraphCanvas({
 
   return (
     <div className="relative">
-      <div ref={containerRef} role="img" aria-label={label} className="h-[60vh] min-h-80 w-full overflow-hidden rounded-lg" />
+      <div ref={containerRef} role="img" aria-label={label} className="h-[60dvh] min-h-80 w-full overflow-hidden rounded-lg" />
       {!laidOut && (
         <div role="status" className="absolute inset-0 flex items-center justify-center">
           <Spinner />

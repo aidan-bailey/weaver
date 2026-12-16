@@ -38,7 +38,7 @@ test.describe('Preferences mobile layout', () => {
     await page.waitForLoadState('networkidle');
 
     // Mobile nav should be visible (sm:hidden means visible on mobile)
-    const mobileNav = page.locator('nav.flex').filter({ has: page.getByText('Profile') });
+    const mobileNav = page.getByRole('main').getByRole('navigation').filter({ has: page.getByText('Profile') });
     await expect(mobileNav).toBeVisible();
 
     // All 4 tabs should be visible

@@ -126,11 +126,12 @@ export function StatsTimelineChart({ projectKey }: Props) {
 
   return (
     <div>
-      <div className="flex items-center justify-between mb-3">
+      {/* The range controls drop under the heading when a phone's row can't hold both. */}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 mb-3">
         <h2 className="text-sm font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide">
           {t('projects.overview.activity')}
         </h2>
-        <div className="flex items-center gap-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
           {PRESETS.map((r) => (
             <button
               key={r}

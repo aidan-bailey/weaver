@@ -61,7 +61,10 @@ export function WorkItemMobileCard({ item, namespaceSlug, idBadge, statuses, sho
         <WatchButton projectKey={item.project_key} itemNumber={item.item_number} namespaceSlug={namespaceSlug} isWatching={isWatching} />
       </span>
       <ScrollableRow className="mr-5">
-        {idBadge ?? (
+        {idBadge ? (
+          // Never squeezed by the badges beside it: the row scrolls instead. A long namespace name truncates.
+          <span className="inline-flex shrink-0 max-w-[14rem]">{idBadge}</span>
+        ) : (
           <span className={`shrink-0 font-mono text-sm font-semibold ${isCompleted ? 'text-gray-400 dark:text-gray-500' : 'text-gray-700 dark:text-gray-300'}`}>{item.display_id}</span>
         )}
         <span className={`shrink-0 inline-flex ${isCompleted ? 'opacity-40' : ''}`}><TypeBadge type={item.type} /></span>

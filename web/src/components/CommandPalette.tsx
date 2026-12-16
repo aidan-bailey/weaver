@@ -430,7 +430,7 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
 
       <div className="border-t border-gray-200 dark:border-gray-700" />
 
-      <div ref={listRef} className="max-h-[60vh] overflow-y-auto py-2">
+      <div ref={listRef} className="max-h-[60dvh] overflow-y-auto py-2">
         {/* Navigation — always first, matched live from the first character. */}
         {navSections.map((section) => (
           <div key={section.group} className="mb-2 last:mb-0">

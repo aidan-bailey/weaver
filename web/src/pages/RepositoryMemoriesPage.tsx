@@ -495,7 +495,7 @@ export function RepositoryMemoriesPage() {
       </Button>
       <div className="flex flex-col md:flex-row gap-4 items-start">
         <aside
-          className={`${filesOpen ? 'block' : 'hidden'} md:block w-full md:w-64 shrink-0 max-h-80 md:max-h-[calc(100vh-12rem)] overflow-y-auto border border-gray-200 dark:border-gray-700 rounded-lg p-1`}
+          className={`${filesOpen ? 'block' : 'hidden'} md:block w-full md:w-64 shrink-0 max-h-80 md:max-h-[calc(100dvh-12rem)] overflow-y-auto border border-gray-200 dark:border-gray-700 rounded-lg p-1`}
         >
           <MemorySidebar
             base={base}

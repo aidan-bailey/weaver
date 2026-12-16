@@ -1955,13 +1955,15 @@ func (s *AgentSessionService) relayError(ctx context.Context, row *model.LoomSes
 	return loomError(err)
 }
 
-// applyState stores loom's state on the row and mirrors it on row.
-func (s *AgentSessionService) applyState(ctx context.Context, row *model.LoomSession, st loom.SessionState) {
+// applyState stores loom's state on the row and mirrors it on row. It reports
+// whether the state was stored; the usage, branch and whereabouts stores that
+// follow are best-effort and do not change the answer.
+func (s *AgentSessionService) applyState(ctx context.Context, row *model.LoomSession, st loom.SessionState) bool {
 	at := s.now().UTC()
 	state := model.LoomSessionState{Status: st.Status, Group: st.Group, Verdict: st.Verdict, WaitReason: st.WaitReason}
 	if err := s.sessions.UpdateState(ctx, row.ID, state, at); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("storing loom session state")
-		return
+		return false
 	}
 	row.Status = st.Status
 	row.SessionGroup = nilIfBlank(st.Group)
@@ -1972,6 +1974,7 @@ func (s *AgentSessionService) applyState(ctx context.Context, row *model.LoomSes
 	s.storeUsage(ctx, row, st.Usage)
 	s.storeBranch(ctx, row, st.Branch)
 	s.storeWhereabouts(ctx, row, st.Whereabouts)
+	return true
 }
 
 // storeBranch keeps the branch loom first reported for the session; a stored branch is never

@@ -126,9 +126,10 @@ func (s *AgentFeedSubscription) notify() {
 type agentFeed struct {
 	stream     LoomStreamer
 	listActive func(ctx context.Context) ([]model.LoomSession, error)
-	store      func(ctx context.Context, row *model.LoomSession, st loom.SessionState)
-	now        func() time.Time
-	timing     agentFeedTiming
+	// store writes st on row and reports whether the state was stored.
+	store  func(ctx context.Context, row *model.LoomSession, st loom.SessionState) bool
+	now    func() time.Time
+	timing agentFeedTiming
 
 	// changed holds one token when the subscriber count changed; one
 	// goroutine at a time waits on it (the run loop, or its linger watcher
@@ -159,7 +160,7 @@ type agentFeed struct {
 }
 
 func newAgentFeed(stream LoomStreamer, listActive func(context.Context) ([]model.LoomSession, error),
-	store func(context.Context, *model.LoomSession, loom.SessionState), now func() time.Time) *agentFeed {
+	store func(context.Context, *model.LoomSession, loom.SessionState) bool, now func() time.Time) *agentFeed {
 	return &agentFeed{
 		stream: stream, listActive: listActive, store: store, now: now, timing: defaultAgentFeedTiming(),
 		changed: make(chan struct{}, 1), done: make(chan struct{}),
@@ -529,12 +530,15 @@ func (f *agentFeed) dropDeferred() {
 }
 
 // storeState stores st on row unless it is what the feed last stored for id.
+// A failed store records nothing, so the same state arriving again is stored
+// again instead of leaving the row stale.
 func (f *agentFeed) storeState(ctx context.Context, row *model.LoomSession, id int64, st loom.SessionState) {
 	if last, ok := f.lastStored[id]; ok && reflect.DeepEqual(last, st) {
 		return
 	}
-	f.store(ctx, row, st)
-	f.lastStored[id] = st
+	if f.store(ctx, row, st) {
+		f.lastStored[id] = st
+	}
 }
 
 // signal flags session or turns for every subscription of item.

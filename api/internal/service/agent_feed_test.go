@@ -125,7 +125,12 @@ type feedSessions struct {
 	stored    []feedStore
 	endCalls  int
 	onStore   func() // called in UpdateState, before the store
+	// failStores is how many of the next UpdateState calls fail, each with
+	// errStoreRefused before it changes the row.
+	failStores int
 }
+
+var errStoreRefused = errors.New("the store refused the write")
 
 type feedStore struct {
 	row    uuid.UUID
@@ -146,6 +151,10 @@ func (f *feedSessions) UpdateState(ctx context.Context, id uuid.UUID, st model.L
 		f.onStore()
 	}
 	f.stored = append(f.stored, feedStore{row: id, status: st.Status})
+	if f.failStores > 0 {
+		f.failStores--
+		return errStoreRefused
+	}
 	return f.asFakeSessions.UpdateState(ctx, id, st, at)
 }
 
@@ -654,6 +663,42 @@ func TestAgentFeed_UnchangedStateIsNotStoredAgain(t *testing.T) {
 	}
 	if stored := e.rows.stores(); len(stored) != 1 {
 		t.Fatalf("UpdateState calls = %d (%+v), want 1", len(stored), stored)
+	}
+}
+
+// A store that failed leaves the row stale, so the same state arriving again
+// (a reconnect's snapshot, a repeated event) must be stored, not skipped as
+// already stored.
+func TestAgentFeed_StateWhoseStoreFailedIsStoredWhenItArrivesAgain(t *testing.T) {
+	e := newFeedEnv(t)
+	sub := e.subscribe(t, e.itemA)
+	e.stream.waitOpen(t)
+	e.rows.mu.Lock()
+	e.rows.failStores = 1
+	e.rows.mu.Unlock()
+
+	e.stream.send(t, sessionEvent(42, "Ready"))
+	waitWake(t, sub)
+	sub.Take()
+	e.stream.send(t, sessionEvent(42, "Ready"))
+	waitWake(t, sub)
+	sub.Take()
+	if stored := e.rows.stores(); len(stored) != 2 {
+		t.Fatalf("UpdateState calls = %d (%+v), want 2: the failed store, then the retry", len(stored), stored)
+	}
+	e.rows.mu.Lock()
+	status := e.rows.rows[e.rowA].Status
+	e.rows.mu.Unlock()
+	if status != "Ready" {
+		t.Fatalf("row status = %q, want Ready after the retry", status)
+	}
+
+	// Once stored, the same state is skipped again.
+	e.stream.send(t, sessionEvent(42, "Ready"))
+	waitWake(t, sub)
+	sub.Take()
+	if stored := e.rows.stores(); len(stored) != 2 {
+		t.Fatalf("UpdateState calls = %d after the stored state arrived again, want 2", len(stored))
 	}
 }
 

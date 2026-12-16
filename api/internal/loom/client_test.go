@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -1253,5 +1254,200 @@ func TestJobLog(t *testing.T) {
 	s.on("GET", "/api/v1/sessions/12/jobs/216/log", 504, ``)
 	if _, err := c.JobLog(context.Background(), 12, 216, ""); !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("504: %v", err)
+	}
+}
+
+func TestClient_Workspaces_CarriesOrigin(t *testing.T) {
+	id := uuid.New()
+	s, c := newStub(t)
+	s.on("GET", "/api/v1/workspaces", 200,
+		`[{"name":"a","label":"a","origin":{"kind":"weaver","repository_id":"`+id.String()+`"}},{"name":"b","label":"b"}]`)
+	ws, err := c.Workspaces(context.Background())
+	if err != nil || len(ws) != 2 {
+		t.Fatalf("got %+v, %v", ws, err)
+	}
+	if ws[0].Origin == nil || ws[0].Origin.Kind != OriginWeaver || ws[0].Origin.RepositoryID != id.String() {
+		t.Fatalf("first origin %+v", ws[0].Origin)
+	}
+	if ws[1].Origin != nil {
+		t.Fatalf("second origin %+v, want nil", ws[1].Origin)
+	}
+}
+
+func TestClient_EnsureWorkspace(t *testing.T) {
+	id := uuid.New()
+	for _, tc := range []struct {
+		retry bool
+		body  string
+	}{{true, `{"retry":true}`}, {false, `{"retry":false}`}} {
+		rec, c := newLandServer(t, 200, `{"state":"cloning","workspace":"","origin":null,"error":""}`)
+		got, err := c.EnsureWorkspace(context.Background(), id, tc.retry)
+		if err != nil || got.State != SetupCloning || got.Origin != nil {
+			t.Fatalf("retry %v: got %+v, %v", tc.retry, got, err)
+		}
+		if rec.method != "PUT" || rec.path != "/api/v1/weaver/repositories/"+id.String()+"/workspace" {
+			t.Fatalf("request %s %s", rec.method, rec.path)
+		}
+		if rec.contentType != "application/json" || rec.body != tc.body {
+			t.Fatalf("content type %q, body %q, want %q", rec.contentType, rec.body, tc.body)
+		}
+	}
+}
+
+func TestClient_EnsureWorkspace_DecodesAReadySetup(t *testing.T) {
+	id := uuid.New()
+	_, c := newLandServer(t, 200, `{"state":"ready","workspace":"w","origin":{"kind":"weaver","repository_id":"`+id.String()+`"},"error":""}`)
+	got, err := c.EnsureWorkspace(context.Background(), id, false)
+	want := WorkspaceSetup{State: SetupReady, Workspace: "w", Origin: &WorkspaceOrigin{Kind: OriginWeaver, RepositoryID: id.String()}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
+func TestClient_EnsureWorkspace_Statuses(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		check  func(t *testing.T, err error)
+	}{
+		{"404 is an older loom", 404, `{"error":"not found"}`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrWorkspaceSetupUnsupported) || errors.Is(err, ErrNotFound) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"405 is an older loom", 405, ``, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrWorkspaceSetupUnsupported) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"409 is a refusal", 409, `{"error":"several workspaces match"}`, func(t *testing.T, err error) {
+			var rej *RejectedError
+			if !errors.As(err, &rej) || rej.Status != 409 || rej.Message != "several workspaces match" {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"401 is unauthorized", 401, ``, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"503 is unreachable", 503, ``, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotSent) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, c := newLandServer(t, tc.status, tc.body)
+			_, err := c.EnsureWorkspace(context.Background(), uuid.New(), false)
+			tc.check(t, err)
+		})
+	}
+}
+
+func TestClient_EnsureWorkspace_UnknownState(t *testing.T) {
+	for _, body := range []string{`{"state":"sleeping"}`, `{}`, `{"state":`} {
+		_, c := newLandServer(t, 200, body)
+		if _, err := c.EnsureWorkspace(context.Background(), uuid.New(), false); !errors.Is(err, ErrInvalidBody) {
+			t.Fatalf("body %q: got %v", body, err)
+		}
+	}
+}
+
+func TestClient_SetWorkspaceOrigin(t *testing.T) {
+	id := uuid.New()
+	rec, c := newLandServer(t, 200, `{"origin":{"kind":"weaver","repository_id":"`+id.String()+`"},"warning":"pushed nothing"}`)
+	got, err := c.SetWorkspaceOrigin(context.Background(), id, "w", TargetWeaver)
+	if err != nil {
+		t.Fatalf("set origin: %v", err)
+	}
+	want := OriginMove{Origin: WorkspaceOrigin{Kind: OriginWeaver, RepositoryID: id.String()}, Warning: "pushed nothing"}
+	if got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	if rec.method != "PUT" || rec.path != "/api/v1/weaver/repositories/"+id.String()+"/origin" {
+		t.Fatalf("request %s %s", rec.method, rec.path)
+	}
+	if rec.contentType != "application/json" || rec.body != `{"workspace":"w","target":"weaver"}` {
+		t.Fatalf("content type %q, body %q", rec.contentType, rec.body)
+	}
+}
+
+func TestClient_SetWorkspaceOrigin_Statuses(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		check  func(t *testing.T, err error)
+	}{
+		{"404 is an older loom", 404, `{"error":"not found"}`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrWorkspaceSetupUnsupported) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"405 is an older loom", 405, ``, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrWorkspaceSetupUnsupported) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"409 is a refusal", 409, `{"error":"the workspace has unpushed commits"}`, func(t *testing.T, err error) {
+			var rej *RejectedError
+			if !errors.As(err, &rej) || rej.Status != 409 || rej.Message != "the workspace has unpushed commits" {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"503 is unreachable and may have been sent", 503, ``, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotSent) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"a body that is not an object is invalid", 200, `["ok"]`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrInvalidBody) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+		{"a cut body is invalid", 200, `{"origin":`, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrInvalidBody) {
+				t.Fatalf("got %v", err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, c := newLandServer(t, tc.status, tc.body)
+			_, err := c.SetWorkspaceOrigin(context.Background(), uuid.New(), "w", TargetGitHub)
+			tc.check(t, err)
+		})
+	}
+}
+
+func TestClient_SetWorkspaceOrigin_NotSent(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	c := New(srv.URL, "secret")
+	srv.Close()
+	_, err := c.SetWorkspaceOrigin(context.Background(), uuid.New(), "w", TargetWeaver)
+	if !errors.Is(err, ErrNotSent) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// Both calls outlast loom's 30 s token 503 only on their own client, so with
+// the default client broken both must still get through.
+func TestOriginCalls_SendThroughTheirOwnClient(t *testing.T) {
+	if got := New("http://x", "t").originHTTP.Timeout; got != OriginTimeout {
+		t.Fatalf("origin timeout %v, want %v", got, OriginTimeout)
+	}
+	if OriginTimeout <= 30*time.Second {
+		t.Fatalf("OriginTimeout %v does not outlast loom's 30 s token 503", OriginTimeout)
+	}
+	_, c := newLandServer(t, 200, `{"state":"ready","origin":{"kind":"none","repository_id":""}}`)
+	c.http = &http.Client{Transport: refusingTransport{}}
+	if _, err := c.EnsureWorkspace(context.Background(), uuid.New(), false); err != nil {
+		t.Errorf("EnsureWorkspace used the default client: %v", err)
+	}
+	if _, err := c.SetWorkspaceOrigin(context.Background(), uuid.New(), "w", TargetWeaver); err != nil {
+		t.Errorf("SetWorkspaceOrigin used the default client: %v", err)
 	}
 }

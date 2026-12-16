@@ -1181,15 +1181,16 @@ func TestTransitionActionCreate_AgentErrorParams(t *testing.T) {
 	}
 }
 
-// An agent whose tool set code lacks reads as unknown to the action's author;
-// any other failure to resolve is not a validation error.
+// An agent whose tool set code lacks exists, so the action's author gets the
+// tool-set key, not the unknown-agent one. Any other failure to resolve is not
+// a validation error.
 func TestTransitionActionCreate_ResolveErrors(t *testing.T) {
 	f := newTransitionActionFixture()
 	in := CreateTransitionActionInput{ActionType: model.TransitionActionRunAgent, Agent: strPtr("assistant"), SkillName: strPtr("triage")}
 
 	f.svc.SetAgents(&fakeActionAgents{err: errAssistantToolSetUnknown})
 	_, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID, in)
-	wantKey(t, err, model.ErrValidation, "transition_action_agent_unknown")
+	wantKey(t, err, model.ErrConflict, "assistant_toolset_unknown")
 
 	f.svc.SetAgents(&fakeActionAgents{err: errors.New("db down")})
 	_, err = f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID, in)

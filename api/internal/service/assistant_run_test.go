@@ -1120,6 +1120,7 @@ func TestAssistantRunEnded_SentencesByReasonAndCode(t *testing.T) {
 		{"assistant_unavailable", "", "the AI assistant is not available"},
 		{"assistant_skill_unknown", "", skill},
 		{"transition_action_agent_unknown", "", "the agent Assistant no longer exists"},
+		{"assistant_toolset_unknown", "", "the assistant runner does not know the tool set of the agent Assistant"},
 		{"transition_action_agent_not_unattended", "", "the agent Assistant can no longer run from a move (its unattended rule is off)"},
 		{"assistant_run_timed_out", "", "it was still running after 30 minutes and was stopped"},
 		{"assistant_run_interrupted", "", "Weaver restarted while it was running"},
@@ -1631,6 +1632,46 @@ func TestAssistantRunEnqueue_AgentRefusals(t *testing.T) {
 				t.Fatal("a refused enqueue stored a run")
 			}
 		})
+	}
+}
+
+// An agent whose tool set the assistant container lacks exists: the move is
+// refused with the tool-set key, not the key that says the agent is gone.
+func TestAssistantRunEnqueue_ToolSetUnknownIsRefusedWithItsOwnKey(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	e.agents.err = errAssistantToolSetUnknown
+	_, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), e.enqueueIn(""))
+	runWantKey(t, err, "assistant_toolset_unknown")
+	if !errors.Is(err, model.ErrConflict) {
+		t.Fatalf("err %v is not a conflict", err)
+	}
+	if len(e.store.enqueued) != 0 {
+		t.Fatal("a refused enqueue stored a run")
+	}
+}
+
+// A run queued before the container lost its agent's tool set ends at its
+// start with the tool-set key, and its note does not say the agent is gone.
+func TestAssistantRun_ToolSetUnknownFailsAtStartWithItsOwnKey(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	r := e.queue(t)
+	e.agents.err = errAssistantToolSetUnknown
+	e.svc.Pass(context.Background())
+	got := e.endedRuns()
+	if len(got) != 1 || got[0].id != r.ID || !got[0].queued || got[0].state != model.AssistantRunFailed || got[0].reason != "assistant_toolset_unknown" {
+		t.Fatalf("ended = %+v", got)
+	}
+	if n := e.notes(); len(n) != 1 || n[0].key != "assistant_toolset_unknown" || n[0].started {
+		t.Fatalf("notes = %+v", n)
+	}
+	if len(e.comments.posted) != 1 {
+		t.Fatalf("comments = %d, want the failure note", len(e.comments.posted))
+	}
+	if body := e.comments.posted[0].input.Body; strings.Contains(body, "no longer exists") {
+		t.Fatalf("the note says the agent is gone: %q", body)
+	}
+	if len(e.chats.ensured) != 0 || len(e.store.marked) != 0 || len(e.chats.started) != 0 {
+		t.Fatalf("the run went on: ensured %v, marked %v, started %v", e.chats.ensured, e.store.marked, e.chats.started)
 	}
 }
 

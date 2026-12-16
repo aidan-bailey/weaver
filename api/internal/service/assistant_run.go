@@ -184,7 +184,8 @@ func (s *AssistantRunService) Wake() {
 // when the action names no skill. The outcome is "queued", or "already_queued"
 // when a queued run for the same item and action exists. It refuses what a
 // later pass would only fail on: an unavailable assistant, a mover who is not a
-// system admin, an agent that is gone or turned off, a skill that does not
+// system admin, an agent that is gone, turned off or names a tool set the
+// assistant container lacks, a skill that does not
 // resolve on the item, a prompt that came out empty with no skill, and a
 // message over the assistant's limit.
 func (s *AssistantRunService) Enqueue(ctx context.Context, info *model.AuthInfo, in AssistantRunEnqueue) (string, uuid.UUID, error) {
@@ -272,11 +273,20 @@ func errTransitionActionAgentNotUnattended(key string) error {
 		fmt.Sprintf("the agent %q can't run from a move: its unattended rule is off", key), map[string]string{"agent": key})
 }
 
-// isAgentGone reports whether err says the agent is missing or deleted (or
-// names a tool set the code lacks), as opposed to a failure to look it up.
+// isAgentGone reports whether err says the agent is missing or deleted, as
+// opposed to a failure to look it up. An agent whose tool set the container
+// lacks exists, so it is not gone: isToolSetUnknown names that case.
 func isAgentGone(err error) bool {
 	k, _ := model.ErrorKey(err)
-	return k == errAssistantAgentUnknown.Key || k == errAssistantToolSetUnknown.Key
+	return k == errAssistantAgentUnknown.Key
+}
+
+// isToolSetUnknown reports whether err says the agent names a tool set the
+// assistant container does not know; a run or action for it ends with that
+// error's key, not the one that says the agent is gone.
+func isToolSetUnknown(err error) bool {
+	k, _ := model.ErrorKey(err)
+	return k == errAssistantToolSetUnknown.Key
 }
 
 // enqueueAgent resolves the agent the action names, by the row id the action
@@ -293,6 +303,9 @@ func (s *AssistantRunService) enqueueAgent(ctx context.Context, a model.Transiti
 	if err != nil {
 		if isAgentGone(err) {
 			return nil, errTransitionActionAgentUnknown(key)
+		}
+		if isToolSetUnknown(err) {
+			return nil, errAssistantToolSetUnknown
 		}
 		return nil, fmt.Errorf("resolving the run's agent: %w", err)
 	}
@@ -446,6 +459,9 @@ func (s *AssistantRunService) startQueued(ctx context.Context, r *model.Assistan
 		return runNotStarted
 	case err != nil && isAgentGone(err):
 		s.endQueued(ctx, r, model.AssistantRunFailed, transitionActionAgentUnknown, map[string]string{"agent": r.AgentName}, true)
+		return runNotStarted
+	case err != nil && isToolSetUnknown(err):
+		s.endQueued(ctx, r, model.AssistantRunFailed, errAssistantToolSetUnknown.Key, nil, true)
 		return runNotStarted
 	case err != nil:
 		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: resolving the run's agent")
@@ -728,6 +744,8 @@ func (s *AssistantRunService) failureSentence(r *model.AssistantRun, key string,
 		return fmt.Sprintf("the skill /%s no longer exists for this item", runSkillName(r))
 	case transitionActionAgentUnknown:
 		return fmt.Sprintf("the agent %s no longer exists", r.AgentName)
+	case errAssistantToolSetUnknown.Key:
+		return fmt.Sprintf("the assistant runner does not know the tool set of the agent %s", r.AgentName)
 	case transitionActionAgentNotUnattended:
 		return fmt.Sprintf("the agent %s can no longer run from a move (its unattended rule is off)", r.AgentName)
 	case assistantRunTimedOut:

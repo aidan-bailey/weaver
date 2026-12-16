@@ -334,6 +334,9 @@ func (s *TransitionActionService) resolveActionAgent(ctx context.Context, a *mod
 		if isAgentGone(err) {
 			return errTransitionActionAgentUnknown(key)
 		}
+		if isToolSetUnknown(err) {
+			return errAssistantToolSetUnknown
+		}
 		return fmt.Errorf("resolving the action's agent: %w", err)
 	}
 	if r.Rule == assistant.UnattendedOff {

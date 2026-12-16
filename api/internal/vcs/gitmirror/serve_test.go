@@ -335,6 +335,12 @@ func TestServer_ExistsAndHasLayout(t *testing.T) {
 	if !s.HasLayout(id) {
 		t.Error("HasLayout = false for a directory with the layout file")
 	}
+	if err := os.WriteFile(filepath.Join(dir, LayoutFile), []byte("3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if s.HasLayout(id) {
+		t.Error("HasLayout = true for a layout version this build does not know")
+	}
 	if !s.RootWritable() {
 		t.Error("RootWritable = false for a temp directory")
 	}

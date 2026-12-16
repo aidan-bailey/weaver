@@ -160,6 +160,79 @@ func TestEnsure_FinishesConversionCutShort(t *testing.T) {
 	}
 }
 
+func TestCheckLayout(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   *string // nil: no layout file
+		converted bool
+		unknown   bool
+	}{
+		{"absent", nil, false, false},
+		{"version 2", ptr("2\n"), true, false},
+		{"version 2 without a newline", ptr("2"), true, false},
+		{"empty, as a write cut short leaves it", ptr(""), false, false},
+		{"only whitespace", ptr(" \n"), false, false},
+		{"a later version", ptr("3\n"), false, true},
+		{"an earlier version", ptr("1\n"), false, true},
+		{"text", ptr("two\n"), false, true},
+		{"version 2 and more", ptr("2\n3\n"), false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tt.content != nil {
+				if err := os.WriteFile(filepath.Join(dir, LayoutFile), []byte(*tt.content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			converted, err := CheckLayout(dir)
+			if converted != tt.converted || errors.Is(err, ErrUnknownLayout) != tt.unknown || (err != nil) != tt.unknown {
+				t.Errorf("CheckLayout = %v, %v; want converted=%v, unknown version error=%v", converted, err, tt.converted, tt.unknown)
+			}
+			if got := HasLayout(dir); got != tt.converted {
+				t.Errorf("HasLayout = %v, want %v: only version 2 is a converted mirror", got, tt.converted)
+			}
+		})
+	}
+}
+
+func ptr(s string) *string { return &s }
+
+func TestCheckLayout_UnreadableFileIsNotAnUnknownVersion(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, LayoutFile), 0o755); err != nil { // a directory cannot be read as a file
+		t.Fatal(err)
+	}
+	converted, err := CheckLayout(dir)
+	if converted || err == nil || errors.Is(err, ErrUnknownLayout) {
+		t.Errorf("CheckLayout = %v, %v; want false and a read error that is not ErrUnknownLayout", converted, err)
+	}
+}
+
+// A layout file this build cannot read means a newer Weaver converted the
+// mirror: Ensure stops with a clear error instead of converting it back.
+func TestEnsure_UnknownLayoutIsNotConverted(t *testing.T) {
+	up := newUpstream(t)
+	dir := oldMirrorT(t, up)
+	before := gitT(t, dir, "config", "--get-all", "remote.origin.fetch")
+	if err := os.WriteFile(filepath.Join(dir, LayoutFile), []byte("3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := testMirror().Ensure(context.Background(), dir, fileURL(up))
+	if !errors.Is(err, ErrUnknownLayout) || !strings.Contains(err.Error(), `"3"`) {
+		t.Fatalf("Ensure = %v, want ErrUnknownLayout naming the version", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, LayoutFile)); string(b) != "3\n" {
+		t.Errorf("layout file = %q, want 3 left as it was", b)
+	}
+	if got := gitT(t, dir, "config", "--get-all", "remote.origin.fetch"); got != before {
+		t.Errorf("fetch refspecs = %q, want %q untouched", got, before)
+	}
+	if got := gitT(t, dir, "for-each-ref", "refs/upstream"); got != "" {
+		t.Errorf("refs/upstream = %q, want none: nothing was converted", got)
+	}
+}
+
 func TestEnsure_ConvertedMirrorIsLeftAlone(t *testing.T) {
 	ctx := context.Background()
 	up := newUpstream(t)

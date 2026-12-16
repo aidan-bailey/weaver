@@ -27,6 +27,7 @@ var (
 	ErrHostBlocked          = errors.New("mirror host blocked")
 	ErrTimeout              = errors.New("mirror fetch timed out")
 	ErrSubcommandNotAllowed = errors.New("git subcommand not allowed")
+	ErrUnknownLayout        = errors.New("mirror layout version not known")
 )
 
 // pushURL makes even a hand-run git push from a mirror fail.
@@ -54,10 +55,35 @@ const oldHeadsRefspec = "+refs/heads/*:refs/heads/*"
 // fetchRefspecs are the fetch refspecs of a mirror in the fork layout.
 var fetchRefspecs = []string{"+refs/heads/*:" + upstreamHeadsPrefix + "*", "+refs/tags/*:refs/tags/*"}
 
-// HasLayout reports whether dir holds a mirror in the fork layout.
-func HasLayout(dir string) bool {
+// CheckLayout reports whether dir holds a mirror in the fork layout. A missing
+// LayoutFile, or an empty one (a write cut short), is a mirror not converted
+// yet: false and no error. A file holding any other text is a version this
+// build does not know, which a newer Weaver may have written: false and an
+// error wrapping ErrUnknownLayout, so nothing converts or removes it.
+func CheckLayout(dir string) (bool, error) {
 	b, err := os.ReadFile(filepath.Join(dir, LayoutFile))
-	return err == nil && strings.TrimSpace(string(b)) == layoutVersion
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading %s: %w", LayoutFile, err)
+	}
+	switch v := strings.TrimSpace(string(b)); v {
+	case layoutVersion:
+		return true, nil
+	case "":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%w: %s in %s holds %q", ErrUnknownLayout, LayoutFile, dir, v)
+	}
+}
+
+// HasLayout reports whether dir holds a mirror in the fork layout. Only a file
+// holding the current version counts: a mirror whose version is unknown has no
+// layout this build can serve a push into.
+func HasLayout(dir string) bool {
+	ok, err := CheckLayout(dir)
+	return ok && err == nil
 }
 
 // Resolver looks up a host's addresses.
@@ -99,16 +125,22 @@ func New(opts Options) *Mirror {
 // leaves a half-made mirror at dir; an existing one has its URL updated if it
 // changed (url with .git appended, which Fetch may have switched to, counts
 // as unchanged) and is converted to the fork layout when LayoutFile is
-// missing.
+// missing. An existing mirror whose LayoutFile holds a version this build does
+// not know is left as it is and Ensure returns an error wrapping
+// ErrUnknownLayout.
 func (m *Mirror) Ensure(ctx context.Context, dir, url string) error {
 	if _, err := os.Stat(dir); err == nil {
+		converted, err := CheckLayout(dir)
+		if err != nil {
+			return fmt.Errorf("checking mirror layout: %w", err)
+		}
 		cur, err := m.r.run(ctx, runOpts{dir: dir}, "config", "--get", "remote.origin.url")
 		if cur = strings.TrimSpace(cur); err != nil || (cur != url && cur != url+".git") {
 			if _, err := m.r.run(ctx, runOpts{dir: dir}, "config", "remote.origin.url", url); err != nil {
 				return fmt.Errorf("updating mirror url: %w", err)
 			}
 		}
-		if !HasLayout(dir) {
+		if !converted {
 			return m.convert(ctx, dir)
 		}
 		return nil

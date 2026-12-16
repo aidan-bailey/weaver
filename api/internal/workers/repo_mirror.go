@@ -281,7 +281,9 @@ func (t *MirrorTask) writeList(ctx context.Context) error {
 // holdsOwnWork reports whether the mirror at dir holds commits no upstream
 // has, which only Weaver's copy keeps. A directory that does not exist, or a
 // mirror still in the old layout (no refs/upstream/*, so every branch would
-// look like own work, and it never took a push), holds none.
+// look like own work, and it never took a push), holds none. A mirror whose
+// layout version is unknown is an error, so the caller keeps it: a newer
+// Weaver may have taken pushes into it.
 func (t *MirrorTask) holdsOwnWork(ctx context.Context, dir string) (bool, error) {
 	_, err := os.Stat(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -290,7 +292,11 @@ func (t *MirrorTask) holdsOwnWork(ctx context.Context, dir string) (bool, error)
 	if err != nil {
 		return false, fmt.Errorf("checking %s: %w", dir, err)
 	}
-	if !gitmirror.HasLayout(dir) {
+	converted, err := gitmirror.CheckLayout(dir)
+	if err != nil {
+		return false, fmt.Errorf("checking %s: %w", dir, err)
+	}
+	if !converted {
 		return false, nil
 	}
 	return t.git.HasOwnWork(ctx, dir)

@@ -638,6 +638,35 @@ func TestMirrorTask_Prune_ForgetsAKeptMirrorThatIsNoLongerKept(t *testing.T) {
 	}
 }
 
+// A layout version this build does not know is no proof the mirror holds
+// nothing: a newer Weaver may have taken pushes into it, so prune keeps it,
+// reports the check as failed and never asks git about its branches.
+func TestMirrorTask_Prune_KeepsMirrorWithUnknownLayout(t *testing.T) {
+	dir, id, mirrorDir := pruneFixture(t, true)
+	if err := os.WriteFile(filepath.Join(mirrorDir, gitmirror.LayoutFile), []byte("3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := newFakeMirrorStore()
+	store.prunable = []uuid.UUID{id}
+	store.ids = map[uuid.UUID]bool{id: true}
+	git := &fakeMirrorGit{}
+	task := newTestMirrorTask(store, git, fakeCreds{}, testMirrorCfg(dir), zerolog.Nop())
+
+	err := task.prune(context.Background())
+	if !errors.Is(err, gitmirror.ErrUnknownLayout) {
+		t.Errorf("prune = %v, want an error wrapping ErrUnknownLayout", err)
+	}
+	if !dirExists(mirrorDir) {
+		t.Error("a mirror with an unknown layout version was removed")
+	}
+	if len(store.deleted) != 0 {
+		t.Errorf("deleted rows = %v, want none", store.deleted)
+	}
+	if git.ownWorkChecks() != 0 {
+		t.Errorf("%d own-work checks, want 0", git.ownWorkChecks())
+	}
+}
+
 func TestMirrorTask_Prune_RemovesMirrorWithoutOwnWork(t *testing.T) {
 	dir, id, mirrorDir := pruneFixture(t, true)
 	store := newFakeMirrorStore()

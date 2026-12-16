@@ -110,6 +110,7 @@ type gitEnvConfig struct {
 	failBurst     int
 	unmirrored    bool // no project uses the repository, so there is no copy
 	noLayout      bool // the copy has not been converted to the hosted layout
+	layoutText    string // when set, the layout file holds this: a version this build does not know
 	hostingOff    bool // MIRROR_DIR is unset: the service has no mirror server
 	readOnlyDir   bool // the copy's directory is not writable (skips as root)
 }
@@ -212,6 +213,11 @@ func newGitTestServer(t *testing.T, mod ...func(*gitEnvConfig)) *gitEnv {
 		}
 	}
 
+	if cfg.layoutText != "" {
+		if err := os.WriteFile(filepath.Join(mirrorDir, gitmirror.LayoutFile), []byte(cfg.layoutText), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if cfg.noLayout {
 		if err := os.Remove(filepath.Join(mirrorDir, gitmirror.LayoutFile)); err != nil {
 			t.Fatal(err)
@@ -642,6 +648,8 @@ func TestGit_ReadinessRefusals(t *testing.T) {
 		{"a repository no project uses", func(c *gitEnvConfig) { c.unmirrored = true }, false, 409,
 			"this repository is not used by any project, so Weaver holds no copy of it"},
 		{"a copy not yet converted to the hosted layout", func(c *gitEnvConfig) { c.noLayout = true }, true, 409,
+			"Weaver's copy is not ready for pushes yet; it converts at its next sync"},
+		{"a copy whose layout version is unknown", func(c *gitEnvConfig) { c.layoutText = "3\n" }, true, 409,
 			"Weaver's copy is not ready for pushes yet; it converts at its next sync"},
 		{"MIRROR_DIR unset", func(c *gitEnvConfig) { c.hostingOff = true }, false, 503,
 			"repository hosting is not available"},

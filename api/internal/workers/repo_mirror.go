@@ -53,10 +53,9 @@ type MirrorConfig struct {
 // MirrorTask is the repository.mirror periodic task: it keeps a copy Weaver
 // hosts of every repository linked to a project, following its upstream. Its
 // cleanup never deletes a copy that holds commits upstream lacks (see
-// holdsOwnWork). Run never waits on a
-// fetch, because the scheduler runs it synchronously: syncs run in a pool of
-// Concurrency goroutines, each under a database lease so that other worker
-// replicas skip the repository.
+// holdsOwnWork). Run never waits on a fetch, because the scheduler runs it
+// synchronously: syncs run in a pool of Concurrency goroutines, each under a
+// database lease so that other worker replicas skip the repository.
 type MirrorTask struct {
 	store  mirrorStore
 	git    mirrorGit
@@ -284,9 +283,11 @@ func (t *MirrorTask) writeList(ctx context.Context) error {
 // mirror still in the old layout (no refs/upstream/*, so every branch would
 // look like own work, and it never took a push), holds none.
 func (t *MirrorTask) holdsOwnWork(ctx context.Context, dir string) (bool, error) {
-	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+	_, err := os.Stat(dir)
+	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
-	} else if err != nil {
+	}
+	if err != nil {
 		return false, fmt.Errorf("checking %s: %w", dir, err)
 	}
 	if !gitmirror.HasLayout(dir) {

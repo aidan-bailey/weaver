@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -309,10 +310,16 @@ func TestCIHandler_ListValidation(t *testing.T) {
 		t.Errorf("20 run IDs: status %d, want 200", w.Code)
 	}
 
-	// A cursor only the repository can judge: its ErrValidation is a 400.
-	e.runs.listErr = model.NewKeyedError(model.ErrValidation, "invalid_cursor", "invalid cursor", nil)
-	if w := e.get("?cursor=garbage"); w.Code != http.StatusBadRequest {
-		t.Errorf("bad cursor: status %d, want 400", w.Code)
+	// A cursor only the repository can judge: its ErrValidation, unkeyed as
+	// decodeCIRunCursor returns it, is a 400 with the fixed message the other
+	// lists send, not the service's wrap text.
+	e.runs.listErr = fmt.Errorf("%w: invalid cursor", model.ErrValidation)
+	w := e.get("?cursor=garbage")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("bad cursor: status %d, want 400: %s", w.Code, w.Body.String())
+	}
+	if e := decodeMap(t, w)["error"].(map[string]any); e["code"] != CodeValidationError || e["message"] != "invalid cursor parameter" {
+		t.Errorf("bad cursor: error = %v, want %s with message %q", e, CodeValidationError, "invalid cursor parameter")
 	}
 }
 

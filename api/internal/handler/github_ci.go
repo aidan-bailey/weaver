@@ -225,6 +225,12 @@ func (h *GitHubCIHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	page, err := h.ci.List(r.Context(), info, parseScopeQuery(q), f)
 	if err != nil {
+		// Only the repository can judge the opaque cursor, and an unkeyed
+		// validation error from it is the cursor's: answer as the other lists do.
+		if key, _ := model.ErrorKey(err); f.Cursor != "" && key == "" && errors.Is(err, model.ErrValidation) {
+			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid cursor parameter")
+			return
+		}
 		handleCIError(w, r, err, "failed to list CI runs")
 		return
 	}

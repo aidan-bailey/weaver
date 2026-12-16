@@ -111,7 +111,9 @@ export function CIRunsView({ scope, basePath, showNamespace, canManageHref, head
 
   // Nothing to list until the summary says the scope has a repository.
   const hasRepository = repositories.length > 0
-  const list = useCIRunList(scope, filter, hasRepository && !unknownRepository)
+  // With a repository filter, wait for the scope's own summary: the previous scope's placeholder could hold the
+  // repository, and a list sent under it would flash "No CI runs match these filters" until the drop below.
+  const list = useCIRunList(scope, filter, hasRepository && !unknownRepository && (!filter.repository || ownSummary !== undefined))
   const runs = list.data?.pages.flatMap((page) => page.data) ?? []
 
   // The run page's back link restores the filters from this.

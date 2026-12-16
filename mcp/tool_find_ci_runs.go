@@ -241,12 +241,20 @@ func ciRunLabel(r ciRun) string {
 	return label
 }
 
+// ciRunLine is one run of the list: its state, then its label, repository,
+// branch, commit, title and age. A running run's state says how long it has
+// run instead ("running since 14m ago", from its start or else its
+// creation), so a model can tell a new run from a stuck one.
 func ciRunLine(r ciRun) string {
-	when := ciAge(r.CreatedAt)
+	state, when := r.State, " "+ciAge(r.CreatedAt)
 	if r.State == "running" {
-		when = "running"
+		since := r.CreatedAt
+		if r.StartedAt != nil {
+			since = *r.StartedAt
+		}
+		state, when = "running since "+ciAge(since), ""
 	}
-	return fmt.Sprintf("- %s %s %s %s %s %q %s run %d\n", r.State, ciRunLabel(r), r.Repository.label(),
+	return fmt.Sprintf("- %s %s %s %s %s %q%s run %d\n", state, ciRunLabel(r), r.Repository.label(),
 		ciBranch(r.HeadBranch), ciShortSHA(r.HeadSHA), ciText(r.Title, 100), when, r.RunID)
 }
 

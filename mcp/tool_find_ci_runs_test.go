@@ -175,10 +175,14 @@ func TestFindCIRuns_List(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("want 2 run lines, got %d:\n%s", len(lines), recent)
 	}
-	for _, w := range []string{"running", "CI #813", "acme/weaver", "aidanb/adevt-1464", "1f0e2aa", `"[ADEVT-1464] CI page"`, "run 41234567999"} {
+	for _, w := range []string{"running since 14m ago", "CI #813", "acme/weaver", "aidanb/adevt-1464", "1f0e2aa", `"[ADEVT-1464] CI page"`, "run 41234567999"} {
 		if !strings.Contains(lines[0], w) {
 			t.Errorf("running line lacks %q: %s", w, lines[0])
 		}
+	}
+	// The state once, with how long the run has run, so a new run and a stuck one differ.
+	if n := strings.Count(lines[0], "running"); n != 1 {
+		t.Errorf("running line says running %d times, want once: %s", n, lines[0])
 	}
 	for _, w := range []string{"failed", "CI #812", "acme/weaver", "main", "a73c6cb", "Merge branch", "14m ago", "run 41234567890"} {
 		if !strings.Contains(lines[1], w) {

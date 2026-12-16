@@ -112,8 +112,9 @@ type agentPromptStatus struct {
 // and the name update_items takes.
 type agentPromptStatusName struct{ DisplayName, Name string }
 
-// agentPromptMove is one allowed move, by display names; Name is the
-// transition's own name, "" for none.
+// agentPromptMove is one allowed move, by display names (a display name that
+// two statuses share is followed by the status's name in parentheses); Name is
+// the transition's own name, "" for none.
 type agentPromptMove struct{ From, To, Name string }
 
 // agentPromptStatusFor is the prompt's Status data for an item in the status
@@ -131,6 +132,7 @@ func agentPromptStatusFor(wf *model.Workflow, current string) *agentPromptStatus
 	statuses := slices.Clone(wf.Statuses)
 	slices.SortStableFunc(statuses, func(a, b model.WorkflowStatus) int { return a.Position - b.Position })
 	display := make(map[string]string, len(statuses))
+	displayCount := make(map[string]int, len(statuses))
 	st := &agentPromptStatus{Workflow: clean(wf.Name)}
 	for _, s := range statuses {
 		shown := s.DisplayName
@@ -138,6 +140,7 @@ func agentPromptStatusFor(wf *model.Workflow, current string) *agentPromptStatus
 			shown = s.Name
 		}
 		display[s.Name] = clean(shown)
+		displayCount[display[s.Name]]++
 		st.Statuses = append(st.Statuses, agentPromptStatusName{DisplayName: display[s.Name], Name: clean(s.Name)})
 		if s.Category == model.CategoryCancelled {
 			st.Cancelled = append(st.Cancelled, display[s.Name])
@@ -153,12 +156,22 @@ func agentPromptStatusFor(wf *model.Workflow, current string) *agentPromptStatus
 	if wf.MergedStatus != nil {
 		st.Merged = shown(*wf.MergedStatus)
 	}
+	// A move names its statuses as a person sees them, but update_items takes
+	// the status's name: two statuses that share a display name are told apart
+	// by it, and the rest are left as they read.
+	inMove := func(name string) string {
+		d := shown(name)
+		if displayCount[d] > 1 {
+			return d + " (" + clean(name) + ")"
+		}
+		return d
+	}
 	for _, t := range wf.Transitions {
 		if len(st.Moves) == agentPromptMaxMoves {
 			st.MovesMore++
 			continue
 		}
-		m := agentPromptMove{From: shown(t.FromStatus), To: shown(t.ToStatus)}
+		m := agentPromptMove{From: inMove(t.FromStatus), To: inMove(t.ToStatus)}
 		if t.Name != nil {
 			m.Name = clean(*t.Name)
 		}

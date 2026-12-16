@@ -129,20 +129,23 @@ export function CIRunsView({ scope, basePath, showNamespace, canManageHref, head
     {
       key: 'run',
       header: t('ci.column.run'),
+      // The title has a line of its own and wraps (the cell is nowrap): beside the label it was cut at every width.
       render: (run) => (
-        <div className="flex min-w-0 items-center gap-2">
-          <Link
-            to={runPath(run)}
-            state={linkState}
-            onClick={(e) => e.stopPropagation()}
-            className="shrink-0 font-medium text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
-          >
-            {ciRunLabel(run)}
-          </Link>
-          <span className="min-w-0 truncate text-gray-600 dark:text-gray-300">{run.title}</span>
-          {run.run_attempt > 1 && (
-            <span className="shrink-0 text-xs text-gray-500 dark:text-gray-400">{t('ci.run.attemptShort', { attempt: run.run_attempt })}</span>
-          )}
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <Link
+              to={runPath(run)}
+              state={linkState}
+              onClick={(e) => e.stopPropagation()}
+              className="shrink-0 font-medium text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
+            >
+              {ciRunLabel(run)}
+            </Link>
+            {run.run_attempt > 1 && (
+              <span className="shrink-0 text-xs text-gray-500 dark:text-gray-400">{t('ci.run.attemptShort', { attempt: run.run_attempt })}</span>
+            )}
+          </div>
+          {run.title && <p className="line-clamp-3 whitespace-normal break-words text-gray-600 dark:text-gray-300">{run.title}</p>}
         </div>
       ),
     },
@@ -153,7 +156,7 @@ export function CIRunsView({ scope, basePath, showNamespace, canManageHref, head
       hiddenOnMobile: true,
       render: (run) => (
         <div className="flex min-w-0 flex-col">
-          <span className="truncate">{repoLabel(run.repository, repos)}</span>
+          <span className="whitespace-normal break-words">{repoLabel(run.repository, repos)}</span>
           {showNamespace && <CINamespaceBadge repo={run.repository} />}
         </div>
       ),
@@ -254,7 +257,7 @@ export function CIRunsView({ scope, basePath, showNamespace, canManageHref, head
         <CIGateStrip repositories={repositories} basePath={basePath} linkState={linkState} showNamespace={showNamespace} />
         <div className="flex flex-wrap items-center gap-2">
           {(repositories.length > 1 || filter.repository) && (
-            <div className="w-48">
+            <div className="w-full sm:w-48">
               <Select
                 aria-label={t('ci.filter.repository')}
                 value={filter.repository ?? ''}
@@ -269,7 +272,7 @@ export function CIRunsView({ scope, basePath, showNamespace, canManageHref, head
               </Select>
             </div>
           )}
-          <div className="w-48">
+          <div className="min-w-0 flex-1 sm:w-48 sm:flex-none">
             <Input
               type="text"
               aria-label={t('ci.filter.branch')}
@@ -278,7 +281,7 @@ export function CIRunsView({ scope, basePath, showNamespace, canManageHref, head
               onChange={(e) => setBranch(e.target.value)}
             />
           </div>
-          <div className="w-40">
+          <div className="min-w-0 flex-1 sm:w-40 sm:flex-none">
             <Select
               aria-label={t('ci.filter.state')}
               value={filter.state ?? ''}

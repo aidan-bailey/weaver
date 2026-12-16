@@ -29,6 +29,7 @@ type SystemSettingService struct {
 	onChange      func(ctx context.Context, key string, value json.RawMessage)
 	signInGuard   SignInGuard
 	issueSync     *IssueSyncSettingsReader
+	ciSync        *CISyncSettingsReader
 	serverLog     *ServerLogRetentionReader
 	itemChecks    ItemCheckQueue
 	providerCheck func(ctx context.Context) error
@@ -73,6 +74,11 @@ func (s *SystemSettingService) SetOnChange(fn func(ctx context.Context, key stri
 // deleting a setting that would lock them out (AuthService.CheckSignInKept).
 func (s *SystemSettingService) SetSignInGuard(fn SignInGuard) {
 	s.signInGuard = fn
+}
+
+// SetCISyncReader configures the reader GetCISync answers from.
+func (s *SystemSettingService) SetCISyncReader(r *CISyncSettingsReader) {
+	s.ciSync = r
 }
 
 // SetIssueSyncReader configures the reader GetIssueSync answers from.
@@ -174,6 +180,18 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 	// use must never be stored.
 	if key == model.SettingGitHubIssueSync {
 		parsed, err := model.ParseIssueSyncSettings(value)
+		if err == nil {
+			err = parsed.Validate()
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// The worker reads CI sync's intervals at run time; a value it cannot use
+	// must never be stored.
+	if key == model.SettingGitHubCISync {
+		parsed, err := model.ParseCISyncSettings(value)
 		if err == nil {
 			err = parsed.Validate()
 		}
@@ -479,6 +497,47 @@ func (s *SystemSettingService) SetIssueSync(ctx context.Context, info *model.Aut
 // Requires admin role.
 func (s *SystemSettingService) ResetIssueSync(ctx context.Context, info *model.AuthInfo) error {
 	if err := s.Delete(ctx, info, model.SettingGitHubIssueSync); err != nil && !errors.Is(err, model.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
+// GetCISync returns the CI sync settings in force: the saved ones, or the
+// environment's defaults. Requires admin role.
+func (s *SystemSettingService) GetCISync(ctx context.Context, info *model.AuthInfo) (model.CISyncSettings, error) {
+	if err := requireAdmin(info); err != nil {
+		return model.CISyncSettings{}, err
+	}
+	if s.ciSync == nil {
+		return model.CISyncSettings{}, errors.New("CI sync settings reader is not configured")
+	}
+	return s.ciSync.Effective(ctx)
+}
+
+// SetCISync validates and saves the CI sync settings and returns them.
+// Requires admin role.
+func (s *SystemSettingService) SetCISync(ctx context.Context, info *model.AuthInfo, v model.CISyncSettings) (model.CISyncSettings, error) {
+	if err := requireAdmin(info); err != nil {
+		return model.CISyncSettings{}, err
+	}
+	if err := v.Validate(); err != nil {
+		return model.CISyncSettings{}, err
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return model.CISyncSettings{}, fmt.Errorf("encoding CI sync settings: %w", err)
+	}
+	if _, err := s.Set(ctx, info, model.SettingGitHubCISync, raw); err != nil {
+		return model.CISyncSettings{}, err
+	}
+	return v, nil
+}
+
+// ResetCISync deletes the saved CI sync settings, so the environment's
+// defaults apply again. Deleting settings that are not saved is not an error.
+// Requires admin role.
+func (s *SystemSettingService) ResetCISync(ctx context.Context, info *model.AuthInfo) error {
+	if err := s.Delete(ctx, info, model.SettingGitHubCISync); err != nil && !errors.Is(err, model.ErrNotFound) {
 		return err
 	}
 	return nil

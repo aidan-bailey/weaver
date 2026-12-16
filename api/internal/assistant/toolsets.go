@@ -118,7 +118,7 @@ var readTools = []Tool{
 	{"get_items", ToolRead}, {"find_items", ToolRead}, {"get_projects", ToolRead},
 	{"read_code", ToolRead}, {"search_code", ToolRead}, {"get_symbols", ToolRead},
 	{"find_symbols", ToolRead}, {"find_references", ToolRead}, {"find_memories", ToolRead},
-	{"get_workflows", ToolRead}, {"find_users", ToolRead},
+	{"get_workflows", ToolRead}, {"find_users", ToolRead}, {"find_ci_runs", ToolRead},
 }
 
 // ToolSets are the sets of mcp/toolset.json the runner can start: the

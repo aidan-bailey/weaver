@@ -11,7 +11,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 )
 
-// TestDB_SuperpowersWorkflowSkillMigration pins 000114. After the up
+// TestDB_SuperpowersWorkflowSkillMigration pins 000115. After the up
 // migration there is one live global skill "superpowers-workflow" with no
 // author, a version row, and a body under the 16,384-byte limit that names each
 // stage, both documents and open_pull_request. With a live global skill of that
@@ -23,11 +23,11 @@ func TestDB_SuperpowersWorkflowSkillMigration(t *testing.T) {
 
 	t.Run("seeds the skill and the down migration removes it", func(t *testing.T) {
 		db := dbtest.Open(t)
-		if err := database.MigrateTo(ctx, db, 113); err != nil {
-			t.Fatalf("migrating to 113: %v", err)
-		}
 		if err := database.MigrateTo(ctx, db, 114); err != nil {
 			t.Fatalf("migrating to 114: %v", err)
+		}
+		if err := database.MigrateTo(ctx, db, 115); err != nil {
+			t.Fatalf("migrating to 115: %v", err)
 		}
 
 		var (
@@ -76,8 +76,8 @@ func TestDB_SuperpowersWorkflowSkillMigration(t *testing.T) {
 			t.Errorf("version rows = %d, same body = %v; want one row holding the skill's body", versions, versionBody == body)
 		}
 
-		if err := database.MigrateTo(ctx, db, 113); err != nil {
-			t.Fatalf("migrating back to 113: %v", err)
+		if err := database.MigrateTo(ctx, db, 114); err != nil {
+			t.Fatalf("migrating back to 114: %v", err)
 		}
 		var skills, versionRows int
 		if err := db.QueryRow(`SELECT
@@ -89,15 +89,15 @@ func TestDB_SuperpowersWorkflowSkillMigration(t *testing.T) {
 			t.Errorf("after the down migration %d skills and %d versions remain, want 0 and 0", skills, versionRows)
 		}
 
-		if err := database.MigrateTo(ctx, db, 114); err != nil {
-			t.Fatalf("migrating to 114 again: %v", err)
+		if err := database.MigrateTo(ctx, db, 115); err != nil {
+			t.Fatalf("migrating to 115 again: %v", err)
 		}
 	})
 
 	t.Run("leaves a live skill of that name alone", func(t *testing.T) {
 		db := dbtest.Open(t)
-		if err := database.MigrateTo(ctx, db, 113); err != nil {
-			t.Fatalf("migrating to 113: %v", err)
+		if err := database.MigrateTo(ctx, db, 114); err != nil {
+			t.Fatalf("migrating to 114: %v", err)
 		}
 
 		var user, skill string
@@ -109,8 +109,8 @@ func TestDB_SuperpowersWorkflowSkillMigration(t *testing.T) {
 			t.Fatalf("inserting the admin's skill: %v", err)
 		}
 
-		if err := database.MigrateTo(ctx, db, 114); err != nil {
-			t.Fatalf("migrating to 114 over the admin's skill: %v", err)
+		if err := database.MigrateTo(ctx, db, 115); err != nil {
+			t.Fatalf("migrating to 115 over the admin's skill: %v", err)
 		}
 		assertAdminSkill := func(label string) {
 			t.Helper()
@@ -133,8 +133,8 @@ func TestDB_SuperpowersWorkflowSkillMigration(t *testing.T) {
 		}
 		assertAdminSkill("after the up migration")
 
-		if err := database.MigrateTo(ctx, db, 113); err != nil {
-			t.Fatalf("migrating back to 113: %v", err)
+		if err := database.MigrateTo(ctx, db, 114); err != nil {
+			t.Fatalf("migrating back to 114: %v", err)
 		}
 		assertAdminSkill("after the down migration")
 	})

@@ -1,4 +1,4 @@
--- Undo 000114, but only while the seeded skill is untouched at version 1: an admin's edit or
+-- Undo 000115, but only while the seeded skill is untouched at version 1: an admin's edit or
 -- delete survives the rollback. The versions go first, since they reference the skill.
 -- created_by IS NULL keeps an admin's skill of this name, which the up skipped, through a rollback.
 DELETE FROM assistant_skill_versions

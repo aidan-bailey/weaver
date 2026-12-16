@@ -15,11 +15,13 @@ const (
 	IssueSyncError   = "error"
 )
 
-// Issue sync error keys. They are stored as error keys and translated as
-// errors.<key>, so never rename one.
+// Issue and CI sync error keys. They are stored as error keys and translated
+// as errors.<key>, so never rename one. SourceRepoErrActionsForbidden is CI
+// sync's: the credential may not read GitHub Actions.
 const (
-	SourceRepoErrIssuesForbidden = "repo_issues_forbidden"
-	SourceRepoErrIssuesDisabled  = "repo_issues_disabled"
+	SourceRepoErrIssuesForbidden  = "repo_issues_forbidden"
+	SourceRepoErrIssuesDisabled   = "repo_issues_disabled"
+	SourceRepoErrActionsForbidden = "repo_actions_forbidden"
 )
 
 // GitHub issue states. GitHubIssueStateAll is a filter value only.

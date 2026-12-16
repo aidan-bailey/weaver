@@ -257,7 +257,7 @@ func TestToolSet_AlwaysAsksFor(t *testing.T) {
 }
 
 func TestToolSet_AssistantNoAskIsTodaysAllowList(t *testing.T) {
-	reads := []string{"get_items", "find_items", "get_projects", "read_code", "search_code", "get_symbols", "find_symbols", "find_references", "find_memories", "get_workflows", "find_users"}
+	reads := []string{"get_items", "find_items", "get_projects", "read_code", "search_code", "get_symbols", "find_symbols", "find_references", "find_memories", "get_workflows", "find_users", "find_ci_runs"}
 
 	a, ok := ToolSetByName("assistant")
 	if !ok {

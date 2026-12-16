@@ -83,6 +83,7 @@ See [more screenshots](docs/overview.md) for a full walkthrough of features.
 
 - **MCP server** for AI/LLM integration: 27 tools that read and change many things per call
 - **Prometheus metrics** endpoint with resource count gauges
+- **GitHub CI**: the worker keeps a read-only copy of the GitHub Actions runs of the repositories your projects use, with the jobs of the runs it sees running or failed and the end of each failed job's log, and a CI page at project, namespace and Global level shows each default branch's latest runs and the recent runs of every branch. Weaver never writes to GitHub. Setup: [MANUAL_INSTALL.md § 5](MANUAL_INSTALL.md#github-ci)
 - **Server activity log**: every API call and every action Weaver takes on its own (agent sessions, transition actions, assistant runs, worker tasks), stored with its caller, namespace and outcome and shown on a Logs page to system admins and, for their own namespace, to namespace owners and admins. Retention by age and size; no bodies, query strings or credentials are stored. Settings: [MANUAL_INSTALL.md § 5](MANUAL_INSTALL.md#server-activity-log)
 - **Loom agent sessions** (optional): start a [loom](https://github.com/aidan-bailey/loom) agent from a work item, then answer its questions and reply in the Agents panel, beside any page
 - **AI assistant** (optional, admins only): a chat panel on the right of every page that reads and changes Weaver through its MCP tools, using Claude Code signed in to your own Claude account; it sees the page you're on and asks before every change. Setup: [MANUAL_INSTALL.md § 10](MANUAL_INSTALL.md#10-ai-assistant-optional)
@@ -135,7 +136,7 @@ without losing attachments.
 
 ## MCP Server
 
-Weaver includes an [MCP server](https://modelcontextprotocol.io/) with 27 tools for AI/LLM integration — find, read and change work items, comments, relations, attachments, time entries, the inbox, projects, milestones, queues, labels, workflows, repository code and its symbols, and memories from any MCP-compatible client. Each tool takes lists, so one call reads or changes many things, and takes names (`TF-141`, `acme/TF-141`, an email, a milestone's name) where an ID would need a lookup first.
+Weaver includes an [MCP server](https://modelcontextprotocol.io/) with 27 tools for AI/LLM integration — find, read and change work items, comments, relations, attachments, time entries, the inbox, projects, milestones, queues, labels, workflows, repository code and its symbols, memories and GitHub CI runs from any MCP-compatible client. Each tool takes lists, so one call reads or changes many things, and takes names (`TF-141`, `acme/TF-141`, an email, a milestone's name) where an ID would need a lookup first.
 
 **Downloads** — available on the [Releases](https://github.com/aidan-bailey/weaver/releases) page:
 

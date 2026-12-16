@@ -303,6 +303,95 @@ func TestSystemSettingService_OnChange(t *testing.T) {
 	}
 }
 
+// --- CI sync setting ---
+
+func newCISyncSettingService() (*SystemSettingService, *mockSystemSettingRepo) {
+	svc, repo := newTestSystemSettingService()
+	svc.SetCISyncReader(NewCISyncSettingsReader(repo, ciSyncDefaults, zerolog.Nop()))
+	return svc, repo
+}
+
+func TestSystemSettingCISync_NonAdminForbiddenAndWritesNothing(t *testing.T) {
+	svc, repo := newCISyncSettingService()
+	ctx := context.Background()
+	saveCISyncSetting(repo, ciSyncSavedJSON)
+
+	for name, info := range map[string]*model.AuthInfo{"user": userInfo(), "nil": nil} {
+		if _, err := svc.GetCISync(ctx, info); !errors.Is(err, model.ErrForbidden) {
+			t.Errorf("%s: GetCISync error = %v, want ErrForbidden", name, err)
+		}
+		if _, err := svc.SetCISync(ctx, info, ciSyncDefaults); !errors.Is(err, model.ErrForbidden) {
+			t.Errorf("%s: SetCISync error = %v, want ErrForbidden", name, err)
+		}
+		if err := svc.ResetCISync(ctx, info); !errors.Is(err, model.ErrForbidden) {
+			t.Errorf("%s: ResetCISync error = %v, want ErrForbidden", name, err)
+		}
+	}
+	if got := string(repo.settings[model.SettingGitHubCISync].Value); got != ciSyncSavedJSON {
+		t.Errorf("the saved setting is now %s, want it untouched", got)
+	}
+}
+
+func TestSystemSettingCISync_SetGetReset(t *testing.T) {
+	svc, repo := newCISyncSettingService()
+	ctx := context.Background()
+
+	got, err := svc.GetCISync(ctx, adminInfo())
+	if err != nil || got != ciSyncDefaults {
+		t.Fatalf("GetCISync before saving = %+v, %v; want the defaults", got, err)
+	}
+	if saved, err := svc.SetCISync(ctx, adminInfo(), ciSyncSaved); err != nil || saved != ciSyncSaved {
+		t.Fatalf("SetCISync = %+v, %v; want %+v", saved, err, ciSyncSaved)
+	}
+	if raw := string(repo.settings[model.SettingGitHubCISync].Value); raw != ciSyncSavedJSON {
+		t.Errorf("stored %s", raw)
+	}
+	if got, err := svc.GetCISync(ctx, adminInfo()); err != nil || got != ciSyncSaved {
+		t.Fatalf("GetCISync after saving = %+v, %v; want %+v", got, err, ciSyncSaved)
+	}
+	for i := 0; i < 2; i++ { // the second time nothing is saved
+		if err := svc.ResetCISync(ctx, adminInfo()); err != nil {
+			t.Fatalf("ResetCISync #%d: %v", i+1, err)
+		}
+		if _, ok := repo.settings[model.SettingGitHubCISync]; ok {
+			t.Error("ResetCISync left the setting saved")
+		}
+		if got, err := svc.GetCISync(ctx, adminInfo()); err != nil || got != ciSyncDefaults {
+			t.Fatalf("GetCISync after reset = %+v, %v; want the defaults", got, err)
+		}
+	}
+}
+
+func TestSystemSettingCISync_GetWithoutReaderIsAnError(t *testing.T) {
+	svc, _ := newTestSystemSettingService()
+	if _, err := svc.GetCISync(context.Background(), adminInfo()); err == nil {
+		t.Fatal("GetCISync without a reader returned no error")
+	}
+}
+
+func TestSystemSettingCISync_SetRejectsInvalid(t *testing.T) {
+	svc, repo := newCISyncSettingService()
+	ctx := context.Background()
+	bad := model.CISyncSettings{Enabled: true, Interval: time.Minute, ActiveInterval: 2 * time.Minute, AnonInterval: 30 * time.Minute}
+	if _, err := svc.SetCISync(ctx, adminInfo(), bad); !errors.Is(err, model.ErrValidation) {
+		t.Errorf("SetCISync error = %v, want ErrValidation", err)
+	}
+	// The generic setter must hold the same line.
+	for name, raw := range map[string]string{
+		"interval 14":           `{"enabled":true,"interval_seconds":14,"active_interval_seconds":5,"anon_interval_seconds":1800}`,
+		"active above interval": `{"enabled":true,"interval_seconds":60,"active_interval_seconds":61,"anon_interval_seconds":1800}`,
+		"missing field":         `{"enabled":true,"interval_seconds":60,"anon_interval_seconds":1800}`,
+		"not an object":         `true`,
+	} {
+		if _, err := svc.Set(ctx, adminInfo(), model.SettingGitHubCISync, json.RawMessage(raw)); !errors.Is(err, model.ErrValidation) {
+			t.Errorf("Set(%s) error = %v, want ErrValidation", name, err)
+		}
+	}
+	if len(repo.settings) != 0 {
+		t.Errorf("a rejected value was saved: %v", repo.settings)
+	}
+}
+
 // --- Issue sync setting ---
 
 func newIssueSyncSettingService() (*SystemSettingService, *mockSystemSettingRepo) {

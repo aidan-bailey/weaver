@@ -57,6 +57,20 @@ const SAME_VALUE_ALLOWED = new Set([
   'workflows.newStatus.name', // de: "Name" is the word there too, as in labels.form.name
   'agent.indicator.label', // "Agent: {{status}}": "Agent" is the German word too
   'sidebar.agents', // "Agents" is the French word too
+  'sidebar.ci', // the abbreviation, the same in every locale
+  'ci.title', // as in sidebar.ci
+  'ci.settings.title', // the product name "GitHub CI", the same in every locale
+  'ci.sync.repoError', // "{{repo}}: {{error}}": format only, the words are in the error, as in issues.sync.repoError
+  'ci.column.repository', // de: the loanword "Repository", as in issues.filter.repository
+  'ci.filter.repository', // de: as in ci.column.repository
+  'ci.run.repository', // de: as in ci.column.repository
+  'ci.column.branch', // de, pt: git's own word "Branch", as in pullRequests.column.branches
+  'ci.filter.branch', // de, pt: as in ci.column.branch
+  'ci.run.branch', // de, pt: as in ci.column.branch
+  'ci.column.commit', // de, es, fr, pt: the loanword "Commit", as in pullRequests.tab.commits
+  'ci.run.commit', // de, es, fr, pt: as in ci.column.commit
+  'ci.run.jobs', // de, es, fr, pt: GitHub's "Jobs", the loanword there too, as in agentJobs.label
+  'ci.state.neutral', // de, es: "Neutral" is the word there too
   'sidebar.pullRequests', // pt: "Pull requests", the locale term for "pull request" is the English one
   'pullRequests.filter.repository', // de: the loanword "Repository", as in issues.filter.repository
   'pullRequests.title', // pt: as in sidebar.pullRequests

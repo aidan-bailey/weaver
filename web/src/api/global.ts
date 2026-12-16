@@ -71,7 +71,7 @@ export interface GlobalPage<T> {
 
 // --- API Functions ---
 
-function scopeParams(scope: GlobalScope, params = new URLSearchParams()): URLSearchParams {
+export function scopeParams(scope: GlobalScope, params = new URLSearchParams()): URLSearchParams {
   if (scope.namespace?.length) params.set('namespace', scope.namespace.join(','))
   if (scope.project?.length) params.set('project', scope.project.join(','))
   return params

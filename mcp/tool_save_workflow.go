@@ -22,8 +22,8 @@ func saveWorkflowTool(string) mcp.Tool {
 "workflow":{"type":"string","description":"Name or ID; omit to create"},
 "name":{"type":"string"},
 "description":{"type":"string","description":"Empty clears it"},
-"agent_moves_items":{"type":"boolean","description":"Agent sessions move the items"},
-"merged_status":{"type":"string","description":"Status name items move to when their PR merges; empty clears"},
+"agent_moves_items":{"type":"boolean","description":"Agent sessions move items"},
+"merged_status":{"type":"string","description":"Status items move to on PR merge; empty clears"},
 "statuses":{"type":"array","items":{"type":"object","required":["name"],"properties":{
 "name":{"type":"string","description":"Lowercase, e.g. in_review"},
 "display_name":{"type":"string"},

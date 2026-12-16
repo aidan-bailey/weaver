@@ -94,6 +94,7 @@ type IssueSyncTask struct {
 	creds    credentialResolver
 	settings issueSyncSettings
 	cfg      IssueSyncConfig
+	gate     *AnonGate // shared with every task that sends requests without a credential
 	logger   zerolog.Logger
 	now      func() time.Time
 
@@ -101,19 +102,18 @@ type IssueSyncTask struct {
 	wg      sync.WaitGroup
 	baseCtx context.Context
 	cancel  context.CancelFunc
-
-	mu               sync.Mutex
-	anonBlockedUntil time.Time // anonymous requests wait until then; guarded by mu
 }
 
-// NewIssueSyncTask creates an IssueSyncTask. Call Shutdown when the worker stops.
-func NewIssueSyncTask(store issueSyncStore, client issueClient, creds credentialResolver, settings issueSyncSettings, cfg IssueSyncConfig, logger zerolog.Logger) *IssueSyncTask {
+// NewIssueSyncTask creates an IssueSyncTask. gate is the anonymous-quota gate
+// it shares with the other tasks that send requests without a credential.
+// Call Shutdown when the worker stops.
+func NewIssueSyncTask(store issueSyncStore, client issueClient, creds credentialResolver, settings issueSyncSettings, cfg IssueSyncConfig, gate *AnonGate, logger zerolog.Logger) *IssueSyncTask {
 	if cfg.Concurrency < 1 {
 		cfg.Concurrency = 1
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &IssueSyncTask{
-		store: store, client: client, creds: creds, settings: settings, cfg: cfg, logger: logger, now: time.Now,
+		store: store, client: client, creds: creds, settings: settings, cfg: cfg, gate: gate, logger: logger, now: time.Now,
 		slots:   make(chan struct{}, cfg.Concurrency),
 		baseCtx: ctx, cancel: cancel,
 	}
@@ -172,7 +172,7 @@ func (t *IssueSyncTask) claim(ctx context.Context) (*model.IssueSyncClaim, error
 		return nil, nil
 	}
 	now := t.now().UTC()
-	return t.store.ClaimDue(ctx, now.Add(-settings.Interval), now.Add(-settings.AnonInterval), !t.anonGateClosed(), t.cfg.Timeout+time.Minute)
+	return t.store.ClaimDue(ctx, now.Add(-settings.Interval), now.Add(-settings.AnonInterval), !t.gate.Closed(now), t.cfg.Timeout+time.Minute)
 }
 
 // start runs claim's sync in a pool goroutine that holds one slot. When the
@@ -207,22 +207,6 @@ func (t *IssueSyncTask) claimNext() *model.IssueSyncClaim {
 		return nil
 	}
 	return claim
-}
-
-// anonGateClosed reports whether anonymous requests must wait.
-func (t *IssueSyncTask) anonGateClosed() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.now().Before(t.anonBlockedUntil)
-}
-
-// blockAnon closes the anonymous gate until at least until.
-func (t *IssueSyncTask) blockAnon(until time.Time) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if until.After(t.anonBlockedUntil) {
-		t.anonBlockedUntil = until
-	}
 }
 
 func (t *IssueSyncTask) sync(claim *model.IssueSyncClaim) {
@@ -341,7 +325,7 @@ type pageLister func(ctx context.Context, q github.PageQuery) (pageResult, error
 // failed reconcile leaves it set. A sync the credential reserve stopped with
 // work left fails as rate limited; one that had finished anyway is ok.
 func (r *issueRun) run() error {
-	if r.anonymous && r.t.anonGateClosed() {
+	if r.anonymous && r.t.gate.Closed(r.t.now()) {
 		if err := r.save(); err != nil {
 			return err
 		}
@@ -390,7 +374,7 @@ func (r *issueRun) save() error {
 // stopped reports whether this sync must send no further request: it is
 // anonymous and the anonymous gate is closed, or the credential reserve was
 // reached.
-func (r *issueRun) stopped() bool { return r.heldBack || (r.anonymous && r.t.anonGateClosed()) }
+func (r *issueRun) stopped() bool { return r.heldBack || (r.anonymous && r.t.gate.Closed(r.t.now())) }
 
 // spend counts one request, so the budget covers failed calls too.
 func (r *issueRun) spend() {
@@ -408,7 +392,7 @@ func (r *issueRun) noteRate(rate github.RateInfo, notModified bool) {
 	case !rate.Known:
 	case r.anonymous:
 		if rate.Remaining < issueSyncAnonReserve {
-			r.t.blockAnon(rate.Reset)
+			r.t.gate.Block(rate.Reset)
 		}
 	case !notModified && rate.Remaining < issueSyncTokenReserve && !r.heldBack:
 		r.heldBack, r.reserveRate = true, rate
@@ -419,7 +403,7 @@ func (r *issueRun) noteRate(rate github.RateInfo, notModified bool) {
 // a token was rate limited.
 func (r *issueRun) noteError(err error) {
 	if r.anonymous && errors.Is(err, vcs.ErrRateLimited) {
-		r.t.blockAnon(r.t.now().Add(issueSyncAnonBlock))
+		r.t.gate.Block(r.t.now().Add(issueSyncAnonBlock))
 	}
 }
 

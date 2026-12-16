@@ -13,7 +13,7 @@ On the wire, an absent key **keeps** the stored value, a `""` string **clears** 
 ## Procedure
 
 API (`api/`):
-1. **Migration** through `make migrate-new` (model: `000113_workflow_agent_settings`): a column with a default or NULL, and the down file.
+1. **Migration** through `make migrate-new` (model: `000114_workflow_agent_settings`): a column with a default or NULL, and the down file.
 2. **Model:** the field on `model.Workflow` (`api/internal/model/workflow.go`) with its JSON tag (a nullable string is `*string`).
 3. **Repository** (`api/internal/repository/workflow.go`): the column in `workflowColumns` (every read selects it), the INSERT, the scan, and **both** UPDATE statements, in `Update` and in `ReplaceStatusesAndTransitions` (an edit that sends statuses takes the second). A column missed in one saves in one editor path and reverts in the other.
 4. **Service** (`api/internal/service/workflow.go`): the create input (a value), the update input (a pointer, nil keeps), the `""`-clears translation, and any rule over the write as it will stand (`checkMergedStatus` refuses a status the workflow's final statuses lack, and runs on a statuses replace as well as on a direct write). A rule that names a status also holds when the statuses change: removing the named status must fail the write, so the editor resets the choice first.
@@ -38,7 +38,7 @@ Tests: a handler test per request shape (absent keeps, a value sets, `""` clears
 ## Traps
 
 - **Built-in workflows list before Task Workflow.** A spec or a page that takes the first `is_default` workflow gets whichever lists first by name, which is "Superpowers Workflow", not "Task Workflow". The server's pick of a new project's default (`pickDefaultWorkflow` in `api/internal/service/project.go`) and the web's `pickDefaultWorkflow` (`web/src/utils/workflowSettings.ts`) prefer Task Workflow, then a built-in whose sessions do not move items; a spec picks `'Task Workflow'` by name, as `test/e2e/tests/workitems/dependencies-api.spec.ts` does.
-- **A seeded workflow is created once.** The seed skips a name that exists, so a change to a seeded default reaches only new installs; an existing install needs a migration, as the skill's seed (`000114`) is.
+- **A seeded workflow is created once.** The seed skips a name that exists, so a change to a seeded default reaches only new installs; an existing install needs a migration, as the skill's seed (`000115`) is.
 - **`api/CLAUDE.md` is at its size budget.** A rule for a new field goes in this guide and `docs/claude/INDEX.md`, not in a package `CLAUDE.md`.
 
 ## What the gates won't tell you

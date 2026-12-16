@@ -18,6 +18,8 @@ import { GitHubIssuesPage } from './GitHubIssuesPage'
 import { GitHubIssuePage } from './GitHubIssuePage'
 import { PullRequestPage } from './PullRequestPage'
 import { PullRequestsPage } from './PullRequestsPage'
+import { ProjectCIPage } from './ProjectCIPage'
+import { ProjectCIRunPage } from './ProjectCIRunPage'
 import { RepositoryPullRequestsPage } from './RepositoryPullRequestsPage'
 import { ProjectAgentsPage } from './ProjectAgentsPage'
 import { QueuesPage } from './QueuesPage'
@@ -89,6 +91,8 @@ export function ProjectDetailPage() {
       <Route path="issues/:repoId/:number" element={<GitHubIssuePage />} />
       <Route path="pull-requests" element={<PullRequestsPage />} />
       <Route path="pull-requests/:repoId/:number" element={<PullRequestPage />} />
+      <Route path="ci" element={<ProjectCIPage />} />
+      <Route path="ci/:repoId/:runId" element={<ProjectCIRunPage />} />
       <Route path="repositories" element={<ProjectRepositoriesPage />} />
       <Route path="repositories/:repoId/pull-requests" element={<RepositoryPullRequestsPage />} />
       <Route path="repositories/:repoId/memories/*" element={<RepositoryMemoriesPage />} />

@@ -200,6 +200,9 @@ func main() {
 	issueSyncSettings := service.NewIssueSyncSettingsReader(systemSettingRepo, model.IssueSyncSettings{
 		Enabled: issueSyncEnabled, Interval: issueSyncInterval, AnonInterval: issueSyncAnonInterval,
 	}, log.Logger)
+	// CI sync's switch and intervals: the saved setting, else the CI_SYNC_*
+	// variables. The worker builds its own reader the same way.
+	ciSyncSettings := service.NewCISyncSettingsReader(systemSettingRepo, config.LoadCISync(os.Getenv).Defaults(), log.Logger)
 	// The server log's retention: the saved setting, else the SERVER_LOG_*
 	// variables. The worker builds its own reader the same way.
 	serverLogCfg := config.LoadServerLog(os.Getenv)
@@ -256,6 +259,7 @@ func main() {
 	systemSettingService.SetBrandChangeHandler(namespaceService.UpdateDefaultNamespaceDisplayName)
 	systemSettingService.SetSignInGuard(authService.CheckSignInKept)
 	systemSettingService.SetIssueSyncReader(issueSyncSettings)
+	systemSettingService.SetCISyncReader(ciSyncSettings)
 	systemSettingService.SetServerLogRetentionReader(serverLogRetention)
 
 	// Initialize encryption
@@ -292,6 +296,12 @@ func main() {
 		Encryptor:   encryptor,
 	})
 	namespaceService.SetProjectMover(labelRepo, workItemService)
+	githubCIService := service.NewGitHubCIService(service.GitHubCIDeps{
+		Projects: projectService,
+		Runs:     repository.NewGitHubCIRepository(db),
+		Syncs:    repository.NewGitHubCISyncRepository(db),
+		Settings: ciSyncSettings,
+	})
 	githubIssueService := service.NewGitHubIssueService(service.GitHubIssueDeps{
 		Issues:   repository.NewGitHubIssueRepository(db),
 		Syncs:    repository.NewGitHubIssueSyncRepository(db),
@@ -871,6 +881,7 @@ func main() {
 	namespaces := handler.NewNamespaceHandler(namespaceService, cfg.BaseURL)
 	sourceRepos := handler.NewSourceRepoHandler(sourceRepoService)
 	githubIssues := handler.NewGitHubIssueHandler(githubIssueService)
+	githubCI := handler.NewGitHubCIHandler(githubCIService)
 	pullRequests := handler.NewPullRequestHandler(service.NewPullRequestService(pullRequestDeps))
 	serverLogs := handler.NewServerLogHandler(service.NewServerLogService(service.ServerLogDeps{
 		Store:      serverLogRepo,
@@ -1098,6 +1109,12 @@ func main() {
 
 			// Repositories across the caller's namespace catalogs and projects
 			r.Get("/"+handler.PathRepositories, globalHandler.Repositories)
+
+			// CI runs of the GitHub repositories in the caller's scope
+			r.Get("/"+handler.PathCIRuns, githubCI.List)
+			r.Get("/"+handler.PathCIRuns+"/summary", githubCI.Summary)
+			r.Post("/"+handler.PathCIRuns+"/sync", githubCI.Sync)
+			r.Get("/"+handler.PathCIRuns+"/{repoId}/{runId}", githubCI.Get)
 
 			// Active agent sessions across every project the caller can see
 			r.Get("/"+handler.PathAgentSessions, globalHandler.AgentSessions)
@@ -1475,6 +1492,11 @@ func main() {
 						r.Get("/", systemSettings.GetIssueSync)
 						r.Put("/", systemSettings.SetIssueSync)
 						r.Delete("/", systemSettings.ResetIssueSync)
+					})
+					r.Route("/github_ci_sync", func(r chi.Router) {
+						r.Get("/", systemSettings.GetCISync)
+						r.Put("/", systemSettings.SetCISync)
+						r.Delete("/", systemSettings.ResetCISync)
 					})
 					r.Route("/server_log_retention", func(r chi.Router) {
 						r.Get("/", systemSettings.GetServerLogRetention)

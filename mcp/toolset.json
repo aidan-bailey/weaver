@@ -13,6 +13,7 @@
     {"name": "find_memories", "kind": "read", "sets": ["full", "assistant", "agent", "reader", "author"]},
     {"name": "get_workflows", "kind": "read", "sets": ["full", "assistant", "reader", "author"]},
     {"name": "find_users", "kind": "read", "sets": ["full", "assistant", "agent", "reader", "author"]},
+    {"name": "find_ci_runs", "kind": "read", "sets": ["full", "assistant", "agent", "reader", "author"]},
     {"name": "create_items", "kind": "write", "sets": ["full", "assistant", "agent"]},
     {"name": "update_items", "kind": "write", "sets": ["full", "assistant", "agent"]},
     {"name": "add_comments", "kind": "write", "sets": ["full", "assistant", "agent", "author"]},

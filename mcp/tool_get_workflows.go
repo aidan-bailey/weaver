@@ -13,7 +13,7 @@ import (
 
 func getWorkflowsTool(string) mcp.Tool {
 	return rawTool("get_workflows",
-		"No args: every workflow's statuses; given workflows, also agent settings, transitions, each transition's actions with prompts, and the action rules. System admins only.",
+		"No args: every workflow's statuses; given workflows, also agent settings, transitions, each transition's actions with prompts and action rules. System admins only.",
 		`{"type":"object","properties":{
 "workflows":{"type":"array","items":{"type":"string"},"description":"Names or IDs"}}}`)
 }

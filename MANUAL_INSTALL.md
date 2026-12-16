@@ -193,6 +193,32 @@ first sync is slow; a repository token or a GitHub App (below) lifts that.
 | `ISSUE_SYNC_POLL_INTERVAL` | `1m` | how often the worker looks for due repositories |
 | `ISSUE_SYNC_CONCURRENCY` | `2` | concurrent syncs per worker |
 
+### GitHub CI
+
+The worker keeps a read-only copy of the GitHub Actions runs of every GitHub repository linked to
+a project, with the jobs of the runs it sees running or failed and the end of each failed job's log, and the API serves it to the
+projects' non-customer members (project, namespace and Global CI pages, and the MCP tool
+`find_ci_runs`). It needs neither `git` nor `MIRROR_DIR`. Weaver never writes to GitHub.
+`CI_SYNC_INTERVAL=0` turns the copy off, and `CI_SYNC_INTERVAL`, `CI_SYNC_ACTIVE_INTERVAL` and
+`CI_SYNC_ANON_INTERVAL` are only the defaults: once an administrator saves the GitHub CI card under
+Admin → Integrations, the saved switch and intervals win, even when `CI_SYNC_INTERVAL=0`, take
+effect without a restart, and resetting the card returns to these variables. The card works in
+whole seconds for the first two intervals and whole minutes for the anonymous one. The API server
+reads the three interval variables too, for the card's defaults and the CI page's "sync is off"
+line, so give the API server and the worker the same values.
+A public repository without a credential shares GitHub's 60 requests an hour per IP address with
+the repository metadata and issue syncs, so its first sync is slow; a repository token or a GitHub
+App (section 8) lifts that. Logs of failed jobs are downloaded only with a credential.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CI_SYNC_INTERVAL` | `60s` | the default for how old a repository's last attempt must be before its runs are synced again; `0` turns CI sync off until the Integrations card is saved |
+| `CI_SYNC_ACTIVE_INTERVAL` | `15s` | the same while the repository has an unfinished run GitHub created or updated in the last hour, and a credential; not more than the interval |
+| `CI_SYNC_ANON_INTERVAL` | `30m` | the same for a repository synced without a credential |
+| `CI_SYNC_TIMEOUT` | `2m` | the limit on one repository's sync |
+| `CI_SYNC_POLL_INTERVAL` | `5s` | how often the worker looks for due repositories |
+| `CI_SYNC_CONCURRENCY` | `2` | concurrent syncs per worker |
+
 ### Server activity log
 
 Weaver stores one entry per API call, transition action, agent session step, assistant run and
@@ -260,7 +286,7 @@ Without a GitHub App, a private GitHub repository needs its own access token in 
    - **Homepage URL:** your `BASE_URL`.
    - **Setup URL:** `<BASE_URL>/admin/integrations?github_app=installed`, with **Redirect on update** ticked.
    - **Webhook:** untick **Active**.
-   - **Repository permissions:** **Metadata: Read-only** (the default). To copy the issues of private repositories, also set **Issues: Read-only**; each installation must then accept the new permission on GitHub after it is added, or its private repositories' issue syncs fail with `repo_issues_forbidden`. Public repositories need nothing more.
+   - **Repository permissions:** **Metadata: Read-only** (the default). To copy the issues of private repositories, also set **Issues: Read-only**; each installation must then accept the new permission on GitHub after it is added, or its private repositories' issue syncs fail with `repo_issues_forbidden`. To copy the CI runs of private repositories, also set **Actions: Read-only**; each installation must accept it the same way, or its private repositories' CI syncs fail with `repo_actions_forbidden` (the CI page shows that error). A fine-grained access token needs read access to Actions as well. Public repositories need nothing more.
    - **Where can this GitHub App be installed?** "Only on this account", or "Any account" to let other organizations install it.
 2. On the App's settings page, note the **Client ID** and the slug (the last part of its public page, `https://github.com/apps/<slug>`), and **Generate a private key** (a `.pem` file).
 3. Configure the API **and** the worker, then restart both:

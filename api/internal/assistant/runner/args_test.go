@@ -271,7 +271,7 @@ func TestUserLine(t *testing.T) {
 // assistant's read tools, the author's add read_attachments and show_screen, and Context7's
 // two lookups follow any of them.
 func TestClaudeArgs_ToolSets(t *testing.T) {
-	const reads = "mcp__weaver__get_items,mcp__weaver__find_items,mcp__weaver__get_projects,mcp__weaver__read_code,mcp__weaver__search_code,mcp__weaver__get_symbols,mcp__weaver__find_symbols,mcp__weaver__find_references,mcp__weaver__find_memories,mcp__weaver__get_workflows,mcp__weaver__find_users"
+	const reads = "mcp__weaver__get_items,mcp__weaver__find_items,mcp__weaver__get_projects,mcp__weaver__read_code,mcp__weaver__search_code,mcp__weaver__get_symbols,mcp__weaver__find_symbols,mcp__weaver__find_references,mcp__weaver__find_memories,mcp__weaver__get_workflows,mcp__weaver__find_users,mcp__weaver__find_ci_runs"
 	const context7 = ",mcp__context7__resolve-library-id,mcp__context7__query-docs"
 	for name, want := range map[string]string{assistant.ToolSetAssistant: reads, assistant.ToolSetReader: reads, assistant.ToolSetAuthor: reads + ",mcp__weaver__read_attachments,mcp__weaver__show_screen"} {
 		t.Run(name, func(t *testing.T) {

@@ -56,6 +56,7 @@ Weaver's automatic item check found these possible problems between {{.DisplayID
 ## How to work
 
 - Before you start, read {{.DisplayID}} and its latest comments with one call to the weaver MCP tool get_items.
+- For an item about a failing CI run, the weaver MCP tool find_ci_runs reads the run's failed jobs and steps and the end of their logs.
 - When you start, comment on {{.DisplayID}} with a short plan (add_comments).
 {{- if .PostOutput}}
 - Ask your questions with the AskUserQuestion tool, never in a plain reply: they appear in the item's agent chat in Weaver, and a plain reply ends your turn and is posted on {{.DisplayID}} as your output.

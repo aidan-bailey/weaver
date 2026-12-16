@@ -25,6 +25,7 @@ Weaver's automatic item check found these possible problems between PROJ-23 and 
 ## How to work
 
 - Before you start, read PROJ-23 and its latest comments with one call to the weaver MCP tool get_items.
+- For an item about a failing CI run, the weaver MCP tool find_ci_runs reads the run's failed jobs and steps and the end of their logs.
 - When you start, comment on PROJ-23 with a short plan (add_comments).
 - Ask your questions here, in this session: they appear in the item's agent chat in Weaver.
 - When you finish implementing, commit everything, then open a pull request for your branch with open_pull_request: a short title, and a description of what changed and how you tested it. Open none when you changed no code: triage, a design or plan waiting for approval, or an answered question.

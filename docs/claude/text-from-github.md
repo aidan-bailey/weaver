@@ -19,4 +19,4 @@
 
 ## What the gates won't tell you
 
-Lint, typecheck and Vitest pass whatever a component does with the string: Vitest has no DOM. `issue text can't use the reader's login or run script` in `test/e2e/tests/projects/github-issues-page.spec.ts` covers the issue page only. No test pins the CI pages yet, so a CI component that renders GitHub text as Markdown or HTML passes every gate.
+Lint, typecheck and Vitest pass whatever a component does with the string: Vitest has no DOM. `issue text can't use the reader's login or run script` in `test/e2e/tests/projects/github-issues-page.spec.ts` covers the issue page. `CI text can't run script or draw HTML` in `test/e2e/tests/projects/github-ci-page.spec.ts` covers the CI list and the run page: the GitHub stub's run title carries `<b>` and `<script>`, and its failed job's log an `<img onerror>`, and the test checks that none ran or became an element. It covers the run's title and the log excerpt only: a component that draws another field (a branch, a job or step name, the actor) as HTML passes it, and so does a new place that shows GitHub text.

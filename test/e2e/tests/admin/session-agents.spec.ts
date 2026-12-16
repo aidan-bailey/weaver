@@ -30,6 +30,9 @@ test.describe.configure({ mode: 'serial' });
 const AGENT_KEY = 'e2e-implementer';
 const AGENT_NAME = 'E2E Implementer';
 const ROLE_HEADING = `## Your role: ${AGENT_NAME}`;
+// Not `high`, the stub workspace's default effort, so an assertion on it holds only if the agent's effort was applied.
+const AGENT_EFFORT = 'xhigh';
+const FLOW_NAME_PREFIX = 'E2E Session Agents Flow';
 const ACTION_PROMPT = 'Work on {{display_id}} as the agent.';
 
 const STATUSES: api.WorkflowStatus[] = [
@@ -40,7 +43,6 @@ const STATUSES: api.WorkflowStatus[] = [
 let workflow: api.WorkflowDetail | undefined;
 let project: { id: string; key: string; name: string } | undefined;
 let repoId: string | undefined;
-let actionId: string | undefined;
 let transitionId: string | undefined;
 let agentMade = false;
 /** The agent session an item's start made in the stub, by item number. */
@@ -92,7 +94,7 @@ async function startFromDialog(page: Page, itemNumber: number, displayId: string
     await runAs.selectOption({ label: agentName });
     // The agent's model and effort replace the workspace's defaults in the pickers.
     await expect(dialog.getByRole('combobox', { name: 'Model', exact: true })).toHaveValue('opus');
-    await expect(dialog.getByRole('combobox', { name: 'Effort', exact: true })).toHaveValue('high');
+    await expect(dialog.getByRole('combobox', { name: 'Effort', exact: true })).toHaveValue(AGENT_EFFORT);
     await expect(dialog.getByText('Permission mode: auto', { exact: true })).toBeVisible();
   }
   await dialog.getByRole('button', { name: 'Start agent', exact: true }).click();
@@ -120,10 +122,10 @@ test.describe('Session agents', () => {
   test.beforeAll(async ({ request }) => {
     const suffix = randomUUID().slice(0, 8);
     admin = await createAssistantAdmin(request, getAdminToken(), `e2e-session-agents-${suffix}@test.local`, `Session Agents ${suffix}`);
-    // A leftover from an aborted run would make the key taken.
-    await api.deleteAssistantAgent(request, getAdminToken(), AGENT_KEY);
+    // A leftover from an aborted run would make the key taken, and an action it left names the agent.
+    await api.deleteAssistantAgentAndItsActions(request, getAdminToken(), AGENT_KEY, FLOW_NAME_PREFIX);
     const created = await api.createWorkflow(request, getAdminToken(), {
-      name: `E2E Session Agents Flow ${suffix}`,
+      name: `${FLOW_NAME_PREFIX} ${suffix}`,
       statuses: STATUSES,
       transitions: [
         { from_status: 'backlog', to_status: 'open', name: 'Triage' },
@@ -147,9 +149,13 @@ test.describe('Session agents', () => {
   });
 
   test.afterAll(async ({ request }) => {
-    // The action goes first: an agent an action names can't be deleted.
-    if (actionId && workflow && transitionId) {
-      await api.deleteTransitionAction(request, getAdminToken(), workflow.id, transitionId, actionId).catch(() => {});
+    // The transition's actions go first: an agent an action names can't be deleted. List them, so a test that
+    // failed after saving the action leaves none behind.
+    if (workflow && transitionId) {
+      const actions = await api.listTransitionActions(request, getAdminToken(), workflow.id, transitionId).catch(() => []);
+      for (const action of actions) {
+        await api.deleteTransitionAction(request, getAdminToken(), workflow.id, transitionId, action.id).catch(() => {});
+      }
     }
     if (agentMade) await api.deleteAssistantAgent(request, getAdminToken(), AGENT_KEY).catch(() => {});
     if (project) await api.deleteProject(request, specAdmin().token, project.key).catch(() => {});
@@ -176,7 +182,7 @@ test.describe('Session agents', () => {
     await page.getByRole('radiogroup', { name: 'Icon', exact: true }).getByRole('radio', { name: 'search', exact: true }).click();
     await page.getByLabel('Instructions', { exact: true }).fill('Implement the item. Marker 950.');
     await page.getByLabel('Model', { exact: true }).fill('opus');
-    await page.getByLabel('Effort', { exact: true }).selectOption('high');
+    await page.getByLabel('Effort', { exact: true }).selectOption(AGENT_EFFORT);
     await page.getByLabel('Permission mode', { exact: true }).selectOption('auto');
     await page.getByRole('button', { name: 'Create agent', exact: true }).click();
 
@@ -184,14 +190,14 @@ test.describe('Session agents', () => {
     const row = page.getByRole('list', { name: 'Agents', exact: true }).getByRole('link').filter({ hasText: AGENT_NAME });
     await expect(row).toHaveCount(1);
     await expect(row).toContainText('Loom session');
-    await expect(row).toContainText('opus · high');
+    await expect(row).toContainText(`opus · ${AGENT_EFFORT}`);
 
     const stored = await api.getAssistantAgent(request, getAdminToken(), AGENT_KEY);
     expect(stored).toMatchObject({
       place: 'session',
       tool_set: 'agent',
       model: 'opus',
-      effort: 'high',
+      effort: AGENT_EFFORT,
       permission_mode: 'auto',
       account: null,
     });
@@ -207,7 +213,7 @@ test.describe('Session agents', () => {
     started.set(item.item_number, { id: sent.id, key: sent.created.mcp_servers?.weaver?.env?.WEAVER_API_KEY ?? '' });
     expect(sent.created.workspace).toBe(LOOM_WORKSPACE);
     expect(sent.created.model).toBe('opus');
-    expect(sent.created.effort).toBe('high');
+    expect(sent.created.effort).toBe(AGENT_EFFORT);
     expect(sent.created.permission_mode).toBe('auto');
     expect(sent.created.mcp_servers?.weaver?.env?.WEAVER_TOOLSET).toBe('agent');
     expect(sent.created.prompt).toContain(ROLE_HEADING);
@@ -257,9 +263,10 @@ test.describe('Session agents', () => {
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(section).toContainText('1 action');
+    // The action's row names its agent.
+    await expect(section).toContainText(AGENT_NAME);
 
     const [action] = await api.listTransitionActions(request, getAdminToken(), wf().id, transitionId!);
-    actionId = action.id;
     expect(action).toMatchObject({ action_type: 'start_session', agent: AGENT_KEY });
 
     // The move: the stub's create carries the agent's settings.
@@ -268,7 +275,7 @@ test.describe('Session agents', () => {
     await expect.poll(async () => (await sessionsFor(request, displayId)).length, { timeout: 30000 }).toBe(1);
     const [sent] = await sessionsFor(request, displayId);
     expect(sent.created.model).toBe('opus');
-    expect(sent.created.effort).toBe('high');
+    expect(sent.created.effort).toBe(AGENT_EFFORT);
     expect(sent.created.permission_mode).toBe('auto');
     expect(sent.created.mcp_servers?.weaver?.env?.WEAVER_TOOLSET).toBe('agent');
     expect(sent.created.prompt).toContain(ROLE_HEADING);

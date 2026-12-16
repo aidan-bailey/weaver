@@ -2980,6 +2980,29 @@ export async function deleteAssistantAgent(request: APIRequestContext, token: st
   if (!res.ok() && res.status() !== 404) throw new Error(`Delete assistant agent failed (${res.status()}): ${await res.text()}`);
 }
 
+/**
+ * Deletes every action naming the agent in the workflows whose name starts with `workflowNamePrefix`, then
+ * the agent: the API refuses to delete an agent an action names (409), so a run that died with an action
+ * saved leaves an agent no later run can delete. Scanning only a spec's own workflows keeps it cheap.
+ */
+export async function deleteAssistantAgentAndItsActions(
+  request: APIRequestContext,
+  token: string,
+  key: string,
+  workflowNamePrefix: string,
+): Promise<void> {
+  for (const listed of await listWorkflows(request, token)) {
+    if (!listed.name.startsWith(workflowNamePrefix)) continue;
+    const workflow = await getWorkflow(request, token, listed.id);
+    for (const transition of workflow.transitions) {
+      for (const action of await listTransitionActions(request, token, workflow.id, transition.id)) {
+        if (action.agent === key) await deleteTransitionAction(request, token, workflow.id, transition.id, action.id);
+      }
+    }
+  }
+  await deleteAssistantAgent(request, token, key);
+}
+
 /** One assistant agent as the admin API reads it (GET /admin/assistant-agents/{key}). */
 export interface AssistantAgentDetail {
   key: string;

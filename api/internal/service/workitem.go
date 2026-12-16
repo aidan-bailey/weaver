@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
@@ -3018,7 +3019,7 @@ func validateWorkItemDescription(desc *string) error {
 	if desc == nil {
 		return nil
 	}
-	if len(*desc) > model.MaxWorkItemDescriptionLen {
+	if utf8.RuneCountInString(*desc) > model.MaxWorkItemDescriptionLen {
 		return fmt.Errorf("description exceeds %d characters: %w", model.MaxWorkItemDescriptionLen, model.ErrValidation)
 	}
 	return nil

@@ -2238,6 +2238,48 @@ func TestGetWorkItem_Handler_InvalidItemNumber(t *testing.T) {
 	}
 }
 
+// The description limit counts characters, as its message says: text in
+// 3-byte characters fits at the limit instead of at a third of it.
+func TestWorkItem_Handler_DescriptionLimitCountsCharacters(t *testing.T) {
+	h, info, projectKey := workItemTestSetup(t)
+	createTestWorkItem(t, h, info, projectKey)
+	atLimit := strings.Repeat("漢", model.MaxWorkItemDescriptionLen)
+
+	send := func(method, path, description string, serve http.HandlerFunc) *httptest.ResponseRecorder {
+		t.Helper()
+		payload, err := json.Marshal(map[string]any{"type": "task", "title": "Long text", "description": description})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(method, path, bytes.NewReader(payload))
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("projectKey", projectKey)
+		rctx.URLParams.Add("itemNumber", "1")
+		ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
+		req = req.WithContext(model.ContextWithAuthInfo(ctx, info))
+		w := httptest.NewRecorder()
+		serve(w, req)
+		return w
+	}
+	for _, tt := range []struct {
+		name, method, path string
+		serve              http.HandlerFunc
+		okStatus           int
+	}{
+		{"create", http.MethodPost, "/api/v1/default/projects/TEST/items", h.Create, http.StatusCreated},
+		{"update", http.MethodPatch, "/api/v1/default/projects/TEST/items/1", h.Update, http.StatusOK},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if w := send(tt.method, tt.path, atLimit, tt.serve); w.Code != tt.okStatus {
+				t.Errorf("exactly the limit in 3-byte characters: status %d, want %d: %.200s", w.Code, tt.okStatus, w.Body.String())
+			}
+			if w := send(tt.method, tt.path, atLimit+"漢", tt.serve); w.Code != http.StatusBadRequest {
+				t.Errorf("one character over: status %d, want 400: %.200s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
 func TestUpdateWorkItem_Handler_Success(t *testing.T) {
 	h, info, projectKey := workItemTestSetup(t)
 	createTestWorkItem(t, h, info, projectKey)

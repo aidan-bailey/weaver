@@ -373,6 +373,13 @@ func TestSplitDescription(t *testing.T) {
 	if len(got) > model.MaxWorkItemDescriptionLen || !utf8.ValidString(got) || !strings.HasPrefix(got, "Split from TEST-1 for acme/api.\n\n") {
 		t.Errorf("huge original: %d bytes, valid %v", len(got), utf8.ValidString(got))
 	}
+	// A split description is cut by bytes, which never exceeds the character
+	// limit validateWorkItemDescription checks.
+	cjk := strings.Repeat("漢", model.MaxWorkItemDescriptionLen)
+	cut := splitDescription("TEST-1", "acme/api", &cjk)
+	if err := validateWorkItemDescription(&cut); err != nil {
+		t.Errorf("split of a description in 3-byte characters is refused: %v", err)
+	}
 }
 
 func TestRepoDisplayName(t *testing.T) {

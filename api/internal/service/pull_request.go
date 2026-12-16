@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
@@ -349,7 +350,7 @@ func validatePullRequestTitle(title string) (string, error) {
 // validatePullRequestDescription returns the keyed 400 for an over-long
 // description.
 func validatePullRequestDescription(description string) error {
-	if len(description) > model.MaxWorkItemDescriptionLen {
+	if utf8.RuneCountInString(description) > model.MaxWorkItemDescriptionLen {
 		return model.NewKeyedError(model.ErrValidation, "pull_request_description_too_long",
 			fmt.Sprintf("description exceeds %d characters", model.MaxWorkItemDescriptionLen),
 			map[string]string{"max": strconv.Itoa(model.MaxWorkItemDescriptionLen)})

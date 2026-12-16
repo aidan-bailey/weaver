@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -30,7 +31,7 @@ func validatePullRequestComment(body string) error {
 	if strings.TrimSpace(body) == "" {
 		return model.NewKeyedError(model.ErrValidation, "pull_request_comment_required", "comment is required", nil)
 	}
-	if len(body) > model.MaxWorkItemDescriptionLen {
+	if utf8.RuneCountInString(body) > model.MaxWorkItemDescriptionLen {
 		return model.NewKeyedError(model.ErrValidation, "pull_request_comment_too_long",
 			fmt.Sprintf("comment exceeds %d characters", model.MaxWorkItemDescriptionLen),
 			map[string]string{"max": strconv.Itoa(model.MaxWorkItemDescriptionLen)})

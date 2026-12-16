@@ -37,6 +37,18 @@ func TestValidateWorkItemDescription_TooLong(t *testing.T) {
 	}
 }
 
+// The limit counts characters, as its message says, not bytes.
+func TestValidateWorkItemDescription_CountsCharacters(t *testing.T) {
+	atLimit := strings.Repeat("漢", model.MaxWorkItemDescriptionLen)
+	if err := validateWorkItemDescription(&atLimit); err != nil {
+		t.Fatalf("exactly the limit in 3-byte characters: %v", err)
+	}
+	over := atLimit + "漢"
+	if err := validateWorkItemDescription(&over); !errors.Is(err, model.ErrValidation) {
+		t.Fatalf("one character over: %v, want ErrValidation", err)
+	}
+}
+
 func TestValidateWorkItemCustomFields_TooMany(t *testing.T) {
 	cf := make(map[string]interface{}, model.MaxWorkItemCustomFields+1)
 	for i := 0; i <= model.MaxWorkItemCustomFields; i++ {

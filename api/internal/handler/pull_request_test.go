@@ -970,6 +970,43 @@ func TestPullRequestHandler_LinkItem_FailedReReadStillAnswersTheLink(t *testing.
 	}
 }
 
+// The comment and description limits count characters, as their messages say:
+// text in 3-byte characters fits at the limit instead of at a third of it.
+func TestPullRequestHandler_LimitsCountCharacters(t *testing.T) {
+	atLimit := strings.Repeat("漢", model.MaxWorkItemDescriptionLen)
+	t.Run("comment", func(t *testing.T) {
+		e := newPRHEnv(t)
+		path := e.openedPullRequest(t)
+		member := e.user(model.ProjectRoleMember)
+		if w := e.do(http.MethodPost, path+"/comments", map[string]any{"body": atLimit}, member); w.Code != http.StatusCreated {
+			t.Errorf("exactly the limit: status %d, want 201: %.200s", w.Code, w.Body.String())
+		}
+		w := e.do(http.MethodPost, path+"/comments", map[string]any{"body": atLimit + "漢"}, member)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("one character over: status %d, want 400: %.200s", w.Code, w.Body.String())
+		}
+		if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != "pull_request_comment_too_long" {
+			t.Errorf("error_key = %v", k)
+		}
+	})
+	t.Run("description on open", func(t *testing.T) {
+		e := newPRHEnv(t)
+		body := e.openBody(func(m map[string]any) { m["description"] = atLimit + "漢" })
+		w := e.do(http.MethodPost, "/pull-requests", body, e.user(model.ProjectRoleMember))
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("one character over: status %d, want 400: %.200s", w.Code, w.Body.String())
+		}
+		if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != "pull_request_description_too_long" {
+			t.Errorf("error_key = %v", k)
+		}
+		e = newPRHEnv(t)
+		body = e.openBody(func(m map[string]any) { m["description"] = atLimit })
+		if w := e.do(http.MethodPost, "/pull-requests", body, e.user(model.ProjectRoleMember)); w.Code != http.StatusCreated {
+			t.Errorf("exactly the limit: status %d, want 201: %.200s", w.Code, w.Body.String())
+		}
+	})
+}
+
 func TestPullRequestHandler_Events(t *testing.T) {
 	e := newPRHEnv(t)
 	path := e.openedPullRequest(t)

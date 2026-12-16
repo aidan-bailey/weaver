@@ -1,4 +1,5 @@
 import type { CIFilter } from '@/api/ciRuns'
+import { isForbidden, isNotFound } from '@/utils/apiError'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const FILTER_STATES: readonly string[] = ['running', 'failed', 'succeeded', 'cancelled']
@@ -118,4 +119,93 @@ export function ciRunLabel(run: { name: string; run_number: number }): string {
 /** The first seven characters of a commit SHA. */
 export function shortSha(sha: string): string {
   return sha.slice(0, 7)
+}
+
+const FAILED_KEYS = new Map([
+  ['timed_out', 'ci.state.timedOut'],
+  ['startup_failure', 'ci.state.startupFailure'],
+])
+const OTHER_KEYS = new Map([
+  ['skipped', 'ci.state.skipped'],
+  ['neutral', 'ci.state.neutral'],
+  ['action_required', 'ci.state.actionRequired'],
+  ['stale', 'ci.state.stale'],
+])
+
+/** The i18n key naming a run's, job's or step's state; a failed or other state names its conclusion when it is one Weaver knows. */
+export function ciStateLabelKey(state: string, conclusion: string | null): string {
+  switch (state) {
+    case 'running':
+    case 'succeeded':
+    case 'cancelled':
+      return `ci.state.${state}`
+    case 'failed':
+      return (conclusion && FAILED_KEYS.get(conclusion)) || 'ci.state.failed'
+    case 'other':
+      return (conclusion && OTHER_KEYS.get(conclusion)) || 'ci.state.other'
+    default:
+      return 'ci.state.other'
+  }
+}
+
+/** What the sync line shows: the newest sync, whether any repository is pending or syncing, and each failed one with `errors.<key>` (null: no key, show the fallback). */
+export function ciSyncLine<R extends { repository: unknown; sync: CISyncLike }>(
+  repos: R[],
+): { lastSyncedAt: string | null; syncing: boolean; errors: { repository: R['repository']; key: string | null }[] } {
+  const errors: { repository: R['repository']; key: string | null }[] = []
+  let syncing = false
+  for (const { repository, sync } of repos) {
+    if (sync.status === 'pending' || sync.status === 'syncing') syncing = true
+    if (sync.status === 'error') errors.push({ repository, key: sync.error ? `errors.${sync.error}` : null })
+  }
+  return { lastSyncedAt: latestCISync(repos), syncing, errors }
+}
+
+const LOG_NOTE_KEYS: Record<string, string> = {
+  pending: 'ci.log.pending',
+  gone: 'ci.log.gone',
+  too_large: 'ci.log.tooLarge',
+  needs_credential: 'ci.log.needsCredential',
+}
+
+/** The notes to show beside a job's log excerpt: one for each log state but `stored` and `none`, and one when lines were dropped. */
+export function ciLogNoteKeys(log: { state: string; truncated: boolean }): string[] {
+  const keys: string[] = []
+  const stateKey = LOG_NOTE_KEYS[log.state]
+  if (stateKey) keys.push(stateKey)
+  if (log.truncated) keys.push('ci.log.truncated')
+  return keys
+}
+
+/**
+ * Whole seconds a job or step took: start to `completed_at` when finished, start to `now` (epoch ms) while it runs.
+ * Null without a start, finished without a completion, or with an unparseable date; never negative.
+ */
+export function ciJobDurationSeconds(
+  job: { started_at: string | null; completed_at: string | null; state: string },
+  now: number,
+): number | null {
+  if (!job.started_at) return null
+  const start = Date.parse(job.started_at)
+  const end = job.state === 'running' ? now : job.completed_at ? Date.parse(job.completed_at) : NaN
+  if (Number.isNaN(start) || Number.isNaN(end)) return null
+  return Math.max(0, Math.floor((end - start) / 1000))
+}
+
+/** Whether a CI query's polling stops on this error: only a 403 or a 404, which a retry will not change. */
+export function ciPollStops(err: unknown): boolean {
+  return isForbidden(err) || isNotFound(err)
+}
+
+/** What the run lists' refresh last saw: the summary's key and its newest `changed_at`. */
+export type CIChangeSeen = { key: string; value: string | null } | null
+
+/**
+ * One step of the run lists' refresh: the first value under a key (the first summary of a scope or repository) is
+ * only remembered, and a later value under the same key that differs asks for a refresh.
+ */
+export function ciChangeStep(seen: CIChangeSeen, key: string, latest: string | null): { seen: CIChangeSeen; refresh: boolean } {
+  if (seen === null || seen.key !== key) return { seen: { key, value: latest }, refresh: false }
+  if (seen.value === latest) return { seen, refresh: false }
+  return { seen: { key, value: latest }, refresh: true }
 }

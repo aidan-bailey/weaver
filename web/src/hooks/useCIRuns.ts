@@ -3,7 +3,7 @@ import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClie
 import { getCIRun, getCISummary, listCIRuns, requestCISync, type CIFilter, type CISummary } from '@/api/ciRuns'
 import type { GlobalScope } from '@/api/global'
 import { isNotFound } from '@/utils/apiError'
-import { ciSummaryPollMs, latestCIChange } from '@/utils/ciRuns'
+import { ciChangeStep, ciPollStops, ciSummaryPollMs, latestCIChange, type CIChangeSeen } from '@/utils/ciRuns'
 
 // Every key starts with 'ci'. The CI endpoints are global, so the keys carry the scope, not a project.
 export const ciKeys = {
@@ -15,6 +15,8 @@ export const ciKeys = {
 }
 
 const RUN_POLL_MS = 5000
+/** The summary's poll while it has no data (its first read failed): it keeps asking, as the 30 s idle poll does. */
+const SUMMARY_RETRY_POLL_MS = 30000
 
 /** Pages by cursor: read `data.pages`, call `fetchNextPage` while `hasNextPage`. `enabled` holds the request back. */
 export function useCIRunList(scope: GlobalScope, filter: CIFilter, enabled: boolean) {
@@ -28,8 +30,9 @@ export function useCIRunList(scope: GlobalScope, filter: CIFilter, enabled: bool
 }
 
 /**
- * Polls at ciSummaryPollMs of the latest data. The previous scope's or repository's summary stays as `data`
- * while a changed one loads, so the sync line doesn't flicker. A 404 is not retried.
+ * Polls at ciSummaryPollMs of the latest data, every 30 s while it has none, and not at all after a 403 or 404.
+ * The previous scope's or repository's summary stays as `data` (with `isPlaceholderData`) while a changed one
+ * loads, so the sync line doesn't flicker. A 404 is not retried.
  */
 export function useCISummary(scope: GlobalScope, repository?: string) {
   return useQuery({
@@ -37,18 +40,22 @@ export function useCISummary(scope: GlobalScope, repository?: string) {
     queryFn: () => getCISummary(scope, repository),
     placeholderData: keepPreviousData,
     retry: (count, err) => !isNotFound(err) && count < 1,
-    refetchInterval: (query) =>
-      query.state.data ? ciSummaryPollMs(query.state.data.repositories, query.state.data.sync_enabled) : false,
+    refetchInterval: (query) => {
+      if (ciPollStops(query.state.error)) return false
+      const data = query.state.data
+      return data ? ciSummaryPollMs(data.repositories, data.sync_enabled) : SUMMARY_RETRY_POLL_MS
+    },
   })
 }
 
-/** Refetches every 5 s while the run is running. A 404 is not retried. */
+/** Refetches every 5 s while the run is running, and stops after a 403 or 404. A 404 is not retried. */
 export function useCIRun(repoId: string, runId: number) {
   return useQuery({
     queryKey: ciKeys.detail(repoId, runId),
     queryFn: () => getCIRun(repoId, runId),
     retry: (count, err) => !isNotFound(err) && count < 1,
-    refetchInterval: (query) => (query.state.data?.state === 'running' ? RUN_POLL_MS : false),
+    refetchInterval: (query) =>
+      !ciPollStops(query.state.error) && query.state.data?.state === 'running' ? RUN_POLL_MS : false,
   })
 }
 
@@ -61,19 +68,19 @@ export function useRequestCISync(scope: GlobalScope) {
   })
 }
 
-/** Invalidates the run lists when latestCIChange of the summary moves after its first value. */
-export function useRefreshCIOnChange(summary: CISummary | undefined): void {
+/**
+ * Invalidates the run lists when latestCIChange of the scope's summary moves. The first summary of each scope and
+ * repository is only remembered, so switching scope invalidates nothing. Pass the summary only when it is the
+ * scope's own (not `isPlaceholderData`), or the previous scope's value is remembered under the new key.
+ */
+export function useRefreshCIOnChange(scope: GlobalScope, repository: string | undefined, summary: CISummary | undefined): void {
   const qc = useQueryClient()
-  const seen = useRef<{ value: string | null } | null>(null)
+  const seen = useRef<CIChangeSeen>(null)
+  const key = JSON.stringify(ciKeys.summary(scope, repository))
   useEffect(() => {
     if (!summary) return
-    const latest = latestCIChange(summary.repositories)
-    if (seen.current === null) {
-      seen.current = { value: latest }
-      return
-    }
-    if (latest === seen.current.value) return
-    seen.current.value = latest
-    qc.invalidateQueries({ queryKey: ciKeys.lists() })
-  }, [qc, summary])
+    const step = ciChangeStep(seen.current, key, latestCIChange(summary.repositories))
+    seen.current = step.seen
+    if (step.refresh) qc.invalidateQueries({ queryKey: ciKeys.lists() })
+  }, [qc, key, summary])
 }

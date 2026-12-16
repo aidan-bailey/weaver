@@ -37,6 +37,8 @@ import { GlobalGraphPage } from '@/pages/GlobalGraphPage'
 import { GlobalMilestonesPage } from '@/pages/GlobalMilestonesPage'
 import { GlobalRepositoriesPage } from '@/pages/GlobalRepositoriesPage'
 import { GlobalAgentsPage } from '@/pages/GlobalAgentsPage'
+import { GlobalCIPage } from '@/pages/GlobalCIPage'
+import { GlobalCIRunPage } from '@/pages/GlobalCIRunPage'
 import { AgentWorkspacePage } from '@/pages/AgentWorkspacePage'
 import { UserLayout } from '@/components/UserLayout'
 import { SidebarLayout } from '@/components/SidebarLayout'
@@ -113,6 +115,8 @@ export default function App() {
               <Route path="milestones" element={<GlobalMilestonesPage />} />
               <Route path="repositories" element={<GlobalRepositoriesPage />} />
               <Route path="agents" element={<GlobalAgentsPage />} />
+              <Route path="ci" element={<GlobalCIPage />} />
+              <Route path="ci/:repoId/:runId" element={<GlobalCIRunPage />} />
               <Route path="settings" element={<NamespaceSettingsPage />} />
             </Route>
           </Route>

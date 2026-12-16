@@ -45,9 +45,11 @@ func (s *AgentSessionService) ListArchives(ctx context.Context, info *model.Auth
 		}
 		out = append(out, AgentArchive{Session: row, Chats: chats})
 	}
+	sessions := make([]*model.LoomSession, len(out))
 	for i := range out {
-		s.attachAgents(ctx, &out[i].Session)
+		sessions[i] = &out[i].Session
 	}
+	s.attachAgents(ctx, sessions...)
 	return out, nil
 }
 

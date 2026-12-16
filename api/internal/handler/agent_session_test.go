@@ -4118,6 +4118,30 @@ func TestAgentSessionHandler_Start_PlainIsUnchanged(t *testing.T) {
 	}
 }
 
+// A failed read of the session agents answers agents [] and keeps the rest:
+// the Start dialog still opens for a plain start.
+func TestAgentSessionHandler_LaunchOptions_AgentListFailureLeavesTheRest(t *testing.T) {
+	e := newASHEnv(t, true)
+	_, agents := e.withCountedAgents(ashSessionAgent("implementer", "Implementer"))
+	agents.listErr = errors.New("boom")
+	e.loom.launch = loom.LaunchDefaults{Account: "work", Accounts: []string{"default", "work"}, Model: "sonnet", Models: []string{"default", "sonnet"}}
+
+	w := e.serve(http.MethodGet, ashBase+"/launch-options", "", e.user(model.ProjectRoleMember))
+	var got struct {
+		Account  string   `json:"account"`
+		Accounts []string `json:"accounts"`
+		Model    string   `json:"model"`
+		Agents   []any    `json:"agents"`
+	}
+	srData(t, w, &got)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"agents":[]`) || len(got.Agents) != 0 {
+		t.Fatalf("launch options with a failing agent list: %d %s", w.Code, w.Body.String())
+	}
+	if got.Account != "work" || strings.Join(got.Accounts, ",") != "default,work" || got.Model != "sonnet" {
+		t.Fatalf("the other fields = %+v, want the launch defaults intact", got)
+	}
+}
+
 func TestAgentSessionHandler_LaunchOptions_ListsSessionAgents(t *testing.T) {
 	e := newASHEnv(t, true)
 	member := e.user(model.ProjectRoleMember) // not the assignee: reading starts nothing
@@ -4177,11 +4201,20 @@ func TestAgentSessionHandler_LaunchOptions_ListsSessionAgents(t *testing.T) {
 // --- every session names its agent ---
 
 // ashAgentRefs is the session agents of a handler test, counting the Refs
-// lookups and failing them when err is set.
+// lookups and failing them when err is set, and failing the list when listErr
+// is.
 type ashAgentRefs struct {
 	service.AgentSessionAgents
-	calls int
-	err   error
+	calls   int
+	err     error
+	listErr error // fails ListResolved
+}
+
+func (a *ashAgentRefs) ListResolved(ctx context.Context) ([]service.ResolvedAgent, error) {
+	if a.listErr != nil {
+		return nil, a.listErr
+	}
+	return a.AgentSessionAgents.ListResolved(ctx)
 }
 
 func (a *ashAgentRefs) Refs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]model.AssistantAgentRef, error) {
@@ -4378,6 +4411,40 @@ func TestAgentSessionHandler_ListArchives_NamesTheAgent(t *testing.T) {
 		t.Fatalf("archives: %d %s", w.Code, w.Body.String())
 	}
 	ashWantAgent(t, list[0].Session, true)
+}
+
+// The archive list asks for the agents' names once, however many archives ran
+// as an agent.
+func TestAgentSessionHandler_ListArchives_LooksUpAgentsOnce(t *testing.T) {
+	e := newASHEnv(t, true)
+	a, b := ashSessionAgent("implementer", "Implementer"), ashSessionAgent("reviewer", "Reviewer")
+	_, refs := e.withCountedAgents(a, b)
+	first, _ := e.seedArchive("[PROJ-23] Fix login", nil)
+	second, _ := e.seedArchive("[PROJ-23] Review login", nil)
+	first.AgentID, second.AgentID = &a.ID, &b.ID
+
+	w := e.serve(http.MethodGet, ashBase+"/archives", "", e.user(model.ProjectRoleViewer))
+	var list []struct {
+		Session map[string]any `json:"session"`
+	}
+	srData(t, w, &list)
+	if w.Code != http.StatusOK || len(list) != 2 {
+		t.Fatalf("archives: %d %s", w.Code, w.Body.String())
+	}
+	if refs.calls != 1 {
+		t.Fatalf("Refs calls for two archives that ran as agents = %d, want 1", refs.calls)
+	}
+	names := map[string]bool{}
+	for _, item := range list {
+		agent, ok := item.Session["agent"].(map[string]any)
+		if !ok {
+			t.Fatalf("an archive has no agent: %v", item.Session)
+		}
+		names[agent["name"].(string)] = true
+	}
+	if !names["Implementer"] || !names["Reviewer"] {
+		t.Fatalf("agent names = %v, want both agents named", names)
+	}
 }
 
 // Review Focus 3: the name a session shows is the agent's as it is now.

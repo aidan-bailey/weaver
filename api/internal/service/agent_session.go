@@ -1208,8 +1208,11 @@ func (s *AgentSessionService) LaunchOptions(ctx context.Context, info *model.Aut
 	}
 	agents := []ResolvedAgent{}
 	if s.agents != nil {
-		if agents, err = s.agents.ListResolved(ctx); err != nil {
-			return nil, fmt.Errorf("listing the session agents: %w", err)
+		// A failed read leaves the dialog without "Run as", not without a start.
+		if listed, lerr := s.agents.ListResolved(ctx); lerr != nil {
+			log.Ctx(ctx).Warn().Err(lerr).Msg("listing the session agents for the launch options")
+		} else {
+			agents = listed
 		}
 	}
 	return &AgentLaunchOptions{LaunchDefaults: opts, Env: env, Agents: agents, Repo: picked.Repo, HomeRepo: picked.Home}, nil

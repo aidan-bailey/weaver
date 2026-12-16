@@ -18,20 +18,20 @@ func saveTransitionActionsTool(string) mcp.Tool {
 	return rawTool("save_transition_actions",
 		"Create, change, reorder actions of one system-workflow transition. An action with id changes it, keeping what it omits (an empty prompt or context_fields clears it); one without id is added last. "+
 			"action_type: start_session starts a session with prompt, then skill_name's text (shared, no slash); prompt_session prompts it; end_session ends it (prompt optional); run_agent runs agent (a get_workflows key) unattended in the item chat, with skill_name and/or prompt. "+
-			promptGrammarSentence+". One action per transition may comment. order runs last. Needs a system admin. A failure doesn't stop the rest; nothing is rolled back.",
+			promptGrammarSentence+". At most one action per transition may comment. order runs last. Needs a system admin. A failure doesn't stop the rest; nothing is rolled back.",
 		`{"type":"object","required":["workflow","transition"],"properties":{
 "workflow":{"type":"string","description":"Name or ID"},
 "transition":{"type":"string","description":"Transition ID, or 'from_status -> to_status'"},
 "actions":{"type":"array","items":{"type":"object","properties":{
 "id":{"type":"string","description":"Omit to create"},
 "action_type":{"type":"string"},
-"agent":{"type":"string","description":"Key: run_agent's agent, or the agent a start_session runs as"},
+"agent":{"type":"string","description":"Key: run_agent's agent, or the one a start_session runs as"},
 "session_policy":{"type":"string","description":"Per type: get_workflows' rules"},
 "prompt":{"type":"string"},
 "skill_name":{"type":"string"},
 "context_fields":{"type":"array","items":{"type":"string"}},
 "post_output_as_comment":{"type":"boolean"},
-"allow_home_repo":{"type":"boolean","description":"start_session only: for an item with no or several repositories, use the project's home one; not if the work needs the item's own."},
+"allow_home_repo":{"type":"boolean","description":"start_session only: for an item with no or several repos, use the project's home one; not if the work needs the item's own."},
 "continue_branch":{"type":"boolean","description":"start_session only: continue the item's earlier branch and take over its open pull request, not a new branch."},
 "enabled":{"type":"boolean"}}}},
 "order":{"type":"array","items":{"type":"string"},"description":"Every action ID, in run order"}}}`)

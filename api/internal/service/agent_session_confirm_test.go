@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -162,6 +163,34 @@ func TestConfirmStart_NotFoundCreatesAgainOnTheSameRow(t *testing.T) {
 }
 
 // An answered create's key is the session's: every earlier key goes.
+// A retried create sends the model and effort the row stored at the first
+// try, not those of an agent an admin has edited since.
+func TestConfirmStart_CreatesAgainWithTheRowsModelAndEffort(t *testing.T) {
+	e := newConfirmEnv(t)
+	agent := qsSessionAgent("implementer") // model opus, effort high
+	repo := newAagRepo(agent)
+	d := e.deps(e.loom)
+	d.Agents = NewAssistantAgentService(AssistantAgentDeps{Repo: repo}).In(assistant.PlaceSession)
+	e.svc = NewAgentSessionService(d)
+	opus, high := "opus", "high"
+	e.row.AgentID, e.row.Model, e.row.Effort = &agent.ID, &opus, &high
+
+	sonnet, low := "sonnet", "low"
+	repo.rows[0].Model, repo.rows[0].Effort = &sonnet, &low
+	create := e.create()
+	create.In.Agent = "implementer"
+	e.loom.createID = 12
+	if adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), create); err != nil || !adopted {
+		t.Fatalf("ConfirmStart = %v, %v; want adopted", adopted, err)
+	}
+	if len(e.loom.created) != 1 || e.loom.created[0].Model != "opus" || e.loom.created[0].Effort != "high" {
+		t.Fatalf("created %+v, want one create carrying the row's opus and high", e.loom.created)
+	}
+	if e.row.Model == nil || *e.row.Model != "opus" || e.row.Effort == nil || *e.row.Effort != "high" {
+		t.Fatalf("row model %v effort %v, want opus and high kept", e.row.Model, e.row.Effort)
+	}
+}
+
 func TestConfirmStart_AnsweredCreateRevokesEveryEarlierKey(t *testing.T) {
 	e := newConfirmEnv(t)
 	p1 := uuid.New()

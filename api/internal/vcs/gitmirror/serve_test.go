@@ -151,6 +151,9 @@ func TestServer_EnvCarriesPushRules(t *testing.T) {
 	}
 	// Every name git sees is one Server.env builds on purpose: a name added
 	// there is added here, and a variable of the worker's own never gets in.
+	// GIT_PROTOCOL is missing on purpose: the test plants one in the worker's
+	// environment, and only the request's own protocol header may set it, so it
+	// must not appear here.
 	allowed := map[string]bool{
 		"PATH": true, "HOME": true, "LC_ALL": true,
 		"GIT_CONFIG_GLOBAL": true, "GIT_CONFIG_NOSYSTEM": true, "GIT_TERMINAL_PROMPT": true,

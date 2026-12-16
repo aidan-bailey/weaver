@@ -1246,7 +1246,7 @@ sidebar entry, palette entries and workspace link show for that user too.
   workspace's `origin` from loom's workspace list. A loom 404 or 405 on either route is
   `loom.ErrWorkspaceSetupUnsupported`, an older loom, and a workspace entry without `origin` is read as
   `unknown`; neither ends or changes any `loom_sessions` row, and `loomError` does not map `ErrNotFound`.
-  - **`repository_loom_setups`** (migration `000114`) holds one row per repository whose workspace is
+  - **`repository_loom_setups`** (migration `000116`) holds one row per repository whose workspace is
     being set up, and exists only while a set-up is wanted: `state` (`pending`, `cloning`, `failed`),
     `error_key`, `detail` (loom's own text), `retry`, `attempts`, `next_attempt_at`, `attempted_at`. The
     row is created by `SourceRepoService.CreateNamespaceRepo` when `SetLoomSetups` was called, which

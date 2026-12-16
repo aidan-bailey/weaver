@@ -90,6 +90,7 @@ func TestTagActivityQuery_Shape(t *testing.T) {
 		"e.created_at >= $2",
 		"LEFT JOIN users u ON u.id = e.actor_id",
 		"CASE WHEN e.actor_type = 'system_key' THEN e.metadata->>'key_name' END",
+		"CASE WHEN e.actor_type = 'system_key' THEN 'System' END, ''",
 		"ORDER BY e.created_at DESC",
 		"LIMIT $3",
 	})

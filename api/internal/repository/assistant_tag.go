@@ -90,9 +90,12 @@ const tagInProgressQuery = `SELECT wi.item_number, wi.title, u.display_name
 	LIMIT $2`
 
 // tagActivityQuery lists a project's events since $2, newest first. The actor
-// is the API key's name for a system key, else the user's display name.
+// is the API key's name for a system key, else the user's display name, else
+// "System" for a system key's event that names no key (as the web timeline
+// shows it), else empty.
 const tagActivityQuery = `SELECT e.created_at,
-	COALESCE(CASE WHEN e.actor_type = 'system_key' THEN e.metadata->>'key_name' END, u.display_name, ''),
+	COALESCE(CASE WHEN e.actor_type = 'system_key' THEN e.metadata->>'key_name' END, u.display_name,
+		CASE WHEN e.actor_type = 'system_key' THEN 'System' END, ''),
 	wi.item_number, e.event_type, e.field_name, e.old_value, e.new_value
 	FROM work_item_events e
 	JOIN work_items wi ON wi.id = e.work_item_id

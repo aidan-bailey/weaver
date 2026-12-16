@@ -337,9 +337,13 @@ func checkFindCIRunsArgs(a *findCIRunsArgs) error {
 		return fmt.Errorf("at most %d runs per call; got %d. Call again with the rest", findCIRunsMaxRuns, len(a.Runs))
 	}
 	if len(a.Runs) > 0 {
-		for name, given := range map[string]bool{"cursor": a.Cursor != "", "branch": a.Branch != "", "state": a.State != ""} {
-			if given {
-				return fmt.Errorf("runs reads the runs you name and takes no %s; drop %s", name, name)
+		// In the order the schema declares them, so a call names the same one every time.
+		for _, arg := range []struct {
+			name  string
+			given bool
+		}{{"branch", a.Branch != ""}, {"state", a.State != ""}, {"cursor", a.Cursor != ""}} {
+			if arg.given {
+				return fmt.Errorf("runs reads the runs you name and takes no %s; drop %s", arg.name, arg.name)
 			}
 		}
 	}
@@ -400,7 +404,7 @@ func listCIRuns(c *Client, scope url.Values, a findCIRunsArgs) *mcp.CallToolResu
 			shown++
 		}
 		if shown < len(summary.Repositories) {
-			out.left(fmt.Sprintf("%d repositories of the default-branch block: narrow with repository or project", len(summary.Repositories)-shown))
+			out.left(fmt.Sprintf("default branches of %d more repositories: narrow with repository or project", len(summary.Repositories)-shown))
 		}
 		out.add("\n")
 	}

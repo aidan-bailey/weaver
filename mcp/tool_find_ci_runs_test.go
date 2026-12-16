@@ -693,3 +693,60 @@ func TestFindCIRuns_AnExcerptThatHalvesBelowTheMinimumKeepsTheMinimum(t *testing
 		t.Errorf("the excerpt's last line is missing:\n%s", text[max(0, len(text)-900):])
 	}
 }
+
+func TestFindCIRuns_RunsWithSeveralListArgumentsNamesTheFirstTheSchemaDeclares(t *testing.T) {
+	// The schema declares branch, state and cursor in that order; the refusal
+	// names the first of those given, on every call, not one a map yields.
+	tests := []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"all three", map[string]any{"branch": "main", "state": "failed", "cursor": "c"}, "takes no branch"},
+		{"state and cursor", map[string]any{"state": "failed", "cursor": "c"}, "takes no state"},
+		{"branch and cursor", map[string]any{"branch": "main", "cursor": "c"}, "takes no branch"},
+		{"branch and state", map[string]any{"branch": "main", "state": "failed"}, "takes no branch"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			args := map[string]any{"runs": []int64{1}}
+			for k, v := range tc.args {
+				args[k] = v
+			}
+			for i := 0; i < 30; i++ {
+				text, isErr := runTool(t, handleFindCIRuns, args)
+				if !isErr || !strings.Contains(text, tc.want) {
+					t.Fatalf("call %d: isErr=%v text=%q, want an error containing %q", i, isErr, text, tc.want)
+				}
+			}
+			if got := api.requests(); len(got) != 0 {
+				t.Errorf("a refused call sent requests: %v", got)
+			}
+		})
+	}
+}
+
+func TestFindCIRuns_ManyRepositoriesNameHowManyDefaultBranchesWereLeftOut(t *testing.T) {
+	api := newFakeAPI(t)
+	var repos []map[string]any
+	for i := 0; i < 1200; i++ {
+		repo := ciRepoJSON(fmt.Sprintf("00000000-0000-4000-8000-%012d", i), fmt.Sprintf("repo%03d", i), fmt.Sprintf("acme/repo%03d", i), "main")
+		repos = append(repos, ciSummaryRepoJSON(repo, nil))
+	}
+	api.data("GET /api/v1/ci-runs/summary", ciSummaryJSON(true, repos...))
+	api.on("GET /api/v1/ci-runs", ciList(nil, ""))
+	text, isErr := runTool(t, handleFindCIRuns, map[string]any{})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	block, _, _ := strings.Cut(text, "## Recent runs")
+	shown := strings.Count(block, "\n- ")
+	if shown == 0 || shown >= len(repos) {
+		t.Fatalf("%d of %d default-branch lines shown: the fixture does not overflow the block", shown, len(repos))
+	}
+	want := fmt.Sprintf("- default branches of %d more repositories: narrow with repository or project", len(repos)-shown)
+	if !strings.Contains(text, want) {
+		t.Errorf("the trailer lacks %q:\n%s", want, text[max(0, len(text)-400):])
+	}
+}

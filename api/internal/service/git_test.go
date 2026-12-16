@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
@@ -133,6 +134,32 @@ func TestGitService_Authenticate(t *testing.T) {
 			}
 			if got := len(keys.calls) > 0; got != tt.wantLookup {
 				t.Errorf("ValidateAPIKey called = %v (%v), want %v", got, keys.calls, tt.wantLookup)
+			}
+		})
+	}
+}
+
+// A key lookup that failed answers 503 whatever the cause, but one that failed
+// because the client hung up is not a fault of Weaver's, so it is logged below
+// error.
+func TestGitService_Authenticate_LookupFailureLogLevel(t *testing.T) {
+	tests := []struct {
+		name      string
+		err       error
+		wantLevel string
+	}{
+		{"a database error", errors.New("dial tcp: connection refused"), `"level":"error"`},
+		{"the client hung up", fmt.Errorf("validating key: %w", context.Canceled), `"level":"debug"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			keys := &gitKeysFake{lookupErr: map[string]error{"wvk_down": tt.err}}
+			var logs strings.Builder
+			ctx := zerolog.New(&logs).WithContext(context.Background())
+			_, err := NewGitService(GitDeps{Keys: keys}).Authenticate(ctx, "Bearer wvk_down")
+			wantGitError(t, err, http.StatusServiceUnavailable, "Weaver could not check the API key, try again")
+			if !strings.Contains(logs.String(), tt.wantLevel) || !strings.Contains(logs.String(), "checking an API key failed") {
+				t.Errorf("log = %s, want one line at %s", logs.String(), tt.wantLevel)
 			}
 		})
 	}

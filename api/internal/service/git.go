@@ -130,7 +130,11 @@ func (s *GitService) Authenticate(ctx context.Context, authorization string) (*m
 		return nil, errGitAuth(true)
 	default:
 		// The cause stays out of the answer; the key out of both.
-		log.Ctx(ctx).Error().Err(err).Msg("git: checking an API key failed")
+		ev := log.Ctx(ctx).Error()
+		if errors.Is(err, context.Canceled) {
+			ev = log.Ctx(ctx).Debug() // the client went away: nothing failed
+		}
+		ev.Err(err).Msg("git: checking an API key failed")
 		return nil, gitErr(http.StatusServiceUnavailable, "Weaver could not check the API key, try again")
 	}
 }

@@ -7,7 +7,8 @@
 //   - installation tokens must be ones it issued;
 //   - a private repository without a token is a 404.
 // It also serves a fixture git repository for the repository mirror (serveGit)
-// and issue fixtures for the issue sync (serveIssues).
+// issue fixtures for the issue sync (serveIssues), and Actions fixtures for
+// the CI sync (serveActions).
 // At start it writes the App's private key to KEY_FILE (a Compose volume the
 // API and worker read), so no key is committed. Dependency-free on purpose.
 import crypto from 'node:crypto'
@@ -216,6 +217,161 @@ function serveIssues(req, res, url, repo, kind, number) {
   res.end(JSON.stringify(rows))
 }
 
+// GitHub Actions fixtures, served for any repository of OWNER whose name starts
+// with "ci-" (serveActions), with the rate-limit headers the issue routes send.
+// Its metadata (the generic repository route) says it is public, on main.
+//   - 9000000001: workflow CI (11) on main, a push, completed with a failure;
+//     its title carries HTML a page must show as text. Jobs: test-api failed
+//     (its step "Run tests" failed) and test-web succeeded.
+//   - 9000000002: CI on feature/x, a pull request, in progress, one job.
+//   - 9000000003: workflow Docs (12) on main, completed with success.
+// Workflow 13 is disabled_manually. Times are fixed at the stub's start, hours
+// back, so no run is "active" (unfinished and updated in the last hour) and
+// none is old enough to be pruned.
+// A job's log needs a credential (401 without one) and answers 302 to
+// /__stub/ci-logs/<job>, which refuses (400) a request that carries an
+// Authorization header: the credential must not follow GitHub's redirect.
+const CI_REPO = /^ci-/
+const CI_T0 = Math.floor(Date.now() / 60000) * 60000 - 3 * 60 * 60 * 1000
+const ciTime = (seconds) => new Date(CI_T0 + seconds * 1000).toISOString().replace('.000Z', 'Z')
+const CI_WORKFLOWS = [
+  { id: 11, name: 'CI', path: '.github/workflows/ci.yml', state: 'active' },
+  { id: 12, name: 'Docs', path: '.github/workflows/docs.yml', state: 'active' },
+  { id: 13, name: 'Nightly', path: '.github/workflows/nightly.yml', state: 'disabled_manually' },
+]
+const CI_RUNS = [
+  { id: 9000000001, workflow: 11, number: 812, title: 'Merge <b>bold</b> <script>window.__ci_xss=1</script>', branch: 'main', sha: 'a73c6cb0a1b2c3d4e5f60718293a4b5c6d7e8f90', event: 'push', status: 'completed', conclusion: 'failure', created: 0, updated: 362 },
+  { id: 9000000002, workflow: 11, number: 813, title: 'Add the feature', branch: 'feature/x', sha: '1f0e2aa0a1b2c3d4e5f60718293a4b5c6d7e8f90', event: 'pull_request', status: 'in_progress', conclusion: null, created: 3600, updated: 3610 },
+  { id: 9000000003, workflow: 12, number: 311, title: 'Publish the docs', branch: 'main', sha: 'a73c6cb0a1b2c3d4e5f60718293a4b5c6d7e8f90', event: 'push', status: 'completed', conclusion: 'success', created: 7200, updated: 7241 },
+]
+// Steps' and jobs' times are seconds after their run's creation.
+const CI_JOBS = {
+  9000000001: [
+    { id: 8000000011, name: 'test-api', status: 'completed', conclusion: 'failure', started: 5, completed: 360, steps: [
+      { number: 1, name: 'Set up job', status: 'completed', conclusion: 'success', started: 5, completed: 10 },
+      { number: 2, name: 'Run tests', status: 'completed', conclusion: 'failure', started: 10, completed: 355 },
+      { number: 3, name: 'Post', status: 'completed', conclusion: 'skipped', started: null, completed: null },
+    ] },
+    { id: 8000000012, name: 'test-web', status: 'completed', conclusion: 'success', started: 5, completed: 300, steps: [
+      { number: 1, name: 'Set up job', status: 'completed', conclusion: 'success', started: 5, completed: 10 },
+      { number: 2, name: 'Run tests', status: 'completed', conclusion: 'success', started: 10, completed: 295 },
+    ] },
+  ],
+  9000000002: [
+    { id: 8000000021, name: 'test-api', status: 'in_progress', conclusion: null, started: 5, completed: null, steps: [
+      { number: 1, name: 'Set up job', status: 'completed', conclusion: 'success', started: 5, completed: 10 },
+      { number: 2, name: 'Run tests', status: 'in_progress', conclusion: null, started: 10, completed: null },
+    ] },
+  ],
+}
+
+function ciRunJSON(repo, r) {
+  const wf = CI_WORKFLOWS.find((w) => w.id === r.workflow)
+  return {
+    id: r.id,
+    name: wf.name,
+    display_title: r.title,
+    path: wf.path,
+    run_number: r.number,
+    run_attempt: 1,
+    event: r.event,
+    status: r.status,
+    conclusion: r.conclusion,
+    workflow_id: r.workflow,
+    head_branch: r.branch,
+    head_sha: r.sha,
+    html_url: `https://github.com/${OWNER}/${repo}/actions/runs/${r.id}`,
+    created_at: ciTime(r.created),
+    updated_at: ciTime(r.updated),
+    run_started_at: ciTime(r.created),
+    actor: ghUser,
+  }
+}
+
+function ciJobJSON(repo, run, j) {
+  const at = (s) => (s === null ? null : ciTime(run.created + s))
+  return {
+    id: j.id,
+    run_id: run.id,
+    run_attempt: 1,
+    name: j.name,
+    status: j.status,
+    conclusion: j.conclusion,
+    started_at: at(j.started),
+    completed_at: at(j.completed),
+    html_url: `https://github.com/${OWNER}/${repo}/actions/runs/${run.id}/job/${j.id}`,
+    steps: j.steps.map((s) => ({ number: s.number, name: s.name, status: s.status, conclusion: s.conclusion, started_at: at(s.started), completed_at: at(s.completed) })),
+  }
+}
+
+// A job's log: a line before its failed step, lines inside the step's window
+// ending with the failure and a line of HTML, and a line after it.
+function ciLog(jobId) {
+  const run = CI_RUNS.find((r) => (CI_JOBS[r.id] || []).some((j) => j.id === jobId))
+  const job = run && CI_JOBS[run.id].find((j) => j.id === jobId)
+  if (!job) return null
+  const line = (s, text) => `${new Date(CI_T0 + (run.created + s) * 1000).toISOString().replace('Z', '0000Z')} ${text}`
+  return [
+    line(6, '##[group]Set up job'),
+    line(9, '##[endgroup]'),
+    line(11, '##[group]Run tests'),
+    line(12, '\u001b[36;1mgo test ./...\u001b[0m'),
+    line(300, 'ok  \tgithub.com/acme/api/internal/model\t0.12s'),
+    line(350, '--- FAIL: TestGate'),
+    line(354, '<img src=x onerror="window.__ci_xss=1">'),
+    line(358, 'Post job cleanup.'),
+  ].join('\n') + '\n'
+}
+
+function serveActions(req, res, url, repo, rest) {
+  const headers = { 'Content-Type': 'application/json', 'X-RateLimit-Remaining': '4999', 'X-RateLimit-Reset': String(Math.floor(Date.now() / 1000) + 3600) }
+  const json = (status, body) => {
+    res.writeHead(status, headers)
+    res.end(JSON.stringify(body))
+  }
+  if (rest === 'runs') {
+    const branch = url.searchParams.get('branch')
+    const etag = branch ? `"ci-runs-${branch}-v1"` : '"ci-runs-v1"'
+    headers.ETag = etag
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, headers)
+      return res.end()
+    }
+    // Newest first, as GitHub lists them.
+    const runs = CI_RUNS.filter((r) => !branch || r.branch === branch).sort((a, b) => b.created - a.created).map((r) => ciRunJSON(repo, r))
+    return json(200, { total_count: runs.length, workflow_runs: runs })
+  }
+  if (rest === 'workflows') {
+    return json(200, { total_count: CI_WORKFLOWS.length, workflows: CI_WORKFLOWS.map((w) => ({ id: w.id, name: w.name, path: w.path, state: w.state })) })
+  }
+  const runPath = rest.match(/^runs\/(\d+)(\/jobs)?$/)
+  if (runPath) {
+    const run = CI_RUNS.find((r) => r.id === Number(runPath[1]))
+    if (!run) return json(404, notFound)
+    if (!runPath[2]) return json(200, ciRunJSON(repo, run))
+    const jobs = (CI_JOBS[run.id] || []).map((j) => ciJobJSON(repo, run, j))
+    return json(200, { total_count: jobs.length, jobs })
+  }
+  const logPath = rest.match(/^jobs\/(\d+)\/logs$/)
+  if (logPath) {
+    if (!req.headers.authorization) return json(401, { message: 'Must have admin rights to Repository.' })
+    if (!ciLog(Number(logPath[1]))) return json(404, notFound)
+    headers.Location = `http://${req.headers.host}/__stub/ci-logs/${logPath[1]}`
+    res.writeHead(302, headers)
+    return res.end()
+  }
+  json(404, notFound)
+}
+
+// The storage host GitHub redirects a log download to: it takes no credential.
+function serveCILog(req, res, jobId) {
+  if (req.headers.authorization) return send(res, 400, { message: 'Authorization header is not allowed on a signed URL' })
+  const log = ciLog(jobId)
+  if (!log) return send(res, 404, notFound)
+  res.writeHead(200, { 'Content-Type': 'text/plain' })
+  res.end(log)
+}
+
 const badCredentials = { message: 'Bad credentials' }
 const notFound = { message: 'Not Found' }
 
@@ -262,9 +418,18 @@ const server = http.createServer((req, res) => {
     return serveIssues(req, res, url, issuePath[2], 'thread', Number(issuePath[4]))
   }
 
+  // Actions routes, also before the generic repository route.
+  const actionsPath = pathname.match(/^\/repos\/([^/]+)\/(ci-[^/]+)\/actions\/(.+)$/)
+  if (req.method === 'GET' && actionsPath && actionsPath[1].toLowerCase() === OWNER && CI_REPO.test(actionsPath[2])) {
+    return serveActions(req, res, new URL(req.url, 'http://stub'), actionsPath[2], actionsPath[3])
+  }
+  const ciLogPath = pathname.match(/^\/__stub\/ci-logs\/(\d+)$/)
+  if (req.method === 'GET' && ciLogPath) return serveCILog(req, res, Number(ciLogPath[1]))
+
   const repoPath = pathname.match(/^\/repos\/([^/]+)\/([^/]+)$/)
   if (req.method === 'GET' && repoPath) {
-    const repo = repoPath[1].toLowerCase() === OWNER ? REPOS.find((r) => r.name === repoPath[2]) : undefined
+    const ciRepo = CI_REPO.test(repoPath[2]) ? { name: repoPath[2], description: 'E2E CI fixtures', private: false } : undefined
+    const repo = repoPath[1].toLowerCase() === OWNER ? REPOS.find((r) => r.name === repoPath[2]) ?? ciRepo : undefined
     if (!repo || (repo.private && !validInstallationToken(req))) return send(res, 404, notFound)
     return send(res, 200, {
       ...repoJSON(repo),

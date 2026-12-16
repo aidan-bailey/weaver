@@ -1,4 +1,5 @@
 import { APIRequestContext } from '@playwright/test';
+import { randomUUID } from 'crypto';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -1276,6 +1277,45 @@ export async function deleteIssueSyncSettings(
   if (!res.ok()) throw new Error(`Delete issue sync settings failed (${res.status()}): ${await res.text()}`);
 }
 
+// --- GitHub CI sync settings (instance-wide; intervals in seconds) ---
+
+export interface CISyncSettings {
+  enabled: boolean;
+  interval_seconds: number;
+  active_interval_seconds: number;
+  anon_interval_seconds: number;
+}
+
+/** The values in effect: the saved ones, else the environment's. */
+export async function getCISyncSettings(request: APIRequestContext, adminToken: string): Promise<CISyncSettings> {
+  const res = await request.get(`${BASE_URL}/api/v1/admin/settings/github_ci_sync`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  if (!res.ok()) throw new Error(`Get CI sync settings failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
+export async function setCISyncSettings(
+  request: APIRequestContext,
+  adminToken: string,
+  settings: CISyncSettings,
+): Promise<CISyncSettings> {
+  const res = await request.put(`${BASE_URL}/api/v1/admin/settings/github_ci_sync`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+    data: settings,
+  });
+  if (!res.ok()) throw new Error(`Set CI sync settings failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
+/** Back to the environment's values. Answers 204 whether or not anything was saved. */
+export async function deleteCISyncSettings(request: APIRequestContext, adminToken: string): Promise<void> {
+  const res = await request.delete(`${BASE_URL}/api/v1/admin/settings/github_ci_sync`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  if (!res.ok()) throw new Error(`Delete CI sync settings failed (${res.status()}): ${await res.text()}`);
+}
+
 /** Enable email auth (login + registration). Requires SMTP to be configured first. */
 export async function enableEmailAuth(
   request: APIRequestContext,
@@ -2425,7 +2465,7 @@ export async function createNamespaceRepository(
   request: APIRequestContext,
   token: string,
   slug: string,
-  data: { url: string; name?: string },
+  data: { url: string; name?: string; token?: string },
 ): Promise<SourceRepoResponse> {
   const res = await request.post(`${BASE_URL}/api/v1/namespaces/${slug}/repositories`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -2492,6 +2532,137 @@ export async function assignProjectRepository(
     data: { repository_id: repoId },
   });
   if (!res.ok()) throw new Error(`Assign repository failed (${res.status()}): ${await res.text()}`);
+}
+
+// --- GitHub CI (/api/v1/ci-runs) ---
+
+export interface CIRepoE2E {
+  id: string;
+  name: string;
+  full_name: string | null;
+  default_branch: string | null;
+  namespace_slug: string;
+  namespace_name: string;
+}
+
+export interface CIRunE2E {
+  repository: CIRepoE2E;
+  run_id: number;
+  name: string;
+  title: string;
+  run_number: number;
+  event: string;
+  status: string;
+  conclusion: string | null;
+  state: string;
+  head_branch: string | null;
+  head_sha: string;
+  failed_jobs: string[];
+  jobs_read: boolean;
+}
+
+export interface CIJobE2E {
+  job_id: number;
+  name: string;
+  state: string;
+  steps: { number: number; name: string; state: string }[];
+  log: { state: string; excerpt: string | null; truncated: boolean };
+}
+
+export interface CISummaryE2E {
+  repositories: {
+    repository: CIRepoE2E;
+    sync: { status: string; error: string | null; caught_up: boolean; anonymous: boolean; active: boolean };
+    gate: CIRunE2E[];
+  }[];
+  sync_enabled: boolean;
+}
+
+/** Scope and filter params of the ci-runs routes: namespace, project (`<ns>/<KEY>`), repository, branch, state, run_id. */
+export type CIParams = Record<string, string>;
+
+const ciQuery = (params: CIParams) => {
+  const q = new URLSearchParams(params).toString();
+  return q ? `?${q}` : '';
+};
+
+/** GET /ci-runs/summary; the status as well, for a test of a refusal. */
+export async function getCISummary(
+  request: APIRequestContext,
+  token: string,
+  params: CIParams,
+): Promise<{ status: number; data: CISummaryE2E }> {
+  const res = await request.get(`${BASE_URL}/api/v1/ci-runs/summary${ciQuery(params)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status(), data: body.data };
+}
+
+/** GET /ci-runs; the status as well, for a test of a refusal. */
+export async function listCIRuns(
+  request: APIRequestContext,
+  token: string,
+  params: CIParams,
+): Promise<{ status: number; data: CIRunE2E[]; meta: { cursor: string; has_more: boolean } }> {
+  const res = await request.get(`${BASE_URL}/api/v1/ci-runs${ciQuery(params)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status(), data: body.data, meta: body.meta };
+}
+
+/** GET /ci-runs/{repoId}/{runId}; the status as well, for a test of a 404. */
+export async function getCIRun(
+  request: APIRequestContext,
+  token: string,
+  repoId: string,
+  runId: number | string,
+): Promise<{ status: number; data: CIRunE2E & { jobs: CIJobE2E[] } }> {
+  const res = await request.get(`${BASE_URL}/api/v1/ci-runs/${repoId}/${runId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status(), data: body.data };
+}
+
+/**
+ * Registers weaver-e2e/ci-<8 hex> in the namespace with a repository token (the stub serves its Actions fixtures,
+ * and its job logs only with a credential), assigns it to the project, and waits up to 30 s until the summary,
+ * read as `token` (a member of the project), shows its default branch and a sync that is `ok` and caught up:
+ * runs, jobs and the failed job's log copied. Then runs `fn`, and deletes the repository in `finally`.
+ * `adminToken` registers and deletes the repository; `token` assigns it, so it must be the project's owner or admin.
+ */
+export async function withSyncedCI(
+  request: APIRequestContext,
+  adminToken: string,
+  token: string,
+  projectKey: string,
+  fn: (repo: { id: string; name: string }) => Promise<void>,
+  namespace = 'default',
+): Promise<void> {
+  const name = `ci-${randomUUID().slice(0, 8)}`;
+  const repo = await createNamespaceRepository(request, adminToken, namespace, {
+    url: `weaver-e2e/${name}`,
+    name,
+    token: 'ghp_e2e_ci_repository_token',
+  });
+  try {
+    await assignProjectRepository(request, token, projectKey, repo.id, namespace);
+    const deadline = Date.now() + 30000;
+    let last = 'no summary yet';
+    for (;;) {
+      const { status, data } = await getCISummary(request, token, { project: `${namespace}/${projectKey}` });
+      const r = data?.repositories?.find((x) => x.repository.id === repo.id);
+      last = r ? JSON.stringify({ default_branch: r.repository.default_branch, sync: r.sync }) : `summary ${status}, repository absent`;
+      if (r && r.repository.default_branch && r.sync.status === 'ok' && r.sync.caught_up) break;
+      if (Date.now() > deadline) throw new Error(`CI sync of ${name} did not catch up in 30 s: ${last}`);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    await fn({ id: repo.id, name });
+  } finally {
+    await deleteNamespaceRepository(request, adminToken, namespace, repo.id);
+  }
 }
 
 /**

@@ -691,8 +691,7 @@ The worker keeps a read-only copy of the GitHub Actions runs of every wanted Git
 (the same "wanted" test as the mirrors and issue sync), with the jobs of the runs it sees
 unfinished or failed and the end of each failed job's log (original design:
 `docs/superpowers/specs/2026-12-16-github-ci-design.md`, which the build amended; this section is
-current). Weaver
-never writes to GitHub: `api/internal/vcs/github/actions.go` sends only `GET`
+current). Weaver never writes to GitHub: `api/internal/vcs/github/actions.go` sends only `GET`
 (`TestActionsClient_OnlySendsGET`).
 
 - **Tables** (migration `000113_github_ci`): `github_ci_runs` (one row per repository and GitHub

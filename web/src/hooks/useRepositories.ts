@@ -5,6 +5,9 @@ import {
   updateNamespaceRepo,
   deleteNamespaceRepo,
   syncNamespaceRepo,
+  getRepoLoomState,
+  requestRepoLoomSetup,
+  moveRepoLoomOrigin,
   listProjectRepos,
   listAvailableProjectRepos,
   assignProjectRepo,
@@ -14,7 +17,7 @@ import {
   linkItemRepo,
   unlinkItemRepo,
 } from '@/api/repositories'
-import type { CreateRepoInput, UpdateRepoInput } from '@/api/repositories'
+import type { CreateRepoInput, RepoLoomState, UpdateRepoInput } from '@/api/repositories'
 import { namespacedKey } from '@/utils/namespacedKey'
 import { invalidateProjectLabelReach } from './useLabels'
 import { hasPendingSync } from '@/utils/sourceRepo'
@@ -69,6 +72,52 @@ export function useSyncNamespaceRepo(slug: string) {
     mutationFn: (id: string) => syncNamespaceRepo(slug, id),
     // The API marks the repository pending, which turns polling on.
     onSuccess: () => qc.invalidateQueries({ queryKey: namespaceReposKey(slug) }),
+  })
+}
+
+// --- Loom workspace ---
+
+const repoLoomKey = (slug: string, repoId: string) => ['namespaces', slug, 'repositories', repoId, 'loom']
+
+/** Poll the repository's loom state this often while loom's set-up is under way. */
+const LOOM_SETUP_POLL_MS = 5000
+
+export function useRepoLoomState(slug: string, repoId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: repoLoomKey(slug, repoId),
+    queryFn: () => getRepoLoomState(slug, repoId),
+    enabled: enabled && !!slug && !!repoId,
+    retry: false,
+    refetchInterval: (query) => {
+      const setup = query.state.data?.setup.state
+      return setup === 'pending' || setup === 'cloning' ? LOOM_SETUP_POLL_MS : false
+    },
+  })
+}
+
+/** After a move or a set-up request the loom state, the catalog's repositories and loom's workspaces show something different. */
+function useRepoLoomSettled(slug: string, repoId: string) {
+  const qc = useQueryClient()
+  return (state: RepoLoomState) => {
+    qc.setQueryData(repoLoomKey(slug, repoId), state)
+    return Promise.all([
+      qc.invalidateQueries({ queryKey: namespaceReposKey(slug) }),
+      qc.invalidateQueries({ queryKey: ['namespaces', slug, 'loom', 'workspaces'] }),
+    ])
+  }
+}
+
+export function useRequestRepoLoomSetup(slug: string, repoId: string) {
+  return useMutation({
+    mutationFn: () => requestRepoLoomSetup(slug, repoId),
+    onSuccess: useRepoLoomSettled(slug, repoId),
+  })
+}
+
+export function useMoveRepoLoomOrigin(slug: string, repoId: string) {
+  return useMutation({
+    mutationFn: (target: 'weaver' | 'github') => moveRepoLoomOrigin(slug, repoId, target),
+    onSuccess: useRepoLoomSettled(slug, repoId),
   })
 }
 

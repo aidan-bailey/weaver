@@ -5,7 +5,8 @@ import { ArrowLeft, ChevronRight, ExternalLink } from 'lucide-react'
 import { Spinner } from '@/components/ui/Spinner'
 import { CIActor, CIDuration, CIJobDuration, CINamespaceBadge, CIStateMark, CITime } from '@/components/ci/CIBits'
 import type { CIJob } from '@/api/ciRuns'
-import { useCIRun } from '@/hooks/useCIRuns'
+import type { GlobalScope } from '@/api/global'
+import { useCIRun, useCISummary, useRefreshCIOnChange } from '@/hooks/useCIRuns'
 import { getLocalizedError, isNotFound } from '@/utils/apiError'
 import { ciBackSearch, ciJobsNoteKey, ciLogNoteKeys, ciRunBranch, ciRunLabel, shortSha } from '@/utils/ciRuns'
 import { safeLinkHref } from '@/utils/githubIssues'
@@ -124,10 +125,20 @@ function JobSection({ job }: { job: CIJob }) {
   )
 }
 
-/** One CI run: its header, then each job with its steps and, for a failed job, the end of its log. Polls while the run, its jobs or a log are still to arrive (ciRunPollMs). */
+/** Every repository the reader can see: the run page knows its repository, not the page or project that linked it. */
+const ANY_SCOPE: GlobalScope = {}
+
+/**
+ * One CI run: its header, then each job with its steps and, for a failed job, the end of its log. Polls while the run,
+ * its jobs or a log are still to arrive (ciRunPollMs), and refetches when its repository's summary reports a newer
+ * change, so a settled run that is run again on GitHub does not stay stale.
+ */
 export function CIRunView({ repoId, runId, backTo }: { repoId: string; runId: number; backTo: string }) {
   const { t } = useTranslation()
   const { data: run, error, isLoading } = useCIRun(repoId, runId)
+  // The summary of the run's own repository, at the summary's own poll (ciSummaryPollMs); a moved `changed_at` refetches the run.
+  const summaryQuery = useCISummary(ANY_SCOPE, repoId)
+  useRefreshCIOnChange(ANY_SCOPE, repoId, summaryQuery.isPlaceholderData ? undefined : summaryQuery.data)
 
   function renderBody() {
     if (isNotFound(error)) return <p className={NOTE_CLASS}>{t('ci.notFound')}</p>

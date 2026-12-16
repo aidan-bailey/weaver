@@ -882,8 +882,9 @@ current). Weaver never writes to GitHub: `api/internal/vcs/github/actions.go` se
   is active, pending, syncing or, read with a credential, not caught up (an anonymous one's next
   sync is an anonymous interval away), else every 30 s, and every 60 s while sync is off
   (`ciSummaryPollMs`); when the newest `changed_at` moves the lists are refetched and cached run
-  pages marked stale (`useRefreshCIOnChange`, which only the CI page mounts: an open run page
-  refreshes by `ciRunPollMs` alone, so a settled run re-run on GitHub shows on a reload). The sync line shows the newest sync, and a gate row whose
+  pages marked stale (`useRefreshCIOnChange`, mounted by the CI page and by an open run page, which
+  watches its own repository's summary at the same poll, so a settled run re-run on GitHub
+  refreshes without a reload). The sync line shows the newest sync, and a gate row whose
   own sync trails it by more than a minute, or that was never synced, shows its own
   (`ciGateRowSync`), so an old gate never reads as fresh. **The run page polls every 5 s**
   (`ciRunPollMs`) while the run is running, and after it failed for as long as its jobs are not

@@ -410,7 +410,9 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await expect(row).toHaveAttribute('aria-current', 'true');
 
     // A second chat-only item: collapsing the first's description holds for the first only, and picking the
-    // second and then the first again finds each open.
+    // second and then the first again finds each open. The dock is open now, and openPanel's toggle would close
+    // a dock that has not drawn yet on the next page, so it starts closed.
+    await resetDock(request, specAdmin().token);
     const second = await designerAsks(page, request, 'Workspace second chat');
     await page.goto(`/user/agents/d/${item.displayId}`);
     const secondRow = page.getByTestId('agent-workspace-chat-row').filter({ hasText: second.displayId });

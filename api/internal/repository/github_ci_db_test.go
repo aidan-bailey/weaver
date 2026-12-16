@@ -202,8 +202,8 @@ func TestDB_CIList(t *testing.T) {
 
 	t.Run("the runs of the repositories passed, and none for no repositories", func(t *testing.T) {
 		only, _ := list([]uuid.UUID{other}, model.GitHubCIRunFilter{})
-		if !slices.Equal(ciRunIDs(only), []int64{4, 5}) && !slices.Equal(ciRunIDs(only), []int64{5, 4}) {
-			t.Errorf("runs of one repository = %v, want its runs 4 and 5", ciRunIDs(only))
+		if !slices.Equal(ciRunIDs(only), []int64{4, 5}) {
+			t.Errorf("runs of one repository = %v, want its runs 4 then 5 (newest created first)", ciRunIDs(only))
 		}
 		for _, r := range only {
 			if r.RepositoryID != other {
@@ -426,15 +426,14 @@ func TestDB_CIGate(t *testing.T) {
 		got := gate(nil)
 		// alpha, Build, Deploy, Removed: names compared without case.
 		if ids := ciRunIDs(got[w.Repo]); !slices.Equal(ids, []int64{4, 2, 5, 6}) {
-			t.Errorf("gate = %v, want 4 2 5 6 (alpha, Build, Deploy, Removed)", ids)
+			t.Fatalf("gate = %v, want 4 2 5 6 (alpha, Build, Deploy, Removed)", ids)
 		}
-		if g := got[w.Repo]; len(g) == 4 {
-			if !slices.Equal(g[1].FailedJobs, []string{"unit"}) {
-				t.Errorf("a gate run's FailedJobs = %v, want [unit]", g[1].FailedJobs)
-			}
-			if g[0].FailedJobs == nil {
-				t.Error("a gate run without jobs has nil FailedJobs, want an empty slice")
-			}
+		g := got[w.Repo]
+		if !slices.Equal(g[1].FailedJobs, []string{"unit"}) {
+			t.Errorf("a gate run's FailedJobs = %v, want [unit]", g[1].FailedJobs)
+		}
+		if g[0].FailedJobs == nil {
+			t.Error("a gate run without jobs has nil FailedJobs, want an empty slice")
 		}
 		if ids := ciRunIDs(got[trunk]); !slices.Equal(ids, []int64{8}) {
 			t.Errorf("a repository with default branch trunk has gate %v, want run 8 only", ids)

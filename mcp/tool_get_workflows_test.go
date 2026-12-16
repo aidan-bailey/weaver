@@ -210,13 +210,19 @@ func TestGetWorkflows_PrintsAgentSettings(t *testing.T) {
 			{"id": "wf-1", "name": "Flow", "statuses": statuses, "agent_moves_items": true, "merged_status": "done"},
 			{"id": "wf-2", "name": "Plain", "statuses": statuses, "agent_moves_items": false, "merged_status": nil},
 		})
-		for ref, want := range map[string][]string{
-			"wf-1": {"Agent sessions move items: yes", "On merge, items move to: Done (done)"},
-			"wf-2": {"Agent sessions move items: no", "On merge, items move to: (nothing)"},
+		for _, wf := range []struct {
+			ref, name string
+			moves     bool
+			merged    any // the API's merged_status: a status name or null
+			want      []string
+		}{
+			{"wf-1", "Flow", true, "done", []string{"Agent sessions move items: yes", "On merge, items move to: Done (done)"}},
+			{"wf-2", "Plain", false, nil, []string{"Agent sessions move items: no", "On merge, items move to: (nothing)"}},
 		} {
+			ref, want := wf.ref, wf.want
 			api.data("GET /api/v1/admin/workflows/"+ref, map[string]any{
-				"id": ref, "name": map[string]string{"wf-1": "Flow", "wf-2": "Plain"}[ref], "statuses": statuses, "transitions": []any{},
-				"agent_moves_items": ref == "wf-1", "merged_status": map[bool]any{true: "done", false: nil}[ref == "wf-1"],
+				"id": ref, "name": wf.name, "statuses": statuses, "transitions": []any{},
+				"agent_moves_items": wf.moves, "merged_status": wf.merged,
 			})
 			text, isErr := runTool(t, handleGetWorkflows, map[string]any{"workflows": []any{ref}})
 			if isErr {

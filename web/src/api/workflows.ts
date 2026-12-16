@@ -24,6 +24,10 @@ export interface Workflow {
   name: string
   description: string | null
   is_default: boolean
+  /** Whether agent sessions on an item move it through this workflow's statuses. */
+  agent_moves_items: boolean
+  /** The status a merged pull request moves its items to; null for none. */
+  merged_status: string | null
   statuses: WorkflowStatus[]
   created_at: string
   updated_at: string
@@ -36,6 +40,10 @@ export interface WorkflowDetail extends Workflow {
 export interface CreateWorkflowInput {
   name: string
   description?: string | null
+  /** Absent keeps the stored value (none on create); false switches it off. */
+  agent_moves_items?: boolean
+  /** Absent keeps the stored value; '' clears it. */
+  merged_status?: string
   statuses: Omit<WorkflowStatus, 'id'>[]
   transitions: Omit<WorkflowTransition, 'id'>[]
 }
@@ -43,6 +51,8 @@ export interface CreateWorkflowInput {
 export interface UpdateWorkflowInput {
   name?: string
   description?: string | null
+  agent_moves_items?: boolean
+  merged_status?: string
   statuses?: Omit<WorkflowStatus, 'id'>[]
   transitions?: Omit<WorkflowTransition, 'id'>[]
 }

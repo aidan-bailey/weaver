@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SAVE_WORKFLOW, dropsOf, parseWorkflowSave } from './workflowApproval'
+import { SAVE_KEYS, SAVE_WORKFLOW, dropsOf, parseWorkflowSave } from './workflowApproval'
 
 const parse = (input: unknown) => parseWorkflowSave(SAVE_WORKFLOW, input)
 
@@ -173,6 +173,45 @@ describe('parseWorkflowSave', () => {
       { ...edit, statuses: [{ name: 'review', colour: 'red' }] },
     ]
     for (const input of bad) expect(parse(input)).toBeNull()
+  })
+})
+
+describe('the agent settings', () => {
+  it('parses agent_moves_items and merged_status on a create', () => {
+    const save = parse({ ...create, agent_moves_items: true, merged_status: 'done' })
+    expect(save?.agentMovesItems).toBe(true)
+    expect(save?.mergedStatus).toBe('done')
+  })
+
+  it('reads an empty merged_status as cleared, and false as set', () => {
+    const save = parse({ workflow: 'Dev', agent_moves_items: false, merged_status: '' })
+    expect(save?.agentMovesItems).toBe(false)
+    expect(save?.mergedStatus).toBe('')
+  })
+
+  it('leaves both out when the call does not send them, or sends null', () => {
+    const save = parse({ ...create, agent_moves_items: null, merged_status: null })
+    expect(save).not.toHaveProperty('agentMovesItems')
+    expect(save).not.toHaveProperty('mergedStatus')
+    expect(parse(create)).not.toHaveProperty('agentMovesItems')
+  })
+
+  it('rejects a non-boolean agent_moves_items and a non-string merged_status', () => {
+    for (const bad of [{ agent_moves_items: 'yes' }, { agent_moves_items: 1 }, { merged_status: 3 }, { merged_status: true }]) {
+      expect(parse({ ...create, ...bad })).toBeNull()
+    }
+  })
+
+  it('does not call an edit with only one of the two fields nothing to change', () => {
+    expect(parse({ workflow: 'Dev', agent_moves_items: false })?.agentMovesItems).toBe(false)
+    expect(parse({ workflow: 'Dev', merged_status: '' })?.mergedStatus).toBe('')
+    expect(parse({ workflow: 'Dev', merged_status: 'done' })).not.toBeNull()
+  })
+
+  it('takes exactly the keys the tool takes', () => {
+    expect(SAVE_KEYS).toEqual([
+      'workflow', 'name', 'description', 'agent_moves_items', 'merged_status', 'statuses', 'transitions', 'drops_actions_on',
+    ])
   })
 })
 

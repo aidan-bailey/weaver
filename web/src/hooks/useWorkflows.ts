@@ -18,6 +18,7 @@ import {
   type UpdateWorkflowInput,
   type WorkflowTransition,
 } from '@/api/workflows'
+import { pickDefaultWorkflow } from '@/utils/workflowSettings'
 import { useProject, useTypeWorkflows } from './useProjects'
 
 export function useWorkflows() {
@@ -66,7 +67,7 @@ export function useProjectWorkflow(projectKey: string, workItemType?: string, na
   }
   if (!workflowId) {
     workflowId = project?.default_workflow_id
-      ?? projectWorkflows?.find((w) => w.is_default)?.id
+      ?? (projectWorkflows ? pickDefaultWorkflow(projectWorkflows)?.id : undefined)
       ?? ''
   }
 

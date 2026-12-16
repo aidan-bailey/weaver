@@ -1,5 +1,6 @@
 import { api, nsPrefix } from './client'
 import type { Landed, PatchFile } from './loomTypes'
+import type { WorkItemWarning } from '@/utils/dependencies'
 
 interface DataResponse<T> {
   data: T
@@ -71,9 +72,22 @@ export interface PullRequestDetail extends PullRequestBase {
   session: PullRequestSession | null
 }
 
-/** The merge's answer: the pull request as the detail has it, and loom's Land (null when it was already merged). */
+/** What the merge did to one linked item: moved to the workflow's merged status or not, and the action warnings of the move. */
+export interface ItemMove {
+  /** The item's display ID. */
+  item: string
+  /** The status key it was to move to; empty for an item that could not be read. */
+  status: string
+  moved: boolean
+  /** Empty when moved; else `no_transition`, a keyed error's key (`sub_items_incomplete`) or `failed`. */
+  reason: string
+  warnings: WorkItemWarning[]
+}
+
+/** The merge's answer: the pull request as the detail has it, loom's Land (null when it was already merged) and the items' moves (empty when no workflow moves items on merge). */
 export interface MergedPullRequest extends PullRequestDetail {
   land: Landed | null
+  item_moves: ItemMove[]
 }
 
 export interface PullRequestEvent {

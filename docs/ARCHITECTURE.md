@@ -683,11 +683,12 @@ never writes to GitHub: `api/internal/vcs/github/actions.go` sends only `GET`
 
 - **Tables** (migration `000113_github_ci`): `github_ci_runs` (one row per repository and GitHub
   run ID, newest first by `idx_github_ci_runs_recent`; `jobs_wanted`, `jobs_etag`,
-  `jobs_read_at` and `jobs_final` say what has been read of its jobs), `github_ci_jobs` (one row
+  `jobs_read_at` and `jobs_final` say what has been read of its jobs, `checked_at` when it was last
+  read alone, and `from_fork` that it came from a fork, below), `github_ci_jobs` (one row
   per repository and job ID, with its steps as JSONB and its log: `log_state`, `log_attempts`,
   `log_excerpt`, `log_truncated`) and `github_ci_syncs` (one row per repository: status, error
-  key, the run list's ETag, the floor and seeded branch below, the active GitHub workflow IDs,
-  `caught_up`, `active`, whether the last sync ran without a credential, `changed_at`,
+  key, the run list's ETag, the floor and seeded branch below, the active GitHub workflow IDs
+  and when they were read (`workflows_read_at`), `caught_up`, `active`, whether the last sync ran without a credential, `changed_at`,
   `sync_requested_at` and a lease). A run's state (`running`, `succeeded`, `failed`,
   `cancelled`, `other`) is never stored: `model.CIState` derives it, and the SQL in
   `api/internal/repository/github_ci.go` repeats it (`TestDB_CIList` compares the two). The copy
@@ -740,13 +741,17 @@ never writes to GitHub: `api/internal/vcs/github/actions.go` sends only `GET`
      and the run upsert: the steps after it still run. Otherwise every run is upserted, and only
      then are the new ETag and the **floor** saved: the creation time of the oldest listed run
      when the page was full, none when it was not (the page covers every run).
-  2. **Workflows**: which GitHub workflows are active, stored only when they fit one page. Until
-     they were read once the gate counts every workflow.
+  2. **Workflows**: which GitHub workflows are active, stored only when they fit one page, and
+     read at most every 10 minutes (`ciSyncWorkflowsEvery`, against `workflows_read_at`; never
+     read means read): the run list changes every active interval while a run is in flight, the
+     workflows only when someone edits a workflow file. Until they were read once the gate counts
+     every workflow (`TestCISync_WorkflowsReadAtMostEvery10Minutes`).
   3. **Seed**: the default branch's newest 100 runs, once per default branch (and again when it
      is renamed), so the gate knows a workflow that last ran there before the newest 100 runs.
   4. **Below the floor**: up to 5 unfinished runs created before the floor, the least recently
-     checked first, are read alone, so none stays "running" for good. A 404 deletes the stored
-     run.
+     checked first and none checked in the last 10 minutes (`ciSyncBelowFloorEvery`), are read
+     alone, so none stays "running" for good and one stuck for days costs a request per interval,
+     not per sync. A 404 deletes the stored run.
   5. **Jobs**, for the runs whose `jobs_wanted` is set and `jobs_final` is not. Jobs are copied
      only for runs seen unfinished or failed (`jobs_wanted` is never cleared), so the API's
      `jobs_read` says whether a run's jobs are copied: a run that only ever succeeded has none.
@@ -782,8 +787,12 @@ never writes to GitHub: `api/internal/vcs/github/actions.go` sends only `GET`
   same host; a second redirect is an error. Each request has a 60 s timeout, and the body is
   read as a stream of at most 32 MiB (`CILogMaxBytes`): a longer log is `too_large`, since an
   excerpt cut there would not be the end. A 404 or 410 is `gone`. Any other failure counts an
-  attempt and leaves the log `pending`; the third failed attempt marks it `gone`. A download
-  error's text may carry the signed storage URL, so it is never logged. The excerpt
+  attempt and leaves the log `pending`; the third failed attempt marks it `gone`. A storage
+  request's error keeps only its inner error, never `net/http`'s `*url.Error` that names the
+  signed URL, and the worker never logs a download error either
+  (`TestActionsClient_JobLog_StorageErrorHidesSignedURL`, `TestCISync_SignedURLAndTokenNeverLogged`).
+  A log GitHub answers inline (200 on the first request) is read past the JSON client's 15 s
+  timeout, bounded by the download's 60 s. The excerpt
   (`LogExcerpt`) is the lines whose timestamp falls inside a failed step's window (its end plus
   one second), else the last lines of the whole log, with timestamps, ANSI escapes and NUL bytes
   removed, at most 400 lines and 64 KiB, cut at a line start; `log_truncated` says lines were
@@ -804,9 +813,10 @@ never writes to GitHub: `api/internal/vcs/github/actions.go` sends only `GET`
   `repo_rate_limited`, `repo_fetch_failed`, the credential keys, and `repo_actions_forbidden`: the
   credential may not read Actions (a GitHub App without **Actions: Read-only**, accepted on the
   installation, or a token without it).
-- **Pruning**: each run of the task deletes the runs GitHub last updated more than 90 days ago
-  (`ciSyncRetention`), with their jobs, and the runs, jobs and sync row of soft-deleted
-  repositories whose lease is free.
+- **Pruning**: a run of the task, at most once every 10 minutes per worker process
+  (`ciSyncPruneEvery`; the prune scans the runs table and the task runs every poll interval),
+  deletes the runs GitHub last updated more than 90 days ago (`ciSyncRetention`), with their
+  jobs, and the runs, jobs and sync row of soft-deleted repositories whose lease is free.
 - **API** (`api/internal/handler/github_ci.go`, top-level, never under a project): `GET
   /api/v1/ci-runs` (filters `repository`, `branch`, `state`, `run_id` (at most 20), `cursor`,
   `limit`; newest created first, cursor-paged), `GET /ci-runs/summary` (each repository's sync
@@ -818,11 +828,21 @@ never writes to GitHub: `api/internal/vcs/github/actions.go` sends only `GET`
   `ProjectService.ResolveScope` gives the caller: a repository's CI is visible to whoever may
   see a project that uses it, and a customer-only user gets empty lists and a 404 for a run. A
   repository's **gate** is the newest run of each active GitHub workflow among its runs on its default
-  branch. `ci-runs` is in `reservedSlugs`, since the route is a first path segment.
+  branch, **leaving out runs from a fork**: a fork's pull request reports its own branch as
+  `head_branch`, so one named like the default branch would otherwise set the gate. A run is
+  from a fork (`from_fork`, decoded in `api/internal/vcs/github/actions.go`) when its
+  `head_repository` is another repository than `repository`, or is `null` on a `pull_request*`
+  event (a deleted fork); fork runs stay in the list (`TestDB_CIGate`, `TestActionsClient_FromFork`).
+  A bad `cursor` answers 400 "invalid cursor parameter", as the other lists do.
+  `ci-runs` is in `reservedSlugs`, since the route is a first path segment.
   Responses name the repository through `ciRepoResponse`, never `model.SourceRepo`.
 - E2E: `test/e2e/stubs/github/server.mjs` serves Actions fixtures for repositories named
-  `ci-*` of `weaver-e2e`: three runs, a failed job whose log sits behind a redirect that refuses
-  an `Authorization` header, and one disabled workflow. `CI_SYNC_POLL_INTERVAL` is 2 s in
+  `ci-*` of `weaver-e2e`: four runs (one a fork's pull request on a branch named `main`, which
+  the gate must leave out), a failed job whose log sits behind a redirect that refuses an
+  `Authorization` header, and one disabled workflow. A `ci-flip-*` repository serves one run that
+  is in progress until 10 s after its first Actions request, then failed, with a log that answers
+  8 s late; `test/e2e/tests/projects/github-ci-run-refresh.spec.ts` opens it while it runs and
+  waits, without a reload, for the failed step and the log. `CI_SYNC_POLL_INTERVAL` is 2 s in
   `docker-compose.e2e.yml`. `test/e2e/tests/projects/github-ci.spec.ts` reads the sync back
   through the API, `test/e2e/tests/projects/github-ci-page.spec.ts` and
   `test/e2e/tests/projects/github-ci-namespace.spec.ts` drive the pages (and the CI text rule's
@@ -839,10 +859,18 @@ never writes to GitHub: `api/internal/vcs/github/actions.go` sends only `GET`
   only once the summary lists a repository. **Filters live in the URL** (`repository`, `branch`,
   `state`; `web/src/utils/ciRuns.ts` converts both ways), so a filtered list can be shared, and a
   run's "Back to CI" returns to the list with them. A `repository` outside the scope is dropped
-  from the URL. `useCISummary` polls the summary every 5 s while a repository is active, pending,
-  syncing or on its first read, else every 30 s, and every 60 s while sync is off; when the newest
-  `changed_at` moves the lists are refetched (`useRefreshCIOnChange`). The run page polls every 5
-  s while the run is running. An administrator turns sync on and off and sets the intervals in
+  from the URL. While a repository filter is set, the list waits for the scope's own summary, not
+  the previous scope's placeholder. `useCISummary` polls the summary every 5 s while a repository
+  is active, pending, syncing or, read with a credential, not caught up (an anonymous one's next
+  sync is an anonymous interval away), else every 30 s, and every 60 s while sync is off
+  (`ciSummaryPollMs`); when the newest `changed_at` moves the lists and any cached run page are
+  refetched (`useRefreshCIOnChange`). The sync line shows the newest sync, and a gate row whose
+  own sync trails it by more than a minute, or that was never synced, shows its own
+  (`ciGateRowSync`), so an old gate never reads as fresh. **The run page polls every 5 s**
+  (`ciRunPollMs`) while the run is running, and after it failed for as long as its jobs are not
+  copied, a job is shown running or a log is pending: a sync writes the run, then its jobs, then
+  the logs, up to a minute apart, and a page that stopped at the first would keep "The log is
+  still being fetched." until a reload. An administrator turns sync on and off and sets the intervals in
   the "GitHub CI" card (`CISyncSettingsCard`) of Admin → Integrations.
 - **CI text is third-party text**: a run's name, title, branch, actor, job and step names and the
   log excerpt are drawn as plain React text, never as Markdown or HTML (see

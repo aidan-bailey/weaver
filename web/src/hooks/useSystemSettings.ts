@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { getSystemSettings, getSystemSetting, setSystemSetting, deleteSystemSetting, getPublicSettings, getSMTPConfig, setSMTPConfig, testSMTPConfig, getModelProvider, setModelProvider, deleteModelProvider, getOAuthConfig, setOAuthConfig, getIssueSyncSettings, setIssueSyncSettings } from '@/api/systemSettings'
-import type { SMTPConfig, ModelProviderConfig, OAuthProviderConfig, IssueSyncSettings } from '@/api/systemSettings'
+import { ciKeys } from '@/hooks/useCIRuns'
+import { getSystemSettings, getSystemSetting, setSystemSetting, deleteSystemSetting, getPublicSettings, getSMTPConfig, setSMTPConfig, testSMTPConfig, getModelProvider, setModelProvider, deleteModelProvider, getOAuthConfig, setOAuthConfig, getIssueSyncSettings, setIssueSyncSettings, getCISyncSettings, saveCISyncSettings, resetCISyncSettings } from '@/api/systemSettings'
+import type { SMTPConfig, ModelProviderConfig, OAuthProviderConfig, IssueSyncSettings, CISyncSettings } from '@/api/systemSettings'
 
 export function useSystemSettings() {
   return useQuery({
@@ -156,6 +157,39 @@ export function useSetIssueSyncSettings() {
         queryKey: ['projects'],
         predicate: (query) => query.queryKey[2] === 'issues',
       })
+    },
+  })
+}
+
+export const ciSyncSettingsKey = ['system-settings', 'github_ci_sync'] as const
+
+export function useCISyncSettings() {
+  return useQuery({
+    queryKey: ciSyncSettingsKey,
+    queryFn: getCISyncSettings,
+  })
+}
+
+/** On success writes the saved values into the settings query and refetches the CI queries, whose `sync_enabled` may have changed. */
+export function useSaveCISyncSettings() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (settings: CISyncSettings) => saveCISyncSettings(settings),
+    onSuccess: (saved) => {
+      qc.setQueryData(ciSyncSettingsKey, saved)
+      qc.invalidateQueries({ queryKey: ciKeys.all })
+    },
+  })
+}
+
+/** On success refetches the settings (now the environment's) and the CI queries; the refetch is awaited, so the form never shows the old values. */
+export function useResetCISyncSettings() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => resetCISyncSettings(),
+    onSuccess: async () => {
+      qc.invalidateQueries({ queryKey: ciKeys.all })
+      await qc.invalidateQueries({ queryKey: ciSyncSettingsKey })
     },
   })
 }

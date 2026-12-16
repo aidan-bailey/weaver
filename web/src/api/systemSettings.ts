@@ -123,3 +123,28 @@ export async function setIssueSyncSettings(settings: IssueSyncSettings): Promise
   const res = await api.put<DataResponse<IssueSyncSettings>>('/admin/settings/github_issue_sync', settings)
   return res.data.data
 }
+
+// GitHub CI sync
+
+/** The values in effect: the saved ones, else the environment's. Intervals are in seconds. */
+export interface CISyncSettings {
+  enabled: boolean
+  interval_seconds: number
+  active_interval_seconds: number
+  anon_interval_seconds: number
+}
+
+export async function getCISyncSettings(): Promise<CISyncSettings> {
+  const res = await api.get<DataResponse<CISyncSettings>>('/admin/settings/github_ci_sync')
+  return res.data.data
+}
+
+export async function saveCISyncSettings(settings: CISyncSettings): Promise<CISyncSettings> {
+  const res = await api.put<DataResponse<CISyncSettings>>('/admin/settings/github_ci_sync', settings)
+  return res.data.data
+}
+
+/** Deletes the saved settings, so the environment's values apply again. */
+export async function resetCISyncSettings(): Promise<void> {
+  await api.delete('/admin/settings/github_ci_sync')
+}

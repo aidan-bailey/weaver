@@ -6,6 +6,7 @@ import {
   ciDurationSeconds,
   ciFilterFromParams,
   ciFilterToParams,
+  ciFormToSettings,
   ciJobDurationSeconds,
   ciJobsNoteKey,
   ciLogNoteKeys,
@@ -13,6 +14,8 @@ import {
   ciRunLabel,
   ciRunPath,
   ciStateLabelKey,
+  ciSettingsError,
+  ciSettingsToForm,
   ciSummaryPollMs,
   ciSyncLine,
   formatCIDuration,
@@ -300,5 +303,70 @@ describe('ciJobsNoteKey', () => {
     for (const state of ['succeeded', 'cancelled', 'other']) {
       expect(ciJobsNoteKey({ jobs_read: false, state })).toBe('ci.run.jobsNotCopied')
     }
+  })
+})
+
+describe('ciSettingsToForm and ciFormToSettings', () => {
+  const settings = { enabled: true, interval_seconds: 60, active_interval_seconds: 10, anon_interval_seconds: 1800 }
+
+  it('shows the intervals in seconds and the anonymous one in minutes', () => {
+    expect(ciSettingsToForm(settings)).toEqual({ enabled: true, interval: '60', activeInterval: '10', anonMinutes: '30' })
+  })
+  it('round-trips: 30 minutes is 1800 seconds', () => {
+    expect(ciFormToSettings(ciSettingsToForm(settings))).toEqual(settings)
+    expect(ciFormToSettings({ enabled: false, interval: '60', activeInterval: '10', anonMinutes: '30' })).toEqual({
+      enabled: false,
+      interval_seconds: 60,
+      active_interval_seconds: 10,
+      anon_interval_seconds: 1800,
+    })
+  })
+  it('rounds an anonymous interval that is not whole minutes up, as the issue sync card does', () => {
+    expect(ciSettingsToForm({ ...settings, anon_interval_seconds: 90 }).anonMinutes).toBe('2')
+  })
+  it('ignores spaces around a number', () => {
+    expect(ciFormToSettings({ enabled: true, interval: ' 60 ', activeInterval: '10', anonMinutes: ' 5' })).toMatchObject({
+      interval_seconds: 60,
+      anon_interval_seconds: 300,
+    })
+  })
+  it('returns null for a form with an error', () => {
+    expect(ciFormToSettings({ enabled: true, interval: '', activeInterval: '10', anonMinutes: '30' })).toBeNull()
+  })
+})
+
+describe('ciSettingsError', () => {
+  const ok = { enabled: true, interval: '60', activeInterval: '10', anonMinutes: '30' }
+
+  it('is null for a sound form, at every end of every range', () => {
+    expect(ciSettingsError(ok)).toBeNull()
+    expect(ciSettingsError({ ...ok, interval: '15', activeInterval: '5', anonMinutes: '1' })).toBeNull()
+    expect(ciSettingsError({ ...ok, interval: '86400', activeInterval: '3600', anonMinutes: '1440' })).toBeNull()
+  })
+  it('refuses an interval outside 15 to 86400', () => {
+    expect(ciSettingsError({ ...ok, interval: '14' })).toBe('interval')
+    expect(ciSettingsError({ ...ok, interval: '86401' })).toBe('interval')
+  })
+  it('refuses an active interval outside 5 to 3600', () => {
+    expect(ciSettingsError({ ...ok, activeInterval: '4' })).toBe('activeInterval')
+    expect(ciSettingsError({ ...ok, interval: '86400', activeInterval: '3601' })).toBe('activeInterval')
+  })
+  it('refuses an anonymous interval outside 1 to 1440 minutes', () => {
+    expect(ciSettingsError({ ...ok, anonMinutes: '0' })).toBe('anonInterval')
+    expect(ciSettingsError({ ...ok, anonMinutes: '1441' })).toBe('anonInterval')
+  })
+  it('refuses text that is not a whole number of digits', () => {
+    for (const text of ['', ' ', '-5', '1.5', '1e2', 'abc', '０６０']) {
+      expect(ciSettingsError({ ...ok, interval: text })).toBe('interval')
+    }
+  })
+  it('refuses an active interval above the interval', () => {
+    expect(ciSettingsError({ ...ok, interval: '30', activeInterval: '31' })).toBe('activeAboveInterval')
+  })
+  it('allows an active interval equal to the interval', () => {
+    expect(ciSettingsError({ ...ok, interval: '30', activeInterval: '30' })).toBeNull()
+  })
+  it('reports a range error before the order', () => {
+    expect(ciSettingsError({ ...ok, interval: '14', activeInterval: '20' })).toBe('interval')
   })
 })

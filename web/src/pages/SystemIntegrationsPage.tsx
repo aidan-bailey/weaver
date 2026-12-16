@@ -9,6 +9,7 @@ import { ExpandableConfigCard } from '@/components/ui/ExpandableConfigCard'
 import { ModelProviderCard } from '@/components/modelProvider/ModelProviderCard'
 import { GitHubAppCard } from '@/components/githubApp/GitHubAppCard'
 import { IssueSyncSettingsCard } from '@/components/issues/IssueSyncSettingsCard'
+import { CISyncSettingsCard } from '@/components/ci/CISyncSettingsCard'
 import { LoomCard } from '@/components/loom/LoomCard'
 
 const PASSWORD_MASK = '••••••••'
@@ -273,6 +274,8 @@ export function SystemIntegrationsPage() {
       <GitHubAppCard />
 
       <IssueSyncSettingsCard />
+
+      <CISyncSettingsCard />
 
       <LoomCard />
     </div>

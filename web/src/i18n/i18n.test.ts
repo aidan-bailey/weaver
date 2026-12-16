@@ -59,6 +59,7 @@ const SAME_VALUE_ALLOWED = new Set([
   'sidebar.agents', // "Agents" is the French word too
   'sidebar.ci', // the abbreviation, the same in every locale
   'ci.title', // as in sidebar.ci
+  'ci.settings.title', // the product name "GitHub CI", the same in every locale
   'ci.sync.repoError', // "{{repo}}: {{error}}": format only, the words are in the error, as in issues.sync.repoError
   'ci.column.repository', // de: the loanword "Repository", as in issues.filter.repository
   'ci.filter.repository', // de: as in ci.column.repository

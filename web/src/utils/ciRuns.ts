@@ -1,4 +1,5 @@
 import type { CIFilter } from '@/api/ciRuns'
+import type { CISyncSettings } from '@/api/systemSettings'
 import { isForbidden, isNotFound } from '@/utils/apiError'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -218,4 +219,62 @@ export function ciChangeStep(seen: CIChangeSeen, key: string, latest: string | n
   if (seen === null || seen.key !== key) return { seen: { key, value: latest }, refresh: false }
   if (seen.value === latest) return { seen, refresh: false }
   return { seen: { key, value: latest }, refresh: true }
+}
+
+/** The CI sync settings as the card's fields hold them: text for the numbers, the anonymous interval in minutes. */
+export interface CISyncForm {
+  enabled: boolean
+  /** Seconds. */
+  interval: string
+  /** Seconds. */
+  activeInterval: string
+  /** Minutes. */
+  anonMinutes: string
+}
+
+/** What is wrong with a form: the field out of range or not a whole number, or the order of the two intervals. */
+export type CISettingsError = 'interval' | 'activeInterval' | 'anonInterval' | 'activeAboveInterval'
+
+// The ranges the API accepts (api/internal/model/ci_sync_settings.go).
+const CI_INTERVAL_RANGE = [15, 86400] as const
+const CI_ACTIVE_INTERVAL_RANGE = [5, 3600] as const
+const CI_ANON_MINUTES_RANGE = [1, 1440] as const
+
+/** The number in `text` (surrounding spaces ignored) when it is ASCII digits only and within the range, else null. */
+function parseInRange(text: string, [min, max]: readonly [number, number]): number | null {
+  const trimmed = text.trim()
+  if (!/^[0-9]+$/.test(trimmed)) return null
+  const n = Number(trimmed)
+  return n >= min && n <= max ? n : null
+}
+
+/** The form for the server's settings; an anonymous interval that is not whole minutes shows rounded up. */
+export function ciSettingsToForm(settings: CISyncSettings): CISyncForm {
+  return {
+    enabled: settings.enabled,
+    interval: String(settings.interval_seconds),
+    activeInterval: String(settings.active_interval_seconds),
+    anonMinutes: String(Math.ceil(settings.anon_interval_seconds / 60)),
+  }
+}
+
+/** The first thing wrong with the form, or null when the API will take it. A range error comes before the order. */
+export function ciSettingsError(form: CISyncForm): CISettingsError | null {
+  const interval = parseInRange(form.interval, CI_INTERVAL_RANGE)
+  if (interval === null) return 'interval'
+  const active = parseInRange(form.activeInterval, CI_ACTIVE_INTERVAL_RANGE)
+  if (active === null) return 'activeInterval'
+  if (parseInRange(form.anonMinutes, CI_ANON_MINUTES_RANGE) === null) return 'anonInterval'
+  return active > interval ? 'activeAboveInterval' : null
+}
+
+/** The settings to send for the form (the anonymous interval in seconds), or null while it has an error. */
+export function ciFormToSettings(form: CISyncForm): CISyncSettings | null {
+  if (ciSettingsError(form) !== null) return null
+  return {
+    enabled: form.enabled,
+    interval_seconds: Number(form.interval.trim()),
+    active_interval_seconds: Number(form.activeInterval.trim()),
+    anon_interval_seconds: Number(form.anonMinutes.trim()) * 60,
+  }
 }

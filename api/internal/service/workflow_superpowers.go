@@ -73,7 +73,7 @@ func superpowersWorkflow() (*model.Workflow, []model.TransitionAction) {
 	add("Submit for Review", []string{"execution"}, "review")
 	add("Back to Design", []string{"plan", "execution", "review"}, "design")
 	add("Back to Plan", []string{"execution", "review"}, "plan")
-	add("Request Changes", []string{"review"}, "execution")
+	add("Back to Execution", []string{"review"}, "execution")
 	add("Merge", []string{"review"}, "done")
 	add("Cancel", []string{"new", "backlog", "open", "design", "plan", "execution", "review"}, "cancelled")
 	add("Reopen", []string{"done", "cancelled"}, "backlog")

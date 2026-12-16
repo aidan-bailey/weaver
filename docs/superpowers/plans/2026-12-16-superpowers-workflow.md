@@ -457,7 +457,7 @@ Transitions (from → to: name):
 | execution | review | Submit for Review |
 | plan, execution, review | design | Back to Design |
 | execution, review | plan | Back to Plan |
-| review | execution | Request Changes |
+| review | execution | Back to Execution |
 | review | done | Merge |
 | new, backlog, open, design, plan, execution, review | cancelled | Cancel |
 | done, cancelled | backlog | Reopen |

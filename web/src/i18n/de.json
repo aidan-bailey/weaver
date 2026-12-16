@@ -3007,6 +3007,7 @@
   "dock.mismatch.line": "Angezeigt wird {{shown}}. Diese Seite ist {{page}}.",
   "dock.mismatch.back": "Chat dieser Seite anzeigen",
   "dock.mismatch.elsewhere": "Nicht die Seite, auf der Sie sind",
+  "dock.topLine.pullRequest": "PR #{{number}}",
   "dock.pin.label": "Die Frage des Agenten",
   "dock.pin.agent": "Agent",
   "dock.pin.fold": "Einklappen",

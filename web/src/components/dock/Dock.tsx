@@ -47,7 +47,7 @@ export function Dock(): ReactElement {
   const { t } = useTranslation()
   const halves = useDockHalves()
   const { open, listOpen, savedWidth, assistantAgents } = useDockFrame()
-  const { display, tabs, tabState, unread, agents, agentsError, generalId, mismatch } = useDockLists()
+  const { display, tabs, tabState, unread, agents, agentsError, generalId, mismatch, pagePullRequest } = useDockLists()
   const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, showPageItem, chooseChat, closeChats } = useDockActions()
   const { activeNamespace, namespaces } = useNamespaceContext()
   const labels = dockLabelKeys(halves)
@@ -145,6 +145,7 @@ export function Dock(): ReactElement {
           displayId: named.displayId,
           title: named.title ?? titleWorkItem?.title ?? null,
           path: itemPath(shownRef.namespace, shownRef.project_key, shownRef.number),
+          pullRequest: pagePullRequest,
         }
       : display.shown.kind === 'general'
         ? { kind: 'general' }

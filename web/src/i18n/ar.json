@@ -3007,6 +3007,7 @@
   "dock.mismatch.line": "يتم عرض {{shown}}. هذه الصفحة هي {{page}}.",
   "dock.mismatch.back": "عرض محادثة هذه الصفحة",
   "dock.mismatch.elsewhere": "ليست الصفحة التي أنت عليها",
+  "dock.topLine.pullRequest": "طلب سحب #{{number}}",
   "dock.pin.label": "سؤال الوكيل",
   "dock.pin.agent": "الوكيل",
   "dock.pin.fold": "طي",

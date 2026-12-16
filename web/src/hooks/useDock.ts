@@ -9,6 +9,7 @@ import {
   type DockFrame,
   type DockLists,
 } from '@/contexts/dockContext'
+import type { DockItem } from '@/utils/agentDock'
 import { initialTabState } from '@/utils/assistantTabs'
 import type { DockHalves } from '@/utils/dock'
 
@@ -34,6 +35,7 @@ const closedActions: DockActions = {
   closeChats: () => Promise.resolve(),
   adoptDraft: () => {},
   setExtras: () => {},
+  reportPageItem: () => {},
   retryTabs: () => {},
   openWithPrefill: () => {},
   clearPrefill: () => {},
@@ -69,8 +71,8 @@ const closedLists: DockLists = {
   pagePullRequest: null,
 }
 
-/** The dock's actions; they never change, so reading them never re-renders. setExtras is useAssistantPageExtras's. */
-export function useDockActions(): Omit<DockActions, 'setExtras'> {
+/** The dock's actions; they never change, so reading them never re-renders. setExtras and reportPageItem are the page hooks'. */
+export function useDockActions(): Omit<DockActions, 'setExtras' | 'reportPageItem'> {
   return useContext(DockActionsContext) ?? closedActions
 }
 
@@ -98,4 +100,17 @@ export function useAssistantPageExtras(extras: AssistantPageExtras): void {
     setExtras({ savedSearchId })
     return () => setExtras({})
   }, [setExtras, savedSearchId])
+}
+
+/** Tells the dock which item a page that names none in its path is about; cleared when the page unmounts or the item changes. */
+export function useDockPageItem(item: DockItem | null, pullRequest: number | null): void {
+  const reportPageItem = useContext(DockActionsContext)?.reportPageItem
+  const namespace = item?.namespace
+  const projectKey = item?.projectKey
+  const itemNumber = item?.itemNumber
+  useEffect(() => {
+    if (!reportPageItem || namespace === undefined || projectKey === undefined || itemNumber === undefined) return
+    reportPageItem({ item: { namespace, projectKey, itemNumber }, pullRequest })
+    return () => reportPageItem(null)
+  }, [reportPageItem, namespace, projectKey, itemNumber, pullRequest])
 }

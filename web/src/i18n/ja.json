@@ -3007,6 +3007,7 @@
   "dock.mismatch.line": "{{shown}} を表示中です。このページは {{page}} です。",
   "dock.mismatch.back": "このページのチャットを表示",
   "dock.mismatch.elsewhere": "今開いているページではありません",
+  "dock.topLine.pullRequest": "PR #{{number}}",
   "dock.pin.label": "エージェントの質問",
   "dock.pin.agent": "エージェント",
   "dock.pin.fold": "折りたたむ",

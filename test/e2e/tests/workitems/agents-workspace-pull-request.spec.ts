@@ -1,8 +1,11 @@
 import type { APIRequestContext, Page } from '@playwright/test';
-import { test, expect, type TestProject, type TestUser } from '../../lib/fixtures';
+import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
+import * as api from '../../lib/api';
 import {
+  PULL_BRANCH,
   STUB_HEAD,
   loomSessionId,
+  setStubBranch,
   setStubDiff,
   setStubWhereabouts,
   setUpPullRequestItem,
@@ -106,5 +109,205 @@ test.describe('Agents workspace pull request', () => {
     await expect(panel.getByRole('link', { name: LINK, exact: true })).toBeVisible({ timeout: 15000 });
     await expect(headerLinkOf(page)).toHaveText(LINK);
     await expect(panel.getByRole('button', { name: 'Open pull request', exact: true })).toHaveCount(0);
+  });
+
+  test.describe('the dock on a pull request page', () => {
+    const dockOf = (page: Page) => page.getByRole('complementary', { name: 'Agents', exact: true });
+    const topLineOf = (page: Page) => dockOf(page).getByTestId('dock-top-line');
+    const sidebarLink = (page: Page, name: string) => page.locator('nav.hidden.sm\\:block').getByRole('link', { name, exact: true });
+    /** The list's row of a pull request, found by its `<repository>!<number>` reference (the title column is too narrow beside it to click); a click on the row opens the page. */
+    const pullRow = (page: Page, pull: { suffix: string; number: number }) =>
+      page.getByRole('row').filter({ hasText: `pulls-${pull.suffix}!${pull.number}` });
+    /** The top line names the item `displayId`, then its pull request `n` (the ID, ` · PR #n`, the title). */
+    const namesPull = (displayId: string, n: number) => new RegExp(`^${displayId} · PR #${n}( |$)`);
+    /** The top line names the item `displayId` and no pull request. */
+    const namesItem = (displayId: string) => new RegExp(`^${displayId}(?! · PR)( |$)`);
+
+    /** Opens a pull request for the item's session through the API, as an agent or another tab would; its number. */
+    async function openPullRequest(request: APIRequestContext, testUser: TestUser, projectKey: string, itemNumber: number, title: string) {
+      const headers = { Authorization: `Bearer ${testUser.token}` };
+      const sessions = await request.get(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/pull-requests/sessions`, { headers });
+      if (!sessions.ok()) throw new Error(`List sessions failed (${sessions.status()}): ${await sessions.text()}`);
+      const sessionId: string = (await sessions.json()).data[0].id;
+      const opened = await request.post(`${BASE_URL}/api/v1/default/projects/${projectKey}/pull-requests`, {
+        headers,
+        data: { session_id: sessionId, title, description: 'Opened by the spec.' },
+      });
+      if (opened.status() !== 201) throw new Error(`Open pull request failed (${opened.status()}): ${await opened.text()}`);
+      return (await opened.json()).data.number as number;
+    }
+
+    /** An item with a started agent and an open pull request of its own, on a repository of its own. */
+    async function pullRequestItem(request: APIRequestContext, testUser: TestUser, project: TestProject, title: string) {
+      const { repo, item, displayId, suffix } = await setUpPullRequestItem(request, testUser, project);
+      await startAgentAndWait(request, testUser, project.key, item.item_number);
+      const number = await openPullRequest(request, testUser, project.key, item.item_number, title);
+      return { repo, item, displayId, suffix, number, title, path: `/d/projects/${project.key}/pull-requests/${repo.id}/${number}` };
+    }
+
+    /** A second item on the same repository, its session on the same branch, with a started agent and a pull request of its own. */
+    async function secondPullRequestItem(request: APIRequestContext, testUser: TestUser, project: TestProject, repoId: string, title: string) {
+      const item = await api.createWorkItem(request, testUser.token, project.key, {
+        title: 'Second pull request item', type: 'task', repository_ids: [repoId], assignee_id: testUser.id,
+      });
+      const displayId = `${project.key}-${item.item_number}`;
+      await setStubBranch(request, `[${displayId}]`, PULL_BRANCH);
+      await startAgentAndWait(request, testUser, project.key, item.item_number);
+      const number = await openPullRequest(request, testUser, project.key, item.item_number, title);
+      return { item, displayId, number, title, path: `/d/projects/${project.key}/pull-requests/${repoId}/${number}` };
+    }
+
+    /** Another item of the project with a started agent, the dock's neighbour. */
+    async function neighbour(request: APIRequestContext, testUser: TestUser, project: TestProject, repoId: string) {
+      const item = await api.createWorkItem(request, testUser.token, project.key, {
+        title: 'Neighbour item', type: 'task', repository_ids: [repoId], assignee_id: testUser.id,
+      });
+      await startAgentAndWait(request, testUser, project.key, item.item_number);
+      return { item, displayId: `${project.key}-${item.item_number}` };
+    }
+
+    /** Opens the dock on the item's page, where it shows that item, and returns the dock. */
+    async function openDockOn(page: Page, project: TestProject, itemNumber: number, displayId: string) {
+      await page.goto(`/d/projects/${project.key}/items/${itemNumber}`);
+      await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+      await expect(topLineOf(page)).toHaveText(new RegExp(`^${displayId}( |$)`), { timeout: 15000 });
+      return dockOf(page);
+    }
+
+    /** Records every line or mark of the dock's disagreement that is ever put on the page, however briefly. */
+    async function recordMismatch(page: Page) {
+      await page.evaluate(() => {
+        const seen: string[] = [];
+        (window as unknown as { __seenMismatch: string[] }).__seenMismatch = seen;
+        const note = (el: Element) => {
+          for (const hit of [el, ...Array.from(el.querySelectorAll('[data-testid]'))]) {
+            const id = hit.getAttribute('data-testid');
+            if (id === 'dock-mismatch') seen.push(id);
+          }
+        };
+        new MutationObserver((records) => {
+          for (const r of records) r.addedNodes.forEach((n) => n instanceof Element && note(n));
+        }).observe(document.body, { childList: true, subtree: true });
+      });
+    }
+    const seenMismatch = (page: Page) => page.evaluate(() => (window as unknown as { __seenMismatch: string[] }).__seenMismatch);
+
+    test('a pull request page shows its session item in the dock', async ({ page, request, testUser, testProject }) => {
+      test.setTimeout(120_000);
+      const a = await pullRequestItem(request, testUser, testProject, 'Pull request of A');
+      try {
+        const b = await neighbour(request, testUser, testProject, a.repo.id);
+        const dock = await openDockOn(page, testProject, b.item.item_number, b.displayId);
+        await recordMismatch(page);
+
+        // By the sidebar, which keeps the app mounted and the dock on the neighbour.
+        await sidebarLink(page, 'Pull requests').click();
+        await pullRow(page, a).click();
+        await expect(page).toHaveURL(new RegExp(`/pull-requests/${a.repo.id}/${a.number}$`));
+
+        await expect(topLineOf(page)).toHaveText(namesPull(a.displayId, a.number), { timeout: 15000 });
+        await expect(dock.getByTestId('agent-view')).toBeVisible();
+        await expect(dock.getByTestId('dock-mismatch')).toHaveCount(0);
+        await expect(dock.getByTestId('dock-elsewhere')).toHaveCount(0);
+        // The pull request is the line's own text; the open-item link still goes to the item.
+        await expect(dock.getByTestId('dock-open-item')).toHaveAttribute('href', new RegExp(`/items/${a.item.item_number}$`));
+        await page.waitForTimeout(1000);
+        expect(await seenMismatch(page)).toEqual([]);
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', a.repo.id);
+      }
+    });
+
+    test('leaving the pull request page behaves as leaving an item page', async ({ page, request, testUser, testProject }) => {
+      test.setTimeout(120_000);
+      const a = await pullRequestItem(request, testUser, testProject, 'Pull request of A');
+      try {
+        // Leaving the item's own page for a list: the dock keeps the item and marks the page as not its own.
+        const dock = await openDockOn(page, testProject, a.item.item_number, a.displayId);
+        await sidebarLink(page, 'Items').click();
+        await expect(page).toHaveURL(new RegExp(`/projects/${testProject.key}/items$`));
+        await expect(dock.getByTestId('dock-elsewhere')).toBeVisible();
+        await expect(topLineOf(page)).toHaveText(namesItem(a.displayId));
+        await expect(dock.getByTestId('agent-view')).toBeVisible();
+
+        // Into the pull request's page and out of it to the list: the same.
+        await sidebarLink(page, 'Pull requests').click();
+        await pullRow(page, a).click();
+        await expect(topLineOf(page)).toHaveText(namesPull(a.displayId, a.number), { timeout: 15000 });
+        await expect(dock.getByTestId('dock-elsewhere')).toHaveCount(0);
+
+        await sidebarLink(page, 'Pull requests').click();
+        await expect(page).toHaveURL(new RegExp(`/projects/${testProject.key}/pull-requests$`));
+        await expect(dock.getByTestId('dock-elsewhere')).toBeVisible();
+        await expect(topLineOf(page)).toHaveText(namesItem(a.displayId));
+        await expect(dock.getByTestId('agent-view')).toBeVisible();
+        await expect(dock.getByTestId('dock-mismatch')).toHaveCount(0);
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', a.repo.id);
+      }
+    });
+
+    test('from one pull request to another the dock follows', async ({ page, request, testUser, testProject }) => {
+      test.setTimeout(150_000);
+      const a = await pullRequestItem(request, testUser, testProject, 'Pull request of A');
+      // One branch holds one open pull request, so the first is closed (its page still names its item).
+      const closed = await request.post(`${BASE_URL}/api/v1/default/projects/${testProject.key}/pull-requests/${a.repo.id}/${a.number}/close`, {
+        headers: { Authorization: `Bearer ${testUser.token}` },
+      });
+      if (!closed.ok()) throw new Error(`Close pull request failed (${closed.status()}): ${await closed.text()}`);
+      const c = await secondPullRequestItem(request, testUser, testProject, a.repo.id, 'Pull request of C');
+      try {
+        await page.goto(a.path);
+        await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+        await expect(topLineOf(page)).toHaveText(namesPull(a.displayId, a.number), { timeout: 15000 });
+        await recordMismatch(page);
+
+        // The same page component with another pull request: the router's own navigation, as a link would make it.
+        const goTo = (to: string) =>
+          page.evaluate((path) => {
+            const state = window.history.state as { idx?: number } | null;
+            window.history.pushState({ ...state, idx: (state?.idx ?? 0) + 1, key: `e2e-${path}` }, '', path);
+            window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }));
+          }, to);
+        await goTo(c.path);
+        await expect(page.getByRole('heading', { name: c.title })).toBeVisible({ timeout: 15000 });
+        await expect(topLineOf(page)).toHaveText(namesPull(c.displayId, c.number), { timeout: 15000 });
+        await expect(dockOf(page).getByTestId('dock-elsewhere')).toHaveCount(0);
+
+        await goTo(a.path);
+        await expect(page.getByRole('heading', { name: a.title })).toBeVisible({ timeout: 15000 });
+        await expect(topLineOf(page)).toHaveText(namesPull(a.displayId, a.number), { timeout: 15000 });
+        await expect(dockOf(page).getByTestId('dock-elsewhere')).toHaveCount(0);
+        await page.waitForTimeout(1000);
+        expect(await seenMismatch(page)).toEqual([]);
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', a.repo.id);
+      }
+    });
+
+    test('a pull request with no session item leaves the dock as it is', async ({ page, request, testUser, testProject }) => {
+      test.setTimeout(120_000);
+      const a = await pullRequestItem(request, testUser, testProject, 'Pull request of A');
+      try {
+        const b = await neighbour(request, testUser, testProject, a.repo.id);
+        // The pull request as a branch opened by hand would have it: no linked item is the session's.
+        await page.route(new RegExp(`/api/v1/.*/pull-requests/${a.repo.id}/${a.number}$`), async (route) => {
+          const response = await route.fetch();
+          const body = await response.json();
+          body.data.items = body.data.items.map((i: object) => ({ ...i, session_item: false }));
+          await route.fulfill({ response, json: body });
+        });
+        const dock = await openDockOn(page, testProject, b.item.item_number, b.displayId);
+
+        await sidebarLink(page, 'Pull requests').click();
+        await pullRow(page, a).click();
+        await expect(page.getByRole('heading', { name: a.title })).toBeVisible({ timeout: 15000 });
+        await expect(dock.getByTestId('dock-elsewhere')).toBeVisible();
+        await expect(topLineOf(page)).toHaveText(namesItem(b.displayId));
+        await expect(dock.getByTestId('dock-mismatch')).toHaveCount(0);
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', a.repo.id);
+      }
+    });
   });
 });

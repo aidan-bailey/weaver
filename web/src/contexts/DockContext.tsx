@@ -52,6 +52,7 @@ import {
   draftShown,
   pageMismatch,
   refOfDockItem,
+  shownPullRequest,
 } from '@/utils/dock'
 import { chatAfterClose, chatToShow, DOCK_CHOSEN_CHATS_KEY, parseChosenChats, serializeChosenChats } from '@/utils/dockTabs'
 import {
@@ -64,6 +65,7 @@ import {
   type DockActions,
   type DockFrame,
   type DockLists,
+  type PageReport,
 } from './dockContext'
 
 const NO_TABS: AssistantTab[] = []
@@ -143,7 +145,8 @@ export function DockProvider({ children }: { children: ReactNode }) {
   // effect below sets it in the same pass as the commit() it makes, so React renders the two together and moving
   // between pages that each have an item never passes through a render where the dock shows one item and the
   // page names another. It is state, not derived from the URL, so a page that knows its item without the URL
-  // saying so (the pull request page, a later task) can report it through setPageItem from its own effect.
+  // saying so (the pull request page) can report it: the route's item is then the report's (below), and a
+  // report arriving after the route changed is one more route change, set with its own commit.
   const [pageItem, setPageItem] = useState<AssistantItemRef | null>(null)
   // The item the last showItem named (the graph's selection) and the page it was made on: a page with no item
   // of its own owns what its own selection put in the dock, so the dock says nothing about it. Cleared when
@@ -152,6 +155,14 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const [selection, setSelection] = useState<{ pathname: string; item: AssistantItemRef } | null>(null)
   const pathnameRef = useRef(location.pathname)
   pathnameRef.current = location.pathname
+  // What a page that names no item in its path says it is about (the pull request page), and the page it
+  // said it on: it counts only there, so the moment the path changes the old report is gone, before the
+  // page's own cleanup runs.
+  const [reported, setReported] = useState<{ pathname: string; report: PageReport } | null>(null)
+  const reportPageItem = useCallback(
+    (report: PageReport | null) => setReported(report ? { pathname: pathnameRef.current, report } : null),
+    [],
+  )
   useEffect(() => {
     setSelection((sel) => (sel && sel.pathname !== location.pathname ? null : sel))
   }, [location.pathname])
@@ -207,11 +218,18 @@ export function DockProvider({ children }: { children: ReactNode }) {
 
   // The route's item: an item page's, or the Agents workspace's selection. Only an item page asks for
   // the item's chat by itself; a selection waits for the assistant view to show it.
-  const routeDockItem = useMemo(() => dockRouteItem(location.pathname), [location.pathname])
+  // The item the path names, else the page's report (an item page's or a reported item counts as an item page).
+  const pathDockItem = useMemo(() => dockItemFromPath(location.pathname), [location.pathname])
+  const report = reported && reported.pathname === location.pathname && pathDockItem === null ? reported.report : null
+  const routeDockItem = useMemo(() => dockRouteItem(location.pathname) ?? report?.item ?? null, [location.pathname, report])
   const routeItemNow = routeDockItem ? refOfDockItem(routeDockItem) : null
   const route = useRef({ item: routeItemNow, itemPage: false })
-  route.current = { item: routeItemNow, itemPage: dockItemFromPath(location.pathname) !== null }
+  route.current = { item: routeItemNow, itemPage: pathDockItem !== null || report !== null }
   const routeKey = routeItemNow ? itemKey(routeItemNow) : ''
+  const pagePullRequest = useMemo(
+    () => shownPullRequest(display.shown, pathDockItem ? refOfDockItem(pathDockItem) : null, report),
+    [display.shown, pathDockItem, report],
+  )
 
   // The agent last chosen on each item, itemKey -> agent key, for the browser session. Read from
   // sessionStorage once, on first use; a storage that fails leaves the choices in memory only.
@@ -633,11 +651,11 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const actions = useMemo<DockActions>(
     () => ({
       setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showChat, showItem, setListOpen, toggleList, pickGeneral, pickRow, showPageItem, chooseChat, closeChats,
-      adoptDraft, setExtras, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded,
+      adoptDraft, setExtras, reportPageItem, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded,
     }),
     [
       setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showChat, showItem, setListOpen, toggleList, pickGeneral, pickRow, showPageItem, chooseChat, closeChats,
-      adoptDraft, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded,
+      adoptDraft, reportPageItem, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded,
     ],
   )
   const savedWidth = prefs.width
@@ -646,8 +664,8 @@ export function DockProvider({ children }: { children: ReactNode }) {
     [open, shownView, rendered, savedWidth, listOpen, pinFolded, assistantAgents],
   )
   const lists = useMemo<DockLists>(
-    () => ({ display, extras, tabs, tabState, unread, generalId, tabsError, prefill, agents, agentsError, mismatch, pagePullRequest: null }),
-    [display, extras, tabs, tabState, unread, generalId, tabsError, prefill, agents, agentsError, mismatch],
+    () => ({ display, extras, tabs, tabState, unread, generalId, tabsError, prefill, agents, agentsError, mismatch, pagePullRequest }),
+    [display, extras, tabs, tabState, unread, generalId, tabsError, prefill, agents, agentsError, mismatch, pagePullRequest],
   )
   return (
     <DockActionsContext.Provider value={actions}>

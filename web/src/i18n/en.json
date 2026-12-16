@@ -3111,6 +3111,7 @@
   "dock.mismatch.line": "Showing {{shown}}. This page is {{page}}.",
   "dock.mismatch.back": "Show this page's chat",
   "dock.mismatch.elsewhere": "Not the page you are on",
+  "dock.topLine.pullRequest": "PR #{{number}}",
   "dock.pin.label": "The agent's question",
   "dock.pin.agent": "Agent",
   "dock.pin.fold": "Fold",

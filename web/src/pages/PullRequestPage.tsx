@@ -16,6 +16,8 @@ import { PullRequestSidebar } from '@/components/pullRequests/PullRequestSidebar
 import { useAuth } from '@/contexts/AuthContext'
 import { useConfirmFeedback } from '@/hooks/useConfirmFeedback'
 import { useDirtyGuard } from '@/hooks/useDirtyGuard'
+import { useDockPageItem } from '@/hooks/useDock'
+import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { useMembers } from '@/hooks/useProjects'
 import {
@@ -53,6 +55,7 @@ export function PullRequestPage() {
   const { t, i18n } = useTranslation()
   const { projectKey = '', repoId, number } = useParams<{ projectKey: string; repoId: string; number: string }>()
   const { p } = useNamespacePath()
+  const { activeNamespace } = useNamespaceContext()
   const { user } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const route = parsePullRoute(repoId, number)
@@ -72,6 +75,13 @@ export function PullRequestPage() {
     route?.repoId ?? '',
     route?.number ?? 0,
     pr?.items.find((i) => i.session_item)?.item_number ?? null,
+  )
+
+  // The pull request is its session item's page: the dock follows that item, and its top line names the pull request.
+  const sessionItem = pr?.items.find((i) => i.session_item)
+  useDockPageItem(
+    pr && sessionItem ? { namespace: activeNamespace?.slug ?? 'default', projectKey, itemNumber: sessionItem.item_number } : null,
+    pr?.number ?? null,
   )
 
   const { confirmed: pullSaved, showConfirm: showPullSaved } = useConfirmFeedback(2000)

@@ -1601,8 +1601,12 @@ a turn finds on the other value.
   chat side (`DockPin`): the Inbox entry's body (`NeedsYouAnswer`), shown by the Inbox's rules
   (`pinShown`), folded to one line by the `dock_pin_folded` preference, and its reply box sharing
   the loom agent's draft. The dock follows the page's item, but a pick in its list can show another,
-  so the provider keeps the page's item (the route's: an item page's, or the Agents workspace's
-  selection) beside the shown one, set in the same effect pass as the route's commit so moving between
+  so the provider keeps the page's item (the route's: an item page's, the Agents workspace's
+  selection, or, for a page that names none in its path, the item the page reports through
+  `useDockPageItem` in `web/src/hooks/useDock.ts`: the pull request page reports its session item
+  and the pull request, which the top line then names as `ADEVT-12 · PR #4` while the path names no
+  item and the dock shows that item, `shownPullRequest`; a report counts only on the pathname it
+  was made on, and counts as an item page) beside the shown one, set in the same effect pass as the route's commit so moving between
   pages with items never shows a disagreement, and `pageMismatch` (`web/src/utils/dock.ts`) says which
   it is. Another item than the page's draws a line under the top line with a button, "Show this
   page's chat" (`showPageItem`, `onReturn` in `web/src/utils/assistantTabs.ts`), which shows the

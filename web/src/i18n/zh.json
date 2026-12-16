@@ -3007,6 +3007,7 @@
   "dock.mismatch.line": "正在显示 {{shown}}。此页面是 {{page}}。",
   "dock.mismatch.back": "显示此页面的聊天",
   "dock.mismatch.elsewhere": "不是你当前所在的页面",
+  "dock.topLine.pullRequest": "PR #{{number}}",
   "dock.pin.label": "代理的问题",
   "dock.pin.agent": "代理",
   "dock.pin.fold": "折叠",

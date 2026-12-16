@@ -3,9 +3,9 @@ import { useTranslation } from 'react-i18next'
 import { ArrowUpRight, Bot, ChevronDown, Maximize2, Sparkles, Unlink, X } from 'lucide-react'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 
-/** What the dock shows: an item, with its page's path; General; or the agent view with no item. */
+/** What the dock shows: an item, with its page's path and the pull request whose page it is, if any; General; or the agent view with no item. */
 export type DockTopLineShown =
-  | { kind: 'item'; displayId: string; title: string | null; path: string }
+  | { kind: 'item'; displayId: string; title: string | null; path: string; pullRequest: number | null }
   | { kind: 'general' }
   | { kind: 'agents' }
 
@@ -55,7 +55,13 @@ export function DockTopLine({ shown, listId, listOpen, onToggleList, closeLabel,
           <ChevronDown className={`h-4 w-4 shrink-0 text-gray-500 transition-transform dark:text-gray-400 ${listOpen ? 'rotate-180' : ''}`} aria-hidden />
           {shown.kind === 'item' ? (
             <>
-              <span className="shrink-0 font-semibold">{shown.displayId}</span>{' '}
+              <span className="shrink-0 font-semibold">{shown.displayId}</span>
+              {shown.pullRequest !== null && (
+                <span className="shrink-0 text-gray-500 dark:text-gray-400">
+                  {' · '}
+                  {t('dock.topLine.pullRequest', { number: shown.pullRequest })}
+                </span>
+              )}{' '}
               {shown.title && <span className="min-w-0 truncate text-gray-700 dark:text-gray-300">{shown.title}</span>}
             </>
           ) : shown.kind === 'general' ? (

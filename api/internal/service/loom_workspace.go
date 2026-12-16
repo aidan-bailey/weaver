@@ -93,6 +93,26 @@ type LoomRepoState struct {
 	Warning   string // loom's caveat on a move that went through
 }
 
+// The worker's loom.workspaces task.
+const (
+	loomWorkspaceBudget   = time.Minute // one loom.workspaces run
+	loomWorkspaceBatch    = 20
+	loomSetupPoll         = 30 * time.Second // a pending or cloning repository is asked about this often
+	loomSetupRetryFloor   = 10 * time.Minute // a failed one is retried no sooner
+	loomSetupRetryCeiling = 6 * time.Hour
+	loomSetupUnsupported  = time.Hour // an older loom is asked again this often
+)
+
+// loomSetupBackoff is loomSetupRetryFloor doubled per earlier failure, capped
+// at loomSetupRetryCeiling.
+func loomSetupBackoff(attempts int) time.Duration {
+	d := loomSetupRetryFloor
+	for i := 0; i < attempts && d < loomSetupRetryCeiling; i++ {
+		d *= 2
+	}
+	return min(d, loomSetupRetryCeiling)
+}
+
 // --- errors ---
 
 func errLoomWorkspaceSetupUnsupported() error {
@@ -223,6 +243,80 @@ func moveOriginError(err error) error {
 	default:
 		return loomError(err)
 	}
+}
+
+// Advance is the worker's loom.workspaces task: it asks loom about each due
+// set-up, up to loomWorkspaceBatch of them and for at most loomWorkspaceBudget,
+// and records the answer. Only a failure to list the due set-ups is an error;
+// a loom that is down or too old ends the run quietly.
+func (s *LoomWorkspaceService) Advance(ctx context.Context) error {
+	if s.d.Loom == nil {
+		return nil
+	}
+	start := s.d.Now()
+	rows, err := s.d.Setups.ListDue(ctx, start, loomWorkspaceBatch)
+	if err != nil {
+		return fmt.Errorf("listing due loom set-ups: %w", err)
+	}
+	deadline := start.Add(loomWorkspaceBudget)
+	for _, row := range rows {
+		if ctx.Err() != nil || !s.d.Now().Before(deadline) {
+			return nil
+		}
+		if stop := s.advanceOne(ctx, row); stop {
+			return nil
+		}
+	}
+	return nil
+}
+
+// advanceOne asks loom about one due set-up and records the answer. It
+// reports whether the run should stop: every other row would get the same
+// answer from a loom that is down, too old or refusing the token.
+func (s *LoomWorkspaceService) advanceOne(ctx context.Context, row model.LoomSetup) (stop bool) {
+	logger := log.Ctx(ctx).With().Str("repository_id", row.RepoID.String()).Logger()
+	record := func(what string, err error) {
+		if err != nil {
+			logger.Error().Err(err).Msg("recording a loom set-up " + what)
+		}
+	}
+	key, err := s.agentMayPush(ctx, row.RepoID)
+	if err != nil {
+		logger.Error().Err(err).Msg("checking the Loom Agent's access for a loom set-up")
+		return false
+	}
+	if key != "" {
+		record("failure", s.d.Setups.RecordFailed(ctx, row.RepoID, key, "", false, s.d.Now().Add(loomSetupPoll)))
+		return false
+	}
+	answer, err := s.d.Loom.EnsureWorkspace(ctx, row.RepoID, row.Retry || row.State == model.LoomSetupFailed)
+	var rejected *loom.RejectedError
+	switch {
+	case errors.As(err, &rejected):
+		record("refusal", s.d.Setups.RecordFailed(ctx, row.RepoID, "loom_setup_refused", rejected.Message, true, s.d.Now().Add(loomSetupBackoff(row.Attempts))))
+	case errors.Is(err, loom.ErrWorkspaceSetupUnsupported):
+		record("failure", s.d.Setups.RecordFailed(ctx, row.RepoID, "loom_workspace_setup_unsupported", "", false, s.d.Now().Add(loomSetupUnsupported)))
+		return true
+	case errors.Is(err, loom.ErrUnauthorized), errors.Is(err, loom.ErrUnreachable):
+		logger.Warn().Err(err).Msg("loom cannot be asked to set up workspaces; trying again next run")
+		return true
+	case err != nil:
+		logger.Error().Err(err).Msg("asking loom to set up a workspace")
+	case answer.State == loom.SetupReady && answer.Workspace != "":
+		set, err := s.d.Setups.Complete(ctx, row.RepoID, answer.Workspace)
+		if err != nil {
+			logger.Error().Err(err).Str("workspace", answer.Workspace).Msg("completing a loom set-up")
+			return false
+		}
+		logger.Info().Str("workspace", answer.Workspace).Bool("set", set).Msg("loom workspace set up")
+	case answer.State == loom.SetupCloning:
+		record("clone", s.d.Setups.RecordCloning(ctx, row.RepoID, s.d.Now().Add(loomSetupPoll)))
+	case answer.State == loom.SetupFailed:
+		record("failure", s.d.Setups.RecordFailed(ctx, row.RepoID, "loom_clone_failed", answer.Error, true, s.d.Now().Add(loomSetupBackoff(row.Attempts))))
+	default:
+		logger.Error().Str("state", answer.State).Str("workspace", answer.Workspace).Msg("loom answered a set-up with a state or workspace Weaver cannot use")
+	}
+	return false
 }
 
 // agentMayPush reports whether the Loom Agent may push to the repository:

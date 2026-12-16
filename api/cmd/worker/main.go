@@ -607,6 +607,21 @@ func main() {
 			Interval: 30 * time.Second,
 			Fn:       agentSessions.SyncDocuments,
 		})
+		// Its own task, so a slow clone request never delays loom.sync or loom.close.
+		loomWorkspaces := service.NewLoomWorkspaceService(service.LoomWorkspaceDeps{
+			Loom:           loomClient,
+			Repos:          sourceRepoRepo,
+			NSMembers:      namespaceMemberRepo,
+			Access:         repository.NewProjectSourceRepoRepository(db),
+			Setups:         repository.NewLoomSetupRepository(db),
+			Users:          userRepo,
+			AgentUserEmail: loomCfg.AgentUser,
+		})
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "loom.workspaces",
+			Interval: 30 * time.Second,
+			Fn:       loomWorkspaces.Advance,
+		})
 		// Its own task, so a slow history read never delays loom.sync; only with the mirror on, which it reads.
 		if mirrorCfg.Enabled() {
 			merges := service.NewAgentMergeService(loomSessions, gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir}))

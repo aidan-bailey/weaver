@@ -143,7 +143,8 @@ type SourceRepoService struct {
 	publisher   EventPublisher
 	authSources SourceRepoAuthSources
 	mirrors     SourceRepoMirrors
-	cloneBase   string // Weaver's public base URL for git clones; "" = hosting is off
+	loomSetups  SourceRepoLoomSetups // nil = a created repository is not set up in loom
+	cloneBase   string               // Weaver's public base URL for git clones; "" = hosting is off
 	labelOps    RepoLabelOps
 	labelRec    LabelStripRecorder
 	embedCache  *FeatureFlagCache
@@ -178,6 +179,20 @@ func (s *SourceRepoService) SetAuthSources(a SourceRepoAuthSources) {
 // status.
 func (s *SourceRepoService) SetMirrors(m SourceRepoMirrors) {
 	s.mirrors = m
+}
+
+// SourceRepoLoomSetups asks for and drops a repository's loom set-up
+// (*repository.LoomSetupRepository).
+type SourceRepoLoomSetups interface {
+	Request(ctx context.Context, repoID uuid.UUID, retry bool) error
+	Clear(ctx context.Context, repoID uuid.UUID) error
+}
+
+// SetLoomSetups turns automatic loom set-up on: a repository created from now
+// on is asked to get its workspace, and setting or clearing loom_workspace by
+// hand drops that request. Called only where loom is configured.
+func (s *SourceRepoService) SetLoomSetups(l SourceRepoLoomSetups) {
+	s.loomSetups = l
 }
 
 // SetCloneURLBase turns on the clone URL on catalog and project responses: the
@@ -433,6 +448,11 @@ func (s *SourceRepoService) CreateNamespaceRepo(ctx context.Context, info *model
 		Str("provider", provider).
 		Msg("source repository registered")
 
+	if s.loomSetups != nil {
+		if err := s.loomSetups.Request(ctx, repo.ID, false); err != nil {
+			log.Ctx(ctx).Warn().Err(err).Str("repository_id", repo.ID.String()).Msg("requesting a loom set-up for a new repository")
+		}
+	}
 	s.publishSync(ctx, repo)
 	s.annotateRepo(ctx, repo)
 	return repo, nil
@@ -499,6 +519,12 @@ func (s *SourceRepoService) UpdateNamespaceRepo(ctx context.Context, info *model
 
 	if err := s.repos.Update(ctx, repo); err != nil {
 		return nil, fmt.Errorf("updating source repository: %w", err)
+	}
+	if input.LoomWorkspaceSet && s.loomSetups != nil {
+		// A workspace set or unmapped by hand ends any set-up for the repository.
+		if err := s.loomSetups.Clear(ctx, repo.ID); err != nil {
+			log.Ctx(ctx).Warn().Err(err).Str("repository_id", repo.ID.String()).Msg("dropping a repository's loom set-up")
+		}
 	}
 	if tokenChanged {
 		s.publishSync(ctx, repo)

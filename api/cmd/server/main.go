@@ -533,6 +533,8 @@ func main() {
 		loomClient := loom.New(loomCfg.URL, loomCfg.Token)
 		agentDeps.Loom = loomClient
 		loomWorkspaceClient = loomClient
+		// A repository created from now on gets its loom workspace set up by the worker.
+		sourceRepoService.SetLoomSetups(repository.NewLoomSetupRepository(db))
 		// Only the API streams from loom; the worker's deps never set Stream.
 		agentDeps.Stream = loomClient
 		agentDeps.AgentUserEmail = loomCfg.AgentUser

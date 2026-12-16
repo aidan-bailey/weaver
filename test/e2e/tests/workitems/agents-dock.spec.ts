@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { setUpAgentItem, startAgentAndWait } from '../../lib/loom';
+import { driveAgent, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
 import { reloadReadingPreferences } from '../../lib/preferences';
 
 const FIRST_TURN = 'I read the item and have a question before I start.';
@@ -135,6 +135,104 @@ test.describe('Agents dock', () => {
         await needsYou.getByRole('button', { name: 'Answer', exact: true }).click();
         await expect(dock.getByText('Got it: Small fix. Working on it now.')).toBeVisible({ timeout: 15000 });
         await expect(badge).toHaveText('1', { timeout: 45000 });
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('the list groups agents that need an answer apart from finished ones', async ({ page, request, testUser, testProject }) => {
+      const { repo, item: asking, displayId: idAsking } = await setUpAgentItem(request, testUser, testProject);
+      try {
+        const finished = await api.createWorkItem(request, testUser.token, testProject.key, {
+          title: 'Second agent item', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+        });
+        const idFinished = `${testProject.key}-${finished.item_number}`;
+        await startAgentAndWait(request, testUser, testProject.key, asking.item_number);
+        await startAgentAndWait(request, testUser, testProject.key, finished.item_number);
+        await driveAgent(request, testUser, testProject.key, finished.item_number, 'finished');
+
+        await page.goto(`/d/projects/${testProject.key}/items/${asking.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await topLineOf(dock).click();
+        const list = dock.getByTestId('dock-list');
+        await expect(list.getByTestId('dock-row')).toHaveCount(2, { timeout: 15000 });
+
+        const answer = list.getByRole('group', { name: 'Needs your answer', exact: true });
+        const review = list.getByRole('group', { name: 'Finished, to review', exact: true });
+        await expect(answer.locator(`[data-row-key="default/${idAsking}"]`)).toHaveCount(1);
+        await expect(answer.getByTestId('dock-row')).toHaveCount(1);
+        await expect(review.locator(`[data-row-key="default/${idFinished}"]`)).toHaveCount(1);
+        await expect(review.getByTestId('dock-row')).toHaveCount(1);
+        await expect(list.getByRole('group', { name: 'Waiting on you', exact: true })).toHaveCount(0);
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('a row says its status, and a waiting row what is asked and for how long', async ({ page, request, testUser, testProject }) => {
+      const { repo, item: asking, displayId: idAsking } = await setUpAgentItem(request, testUser, testProject);
+      try {
+        const make = (title: string) =>
+          api.createWorkItem(request, testUser.token, testProject.key, {
+            title, type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+          });
+        const finished = await make('Finished agent item');
+        const working = await make('Working agent item');
+        const idFinished = `${testProject.key}-${finished.item_number}`;
+        const idWorking = `${testProject.key}-${working.item_number}`;
+        for (const n of [asking.item_number, finished.item_number, working.item_number]) {
+          await startAgentAndWait(request, testUser, testProject.key, n);
+        }
+        await driveAgent(request, testUser, testProject.key, finished.item_number, 'finished');
+        await driveAgent(request, testUser, testProject.key, working.item_number, 'working');
+
+        await page.goto(`/d/projects/${testProject.key}/items/${asking.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await topLineOf(dock).click();
+        const list = dock.getByTestId('dock-list');
+        await expect(list.getByTestId('dock-row')).toHaveCount(3, { timeout: 15000 });
+        const row = (id: string) => list.locator(`[data-row-key="default/${id}"]`);
+
+        await expect(row(idAsking).getByTestId('dock-row-status')).toHaveText('Needs you');
+        await expect(row(idAsking).getByTestId('dock-row-wait')).toContainText('Claude asked a question');
+        await expect(row(idAsking).getByTestId('dock-row-wait')).toHaveText(/Waiting (< 1m|\d+m)/);
+        await expect(row(idFinished).getByTestId('dock-row-wait')).toHaveText(/Finished (< 1m|\d+m) ago/);
+        await expect(row(idWorking).getByTestId('dock-row-status')).toHaveText('Working');
+        await expect(row(idWorking).getByTestId('dock-row-wait')).toHaveCount(0);
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('a long question never widens the list', async ({ page, request, testUser, testProject }) => {
+      const { repo, item, displayId } = await setUpAgentItem(request, testUser, testProject);
+      try {
+        await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { title: 'x'.repeat(300) });
+        await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+        await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+
+        // Drag the dock's left edge far to the right: it stops at its minimum width.
+        const handle = page.getByRole('separator', { name: 'Resize the Agents panel', exact: true });
+        await expect(handle).toBeVisible();
+        const box = (await handle.boundingBox())!;
+        const y = box.y + box.height / 2;
+        await page.mouse.move(box.x + box.width / 2, y);
+        await page.mouse.down();
+        await page.mouse.move(box.x + box.width / 2 + 600, y, { steps: 10 });
+        await page.mouse.up();
+        await expect.poll(async () => (await dock.boundingBox())!.width).toBeCloseTo(320, 0);
+
+        await topLineOf(dock).click();
+        const list = dock.getByTestId('dock-list');
+        const row = list.locator(`[data-row-key="default/${displayId}"]`);
+        await expect(row.getByTestId('dock-row-wait')).toContainText('Claude asked a question', { timeout: 15000 });
+        const nav = list.getByRole('navigation');
+        const fits = await nav.evaluate((el) => el.scrollWidth <= el.clientWidth);
+        expect(fits).toBe(true);
       } finally {
         await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
       }

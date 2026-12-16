@@ -825,17 +825,16 @@ test.describe('AI assistant (admin)', () => {
       const list = await openList(panel);
       const group = (name: string) => list.getByRole('group', { name, exact: true });
 
-      // General first, then Waiting on you (needs you, then done and awaiting review), Other agents and Chats, each with its count.
+      // General first, then Needs your answer, Finished to review, Other agents and Chats, each with its count.
       await expect(list.getByTestId('dock-row').first()).toHaveAttribute('data-row-key', 'general');
-      await expect(list.getByRole('group')).toHaveCount(3, { timeout: 15000 });
-      for (const [i, name] of ['Waiting on you', 'Other agents', 'Chats'].entries()) {
+      await expect(list.getByRole('group')).toHaveCount(4, { timeout: 15000 });
+      for (const [i, name] of ['Needs your answer', 'Finished, to review', 'Other agents', 'Chats'].entries()) {
         await expect(list.getByRole('group').nth(i)).toHaveAccessibleName(name);
       }
-      await expect(group('Waiting on you').getByTestId('dock-row')).toHaveText([
-        new RegExp(`^${needs.displayId} Fix login redirect`),
-        new RegExp(`^${done.displayId} Ship the export`),
-      ]);
-      await expect(group('Waiting on you').getByTestId('dock-group-count')).toHaveText('2');
+      await expect(group('Needs your answer').getByTestId('dock-row')).toHaveText([new RegExp(`^${needs.displayId} Fix login redirect`)]);
+      await expect(group('Needs your answer').getByTestId('dock-group-count')).toHaveText('1');
+      await expect(group('Finished, to review').getByTestId('dock-row')).toHaveText([new RegExp(`^${done.displayId} Ship the export`)]);
+      await expect(group('Finished, to review').getByTestId('dock-group-count')).toHaveText('1');
       await expect(group('Other agents').getByTestId('dock-row')).toHaveText([new RegExp(`^${busy.displayId} Working through`)]);
       await expect(group('Chats').getByTestId('dock-row')).toHaveText([
         new RegExp(`^${chatOne.displayId} First chat`),
@@ -1357,7 +1356,7 @@ test.describe('AI assistant (admin)', () => {
       await expect(list.getByTestId('dock-row')).toHaveCount(2);
       await expect(row(list, 'general')).toBeVisible();
       await expect(row(list, chat.displayId)).toBeVisible();
-      await expect(list.getByRole('group', { name: 'Waiting on you', exact: true })).toHaveCount(0);
+      await expect(list.getByRole('group', { name: 'Needs your answer', exact: true })).toHaveCount(0);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

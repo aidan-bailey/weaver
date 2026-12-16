@@ -1547,8 +1547,9 @@ a turn finds on the other value.
 - Conversations are private to their user: one General chat (its id is the user's id) plus one chat
   per work item and agent. The dock's top line names what it shows and opens its list: General, then
   one row per item, merged in the browser from the open chats and the user's active agents (`GET
-  /user/agent-sessions`), grouped Waiting on you, Other agents and Chats
-  (`web/src/utils/assistantList.ts`). An item's row carries one mark per open chat on it (the
+  /user/agent-sessions`), grouped Needs your answer (oldest wait first), Finished, to review, Other agents and Chats
+  (`web/src/utils/assistantList.ts`; a row is in the first group that fits any of its agent's and chats' waits,
+  and a waiting row shows what is asked and how long it has waited, the agent's status word on every agent row). An item's row carries one mark per open chat on it (the
   agent's icon and the chat's marker: approval, waiting, replying or unread,
   `web/src/components/dock/chatMarkers.ts`), and its close closes all of them. The dock opens or
   drafts the chat for the item on the current route, or for a row picked in the list without

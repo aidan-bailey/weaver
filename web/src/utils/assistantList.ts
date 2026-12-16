@@ -2,14 +2,14 @@ import type { MyAgentSession } from '@/api/agentSessions'
 import { ASSISTANT_AGENT_KEY, type AssistantAgent, type AssistantAgentRef, type AssistantItemRef, type AssistantTab } from '@/api/assistantTypes'
 import { agentBadge, type AgentBadge } from '@/utils/agentSession'
 import { itemKey, shownRef, type TabState } from '@/utils/assistantTabs'
-import { chatWaitsOnYou, isWaitingOnUser } from '@/utils/needsYou'
+import { chatWait, chatWaitKind, chatWaitsOnYou, sessionWait, waitKind, type Wait, type WaitKind } from '@/utils/needsYou'
 
 // The dock's list of chats and agents, pure so Vitest can run it
 // without a DOM (design: docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md,
 // "The list"). Keep this module free of `@/api/client`: type imports only from `@/api/*`.
 
-/** The list's groups, in the order they show. */
-export type ListGroup = 'waiting' | 'agents' | 'chats'
+/** The list's groups, in the order they show: asking for an answer, finished and awaiting review, other agents, other chats. */
+export type ListGroup = 'answer' | 'review' | 'agents' | 'chats'
 
 /** A chat's ✦ marker: waiting for an approval, waiting on you, replying, or a reply not seen yet. */
 export type ChatMarker = 'approval' | 'waiting' | 'busy' | 'unread'
@@ -43,6 +43,8 @@ export interface ListRow {
   badge: AgentBadge | null
   /** The dock shows this item. */
   active: boolean
+  /** Why and since when the row waits on the user, of the kind of its group; null in the agents and chats groups. */
+  wait: Wait | null
 }
 
 export interface GeneralRow {
@@ -97,15 +99,27 @@ export interface ListOptions {
   general: 'none' | 'listed' | 'shown'
 }
 
+/** The wait of the row's own kind: the agent's when it waits that way, else the first chat's, in the row's chat order. */
+function rowWait(kind: WaitKind, agent: MyAgentSession | null, chatsInOrder: AssistantTab[]): Wait | null {
+  if (agent && waitKind(agent) === kind) return sessionWait(agent)
+  const tab = chatsInOrder.find((t) => chatWaitKind(t) === kind)
+  return tab ? chatWait(tab) : null
+}
+
+/** When a wait began, as a time to sort by; NaN for none or an unparsable one. */
+function sinceTime(row: ListRow): number {
+  return row.wait?.since ? Date.parse(row.wait.since) : Number.NaN
+}
+
 /**
  * listModel merges the open chats (GET /assistant/conversations) and the user's active agents
  * (GET /user/agent-sessions) into one row per item, keyed by namespace slug, project key and number;
  * a row holds all of its item's chats, one per assistant agent, in compareAgents order.
- * Rows whose agent waits on the user (isWaitingOnUser) or any of whose chats waits (chatWaitsOnYou) come
- * first, the agents' rows then the chats', then the other agents, then the other chats with no agent.
- * Each group keeps its list's order: the agents list's, then the chat list's inside Waiting; the agents
- * list's inside Agents; the chat list's inside Chats. An ended agent counts as none. `opts.live` overrides the busy flags of
- * the chat whose transcript is open.
+ * A row is in Needs your answer when its agent (waitKind) or any of its chats (chatWaitKind) needs an
+ * answer, else in Finished, to review when one of them finished, else in Agents with a live agent, else
+ * in Chats. Answers sort by when they began to wait, oldest first, the untimed after them; every other
+ * group keeps its list's order: the agents' rows, then the chats'. An ended agent counts as none.
+ * `opts.live` overrides the busy flags of the chat whose transcript is open.
  */
 export function listModel(
   tabs: AssistantTab[],
@@ -122,7 +136,8 @@ export function listModel(
   }
   const shownItemRef = shownRef(s, tabs)
   const shown = shownItemRef ? itemKey(shownItemRef) : null
-  // An item's chats, in the chat list's order; the first one's place orders a chat-only row.
+  const byAgent = compareAgents(opts.agents)
+  // An item's chats, in the chat list's order, then sorted by compareAgents below; the first one's place orders a chat-only row.
   const chats = new Map<string, AssistantTab[]>()
   for (const t of tabs) {
     if (t.kind !== 'item' || !t.item) continue
@@ -131,14 +146,17 @@ export function listModel(
     if (of) of.push(t)
     else chats.set(key, [t])
   }
-  const byAgent = compareAgents(opts.agents)
-  const rowChats = (of: AssistantTab[]): RowChat[] =>
-    of
-      .map((t) => ({ id: t.id, agent: t.agent, marker: markerOf(t, unread) }))
-      .sort((a, b) => byAgent(a.agent, b.agent))
+  for (const [key, of] of chats) chats.set(key, [...of].sort((a, b) => byAgent(a.agent, b.agent)))
+  const rowChats = (of: AssistantTab[]): RowChat[] => of.map((t) => ({ id: t.id, agent: t.agent, marker: markerOf(t, unread) }))
+  // The group a row falls in: an answer beats a review.
+  const groupOf = (agent: MyAgentSession | null, of: AssistantTab[]): ListGroup => {
+    const kinds = [agent ? waitKind(agent) : null, ...of.map(chatWaitKind)]
+    if (kinds.includes('answer')) return 'answer'
+    if (kinds.includes('review')) return 'review'
+    return agent ? 'agents' : 'chats'
+  }
 
-  const waiting: ListRow[] = []
-  const others: ListRow[] = []
+  const buckets: Record<ListGroup, ListRow[]> = { answer: [], review: [], agents: [], chats: [] }
   const withAgent = new Set<string>()
   for (const a of agents ?? []) {
     if (a.ended_at) continue
@@ -147,7 +165,8 @@ export function listModel(
     if (withAgent.has(key)) continue
     withAgent.add(key)
     const of = chats.get(key) ?? []
-    const row: ListRow = {
+    const group = groupOf(a, of)
+    buckets[group].push({
       key,
       item,
       displayId: `${a.project_key}-${a.item_number}`,
@@ -156,17 +175,16 @@ export function listModel(
       chats: rowChats(of),
       badge: agentBadge(a),
       active: key === shown,
-    }
-    ;(isWaitingOnUser(a) || of.some(chatWaitsOnYou) ? waiting : others).push(row)
+      wait: group === 'answer' || group === 'review' ? rowWait(group, a, of) : null,
+    })
   }
 
-  const chatRows: ListRow[] = []
-  const waitingChatRows: ListRow[] = []
   for (const [key, of] of chats) {
     const first = of[0].item
     if (withAgent.has(key) || !first) continue
     const { display_id, title, namespace, project_key, number } = first
-    ;(of.some(chatWaitsOnYou) ? waitingChatRows : chatRows).push({
+    const group = groupOf(null, of)
+    buckets[group].push({
       key,
       item: { namespace, project_key, number },
       displayId: display_id,
@@ -175,25 +193,29 @@ export function listModel(
       chats: rowChats(of),
       badge: null,
       active: key === shown,
+      wait: group === 'answer' || group === 'review' ? rowWait(group, null, of) : null,
     })
   }
 
-  const waitingRows = [...waiting, ...waitingChatRows]
+  // The oldest answer first; a row with no usable time (an approval, no status_since) after every timed one, in input order.
+  buckets.answer.sort((a, b) => {
+    const ta = sinceTime(a)
+    const tb = sinceTime(b)
+    if (Number.isNaN(ta) || Number.isNaN(tb)) return Number.isNaN(ta) === Number.isNaN(tb) ? 0 : Number.isNaN(ta) ? 1 : -1
+    return ta - tb
+  })
+
   const generalTab = tabs.find((t) => t.kind === 'general')
-  const groups = (
-    [
-      { group: 'waiting', rows: waitingRows },
-      { group: 'agents', rows: others },
-      { group: 'chats', rows: chatRows },
-    ] as const
-  ).filter((g) => g.rows.length > 0)
+  const groups = (['answer', 'review', 'agents', 'chats'] as const)
+    .map((group) => ({ group, rows: buckets[group] }))
+    .filter((g) => g.rows.length > 0)
   const namespaces = new Set(groups.flatMap((g) => g.rows.map((r) => r.item.namespace)))
   return {
     general:
       opts.general === 'none'
         ? null
         : { id: generalTab?.id ?? null, active: opts.general === 'shown', marker: generalTab ? markerOf(generalTab, unread) : null },
-    groups: groups.map((g) => ({ group: g.group, rows: g.rows })),
+    groups,
     labelled: namespaces.size > 1,
   }
 }

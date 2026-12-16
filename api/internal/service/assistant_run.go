@@ -260,14 +260,20 @@ const (
 )
 
 // errTransitionActionAgentUnknown is the refusal for an action whose agent is
-// gone; key is the action's agent key, "" when it names none.
+// gone; key is the action's agent key, "" when it names none. The agent param
+// names the agent as the caller knows it: its key when a move or a save is
+// refused, the name copied onto the run when the run is refused at its start
+// (the agent may be gone by then, so only that stored name is certain). The
+// message reads right with either.
 func errTransitionActionAgentUnknown(key string) error {
 	return model.NewKeyedError(model.ErrValidation, transitionActionAgentUnknown,
 		fmt.Sprintf("there is no assistant agent %q", key), map[string]string{"agent": key})
 }
 
 // errTransitionActionAgentNotUnattended is the refusal for an agent whose
-// unattended rule is off; key is the agent's key.
+// unattended rule is off; key is the agent's key. Its agent param is named as
+// errTransitionActionAgentUnknown's is: the key at a move, the run's stored
+// name at its start.
 func errTransitionActionAgentNotUnattended(key string) error {
 	return model.NewKeyedError(model.ErrValidation, transitionActionAgentNotUnattended,
 		fmt.Sprintf("the agent %q can't run from a move: its unattended rule is off", key), map[string]string{"agent": key})
@@ -451,7 +457,9 @@ func (s *AssistantRunService) startQueued(ctx context.Context, r *model.Assistan
 		return runNotStarted
 	}
 	// The agent may have been turned off or deleted since the move queued the
-	// run; its rule as it is now is the one the run starts with.
+	// run; its rule as it is now is the one the run starts with. A refusal here
+	// names the agent by the name copied onto the run, the only name certain
+	// once the agent may be gone (a move's refusal names its key).
 	agent, err := s.agents.ResolveByID(ctx, r.AgentID)
 	switch {
 	case err == nil && agent.Rule == assistant.UnattendedOff:

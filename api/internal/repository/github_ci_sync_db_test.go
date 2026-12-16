@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -433,12 +434,12 @@ func TestDB_CIRuns_BigRunID(t *testing.T) {
 		t.Errorf("round-trip = %d %d %d, want %d %d %d", runID, workflowID, jobID, big, big+1, big+2)
 	}
 	// The run was read whole, so it is no jobs target until its flag is cleared.
-	targets, err := repo.ListJobsTargets(ctx, w.Repo, 10)
+	targets, err := repo.ListJobsTargets(ctx, w.Repo, 10, 10)
 	if err != nil || len(targets) != 0 {
 		t.Fatalf("ListJobsTargets after a final read = %+v, %v; want none", targets, err)
 	}
 	setRunFlags(t, db, w.Repo, big, true, false)
-	targets, err = repo.ListJobsTargets(ctx, w.Repo, 10)
+	targets, err = repo.ListJobsTargets(ctx, w.Repo, 10, 10)
 	if err != nil || len(targets) != 1 || targets[0].RunID != big {
 		t.Fatalf("ListJobsTargets = %+v, %v; want run %d", targets, err, big)
 	}
@@ -617,9 +618,15 @@ func TestDB_CIJobs_UpsertAndTouch(t *testing.T) {
 	if _, err := repo.ReplaceJobs(ctx, w.Repo, 1, []model.GitHubCIJob{ciJob(10, "completed", ciPtr("failure")), ciJob(11, "completed", ciPtr("success"))}, "", false); err != nil {
 		t.Fatal(err)
 	}
+	// Back-date the read, so the partial read's stamp shows.
+	if _, err := db.Exec(`UPDATE github_ci_runs SET jobs_read_at = now() - interval '1 hour' WHERE source_repository_id = $1 AND run_id = 1`, w.Repo); err != nil {
+		t.Fatal(err)
+	}
 	before := runFlags(t, db, w.Repo, 1)
 
-	// A partial read deletes nothing and sets neither jobs_final nor jobs_read_at.
+	// A partial read deletes nothing and leaves jobs_final, but stamps
+	// jobs_read_at, so an unfinished run read in part moves back in the
+	// rotation of unfinished runs' reads.
 	renamed := ciJob(10, "completed", ciPtr("failure"))
 	renamed.Name = "renamed"
 	if err := repo.UpsertJobs(ctx, w.Repo, 1, []model.GitHubCIJob{renamed, ciJob(12, "completed", ciPtr("failure"))}); err != nil {
@@ -629,8 +636,11 @@ func TestDB_CIJobs_UpsertAndTouch(t *testing.T) {
 	if len(rows) != 3 || rows[10].Name != "renamed" || rows[12].LogState != model.CILogPending {
 		t.Errorf("after a partial read: %+v", rows)
 	}
-	if after := runFlags(t, db, w.Repo, 1); after.Final != before.Final || !reflect.DeepEqual(after.ReadAt, before.ReadAt) {
-		t.Errorf("a partial read moved the run's flags: before %+v after %+v", before, after)
+	if after := runFlags(t, db, w.Repo, 1); after.Final != before.Final || after.ReadAt == nil || !after.ReadAt.After(*before.ReadAt) {
+		t.Errorf("a partial read: before %+v after %+v; want jobs_final kept and jobs_read_at moved", before, after)
+	}
+	if err := repo.UpsertJobs(ctx, w.Repo, 99, []model.GitHubCIJob{ciJob(13, "completed", nil)}); err != nil {
+		t.Errorf("UpsertJobs on an unknown run = %v, want nil", err)
 	}
 
 	// A 304 stamps the read and sets jobs_final as told.
@@ -652,52 +662,120 @@ func TestDB_CIJobsTargets_Order(t *testing.T) {
 	repo := NewGitHubCISyncRepository(db)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	at := func(minutesAgo int) time.Time { return now.Add(-time.Duration(minutesAgo) * time.Minute) }
-	runs := []model.GitHubCIRun{
-		ciRun(1, "completed", ciPtr("success"), at(1)),    // not wanted
-		ciRun(2, "completed", ciPtr("failure"), at(50)),   // failed, old
-		ciRun(3, "in_progress", nil, at(60)),              // unfinished, oldest
-		ciRun(4, "completed", ciPtr("failure"), at(10)),   // failed, newest
-		ciRun(5, "queued", nil, at(30)),                   // unfinished, newer
-		ciRun(6, "completed", ciPtr("success"), at(5)),    // finished, wanted by an earlier run, not failed
-		ciRun(7, "completed", ciPtr("failure"), at(2)),    // final: absent
-		ciRun(8, "completed", ciPtr("timed_out"), at(40)), // failed, middle
-		ciRun(9, "completed", nil, at(4)),                 // finished with no conclusion: not failed, newer than 6
-	}
-	if _, err := repo.UpsertRuns(ctx, w.Repo, runs); err != nil {
-		t.Fatal(err)
-	}
-	setRunFlags(t, db, w.Repo, 6, true, false)
-	setRunFlags(t, db, w.Repo, 7, true, true)
-	setRunFlags(t, db, w.Repo, 9, true, false)
-	if _, err := db.Exec(`UPDATE github_ci_runs SET jobs_etag = 'W/"e"' WHERE source_repository_id = $1 AND run_id = 4`, w.Repo); err != nil {
-		t.Fatal(err)
+	setReadAt := func(repoID uuid.UUID, runID int64, readAt time.Time) {
+		t.Helper()
+		if _, err := db.Exec(`UPDATE github_ci_runs SET jobs_read_at = $3 WHERE source_repository_id = $1 AND run_id = $2`,
+			repoID, runID, readAt); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	got, err := repo.ListJobsTargets(ctx, w.Repo, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Unfinished first (newest first), then failed (newest first), then the other finished.
-	want := []int64{5, 3, 4, 8, 2, 9, 6}
-	if ids := repoTargetIDs(got); !reflect.DeepEqual(ids, want) {
-		t.Errorf("order = %v, want %v", ids, want)
-	}
-	for _, tg := range got {
-		wantFinished := tg.RunID != 3 && tg.RunID != 5
-		if tg.Finished != wantFinished {
-			t.Errorf("run %d Finished = %v, want %v", tg.RunID, tg.Finished, wantFinished)
+	t.Run("each kind of run", func(t *testing.T) {
+		runs := []model.GitHubCIRun{
+			ciRun(1, "completed", ciPtr("success"), at(1)),    // not wanted
+			ciRun(2, "completed", ciPtr("failure"), at(50)),   // failed, old
+			ciRun(3, "in_progress", nil, at(60)),              // unfinished, read before
+			ciRun(4, "completed", ciPtr("failure"), at(10)),   // failed, newest
+			ciRun(5, "queued", nil, at(30)),                   // unfinished, never read
+			ciRun(6, "completed", ciPtr("success"), at(5)),    // finished, wanted by an earlier run, not failed
+			ciRun(7, "completed", ciPtr("failure"), at(2)),    // final: absent
+			ciRun(8, "completed", ciPtr("timed_out"), at(40)), // failed, middle
+			ciRun(9, "completed", nil, at(4)),                 // finished with no conclusion: not failed, newer than 6
 		}
-		wantETag := ""
-		if tg.RunID == 4 {
-			wantETag = `W/"e"`
+		if _, err := repo.UpsertRuns(ctx, w.Repo, runs); err != nil {
+			t.Fatal(err)
 		}
-		if tg.ETag != wantETag {
-			t.Errorf("run %d ETag = %q, want %q", tg.RunID, tg.ETag, wantETag)
+		setRunFlags(t, db, w.Repo, 6, true, false)
+		setRunFlags(t, db, w.Repo, 7, true, true)
+		setRunFlags(t, db, w.Repo, 9, true, false)
+		setReadAt(w.Repo, 3, at(10))
+		if _, err := db.Exec(`UPDATE github_ci_runs SET jobs_etag = 'W/"e"' WHERE source_repository_id = $1 AND run_id = 4`, w.Repo); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if limited, err := repo.ListJobsTargets(ctx, w.Repo, 2); err != nil || !reflect.DeepEqual(repoTargetIDs(limited), []int64{5, 3}) {
-		t.Errorf("limit 2 = %v, %v; want [5 3]", repoTargetIDs(limited), err)
-	}
+
+		got, err := repo.ListJobsTargets(ctx, w.Repo, 10, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Unfinished first (never read, then least recently read), then failed
+		// (newest first), then the other finished (newest first).
+		want := []int64{5, 3, 4, 8, 2, 9, 6}
+		if ids := repoTargetIDs(got); !reflect.DeepEqual(ids, want) {
+			t.Errorf("order = %v, want %v", ids, want)
+		}
+		for _, tg := range got {
+			wantFinished := tg.RunID != 3 && tg.RunID != 5
+			if tg.Finished != wantFinished {
+				t.Errorf("run %d Finished = %v, want %v", tg.RunID, tg.Finished, wantFinished)
+			}
+			wantETag := ""
+			if tg.RunID == 4 {
+				wantETag = `W/"e"`
+			}
+			if tg.ETag != wantETag {
+				t.Errorf("run %d ETag = %q, want %q", tg.RunID, tg.ETag, wantETag)
+			}
+		}
+		if limited, err := repo.ListJobsTargets(ctx, w.Repo, 1, 2); err != nil || !reflect.DeepEqual(repoTargetIDs(limited), []int64{5, 4, 8}) {
+			t.Errorf("limits (1, 2) = %v, %v; want [5 4 8]", repoTargetIDs(limited), err)
+		}
+		if none, err := repo.ListJobsTargets(ctx, w.Repo, 0, 0); err != nil || len(none) != 0 {
+			t.Errorf("limits (0, 0) = %v, %v; want none", repoTargetIDs(none), err)
+		}
+	})
+
+	t.Run("a long queue is read in turns", func(t *testing.T) {
+		queue := w.newRepo(t, db, "queue", "github", true, false)
+		var runs []model.GitHubCIRun
+		for id := int64(101); id <= 120; id++ {
+			runs = append(runs, ciRun(id, "queued", nil, at(int(200-id)))) // 120 is the newest
+		}
+		for id := int64(201); id <= 205; id++ {
+			runs = append(runs, ciRun(id, "completed", ciPtr("failure"), at(int(300-id)))) // 205 is the newest
+		}
+		if _, err := repo.UpsertRuns(ctx, queue, runs); err != nil {
+			t.Fatal(err)
+		}
+		// 101..105 never read; 106..120 read, 106 longest ago.
+		for id := int64(106); id <= 120; id++ {
+			setReadAt(queue, id, at(int(300-id)))
+		}
+
+		got, err := repo.ListJobsTargets(ctx, queue, 15, 30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := repoTargetIDs(got)
+		if len(ids) != 20 {
+			t.Fatalf("got %d targets %v, want 15 unfinished and 5 finished", len(ids), ids)
+		}
+		neverRead := append([]int64(nil), ids[:5]...)
+		slices.Sort(neverRead)
+		if !reflect.DeepEqual(neverRead, []int64{101, 102, 103, 104, 105}) {
+			t.Errorf("first five = %v, want the never-read runs 101..105", ids[:5])
+		}
+		if want := []int64{106, 107, 108, 109, 110, 111, 112, 113, 114, 115}; !reflect.DeepEqual(ids[5:15], want) {
+			t.Errorf("then %v, want the least recently read %v", ids[5:15], want)
+		}
+		if want := []int64{205, 204, 203, 202, 201}; !reflect.DeepEqual(ids[15:], want) {
+			t.Errorf("finished = %v, want %v", ids[15:], want)
+		}
+
+		// Reading the first fifteen (a 304 stamps each) moves the rotation on.
+		for _, id := range ids[:15] {
+			if err := repo.TouchJobs(ctx, queue, id, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err = repo.ListJobsTargets(ctx, queue, 15, 30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = repoTargetIDs(got)
+		if want := []int64{116, 117, 118, 119, 120}; len(ids) != 20 || !reflect.DeepEqual(ids[:5], want) {
+			t.Errorf("next call = %v, want it to start with the skipped %v", ids, want)
+		}
+	})
 }
 
 func TestDB_CILogs(t *testing.T) {

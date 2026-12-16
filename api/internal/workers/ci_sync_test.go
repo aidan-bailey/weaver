@@ -77,8 +77,8 @@ type fakeCIStore struct {
 	floorLimit int
 	checked    []int64
 
-	jobsTargets   []model.CIJobsTarget
-	jobsLimit     int
+	jobsTargets   []model.CIJobsTarget // unfinished and finished, each kind in the queries' order
+	jobsLimits    [][2]int             // (unfinished, finished) limits of each ListJobsTargets
 	replaced      []ciReplaceCall
 	jobsUnchanged bool           // ReplaceJobs reports no job changed
 	runGone       map[int64]bool // ReplaceJobs and TouchJobs answer ErrNotFound
@@ -166,12 +166,20 @@ func (s *fakeCIStore) MarkChecked(_ context.Context, _ uuid.UUID, runID int64) e
 	return nil
 }
 
-func (s *fakeCIStore) ListJobsTargets(_ context.Context, _ uuid.UUID, limit int) ([]model.CIJobsTarget, error) {
+func (s *fakeCIStore) ListJobsTargets(_ context.Context, _ uuid.UUID, unfinishedLimit, finishedLimit int) ([]model.CIJobsTarget, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.note("ListJobsTargets")
-	s.jobsLimit = limit
-	return slices.Clone(s.jobsTargets[:min(limit, len(s.jobsTargets))]), nil
+	s.jobsLimits = append(s.jobsLimits, [2]int{unfinishedLimit, finishedLimit})
+	var unfinished, finished []model.CIJobsTarget
+	for _, tg := range s.jobsTargets {
+		if tg.Finished {
+			finished = append(finished, tg)
+		} else {
+			unfinished = append(unfinished, tg)
+		}
+	}
+	return slices.Concat(unfinished[:min(unfinishedLimit, len(unfinished))], finished[:min(finishedLimit, len(finished))]), nil
 }
 
 func (s *fakeCIStore) ReplaceJobs(_ context.Context, _ uuid.UUID, runID int64, jobs []model.GitHubCIJob, etag string, final bool) (bool, error) {
@@ -890,8 +898,9 @@ func TestCISync_Jobs(t *testing.T) {
 }
 
 func TestCISync_JobsBudget(t *testing.T) {
-	t.Run("forty targets", func(t *testing.T) {
+	t.Run("forty finished targets", func(t *testing.T) {
 		store := newFakeCIStore(ciClaim(ciSeeded(), "main"))
+		store.backlog = model.CIBacklog{JobsOwed: true} // what the store answers after this sync
 		client := &fakeCIClient{runs: []ciScripted[github.RunPage]{ciRunsNotModified()}, jobs: map[int64][]ciScripted[github.JobPage]{}}
 		for id := int64(1); id <= 40; id++ {
 			store.jobsTargets = append(store.jobsTargets, model.CIJobsTarget{RunID: id, Finished: true})
@@ -907,12 +916,13 @@ func TestCISync_JobsBudget(t *testing.T) {
 			t.Errorf("replaced %d runs' jobs, want %d", len(store.replaced), ciSyncRequestBudget-1)
 		}
 		if res.Progress.CaughtUp {
-			t.Error("CaughtUp = true, but the budget cut the jobs step short")
+			t.Error("CaughtUp = true, but finished runs still owe their jobs")
 		}
 	})
 
 	t.Run("a read cut after page 1 of 3", func(t *testing.T) {
 		store := newFakeCIStore(ciClaim(ciSeeded(), "main"))
+		store.backlog = model.CIBacklog{JobsOwed: true}
 		client := &fakeCIClient{runs: []ciScripted[github.RunPage]{ciRunsNotModified()}, jobs: map[int64][]ciScripted[github.JobPage]{}}
 		for id := int64(1); id <= ciSyncRequestBudget-2; id++ {
 			store.jobsTargets = append(store.jobsTargets, model.CIJobsTarget{RunID: id, Finished: true})
@@ -935,7 +945,7 @@ func TestCISync_JobsBudget(t *testing.T) {
 			}
 		}
 		if res.Progress.CaughtUp {
-			t.Error("CaughtUp = true, but the budget cut a read short")
+			t.Error("CaughtUp = true, but run 99 still owes its jobs")
 		}
 	})
 }
@@ -1212,7 +1222,8 @@ func TestCISync_CredentialReserve(t *testing.T) {
 
 	t.Run("with work left the sync fails as rate limited and keeps its progress", func(t *testing.T) {
 		store := newFakeCIStore(ciClaim(ciSeeded(), "main"))
-		store.jobsTargets = []model.CIJobsTarget{{RunID: 1}}
+		store.jobsTargets = []model.CIJobsTarget{{RunID: 1, Finished: true}}
+		store.backlog = model.CIBacklog{JobsOwed: true}
 		page := ciRunPage(ciRuns(1, 3), "e1")
 		page.page.Rate = low
 		client := &fakeCIClient{runs: []ciScripted[github.RunPage]{page}}
@@ -1264,6 +1275,91 @@ func TestCISync_CredentialReserve(t *testing.T) {
 	})
 }
 
+// ciUnfinishedTargets adds n unfinished runs from firstID whose jobs read in one page.
+func ciUnfinishedTargets(store *fakeCIStore, client *fakeCIClient, firstID int64, n int, finished bool) {
+	if client.jobs == nil {
+		client.jobs = map[int64][]ciScripted[github.JobPage]{}
+	}
+	for id := firstID; id < firstID+int64(n); id++ {
+		store.jobsTargets = append(store.jobsTargets, model.CIJobsTarget{RunID: id, Finished: finished})
+		client.jobs[id] = []ciScripted[github.JobPage]{ciJobsPage(1, 1, "")}
+	}
+}
+
+func TestCISync_ManyUnfinishedRunsDoNotHotLoop(t *testing.T) {
+	store := newFakeCIStore(ciClaim(ciSeeded(), "main"))
+	store.backlog = model.CIBacklog{Active: true} // the unfinished runs are recent; nothing that ends is owed
+	client := &fakeCIClient{runs: []ciScripted[github.RunPage]{ciRunsNotModified()}}
+	ciUnfinishedTargets(store, client, 1, 40, false)
+	res := runCISync(t, store, client, fakeCreds{token: "t"})
+
+	assertCIOK(t, res)
+	if n := len(client.jobsCalls); n != ciSyncUnfinishedJobsLimit {
+		t.Errorf("read the jobs of %d unfinished runs, want the cap %d", n, ciSyncUnfinishedJobsLimit)
+	}
+	if want := [][2]int{{ciSyncUnfinishedJobsLimit, ciSyncRequestBudget - 1}}; !slices.Equal(store.jobsLimits, want) {
+		t.Errorf("ListJobsTargets limits = %v, want %v", store.jobsLimits, want)
+	}
+	// The claim makes a repository due before its interval only while its last
+	// sync with a credential did not fail and has not caught up. Caught up and
+	// ok, this one waits out its active interval.
+	if !res.Progress.CaughtUp || !res.Progress.Active {
+		t.Errorf("progress = %+v, want caught up and active: unfinished runs are polling, not backlog", res.Progress)
+	}
+}
+
+func TestCISync_UnfinishedDoNotStarveBacklog(t *testing.T) {
+	store := newFakeCIStore(ciClaim(ciSeeded(), "main"))
+	client := &fakeCIClient{runs: []ciScripted[github.RunPage]{ciRunsNotModified()}, logs: map[int64]ciLog{}}
+	ciUnfinishedTargets(store, client, 1, 40, false)
+	ciUnfinishedTargets(store, client, 101, 4, true)
+	for id := int64(1001); id <= 1002; id++ {
+		store.logTargets = append(store.logTargets, model.CILogTarget{JobID: id})
+		client.logs[id] = ciLog{body: ciLogBody(ciLogText)}
+	}
+	res := runCISync(t, store, client, fakeCreds{token: "t"})
+
+	assertCIOK(t, res)
+	var finished []int64
+	for _, r := range store.replaced {
+		if r.runID > 100 && r.final {
+			finished = append(finished, r.runID)
+		}
+	}
+	if !slices.Equal(finished, []int64{101, 102, 103, 104}) {
+		t.Errorf("finished runs read whole = %v, want all four", finished)
+	}
+	if len(store.savedLogs) != 2 {
+		t.Errorf("saved %d logs, want both pending ones", len(store.savedLogs))
+	}
+	if n := client.requests(); n != 1+ciSyncUnfinishedJobsLimit+4+2 {
+		t.Errorf("sent %d requests, want the list, %d unfinished, 4 finished and 2 logs", n, ciSyncUnfinishedJobsLimit)
+	}
+}
+
+func TestCISync_LogsKeepTheirShareOfTheBudget(t *testing.T) {
+	store := newFakeCIStore(ciClaim(ciSeeded(), "main"))
+	store.backlog = model.CIBacklog{JobsOwed: true}
+	client := &fakeCIClient{runs: []ciScripted[github.RunPage]{ciRunsNotModified()}, logs: map[int64]ciLog{}}
+	ciUnfinishedTargets(store, client, 1, 40, true)
+	for id := int64(1001); id <= 1002; id++ {
+		store.logTargets = append(store.logTargets, model.CILogTarget{JobID: id})
+		client.logs[id] = ciLog{body: ciLogBody(ciLogText)}
+	}
+	res := runCISync(t, store, client, fakeCreds{token: "t"})
+
+	assertCIOK(t, res)
+	if len(store.savedLogs) != 2 {
+		t.Errorf("saved %d logs, want both pending ones: the jobs step must leave them their requests", len(store.savedLogs))
+	}
+	if n := client.requests(); n != ciSyncRequestBudget {
+		t.Errorf("sent %d requests, want the whole budget %d", n, ciSyncRequestBudget)
+	}
+	if want := [][2]int{{ciSyncUnfinishedJobsLimit, ciSyncRequestBudget - 1 - 2}}; !slices.Equal(store.jobsLimits, want) {
+		t.Errorf("ListJobsTargets limits = %v, want %v", store.jobsLimits, want)
+	}
+}
+
 func TestCISync_AnonymousGate(t *testing.T) {
 	newTask := func(store *fakeCIStore, client *fakeCIClient, gate *AnonGate) *CISyncTask {
 		task := NewCISyncTask(store, client, fakeCreds{}, newFakeCISettings(), testCICfg(), gate, zerolog.Nop())
@@ -1284,8 +1380,8 @@ func TestCISync_AnonymousGate(t *testing.T) {
 
 		assertCIOK(t, res)
 		assertSeq(t, client, "runs")
-		if !res.Progress.Anonymous || res.Progress.CaughtUp {
-			t.Errorf("progress = %+v, want anonymous and not caught up", res.Progress)
+		if !res.Progress.Anonymous || !res.Progress.CaughtUp {
+			t.Errorf("progress = %+v, want anonymous and caught up: nothing that ends is owed", res.Progress)
 		}
 		if !gate.Closed(ciNow) || gate.Closed(reset) {
 			t.Error("the gate is not closed until the quota's reset")

@@ -26,10 +26,14 @@ const (
 	ciSyncAnonReserve     = 20        // anonymous quota below which the shared gate closes
 	ciSyncAnonBlock       = time.Hour // gate closed after an anonymous rate limit
 	ciSyncBelowFloorLimit = 5         // unfinished runs below the list's floor read alone per sync
-	ciSyncLogLimit        = 3         // job logs downloaded per sync
-	ciSyncLogAttempts     = 3         // downloads of one log before it is given up as gone
-	ciSyncActiveWindow    = time.Hour // an unfinished run updated this recently makes the repository active
-	ciSyncRetention       = 90 * 24 * time.Hour
+	// ciSyncUnfinishedJobsLimit caps the unfinished runs whose jobs one sync
+	// reads. Reading them is polling, which never ends while they run, so a
+	// long queue is read in turns and never counts against caught_up.
+	ciSyncUnfinishedJobsLimit = 15
+	ciSyncLogLimit            = 3         // job logs downloaded per sync
+	ciSyncLogAttempts         = 3         // downloads of one log before it is given up as gone
+	ciSyncActiveWindow        = time.Hour // an unfinished run updated this recently makes the repository active
+	ciSyncRetention           = 90 * 24 * time.Hour
 )
 
 // ciReserveError ends a sync that stopped, with work left, to keep the
@@ -52,7 +56,7 @@ type ciSyncStore interface {
 	DeleteRun(ctx context.Context, repoID uuid.UUID, runID int64) error
 	ListUnfinishedBelowFloor(ctx context.Context, repoID uuid.UUID, floor time.Time, limit int) ([]int64, error)
 	MarkChecked(ctx context.Context, repoID uuid.UUID, runID int64) error
-	ListJobsTargets(ctx context.Context, repoID uuid.UUID, limit int) ([]model.CIJobsTarget, error)
+	ListJobsTargets(ctx context.Context, repoID uuid.UUID, unfinishedLimit, finishedLimit int) ([]model.CIJobsTarget, error)
 	ReplaceJobs(ctx context.Context, repoID uuid.UUID, runID int64, jobs []model.GitHubCIJob, etag string, final bool) (bool, error)
 	UpsertJobs(ctx context.Context, repoID uuid.UUID, runID int64, jobs []model.GitHubCIJob) error
 	TouchJobs(ctx context.Context, repoID uuid.UUID, runID int64, final bool) error
@@ -312,7 +316,7 @@ type ciRun struct {
 	log       zerolog.Logger
 
 	listUnchanged bool            // the list answered 304
-	cut           bool            // a step had a request to send and the budget, the gate or the reserve stopped it
+	reserved      int             // requests the jobs step leaves to the logs step
 	heldBack      bool            // a credential response fell below ciSyncTokenReserve
 	reserveRate   github.RateInfo // that response's rate
 }
@@ -320,13 +324,16 @@ type ciRun struct {
 func (r *ciRun) repoID() uuid.UUID { return r.claim.Repo.ID }
 
 // run takes the steps of one sync in order, then reads what the repository
-// still owes. A sync the credential reserve stopped with work left fails as
-// rate limited; one that had finished anyway is ok.
+// still owes. It is caught up unless work that ends is left: a finished run
+// owing its jobs or a pending log. A budget cut or unfinished runs, however
+// many, never count, so a long queue cannot make the repository due at once
+// sync after sync. A sync the credential reserve stopped with work left fails
+// as rate limited, so it waits out its interval; one with none left is ok.
 func (r *ciRun) run() error {
 	if r.anonymous && r.t.gate.Closed(r.t.now()) {
 		return fmt.Errorf("requests without a credential are paused until the rate limit resets: %w", vcs.ErrRateLimited)
 	}
-	for _, step := range []func() error{r.list, r.workflows, r.seed, r.belowFloor, r.jobs, r.logs} {
+	for _, step := range []func() error{r.list, r.workflows, r.seed, r.belowFloor, r.reserveLogs, r.jobs, r.logs} {
 		if err := step(); err != nil {
 			return err
 		}
@@ -336,23 +343,17 @@ func (r *ciRun) run() error {
 		return fmt.Errorf("reading the CI backlog: %w", err)
 	}
 	r.p.Active = backlog.Active
-	r.p.CaughtUp = !r.cut && !backlog.JobsOwed && !backlog.LogsPending
+	r.p.CaughtUp = !backlog.JobsOwed && !backlog.LogsPending
 	if r.heldBack && !r.p.CaughtUp {
 		return &ciReserveError{rate: r.reserveRate}
 	}
 	return nil
 }
 
-// send reports whether the sync may send one more request. When it may not
-// (the budget is spent, the anonymous gate is closed or the credential
-// reserve was reached), the sync is not caught up.
-func (r *ciRun) send() bool {
-	if r.budget <= 0 || r.stopped() {
-		r.cut = true
-		return false
-	}
-	return true
-}
+// send reports whether the sync may send one more request: the budget, less
+// what is reserved for the logs step, is not spent, and the sync is not
+// stopped.
+func (r *ciRun) send() bool { return r.budget > r.reserved && !r.stopped() }
 
 // stopped reports whether this sync must send no further request: it is
 // anonymous and the anonymous gate is closed, or the credential reserve was
@@ -533,11 +534,33 @@ func (r *ciRun) deleteRun(runID int64) error {
 	return nil
 }
 
+// reserveLogs puts the logs that needed a credential back to pending, when
+// the sync has one, and reserves a request for each log the logs step will
+// fetch (at most ciSyncLogLimit), so the jobs step cannot take them all.
+func (r *ciRun) reserveLogs() error {
+	if r.anonymous {
+		return nil
+	}
+	if err := r.t.store.ResetLogsForCredential(r.ctx, r.repoID()); err != nil {
+		return fmt.Errorf("resetting CI logs that needed a credential: %w", err)
+	}
+	pending, err := r.t.store.ListLogTargets(r.ctx, r.repoID(), ciSyncLogLimit)
+	if err != nil {
+		return fmt.Errorf("listing pending CI logs: %w", err)
+	}
+	r.reserved = len(pending)
+	return nil
+}
+
 // jobs reads the jobs of the runs that want them, in the store's order, while
-// the budget lasts.
+// the budget less the logs' reserve lasts: at most ciSyncUnfinishedJobsLimit
+// unfinished runs, the least recently read first, then finished runs.
 func (r *ciRun) jobs() error {
-	// One more target than the budget can read tells a cut from an end.
-	targets, err := r.t.store.ListJobsTargets(r.ctx, r.repoID(), max(r.budget, 0)+1)
+	avail := r.budget - r.reserved
+	if avail <= 0 {
+		return nil
+	}
+	targets, err := r.t.store.ListJobsTargets(r.ctx, r.repoID(), min(ciSyncUnfinishedJobsLimit, avail), avail)
 	if err != nil {
 		return fmt.Errorf("listing CI runs whose jobs are owed: %w", err)
 	}
@@ -552,7 +575,9 @@ func (r *ciRun) jobs() error {
 	return nil
 }
 
-// readJobs reads one run's jobs page by page.
+// readJobs reads one run's jobs page by page. Every read stamps the run as
+// read (ReplaceJobs, TouchJobs and UpsertJobs all do), which moves an
+// unfinished run back in the rotation.
 //   - A 304 on the first page stamps the stored jobs as read.
 //   - A whole read replaces the stored jobs, and is final when the run has
 //     finished.
@@ -647,9 +672,10 @@ func (r *ciRun) touchJobs(target model.CIJobsTarget) error {
 	return nil
 }
 
-// logs fetches the excerpts of failed jobs' logs. Without a credential it
-// fetches none and marks the pending ones as needing one; with a credential
-// it first puts those back to pending.
+// logs fetches the excerpts of failed jobs' logs, the newest first, with the
+// requests reserveLogs kept for them and whatever the jobs step left. Without
+// a credential it fetches none and marks the pending ones (including those
+// the jobs step just stored) as needing one.
 func (r *ciRun) logs() error {
 	if r.anonymous {
 		if err := r.t.store.MarkLogsNeedCredential(r.ctx, r.repoID()); err != nil {
@@ -657,9 +683,7 @@ func (r *ciRun) logs() error {
 		}
 		return nil
 	}
-	if err := r.t.store.ResetLogsForCredential(r.ctx, r.repoID()); err != nil {
-		return fmt.Errorf("resetting CI logs that needed a credential: %w", err)
-	}
+	r.reserved = 0
 	targets, err := r.t.store.ListLogTargets(r.ctx, r.repoID(), ciSyncLogLimit)
 	if err != nil {
 		return fmt.Errorf("listing pending CI logs: %w", err)

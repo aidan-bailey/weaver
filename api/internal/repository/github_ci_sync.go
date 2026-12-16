@@ -114,18 +114,29 @@ const ciUnfinishedBelowFloorQuery = `SELECT run_id FROM github_ci_runs
 const ciMarkCheckedQuery = `UPDATE github_ci_runs SET checked_at = now()
 	WHERE source_repository_id = $1 AND run_id = $2`
 
-// ciJobsTargetsQuery lists the runs whose jobs are to be read: wanted and not
-// final, unfinished runs first, then finished ones with the failed first (a
-// completed status with a failure, timed_out or startup_failure conclusion:
-// model.CIState == CIStateFailed; the COALESCE keeps a completed run with no
-// conclusion among the others instead of sorting it by NULL), newest first
-// within each.
-// $1 = repository ID, $2 = limit.
-const ciJobsTargetsQuery = `SELECT run_id, COALESCE(jobs_etag, ''), status = 'completed' FROM github_ci_runs
-	WHERE source_repository_id = $1 AND jobs_wanted AND NOT jobs_final
-	ORDER BY (status = 'completed'), NOT COALESCE(status = 'completed' AND conclusion IN ('failure', 'timed_out', 'startup_failure'), false),
-	         github_created_at DESC, id DESC
-	LIMIT $2`
+// ciJobsTargetsQuery lists the runs whose jobs are to be read, wanted and not
+// final, in two parts: up to $2 unfinished runs, the least recently read first
+// (never read first, then by jobs_read_at; reading an unfinished run is
+// polling, so a long queue is read in turns), then up to $3 finished runs with
+// the failed first (a completed status with a failure, timed_out or
+// startup_failure conclusion: model.CIState == CIStateFailed; the COALESCE
+// keeps a completed run with no conclusion among the others instead of
+// sorting it by NULL), newest first within each. part and n order the union,
+// which SQL leaves unordered. $1 = repository ID.
+const ciJobsTargetsQuery = `SELECT run_id, etag, finished FROM (
+	(SELECT 0 AS part, row_number() OVER (ORDER BY jobs_read_at NULLS FIRST, id) AS n,
+	        run_id, COALESCE(jobs_etag, '') AS etag, false AS finished
+	 FROM github_ci_runs
+	 WHERE source_repository_id = $1 AND jobs_wanted AND NOT jobs_final AND status <> 'completed'
+	 ORDER BY n LIMIT $2)
+	UNION ALL
+	(SELECT 1, row_number() OVER (ORDER BY NOT COALESCE(conclusion IN ('failure', 'timed_out', 'startup_failure'), false),
+	                                       github_created_at DESC, id DESC) AS n,
+	        run_id, COALESCE(jobs_etag, ''), true
+	 FROM github_ci_runs
+	 WHERE source_repository_id = $1 AND jobs_wanted AND NOT jobs_final AND status = 'completed'
+	 ORDER BY n LIMIT $3)
+) targets ORDER BY part, n`
 
 // ciMarkJobsReadQuery stamps a read of a run's jobs and sets jobs_final
 // ($4); an empty ETag ($3) is stored as NULL. It runs first in ReplaceJobs,
@@ -133,6 +144,11 @@ const ciJobsTargetsQuery = `SELECT run_id, COALESCE(jobs_etag, ''), status = 'co
 // when the run is not stored. $1 = repository ID, $2 = GitHub run ID.
 const ciMarkJobsReadQuery = `UPDATE github_ci_runs
 	SET jobs_etag = NULLIF($3, ''), jobs_read_at = now(), jobs_final = $4
+	WHERE source_repository_id = $1 AND run_id = $2`
+
+// ciStampJobsReadQuery stamps a partial read of a run's jobs, keeping its ETag
+// and jobs_final. $1 = repository ID, $2 = GitHub run ID.
+const ciStampJobsReadQuery = `UPDATE github_ci_runs SET jobs_read_at = now()
 	WHERE source_repository_id = $1 AND run_id = $2`
 
 // ciTouchJobsQuery stamps a 304 (the jobs are as stored) and sets jobs_final
@@ -368,11 +384,12 @@ func (r *GitHubCISyncRepository) MarkChecked(ctx context.Context, repoID uuid.UU
 	return nil
 }
 
-// ListJobsTargets returns up to limit runs whose jobs are to be read: wanted
-// and not final, unfinished first, then finished with the failed first, newest
-// first within each.
-func (r *GitHubCISyncRepository) ListJobsTargets(ctx context.Context, repoID uuid.UUID, limit int) ([]model.CIJobsTarget, error) {
-	rows, err := r.db.QueryContext(ctx, ciJobsTargetsQuery, repoID, limit)
+// ListJobsTargets returns the runs whose jobs are to be read, wanted and not
+// final: up to unfinishedLimit unfinished runs, the least recently read first,
+// then up to finishedLimit finished runs, the failed first, newest first
+// within each.
+func (r *GitHubCISyncRepository) ListJobsTargets(ctx context.Context, repoID uuid.UUID, unfinishedLimit, finishedLimit int) ([]model.CIJobsTarget, error) {
+	rows, err := r.db.QueryContext(ctx, ciJobsTargetsQuery, repoID, unfinishedLimit, finishedLimit)
 	if err != nil {
 		return nil, fmt.Errorf("listing CI jobs targets: %w", err)
 	}
@@ -462,8 +479,9 @@ func (r *GitHubCISyncRepository) ReplaceJobs(ctx context.Context, repoID uuid.UU
 }
 
 // UpsertJobs stores jobs of a run from a partial read: it deletes nothing and
-// sets neither jobs_final nor jobs_read_at. A run that is not stored stores
-// nothing.
+// leaves jobs_final and the ETag, but stamps jobs_read_at, so an unfinished
+// run read in part moves back in the rotation of unfinished runs' reads. A run
+// that is not stored stores nothing.
 func (r *GitHubCISyncRepository) UpsertJobs(ctx context.Context, repoID uuid.UUID, runID int64, jobs []model.GitHubCIJob) error {
 	if len(jobs) == 0 {
 		return nil
@@ -475,6 +493,9 @@ func (r *GitHubCISyncRepository) UpsertJobs(ctx context.Context, repoID uuid.UUI
 	defer func() { _ = tx.Rollback() }()
 	if _, err := upsertJobs(ctx, tx, repoID, runID, jobs); err != nil {
 		return err
+	}
+	if _, err := tx.ExecContext(ctx, ciStampJobsReadQuery, repoID, runID); err != nil {
+		return fmt.Errorf("stamping CI jobs read: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("committing CI jobs upsert: %w", err)

@@ -635,3 +635,22 @@ func TestPullRequestService_Merge_UnreadableItemLogEntryNamesTheProject(t *testi
 		t.Errorf("entry = %+v", e)
 	}
 }
+
+// The status name an entry carries is the display name of the move's status
+// in the item's workflow, and "" when the workflow lacks the status.
+func TestPullRequestService_Merge_ItemMoveCarriesTheStatusDisplayName(t *testing.T) {
+	fx, pr, _ := moveFixture(t)
+	fx.svc.itemWorkflows = &prItemWorkflows{byType: map[string]*model.Workflow{
+		"task": {Name: "Task flow", MergedStatus: strPtr("done"), Statuses: []model.WorkflowStatus{
+			{Name: "review", DisplayName: "In review"}, {Name: "done", DisplayName: "Shipped"},
+		}},
+	}}
+	res, err := fx.svc.Merge(context.Background(), fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	want := []PullRequestItemMove{{DisplayID: "PROJ-7", Status: "done", StatusName: "Shipped", Moved: true}}
+	if !reflect.DeepEqual(res.ItemMoves, want) {
+		t.Errorf("ItemMoves = %+v, want %+v", res.ItemMoves, want)
+	}
+}

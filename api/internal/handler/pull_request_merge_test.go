@@ -315,6 +315,20 @@ func TestPullRequestHandler_Merge_ItemMoves(t *testing.T) {
 		}
 	})
 
+	t.Run("status name", func(t *testing.T) {
+		e := newPRHEnv(t)
+		e.item.Status = "review"
+		e.workflow.wf = &model.Workflow{Name: "Superpowers", MergedStatus: &done, Statuses: []model.WorkflowStatus{
+			{Name: "review", DisplayName: "In review"}, {Name: "done", DisplayName: "Shipped"},
+		}}
+		path := e.openedPullRequest(t)
+		moves := mergeItemMoves(t, e, path)
+		want := []any{map[string]any{"item": "TEST-7", "status": "done", "status_name": "Shipped", "moved": true, "reason": "", "warnings": []any{}}}
+		if !reflect.DeepEqual(moves, want) {
+			t.Errorf("item_moves = %v, want %v", moves, want)
+		}
+	})
+
 	t.Run("nothing to move", func(t *testing.T) {
 		e := newPRHEnv(t)
 		path := e.openedPullRequest(t) // no workflow for the item

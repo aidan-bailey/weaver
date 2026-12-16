@@ -505,14 +505,17 @@ type mergePullRequestResponse struct {
 	ItemMoves []itemMoveResponse `json:"item_moves"`
 }
 
-// itemMoveResponse is one entry of item_moves. Reason is "" for a move that
-// was made, else "no_transition", a keyed error's key, or "failed".
+// itemMoveResponse is one entry of item_moves. Status is the status's name and
+// StatusName its display name in the item's workflow, left out when unknown.
+// Reason is "" for a move that was made, else "no_transition", a keyed error's
+// key, or "failed".
 type itemMoveResponse struct {
-	Item     string                  `json:"item"`
-	Status   string                  `json:"status"`
-	Moved    bool                    `json:"moved"`
-	Reason   string                  `json:"reason"`
-	Warnings []model.WorkItemWarning `json:"warnings"`
+	Item       string                  `json:"item"`
+	Status     string                  `json:"status"`
+	StatusName string                  `json:"status_name,omitempty"`
+	Moved      bool                    `json:"moved"`
+	Reason     string                  `json:"reason"`
+	Warnings   []model.WorkItemWarning `json:"warnings"`
 }
 
 func toMergePullRequestResponse(res *service.PullRequestMerge) mergePullRequestResponse {
@@ -522,7 +525,7 @@ func toMergePullRequestResponse(res *service.PullRequestMerge) mergePullRequestR
 		if warnings == nil {
 			warnings = []model.WorkItemWarning{}
 		}
-		moves = append(moves, itemMoveResponse{Item: m.DisplayID, Status: m.Status, Moved: m.Moved, Reason: m.Reason, Warnings: warnings})
+		moves = append(moves, itemMoveResponse{Item: m.DisplayID, Status: m.Status, StatusName: m.StatusName, Moved: m.Moved, Reason: m.Reason, Warnings: warnings})
 	}
 	return mergePullRequestResponse{pullRequestResponse: toPullRequestResponse(res.Detail), Land: res.Land, ItemMoves: moves}
 }

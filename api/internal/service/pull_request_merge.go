@@ -28,9 +28,12 @@ type PullRequestMerge struct {
 type PullRequestItemMove struct {
 	DisplayID string
 	Status    string // the merged status aimed at (its name); "" when the item could not be read far enough to know
-	Moved     bool
-	Reason    string                  // "" when moved; "no_transition", a keyed error's key, or "failed"
-	Warnings  []model.WorkItemWarning // the move's action warnings
+	// StatusName is Status's display name in the item's workflow, "" when the
+	// workflow does not list it or Status is "".
+	StatusName string
+	Moved      bool
+	Reason     string                  // "" when moved; "no_transition", a keyed error's key, or "failed"
+	Warnings   []model.WorkItemWarning // the move's action warnings
 }
 
 const (
@@ -198,7 +201,7 @@ func (s *PullRequestService) moveMergedItem(ctx context.Context, info *model.Aut
 		return move, false
 	}
 	merged := *wf.MergedStatus
-	move.Status = merged
+	move.Status, move.StatusName = merged, statusDisplayName(wf, merged)
 	_, warnings, err := s.itemMover.UpdateWithWarnings(ctx, info, project.Key, item.ItemNumber,
 		UpdateWorkItemInput{Status: &merged, RunTransitionActions: true})
 	if err != nil {
@@ -207,6 +210,20 @@ func (s *PullRequestService) moveMergedItem(ctx context.Context, info *model.Aut
 	move.Moved, move.Warnings = true, warnings
 	s.recordItemMove(ctx, info, pr, link, item, move, "")
 	return move, true
+}
+
+// statusDisplayName is the display name of the status called name in wf: its
+// name when it has no display name, and "" when wf lacks the status.
+func statusDisplayName(wf *model.Workflow, name string) string {
+	for _, st := range wf.Statuses {
+		if st.Name == name {
+			if st.DisplayName != "" {
+				return st.DisplayName
+			}
+			return st.Name
+		}
+	}
+	return ""
 }
 
 // itemMoveFailed finishes move as a failure of err: its reason, a log line, and

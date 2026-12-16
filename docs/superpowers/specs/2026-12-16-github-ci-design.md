@@ -165,8 +165,10 @@ In order, each step spending from one request budget (30 with a credential, 5 wi
    recently read first (`checked_at`), are read alone (`GET …/actions/runs/{id}`), so none stays
    "running" for good. A 404 deletes the stored run and its jobs.
 5. **Jobs.** `GET …/actions/runs/{id}/jobs?per_page=100&filter=latest`, with the run's saved jobs
-   ETag, for runs that are `jobs_wanted` and not `jobs_final`: unfinished runs first, then finished
-   ones, failed first, newest first.
+   ETag, for runs that are `jobs_wanted` and not `jobs_final`: first up to 15 unfinished runs, the
+   least recently read first, so a long queue is read in turns; then finished ones, failed first,
+   newest first. Reading unfinished runs is polling, not backlog: it never ends while they run, so
+   it is capped and never counts against `caught_up`.
    - `jobs_wanted` is set when a run is stored unfinished, and when a run is stored or becomes
      failed (decision 16). It is never cleared.
    - A read replaces the run's jobs: jobs GitHub no longer lists are deleted, the rest upserted by
@@ -185,9 +187,10 @@ In order, each step spending from one request budget (30 with a credential, 5 wi
    - `active` is true when the repository has an unfinished run that GitHub created or updated in
      the last 60 minutes. A run that waits for days (an approval, a stuck runner) is still read,
      at the idle interval.
-   - `caught_up` is false only when a step stopped for the budget or a reserve, a `jobs_wanted`
-     finished run is not `jobs_final`, or a job's log is `pending`. Every other log state is final
-     and never counts.
+   - `caught_up` is false only when a `jobs_wanted` finished run is not `jobs_final`, or a job's
+     log is `pending`: work that ends. Every other log state is final and never counts, and
+     neither does an unfinished run, however many there are. A sync the credential reserve stopped
+     with such work left records `repo_rate_limited`, so it waits out its interval.
    - `changed_at` moves when the sync wrote any run, job or log change.
 
 A re-run on GitHub keeps the run's ID and raises `run_attempt`: the row is updated in place, its

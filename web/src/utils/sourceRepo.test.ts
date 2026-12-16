@@ -72,7 +72,6 @@ describe('cloneUrlToShow', () => {
 
   it('shows nothing without a URL or without a mirror', () => {
     expect(cloneUrlToShow({ clone_url: null, mirror: mirror('ok') })).toBeNull()
-    expect(cloneUrlToShow({ mirror: mirror('ok') })).toBeNull()
     expect(cloneUrlToShow({ clone_url: url })).toBeNull()
   })
 })

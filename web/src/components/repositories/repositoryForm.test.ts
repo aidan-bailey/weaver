@@ -6,7 +6,7 @@ const repo: SourceRepo = {
   id: 'r1', namespace_id: 'n1', name: 'acme/api', url: 'https://github.com/acme/api', provider: 'github',
   has_token: true, full_name: 'acme/api', description: null, default_branch: 'main', visibility: null,
   archived: null, stars: null, sync_status: 'ok', sync_error: null, last_synced_at: null,
-  loom_workspace: 'ws-a', code_intelligence: false, created_at: '', updated_at: '',
+  loom_workspace: 'ws-a', code_intelligence: false, clone_url: null, created_at: '', updated_at: '',
 }
 
 const unchanged: RepositoryFormValues = {

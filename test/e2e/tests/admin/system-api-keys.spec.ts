@@ -265,12 +265,23 @@ test.describe('System API Keys — UI', () => {
     await expect(page.getByText(originalName)).toBeVisible();
     await attach(page, testInfo, '01-key-present');
 
-    // Click the pencil icon to start renaming (scoped to the row containing the key name)
-    const keyRow = page.locator('div').filter({ hasText: originalName }).locator('button:has(.lucide-pencil)').first();
-    await keyRow.click();
+    // The list holds the keys other specs create in parallel. The innermost div holding both this key's name
+    // and a Rename button is its own row; an outer div holds every row, and with them other keys' buttons.
+    const keyRow = page
+      .locator('div')
+      .filter({ has: page.getByText(originalName, { exact: true }) })
+      .filter({ has: page.getByTitle('Rename', { exact: true }) })
+      .last();
+    await keyRow.getByTitle('Rename', { exact: true }).click();
 
-    // Verify the inline edit input is visible
-    const editInput = page.getByRole('textbox').last();
+    // The edit field replaces the name, so find the row again by its key prefix and the open edit form,
+    // which only the row being renamed has.
+    const editRow = page
+      .locator('div')
+      .filter({ has: page.locator('form') })
+      .filter({ has: page.getByText(`${created.key_prefix}...`, { exact: true }) })
+      .last();
+    const editInput = editRow.getByRole('textbox');
     await expect(editInput).toBeVisible();
     await expect(editInput).toHaveValue(originalName);
     await attach(page, testInfo, '02-inline-edit');
@@ -281,7 +292,7 @@ test.describe('System API Keys — UI', () => {
     await editInput.fill(newName);
 
     // Submit by clicking the check icon
-    await page.locator('button:has(.lucide-check)').click();
+    await editRow.locator('button:has(.lucide-check)').click();
 
     // Verify the name was updated
     await expect(page.getByText(newName)).toBeVisible();

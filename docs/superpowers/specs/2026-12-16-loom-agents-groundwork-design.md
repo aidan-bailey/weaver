@@ -388,7 +388,7 @@ A start may name a session agent. Three paths do.
 - **The bot user may not name an agent.** A session's key is the bot's, and the bot can start a
   session on an item it assigned itself. `planStartFor` already refuses it a picked environment,
   so that a prompt-injected session can't hand a sibling something nobody picked. An agent is
-  refused the same way, with its own keyed 400: otherwise a session could start another under a
+  refused the same way, with its own keyed 403: otherwise a session could start another under a
   looser permission mode. The bot still starts plain sessions as today.
 
 **A queued start** keeps the agent: `agent_session_queued_starts` gains the agent's id, written

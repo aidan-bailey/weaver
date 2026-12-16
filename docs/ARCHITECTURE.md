@@ -2472,8 +2472,9 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   the agent's instructions and the prompt against `agentMaxTransitionPrompt`). `startForTransition` and
   `newQueuedStart` pass the action's `AgentID` on, so the session, or the queued start the worker later
   runs, is started as that agent (see "Loom agent sessions"); with `reuse_or_new` a live session is
-  prompted as it is, whatever agent the action names. An agent deleted after the save fails the start
-  with `agent_session_agent_unknown`. The options list the choices: `session_agents` (`key` and `name`,
+  prompted as it is, whatever agent the action names. Deleting an agent is refused while any action names it
+  (`assistant_agent_in_use`), so only a start already waiting in the queue can name a deleted one,
+  and the worker then fails that start with `agent_session_agent_unknown`. The options list the choices: `session_agents` (`key` and `name`,
   never null) beside `agents`, which stays the chat agents a `run_agent` may name, and each type's rule
   has `agent_optional` (true for `start_session`) beside `agent_required`, which stays true for
   `run_agent` only.

@@ -3579,5 +3579,7 @@
   "ci.settings.resetting": "Wird zurückgesetzt…",
   "ci.settings.resetDone": "Die Standardwerte gelten wieder.",
   "ci.settings.resetError": "Die CI-Synchronisierungseinstellungen konnten nicht zurückgesetzt werden.",
+  "ci.settings.resetConfirmTitle": "Änderungen verwerfen?",
+  "ci.settings.resetConfirmBody": "Sie haben nicht gespeicherte Änderungen. Die Standardwerte zu verwenden ersetzt die gespeicherten Einstellungen und verwirft diese Änderungen.",
   "errors.repo_actions_forbidden": "Diese Berechtigung darf GitHub Actions nicht lesen. Gib der GitHub App die Berechtigung „Actions: Read-only“ und bestätige sie in der Installation, oder verwende ein Token, das Actions lesen darf."
 }

@@ -3579,5 +3579,7 @@
   "ci.settings.resetting": "Réinitialisation…",
   "ci.settings.resetDone": "Les valeurs par défaut s'appliquent de nouveau.",
   "ci.settings.resetError": "Impossible de réinitialiser les paramètres de synchronisation de la CI.",
+  "ci.settings.resetConfirmTitle": "Abandonner vos modifications ?",
+  "ci.settings.resetConfirmBody": "Vous avez des modifications non enregistrées. Utiliser les valeurs par défaut remplace les paramètres enregistrés et abandonne ces modifications.",
   "errors.repo_actions_forbidden": "Cet identifiant ne peut pas lire GitHub Actions. Accordez à la GitHub App la permission « Actions: Read-only » et acceptez-la sur l’installation, ou utilisez un jeton qui peut lire Actions."
 }

@@ -299,6 +299,11 @@ export function ciSettingsToForm(settings: CISyncSettings): CISyncForm {
   }
 }
 
+/** Whether the draft holds a value that differs from the server's: the edits that "Use the defaults" would discard. */
+export function ciDraftChanged(draft: Partial<CISyncForm>, server: CISyncForm): boolean {
+  return (Object.keys(draft) as (keyof CISyncForm)[]).some((key) => draft[key] !== undefined && draft[key] !== server[key])
+}
+
 /** The first thing wrong with the form, or null when the API will take it. A range error comes before the order. */
 export function ciSettingsError(form: CISyncForm): CISettingsError | null {
   const interval = parseInRange(form.interval, CI_INTERVAL_RANGE)

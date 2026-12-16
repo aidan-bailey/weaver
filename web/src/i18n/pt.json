@@ -3579,5 +3579,7 @@
   "ci.settings.resetting": "Redefinindo…",
   "ci.settings.resetDone": "Os padrões voltam a valer.",
   "ci.settings.resetError": "Não foi possível redefinir as configurações de sincronização de CI.",
+  "ci.settings.resetConfirmTitle": "Descartar as alterações?",
+  "ci.settings.resetConfirmBody": "Você tem alterações não salvas. Usar os padrões substitui as configurações salvas e descarta essas alterações.",
   "errors.repo_actions_forbidden": "Esta credencial não pode ler o GitHub Actions. Dê ao GitHub App a permissão \"Actions: Read-only\" e aceite-a na instalação, ou use um token que possa ler Actions."
 }

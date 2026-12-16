@@ -3,11 +3,12 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/Button'
 import { ExpandableConfigCard } from '@/components/ui/ExpandableConfigCard'
 import { Input } from '@/components/ui/Input'
+import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { useTransientNotice } from '@/hooks/useTransientNotice'
 import { useCISyncSettings, useResetCISyncSettings, useSaveCISyncSettings } from '@/hooks/useSystemSettings'
 import { getLocalizedError } from '@/utils/apiError'
-import { ciFormToSettings, ciSettingsError, ciSettingsToForm, type CISyncForm } from '@/utils/ciRuns'
+import { ciDraftChanged, ciFormToSettings, ciSettingsError, ciSettingsToForm, type CISyncForm } from '@/utils/ciRuns'
 
 /** What the admin has changed and not saved; a field that is absent shows the server's value. */
 type Draft = Partial<CISyncForm>
@@ -25,13 +26,12 @@ export function CISyncSettingsCard() {
   const [expanded, setExpanded] = useState(false)
   const [notice, showNotice, clearNotice] = useTransientNotice<Notice>('')
   const [error, setError] = useState('')
+  const [confirmingReset, setConfirmingReset] = useState(false)
 
   const serverForm = settings ? ciSettingsToForm(settings) : undefined
   const form: CISyncForm | undefined = serverForm && { ...serverForm, ...draft }
   const formError = form ? ciSettingsError(form) : null
-  const changed =
-    serverForm !== undefined &&
-    (Object.keys(draft) as (keyof CISyncForm)[]).some((key) => draft[key] !== undefined && draft[key] !== serverForm[key])
+  const changed = serverForm !== undefined && ciDraftChanged(draft, serverForm)
   const canSave = changed && form !== undefined && formError === null
   const busy = save.isPending || reset.isPending
 
@@ -62,6 +62,7 @@ export function CISyncSettingsCard() {
   }
 
   function handleReset() {
+    setConfirmingReset(false)
     clearNotice()
     setError('')
     reset.mutate(undefined, {
@@ -162,13 +163,25 @@ export function CISyncSettingsCard() {
         savedMessage={notice === 'reset' ? t('ci.settings.resetDone') : t('ci.settings.saved')}
         error={error}
         extraActions={
-          <Button variant="secondary" onClick={handleReset} disabled={!settings || busy}>
+          // Edits that are not saved would be lost: ask first. With none, the defaults apply at once.
+          <Button variant="secondary" onClick={changed ? () => setConfirmingReset(true) : handleReset} disabled={!settings || busy}>
             {reset.isPending ? t('ci.settings.resetting') : t('ci.settings.reset')}
           </Button>
         }
       >
         {body()}
       </ExpandableConfigCard>
+      <Modal open={confirmingReset} onClose={() => setConfirmingReset(false)} title={t('ci.settings.resetConfirmTitle')}>
+        <p className="text-sm text-gray-600 dark:text-gray-300">{t('ci.settings.resetConfirmBody')}</p>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => setConfirmingReset(false)}>
+            {t('common.cancel')}
+          </Button>
+          <Button variant="danger" disabled={busy} onClick={handleReset}>
+            {t('ci.settings.reset')}
+          </Button>
+        </div>
+      </Modal>
     </section>
   )
 }

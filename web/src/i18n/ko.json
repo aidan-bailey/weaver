@@ -3579,5 +3579,7 @@
   "ci.settings.resetting": "초기화하는 중…",
   "ci.settings.resetDone": "기본값이 다시 적용됩니다.",
   "ci.settings.resetError": "CI 동기화 설정을 초기화하지 못했습니다.",
+  "ci.settings.resetConfirmTitle": "변경 사항을 버리시겠습니까?",
+  "ci.settings.resetConfirmBody": "저장하지 않은 변경 사항이 있습니다. 기본값을 사용하면 저장된 설정이 바뀌고 이 변경 사항은 사라집니다.",
   "errors.repo_actions_forbidden": "이 자격 증명으로는 GitHub Actions를 읽을 수 없습니다. GitHub App에 \"Actions: Read-only\" 권한을 부여하고 설치에서 수락하거나, Actions를 읽을 수 있는 토큰을 사용하세요."
 }

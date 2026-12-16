@@ -3579,5 +3579,7 @@
   "ci.settings.resetting": "リセット中…",
   "ci.settings.resetDone": "既定値が再び適用されます。",
   "ci.settings.resetError": "CI 同期の設定をリセットできませんでした。",
+  "ci.settings.resetConfirmTitle": "変更を破棄しますか？",
+  "ci.settings.resetConfirmBody": "保存されていない変更があります。既定値を使用すると、保存済みの設定が置き換えられ、これらの変更は破棄されます。",
   "errors.repo_actions_forbidden": "この資格情報ではGitHub Actionsを読み取れません。GitHub Appに「Actions: Read-only」権限を付与してインストール先で承認するか、Actionsを読み取れるトークンを使用してください。"
 }

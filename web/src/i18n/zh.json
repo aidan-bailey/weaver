@@ -3579,5 +3579,7 @@
   "ci.settings.resetting": "正在重置…",
   "ci.settings.resetDone": "已重新使用默认值。",
   "ci.settings.resetError": "无法重置 CI 同步设置。",
+  "ci.settings.resetConfirmTitle": "放弃更改？",
+  "ci.settings.resetConfirmBody": "您有尚未保存的更改。使用默认值会替换已保存的设置，并丢弃这些更改。",
   "errors.repo_actions_forbidden": "此凭据无法读取 GitHub Actions。请为 GitHub App 授予“Actions: Read-only”权限并在安装中接受，或使用可以读取 Actions 的令牌。"
 }

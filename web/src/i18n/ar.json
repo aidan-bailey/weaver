@@ -3579,5 +3579,7 @@
   "ci.settings.resetting": "جارٍ إعادة الضبط…",
   "ci.settings.resetDone": "عادت الإعدادات الافتراضية إلى العمل.",
   "ci.settings.resetError": "تعذّرت إعادة ضبط إعدادات مزامنة CI.",
+  "ci.settings.resetConfirmTitle": "هل تريد تجاهل تغييراتك؟",
+  "ci.settings.resetConfirmBody": "لديك تغييرات غير محفوظة. سيؤدي استخدام القيم الافتراضية إلى استبدال الإعدادات المحفوظة وتجاهل هذه التغييرات.",
   "errors.repo_actions_forbidden": "لا يمكن لبيانات الاعتماد هذه قراءة GitHub Actions. امنح GitHub App إذن \"Actions: Read-only\" واقبله في التثبيت، أو استخدم رمزًا يمكنه قراءة Actions."
 }

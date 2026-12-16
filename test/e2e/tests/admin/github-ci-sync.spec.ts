@@ -137,7 +137,18 @@ test.describe('GitHub CI sync settings', () => {
       await page.waitForTimeout(1000);
       expect(saves).toEqual([]);
 
-      await card(page).getByRole('button', { name: 'Use the defaults', exact: true }).click();
+      // Edits that are not saved: the defaults wait for a confirmation, and Cancel keeps both the edits and the setting.
+      const reset = card(page).getByRole('button', { name: 'Use the defaults', exact: true });
+      const dialog = page.getByRole('dialog');
+      await reset.click();
+      await expect(dialog.getByRole('heading', { name: 'Discard your changes?', exact: true })).toBeVisible();
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(field(page, INTERVAL)).toHaveValue('30');
+      await expect(card(page).getByText('The defaults apply again.', { exact: true })).toHaveCount(0);
+
+      await reset.click();
+      await dialog.getByRole('button', { name: 'Use the defaults', exact: true }).click();
       await expect(card(page).getByText('The defaults apply again.', { exact: true })).toBeVisible();
       const defaults = await api.getCISyncSettings(request, getAdminToken());
       expect(defaults.enabled).toBe(true);
@@ -153,5 +164,16 @@ test.describe('GitHub CI sync settings', () => {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
       await api.deleteProject(request, token, project.key);
     }
+  });
+
+  test('with no unsaved edits, the defaults apply at once', async ({ page, request }) => {
+    await api.setCISyncSettings(request, getAdminToken(), { ...(await api.getCISyncSettings(request, getAdminToken())), interval_seconds: 200 });
+    await page.goto('/admin/integrations');
+    await card(page).getByRole('heading', { name: 'GitHub CI', exact: true }).click();
+    await expect(field(page, INTERVAL)).toHaveValue('200');
+    await card(page).getByRole('button', { name: 'Use the defaults', exact: true }).click();
+    await expect(card(page).getByText('The defaults apply again.', { exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(field(page, INTERVAL)).not.toHaveValue('200');
   });
 });

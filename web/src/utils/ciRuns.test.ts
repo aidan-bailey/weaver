@@ -6,6 +6,7 @@ import {
   ciDurationSeconds,
   ciFilterFromParams,
   ciFilterToParams,
+  ciDraftChanged,
   ciFormToSettings,
   ciGateRowSync,
   ciJobDurationSeconds,
@@ -441,6 +442,22 @@ describe('ciSettingsToForm and ciFormToSettings', () => {
       expect(ciFormToSettings({ ...ciSettingsToForm(base), interval: '1' }, base)).toBeNull()
     })
   })
+})
+
+describe('ciDraftChanged', () => {
+  const server = { enabled: true, interval: '60', activeInterval: '10', anonMinutes: '30' }
+
+  it('is false for an empty draft', () => expect(ciDraftChanged({}, server)).toBe(false))
+  it('is false for a draft that holds the server values again', () => {
+    expect(ciDraftChanged({ enabled: true, interval: '60' }, server)).toBe(false)
+  })
+  it('ignores a field the draft leaves undefined', () => expect(ciDraftChanged({ interval: undefined }, server)).toBe(false))
+  it.each([
+    [{ enabled: false }],
+    [{ interval: '61' }],
+    [{ activeInterval: '' }],
+    [{ anonMinutes: '1.5' }],
+  ])('is true for %j', (draft) => expect(ciDraftChanged(draft, server)).toBe(true))
 })
 
 describe('ciSettingsError', () => {

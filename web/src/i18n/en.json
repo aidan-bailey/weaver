@@ -3684,5 +3684,7 @@
   "ci.settings.resetting": "Resetting…",
   "ci.settings.resetDone": "The defaults apply again.",
   "ci.settings.resetError": "Could not reset the CI sync settings.",
+  "ci.settings.resetConfirmTitle": "Discard your changes?",
+  "ci.settings.resetConfirmBody": "You have changes that are not saved. Using the defaults replaces the saved settings and discards them.",
   "errors.repo_actions_forbidden": "This credential may not read GitHub Actions. Give the GitHub App the Actions: Read-only permission and accept it on the installation, or use a token that can read Actions."
 }

@@ -3,6 +3,7 @@ package serenaclient
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -30,7 +31,7 @@ func fixture(t *testing.T, name string) (text string, isError bool) {
 func equal(t *testing.T, want, got any, msg ...any) {
 	t.Helper()
 	if !reflect.DeepEqual(want, got) {
-		t.Errorf("%v\nwant %#v\ngot  %#v", msg, want, got)
+		t.Errorf("%v\nwant %#v\ngot  %#v", fmt.Sprint(msg...), want, got)
 	}
 }
 
@@ -98,7 +99,7 @@ func notNil(t *testing.T, v any, msg ...any) {
 
 func empty(t *testing.T, v any) {
 	t.Helper()
-	if n := reflect.ValueOf(v).Len(); n != 0 {
+	if reflect.ValueOf(v).Len() != 0 {
 		t.Errorf("expected empty, got %#v", v)
 	}
 }

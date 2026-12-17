@@ -286,6 +286,14 @@ func applyStatusChanges(base []workflowStatusBody, changes []statusChange) ([]wo
 			removed[name] = true
 			list = slices.Delete(list, j, j+1)
 		case j < 0:
+			// A name that is another status's display name more likely means
+			// that status than a new one, so the entry is refused rather than
+			// read either way.
+			if shown, ok, err := matchDisplayName(bodyLabels(list), name); err != nil {
+				return nil, nil, nil, fmt.Errorf("statuses[%d]: %w", i, err)
+			} else if ok {
+				return nil, nil, nil, fmt.Errorf("statuses[%d]: %q is the display name of %s, not a status name: give the status name (%s) to change it, or another name to add a status", i, name, shown, shown)
+			}
 			if ch.DisplayName == nil || strings.TrimSpace(*ch.DisplayName) == "" {
 				return nil, nil, nil, fmt.Errorf("statuses[%d]: %q is not a status of this workflow, and a new status needs display_name", i, name)
 			}

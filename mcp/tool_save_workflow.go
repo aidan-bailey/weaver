@@ -256,10 +256,13 @@ func matchStatus(statuses []statusLabel, ref string) (string, bool, error) {
 // case-insensitive. A display name several statuses share names none of them
 // for sure, so it is refused rather than read as the first.
 func matchDisplayName(statuses []statusLabel, ref string) (string, bool, error) {
+	ref = strings.TrimSpace(ref)
 	var names []string
+	display := ""
 	for _, s := range statuses {
-		if strings.EqualFold(strings.TrimSpace(s.display), ref) {
+		if d := strings.TrimSpace(s.display); strings.EqualFold(d, ref) {
 			names = append(names, s.name)
+			display = d
 		}
 	}
 	switch len(names) {
@@ -268,7 +271,7 @@ func matchDisplayName(statuses []statusLabel, ref string) (string, bool, error) 
 	case 1:
 		return names[0], true, nil
 	}
-	return "", false, fmt.Errorf("%q is the display name of several statuses (%s): give the status name", ref, strings.Join(names, ", "))
+	return "", false, fmt.Errorf("%q is the display name of several statuses (%s): give the status name", display, strings.Join(names, ", "))
 }
 
 // newWorkflowTransitions resolves each transition's from and to against the

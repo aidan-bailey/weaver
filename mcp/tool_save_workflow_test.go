@@ -817,6 +817,56 @@ func TestSaveWorkflow_CreateRefusesASharedDisplayName(t *testing.T) {
 	}
 }
 
+// An edit's status entry matches a status by its exact name. An entry named
+// by another status's display name is refused before any write instead of
+// being read as a new status, and adding stays possible once no status shows
+// that name.
+func TestSaveWorkflow_EditStatusNamedByADisplayName(t *testing.T) {
+	inReview := func() map[string]any {
+		return withStatuses([]map[string]any{{"name": "in_review", "display_name": "Review"}})
+	}
+	for _, tc := range []struct {
+		name   string
+		status map[string]any
+	}{
+		{"a change", map[string]any{"name": "review", "category": "done"}},
+		{"an addition", map[string]any{"name": "review", "display_name": "Peer Review", "category": "in_progress"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			serveEditWorkflow(api)
+			api.data("GET "+testWorkflowRoute, inReview())
+			text, isErr := runTool(t, handleSaveWorkflow, map[string]any{"workflow": "Dev", "statuses": []any{tc.status}})
+			wantRefusedBeforeWriting(t, api, text, isErr, `statuses[0]: "review" is the display name of in_review, not a status name: give the status name (in_review)`)
+		})
+	}
+
+	t.Run("a display name several statuses share", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveEditWorkflow(api)
+		api.data("GET "+testWorkflowRoute, sharedReviewDetail())
+		text, isErr := runTool(t, handleSaveWorkflow, map[string]any{"workflow": "Dev", "statuses": []any{map[string]any{"name": "review", "category": "done"}}})
+		wantRefusedBeforeWriting(t, api, text, isErr, "statuses[0]: "+sharedReviewRefusal)
+	})
+
+	t.Run("an addition once the status that shows the name is removed", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveEditWorkflow(api)
+		api.data("GET "+testWorkflowRoute, inReview())
+		text, isErr := runTool(t, handleSaveWorkflow, map[string]any{"workflow": "Dev", "statuses": []any{
+			map[string]any{"name": "in_review", "remove": true},
+			map[string]any{"name": "review", "display_name": "Review", "category": "in_progress"},
+		}})
+		if isErr {
+			t.Fatalf("error result: %s", text)
+		}
+		patch := onlyOne(t, api, "PATCH "+testWorkflowRoute)
+		if got, want := strings.Join(statusNamesOf(t, patch), ", "), "open, in_progress, blocked, done, review"; got != want {
+			t.Errorf("statuses = %s, want %s", got, want)
+		}
+	})
+}
+
 // --- Agent settings ---
 
 // serveEditWorkflowWith is serveEditWorkflow with extra fields (the settings)

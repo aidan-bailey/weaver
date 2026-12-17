@@ -85,17 +85,27 @@ test.describe('Server log (System Settings → Logs)', () => {
     const token = getAdminToken();
     // The server's clock, not the runner's: the marker's entry is stamped before the page's first read.
     const since = (await markerEntry(request, token)).entry.time as string;
+    const listRead = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/admin/logs' && r.request().method() === 'GET');
     await page.goto('/admin/logs');
     await expect(page.getByRole('heading', { name: 'Server log', exact: true })).toBeVisible();
+    expect((await listRead).status()).toBe(200);
+    // The list, the stats and the retention card's reads have all answered once the page's traffic stops.
+    await page.waitForLoadState('networkidle');
 
-    // The retention card's read is recorded: once it is listed, the page's own traffic has reached the log,
-    // so an absent `/api/v1/admin/logs` entry is not just an entry still on its way.
+    // The retention card's read is recorded, so the page's traffic does reach the log.
     await expect
       .poll(async () => (await api.listServerLogs(request, token, { q: 'server_log_retention', from: since })).data.length, ENTRY_WAIT)
       .toBeGreaterThan(0);
+    // Entries land in batches, and a read of the page's could still be in a later one: a marker made after the
+    // page's last read is listed only once the batches before it have landed.
+    await markerEntry(request, token);
 
-    const own = (await api.listServerLogs(request, token, { q: 'admin/logs' })).data;
-    expect(own.filter((e) => String(e.name).startsWith('/api/v1/admin/logs'))).toEqual([]);
+    // `expect.poll` would stop at the first empty answer: read several times, a second apart, and each must be empty.
+    for (let i = 0; i < 3; i++) {
+      if (i > 0) await page.waitForTimeout(1000);
+      const own = (await api.listServerLogs(request, token, { q: 'admin/logs', from: since })).data;
+      expect(own.filter((e) => String(e.name).startsWith('/api/v1/admin/logs')), `read ${i + 1}`).toEqual([]);
+    }
   });
 
   test('retention saves and resets', async ({ page, request }) => {
@@ -135,7 +145,8 @@ test.describe('Server log (System Settings → Logs)', () => {
       await page.goto('/admin/logs');
       await expect(page).toHaveURL(/\/projects/);
       await expect(page).not.toHaveURL(/\/admin\/logs/);
-      await expect(page.getByRole('heading', { name: 'Server log', exact: true })).toHaveCount(0);
+      // The admin route sends a non-admin to the project list.
+      await expect(page.getByRole('heading', { level: 1, name: 'Projects', exact: true })).toBeVisible();
     } finally {
       await context.close();
     }

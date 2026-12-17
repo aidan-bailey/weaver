@@ -185,6 +185,10 @@ test.describe('Admin › Assistant agents', () => {
     await expectSelected(1);
     await page.keyboard.press('End');
     await expectSelected(count - 1);
+    await page.keyboard.press('Home');
+    await expectSelected(0);
+    await page.keyboard.press('End');
+    await expectSelected(count - 1);
     // Past the last icon the arrow wraps to the first.
     await page.keyboard.press('ArrowRight');
     await expectSelected(0);

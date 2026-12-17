@@ -71,6 +71,14 @@ describe('holdView', () => {
     expect(holdView(prev, 'd/A-1', null)).toBe(prev)
   })
 
+  it('replaces the shown item with a fresh held view of another item whose view carries loom', () => {
+    const prev = held(v({ mockup: M }), 'd/A-1')
+    const view = v({ diff: { added: 1, removed: 0 } })
+    const next = holdView(prev, 'd/A-2', view)
+    expect(next).not.toBe(prev)
+    expect(next).toEqual({ itemKey: 'd/A-2', view })
+  })
+
   it('does not carry a blip or a load across to another item', () => {
     const prev = held(v({ mockup: M }))
     expect(holdView(prev, 'd/A-2', undefined)).toBeNull()

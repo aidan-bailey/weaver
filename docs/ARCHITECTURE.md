@@ -2568,15 +2568,11 @@ Design: [server activity log](superpowers/specs/2026-12-13-server-activity-log-d
   Only when `NATS_URL` is empty, or connecting or opening JetStream failed at start, does the API
   server write straight to Postgres through `ServerLogRepository.Write`. Both `main`s flush the
   pipeline at shutdown, before the NATS connection and the database close.
-- **The worker's consumer.** `serverlog.Consumer` (`api/internal/serverlog/nats.go`) is a pull consumer,
-  durable `server-logs`, run by its own goroutine in `api/cmd/worker/main.go`, never a `workers.Task`:
-  it inserts each fetched batch in one statement (`ON CONFLICT (id) DO NOTHING`, so a redelivery is
-  harmless) and acknowledges after the commit. It trusts what is on the log subject, including each
-  entry's `namespace_id`, so the NATS server must stay internal, as it already must for events. When
-  Postgres refuses a batch it writes the entries one by one: an entry that fails while a later one in the same pass is written is poison, and is
-  terminated and counted as a drop after repeated failures; any other refusal (a timeout, an outage)
-  sends the entries back with a growing delay and drops nothing, so the stream holds them until
-  Postgres recovers.
+- **The worker's consumer.** `serverlog.Consumer` (`api/internal/serverlog/nats.go`) runs in the
+  worker as its own goroutine in `api/cmd/worker/main.go`, never as a `workers.Task`. It trusts what
+  is on the log subject, including each entry's `namespace_id`, so the NATS server must stay
+  internal, as it already must for events. How it writes and acknowledges a batch, and how it tells
+  a poison entry from an outage, is in `Consumer`'s doc comment.
 - **Drops.** Three reasons, the fixed values of `serverlog.DropBufferFull`, `DropPublishFailed` and
   `DropWriteFailed`: the buffer was full, the NATS publish failed after its attempts, the Postgres
   write failed (or the consumer terminated a poison entry). The API server counts them in the

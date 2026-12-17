@@ -25,7 +25,7 @@ import type { AssistantScreen } from '@/api/assistantTypes'
 import { listModel, shownItem, type ListRow, type LiveTabState } from '@/utils/assistantList'
 import { activeAgentRow, dockItemOf, dockLabelKeys, DOCK_WIDTH_PREF, pinShown } from '@/utils/dock'
 import { shownConversation } from '@/utils/assistantTabs'
-import { closeBusyCopy } from '@/utils/dockClose'
+import { busyAgentNames, closeBusyCopy } from '@/utils/dockClose'
 import { dockTabs } from '@/utils/dockTabs'
 import { itemPath } from '@/utils/globalView'
 import { closePanel, onScreensRead, openNewest } from '@/utils/screenPanel'
@@ -219,7 +219,7 @@ export function Dock(): ReactElement {
     if (busy.length > 0) {
       // One dialog at a time.
       setClosingAgent(null)
-      setClosing({ ids: openIds, busyAgents: busy.map((x) => x.agent.name) })
+      setClosing({ ids: openIds, busyAgents: busyAgentNames(busy, t('assistant.title')) })
     } else void closeNow(openIds)
   }
   const onCloseChat = (row: ListRow) => closeChatsById(row.chats.map((c) => c.id))

@@ -9,7 +9,7 @@ import ja from '@/i18n/ja.json'
 import ko from '@/i18n/ko.json'
 import pt from '@/i18n/pt.json'
 import zh from '@/i18n/zh.json'
-import { closeBusyCopy } from './dockClose'
+import { busyAgentNames, closeBusyCopy } from './dockClose'
 
 describe('closeBusyCopy', () => {
   it('names the agent when one chat is busy', () => {
@@ -23,6 +23,20 @@ describe('closeBusyCopy', () => {
 
   it('counts two chats of the same agent as two', () => {
     expect(closeBusyCopy(['Reader', 'Reader']).params).toEqual({ count: 2 })
+  })
+})
+
+describe('busyAgentNames', () => {
+  it('names the built-in Assistant by the translated title and a custom agent by its own name', () => {
+    const busy = [
+      { agent: { key: 'assistant', name: 'Assistant' } },
+      { agent: { key: 'reader', name: 'Reader' } },
+    ]
+    expect(busyAgentNames(busy, 'Der Assistent')).toEqual(['Der Assistent', 'Reader'])
+  })
+
+  it('keeps a name an admin gave the Assistant', () => {
+    expect(busyAgentNames([{ agent: { key: 'assistant', name: 'Helper' } }], 'Der Assistent')).toEqual(['Helper'])
   })
 })
 

@@ -1,5 +1,8 @@
 // The busy-close dialog's copy. Pure so Vitest can run it without a DOM.
 
+import type { AssistantAgentRef } from '@/api/assistantTypes'
+import { agentLabel } from './agentIcons'
+
 /** A translation key and the params its text takes. */
 export interface CloseBusyCopy {
   key: 'assistant.closeBusyConfirm' | 'assistant.closeBusyConfirmMany'
@@ -13,4 +16,16 @@ export interface CloseBusyCopy {
 export function closeBusyCopy(busyAgents: readonly string[]): CloseBusyCopy {
   if (busyAgents.length === 1) return { key: 'assistant.closeBusyConfirm', params: { name: busyAgents[0] } }
   return { key: 'assistant.closeBusyConfirmMany', params: { count: busyAgents.length } }
+}
+
+/**
+ * One name per busy chat, as every other dock surface labels its agent (`agentLabel`): the built-in Assistant
+ * under its default name reads `assistantTitle` (t('assistant.title')), so a translated UI names it in its own
+ * language.
+ */
+export function busyAgentNames(
+  busy: readonly { agent: Pick<AssistantAgentRef, 'key' | 'name'> }[],
+  assistantTitle: string,
+): string[] {
+  return busy.map((x) => agentLabel(x.agent, assistantTitle))
 }

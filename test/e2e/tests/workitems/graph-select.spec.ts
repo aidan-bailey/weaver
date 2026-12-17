@@ -636,6 +636,7 @@ test.describe('Graph selection card', () => {
       await expect(dialog).toContainText(`${held.display_id} is assigned to E2E Holder.`);
       await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
       await expect(dialog).toBeHidden();
+      // Unbounded: a PATCH sent late would come after this check; the count after the confirm's save catches it.
       expect(patches).toEqual([]);
       expect(await assigneeOf()).toBe(holder.id);
 
@@ -645,6 +646,7 @@ test.describe('Graph selection card', () => {
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();
       await expect(card).toHaveAttribute('data-item', held.display_id);
+      // Unbounded too, as after Cancel.
       expect(patches).toEqual([]);
 
       // Confirming takes the item.
@@ -652,6 +654,8 @@ test.describe('Graph selection card', () => {
       await assign.click();
       await dialog.getByRole('button', { name: 'Assign to me', exact: true }).click();
       await saved;
+      // The confirm's PATCH is the only one: Cancel and Escape sent none, however late.
+      expect(patches).toHaveLength(1);
       await expect(dialog).toBeHidden();
       await expect(card.getByTestId('work-item-graph-card-assigned')).toHaveText('Assigned to you');
       expect(await assigneeOf()).toBe(testUser.id);

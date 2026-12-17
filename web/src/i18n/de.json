@@ -3104,7 +3104,7 @@
   "agentLand.checkedHead": "Nur {{head}}, der Commit, den der Tab „Änderungen“ nennt, wird übernommen. Wenn sich der Branch seitdem bewegt hat, lehnt loom ab.",
   "agentLand.uncommitted_one": "Übernehmen wartet, bis der Agent {{count}} Datei committet: loom übernimmt nur einen sauberen Worktree.",
   "agentLand.uncommitted_other": "Übernehmen wartet, bis der Agent {{count}} Dateien committet: loom übernimmt nur einen sauberen Worktree.",
-  "agentLand.paused": "Übernehmen ist nicht möglich, solange die Sitzung pausiert ist: setze sie zuerst fort.",
+  "agentLand.paused": "Übernehmen ist nicht möglich, solange die Sitzung pausiert ist: setze sie zuerst in Loom fort.",
   "agentLand.waitsForTurn": "Übernehmen wartet, bis der Zug des Agenten endet.",
   "agentLand.running": "Wird übernommen… Das kann bis zu einer Minute dauern.",
   "agentLand.landed": "In {{base}} übernommen bei {{head}}. Es wurde nichts gepusht.",

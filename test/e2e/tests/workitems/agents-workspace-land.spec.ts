@@ -272,7 +272,7 @@ test.describe('Agents workspace land', () => {
       await pauseStubSession(request, sessionId);
       await expect(land).toBeDisabled({ timeout: 20000 });
       await land.locator('..').hover();
-      await expect(page.getByRole('tooltip')).toContainText('Land is unavailable while the session is paused: resume it first.');
+      await expect(page.getByRole('tooltip')).toContainText('Land is unavailable while the session is paused: resume it in loom first.');
       expect(await stubLandCalls(request, sessionId)).toEqual([]);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);

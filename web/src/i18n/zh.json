@@ -3104,7 +3104,7 @@
   "agentLand.checkedHead": "只会合入更改标签页所示的提交 {{head}}。如果分支在此之后已有变动,loom 会拒绝。",
   "agentLand.uncommitted_one": "合入会等待智能体提交 {{count}} 个文件:loom 只合入干净的工作树(worktree)。",
   "agentLand.uncommitted_other": "合入会等待智能体提交 {{count}} 个文件:loom 只合入干净的工作树(worktree)。",
-  "agentLand.paused": "会话暂停期间无法合入:请先恢复会话。",
+  "agentLand.paused": "会话暂停期间无法合入:请先在 loom 中恢复会话。",
   "agentLand.waitsForTurn": "合入会等待智能体的回合结束。",
   "agentLand.running": "正在合入…最长可能需要一分钟。",
   "agentLand.landed": "已合入 {{base}},位于 {{head}}。未推送任何内容。",

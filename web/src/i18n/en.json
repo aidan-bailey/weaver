@@ -3208,7 +3208,7 @@
   "agentLand.checkedHead": "Only {{head}}, the commit the Changes tab names, lands. If the branch has moved since, loom refuses.",
   "agentLand.uncommitted_one": "Land waits until the agent commits {{count}} file: loom lands only a clean worktree.",
   "agentLand.uncommitted_other": "Land waits until the agent commits {{count}} files: loom lands only a clean worktree.",
-  "agentLand.paused": "Land is unavailable while the session is paused: resume it first.",
+  "agentLand.paused": "Land is unavailable while the session is paused: resume it in loom first.",
   "agentLand.waitsForTurn": "Land waits for the agent's turn to end.",
   "agentLand.running": "Landing… This can take up to a minute.",
   "agentLand.landed": "Landed on {{base}} at {{head}}. Nothing was pushed.",

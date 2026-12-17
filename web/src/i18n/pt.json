@@ -3104,7 +3104,7 @@
   "agentLand.checkedHead": "Apenas {{head}}, o commit indicado na aba Alterações, é integrado. Se o branch se moveu desde então, o loom recusa.",
   "agentLand.uncommitted_one": "Integrar espera o agente fazer commit de {{count}} arquivo: o loom só integra um worktree limpo.",
   "agentLand.uncommitted_other": "Integrar espera o agente fazer commit de {{count}} arquivos: o loom só integra um worktree limpo.",
-  "agentLand.paused": "Integrar não está disponível enquanto a sessão está pausada: retome-a primeiro.",
+  "agentLand.paused": "Integrar não está disponível enquanto a sessão está pausada: retome-a primeiro no loom.",
   "agentLand.waitsForTurn": "Integrar espera o turno do agente terminar.",
   "agentLand.running": "Integrando… Isso pode levar até um minuto.",
   "agentLand.landed": "Integrado em {{base}} em {{head}}. Nada foi enviado com push.",

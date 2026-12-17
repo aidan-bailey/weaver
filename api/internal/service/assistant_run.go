@@ -756,7 +756,7 @@ func (s *AssistantRunService) failureSentence(r *model.AssistantRun, key string,
 		case "mcp_unavailable":
 			return "the assistant could not reach Weaver's tools"
 		case assistantRunChatStopped:
-			return "the chat was closed or reset while it ran"
+			return "the chat was stopped while it ran (closed, reset, stopped while idle, or the assistant switched off)"
 		}
 		return fmt.Sprintf("the assistant reported an error (%s)", code)
 	}

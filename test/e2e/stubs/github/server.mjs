@@ -236,6 +236,9 @@ function serveIssues(req, res, url, repo, kind, number) {
 // Authorization header: the credential must not follow GitHub's redirect.
 // A repository whose name starts with "ci-flip-" serves one run of its own
 // instead (ciFlipRun): see CI_FLIP_AFTER_MS.
+// POST /__stub/ci-rerun/<repo> re-runs 9000000001 in that repository: from then
+// on it is attempt 2, completed with success and updated later, its jobs
+// succeeded, and the runs list's ETag changes with it (ciRerunOf).
 const CI_REPO = /^ci-/
 const CI_FLIP_REPO = /^ci-flip-/
 const CI_T0 = Math.floor(Date.now() / 60000) * 60000 - 3 * 60 * 60 * 1000
@@ -275,6 +278,20 @@ const CI_JOBS = {
   ],
 }
 
+// The ci-* repositories whose CI #812 (9000000001) was re-run, and the run as
+// its second attempt shows it: completed with success, updated after the first.
+const CI_RERUN_ID = 9000000001
+const ciRerun = new Set()
+
+function ciRerunOf(r) {
+  if (r.id !== CI_RERUN_ID) return r
+  const passed = (x) => ({ ...x, status: 'completed', conclusion: x.conclusion === 'skipped' ? 'skipped' : 'success' })
+  return {
+    ...r, attempt: 2, status: 'completed', conclusion: 'success', updated: 900,
+    jobs: CI_JOBS[r.id].map((j) => ({ ...passed(j), steps: j.steps.map(passed) })),
+  }
+}
+
 function ciRunJSON(repo, r) {
   const wf = CI_WORKFLOWS.find((w) => w.id === r.workflow)
   return {
@@ -283,7 +300,7 @@ function ciRunJSON(repo, r) {
     display_title: r.title,
     path: wf.path,
     run_number: r.number,
-    run_attempt: 1,
+    run_attempt: r.attempt ?? 1,
     event: r.event,
     status: r.status,
     conclusion: r.conclusion,
@@ -305,7 +322,7 @@ function ciJobJSON(repo, run, j) {
   return {
     id: j.id,
     run_id: run.id,
-    run_attempt: 1,
+    run_attempt: run.attempt ?? 1,
     name: j.name,
     status: j.status,
     conclusion: j.conclusion,
@@ -394,10 +411,10 @@ function serveActions(req, res, url, repo, rest) {
   }
   const flip = CI_FLIP_REPO.test(repo)
   if (flip && !ciFlipStart.has(repo)) ciFlipStart.set(repo, Date.now())
-  const runsOf = () => (flip ? [ciFlipRun(repo)] : CI_RUNS)
+  const runsOf = () => (flip ? [ciFlipRun(repo)] : ciRerun.has(repo) ? CI_RUNS.map(ciRerunOf) : CI_RUNS)
   if (rest === 'runs') {
     const branch = url.searchParams.get('branch')
-    const version = flip ? `flip-${ciFlipRun(repo).etag}` : 'v1'
+    const version = flip ? `flip-${ciFlipRun(repo).etag}` : ciRerun.has(repo) ? 'rerun' : 'v1'
     const etag = branch ? `"ci-runs-${branch}-${version}"` : `"ci-runs-${version}"`
     headers.ETag = etag
     if (req.headers['if-none-match'] === etag) {
@@ -493,6 +510,11 @@ const server = http.createServer((req, res) => {
   const actionsPath = pathname.match(/^\/repos\/([^/]+)\/(ci-[^/]+)\/actions\/(.+)$/)
   if (req.method === 'GET' && actionsPath && actionsPath[1].toLowerCase() === OWNER && CI_REPO.test(actionsPath[2])) {
     return serveActions(req, res, new URL(req.url, 'http://stub'), actionsPath[2], actionsPath[3])
+  }
+  const rerunPath = pathname.match(/^\/__stub\/ci-rerun\/(ci-[^/]+)$/)
+  if (req.method === 'POST' && rerunPath && !CI_FLIP_REPO.test(rerunPath[1])) {
+    ciRerun.add(rerunPath[1])
+    return send(res, 200, { rerun: rerunPath[1] })
   }
   const ciLogPath = pathname.match(/^\/__stub\/ci-logs\/(\d+)$/)
   if (req.method === 'GET' && ciLogPath) return serveCILog(req, res, Number(ciLogPath[1]), new URL(req.url, 'http://stub').searchParams.get('repo'))

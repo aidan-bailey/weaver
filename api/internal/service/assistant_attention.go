@@ -9,9 +9,12 @@ import (
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/attention"
+	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/modelprovider"
 )
 
@@ -119,6 +122,108 @@ func (j *AttentionJudge) markRefusesEffort(model string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.noEffort[model] = true
+}
+
+// startJudgedTurn clears an item chat's stored verdict as its turn gen starts
+// and records the attention turn ClearAttention returns on st, which the
+// turn's end judges against. This is the late-answer guard: ClearAttention
+// bumps the row's counter, and SetAttention writes only while the row is still
+// at the turn it judged, so the answer of a judgement still running for an
+// earlier turn matches no row. Call it after claiming the turn and before
+// SendTurn, holding the conv lock but not s.mu. A failed clear is retried once
+// at once; if that fails too the turn stays unjudged (attnTurn 0), and a
+// judgement still out for an earlier turn can store its verdict.
+func (s *AssistantService) startJudgedTurn(ctx context.Context, row *model.AssistantConversation, st *assistantState, gen int) {
+	if s.judge == nil || row.WorkItemID == nil || row.Temporary {
+		return
+	}
+	turn, err := s.repo.ClearAttention(ctx, row.ID)
+	if err != nil {
+		turn, err = s.repo.ClearAttention(ctx, row.ID)
+	}
+	if err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("conversation_id", row.ID.String()).Msg("clearing an assistant chat's verdict")
+		return
+	}
+	s.mu.Lock()
+	if st.turnGen == gen {
+		st.attnTurn = turn
+	}
+	s.mu.Unlock()
+}
+
+// clearAttention drops an item chat's stored verdict when the chat starts
+// over or closes, logging a failure.
+func (s *AssistantService) clearAttention(ctx context.Context, conv uuid.UUID) {
+	if _, err := s.repo.ClearAttention(ctx, conv); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Msg("clearing an assistant chat's verdict")
+	}
+}
+
+// attentionJob is one finished turn to judge: its conversation, the attention
+// turn it ran under, who started it with what, its last reply, and when it
+// ended (UTC).
+type attentionJob struct {
+	conv         uuid.UUID
+	turn         int64
+	from, prompt string
+	reply        string
+	at           time.Time
+}
+
+// judgeTurn judges a finished item chat turn and stores the verdict for the
+// turn it ran under. It runs on its own goroutine, after the state's lock is
+// released, so a turn's end never waits on the model provider. Its log lines
+// and its server log entry carry the conversation, the verdict or error kind,
+// the duration and the token usage, never the prompt, the reply or the gist.
+// Call it as `go s.judgeTurn(s.bg, job)` after `s.judging.Add(1)`; ctx is the
+// service's background context, which carries its logger.
+func (s *AssistantService) judgeTurn(ctx context.Context, j attentionJob) {
+	defer s.judging.Done()
+	ctx = zerolog.Ctx(ctx).With().Str("conversation_id", j.conv.String()).Logger().WithContext(ctx)
+	if !s.waitingOn(ctx) {
+		return
+	}
+	ref, err := s.repo.GetItemRef(ctx, j.conv)
+	if errors.Is(err, model.ErrNotFound) {
+		return // the item was deleted
+	}
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("loading an assistant chat's item to judge its turn")
+		return
+	}
+	start := time.Now()
+	ans, usage, err := s.judge.Judge(ctx, attention.Turn{ItemDisplayID: ref.DisplayID(), ItemTitle: ref.Title,
+		From: j.from, Prompt: j.prompt, Reply: j.reply})
+	took := time.Since(start)
+	switch {
+	case errors.Is(err, modelprovider.ErrNotConfigured), errors.Is(err, modelprovider.ErrKeyUnreadable):
+		log.Ctx(ctx).Debug().Err(err).Msg("no usable model provider key; assistant chat turn not judged")
+		return
+	case err != nil:
+		ev := log.Ctx(ctx).Warn().Err(err).Dur("duration", took).
+			Int64("input_tokens", usage.InputTokens).Int64("output_tokens", usage.OutputTokens)
+		// The key is always judge_failed: the kind is a fixed set of words that
+		// has no translation of its own, so it goes in metadata.
+		var meta map[string]any
+		if kind := judgeErrorKind(err); kind != "" {
+			ev = ev.Str("kind", kind)
+			meta = map[string]any{"kind": kind}
+		}
+		ev.Msg("judging an assistant chat turn")
+		s.recordJudged(ctx, j.conv, ref.WorkItemID, took, usage, assistantJudgeFailed, meta)
+		return
+	}
+	landed, err := s.repo.SetAttention(ctx, j.conv, j.turn, model.AssistantAttention{Verdict: ans.Verdict, Gist: ans.Gist, At: j.at})
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("storing an assistant chat turn's verdict")
+		s.recordJudged(ctx, j.conv, ref.WorkItemID, took, usage, assistantJudgeUnstored, map[string]any{"verdict": ans.Verdict})
+		return
+	}
+	log.Ctx(ctx).Info().Str("verdict", ans.Verdict).Dur("duration", took).Bool("stored", landed).
+		Int64("input_tokens", usage.InputTokens).Int64("output_tokens", usage.OutputTokens).
+		Msg("judged an assistant chat turn")
+	s.recordJudged(ctx, j.conv, ref.WorkItemID, took, usage, "", map[string]any{"verdict": ans.Verdict, "stored": landed})
 }
 
 // The kinds judgeErrorKind gives an error that is not the provider's.

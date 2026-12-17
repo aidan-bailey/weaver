@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/aidan-bailey/weaver/internal/attention"
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -60,9 +61,9 @@ func TestDB_AssistantAttention_LateAnswerDropped(t *testing.T) {
 	}
 
 	clear(1)
-	set(1, "needs_you", true)
+	set(1, attention.NeedsYou, true)
 	a := verdict()
-	if a == nil || a.Verdict != "needs_you" || a.Gist != "Which branch?" || !a.At.Equal(time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)) || a.At.Location() != time.UTC {
+	if a == nil || a.Verdict != attention.NeedsYou || a.Gist != "Which branch?" || !a.At.Equal(time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)) || a.At.Location() != time.UTC {
 		t.Fatalf("stored verdict = %+v, want needs_you, the gist and the time in UTC", a)
 	}
 
@@ -70,7 +71,7 @@ func TestDB_AssistantAttention_LateAnswerDropped(t *testing.T) {
 	if a := verdict(); a != nil {
 		t.Fatalf("after the reply the verdict = %+v, want none", a)
 	}
-	set(1, "done", false) // the answer for turn 1 arrives late
+	set(1, attention.Done, false) // the answer for turn 1 arrives late
 	if a := verdict(); a != nil {
 		t.Fatalf("a late answer landed: %+v", a)
 	}
@@ -78,7 +79,7 @@ func TestDB_AssistantAttention_LateAnswerDropped(t *testing.T) {
 	if err := r.SetClosed(ctx, conv, true); err != nil {
 		t.Fatal(err)
 	}
-	set(2, "done", false) // the current turn, but the tab is closed
+	set(2, attention.Done, false) // the current turn, but the tab is closed
 	if a := verdict(); a != nil {
 		t.Fatalf("a verdict landed on a closed chat: %+v", a)
 	}

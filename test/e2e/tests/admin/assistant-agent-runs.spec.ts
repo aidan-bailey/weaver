@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
+import { withCleanup } from '../../lib/cleanup';
 import { createAssistantAdmin, resetDock, setAssistantEnabled, stubTurns } from '../../lib/assistant';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
@@ -252,45 +253,49 @@ test.describe('AI assistant: transition action runs a second agent', () => {
     await resetDock(request, specAdmin().token);
     const other = await backlogItem(request, 'Another item the run must not touch');
     const prompt = `stub-run-other-item ${proj().key}-${other.item_number}`;
-    try {
-      await api.updateAssistantAgent(request, getAdminToken(), AGENT_KEY, { unattended_rule: 'own_item' });
-      await api.updateTransitionAction(request, getAdminToken(), wf().id, transitionId!, actionId!, { prompt });
-      const item = await backlogItem(request, 'Run the checker as own_item');
-      const displayId = `${proj().key}-${item.item_number}`;
-      await moveToOpen(page, item.item_number);
+    await withCleanup(
+      'own_item run',
+      async () => {
+        await api.updateAssistantAgent(request, getAdminToken(), AGENT_KEY, { unattended_rule: 'own_item' });
+        await api.updateTransitionAction(request, getAdminToken(), wf().id, transitionId!, actionId!, { prompt });
+        const item = await backlogItem(request, 'Run the checker as own_item');
+        const displayId = `${proj().key}-${item.item_number}`;
+        await moveToOpen(page, item.item_number);
 
-      await page.getByTestId('assistant-toggle').click();
-      const panel = page.getByTestId('dock');
-      await expect(panel).toBeVisible();
-      const checker = panel.getByTestId('dock-tabs').getByRole('button', { name: AGENT_NAME, exact: true });
-      await expect(checker).toBeVisible({ timeout: 30_000 });
-      await checker.click();
-      await expect(checker).toHaveAttribute('aria-pressed', 'true');
+        await page.getByTestId('assistant-toggle').click();
+        const panel = page.getByTestId('dock');
+        await expect(panel).toBeVisible();
+        const checker = panel.getByTestId('dock-tabs').getByRole('button', { name: AGENT_NAME, exact: true });
+        await expect(checker).toBeVisible({ timeout: 30_000 });
+        await checker.click();
+        await expect(checker).toHaveAttribute('aria-pressed', 'true');
 
-      const resolved = panel.getByTestId('assistant-approval-resolved');
-      await expect(resolved).toHaveCount(2, { timeout: 30_000 });
-      await expect(
-        resolved.filter({ hasText: `Refused: this run may only write to its own item, ${displayId}, so it may not use add_comments on another` }),
-      ).toHaveCount(1);
-      await expect(panel.getByText('Run done.', { exact: true })).toBeVisible();
+        const resolved = panel.getByTestId('assistant-approval-resolved');
+        await expect(resolved).toHaveCount(2, { timeout: 30_000 });
+        await expect(
+          resolved.filter({ hasText: `Refused: this run may only write to its own item, ${displayId}, so it may not use add_comments on another` }),
+        ).toHaveCount(1);
+        await expect(panel.getByText('Run done.', { exact: true })).toBeVisible();
 
-      // The run's comment landed on its own item, and the other item has none.
-      await expect
-        .poll(async () => (await api.listComments(request, specAdmin().token, proj().key, item.item_number)).map((c) => c.body), { timeout: 60_000 })
-        .toContain('Stub run hand-off.');
-      const others = await api.listComments(request, specAdmin().token, proj().key, other.item_number);
-      expect(others.map((c) => c.body)).not.toContain('Stub run hand-off.');
-    } finally {
-      // Each restore runs whether or not the other fails; the first failure is thrown once both have run.
-      const failures: unknown[] = [];
-      await api.updateTransitionAction(request, getAdminToken(), wf().id, transitionId!, actionId!, { prompt: RUN_PROMPT }).catch((e: unknown) => {
-        failures.push(e);
-      });
-      await api.updateAssistantAgent(request, getAdminToken(), AGENT_KEY, { unattended_rule: 'read_only' }).catch((e: unknown) => {
-        failures.push(e);
-      });
-      if (failures.length > 0) throw failures[0];
-    }
+        // The run's comment landed on its own item, and the other item has none.
+        await expect
+          .poll(async () => (await api.listComments(request, specAdmin().token, proj().key, item.item_number)).map((c) => c.body), { timeout: 60_000 })
+          .toContain('Stub run hand-off.');
+        const others = await api.listComments(request, specAdmin().token, proj().key, other.item_number);
+        expect(others.map((c) => c.body)).not.toContain('Stub run hand-off.');
+      },
+      async () => {
+        // Each restore runs whether or not the other fails; the first failure is thrown once both have run.
+        const failures: unknown[] = [];
+        await api.updateTransitionAction(request, getAdminToken(), wf().id, transitionId!, actionId!, { prompt: RUN_PROMPT }).catch((e: unknown) => {
+          failures.push(e);
+        });
+        await api.updateAssistantAgent(request, getAdminToken(), AGENT_KEY, { unattended_rule: 'read_only' }).catch((e: unknown) => {
+          failures.push(e);
+        });
+        if (failures.length > 0) throw failures[0];
+      },
+    );
   });
 
   test("an agent an action names can't be turned off or deleted", async ({ request }) => {

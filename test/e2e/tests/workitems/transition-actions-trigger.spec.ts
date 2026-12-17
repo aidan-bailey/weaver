@@ -262,8 +262,9 @@ test.describe('Transition actions on a person\'s move', () => {
 
   test('a start that continues the branch sends it and takes over the pull request', async ({ page, request, testUser, testProject }) => {
     // The pull request waits up to 60 s for its head, the old session closes on the worker's 30 s ticks, and the
-    // queued start runs on a 15 s tick after that.
-    test.setTimeout(300000);
+    // queued start runs on a 15 s tick after that. The waits add up to 325 s (15 s for the first session, 60 s for
+    // the head, 10 s for the board, 210 s for the second session, 30 s for the hand-over), so the test gets 360 s.
+    test.setTimeout(360000);
     await withWorkflowUsing(
       request, testUser, testProject,
       [

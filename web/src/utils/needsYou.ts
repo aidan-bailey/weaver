@@ -171,3 +171,12 @@ export function itemChatPath(namespaceSlug: string, projectKey: string, itemNumb
   const path = `/${toUrlSegment(namespaceSlug)}/projects/${projectKey}/items/${itemNumber}?tab=assistant`
   return agentKey === undefined ? path : `${path}&agent=${encodeURIComponent(agentKey)}`
 }
+
+/**
+ * feedErrors lists the load errors the Feed shows, the sessions' first, then the chats': each one that failed,
+ * so one list's failure never hides the other's. The same error reported twice shows once.
+ */
+export function feedErrors(sessionsError: unknown, chatsError: unknown): unknown[] {
+  const failed = [sessionsError, chatsError].filter((e) => e !== null && e !== undefined)
+  return failed.filter((e, i) => failed.indexOf(e) === i)
+}

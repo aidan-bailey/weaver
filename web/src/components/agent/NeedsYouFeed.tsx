@@ -12,7 +12,7 @@ import { useNamespaces } from '@/hooks/useNamespaces'
 import { useNow } from '@/hooks/useNow'
 import { getLocalizedError } from '@/utils/apiError'
 import { AGENT_POLL_OPEN_MS } from '@/utils/agentSession'
-import { chatWait, itemAgentTabPath, itemChatPath, stillWaiting, waitKind, waitedFor, type WaitKind } from '@/utils/needsYou'
+import { chatWait, feedErrors, itemAgentTabPath, itemChatPath, stillWaiting, waitKind, waitedFor, type WaitKind } from '@/utils/needsYou'
 import { AgentMark } from './AgentMark'
 import { AgentStatusBadge } from './AgentStatusBadge'
 import { NeedsYouAnswer } from './NeedsYouAnswer'
@@ -156,6 +156,22 @@ export function WaitingChatFeedEntry({ tab, now }: { tab: AssistantTab; now: num
   )
 }
 
+/** What failed to load, one line for each distinct message; the sessions' and the chats' errors both show. */
+function FeedErrors({ errors, className }: { errors: unknown[]; className: string }): ReactElement | null {
+  const { t } = useTranslation()
+  const lines = [...new Set(errors.map((e) => getLocalizedError(e, t, 'feed.needsYou.failed')))]
+  if (lines.length === 0) return null
+  return (
+    <div className="flex flex-col gap-1">
+      {lines.map((line) => (
+        <p key={line} data-testid="feed-error" className={`${className} text-red-600 dark:text-red-400`}>
+          {line}
+        </p>
+      ))}
+    </div>
+  )
+}
+
 /** One of the Feed's two sections: its heading and count, then its entries. */
 function FeedSection({ id, label, count, children }: { id: 'answer' | 'review'; label: string; count: number; children: ReactNode }): ReactElement {
   const { i18n } = useTranslation()
@@ -199,7 +215,7 @@ export function NeedsYouFeed(): ReactElement | null {
   const reviewCount = reviewRows.length + reviewChats.length
   const total = answerCount + reviewCount
   const loading = (enabled && isLoading) || (assistant && (waitingLoading || finishedLoading))
-  const listError = (enabled ? error : null) || (assistant ? waitingError || finishedError : null)
+  const errors = feedErrors(enabled ? error : null, assistant ? waitingError || finishedError : null)
 
   if (loading && total === 0) {
     return (
@@ -209,17 +225,15 @@ export function NeedsYouFeed(): ReactElement | null {
     )
   }
   if (total === 0) {
-    return listError ? (
-      <p className="text-sm text-red-600 dark:text-red-400">{getLocalizedError(listError, t, 'feed.needsYou.failed')}</p>
+    return errors.length > 0 ? (
+      <FeedErrors errors={errors} className="text-sm" />
     ) : (
       <p className="text-sm text-gray-500 dark:text-gray-400">{t('feed.needsYou.empty')}</p>
     )
   }
   return (
     <div className="flex flex-col gap-6">
-      {listError && (
-        <p className="text-xs text-red-600 dark:text-red-400">{getLocalizedError(listError, t, 'feed.needsYou.failed')}</p>
-      )}
+      <FeedErrors errors={errors} className="text-xs" />
       {answerCount > 0 && (
         <FeedSection id="answer" label={t('assistant.list.answer')} count={answerCount}>
           {answerRows.map((row) => (

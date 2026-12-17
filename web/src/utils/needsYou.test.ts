@@ -9,6 +9,7 @@ import {
   chatWaitsOnYou,
   entryBody,
   entryReason,
+  feedErrors,
   finishedChats,
   isWaitingOnUser,
   itemAgentTabPath,
@@ -381,5 +382,25 @@ describe('waitedFor', () => {
     expect(waitedFor(null, now)).toBeNull()
     expect(waitedFor(undefined, now)).toBeNull()
     expect(waitedFor('not a date', now)).toBeNull()
+  })
+})
+
+describe('feedErrors', () => {
+  const sessions = new Error('sessions')
+  const chats = new Error('chats')
+  it('lists the sessions error, then the chats error, when both failed', () => {
+    expect(feedErrors(sessions, chats)).toEqual([sessions, chats])
+  })
+  it('lists the one that failed', () => {
+    expect(feedErrors(sessions, null)).toEqual([sessions])
+    expect(feedErrors(null, chats)).toEqual([chats])
+    expect(feedErrors(undefined, chats)).toEqual([chats])
+  })
+  it('is empty when neither failed', () => {
+    expect(feedErrors(null, null)).toEqual([])
+    expect(feedErrors(undefined, undefined)).toEqual([])
+  })
+  it('lists one error that both lists report', () => {
+    expect(feedErrors(sessions, sessions)).toEqual([sessions])
   })
 })

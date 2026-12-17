@@ -78,7 +78,7 @@ func TestDB_EpicRunnerAgentMigration(t *testing.T) {
 		}
 		var (
 			id, name, description, icon, place, toolSet, rule, instructions string
-			builtin, launchUnset                                          bool
+			builtin, launchUnset                                            bool
 		)
 		if err := db.QueryRow(`SELECT id, name, description, icon, place, tool_set, unattended_rule, instructions, builtin,
 				model IS NULL AND effort IS NULL AND account IS NULL AND permission_mode IS NULL

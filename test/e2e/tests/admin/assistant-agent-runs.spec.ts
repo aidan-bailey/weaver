@@ -226,6 +226,8 @@ test.describe('AI assistant: transition action runs a second agent', () => {
     try {
       await api.updateAssistantAgent(request, getAdminToken(), AGENT_KEY, { unattended_rule: 'standard' });
       const item = await backlogItem(request, 'Run the checker as standard');
+      // The run's write is what makes it high: it must not start there.
+      expect((await api.getWorkItem(request, specAdmin().token, proj().key, item.item_number)).priority).not.toBe('high');
       await moveToOpen(page, item.item_number);
 
       await expect

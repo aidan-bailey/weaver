@@ -644,4 +644,33 @@ test.describe('Closing an agent session', () => {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }
   });
+
+  test("the rail's bulk dialog stays open when the finished group empties under it", async ({ page, request, testUser, testProject }) => {
+    // The regrouping shows on the rail's next poll of the agents list, every 30 s.
+    test.setTimeout(150_000);
+    const { repo, a, b } = await threeAgents(request, testUser, testProject);
+    try {
+      await page.goto('/user/agents');
+      const rail = page.getByRole('navigation', { name: 'Your agents', exact: true });
+      // By test ID and heading text: an open dialog may hide the rail's roles.
+      const group = (name: string) => rail.getByTestId('agent-rail-group').filter({ has: page.locator('h3', { hasText: name }) });
+      await expect(group('Finished, to review').getByTestId('agent-workspace-row')).toHaveCount(2, { timeout: 15000 });
+      await group('Finished, to review').getByTestId('close-finished').click();
+      const dialog = page.getByRole('dialog');
+      const heading = dialog.getByRole('heading', { name: 'Close 2 finished agents?', exact: true });
+      await expect(heading).toBeVisible();
+
+      // Both agents go back to work: "Finished, to review" empties while the dialog is open.
+      await driveAgent(request, testUser, testProject.key, a.number, 'working');
+      await driveAgent(request, testUser, testProject.key, b.number, 'working');
+      await expect(group('Finished, to review')).toHaveCount(0, { timeout: 60000 });
+      await expect(group('Other agents').getByTestId('agent-workspace-row').filter({ hasText: a.id })).toHaveCount(1);
+      await expect(heading).toBeVisible();
+      await expect(closeFinishedRows(page)).toHaveCount(2);
+      await expect(closeFinishedRows(page).filter({ hasText: a.id })).toHaveCount(1);
+      await expect(closeFinishedRows(page).filter({ hasText: b.id })).toHaveCount(1);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
 });

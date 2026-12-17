@@ -118,19 +118,25 @@ interface CloseFinishedButtonProps {
   agents: MyAgentSession[]
   /** Replaces the text-button look (`CLOSE_FINISHED_TEXT_CLASS`), for a surface that wants another (`CLOSE_FINISHED_BUTTON_CLASS`, the tables' header). */
   className?: string
+  /**
+   * For a surface whose button sits where the list can empty (the rail's heading): the button only reports the agents,
+   * and the surface owns the dialog above everything that can unmount.
+   */
+  onOpen?: (agents: MyAgentSession[]) => void
 }
 
 /**
  * "Close finished agents": shown while two or more agents are finished (with one, the row's own control is the same
- * clicks), and the owner of its dialog, which takes a snapshot of `agents` and stays open whatever `agents` becomes.
+ * clicks). Without `onOpen` it owns its dialog, which takes a snapshot of `agents` and stays open whatever `agents`
+ * becomes, as long as the button itself stays mounted (a table's header does).
  */
-export function CloseFinishedButton({ agents, className = CLOSE_FINISHED_TEXT_CLASS }: CloseFinishedButtonProps): ReactElement {
+export function CloseFinishedButton({ agents, className = CLOSE_FINISHED_TEXT_CLASS, onOpen }: CloseFinishedButtonProps): ReactElement {
   const { t } = useTranslation()
   const [snapshot, setSnapshot] = useState<MyAgentSession[] | null>(null)
   return (
     <>
       {agents.length >= 2 && (
-        <button type="button" data-testid="close-finished" onClick={() => setSnapshot(agents)} className={className}>
+        <button type="button" data-testid="close-finished" onClick={() => (onOpen ? onOpen(agents) : setSnapshot(agents))} className={className}>
           {t('agent.closeFinished.button')}
         </button>
       )}

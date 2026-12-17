@@ -6,7 +6,7 @@ import type { AssistantTab } from '@/api/assistantTypes'
 import { AgentMark } from '@/components/agent/AgentMark'
 import { CloseAgentIcon } from '@/components/agent/CloseAgentButton'
 import { CloseAgentModal } from '@/components/agent/CloseAgentModal'
-import { CloseFinishedButton } from '@/components/agent/CloseFinished'
+import { CloseFinishedButton, CloseFinishedModal } from '@/components/agent/CloseFinished'
 import { NamespaceBadge } from '@/components/NamespaceBadge'
 import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
@@ -65,9 +65,12 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
   const { t } = useTranslation()
   const { namespaces, activeNamespace } = useNamespaceContext()
   const { showChat } = useDockActions()
-  // The rail owns the close dialog, not the row: a row whose group changes (working to answer, answer to review)
-  // is a new element in another list, and a dialog inside it would go with the old one.
-  const [closing, setClosing] = useState<{ projectKey: string; itemNumber: number; namespace: string } | null>(null)
+  // The rail owns its one close dialog, not the row or a group's heading: a row whose group changes (working to
+  // answer, answer to review) is a new element in another list, a group can empty, and a dialog inside either would
+  // go with it. One state, so the row's confirm and the bulk close are never open together.
+  const [dialog, setDialog] = useState<
+    { kind: 'agent'; projectKey: string; itemNumber: number; namespace: string } | { kind: 'finished'; agents: MyAgentSession[] } | null
+  >(null)
   const now = useNow(CLOCK_TICK_MS)
   const entries = railEntries(rows ?? [], chats ?? [])
   const currentKey = currentEntryKey(entries, current)
@@ -155,7 +158,7 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
           // anywhere in the row, and always for the current row.
           <CloseAgentIcon
             displayId={displayId}
-            onClick={() => setClosing({ projectKey: row.project_key, itemNumber: row.item_number, namespace: row.namespace_slug })}
+            onClick={() => setDialog({ kind: 'agent', projectKey: row.project_key, itemNumber: row.item_number, namespace: row.namespace_slug })}
             className={`absolute right-1.5 top-1.5 group-hover/railrow:opacity-100 group-focus-within/railrow:opacity-100 ${isCurrent ? 'opacity-100' : 'can-hover:opacity-0'}`}
           />
         )}
@@ -189,8 +192,14 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
                     <h3 id={labelId} className={`text-[11px] font-semibold uppercase tracking-wide ${MUTED}`}>
                       {t(GROUP_LABEL[group])}
                     </h3>
-                    {/* The button owns its dialog: a Modal covers the rail, so a row's own close dialog cannot open over it. */}
-                    {group === 'review' && <CloseFinishedButton agents={finishedAgents(rows)} className={`ml-auto ${CLOSE_FINISHED_TEXT_CLASS}`} />}
+                    {/* Only the button: the rail holds the dialog, which a group that empties must not take with it. */}
+                    {group === 'review' && (
+                      <CloseFinishedButton
+                        agents={finishedAgents(rows)}
+                        className={`ml-auto ${CLOSE_FINISHED_TEXT_CLASS}`}
+                        onOpen={(agents) => setDialog({ kind: 'finished', agents })}
+                      />
+                    )}
                   </div>
                   <ul className="space-y-1">{inGroup.map((entry) => renderEntry(entry))}</ul>
                 </div>
@@ -199,14 +208,15 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
           </div>
         </>
       )}
-      {closing && (
+      {dialog?.kind === 'agent' && (
         <CloseAgentModal
-          projectKey={closing.projectKey}
-          itemNumber={closing.itemNumber}
-          namespace={paneNamespace(closing.namespace, activeNamespace?.slug)}
-          onClose={() => setClosing(null)}
+          projectKey={dialog.projectKey}
+          itemNumber={dialog.itemNumber}
+          namespace={paneNamespace(dialog.namespace, activeNamespace?.slug)}
+          onClose={() => setDialog(null)}
         />
       )}
+      {dialog?.kind === 'finished' && <CloseFinishedModal agents={dialog.agents} onClose={() => setDialog(null)} />}
     </nav>
   )
 }

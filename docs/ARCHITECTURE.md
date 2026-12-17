@@ -1104,8 +1104,9 @@ and a header never closes those. `CloseFinishedModal` (`web/src/components/agent
 the agents, lists them ticked with an amber "Work not pushed or merged" on one that `hasUnsavedWork`, sends one close per
 ticked row together (`useCloseAgents`, each with its item's real namespace slug, one Skip the wrap-up for all), drops a
 row that succeeded and keeps a failed one ticked with its error. Who owns the dialog: the dock for its list (a
-`finished` kind of the one `DockDialog` state), and `CloseFinishedButton` for the rail and the tables, which keeps its
-own dialog open whatever its agents become. A finished agent (`agentBadge` `done`, body
+`finished` kind of the one `DockDialog` state), the rail for its own (one state with the row's close confirm, held
+outside the groups, so a group that empties never takes it), and `CloseFinishedButton` for the tables, which keeps its
+own dialog open whatever its agents become because a table's header does not unmount with the list. A finished agent (`agentBadge` `done`, body
 `reply`) is closed from its Feed entry and from the dock's pin, which both render `NeedsYouAnswer`: a text Close
 session button beside Approve, labelled Retry close with the pane's failure line above it after a failed close; an
 agent that asks shows none there (its pane has one), and a closing one leaves the Feed and the pin.

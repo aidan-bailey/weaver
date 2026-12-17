@@ -6,6 +6,7 @@ import {
   RETENTION_MB_MAX,
   RETENTION_MB_MIN,
   SERVER_LOG_PARAM_KEYS,
+  chipValueLabel,
   formatLogBytes,
   formatLogDuration,
   isoToLocalInput,
@@ -317,6 +318,50 @@ describe('logSummary', () => {
   it('shows the name for a task or an action', () => {
     expect(logSummary({ ...base, kind: 'task', source: 'worker', name: 'loom.close', method: undefined })).toBe('loom.close')
     expect(logSummary({ ...base, kind: 'action', name: 'transition.start_session', method: undefined })).toBe('transition.start_session')
+  })
+})
+
+describe('chipValueLabel', () => {
+  const entry: ServerLogEntry = {
+    id: UUID_A,
+    time: '2026-12-13T14:00:00Z',
+    kind: 'api',
+    source: 'api',
+    name: '/api/v1/items',
+    method: 'GET',
+    outcome: 'ok',
+    duration_ms: 12,
+    actor_type: 'user',
+    user_id: UUID_B,
+    user_email: 'ada@example.com',
+    key_id: UUID_C,
+    key_name: 'deploy key',
+    session_id: UUID_A,
+    request_id: 'req-123',
+    item_display_id: 'PROJ-23',
+  }
+  const other: ServerLogEntry = { ...entry, id: UUID_B, user_id: undefined, user_email: undefined, key_id: undefined, key_name: undefined }
+
+  it('names a user by the email of a loaded entry with that ID', () => {
+    expect(chipValueLabel('user', UUID_B, [other, entry])).toBe('ada@example.com')
+  })
+  it('names a key by the name of a loaded entry with that ID', () => {
+    expect(chipValueLabel('key', UUID_C, [other, entry])).toBe('deploy key')
+  })
+  it('shows the raw value when no loaded entry has the ID, or the entry has no label', () => {
+    expect(chipValueLabel('user', UUID_A, [entry])).toBe(UUID_A)
+    expect(chipValueLabel('user', UUID_B, [])).toBe(UUID_B)
+    expect(chipValueLabel('key', UUID_C, [{ ...entry, key_name: '' }])).toBe(UUID_C)
+    expect(chipValueLabel('user', UUID_B, [{ ...entry, user_email: undefined }])).toBe(UUID_B)
+  })
+  it('does not read a user ID as a key ID, or the reverse', () => {
+    expect(chipValueLabel('key', UUID_B, [entry])).toBe(UUID_B)
+    expect(chipValueLabel('user', UUID_C, [entry])).toBe(UUID_C)
+  })
+  it('leaves the request, item and session chips as they are', () => {
+    expect(chipValueLabel('request', 'req-123', [entry])).toBe('req-123')
+    expect(chipValueLabel('item', 'PROJ-23', [entry])).toBe('PROJ-23')
+    expect(chipValueLabel('session', UUID_A, [entry])).toBe(UUID_A)
   })
 })
 

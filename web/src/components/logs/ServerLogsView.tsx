@@ -287,6 +287,7 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
       <ServerLogFilters
         filter={filter}
         onChange={updateFilter}
+        entries={entries}
         showNamespaceFilter={showNamespaceFilter}
         search={search}
         onSearchChange={setSearch}

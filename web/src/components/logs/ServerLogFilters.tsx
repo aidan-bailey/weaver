@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
 import type {
   ServerLogActorType,
+  ServerLogEntry,
   ServerLogFilter,
   ServerLogKind,
   ServerLogOutcome,
@@ -13,7 +14,7 @@ import { Input } from '@/components/ui/Input'
 import { MultiSelect } from '@/components/ui/MultiSelect'
 import { Select } from '@/components/ui/Select'
 import { useAdminNamespaces } from '@/hooks/useAdmin'
-import { isoToLocalInput, localInputToIso } from '@/utils/serverLogs'
+import { chipValueLabel, isoToLocalInput, localInputToIso } from '@/utils/serverLogs'
 
 const RANGES: readonly ServerLogRange[] = ['15m', '1h', '24h', '7d']
 const KINDS: readonly ServerLogKind[] = ['api', 'action', 'task']
@@ -43,6 +44,8 @@ const CUSTOM = 'custom'
 interface ServerLogFiltersProps {
   filter: ServerLogFilter
   onChange: (patch: Partial<ServerLogFilter>) => void
+  /** The loaded rows, which name the user and key chips (an ID alone says nothing). */
+  entries: readonly ServerLogEntry[]
   showNamespaceFilter: boolean
   search: string
   onSearchChange: (text: string) => void
@@ -78,7 +81,7 @@ function NamespaceFilter({ value, onChange }: { value: string | undefined; onCha
   )
 }
 
-export function ServerLogFilters({ filter, onChange, showNamespaceFilter, search, onSearchChange }: ServerLogFiltersProps) {
+export function ServerLogFilters({ filter, onChange, entries, showNamespaceFilter, search, onSearchChange }: ServerLogFiltersProps) {
   const { t } = useTranslation()
   // "Custom range" has no value of its own in the URL until a time is typed, so choosing it is local state.
   const [customChosen, setCustomChosen] = useState(false)
@@ -192,7 +195,7 @@ export function ServerLogFilters({ filter, onChange, showNamespaceFilter, search
         <div className="flex flex-wrap gap-2">
           {chips.map((chip) => {
             const value = filter[chip.key] as string
-            const text = `${t(chip.labelKey)}: ${value}`
+            const text = `${t(chip.labelKey)}: ${chipValueLabel(chip.key, value, entries)}`
             return (
               <button
                 key={chip.key}

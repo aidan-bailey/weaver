@@ -246,6 +246,16 @@ export function logSummary(entry: ServerLogEntry): string {
   return entry.name
 }
 
+/** The filters that name one thing, as the filter bar's chips show them. */
+export type ServerLogChipKey = 'request' | 'item' | 'session' | 'user' | 'key'
+
+/** What a chip shows for its value: the email or key name of a loaded entry with that user or key ID, else the value as it is. */
+export function chipValueLabel(key: ServerLogChipKey, value: string, entries: readonly ServerLogEntry[]): string {
+  if (key === 'user') return entries.find((e) => e.user_id === value && e.user_email)?.user_email || value
+  if (key === 'key') return entries.find((e) => e.key_id === value && e.key_name)?.key_name || value
+  return value
+}
+
 /** The page of the item an entry names, or undefined unless it has both a namespace slug and a display ID of the form `KEY-12`. Never built from the entry's `path`. */
 export function logItemPath(entry: Pick<ServerLogEntry, 'namespace_slug' | 'item_display_id'>): string | undefined {
   const { namespace_slug: slug, item_display_id: displayId } = entry

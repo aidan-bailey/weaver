@@ -133,6 +133,8 @@ export function TransitionActionFormModal({
   const isRun = !usesSession(form.action_type)
   const options = useTransitionActionOptions()
   const agentOptions = options.data?.agents
+  // Failed only with nothing to show: a background refetch that fails keeps the cached list usable.
+  const optionsFailed = options.isError && !options.data
   const agent = selectedAgent(form.agent, agentOptions)
   // The list holds only agents a move may run; an action's own agent stays selectable when it is missing (turned off or deleted).
   const agentChoices = [
@@ -141,7 +143,7 @@ export function TransitionActionFormModal({
   ]
   // A run_agent action with no agent to run waits for the first save attempt, as the skill-or-prompt check does.
   const agentKey = agentError(form.action_type, agent)
-  const agentErrorText = options.isError
+  const agentErrorText = optionsFailed
     ? getLocalizedError(options.error, t, 'admin.workflowActions.agentOptionsError')
     : agentKey && showRequired
       ? t(agentKey)
@@ -248,7 +250,7 @@ export function TransitionActionFormModal({
               onChange={(e) => patch({ agent: e.target.value })}
               error={agentErrorText}
               // Without the options there is nothing to pick from; the current value stays, and Save stays possible for another type.
-              disabled={options.isError}
+              disabled={optionsFailed}
             >
               {agent === '' && (
                 <option value="" disabled>

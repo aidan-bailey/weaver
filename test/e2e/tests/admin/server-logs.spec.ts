@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import type { APIRequestContext, Page } from '@playwright/test';
+import type { APIRequestContext, Page, Request } from '@playwright/test';
 import { test as base, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 
@@ -96,6 +96,47 @@ test.describe('Server log (System Settings → Logs)', () => {
     await expect(page).toHaveURL(/[?&]method=DELETE/);
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toContainText('DELETE');
+  });
+
+  test('a custom range with To before From keeps both and sends neither, and a time the API refuses in the address is left out', async ({ page }) => {
+    const isListRead = (r: Request) => new URL(r.url()).pathname === '/api/v1/admin/logs' && r.method() === 'GET';
+    const listed = page.waitForResponse((r) => isListRead(r.request()));
+    await page.goto('/admin/logs');
+    await listed;
+    const time = page.getByRole('combobox', { name: 'Time range', exact: true });
+    await time.selectOption({ label: 'Custom range' });
+    const from = page.getByLabel('From', { exact: true });
+    const to = page.getByLabel('To', { exact: true });
+
+    const fromSent = page.waitForRequest((r) => isListRead(r) && new URL(r.url()).searchParams.has('from'));
+    await from.fill('2026-12-17T10:00');
+    await fromSent;
+    // The next read is the one for the reversed pair.
+    const reversedRead = page.waitForRequest(isListRead);
+    await to.fill('2026-12-17T09:00');
+    const reversed = await reversedRead;
+    const sent = new URL(reversed.url()).searchParams;
+    expect(sent.has('from'), 'the read sends from').toBe(false);
+    expect(sent.has('to'), 'the read sends to').toBe(false);
+    expect((await reversed.response())?.status()).toBe(200);
+    // The editor keeps what was typed, and the address keeps both bounds.
+    await expect(time).toHaveValue('custom');
+    await expect(from).toHaveValue('2026-12-17T10:00');
+    await expect(to).toHaveValue('2026-12-17T09:00');
+    const address = new URL(page.url()).searchParams;
+    expect(address.get('from')).toBeTruthy();
+    expect(address.get('to')).toBeTruthy();
+
+    // A date that does not exist, and a lower-case t and z, are not sent: the read answers without a 400.
+    for (const bad of ['2026-02-30T10:00:00Z', '2026-12-17t10:00:00z']) {
+      const read = page.waitForResponse((r) => isListRead(r.request()));
+      await page.goto(`/admin/logs?from=${bad}`);
+      const answer = await read;
+      expect(new URL(answer.url()).searchParams.has('from'), bad).toBe(false);
+      expect(answer.status(), bad).toBe(200);
+      await expect(time).toHaveValue('');
+      await expect(from).toHaveCount(0);
+    }
   });
 
   test('does not record its own reads', async ({ page, request }) => {

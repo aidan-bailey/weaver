@@ -520,6 +520,49 @@ func TestReadAttachments_LineEndings(t *testing.T) {
 	}
 }
 
+// A CRLF file too long for one result is read in pages. The line-ending notes
+// describe the whole file, so they follow the numbered lines of the last page
+// only; a page cut by the size limit ends with its cut notice.
+func TestReadAttachments_CRLFFileCutBySizeNotesOnlyTheLastPage(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("acme/TF")
+	var body strings.Builder
+	for i := 1; i <= 3000; i++ {
+		fmt.Fprintf(&body, "line %04d %s\r\n", i, strings.Repeat("x", 30))
+	}
+	content := strings.TrimSuffix(body.String(), "\r\n")
+	serveAttachments(api, textAttachment("att1", "plan.txt", content))
+
+	start, pages := 1, 0
+	for {
+		pages++
+		if pages > 10 {
+			t.Fatal("the file did not end within 10 pages")
+		}
+		text, isErr := runTool(t, handleReadAttachments, readArgs(map[string]any{"attachment_id": "att1", "start_line": start}))
+		if isErr {
+			t.Fatalf("page %d: error result: %.300s", pages, text)
+		}
+		if strings.Contains(text, "\r") {
+			t.Errorf("page %d: a CR reaches the result", pages)
+		}
+		m := continueAt.FindStringSubmatch(text)
+		if m == nil {
+			if pages == 1 {
+				t.Fatal("the file fit in one page; the test needs it cut")
+			}
+			if !strings.Contains(text, "  3000\tline 3000 "+strings.Repeat("x", 30)+"\n(CRLF line endings)\n(no newline at end of file)\n") {
+				t.Errorf("the last page lacks its last line followed by both notes:\n%s", text[max(0, len(text)-500):])
+			}
+			return
+		}
+		if strings.Contains(text, "line endings)") || strings.Contains(text, "no newline at end of file") {
+			t.Errorf("page %d, cut at line %s, carries a line-ending note:\n%s", pages, m[1], text[max(0, len(text)-500):])
+		}
+		start, _ = strconv.Atoi(m[1])
+	}
+}
+
 // A range that stops before the file's last line says nothing of the file's
 // final newline, which it does not show.
 func TestReadAttachments_RangeBeforeTheEndNotesNoMissingNewline(t *testing.T) {

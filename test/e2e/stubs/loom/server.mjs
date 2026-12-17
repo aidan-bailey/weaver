@@ -884,7 +884,8 @@ function openStream(req, res) {
   for (const s of sessions.values()) sent.set(s.id, { view: JSON.stringify(view(s)), turns: s.turns.length })
   frame(res, 'snapshot', { build: 'stub', sessions: [...sessions.values()].map((s) => ({ session: view(s), turns: turnsRef(s) })) })
   streams.set(res, sent)
-  req.on('close', () => streams.delete(res))
+  // The stream lives as long as its response: the request's close follows the request, not the connection.
+  res.on('close', () => streams.delete(res))
 }
 
 // flushStreams sends every open stream what changed since it last sent.

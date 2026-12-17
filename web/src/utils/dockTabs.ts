@@ -10,7 +10,7 @@ import { itemKey, type DockView, type TabState } from '@/utils/assistantTabs'
 
 // The dock's tab row: one tab per assistant-agent chat on the shown item, which chat shows,
 // and what shows after a close. Pure so Vitest can run it without a DOM (design:
-// docs/superpowers/plans/2026-12-14-assistant-agents-2-dock-tabs.md). Keep this module free of
+// docs/superpowers/specs/2026-12-13-assistant-agents-groundwork-design.md, section 5, "The dock"). Keep this module free of
 // `@/api/client`: type imports only from `@/api/*`.
 
 /** The sessionStorage key holding the agent last chosen on each item: a JSON object of itemKey → agent key. */
@@ -115,7 +115,8 @@ export interface DockTabsInput {
   live: LiveTabState | null
 }
 
-const DEFAULT_ASSISTANT: AssistantAgentRef = { key: ASSISTANT_AGENT_KEY, name: 'Assistant', icon: 'sparkles' }
+// One object for every model, so it is frozen: a caller that changed it would change them all.
+const DEFAULT_ASSISTANT: Readonly<AssistantAgentRef> = Object.freeze({ key: ASSISTANT_AGENT_KEY, name: 'Assistant', icon: 'sparkles' })
 
 function refOf(a: AssistantAgent): AssistantAgentRef {
   return { key: a.key, name: a.name, icon: a.icon }
@@ -151,12 +152,13 @@ export function dockTabs(input: DockTabsInput): DockTabsModel {
   }
   const refs = [assistantRef, ...[...others.values()].sort(compareAgents(agents))]
 
-  // Only the chat side selects, and a pending draft, want or bare item overrides the active chat, as shownRef does.
-  const asked = state.want ?? state.bare
+  // Only the chat side selects. The state shows one thing, in the order shownRef reads it: a want, else
+  // a draft, else a bare item, else the active chat; a lesser field alongside a greater one is ignored.
   const selectedKey = (() => {
     if (view !== 'assistant') return null
+    if (state.want) return itemKey(state.want) === key ? ASSISTANT_AGENT_KEY : null
     if (state.draft) return draft ? draft.agent : null
-    if (asked) return itemKey(asked) === key ? ASSISTANT_AGENT_KEY : null
+    if (state.bare) return itemKey(state.bare) === key ? ASSISTANT_AGENT_KEY : null
     const active = state.activeId === null ? undefined : [...open.values()].find((t) => t.id === state.activeId)
     return active?.agent.key ?? null
   })()

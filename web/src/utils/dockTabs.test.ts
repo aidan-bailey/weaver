@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AssistantAgent, AssistantAgentRef, AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
 import { compareAgents } from './assistantList'
-import { initialTabState, onClose, type TabState } from './assistantTabs'
+import { initialTabState, itemKey, onClose, shownRef, type TabState } from './assistantTabs'
 import {
   chatAfterClose,
   chatToShow,
@@ -253,6 +253,30 @@ describe('dockTabs', () => {
         ['assistant', true],
         ['reader', false],
       ])
+    }
+  })
+
+  it("the default Assistant tab's agent is frozen, so one caller's change can't reach every model", () => {
+    const agent = dockTabs(input({ agents: undefined })).chats[0].agent
+    expect(Object.isFrozen(agent)).toBe(true)
+    expect(agent).toEqual(ASSISTANT)
+  })
+
+  it("selects by the order shownRef reads the state in: a want, else a draft, else a bare item", () => {
+    const tabs = [chat('a', ITEM), chat('r', ITEM, READER)]
+    const draft = { item: ITEM, agent: 'reader' }
+    const selected = (state: TabState) => dockTabs(input({ agents: AGENTS, tabs, state })).chats.find((c) => c.selected)?.agent.key
+    // A want for this item beats a draft of it.
+    expect(selected(st({ want: ITEM, draft }))).toBe('assistant')
+    // A want for another item beats a draft of this one: nothing here is shown.
+    expect(selected(st({ want: OTHER, draft }))).toBeUndefined()
+    // A draft beats a bare item, whichever item the bare one is.
+    expect(selected(st({ draft, bare: OTHER }))).toBe('reader')
+    expect(selected(st({ draft: { item: OTHER, agent: 'reader' }, bare: ITEM }))).toBeUndefined()
+    // Each of those agrees with the item shownRef says the state shows.
+    for (const state of [st({ want: ITEM, draft }), st({ want: OTHER, draft }), st({ draft, bare: OTHER }), st({ draft: { item: OTHER, agent: 'reader' }, bare: ITEM })]) {
+      const shown = shownRef(state, tabs)
+      expect(selected(state) !== undefined).toBe(!!shown && itemKey(shown) === itemKey(ITEM))
     }
   })
 

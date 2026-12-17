@@ -187,6 +187,45 @@ func TestSaveLabels_EditFindsALabelCreatedEarlierInTheCall(t *testing.T) {
 	}
 }
 
+// Every write forgets the cached list, so only a list cached by a call that
+// wrote nothing shows the refetch on a miss: the label appears on the server
+// after the first call cached the list, and the second call finds it by
+// listing exactly once more.
+func TestSaveLabels_EditRefetchesOnAMissInTheCachedList(t *testing.T) {
+	api := newFakeAPI(t)
+	var mu sync.Mutex
+	appeared := false
+	api.on("GET /api/v1/admin/labels", func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		list := []map[string]any{fakeLabel("g1", "bug", "global", 0)}
+		if appeared {
+			list = append(list, fakeLabel("g9", "size/XS", "global", 0))
+		}
+		writeAPIData(w, list, nil)
+	})
+	answerLabel(t, api, "PATCH /api/v1/labels/g9", "g9", "global", http.StatusOK)
+	edit := map[string]any{"labels": []any{map[string]any{"label": "size/XS", "color": "#84cc16"}}}
+	listings := func() int { return len(api.sent("GET /api/v1/admin/labels")) }
+
+	text, isErr := runTool(t, handleSaveLabels, edit)
+	if !isErr || !strings.Contains(text, `no label "size/XS"`) {
+		t.Fatalf("first call: want a miss, got %v:\n%s", isErr, text)
+	}
+	before := listings()
+
+	mu.Lock()
+	appeared = true
+	mu.Unlock()
+	text, isErr = runTool(t, handleSaveLabels, edit)
+	if isErr || len(api.sent("PATCH /api/v1/labels/g9")) != 1 {
+		t.Errorf("second call: want a PATCH of g9, got %v %v:\n%s", isErr, api.requests(), text)
+	}
+	if got := listings() - before; got != 1 {
+		t.Errorf("second call listed the labels %d times, want 1 (a cached miss, then one refetch)", got)
+	}
+}
+
 func TestSaveLabels_RepositoryByIDUsesItsNamespace(t *testing.T) {
 	api := newFakeAPI(t)
 	serveRepository(api)

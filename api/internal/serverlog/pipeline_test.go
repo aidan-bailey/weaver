@@ -133,7 +133,7 @@ func TestPipeline_FillsIDTimeSourceAndRequestID(t *testing.T) {
 		Now:       func() time.Time { return now }})
 	wait := startPipeline(p)
 
-	presetID := uuid.Must(uuid.NewV7())
+	presetID := model.NewServerLogID(now) // stamped with the entry's Time, so kept
 	p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "empty"})
 	p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "preset", ID: presetID, RequestID: reqID})
 	shutdown(t, p)
@@ -212,16 +212,21 @@ func TestPipeline_RequestIDIsAUUIDOrEmpty(t *testing.T) {
 
 // The log's list narrows a time range by ID bound, which holds only while an
 // entry's ID and Time are one instant: Record mints the ID from the Time,
-// whether Record took the Time from the clock or the capture site set it.
+// whether Record took the Time from the clock or the capture site set it, and
+// mints again over a preset ID stamped with another time.
 func TestPipeline_IDIsStampedWithTheEntryTime(t *testing.T) {
 	const margin = time.Second // the list's slack either side of a bound
 	sink := &fakeSink{}
 	p := NewPipeline(Options{Source: "api", Sink: sink})
 	wait := startPipeline(p)
 	preset := time.Date(2026, 1, 2, 3, 4, 5, 678_000_000, time.UTC)
+	otherTimeID := model.NewServerLogID(preset.Add(-time.Hour))
+	inMarginID := model.NewServerLogID(preset.Add(-500 * time.Millisecond))
 	before := time.Now()
 	p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "clock"})
 	p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "preset", Time: preset})
+	p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "preset id of another time", Time: preset, ID: otherTimeID})
+	p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "preset id in margin", Time: preset, ID: inMarginID})
 	shutdown(t, p)
 	wait()
 
@@ -229,8 +234,14 @@ func TestPipeline_IDIsStampedWithTheEntryTime(t *testing.T) {
 	for _, b := range sink.snapshot() {
 		got = append(got, b...)
 	}
-	if len(got) != 2 {
-		t.Fatalf("sink got %d entries, want 2", len(got))
+	if len(got) != 4 {
+		t.Fatalf("sink got %d entries, want 4", len(got))
+	}
+	if got[2].ID == otherTimeID {
+		t.Errorf("a preset ID stamped an hour before the entry's Time was kept")
+	}
+	if got[3].ID != inMarginID {
+		t.Errorf("preset ID %s within the margin of its Time = %s, want it kept", inMarginID, got[3].ID)
 	}
 	for _, e := range got {
 		if e.ID.Version() != 7 {

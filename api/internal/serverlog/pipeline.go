@@ -109,7 +109,8 @@ func NewPipeline(o Options) *Pipeline {
 // in both cases the buffer takes no more.
 //
 // The ID is a UUIDv7 stamped with the entry's Time, which is what lets the
-// list narrow a time range by ID bound; nothing outside Record sets either.
+// list narrow a time range by ID bound; nothing outside Record sets either,
+// and a preset ID stamped more than idTimeMargin from the Time is minted again.
 // Whatever reaches RequestID, from a capture site or from Options.RequestID
 // (which returns a client's X-Request-ID as sent), leaves as a UUID in
 // canonical form or as nothing: a header is not the log's to keep.
@@ -117,7 +118,7 @@ func (p *Pipeline) Record(ctx context.Context, e model.ServerLogEntry) {
 	if e.Time.IsZero() {
 		e.Time = p.o.Now()
 	}
-	if e.ID == uuid.Nil {
+	if e.ID == uuid.Nil || !stampedNear(e.ID, e.Time) {
 		e.ID = model.NewServerLogID(e.Time)
 	}
 	if e.Source == "" {
@@ -143,6 +144,17 @@ func (p *Pipeline) Record(ctx context.Context, e model.ServerLogEntry) {
 	if !queued {
 		p.drop(DropBufferFull, 1)
 	}
+}
+
+// idTimeMargin is the slack ServerLogRepository.List leaves around a time
+// bound when it narrows by ID: an ID stamped further from its entry's Time
+// than this can fall outside the range the entry belongs in.
+const idTimeMargin = time.Second
+
+// stampedNear reports whether id's timestamp is within idTimeMargin of t.
+func stampedNear(id uuid.UUID, t time.Time) bool {
+	d := t.Sub(model.ServerLogIDTime(id))
+	return d > -idTimeMargin && d < idTimeMargin
 }
 
 // canonicalRequestID returns id as a UUID in its canonical spelling, or "" when

@@ -449,7 +449,7 @@ func mapSymbolsError(ctx context.Context, err error, name string) error {
 		return model.NewKeyedError(model.ErrNotFound, "path_not_found", "path not found in this ref", nil)
 	case errors.Is(err, serenaclient.ErrSymbolNotFound):
 		return model.NewKeyedError(model.ErrNotFound, "symbol_not_found", "symbol not found", nil)
-	case errors.As(err, &ambiguous):
+	case errors.As(err, &ambiguous) && len(ambiguous.Candidates) > 0:
 		list := strings.Join(ambiguous.Candidates, ", ")
 		what := strconv.Itoa(len(ambiguous.Candidates)) + " symbols match"
 		if name != "" {

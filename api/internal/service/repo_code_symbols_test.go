@@ -266,6 +266,7 @@ func TestRepoCodeSymbols_ErrorMapping(t *testing.T) {
 		{"symbol not found", serenaclient.ErrSymbolNotFound, model.ErrNotFound, "symbol_not_found", nil, "symbol not found"},
 		{"ambiguous", &serenaclient.AmbiguousError{Candidates: []string{"A[0]", "A[1]"}}, model.ErrConflict, "symbol_ambiguous", map[string]string{"candidates": "A[0], A[1]"}, "A[0], A[1]"},
 		{"ambiguous, no candidates", serenaclient.ErrAmbiguous, model.ErrConflict, "symbol_ambiguous", nil, "several symbols match"},
+		{"ambiguous, empty candidates", &serenaclient.AmbiguousError{}, model.ErrConflict, "symbol_ambiguous", nil, "several symbols match; ask again with a name path: "},
 		{"file unsupported", serenaclient.ErrFileUnsupported, model.ErrValidation, "symbol_file_unsupported", nil, "no language server"},
 		{"too large", serenaclient.ErrTooLarge, model.ErrValidation, "symbol_answer_too_large", nil, "too large"},
 		{"query failed", &serenaclient.QueryError{Text: "boom"}, model.ErrValidation, "symbol_query_failed", nil, "boom"},

@@ -1755,6 +1755,8 @@
   "agent.close.title": "Fermer cette session d'agent ?",
   "agent.close.body": "L'agent est d'abord invité à consigner dans Weaver ses décisions et les points mineurs reportés. Il est ensuite mis en pause, ses chats sont copiés dans Weaver, puis la session loom et son worktree sont supprimés. Poussez d'abord ce que vous voulez garder : le travail non poussé est perdu.",
   "agent.close.confirm": "Fermer la session",
+  "agent.close.skipOption": "Ignorer le récapitulatif",
+  "agent.close.skipOptionHint": "Tout ce que l'agent n'a pas encore consigné ne subsiste que dans le chat archivé.",
   "agent.close.step.pausing": "Mise en pause de l'agent…",
   "agent.close.step.wrapping_up_asking": "Demande à l'agent de consigner ses décisions et les points mineurs reportés…",
   "agent.close.step.wrapping_up_waiting": "En attente que l'agent consigne ses décisions et les points mineurs reportés…",

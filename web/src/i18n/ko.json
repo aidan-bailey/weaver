@@ -1755,6 +1755,8 @@
   "agent.close.title": "이 에이전트 세션을 닫을까요?",
   "agent.close.body": "먼저 에이전트에게 판단 내용과 미뤄 둔 사소한 사항을 Weaver에 기록하도록 요청합니다. 그런 다음 에이전트를 일시 중지하고 채팅을 Weaver로 복사한 뒤 loom 세션과 워크트리를 삭제합니다. 보관하려는 것은 먼저 푸시하세요. 푸시하지 않은 작업은 사라집니다.",
   "agent.close.confirm": "세션 닫기",
+  "agent.close.skipOption": "마무리 건너뛰기",
+  "agent.close.skipOptionHint": "에이전트가 아직 기록하지 않은 내용은 보관된 채팅에만 남습니다.",
   "agent.close.step.pausing": "에이전트를 일시 중지하는 중…",
   "agent.close.step.wrapping_up_asking": "에이전트에게 판단 내용과 미뤄 둔 사소한 사항을 기록하도록 요청하는 중…",
   "agent.close.step.wrapping_up_waiting": "에이전트가 판단 내용과 미뤄 둔 사소한 사항을 기록하기를 기다리는 중…",

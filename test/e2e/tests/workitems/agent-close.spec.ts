@@ -141,6 +141,50 @@ test.describe('Closing an agent session', () => {
     }
   });
 
+  test('a close with the wrap-up skipped is one confirm', async ({ page, request, testUser, testProject }) => {
+    const { repo, item } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+      await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+
+      await page.getByRole('button', { name: 'Close session', exact: true }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: 'Close this agent session?', exact: true })).toBeVisible();
+      await dialog.getByRole('checkbox', { name: 'Skip the wrap-up', exact: true }).check();
+      await expect(dialog.getByText("Anything the agent hasn't recorded yet stays only in the archived chat.", { exact: true })).toBeVisible();
+      const closed = page.waitForRequest(isCloseOf(testProject.key, item.item_number));
+      await dialog.getByRole('button', { name: 'Close session', exact: true }).click();
+      expect((await closed).postDataJSON()).toEqual({ skip_wrap_up: true });
+      await expect(dialog).not.toBeVisible({ timeout: 15000 });
+
+      // The wrap-up is already skipped: the pane offers no Skip wrap-up, and says the session is closing.
+      await expect(page.getByText('Closing', { exact: true }).filter({ visible: true }).first()).toBeVisible({ timeout: 15000 });
+      await expect(page.getByRole('button', { name: 'Skip wrap-up', exact: true })).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('a plain close sends no body', async ({ page, request, testUser, testProject }) => {
+    const { repo, item } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+      await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+
+      await page.getByRole('button', { name: 'Close session', exact: true }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('checkbox', { name: 'Skip the wrap-up', exact: true })).not.toBeChecked();
+      const closed = page.waitForRequest(isCloseOf(testProject.key, item.item_number));
+      await dialog.getByRole('button', { name: 'Close session', exact: true }).click();
+      expect((await closed).postData()).toBeNull();
+      await expect(dialog).not.toBeVisible({ timeout: 15000 });
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
   test('closes an agent from its row in the dock list without opening its session', async ({ page, request, testUser, testProject }) => {
     const { repo, item: a, displayId: idA } = await setUpAgentItem(request, testUser, testProject);
     try {

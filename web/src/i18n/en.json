@@ -1292,6 +1292,8 @@
   "agent.close.title": "Close this agent session?",
   "agent.close.body": "The agent is first asked to record its rulings and deferred minors in Weaver. Then it is paused, its chats are copied into Weaver, and the loom session and its worktree are deleted. Push anything you want to keep first: unpushed work is lost.",
   "agent.close.confirm": "Close session",
+  "agent.close.skipOption": "Skip the wrap-up",
+  "agent.close.skipOptionHint": "Anything the agent hasn't recorded yet stays only in the archived chat.",
   "agent.close.step.pausing": "Pausing the agent…",
   "agent.close.step.wrapping_up_asking": "Asking the agent to record its rulings and deferred minors…",
   "agent.close.step.wrapping_up_waiting": "Waiting for the agent to record its rulings and deferred minors…",

@@ -1069,7 +1069,7 @@ holding its loom rows before its chats (`railEntries`, `railGroups` in
 against a 30-second clock (`useNow`, `web/src/hooks/useNow.ts`).
 A live session can be closed from its row as well as from its pane: the dock list's rows (`ListRow.closable`),
 the rail's loom rows and both Agents tables carry a Close session control that asks first
-(`CloseAgentModal`). A table's row draws `CloseAgentButton` (through `AgentRowClose`, both in
+(`CloseAgentModal`, whose Skip the wrap-up tick, `SkipWrapUpOption`, sends `skip_wrap_up` with the close). Every close request goes through `useCloseAgents` (`web/src/hooks/useAgentSession.ts`), which refetches what a close changes and tells the dock (`noteAgentClose`) which session was asked to close. A table's row draws `CloseAgentButton` (through `AgentRowClose`, both in
 `web/src/components/agent/`), which owns its confirm; the dock list's and the rail's rows draw only the icon
 (`CloseAgentIcon`), and the dock and the rail each own one dialog for whichever row is being closed, so a row
 that re-renders, or moves to another group, never takes an open confirm with it. The list and the

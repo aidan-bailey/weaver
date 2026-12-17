@@ -42,6 +42,8 @@ const closedActions: DockActions = {
   getDraft: () => '',
   saveDraft: () => {},
   setPinFolded: () => {},
+  noteAgentClose: () => {},
+  agentCloseSeen: () => {},
 }
 
 const closedHalves: DockHalves = { assistant: false, agents: false }

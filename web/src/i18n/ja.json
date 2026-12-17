@@ -1755,6 +1755,8 @@
   "agent.close.title": "このエージェントセッションを閉じますか？",
   "agent.close.body": "まずエージェントに、判断内容と先送りした軽微な事項を Weaver に記録するよう依頼します。そのあとエージェントを一時停止し、そのチャットを Weaver にコピーしたうえで、loom セッションとその worktree を削除します。残したいものは先にプッシュしてください。プッシュしていない作業は失われます。",
   "agent.close.confirm": "セッションを閉じる",
+  "agent.close.skipOption": "まとめをスキップ",
+  "agent.close.skipOptionHint": "エージェントがまだ記録していない内容は、アーカイブされたチャットにのみ残ります。",
   "agent.close.step.pausing": "エージェントを一時停止しています…",
   "agent.close.step.wrapping_up_asking": "判断内容と先送りした軽微な事項を記録するようエージェントに依頼しています…",
   "agent.close.step.wrapping_up_waiting": "エージェントが判断内容と先送りした軽微な事項を記録するのを待っています…",

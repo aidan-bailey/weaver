@@ -664,6 +664,14 @@ export function DockProvider({ children }: { children: ReactNode }) {
     else drafts.current.set(sessionId, text)
   }, [])
 
+  // The close each item's user last asked for, itemKey -> Weaver session ID; a ref, so a close re-renders nothing.
+  const closeAsks = useRef(new Map<string, string>())
+  const noteAgentClose = useCallback((item: DockItem, sessionId: string) => {
+    closeAsks.current.set(itemKey(refOfDockItem(item)), sessionId)
+  }, [])
+  // Nothing reads the asks yet, so seeing a close end does nothing.
+  const agentCloseSeen = useCallback(() => {}, [])
+
   const setPinFolded = useCallback(
     (v: boolean) => {
       setPinFoldedLocal(v)
@@ -676,11 +684,11 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const actions = useMemo<DockActions>(
     () => ({
       setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showChat, showItem, setListOpen, toggleList, pickGeneral, pickRow, showPageItem, chooseChat, closeChats,
-      adoptDraft, setExtras, reportPageItem, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded,
+      adoptDraft, setExtras, reportPageItem, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded, noteAgentClose, agentCloseSeen,
     }),
     [
       setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showChat, showItem, setListOpen, toggleList, pickGeneral, pickRow, showPageItem, chooseChat, closeChats,
-      adoptDraft, reportPageItem, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded,
+      adoptDraft, reportPageItem, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded, noteAgentClose, agentCloseSeen,
     ],
   )
   const savedWidth = prefs.width

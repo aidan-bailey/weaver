@@ -1755,6 +1755,8 @@
   "agent.close.title": "Diese Agentensitzung schließen?",
   "agent.close.body": "Der Agent wird zuerst gebeten, seine Entscheidungen und zurückgestellten Kleinigkeiten in Weaver festzuhalten. Danach wird er pausiert, seine Chats werden in Weaver kopiert, und die Loom-Sitzung und ihr Worktree werden gelöscht. Pushe vorher alles, was du behalten willst: Nicht gepushte Arbeit geht verloren.",
   "agent.close.confirm": "Sitzung schließen",
+  "agent.close.skipOption": "Den Abschluss überspringen",
+  "agent.close.skipOptionHint": "Alles, was der Agent noch nicht festgehalten hat, bleibt nur im archivierten Chat erhalten.",
   "agent.close.step.pausing": "Agent wird pausiert…",
   "agent.close.step.wrapping_up_asking": "Agent wird gebeten, seine Entscheidungen und zurückgestellten Kleinigkeiten festzuhalten…",
   "agent.close.step.wrapping_up_waiting": "Warte darauf, dass der Agent seine Entscheidungen und zurückgestellten Kleinigkeiten festhält…",

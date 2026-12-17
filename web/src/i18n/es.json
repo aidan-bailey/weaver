@@ -1755,6 +1755,8 @@
   "agent.close.title": "¿Cerrar esta sesión de agente?",
   "agent.close.body": "Primero se pide al agente que registre en Weaver sus decisiones y los detalles menores aplazados. Después se pone en pausa, sus chats se copian en Weaver y se eliminan la sesión de loom y su worktree. Haz push de lo que quieras conservar antes: el trabajo sin subir se pierde.",
   "agent.close.confirm": "Cerrar sesión",
+  "agent.close.skipOption": "Omitir el cierre ordenado",
+  "agent.close.skipOptionHint": "Lo que el agente aún no haya registrado solo quedará en el chat archivado.",
   "agent.close.step.pausing": "Pausando el agente…",
   "agent.close.step.wrapping_up_asking": "Pidiendo al agente que registre sus decisiones y los detalles menores aplazados…",
   "agent.close.step.wrapping_up_waiting": "Esperando a que el agente registre sus decisiones y los detalles menores aplazados…",

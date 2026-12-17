@@ -123,6 +123,30 @@ func TestStartRun_StopsALiveProcessAndStartsFresh(t *testing.T) {
 	}
 }
 
+// A run on another agent's tool set that an older runner cannot start is
+// refused before the chat's live process is stopped or its key revoked.
+func TestStartRun_OutdatedRunnerStopsNothing(t *testing.T) {
+	e := newRunEnv(t)
+	conv := e.readerChat(t, 7)
+	old := e.liveIdle(conv, e.now)
+	err := e.svc.StartRun(context.Background(), conv, e.turn)
+	if errKey(err) != "assistant_runner_outdated" {
+		t.Fatalf("err = %v, want assistant_runner_outdated", err)
+	}
+	if got := e.runner.stoppedCopy(); len(got) != 0 {
+		t.Fatalf("stopped %v, want nothing", got)
+	}
+	if e.keys.wasRevoked(old) {
+		t.Fatal("the live process's key was revoked for a run that was refused")
+	}
+	if turns := e.runner.turnsCopy(); len(turns) != 0 {
+		t.Fatalf("turns %+v", turns)
+	}
+	if n := len(e.keys.minted); n != 0 {
+		t.Fatalf("%d keys minted", n)
+	}
+}
+
 func TestStartRun_StoresTheRunRefOnTheUserMessage(t *testing.T) {
 	e := newRunEnv(t)
 	if err := e.svc.StartRun(context.Background(), e.conv, e.turn); err != nil {

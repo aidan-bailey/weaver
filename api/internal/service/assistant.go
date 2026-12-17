@@ -971,8 +971,21 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 			return nil, err
 		}
 	}
+	// Only a turn that starts a process can meet an older runner, which would
+	// run it on the assistant set. Checked before a run retires the chat's
+	// process and before making room, so no process is stopped for a turn that
+	// is refused.
+	knows := func() error {
+		if agent.Set.Name == assistant.ToolSetAssistant {
+			return nil
+		}
+		return s.runnerKnows(ctx, agent.Set.Name)
+	}
 	needKey := row.APIKeyID == nil
 	if run != nil {
+		if err := knows(); err != nil {
+			return nil, err
+		}
 		if err := s.retireForRun(ctx, id, row.APIKeyID); err != nil {
 			return nil, err
 		}
@@ -987,18 +1000,11 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 			needKey = true
 		}
 	}
-	// Only a turn that starts a process can meet an older runner, which would
-	// run it on the assistant set. Checked before making room, so no idle
-	// chat is stopped for a turn that is refused.
-	knows := func() error {
-		if agent.Set.Name == assistant.ToolSetAssistant {
-			return nil
-		}
-		return s.runnerKnows(ctx, agent.Set.Name)
-	}
 	if needKey {
-		if err := knows(); err != nil {
-			return nil, err
+		if run == nil { // a run's turn was checked before its retire
+			if err := knows(); err != nil {
+				return nil, err
+			}
 		}
 		// This turn starts a process. Hold the user's cap lock until the
 		// runner lists it, so two sends cannot both pass the check.

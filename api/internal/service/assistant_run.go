@@ -728,7 +728,13 @@ func (s *AssistantRunService) postFailureComment(ctx context.Context, info *mode
 		body = fmt.Sprintf("**The %[1]s run failed.** Moving this item from %[2]s to %[3]s started a run in the mover's %[1]s chat on this item, and it failed: %[4]s.",
 			r.AgentName, r.FromName, r.ToName, s.failureSentence(r, key, params))
 	}
-	if started {
+	switch {
+	case !started:
+	case key == assistantRunTurnFailed && params["code"] == assistantRunChatStopped:
+		// New chat wipes the transcript, and chat_stopped does not say
+		// whether that is how the chat stopped.
+		body += " Unless the chat was reset with New chat, it shows how far the run got."
+	default:
 		body += " The chat shows how far it got."
 	}
 	_, err = s.comments.CreateComment(ctx, info, ref.ProjectKey, ref.Number, CreateCommentInput{

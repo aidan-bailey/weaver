@@ -388,7 +388,7 @@ func (e *runSvcEnv) queueFor(t *testing.T, agent ResolvedAgent, item, user uuid.
 
 // notes lists the failure notes left so far, read from the failure events
 // (reason, params, run) and the comments (whether the body says the chat shows
-// how far the run got), oldest first. An event is paired with the first
+// how far the run got, in either wording), oldest first. An event is paired with the first
 // comment of its mover not yet paired, since each run the helpers build has a
 // mover of its own; a note whose comment was never posted (the mover or item
 // unreadable, or CreateComment failing) has none, and started stays false.
@@ -402,7 +402,8 @@ func (e *runSvcEnv) notes() []runSvcNote {
 		for i, c := range e.comments.posted {
 			if !paired[i] && ev.ActorID != nil && c.info.UserID == *ev.ActorID {
 				paired[i] = true
-				n.started = strings.HasSuffix(c.input.Body, "The chat shows how far it got.")
+				n.started = strings.HasSuffix(c.input.Body, "The chat shows how far it got.") ||
+					strings.HasSuffix(c.input.Body, "Unless the chat was reset with New chat, it shows how far the run got.")
 				break
 			}
 		}
@@ -1132,25 +1133,26 @@ func TestAssistantRunEnded_BusyChatIsLeftAlone(t *testing.T) {
 
 func TestAssistantRunEnded_SentencesByReasonAndCode(t *testing.T) {
 	skill := "the skill /triage no longer exists for this item"
+	shows := " The chat shows how far it got."
 	for _, tc := range []struct {
-		key, code, want string
+		key, code, want, suffix string
 	}{
-		{"assistant_run_turn_failed", "usage_limit", "the assistant's Claude account reached its usage limit"},
-		{"assistant_run_turn_failed", "not_signed_in", "the assistant's Claude account is signed out"},
-		{"assistant_run_turn_failed", "claude_crashed", "the assistant's process stopped unexpectedly"},
-		{"assistant_run_turn_failed", "mcp_unavailable", "the assistant could not reach Weaver's tools"},
-		{"assistant_run_turn_failed", "chat_stopped", "the chat was stopped while it ran (closed, reset, stopped while idle, or the assistant switched off)"},
-		{"assistant_run_turn_failed", "weird", "the assistant reported an error (weird)"},
-		{"transition_action_needs_admin", "", "only a system admin's move can run the assistant, and the mover no longer is one"},
-		{"assistant_unavailable", "", "the AI assistant is not available"},
-		{"assistant_skill_unknown", "", skill},
-		{"transition_action_agent_unknown", "", "the agent Assistant no longer exists"},
-		{"assistant_toolset_unknown", "", "the assistant runner does not know the tool set of the agent Assistant"},
-		{"transition_action_agent_not_unattended", "", "the agent Assistant can no longer run from a move (its unattended rule is off)"},
-		{"assistant_run_timed_out", "", "it was still running after 30 minutes and was stopped"},
-		{"assistant_run_interrupted", "", "Weaver restarted while it was running"},
-		{"assistant_run_start_failed", "", "it could not be started"},
-		{"something_else", "", "it could not be started"},
+		{"assistant_run_turn_failed", "usage_limit", "the assistant's Claude account reached its usage limit", shows},
+		{"assistant_run_turn_failed", "not_signed_in", "the assistant's Claude account is signed out", shows},
+		{"assistant_run_turn_failed", "claude_crashed", "the assistant's process stopped unexpectedly", shows},
+		{"assistant_run_turn_failed", "mcp_unavailable", "the assistant could not reach Weaver's tools", shows},
+		{"assistant_run_turn_failed", "chat_stopped", "the chat was stopped while it ran (closed, reset, stopped while idle, or the assistant switched off)", " Unless the chat was reset with New chat, it shows how far the run got."},
+		{"assistant_run_turn_failed", "weird", "the assistant reported an error (weird)", shows},
+		{"transition_action_needs_admin", "", "only a system admin's move can run the assistant, and the mover no longer is one", shows},
+		{"assistant_unavailable", "", "the AI assistant is not available", shows},
+		{"assistant_skill_unknown", "", skill, shows},
+		{"transition_action_agent_unknown", "", "the agent Assistant no longer exists", shows},
+		{"assistant_toolset_unknown", "", "the assistant runner does not know the tool set of the agent Assistant", shows},
+		{"transition_action_agent_not_unattended", "", "the agent Assistant can no longer run from a move (its unattended rule is off)", shows},
+		{"assistant_run_timed_out", "", "it was still running after 30 minutes and was stopped", shows},
+		{"assistant_run_interrupted", "", "Weaver restarted while it was running", shows},
+		{"assistant_run_start_failed", "", "it could not be started", shows},
+		{"something_else", "", "it could not be started", shows},
 	} {
 		e := newRunSvcEnv(t, 2)
 		r := e.runningRun()
@@ -1162,7 +1164,7 @@ func TestAssistantRunEnded_SentencesByReasonAndCode(t *testing.T) {
 		if len(e.comments.posted) != 1 {
 			t.Fatalf("%s/%s: comments = %d", tc.key, tc.code, e.comments.count())
 		}
-		wantSuffix := "it failed: " + tc.want + ". The chat shows how far it got."
+		wantSuffix := "it failed: " + tc.want + "." + tc.suffix
 		if body := e.comments.posted[0].input.Body; !strings.HasSuffix(body, wantSuffix) {
 			t.Errorf("%s/%s: body = %q, want suffix %q", tc.key, tc.code, body, wantSuffix)
 		}

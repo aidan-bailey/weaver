@@ -448,21 +448,27 @@ func TestPipeline_ShutdownWithoutRunWritesQueueAndIsIdempotent(t *testing.T) {
 }
 
 func TestPipeline_ShutdownGivesUpWhenContextEnds(t *testing.T) {
-	sink := &fakeSink{block: make(chan struct{})} // Write hangs until its context ends
-	defer close(sink.block)
-	p := NewPipeline(Options{Source: "api", Sink: sink, WriteAttempts: 1, WriteTimeout: 300 * time.Millisecond})
+	// A sink that ignores its context, so only Shutdown's own wait on its
+	// deadline can return it while the write hangs.
+	release := make(chan struct{})
+	sink := sinkFunc(func(context.Context, []model.ServerLogEntry) error {
+		<-release
+		return nil
+	})
+	p := NewPipeline(Options{Source: "api", Sink: sink, WriteAttempts: 1, WriteTimeout: time.Minute})
 	wait := startPipeline(p)
+	defer func() { close(release); wait() }()
 	p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "x"})
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
+	start := time.Now()
 	returned := make(chan struct{})
 	go func() { p.Shutdown(ctx); close(returned) }()
 	select {
 	case <-returned:
-	case <-time.After(waitFor):
-		t.Fatal("Shutdown did not return once its context ended")
+	case <-time.After(time.Second):
+		t.Fatalf("Shutdown had not returned %v after its 100ms context", time.Since(start))
 	}
-	wait()
 }
 
 func TestPipeline_RunContextEndWritesQueue(t *testing.T) {

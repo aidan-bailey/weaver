@@ -375,8 +375,7 @@ func (h *SystemSettingHandler) SetModelProvider(w http.ResponseWriter, r *http.R
 			}
 		}
 		if cfg.APIKey == "" {
-			handleSystemSettingError(w, r, model.NewKeyedError(model.ErrValidation,
-				"model_provider_key_required", "Enter the API key.", nil), "model provider key required")
+			handleSystemSettingError(w, r, model.ErrModelProviderKeyRequired(), "model provider key required")
 			return
 		}
 	} else {

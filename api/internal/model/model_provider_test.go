@@ -113,6 +113,35 @@ func TestValidateModelProviderKey(t *testing.T) {
 	}
 }
 
+// The handler and the service raise these, and the web app looks the key up.
+// Each call builds its own error, since a KeyedError's Params can be written.
+func TestModelProviderErrorConstructors(t *testing.T) {
+	cases := map[string]struct {
+		make     func() *KeyedError
+		key, msg string
+	}{
+		"key required":  {ErrModelProviderKeyRequired, "model_provider_key_required", "Enter the API key."},
+		"generic write": {ErrModelProviderGenericWrite, "model_provider_generic_write", "The model provider is saved and removed through its own settings card."},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := c.make()
+			if !errors.Is(err, ErrValidation) {
+				t.Errorf("error %v does not wrap ErrValidation", err)
+			}
+			if k, _ := ErrorKey(err); k != c.key {
+				t.Errorf("ErrorKey = %q, want %q", k, c.key)
+			}
+			if !strings.HasPrefix(err.Error(), c.msg+":") {
+				t.Errorf("message = %q, want it to start with %q", err.Error(), c.msg)
+			}
+			if c.make() == err {
+				t.Error("two calls returned the same error")
+			}
+		})
+	}
+}
+
 func TestMaskModelProviderValue(t *testing.T) {
 	t.Run("masks the key", func(t *testing.T) {
 		got := MaskModelProviderValue(json.RawMessage(`{"provider":"anthropic","model":"m","base_url":"","api_key":"Q0lQSEVS"}`))

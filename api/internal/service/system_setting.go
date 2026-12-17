@@ -110,8 +110,7 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 	}
 	// The model provider holds a ciphertext key that only its own route may write.
 	if key == model.SettingModelProvider {
-		return nil, model.NewKeyedError(model.ErrValidation, "model_provider_generic_write",
-			"The model provider is saved and removed through its own settings card.", nil)
+		return nil, model.ErrModelProviderGenericWrite()
 	}
 
 	// Prevent enabling semantic search without Ollama available
@@ -329,8 +328,7 @@ func (s *SystemSettingService) Delete(ctx context.Context, info *model.AuthInfo,
 		return err
 	}
 	if key == model.SettingModelProvider {
-		return model.NewKeyedError(model.ErrValidation, "model_provider_generic_write",
-			"The model provider is saved and removed through its own settings card.", nil)
+		return model.ErrModelProviderGenericWrite()
 	}
 	if err := s.checkSignInKept(ctx, info, key, nil); err != nil {
 		return err
@@ -684,8 +682,7 @@ func (s *SystemSettingService) SetModelProvider(ctx context.Context, info *model
 		return model.ModelProviderConfig{}, err
 	}
 	if cfg.APIKey == "" {
-		return model.ModelProviderConfig{}, model.NewKeyedError(model.ErrValidation,
-			"model_provider_key_required", "Enter the API key.", nil)
+		return model.ModelProviderConfig{}, model.ErrModelProviderKeyRequired()
 	}
 	raw, err := json.Marshal(cfg)
 	if err != nil {

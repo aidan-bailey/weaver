@@ -103,6 +103,21 @@ func errModelProviderKeyInvalid() error {
 		"The API key can't contain spaces or line breaks. Paste the key on its own.", nil)
 }
 
+// ErrModelProviderKeyRequired is the error for a model provider saved with no
+// API key, new or kept. It is a function, not a variable, because a
+// KeyedError's Params map can be written by whoever holds it.
+func ErrModelProviderKeyRequired() *KeyedError {
+	return NewKeyedError(ErrValidation, "model_provider_key_required", "Enter the API key.", nil)
+}
+
+// ErrModelProviderGenericWrite is the error for a write or delete of the model
+// provider setting through the generic settings routes: the setting holds a
+// ciphertext key that only its own route may write.
+func ErrModelProviderGenericWrite() *KeyedError {
+	return NewKeyedError(ErrValidation, "model_provider_generic_write",
+		"The model provider is saved and removed through its own settings card.", nil)
+}
+
 // MaskModelProviderValue returns the stored setting value with a non-empty
 // api_key replaced by PasswordMask. A value that is not a JSON object comes
 // back as {}, never as the input, so a corrupt row cannot leak through a read.

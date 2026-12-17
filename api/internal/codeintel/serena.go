@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 	"gopkg.in/yaml.v3"
@@ -177,8 +178,9 @@ const (
 // fetched ahead of time (pyright's never is), so a link to the whole shared
 // directory, which is read-only, would fail the first Python instance; the
 // links give it the fetched servers and leave it a place to make its own.
-// An earlier run's own copy of a fetched server is replaced by its link. It
-// does nothing when the spec has no such directory.
+// An earlier run's own copy of a fetched server is replaced by its link, and a
+// link to a server the shared directory no longer has is removed. It does
+// nothing when the spec has no such directory.
 func linkLanguageServers(spec InstanceSpec) error {
 	if spec.LanguageServersDir == "" {
 		return nil
@@ -215,6 +217,41 @@ func linkLanguageServers(spec InstanceSpec) error {
 			if err := linkTo(filepath.Join(static, srv.Name()), filepath.Join(from, srv.Name())); err != nil {
 				return err
 			}
+		}
+	}
+	if err := removeGoneLinks(root, spec.LanguageServersDir); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(filepath.Join(root, staticName)); err == nil && fi.IsDir() {
+		return removeGoneLinks(filepath.Join(root, staticName), spec.LanguageServersDir)
+	}
+	return nil
+}
+
+// removeGoneLinks removes each link in dir that points into shared at
+// something no longer there: a server dropped from the image. Anything else
+// stays, above all a real directory, which is Serena's own copy of a server it
+// fetched itself.
+func removeGoneLinks(dir, shared string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", dir, err)
+	}
+	prefix := filepath.Clean(shared) + string(filepath.Separator)
+	for _, e := range entries {
+		path := filepath.Join(dir, e.Name())
+		if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		to, err := os.Readlink(path)
+		if err != nil || !strings.HasPrefix(filepath.Clean(to), prefix) {
+			continue
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			return fmt.Errorf("removing %s: %w", path, err)
 		}
 	}
 	return nil

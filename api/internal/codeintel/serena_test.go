@@ -1,6 +1,7 @@
 package codeintel
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -346,6 +347,29 @@ func TestWriteSerenaFiles_LinksLanguageServers(t *testing.T) {
 		to, err := os.Readlink(filepath.Join(spec.Home, "language_servers", "static", "Fetched"))
 		check(t, err)
 		wantEqual(t, "link target", to, filepath.Join(shared, "static", "Fetched"))
+	})
+	t.Run("a link to a server the shared tree no longer has is removed, and the home's own directories kept", func(t *testing.T) {
+		spec := testSpec(t, "go")
+		spec.LanguageServersDir = shared
+		home := filepath.Join(spec.Home, "language_servers")
+		check(t, os.MkdirAll(filepath.Join(home, "static", "Pyright"), 0o755))
+		check(t, os.WriteFile(filepath.Join(home, "static", "Pyright", "state"), []byte("x"), 0o644))
+		check(t, os.Symlink(filepath.Join(shared, "static", "Gone"), filepath.Join(home, "static", "Gone")))
+		check(t, os.Symlink(filepath.Join(shared, "gone.txt"), filepath.Join(home, "gone.txt")))
+		// A dangling link the supervisor did not make points outside the shared tree.
+		check(t, os.Symlink(filepath.Join(t.TempDir(), "absent"), filepath.Join(home, "static", "Other")))
+		_, err := WriteSerenaFiles(spec)
+		check(t, err)
+		for _, gone := range []string{"static/Gone", "gone.txt"} {
+			if _, err := os.Lstat(filepath.Join(home, gone)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s: Lstat error %v, want the dangling link removed", gone, err)
+			}
+		}
+		wantEqual(t, "own file", readFile(t, spec.Home, "language_servers/static/Pyright/state"), "x")
+		if _, err := os.Lstat(filepath.Join(home, "static", "Other")); err != nil {
+			t.Errorf("a link outside the shared tree was touched: %v", err)
+		}
+		wantEqual(t, "file through the link", readFile(t, spec.Home, "language_servers/static/Fetched/ls"), "fetched")
 	})
 	t.Run("no directory leaves the home alone", func(t *testing.T) {
 		spec := testSpec(t, "go")

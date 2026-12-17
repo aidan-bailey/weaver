@@ -204,23 +204,37 @@ test.describe('Pull requests', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(comment).toHaveCount(0);
     // The deletion is the server's, not only the page's.
+    const recompared = page.waitForResponse((res) => isCompare(res.url()));
     await page.reload();
+    await recompared;
     await expect(page.getByRole('heading', { level: 1 })).toContainText('Add the pull helper');
     await expect(page.getByTestId('pull-request-event').first()).toBeVisible();
     await expect(page.getByTestId('pull-request-comment')).toHaveCount(0);
 
-    // Close shows Closed and a timeline line; Reopen undoes both.
+    // Close shows Closed and a timeline line, and reads the compare once, since a closed pull request compares
+    // differently; Reopen undoes both and reads it once more.
     const events = page.getByTestId('pull-request-event');
+    compares.length = 0;
+    let comparedAgain = page.waitForResponse((res) => isCompare(res.url()));
     await page.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(page.getByText('Closed', { exact: true }).first()).toBeVisible();
     await expect(events.filter({ hasText: 'closed this pull request' })).toHaveCount(1);
     await expect(page.getByRole('button', { name: 'Reopen', exact: true })).toBeVisible();
+    await comparedAgain;
+    await page.waitForTimeout(2000);
+    expect(compares, 'a close reads the compare once').toHaveLength(1);
+    compares.length = 0;
+    comparedAgain = page.waitForResponse((res) => isCompare(res.url()));
     await page.getByRole('button', { name: 'Reopen', exact: true }).click();
     await expect(page.getByText('Open', { exact: true }).first()).toBeVisible();
     await expect(events.filter({ hasText: 'reopened this pull request' })).toHaveCount(1);
     await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
+    await comparedAgain;
+    await page.waitForTimeout(2000);
+    expect(compares, 'a reopen reads the compare once').toHaveLength(1);
 
-    // Edit changes the title.
+    // Edit changes the title, and the timeline's refetch shows it; the compare reads no title, so it is not read.
+    compares.length = 0;
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('heading', { name: 'Edit pull request', exact: true })).toBeVisible();
@@ -228,6 +242,8 @@ test.describe('Pull requests', () => {
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByTestId('pull-request-title')).toHaveText('Add the pull helper, edited');
     await expect(events.filter({ hasText: 'edited the title or description' })).toHaveCount(1);
+    await page.waitForTimeout(2000);
+    expect(compares, 'a title edit re-read the compare').toEqual([]);
   });
 
   test('editing a second comment asks before dropping an unsaved edit', async ({ page, request, testUser, testProject }) => {

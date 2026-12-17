@@ -3,11 +3,10 @@ import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import {
-  createWorkspaceRepo, driveAgent, LOOM_WORKSPACE, loomSessionId, pauseStubSession, PULL_BRANCH, setStubBranch, setStubCreateFaults, setUpAgentItem,
+  BASE_URL, createWorkspaceRepo, driveAgent, LOOM_WORKSPACE, loomSessionId, pauseStubSession, PULL_BRANCH, setStubBranch, setStubCreateFaults, setUpAgentItem,
   setUpPullRequestItem, startAgentAndWait, stubSessions,
 } from '../../lib/loom';
-
-const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+import { openThroughApi } from '../../lib/pullRequests';
 
 // A person's move across a workflow transition runs that transition's agentic
 // actions (through the loom stub here) and reports the first failure as a
@@ -67,18 +66,31 @@ async function moveCard(page: Page, title: string, toStatus: string) {
 const sessionsFor = async (request: APIRequestContext, displayId: string) =>
   (await stubSessions(request)).filter((s) => s.created.title.startsWith(`[${displayId}]`));
 
+type MoveAction = { from: string; to: string; input: Partial<Omit<api.TransitionAction, 'id' | 'transition_id' | 'position' | 'created_by'>> };
+/** What a set-up gives the test body: at least the item and its display ID. */
+type AgentItemSetUp = { item: { item_number: number }; displayId: string };
+type SetUp<T extends AgentItemSetUp> = (request: APIRequestContext, testUser: TestUser, testProject: TestProject) => Promise<T>;
+
 /**
  * A system workflow with `actions` added, set as the project's Task and default workflow before the agent item is made,
  * so the item starts in Open. The workflow is removed afterwards (the project may still hold it; then it stays).
  * `setUp` makes the item (setUpAgentItem unless a test needs another, such as setUpPullRequestItem).
  */
-async function withWorkflow<T extends { item: { item_number: number }; displayId: string } = Awaited<ReturnType<typeof setUpAgentItem>>>(
+async function withWorkflow(
+  request: APIRequestContext, testUser: TestUser, testProject: TestProject, actions: MoveAction[],
+  body: (setup: Awaited<ReturnType<typeof setUpAgentItem>>) => Promise<void>,
+): Promise<void>;
+async function withWorkflow<T extends AgentItemSetUp>(
+  request: APIRequestContext, testUser: TestUser, testProject: TestProject, actions: MoveAction[],
+  body: (setup: T) => Promise<void>, setUp: SetUp<T>,
+): Promise<void>;
+async function withWorkflow(
   request: APIRequestContext,
   testUser: TestUser,
   testProject: TestProject,
-  actions: { from: string; to: string; input: Partial<Omit<api.TransitionAction, 'id' | 'transition_id' | 'position' | 'created_by'>> }[],
-  body: (setup: T) => Promise<void>,
-  setUp: (request: APIRequestContext, testUser: TestUser, testProject: TestProject) => Promise<T> = setUpAgentItem as never,
+  actions: MoveAction[],
+  body: (setup: AgentItemSetUp) => Promise<void>,
+  setUp: SetUp<AgentItemSetUp> = setUpAgentItem,
 ) {
   const adminToken = getAdminToken();
   const wf = await createExampleWorkflow(request);
@@ -247,8 +259,9 @@ test.describe('Transition actions on a person\'s move', () => {
   }
 
   test('a start that continues the branch sends it and takes over the pull request', async ({ page, request, testUser, testProject }) => {
-    // The old session closes on the worker's 30 s ticks, and the queued start runs on a 15 s tick after that.
-    test.setTimeout(240000);
+    // The pull request waits up to 60 s for its head, the old session closes on the worker's 30 s ticks, and the
+    // queued start runs on a 15 s tick after that.
+    test.setTimeout(300000);
     await withWorkflow(
       request, testUser, testProject,
       [
@@ -259,15 +272,9 @@ test.describe('Transition actions on a person\'s move', () => {
         await startAgentAndWait(request, testUser, testProject.key, item.item_number);
 
         // Open a pull request over the first session's branch, as the page does.
+        const pr = await openThroughApi(request, testUser, testProject, item, 'Add the pull helper');
         const headers = { Authorization: `Bearer ${testUser.token}` };
         const itemUrl = `${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}`;
-        const listed = await request.get(`${itemUrl}/pull-requests/sessions`, { headers });
-        if (!listed.ok()) throw new Error(`List sessions failed (${listed.status()}): ${await listed.text()}`);
-        const opened = await request.post(`${BASE_URL}/api/v1/default/projects/${testProject.key}/pull-requests`, {
-          headers, data: { session_id: (await listed.json()).data[0].id, title: 'Add the pull helper', description: 'Opened by the spec.' },
-        });
-        if (opened.status() !== 201) throw new Error(`Open pull request failed (${opened.status()}): ${await opened.text()}`);
-        const pr = (await opened.json()).data as { number: number };
 
         const agentSession = async () => (await (await request.get(`${itemUrl}/agent-session`, { headers })).json()).data;
         const firstRowId: string = (await agentSession()).session.id;

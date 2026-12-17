@@ -12,7 +12,8 @@ export const LOOM_STUB_URL = process.env.LOOM_STUB_URL || 'http://localhost:7421
 /** The integration token the stub checks (LOOM_TOKEN in docker-compose.e2e.yml). */
 export const LOOM_STUB_TOKEN = 'e2e-loom-token';
 
-const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+/** The web app's origin, which serves the API under /api/v1. */
+export const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 const PASSWORD = 'TestPass123!';
 
 /** The bot user LOOM_AGENT_USER names: created once, shared by every spec (never deactivated). */

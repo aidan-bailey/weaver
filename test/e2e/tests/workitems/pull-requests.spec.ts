@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import {
+  BASE_URL,
   PULL_BRANCH,
   createLoggedInUser,
   killStubSession,
@@ -13,8 +14,7 @@ import {
   startAgentAndWait,
   stubLandCalls,
 } from '../../lib/loom';
-
-const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+import { openThroughApi, pullsUrl } from '../../lib/pullRequests';
 
 // A pull request over a session's branch, read from the git mirror. The repository mirrors pulls.git
 // (test/e2e/fixtures/git/make-fixture.sh), whose branch e2e/pull-work is one commit ("pull work", adding
@@ -26,7 +26,6 @@ test.use({ viewport: { width: 1440, height: 900 } });
 
 type Item = Awaited<ReturnType<typeof setUpPullRequestItem>>['item'];
 
-const pullsUrl = (projectKey: string) => `${BASE_URL}/api/v1/default/projects/${projectKey}/pull-requests`;
 const tabOf = (page: Page, name: string) => page.getByRole('button', { name, exact: false });
 
 /** The item with a started agent, its repository `pulls-<suffix>`, and the pull request's reference `pulls-<suffix>!1`. */
@@ -36,39 +35,11 @@ async function setUpStartedItem(request: APIRequestContext, testUser: TestUser, 
   return { ...set, ref: `pulls-${set.suffix}!1` };
 }
 
-/** Waits until the pull request has recorded the branch's tip: the mirror had fetched it, or the worker's heads task has since. */
-async function waitForHead(request: APIRequestContext, testUser: TestUser, projectKey: string, repoId: string, number: number) {
-  await expect
-    .poll(
-      async () => {
-        const res = await request.get(`${pullsUrl(projectKey)}/${repoId}/${number}`, {
-          headers: { Authorization: `Bearer ${testUser.token}` },
-        });
-        return res.ok() ? (await res.json()).data.head_commit : undefined;
-      },
-      { timeout: 60_000, message: 'the mirror never gave the pull request its head' },
-    )
-    .not.toBeNull();
-}
-
 /** The head commit the pull request records, which a merge names. */
 async function pullHead(request: APIRequestContext, testUser: TestUser, projectKey: string, repoId: string, number: number): Promise<string> {
   const res = await request.get(`${pullsUrl(projectKey)}/${repoId}/${number}`, { headers: { Authorization: `Bearer ${testUser.token}` } });
   if (!res.ok()) throw new Error(`Get pull request failed (${res.status()}): ${await res.text()}`);
   return (await res.json()).data.head_commit;
-}
-
-/** Opens the item's session as a pull request through the API, and waits for its head. The path is the page's. */
-async function openThroughApi(request: APIRequestContext, testUser: TestUser, testProject: TestProject, item: Item, title: string) {
-  const headers = { Authorization: `Bearer ${testUser.token}` };
-  const sessions = await request.get(`${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/pull-requests/sessions`, { headers });
-  if (!sessions.ok()) throw new Error(`List sessions failed (${sessions.status()}): ${await sessions.text()}`);
-  const sessionId: string = (await sessions.json()).data[0].id;
-  const res = await request.post(pullsUrl(testProject.key), { headers, data: { session_id: sessionId, title, description: 'Opened by the spec.' } });
-  if (res.status() !== 201) throw new Error(`Open pull request failed (${res.status()}): ${await res.text()}`);
-  const pr = (await res.json()).data;
-  await waitForHead(request, testUser, testProject.key, pr.repository.id, pr.number);
-  return { repoId: pr.repository.id as string, number: pr.number as number, path: `/d/projects/${testProject.key}/pull-requests/${pr.repository.id}/${pr.number}` };
 }
 
 /**

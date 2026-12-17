@@ -266,8 +266,8 @@ func (r *Reader) listRefs(ctx context.Context, dir, prefix, format string) ([]mo
 // The walk filters by date (--since-as-filter) instead of stopping at the
 // first old commit (--max-age), because a fast-forwarded commit that keeps an
 // old date would end the walk and hide the merge behind it. A since before
-// minEpochFilter (the zero time among them) gets no filter: every merge is at
-// or after it anyway.
+// minEpochFilter (the zero time among them) gets no filter, so every merge is
+// listed: git would misread so small a number.
 //
 // A record that does not parse is skipped, and the call logs one warning with
 // how many it skipped.

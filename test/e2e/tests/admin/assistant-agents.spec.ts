@@ -206,6 +206,33 @@ test.describe('Admin › Assistant agents', () => {
     expect((await api.getAssistantAgent(request, getAdminToken(), 'assistant'))?.instructions_default).toBe(true);
   });
 
+  test("the Assistant's instructions typed back to the default save as the default", async ({ page, request }) => {
+    await api.resetAssistantAgentInstructions(request, getAdminToken(), 'assistant');
+    try {
+      const before = await api.getAssistantAgent(request, getAdminToken(), 'assistant');
+      expect(before?.instructions_default).toBe(true);
+      const defaults = before!.default_instructions!;
+
+      await page.goto(`${LIST}/assistant`);
+      await expect(page.getByRole('heading', { name: before!.name, exact: true })).toBeVisible();
+      const instructions = field(page, 'Instructions');
+      await expect(instructions).toHaveValue(defaults);
+      await instructions.fill(`${defaults} Marker 1214.`);
+      await save(page);
+      await expect(page.getByRole('button', { name: 'Reset to default', exact: true })).toBeVisible();
+      expect((await api.getAssistantAgent(request, getAdminToken(), 'assistant'))?.instructions_default).toBe(false);
+
+      // Saving the default's exact text is a reset: the stored edit goes, and so does the button.
+      await instructions.fill(defaults);
+      await save(page);
+      await expect(page.getByRole('status', { name: 'Saved.', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Reset to default', exact: true })).toHaveCount(0);
+      expect((await api.getAssistantAgent(request, getAdminToken(), 'assistant'))?.instructions_default).toBe(true);
+    } finally {
+      await api.resetAssistantAgentInstructions(request, getAdminToken(), 'assistant');
+    }
+  });
+
   test('leaving with unsaved edits asks first', async ({ page, request }) => {
     const n = uniq();
     const key = `draft-${n}`;

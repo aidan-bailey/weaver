@@ -253,27 +253,26 @@ func (s *AssistantRunService) Enqueue(ctx context.Context, info *model.AuthInfo,
 }
 
 // The error keys of a run_agent action whose agent can't run it: the refusals
-// below carry them, and so does a queued run that fails its start check.
+// below carry them at a move or a save, with the agent's key as the agent
+// param. A queued run that fails its start check ends with the same key, and
+// its agent param is the name copied onto the run, the only name certain once
+// the agent may be gone.
 const (
 	transitionActionAgentUnknown       = "transition_action_agent_unknown"
 	transitionActionAgentNotUnattended = "transition_action_agent_not_unattended"
 )
 
-// errTransitionActionAgentUnknown is the refusal for an action whose agent is
-// gone; key is the action's agent key, "" when it names none. The agent param
-// names the agent as the caller knows it: its key when a move or a save is
-// refused, the name copied onto the run when the run is refused at its start
-// (the agent may be gone by then, so only that stored name is certain). The
-// message reads right with either.
+// errTransitionActionAgentUnknown is the refusal of a move or a save for an
+// action whose agent is gone; key is the action's agent key, "" when it names
+// none, and the agent param carries it.
 func errTransitionActionAgentUnknown(key string) error {
 	return model.NewKeyedError(model.ErrValidation, transitionActionAgentUnknown,
 		fmt.Sprintf("there is no assistant agent %q", key), map[string]string{"agent": key})
 }
 
-// errTransitionActionAgentNotUnattended is the refusal for an agent whose
-// unattended rule is off; key is the agent's key. Its agent param is named as
-// errTransitionActionAgentUnknown's is: the key at a move, the run's stored
-// name at its start.
+// errTransitionActionAgentNotUnattended is the refusal of a move or a save for
+// an agent whose unattended rule is off; key is the agent's key, and the agent
+// param carries it.
 func errTransitionActionAgentNotUnattended(key string) error {
 	return model.NewKeyedError(model.ErrValidation, transitionActionAgentNotUnattended,
 		fmt.Sprintf("the agent %q can't run from a move: its unattended rule is off", key), map[string]string{"agent": key})

@@ -74,7 +74,11 @@ const WEAVER_URL = (process.env.WEAVER_URL || 'http://api:8080').replace(/\/$/, 
 const EPOCH = 'stub-epoch'
 const SESSION_ID = 'stub-session-1'
 const PREAMBLE_END = '[End page context]'
+// The opening and closing lines of the blocks the API writes ahead of the person's words (tagBlockStart and
+// picksBlockStart in api/internal/service/assistant_tags.go and assistant_picks.go).
+const TAGS_START = '[Weaver tagged context: entities the user tagged in this message]'
 const TAGS_END = '[End tagged context]'
+const PICKS_START = '[Weaver screen picks: what the user clicked on screens you showed, oldest first]'
 const PICKS_END = '[End screen picks]'
 const WEB_URL = (process.env.WEAVER_WEB_URL || 'http://web:80').replace(/\/$/, '')
 const HEARTBEAT_MS = 15000
@@ -348,15 +352,24 @@ async function runTurn(c, proc, preamble, alive, otherRef) {
   return 'Run done.'
 }
 
+// afterBlock drops the block from start to end that text opens with; text that doesn't open with start is the
+// person's own words, kept whole even when they hold the end marker.
+function afterBlock(text, start, end) {
+  const lead = text.trimStart()
+  if (!lead.startsWith(start)) return text
+  const at = lead.indexOf(end)
+  return at < 0 ? text : lead.slice(at + end.length)
+}
+
 async function playTurn(c, proc, record) {
   const text = record.text
   // A skill turn leads with its <skill …>…</skill> block, ahead of the page context: the trigger words match only what the person typed.
   const afterSkill = text.replace(/^<skill [^>]*>[\s\S]*?<\/skill>\s*/, '')
   const afterPreamble = afterSkill.includes(PREAMBLE_END) ? afterSkill.slice(afterSkill.indexOf(PREAMBLE_END) + PREAMBLE_END.length) : afterSkill
   // A tagged message carries its tag block after the page context, ahead of the person's own words.
-  const afterTags = afterPreamble.includes(TAGS_END) ? afterPreamble.slice(afterPreamble.indexOf(TAGS_END) + TAGS_END.length) : afterPreamble
+  const afterTags = afterBlock(afterPreamble, TAGS_START, TAGS_END)
   // Picks on screens the agent showed follow the tag block, so a turn of only picks has empty words.
-  const userText = afterTags.includes(PICKS_END) ? afterTags.slice(afterTags.indexOf(PICKS_END) + PICKS_END.length) : afterTags
+  const userText = afterBlock(afterTags, PICKS_START, PICKS_END)
   const alive = () => c.proc === proc && !proc.gone
   await tick()
   if (!alive()) return

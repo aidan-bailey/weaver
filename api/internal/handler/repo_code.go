@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -481,12 +482,13 @@ const maxSymbolNameBytes = 512
 
 // repoCodeSymbolName reads the name query parameter of a symbol route. It has
 // already answered 400 invalid_symbol_name, and returns false, when the name
-// is empty, over maxSymbolNameBytes or holds a character below U+0020.
+// is empty, over maxSymbolNameBytes, not valid UTF-8, or holds a control
+// character (below U+0020, or DEL).
 func repoCodeSymbolName(w http.ResponseWriter, r *http.Request) (string, bool) {
 	name := r.URL.Query().Get("name")
-	valid := name != "" && len(name) <= maxSymbolNameBytes
+	valid := name != "" && len(name) <= maxSymbolNameBytes && utf8.ValidString(name)
 	for i := 0; valid && i < len(name); i++ {
-		valid = name[i] >= 0x20
+		valid = name[i] >= 0x20 && name[i] != 0x7F
 	}
 	if !valid {
 		writeErrorKeyed(w, http.StatusBadRequest, CodeValidationError, "invalid_symbol_name",

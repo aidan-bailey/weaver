@@ -192,6 +192,10 @@ func TestRepoCodeHandler_SymbolsBadParams(t *testing.T) {
 		{"find with a name of 513 bytes", repoCodeURL(id, "symbols/find") + "?name=" + strings.Repeat("a", 513), "invalid_symbol_name"},
 		{"find with a newline in the name", repoCodeURL(id, "symbols/find") + "?name=a%0Ab", "invalid_symbol_name"},
 		{"find with a NUL in the name", repoCodeURL(id, "symbols/find") + "?name=a%00b", "invalid_symbol_name"},
+		{"find with a DEL in the name", repoCodeURL(id, "symbols/find") + "?name=a%7Fb", "invalid_symbol_name"},
+		{"find with invalid UTF-8 in the name", repoCodeURL(id, "symbols/find") + "?name=%FF", "invalid_symbol_name"},
+		{"references with a DEL in the name", repoCodeURL(id, "symbols/references") + "?path=a.go&name=a%7Fb", "invalid_symbol_name"},
+		{"references with invalid UTF-8 in the name", repoCodeURL(id, "symbols/references") + "?path=a.go&name=a%C3", "invalid_symbol_name"},
 		{"references without path", repoCodeURL(id, "symbols/references") + "?name=A", "invalid_path"},
 		{"references without name", repoCodeURL(id, "symbols/references") + "?path=a.go", "invalid_symbol_name"},
 		{"references with a newline in the name", repoCodeURL(id, "symbols/references") + "?path=a.go&name=a%0Db", "invalid_symbol_name"},
@@ -226,6 +230,15 @@ func TestRepoCodeHandler_SymbolsNameAtTheLimit(t *testing.T) {
 	serveRepoCode(f, &model.AuthInfo{UserID: uuid.New()}, repoCodeURL(uuid.New(), "symbols/find")+"?name="+url.QueryEscape(name))
 	if f.calls != 1 || f.symbolQ.Name != name {
 		t.Errorf("calls = %d, name length %d, want a 512-byte name to pass", f.calls, len(f.symbolQ.Name))
+	}
+}
+
+func TestRepoCodeHandler_SymbolsNameWithValidNonASCII(t *testing.T) {
+	f := &fakeRepoCode{at: repoCodeAt(), matches: &model.CodeSymbolMatches{}}
+	const name = "合計_Σ"
+	serveRepoCode(f, &model.AuthInfo{UserID: uuid.New()}, repoCodeURL(uuid.New(), "symbols/find")+"?name="+url.QueryEscape(name))
+	if f.calls != 1 || f.symbolQ.Name != name {
+		t.Errorf("calls = %d, name %q, want a valid non-ASCII name to pass", f.calls, f.symbolQ.Name)
 	}
 }
 

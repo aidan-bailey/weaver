@@ -374,6 +374,37 @@ test.describe('Pull requests', () => {
     expect(await stubLandCalls(request, loomId)).toEqual([{ head }, { head }]);
   });
 
+  test('cancel in the Merge dialog sends no merge and leaves the pull request open', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { item, ref } = await setUpStartedItem(request, testUser, testProject);
+    const { repoId, number, path } = await openThroughApi(request, testUser, testProject, item, 'Not this time');
+    const head = await pullHead(request, testUser, testProject.key, repoId, number);
+    const loomId = await loomSessionId(request, testUser, testProject.key, item.item_number);
+    await setStubDiff(request, loomId, { head });
+    const merges: string[] = [];
+    page.on('request', (req) => {
+      if (req.method() === 'POST' && new URL(req.url()).pathname.endsWith(`/pull-requests/${repoId}/${number}/merge`)) merges.push(req.url());
+    });
+    await page.goto(path);
+    const merge = page.getByTestId('pull-request-merge');
+    const dialog = page.getByRole('dialog');
+
+    await merge.click();
+    await expect(dialog.getByRole('heading', { name: `Merge ${ref}?`, exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(merge).toBeEnabled();
+    // A merge the page sent anyway would start just after the dialog closes.
+    await page.waitForTimeout(2000);
+
+    expect(merges).toEqual([]);
+    expect(await stubLandCalls(request, loomId)).toEqual([]);
+    const res = await request.get(`${pullsUrl(testProject.key)}/${repoId}/${number}`, { headers: { Authorization: `Bearer ${testUser.token}` } });
+    expect(res.ok()).toBe(true);
+    expect((await res.json()).data.state).toBe('open');
+    await expect(page.getByText('Merged', { exact: true })).toHaveCount(0);
+  });
+
   test('merge moves the item to the workflow\'s merged status and ends its session', async ({ page, request, testUser, testProject }) => {
     test.setTimeout(120_000);
     await withMergedStatusWorkflow(request, testUser, testProject, async () => {

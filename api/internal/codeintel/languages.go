@@ -59,9 +59,13 @@ const maxProbeFiles = 3
 // ones (tracked files the checkout's .gitignore matches, which Serena does
 // not index). The result is empty when there is none.
 func ProbeFiles(files []string, lang string, ignored []string) []string {
+	skip := make(map[string]struct{}, len(ignored))
+	for _, f := range ignored {
+		skip[f] = struct{}{}
+	}
 	var cands []string
 	for _, f := range files {
-		if languageByExt[path.Ext(f)] == lang && probeable(f) && !slices.Contains(ignored, f) {
+		if _, skipped := skip[f]; !skipped && languageByExt[path.Ext(f)] == lang && probeable(f) {
 			cands = append(cands, f)
 		}
 	}

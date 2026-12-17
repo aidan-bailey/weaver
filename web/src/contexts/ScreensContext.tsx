@@ -109,7 +109,20 @@ const outside: ScreensValue = {
   forgetChat: () => {},
 }
 
-/** The screens' page state; outside a ScreensProvider every chat is at the start and nothing is held. */
+let warnedOutsideProvider = false
+
+function warnOutsideProviderOnce() {
+  if (warnedOutsideProvider) return
+  warnedOutsideProvider = true
+  console.warn('useScreens() was used outside a ScreensProvider: it returns an inert default that holds nothing.')
+}
+
+/**
+ * The screens' page state; outside a ScreensProvider every chat is at the start and nothing is held. A dev build
+ * warns once when it falls back to that, since it means a screens surface is mounted outside the provider.
+ */
 export function useScreens(): ScreensValue {
-  return useContext(ScreensContext) ?? outside
+  const ctx = useContext(ScreensContext)
+  if (!ctx && import.meta.env.DEV) warnOutsideProviderOnce()
+  return ctx ?? outside
 }

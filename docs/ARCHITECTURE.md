@@ -2079,7 +2079,8 @@ while `seq` is the one it claimed, so a change made during a check stays queued.
 `item_check.run` ticks every `ITEM_CHECK_INTERVAL` (30 s) and does nothing while the switch is off or the worker is
 paused. `ItemCheckService.Advance` builds the client from the model provider setting, then claims due rows (`Claim`
 leases them for 10 minutes and skips rows being claimed elsewhere) and checks up to four at once, until nothing is due
-or a 2-minute budget is spent, asking the switch again before every claim. Each check builds its input
+or a 2-minute budget is spent, asking the switch again before every claim. The four is per worker process and nothing
+enforces it across processes, so N worker replicas run up to 4×N checks at once, each against the provider. Each check builds its input
 (`api/internal/service/item_check_input.go`) and hashes it with the system prompt and the model name: a row whose hash
 is unchanged makes no call and is only marked checked. An item without an embedding waits 5 minutes. The caps, in
 runes, are 9,000 for the subject's description and 14,000 for its newest comments, 6,000 and 6,000 for a candidate's,

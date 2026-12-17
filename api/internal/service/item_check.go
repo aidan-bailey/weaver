@@ -26,7 +26,9 @@ const (
 	itemCheckBudget = 2 * time.Minute
 	// itemCheckLease is how long a claimed row stays out of other workers' reach.
 	itemCheckLease = 10 * time.Minute
-	// itemCheckConcurrency is how many checks run at once.
+	// itemCheckConcurrency is how many checks one worker process runs at once.
+	// Nothing limits it across processes, so N worker replicas run up to
+	// 4×N at once.
 	itemCheckConcurrency = 4
 	// itemCheckCandidates is how many nearby items a check shows the model.
 	itemCheckCandidates = 5

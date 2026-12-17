@@ -160,11 +160,9 @@ export function TransitionActionFormModal({
   ]
   // A run_agent action with no agent to run waits for the first save attempt, as the skill-or-prompt check does.
   const agentKey = agentError(form.action_type, agent)
-  const agentErrorText = optionsFailed
-    ? getLocalizedError(options.error, t, 'admin.workflowActions.agentOptionsError')
-    : agentKey && showRequired
-      ? t(agentKey)
-      : undefined
+  // Both agent selects say when the options failed to load: an empty list is not "no agents".
+  const optionsErrorText = optionsFailed ? getLocalizedError(options.error, t, 'admin.workflowActions.agentOptionsError') : undefined
+  const agentErrorText = optionsErrorText ?? (agentKey && showRequired ? t(agentKey) : undefined)
   const skillKey = skillNameError(form.action_type, form.skill_name)
   // A malformed name shows as soon as there is one.
   const skillError = skillKey ? t(skillKey) : undefined
@@ -291,6 +289,8 @@ export function TransitionActionFormModal({
               label={t('admin.workflowActions.agent')}
               value={form.start_agent}
               onChange={(e) => patch({ start_agent: e.target.value })}
+              // Stays enabled: "No agent" is a valid choice without the options.
+              error={optionsErrorText}
             >
               {startAgentChoices.map((a) => (
                 <option key={a.key} value={a.key}>

@@ -59,7 +59,14 @@ test.describe('Agent session cost', () => {
       await expect(tooltip).toContainText('$1.25 at API list prices, not a bill');
       await expect(tooltip).toContainText('≈ <1% of the week (estimated)');
       await expect(tooltip).toContainText('Account: default');
-      await expect(tooltip).toContainText('claude-opus-5-5: $1.25');
+      // The stub's one by_model entry, with its tokens beside its dollars.
+      await expect(tooltip).toContainText('claude-opus-5-5: $1.25 · in 1.2K · out 800 · cache read 50K · cache written 4K · thinking ~600');
+      // The longer lines still fit: the box stays inside the window.
+      const viewport = page.viewportSize()!;
+      await expect.poll(async () => {
+        const box = await tooltip.boundingBox();
+        return box !== null && box.x >= 0 && box.y >= 0 && box.x + box.width <= viewport.width && box.y + box.height <= viewport.height;
+      }, { timeout: 5000 }).toBe(true);
       await page.screenshot({ path: test.info().outputPath('cost-hover.png') });
 
       // A click on the cost arms the details twice, by the pointer and by the focus it takes; leaving before they show

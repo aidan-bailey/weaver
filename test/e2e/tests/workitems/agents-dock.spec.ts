@@ -1,9 +1,10 @@
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { test, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { driveAgent, killStubSession, loomSessionId, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
+import { driveAgent, killStubSession, loomSessionId, setStubState, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
 import { reloadReadingPreferences } from '../../lib/preferences';
 
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 const FIRST_TURN = 'I read the item and have a question before I start.';
 const QUESTION = 'Which approach should I take?';
 
@@ -43,6 +44,62 @@ async function pickAgent(dock: Locator, displayId: string): Promise<void> {
   await list.locator(`[data-row-key="default/${displayId}"]`).click();
   await expect(list).toBeHidden();
   await expect(topLineOf(dock)).toHaveText(names(displayId));
+}
+
+/**
+ * Sets loom's state for the item's session through the stub, then reads the item's session until the row stores it
+ * (`group` and the label, null for none): each read stores loom's state on the row, as the worker's sync would.
+ */
+async function setAgentState(
+  request: APIRequestContext,
+  testUser: TestUser,
+  projectKey: string,
+  itemNumber: number,
+  state: Parameters<typeof setStubState>[2],
+  stored: { group: string; label: string | null },
+): Promise<void> {
+  await setStubState(request, await loomSessionId(request, testUser, projectKey, itemNumber), state);
+  const url = `${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/agent-session`;
+  await expect
+    .poll(
+      async () => {
+        const session = (await (await request.get(url, { headers: { Authorization: `Bearer ${testUser.token}` } })).json()).data.session;
+        return { group: session.session_group, label: session.status_label ?? null };
+      },
+      { timeout: 15000 },
+    )
+    .toEqual(stored);
+}
+
+/**
+ * Visits the three places an agent's status shows, in turn: the dock list's row, the project Agents table's badge and
+ * the board's pill. At each it calls `check` with that agent's status element, for each of `agents`.
+ */
+async function onThreeSurfaces<A extends { id: string; title: string }>(
+  page: Page,
+  projectKey: string,
+  agents: A[],
+  check: (status: Locator, agent: A) => Promise<void>,
+): Promise<void> {
+  const dock = dockOf(page);
+  await page.goto(`/d/projects/${projectKey}/items`);
+  await toggleOf(page).click();
+  const list = dock.getByTestId('dock-list');
+  if (!(await list.isVisible())) await topLineOf(dock).click();
+  await expect(list.getByTestId('dock-row')).toHaveCount(agents.length, { timeout: 15000 });
+  for (const agent of agents) await check(list.locator(`[data-row-key="default/${agent.id}"]`).getByTestId('dock-row-status'), agent);
+
+  await page.goto(`/d/projects/${projectKey}/agents`);
+  await expect(page.getByTestId('agent-row')).toHaveCount(agents.length, { timeout: 45000 });
+  for (const agent of agents) {
+    await check(page.getByTestId('agent-row').filter({ hasText: agent.id }).getByTestId('agent-status-badge'), agent);
+  }
+
+  await page.goto(`/d/projects/${projectKey}/items?view=board`);
+  for (const agent of agents) {
+    const card = page.locator('div[draggable]').filter({ hasText: agent.title });
+    await check(card.getByTestId('agent-indicator').filter({ visible: true }), agent);
+  }
 }
 
 test.describe('Agents dock', () => {
@@ -374,6 +431,91 @@ test.describe('Agents dock', () => {
         await expect(row(idFinished).getByTestId('dock-row-wait')).toHaveText(/Finished (< 1m|\d+m) ago/);
         await expect(row(idWorking).getByTestId('dock-row-status')).toHaveText('Working');
         await expect(row(idWorking).getByTestId('dock-row-wait')).toHaveCount(0);
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('an agent waiting on a job, one never started and one asked a flow question each say so', async ({ page, request, testUser, testProject }) => {
+      test.setTimeout(120_000);
+      const { repo, item: waiting, displayId: idWaiting } = await setUpAgentItem(request, testUser, testProject);
+      try {
+        const make = (title: string) =>
+          api.createWorkItem(request, testUser.token, testProject.key, {
+            title, type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+          });
+        const unstarted = await make('Never started agent item');
+        const flow = await make('Flow asks agent item');
+        for (const n of [waiting.item_number, unstarted.item_number, flow.item_number]) {
+          await startAgentAndWait(request, testUser, testProject.key, n);
+        }
+        const key = testProject.key;
+        await setAgentState(request, testUser, key, waiting.item_number, { status: 'Ready', group: 'working', verdict: 'waiting' }, { group: 'working', label: 'Waiting' });
+        await setAgentState(request, testUser, key, unstarted.item_number, { status: 'Ready', group: 'paused', label: 'Not started' }, { group: 'paused', label: 'Not started' });
+        await setAgentState(request, testUser, key, flow.item_number, { status: 'Ready', group: 'needs_you', label: 'Flow asks' }, { group: 'needs_you', label: 'Flow asks' });
+
+        const agents = [
+          { id: idWaiting, title: 'Fix login redirect', word: 'Waiting on a job' },
+          { id: `${key}-${unstarted.item_number}`, title: 'Never started agent item', word: 'Not started' },
+          { id: `${key}-${flow.item_number}`, title: 'Flow asks agent item', word: 'Flow asks' },
+        ];
+        await onThreeSurfaces(page, key, agents, async (status, agent) => {
+          await expect(status).toHaveText(agent.word, { timeout: 15000 });
+        });
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('the same agent has one colour in the dock, the table and the board', async ({ page, request, testUser, testProject }) => {
+      test.setTimeout(120_000);
+      const { repo, item: waiting, displayId: idWaiting } = await setUpAgentItem(request, testUser, testProject);
+      try {
+        const asking = await api.createWorkItem(request, testUser.token, testProject.key, {
+          title: 'Needs an answer agent item', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+        });
+        await startAgentAndWait(request, testUser, testProject.key, waiting.item_number);
+        await startAgentAndWait(request, testUser, testProject.key, asking.item_number);
+        await setAgentState(
+          request, testUser, testProject.key, waiting.item_number,
+          { status: 'Ready', group: 'working', verdict: 'waiting' }, { group: 'working', label: 'Waiting' },
+        );
+
+        const agents = [
+          { id: idWaiting, title: 'Fix login redirect', meaning: 'waiting' },
+          { id: `${testProject.key}-${asking.item_number}`, title: 'Needs an answer agent item', meaning: 'answer' },
+        ];
+        await onThreeSurfaces(page, testProject.key, agents, async (status, agent) => {
+          await expect(status).toHaveAttribute('data-agent-meaning', agent.meaning, { timeout: 15000 });
+        });
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('with a loom that sends no label the words are today\'s, and "Your turn" reads "Idle"', async ({ page, request, testUser, testProject }) => {
+      test.setTimeout(120_000);
+      const { repo, item: idle, displayId: idIdle } = await setUpAgentItem(request, testUser, testProject);
+      try {
+        const asking = await api.createWorkItem(request, testUser.token, testProject.key, {
+          title: 'Needs an answer agent item', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+        });
+        await startAgentAndWait(request, testUser, testProject.key, idle.item_number);
+        await startAgentAndWait(request, testUser, testProject.key, asking.item_number);
+        // A turn that ended with no verdict that waits on the user, and an agent still asking: neither with a label.
+        await setAgentState(
+          request, testUser, testProject.key, idle.item_number,
+          { status: 'Ready', group: 'your_turn', verdict: 'stopped', label: null }, { group: 'your_turn', label: null },
+        );
+        await setAgentState(request, testUser, testProject.key, asking.item_number, { label: null }, { group: 'needs_you', label: null });
+
+        const agents = [
+          { id: idIdle, title: 'Fix login redirect', word: 'Idle' },
+          { id: `${testProject.key}-${asking.item_number}`, title: 'Needs an answer agent item', word: 'Needs you' },
+        ];
+        await onThreeSurfaces(page, testProject.key, agents, async (status, agent) => {
+          await expect(status).toHaveText(agent.word, { timeout: 15000 });
+        });
       } finally {
         await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
       }

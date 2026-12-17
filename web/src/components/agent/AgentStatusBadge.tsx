@@ -8,7 +8,7 @@ export function AgentStatusBadge({ session }: { session: AgentSession }): ReactE
   const { t } = useTranslation()
   const meaning = sessionMeaning(session)
   return (
-    <Badge color={MEANING_COLOR[meaning]} data-agent-meaning={meaning}>
+    <Badge color={MEANING_COLOR[meaning]} data-testid="agent-status-badge" data-agent-meaning={meaning}>
       {sessionWord(session, t)}
     </Badge>
   )

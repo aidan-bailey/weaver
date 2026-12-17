@@ -111,7 +111,7 @@ func TestServerLogService_ListSystem_NonAdminForbidden(t *testing.T) {
 		if _, err := fx.svc.ListSystem(context.Background(), info, model.ServerLogFilter{}, ""); !errors.Is(err, model.ErrForbidden) {
 			t.Errorf("ListSystem as %s: %v, want ErrForbidden", name, err)
 		}
-		if _, err := fx.svc.GetSystem(context.Background(), info, uuid.New()); !errors.Is(err, model.ErrForbidden) {
+		if _, err := fx.svc.GetSystem(context.Background(), info, "not-a-uuid"); !errors.Is(err, model.ErrForbidden) {
 			t.Errorf("GetSystem as %s: %v, want ErrForbidden", name, err)
 		}
 		if _, err := fx.svc.Stats(context.Background(), info); !errors.Is(err, model.ErrForbidden) {
@@ -236,23 +236,27 @@ func TestServerLogService_GetNamespace_OtherNamespaceIsNotFound(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	if got, err := fx.svc.GetNamespace(ctx, fx.admin, "acme", mine.ID); err != nil || got != mine {
+	if got, err := fx.svc.GetNamespace(ctx, fx.admin, "acme", mine.ID.String()); err != nil || got != mine {
 		t.Errorf("own entry: %v, %v; want it", got, err)
 	}
-	if got, err := fx.svc.GetNamespace(ctx, fx.sysAdmin, "acme", mine.ID); err != nil || got != mine {
+	if got, err := fx.svc.GetNamespace(ctx, fx.sysAdmin, "acme", mine.ID.String()); err != nil || got != mine {
 		t.Errorf("own entry as system admin: %v, %v; want it", got, err)
 	}
 	for name, id := range map[string]uuid.UUID{"another namespace's": theirs.ID, "no namespace": none.ID, "unknown": uuid.New()} {
-		got, err := fx.svc.GetNamespace(ctx, fx.admin, "acme", id)
+		got, err := fx.svc.GetNamespace(ctx, fx.admin, "acme", id.String())
 		if !errors.Is(err, model.ErrNotFound) || got != nil {
 			t.Errorf("%s entry: %v, %v; want nil and ErrNotFound", name, got, err)
 		}
 	}
-	if _, err := fx.svc.GetNamespace(ctx, fx.member, "acme", mine.ID); !errors.Is(err, model.ErrForbidden) {
+	// A caller without access gets the access error whatever the ID is.
+	if _, err := fx.svc.GetNamespace(ctx, fx.member, "acme", "not-a-uuid"); !errors.Is(err, model.ErrForbidden) {
 		t.Errorf("member: %v, want ErrForbidden", err)
 	}
-	if _, err := fx.svc.GetNamespace(ctx, fx.nobody, "acme", mine.ID); !errors.Is(err, model.ErrNotFound) {
+	if _, err := fx.svc.GetNamespace(ctx, fx.nobody, "acme", "not-a-uuid"); !errors.Is(err, model.ErrNotFound) {
 		t.Errorf("non-member: %v, want ErrNotFound", err)
+	}
+	if _, err := fx.svc.GetNamespace(ctx, fx.admin, "acme", "not-a-uuid"); !errors.Is(err, model.ErrValidation) {
+		t.Errorf("malformed ID as the namespace's admin: %v, want ErrValidation", err)
 	}
 }
 
@@ -260,11 +264,15 @@ func TestServerLogService_GetSystem(t *testing.T) {
 	fx := newLogFixture(nil)
 	e := &model.ServerLogEntry{ID: uuid.New()}
 	fx.store.entries[e.ID] = e
-	if got, err := fx.svc.GetSystem(context.Background(), fx.sysAdmin, e.ID); err != nil || got != e {
+	if got, err := fx.svc.GetSystem(context.Background(), fx.sysAdmin, e.ID.String()); err != nil || got != e {
 		t.Errorf("GetSystem = %v, %v", got, err)
 	}
-	if _, err := fx.svc.GetSystem(context.Background(), fx.sysAdmin, uuid.New()); !errors.Is(err, model.ErrNotFound) {
+	if _, err := fx.svc.GetSystem(context.Background(), fx.sysAdmin, uuid.NewString()); !errors.Is(err, model.ErrNotFound) {
 		t.Errorf("unknown ID: %v, want ErrNotFound", err)
+	}
+	_, err := fx.svc.GetSystem(context.Background(), fx.sysAdmin, "not-a-uuid")
+	if !errors.Is(err, model.ErrValidation) || err.Error() != "invalid log entry ID" {
+		t.Errorf("malformed ID: %v, want ErrValidation with the handler's message", err)
 	}
 }
 

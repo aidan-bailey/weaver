@@ -2598,7 +2598,8 @@ Design: [server activity log](superpowers/specs/2026-12-13-server-activity-log-d
   `GET /api/v1/admin/logs`, `/admin/logs/{logId}` and `/admin/logs/stats` are for system admins.
   `GET /api/v1/namespaces/{slug}/logs` and `/logs/{logId}` are for that namespace's owners and admins
   and system admins: a member without the role gets 403, and an entry of another namespace, or with
-  none, is 404. List parameters (`api/internal/handler/server_log.go`): `from` and `to` (RFC 3339),
+  none, is 404. A malformed `{logId}` is 400 only for a caller who passes the access check; anyone
+  else gets the 403 or 404 a well-formed ID would. List parameters (`api/internal/handler/server_log.go`): `from` and `to` (RFC 3339),
   `kind`, `actor_type` and `status_class` (comma-separated), `user`, `key_id`, `session_id`, `method`,
   `q` (in `name` or `path`), `request_id`, `item` (a display ID), `outcome`, `cursor` and `limit`
   (default 50, at most 200); an unknown value is 400. The system list also takes `namespace`, a slug or

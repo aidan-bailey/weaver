@@ -408,6 +408,46 @@ func TestServerLogHandler_AdminGet_ReturnsMetadata(t *testing.T) {
 	}
 }
 
+// A malformed entry ID is checked after the access check, so a caller who may
+// not read the entry learns nothing from the ID's shape: they get the same
+// 403 or 404 as for a well-formed one. An authorised caller gets the 400.
+func TestServerLogHandler_Get_BadIDAnsweredAfterTheAccessCheck(t *testing.T) {
+	fx := newLogHTTPFixture(t)
+	for _, tc := range []struct {
+		who      string
+		info     *model.AuthInfo
+		target   string
+		wantCode int
+		wantErr  string
+	}{
+		{"a plain user", fx.nobody, "/api/v1/admin/logs/not-a-uuid", http.StatusForbidden, CodeForbidden},
+		{"a non-member", fx.nobody, "/api/v1/namespaces/acme/logs/not-a-uuid", http.StatusNotFound, CodeNotFound},
+		{"a member without the role", fx.acmeMember, "/api/v1/namespaces/acme/logs/not-a-uuid", http.StatusForbidden, CodeForbidden},
+		{"an unknown namespace", fx.acmeAdmin, "/api/v1/namespaces/ghost/logs/not-a-uuid", http.StatusNotFound, CodeNotFound},
+	} {
+		code, body := fx.do(t, tc.info, tc.target)
+		if code != tc.wantCode || errorCode(body) != tc.wantErr {
+			t.Errorf("GET %s as %s: %d %v, want %d %s", tc.target, tc.who, code, body, tc.wantCode, tc.wantErr)
+		}
+	}
+
+	want := `{"error":{"code":"` + CodeValidationError + `","message":"invalid log entry ID"}}`
+	for _, tc := range []struct {
+		who    string
+		info   *model.AuthInfo
+		target string
+	}{
+		{"a system admin", sysAdminInfo(), "/api/v1/admin/logs/not-a-uuid"},
+		{"the namespace's admin", fx.acmeAdmin, "/api/v1/namespaces/acme/logs/not-a-uuid"},
+		{"a system admin", sysAdminInfo(), "/api/v1/namespaces/acme/logs/not-a-uuid"},
+	} {
+		code, body := fx.do(t, tc.info, tc.target)
+		if got := mustJSON(t, body); code != http.StatusBadRequest || got != want {
+			t.Errorf("GET %s as %s: %d %s, want 400 %s", tc.target, tc.who, code, got, want)
+		}
+	}
+}
+
 func TestServerLogHandler_AdminStats(t *testing.T) {
 	fx := newLogHTTPFixture(t)
 	oldest := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)

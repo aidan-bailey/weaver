@@ -29,10 +29,10 @@ const serverLogQueryMax = 200
 // ServerLogServicer is what ServerLogHandler needs from the service.
 type ServerLogServicer interface {
 	ListSystem(ctx context.Context, info *model.AuthInfo, f model.ServerLogFilter, namespace string) (*model.ServerLogPage, error)
-	GetSystem(ctx context.Context, info *model.AuthInfo, id uuid.UUID) (*model.ServerLogEntry, error)
+	GetSystem(ctx context.Context, info *model.AuthInfo, id string) (*model.ServerLogEntry, error)
 	Stats(ctx context.Context, info *model.AuthInfo) (model.ServerLogStats, error)
 	ListNamespace(ctx context.Context, info *model.AuthInfo, slug string, f model.ServerLogFilter) (*model.ServerLogPage, error)
-	GetNamespace(ctx context.Context, info *model.AuthInfo, slug string, id uuid.UUID) (*model.ServerLogEntry, error)
+	GetNamespace(ctx context.Context, info *model.AuthInfo, slug, id string) (*model.ServerLogEntry, error)
 }
 
 // ServerLogHandler serves the server activity log: the whole log to system
@@ -70,11 +70,9 @@ func (h *ServerLogHandler) GetSystem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
 		return
 	}
-	id, ok := parseServerLogID(w, r)
-	if !ok {
-		return
-	}
-	entry, err := h.svc.GetSystem(r.Context(), info, id)
+	// The service parses the ID after its access check, so a caller who may
+	// not read the log gets 403 whatever the ID looks like.
+	entry, err := h.svc.GetSystem(r.Context(), info, chi.URLParam(r, "logId"))
 	if err != nil {
 		handleServerLogError(w, r, err, "failed to get a server log entry")
 		return
@@ -124,11 +122,8 @@ func (h *ServerLogHandler) GetNamespace(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
 		return
 	}
-	id, ok := parseServerLogID(w, r)
-	if !ok {
-		return
-	}
-	entry, err := h.svc.GetNamespace(r.Context(), info, chi.URLParam(r, "slug"), id)
+	// The service parses the ID after its access check, as for GetSystem.
+	entry, err := h.svc.GetNamespace(r.Context(), info, chi.URLParam(r, "slug"), chi.URLParam(r, "logId"))
 	if err != nil {
 		handleServerLogError(w, r, err, "failed to get a namespace's server log entry")
 		return
@@ -152,15 +147,6 @@ func writeServerLogPage(w http.ResponseWriter, page *model.ServerLogPage) {
 		"data": entries,
 		"meta": map[string]any{"cursor": cursor, "has_more": page.HasMore},
 	})
-}
-
-func parseServerLogID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
-	id, err := uuid.Parse(chi.URLParam(r, "logId"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid log entry ID")
-		return uuid.Nil, false
-	}
-	return id, true
 }
 
 var (

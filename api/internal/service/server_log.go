@@ -14,6 +14,26 @@ import (
 // belong to no namespace.
 const ServerLogNoNamespace = "none"
 
+// errServerLogIDInvalid answers a log entry ID that does not parse. Its text
+// is the whole message the handler sends with the 400.
+var errServerLogIDInvalid error = serverLogIDInvalidError{}
+
+type serverLogIDInvalidError struct{}
+
+func (serverLogIDInvalidError) Error() string        { return "invalid log entry ID" }
+func (serverLogIDInvalidError) Is(target error) bool { return target == model.ErrValidation }
+
+// parseServerLogID parses a log entry ID taken from a URL. Callers parse it
+// only after their access check, so the shape of an ID tells a caller who
+// may not read the entry nothing.
+func parseServerLogID(raw string) (uuid.UUID, error) {
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		return uuid.Nil, errServerLogIDInvalid
+	}
+	return id, nil
+}
+
 // ServerLogStore is the stored log, as the read API sees it.
 type ServerLogStore interface {
 	List(ctx context.Context, f model.ServerLogFilter) (*model.ServerLogPage, error)
@@ -70,8 +90,14 @@ func (s *ServerLogService) ListSystem(ctx context.Context, info *model.AuthInfo,
 }
 
 // GetSystem returns one entry, with its metadata, for a system administrator.
-func (s *ServerLogService) GetSystem(ctx context.Context, info *model.AuthInfo, id uuid.UUID) (*model.ServerLogEntry, error) {
+// rawID is the ID as the URL carries it; one that does not parse is a
+// validation error, for an administrator only.
+func (s *ServerLogService) GetSystem(ctx context.Context, info *model.AuthInfo, rawID string) (*model.ServerLogEntry, error) {
 	if err := requireAdmin(info); err != nil {
+		return nil, err
+	}
+	id, err := parseServerLogID(rawID)
+	if err != nil {
 		return nil, err
 	}
 	e, err := s.d.Store.Get(ctx, id)
@@ -123,8 +149,14 @@ func (s *ServerLogService) ListNamespace(ctx context.Context, info *model.AuthIn
 // GetNamespace returns one entry of the namespace slug names. An entry of
 // another namespace, one with no namespace and one that does not exist are
 // all model.ErrNotFound, so the answer does not reveal that an entry exists.
-func (s *ServerLogService) GetNamespace(ctx context.Context, info *model.AuthInfo, slug string, id uuid.UUID) (*model.ServerLogEntry, error) {
+// rawID is the ID as the URL carries it, parsed only for a caller who may
+// read the namespace's log.
+func (s *ServerLogService) GetNamespace(ctx context.Context, info *model.AuthInfo, slug, rawID string) (*model.ServerLogEntry, error) {
 	ns, err := s.namespaceReader(ctx, info, slug)
+	if err != nil {
+		return nil, err
+	}
+	id, err := parseServerLogID(rawID)
 	if err != nil {
 		return nil, err
 	}

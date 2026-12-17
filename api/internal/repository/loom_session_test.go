@@ -213,8 +213,42 @@ func TestCreateLoomSessionQuery_WritesModelEffort(t *testing.T) {
 
 // status_since sits directly after wait_reason, where scanLoomSession reads it.
 func TestLoomSessionColumns_IncludeStatusSince(t *testing.T) {
-	if !strings.Contains(loomSessionColumns, "wait_reason, status_since, synced_at") {
+	if !strings.Contains(loomSessionColumns, "wait_reason, status_since, status_label") {
 		t.Errorf("loomSessionColumns lacks status_since directly after wait_reason: %s", loomSessionColumns)
+	}
+}
+
+// status_label sits directly after status_since, where scanLoomSession reads it, in the
+// plain and the alias-qualified list alike.
+func TestLoomSessionColumns_IncludeStatusLabel(t *testing.T) {
+	if !strings.Contains(loomSessionColumns, "status_since, status_label, synced_at") {
+		t.Errorf("loomSessionColumns lacks status_label directly after status_since: %s", loomSessionColumns)
+	}
+	if !strings.Contains(qualifiedLoomSessionColumns, "ls.status_since, ls.status_label, ls.synced_at") {
+		t.Errorf("qualifiedLoomSessionColumns lacks ls.status_label directly after ls.status_since: %s", qualifiedLoomSessionColumns)
+	}
+}
+
+// UpdateState writes loom's label in its one statement, empty as NULL, so a loom that sends
+// none leaves nothing stale. The statement runs only against Postgres, so this pins its shape.
+func TestUpdateState_WritesStatusLabel(t *testing.T) {
+	src, err := os.ReadFile("loom_session.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+	start := strings.Index(text, "func (r *LoomSessionRepository) UpdateState(")
+	if start < 0 {
+		t.Fatal("UpdateState not found in loom_session.go")
+	}
+	body := text[start:]
+	if end := strings.Index(body, "\n}\n"); end >= 0 {
+		body = body[:end]
+	}
+	for _, want := range []string{"status_label = NULLIF($7, '')", "synced_at = $8", "st.Label"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("UpdateState lacks %q:\n%s", want, body)
+		}
 	}
 }
 

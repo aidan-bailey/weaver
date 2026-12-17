@@ -434,6 +434,40 @@ func TestDB_LoomSession_UpdateState_StoresStatusSince(t *testing.T) {
 	}
 }
 
+// UpdateState stores loom's label as loom wrote it, and an empty label (loom sent none) as
+// NULL, so a read returns nil and nothing stale outlives a loom that stops sending one.
+func TestDB_LoomSession_UpdateState_StoresStatusLabel(t *testing.T) {
+	db := dbtest.Migrated(t)
+	id, _ := seedWhereaboutsSession(t, db)
+	r := NewLoomSessionRepository(db)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+
+	read := func(step string) *string {
+		t.Helper()
+		s, err := r.GetByID(ctx, id)
+		if err != nil {
+			t.Fatalf("%s: GetByID: %v", step, err)
+		}
+		return s.StatusLabel
+	}
+	if got := read("fresh row"); got != nil {
+		t.Errorf("a row never synced has StatusLabel %s, want nil", str(got))
+	}
+	if err := r.UpdateState(ctx, id, model.LoomSessionState{Status: "Ready", Group: "needs_you", Label: "Asks you"}, at); err != nil {
+		t.Fatalf("UpdateState with a label: %v", err)
+	}
+	if got := read("with a label"); !eqStr(got, strp("Asks you")) {
+		t.Errorf("StatusLabel = %s, want Asks you", str(got))
+	}
+	if err := r.UpdateState(ctx, id, model.LoomSessionState{Status: "Running"}, at); err != nil {
+		t.Fatalf("UpdateState without a label: %v", err)
+	}
+	if got := read("without a label"); got != nil {
+		t.Errorf("StatusLabel = %s after a read with no label, want nil", str(got))
+	}
+}
+
 // RequestClose writes the wrap-up skip with the close itself: one read right
 // after it shows the close started at wrapping_up with the flag as asked, and a
 // later request without the flag clears it.

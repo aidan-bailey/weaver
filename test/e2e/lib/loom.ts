@@ -47,6 +47,8 @@ export interface StubSession {
   branch: string;
   status: string;
   group: string;
+  /** The `label` the stub sends for the session, as loom's groupOf or a test's override gives it; absent when it sends none. */
+  label?: string;
   created: {
     workspace: string;
     title: string;
@@ -404,12 +406,14 @@ export async function pushStubTurn(request: APIRequestContext, id: number, text:
 
 /**
  * Sets whichever of the stub session's status, group and verdict it is given; `ask: true` reopens its question and
- * `ask: false` clears its asks. A reply never clears an open ask, so a test that needs none clears it here.
+ * `ask: false` clears its asks. A reply never clears an open ask, so a test that needs none clears it here. The stub
+ * sends the `label` loom would for the status, group and verdict; `label` overrides it: a string is sent as is, and
+ * `null` makes the session send no label at all (a loom that has none).
  */
 export async function setStubState(
   request: APIRequestContext,
   id: number,
-  state: { status?: string; group?: string; verdict?: string; ask?: boolean },
+  state: { status?: string; group?: string; verdict?: string; ask?: boolean; label?: string | null },
 ): Promise<void> {
   const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/state`, { data: state });
   if (!res.ok()) throw new Error(`Stub state set failed (${res.status()}): ${await res.text()}`);

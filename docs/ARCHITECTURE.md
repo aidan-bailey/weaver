@@ -1360,7 +1360,9 @@ agent that asks shows none there (its pane has one), and a closing one leaves th
   non-negative one, is a 400 and loom isn't called.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
   verdict (and loom's `since` for the status, as loom wrote it, in `loom_sessions.status_since`;
-  every session row in the API answers it as `status_since`, null until loom sent one), ends a
+  every session row in the API answers it as `status_since`, null until loom sent one; likewise loom's
+  own word for the status, its `label` ("Asks you", "Working"), as loom wrote it, in
+  `loom_sessions.status_label`, answered as `status_label` and null from a loom that sends none), ends a
   session loom no longer has, gives up a start that never got loom's ID, and revokes the ended session's key. Every read of loom's session stores its usage block
   (`loom_sessions.usage`: cost at API list prices, tokens and the plan share) through `applyState`
   and `storeUsage`: `loom.sync`, the item view's live read, the prompt read and `loom.close` (so a

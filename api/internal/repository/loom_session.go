@@ -27,7 +27,7 @@ func NewLoomSessionRepository(db *sql.DB) *LoomSessionRepository {
 }
 
 const loomSessionColumns = `id, work_item_id, source_repository_id, loom_workspace, loom_session_id, title, model, effort,
-	started_by, api_key_id, status, session_group, verdict, wait_reason, status_since, synced_at, sync_error, ended_at,
+	started_by, api_key_id, status, session_group, verdict, wait_reason, status_since, status_label, synced_at, sync_error, ended_at,
 	close_requested_at, close_requested_by, close_step, close_error, close_skip_jobs,
 	close_wrap_up_sent_at, close_wrap_up_since, close_skip_wrap_up,
 	close_prompt, close_prompt_sent_at, close_prompt_since, archive_zip_key, archive_zip_bytes, archived_at,
@@ -66,7 +66,7 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	var srcRepo, startedBy, keyID, closeBy, queuedStart uuid.NullUUID
 	var loomID, zipBytes sql.NullInt64
 	var branch, mergeCommit sql.NullString
-	var launchModel, launchEffort, group, verdict, wait, since, syncErr, closeStep, closeErr, wrapSince, promptText, promptSince, zipKey sql.NullString
+	var launchModel, launchEffort, group, verdict, wait, since, statusLabel, syncErr, closeStep, closeErr, wrapSince, promptText, promptSince, zipKey sql.NullString
 	var synced, ended, closeAt, wrapSent, promptSent, archived, mergedAt sql.NullTime
 	var pendingKeys []uuid.UUID
 	var usage []byte
@@ -75,7 +75,7 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	var landedAt, pushedAt, loomPushAt, loomPushErrAt sql.NullTime
 	var agentID uuid.NullUUID
 	if err := s.Scan(&r.ID, &r.WorkItemID, &srcRepo, &r.LoomWorkspace, &loomID, &r.Title, &launchModel, &launchEffort,
-		&startedBy, &keyID, &r.Status, &group, &verdict, &wait, &since, &synced, &syncErr, &ended,
+		&startedBy, &keyID, &r.Status, &group, &verdict, &wait, &since, &statusLabel, &synced, &syncErr, &ended,
 		&closeAt, &closeBy, &closeStep, &closeErr, &r.CloseSkipJobs, &wrapSent, &wrapSince, &r.CloseSkipWrapUp,
 		&promptText, &promptSent, &promptSince, &zipKey, &zipBytes, &archived,
 		&queuedStart, pq.Array(&pendingKeys), &usage, &branch, &mergedAt, &mergeCommit,
@@ -122,6 +122,7 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	r.Verdict = sourceRepoNullString(verdict)
 	r.WaitReason = sourceRepoNullString(wait)
 	r.StatusSince = sourceRepoNullString(since)
+	r.StatusLabel = sourceRepoNullString(statusLabel)
 	r.SyncError = sourceRepoNullString(syncErr)
 	if synced.Valid {
 		t := synced.Time.UTC()
@@ -399,15 +400,16 @@ func (r *LoomSessionRepository) SetLoomSessionID(ctx context.Context, id uuid.UU
 		`UPDATE loom_sessions SET loom_session_id = $2, updated_at = now() WHERE id = $1`, id, loomID)
 }
 
-// UpdateState stores loom's state as read at `at` (its since as loom wrote it) and clears sync_error.
+// UpdateState stores loom's state as read at `at` (its since and label as loom wrote them, an
+// empty one as NULL) and clears sync_error.
 // An ended row is left alone.
 func (r *LoomSessionRepository) UpdateState(ctx context.Context, id uuid.UUID, st model.LoomSessionState, at time.Time) error {
 	return r.exec(ctx, "updating loom session state",
 		`UPDATE loom_sessions
 		 SET status = $2, session_group = NULLIF($3, ''), verdict = NULLIF($4, ''), wait_reason = NULLIF($5, ''),
-		     status_since = NULLIF($6, ''), synced_at = $7, sync_error = NULL, updated_at = now()
+		     status_since = NULLIF($6, ''), status_label = NULLIF($7, ''), synced_at = $8, sync_error = NULL, updated_at = now()
 		 WHERE id = $1 AND ended_at IS NULL`,
-		id, st.Status, st.Group, st.Verdict, st.WaitReason, st.Since, at.UTC())
+		id, st.Status, st.Group, st.Verdict, st.WaitReason, st.Since, st.Label, at.UTC())
 }
 
 // SetSyncError records why loom could not be read at `at`.

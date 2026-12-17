@@ -475,7 +475,10 @@ esac`)
 
 // When the file list that finishes a cut patch cannot be read in time, the
 // diff keeps the files the patch read whole and says it is truncated, instead
-// of failing the whole compare.
+// of failing the whole compare. The test is at the reader, not the compare
+// route: the behaviour lives here, the route's handler tests use a fake
+// service that never reaches it, and a route test would need a mirror and a
+// fake git for no more coverage than this.
 func TestReader_Diff_IndexCallTimingOutKeepsThePatchFiles(t *testing.T) {
 	root, id, _ := newCompareMirror(t)
 	from, to := strings.Repeat("ab", 20), strings.Repeat("cd", 20)

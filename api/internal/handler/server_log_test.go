@@ -184,17 +184,17 @@ func serveLogRequest(t *testing.T, h http.Handler, info *model.AuthInfo, target 
 	return w.Code, body
 }
 
-func sysAdminInfo() *model.AuthInfo {
+func serverLogAdminInfo() *model.AuthInfo {
 	return &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}
 }
 
-func errorCode(body map[string]any) string {
+func serverLogErrorCode(body map[string]any) string {
 	e, _ := body["error"].(map[string]any)
 	code, _ := e["code"].(string)
 	return code
 }
 
-func dataIDs(t *testing.T, body map[string]any) []string {
+func serverLogDataIDs(t *testing.T, body map[string]any) []string {
 	t.Helper()
 	rows, ok := body["data"].([]any)
 	if !ok {
@@ -211,7 +211,7 @@ func TestServerLogHandler_AdminList_NonAdminForbidden(t *testing.T) {
 	fx := newLogHTTPFixture(t)
 	for _, target := range []string{"/api/v1/admin/logs", "/api/v1/admin/logs/stats", "/api/v1/admin/logs/" + uuid.NewString()} {
 		code, body := fx.do(t, fx.nobody, target)
-		if code != http.StatusForbidden || errorCode(body) != CodeForbidden {
+		if code != http.StatusForbidden || serverLogErrorCode(body) != CodeForbidden {
 			t.Errorf("GET %s as a plain user: %d %v, want 403 %s", target, code, body, CodeForbidden)
 		}
 	}
@@ -227,7 +227,7 @@ func TestServerLogHandler_AdminList_Unauthenticated(t *testing.T) {
 		"/api/v1/namespaces/acme/logs", "/api/v1/namespaces/acme/logs/" + uuid.NewString(),
 	} {
 		code, body := fx.do(t, nil, target)
-		if code != http.StatusUnauthorized || errorCode(body) != CodeUnauthorized {
+		if code != http.StatusUnauthorized || serverLogErrorCode(body) != CodeUnauthorized {
 			t.Errorf("GET %s with no auth: %d %v, want 401 %s", target, code, body, CodeUnauthorized)
 		}
 	}
@@ -235,11 +235,11 @@ func TestServerLogHandler_AdminList_Unauthenticated(t *testing.T) {
 
 func TestServerLogHandler_AdminList_Envelope(t *testing.T) {
 	fx := newLogHTTPFixture(t)
-	code, body := fx.do(t, sysAdminInfo(), "/api/v1/admin/logs?limit=2")
+	code, body := fx.do(t, serverLogAdminInfo(), "/api/v1/admin/logs?limit=2")
 	if code != http.StatusOK {
 		t.Fatalf("status %d: %v", code, body)
 	}
-	if got, want := dataIDs(t, body), []string{fx.noEntry.ID.String(), fx.otherEntry.ID.String()}; !slices.Equal(got, want) {
+	if got, want := serverLogDataIDs(t, body), []string{fx.noEntry.ID.String(), fx.otherEntry.ID.String()}; !slices.Equal(got, want) {
 		t.Errorf("ids = %v, want %v", got, want)
 	}
 	meta := body["meta"].(map[string]any)
@@ -252,8 +252,8 @@ func TestServerLogHandler_AdminList_Envelope(t *testing.T) {
 		}
 	}
 
-	// Following the cursor reaches the rest, and the last page has no cursor.
-	code, body = fx.do(t, sysAdminInfo(), "/api/v1/admin/logs?limit=2&cursor="+fx.otherEntry.ID.String())
+	// The cursor the request carries reaches the store as the filter's cursor.
+	code, body = fx.do(t, serverLogAdminInfo(), "/api/v1/admin/logs?limit=2&cursor="+fx.otherEntry.ID.String())
 	if code != http.StatusOK {
 		t.Fatalf("status %d: %v", code, body)
 	}
@@ -263,7 +263,7 @@ func TestServerLogHandler_AdminList_Envelope(t *testing.T) {
 
 	// An empty result is an empty array, never null, and no more rows.
 	fx.store.entries = nil
-	code, body = fx.do(t, sysAdminInfo(), "/api/v1/admin/logs")
+	code, body = fx.do(t, serverLogAdminInfo(), "/api/v1/admin/logs")
 	if code != http.StatusOK {
 		t.Fatalf("status %d: %v", code, body)
 	}
@@ -278,13 +278,13 @@ func TestServerLogHandler_AdminList_Envelope(t *testing.T) {
 
 func TestServerLogHandler_AdminList_DefaultLimit(t *testing.T) {
 	fx := newLogHTTPFixture(t)
-	if code, body := fx.do(t, sysAdminInfo(), "/api/v1/admin/logs"); code != http.StatusOK {
+	if code, body := fx.do(t, serverLogAdminInfo(), "/api/v1/admin/logs"); code != http.StatusOK {
 		t.Fatalf("status %d: %v", code, body)
 	}
 	if fx.store.gotFilter.Limit != model.DefaultServerLogPageLimit {
 		t.Errorf("limit = %d, want the default %d", fx.store.gotFilter.Limit, model.DefaultServerLogPageLimit)
 	}
-	fx.do(t, sysAdminInfo(), "/api/v1/admin/logs?limit=100000")
+	fx.do(t, serverLogAdminInfo(), "/api/v1/admin/logs?limit=100000")
 	if fx.store.gotFilter.Limit != model.MaxServerLogPageLimit {
 		t.Errorf("limit = %d, want it clamped to %d", fx.store.gotFilter.Limit, model.MaxServerLogPageLimit)
 	}
@@ -301,7 +301,7 @@ func TestServerLogHandler_AdminList_ParsesEveryFilter(t *testing.T) {
 		"method": {"post"}, "q": {"  Items_1  "}, "request_id": {"req-1"}, "item": {"ACME-7"},
 		"outcome": {"error"}, "namespace": {"acme"}, "cursor": {cursor.String()}, "limit": {"25"},
 	}
-	code, body := fx.do(t, sysAdminInfo(), "/api/v1/admin/logs?"+q.Encode())
+	code, body := fx.do(t, serverLogAdminInfo(), "/api/v1/admin/logs?"+q.Encode())
 	if code != http.StatusOK {
 		t.Fatalf("status %d: %v", code, body)
 	}
@@ -331,16 +331,16 @@ func TestServerLogHandler_AdminList_ParsesEveryFilter(t *testing.T) {
 
 	// A request ID is stored as a canonical UUID, so the filter is canonicalised too.
 	const requestID = "0190A000-0000-7000-8000-00000000ABCD"
-	fx.do(t, sysAdminInfo(), "/api/v1/admin/logs?request_id="+requestID)
+	fx.do(t, serverLogAdminInfo(), "/api/v1/admin/logs?request_id="+requestID)
 	if got := fx.store.gotFilter.RequestID; got != "0190a000-0000-7000-8000-00000000abcd" {
 		t.Errorf("request_id=%s: filter = %q, want it in lower case", requestID, got)
 	}
 
-	fx.do(t, sysAdminInfo(), "/api/v1/admin/logs?namespace=none")
+	fx.do(t, serverLogAdminInfo(), "/api/v1/admin/logs?namespace=none")
 	if fx.store.gotFilter.NamespaceID != nil || !fx.store.gotFilter.NoNamespace {
 		t.Errorf("namespace=none: filter = %+v, want NoNamespace", fx.store.gotFilter)
 	}
-	if code, body := fx.do(t, sysAdminInfo(), "/api/v1/admin/logs?namespace=ghost"); code != http.StatusNotFound {
+	if code, body := fx.do(t, serverLogAdminInfo(), "/api/v1/admin/logs?namespace=ghost"); code != http.StatusNotFound {
 		t.Errorf("namespace=ghost: %d %v, want 404", code, body)
 	}
 }
@@ -371,8 +371,8 @@ func TestServerLogHandler_AdminList_BadParams(t *testing.T) {
 		{"q too long", "q=" + string(long)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			code, body := fx.do(t, sysAdminInfo(), "/api/v1/admin/logs?"+c.query)
-			if code != http.StatusBadRequest || errorCode(body) != CodeValidationError {
+			code, body := fx.do(t, serverLogAdminInfo(), "/api/v1/admin/logs?"+c.query)
+			if code != http.StatusBadRequest || serverLogErrorCode(body) != CodeValidationError {
 				t.Errorf("%d %v, want 400 %s", code, body, CodeValidationError)
 			}
 		})
@@ -385,14 +385,14 @@ func TestServerLogHandler_AdminList_BadParams(t *testing.T) {
 	for i := range runes {
 		runes[i] = 'é'
 	}
-	if code, body := fx.do(t, sysAdminInfo(), "/api/v1/admin/logs?q="+url.QueryEscape(string(runes))); code != http.StatusOK {
+	if code, body := fx.do(t, serverLogAdminInfo(), "/api/v1/admin/logs?q="+url.QueryEscape(string(runes))); code != http.StatusOK {
 		t.Errorf("a 200-rune q: %d %v, want 200", code, body)
 	}
 }
 
 func TestServerLogHandler_AdminGet_ReturnsMetadata(t *testing.T) {
 	fx := newLogHTTPFixture(t)
-	code, body := fx.do(t, sysAdminInfo(), "/api/v1/admin/logs/"+fx.acmeEntry.ID.String())
+	code, body := fx.do(t, serverLogAdminInfo(), "/api/v1/admin/logs/"+fx.acmeEntry.ID.String())
 	if code != http.StatusOK {
 		t.Fatalf("status %d: %v", code, body)
 	}
@@ -400,10 +400,10 @@ func TestServerLogHandler_AdminGet_ReturnsMetadata(t *testing.T) {
 	if data["id"] != fx.acmeEntry.ID.String() || data["metadata"].(map[string]any)["detail"] != "acme" {
 		t.Errorf("data = %v, want the entry with its metadata", data)
 	}
-	if code, _ := fx.do(t, sysAdminInfo(), "/api/v1/admin/logs/"+uuid.NewString()); code != http.StatusNotFound {
+	if code, _ := fx.do(t, serverLogAdminInfo(), "/api/v1/admin/logs/"+uuid.NewString()); code != http.StatusNotFound {
 		t.Errorf("unknown ID: %d, want 404", code)
 	}
-	if code, body := fx.do(t, sysAdminInfo(), "/api/v1/admin/logs/not-a-uuid"); code != http.StatusBadRequest || errorCode(body) != CodeValidationError {
+	if code, body := fx.do(t, serverLogAdminInfo(), "/api/v1/admin/logs/not-a-uuid"); code != http.StatusBadRequest || serverLogErrorCode(body) != CodeValidationError {
 		t.Errorf("malformed ID: %d %v, want 400", code, body)
 	}
 }
@@ -426,7 +426,7 @@ func TestServerLogHandler_Get_BadIDAnsweredAfterTheAccessCheck(t *testing.T) {
 		{"an unknown namespace", fx.acmeAdmin, "/api/v1/namespaces/ghost/logs/not-a-uuid", http.StatusNotFound, CodeNotFound},
 	} {
 		code, body := fx.do(t, tc.info, tc.target)
-		if code != tc.wantCode || errorCode(body) != tc.wantErr {
+		if code != tc.wantCode || serverLogErrorCode(body) != tc.wantErr {
 			t.Errorf("GET %s as %s: %d %v, want %d %s", tc.target, tc.who, code, body, tc.wantCode, tc.wantErr)
 		}
 	}
@@ -437,12 +437,12 @@ func TestServerLogHandler_Get_BadIDAnsweredAfterTheAccessCheck(t *testing.T) {
 		info   *model.AuthInfo
 		target string
 	}{
-		{"a system admin", sysAdminInfo(), "/api/v1/admin/logs/not-a-uuid"},
+		{"a system admin", serverLogAdminInfo(), "/api/v1/admin/logs/not-a-uuid"},
 		{"the namespace's admin", fx.acmeAdmin, "/api/v1/namespaces/acme/logs/not-a-uuid"},
-		{"a system admin", sysAdminInfo(), "/api/v1/namespaces/acme/logs/not-a-uuid"},
+		{"a system admin", serverLogAdminInfo(), "/api/v1/namespaces/acme/logs/not-a-uuid"},
 	} {
 		code, body := fx.do(t, tc.info, tc.target)
-		if got := mustJSON(t, body); code != http.StatusBadRequest || got != want {
+		if got := serverLogMustJSON(t, body); code != http.StatusBadRequest || got != want {
 			t.Errorf("GET %s as %s: %d %s, want 400 %s", tc.target, tc.who, code, got, want)
 		}
 	}
@@ -452,7 +452,7 @@ func TestServerLogHandler_AdminStats(t *testing.T) {
 	fx := newLogHTTPFixture(t)
 	oldest := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
 	fx.store.stats = model.ServerLogStats{TotalBytes: 2048, Entries: 12, OldestAt: &oldest}
-	code, body := fx.do(t, sysAdminInfo(), "/api/v1/admin/logs/stats")
+	code, body := fx.do(t, serverLogAdminInfo(), "/api/v1/admin/logs/stats")
 	if code != http.StatusOK {
 		t.Fatalf("status %d: %v", code, body)
 	}
@@ -469,11 +469,11 @@ func TestServerLogHandler_AdminStats(t *testing.T) {
 func TestServerLogHandler_NamespaceList_MemberForbidden(t *testing.T) {
 	fx := newLogHTTPFixture(t)
 	code, body := fx.do(t, fx.acmeMember, "/api/v1/namespaces/acme/logs")
-	if code != http.StatusForbidden || errorCode(body) != CodeForbidden {
+	if code != http.StatusForbidden || serverLogErrorCode(body) != CodeForbidden {
 		t.Errorf("a plain member: %d %v, want 403", code, body)
 	}
 	code, body = fx.do(t, fx.acmeMember, "/api/v1/namespaces/acme/logs/"+fx.acmeEntry.ID.String())
-	if code != http.StatusForbidden || errorCode(body) != CodeForbidden {
+	if code != http.StatusForbidden || serverLogErrorCode(body) != CodeForbidden {
 		t.Errorf("a plain member's detail: %d %v, want 403", code, body)
 	}
 	if fx.store.lists != 0 {
@@ -488,7 +488,7 @@ func TestServerLogHandler_NamespaceList_NonMemberNotFound(t *testing.T) {
 		"/api/v1/namespaces/acme/logs/" + fx.acmeEntry.ID.String(),
 	} {
 		code, body := fx.do(t, fx.nobody, target)
-		if code != http.StatusNotFound || errorCode(body) != CodeNotFound {
+		if code != http.StatusNotFound || serverLogErrorCode(body) != CodeNotFound {
 			t.Errorf("GET %s as a non-member: %d %v, want 404", target, code, body)
 		}
 	}
@@ -514,7 +514,7 @@ func TestServerLogHandler_NamespaceList_OnlyOwnNamespace(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("GET %q: %d %v", query, code, body)
 		}
-		if got := dataIDs(t, body); !slices.Equal(got, want) {
+		if got := serverLogDataIDs(t, body); !slices.Equal(got, want) {
 			t.Errorf("GET %q returned %v, want only acme's entry %v", query, got, want)
 		}
 		f := fx.store.gotFilter
@@ -526,7 +526,7 @@ func TestServerLogHandler_NamespaceList_OnlyOwnNamespace(t *testing.T) {
 	// not what the filter reads, so acme's list still holds one entry (above).
 	// Filters narrow within the namespace and still apply.
 	code, body := fx.do(t, fx.acmeAdmin, "/api/v1/namespaces/acme/logs?kind=api&limit=1")
-	if code != http.StatusOK || len(dataIDs(t, body)) != 1 || fx.store.gotFilter.Kinds[0] != "api" {
+	if code != http.StatusOK || len(serverLogDataIDs(t, body)) != 1 || fx.store.gotFilter.Kinds[0] != "api" {
 		t.Errorf("a narrowing filter: %d %v", code, body)
 	}
 }
@@ -535,7 +535,7 @@ func TestServerLogHandler_NamespaceGet_OtherNamespaceIs404(t *testing.T) {
 	fx := newLogHTTPFixture(t)
 	for name, e := range map[string]model.ServerLogEntry{"another namespace's": fx.otherEntry, "a no-namespace": fx.noEntry} {
 		code, body := fx.do(t, fx.acmeAdmin, "/api/v1/namespaces/acme/logs/"+e.ID.String())
-		if code != http.StatusNotFound || errorCode(body) != CodeNotFound {
+		if code != http.StatusNotFound || serverLogErrorCode(body) != CodeNotFound {
 			t.Errorf("%s entry: %d %v, want 404", name, code, body)
 		}
 		if _, has := body["data"]; has {
@@ -545,7 +545,7 @@ func TestServerLogHandler_NamespaceGet_OtherNamespaceIs404(t *testing.T) {
 	// Indistinguishable from an ID that does not exist.
 	_, unknown := fx.do(t, fx.acmeAdmin, "/api/v1/namespaces/acme/logs/"+uuid.NewString())
 	_, other := fx.do(t, fx.acmeAdmin, "/api/v1/namespaces/acme/logs/"+fx.otherEntry.ID.String())
-	if a, b := mustJSON(t, unknown), mustJSON(t, other); a != b {
+	if a, b := serverLogMustJSON(t, unknown), serverLogMustJSON(t, other); a != b {
 		t.Errorf("an unknown ID answers %s but another namespace's entry %s", a, b)
 	}
 	code, body := fx.do(t, fx.acmeAdmin, "/api/v1/namespaces/acme/logs/"+fx.acmeEntry.ID.String())
@@ -556,22 +556,22 @@ func TestServerLogHandler_NamespaceGet_OtherNamespaceIs404(t *testing.T) {
 
 func TestServerLogHandler_NamespaceList_SystemAdminAllowed(t *testing.T) {
 	fx := newLogHTTPFixture(t)
-	code, body := fx.do(t, sysAdminInfo(), "/api/v1/namespaces/acme/logs?namespace=none")
+	code, body := fx.do(t, serverLogAdminInfo(), "/api/v1/namespaces/acme/logs?namespace=none")
 	if code != http.StatusOK {
 		t.Fatalf("status %d: %v", code, body)
 	}
-	if got, want := dataIDs(t, body), []string{fx.acmeEntry.ID.String()}; !slices.Equal(got, want) {
+	if got, want := serverLogDataIDs(t, body), []string{fx.acmeEntry.ID.String()}; !slices.Equal(got, want) {
 		t.Errorf("ids = %v, want %v", got, want)
 	}
-	if code, _ := fx.do(t, sysAdminInfo(), "/api/v1/namespaces/acme/logs/"+fx.acmeEntry.ID.String()); code != http.StatusOK {
+	if code, _ := fx.do(t, serverLogAdminInfo(), "/api/v1/namespaces/acme/logs/"+fx.acmeEntry.ID.String()); code != http.StatusOK {
 		t.Errorf("detail as a system admin: %d, want 200", code)
 	}
-	if code, _ := fx.do(t, sysAdminInfo(), "/api/v1/namespaces/ghost/logs"); code != http.StatusNotFound {
+	if code, _ := fx.do(t, serverLogAdminInfo(), "/api/v1/namespaces/ghost/logs"); code != http.StatusNotFound {
 		t.Errorf("unknown namespace as a system admin: %d, want 404", code)
 	}
 }
 
-func mustJSON(t *testing.T, v any) string {
+func serverLogMustJSON(t *testing.T, v any) string {
 	t.Helper()
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -612,7 +612,7 @@ func TestServerLogHandler_OwnReadsAreNotRecorded(t *testing.T) {
 		"/api/v1/namespaces/acme/logs", "/api/v1/namespaces/acme/logs/" + id,
 	} {
 		req := httptest.NewRequest(http.MethodGet, target, nil)
-		req = req.WithContext(model.ContextWithAuthInfo(req.Context(), sysAdminInfo()))
+		req = req.WithContext(model.ContextWithAuthInfo(req.Context(), serverLogAdminInfo()))
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK && w.Code != http.StatusMovedPermanently {

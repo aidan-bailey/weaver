@@ -804,13 +804,13 @@ func serveCISync(r http.Handler, method, path, body string, ctx context.Context)
 
 func TestCISyncSettings_GetReturnsDefaultsWhenNothingSaved(t *testing.T) {
 	r, _ := ciSyncRouter(t)
-	assertIssueSyncData(t, serveCISync(r, http.MethodGet, ciSyncPath, "", sysAdminCtx()), http.StatusOK, ciSyncDefaultsJS)
+	assertSettingData(t, serveCISync(r, http.MethodGet, ciSyncPath, "", sysAdminCtx()), http.StatusOK, ciSyncDefaultsJS)
 }
 
 func TestCISyncSettings_PutSavesAndGetReturnsIt(t *testing.T) {
 	r, repo := ciSyncRouter(t)
-	assertIssueSyncData(t, serveCISync(r, http.MethodPut, ciSyncPath, ciSyncSavedJS, sysAdminCtx()), http.StatusOK, ciSyncSavedJS)
-	assertIssueSyncData(t, serveCISync(r, http.MethodGet, ciSyncPath, "", sysAdminCtx()), http.StatusOK, ciSyncSavedJS)
+	assertSettingData(t, serveCISync(r, http.MethodPut, ciSyncPath, ciSyncSavedJS, sysAdminCtx()), http.StatusOK, ciSyncSavedJS)
+	assertSettingData(t, serveCISync(r, http.MethodGet, ciSyncPath, "", sysAdminCtx()), http.StatusOK, ciSyncSavedJS)
 	if got := string(repo.settings[model.SettingGitHubCISync].Value); got != ciSyncSavedJS {
 		t.Errorf("stored %s, want %s", got, ciSyncSavedJS)
 	}
@@ -886,7 +886,7 @@ func TestCISyncSettings_DeleteReturnsToDefaults(t *testing.T) {
 		if len(repo.settings) != 0 {
 			t.Fatalf("setting still saved: %v", repo.settings)
 		}
-		assertIssueSyncData(t, serveCISync(r, http.MethodGet, ciSyncPath, "", sysAdminCtx()), http.StatusOK, ciSyncDefaultsJS)
+		assertSettingData(t, serveCISync(r, http.MethodGet, ciSyncPath, "", sysAdminCtx()), http.StatusOK, ciSyncDefaultsJS)
 	}
 }
 
@@ -967,7 +967,7 @@ func serveIssueSync(r http.Handler, method, body string, ctx context.Context) *h
 	return w
 }
 
-func assertIssueSyncData(t *testing.T, w *httptest.ResponseRecorder, wantStatus int, wantData string) {
+func assertSettingData(t *testing.T, w *httptest.ResponseRecorder, wantStatus int, wantData string) {
 	t.Helper()
 	if w.Code != wantStatus {
 		t.Fatalf("status = %d, want %d: %s", w.Code, wantStatus, w.Body.String())
@@ -990,14 +990,14 @@ func assertIssueSyncData(t *testing.T, w *httptest.ResponseRecorder, wantStatus 
 
 func TestIssueSyncSettings_GetReturnsDefaultsWhenNothingSaved(t *testing.T) {
 	r, _ := issueSyncRouter(t)
-	assertIssueSyncData(t, serveIssueSync(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, issueSyncDefaultsJS)
+	assertSettingData(t, serveIssueSync(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, issueSyncDefaultsJS)
 }
 
 func TestIssueSyncSettings_PutSavesAndGetReturnsIt(t *testing.T) {
 	r, repo := issueSyncRouter(t)
 	saved := `{"enabled":false,"interval_seconds":600,"anon_interval_seconds":3600}`
-	assertIssueSyncData(t, serveIssueSync(r, http.MethodPut, saved, sysAdminCtx()), http.StatusOK, saved)
-	assertIssueSyncData(t, serveIssueSync(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, saved)
+	assertSettingData(t, serveIssueSync(r, http.MethodPut, saved, sysAdminCtx()), http.StatusOK, saved)
+	assertSettingData(t, serveIssueSync(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, saved)
 	if got := string(repo.settings[model.SettingGitHubIssueSync].Value); got != saved {
 		t.Errorf("stored %s, want %s", got, saved)
 	}
@@ -1040,7 +1040,7 @@ func TestIssueSyncSettings_DeleteReturnsToDefaults(t *testing.T) {
 		if len(repo.settings) != 0 {
 			t.Fatalf("setting still saved: %v", repo.settings)
 		}
-		assertIssueSyncData(t, serveIssueSync(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, issueSyncDefaultsJS)
+		assertSettingData(t, serveIssueSync(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, issueSyncDefaultsJS)
 	}
 }
 
@@ -1109,14 +1109,14 @@ func serveServerLogRetention(r http.Handler, method, body string, ctx context.Co
 
 func TestServerLogRetention_GetReturnsDefaultsWhenNothingSaved(t *testing.T) {
 	r, _ := serverLogRetentionRouter(t)
-	assertIssueSyncData(t, serveServerLogRetention(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, serverLogRetentionDefaultsJS)
+	assertSettingData(t, serveServerLogRetention(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, serverLogRetentionDefaultsJS)
 }
 
 func TestServerLogRetention_PutSavesAndGetReturnsIt(t *testing.T) {
 	r, repo := serverLogRetentionRouter(t)
 	saved := `{"max_age_days":7,"max_size_mb":64}`
-	assertIssueSyncData(t, serveServerLogRetention(r, http.MethodPut, saved, sysAdminCtx()), http.StatusOK, saved)
-	assertIssueSyncData(t, serveServerLogRetention(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, saved)
+	assertSettingData(t, serveServerLogRetention(r, http.MethodPut, saved, sysAdminCtx()), http.StatusOK, saved)
+	assertSettingData(t, serveServerLogRetention(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, saved)
 	if got := string(repo.settings[model.SettingServerLogRetention].Value); got != saved {
 		t.Errorf("stored %s, want %s", got, saved)
 	}
@@ -1162,7 +1162,7 @@ func TestServerLogRetention_DeleteReturnsToDefaults(t *testing.T) {
 		if len(repo.settings) != 0 {
 			t.Fatalf("setting still saved: %v", repo.settings)
 		}
-		assertIssueSyncData(t, serveServerLogRetention(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, serverLogRetentionDefaultsJS)
+		assertSettingData(t, serveServerLogRetention(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, serverLogRetentionDefaultsJS)
 	}
 }
 

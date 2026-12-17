@@ -280,9 +280,8 @@ page's item, so the line of the first cut can compare the two:
   page** in place of "Show this page's chat";
 - on a page with no item: the "Not the page you are on" mark is not drawn; the pressed pin says
   why;
-- while the pin is on, no page owns what the dock shows: the exemption that hides the line on the
-  workspace and for a graph selection does not apply, so the line shows there too when the items
-  differ. With General kept there is no item to compare and no line.
+- the line shows wherever the page has an item that differs from the kept one, the workspace's
+  selection included. With General kept there is no item to compare and no line.
 
 What changes the dock while it is on:
 
@@ -319,7 +318,7 @@ provider is the kept view.
 ### Strings
 
 Every new string in all nine locale files. New: the six `agent.label.*` words; the legend text;
-`dock.who.*` if the row needs a joining word; `dock.keep.label`, `dock.keep.on` (the pressed
+the who row's "Agent" reuses `dock.tabs.agent`; `dock.keep.label`, `dock.keep.on` (the pressed
 tooltip), `dock.keep.line` ("Kept on {{shown}}. This page is {{page}}."), `dock.keep.follow`;
 `agents.row.openItem` reuses `assistant.openItem` ("Open {{item}}"). Changed: the text of
 `agent.status.your_turn`.

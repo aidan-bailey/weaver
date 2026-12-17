@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 item: personal/ADEVT-1608
 repository: aidan-bailey/weaver
 commit: 6309a3e
@@ -296,7 +296,7 @@ fits. One thing is kept from B: every hand-off records the person behind it.
 ADEVT-950 lets a person start a session on their own item "as" a session agent. Whose key does
 it hold once that agent has a user?
 
-- **A. Loom Agent's, as today (my pick; Aidan to confirm).** Nothing about a hands-on session
+- **A. Loom Agent's, as today (picked).** Nothing about a hands-on session
   changes. An agent user's key then exists only for an instance, so every such key has a
   hand-off, a tree and a person behind it, and the walls and limits need no second case. The
   cost: one agent writes under two names. Assigned, it is "Implementer". Run by hand, it is
@@ -304,8 +304,8 @@ it hold once that agent has a user?
 - **B. The agent's own key.** One name for an agent however it was started. But the agent must
   be a member of the project before anyone can run a session as it, the four switches would
   apply to a session a person is driving, and its key would need barring from hand-offs because
-  it has no tree. In the conversation I proposed B and Aidan agreed; the builder check showed
-  these costs, so I now recommend A.
+  it has no tree. B was proposed and agreed in the conversation. The builder check then showed
+  these costs, A was recommended in its place, and Aidan approved the spec written for A.
 
 ## Design
 
@@ -761,13 +761,8 @@ nothing fans out before the tree's limits exist.
 12. Agreed as proposed: only assignment starts work; system admins define agents and project
     owners add them; a hand-off can't raise rights; the limits; the stop switches; an agent that
     needs you stays the assignee and mentions you; the graph shows who holds each node.
-
-## Open for Aidan
-
-1. **A hands-on session that runs as a session agent: whose key?** The spec is written for
-   Loom Agent's, as today (Approaches, option A). The other answer is the agent's own key
-   (option B), which is what I first proposed and Aidan agreed to before the builder check
-   showed its costs. Picking B changes section 2, the walls' scope and item 1.
+13. A hands-on session that runs as a session agent keeps Loom Agent's key, as today. Approved
+    with the spec, on 2026-12-17, after it was put to him as the one open question.
 
 ## My calls (correct any)
 

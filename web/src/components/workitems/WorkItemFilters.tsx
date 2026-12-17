@@ -21,6 +21,7 @@ import type { LabelFilterLists } from '@/utils/labelFilter'
 import { useAuth } from '@/contexts/AuthContext'
 import { statusText } from '@/utils/workflowStatus'
 import { useSearchPlaceholder } from '@/hooks/useSearchPlaceholder'
+import { sortOptionKeys } from '@/utils/workItemSort'
 
 interface WorkItemFiltersProps {
   filter: WorkItemFilter
@@ -200,17 +201,18 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
     )
   }
 
-  const sortOptions: { key: string; label: string }[] = [
-    { key: 'created_at', label: t('workitems.sort.created') },
-    { key: 'updated_at', label: t('workitems.sort.updated') },
-    { key: 'priority', label: t('workitems.sort.priority') },
-    ...(showComplexityFilter ? [{ key: 'complexity', label: t('workitems.sort.complexity') }] : []),
-    { key: 'title', label: t('workitems.sort.name') },
-    { key: 'type', label: t('workitems.sort.type') },
-    { key: 'status', label: t('workitems.sort.status') },
-    { key: 'item_number', label: t('workitems.sort.number') },
-    { key: 'sla_target_at', label: t('workitems.sort.sla') },
-  ]
+  const sortLabels: Record<string, string> = {
+    created_at: t('workitems.sort.created'),
+    updated_at: t('workitems.sort.updated'),
+    priority: t('workitems.sort.priority'),
+    complexity: t('workitems.sort.complexity'),
+    title: t('workitems.sort.name'),
+    type: t('workitems.sort.type'),
+    status: t('workitems.sort.status'),
+    item_number: t('workitems.sort.number'),
+    sla_target_at: t('workitems.sort.sla'),
+  }
+  const sortOptions = sortOptionKeys(showComplexityFilter).map((key) => ({ key, label: sortLabels[key] }))
 
   const isDefaultSort = !sort || (sort === 'created_at' && order === 'desc')
 

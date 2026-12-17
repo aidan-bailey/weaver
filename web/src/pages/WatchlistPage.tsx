@@ -31,6 +31,7 @@ import { useProjectWorkflow, useAvailableStatuses } from '@/hooks/useWorkflows'
 import { useMilestones } from '@/hooks/useMilestones'
 import { listWatchedItems, type WorkItem, type WorkItemFilter } from '@/api/workitems'
 import { openInNewWindow } from '@/utils/middleClick'
+import { shownSort, sortOptionKeys } from '@/utils/workItemSort'
 import type { WorkflowStatus } from '@/api/workflows'
 import { useSearchPlaceholder } from '@/hooks/useSearchPlaceholder'
 
@@ -97,8 +98,10 @@ export default function WatchlistPage() {
   const [prefsLoaded, setPrefsLoaded] = useState(false)
   const [selectedProjects, setSelectedProjects] = useState<string[]>([])
   const [filter, setFilter] = useState<WorkItemFilter>({})
-  const [sort, setSort] = useState('created_at')
-  const [order, setOrder] = useState<'asc' | 'desc'>('desc')
+  const [storedSort, setSort] = useState('created_at')
+  const [storedOrder, setOrder] = useState<'asc' | 'desc'>('desc')
+  // These pages offer no Complexity sort: a stored one shows and sends the default sort, and stays stored until the user picks another.
+  const { sort, order } = shownSort(storedSort, storedOrder, sortOptionKeys(false))
   const [search, setSearch] = useState('')
   const [showCreate, setShowCreate] = useState(false)
   const [activeRow, setActiveRow] = useState(-1)
@@ -132,11 +135,11 @@ export default function WatchlistPage() {
     const current: WatchlistPrefs = {
       projects: selectedProjects,
       filter,
-      sort,
-      order,
+      sort: storedSort,
+      order: storedOrder,
     }
     setPreferenceMutation.mutate({ key: 'watchlistFilters', value: { ...current, ...updates } })
-  }, [selectedProjects, filter, sort, order, setPreferenceMutation])
+  }, [selectedProjects, filter, storedSort, storedOrder, setPreferenceMutation])
 
   function handleProjectsChange(keys: string[]) {
     setSelectedProjects(keys)
@@ -400,7 +403,10 @@ export default function WatchlistPage() {
         sort={sort}
         order={order}
         onSort={handleSort}
-        onOrderChange={(newOrder) => setOrder(newOrder)}
+        onOrderChange={(newOrder) => {
+          setSort(sort) // an order picked on the shown sort makes that sort the stored one
+          setOrder(newOrder)
+        }}
         showDates={showDates}
         onShowDatesChange={(v) => setPreferenceMutation.mutate({ key: 'showDates', value: v })}
         onClearFilters={handleClearFilters}

@@ -32,6 +32,7 @@ import type { LabelChange } from '@/api/labelTypes'
 import { formatBulkUpdateErrors } from '@/utils/subItems'
 import { listWorkItems, type WorkItem, type WorkItemFilter } from '@/api/workitems'
 import { openInNewWindow } from '@/utils/middleClick'
+import { shownSort, sortOptionKeys } from '@/utils/workItemSort'
 import { countNeedingStartConfirm } from '@/utils/dependencies'
 import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
 import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarningsBanner'
@@ -84,8 +85,10 @@ export function QueueWorkItemsPage() {
   const [filter, setFilter] = useState<WorkItemFilter>({})
   const [search, setSearch] = useState('')
   const [viewMode, setViewMode] = useState<ViewMode>('list')
-  const [sort, setSort] = useState('created_at')
-  const [order, setOrder] = useState<'asc' | 'desc'>('desc')
+  const [storedSort, setSort] = useState('created_at')
+  const [storedOrder, setOrder] = useState<'asc' | 'desc'>('desc')
+  // These pages offer no Complexity sort: a stored one shows and sends the default sort, and stays stored until the user picks another.
+  const { sort, order } = shownSort(storedSort, storedOrder, sortOptionKeys(false))
 
   const debouncedSearch = useDebounce(search, 300)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -232,6 +235,7 @@ export function QueueWorkItemsPage() {
   }
 
   function handleOrderChange(newOrder: 'asc' | 'desc') {
+    setSort(sort) // an order picked on the shown sort makes that sort the stored one
     setOrder(newOrder)
   }
 

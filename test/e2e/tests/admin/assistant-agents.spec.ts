@@ -233,6 +233,20 @@ test.describe('Admin › Assistant agents', () => {
     }
   });
 
+  test("the options route's address shows the page's not-found state, not a blank app", async ({ page }) => {
+    // `options` is a server route beside the agents' keys, never an agent.
+    await page.goto(`${LIST}/options`);
+    const alert = page.getByRole('main').getByRole('alert');
+    await expect(alert).toHaveText('That agent no longer exists.');
+    // The app around the page still renders: the admin sidebar, and the page's own link back to the list.
+    await expect(page.getByRole('navigation').getByRole('link', { name: 'Assistant agents', exact: true })).toBeVisible();
+    const back = alert.locator('xpath=..').getByRole('link', { name: 'Assistant agents', exact: true });
+    await expect(back).toBeVisible();
+    await back.click();
+    await expect(page).toHaveURL(/\/admin\/assistant-agents$/);
+    await expect(page.getByRole('heading', { name: 'Assistant agents', exact: true })).toBeVisible();
+  });
+
   test('leaving with unsaved edits asks first', async ({ page, request }) => {
     const n = uniq();
     const key = `draft-${n}`;

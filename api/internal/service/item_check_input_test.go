@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -543,6 +544,31 @@ func TestParseItemCheckFindings(t *testing.T) {
 	for _, raw := range []string{`{}`, `{"findings": null}`, `not json`, ``, `[]`} {
 		if _, err := parseItemCheckFindings(json.RawMessage(raw), subject, cands); err == nil {
 			t.Errorf("%q: want an error", raw)
+		}
+	}
+}
+
+// Only a self_stale finding names the subject as its other item, and
+// model.FindingKey relies on that: it has no case for a pair kind that names
+// one item twice. The parser drops a duplicate, overlap, conflict or stale
+// against the subject's own number, also when the subject is among the
+// candidates it was shown.
+func TestParseItemCheckFindings_DropsAPairFindingAgainstTheSubject(t *testing.T) {
+	subject, cands := icParseFixture()
+	for name, shown := range map[string][]model.ItemCheckItem{
+		"subject not a candidate": cands,
+		"subject a candidate":     append(slices.Clone(cands), subject),
+	} {
+		for _, kind := range []string{model.FindingDuplicate, model.FindingOverlap, model.FindingConflict, model.FindingStale} {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				got, err := parseItemCheckFindings(icFindingsJSON(t, icFinding(subject.Number, kind, "high")), subject, shown)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(got) != 0 {
+					t.Errorf("got %+v, want the %s against the subject dropped", got, kind)
+				}
+			})
 		}
 	}
 }

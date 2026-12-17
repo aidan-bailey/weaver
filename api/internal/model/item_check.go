@@ -78,7 +78,9 @@ func FindingKindBothWays(kind string) bool {
 
 // FindingKey orders a finding's two items for storage: both-ways kinds by UUID
 // bytes (a < b), subject-only kinds as (subject, other). subjectIsA says which
-// side the subject landed on.
+// side the subject landed on. Callers pass other == subject only for
+// self_stale: the item check's parser drops any other kind that names the
+// subject as its other item (TestParseItemCheckFindings_DropsAPairFindingAgainstTheSubject).
 func FindingKey(kind string, subject, other uuid.UUID) (a, b uuid.UUID, subjectIsA bool) {
 	if !FindingKindBothWays(kind) {
 		return subject, other, true

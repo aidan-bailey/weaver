@@ -2,7 +2,9 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { createAssistantAdmin, resetDock, resetStub, setAssistantEnabled, stubTurns } from '../../lib/assistant';
+import {
+  createAssistantAdmin, holdStubReply, releaseStubRuns, resetDock, resetStub, setAssistantEnabled, stubTurns,
+} from '../../lib/assistant';
 import { reloadReadingPreferences } from '../../lib/preferences';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
@@ -302,6 +304,48 @@ test.describe('AI assistant: the dock with two agents', () => {
       await approval.getByRole('button', { name: 'Deny', exact: true }).click();
       await expect(panel.getByText('OK, left it.', { exact: true })).toBeVisible({ timeout: 15000 });
     } finally {
+      await api.deleteAssistantAgent(request, getAdminToken(), key);
+    }
+  });
+
+  test('a reply that ends behind another tab marks its tab New reply, until the tab is chosen', async ({ page, request }) => {
+    test.setTimeout(120_000);
+    await freshChat(request);
+    const a = await itemIn(request, 'Replies behind a tab');
+    const key = readerKey();
+    await makeReader(request, key);
+    try {
+      await page.goto(a.url);
+      const panel = await openPanel(page);
+      const tabs = tabsOf(panel);
+      await say(panel, 'about a');
+      await startReader(page, panel);
+      await say(panel, 'read it');
+
+      // The stub holds the Assistant's next reply, so its turn is still under way once the Reader's tab is chosen.
+      await tabs.assistant.click();
+      await expect(tabs.assistant).toHaveAttribute('aria-pressed', 'true');
+      await holdStubReply(request);
+      await panel.getByTestId('assistant-input').fill('a slow one');
+      await panel.getByTestId('assistant-send').click();
+      await expect(panel.getByTestId('assistant-user-message')).toHaveText(['about a', 'a slow one']);
+      await tabs.reader.click();
+      await expect(tabs.reader).toHaveAttribute('aria-pressed', 'true');
+      // The chat list is polled every 5 s while a chat is busy: it shows the turn under way, then its reply as new.
+      await expect(tabs.assistant).toHaveAccessibleDescription('Replying', { timeout: 15000 });
+      expect(await releaseStubRuns(request)).toBe(1);
+      await expect(tabs.assistant).toHaveAccessibleDescription('New reply', { timeout: 15000 });
+      await expect(tabs.reader).not.toHaveAccessibleDescription('New reply');
+
+      // Choosing the tab shows the reply and clears its marker.
+      await tabs.assistant.click();
+      await expect(tabs.assistant).toHaveAttribute('aria-pressed', 'true');
+      await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(2, { timeout: 15000 });
+      await expect(tabs.assistant).not.toHaveAccessibleDescription('New reply');
+    } finally {
+      // A test that failed early leaves neither the hold nor a held reply for the next one.
+      await resetStub(request);
+      await releaseStubRuns(request);
       await api.deleteAssistantAgent(request, getAdminToken(), key);
     }
   });

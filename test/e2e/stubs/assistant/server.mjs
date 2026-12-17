@@ -59,11 +59,13 @@
 //   emits tool_finished with is_error and replies "Screen failed.". The screen is the title
 //   "Pick a layout" with a fragment of two .option elements (data-choice a and b; each one's text is its h3, which is the pick's text), unless
 //   POST /__stub/next-screen {title, html} (no auth) set the next one: it is used once.
+//   After POST /__stub/hold-reply (no auth), the next turn that ends on a reply (the scripts above that reply with
+//   text_done, not a run) holds it, as a slow turn does, until POST /__stub/release; then it replies and ends.
 // The stub never sets the approval fields "auto", "reason" or "reason_params", which the API
 // adds to the approvals of a run's turn.
 // GET /__stub/turns (no auth) returns what Weaver sent, each turn with whether it started
-// a process; POST /__stub/reset forgets it (and a queued next-screen); GET /__stub/live lists the conversations with a
-// running process; POST /__stub/release ends every held stub-run-hold turn. /v1/status reports an
+// a process; POST /__stub/reset forgets it (and a queued next-screen or reply hold); GET /__stub/live lists the
+// conversations with a running process; POST /__stub/release ends every held turn (stub-run-hold runs, a held reply). /v1/status reports an
 // API key set, so the card's switch can be turned on, and lists the tool sets of
 // api/internal/assistant/toolsets.go; each recorded turn carries its `toolset`.
 import http from 'node:http'
@@ -308,8 +310,11 @@ async function showScreenTurn(c, proc, alive) {
   return reply
 }
 
-// The held "stub-run-hold" turns' resolvers, which POST /__stub/release calls.
+// The held turns' resolvers ("stub-run-hold" runs and a reply POST /__stub/hold-reply held), which POST
+// /__stub/release calls.
 let held = []
+// POST /__stub/hold-reply set it: the next turn that ends on a reply holds it until POST /__stub/release.
+let holdNextReply = false
 
 // runTurn plays the "stub-run" script, or with otherRef the "stub-run-other-item" one; it resolves to the reply,
 // or null when the turn was cancelled.
@@ -471,6 +476,11 @@ async function playTurn(c, proc, record) {
       reply = `Stub error: ${err.message}`
     }
   }
+  if (holdNextReply) {
+    holdNextReply = false
+    await new Promise((resolve) => held.push(resolve))
+    if (!alive()) return
+  }
   emit(c, { type: 'text_done', text: reply })
   c.inFlight = false
   emit(c, { type: 'turn_done' })
@@ -563,6 +573,10 @@ const server = http.createServer(async (req, res) => {
       for (const resolve of released) resolve()
       return send(res, 200, { released: released.length })
     }
+    if (req.method === 'POST' && path === '/__stub/hold-reply') {
+      holdNextReply = true
+      return send(res, 200, { ok: true })
+    }
     if (req.method === 'POST' && path === '/__stub/next-screen') {
       const body = await readBody(req)
       if (typeof body?.title !== 'string' || typeof body?.html !== 'string') return send(res, 400, { error: 'bad_body' })
@@ -572,6 +586,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && path === '/__stub/reset') {
       turns = []
       nextScreen = null
+      holdNextReply = false
       return send(res, 200, { ok: true })
     }
     if (!path.startsWith('/v1/')) return send(res, 404, { error: 'not_found' })

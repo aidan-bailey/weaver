@@ -46,7 +46,16 @@ export async function resetStub(request: APIRequestContext): Promise<void> {
   if (!res.ok()) throw new Error(`Assistant stub reset failed (${res.status()})`);
 }
 
-/** Ends every held "stub-run-hold" turn, so its run finishes; resolves to how many there were. */
+/**
+ * Holds the stub's next turn that ends on a reply (a plain message's "Stub reply.") until `releaseStubRuns`, so its
+ * chat stays busy as long as a spec needs.
+ */
+export async function holdStubReply(request: APIRequestContext): Promise<void> {
+  const res = await request.post(`${ASSISTANT_STUB_URL}/__stub/hold-reply`);
+  if (!res.ok()) throw new Error(`Assistant stub hold-reply failed (${res.status()})`);
+}
+
+/** Ends every held turn (a "stub-run-hold" run, a reply `holdStubReply` held), so it finishes; resolves to how many there were. */
 export async function releaseStubRuns(request: APIRequestContext): Promise<number> {
   const res = await request.post(`${ASSISTANT_STUB_URL}/__stub/release`);
   if (!res.ok()) throw new Error(`Assistant stub release failed (${res.status()})`);

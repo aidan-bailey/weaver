@@ -33,7 +33,7 @@ import {
   type NodeLocator,
   type Size,
 } from '@/utils/workItemGraphCards'
-import { DOUBLE_CLICK_SLOP_PX, DOUBLE_CLICK_WINDOW_MS, inPlacePosition, ZOOM_CARD } from '@/utils/workItemGraphZoom'
+import { DOUBLE_CLICK_SLOP_PX, DOUBLE_CLICK_WINDOW_MS, inPlacePosition, ZOOM_CARD, zoomCardSize } from '@/utils/workItemGraphZoom'
 import { GraphSelectionCard } from './GraphSelectionCard'
 import type { GraphCanvasControls } from './WorkItemGraphCanvas'
 import { GraphZoomCard } from './GraphZoomCard'
@@ -184,6 +184,8 @@ export function GraphCardLayer({
   // The canvas's last frame, and the cards as last committed: `place` runs between renders.
   const locateRef = useRef<NodeLocator | null>(null)
   const cardsRef = useRef(cards)
+  // The nodes' agents as last committed: whether a small card has an agent row sets its height.
+  const agentsRef = useRef(agents)
   // The zoomed set as last committed.
   const zoomedRef = useRef<ReadonlySet<string>>(new Set())
   const observerRef = useRef<ResizeObserver | null>(null)
@@ -223,7 +225,9 @@ export function GraphCardLayer({
       const size = sizes.current.get(current.id)
       if (el) {
         if (at && size) {
-          const p = zoomedRef.current.has(current.id) ? inPlacePosition(at.point, size, stage) : hangPosition(at, size, stage)
+          const p = zoomedRef.current.has(current.id)
+            ? inPlacePosition(at.point, size, stage, zoomCardSize(agentsRef.current.has(current.id)))
+            : hangPosition(at, size, stage)
           drawnAt.current.set(current.id, p)
           el.style.transform = translate(p)
           el.style.visibility = ''
@@ -341,12 +345,13 @@ export function GraphCardLayer({
   // card waits for its first measure, hidden).
   useLayoutEffect(() => {
     cardsRef.current = cards
+    agentsRef.current = agents
     // The ref callbacks of items whose card (or line) has gone; their elements were detached in this commit.
     for (const id of cardRefs.current.keys()) if (!cards.cards.some((c) => c.id === id)) cardRefs.current.delete(id)
     for (const id of lineRefs.current.keys()) if (!cards.cards.some((c) => c.id === id && c.pinned)) lineRefs.current.delete(id)
     stack()
     layout()
-  }, [cards, layout, stack])
+  }, [cards, agents, layout, stack])
 
   // A new zoomed set: the ring shows or hides, and the current card moves onto its node or off it, at
   // once, not at the next frame.

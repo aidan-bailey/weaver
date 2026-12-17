@@ -1,4 +1,4 @@
-import { test, expect } from '../../lib/fixtures';
+import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 
 async function waitForPageReady(page: import('@playwright/test').Page) {
@@ -228,7 +228,7 @@ test.describe('Inbox', () => {
     await api.addToInbox(request, testUser.token, item.id);
 
     // Create a second user
-    const adminToken = (await import('../../lib/fixtures')).getAdminToken();
+    const adminToken = getAdminToken();
     const uniqueId = require('crypto').randomUUID().slice(0, 8);
     const user2Data = await api.createUser(request, adminToken, `e2e-inbox-${uniqueId}@test.local`, `Inbox User ${uniqueId}`);
     const tempLogin = await api.login(request, `e2e-inbox-${uniqueId}@test.local`, user2Data.temporary_password);

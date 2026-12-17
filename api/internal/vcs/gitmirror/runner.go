@@ -16,11 +16,11 @@ import (
 	"github.com/aidan-bailey/weaver/internal/vcs"
 )
 
-// allowedSubcommands is every git subcommand the runner will start. Some
+// allowedSubcommands is every git subcommand the fetcher will start. Some
 // write to the mirror's own refs (update-ref) but none writes to a remote;
 // push, send-pack and anything else is refused before a process starts. Keep
-// it that way: a mirror that can push to its upstream breaks Weaver's promise
-// never to write to one.
+// it that way: a write to an upstream starts in one place only, the push-only
+// runner behind Mirror.Send (send.go), which a person's confirmation reaches.
 var allowedSubcommands = map[string]bool{
 	"init":          true,
 	"config":        true,
@@ -98,7 +98,10 @@ func (r *runner) run(ctx context.Context, o runOpts, args ...string) (string, er
 // through GIT_CONFIG_COUNT, which outranks every config file, and never
 // touches the repository's config on disk. GIT_CONFIG_NOSYSTEM stays unset:
 // an operator's /etc/gitconfig (E2E's insteadOf rewrite) still applies.
-func (r *runner) env(o runOpts) []string {
+func (r *runner) env(o runOpts) []string { return r.envWith(o, nil) }
+
+// envWith is env with extra config entries after the fetcher's own.
+func (r *runner) envWith(o runOpts, extra [][2]string) []string {
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + os.TempDir(),
@@ -128,6 +131,7 @@ func (r *runner) env(o runOpts) []string {
 	if o.pin != "" {
 		cfg = append(cfg, [2]string{"http.curloptResolve", o.pin})
 	}
+	cfg = append(cfg, extra...)
 	env = append(env, "GIT_CONFIG_COUNT="+strconv.Itoa(len(cfg)))
 	for i, kv := range cfg {
 		n := strconv.Itoa(i)

@@ -33,7 +33,7 @@ export function holdPick(held: HeldPick[], p: HeldPick, inFlight: readonly HeldP
 
 /** The picks each chat's running send carries, which holdPick takes as its `inFlight`. */
 export interface InFlightPicks {
-  /** A send of `sent` began on `conv`. */
+  /** A send of `sent` began on `conv`; one that carries no picks begins nothing, so it leaves a carrying send's list. */
   begin(conv: string, sent: readonly HeldPick[]): void
   /** The send of `sent` ended; a later send's list, which replaced it, stays. */
   end(conv: string, sent: readonly HeldPick[]): void
@@ -45,13 +45,26 @@ export interface InFlightPicks {
 export function createInFlightPicks(): InFlightPicks {
   const lists = new Map<string, readonly HeldPick[]>()
   return {
-    begin: (conv, sent) => void lists.set(conv, sent),
+    begin: (conv, sent) => {
+      if (sent.length > 0) lists.set(conv, sent)
+    },
     end: (conv, sent) => {
       if (lists.get(conv) === sent) lists.delete(conv)
     },
     clear: (conv) => void lists.delete(conv),
     of: (conv) => lists.get(conv) ?? [],
   }
+}
+
+/**
+ * Drops each held pick that repeats the one before it when that one is among `sent`: a click that repeated a pick
+ * while a send carried it was held beside it (holdPick), and once the send ends without being accepted both
+ * would stay, so the next send would carry the pick twice. The list comes back as it was when nothing repeats.
+ */
+export function dropRepeatsOfSent(held: HeldPick[], sent: readonly HeldPick[]): HeldPick[] {
+  if (sent.length === 0) return held
+  const kept = held.filter((p, i) => i === 0 || !sent.includes(held[i - 1]) || !samePick(held[i - 1], p))
+  return kept.length === held.length ? held : kept
 }
 
 /** Removes the pick at `index`; an index outside the list leaves it. */

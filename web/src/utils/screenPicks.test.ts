@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_HELD_PICKS, createInFlightPicks, dropPick, dropSent, holdPick, pickLabel, picksForSend, storedPicks, type HeldPick } from '@/utils/screenPicks'
+import { MAX_HELD_PICKS, createInFlightPicks, dropPick, dropRepeatsOfSent, dropSent, holdPick, pickLabel, picksForSend, storedPicks, type HeldPick } from '@/utils/screenPicks'
 
 function pick(choice: string, over: Partial<HeldPick> = {}): HeldPick {
   return { screen: 'id-3', screenNumber: 3, title: 'Where?', choice, text: `Text ${choice}`, id: null, ...over }
@@ -166,10 +166,48 @@ describe('createInFlightPicks', () => {
     expect(f.of('c1')).toEqual([])
   })
 
+  it('begins nothing for a send that carries no picks, so a retry leaves a carrying send in flight', () => {
+    const f = createInFlightPicks()
+    const sent = [pick('a')]
+    f.begin('c1', sent)
+    f.begin('c1', [])
+    expect(f.of('c1')).toBe(sent)
+    f.end('c1', [])
+    expect(f.of('c1')).toBe(sent)
+  })
+
   it('clear drops a chat\'s list whatever send began it', () => {
     const f = createInFlightPicks()
     f.begin('c1', [pick('a')])
     f.clear('c1')
     expect(f.of('c1')).toEqual([])
+  })
+})
+
+describe('dropRepeatsOfSent', () => {
+  it('drops a pick re-clicked while a send carried it, once the send ends without being accepted', () => {
+    const a = pick('a')
+    const b = pick('b')
+    const sent = [a, b]
+    const held = holdPick(sent, pick('b'), sent)
+    expect(held).toHaveLength(3)
+    const left = dropRepeatsOfSent(held, sent)
+    expect(left).toHaveLength(2)
+    expect(left[0]).toBe(a)
+    expect(left[1]).toBe(b)
+  })
+
+  it('keeps the list as it is when nothing repeats a sent pick', () => {
+    const a = pick('a')
+    const b = pick('b')
+    const held = [a, b, pick('a')]
+    expect(dropRepeatsOfSent(held, [a, b])).toBe(held)
+  })
+
+  it('keeps a repeat of a pick the send did not carry', () => {
+    const a = pick('a')
+    const b = pick('b')
+    const held = [a, b, pick('b')]
+    expect(dropRepeatsOfSent(held, [a])).toBe(held)
   })
 })

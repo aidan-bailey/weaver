@@ -46,7 +46,9 @@ func (f *rshAccess) UserHasProjectAccess(context.Context, uuid.UUID, uuid.UUID) 
 	return f.ok, nil
 }
 
-type rshMirrors struct{ status map[uuid.UUID]model.SourceRepoMirror }
+type rshMirrors struct {
+	status map[uuid.UUID]model.SourceRepoMirror
+}
 
 func (f *rshMirrors) Statuses(context.Context, []uuid.UUID) (map[uuid.UUID]model.SourceRepoMirror, error) {
 	return f.status, nil

@@ -242,7 +242,9 @@ func (s *TransitionActionService) Update(ctx context.Context, info *model.AuthIn
 		a.SessionPolicy = *input.SessionPolicy
 	}
 	if input.PostOutputAsComment != nil {
-		if *input.PostOutputAsComment {
+		// A run_agent action never posts: an explicit true is refused by
+		// normalizeAndValidate, not as "taken".
+		if *input.PostOutputAsComment && a.ActionType != model.TransitionActionRunAgent {
 			taken, err := s.postOutputTaken(ctx, transitionID, actionID)
 			if err != nil {
 				return nil, err

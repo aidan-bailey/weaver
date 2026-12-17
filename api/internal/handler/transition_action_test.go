@@ -1021,6 +1021,24 @@ func TestTransitionActionHandler_UpdateRejectsSecondPostingAction(t *testing.T) 
 	}
 }
 
+// A run_agent action never posts its output, so asking it to is refused as
+// unsupported, on update as on create, even when another action posts.
+func TestTransitionActionHandler_RunAgentPostOutputUnsupportedWhileTaken(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	e.create(t, `{"action_type":"start_session","prompt":"one"}`)
+	run := e.create(t, `{"action_type":"run_agent","agent":"reader-bot","skill_name":"triage"}`)
+
+	w := e.do(t, e.admin, http.MethodPatch, e.base()+"/"+run.ID.String(), `{"post_output_as_comment":true}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_post_output_unsupported" {
+		t.Fatalf("update: expected 400 transition_action_post_output_unsupported, got %d: %s", w.Code, w.Body.String())
+	}
+	w = e.do(t, e.admin, http.MethodPost, e.base(),
+		`{"action_type":"run_agent","agent":"reader-bot","skill_name":"triage","post_output_as_comment":true}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_post_output_unsupported" {
+		t.Fatalf("create: expected 400 transition_action_post_output_unsupported, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
 // optionsRouter mounts the options route the way api/cmd/server/main.go does.
 func (e *transitionActionEnv) optionsRouter() chi.Router {
 	h := NewTransitionActionHandler(e.svc)

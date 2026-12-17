@@ -83,7 +83,10 @@ func editWorkflow(args saveWorkflowArgs) (*mcp.CallToolResult, error) {
 			unpaired = append(unpaired, fmt.Sprintf("%q", entry))
 			continue
 		}
-		t, ok := findTransition(cur, entry)
+		t, ok, err := findTransition(cur, entry)
+		if err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("nothing was saved: drops_actions_on %q: %v", entry, err)), nil
+		}
 		if !ok || !actioned[t.ID] {
 			extra = append(extra, fmt.Sprintf("%q", entry))
 			continue
@@ -262,7 +265,10 @@ func applyStatusChanges(base []workflowStatusBody, changes []statusChange) ([]wo
 		name := ch.Name
 		if ch.Remove {
 			var ok bool
-			if name, ok = resolveStatusName(base, ch.Name); !ok {
+			var err error
+			if name, ok, err = resolveStatusName(base, ch.Name); err != nil {
+				return nil, nil, nil, fmt.Errorf("statuses[%d]: %w", i, err)
+			} else if !ok {
 				return nil, nil, nil, fmt.Errorf("statuses[%d]: the workflow has no status %q (its statuses: %s)", i, ch.Name, statusBodyNames(base))
 			}
 			if ch.Position != nil {
@@ -401,11 +407,17 @@ func applyTransitionChanges(cur *WorkflowDetail, base, statuses []workflowStatus
 		if ch.Remove {
 			against, which = base, "now"
 		}
-		from, ok := resolveStatusName(against, ch.From)
+		from, ok, err := resolveStatusName(against, ch.From)
+		if err != nil {
+			return nil, nil, fmt.Errorf("transitions[%d]: from %w", i, err)
+		}
 		if !ok {
 			return nil, nil, fmt.Errorf("transitions[%d]: from %q is not a status of this workflow (its statuses %s: %s)", i, ch.From, which, statusBodyNames(against))
 		}
-		to, ok := resolveStatusName(against, ch.To)
+		to, ok, err := resolveStatusName(against, ch.To)
+		if err != nil {
+			return nil, nil, fmt.Errorf("transitions[%d]: to %w", i, err)
+		}
 		if !ok {
 			return nil, nil, fmt.Errorf("transitions[%d]: to %q is not a status of this workflow (its statuses %s: %s)", i, ch.To, which, statusBodyNames(against))
 		}
@@ -460,21 +472,17 @@ func applyTransitionChanges(cur *WorkflowDetail, base, statuses []workflowStatus
 	return list, lines, nil
 }
 
-// resolveStatusName finds ref among statuses by name, then by display name,
-// case-insensitive, as findTransition does.
-func resolveStatusName(statuses []workflowStatusBody, ref string) (string, bool) {
-	ref = strings.TrimSpace(ref)
-	for _, s := range statuses {
-		if strings.EqualFold(s.Name, ref) {
-			return s.Name, true
-		}
+// resolveStatusName finds ref among statuses with matchStatus.
+func resolveStatusName(statuses []workflowStatusBody, ref string) (string, bool, error) {
+	return matchStatus(bodyLabels(statuses), ref)
+}
+
+func bodyLabels(statuses []workflowStatusBody) []statusLabel {
+	labels := make([]statusLabel, len(statuses))
+	for i, s := range statuses {
+		labels[i] = statusLabel{name: s.Name, display: s.DisplayName}
 	}
-	for _, s := range statuses {
-		if strings.EqualFold(s.DisplayName, ref) {
-			return s.Name, true
-		}
-	}
-	return "", false
+	return labels
 }
 
 func statusBodyNames(statuses []workflowStatusBody) string {

@@ -698,6 +698,125 @@ func TestSaveWorkflow_EditNonAdminIsRefused(t *testing.T) {
 	}
 }
 
+// --- Display names ---
+
+// withStatuses returns wf1's detail with statuses added, each of category
+// in_progress after the four it has, and transitions appended.
+func withStatuses(statuses []map[string]any, transitions ...map[string]any) map[string]any {
+	d := editWorkflowDetail()
+	list := d["statuses"].([]map[string]any)
+	for i, s := range statuses {
+		s["id"], s["category"], s["position"] = fmt.Sprintf("s%d", 5+i), "in_progress", 4+i
+		list = append(list, s)
+	}
+	d["statuses"] = list
+	d["transitions"] = append(d["transitions"].([]map[string]any), transitions...)
+	return d
+}
+
+// sharedReviewDetail is wf1 with in_review and qa_review, both shown as
+// "Review", and a transition from each to done (t5, t6).
+func sharedReviewDetail() map[string]any {
+	return withStatuses([]map[string]any{
+		{"name": "in_review", "display_name": "Review"},
+		{"name": "qa_review", "display_name": "Review"},
+	},
+		map[string]any{"id": "t5", "from_status": "in_review", "to_status": "done"},
+		map[string]any{"id": "t6", "from_status": "qa_review", "to_status": "done"},
+	)
+}
+
+const sharedReviewRefusal = `"Review" is the display name of several statuses (in_review, qa_review): give the status name`
+
+// A display name two statuses share names neither for sure, so an edit that
+// uses it is refused before any write instead of being read as the first.
+func TestSaveWorkflow_EditRefusesASharedDisplayName(t *testing.T) {
+	cases := []struct {
+		name string
+		args map[string]any
+	}{
+		{"an added transition", map[string]any{"transitions": []any{map[string]any{"from": "open", "to": "Review"}}}},
+		{"a removed transition", map[string]any{"transitions": []any{map[string]any{"from": "Review", "to": "done", "remove": true}}}},
+		{"a removed status", map[string]any{"statuses": []any{map[string]any{"name": "Review", "remove": true}}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			serveEditWorkflow(api)
+			api.data("GET "+testWorkflowRoute, sharedReviewDetail())
+			tc.args["workflow"] = "Dev"
+			text, isErr := runTool(t, handleSaveWorkflow, tc.args)
+			wantRefusedBeforeWriting(t, api, text, isErr, sharedReviewRefusal)
+		})
+	}
+}
+
+func TestSaveWorkflow_DropsListRefusesASharedDisplayName(t *testing.T) {
+	api := newFakeAPI(t)
+	serveEditWorkflow(api)
+	api.data("GET "+testWorkflowRoute, sharedReviewDetail())
+	serveActions(api, "t5", 1)
+	text, isErr := runTool(t, handleSaveWorkflow, map[string]any{
+		"workflow":         "Dev",
+		"transitions":      []any{map[string]any{"from": "in_review", "to": "done", "remove": true}},
+		"drops_actions_on": []any{"Review -> done"},
+	})
+	for _, w := range []string{"nothing was saved", sharedReviewRefusal} {
+		if !isErr || !strings.Contains(text, w) {
+			t.Errorf("want an error result containing %q, got (error %v): %s", w, isErr, text)
+		}
+	}
+	if got := writesOf(api); len(got) != 0 {
+		t.Errorf("writes = %v, want none", got)
+	}
+}
+
+// A drops_actions_on entry that names a status by its name means that status,
+// even when another status's display name is the same word and its
+// transition comes first.
+func TestSaveWorkflow_DropsListMatchesANameBeforeADisplayName(t *testing.T) {
+	api := newFakeAPI(t)
+	serveEditWorkflow(api)
+	api.data("GET "+testWorkflowRoute, withStatuses([]map[string]any{
+		{"name": "review", "display_name": "Peer Check"},
+		{"name": "qa_review", "display_name": "Review"},
+	},
+		map[string]any{"id": "t6", "from_status": "qa_review", "to_status": "done"},
+		map[string]any{"id": "t5", "from_status": "review", "to_status": "done"},
+	))
+	serveActions(api, "t5", 1)
+	text, isErr := runTool(t, handleSaveWorkflow, map[string]any{
+		"workflow":         "Dev",
+		"transitions":      []any{map[string]any{"from": "review", "to": "done", "remove": true}},
+		"drops_actions_on": []any{"review -> done"},
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if !strings.Contains(text, "deleted 1 action on review -> done") {
+		t.Errorf("result lacks the dropped action:\n%s", text)
+	}
+}
+
+func TestSaveWorkflow_CreateRefusesASharedDisplayName(t *testing.T) {
+	api := newFakeAPI(t)
+	statuses := append(devStatuses(),
+		map[string]any{"name": "in_review", "display_name": "Review", "category": "in_progress"},
+		map[string]any{"name": "qa_review", "display_name": "Review", "category": "in_progress"},
+	)
+	text, isErr := runTool(t, handleSaveWorkflow, map[string]any{
+		"name":        "Dev",
+		"statuses":    statuses,
+		"transitions": []any{map[string]any{"from": "Review", "to": "done"}},
+	})
+	if !isErr || !strings.Contains(text, "transitions[0]: from "+sharedReviewRefusal) {
+		t.Errorf("want an error result containing %q, got (error %v): %s", sharedReviewRefusal, isErr, text)
+	}
+	if got := api.requests(); len(got) != 0 {
+		t.Errorf("requests = %v, want none", got)
+	}
+}
+
 // --- Agent settings ---
 
 // serveEditWorkflowWith is serveEditWorkflow with extra fields (the settings)

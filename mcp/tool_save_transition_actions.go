@@ -158,18 +158,24 @@ func resolveTransitionByRef(c *Client, workflowRef, transitionRef string) (trans
 		return transitionLoc{}, err
 	}
 	var detail *WorkflowDetail
+	var ambiguous error
 	for _, refresh := range []bool{false, true} {
 		detail, err = lookup("workflow|"+wf.ID, refresh, func() (*WorkflowDetail, error) { return c.GetWorkflow(wf.ID) })
 		if err != nil {
 			return transitionLoc{}, needsSystemAdmin(fmt.Errorf("reading workflow %s: %w", wf.Label, err))
 		}
-		if t, ok := findTransition(detail, transitionRef); ok {
+		t, ok, findErr := findTransition(detail, transitionRef)
+		if ok {
 			return transitionLoc{
 				WorkflowID:   wf.ID,
 				TransitionID: t.ID,
 				Label:        fmt.Sprintf("%s: %s -> %s", wf.Label, t.FromStatus, t.ToStatus),
 			}, nil
 		}
+		ambiguous = findErr // a cached copy can be stale, so only the fresh one's answer stands
+	}
+	if ambiguous != nil {
+		return transitionLoc{}, fmt.Errorf("workflow %s: %w", wf.Label, ambiguous)
 	}
 	candidates := make([]string, len(detail.Transitions))
 	for i, t := range detail.Transitions {
@@ -181,33 +187,35 @@ func resolveTransitionByRef(c *Client, workflowRef, transitionRef string) (trans
 	return transitionLoc{}, fmt.Errorf("workflow %s has no transition %q. Its transitions: %s", wf.Label, transitionRef, strings.Join(candidates, "; "))
 }
 
-func findTransition(d *WorkflowDetail, ref string) (WorkflowTransition, bool) {
+// findTransition finds the transition ref names, by ID or as "from -> to"
+// with each status matched by matchStatus.
+func findTransition(d *WorkflowDetail, ref string) (WorkflowTransition, bool, error) {
 	ref = strings.TrimSpace(ref)
 	for _, t := range d.Transitions {
 		if t.ID == ref {
-			return t, true
+			return t, true, nil
 		}
 	}
-	from, to, ok := strings.Cut(strings.ReplaceAll(ref, "→", "->"), "->")
+	fromRef, toRef, ok := strings.Cut(strings.ReplaceAll(ref, "→", "->"), "->")
 	if !ok {
-		return WorkflowTransition{}, false
+		return WorkflowTransition{}, false, nil
 	}
-	from, to = strings.TrimSpace(from), strings.TrimSpace(to)
-	matches := func(status, ref string) bool {
-		if strings.EqualFold(status, ref) {
-			return true
-		}
-		for _, s := range d.Statuses {
-			if s.Name == status && strings.EqualFold(s.DisplayName, ref) {
-				return true
-			}
-		}
-		return false
+	labels := make([]statusLabel, len(d.Statuses))
+	for i, s := range d.Statuses {
+		labels[i] = statusLabel{name: s.Name, display: s.DisplayName}
+	}
+	from, okFrom, err := matchStatus(labels, fromRef)
+	if err != nil {
+		return WorkflowTransition{}, false, err
+	}
+	to, okTo, err := matchStatus(labels, toRef)
+	if err != nil || !okFrom || !okTo {
+		return WorkflowTransition{}, false, err
 	}
 	for _, t := range d.Transitions {
-		if matches(t.FromStatus, from) && matches(t.ToStatus, to) {
-			return t, true
+		if t.FromStatus == from && t.ToStatus == to {
+			return t, true, nil
 		}
 	}
-	return WorkflowTransition{}, false
+	return WorkflowTransition{}, false, nil
 }

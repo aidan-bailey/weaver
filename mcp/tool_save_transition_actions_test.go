@@ -209,6 +209,34 @@ func TestSaveTransitionActions_UnknownTransitionListsThem(t *testing.T) {
 	}
 }
 
+// A transition named through a display name two statuses share is refused
+// before any write instead of being read as the first transition that fits.
+func TestSaveTransitionActions_RefusesASharedDisplayName(t *testing.T) {
+	api := newFakeAPI(t)
+	serveTransitionWorkflow(api)
+	api.data("GET /api/v1/admin/workflows/wf1", map[string]any{
+		"id": "wf1", "name": "Default",
+		"statuses": []map[string]any{
+			{"name": "open", "display_name": "Open", "category": "todo"},
+			{"name": "in_review", "display_name": "Review", "category": "in_progress"},
+			{"name": "qa_review", "display_name": "Review", "category": "in_progress"},
+			{"name": "done", "display_name": "Done", "category": "done"},
+		},
+		"transitions": []map[string]any{
+			{"id": "t1", "from_status": "in_review", "to_status": "done"},
+			{"id": "t2", "from_status": "qa_review", "to_status": "done"},
+		},
+	})
+	text, isErr := runTool(t, handleSaveTransitionActions, map[string]any{"workflow": "Default", "transition": "Review -> done", "order": []any{"a"}})
+	want := `"Review" is the display name of several statuses (in_review, qa_review): give the status name`
+	if !isErr || !strings.Contains(text, want) {
+		t.Errorf("want an error result containing %q, got (error %v): %s", want, isErr, text)
+	}
+	if got := writesOf(api); len(got) != 0 {
+		t.Errorf("writes = %v, want none", got)
+	}
+}
+
 func TestSaveTransitionActions_403SaysItNeedsASystemAdmin(t *testing.T) {
 	api := newFakeAPI(t)
 	api.fails("GET /api/v1/admin/workflows", http.StatusForbidden, "forbidden")

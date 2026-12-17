@@ -236,32 +236,66 @@ func checkNewWorkflow(args saveWorkflowArgs) ([]workflowTransitionBody, error) {
 	return newWorkflowTransitions(args)
 }
 
+// statusLabel is a status's name and display name, the two ways a call can
+// name it.
+type statusLabel struct{ name, display string }
+
+// matchStatus finds ref among statuses by name, then by display name, both
+// case-insensitive.
+func matchStatus(statuses []statusLabel, ref string) (string, bool, error) {
+	ref = strings.TrimSpace(ref)
+	for _, s := range statuses {
+		if strings.EqualFold(s.name, ref) {
+			return s.name, true, nil
+		}
+	}
+	return matchDisplayName(statuses, ref)
+}
+
+// matchDisplayName finds the status whose display name is ref,
+// case-insensitive. A display name several statuses share names none of them
+// for sure, so it is refused rather than read as the first.
+func matchDisplayName(statuses []statusLabel, ref string) (string, bool, error) {
+	var names []string
+	for _, s := range statuses {
+		if strings.EqualFold(strings.TrimSpace(s.display), ref) {
+			names = append(names, s.name)
+		}
+	}
+	switch len(names) {
+	case 0:
+		return "", false, nil
+	case 1:
+		return names[0], true, nil
+	}
+	return "", false, fmt.Errorf("%q is the display name of several statuses (%s): give the status name", ref, strings.Join(names, ", "))
+}
+
 // newWorkflowTransitions resolves each transition's from and to against the
-// statuses of the create, by name or display name (case-insensitive), and
-// refuses one to an unlisted status and a repeated pair.
+// statuses of the create (matchStatus), and refuses one to an unlisted status
+// and a repeated pair.
 func newWorkflowTransitions(args saveWorkflowArgs) ([]workflowTransitionBody, error) {
-	resolve := func(ref string) (string, bool) {
-		ref = strings.TrimSpace(ref)
-		for _, st := range args.Statuses {
-			if strings.EqualFold(st.Name, ref) {
-				return st.Name, true
-			}
+	labels := make([]statusLabel, len(args.Statuses))
+	for i, st := range args.Statuses {
+		labels[i] = statusLabel{name: st.Name}
+		if st.DisplayName != nil {
+			labels[i].display = *st.DisplayName
 		}
-		for _, st := range args.Statuses {
-			if st.DisplayName != nil && strings.EqualFold(strings.TrimSpace(*st.DisplayName), ref) {
-				return st.Name, true
-			}
-		}
-		return "", false
 	}
 	out := make([]workflowTransitionBody, 0, len(args.Transitions))
 	pairs := map[string]bool{}
 	for i, tr := range args.Transitions {
-		from, ok := resolve(tr.From)
+		from, ok, err := matchStatus(labels, tr.From)
+		if err != nil {
+			return nil, fmt.Errorf("transitions[%d]: from %w", i, err)
+		}
 		if !ok {
 			return nil, fmt.Errorf("transitions[%d]: from %q is not a status of this workflow (statuses: %s)", i, tr.From, newStatusNames(args))
 		}
-		to, ok := resolve(tr.To)
+		to, ok, err := matchStatus(labels, tr.To)
+		if err != nil {
+			return nil, fmt.Errorf("transitions[%d]: to %w", i, err)
+		}
 		if !ok {
 			return nil, fmt.Errorf("transitions[%d]: to %q is not a status of this workflow (statuses: %s)", i, tr.To, newStatusNames(args))
 		}

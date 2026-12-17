@@ -319,7 +319,7 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 	if own != nil {
 		// An earlier try left the start unclear: ask loom whether it has the
 		// session. A closing or ended row is looked up, never created again.
-		var create *ConfirmCreate
+		create := lookupOnly(q.ContinueBranch)
 		if !own.Closing() && own.EndedAt == nil {
 			create = &ConfirmCreate{Info: info, ProjectKey: project.Key, ItemNumber: item.ItemNumber, In: in}
 		}
@@ -445,7 +445,7 @@ func supersededBy(q *model.AgentQueuedStart, own, latest *model.LoomSession) boo
 // nothing wants, which the unconfirmed sweep handles.
 func (s *QueuedStartService) giveUp(ctx context.Context, q *model.AgentQueuedStart, own *model.LoomSession) {
 	if own != nil && own.LoomSessionID == nil {
-		adopted, err := s.d.Starter.ConfirmStart(ctx, own, nil)
+		adopted, err := s.d.Starter.ConfirmStart(ctx, own, lookupOnly(q.ContinueBranch))
 		if err == nil && adopted {
 			s.finish(ctx, q, own.ID, own.CreatedAt)
 			return
@@ -696,10 +696,19 @@ func (s *QueuedStartService) sweepOne(ctx context.Context, row *model.LoomSessio
 		return
 	}
 	q, err := s.d.Queue.GetForItem(ctx, row.WorkItemID)
+	// lookup only looks up. It says whether the start continued the item's
+	// branch only while the row's own start is still there (failed), so an
+	// adopted session takes the branch's pull request; with the start gone or
+	// replaced that is unknown, and nil moves nothing.
+	var lookup *ConfirmCreate
 	switch {
 	case err == nil:
-		if row.QueuedStartID != nil && q.ID == *row.QueuedStartID && q.State != model.AgentQueuedStartFailed {
+		own := row.QueuedStartID != nil && q.ID == *row.QueuedStartID
+		if own && q.State != model.AgentQueuedStartFailed {
 			return
+		}
+		if own {
+			lookup = lookupOnly(q.ContinueBranch)
 		}
 	case !errors.Is(err, model.ErrNotFound):
 		logger.Error().Err(err).Msg("queued agent start: loading the queued start of an unconfirmed session")
@@ -707,7 +716,7 @@ func (s *QueuedStartService) sweepOne(ctx context.Context, row *model.LoomSessio
 	}
 
 	atLimit := !s.d.Now().UTC().Before(row.CreatedAt.Add(s.d.RetryLimit))
-	adopted, err := s.d.Starter.ConfirmStart(ctx, row, nil)
+	adopted, err := s.d.Starter.ConfirmStart(ctx, row, lookup)
 	switch {
 	case err == nil && adopted:
 		return

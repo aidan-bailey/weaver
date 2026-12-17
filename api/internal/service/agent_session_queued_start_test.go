@@ -29,6 +29,10 @@ type qsConfirmCall struct {
 	create *ConfirmCreate
 }
 
+// lookupOnlyCall reports whether c was a lookup that cannot create: the start's
+// own continue switch carried, as the last lookup and a closing row's send it.
+func lookupOnlyCall(c qsConfirmCall) bool { return c.create != nil && c.create.LookupOnly }
+
 // qsResult is one scripted answer of ConfirmStart.
 type qsResult struct {
 	adopted bool
@@ -267,6 +271,98 @@ func (e *asEnv) queuedStarts(events TriggerEvents) *QueuedStartService {
 		Items:    &asFakeItems{byNumber: map[int]*model.WorkItem{23: e.item}},
 		Projects: &asFakeProjects{byKey: map[string]*model.Project{"PROJ": e.project}},
 		Users:    e.users, Recorder: &fakeTriggerRecorder{}, Events: events, Now: func() time.Time { return e.now },
+	})
+}
+
+// continuingStart queues a start that continues the item's branch, with the
+// marked own row its first try left unconfirmed (holding a key), and an open
+// pull request on the branch it continues, held by an earlier session, moved
+// by an active member. Loom has a session for the own row when found is set.
+func (e *asEnv) continuingStart(found bool) (*model.AgentQueuedStart, *model.LoomSession, model.PullRequest) {
+	s1 := e.seedBranched(e.repo.ID, "agent/1", 3*time.Hour)
+	pr := e.seedPull("agent/1", model.PullRequestOpen, 3, s1.ID, 2*time.Hour)
+	key, until := "loom_unreachable", e.now
+	mover := e.starter(model.ProjectRoleMember)
+	e.users.byEmail[mover.Email] = &model.User{ID: mover.UserID, Email: mover.Email, GlobalRole: mover.GlobalRole, IsActive: true}
+	q := &model.AgentQueuedStart{ID: uuid.New(), WorkItemID: e.item.ID, ContinueBranch: true, ToStatus: e.item.Status, RequestedBy: mover.UserID,
+		ActionType: model.TransitionActionStartSession, State: model.AgentQueuedStartQueued, Attempts: 12,
+		RetryUntil: &until, RetryError: &key, CreatedAt: e.now.Add(-time.Hour), UpdatedAt: e.now.Add(-time.Minute)}
+	e.queue.rows[e.item.ID] = q
+	keyID := uuid.New()
+	own := &model.LoomSession{ID: uuid.New(), WorkItemID: e.item.ID, SourceRepositoryID: &e.repo.ID, LoomWorkspace: "weaver",
+		Title: agentSessionTitle("PROJ-23", e.item.Title), APIKeyID: &keyID, QueuedStartID: &q.ID,
+		Status: model.LoomSessionStarting, CreatedAt: e.now.Add(-time.Hour)}
+	e.sessions.rows[own.ID] = own
+	if found {
+		e.loom.found = []loom.FoundSession{{ID: 9, CreatedAt: own.CreatedAt}}
+	}
+	return q, own, pr
+}
+
+// The last lookup of a start that continues the item's branch moves the
+// branch's open pull request to the session it adopts, as an earlier try's
+// confirm does; one that finds nothing creates nothing, fails the start and
+// discards the row. The sweep's lookup of such a start, once failed, does the
+// same.
+func TestQueuedStart_LastLookupOfAContinuingStart(t *testing.T) {
+	ctx := context.Background()
+	t.Run("give up, found", func(t *testing.T) {
+		e := newASEnv(t)
+		_, own, pr := e.continuingStart(true)
+		if err := e.queuedStarts(newMockWorkItemEventRepo()).Advance(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if e.queue.rows[e.item.ID] != nil || own.LoomSessionID == nil || *own.LoomSessionID != 9 {
+			t.Fatalf("queued row %+v, own loom ID %v; want the row finished and the session adopted", e.queue.rows[e.item.ID], own.LoomSessionID)
+		}
+		if len(e.pulls.moves) != 1 || e.pulls.moves[pr.ID] != own.ID {
+			t.Fatalf("moves %v, want %s -> %s", e.pulls.moves, pr.ID, own.ID)
+		}
+		if len(e.loom.created) != 0 {
+			t.Errorf("created %d, want none", len(e.loom.created))
+		}
+	})
+	t.Run("give up, nothing found", func(t *testing.T) {
+		e := newASEnv(t)
+		_, own, _ := e.continuingStart(false)
+		if err := e.queuedStarts(newMockWorkItemEventRepo()).Advance(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if r := e.queue.rows[e.item.ID]; r == nil || r.State != model.AgentQueuedStartFailed || strVal(r.Error) != "loom_unreachable" {
+			t.Fatalf("queued row %+v, want failed with loom_unreachable", r)
+		}
+		if e.sessions.rows[own.ID] != nil || len(e.keys.revoked) != 1 {
+			t.Errorf("own row kept %v, revoked %v; want it discarded with its key", e.sessions.rows[own.ID] != nil, e.keys.revoked)
+		}
+		if len(e.loom.created) != 0 || len(e.keys.minted) != 0 || e.pulls.moveCalls != 0 {
+			t.Errorf("created %d, minted %d, moves %v; want nothing", len(e.loom.created), len(e.keys.minted), e.pulls.moves)
+		}
+	})
+	t.Run("sweep of the failed start, found", func(t *testing.T) {
+		e := newASEnv(t)
+		q, own, pr := e.continuingStart(true)
+		q.State, q.RetryUntil = model.AgentQueuedStartFailed, nil
+		if err := e.queuedStarts(newMockWorkItemEventRepo()).Advance(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if own.LoomSessionID == nil || len(e.pulls.moves) != 1 || e.pulls.moves[pr.ID] != own.ID {
+			t.Fatalf("own loom ID %v, moves %v; want adopted with %s -> %s", own.LoomSessionID, e.pulls.moves, pr.ID, own.ID)
+		}
+	})
+	t.Run("a closing own row, found", func(t *testing.T) {
+		e := newASEnv(t)
+		q, own, pr := e.continuingStart(true)
+		q.RetryUntil, q.RetryError = nil, nil
+		own.CloseRequestedAt = &e.now
+		if err := e.queuedStarts(newMockWorkItemEventRepo()).Advance(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if e.queue.rows[e.item.ID] != nil || len(e.pulls.moves) != 1 || e.pulls.moves[pr.ID] != own.ID {
+			t.Fatalf("queued row %+v, moves %v; want finished with %s -> %s", e.queue.rows[e.item.ID], e.pulls.moves, pr.ID, own.ID)
+		}
+		if len(e.loom.created) != 0 {
+			t.Errorf("created %d, want none: a closing row is never created again", len(e.loom.created))
+		}
 	})
 }
 
@@ -1366,8 +1462,8 @@ func TestQueuedStart_ClosingOwnRowIsNeverCreatedAgain(t *testing.T) {
 	own.CloseRequestedAt = &x.now
 	x.advance()
 
-	if len(x.starter.confirmCalls) != 1 || x.starter.confirmCalls[0].create != nil {
-		t.Fatalf("confirms %+v, want one with no create", x.starter.confirmCalls)
+	if len(x.starter.confirmCalls) != 1 || !lookupOnlyCall(x.starter.confirmCalls[0]) {
+		t.Fatalf("confirms %+v, want one lookup only", x.starter.confirmCalls)
 	}
 	if row := x.state(); row == nil || row.State != model.AgentQueuedStartQueued || row.Attempts != 1 {
 		t.Errorf("row %+v, want queued to look again", row)
@@ -1428,7 +1524,7 @@ func TestQueuedStart_GiveUpFailsBeforeItDiscards(t *testing.T) {
 	if want := "failed transition_action_failed:loom_unreachable"; *seen != want {
 		t.Errorf("at the discard %q, want %q", *seen, want)
 	}
-	if len(x.starter.calls) != 0 || len(x.starter.confirmCalls) != 1 || x.starter.confirmCalls[0].create != nil {
+	if len(x.starter.calls) != 0 || len(x.starter.confirmCalls) != 1 || !lookupOnlyCall(x.starter.confirmCalls[0]) {
 		t.Errorf("starts %d, confirms %+v at the limit, want no start and one lookup that creates nothing",
 			len(x.starter.calls), x.starter.confirmCalls)
 	}
@@ -1458,7 +1554,7 @@ func TestQueuedStart_GiveUpLooksUpOnceMore(t *testing.T) {
 			x.starter.confirms = []qsResult{tc.confirm}
 			x.advance()
 
-			if len(x.starter.confirmCalls) != 1 || x.starter.confirmCalls[0].create != nil || x.starter.confirmCalls[0].row.ID != own.ID {
+			if len(x.starter.confirmCalls) != 1 || !lookupOnlyCall(x.starter.confirmCalls[0]) || x.starter.confirmCalls[0].row.ID != own.ID {
 				t.Fatalf("confirms %+v, want one lookup of the own row that creates nothing", x.starter.confirmCalls)
 			}
 			if len(x.starter.calls) != 0 {
@@ -2167,7 +2263,7 @@ func (x *qsTest) confirmedRows() []uuid.UUID {
 	var ids []uuid.UUID
 	for _, c := range x.starter.confirmCalls {
 		ids = append(ids, c.row.ID)
-		if c.create != nil {
+		if c.create != nil && !c.create.LookupOnly {
 			x.t.Errorf("a confirm of %s carried a create, want a lookup only", c.row.ID)
 		}
 	}
@@ -2245,7 +2341,7 @@ func TestQueuedStart_SweepLeavesTheRowThisPassConfirmed(t *testing.T) {
 	x.addOwn(x.now.Add(-2 * agentStaleStart))
 	x.advance()
 
-	if len(x.starter.confirmCalls) != 1 || x.starter.confirmCalls[0].create == nil {
+	if len(x.starter.confirmCalls) != 1 || x.starter.confirmCalls[0].create == nil || x.starter.confirmCalls[0].create.LookupOnly {
 		t.Errorf("confirms %+v, want one, with a create, from the due row", x.starter.confirmCalls)
 	}
 }

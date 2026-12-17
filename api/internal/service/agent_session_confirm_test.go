@@ -686,6 +686,40 @@ func TestConfirmStart_AdoptedWithoutCreateMovesNothing(t *testing.T) {
 	}
 }
 
+// A lookup-only create adopts a found session as a create does, moving the
+// continued branch's pull request when the start continued it; with nothing
+// found it creates nothing and mints no key.
+func TestConfirmStart_LookupOnly(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		t.Run(fmt.Sprint("found, continuing ", on), func(t *testing.T) {
+			e := newConfirmEnv(t)
+			s1 := e.seedBranched(e.repo.ID, "agent/1", 2*time.Hour)
+			pr := e.seedPull("agent/1", model.PullRequestOpen, 3, s1.ID, time.Hour)
+			e.loom.found = []loom.FoundSession{{ID: 9, CreatedAt: e.at(0)}}
+			adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), lookupOnly(on))
+			if err != nil || !adopted {
+				t.Fatalf("ConfirmStart = %v, %v; want adopted", adopted, err)
+			}
+			if on && (len(e.pulls.moves) != 1 || e.pulls.moves[pr.ID] != e.row.ID) {
+				t.Fatalf("moves %v, want %s -> %s", e.pulls.moves, pr.ID, e.row.ID)
+			}
+			if !on && e.pulls.moveCalls != 0 {
+				t.Fatalf("moves %v, want none", e.pulls.moves)
+			}
+		})
+	}
+	t.Run("nothing found", func(t *testing.T) {
+		e := newConfirmEnv(t)
+		adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), lookupOnly(true))
+		if err != nil || adopted {
+			t.Fatalf("ConfirmStart = %v, %v; want not adopted, no error", adopted, err)
+		}
+		if len(e.loom.created) != 0 || len(e.keys.minted) != 0 || e.row.LoomSessionID != nil {
+			t.Fatalf("created %d, minted %d, loom ID %v; want nothing", len(e.loom.created), len(e.keys.minted), e.row.LoomSessionID)
+		}
+	})
+}
+
 // A create sent again goes on the same branch the first would have, and moves
 // the pull request once loom answers.
 func TestConfirmStart_RetriedCreateSendsTheSameBranch(t *testing.T) {

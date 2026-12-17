@@ -26,11 +26,21 @@ var errLookupFailed = errors.New("looking loom's sessions up failed")
 
 // ConfirmCreate is what ConfirmStart needs to create the session again when
 // loom has none: the mover, the item, and the start's input, as for Start.
+// LookupOnly makes it a lookup that never creates: only In.ContinueBranch is
+// read, so that an adopted session of a continuing start takes the branch's
+// pull request.
 type ConfirmCreate struct {
 	Info       *model.AuthInfo
 	ProjectKey string
 	ItemNumber int
 	In         StartAgentInput
+	LookupOnly bool
+}
+
+// lookupOnly is a ConfirmCreate that only looks up, for a start that
+// continues the item's branch or not.
+func lookupOnly(continueBranch bool) *ConfirmCreate {
+	return &ConfirmCreate{LookupOnly: true, In: StartAgentInput{ContinueBranch: continueBranch}}
 }
 
 // ConfirmStart confirms with loom a start whose create got no clear answer.
@@ -38,11 +48,11 @@ type ConfirmCreate struct {
 // with the row's workspace and title, created no earlier than the row's
 // created_at (to the second, as loom may truncate it) and held by no other
 // row. One found is adopted: its ID is stored on the row and every key is kept,
-// since Weaver can't tell which the session carries. None found and create
-// nil: nothing happens. None found and create set: Start's checks run for
-// create (a failed one returns its keyed error) and loom is asked again, on
-// the same row under its title and workspace, with a new key, recorded as
-// pending before the create is sent:
+// since Weaver can't tell which the session carries. None found and create nil
+// or LookupOnly: nothing happens. None found and any other create: Start's
+// checks run for create (a failed one returns its keyed error) and loom is
+// asked again, on the same row under its title and workspace, with a new key,
+// recorded as pending before the create is sent:
 //   - answered: the new key becomes the row's and every earlier key is revoked;
 //   - refused 409: the new key is revoked and loom looked up once more, a
 //     session found then being adopted; none found fails with loom_rejected;
@@ -55,7 +65,10 @@ type ConfirmCreate struct {
 //
 // When create continues the item's branch (create.In.ContinueBranch), the
 // create sends it, and the branch's open pull request moves to the row once
-// loom has the session by any of these paths: created again, or adopted.
+// loom has the session by any of these paths: created again, or adopted (a
+// LookupOnly create included). With create nil nothing moves: a row's branch
+// is unknown until loom reports it, so Weaver can't tell whether the start
+// continued.
 //
 // A failed lookup, the first or the one after a 409, returns
 // errLookupUnsupported for a loom without the lookup, else errLookupFailed
@@ -89,7 +102,7 @@ func (s *AgentSessionService) confirm(ctx context.Context, row *model.LoomSessio
 		}
 		return true, nil
 	}
-	if create == nil {
+	if create == nil || create.LookupOnly {
 		return false, nil
 	}
 	return s.createAgain(ctx, row, create)

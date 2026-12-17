@@ -12,6 +12,7 @@ import { PullRequestConversation, type CommentEdit } from '@/components/pullRequ
 import { PullRequestFiles } from '@/components/pullRequests/PullRequestFiles'
 import { PullRequestBackLink, PullRequestHeader } from '@/components/pullRequests/PullRequestHeader'
 import { PullRequestNotices } from '@/components/pullRequests/PullRequestNotices'
+import { PullRequestSendNotice } from '@/components/pullRequests/PullRequestSendNotice'
 import { PullRequestSidebar } from '@/components/pullRequests/PullRequestSidebar'
 import { useAuth } from '@/contexts/AuthContext'
 import { useConfirmFeedback } from '@/hooks/useConfirmFeedback'
@@ -231,6 +232,7 @@ export function PullRequestPage() {
         </div>
       )}
       <PullRequestNotices pr={pr} notices={notices} />
+      <PullRequestSendNotice repoId={pr.repository.id} base={pr.base_branch} prState={pr.state} landedInBase={compare.data?.landed_in_base} />
       <Tabs tabs={tabs} activeTab={tab} onTabChange={switchTab} />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="min-w-0">

@@ -232,6 +232,50 @@ test.describe('AI assistant: screens an agent shows', () => {
     await expect(dock.getByTestId('assistant-user-pick')).toHaveText(['Screen 1: B · Over']);
   });
 
+  test('the pick a send carries, clicked again while the send is on its way, stays held for the next message', async ({ page, request }) => {
+    test.setTimeout(60_000);
+    const { dock } = await openAgentChat(page, request, 'Picked again during a send');
+    await send(dock, 'show screen');
+    await expect(regionOf(page)).toBeVisible({ timeout: 15000 });
+    const pick = frameOf(page).getByText('B · Over');
+    await pick.click();
+    const chips = dock.getByTestId('assistant-pick-chip');
+    await expect(chips).toHaveText(['Screen 1: B · Over']);
+
+    // The send is held at the network until the same pick has been clicked again.
+    let arrived!: () => void;
+    const sendArrived = new Promise<void>((resolve) => (arrived = resolve));
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const messages = '**/api/v1/assistant/conversations/*/messages';
+    await page.route(messages, async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      arrived();
+      await released;
+      await route.fallback();
+    });
+    try {
+      const accepted = page.waitForResponse(
+        (r) => r.request().method() === 'POST' && /\/assistant\/conversations\/[^/]+\/messages$/.test(new URL(r.url()).pathname),
+      );
+      await dock.getByTestId('assistant-send').click();
+      await sendArrived;
+      await pick.click();
+      // The click is held beside the one on its way: it repeats a pick that is leaving, not one that stays.
+      await expect(chips).toHaveText(['Screen 1: B · Over', 'Screen 1: B · Over']);
+      release();
+      expect((await accepted).status()).toBe(201);
+    } finally {
+      release();
+      await page.unroute(messages);
+    }
+
+    // The accepted send took its pick; the second click waits for the next message.
+    await expect(dock.getByTestId('assistant-user-pick')).toHaveText(['Screen 1: B · Over']);
+    await expect(chips).toHaveText(['Screen 1: B · Over']);
+    await expect(dock.getByTestId('assistant-input')).toBeEnabled({ timeout: 20000 });
+  });
+
   test('show page, the Screen button, a second screen and a link', async ({ page, request }) => {
     test.setTimeout(60_000);
     const { item, dock } = await openAgentChat(page, request, 'Page and screens');

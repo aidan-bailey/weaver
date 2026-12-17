@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { createElement, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Sparkles, X } from 'lucide-react'
@@ -48,10 +48,9 @@ function rowClass(active: boolean): string {
  */
 function ChatMark({ chat }: { chat: RowChat }): ReactElement {
   const { t } = useTranslation()
-  const Icon = agentIcon(chat.agent.icon)
   return (
     <span data-testid="dock-chat-mark" className="flex shrink-0 items-center gap-0.5">
-      <Icon className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" aria-hidden />
+      {createElement(agentIcon(chat.agent.icon), { className: 'h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400', 'aria-hidden': true })}
       {chat.agent.key !== ASSISTANT_AGENT_KEY && <span className="sr-only">{agentLabel(chat.agent, t('assistant.title'))}</span>}
       {chat.marker && (
         <>

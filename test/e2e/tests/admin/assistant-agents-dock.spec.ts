@@ -182,9 +182,16 @@ test.describe('AI assistant: the dock with two agents', () => {
   test.afterEach(async ({ request }) => {
     // A test that failed or timed out early leaves neither the reply hold armed nor a held reply for the next one:
     // after a timeout the test's own finally may never run, and this hook still does.
-    await resetStub(request);
-    await releaseStubRuns(request);
+    // Each step runs whether or not the one before it failed, and a stub failure is thrown once the projects are gone.
+    const failures: unknown[] = [];
+    await resetStub(request).catch((e: unknown) => {
+      failures.push(e);
+    });
+    await releaseStubRuns(request).catch((e: unknown) => {
+      failures.push(e);
+    });
     for (const key of itemProjects.splice(0)) await api.deleteProject(request, specAdmin().token, key).catch(() => {});
+    if (failures.length > 0) throw failures[0];
   });
 
   test.afterAll(async ({ request }) => {

@@ -247,6 +247,7 @@ test.describe('Send to GitHub', () => {
   test("an owner's API key cannot send", async ({ request, testUser, testProject }) => {
     await withSendRepo(request, testUser, testProject, { prefix: 'send', role: 'owner' }, async (repo) => {
       const commit = (await branchesOf(request, repo.id)).branches.find((b) => b.name === 'main')!.commit;
+      const refsBefore = await api.getGitHubStubRefs(request, repo.name);
       const res = await request.post(`${BASE_URL}/api/v1/repositories/${repo.id}/send`, {
         headers: { Authorization: `Bearer ${repo.key}` },
         data: { branch: 'main', commit, upstream_commit: commit },
@@ -260,6 +261,16 @@ test.describe('Send to GitHub', () => {
       });
       expect(state.status()).toBe(200);
       expect((await state.json()).data.may_send).toBe(false);
+
+      // The key cannot turn itself into a session, which may send: refreshing is for a session token only.
+      const refresh = await request.post(`${BASE_URL}/api/v1/auth/refresh`, {
+        headers: { Authorization: `Bearer ${repo.key}` },
+      });
+      expect(refresh.status()).toBe(403);
+      expect(await refresh.text()).not.toContain('"token"');
+
+      // Nothing reached GitHub.
+      expect(await api.getGitHubStubRefs(request, repo.name)).toEqual(refsBefore);
     });
   });
 

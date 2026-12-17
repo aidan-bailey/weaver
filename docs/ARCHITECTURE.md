@@ -248,7 +248,8 @@ and stay.
     (`model.NamespaceRoleOwner`, `model.NamespaceRoleAdmin`), signed in with a browser session
     (`AuthInfo.KeyType` is empty). A user's `wvk_` key and a system key are refused with 403
     `send_requires_sign_in`, which is what keeps an agent, whose key is often its owner's, from
-    sending. Anyone who may read the repository's code may read the state.
+    sending; that holds only because `POST /api/v1/auth/refresh` answers 403 to a key, so no route
+    turns a key into a session token. Anyone who may read the repository's code may read the state.
   - **Routes** (`api/internal/handler/repo_send.go`, `api/internal/service/repo_send.go`), beside
     the code routes, keyed by repository ID and outside the namespace middleware.
     `GET /api/v1/repositories/{repoId}/send?branch=<name>` answers the state: `branch`, `commit`,

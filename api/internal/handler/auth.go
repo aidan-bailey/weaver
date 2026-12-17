@@ -182,11 +182,18 @@ func writeForbidden(w http.ResponseWriter, err error, fallback string) {
 	writeError(w, http.StatusForbidden, CodeForbidden, fallback)
 }
 
-// Refresh issues a new JWT token for an authenticated user.
+// Refresh issues a new JWT token for an authenticated user. Only a session
+// token can be refreshed: a token minted for a caller who authenticated with an
+// API key would be a browser session, which may do what a key may not (Send to
+// GitHub is guarded by AuthInfo.KeyType alone).
 func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	info := model.AuthInfoFromContext(r.Context())
 	if info == nil {
 		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	if info.KeyType != "" {
+		writeError(w, http.StatusForbidden, CodeForbidden, "an API key cannot be refreshed into a session token; sign in to get one")
 		return
 	}
 

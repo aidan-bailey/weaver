@@ -111,23 +111,37 @@ export function useWorkspacePanel(itemKey: string | null, view: AgentSessionView
   const setJobPick = useCallback((id: number) => changeJobs({ pick: id }), [changeJobs])
   const setLastJob = useCallback((id: number) => changeJobs({ last: id }), [changeJobs])
 
+  // Stable between renders (changing only with the item or `xl`): children keep them in effect and memo dependencies.
+  const selectTab = useCallback((tab: PanelTab) => change({ pick: tab }), [change])
+  const hide = useCallback(() => change({ open: 'hidden' }), [change])
+  const openFrom = useCallback(
+    (tab: PanelTab) => {
+      change({ open: 'opened', pick: tab })
+      if (!xl) setWidenedFor(itemKey)
+    },
+    [change, xl, itemKey],
+  )
+  const widen = useCallback(() => setWidenedFor(itemKey), [itemKey])
+  const showChat = useCallback(() => setWidenedFor(null), [])
+  const setChangesOpen = useCallback(
+    (open: Set<string>) => {
+      if (itemKey) setOpenFiles({ itemKey, open })
+    },
+    [itemKey],
+  )
+
   return {
     facts,
     tabs,
     tab: selectedTab(tabs, choice.pick),
     form: panelForm(tabs.length > 0, panelOpen(choice, facts), xl, kept !== null),
-    selectTab: (tab) => change({ pick: tab }),
-    hide: () => change({ open: 'hidden' }),
-    openFrom: (tab) => {
-      change({ open: 'opened', pick: tab })
-      if (!xl) setWidenedFor(itemKey)
-    },
-    widen: () => setWidenedFor(itemKey),
-    showChat: () => setWidenedFor(null),
+    selectTab,
+    hide,
+    openFrom,
+    widen,
+    showChat,
     changesOpen: openFiles && openFiles.itemKey === itemKey ? openFiles.open : null,
-    setChangesOpen: (open) => {
-      if (itemKey) setOpenFiles({ itemKey, open })
-    },
+    setChangesOpen,
     jobPick: jobs.pick,
     setJobPick,
     lastJob: jobs.last,

@@ -340,8 +340,10 @@ waiting) and `wait_notified_at` (when the check claimed it; null until then).
 (`loom.SessionState.Since`, an RFC 3339 string that `applyState` now passes down;
 `model.LoomSessionState` gains the field), null when loom sent none or it does not parse. `start`
 is the later of `since` and the row's previous `synced_at` (the last time Weaver tried to read the
-session, when it did not wait; a failed read writes it too), never in the future; without a `since`
-it is now. The floor matters when a session's verdict changes long after its status did: the minute
+session, when it did not wait; a failed read writes it too); without a `since` it is now. It is not
+capped at now: a new wait is told from the one before by comparing `since` with `wait_since`, so a
+`since` a little ahead of Weaver's clock is stored as it is, or the same wait stored twice would read
+as two. A loom host whose clock runs ahead delays the buzz by that much. The floor matters when a session's verdict changes long after its status did: the minute
 then counts from when it can first have waited, not from a `since` that is already old.
 
 | Row before | State being stored | `wait_since` | `wait_notified_at` |

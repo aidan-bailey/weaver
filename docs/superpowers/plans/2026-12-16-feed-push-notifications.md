@@ -36,13 +36,26 @@
 - **Sending concurrency:** sequential, bounded by the check's 60 s budget.
 - **`LoomSessionState` gains `Since`** as a field, so `UpdateState` keeps its signature and its three test fakes compile unchanged.
 
+## Corrections made while building
+
+Found by the builders and reviewers on 2026-12-17, and applied in the task texts below.
+
+- **The wait's start is not capped at now** (Task 11). The first statement capped it, so a loom `since` a little ahead of this host's clock was stored as an earlier `wait_since`, and the same wait stored again read as a new one: with loom unreachable for a minute in between, one wait buzzed twice. The spec's sentence "never in the future" is withdrawn with it.
+- **The text cutter is `ellipsize`, not `cutRunes`** (Tasks 8, 12, 13, 14). Package `service` already has a `cutRunes` that cuts with no ellipsis; existing code keeps its name.
+- **Migration 000117 has a migrate-seed-up-down test** (Task 5), `TestDB_FeedPushMigration_BackfillMarksWhatAlreadyWaits`, as `api/internal/database/CLAUDE.md` requires for a migration that rewrites rows.
+- **The subscribe route ignores fields it does not use** (Task 9): a browser's `toJSON()` also sends `expirationTime`.
+- **`webpush.Sender.Send` returns an error only when no HTTP answer was had** (Tasks 6, 8), always with `Result{Failed, 0}`; a send that is neither delivered nor gone is `push_send_failed` with `status` "0" when there was no answer.
+- **`AssistantDeps.AfterFunc` returns nothing** (Task 14): no timer is ever stopped.
+- **A modal's height limit leaves room for the insets** (Task 3), for every size and for top-placed modals.
+- **Task 10 added a guide of its own**, `docs/claude/web-push-on-iphone.md`; Task 15's guide links it.
+
 ## Review Focus
 
 Inputs the spec implies and a person will meet; each line names the test that pins it.
 
 1. **A push service that hangs.** The check stops at its budget, reports what it dropped, and the next run works. → Task 12, `TestFeedPush_Check_StopsAtBudget`; Task 6, `TestSender_StopsWhenContextEnds`.
 2. **The same phone signed in as someone else, on an account already at 20 devices.** The device just stored must not be the one pruned. → Task 7, `TestDB_PushSubscriptions_MovedDeviceSurvivesPrune`.
-3. **An item title or an agent's question in emoji, CJK or Arabic at the cut.** Cut on characters, never inside one; the payload stays valid JSON. → Task 8, `TestCutRunes_NeverSplitsACharacter`.
+3. **An item title or an agent's question in emoji, CJK or Arabic at the cut.** Cut on characters, never inside one; the payload stays valid JSON. → Task 8, `TestEllipsize_NeverSplitsACharacter`.
 4. **A push the service worker can't read, or one that links to another origin.** It shows the generic notification, and never opens a foreign origin. → Task 2, `sw.test.ts`.
 5. **A subscription that is not what a browser sends** (keys of the wrong length, not base64, a 10 kB endpoint). Refused with 400 when stored, not a 500 at the first send. → Task 9, `TestPushHandler_Subscribe_BadKeysRefused`.
 
@@ -780,7 +793,7 @@ func (s *PushService) Notify(ctx context.Context, userID uuid.UUID, n webpush.No
 func pushLanguage(ctx context.Context, settings PushUserSettings, userID uuid.UUID) string
 
 // push_text.go: every notification's text is built here, and cut here.
-func cutRunes(s string, max int) string // s when it has at most max characters, else its first max-1 and "…"
+func ellipsize(s string, max int) string // s when it has at most max characters, else its first max-1 and "…" (the package's older cutRunes cuts with no ellipsis)
 func testNotification(lang, brand, baseURL string) webpush.Notification
 ```
 
@@ -827,7 +840,7 @@ func TestPush_Notify_KeepsADeviceThePushServiceRefused(t *testing.T) // {Failed,
 `push_text_test.go`:
 
 ```go
-func TestCutRunes_NeverSplitsACharacter(t *testing.T)
+func TestEllipsize_NeverSplitsACharacter(t *testing.T)
 // 150 × "🙂" cut to 100 → 100 characters, the last "…", utf8.ValidString; 60 × "قرار" cut to 200 likewise;
 // exactly 100 characters → unchanged; 101 → 100; and webpush.Payload of a notification built from them is json.Valid
 func TestTestNotification(t *testing.T) // title the brand (cut to 100), body push.test.body, navigate <base>/user/feed, tag "test"
@@ -835,7 +848,7 @@ func TestTestNotification(t *testing.T) // title the brand (cut to 100), body pu
 
 `i18n_test.go`: `TestPushKeys_InEveryLanguage` — each of the five keys is present in all nine language maps, and no non-English value equals the English one. `weburl_test.go`: `TestFeed`, `TestWorkItemAgentTab` (`https://w.example/d/projects/ADEVT/items/1568?tab=agent` for the default namespace), `TestWorkItemChat` (with key `assistant`; with `my agent` → `agent=my+agent`; with `""` → no `agent`).
 
-- [ ] **Step 2: Run them; they fail** — `cd api && go test ./internal/service/ -run 'TestPush_|TestCutRunes|TestTestNotification' ; go test ./internal/i18n/... ./internal/weburl/...`
+- [ ] **Step 2: Run them; they fail** — `cd api && go test ./internal/service/ -run 'TestPush_|TestEllipsize|TestTestNotification' ; go test ./internal/i18n/... ./internal/weburl/...`
 
 - [ ] **Step 3: Implement**
 
@@ -844,7 +857,7 @@ func TestTestNotification(t *testing.T) // title the brand (cut to 100), body pu
 - The test's limit is a `map[uuid.UUID]time.Time` under a mutex, written on every attempt that passes it.
 - `Notify` sends in order, one device after another, and logs a failure with the endpoint's **host** only (an endpoint is a capability URL).
 
-- [ ] **Step 4: Run them; they pass** — `cd api && go test ./internal/service/ -run 'TestPush_|TestCutRunes|TestTestNotification' -race && go test ./internal/i18n/... ./internal/weburl/... -race`
+- [ ] **Step 4: Run them; they pass** — `cd api && go test ./internal/service/ -run 'TestPush_|TestEllipsize|TestTestNotification' -race && go test ./internal/i18n/... ./internal/weburl/... -race`
 
 - [ ] **Step 5: Commit**
 
@@ -1110,10 +1123,12 @@ After this task a real phone can be checked end to end (the spec's device checkl
 | 5 | `working` | 10:03:00 | 10:02:30 | null | null |
 | 6 | `needs_you`, no `since` | 10:04:00 | nil | 10:04:00 | null |
 | 7 | the same again, no `since` | 10:04:30 | nil | 10:04:00 | null |
-| 8 | `working`, then `needs_you` with a `since` in the future | 10:05:10 | 10:06:00 | 10:05:10 | null |
+| 8 | `working`, then `needs_you` with a `since` in the future | 10:05:10 | 10:06:00 | 10:06:00 (loom's `since`: the start is not capped at now) | null |
+| 8b | mark it told at 10:05:20 with `runSQL`; store `needs_you` again, the same `since` | 10:05:40 | 10:06:00 | 10:06:00 | 10:05:20 |
+| 8c | the same again, once the clock has passed it | 10:06:30 | 10:06:00 | 10:06:00 | 10:05:20 |
 | 9 | `your_turn` with verdict `""` (not on the Feed) | 10:05:20 | 10:05:15 | null | null |
 
-and `TestDB_UpdateState_EndedRowLeftAlone` (an ended row keeps its status and a null `wait_since`).
+and `TestDB_UpdateState_EndedRowLeftAlone` (an ended row keeps its status and a null `wait_since`), and `TestDB_UpdateState_TwoCallersStoringTheSameChangeAgree` (the same waiting state stored twice: the start is the first call's, and a mark set between the two survives).
 
 In `agent_session_test.go`, beside `TestAgentGet` (`:1931`) and through `Get` as it does: `TestAgentGet_PassesLoomsSince` — loom answers `Since: "2026-12-03T12:00:05.5+02:00"` → the fake was given `Since` equal to `2026-12-03T10:00:05.5Z`; `Since: ""` → nil; `Since: "yesterday"` → nil.
 
@@ -1121,7 +1136,7 @@ In `agent_session_test.go`, beside `TestAgentGet` (`:1931`) and through `Get` as
 
 - [ ] **Step 3: Implement**
 
-The statement, proven against Postgres with exactly these cases:
+The statement, proven against Postgres with exactly these cases (again on 2026-12-17, after the cap on the start was dropped):
 
 ```sql
 UPDATE loom_sessions
@@ -1133,7 +1148,7 @@ SET status = $2, session_group = NULLIF($3, ''), verdict = NULLIF($4, ''), wait_
           OR NOT COALESCE(session_group = 'needs_you' OR (session_group = 'your_turn' AND verdict = 'done'), false)
           OR $7::timestamptz > wait_since
         THEN CASE WHEN $7::timestamptz IS NULL THEN $6::timestamptz
-                  ELSE LEAST(GREATEST($7::timestamptz, synced_at), $6::timestamptz) END
+                  ELSE GREATEST($7::timestamptz, synced_at) END
         ELSE wait_since END,
     wait_notified_at = CASE
         WHEN NOT ($3 = 'needs_you' OR ($3 = 'your_turn' AND $4 = 'done')) THEN NULL
@@ -1168,7 +1183,7 @@ git commit -m "[ADEVT-1568] Storing a session's state records when its wait bega
 - Modify: `api/internal/service/push_text.go`, `push_text_test.go`
 
 **Interfaces:**
-- Consumes: `PushService.Notify`, `pushLanguage`, `cutRunes`, `PushWaitDelay`, `PushCheckInterval`, `PushCheckBudget`, the `weburl` helpers and the `push.*` texts (Task 8); `model.DueSessionWait` (Task 5).
+- Consumes: `PushService.Notify`, `pushLanguage`, `ellipsize`, `PushWaitDelay`, `PushCheckInterval`, `PushCheckBudget`, the `weburl` helpers and the `push.*` texts (Task 8); `model.DueSessionWait` (Task 5).
 - Produces:
 
 ```go
@@ -1326,7 +1341,7 @@ func TestDB_Attention_ANewTurnOrVerdictClearsTheMark(t *testing.T)
 // claimed; ClearAttention → attention_notified_at is null; SetAttention again → null, and due again a minute after it
 func TestDB_FeedPushBackfill_LeavesNothingDue(t *testing.T)
 // a waiting session and a chat with a verdict, their new columns set to null as before the migration; run the UPDATE
-// statements of migrations/000117_feed_push.up.sql (read the file from disk, split on ";", keep those starting "UPDATE")
+// statements of migrations/000117_feed_push.up.sql (read the file from disk, drop its "--" comment lines, split on ";", keep those starting "UPDATE", and require exactly two)
 // with runSQL; ClaimDueWaits and ClaimDueAttention with startedBy an hour ahead → none
 ```
 
@@ -1391,7 +1406,7 @@ type AssistantPush interface {
 }
 // AssistantDeps gains:
 Push      AssistantPush                                            // nil: approvals never notify
-AfterFunc func(d time.Duration, f func()) (stop func() bool)       // nil: time.AfterFunc
+AfterFunc func(d time.Duration, f func())                          // nil: time.AfterFunc
 // assistantState gains:
 approvalNotified bool // this stretch of pending approvals has notified
 

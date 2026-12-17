@@ -94,11 +94,12 @@ func NewServerLogTrimmer(store ServerLogTrimStore, settings *ServerLogRetentionR
 // the budget. It reads the setting on every call, and deletes nothing when it
 // cannot. A run that ends at the budget (or when ctx ends) returns nil with
 // work left over: a limit lowered far below the stored size is worked off over
-// several runs, never as one huge delete.
+// several runs, never as one huge delete. A failure carries the
+// server_log_trim_failed key (trimFailed).
 func (t *ServerLogTrimmer) Trim(ctx context.Context) error {
 	limits, err := t.settings.Effective(ctx)
 	if err != nil {
-		return fmt.Errorf("reading server log retention: %w", err)
+		return trimFailed(fmt.Errorf("reading server log retention: %w", err))
 	}
 
 	start := t.now()
@@ -110,7 +111,7 @@ func (t *ServerLogTrimmer) Trim(ctx context.Context) error {
 	for !over() {
 		n, err := t.store.DeleteOlderThan(ctx, cutoff, serverLogTrimBatch)
 		if err != nil {
-			return fmt.Errorf("trimming server log by age: %w", err)
+			return trimFailed(fmt.Errorf("trimming server log by age: %w", err))
 		}
 		if n < serverLogTrimBatch {
 			break
@@ -122,7 +123,7 @@ func (t *ServerLogTrimmer) Trim(ctx context.Context) error {
 
 	total, err := t.store.TotalBytes(ctx)
 	if err != nil {
-		return fmt.Errorf("measuring the server log: %w", err)
+		return trimFailed(fmt.Errorf("measuring the server log: %w", err))
 	}
 	// Each batch frees only the excess, so a log a little over its limit loses
 	// a few entries, not a batch of them.
@@ -130,7 +131,7 @@ func (t *ServerLogTrimmer) Trim(ctx context.Context) error {
 	for total > maxBytes && !over() {
 		n, freed, err := t.store.DeleteOldest(ctx, serverLogTrimBatch, total-maxBytes)
 		if err != nil {
-			return fmt.Errorf("trimming server log by size: %w", err)
+			return trimFailed(fmt.Errorf("trimming server log by size: %w", err))
 		}
 		if n == 0 {
 			break
@@ -138,4 +139,10 @@ func (t *ServerLogTrimmer) Trim(ctx context.Context) error {
 		total -= freed
 	}
 	return nil
+}
+
+// trimFailed keys a failed trim's error, keeping its cause, so the run's server
+// log entry carries an error key like any other failed task's.
+func trimFailed(err error) error {
+	return &model.KeyedError{Err: err, Key: "server_log_trim_failed"}
 }

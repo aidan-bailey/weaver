@@ -89,7 +89,9 @@ type fakeTrimStore struct {
 	totalCalls, olderCalls, oldestCalls int
 	limits                              []int
 	lastMinBytes                        int64
-	err                                 error
+	err                                 error // returned by every call when set
+	// Each fails its one call when set.
+	totalErr, olderErr, oldestErr error
 }
 
 type trimClock struct{ t time.Time }
@@ -106,6 +108,9 @@ func (s *fakeTrimStore) total() int64 {
 
 func (s *fakeTrimStore) TotalBytes(context.Context) (int64, error) {
 	s.totalCalls++
+	if s.totalErr != nil {
+		return 0, s.totalErr
+	}
 	return s.total(), s.err
 }
 
@@ -113,8 +118,8 @@ func (s *fakeTrimStore) TotalBytes(context.Context) (int64, error) {
 func (s *fakeTrimStore) DeleteOlderThan(_ context.Context, cutoff time.Time, limit int) (int, error) {
 	s.olderCalls++
 	s.limits = append(s.limits, limit)
-	if s.err != nil {
-		return 0, s.err
+	if s.err != nil || s.olderErr != nil {
+		return 0, errors.Join(s.err, s.olderErr)
 	}
 	look := min(limit, len(s.rows))
 	kept := make([]fakeLogRow, 0, len(s.rows))
@@ -137,8 +142,8 @@ func (s *fakeTrimStore) DeleteOldest(_ context.Context, limit int, minBytes int6
 	s.oldestCalls++
 	s.limits = append(s.limits, limit)
 	s.lastMinBytes = minBytes
-	if s.err != nil {
-		return 0, 0, s.err
+	if s.err != nil || s.oldestErr != nil {
+		return 0, 0, errors.Join(s.err, s.oldestErr)
 	}
 	n := 0
 	var freed int64
@@ -370,5 +375,42 @@ func TestServerLogTrimmer_StoreErrorIsReturned(t *testing.T) {
 	store.err = boom
 	if err := tr.Trim(context.Background()); !errors.Is(err, boom) {
 		t.Fatalf("Trim error = %v, want one wrapping the store error", err)
+	}
+}
+
+// A failed run carries the server_log_trim_failed key for its entry, whichever
+// call failed, and keeps the cause.
+func TestServerLogTrimmer_FailureIsKeyed(t *testing.T) {
+	boom := errors.New("db down")
+	over := `{"max_age_days":30,"max_size_mb":16}` // twenty recent 1 MB rows are over it
+	for _, tc := range []struct {
+		name string
+		fail func(*fakeTrimStore)
+	}{
+		{"deleting by age", func(s *fakeTrimStore) { s.olderErr = boom }},
+		{"measuring the log", func(s *fakeTrimStore) { s.totalErr = boom }},
+		{"deleting by size", func(s *fakeTrimStore) { s.oldestErr = boom }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, store, _ := newTrimmerFixture(recentRows(20, mb), over)
+			tc.fail(store)
+			assertTrimFailure(t, tr.Trim(context.Background()), boom)
+		})
+	}
+	t.Run("reading the setting", func(t *testing.T) {
+		clock := &trimClock{t: trimEpoch}
+		reader := NewServerLogRetentionReader(settingGetFails{newMockSystemSettingRepo(), boom}, serverLogRetentionDefaults, zerolog.Nop())
+		tr := NewServerLogTrimmer(&fakeTrimStore{clock: clock}, reader, clock.now, ServerLogTrimBudget)
+		assertTrimFailure(t, tr.Trim(context.Background()), boom)
+	})
+}
+
+func assertTrimFailure(t *testing.T, err, cause error) {
+	t.Helper()
+	if key, _ := model.ErrorKey(err); key != "server_log_trim_failed" {
+		t.Errorf("Trim error = %v with key %q, want key server_log_trim_failed", err, key)
+	}
+	if !errors.Is(err, cause) {
+		t.Errorf("Trim error = %v, want one wrapping %v", err, cause)
 	}
 }

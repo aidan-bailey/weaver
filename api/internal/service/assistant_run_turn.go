@@ -198,7 +198,10 @@ func (s *AssistantService) retireForRun(ctx context.Context, conv uuid.UUID, key
 }
 
 // StopRun stops conv's process, even mid-turn. Its consumer then reads the
-// exit and revokes the key.
+// exit and revokes the key. A stop mid-turn makes the runner end the turn with
+// claude_crashed, so a run marked on the chat ends with that code through
+// RunTurnEnded, unless its turn reported an error first; the timeout path
+// (endOverdue) ends the run's row first, so that hook then leaves it.
 func (s *AssistantService) StopRun(ctx context.Context, conv uuid.UUID) error {
 	if s.runner == nil {
 		return nil

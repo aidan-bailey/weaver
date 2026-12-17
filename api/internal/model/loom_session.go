@@ -241,6 +241,9 @@ type LoomSessionState struct {
 	Group      string
 	Verdict    string
 	WaitReason string
+	// Since is when loom last changed the session's status; nil when loom sent
+	// none or it does not parse.
+	Since *time.Time
 }
 
 // ActiveLoomSession is an active session with the fields the Agents page shows

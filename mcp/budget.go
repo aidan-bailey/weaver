@@ -16,6 +16,11 @@ const (
 	maxResultChars = 40000
 	// trailerReserve is kept free for the "left out" trailer.
 	trailerReserve = 2000
+	// trailerHead starts the trailer and its first note.
+	trailerHead = "\n---\nLeft out to keep this result readable:\n- "
+	// trailerSpare is what text keeps free past a cut trailer for the line
+	// that says more was left out.
+	trailerSpare = 40
 )
 
 // cutToLines returns the longest prefix of s that ends on a line boundary and
@@ -82,8 +87,8 @@ func (o *output) text() string {
 	if len(o.leftOut) == 0 {
 		return s
 	}
-	trailer := "\n---\nLeft out to keep this result readable:\n- " + strings.Join(o.leftOut, "\n- ")
-	if kept, cut := cutToLines(trailer, maxResultChars-len(s)-40); cut {
+	trailer := trailerHead + strings.Join(o.leftOut, "\n- ")
+	if kept, cut := cutToLines(trailer, maxResultChars-len(s)-trailerSpare); cut {
 		trailer = kept + "\n- (more was left out)"
 	}
 	return s + trailer

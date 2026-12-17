@@ -97,23 +97,22 @@ func handleGetSymbols(_ context.Context, request mcp.CallToolRequest) (*mcp.Call
 	}
 	// A stop's note goes first when the result has no room for it: it says
 	// what to do about the files the language server would not answer. The
-	// call to the rest follows, shortened to leave it room; the paths are
-	// named only when the call is too long to print.
-	stopLeft := ""
+	// call to the rest follows in the room the note leaves, over the first
+	// paths not reached when it cannot ask them all.
+	var stopNotes []string
 	if stop != nil {
 		if note := symbolStopNote(stop, stopped); !out.add(note) {
-			stopLeft = symbolStopLeft("", stop, stopped)
-			out.left(stopLeft)
+			stopNotes = append(stopNotes, symbolStopLeft("", stop, stopped))
+			out.left(stopNotes[0])
 		}
 	}
 	if len(notReached) > 0 {
-		room := restCallRoom(stopLeft)
-		call, _ := json.Marshal(getSymbolsArgs{Repository: args.Repository, Paths: notReached})
-		if len(call) <= room {
-			out.left("the call that reads the rest: get_symbols " + string(call))
-		} else {
-			out.left("paths not reached: " + capList(notReached, max(room-restCallFixedText, 200)))
-			out.left("call get_symbols again with the paths not reached, in the order named above")
+		call := func(k int) string {
+			raw, _ := json.Marshal(getSymbolsArgs{Repository: args.Repository, Paths: notReached[:k]})
+			return string(raw)
+		}
+		for _, line := range restCallLines("get_symbols", "the call that reads the rest: get_symbols ", "paths", notReached, call, stopNotes...) {
+			out.left(line)
 		}
 	}
 	if succeeded == 0 {

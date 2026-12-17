@@ -150,12 +150,14 @@ func handleFindReferences(_ context.Context, request mcp.CallToolRequest) (*mcp.
 	}
 	// A stop's note goes first when the result has no room for it: it says
 	// what to do about the symbols the language server would not answer. The
-	// call to the rest follows, shortened to leave it room.
-	stopLeft := ""
+	// call to the rest follows in the room the note leaves, over the first
+	// symbols not reached when it cannot ask them all; the notes about files
+	// come last, as they may be cut.
+	var stopNotes []string
 	if stop != nil {
 		if note := symbolStopNote(stop, stopped); !out.add(note) {
-			stopLeft = symbolStopLeft("", stop, stopped)
-			out.left(stopLeft)
+			stopNotes = append(stopNotes, symbolStopLeft("", stop, stopped))
+			out.left(stopNotes[0])
 		}
 	}
 	if len(notReached) > 0 {
@@ -165,13 +167,12 @@ func handleFindReferences(_ context.Context, request mcp.CallToolRequest) (*mcp.
 			rest[k] = symbols[i]
 			labels[k] = symbols[i].label()
 		}
-		room := restCallRoom(stopLeft)
-		call, _ := json.Marshal(findReferencesArgs{Repository: args.Repository, Symbols: rest})
-		if len(call) <= room {
-			out.left("the call that returns the rest: find_references " + string(call))
-		} else {
-			out.left("symbols not reached: " + capList(labels, max(room-restCallFixedText, 200)))
-			out.left("call find_references again with the symbols not reached, in the order named above")
+		call := func(k int) string {
+			raw, _ := json.Marshal(findReferencesArgs{Repository: args.Repository, Symbols: rest[:k]})
+			return string(raw)
+		}
+		for _, line := range restCallLines("find_references", "the call that returns the rest: find_references ", "symbols", labels, call, stopNotes...) {
+			out.left(line)
 		}
 	}
 	if contextDropped > 0 {

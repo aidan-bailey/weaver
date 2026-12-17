@@ -136,15 +136,59 @@ const (
 	restCallFixedText = 120
 )
 
-// restCallRoom is how many bytes the trailer can give the call that returns
-// the rest beside the stop notes it holds (symbolStopLeft), at most
-// restCallMax. A stop's note says what to do, so the call gives way to it.
+// restCallRoom is how many bytes find_symbols' trailer can give the call
+// that returns the rest beside the stop notes it holds (symbolStopLeft), at
+// most restCallMax; the notes after the call keep the rest. A stop's note
+// says what to do, so the call gives way to it.
 func restCallRoom(stopNotes ...string) int {
 	room := trailerNotesRoom
 	for _, n := range stopNotes {
 		room -= len(n) + len("\n- ")
 	}
 	return min(restCallMax, max(room, 300))
+}
+
+// trailerNotesHold is how many bytes a trailer's notes always have, joined
+// by their separators, before text cuts it: a result's body takes at most
+// maxResultChars - trailerReserve, and the trailer's heading and its spare
+// take the rest.
+const trailerNotesHold = trailerReserve - trailerSpare - len(trailerHead)
+
+// restCallLines are the trailer's lines that return the targets a get_symbols
+// or find_references result left out, sized to what the trailer holds after
+// the stop notes ahead of them. They are the whole call when it fits; else the
+// call over the longest prefix of the targets that fits beside a line saying
+// how many more were left out of it; else, when not even one target fits, the
+// targets listed and a line asking to call again. prefix starts the call's
+// line, call renders the call over the first k targets, labels name the
+// targets and noun is their plural.
+func restCallLines(tool, prefix, noun string, labels []string, call func(k int) string, stopNotes ...string) []string {
+	room := trailerNotesHold
+	for _, n := range stopNotes {
+		room -= len(n) + len("\n- ")
+	}
+	n := len(labels)
+	if line := prefix + call(n); len(line) <= room {
+		return []string{line}
+	}
+	for k := n - 1; k > 0; k-- {
+		line := prefix + call(k)
+		head := fmt.Sprintf("%d more %s were left out of that call: ", n-k, noun)
+		const tail = "; ask for them next"
+		// capList passes its limit by at most " and NN more".
+		limit := room - len(line) - len("\n- ") - len(head) - len(tail) - len(" and 20 more")
+		if limit <= 0 {
+			continue
+		}
+		more := head + capList(labels[k:], limit) + tail
+		if len(line)+len("\n- ")+len(more) <= room {
+			return []string{line, more}
+		}
+	}
+	return []string{
+		noun + " not reached: " + capList(labels, max(room-restCallFixedText, 200)),
+		"call " + tool + " again with the " + noun + " not reached, in the order named above",
+	}
 }
 
 // symbolStopNote is the text printed once under a repository that stopped.

@@ -1509,9 +1509,41 @@ func TestFindReferences_AStopNoteSurvivesALongCallToTheRest(t *testing.T) {
 	if !strings.HasSuffix(line, ".") || !strings.Contains(line, "S19 (") && !strings.Contains(line, " more.") {
 		t.Errorf("the stop's note is cut: %s", line)
 	}
-	if !strings.Contains(trailer, "symbols not reached: S1 (") {
-		t.Errorf("the symbols not reached must still be named:\n%s", trailer)
+	// The ten symbols not reached make a call too long to print whole beside
+	// the note, so the call asks the first of them and a line names the rest.
+	var notReached []findReferencesSymbol
+	for i := 1; i <= 10; i++ {
+		notReached = append(notReached, findReferencesSymbol{Name: fmt.Sprintf("S%d", i), Path: path(i)})
 	}
+	var call findReferencesArgs
+	at := restCallIn(t, trailer, "- the call that returns the rest: find_references ", &call)
+	if at < stop {
+		t.Errorf("the call to the rest must follow the stop's note:\n%s", trailer)
+	}
+	k := len(call.Symbols)
+	if call.Repository != "weaver" || k == 0 || k >= len(notReached) || !slices.Equal(call.Symbols, notReached[:k]) {
+		t.Fatalf("the call must ask the first symbols not reached, in order: %+v", call)
+	}
+	want := fmt.Sprintf("- %d more symbols were left out of that call: %s", len(notReached)-k, notReached[k].label())
+	if more := strings.Index(trailer, want); more < at || !strings.Contains(trailer[more:], "; ask for them next") {
+		t.Errorf("trailer lacks %q after the call:\n%s", want, trailer)
+	}
+}
+
+// restCallIn finds the line of trailer that starts with prefix, decodes the
+// call after it into call and returns where the line starts. It fails the
+// test when there is no such line or the call is not valid JSON.
+func restCallIn(t *testing.T, trailer, prefix string, call any) int {
+	t.Helper()
+	at := strings.Index(trailer, prefix)
+	if at < 0 {
+		t.Fatalf("a cut result must end with the call that returns the rest (%q):\n%s", prefix, trailer)
+	}
+	raw, _, _ := strings.Cut(trailer[at+len(prefix):], "\n")
+	if err := json.Unmarshal([]byte(raw), call); err != nil {
+		t.Fatalf("the call is not valid JSON (%v): %s", err, raw)
+	}
+	return at
 }
 
 // A repository that stopped with no room for its note in the result gets the
@@ -1603,54 +1635,90 @@ func TestFindSymbols_AStopNoteSurvivesALongCallToTheRest(t *testing.T) {
 }
 
 // A cut get_symbols result with a stop keeps the stop's note whole in the
-// trailer, ahead of the paths not reached.
+// trailer, and the call that reads the rest follows it: whole when it fits
+// beside the note, else over the first paths not reached with a line naming
+// the others.
 func TestGetSymbols_AStopNoteSurvivesALongCallToTheRest(t *testing.T) {
-	path := func(i int) string {
-		return fmt.Sprintf("internal/some/deeply/nested/package/with/long/directory/names/for/tests/dir%02d/file%02d.go", i, i)
-	}
-	run := func(pad int, n int) string {
-		api := newFakeAPI(t)
-		serveCodeRepos(api)
-		api.on(codeRoute(codeRepoWeaverID, "symbols"), func(w http.ResponseWriter, r *http.Request) {
-			switch p := r.URL.Query().Get("path"); p {
-			case path(0):
-				name := "A" + strings.Repeat("x", pad)
-				writeAPIData(w, symbolsAnswer(p, symbolJSON("Function", name, name, 1, 3)), nil)
-			case path(11):
-				writeKeyedError(w, http.StatusServiceUnavailable, "code_intelligence_busy", "code intelligence is busy")
-			default:
-				writeAPIData(w, symbolsAnswer(p, symbolJSON("Function", "B", "B", 1, 3)), nil)
-			}
-		})
-		var paths []string
-		for i := 0; i < n; i++ {
-			paths = append(paths, path(i))
+	// trailerOf runs the tool over 20 paths of about size bytes: the first
+	// file fills the result, files 1 to 10 answer but are not reached, file
+	// 11 refuses and files 12 to 19 are never asked.
+	trailerOf := func(t *testing.T, size int) (paths []string, trailer string) {
+		t.Helper()
+		for i := 0; i < 20; i++ {
+			p := fmt.Sprintf("dir%02d/file%02d.go", i, i)
+			paths = append(paths, strings.Repeat("d", size-len(p)-1)+"/"+p)
 		}
-		text, _ := runTool(t, handleGetSymbols, map[string]any{"repository": "weaver", "paths": paths})
-		return text
+		run := func(pad int, n int) string {
+			api := newFakeAPI(t)
+			serveCodeRepos(api)
+			api.on(codeRoute(codeRepoWeaverID, "symbols"), func(w http.ResponseWriter, r *http.Request) {
+				switch p := r.URL.Query().Get("path"); p {
+				case paths[0]:
+					name := "A" + strings.Repeat("x", pad)
+					writeAPIData(w, symbolsAnswer(p, symbolJSON("Function", name, name, 1, 3)), nil)
+				case paths[11]:
+					writeKeyedError(w, http.StatusServiceUnavailable, "code_intelligence_busy", "code intelligence is busy")
+				default:
+					writeAPIData(w, symbolsAnswer(p, symbolJSON("Function", "B", "B", 1, 3)), nil)
+				}
+			})
+			text, _ := runTool(t, handleGetSymbols, map[string]any{"repository": "weaver", "paths": paths[:n]})
+			return text
+		}
+		pad := fillTo(t, 5, func(pad int) string { return run(pad, 1) })
+		text := run(pad, 20)
+		if len(text) > maxResultChars {
+			t.Errorf("result is %d bytes, over the %d limit", len(text), maxResultChars)
+		}
+		return paths, text[strings.LastIndex(text, "\n---\n"):]
 	}
-	// The first file fills the result, files 1 to 10 answer but are not
-	// reached, file 11 refuses and files 12 to 19 are never asked.
-	pad := fillTo(t, 5, func(pad int) string { return run(pad, 1) })
-	text := run(pad, 20)
-	if len(text) > maxResultChars {
-		t.Errorf("result is %d bytes, over the %d limit", len(text), maxResultChars)
+	// wantCall checks the stop's note and the call after it, and returns the
+	// paths the call asks for.
+	wantCall := func(t *testing.T, paths []string, trailer string) []string {
+		t.Helper()
+		if strings.Contains(trailer, "(more was left out)") {
+			t.Errorf("the trailer overflowed:\n%s", trailer)
+		}
+		stop := strings.Index(trailer, "- Code intelligence stopped answering for this repository: code intelligence is busy "+
+			"(HTTP 503, error_key code_intelligence_busy). Use search_code now, or retry in a minute. Not answered: "+paths[11]+", ")
+		if stop < 0 {
+			t.Fatalf("trailer lacks the stop's note:\n%s", trailer)
+		}
+		line, _, _ := strings.Cut(trailer[stop:], "\n")
+		if !strings.HasSuffix(line, ".") || !strings.Contains(line, " more.") {
+			t.Errorf("the stop's note is cut: %s", line)
+		}
+		var call getSymbolsArgs
+		if at := restCallIn(t, trailer, "- the call that reads the rest: get_symbols ", &call); at < stop {
+			t.Errorf("the call to the rest must follow the stop's note:\n%s", trailer)
+		}
+		k := len(call.Paths)
+		if call.Repository != "weaver" || k == 0 || !slices.Equal(call.Paths, paths[1:1+k]) {
+			t.Fatalf("the call must ask the first paths not reached, in order: %+v", call)
+		}
+		return call.Paths
 	}
-	trailer := text[strings.LastIndex(text, "\n---\n"):]
-	if strings.Contains(trailer, "(more was left out)") {
-		t.Errorf("the trailer overflowed:\n%s", trailer)
-	}
-	stop := strings.Index(trailer, "- Code intelligence stopped answering for this repository: code intelligence is busy "+
-		"(HTTP 503, error_key code_intelligence_busy). Use search_code now, or retry in a minute. Not answered: "+path(11)+", ")
-	if stop < 0 {
-		t.Fatalf("trailer lacks the stop's note:\n%s", trailer)
-	}
-	line, _, _ := strings.Cut(trailer[stop:], "\n")
-	if !strings.HasSuffix(line, ".") || !strings.Contains(line, " more.") {
-		t.Errorf("the stop's note is cut: %s", line)
-	}
-	rest := strings.Index(trailer, "- paths not reached: "+path(1))
-	if rest < stop || !strings.Contains(trailer, "- call get_symbols again with the paths not reached, in the order named above") {
-		t.Errorf("the paths not reached must follow the stop's note:\n%s", trailer)
-	}
+
+	t.Run("the whole call fits beside the note", func(t *testing.T) {
+		paths, trailer := trailerOf(t, 87)
+		if asked := wantCall(t, paths, trailer); len(asked) != 10 {
+			t.Errorf("the call must ask all ten paths not reached, not %d:\n%s", len(asked), trailer)
+		}
+		if strings.Contains(trailer, "left out of that call") {
+			t.Errorf("a whole call leaves nothing out:\n%s", trailer)
+		}
+	})
+
+	t.Run("a call over the paths that fit", func(t *testing.T) {
+		paths, trailer := trailerOf(t, 160) // the whole call is about 1,670 bytes
+		asked := wantCall(t, paths, trailer)
+		k := len(asked)
+		if k >= 10 {
+			t.Fatalf("a call of ten 160-byte paths cannot fit beside the note:\n%s", trailer)
+		}
+		want := fmt.Sprintf("- %d more paths were left out of that call: %s", 10-k, paths[1+k])
+		if more := strings.Index(trailer, want); more < 0 || !strings.Contains(trailer[more:], "; ask for them next") {
+			t.Errorf("trailer lacks %q:\n%s", want, trailer)
+		}
+	})
 }

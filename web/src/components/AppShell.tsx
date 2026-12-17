@@ -173,8 +173,9 @@ function AppShellContent() {
   useKeyboardShortcut({ key: ';', ctrlKey: true, allowInInput: true }, dockActions.toggleAgents, dockHalves.agents)
   useKeyboardShortcut({ key: '/', ctrlKey: true, allowInInput: true }, dockActions.toggleList, dockHalves.assistant || dockHalves.agents)
 
-  const handleLogout = () => {
-    logout()
+  // Wait for logout before leaving: while the user is still set, the login page sends them back.
+  const handleLogout = async () => {
+    await logout()
     navigate('/login')
   }
 

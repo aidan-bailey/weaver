@@ -68,16 +68,34 @@ test.describe('Server log (System Settings → Logs)', () => {
     await expect(page).toHaveURL(new RegExp(`[?&]request=${entry.request_id}`));
   });
 
-  test('filters live in the URL', async ({ page }) => {
-    await page.goto('/admin/logs');
-    const outcome = page.getByRole('combobox', { name: 'Outcome', exact: true });
-    await expect(outcome).toHaveValue('');
-    await outcome.selectOption({ label: 'Error' });
-    await expect(page).toHaveURL(/[?&]outcome=error/);
+  test('filters live in the URL', async ({ page, request }) => {
+    test.setTimeout(60000);
+    const token = getAdminToken();
+    // Two requests on one marked path that differ only in their method.
+    const marker = randomUUID();
+    const path = `${BASE_URL}/api/v1/default/projects/NOPE-${marker}`;
+    const headers = { Authorization: `Bearer ${token}` };
+    expect((await request.get(path, { headers })).status()).toBeGreaterThanOrEqual(400);
+    expect((await request.delete(path, { headers })).status()).toBeGreaterThanOrEqual(400);
+    await expect
+      .poll(async () => (await api.listServerLogs(request, token, { q: marker })).data.map((e) => e.method).sort(), ENTRY_WAIT)
+      .toEqual(['DELETE', 'GET']);
+
+    await page.goto(`/admin/logs?q=${marker}`);
+    const rows = page.getByRole('row').filter({ hasText: /\b(GET|DELETE)\b/ });
+    await expect(rows).toHaveCount(2);
+    const method = page.getByRole('combobox', { name: 'Method', exact: true });
+    await expect(method).toHaveValue('');
+    await method.selectOption({ label: 'DELETE' });
+    await expect(page).toHaveURL(/[?&]method=DELETE/);
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText('DELETE');
 
     await page.reload();
-    await expect(page.getByRole('combobox', { name: 'Outcome', exact: true })).toHaveValue('error');
-    await expect(page).toHaveURL(/[?&]outcome=error/);
+    await expect(page.getByRole('combobox', { name: 'Method', exact: true })).toHaveValue('DELETE');
+    await expect(page).toHaveURL(/[?&]method=DELETE/);
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText('DELETE');
   });
 
   test('does not record its own reads', async ({ page, request }) => {

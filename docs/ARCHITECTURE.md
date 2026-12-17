@@ -49,7 +49,9 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror`, `repository.sends` and
   `pull_requests.heads` when `MIRROR_DIR` is set, `loom.merges` when loom and `MIRROR_DIR` are both
   set, `loom.workspaces` when loom is configured, `repository.issues` and `repository.ci` (always scheduled; each asks its sync setting before
-  every claim), `item_check.run` (always scheduled; it asks the item checks switch before every claim), and
+  every claim), `item_check.run` (always scheduled; it asks the item checks switch before every claim),
+  `push.feed` (always scheduled; it claims nothing for a user with no device, and reads
+  `feature_assistant_waiting` before claiming chat verdicts), and
   `memory.ingest` and `memory.curate` when Graphiti is configured, plus `memory.embed` when
   `OLLAMA_URL` is also set).
 

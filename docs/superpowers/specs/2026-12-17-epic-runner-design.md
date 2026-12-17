@@ -54,7 +54,8 @@ and replaces this runner's row.
   base, unpushed.
 - Each sub-item moves through Design, Plan, Execution, Review and Done with its batch, and ends
   with the batch's spec and plan attached and a comment naming the commits merged for it.
-- A run survives compaction: the runner can find its instructions and its place again.
+- A long run can find its instructions and its place again after a compaction. This is best
+  effort until ADEVT-1554: the anchors of "Long runs" make it likely, and nothing enforces it.
 
 ## Non-goals
 
@@ -101,6 +102,11 @@ Weaver at `7512528`. Paths are under `api/internal/` unless they say otherwise.
   is ADEVT-1554, blocked by a loom item.
 - **A session agent's instructions are at most `assistant.MaxSessionAgentInstructionsBytes`**
   (16,384), and instructions plus task must fit `agentMaxTransitionPrompt`.
+- **The frame limits what instructions may change.** They may differ from the steps under "How
+  to work" (the plan comment, the pull request, the closing summary). They "never lift a line
+  above that begins Never, nor the Status or Environment sections". The Never lines are about
+  the session's own item: never change its assignee or other fields; never change its status
+  (when the frame has no Status section); never move it to the merged or a cancelled status.
 - **The frame's Status section describes the epic's workflow**, and only when that workflow has
   `agent_moves_items`. A project's epics are on Task Workflow unless its type mapping says
   otherwise, so the frame says nothing about the sub-items' statuses.
@@ -113,6 +119,7 @@ Weaver at `7512528`. Paths are under `api/internal/` unless they say otherwise.
   `get_projects`, `update_items`, `add_comments` (which also edits a comment by id),
   `relate_items`, `create_items`, `upload_attachment` and `download_attachment` (both take an
   item), and `open_pull_request`. It has no `get_workflows` and no tool that lands or merges.
+  `get_projects` lists a project's statuses, and `get_items` gives each item's current status.
 - **`upload_attachment` names the attachment after the file**, and attachments list oldest
   first with no dates, so the newest of a name is the last listed.
 - **Superpowers Workflow's merged status is Done**, reached today only when a Weaver pull
@@ -193,17 +200,28 @@ defaults. An admin who wants the runner on a given model or permission mode sets
 This section is what the instructions must say. Their wording is the builder's, within the byte
 cap. They are written for any repository: they name no Weaver path, make target or item key.
 
-**Where the instructions overrule the frame.** The frame is written for a session that works
-one item to a pull request. The instructions say plainly that for this role:
+**Where the instructions differ from the frame.** The frame is written for a session that
+works one item to a pull request. It lets a role differ from the steps under "How to work", and
+the instructions say plainly that for this role:
 
 - it opens no pull request;
 - a commit that serves one sub-item carries that sub-item's ID in brackets, and only a commit
   that serves several carries the epic's;
-- it never changes the epic's status, whatever the Status section says;
 - the frame's plan comment is the batch plan, and its summary comment is the run's last one.
 
-Everything else in the frame holds: questions in the session, and no change to any item's
-assignee or other fields.
+**The frame's Never lines stay in force, and the instructions say whom they are about.** A role
+can't lift them, and this one doesn't need to. They name the session's item, which is the epic:
+
+- The runner changes nothing on the epic but its comments and attachments: not its assignee,
+  its fields or its status. When the frame has a Status section, the epic's batches are at
+  different stages at once, so no status matches the work, and the section itself says to leave
+  the status alone when unsure.
+- The sub-items are other items. The frame says nothing about them, and the instructions do:
+  the runner moves their status, attaches to them, comments on them and relates them, and
+  changes no other field of theirs.
+
+Without this said outright, a session may read "the item" as every item and refuse to move a
+sub-item. Questions stay in the session, as the frame says.
 
 **Start**
 
@@ -232,9 +250,16 @@ For each sub-item the runner decides, from the item and the code:
   design, or, when nothing can be designed without the answer, a question in the batch plan.
 - **What does it depend on?** Its `blocks` and `blocked_by` relations, and dependencies the
   runner finds in the code. It records one it finds between two sub-items with `relate_items`.
+  An item blocked by something the run won't finish (an item left out, one proposed for
+  dropping, or an open item outside the epic) is left out too, and the batch plan asks the
+  person about it.
 - **How big is it?** Its complexity field when set, and the runner's own reading otherwise.
-- **Can the runner move it?** The method assumes Superpowers Workflow's statuses. For an item
-  whose workflow lacks them, the runner comments its progress and never moves it.
+- **Can the runner move it?** The method assumes Superpowers Workflow's statuses: design, plan,
+  execution, review and done, by name. The runner checks each sub-item's project with
+  `get_projects`. An item whose workflow lacks those names is worked and commented on, and
+  never moved: the runner can't tell which of another workflow's statuses means what. For such
+  an item it also can't tell work in progress from waiting, so the batch plan gives its status
+  and the person's approval settles whether it is in.
 - **Has it sub-items of its own?** Then it is left out and named.
 
 **The batch plan**
@@ -270,11 +295,13 @@ the base into its branch so the batch builds on what has landed since.
    describes, and fix what it finds. Merge the base into the branch. Run the checks the
    repository's `CLAUDE.md` and guides name, on that merged tree, and fix failures until they
    pass.
-5. **Merge.** In the repository's main checkout, merge the branch into the base with `--no-ff`
-   and a message that carries the epic's ID and names the batch. Never push the base. The
-   runner makes no other change there: no checkout, stash, reset or commit. If the main
-   checkout is not on the base, or git refuses the merge, the runner changes nothing and asks
-   the person.
+5. **Merge.** In the repository's main checkout (the first entry of `git worktree list`),
+   merge the branch into the base with `--no-ff` and a message that carries the epic's ID and
+   names the batch. Never push the base. The runner makes no other change there: no checkout,
+   stash, reset or commit. If the main checkout is not on the base, or git refuses the merge,
+   the runner changes nothing and asks the person. If its own permission mode or sandbox
+   refuses the write outside its worktree, it gives the person the one command to run, waits,
+   and checks the merge commit before the close-out.
 6. **Close-out.** Comment on each item of the batch: the merge commit and the commits merged
    for it, found by its ID. Move each item to Done. Update the run log.
 
@@ -331,10 +358,23 @@ something about a sub-item is also written on that item, so the decision is wher
 
 **Long runs**
 
-- **The run log** is one comment on the epic, headed "Epic run", that the runner edits with
-  `add_comments`. It holds: the approved batches; for each, its stage, its spec and plan paths
-  and its merge commit; the decisions made; the open questions; and the next step. The runner
-  updates it at every stage change.
+The instructions live only in the first prompt, so a compaction can drop them, and a runner
+can't notice what it no longer remembers. Three anchors sit outside the instructions:
+
+- **The saved role text**, `epic-runner-role.md` on the epic. The session copies it from its
+  prompt itself, so the copy is as exact as the model makes it; nothing checks it.
+- **The run log**, one comment on the epic, headed "Epic run", that the runner edits with
+  `add_comments`. Its first line tells whoever runs the epic to read `epic-runner-role.md`
+  before any step. Then it holds: the approved batches; for each, its stage, its spec and plan
+  paths and its merge commit; the decisions made; the open questions; and the next step. The
+  runner updates it at every stage change. A session that remembers only that it is working
+  the epic reads the epic, as the frame tells every session to, and finds the pointer there.
+- **The summary.** The instructions ask that any summary of the session keep three facts first:
+  that it runs as the Epic Runner on this epic, that its instructions are in
+  `epic-runner-role.md`, and that its place is in the "Epic run" comment.
+
+What the runner does with them:
+
 - **Re-reading.** At the start of each batch, and whenever it finds its context was summarised,
   the runner downloads `epic-runner-role.md`, reads it, and reads the run log.
 - **A resumed run.** A session started on an epic that has a run log (after a session died, or
@@ -414,8 +454,8 @@ to change it, so the person rewrites it, or asks the session to.
   Agents admin page can edit and delete it.
 - The tests of section 4 pass, with `make test` and `make test-db`.
 - By hand, on a real loom, which no test covers: a person starts a session as Epic Runner on a
-  test epic with at least three sub-items. It posts a batch plan and waits. It takes at least
-  two batches through design, plan, execution, review and a local merge, waiting for approval
+  test epic with at least three sub-items, all on Superpowers Workflow. It posts a batch plan
+  and waits. It takes at least two batches through design, plan, execution, review and a local merge, waiting for approval
   of each design. Every item ends in Done with its batch's spec and plan attached and a comment
   naming its commits, and the base is not pushed.
 
@@ -458,6 +498,21 @@ Made while writing this:
 19. The key is `epic-runner`, the icon `compass`, and the row is not a built-in.
 20. The up migration skips when a live agent holds the key; the down acts on a fixed id.
 21. A test that CI runs holds the text to the byte cap and the tool set's names.
+
+Made after the builder check:
+
+22. Surviving a compaction is best effort until ADEVT-1554. The run log's first line points at
+    the role text, and the instructions ask any summary to keep the pointers.
+23. The frame's Never lines are kept and read as about the epic. The instructions say outright
+    that sub-items are other items.
+24. The runner finds a sub-item's statuses with `get_projects` and moves it only when its
+    workflow has Superpowers Workflow's five status names. It never maps another workflow's
+    statuses, not even to a done one.
+25. An item blocked by work the run won't finish is left out, with a question in the batch plan.
+26. The main checkout is the first entry of `git worktree list`. When the session can't write
+    there, the person runs the merge command and the runner checks the result.
+27. The permission mode stays unset even so: a refused merge costs one message for each batch,
+    and a seeded row that loosens every install's sessions costs more.
 
 ## Left to the builder
 

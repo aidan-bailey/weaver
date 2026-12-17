@@ -139,6 +139,29 @@ func TestServerLogEntry_Normalize_KeepsALongMetadataStringUnderTheLimit(t *testi
 	}
 }
 
+// Two keys that clean to the same key keep one value, the same on every run:
+// the last key in sorted order ("ab" sorts after "a\x00b") wins, at the top
+// level and in nested maps of both kinds.
+func TestServerLogEntry_Normalize_CollidingKeysKeepTheSameValue(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		e := ServerLogEntry{Metadata: map[string]any{
+			"a\x00b": "x", "ab": "y",
+			"any": map[string]any{"a\x00b": "x", "ab": "y"},
+			"str": map[string]string{"a\x00b": "x", "ab": "y"},
+		}}
+		e.Normalize()
+		if got := e.Metadata["ab"]; got != "y" {
+			t.Fatalf("run %d: top-level ab = %v, want y", i, got)
+		}
+		if got := e.Metadata["any"].(map[string]any)["ab"]; got != "y" {
+			t.Fatalf("run %d: nested map[string]any ab = %v, want y", i, got)
+		}
+		if got := e.Metadata["str"].(map[string]string)["ab"]; got != "y" {
+			t.Fatalf("run %d: nested map[string]string ab = %v, want y", i, got)
+		}
+	}
+}
+
 func TestServerLogEntry_Normalize_UnencodableMetadataReplaced(t *testing.T) {
 	e := ServerLogEntry{Metadata: map[string]any{"f": func() {}}}
 	e.Normalize()

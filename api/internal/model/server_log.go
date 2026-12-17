@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -155,10 +157,12 @@ func (e *ServerLogEntry) Normalize() {
 // cleanServerLogMetadata returns m with every key and string value, at any
 // depth, made valid UTF-8 without NUL bytes. Values of types other than
 // string, map[string]any, []any, map[string]string and []string pass through.
+// Keys are visited in sorted order, so of two keys that clean to the same key
+// the value of the last in that order is kept, the same on every run.
 func cleanServerLogMetadata(m map[string]any) map[string]any {
 	out := make(map[string]any, len(m))
-	for k, v := range m {
-		out[scrubServerLogString(k)] = cleanServerLogValue(v)
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		out[scrubServerLogString(k)] = cleanServerLogValue(m[k])
 	}
 	return out
 }
@@ -177,8 +181,8 @@ func cleanServerLogValue(v any) any {
 		return out
 	case map[string]string:
 		out := make(map[string]string, len(v))
-		for k, x := range v {
-			out[scrubServerLogString(k)] = scrubServerLogString(x)
+		for _, k := range slices.Sorted(maps.Keys(v)) { // sorted, as in cleanServerLogMetadata
+			out[scrubServerLogString(k)] = scrubServerLogString(v[k])
 		}
 		return out
 	case []string:

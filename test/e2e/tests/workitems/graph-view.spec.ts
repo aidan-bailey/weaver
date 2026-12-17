@@ -328,6 +328,52 @@ test.describe('Graph view', () => {
     expect(await card.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
   });
 
+  test('in a short canvas the hover tooltip lies inside the stage, at a node near the top and one near the bottom', async ({ request, testUser, testProject, page }) => {
+    // The Items page's canvas is 60% of the window's height: about 260 px here, shorter than twice a tooltip.
+    await page.setViewportSize({ width: 1280, height: 440 });
+    const key = testProject.key;
+    const hub = await api.createWorkItem(request, testUser.token, key, { title: 'Short stage hub', type: 'task' });
+    const items = [{ item: hub, title: 'Short stage hub' }];
+    for (let i = 1; i <= 5; i++) {
+      const title = `Short stage spoke ${i}`;
+      const spoke = await api.createWorkItem(request, testUser.token, key, { title, type: 'task' });
+      await relate(request, testUser, key, spoke, hub);
+      items.push({ item: spoke, title });
+    }
+
+    await page.goto(`/d/projects/${key}/items?view=graph`);
+    await waitReady(page);
+    const stage = page.getByTestId('work-item-graph-stage');
+    await stage.scrollIntoViewIfNeeded();
+    const stageBox = (await stage.boundingBox())!;
+    expect(stageBox.height).toBeGreaterThan(200);
+    expect(stageBox.height).toBeLessThan(320);
+
+    // The highest and the lowest node the fitted view draws.
+    const placed = await Promise.all(items.map(async (it) => ({ ...it, at: (await viewportPoint(page, it.item.display_id))! })));
+    placed.sort((a, b) => a.at.y - b.at.y);
+    const top = placed[0];
+    const bottom = placed[placed.length - 1];
+    const canvasHeight = (await canvas(page).boundingBox())!.height;
+    expect(top.at.y, 'no node near the top').toBeLessThan(canvasHeight / 3);
+    expect(bottom.at.y, 'no node near the bottom').toBeGreaterThan((canvasHeight * 2) / 3);
+
+    // Straight from one node to the other: the tooltip follows, measured again, and stays in the stage each time.
+    const tooltip = page.getByRole('tooltip');
+    for (const node of [top, bottom, top]) {
+      await hoverNode(page, node.item.display_id);
+      await expect(tooltip).toBeVisible();
+      await expect(tooltip).toContainText(node.title);
+      await expect
+        .poll(async () => {
+          const s = (await stage.boundingBox())!;
+          const t = (await tooltip.boundingBox())!;
+          return t.x >= s.x - 1 && t.y >= s.y - 1 && t.x + t.width <= s.x + s.width + 1 && t.y + t.height <= s.y + s.height + 1;
+        }, `${node.item.display_id}'s tooltip lies inside the stage`)
+        .toBe(true);
+    }
+  });
+
   test('a press on the empty canvas leaves the page where it is, with the stage partly out of view', async ({ request, testUser, testProject, page }) => {
     // A short window: the Items page's canvas is 60% of its height, below the filters, so the page scrolls.
     await page.setViewportSize({ width: 1280, height: 500 });

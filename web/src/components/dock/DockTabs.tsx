@@ -54,21 +54,26 @@ export function DockTabs({ model, badge, onChooseChat, onChooseLoom, onCloseChat
   const plusRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const selectedRef = useRef<HTMLDivElement>(null)
+  const selectedButtonRef = useRef<HTMLButtonElement>(null)
   const focusAfterPick = useRef(false)
   const selectedKey = model.chats.find((c) => c.selected)?.agent.key ?? null
   const menuShown = menuOpen && model.plus.length > 0
 
-  // A selection made elsewhere (the list, a send) may sit off the visible part of the row.
+  // A selection made elsewhere (the list, a send) may sit off the visible part of the row. Keyed on
+  // the selected agent alone, not on the model: the model is rebuilt with every chat-list poll, and
+  // a scroll back to the selected tab on each would undo the user scrolling the row.
   useEffect(() => {
     selectedRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [selectedKey])
 
   // A pick with the keyboard leaves focus on the chat it chose, once its tab is the selected one (`+`
-  // may be gone by then, so focus can't wait on it). The row's tab lives in the selected tab's div.
+  // may be gone by then, so focus can't wait on it). Keyed on the selected agent alone: only a change
+  // of selection can be the pick's, and a poll that rebuilds the model must not move focus. Any change
+  // ends the pick's claim, so a later selection made elsewhere never takes focus from where it is.
   useEffect(() => {
-    if (!focusAfterPick.current || selectedKey === null) return
+    if (!focusAfterPick.current) return
     focusAfterPick.current = false
-    selectedRef.current?.querySelector('button')?.focus()
+    if (selectedKey !== null) selectedButtonRef.current?.focus()
   }, [selectedKey])
 
   const menuItems = (): HTMLElement[] => Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])
@@ -132,14 +137,16 @@ export function DockTabs({ model, badge, onChooseChat, onChooseLoom, onCloseChat
           const Icon = agentIcon(chat.agent.icon)
           const label = agentLabel(chat.agent, t('assistant.title'))
           const markerId = `${baseId}-marker-${chat.agent.key}`
+          const chatId = chat.chatId
           return (
             <div key={chat.agent.key} ref={chat.selected ? selectedRef : undefined} className="relative group/tab shrink-0">
               <button
+                ref={chat.selected ? selectedButtonRef : undefined}
                 type="button"
                 aria-pressed={chat.selected}
                 aria-describedby={chat.marker ? markerId : undefined}
                 onClick={() => onChooseChat(chat.agent.key)}
-                className={`${tabClass(chat.selected)} ${chat.chatId ? 'pr-7' : ''}`}
+                className={`${tabClass(chat.selected)} ${chatId ? 'pr-7' : ''}`}
               >
                 <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
                 <span className="max-w-[9rem] truncate">{label}</span>
@@ -150,11 +157,11 @@ export function DockTabs({ model, badge, onChooseChat, onChooseLoom, onCloseChat
                   {t(MARKER_LABEL[chat.marker])}
                 </span>
               )}
-              {chat.chatId && (
+              {chatId && (
                 <button
                   type="button"
                   aria-label={t('dock.tabs.close', { agent: label })}
-                  onClick={() => chat.chatId && onCloseChat(chat.chatId)}
+                  onClick={() => onCloseChat(chatId)}
                   className={`absolute right-1 top-1/2 -translate-y-1/2 rounded p-0.5 text-gray-500 hover:bg-gray-200 hover:text-gray-700 focus:opacity-100 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-gray-200 ${
                     chat.selected ? 'opacity-100' : 'can-hover:opacity-0 group-hover/tab:opacity-100'
                   }`}

@@ -288,13 +288,18 @@ test.describe('AI assistant: transition action runs a second agent', () => {
     const headers = { Authorization: `Bearer ${getAdminToken()}` };
     const url = `${BASE_URL}/api/v1/admin/assistant-agents/${AGENT_KEY}`;
 
+    // The refusal counts the actions that name the agent: beforeAll's, the only one at this point.
     const off = await request.patch(url, { headers, data: { unattended_rule: 'off' } });
     expect(off.status()).toBe(409);
-    expect((await off.json()).error.error_key).toBe('assistant_agent_in_use');
+    const offError = (await off.json()).error;
+    expect(offError.error_key).toBe('assistant_agent_in_use');
+    expect(offError.params?.count).toBe('1');
 
     const del = await request.delete(url, { headers });
     expect(del.status()).toBe(409);
-    expect((await del.json()).error.error_key).toBe('assistant_agent_in_use');
+    const delError = (await del.json()).error;
+    expect(delError.error_key).toBe('assistant_agent_in_use');
+    expect(delError.params?.count).toBe('1');
   });
 
   test('the actions page saves a prompt-only run_agent action naming the second agent', async ({ page, request }) => {

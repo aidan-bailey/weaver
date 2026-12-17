@@ -128,6 +128,8 @@ export function parseWorkflowSave(tool: string, input: unknown): WorkflowSave | 
     // A create has nothing to remove, so a card for one would mislead.
     if (name === undefined) return null
     if (statuses.some((s) => s.remove) || transitions.some((tr) => tr.remove)) return null
+    // The tool refuses a create that lists actions to drop, so the card shows no block for it.
+    if (drops.length > 0) return null
   } else if (
     name === undefined &&
     description === undefined &&
@@ -155,12 +157,13 @@ export function parseWorkflowSave(tool: string, input: unknown): WorkflowSave | 
 
 /**
  * The drops_actions_on list of a save_workflow call, read from the exact key
- * alone, or none when the tool is another one or the value is not a list of
- * strings. The card shows it under the summary line when the rest of the input
- * can't be parsed, so a call that deletes actions always names them.
+ * alone, or none when the tool is another one, the value is not a list of
+ * strings, or no workflow is named (a create, which the tool refuses). The
+ * card shows it under the summary line when the rest of the input can't be
+ * parsed, so a call that deletes actions always names them.
  */
 export function dropsOf(tool: string, input: unknown): string[] {
-  if (bareToolName(tool) !== SAVE_WORKFLOW || !isRecord(input)) return []
+  if (bareToolName(tool) !== SAVE_WORKFLOW || !isRecord(input) || !isName(input.workflow)) return []
   const drops = input.drops_actions_on
   return Array.isArray(drops) && drops.every(isString) ? (drops as string[]) : []
 }

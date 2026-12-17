@@ -96,6 +96,11 @@ describe('parseWorkflowSave', () => {
     expect(parse({ name: 'Dev', transitions: [{ from: 'a', to: 'b', remove: true }] })).toBeNull()
   })
 
+  it('returns null for a create that lists drops_actions_on', () => {
+    expect(parse({ ...create, drops_actions_on: ['review -> done'] })).toBeNull()
+    expect(parse({ ...create, workflow: '  ', drops_actions_on: ['review -> done'] })).toBeNull()
+  })
+
   it('returns null for input of the wrong shape', () => {
     const edit = { workflow: 'Dev' }
     const bad: unknown[] = [
@@ -221,6 +226,14 @@ describe('dropsOf', () => {
     expect(parse(input)).toBeNull()
     expect(dropsOf(SAVE_WORKFLOW, input)).toEqual(['review -> done', 'a -> review'])
     expect(dropsOf('mcp__weaver__save_workflow', input)).toEqual(['review -> done', 'a -> review'])
+  })
+
+  it('returns none for a create, whose call the tool refuses', () => {
+    const input = { ...create, drops_actions_on: ['review -> done'] }
+    expect(parse(input)).toBeNull()
+    expect(dropsOf(SAVE_WORKFLOW, input)).toEqual([])
+    expect(dropsOf(SAVE_WORKFLOW, { name: 'Dev', workflow: '  ', drops_actions_on: ['a -> b'] })).toEqual([])
+    expect(dropsOf(SAVE_WORKFLOW, { name: 'Dev', workflow: null, drops_actions_on: ['a -> b'] })).toEqual([])
   })
 
   it('reads only the exact key', () => {

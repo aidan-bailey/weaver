@@ -2587,6 +2587,19 @@ case (below). Either way a restart never rewrites one an admin edited.
   assistant chat. An admin edits it at `/admin/assistant-skills`, and the migration never rewrites a live
   global skill of that name, so a later change to the shipped text needs a new migration (the old one has
   run once on every install). `TestDB_SuperpowersWorkflowSkillMigration` pins it (`make test-db`).
+- **The Epic Runner** (migration `000122_seed_epic_runner_agent`) is an ordinary session agent, seeded once
+  under a fixed id and never a built-in, so an admin edits or deletes it on the Agents page. A person starts
+  it by hand on an epic they hold (the Start dialog's "Run as"): one session, on one branch, that triages
+  the epic's sub-items into batches, waits for the person's approval of the batch plan and of each batch's
+  design, builds each batch with subagents, merges it into the local default branch without pushing, and
+  moves the batch's sub-items along Superpowers Workflow's statuses. It does that with its session key,
+  whose moves run no transition actions, so no second session starts. Its instructions travel in the first
+  prompt only, so the session saves them on the epic as an attachment (epic-runner-role.md) and keeps a run
+  log comment there to find its place after a compaction. Nothing in the API, the web app or the MCP server
+  knows the agent: the method is its text. The design is
+  `docs/superpowers/specs/2026-12-17-epic-runner-design.md`; the manager that is an agent user, and hands
+  sub-items to other agents, is ADEVT-1615's. `TestDB_EpicRunnerAgentMigration` pins the row
+  (`make test-db`), and `TestEpicRunnerAgent_InstructionsFitASessionAgent` its text.
 - **The actions are seeded once, with the workflow**, through `WorkflowRepository.CreateWithActions`: one
   transaction inserts the workflow, its statuses, its transitions and the actions, and an action naming a
   transition outside the workflow fails the call with no workflow row left. Nothing re-adds an action or

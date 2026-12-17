@@ -210,6 +210,12 @@ func (s *RepoSendService) Request(ctx context.Context, info *model.AuthInfo, rep
 		}
 		return nil, fmt.Errorf("recording send: %w", err)
 	}
+	// Create leaves the requester's display name unset; the answer shows it, so
+	// read the row back the way State does. The send is recorded either way:
+	// a failed read answers with the row as created.
+	if latest, err := s.sends.Latest(ctx, repoID, in.Branch); err == nil && latest.ID == send.ID {
+		return latest, nil
+	}
 	return send, nil
 }
 

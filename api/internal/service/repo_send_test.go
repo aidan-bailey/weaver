@@ -71,6 +71,11 @@ type rsStore struct {
 	latestErr error
 	createErr error
 	created   []*model.RepoSend
+
+	// rereadName is the display name Latest gives a row Create made, as the
+	// store's join does; rereadErr fails that read.
+	rereadName string
+	rereadErr  error
 }
 
 func (f *rsStore) Create(_ context.Context, s *model.RepoSend) error {
@@ -83,6 +88,14 @@ func (f *rsStore) Create(_ context.Context, s *model.RepoSend) error {
 }
 
 func (f *rsStore) Latest(context.Context, uuid.UUID, string) (*model.RepoSend, error) {
+	if n := len(f.created); n > 0 {
+		if f.rereadErr != nil {
+			return nil, f.rereadErr
+		}
+		row := *f.created[n-1]
+		row.RequestedByName = f.rereadName
+		return &row, nil
+	}
 	if f.latestErr != nil {
 		return nil, f.latestErr
 	}
@@ -781,8 +794,8 @@ func TestRepoSend_Request_Creates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(f.store.created) != 1 || got != f.store.created[0] {
-			t.Fatalf("created %d sends, returned %p", len(f.store.created), got)
+		if len(f.store.created) != 1 || got.ID != f.store.created[0].ID {
+			t.Fatalf("created %d sends, returned %+v", len(f.store.created), got)
 		}
 		if got.RepositoryID != f.repoID || got.Branch != "main" || got.Commit != rsHash("a") || got.State != model.RepoSendPending {
 			t.Errorf("send = %+v", got)
@@ -792,6 +805,28 @@ func TestRepoSend_Request_Creates(t *testing.T) {
 		}
 		if got.RequestedBy == nil || *got.RequestedBy != f.info.UserID {
 			t.Errorf("RequestedBy = %v, want the caller", got.RequestedBy)
+		}
+	})
+	t.Run("the answer carries the requester's display name", func(t *testing.T) {
+		f := newRSFixture()
+		f.store.rereadName = "Ada Lovelace"
+		got, err := f.svc().Request(ctx, f.info, f.repoID, f.input())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.RequestedByName != "Ada Lovelace" {
+			t.Errorf("RequestedByName = %q, want the name the store joins in", got.RequestedByName)
+		}
+	})
+	t.Run("a failed re-read does not fail a recorded request", func(t *testing.T) {
+		f := newRSFixture()
+		f.store.rereadErr = errors.New("db blip")
+		got, err := f.svc().Request(ctx, f.info, f.repoID, f.input())
+		if err != nil {
+			t.Fatalf("err = %v, want the send that was recorded", err)
+		}
+		if got.ID != f.store.created[0].ID || got.State != model.RepoSendPending {
+			t.Errorf("send = %+v, want the created row", got)
 		}
 	})
 	t.Run("new", func(t *testing.T) {

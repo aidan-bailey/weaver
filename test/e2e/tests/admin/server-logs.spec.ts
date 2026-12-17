@@ -157,6 +157,39 @@ test.describe('Server log (System Settings → Logs)', () => {
     await expect(page.getByRole('button', { name: `Remove filter User: ${nobody}`, exact: true })).toBeVisible();
   });
 
+  test('a changed filter keeps the old rows up, busy and with no spinner, until the new list lands', async ({ page, request }) => {
+    test.setTimeout(60000);
+    const { marker } = await markerEntry(request, getAdminToken());
+    await page.goto(`/admin/logs?q=${marker}`);
+    const rows = page.getByRole('row').filter({ hasText: 'GET' });
+    await expect(rows).toHaveCount(1);
+    // The table's box is the page's one element with aria-busy.
+    const box = page.locator('[aria-busy]');
+    await expect(box).toHaveAttribute('aria-busy', 'false');
+
+    // The next list read waits until the test lets it go.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      (url) => url.pathname === '/api/v1/admin/logs',
+      async (route) => {
+        await held;
+        await route.continue();
+      },
+    );
+    await page.getByRole('combobox', { name: 'Method', exact: true }).selectOption({ label: 'DELETE' });
+    await expect(box).toHaveAttribute('aria-busy', 'true');
+    await expect(rows).toHaveCount(1);
+    await expect(box.locator('svg.animate-spin')).toHaveCount(0);
+
+    release();
+    await expect(box).toHaveAttribute('aria-busy', 'false');
+    await expect(box.getByText('No log entries match these filters.', { exact: true })).toBeVisible();
+    await expect(rows).toHaveCount(0);
+  });
+
   test('does not record its own reads', async ({ page, request }) => {
     test.setTimeout(60000);
     const token = getAdminToken();

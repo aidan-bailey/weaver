@@ -547,3 +547,51 @@ adminTest("with the agent options failing, the Agent select is disabled and says
     await api.deleteWorkflow(request, adminToken, wf.id);
   }
 });
+
+adminTest('a new run_agent action starts on the first agent the options list and saves with it', async ({ page, request }) => {
+  const adminToken = getAdminToken();
+  const wf = await createExampleWorkflow(request);
+  try {
+    // The Assistant's unattended rule is fixed in code, so it can't be turned off to drop it from the options:
+    // the page reads them with the Assistant left out, as it would see them with the Assistant off.
+    let listed: { key: string; name: string }[] = [];
+    await page.route(
+      (url) => url.pathname === ACTION_OPTIONS_PATH,
+      async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        listed = (body.data.agents as { key: string; name: string }[]).filter((a) => a.key !== 'assistant');
+        await route.fulfill({ response, json: { ...body, data: { ...body.data, agents: listed } } });
+      },
+    );
+    const optionsRead = page.waitForResponse((r) => new URL(r.url()).pathname === ACTION_OPTIONS_PATH);
+    await page.goto(`${BASE_URL}/admin/workflows/${wf.id}/actions`);
+    const s = section(page, 'Open', 'In Progress');
+    await expand(s);
+    await s.getByRole('button', { name: 'Add action' }).click();
+    await optionsRead;
+    expect(listed.length).toBeGreaterThan(0);
+    const first = listed[0];
+
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Action type', { exact: true }).selectOption('run_agent');
+    const agent = dialog.getByRole('combobox', { name: 'Agent', exact: true });
+    await expect(agent).toHaveValue(first.key);
+    await expect(agent.locator('option:checked')).toHaveText(first.name);
+    await expect(agent.locator('option')).toHaveText(listed.map((a) => a.name));
+    await expect(agent.locator('option', { hasText: 'Choose an agent' })).toHaveCount(0);
+
+    await dialog.getByRole('textbox', { name: 'Prompt (optional)', exact: true }).fill('Look at {{display_id}}');
+    const saved = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/actions'));
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    const res = await saved;
+    expect(res.ok()).toBe(true);
+    expect(res.request().postDataJSON()).toMatchObject({ action_type: 'run_agent', agent: first.key });
+    await expect(dialog).toBeHidden();
+    const actions = await api.listTransitionActions(request, adminToken, wf.id, tid(wf, 'open', 'in_progress'));
+    expect(actions).toHaveLength(1);
+    expect(actions[0]).toMatchObject({ action_type: 'run_agent', agent: first.key, prompt: 'Look at {{display_id}}' });
+  } finally {
+    await api.deleteWorkflow(request, adminToken, wf.id);
+  }
+});

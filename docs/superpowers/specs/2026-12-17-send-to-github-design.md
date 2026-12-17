@@ -201,6 +201,9 @@ When the repository is not a GitHub one, or its copy is not synced, the GET stil
 with `blocked` set and nothing about the branch: `commit`, `upstream_commit` and `relation` are
 null, `ahead` and `behind` 0, `commits` empty. (Added while planning.)
 
+The 202 answer's `requested_by` is read back from the row after it is created, because the insert
+leaves the requester's display name unset; the answer holds the row as created if that read fails.
+
 The API-key refusal is what keeps an agent from sending: sessions and scripts hold `wvk_` keys,
 often their owner's. `AuthInfo.KeyType` is empty for a browser session.
 
@@ -258,9 +261,18 @@ server.
   `http.extraHeader` through `GIT_CONFIG_*`, `credential.helper` empty, redirects off, only
   `http` and `https` allowed (and `file` under the tests' `AllowFileProtocol`), the low-speed
   abort, `core.hooksPath=/dev/null`, and the pack memory bounds the serving runner uses
-  (`pack.threads=1`, `pack.windowMemory=32m`). Stderr passes through `scrub`.
+  (`pack.threads=1`, `pack.windowMemory=32m`). `GIT_CONFIG_*` outranks every config file, so it
+  also pins each setting that could widen the one pushed ref: `push.followTags=false`,
+  `push.recurseSubmodules=no`, `push.gpgSign=false` and an empty `push.pushOption`. Stderr and
+  stdout pass through `scrub`, which removes the token in four forms: raw, as the Basic
+  credential, as bare base64 and percent-encoded.
 - Before it connects, the host git will reach for the push (after any `insteadOf` rewrite) passes
-  `checkHost`, and its address is pinned with `http.curloptResolve`, exactly as a fetch does.
+  `checkHost`, and its address is pinned with `http.curloptResolve`, exactly as a fetch does. A
+  send that could connect elsewhere is refused with the host-blocked error (`mirror_host_blocked`)
+  before anything connects: when any `url.*.pushInsteadOf` rule is in effect, when the push URL
+  changes under a second `insteadOf` rewrite pass, or when any `remote.<that URL>.*` setting exists
+  (git reads a URL given as the remote as a remote named by it). An operator who relies on
+  `pushInsteadOf` cannot send; a single `insteadOf` rule, as the E2E stack's, still can.
 
 ### 5. The worker
 
@@ -320,7 +332,8 @@ finds GitHub already at `commit`; that counts as sent, and the worker goes to st
 | `send_branch_protected` | GitHub rejected the ref and its message names a protected branch |
 | `send_refused` | GitHub rejected the ref for any other reason (a ruleset, push protection, a file too large) |
 | `send_timeout` | the push ran past its deadline |
-| `mirror_host_blocked`, `repo_not_found`, `repo_rate_limited`, `repo_app_unavailable` | as the sync names them |
+| `send_provider_unsupported` | the repository is no longer a GitHub one when the worker loads it |
+| `mirror_host_blocked`, `repo_not_found` (also a repository that is gone), `repo_rate_limited`, `repo_app_unavailable` | as the sync names them |
 | `send_failed` | anything else, and a row abandoned after three claims |
 
 Telling `send_branch_protected` from `send_refused` reads GitHub's text, as `classify` does for
@@ -364,6 +377,10 @@ Send main to GitHub
 | `behind` | "GitHub's `b` is ahead of Weaver's. The next sync brings Weaver's up to date." | no |
 | `diverged` | "GitHub's `b` has N commits Weaver's doesn't. Merge GitHub's branch into it first, then send." | no |
 | blocked otherwise | the text of the `blocked` key | no |
+
+A branch whose relation is `same`, `behind` or `diverged` shows that relation's row even when
+another reason (no credential) also blocks it: the relation says more than the block does.
+
 | a send pending or sending | "Sending a1b2c3d to GitHub…" | no |
 | the latest send `sent`, and still `same` | "Sent a1b2c3d to GitHub 2 minutes ago, by Aidan." | no |
 | the latest send `failed` | the text of its key, GitHub's `detail` beneath it when there is one, then the current state's row | as that row |
@@ -376,11 +393,14 @@ fresh picture.
 ### 7. The pull request page
 
 On a merged pull request, when the repository is a GitHub one, `landed_in_base` is true and the
-base branch's state says `may_send` with relation `ahead` or `new`, a notice shows:
+base branch's state says `may_send`, has no `blocked` reason, and has relation `ahead` or `new`, a
+notice shows:
 
 ```
 main has 3 commits GitHub doesn't have.   [ Send to GitHub ]
 ```
+
+A new branch with no commits of its own has no count to give, and the notice says so in other words.
 
 The button opens the same dialog for the base branch. When `landed_in_base` is false, the
 existing "isn't pushed yet" notice shows alone: Weaver's base doesn't hold the merge yet, so
@@ -458,11 +478,12 @@ English, in `web/src/i18n/en.json`, with the other eight locales translated. Err
 - **Web (Vitest):** the function that turns a state into what the dialog shows, for every row of
   section 6's table, and the pull request notice's condition.
 - **E2E, in Docker:** the stand-in for GitHub learns to receive a push (smart HTTP
-  `receive-pack`) into a repository a test may write, and to refuse one for a token without
-  write access. One spec: an owner opens the dialog on a branch that is ahead, sends, sees
+  `receive-pack`, with git in its image, built from `test/e2e/stubs/github/Dockerfile`) into a
+  repository of its owner whose name starts with `send-`, and to refuse one into a repository
+  whose name starts with `send-denied-` (it does not look at the token). One spec: an owner opens the dialog on a branch that is ahead, sends, sees
   "Sent", and the stand-in holds the commit; a second press is offered nothing to send; a
   refused push shows `send_no_write_access`; a project member who is not a namespace admin sees
-  no button. One more for the pull request notice. Each test's repository must be its own, so
+  no button; an owner's API key is refused. One more for the pull request notice. Each test's repository must be its own, so
   one test's push is not another's starting point.
 - **By hand, on `warper`:** send a branch of a real GitHub repository with a token that can
   write and with one that can't, and to a protected branch.

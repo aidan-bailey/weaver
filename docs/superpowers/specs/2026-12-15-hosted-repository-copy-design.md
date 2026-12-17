@@ -35,7 +35,7 @@ push over HTTP. Loom's `origin` can then be Weaver.
 
 1. **Weaver hosts the copy** (this document).
 2. **Loom sets up a workspace by cloning from Weaver.** Loom's repository; its own item.
-3. **Send to GitHub.**
+3. **Send to GitHub.** Built: [its design](2026-12-17-send-to-github-design.md).
 4. **Ahead and diverged shown in the UI**, and refusing to unlink or delete a repository with unsent work.
 
 ## Goals

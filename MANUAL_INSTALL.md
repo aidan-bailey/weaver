@@ -144,8 +144,10 @@ WantedBy=multi-user.target
 The worker keeps a git copy of every repository linked to a project, as a fork of its upstream:
 upstream's branches as last fetched, beside Weaver's own branches. It needs `git` on `PATH` and a
 writable directory in `MIRROR_DIR`. Leave `MIRROR_DIR` empty or unset to turn mirroring off.
-Weaver never pushes to an upstream. Copies refuse hosts that resolve to loopback or link-local
-addresses, and allow private networks, so internal git servers work.
+Weaver writes to an upstream only when a namespace owner or admin presses **Send to GitHub**: one
+branch, the commit they confirmed, as a fast-forward or a new branch, never a force, a deletion or a
+tag (see below). Copies refuse hosts that resolve to loopback or link-local addresses, and allow
+private networks, so internal git servers work.
 
 The API serves the copies' code to project members and to the AI assistant, and serves git itself
 at `<BASE_URL>/git/<repository uuid>/<name>.git` (only the UUID identifies the repository; the name is not checked, so renaming a repository breaks no clone): `git clone`, `fetch` and `push` work with any
@@ -160,18 +162,37 @@ answers code requests with `mirror_unavailable` and serves no git.
 |---|---|---|
 | `MIRROR_DIR` | unset (Compose: `/var/lib/weaver/mirrors` on the `repomirrors` volume) | where mirrors live; unset or empty turns mirroring off |
 | `MIRROR_SYNC_INTERVAL` | `15m` | how old a mirror's last attempt must be before it is fetched again |
-| `MIRROR_FETCH_TIMEOUT` | `10m` | the limit on one repository's sync |
+| `MIRROR_FETCH_TIMEOUT` | `10m` | the limit on one repository's sync, and on one push of a send to GitHub |
 | `MIRROR_CONCURRENCY` | `2` | concurrent fetches per worker |
 | `MIRROR_POLL_INTERVAL` | `1m` | how often the worker looks for due mirrors |
 | `MIRROR_SERVE_TIMEOUT` | `30m` | the limit on one clone, fetch or push over HTTP (API) |
 | `MIRROR_SERVE_CONCURRENCY` | `2` | git processes serving clones, fetches and pushes at once per API |
 | `MIRROR_PUSH_MAX_BYTES` | `1073741824` | the largest push the API accepts; keep nginx's `client_max_body_size` at or above it |
 
+**Send to GitHub.** On a GitHub repository's code page, and on a merged pull request, a namespace
+owner or admin (or a system admin) who is signed in to Weaver can send one branch of Weaver's copy to
+GitHub, as a fast-forward of GitHub's branch or as a new branch. An API key cannot send, whoever owns
+it. The worker does the push, within about 15 seconds of the press, with the credential it already
+syncs the repository with, so that credential needs write access:
+
+- a repository's own **fine-grained token** needs read and write access to **Contents**, and a
+  **classic token** needs the `repo` scope;
+- a **GitHub App** (section 8) needs the **Contents** repository permission set to **Read and
+  write**, and each installation must accept the new permission on GitHub after it is added;
+- a repository's own token is used before an App installation, so a read-only token hides an
+  installation that could write.
+
+Until a credential can write, a send ends in `send_no_write_access`. GitHub shows the push as the
+token's owner or the App; commits keep their authors. A send that GitHub refuses (a protected branch,
+a ruleset) shows GitHub's own words to the person who pressed it. A send is refused (`mirror_host_blocked`)
+when git is configured to rewrite push URLs (a `url.<base>.pushInsteadOf` rule in the worker's
+git configuration, such as `/etc/gitconfig`), so an install that relies on `pushInsteadOf` cannot send.
+
 ### GitHub issues
 
 The worker keeps a read-only copy of the issues and comments of every GitHub repository linked
 to a project, and the API serves it to the project's members. It needs neither `git` nor
-`MIRROR_DIR`. Weaver never writes to GitHub. `ISSUE_SYNC_INTERVAL=0` turns the copy off, and
+`MIRROR_DIR`. The sync only reads. `ISSUE_SYNC_INTERVAL=0` turns the copy off, and
 `ISSUE_SYNC_INTERVAL` and `ISSUE_SYNC_ANON_INTERVAL` are only the defaults: once an administrator
 saves the issue sync card under Admin → Integrations, the saved switch and intervals win, even
 when `ISSUE_SYNC_INTERVAL=0`, take effect within a minute, and need no restart; resetting the card
@@ -198,7 +219,7 @@ first sync is slow; a repository token or a GitHub App (below) lifts that.
 The worker keeps a read-only copy of the GitHub Actions runs of every GitHub repository linked to
 a project, with the jobs of the runs it sees running or failed and the end of each failed job's log, and the API serves it to the
 projects' non-customer members (project, namespace and Global CI pages, and the MCP tool
-`find_ci_runs`). It needs neither `git` nor `MIRROR_DIR`. Weaver never writes to GitHub.
+`find_ci_runs`). It needs neither `git` nor `MIRROR_DIR`. The sync only reads.
 `CI_SYNC_INTERVAL=0` turns the copy off, and `CI_SYNC_INTERVAL`, `CI_SYNC_ACTIVE_INTERVAL` and
 `CI_SYNC_ANON_INTERVAL` are only the defaults: once an administrator saves the GitHub CI card under
 Admin → Integrations, the saved switch and intervals win, even when `CI_SYNC_INTERVAL=0`, take
@@ -286,7 +307,7 @@ Without a GitHub App, a private GitHub repository needs its own access token in 
    - **Homepage URL:** your `BASE_URL`.
    - **Setup URL:** `<BASE_URL>/admin/integrations?github_app=installed`, with **Redirect on update** ticked.
    - **Webhook:** untick **Active**.
-   - **Repository permissions:** **Metadata: Read-only** (the default). To copy the issues of private repositories, also set **Issues: Read-only**; each installation must then accept the new permission on GitHub after it is added, or its private repositories' issue syncs fail with `repo_issues_forbidden`. To copy the CI runs of private repositories, also set **Actions: Read-only**; each installation must accept it the same way, or its private repositories' CI syncs fail with `repo_actions_forbidden` (the CI page shows that error). A fine-grained access token needs read access to Actions as well. Public repositories need nothing more.
+   - **Repository permissions:** **Metadata: Read-only** (the default). To copy the issues of private repositories, also set **Issues: Read-only**; each installation must then accept the new permission on GitHub after it is added, or its private repositories' issue syncs fail with `repo_issues_forbidden`. To copy the CI runs of private repositories, also set **Actions: Read-only**; each installation must accept it the same way, or its private repositories' CI syncs fail with `repo_actions_forbidden` (the CI page shows that error). A fine-grained access token needs read access to Actions as well. To let owners and admins send branches to GitHub (Repository mirrors, section 5), set **Contents: Read and write**; each installation must accept it the same way, or a send through it ends in `send_no_write_access`. Public repositories need nothing more to be read.
    - **Where can this GitHub App be installed?** "Only on this account", or "Any account" to let other organizations install it.
 2. On the App's settings page, note the **Client ID** and the slug (the last part of its public page, `https://github.com/apps/<slug>`), and **Generate a private key** (a `.pem` file).
 3. Configure the API **and** the worker, then restart both:

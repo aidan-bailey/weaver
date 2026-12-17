@@ -73,6 +73,26 @@ test.describe('Namespace Settings → Logs', () => {
     expect(list.map((e) => e.id)).not.toContain(entryB.id);
   });
 
+  test("the log's filters stay on the Logs tab", async ({ page }) => {
+    await page.goto(`/${slugA}/settings?tab=logs&outcome=error&method=GET&q=members`);
+    await expect(page.getByRole('heading', { name: 'Server log', exact: true })).toBeVisible();
+    const outcome = page.getByRole('combobox', { name: 'Outcome', exact: true });
+    await expect(outcome).toHaveValue('error');
+
+    await page.getByRole('button', { name: 'General', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'Display name', exact: true })).toBeVisible();
+    // General is the page's default tab, so the address keeps no params at all.
+    await expect(page).toHaveURL(new RegExp(`/${slugA}/settings$`));
+
+    // Back on Logs the filters start empty.
+    await page.getByRole('button', { name: 'Logs', exact: true }).click();
+    await expect(outcome).toHaveValue('');
+    await expect(page.getByRole('combobox', { name: 'Method', exact: true })).toHaveValue('');
+    await expect(page.getByRole('textbox', { name: 'Search route, path or action…', exact: true })).toHaveValue('');
+    expect(new URL(page.url()).searchParams.get('tab')).toBe('logs');
+    expect(new URL(page.url()).searchParams.has('outcome')).toBe(false);
+  });
+
   test('a plain member has no tab and no access', async ({ page, request, testUser }) => {
     // The role comes with the member list, so wait for it before asserting what its absence hides.
     const members = page.waitForResponse(

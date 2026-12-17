@@ -163,9 +163,9 @@ test.describe('Server log (System Settings → Logs)', () => {
     await page.goto(`/admin/logs?q=${marker}`);
     const rows = page.getByRole('row').filter({ hasText: 'GET' });
     await expect(rows).toHaveCount(1);
-    // The table's box is the page's one element with aria-busy.
-    const box = page.locator('[aria-busy]');
-    await expect(box).toHaveAttribute('aria-busy', 'false');
+    // While a list loads, the table's box is the page's one busy element; a settled list has none.
+    const box = page.locator('[aria-busy="true"]');
+    await expect(box).toHaveCount(0);
 
     // The next list read waits until the test lets it go.
     let release = () => {};
@@ -180,13 +180,15 @@ test.describe('Server log (System Settings → Logs)', () => {
       },
     );
     await page.getByRole('combobox', { name: 'Method', exact: true }).selectOption({ label: 'DELETE' });
-    await expect(box).toHaveAttribute('aria-busy', 'true');
+    await expect(box).toHaveCount(1);
+    // The old rows stay up, out of reach of the keyboard as well as the mouse.
+    await expect(box).toHaveAttribute('inert', '');
     await expect(rows).toHaveCount(1);
     await expect(box.locator('svg.animate-spin')).toHaveCount(0);
 
     release();
-    await expect(box).toHaveAttribute('aria-busy', 'false');
-    await expect(box.getByText('No log entries match these filters.', { exact: true })).toBeVisible();
+    await expect(box).toHaveCount(0);
+    await expect(page.getByText('No log entries match these filters.', { exact: true })).toBeVisible();
     await expect(rows).toHaveCount(0);
   });
 

@@ -51,7 +51,10 @@ export function useServerLog(scope: ServerLogScope, id: string | undefined) {
   })
 }
 
-/** The stats endpoint aggregates the whole table, so this never polls and never refetches on window focus: it is read on mount and refetched when invalidated (a retention save or reset). */
+/**
+ * The stats endpoint aggregates the whole table, so this never polls and never refetches on window focus:
+ * it is read on mount and refetched when invalidated (a retention save or reset).
+ */
 export function useServerLogStats() {
   return useQuery({
     queryKey: serverLogKeys.stats,
@@ -79,14 +82,15 @@ export function useSetServerLogRetention() {
   })
 }
 
-/** On success refetches the retention (now the defaults) and invalidates the stats. */
+/** On success refetches the retention (now the defaults) and invalidates the stats; the mutation settles only once both have refetched. */
 export function useResetServerLogRetention() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: resetServerLogRetention,
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: serverLogKeys.retention })
-      qc.invalidateQueries({ queryKey: serverLogKeys.stats })
-    },
+    onSuccess: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: serverLogKeys.retention }),
+        qc.invalidateQueries({ queryKey: serverLogKeys.stats }),
+      ]),
   })
 }

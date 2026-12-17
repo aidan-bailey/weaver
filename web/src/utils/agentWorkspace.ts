@@ -92,19 +92,25 @@ export function currentEntryKey(entries: RailEntry[], current: DockItem | null):
   return (of.find((e) => e.kind === 'loom') ?? of[0])?.key ?? null
 }
 
+/** What the workspace knows of the shown item's own session when it is not among the user's rows. */
+export type SelectedSession = 'live' | 'none' | 'unknown'
+
 /**
- * workspaceMiddle: what the middle column shows: 'item' with loom off, or with loom on, the item's loom rows loaded,
- * none of them its, and an agent chat on it, or the chat list still loading (`chats` undefined: the item header
- * stands in, so a reload of a chat-only item never mounts the loom pane); else 'loom' (today's pane).
+ * workspaceMiddle: what the middle column shows: 'item' with loom off, or with loom on, none of the item's loom rows
+ * the user's own and an agent chat on it (the item's header stands in), or the chat list still loading (`chats`
+ * undefined: so a reload of a chat-only item never mounts the loom pane); else 'loom' (today's pane). A chat-only
+ * item whose own session is live (`session`: another user's agent, which the rows never list) shows the loom pane.
  */
 export function workspaceMiddle(
   loom: boolean,
   shown: DockItem,
   rows: MyAgentSession[] | undefined,
   chats: AssistantTab[] | undefined,
+  session: SelectedSession,
 ): 'loom' | 'item' {
   if (!loom) return 'item'
   if (!rows || rows.some((r) => sameDockItem(dockItemOfRow(r), shown))) return 'loom'
   if (!chats) return 'item'
-  return chats.some((c) => c.item && sameDockItem(dockItemOf(c.item), shown)) ? 'item' : 'loom'
+  if (!chats.some((c) => c.item && sameDockItem(dockItemOf(c.item), shown))) return 'loom'
+  return session === 'live' ? 'loom' : 'item'
 }

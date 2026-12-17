@@ -106,17 +106,21 @@ test.describe('Agents dock', () => {
   test.describe('on a wide screen', () => {
     test.use({ viewport: { width: 1440, height: 900 } });
 
-    test('one click from the Agents page shows the description beside the agent\'s chat', async ({ page, request, testUser, testProject }) => {
+    test('Open item from the Agents page, with the dock open, shows the description beside the agent\'s chat', async ({ page, request, testUser, testProject }) => {
       const { repo, item } = await setUpAgentItem(request, testUser, testProject);
       try {
         const description = 'Dock check: the description sits beside the chat.';
         await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { description });
         await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+        // The row's Open item link goes to the item's page with no query, which leaves the dock as it is: open on the agents.
+        await api.setPreference(request, testUser.token, 'dock_open', true);
+        await api.setPreference(request, testUser.token, 'dock_view', 'agent');
 
         await page.goto(`/d/projects/${testProject.key}/agents`);
         const row = page.getByTestId('agent-row').first();
         await expect(row).toBeVisible({ timeout: 45000 });
-        await row.getByRole('link').click();
+        await row.getByTestId('agent-row-open-item').click();
+        await expect(page).toHaveURL(new RegExp(`/projects/${testProject.key}/items/${item.item_number}$`));
 
         const dock = dockOf(page);
         await expect(dock).toBeVisible({ timeout: 15000 });

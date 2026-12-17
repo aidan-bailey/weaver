@@ -1173,6 +1173,14 @@ holding its loom rows before its chats (`railEntries`, `railGroups` in
 `web/src/utils/agentWorkspace.ts`). A waiting row adds its reason and how long it has waited
 (`feed.needsYou.waiting`, or `agent.wait.finished` for a finished one) under its title, read
 against a 30-second clock (`useNow`, `web/src/hooks/useNow.ts`).
+A row of either Agents table, a loom session's or a chat's, links to the workspace on its item
+(`workspacePath`), the item's own namespace in the path, and a chat row also opens that chat in the
+dock (`showChat`); beside the title each row has an Open item link
+(`web/src/components/agent/AgentOpenItemLink.tsx`) to the item's page with no query, so the dock
+follows the page by its own rule. The workspace shows any item its URL names, another user's agent
+included: for a selection with no row of your own and a chat of yours on the item, the page reads that
+item's session itself (`useAgentSession`, in the item's namespace) and shows the loom pane when it is
+live, else the item's header (`workspaceMiddle`'s `session` argument).
 A live session can be closed from its row as well as from its pane: the dock list's rows (`ListRow.closable`),
 the rail's loom rows and both Agents tables carry a Close session control that asks first
 (`CloseAgentModal`, whose Skip the wrap-up tick, `SkipWrapUpOption`, sends `skip_wrap_up` with the close). Every close request goes through `useCloseAgents` (`web/src/hooks/useAgentSession.ts`), which refetches what a close changes and tells the dock (`noteAgentClose`) which session was asked to close. A table's row draws `CloseAgentButton` (through `AgentRowClose`, both in

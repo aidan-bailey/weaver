@@ -1,8 +1,9 @@
 import { randomUUID } from 'crypto';
 import type { APIRequestContext, Page } from '@playwright/test';
-import { test as base, expect, getAdminToken } from '../../lib/fixtures';
+import { test as base, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { createAssistantAdmin, resetDock, setAssistantEnabled } from '../../lib/assistant';
+import { addAgentBot, createLoggedInUser, createWorkspaceRepo, startAgentAndWait } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 // The model stub (test/e2e/stubs/model) stands in for the model provider; the API reaches it by this name,
@@ -405,12 +406,28 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await expect(row).toContainText("answer the stub's question");
     await expect(row.getByRole('cell').nth(1)).toHaveText('—');
     await expect(row.getByRole('cell').nth(4)).toHaveText('—');
-    await expect(row.getByRole('link')).toHaveAttribute('href', new RegExp(`/items/${item.displayId.split('-')[1]}\\?tab=assistant&agent=designer$`));
-    await row.getByRole('link').click();
+    // The main link opens the workspace on the item and shows the Designer's chat in the dock; Open item leads to the item.
+    const number = item.displayId.split('-')[1];
+    const main = row.locator('a:not([data-testid="agent-row-open-item"])');
+    const openItem = row.getByTestId('agent-row-open-item');
+    await expect(main).toHaveAttribute('href', new RegExp(`/user/agents/d/${item.displayId}$`));
+    await expect(openItem).toHaveAccessibleName(`Open ${item.displayId}`);
+    await expect(openItem).toHaveAttribute('href', new RegExp(`/d/projects/${item.key}/items/${number}$`));
+    await main.click();
+    await expect(page).toHaveURL(new RegExp(`/user/agents/d/${item.displayId}$`));
     await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
+    await expect(page.getByTestId('dock-who').getByTestId('dock-who-name')).toHaveText('Designer');
+    await page.goBack();
+    await expect(row).toHaveCount(1);
+    await openItem.click();
+    await expect(page).toHaveURL(new RegExp(`/d/projects/${item.key}/items/${number}$`));
+    await expect(page.getByRole('heading', { level: 1, name: 'Agent pages' })).toBeVisible({ timeout: 15000 });
 
     await page.goto('/d/agents');
     await expect(page.getByTestId('agent-chat-row').filter({ hasText: item.displayId })).toHaveCount(1, { timeout: 15000 });
+    const globalRow = page.getByTestId('agent-chat-row').filter({ hasText: item.displayId });
+    await expect(globalRow.locator('a:not([data-testid="agent-row-open-item"])')).toHaveAttribute('href', new RegExp(`/user/agents/d/${item.displayId}$`));
+    await expect(globalRow.getByTestId('agent-row-open-item')).toHaveAttribute('href', new RegExp(`/d/projects/${item.key}/items/${number}$`));
 
     // A failing loom list leaves the chat rows, with the error above them.
     await page.route('**/projects/*/agent-sessions/active', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }));
@@ -423,6 +440,40 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await page.goto('/d/agents');
     await expect(page.getByText("Couldn't load the agents.")).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId('agent-chat-row').filter({ hasText: item.displayId })).toHaveCount(1);
+  });
+
+  test("an item with another user's agent and a chat of my own shows the agent in the workspace", async ({ page, request }) => {
+    test.setTimeout(240_000);
+    await api.setSystemSetting(request, getAdminToken(), 'feature_assistant_waiting', true);
+    await freshChats(request);
+    await resetModelStub(request);
+    const item = await designerAsks(page, request, 'Shared item');
+    const number = Number(item.displayId.split('-')[1]);
+
+    // Another member of the project owns the item's agent: the spec admin's own agent list has no row for it.
+    const email = `e2e-agent-owner-${randomUUID().slice(0, 8)}@test.local`;
+    const created = await createLoggedInUser(request, getAdminToken(), email, 'E2E Agent Owner');
+    const owner: TestUser = { id: created.id, token: created.token, email, displayName: 'E2E Agent Owner', password: 'TestPass123!' };
+    try {
+      await api.addMember(request, specAdmin().token, item.key, owner.id, 'admin');
+      await addAgentBot(request, owner, { key: item.key });
+      const repo = await createWorkspaceRepo(request, owner, { key: item.key });
+      try {
+        await api.updateWorkItem(request, owner.token, item.key, number, { assignee_id: owner.id });
+        await api.linkItemRepository(request, owner.token, item.key, number, repo.id);
+        await startAgentAndWait(request, owner, item.key, number);
+
+        // The workspace on that item shows the other user's agent, not the item's header alone, though a chat of mine is on it.
+        await page.goto(`/user/agents/d/${item.displayId}`);
+        await expect(page.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 30000 });
+        await expect(page.getByText('No agent has worked on this item yet.')).toHaveCount(0);
+        await expect(page.getByRole('button', { name: 'Close session', exact: true })).toBeVisible();
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
+      }
+    } finally {
+      await api.deactivateUser(request, getAdminToken(), owner.id).catch(() => {});
+    }
   });
 
   test('the workspace lists a Designer chat in its rail and opens it in the dock', async ({ page, request }) => {

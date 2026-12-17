@@ -370,8 +370,9 @@ func TestSetClosePromptSent_Query(t *testing.T) {
 }
 
 // loomSessionColumns is the list every session read selects and scanLoomSession
-// scans in order, so a column added anywhere but its place in the scan reads
-// into the wrong field.
+// scans in order. The test compares it with a copy kept here, so a column is
+// added to the list, and at the same place in scanLoomSession's Scan, in one
+// change that updates this copy too; it does not read the Scan itself.
 func TestLoomSessionColumns_ListIsPinnedInOrder(t *testing.T) {
 	want := []string{
 		"id", "work_item_id", "source_repository_id", "loom_workspace", "loom_session_id", "title", "model", "effort",

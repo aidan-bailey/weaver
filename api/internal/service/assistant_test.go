@@ -3438,6 +3438,30 @@ func TestAssistantSend_KeyRequiredRetryChecksTheRunner(t *testing.T) {
 	}
 }
 
+// A message typed into a closed chat reopens it before the runner is asked,
+// and an older runner's refusal leaves it open with no turn. This is
+// deliberate: the user typed into the chat, and its tab comes back showing the
+// error rather than vanishing.
+func TestAssistantSend_OutdatedRunnerLeavesAClosedChatReopened(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	conv := e.readerChat(t, 7)
+	_ = e.repo.SetClosed(ctx, conv, true)
+	_, err := e.svc.Send(ctx, e.admin, conv, "hi", nil)
+	if errKey(err) != "assistant_runner_outdated" {
+		t.Fatalf("err = %v, want assistant_runner_outdated", err)
+	}
+	if e.repo.conv(conv).ClosedAt != nil {
+		t.Fatal("the chat was left closed")
+	}
+	if turns := e.runner.turnsCopy(); len(turns) != 0 {
+		t.Fatalf("turns %+v, want none", turns)
+	}
+	if n := len(e.keys.minted); n != 0 {
+		t.Fatalf("%d keys minted", n)
+	}
+}
+
 // A runner whose status can't be read starts nothing for another tool set.
 func TestAssistantSend_RunnerStatusErrorRefusesAnotherToolSet(t *testing.T) {
 	e := newAsvEnv(t)

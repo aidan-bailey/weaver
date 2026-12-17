@@ -342,15 +342,56 @@ func (r *AssistantRepository) SetClosed(ctx context.Context, id uuid.UUID, close
 // bumped counter makes a judgement still in flight for the old turn stale.
 const clearAttentionQuery = `UPDATE assistant_conversations
 	SET attention_verdict = NULL, attention_gist = NULL, attention_at = NULL,
-	    attention_turn = attention_turn + 1
+	    attention_turn = attention_turn + 1, attention_notified_at = NULL
 	WHERE id = $1
 	RETURNING attention_turn`
 
 // setAttentionQuery stores a verdict only while the turn it judged is still
 // the current one and the chat is open.
 const setAttentionQuery = `UPDATE assistant_conversations
-	SET attention_verdict = $3, attention_gist = $4, attention_at = $5
+	SET attention_verdict = $3, attention_gist = $4, attention_at = $5, attention_notified_at = NULL
 	WHERE id = $1 AND attention_turn = $2 AND closed_at IS NULL`
+
+// claimDueAttentionQuery marks every chat verdict that the Feed shows its owner and that is
+// due as told, and returns it: `$1` is the latest time a verdict can have been stored at to be
+// due, `$2` is now. The Feed shows a needs_you verdict of an open item chat to its owner when
+// the owner is an active admin and the item, project and agent are live. The mark is what makes the check
+// send each verdict at most once; a reply (clearAttentionQuery) or a new verdict
+// (setAttentionQuery) clears it.
+const claimDueAttentionQuery = `UPDATE assistant_conversations c
+	SET attention_notified_at = $2
+	FROM work_items wi, projects p, namespaces n, assistant_agents a, users u
+	WHERE wi.id = c.work_item_id AND p.id = wi.project_id AND n.id = p.namespace_id
+	  AND a.id = c.agent_id AND a.deleted_at IS NULL
+	  AND u.id = c.user_id AND u.is_active AND u.global_role = 'admin'
+	  AND c.closed_at IS NULL AND wi.deleted_at IS NULL AND p.deleted_at IS NULL
+	  AND c.attention_verdict = 'needs_you' AND c.attention_at <= $1 AND c.attention_notified_at IS NULL
+	RETURNING c.id, c.user_id, n.slug, p.key, wi.item_number, wi.title, a.key, a.name, COALESCE(c.attention_gist, ''), c.attention_at`
+
+// ClaimDueAttention marks every chat verdict stored at or before startedBy, and that the Feed
+// shows its owner, as told at now, and returns them. Each verdict is returned by one call only,
+// even across processes: the one UPDATE decides, under the rows' locks.
+func (r *AssistantRepository) ClaimDueAttention(ctx context.Context, startedBy, now time.Time) ([]model.DueChatWait, error) {
+	rows, err := r.db.QueryContext(ctx, claimDueAttentionQuery, startedBy.UTC(), now.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("claiming due chat verdicts: %w", err)
+	}
+	defer rows.Close()
+	var out []model.DueChatWait
+	for rows.Next() {
+		var w model.DueChatWait
+		if err := rows.Scan(&w.ConversationID, &w.UserID, &w.Namespace, &w.ProjectKey, &w.ItemNumber, &w.ItemTitle,
+			&w.AgentKey, &w.AgentName, &w.Gist, &w.AttentionAt); err != nil {
+			return nil, fmt.Errorf("scanning a due chat verdict: %w", err)
+		}
+		w.AttentionAt = w.AttentionAt.UTC()
+		out = append(out, w)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("claiming due chat verdicts: %w", err)
+	}
+	return out, nil
+}
 
 // ClearAttention drops the conversation's stored verdict and returns the new
 // turn number, which a judgement of that turn passes back to SetAttention.

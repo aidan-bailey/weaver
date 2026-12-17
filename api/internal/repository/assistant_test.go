@@ -49,6 +49,7 @@ func TestClearAttentionQuery_Shape(t *testing.T) {
 		"attention_gist = NULL",
 		"attention_at = NULL",
 		"attention_turn = attention_turn + 1",
+		"attention_notified_at = NULL",
 		"WHERE id = $1",
 		"RETURNING attention_turn",
 	} {
@@ -63,10 +64,34 @@ func TestClearAttentionQuery_Shape(t *testing.T) {
 func TestSetAttentionQuery_Shape(t *testing.T) {
 	for _, want := range []string{
 		"attention_verdict = $3, attention_gist = $4, attention_at = $5",
+		"attention_notified_at = NULL",
 		"id = $1 AND attention_turn = $2 AND closed_at IS NULL",
 	} {
 		if !strings.Contains(setAttentionQuery, want) {
 			t.Errorf("setAttentionQuery lacks %q", want)
+		}
+	}
+}
+
+// TestClaimDueAttentionQuery_Shape pins the check's claim of a chat verdict: it is the
+// Feed's rule for the chat's owner (an admin, active, an open chat of a live item and
+// agent), a verdict that asks for the user, and one not yet told.
+func TestClaimDueAttentionQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"SET attention_notified_at = $2",
+		"c.closed_at IS NULL",
+		"wi.deleted_at IS NULL",
+		"p.deleted_at IS NULL",
+		"a.deleted_at IS NULL",
+		"u.global_role = 'admin'",
+		"u.is_active",
+		"c.attention_verdict = 'needs_you'",
+		"c.attention_at <= $1",
+		"c.attention_notified_at IS NULL",
+		"RETURNING c.id, c.user_id, n.slug, p.key, wi.item_number, wi.title, a.key, a.name, COALESCE(c.attention_gist, ''), c.attention_at",
+	} {
+		if !strings.Contains(claimDueAttentionQuery, want) {
+			t.Errorf("claimDueAttentionQuery lacks %q", want)
 		}
 	}
 }

@@ -58,3 +58,20 @@ func sessionWaitNotification(lang, baseURL string, w model.DueSessionWait) webpu
 		Tag:      fmt.Sprintf("session:%s:%d", w.SessionID, w.WaitSince.Unix()),
 	}
 }
+
+// chatWaitNotification is what an item chat whose last turn asked its owner something sends:
+// the item as the title, the agent's name and the gist of its question as the body (a fixed
+// text when the gist is empty), and that agent's chat on the item to open. The tag names the
+// verdict, so a device shows a verdict once.
+func chatWaitNotification(lang, baseURL string, w model.DueChatWait) webpush.Notification {
+	body := i18n.T(lang, "push.chat.reply", "agent", w.AgentName)
+	if w.Gist != "" {
+		body = w.AgentName + ": " + w.Gist
+	}
+	return webpush.Notification{
+		Title:    ellipsize(fmt.Sprintf("%s-%d %s", w.ProjectKey, w.ItemNumber, w.ItemTitle), pushTitleMax),
+		Body:     ellipsize(body, pushBodyMax),
+		Navigate: weburl.WorkItemChat(baseURL, w.Namespace, w.ProjectKey, w.ItemNumber, w.AgentKey),
+		Tag:      fmt.Sprintf("chat:%s:%d", w.ConversationID, w.AttentionAt.Unix()),
+	}
+}

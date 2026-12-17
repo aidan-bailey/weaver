@@ -504,7 +504,7 @@ func main() {
 		Sender: webpush.NewSender(webpush.Config{Subject: webpush.Subject(cfg.BaseURL)}), BaseURL: cfg.BaseURL,
 	})
 	feedPush := service.NewFeedPushService(service.FeedPushDeps{
-		Sessions: repository.NewLoomSessionRepository(db), Push: pushService,
+		Sessions: repository.NewLoomSessionRepository(db), Chats: repository.NewAssistantRepository(db), Push: pushService,
 		UserSettings: userSettingRepo, SystemSettings: systemSettingRepo, BaseURL: cfg.BaseURL,
 	})
 	scheduler.Add(workers.PeriodicTask{

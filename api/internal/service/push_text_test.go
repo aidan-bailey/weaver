@@ -127,3 +127,49 @@ func TestSessionWaitNotification(t *testing.T) {
 		})
 	}
 }
+
+func TestChatWaitNotification(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	wait := model.DueChatWait{
+		ConversationID: uuid.New(), UserID: uuid.New(), Namespace: model.DefaultNamespaceSlug, ProjectKey: "ADEVT", ItemNumber: 1568,
+		ItemTitle: "PWA for iPhone 15", AgentKey: "assistant", AgentName: "Assistant", Gist: "Which file?", AttentionAt: at,
+	}
+	const base = "https://w.example"
+
+	got := chatWaitNotification("en", base, wait)
+	want := webpush.Notification{
+		Title:    "ADEVT-1568 PWA for iPhone 15",
+		Body:     "Assistant: Which file?",
+		Navigate: "https://w.example/d/projects/ADEVT/items/1568?tab=assistant&agent=assistant",
+		Tag:      fmt.Sprintf("chat:%s:%d", wait.ConversationID, at.Unix()),
+	}
+	if got != want {
+		t.Errorf("chatWaitNotification = %+v, want %+v", got, want)
+	}
+
+	none := wait
+	none.Gist = ""
+	if got := chatWaitNotification("en", base, none).Body; got != "Assistant is waiting on your reply." {
+		t.Errorf("without a gist the body is %q", got)
+	}
+	if got := chatWaitNotification("de", base, none).Body; got != "Assistant wartet auf Ihre Antwort." {
+		t.Errorf("without a gist, in German, the body is %q", got)
+	}
+
+	long := wait
+	long.ItemTitle = strings.Repeat("T", 150)
+	long.Gist = strings.Repeat("G", 300)
+	got = chatWaitNotification("en", base, long)
+	if n := utf8.RuneCountInString(got.Title); n != 100 || !strings.HasSuffix(got.Title, "…") {
+		t.Errorf("a long title is cut to 100 characters, got %d", n)
+	}
+	if n := utf8.RuneCountInString(got.Body); n != 200 || !strings.HasSuffix(got.Body, "…") || !strings.HasPrefix(got.Body, "Assistant: GGG") {
+		t.Errorf("a long gist cuts the whole body to 200 characters, got %d: %q", n, got.Body)
+	}
+
+	other := wait
+	other.Namespace, other.AgentKey = "acme", "planner"
+	if got := chatWaitNotification("en", base, other).Navigate; got != "https://w.example/acme/projects/ADEVT/items/1568?tab=assistant&agent=planner" {
+		t.Errorf("a named namespace and agent navigate to %q", got)
+	}
+}

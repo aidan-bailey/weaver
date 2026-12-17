@@ -32,6 +32,23 @@ func (f *fpSessions) ClaimDueWaits(_ context.Context, startedBy, now time.Time) 
 	return out, f.err
 }
 
+// fpChats is a FeedPushChats: it hands out what was queued once and records its calls.
+type fpChats struct {
+	due       []model.DueChatWait
+	err       error
+	calls     int
+	startedBy time.Time
+	now       time.Time
+}
+
+func (f *fpChats) ClaimDueAttention(_ context.Context, startedBy, now time.Time) ([]model.DueChatWait, error) {
+	f.calls++
+	f.startedBy, f.now = startedBy, now
+	out := f.due
+	f.due = nil
+	return out, f.err
+}
+
 type fpSent struct {
 	user uuid.UUID
 	n    webpush.Notification
@@ -168,5 +185,128 @@ func TestFeedPush_Check_NilSessionsAndChats(t *testing.T) {
 	}
 	if len(pusher.sent) != 0 {
 		t.Errorf("Notify called %d times with nothing to check", len(pusher.sent))
+	}
+}
+
+func fpChat(gist string) model.DueChatWait {
+	return model.DueChatWait{
+		ConversationID: uuid.New(), UserID: uuid.New(), Namespace: "acme", ProjectKey: "ADEVT", ItemNumber: 1568,
+		ItemTitle: "PWA for iPhone 15", AgentKey: "assistant", AgentName: "Assistant", Gist: gist, AttentionAt: fpNow.Add(-time.Minute),
+	}
+}
+
+// newFeedPushWithChats is newFeedPush with a chat claimer, and the setting
+// feature_assistant_waiting stored as value (nil: missing).
+func newFeedPushWithChats(sessions FeedPushSessions, chats FeedPushChats, pusher FeedPusher, value json.RawMessage) *FeedPushService {
+	settings := &pshSettings{lang: map[uuid.UUID]json.RawMessage{}, system: map[string]json.RawMessage{}}
+	if value != nil {
+		settings.system[model.SettingFeatureAssistantWaiting] = value
+	}
+	return NewFeedPushService(FeedPushDeps{
+		Sessions: sessions, Chats: chats, Push: pusher, UserSettings: settings, SystemSettings: pshSystemSettings{settings},
+		BaseURL: pshBase, Now: func() time.Time { return fpNow },
+	})
+}
+
+func TestFeedPush_Check_ChatVerdicts(t *testing.T) {
+	w := fpChat("Which file?")
+	chats := &fpChats{due: []model.DueChatWait{w}}
+	sessions := &fpSessions{due: []model.DueSessionWait{fpWait("Which database?")}}
+	pusher := &fpPusher{accepted: 1}
+	svc := newFeedPushWithChats(sessions, chats, pusher, json.RawMessage(`true`))
+
+	if err := svc.Check(context.Background()); err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if !chats.startedBy.Equal(fpNow.Add(-PushWaitDelay)) || !chats.now.Equal(fpNow) {
+		t.Errorf("the claim was asked with startedBy %s and now %s, want %s and %s",
+			chats.startedBy, chats.now, fpNow.Add(-PushWaitDelay), fpNow)
+	}
+	if len(pusher.sent) != 2 {
+		t.Fatalf("sent %d notifications, want the session's and the chat's: %+v", len(pusher.sent), pusher.sent)
+	}
+	got := pusher.sent[1]
+	if got.user != w.UserID {
+		t.Errorf("the chat's notification went to %s, want its owner %s", got.user, w.UserID)
+	}
+	if want := chatWaitNotification("en", pshBase, w); got.n != want {
+		t.Errorf("sent %+v, want %+v", got.n, want)
+	}
+
+	if err := svc.Check(context.Background()); err != nil {
+		t.Fatalf("second Check: %v", err)
+	}
+	if len(pusher.sent) != 2 {
+		t.Errorf("the second Check sent %d more", len(pusher.sent)-2)
+	}
+}
+
+func TestFeedPush_Check_ChatVerdictsOffClaimsNothing(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		value json.RawMessage
+	}{
+		{"off", json.RawMessage(`false`)},
+		{"missing", nil},
+		{"unreadable", json.RawMessage(`"yes"`)},
+		{"not JSON", json.RawMessage(`{`)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			chats := &fpChats{due: []model.DueChatWait{fpChat("Which file?")}}
+			pusher := &fpPusher{accepted: 1}
+			svc := newFeedPushWithChats(nil, chats, pusher, tt.value)
+			if err := svc.Check(context.Background()); err != nil {
+				t.Fatalf("Check: %v", err)
+			}
+			if chats.calls != 0 {
+				t.Errorf("ClaimDueAttention was called %d times with the setting %s", chats.calls, tt.name)
+			}
+			if len(pusher.sent) != 0 {
+				t.Errorf("sent %d notifications", len(pusher.sent))
+			}
+		})
+	}
+}
+
+func TestFeedPush_Check_OneClaimFailingDoesNotStopTheOther(t *testing.T) {
+	boom := errors.New("sessions down")
+	sessions := &fpSessions{err: boom}
+	w := fpChat("")
+	chats := &fpChats{due: []model.DueChatWait{w}}
+	pusher := &fpPusher{accepted: 1}
+	err := newFeedPushWithChats(sessions, chats, pusher, json.RawMessage(`true`)).Check(context.Background())
+	if !errors.Is(err, boom) {
+		t.Fatalf("Check = %v, want it to wrap %v", err, boom)
+	}
+	if len(pusher.sent) != 1 || pusher.sent[0].user != w.UserID {
+		t.Errorf("sent %+v, want the chat's notification despite the failed session claim", pusher.sent)
+	}
+
+	// And the other way round: the chat claim fails, the session still sends.
+	bang := errors.New("chats down")
+	sessions = &fpSessions{due: []model.DueSessionWait{fpWait("x")}}
+	chats = &fpChats{err: bang}
+	pusher = &fpPusher{accepted: 1}
+	err = newFeedPushWithChats(sessions, chats, pusher, json.RawMessage(`true`)).Check(context.Background())
+	if !errors.Is(err, bang) {
+		t.Fatalf("Check = %v, want it to wrap %v", err, bang)
+	}
+	if len(pusher.sent) != 1 {
+		t.Errorf("sent %d, want the session's notification despite the failed chat claim", len(pusher.sent))
+	}
+}
+
+func TestFeedPush_Check_BudgetCountsBothKinds(t *testing.T) {
+	sessions := &fpSessions{due: []model.DueSessionWait{fpWait("a"), fpWait("b")}}
+	chats := &fpChats{due: []model.DueChatWait{fpChat("c"), fpChat("d")}}
+	pusher := &fpPusher{block: true}
+	settings := &pshSettings{lang: map[uuid.UUID]json.RawMessage{}, system: map[string]json.RawMessage{model.SettingFeatureAssistantWaiting: json.RawMessage(`true`)}}
+	svc := NewFeedPushService(FeedPushDeps{
+		Sessions: sessions, Chats: chats, Push: pusher, UserSettings: settings, SystemSettings: pshSystemSettings{settings},
+		BaseURL: pshBase, Now: func() time.Time { return fpNow }, Budget: 50 * time.Millisecond,
+	})
+	err := svc.Check(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "3 claimed waits were not sent") {
+		t.Fatalf("Check = %v, want an error naming 3 claimed waits not sent (one of four was sent)", err)
 	}
 }

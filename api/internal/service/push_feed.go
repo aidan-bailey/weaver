@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -18,8 +19,10 @@ type FeedPushSessions interface {
 	ClaimDueWaits(ctx context.Context, startedBy, now time.Time) ([]model.DueSessionWait, error)
 }
 
-// FeedPushChats claims the chat waits that are due. Its methods arrive with the chat waits.
-type FeedPushChats interface{}
+// FeedPushChats claims the chat verdicts that are due.
+type FeedPushChats interface {
+	ClaimDueAttention(ctx context.Context, startedBy, now time.Time) ([]model.DueChatWait, error)
+}
 
 // FeedPusher sends a notification to every device of a user (PushService).
 type FeedPusher interface {
@@ -58,20 +61,54 @@ func NewFeedPushService(d FeedPushDeps) *FeedPushService {
 // Check claims every wait that is PushWaitDelay old and sends each once. It
 // claims first and sends after: the claim marks a wait as told, so a crash or a
 // spent budget between the two loses that buzz rather than repeating it. It
-// ends at the budget, counting what it claimed and did not send in its error.
-// A user with no device, or whose device refuses, is not an error: Notify logs it.
+// claims the session waits, then the chat verdicts (when the setting
+// feature_assistant_waiting shows them on the Feed), and sends all of them under
+// one budget; a failed claim of one kind does not stop the other. It ends at the
+// budget, counting what it claimed and did not send in its error. A user with no
+// device, or whose device refuses, is not an error: Notify logs it.
 func (s *FeedPushService) Check(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, s.d.Budget)
 	defer cancel()
 
+	now := s.d.Now().UTC()
+	startedBy := now.Add(-PushWaitDelay)
 	var errs []error
-	dropped := 0
+
+	var sessions []model.DueSessionWait
 	if s.d.Sessions != nil {
-		d, err := s.checkSessions(ctx)
-		dropped += d
-		if err != nil {
-			errs = append(errs, err)
+		var err error
+		if sessions, err = s.d.Sessions.ClaimDueWaits(ctx, startedBy, now); err != nil {
+			errs = append(errs, fmt.Errorf("claiming due session waits: %w", err))
 		}
+	}
+	var chats []model.DueChatWait
+	if s.d.Chats != nil && s.waitingOn(ctx) {
+		var err error
+		if chats, err = s.d.Chats.ClaimDueAttention(ctx, startedBy, now); err != nil {
+			errs = append(errs, fmt.Errorf("claiming due chat verdicts: %w", err))
+		}
+	}
+
+	dropped := 0
+	send := func(id string, kind string, userID uuid.UUID, notification func(lang string) webpush.Notification) {
+		if ctx.Err() != nil {
+			dropped++
+			return
+		}
+		n := notification(pushLanguage(ctx, s.d.UserSettings, userID))
+		if s.d.Push.Notify(ctx, userID, n) == 0 {
+			log.Ctx(ctx).Debug().Str("id", id).Msgf("a %s wait reached no device", kind)
+		}
+	}
+	for _, w := range sessions {
+		send(w.SessionID.String(), "session", w.UserID, func(lang string) webpush.Notification {
+			return sessionWaitNotification(lang, s.d.BaseURL, w)
+		})
+	}
+	for _, w := range chats {
+		send(w.ConversationID.String(), "chat", w.UserID, func(lang string) webpush.Notification {
+			return chatWaitNotification(lang, s.d.BaseURL, w)
+		})
 	}
 	if dropped > 0 {
 		errs = append(errs, fmt.Errorf("push check ran out of time: %d claimed waits were not sent", dropped))
@@ -79,24 +116,18 @@ func (s *FeedPushService) Check(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// checkSessions claims the due session waits and sends them, and returns how
-// many it claimed and could not send before the context ended.
-func (s *FeedPushService) checkSessions(ctx context.Context) (int, error) {
-	now := s.d.Now().UTC()
-	due, err := s.d.Sessions.ClaimDueWaits(ctx, now.Add(-PushWaitDelay), now)
+// waitingOn reports whether feature_assistant_waiting is on, which is what puts
+// chat verdicts on the Feed: a JSON bool, off when missing or unreadable, as
+// AssistantService.waitingOn reads it. Claiming a verdict the Feed does not show
+// would mark a wait the user never sees.
+func (s *FeedPushService) waitingOn(ctx context.Context) bool {
+	if s.d.SystemSettings == nil {
+		return false
+	}
+	st, err := s.d.SystemSettings.Get(ctx, model.SettingFeatureAssistantWaiting)
 	if err != nil {
-		return 0, fmt.Errorf("claiming due session waits: %w", err)
+		return false
 	}
-	dropped := 0
-	for _, w := range due {
-		if ctx.Err() != nil {
-			dropped++
-			continue
-		}
-		n := sessionWaitNotification(pushLanguage(ctx, s.d.UserSettings, w.UserID), s.d.BaseURL, w)
-		if s.d.Push.Notify(ctx, w.UserID, n) == 0 {
-			log.Ctx(ctx).Debug().Str("session_id", w.SessionID.String()).Msg("a session wait reached no device")
-		}
-	}
-	return dropped, nil
+	var on bool
+	return json.Unmarshal(st.Value, &on) == nil && on
 }

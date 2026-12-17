@@ -3,6 +3,7 @@ package workers
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
@@ -134,11 +135,19 @@ type EmbedBackfillTask struct {
 	settings featureFlagChecker
 	logger   zerolog.Logger
 	marker   itemCheckMarker // nil: no item checks
+
+	// markBackoff is the wait before each retry of the marker; one more
+	// attempt than it has entries is made.
+	markBackoff []time.Duration
 }
+
+// embedBackfillMarkBackoff is how long the backfill task waits between its
+// attempts to queue the item checks: a failed mark must not redo the backfill.
+var embedBackfillMarkBackoff = []time.Duration{200 * time.Millisecond, time.Second}
 
 // NewEmbedBackfillTask creates a new EmbedBackfillTask.
 func NewEmbedBackfillTask(indexer embedIndexer, settings featureFlagChecker, logger zerolog.Logger) *EmbedBackfillTask {
-	return &EmbedBackfillTask{indexer: indexer, settings: settings, logger: logger}
+	return &EmbedBackfillTask{indexer: indexer, settings: settings, logger: logger, markBackoff: embedBackfillMarkBackoff}
 }
 
 // SetItemChecks makes the task tell m when the backfill has finished, so every
@@ -163,10 +172,29 @@ func (t *EmbedBackfillTask) Execute(ctx context.Context, _ []byte) error {
 	}
 
 	t.logger.Info().Int64("total_indexed", total).Msg("embedding backfill completed")
-	// Backfilling and marking are both safe to repeat, so a marker error
-	// redelivers the whole task.
 	if t.marker != nil {
-		return t.marker.EmbeddingsRebuilt(ctx)
+		return t.markRebuilt(ctx)
 	}
 	return nil
+}
+
+// markRebuilt queues the item checks once the backfill is done. A failure is
+// retried in place, because the redelivery that follows a returned error
+// embeds every item again; the error is returned once the attempts are spent,
+// as the last resort, since backfilling and marking are both safe to repeat.
+func (t *EmbedBackfillTask) markRebuilt(ctx context.Context) error {
+	for attempt := 0; ; attempt++ {
+		err := t.marker.EmbeddingsRebuilt(ctx)
+		if err == nil || attempt >= len(t.markBackoff) {
+			return err
+		}
+		t.logger.Warn().Err(err).Int("attempt", attempt+1).Msg("queueing item checks after the embedding backfill failed; retrying")
+		wait := time.NewTimer(t.markBackoff[attempt])
+		select {
+		case <-ctx.Done():
+			wait.Stop()
+			return err
+		case <-wait.C:
+		}
+	}
 }

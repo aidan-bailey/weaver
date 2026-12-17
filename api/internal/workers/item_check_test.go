@@ -21,6 +21,9 @@ type mockItemCheckMarker struct {
 	markDue        [][]uuid.UUID
 	rebuilt        int
 	err            error
+	// failFirst, when above zero, makes only that many EmbeddingsRebuilt calls
+	// return err; the rest succeed.
+	failFirst int
 
 	indexer           *mockIndexer
 	indexCallsBefore  int
@@ -53,6 +56,9 @@ func (m *mockItemCheckMarker) MarkDue(_ context.Context, ids []uuid.UUID) error 
 
 func (m *mockItemCheckMarker) EmbeddingsRebuilt(context.Context) error {
 	m.rebuilt++
+	if m.failFirst > 0 && m.rebuilt > m.failFirst {
+		return nil
+	}
 	return m.err
 }
 

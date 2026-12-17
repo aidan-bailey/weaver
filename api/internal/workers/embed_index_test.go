@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
@@ -224,13 +225,50 @@ func TestEmbedBackfillTask_MarksItemChecks(t *testing.T) {
 		}
 	})
 
-	t.Run("a marker error is returned", func(t *testing.T) {
+	t.Run("a marker that fails twice and then works ends the task without a redelivery", func(t *testing.T) {
+		indexer := &mockIndexer{}
+		marker := &mockItemCheckMarker{err: errors.New("store down"), failFirst: 2}
+		task := NewEmbedBackfillTask(indexer, enabledSettings(), zerolog.Nop())
+		task.markBackoff = []time.Duration{time.Millisecond, time.Millisecond}
+		task.SetItemChecks(marker)
+		if err := task.Execute(ctx, nil); err != nil {
+			t.Fatalf("Execute = %v, want nil after the third attempt", err)
+		}
+		if marker.rebuilt != 3 {
+			t.Fatalf("EmbeddingsRebuilt calls = %d, want 3", marker.rebuilt)
+		}
+		if indexer.backfillCalls != 1 {
+			t.Fatalf("backfill calls = %d, want 1: a marker error must not redo the backfill", indexer.backfillCalls)
+		}
+	})
+
+	t.Run("a marker that fails three times is returned for a redelivery", func(t *testing.T) {
 		boom := errors.New("store down")
 		marker := &mockItemCheckMarker{err: boom}
 		task := NewEmbedBackfillTask(&mockIndexer{}, enabledSettings(), zerolog.Nop())
+		task.markBackoff = []time.Duration{time.Millisecond, time.Millisecond}
 		task.SetItemChecks(marker)
 		if err := task.Execute(ctx, nil); !errors.Is(err, boom) {
 			t.Fatalf("Execute = %v, want the marker's error", err)
+		}
+		if marker.rebuilt != 3 {
+			t.Fatalf("EmbeddingsRebuilt calls = %d, want 3", marker.rebuilt)
+		}
+	})
+
+	t.Run("a cancelled task stops retrying the marker", func(t *testing.T) {
+		boom := errors.New("store down")
+		marker := &mockItemCheckMarker{err: boom}
+		task := NewEmbedBackfillTask(&mockIndexer{}, enabledSettings(), zerolog.Nop())
+		task.markBackoff = []time.Duration{time.Hour, time.Hour}
+		task.SetItemChecks(marker)
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := task.Execute(cancelled, nil); !errors.Is(err, boom) {
+			t.Fatalf("Execute = %v, want the marker's error", err)
+		}
+		if marker.rebuilt != 1 {
+			t.Fatalf("EmbeddingsRebuilt calls = %d, want 1", marker.rebuilt)
 		}
 	})
 }

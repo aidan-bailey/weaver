@@ -35,7 +35,8 @@ func (c Client) GoString() string { return c.String() }
 
 // New builds a client for cfg. The SDK's environment defaults are off:
 // ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL and the like never change which key or
-// host a call uses. opts come last, so a test's options win.
+// host a call uses, and the HTTP client never follows a redirect, which would
+// carry the key to another host. opts come last, so a test's options win.
 func New(cfg Config, opts ...option.RequestOption) *Client {
 	all := []option.RequestOption{
 		option.WithoutEnvironmentDefaults(),
@@ -44,6 +45,7 @@ func New(cfg Config, opts ...option.RequestOption) *Client {
 		// gateways in front of it expect. The SDK's foundry client does the same.
 		option.WithHeader("X-Api-Key", cfg.APIKey),
 		option.WithRequestTimeout(DefaultRequestTimeout),
+		option.WithHTTPClient(NoRedirectHTTPClient()),
 	}
 	if cfg.BaseURL != "" {
 		all = append(all, option.WithBaseURL(cfg.BaseURL))

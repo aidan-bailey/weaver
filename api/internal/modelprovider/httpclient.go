@@ -7,7 +7,7 @@ import "net/http"
 // X-Api-Key header, which Go does not strip on a redirect to another host (it
 // strips only Authorization, Cookie and the like), so a provider URL, or a
 // proxy in front of it, that redirects would carry the key to wherever it
-// points. Pass it to New with option.WithHTTPClient.
+// points. New uses it unless a caller passes its own client.
 func NoRedirectHTTPClient() *http.Client {
 	return &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

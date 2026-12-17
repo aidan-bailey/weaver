@@ -13,6 +13,18 @@ import (
 // A provider that redirects to another host must not receive the key: the
 // second server sees no request at all, whatever the redirect's status.
 func TestNoRedirectHTTPClient_NeverFollowsARedirect(t *testing.T) {
+	// The client the worker builds: the SDK sends X-Api-Key itself.
+	assertRedirectNotFollowed(t, option.WithMaxRetries(0), option.WithHTTPClient(NoRedirectHTTPClient()))
+}
+
+// New refuses a redirect with no HTTP client passed in, as the server's
+// attention judge builds it, so no caller can forget the option.
+func TestNew_NeverFollowsARedirectByDefault(t *testing.T) {
+	assertRedirectNotFollowed(t, option.WithMaxRetries(0))
+}
+
+func assertRedirectNotFollowed(t *testing.T, opts ...option.RequestOption) {
+	t.Helper()
 	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			var reached atomic.Int32
@@ -30,9 +42,7 @@ func TestNoRedirectHTTPClient_NeverFollowsARedirect(t *testing.T) {
 			}))
 			t.Cleanup(redirector.Close)
 
-			// The client the worker builds: the SDK sends X-Api-Key itself.
-			c := New(Config{Model: "claude-haiku-5-5", BaseURL: redirector.URL, APIKey: testKey},
-				option.WithMaxRetries(0), option.WithHTTPClient(NoRedirectHTTPClient()))
+			c := New(Config{Model: "claude-haiku-5-5", BaseURL: redirector.URL, APIKey: testKey}, opts...)
 			_, _, err := c.JSON(context.Background(), Request{User: "hi", Schema: map[string]any{"type": "object"}, MaxTokens: 10})
 			if err == nil {
 				t.Fatal("JSON succeeded; a redirect is not an answer")

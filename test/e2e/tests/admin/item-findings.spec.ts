@@ -202,6 +202,48 @@ test.describe('Item check findings', () => {
     await expect(back.getByTestId('item-problems-dismissed-toggle')).toHaveCount(0);
   });
 
+  test("a failed dismiss shows its error in its finding's row, and the dismissed toggle clears it", async ({ page, request }) => {
+    const adminToken = getAdminToken();
+    await gotoItem(page, itemB.item_number);
+    const section = page.getByTestId('item-problems');
+    const conflict = section.locator('[data-testid="item-problem"][data-kind="conflict"]');
+    const stale = section.locator('[data-testid="item-problem"][data-kind="stale"]');
+    await expect(conflict).toHaveCount(1);
+    await expect(stale).toHaveCount(1);
+    try {
+      // One finding dismissed for real, so the section has its toggle.
+      const dismissed = findingsResponse(page);
+      await stale.getByTestId('item-problem-dismiss').click();
+      await dismissed;
+      const toggle = section.getByTestId('item-problems-dismissed-toggle');
+      await expect(toggle).toContainText('1 dismissed');
+
+      await page.route(
+        (url) => url.pathname.endsWith('/dismiss'),
+        (route) =>
+          route.request().method() === 'POST'
+            ? route.fulfill({ status: 500, contentType: 'application/json', body: '{}' })
+            : route.fallback(),
+      );
+      const failed = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/dismiss'));
+      await conflict.getByTestId('item-problem-dismiss').click();
+      expect((await failed).status()).toBe(500);
+      await expect(conflict.getByRole('alert')).toHaveText("Couldn't change the finding.");
+      await expect(section.getByRole('alert')).toHaveCount(1);
+
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(section.getByRole('alert')).toHaveCount(0);
+      await expect(conflict).toHaveCount(1);
+    } finally {
+      // The next tests expect both of this item's findings open.
+      const all = await api.listFindings(request, adminToken, projectKey, itemB.item_number, { includeDismissed: true });
+      for (const f of all.filter((x) => x.dismissed_at)) {
+        await api.restoreFinding(request, adminToken, projectKey, itemB.item_number, f.id);
+      }
+    }
+  });
+
   test('the list filter keeps only items with problems', async ({ page }) => {
     const table = page.getByRole('table');
     const rowOf = (title: string) => table.getByRole('row').filter({ hasText: title });

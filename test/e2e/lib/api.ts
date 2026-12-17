@@ -1212,6 +1212,22 @@ export async function listFindings(
   return (await res.json()).data;
 }
 
+/** Restores a dismissed item check finding, as the item page's Restore does. */
+export async function restoreFinding(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  findingId: string,
+  namespace = 'default',
+): Promise<void> {
+  const res = await request.post(
+    `${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/findings/${findingId}/restore`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (!res.ok()) throw new Error(`Restore finding failed (${res.status()}): ${await res.text()}`);
+}
+
 /** The unauthenticated settings the web app reads at load (`feature_*` switches among them). */
 export async function getPublicSettings(request: APIRequestContext): Promise<Record<string, unknown>> {
   const res = await request.get(`${BASE_URL}/api/v1/settings/public`);

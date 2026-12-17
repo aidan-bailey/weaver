@@ -404,6 +404,52 @@ func TestAssistantAgentHandler_Refusals(t *testing.T) {
 	aahRefusal(t, e.do(e.admin, "GET", aahPath+"/nobody", ""), 404, CodeNotFound, "assistant_agent_unknown")
 }
 
+// A name or description is printed into the prompt frame's first line, so a
+// line separator, a bidi override or another invisible format character is
+// refused on create and patch alike. The zero-width joiner and non-joiner,
+// which emoji sequences and Persian and Indic text need, are kept.
+func TestAssistantAgentHandler_InvisibleCharacters(t *testing.T) {
+	e := newAahEnv(t)
+	aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, nil)), http.StatusCreated)
+
+	for name, c := range map[string]struct{ field, value, key string }{
+		"a line separator in the name":          {"name", "Ex\u2028plainer", "assistant_agent_name_invalid"},
+		"a paragraph separator in the name":     {"name", "Ex\u2029plainer", "assistant_agent_name_invalid"},
+		"a bidi override in the name":           {"name", "\u202erenialpxe", "assistant_agent_name_invalid"},
+		"a zero-width space in the description": {"description", "Explains\u200bthings", "assistant_agent_description_invalid"},
+	} {
+		t.Run("create "+name, func(t *testing.T) {
+			body := aahBody(t, map[string]any{"key": "hidden", c.field: c.value})
+			aahRefusal(t, e.do(e.admin, "POST", aahPath, body), 400, CodeValidationError, c.key)
+		})
+		t.Run("patch "+name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]string{c.field: c.value})
+			if err != nil {
+				t.Fatal(err)
+			}
+			aahRefusal(t, e.do(e.admin, "PATCH", aahPath+"/explainer", string(body)), 400, CodeValidationError, c.key)
+		})
+	}
+	if got := aahData(t, e.do(e.admin, "GET", aahPath+"/explainer", ""), http.StatusOK); got["name"] != "Explainer" || got["description"] != "Explains things" {
+		t.Errorf("a refused patch changed the agent: %v", got)
+	}
+	if w := e.do(e.admin, "GET", aahPath+"/hidden", ""); w.Code != http.StatusNotFound {
+		t.Errorf("a refused create stored an agent: %d %s", w.Code, w.Body)
+	}
+
+	coder := "Coder \U0001F469\u200d\U0001F4BB"                   // woman technologist: a ZWJ sequence
+	persian := "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645" // a ZWNJ inside a Persian word
+	created := aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, map[string]any{"key": "coder", "name": coder, "description": persian})), http.StatusCreated)
+	if created["name"] != coder || created["description"] != persian {
+		t.Errorf("created %q / %q, want the joiners kept", created["name"], created["description"])
+	}
+	body, _ := json.Marshal(map[string]string{"name": persian, "description": coder})
+	patched := aahData(t, e.do(e.admin, "PATCH", aahPath+"/explainer", string(body)), http.StatusOK)
+	if patched["name"] != persian || patched["description"] != coder {
+		t.Errorf("patched %q / %q, want the joiners kept", patched["name"], patched["description"])
+	}
+}
+
 func TestAssistantAgentHandler_InUseRefusals(t *testing.T) {
 	e := newAahEnv(t)
 	aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, map[string]any{"unattended_rule": "standard"})), http.StatusCreated)

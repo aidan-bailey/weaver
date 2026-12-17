@@ -550,14 +550,25 @@ func reservedAgentKey(key string) bool {
 	return builtin
 }
 
-// agentLine trims s and checks it is 1 to limit runes with no control
+// agentLine trims s and checks it is 1 to limit runes with no hidden
 // character: the name is printed unescaped into the prompt's first line.
 func agentLine(s string, limit int, refusal error) (string, error) {
 	s = strings.TrimSpace(s)
-	if n := utf8.RuneCountInString(s); n < 1 || n > limit || strings.ContainsFunc(s, unicode.IsControl) {
+	if n := utf8.RuneCountInString(s); n < 1 || n > limit || strings.ContainsFunc(s, hiddenInLine) {
 		return "", refusal
 	}
 	return s, nil
+}
+
+// hiddenInLine reports whether r breaks or disguises a printed line: a
+// control character, a line or paragraph separator, or a format character (a
+// zero-width space, a bidi override). The zero-width joiner and non-joiner stay
+// allowed, since emoji sequences and Persian and Indic words need them.
+func hiddenInLine(r rune) bool {
+	if r == '\u200c' || r == '\u200d' {
+		return false
+	}
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
 }
 
 func agentIcon(icon string) (string, error) {

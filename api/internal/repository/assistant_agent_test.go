@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -36,5 +37,49 @@ func TestAssistantAgentQueries_Shape(t *testing.T) {
 	}
 	if !strings.Contains(insertAssistantAgentQuery, "false") {
 		t.Errorf("insertAssistantAgentQuery does not insert builtin = false: %s", insertAssistantAgentQuery)
+	}
+}
+
+// TestAssistantAgentQueries_PlaceColumns pins the place, account and
+// permission mode columns: every read lists them, the insert writes them, and
+// the update writes account and permission mode but never the place (an agent
+// does not change place).
+func TestAssistantAgentQueries_PlaceColumns(t *testing.T) {
+	if !strings.Contains(assistantAgentColumns, "place, account, permission_mode, created_at, updated_at, deleted_at") {
+		t.Errorf("assistantAgentColumns lacks place, account, permission_mode before the timestamps: %s", assistantAgentColumns)
+	}
+	if !strings.Contains(insertAssistantAgentQuery, "place, account, permission_mode") {
+		t.Errorf("insertAssistantAgentQuery does not insert place, account, permission_mode: %s", insertAssistantAgentQuery)
+	}
+	set := updateAssistantAgentQuery[strings.Index(updateAssistantAgentQuery, "SET"):strings.Index(updateAssistantAgentQuery, "WHERE")]
+	for _, col := range []string{"account =", "permission_mode ="} {
+		if !strings.Contains(set, col) {
+			t.Errorf("updateAssistantAgentQuery's SET lacks %q: %s", col, set)
+		}
+	}
+	if strings.Contains(set, "place") {
+		t.Errorf("updateAssistantAgentQuery's SET writes place: %s", set)
+	}
+}
+
+// TestRefsByIDQuery_HasNoDeletedFilter pins that the refs read reaches a
+// soft-deleted agent: a session that ran as an agent later deleted still names
+// it. It reads one query for all ids.
+func TestRefsByIDQuery_HasNoDeletedFilter(t *testing.T) {
+	if strings.Contains(refsByIDQuery, "deleted_at") {
+		t.Errorf("refsByIDQuery filters on deleted_at: %s", refsByIDQuery)
+	}
+	if !strings.Contains(refsByIDQuery, "WHERE id = ANY($1)") {
+		t.Errorf("refsByIDQuery does not read by id = ANY($1): %s", refsByIDQuery)
+	}
+}
+
+// TestRefsByID_EmptyIDsRunsNoQuery pins that an empty id list answers an empty
+// map without touching the database (the repository has none here, so a query
+// would panic).
+func TestRefsByID_EmptyIDsRunsNoQuery(t *testing.T) {
+	got, err := (&AssistantAgentRepository{}).RefsByID(context.Background(), nil)
+	if err != nil || got == nil || len(got) != 0 {
+		t.Errorf("RefsByID(nil) = %v, %v; want an empty map and no error", got, err)
 	}
 }

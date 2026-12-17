@@ -81,6 +81,12 @@ export function NeedsYouFeedEntry({ row, now }: { row: NeedsYouSession; now: num
             {row.project_key}-{row.item_number} {row.item_title}
           </Link>
           <AgentStatusBadge session={view?.session ?? row} />
+          {row.agent && (
+            <AgentMark
+              agent={row.agent}
+              className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+            />
+          )}
         </div>
         <div className={`flex flex-wrap gap-x-3 ${MUTED_TEXT}`}>
           <span className="break-all">{row.repository_name ?? '—'}</span>

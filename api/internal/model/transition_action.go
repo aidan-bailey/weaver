@@ -74,8 +74,8 @@ type TransitionAction struct {
 	SessionPolicy       string     `json:"session_policy"`
 	PostOutputAsComment bool       `json:"post_output_as_comment"`
 	SkillName           *string    `json:"skill_name"`      // run_agent or start_session: the skill it runs, if any
-	Agent               *string    `json:"agent"`           // run_agent only: the key of the agent it runs, read through the join, so a deleted agent's key stays
-	AgentID             *uuid.UUID `json:"-"`               // run_agent only: the agent's row id
+	Agent               *string    `json:"agent"`           // run_agent: the key of the agent it runs; start_session: the session agent it runs as, if any; read through the join, so a deleted agent's key stays
+	AgentID             *uuid.UUID `json:"-"`               // the agent's row id
 	AllowHomeRepo       bool       `json:"allow_home_repo"` // start_session only: run in the project's home repository when the item has none or several
 	ContinueBranch      bool       `json:"continue_branch"` // start_session only: continue the item's open pull request's branch, when it has one
 	Enabled             bool       `json:"enabled"`
@@ -95,6 +95,9 @@ type TransitionActionTypeRule struct {
 	PromptRequired  bool     `json:"prompt_required"`
 	SkillRequired   bool     `json:"skill_required"`
 	AgentRequired   bool     `json:"agent_required"`
+	// AgentOptional: the type may name an agent but needs none (start_session,
+	// whose agent is a session agent).
+	AgentOptional bool `json:"agent_optional"`
 }
 
 // TransitionActionAgentOption is an agent a run_agent action may name: one
@@ -105,14 +108,22 @@ type TransitionActionAgentOption struct {
 	UnattendedRule string `json:"unattended_rule"`
 }
 
+// TransitionActionSessionAgent is a session agent a start_session action may
+// name.
+type TransitionActionSessionAgent struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
+}
+
 // TransitionActionOptions is the rule set that validates a transition action,
 // served to admin clients so none keeps its own copy.
 type TransitionActionOptions struct {
-	ActionTypes     []TransitionActionTypeRule    `json:"action_types"`
-	Agents          []TransitionActionAgentOption `json:"agents"`
-	ContextFields   []string                      `json:"context_fields"`
-	Placeholders    []string                      `json:"placeholders"`
-	PromptMaxLength int                           `json:"prompt_max_length"`
+	ActionTypes     []TransitionActionTypeRule     `json:"action_types"`
+	Agents          []TransitionActionAgentOption  `json:"agents"`
+	SessionAgents   []TransitionActionSessionAgent `json:"session_agents"` // never null
+	ContextFields   []string                       `json:"context_fields"`
+	Placeholders    []string                       `json:"placeholders"`
+	PromptMaxLength int                            `json:"prompt_max_length"`
 }
 
 // TransitionScope is a transition together with its workflow's scope, which

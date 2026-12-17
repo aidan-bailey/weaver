@@ -87,7 +87,7 @@ func (s *AgentSessionService) Close(ctx context.Context, info *model.AuthInfo, p
 			}
 			row.CloseSkipWrapUp = true
 		}
-		return s.withPullRequest(ctx, &AgentSessionView{Session: row}), nil
+		return s.completeView(ctx, &AgentSessionView{Session: row}), nil
 	}
 	at := s.now().UTC()
 	if err := s.sessions.RequestClose(ctx, row.ID, info.UserID, at, nil, opts.SkipWrapUp); err != nil {
@@ -102,7 +102,7 @@ func (s *AgentSessionService) Close(ctx context.Context, info *model.AuthInfo, p
 	row.CloseError, row.CloseSkipJobs, row.CloseSkipWrapUp = nil, false, opts.SkipWrapUp
 	row.ClosePrompt = nil
 	s.record(ctx, actorFromInfo(sessionEntry("session.close_requested", model.ServerLogTriggerRequest, row, nil), info))
-	return s.withPullRequest(ctx, &AgentSessionView{Session: row}), nil
+	return s.completeView(ctx, &AgentSessionView{Session: row}), nil
 }
 
 // CopyNow stops a closing session waiting for its loom jobs: the close goes
@@ -122,7 +122,7 @@ func (s *AgentSessionService) CopyNow(ctx context.Context, info *model.AuthInfo,
 		}
 		row.CloseSkipJobs = true
 	}
-	return s.withPullRequest(ctx, &AgentSessionView{Session: row}), nil
+	return s.completeView(ctx, &AgentSessionView{Session: row}), nil
 }
 
 // SkipWrapUp stops a closing session waiting for the agent's wrap-up: the
@@ -142,7 +142,7 @@ func (s *AgentSessionService) SkipWrapUp(ctx context.Context, info *model.AuthIn
 		}
 		row.CloseSkipWrapUp = true
 	}
-	return s.withPullRequest(ctx, &AgentSessionView{Session: row}), nil
+	return s.completeView(ctx, &AgentSessionView{Session: row}), nil
 }
 
 // --- the step machine ---

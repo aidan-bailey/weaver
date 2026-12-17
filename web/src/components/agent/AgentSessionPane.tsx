@@ -11,6 +11,7 @@ import { useAgentLiveStream } from '@/hooks/useAgentLive'
 import { useDockActions } from '@/hooks/useDock'
 import { useWorkItem } from '@/hooks/useWorkItems'
 import { paneNamespace } from '@/utils/agentDock'
+import { AgentMark } from '@/components/agent/AgentMark'
 import { agentLaunchValueLabel, agentStartableBy, canCloseAgent, isClosing, isLive, loomSessionUrl } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { toUrlSegment } from '@/utils/namespaceUrl'
@@ -126,6 +127,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <AgentStatusBadge session={session} />
+        {session.agent && <AgentMark agent={session.agent} className="text-xs text-gray-500 dark:text-gray-400" />}
         <span className="text-sm font-medium text-gray-900 dark:text-gray-100">{session.title}</span>
         <AgentBranchHead branch={session.branch || loom?.branch || null} head={session.head} />
         {session.pr && <AgentPR pr={session.pr} />}

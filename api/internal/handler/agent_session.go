@@ -89,6 +89,16 @@ type agentSessionResponse struct {
 	PR     *agentSessionPR     `json:"pr"`
 	Landed *agentSessionLanded `json:"landed"`
 	Pushed *agentSessionPushed `json:"pushed"`
+	// Agent is the session agent the session runs or ran as, null for a plain
+	// session. The key is always present; a deleted agent still names its sessions.
+	Agent *agentSessionAgent `json:"agent"`
+}
+
+// agentSessionAgent is the session agent a session runs as; Icon is empty when it has none.
+type agentSessionAgent struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
+	Icon string `json:"icon"`
 }
 
 // agentSessionPR is the session's pull request; URL is null when loom sent none.
@@ -136,6 +146,9 @@ func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
 		out.Landed = &agentSessionLanded{Base: *s.LandedBase, Head: *s.LandedHead, At: s.LandedAt.UTC()}
 	}
 	out.Pushed = lastPush(s)
+	if s.Agent != nil {
+		out.Agent = &agentSessionAgent{Key: s.Agent.Key, Name: s.Agent.Name, Icon: s.Agent.Icon}
+	}
 	return out
 }
 
@@ -384,6 +397,9 @@ type startAgentSessionRequest struct {
 	// Env names the variables to give the session. Absent (or null) gives the
 	// repository's default names; [] gives none.
 	Env *[]string `json:"env"`
+	// Agent is the key of the session agent to run as; "" or absent runs as
+	// none. Its model, effort and account are the defaults of the three above.
+	Agent string `json:"agent"`
 }
 
 // agentEnvOptionResponse is a variable the Start dialog offers: never its value.
@@ -400,6 +416,22 @@ type agentLaunchOptionsResponse struct {
 	loom.LaunchDefaults
 	Env        []agentEnvOptionResponse      `json:"env"`
 	Repository agentLaunchRepositoryResponse `json:"repository"`
+	// Agents are the session agents a start may name; always an array.
+	Agents []agentLaunchAgentResponse `json:"agents"`
+}
+
+// agentLaunchAgentResponse is a session agent the Start dialog offers. Model,
+// Effort, Account and PermissionMode are null when the agent leaves them to
+// the workspace. It carries no instructions.
+type agentLaunchAgentResponse struct {
+	Key            string  `json:"key"`
+	Name           string  `json:"name"`
+	Description    string  `json:"description"`
+	Icon           string  `json:"icon"`
+	Model          *string `json:"model"`
+	Effort         *string `json:"effort"`
+	Account        *string `json:"account"`
+	PermissionMode *string `json:"permission_mode"`
 }
 
 // agentLaunchRepositoryResponse is the repository a session started now would
@@ -512,6 +544,7 @@ func (h *AgentSessionHandler) Start(w http.ResponseWriter, r *http.Request) {
 	in := service.StartAgentInput{
 		Instructions: req.Instructions, Account: req.Account, Model: req.Model, Effort: req.Effort,
 		AllowHomeRepo: true, // a person chose to start this by hand
+		Agent:         req.Agent,
 	}
 	if req.SourceRepositoryID != nil {
 		id, ok := parseOptionalUUID(w, req.SourceRepositoryID, "invalid source_repository_id")
@@ -555,12 +588,20 @@ func (h *AgentSessionHandler) LaunchOptions(w http.ResponseWriter, r *http.Reque
 	resp := agentLaunchOptionsResponse{
 		LaunchDefaults: opts.LaunchDefaults, Env: make([]agentEnvOptionResponse, 0, len(opts.Env)),
 		Repository: agentLaunchRepositoryResponse{ID: opts.Repo.ID, Name: opts.Repo.Name, Home: opts.HomeRepo},
+		Agents:     make([]agentLaunchAgentResponse, 0, len(opts.Agents)),
 	}
 	if opts.Repo.FullName != nil {
 		resp.Repository.FullName = *opts.Repo.FullName
 	}
 	for _, o := range opts.Env {
 		resp.Env = append(resp.Env, agentEnvOptionResponse{Name: o.Name, Secret: o.Secret, Owner: o.Scope, Default: o.Default})
+	}
+	for i := range opts.Agents {
+		a := &opts.Agents[i]
+		resp.Agents = append(resp.Agents, agentLaunchAgentResponse{
+			Key: a.Key, Name: a.Name, Description: a.Description, Icon: a.Icon,
+			Model: a.Model, Effort: a.Effort, Account: a.Account, PermissionMode: a.PermissionMode,
+		})
 	}
 	writeData(w, http.StatusOK, resp)
 }

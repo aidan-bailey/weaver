@@ -24,7 +24,7 @@ const session = (workItemId: string, over: Partial<AgentSession> = {}): AgentSes
   close_requested_at: null, close_step: null, close_error: null, close_skip_jobs: false, close_wrap_up_sent_at: null,
   close_skip_wrap_up: false, archived_at: null, model: null, effort: null, usage: null,
   branch: null, merged_at: null, merge_commit: null,
-  head: null, ahead: null, pr: null, landed: null, pushed: null,
+  head: null, ahead: null, pr: null, landed: null, pushed: null, agent: null,
   ...over,
 })
 

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -75,6 +76,23 @@ func (r *aagRepo) GetByKey(_ context.Context, key string) (*model.AssistantAgent
 
 func (r *aagRepo) GetByID(_ context.Context, id uuid.UUID) (*model.AssistantAgent, error) {
 	return r.find(func(a *model.AssistantAgent) bool { return a.ID == id })
+}
+
+// RefsByID returns every row asked for, deleted ones included, as the real
+// query does.
+func (r *aagRepo) RefsByID(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]model.AssistantAgentRef, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return nil, r.err
+	}
+	out := map[uuid.UUID]model.AssistantAgentRef{}
+	for _, a := range r.rows {
+		if slices.Contains(ids, a.ID) {
+			out[a.ID] = model.AssistantAgentRef{ID: a.ID, Key: a.Key, Name: a.Name, Icon: a.Icon}
+		}
+	}
+	return out, nil
 }
 
 func (r *aagRepo) Create(_ context.Context, a *model.AssistantAgent) error {
@@ -264,6 +282,123 @@ func TestListResolved_AssistantFirstThenByName(t *testing.T) {
 	}
 	if got[0].Set.Name != assistant.ToolSetAssistant || got[2].Set.Name != assistant.ToolSetReader {
 		t.Fatalf("sets %q, %q", got[0].Set.Name, got[2].Set.Name)
+	}
+}
+
+// aagSession is a custom session agent's row.
+func aagSession(name string) model.AssistantAgent {
+	row := aagCustom(name, assistant.ToolSetAgent, assistant.UnattendedOff, "Implement the item.")
+	row.Place = assistant.PlaceSession
+	return row
+}
+
+func TestPlacedAgents_OtherPlaceIsUnknown(t *testing.T) {
+	chat := aagCustom("Critic", assistant.ToolSetReader, assistant.UnattendedReadOnly, "Critique.")
+	sess := aagSession("Implementer")
+	s := NewAssistantAgentService(AssistantAgentDeps{Repo: newAagRepo(aagBuiltinAssistant(uuid.New()), chat, sess)})
+	ctx := context.Background()
+	inChat, inSession := s.In(assistant.PlaceChat), s.In(assistant.PlaceSession)
+
+	// The whole service still sees both places.
+	if _, err := s.ResolveByKey(ctx, "implementer"); err != nil {
+		t.Fatalf("the whole service: %v", err)
+	}
+
+	checks := map[string]error{}
+	_, checks["chat view, session key"] = inChat.ResolveByKey(ctx, "implementer")
+	_, checks["chat view, session id"] = inChat.ResolveByID(ctx, sess.ID)
+	_, checks["session view, chat key"] = inSession.ResolveByKey(ctx, "critic")
+	_, checks["session view, chat id"] = inSession.ResolveByID(ctx, chat.ID)
+	_, checks["chat view, no such key"] = inChat.ResolveByKey(ctx, "nope")
+	_, checks["chat view, no such id"] = inChat.ResolveByID(ctx, uuid.New())
+	for name, err := range checks {
+		if !errors.Is(err, model.ErrNotFound) || errKey(err) != "assistant_agent_unknown" || !errors.Is(err, errAssistantAgentUnknown) {
+			t.Errorf("%s: err = %v, want errAssistantAgentUnknown", name, err)
+		}
+	}
+
+	if a, err := inChat.ResolveByKey(ctx, "critic"); err != nil || a.Key != "critic" {
+		t.Errorf("chat view, chat key: %v %v", a, err)
+	}
+	if a, err := inChat.ResolveByID(ctx, chat.ID); err != nil || a.ID != chat.ID {
+		t.Errorf("chat view, chat id: %v %v", a, err)
+	}
+	if a, err := inSession.ResolveByKey(ctx, "implementer"); err != nil || a.ID != sess.ID {
+		t.Errorf("session view, session key: %v %v", a, err)
+	}
+	if a, err := inSession.ResolveByID(ctx, sess.ID); err != nil || a.Key != "implementer" {
+		t.Errorf("session view, session id: %v %v", a, err)
+	}
+
+	keys := func(p *PlacedAgents) []string {
+		got, err := p.ListResolved(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, a := range got {
+			out = append(out, a.Key)
+		}
+		return out
+	}
+	if got := keys(inChat); !slices.Equal(got, []string{"assistant", "critic"}) {
+		t.Errorf("chat ListResolved = %q, want [assistant critic]", got)
+	}
+	if got := keys(inSession); !slices.Equal(got, []string{"implementer"}) {
+		t.Errorf("session ListResolved = %q, want [implementer]", got)
+	}
+}
+
+// Refs names the agents of stored rows whatever their place and deleted mark;
+// an unknown id is absent and a repository error passes through wrapped.
+func TestPlacedAgents_RefsIgnoresPlaceAndDeletedMark(t *testing.T) {
+	chat := aagCustom("Critic", assistant.ToolSetReader, assistant.UnattendedReadOnly, "Critique.")
+	sess := aagSession("Implementer")
+	sess.Icon = "hammer"
+	gone := aagSession("Retired")
+	deleted := gone.UpdatedAt
+	gone.DeletedAt = &deleted
+	repo := newAagRepo(chat, sess, gone)
+	s := NewAssistantAgentService(AssistantAgentDeps{Repo: repo})
+	ctx := context.Background()
+
+	unknown := uuid.New()
+	for name, refs := range map[string]interface {
+		Refs(context.Context, []uuid.UUID) (map[uuid.UUID]model.AssistantAgentRef, error)
+	}{"the service": s, "a chat view": s.In(assistant.PlaceChat), "a session view": s.In(assistant.PlaceSession)} {
+		got, err := refs.Refs(ctx, []uuid.UUID{chat.ID, sess.ID, gone.ID, unknown})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		want := map[uuid.UUID]model.AssistantAgentRef{
+			chat.ID: {ID: chat.ID, Key: "critic", Name: "Critic", Icon: "search"},
+			sess.ID: {ID: sess.ID, Key: "implementer", Name: "Implementer", Icon: "hammer"},
+			gone.ID: {ID: gone.ID, Key: "retired", Name: "Retired", Icon: "search"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: refs = %v, want %v", name, got, want)
+		}
+	}
+
+	repo.err = errors.New("db down")
+	if _, err := s.In(assistant.PlaceSession).Refs(ctx, []uuid.UUID{sess.ID}); err == nil || !strings.Contains(err.Error(), "db down") {
+		t.Errorf("repository error: err = %v, want it wrapped", err)
+	}
+}
+
+func TestPlacedAgents_RepoErrorPassesThrough(t *testing.T) {
+	repo := newAagRepo()
+	repo.err = errors.New("db down")
+	p := NewAssistantAgentService(AssistantAgentDeps{Repo: repo}).In(assistant.PlaceChat)
+	ctx := context.Background()
+	if _, err := p.ResolveByKey(ctx, "x"); err == nil || errors.Is(err, model.ErrNotFound) {
+		t.Errorf("ResolveByKey: err = %v, want the repository's error", err)
+	}
+	if _, err := p.ResolveByID(ctx, uuid.New()); err == nil || errors.Is(err, model.ErrNotFound) {
+		t.Errorf("ResolveByID: err = %v, want the repository's error", err)
+	}
+	if _, err := p.ListResolved(ctx); err == nil {
+		t.Error("ListResolved: want the repository's error")
 	}
 }
 
@@ -887,5 +1022,101 @@ func TestAssistantAgentService_AdminOnly(t *testing.T) {
 	}
 	if stops, closes := chats.calls(); len(stops) != 0 || len(closes) != 0 {
 		t.Fatalf("a refused call reached the chats: %v %v", stops, closes)
+	}
+}
+
+func TestOverlayBuiltin_SessionAgent(t *testing.T) {
+	other := "bypassPermissions"
+	row := model.AssistantAgent{ID: uuid.New(), Key: "implementer", Name: "Implementer", Builtin: true,
+		ToolSet: assistant.ToolSetReader, UnattendedRule: assistant.UnattendedStandard, PermissionMode: &other}
+	b := assistant.BuiltinAgent{Key: "implementer", Place: assistant.PlaceSession, ToolSet: assistant.ToolSetAgent,
+		UnattendedRule: assistant.UnattendedStandard, PermissionMode: "plan", Instructions: "Build it."}
+
+	a := &ResolvedAgent{AssistantAgent: row}
+	overlayBuiltin(a, &row, b)
+	if a.Place != assistant.PlaceSession || a.ToolSet != assistant.ToolSetAgent || a.UnattendedRule != assistant.UnattendedOff ||
+		a.PermissionMode == nil || *a.PermissionMode != "plan" || a.Text != "Build it." || !a.InstructionsDefault {
+		t.Fatalf("overlaid %+v", a)
+	}
+	if *row.PermissionMode != other {
+		t.Errorf("the row's permission mode changed to %q", *row.PermissionMode)
+	}
+
+	// A chat built-in takes its place from code too, and has no permission mode.
+	chat := assistant.BuiltinAgent{Key: "assistant", ToolSet: assistant.ToolSetAssistant, UnattendedRule: assistant.UnattendedStandard}
+	a = &ResolvedAgent{AssistantAgent: row}
+	overlayBuiltin(a, &row, chat)
+	if a.Place != assistant.PlaceChat || a.PermissionMode != nil || a.UnattendedRule != assistant.UnattendedStandard {
+		t.Errorf("overlaid chat built-in %+v", a)
+	}
+}
+
+func TestResolveAgent_SessionAgent(t *testing.T) {
+	text := "Build it."
+	row := model.AssistantAgent{ID: uuid.New(), Key: "implementer", Name: "Implementer", Place: assistant.PlaceSession,
+		ToolSet: assistant.ToolSetAgent, UnattendedRule: assistant.UnattendedStandard, Instructions: &text}
+	a, err := resolveAgent(&row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Place != assistant.PlaceSession || a.Rule != assistant.UnattendedOff || a.UnattendedRule != assistant.UnattendedOff ||
+		a.ToolSet != assistant.ToolSetAgent || a.Text != text {
+		t.Errorf("resolved %+v", a)
+	}
+	if !reflect.DeepEqual(a.Set, assistant.ToolSet{}) {
+		t.Errorf("a session agent has the chat tool set %+v", a.Set)
+	}
+
+	// A chat tool set is not a session agent's, and the agent tool set is not a chat agent's.
+	row.ToolSet = assistant.ToolSetReader
+	if _, err := resolveAgent(&row); !errors.Is(err, errAssistantToolSetUnknown) {
+		t.Errorf("a session agent on a chat tool set: err = %v", err)
+	}
+	row.Place, row.ToolSet = "", assistant.ToolSetAgent
+	if _, err := resolveAgent(&row); !errors.Is(err, errAssistantToolSetUnknown) {
+		t.Errorf("a chat agent on the agent tool set: err = %v", err)
+	}
+}
+
+func aagSessionInput() AssistantAgentInput {
+	return AssistantAgentInput{Key: "implementer", Name: "Implementer", Description: "Builds things", Icon: "wrench",
+		Instructions: "Build it.", ToolSet: assistant.ToolSetAgent, Place: assistant.PlaceSession, Account: "work", PermissionMode: "auto"}
+}
+
+func TestAssistantAgentOptions_Places(t *testing.T) {
+	s, _, _ := newAagManaged()
+	o, err := s.Options(context.Background(), aagAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(o.Places, assistant.Places) || !slices.Equal(o.SessionToolSets, assistant.SessionToolSets) ||
+		!slices.Equal(o.PermissionModes, assistant.PermissionModes) || o.SessionInstructionsMaxBytes != assistant.MaxSessionAgentInstructionsBytes {
+		t.Errorf("options %+v", o)
+	}
+}
+
+func TestAssistantAgentCreate_SessionAgentNeverReachesTheChatChecks(t *testing.T) {
+	s, repo, _ := newAagManaged()
+	a, err := s.Create(context.Background(), aagAdmin, aagSessionInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := repo.rows[1] // after the built-in Assistant
+	if stored.Place != assistant.PlaceSession || stored.UnattendedRule != assistant.UnattendedOff ||
+		stored.Account == nil || *stored.Account != "work" || stored.PermissionMode == nil || *stored.PermissionMode != "auto" {
+		t.Errorf("stored %+v", stored)
+	}
+	if a.Place != assistant.PlaceSession || a.Rule != assistant.UnattendedOff {
+		t.Errorf("resolved %+v", a)
+	}
+
+	// A chat agent refused for an account or permission mode is never written.
+	in := aagInput()
+	in.Account = "work"
+	if _, err := s.Create(context.Background(), aagAdmin, in); errKey(err) != "assistant_agent_field_place" {
+		t.Fatalf("err = %v", err)
+	}
+	if len(repo.rows) != 2 {
+		t.Errorf("%d rows, want 2", len(repo.rows))
 	}
 }

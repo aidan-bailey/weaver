@@ -2,9 +2,17 @@
 // Types only, so the pure helpers in web/src/utils/assistantAgents.ts can import them
 // without pulling in the API client.
 
+export type AssistantAgentPlace = 'chat' | 'session'
+
 /** An agent as the admin list shows it (handler assistantAgentSummary): never its instructions. */
 export interface AssistantAgentSummary {
   key: string
+  /** Where the agent runs: a Weaver chat, or a loom session. */
+  place: AssistantAgentPlace
+  /** A session agent's account, or null for the workspace's default. Always null on a chat agent. */
+  account: string | null
+  /** A session agent's permission mode, or null for the workspace's setting. Always null on a chat agent. */
+  permission_mode: string | null
   name: string
   description: string
   icon: string
@@ -46,10 +54,19 @@ export interface AssistantAgentOptions {
   unattended_rules: string[]
   icons: string[]
   instructions_max_bytes: number
+  // The four below are absent from an older API: read them through the helpers in utils/assistantAgents.ts.
+  places?: string[]
+  /** The tool sets a session agent can have (they are not in tool_sets). */
+  session_tool_sets?: string[]
+  /** Loom's permission modes. */
+  permission_modes?: string[]
+  session_instructions_max_bytes?: number
 }
 
 /** POST /admin/assistant-agents. Model and effort are left out for the default. */
 export interface AssistantAgentCreate {
+  /** Absent makes a chat agent. */
+  place?: AssistantAgentPlace
   key: string
   name: string
   description: string
@@ -59,7 +76,10 @@ export interface AssistantAgentCreate {
   unattended_rule: string
   model?: string
   effort?: string
+  /** A session agent's account and permission mode; absent is unset. */
+  account?: string
+  permission_mode?: string
 }
 
-/** PATCH /admin/assistant-agents/{key}: an omitted field is kept; model or effort '' clears it. */
-export type AssistantAgentPatch = Partial<Omit<AssistantAgentCreate, 'key'>>
+/** PATCH /admin/assistant-agents/{key}: an omitted field is kept; model, effort, account or permission_mode '' clears it. */
+export type AssistantAgentPatch = Partial<Omit<AssistantAgentCreate, 'key' | 'place'>>

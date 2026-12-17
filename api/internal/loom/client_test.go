@@ -1257,6 +1257,28 @@ func TestJobLog(t *testing.T) {
 	}
 }
 
+func TestCreateRequest_OmitsEmptyPermissionMode(t *testing.T) {
+	s, c := newStub(t)
+	s.on("POST", "/api/v1/sessions", 201, `{"id":1}`)
+	body := func(req CreateRequest) map[string]any {
+		t.Helper()
+		if _, err := c.Create(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal([]byte(s.lastBody), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if got := body(CreateRequest{Workspace: "weaver", Title: "t", Prompt: "p", PermissionMode: "auto"}); got["permission_mode"] != "auto" {
+		t.Fatalf("request body %s", s.lastBody)
+	}
+	if _, ok := body(CreateRequest{Workspace: "weaver", Title: "t", Prompt: "p"})["permission_mode"]; ok {
+		t.Fatalf("an empty permission mode must be left out: %s", s.lastBody)
+	}
+}
+
 func TestClient_Workspaces_CarriesOrigin(t *testing.T) {
 	id := uuid.New()
 	s, c := newStub(t)

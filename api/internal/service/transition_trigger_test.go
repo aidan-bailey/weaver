@@ -775,14 +775,17 @@ func TestTransitionTrigger_NowDefaultsToTheWallClock(t *testing.T) {
 // --- run_agent ---
 
 type fakeTriggerRuns struct {
-	calls   []AssistantRunEnqueue
-	outcome string
-	runID   uuid.UUID
-	err     error
+	calls     []AssistantRunEnqueue
+	deadlines []time.Time
+	outcome   string
+	runID     uuid.UUID
+	err       error
 }
 
-func (f *fakeTriggerRuns) Enqueue(_ context.Context, _ *model.AuthInfo, in AssistantRunEnqueue) (string, uuid.UUID, error) {
+func (f *fakeTriggerRuns) Enqueue(ctx context.Context, _ *model.AuthInfo, in AssistantRunEnqueue) (string, uuid.UUID, error) {
 	f.calls = append(f.calls, in)
+	dl, _ := ctx.Deadline()
+	f.deadlines = append(f.deadlines, dl)
 	if f.err != nil {
 		return "", uuid.Nil, f.err
 	}
@@ -855,6 +858,29 @@ func TestTransitionTrigger_AssistantSkillOnlyAction(t *testing.T) {
 	}
 	if len(runs.calls) != 1 || runs.calls[0].ActionNumber != 1 {
 		t.Fatalf("Enqueue calls = %+v", runs.calls)
+	}
+}
+
+// A run_agent action late in a move gets only what is left of the move's
+// budget, as a session action does, not the whole action timeout.
+func TestTransitionTrigger_AssistantSkillTakesWhatRemains(t *testing.T) {
+	tt := newTriggerTest()
+	runs := &fakeTriggerRuns{outcome: model.AssistantRunOutcomeQueued, runID: uuid.New()}
+	tt.svc.SetAssistantRuns(runs)
+	tt.setActions(trigPrompt(model.SessionPolicyReuse), trigSkill(""))
+	tt.sessions.fn = func(context.Context, model.TransitionAction, string) (*SessionDispatch, error) {
+		tt.advance(90 * time.Second)
+		return &SessionDispatch{RowID: uuid.New(), Outcome: DispatchPrompted}, nil
+	}
+	if ws := tt.run(context.Background()); len(ws) != 0 {
+		t.Fatalf("warnings = %+v", ws)
+	}
+	if len(runs.deadlines) != 1 {
+		t.Fatalf("Enqueue calls = %d, want 1", len(runs.deadlines))
+	}
+	left := time.Until(runs.deadlines[0])
+	if left <= 9*time.Second || left > 10*time.Second {
+		t.Fatalf("Enqueue's deadline is %v away, want what remains of the budget, 10s", left)
 	}
 }
 

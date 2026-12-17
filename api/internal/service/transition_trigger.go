@@ -196,7 +196,7 @@ func (s *TransitionTriggerService) Run(ctx context.Context, info *model.AuthInfo
 			return r.fail(actions, i, reasonTransitionTimeout, nil)
 		}
 		if a.ActionType == model.TransitionActionRunAgent {
-			if rs := r.enqueueRun(actions, i); rs != nil {
+			if rs := r.enqueueRun(actions, i, remaining); rs != nil {
 				return rs
 			}
 			continue
@@ -239,15 +239,16 @@ func (s *TransitionTriggerService) Run(ctx context.Context, info *model.AuthInfo
 }
 
 // enqueueRun queues the run of actions[i], a run_agent action, and records its
-// run event. It returns the move's warning when the action fails,
-// else nil. The run itself happens later, in the dispatcher, so no session
-// dispatch is recorded for output collection.
-func (r *triggerRun) enqueueRun(actions []model.TransitionAction, i int) []model.WorkItemWarning {
+// run event, within remaining, what is left of the move's budget. It returns
+// the move's warning when the action fails, else nil. The run itself happens
+// later, in the dispatcher, so no session dispatch is recorded for output
+// collection.
+func (r *triggerRun) enqueueRun(actions []model.TransitionAction, i int, remaining time.Duration) []model.WorkItemWarning {
 	s, a := r.s, actions[i]
 	if s.runs == nil {
 		return r.fail(actions, i, reasonAssistantUnavailable, nil)
 	}
-	actx, cancel := context.WithTimeout(r.ctx, s.timeout)
+	actx, cancel := context.WithTimeout(r.ctx, min(s.timeout, remaining))
 	defer cancel()
 	// The type has no context fields, so the renderer returns only the
 	// rendered prompt (empty for a nil one): the text after the skill's slash

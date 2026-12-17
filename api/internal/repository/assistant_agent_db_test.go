@@ -201,7 +201,7 @@ func TestDB_AssistantAgents_ChatsPerAgent(t *testing.T) {
 }
 
 // TestDB_AssistantAgent_Place runs the place, account and permission mode
-// columns (000117) through every query: the built-in reads back as a chat
+// columns (000118) through every query: the built-in reads back as a chat
 // agent, a session agent round-trips and keeps its place through an update,
 // a chat agent cannot hold a session's fields, and no other place exists.
 func TestDB_AssistantAgent_Place(t *testing.T) {

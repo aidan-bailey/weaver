@@ -399,3 +399,37 @@ func TestDB_LoomSession_AgentRoundTrip(t *testing.T) {
 		t.Errorf("ActiveForProject did not return the session: %d sessions", len(active))
 	}
 }
+
+// UpdateState stores loom's since as the text loom wrote, and an empty since (loom sent none)
+// as NULL, so a read returns nil.
+func TestDB_LoomSession_UpdateState_StoresStatusSince(t *testing.T) {
+	db := dbtest.Migrated(t)
+	id, _ := seedWhereaboutsSession(t, db)
+	r := NewLoomSessionRepository(db)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+
+	read := func(step string) *string {
+		t.Helper()
+		s, err := r.GetByID(ctx, id)
+		if err != nil {
+			t.Fatalf("%s: GetByID: %v", step, err)
+		}
+		return s.StatusSince
+	}
+	if got := read("fresh row"); got != nil {
+		t.Errorf("a row never synced has StatusSince %s, want nil", str(got))
+	}
+	if err := r.UpdateState(ctx, id, model.LoomSessionState{Status: "Prompting", Since: "2026-12-16T08:00:00Z"}, at); err != nil {
+		t.Fatalf("UpdateState with a since: %v", err)
+	}
+	if got := read("with a since"); !eqStr(got, strp("2026-12-16T08:00:00Z")) {
+		t.Errorf("StatusSince = %s, want 2026-12-16T08:00:00Z", str(got))
+	}
+	if err := r.UpdateState(ctx, id, model.LoomSessionState{Status: "Running"}, at); err != nil {
+		t.Fatalf("UpdateState without a since: %v", err)
+	}
+	if got := read("without a since"); got != nil {
+		t.Errorf("StatusSince = %s after a read with no since, want nil", str(got))
+	}
+}

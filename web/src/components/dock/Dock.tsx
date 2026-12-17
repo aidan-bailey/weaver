@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
+import { CloseAgentModal } from '@/components/agent/CloseAgentModal'
 import { AssistantChatPane } from '@/components/assistant/AssistantChatPane'
 import { AssistantResizeHandle } from '@/components/assistant/AssistantResizeHandle'
 import { DOCK_ASIDE_CLASS, dockWidthStyle } from '@/components/ui/dockFrame'
@@ -46,8 +47,8 @@ export function Dock(): ReactElement {
   const { t } = useTranslation()
   const halves = useDockHalves()
   const { open, listOpen, savedWidth, assistantAgents } = useDockFrame()
-  const { display, tabs, tabState, unread, agents, agentsError, generalId } = useDockLists()
-  const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, chooseChat, closeChats } = useDockActions()
+  const { display, tabs, tabState, unread, agents, agentsError, generalId, mismatch, pagePullRequest } = useDockLists()
+  const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, showPageItem, chooseChat, closeChats } = useDockActions()
   const { activeNamespace, namespaces } = useNamespaceContext()
   const labels = dockLabelKeys(halves)
   const { width, onResize, onCommit, onReset } = useDockWidth(DOCK_WIDTH_PREF, savedWidth)
@@ -59,6 +60,9 @@ export function Dock(): ReactElement {
   const [error, setError] = useState<string | null>(null)
   // The chats a busy-close modal waits to close.
   const [closing, setClosing] = useState<string[] | null>(null)
+  // The row whose agent session a confirm waits to close. The dock owns it, not the list or the row: the close's
+  // refetch re-renders the row (or removes it) and the list can be dismissed, and the dialog must outlive both.
+  const [closingAgent, setClosingAgent] = useState<ListRow | null>(null)
   // What the open transcript knows about its chat being busy, sooner than the polled chat list.
   const [liveBusy, setLiveBusy] = useState<LiveTabState | null>(null)
 
@@ -141,6 +145,7 @@ export function Dock(): ReactElement {
           displayId: named.displayId,
           title: named.title ?? titleWorkItem?.title ?? null,
           path: itemPath(shownRef.namespace, shownRef.project_key, shownRef.number),
+          pullRequest: pagePullRequest,
         }
       : display.shown.kind === 'general'
         ? { kind: 'general' }
@@ -179,6 +184,18 @@ export function Dock(): ReactElement {
     }
   }
 
+  // The way back to the page's item; a failed lookup shows under the top line and leaves the line and its
+  // button, so the user can try again.
+  const onShowPageItem = async () => {
+    closeList()
+    setError(null)
+    try {
+      await showPageItem()
+    } catch (err) {
+      setError(getLocalizedError(err, t, 'assistant.loadFailed'))
+    }
+  }
+
   const closeNow = async (ids: string[]) => {
     setClosing(null)
     setError(null)
@@ -198,10 +215,17 @@ export function Dock(): ReactElement {
       liveBusy?.id === x.id ? liveBusy.turnInFlight || liveBusy.awaitingApproval : x.turn_in_flight || x.awaiting_approval,
     )
     const openIds = open.map((x) => x.id)
-    if (busy) setClosing(openIds)
-    else void closeNow(openIds)
+    if (busy) {
+      // One dialog at a time.
+      setClosingAgent(null)
+      setClosing(openIds)
+    } else void closeNow(openIds)
   }
   const onCloseChat = (row: ListRow) => closeChatsById(row.chats.map((c) => c.id))
+  const onCloseAgent = (row: ListRow) => {
+    setClosing(null)
+    setClosingAgent(row)
+  }
 
   // The tab row's chat side picks: a failed lookup shows under the top line, as a list pick's does.
   const onChooseChat = async (agent: string) => {
@@ -259,8 +283,32 @@ export function Dock(): ReactElement {
         closeLabel={t(labels.close)}
         onClose={() => setOpen(false)}
         expandPath={display.view === 'agent' ? workspacePath(agentItem) : null}
+        elsewhere={mismatch.kind === 'elsewhere'}
         buttonRef={topLineRef}
       />
+      {mismatch.kind === 'differs' && shownRef && (
+        // Wraps rather than widens: at the dock's minimum width the text breaks and the button drops under it.
+        <div
+          role="status"
+          data-testid="dock-mismatch"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-200"
+        >
+          <span className="min-w-0 break-words">
+            {t('dock.mismatch.line', {
+              shown: topLine.kind === 'item' ? topLine.displayId : `${shownRef.project_key}-${shownRef.number}`,
+              page: `${mismatch.page.project_key}-${mismatch.page.number}`,
+            })}
+          </span>
+          <button
+            type="button"
+            onClick={() => void onShowPageItem()}
+            data-testid="dock-mismatch-back"
+            className="rounded-md border border-amber-300 px-2 py-0.5 font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-100 dark:hover:bg-amber-900/40"
+          >
+            {t('dock.mismatch.back')}
+          </button>
+        </div>
+      )}
       {halves.assistant && tabsModel?.shown && (
         <DockTabs
           model={tabsModel}
@@ -294,6 +342,7 @@ export function Dock(): ReactElement {
             onPickGeneral={onPickGeneral}
             onPick={(row) => void onPickRow(row)}
             onCloseChat={onCloseChat}
+            onCloseAgent={onCloseAgent}
             onDismiss={closeList}
           />
         )}
@@ -349,6 +398,14 @@ export function Dock(): ReactElement {
         )}
       </div>
 
+      {closingAgent && (
+        <CloseAgentModal
+          projectKey={closingAgent.item.project_key}
+          itemNumber={closingAgent.item.number}
+          namespace={paneNamespace(closingAgent.item.namespace, activeNamespace?.slug)}
+          onClose={() => setClosingAgent(null)}
+        />
+      )}
       <Modal open={closing !== null} onClose={() => setClosing(null)} title={t('assistant.closeBusyTitle')}>
         <p className="text-sm text-gray-700 dark:text-gray-300">{t('assistant.closeBusyConfirm')}</p>
         <div className="mt-4 flex justify-end gap-2">

@@ -13,18 +13,25 @@ interface CloseAgentModalProps {
   onClose: () => void
 }
 
-/** Confirms closing the item's agent session: pause, copy the chats, delete the loom session. */
+/**
+ * Confirms closing the item's agent session: pause, copy the chats, delete the loom session. `namespace` is what
+ * a request passes (paneNamespace of the item's slug): undefined for the active namespace's item.
+ */
 export function CloseAgentModal({ projectKey, itemNumber, namespace, onClose }: CloseAgentModalProps): ReactElement {
   const { t } = useTranslation()
   const [error, setError] = useState('')
   const close = useCloseAgentSession(projectKey, itemNumber, namespace)
 
-  function confirm() {
+  // mutateAsync, not mutate's callbacks: the refetch that follows turns the session to closing and can unmount the
+  // button that opened this dialog, and a mutate-level callback does not fire for an unmounted caller.
+  async function confirm() {
     setError('')
-    close.mutate(undefined, {
-      onSuccess: onClose,
-      onError: (err) => setError(getLocalizedError(err, t, 'agent.close.requestFailed')),
-    })
+    try {
+      await close.mutateAsync()
+      onClose()
+    } catch (err) {
+      setError(getLocalizedError(err, t, 'agent.close.requestFailed'))
+    }
   }
 
   return (
@@ -34,7 +41,7 @@ export function CloseAgentModal({ projectKey, itemNumber, namespace, onClose }: 
         {error && <p className={`text-sm ${ERROR_TEXT}`}>{error}</p>}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>
-          <Button type="button" variant="danger" disabled={close.isPending} onClick={confirm}>{t('agent.close.confirm')}</Button>
+          <Button type="button" variant="danger" disabled={close.isPending} onClick={() => void confirm()}>{t('agent.close.confirm')}</Button>
         </div>
       </div>
     </Modal>

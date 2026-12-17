@@ -26,6 +26,8 @@ export interface AgentSession {
   session_group: 'needs_you' | 'your_turn' | 'working' | 'paused' | null
   verdict: 'needs_you' | 'done' | 'waiting' | 'stopped' | null
   wait_reason: string | null
+  /** Loom's `since` for the status, as last synced; absent from an older API, null before loom sent one. */
+  status_since?: string | null
   synced_at: string | null
   /** An error key (translate as `errors.<key>`) when loom could not be read. */
   sync_error: string | null

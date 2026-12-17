@@ -445,6 +445,7 @@ func (ashKeys) DeleteByID(context.Context, uuid.UUID) error { return nil }
 
 type ashLoom struct {
 	sessionRaw  string
+	since       string // the since loom's session read carries
 	sessionErr  error
 	answerErr   error
 	sent        string
@@ -489,7 +490,7 @@ func (f *ashLoom) Session(context.Context, int64) (json.RawMessage, loom.Session
 	if f.sessionErr != nil {
 		return nil, loom.SessionState{}, f.sessionErr
 	}
-	return json.RawMessage(f.sessionRaw), loom.SessionState{Status: "Running", Group: "working"}, nil
+	return json.RawMessage(f.sessionRaw), loom.SessionState{Status: "Running", Group: "working", Since: f.since}, nil
 }
 func (f *ashLoom) Turns(_ context.Context, _ int64, q url.Values) (json.RawMessage, error) {
 	f.turnsQuery = q
@@ -990,6 +991,34 @@ func TestAgentSessionHandler_Get_PullRequestField(t *testing.T) {
 	want := map[string]any{"repository_id": repoID.String(), "repository_name": "weaver", "number": float64(12), "state": "closed", "title": "Fix login"}
 	if !reflect.DeepEqual(pr, want) {
 		t.Fatalf("pull_request %v, want %v", pr, want)
+	}
+}
+
+// The session row carries status_since: loom's since as the last read stored it, and null
+// where loom sent none (an older loom, or a row not yet synced).
+func TestAgentSessionHandler_Get_CarriesStatusSince(t *testing.T) {
+	for _, tc := range []struct {
+		name, since, want string
+	}{
+		{"loom sent a since", "2026-12-16T08:00:00Z", `"2026-12-16T08:00:00Z"`},
+		{"loom sent none", "", "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASHEnv(t, true)
+			e.loom.since = tc.since
+			member := e.startAgent(t)
+			w := e.serve(http.MethodGet, ashBase+"/", "", member)
+			if w.Code != http.StatusOK {
+				t.Fatalf("get: %d %s", w.Code, w.Body.String())
+			}
+			var view struct {
+				Session map[string]json.RawMessage `json:"session"`
+			}
+			srData(t, w, &view)
+			if raw, ok := view.Session["status_since"]; !ok || string(raw) != tc.want {
+				t.Fatalf("status_since = %q, present %v; want %s (%s)", raw, ok, tc.want, w.Body.String())
+			}
+		})
 	}
 }
 

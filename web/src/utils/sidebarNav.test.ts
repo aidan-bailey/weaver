@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { namespaceSectionLabel, preferencesNavItems, scopedNavItems, systemSettingsNavItems } from './sidebarNav'
+import { namespaceSectionLabel, preferencesNavItems, scopedNavItems, systemSettingsNavItems, userNavItems } from './sidebarNav'
 import type { NavUser, ScopedNavItem } from './sidebarNav'
 import { GLOBAL_SCOPE } from './scope'
 import type { Scope } from './scope'
@@ -19,6 +19,23 @@ describe('namespaceSectionLabel', () => {
   it('falls back to the URL segment while the namespace list is still loading', () => {
     expect(namespaceSectionLabel(t, 'personal')).toBe('personal')
     expect(namespaceSectionLabel(t, 'personal', '')).toBe('personal')
+  })
+})
+
+describe('userNavItems', () => {
+  it('lists Inbox, Watchlist and Feed', () => {
+    expect(userNavItems(t).map((i) => i.to)).toEqual(['/user/inbox', '/user/watchlist', '/user/feed'])
+    expect(userNavItems(t, {}).map((i) => i.to)).toEqual(['/user/inbox', '/user/watchlist', '/user/feed'])
+  })
+
+  it('ends with the Agent workspace when agentWorkspace is set', () => {
+    const items = userNavItems(t, { agentWorkspace: true })
+    expect(items.map((i) => i.to)).toEqual(['/user/inbox', '/user/watchlist', '/user/feed', '/user/agents'])
+    expect(items.at(-1)).toMatchObject({ label: '[agentWorkspace.title]', end: false })
+  })
+
+  it('leaves it out when agentWorkspace is false', () => {
+    expect(userNavItems(t, { agentWorkspace: false }).map((i) => i.to)).not.toContain('/user/agents')
   })
 })
 

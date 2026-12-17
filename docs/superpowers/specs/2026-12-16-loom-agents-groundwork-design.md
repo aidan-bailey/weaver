@@ -212,7 +212,7 @@ Weaver at `a242f04`, loom at `f986198f`.
   serially (`test/e2e/playwright.config.ts`).
 - The loom stub (`test/e2e/stubs/loom/server.mjs`) records a create's whole body and checks only
   account, model and effort. Its `launch-defaults` lists no permission modes.
-- The next migration is `000117`.
+- The next migration is `000118`.
 
 ## Approaches
 

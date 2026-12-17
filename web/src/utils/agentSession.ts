@@ -59,6 +59,11 @@ export function isCloseFailed(s: AgentSession | null | undefined): boolean {
   return !!s && !s.ended_at && !s.close_requested_at && s.close_step === 'failed'
 }
 
+/** canCloseAgent: a live session that is not closing, has no failed close, and whose viewer may manage it. */
+export function canCloseAgent(s: AgentSession | null | undefined, canManage: boolean): boolean {
+  return canManage && isLive(s) && !isClosing(s) && !isCloseFailed(s)
+}
+
 /**
  * closeStepKey is the i18n key of the close step's progress text. wrapping_up splits on what is
  * being waited for: a skip in progress; the agent's busy turn, then Weaver asking it (the message

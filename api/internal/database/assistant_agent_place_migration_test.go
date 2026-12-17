@@ -13,7 +13,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 )
 
-// TestDB_AssistantAgentPlaceMigration pins 000117: an agent that exists before
+// TestDB_AssistantAgentPlaceMigration pins 000118: an agent that exists before
 // it is a chat agent with no account or permission mode, a session agent keeps
 // its fields, the checks refuse an unknown place and a chat agent with a
 // session's fields, and the down migration soft-deletes the session agents
@@ -22,8 +22,8 @@ func TestDB_AssistantAgentPlaceMigration(t *testing.T) {
 	ctx := context.Background()
 	db := dbtest.Open(t)
 
-	if err := database.MigrateTo(ctx, db, 116); err != nil {
-		t.Fatalf("migrating to 116: %v", err)
+	if err := database.MigrateTo(ctx, db, 117); err != nil {
+		t.Fatalf("migrating to 117: %v", err)
 	}
 	runSQL := func(query string, args ...any) {
 		t.Helper()
@@ -34,8 +34,8 @@ func TestDB_AssistantAgentPlaceMigration(t *testing.T) {
 	runSQL(`INSERT INTO assistant_agents (key, name, description, icon, instructions, tool_set)
 		VALUES ('old', 'Old', 'd', 'x', 'i', 'assistant')`)
 
-	if err := database.MigrateTo(ctx, db, 117); err != nil {
-		t.Fatalf("migrating to 117: %v", err)
+	if err := database.MigrateTo(ctx, db, 118); err != nil {
+		t.Fatalf("migrating to 118: %v", err)
 	}
 	wantCheck := func(what, query string) {
 		t.Helper()
@@ -66,8 +66,8 @@ func TestDB_AssistantAgentPlaceMigration(t *testing.T) {
 	wantCheck("a chat agent with a permission mode", `INSERT INTO assistant_agents (key, name, description, icon, instructions, tool_set, permission_mode)
 		VALUES ('mixed', 'Mixed', 'd', 'x', 'i', 'assistant', 'plan')`)
 
-	if err := database.MigrateTo(ctx, db, 116); err != nil {
-		t.Fatalf("migrating down to 116: %v", err)
+	if err := database.MigrateTo(ctx, db, 117); err != nil {
+		t.Fatalf("migrating down to 117: %v", err)
 	}
 	live := map[string]bool{}
 	rows, err := db.Query(`SELECT key, deleted_at IS NULL FROM assistant_agents`)

@@ -26,7 +26,7 @@
 - The permission modes, in this order: `default`, `manual`, `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`.
 - Every error key and every user-facing string goes in all nine locale files (`web/src/i18n/{ar,de,en,es,fr,ja,ko,pt,zh}.json`), translated: `web/src/i18n/i18n.test.ts` fails a value equal to English unless it is allow-listed. No native `title` tooltips. Web tests are Vitest without a DOM: test pure modules.
 - A new or changed repository query is run once against Postgres with `scripts/pg-scratch.sh` and `PREPARE` (`docs/claude/checking-sql-against-postgres.md`).
-- Migrations take the next free numbers: `000117`, `000118` and `000119` (renumbered when `main`'s `000116_repository_loom_setups` landed). Check `main` again before the pull request.
+- Migrations take the next free numbers: `000118`, `000119` and `000120` (renumbered twice: when `main`'s `000116_repository_loom_setups` landed, then its `000117_loom_session_status_since`). Check `main` again before the pull request.
 - `api/CLAUDE.md` and `web/CLAUDE.md` have no room: add no rule to either.
 - Each task updates `docs/ARCHITECTURE.md` for what it adds, and `make lint-docs` passes.
 
@@ -45,7 +45,7 @@
 ### Task 1: The place, account and permission mode columns
 
 **Files:**
-- Create: `api/internal/database/migrations/000117_assistant_agent_place.up.sql`, `.down.sql`
+- Create: `api/internal/database/migrations/000118_assistant_agent_place.up.sql`, `.down.sql`
 - Modify: `api/internal/model/assistant_agent.go`, `api/internal/repository/assistant_agent.go`
 - Test: `api/internal/repository/assistant_agent_test.go`, `api/internal/database/` (the DB suite that holds `TestDB_ViaAgent_KeysAndComments`)
 
@@ -201,7 +201,7 @@ func TestTransitionActionHandler_Options_AgentsAreChatAgents(t *testing.T)
 ### Task 5: The session's and the queued start's agent column
 
 **Files:**
-- Create: `api/internal/database/migrations/000118_loom_session_agent.up.sql`, `.down.sql`
+- Create: `api/internal/database/migrations/000119_loom_session_agent.up.sql`, `.down.sql`
 - Modify: `api/internal/model/loom_session.go`, `api/internal/repository/loom_session.go`, `api/internal/repository/agent_queued_start.go`, `api/internal/repository/assistant_agent.go`
 - Test: the three repositories' `_test.go` files
 
@@ -386,7 +386,7 @@ func TestDB_ViaAgent_SessionKeys(t *testing.T)
 ### Task 10: The action, its rules and its start
 
 **Files:**
-- Create: `api/internal/database/migrations/000119_start_session_agent.up.sql`, `.down.sql`
+- Create: `api/internal/database/migrations/000120_start_session_agent.up.sql`, `.down.sql`
 - Modify: `api/internal/service/transition_action.go`, `api/internal/model/transition_action.go`, `api/internal/service/agent_session_transition.go`
 - Test: `api/internal/handler/transition_action_test.go`, `api/internal/service/agent_session_transition_test.go`, `api/internal/service/transition_trigger_test.go`
 

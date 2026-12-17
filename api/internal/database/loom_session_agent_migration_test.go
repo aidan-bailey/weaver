@@ -10,7 +10,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 )
 
-// TestDB_LoomSessionAgentMigration pins 000118: a session and a queued start
+// TestDB_LoomSessionAgentMigration pins 000119: a session and a queued start
 // that exist before it have no agent, the agent column holds an assistant
 // agent's id and refuses any other, and the down migration drops both columns
 // and the pending-keys index, which the up migration then recreates.
@@ -18,8 +18,8 @@ func TestDB_LoomSessionAgentMigration(t *testing.T) {
 	ctx := context.Background()
 	db := dbtest.Open(t)
 
-	if err := database.MigrateTo(ctx, db, 117); err != nil {
-		t.Fatalf("migrating to 117: %v", err)
+	if err := database.MigrateTo(ctx, db, 118); err != nil {
+		t.Fatalf("migrating to 118: %v", err)
 	}
 	runSQL := func(query string, args ...any) {
 		t.Helper()
@@ -37,8 +37,8 @@ func TestDB_LoomSessionAgentMigration(t *testing.T) {
 	runSQL(`INSERT INTO loom_sessions (work_item_id, loom_workspace, title, status, ended_at)
 		VALUES ($1, 'ws', 't', 'ended', now())`, item)
 
-	if err := database.MigrateTo(ctx, db, 118); err != nil {
-		t.Fatalf("migrating to 118: %v", err)
+	if err := database.MigrateTo(ctx, db, 119); err != nil {
+		t.Fatalf("migrating to 119: %v", err)
 	}
 	var agent *string
 	if err := db.QueryRow(`SELECT agent_id::text FROM loom_sessions`).Scan(&agent); err != nil || agent != nil {
@@ -69,8 +69,8 @@ func TestDB_LoomSessionAgentMigration(t *testing.T) {
 	if n := indexes(); n != 1 {
 		t.Errorf("pending-keys indexes after up = %d, want 1", n)
 	}
-	if err := database.MigrateTo(ctx, db, 117); err != nil {
-		t.Fatalf("migrating down to 117: %v", err)
+	if err := database.MigrateTo(ctx, db, 118); err != nil {
+		t.Fatalf("migrating down to 118: %v", err)
 	}
 	var columns int
 	if err := db.QueryRow(`SELECT count(*) FROM information_schema.columns
@@ -80,8 +80,8 @@ func TestDB_LoomSessionAgentMigration(t *testing.T) {
 	if columns != 0 || indexes() != 0 {
 		t.Errorf("after the down migration: %d agent_id columns, %d pending-keys indexes; want none", columns, indexes())
 	}
-	if err := database.MigrateTo(ctx, db, 118); err != nil {
-		t.Fatalf("migrating up again to 118: %v", err)
+	if err := database.MigrateTo(ctx, db, 119); err != nil {
+		t.Fatalf("migrating up again to 119: %v", err)
 	}
 	if n := indexes(); n != 1 {
 		t.Errorf("pending-keys indexes after up again = %d, want 1", n)

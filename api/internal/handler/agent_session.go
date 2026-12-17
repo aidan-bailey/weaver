@@ -59,6 +59,7 @@ type agentSessionResponse struct {
 	SessionGroup       *string    `json:"session_group"`
 	Verdict            *string    `json:"verdict"`
 	WaitReason         *string    `json:"wait_reason"`
+	StatusSince        *string    `json:"status_since"`
 	SyncedAt           *time.Time `json:"synced_at"`
 	SyncError          *string    `json:"sync_error"`
 	EndedAt            *time.Time `json:"ended_at"`
@@ -131,7 +132,7 @@ func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
 	out := agentSessionResponse{
 		ID: s.ID, WorkItemID: s.WorkItemID, SourceRepositoryID: s.SourceRepositoryID, LoomWorkspace: s.LoomWorkspace,
 		LoomSessionID: s.LoomSessionID, Title: s.Title, Model: s.Model, Effort: s.Effort, StartedBy: s.StartedBy, Status: s.Status,
-		SessionGroup: s.SessionGroup, Verdict: s.Verdict, WaitReason: s.WaitReason, SyncedAt: utc(s.SyncedAt),
+		SessionGroup: s.SessionGroup, Verdict: s.Verdict, WaitReason: s.WaitReason, StatusSince: s.StatusSince, SyncedAt: utc(s.SyncedAt),
 		SyncError: s.SyncError, EndedAt: utc(s.EndedAt), CreatedAt: s.CreatedAt.UTC(), UpdatedAt: s.UpdatedAt.UTC(),
 		CloseRequestedAt: utc(s.CloseRequestedAt), CloseStep: s.CloseStep, CloseError: s.CloseError,
 		CloseSkipJobs: s.CloseSkipJobs, CloseWrapUpSentAt: utc(s.CloseWrapUpSentAt), CloseSkipWrapUp: s.CloseSkipWrapUp, ArchivedAt: utc(s.ArchivedAt),

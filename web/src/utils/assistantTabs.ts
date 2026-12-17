@@ -149,6 +149,21 @@ export function onRouteChange(
 }
 
 /**
+ * The user asked for the page's item back (the dock's "Show this page's chat"): onRouteChange's step
+ * for `item`, on the view the dock shows now (`view`) rather than the kept one (`kept`), so the view
+ * does not change under the user's eyes.
+ */
+export function onReturn(
+  s: TabState,
+  item: AssistantItemRef,
+  chatId: string | null,
+  opts: { ask: boolean; view: DockView; kept: DockView },
+): RouteStep {
+  const step = onRouteChange(s, item, chatId, { ask: opts.ask, view: opts.view })
+  return { state: { ...step.state, override: opts.view === opts.kept ? null : opts.view }, lookup: step.lookup }
+}
+
+/**
  * The user picked a row of the list, or a way in named an item: `chatId` is
  * its open chat, null for an agent's item with none. An open chat shows at
  * once; otherwise, with `ask`, the caller asks for the item's chat, which

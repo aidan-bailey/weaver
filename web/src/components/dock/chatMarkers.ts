@@ -11,7 +11,7 @@ export const MARKER_CLASS: Record<ChatMarker, string> = {
 /** The i18n key of a marker's screen-reader text. */
 export const MARKER_LABEL = {
   approval: 'assistant.list.awaitingApproval',
-  waiting: 'assistant.list.waiting',
+  waiting: 'assistant.list.answer',
   busy: 'assistant.list.working',
   unread: 'assistant.list.unread',
 } as const

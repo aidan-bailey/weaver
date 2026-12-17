@@ -211,6 +211,13 @@ func TestCreateLoomSessionQuery_WritesModelEffort(t *testing.T) {
 	}
 }
 
+// status_since sits directly after wait_reason, where scanLoomSession reads it.
+func TestLoomSessionColumns_IncludeStatusSince(t *testing.T) {
+	if !strings.Contains(loomSessionColumns, "wait_reason, status_since, synced_at") {
+		t.Errorf("loomSessionColumns lacks status_since directly after wait_reason: %s", loomSessionColumns)
+	}
+}
+
 func TestLoomSessionColumns_IncludeClose(t *testing.T) {
 	for _, want := range []string{
 		"close_requested_at", "close_requested_by", "close_step", "close_error",

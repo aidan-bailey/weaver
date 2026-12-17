@@ -2184,7 +2184,7 @@ func (s *AgentSessionService) relayError(ctx context.Context, row *model.LoomSes
 // applyState stores loom's state on the row and mirrors it on row.
 func (s *AgentSessionService) applyState(ctx context.Context, row *model.LoomSession, st loom.SessionState) {
 	at := s.now().UTC()
-	state := model.LoomSessionState{Status: st.Status, Group: st.Group, Verdict: st.Verdict, WaitReason: st.WaitReason}
+	state := model.LoomSessionState{Status: st.Status, Group: st.Group, Verdict: st.Verdict, WaitReason: st.WaitReason, Since: st.Since}
 	if err := s.sessions.UpdateState(ctx, row.ID, state, at); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("storing loom session state")
 		return
@@ -2193,6 +2193,7 @@ func (s *AgentSessionService) applyState(ctx context.Context, row *model.LoomSes
 	row.SessionGroup = nilIfBlank(st.Group)
 	row.Verdict = nilIfBlank(st.Verdict)
 	row.WaitReason = nilIfBlank(st.WaitReason)
+	row.StatusSince = nilIfBlank(st.Since)
 	row.SyncedAt = &at
 	row.SyncError = nil
 	s.storeUsage(ctx, row, st.Usage)

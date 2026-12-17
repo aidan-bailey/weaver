@@ -92,6 +92,8 @@ const SAME_VALUE_ALLOWED = new Set([
   'pullRequests.sidebar.sessionItem', // fr: "session" is the French word too
   'agentDock.title', // "Agents" is the French word too
   'agents.title',
+  'agents.column.actions', // fr: "Actions" is the French word too
+  'dock.topLine.pullRequest', // "PR #{{number}}": the abbreviation developers use in every locale but Arabic
   'agents.column.repository', // "Repository" in German
   'agents.column.status', // "Status" in German and Portuguese
   'admin.authentication.discord.title',

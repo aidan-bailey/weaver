@@ -69,10 +69,14 @@ export function useGraphItemAssign(): GraphItemAssign {
   // The nodes asking or saving, for the guard in `assign`, which must see one started this tick.
   const savingIds = useRef(new Set<string>())
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  // A save that settles after the view is gone must not start a timer nobody clears.
+  const mounted = useRef(true)
 
   useEffect(() => {
+    mounted.current = true
     const live = timers.current
     return () => {
+      mounted.current = false
       for (const timer of live.values()) clearTimeout(timer)
       // A view that goes away mid-question gets a Cancel.
       answerRef.current?.(false)
@@ -115,6 +119,7 @@ export function useGraphItemAssign(): GraphItemAssign {
   })
 
   const showAssigned = useCallback((id: string) => {
+    if (!mounted.current) return
     clearTimeout(timers.current.get(id))
     setAssigned((prev) => new Set(prev).add(id))
     timers.current.set(

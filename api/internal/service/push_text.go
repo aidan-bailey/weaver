@@ -2,6 +2,9 @@ package service
 
 import (
 	"fmt"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/aidan-bailey/weaver/internal/i18n"
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -73,5 +76,18 @@ func chatWaitNotification(lang, baseURL string, w model.DueChatWait) webpush.Not
 		Body:     ellipsize(body, pushBodyMax),
 		Navigate: weburl.WorkItemChat(baseURL, w.Namespace, w.ProjectKey, w.ItemNumber, w.AgentKey),
 		Tag:      fmt.Sprintf("chat:%s:%d", w.ConversationID, w.AttentionAt.Unix()),
+	}
+}
+
+// approvalNotification is what an item chat whose agent asks its owner to approve a call
+// sends: the item as the title, a fixed text naming the agent as the body (the call itself is
+// not shown), and that agent's chat on the item to open. The tag names the buzz by the time it
+// was sent, so a later approval of the chat shows apart from an earlier one.
+func approvalNotification(lang, baseURL string, t model.PushChatTarget, conversationID uuid.UUID, at time.Time) webpush.Notification {
+	return webpush.Notification{
+		Title:    ellipsize(fmt.Sprintf("%s-%d %s", t.ProjectKey, t.ItemNumber, t.ItemTitle), pushTitleMax),
+		Body:     ellipsize(i18n.T(lang, "push.chat.approval", "agent", t.AgentName), pushBodyMax),
+		Navigate: weburl.WorkItemChat(baseURL, t.Namespace, t.ProjectKey, t.ItemNumber, t.AgentKey),
+		Tag:      fmt.Sprintf("chat:%s:approval:%d", conversationID, at.Unix()),
 	}
 }

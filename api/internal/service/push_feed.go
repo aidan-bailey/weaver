@@ -22,6 +22,7 @@ type FeedPushSessions interface {
 // FeedPushChats claims the chat verdicts that are due.
 type FeedPushChats interface {
 	ClaimDueAttention(ctx context.Context, startedBy, now time.Time) ([]model.DueChatWait, error)
+	PushTarget(ctx context.Context, conversationID uuid.UUID) (*model.PushChatTarget, error)
 }
 
 // FeedPusher sends a notification to every device of a user (PushService).
@@ -130,4 +131,31 @@ func (s *FeedPushService) waitingOn(ctx context.Context) bool {
 	}
 	var on bool
 	return json.Unmarshal(st.Value, &on) == nil && on
+}
+
+// ApprovalWaiting buzzes the owner's devices for an approval that an item chat's agent has
+// asked of them for PushWaitDelay. The API process calls it from its own timer, because a
+// pending approval lives only in that process's memory. It tells the owner of an item chat
+// whose Feed entry exists (PushTarget), whether or not feature_assistant_waiting is on: the Feed
+// lists approvals either way. A chat with no target is silent; a failed lookup is logged and
+// the buzz is lost, as a failed send is.
+func (s *FeedPushService) ApprovalWaiting(ctx context.Context, conversationID uuid.UUID) {
+	if s.d.Chats == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.d.Budget)
+	defer cancel()
+	target, err := s.d.Chats.PushTarget(ctx, conversationID)
+	if errors.Is(err, model.ErrNotFound) {
+		log.Ctx(ctx).Debug().Str("conversation_id", conversationID.String()).Msg("an approval waited on a chat the Feed does not show")
+		return
+	}
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("conversation_id", conversationID.String()).Msg("finding who an approval waits on")
+		return
+	}
+	n := approvalNotification(pushLanguage(ctx, s.d.UserSettings, target.UserID), s.d.BaseURL, *target, conversationID, s.d.Now().UTC())
+	if s.d.Push.Notify(ctx, target.UserID, n) == 0 {
+		log.Ctx(ctx).Debug().Str("id", conversationID.String()).Msg("an approval wait reached no device")
+	}
 }

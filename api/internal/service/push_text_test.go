@@ -173,3 +173,49 @@ func TestChatWaitNotification(t *testing.T) {
 		t.Errorf("a named namespace and agent navigate to %q", got)
 	}
 }
+
+func TestApprovalNotification(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 1, 0, 0, time.UTC)
+	conv := uuid.New()
+	target := model.PushChatTarget{
+		UserID: uuid.New(), Namespace: model.DefaultNamespaceSlug, ProjectKey: "ADEVT", ItemNumber: 1568,
+		ItemTitle: "PWA for iPhone 15", AgentKey: "assistant", AgentName: "Assistant",
+	}
+	const base = "https://w.example"
+
+	got := approvalNotification("en", base, target, conv, at)
+	want := webpush.Notification{
+		Title:    "ADEVT-1568 PWA for iPhone 15",
+		Body:     "Assistant is waiting for your approval.",
+		Navigate: "https://w.example/d/projects/ADEVT/items/1568?tab=assistant&agent=assistant",
+		Tag:      fmt.Sprintf("chat:%s:approval:%d", conv, at.Unix()),
+	}
+	if got != want {
+		t.Errorf("approvalNotification = %+v, want %+v", got, want)
+	}
+	if got := approvalNotification("de", base, target, conv, at).Body; got != "Assistant wartet auf Ihre Freigabe." {
+		t.Errorf("in German the body is %q", got)
+	}
+
+	// A verdict's tag and an approval's differ, so a device shows each.
+	if verdict := chatWaitNotification("en", base, model.DueChatWait{ConversationID: conv, AttentionAt: at}).Tag; verdict == got.Tag {
+		t.Errorf("an approval and a verdict share the tag %q", got.Tag)
+	}
+
+	long := target
+	long.ItemTitle = strings.Repeat("T", 150)
+	long.AgentName = strings.Repeat("A", 300)
+	got = approvalNotification("en", base, long, conv, at)
+	if n := utf8.RuneCountInString(got.Title); n != 100 || !strings.HasSuffix(got.Title, "…") {
+		t.Errorf("a long title is cut to 100 characters, got %d", n)
+	}
+	if n := utf8.RuneCountInString(got.Body); n != 200 || !strings.HasSuffix(got.Body, "…") {
+		t.Errorf("a long agent name cuts the body to 200 characters, got %d", n)
+	}
+
+	other := target
+	other.Namespace, other.AgentKey = "acme", "planner"
+	if got := approvalNotification("en", base, other, conv, at).Navigate; got != "https://w.example/acme/projects/ADEVT/items/1568?tab=assistant&agent=planner" {
+		t.Errorf("a named namespace and agent navigate to %q", got)
+	}
+}

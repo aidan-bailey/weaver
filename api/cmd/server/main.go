@@ -673,8 +673,14 @@ func main() {
 	}
 	assistantRepo := repository.NewAssistantRepository(db)
 	authService.SetAgentLookup(assistantRepo) // sets the "via <agent>" mark on requests made with a chat's key
+	// An approval an item chat waits on lives in this process's memory, so this process's
+	// timer buzzes the owner's devices for it; the worker's check handles the other waits.
+	feedPush := service.NewFeedPushService(service.FeedPushDeps{
+		Chats: assistantRepo, Push: pushService, UserSettings: userSettingRepo, SystemSettings: systemSettingRepo, BaseURL: cfg.BaseURL,
+	})
 	assistantDeps := service.AssistantDeps{
 		Repo:          assistantRepo,
+		Push:          feedPush,
 		Settings:      systemSettingRepo,
 		KeyMinter:     authService,
 		KeyRevoker:    apiKeyRepo,

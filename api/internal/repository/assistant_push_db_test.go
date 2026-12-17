@@ -8,6 +8,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -275,5 +276,69 @@ func TestDB_FeedPushBackfill_LeavesNothingDue(t *testing.T) {
 	}
 	if got := c.claim(t, startedBy, startedBy); len(got) != 0 {
 		t.Errorf("a chat verdict was due after the backfill: %+v", got)
+	}
+}
+
+func TestDB_PushTarget(t *testing.T) {
+	db := dbtest.Migrated(t)
+	c := seedChatWorld(t, db, seedLabelWorld(t, db))
+	ctx := context.Background()
+
+	got, err := c.repo.PushTarget(ctx, c.conv)
+	if err != nil {
+		t.Fatalf("PushTarget: %v", err)
+	}
+	if got == nil || got.UserID != c.User || got.Namespace != "n1" || got.ProjectKey != "P1" || got.ItemNumber != 1 ||
+		got.ItemTitle != "A title" || got.AgentKey != "assistant" || got.AgentName == "" {
+		t.Errorf("PushTarget = %+v, want the owner, the item P1-1 and the Assistant agent", got)
+	}
+
+	// No verdict is needed, and nothing is marked: the lookup reads only.
+	if n := c.notifiedAt(t); n != nil {
+		t.Errorf("PushTarget marked the chat at %s", n)
+	}
+
+	// Each case breaks the world with one statement and finds no target; then mends it and finds one.
+	cases := []struct{ name, breaks, mends string }{
+		{"a General chat, with no item",
+			`UPDATE assistant_conversations SET work_item_id = NULL`,
+			`UPDATE assistant_conversations SET work_item_id = '` + c.I1.String() + `'`},
+		{"a closed chat",
+			`UPDATE assistant_conversations SET closed_at = now()`,
+			`UPDATE assistant_conversations SET closed_at = NULL`},
+		{"a deleted item",
+			`UPDATE work_items SET deleted_at = now()`,
+			`UPDATE work_items SET deleted_at = NULL`},
+		{"a deleted project",
+			`UPDATE projects SET deleted_at = now()`,
+			`UPDATE projects SET deleted_at = NULL`},
+		{"a deleted agent",
+			// A built-in agent can not be deleted, so the chat moves to a custom agent that is.
+			`WITH a AS (INSERT INTO assistant_agents (key, name, description, icon, instructions, tool_set, deleted_at)
+			     VALUES ('mine', 'Mine', 'd', 'i', 'x', 'assistant', now()) RETURNING id)
+			 UPDATE assistant_conversations SET agent_id = (SELECT id FROM a)`,
+			`UPDATE assistant_agents SET deleted_at = NULL WHERE key = 'mine'`},
+		{"an owner who is no longer an admin",
+			`UPDATE users SET global_role = 'user'`,
+			`UPDATE users SET global_role = 'admin'`},
+		{"an inactive owner",
+			`UPDATE users SET is_active = false`,
+			`UPDATE users SET is_active = true`},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			runSQL(t, db, tt.breaks)
+			if got, err := c.repo.PushTarget(ctx, c.conv); !errors.Is(err, model.ErrNotFound) || got != nil {
+				t.Fatalf("PushTarget = %+v, %v with the world broken, want model.ErrNotFound", got, err)
+			}
+			runSQL(t, db, tt.mends)
+			if got, err := c.repo.PushTarget(ctx, c.conv); err != nil || got == nil {
+				t.Fatalf("PushTarget = %+v, %v with the world mended, want the target: the case broke something else", got, err)
+			}
+		})
+	}
+
+	if _, err := c.repo.PushTarget(ctx, uuid.New()); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("PushTarget of an unknown conversation = %v, want model.ErrNotFound", err)
 	}
 }

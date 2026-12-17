@@ -96,6 +96,33 @@ func TestClaimDueAttentionQuery_Shape(t *testing.T) {
 	}
 }
 
+// TestPushChatTargetQuery_Shape pins the approval notification's lookup: the same rule as the
+// claim of a verdict for who is shown the chat (an admin, active, an open chat of a live item,
+// project and agent), without the verdict's and the mark's conditions, and no UPDATE: an
+// approval is told by the API process's own timer, so nothing is marked.
+func TestPushChatTargetQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"c.id = $1",
+		"JOIN work_items wi ON wi.id = c.work_item_id",
+		"c.closed_at IS NULL",
+		"wi.deleted_at IS NULL",
+		"p.deleted_at IS NULL",
+		"a.deleted_at IS NULL",
+		"u.global_role = 'admin'",
+		"u.is_active",
+		"SELECT c.user_id, n.slug, p.key, wi.item_number, wi.title, a.key, a.name",
+	} {
+		if !strings.Contains(pushChatTargetQuery, want) {
+			t.Errorf("pushChatTargetQuery lacks %q", want)
+		}
+	}
+	for _, not := range []string{"UPDATE", "attention_"} {
+		if strings.Contains(pushChatTargetQuery, not) {
+			t.Errorf("pushChatTargetQuery has %q: it must neither mark nor read a verdict", not)
+		}
+	}
+}
+
 // TestGetItemRefQuery_Shape pins that an item ref is found by conversation id
 // and not for a soft-deleted item (a General conversation has no item to join).
 func TestGetItemRefQuery_Shape(t *testing.T) {

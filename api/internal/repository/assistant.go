@@ -410,6 +410,37 @@ func (r *AssistantRepository) ClaimDueAttention(ctx context.Context, startedBy, 
 	return out, nil
 }
 
+// pushChatTargetQuery finds who an item chat's approval notification goes to and what it links
+// to: the owner, item and agent of an open chat of a live item, project and agent, when the
+// owner is an active admin, which is who the Feed shows the chat to (the conditions of
+// claimDueAttentionQuery, less the verdict's and the mark's). A General or temporary chat has no
+// item and so no row: that is how only item chats notify.
+const pushChatTargetQuery = `SELECT c.user_id, n.slug, p.key, wi.item_number, wi.title, a.key, a.name
+	FROM assistant_conversations c
+	JOIN work_items wi ON wi.id = c.work_item_id
+	JOIN projects p ON p.id = wi.project_id
+	JOIN namespaces n ON n.id = p.namespace_id
+	JOIN assistant_agents a ON a.id = c.agent_id AND a.deleted_at IS NULL
+	JOIN users u ON u.id = c.user_id AND u.is_active AND u.global_role = 'admin'
+	WHERE c.id = $1 AND c.closed_at IS NULL AND wi.deleted_at IS NULL AND p.deleted_at IS NULL`
+
+// PushTarget returns who an approval notification for the conversation goes to, and where it
+// links. model.ErrNotFound when the Feed would not show the chat to anyone: it is not an item
+// chat, or it is closed, or its item, project or agent is deleted, or its owner is not an
+// active admin.
+func (r *AssistantRepository) PushTarget(ctx context.Context, conversationID uuid.UUID) (*model.PushChatTarget, error) {
+	var t model.PushChatTarget
+	err := r.db.QueryRowContext(ctx, pushChatTargetQuery, conversationID).Scan(
+		&t.UserID, &t.Namespace, &t.ProjectKey, &t.ItemNumber, &t.ItemTitle, &t.AgentKey, &t.AgentName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("assistant push target: %w", model.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("finding the push target of an assistant conversation: %w", err)
+	}
+	return &t, nil
+}
+
 // ClearAttention drops the conversation's stored verdict and returns the new
 // turn number, which a judgement of that turn passes back to SetAttention.
 // model.ErrNotFound when there is no such conversation.

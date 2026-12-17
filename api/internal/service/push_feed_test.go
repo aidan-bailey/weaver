@@ -1,15 +1,18 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/webpush"
@@ -39,6 +42,15 @@ type fpChats struct {
 	calls     int
 	startedBy time.Time
 	now       time.Time
+
+	target    *model.PushChatTarget // what PushTarget answers
+	targetErr error
+	targetFor []uuid.UUID // the conversations PushTarget was asked about
+}
+
+func (f *fpChats) PushTarget(_ context.Context, conversationID uuid.UUID) (*model.PushChatTarget, error) {
+	f.targetFor = append(f.targetFor, conversationID)
+	return f.target, f.targetErr
 }
 
 func (f *fpChats) ClaimDueAttention(_ context.Context, startedBy, now time.Time) ([]model.DueChatWait, error) {
@@ -308,5 +320,79 @@ func TestFeedPush_Check_BudgetCountsBothKinds(t *testing.T) {
 	err := svc.Check(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "3 claimed waits were not sent") {
 		t.Fatalf("Check = %v, want an error naming 3 claimed waits not sent (one of four was sent)", err)
+	}
+}
+
+func TestFeedPush_ApprovalWaiting_Sends(t *testing.T) {
+	conv := uuid.New()
+	target := model.PushChatTarget{
+		UserID: uuid.New(), Namespace: "acme", ProjectKey: "ADEVT", ItemNumber: 1568,
+		ItemTitle: "PWA for iPhone 15", AgentKey: "planner", AgentName: "Planner",
+	}
+	chats := &fpChats{target: &target}
+	pusher := &fpPusher{accepted: 1}
+	// Neither Sessions nor the setting feature_assistant_waiting: the Feed lists approvals either way.
+	svc := newFeedPushWithChats(nil, chats, pusher, json.RawMessage(`false`))
+
+	svc.ApprovalWaiting(context.Background(), conv)
+
+	if len(chats.targetFor) != 1 || chats.targetFor[0] != conv {
+		t.Fatalf("PushTarget was asked about %v, want the conversation %s", chats.targetFor, conv)
+	}
+	if len(pusher.sent) != 1 || pusher.sent[0].user != target.UserID {
+		t.Fatalf("sent %+v, want one notification for the owner", pusher.sent)
+	}
+	got := pusher.sent[0].n
+	if got.Body != "Planner is waiting for your approval." {
+		t.Errorf("body = %q", got.Body)
+	}
+	if want := "https://w.example/acme/projects/ADEVT/items/1568?tab=assistant&agent=planner"; got.Navigate != want {
+		t.Errorf("navigate = %q, want %q", got.Navigate, want)
+	}
+	if want := fmt.Sprintf("chat:%s:approval:%d", conv, fpNow.Unix()); got.Tag != want {
+		t.Errorf("tag = %q, want %q", got.Tag, want)
+	}
+	if want := approvalNotification("en", pshBase, target, conv, fpNow); got != want {
+		t.Errorf("sent %+v, want %+v", got, want)
+	}
+}
+
+func TestFeedPush_ApprovalWaiting_NoTargetIsQuiet(t *testing.T) {
+	var logged bytes.Buffer
+	ctx := zerolog.New(&logged).Level(zerolog.DebugLevel).WithContext(context.Background())
+	chats := &fpChats{targetErr: fmt.Errorf("assistant conversation: %w", model.ErrNotFound)}
+	pusher := &fpPusher{accepted: 1}
+	newFeedPushWithChats(nil, chats, pusher, nil).ApprovalWaiting(ctx, uuid.New())
+
+	if len(pusher.sent) != 0 {
+		t.Errorf("sent %+v for a chat with no target", pusher.sent)
+	}
+	for _, level := range []string{`"level":"error"`, `"level":"warn"`} {
+		if strings.Contains(logged.String(), level) {
+			t.Errorf("a missing target logged %s: %s", level, logged.String())
+		}
+	}
+}
+
+func TestFeedPush_ApprovalWaiting_LookupErrorIsLoggedNotSent(t *testing.T) {
+	var logged bytes.Buffer
+	ctx := zerolog.New(&logged).WithContext(context.Background())
+	chats := &fpChats{targetErr: errors.New("db down")}
+	pusher := &fpPusher{accepted: 1}
+	newFeedPushWithChats(nil, chats, pusher, nil).ApprovalWaiting(ctx, uuid.New())
+
+	if len(pusher.sent) != 0 {
+		t.Errorf("sent %+v after a failed lookup", pusher.sent)
+	}
+	if !strings.Contains(logged.String(), `"level":"warn"`) || !strings.Contains(logged.String(), "db down") {
+		t.Errorf("a failed lookup was logged as %q, want a warning naming the error", logged.String())
+	}
+}
+
+func TestFeedPush_ApprovalWaiting_WithoutChatsDoesNothing(t *testing.T) {
+	pusher := &fpPusher{accepted: 1}
+	newFeedPush(nil, pusher, 0).ApprovalWaiting(context.Background(), uuid.New()) // Chats nil: must not panic
+	if len(pusher.sent) != 0 {
+		t.Errorf("sent %+v", pusher.sent)
 	}
 }

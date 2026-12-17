@@ -6,6 +6,7 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext } from '@playwright/test';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
+import { withCleanup } from '../../lib/cleanup';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -162,5 +163,67 @@ test.describe('Git hosting of a repository copy', () => {
       rmSync(dir, { recursive: true, force: true });
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }
+  });
+
+  test('the clone URL announces a copy only when the copy worked, with one tick', async ({ page, request, testUser, testProject }) => {
+    const name = `hosted-${randomUUID().slice(0, 8)}`;
+    const repo = await api.createNamespaceRepository(request, getAdminToken(), 'default', {
+      url: `weaver-e2e/${name}`,
+      name,
+    });
+    await withCleanup(
+      'clone URL copy',
+      async () => {
+        await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
+        await page.goto(`/d/projects/${testProject.key}/settings?tab=repositories`);
+        const field = page.getByLabel('Clone URL', { exact: true });
+        await expect(field).toBeVisible({ timeout: 15000 });
+        const row = field.locator('..');
+        const copy = row.getByRole('button', { name: 'Copy clone URL', exact: true });
+        const status = row.getByRole('status');
+        const tick = copy.locator('path[d="M3.5 8.5l3 3 6-7"]');
+        await expect(status).toHaveText('');
+
+        // A copy that works: the status says so for a screen reader, and the button's tick is the row's only mark.
+        await copy.click();
+        await expect(status).toHaveText('Clone URL copied');
+        await expect(tick).toHaveCount(1);
+        await expect(row.locator('svg')).toHaveCount(1);
+        await expect(status.locator('svg')).toHaveCount(0);
+
+        // A copy that fails: the clipboard refuses, and so does the fallback the button tries next.
+        await page.addInitScript(() => {
+          const w = window as unknown as { __copyFailures: string[] };
+          w.__copyFailures = [];
+          Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: {
+              writeText: () => {
+                w.__copyFailures.push('writeText');
+                return Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError'));
+              },
+            },
+          });
+          const run = document.execCommand.bind(document);
+          document.execCommand = (command: string, showUI?: boolean, value?: string) => {
+            if (command !== 'copy') return run(command, showUI, value);
+            w.__copyFailures.push('copy');
+            return false;
+          };
+        });
+        await page.reload();
+        await expect(field).toBeVisible({ timeout: 15000 });
+        await expect(status).toHaveText('');
+        await copy.click();
+        await page.waitForFunction(() => (window as unknown as { __copyFailures: string[] }).__copyFailures.length === 2);
+        // The click's handler has finished: a copied state set on the click, or after the failure, would show by now.
+        // Read once, not with a retrying expect: an announcement clears itself after 2 s, which a retry would wait out.
+        await page.waitForTimeout(500);
+        expect(await status.textContent()).toBe('');
+        expect(await tick.count()).toBe(0);
+        expect(await page.evaluate(() => (window as unknown as { __copyFailures: string[] }).__copyFailures)).toEqual(['writeText', 'copy']);
+      },
+      () => api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id),
+    );
   });
 });

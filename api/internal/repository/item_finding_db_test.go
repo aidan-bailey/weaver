@@ -797,6 +797,107 @@ func TestDB_ItemFindings_RestoreOfAnUnreportedFindingNeverReopensIt(t *testing.T
 	}
 }
 
+// Restore's three outcomes, one call after another: a dismissed finding some
+// item reports is restored, a dismissed one nobody reports is deleted, and one
+// that is not dismissed is left as it is.
+func TestDB_ItemFindings_RestoreOutcomes(t *testing.T) {
+	for _, c := range []struct {
+		name               string
+		dismiss, unreport  bool
+		wantChanged        bool
+		wantRow, wantShown bool
+	}{
+		{"dismissed and reported", true, false, true, true, true},
+		{"dismissed and unreported", true, true, true, false, false},
+		{"not dismissed", false, false, false, true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newFindingEnv(t)
+			ids := e.items(2)
+			x, y := ids[0], ids[1]
+			ctx := context.Background()
+			e.apply(x, finding(model.FindingStale, y, "x", "y", "why"))
+			id := e.onlyRow().ID
+			if c.dismiss {
+				if _, err := e.r.Dismiss(ctx, id, nil, e.now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.unreport {
+				e.apply(x)
+			}
+
+			changed, err := e.r.Restore(ctx, id)
+			if err != nil || changed != c.wantChanged {
+				t.Fatalf("Restore = %v, %v, want %v", changed, err, c.wantChanged)
+			}
+			rows := e.rows()
+			if (len(rows) == 1) != c.wantRow {
+				t.Fatalf("rows = %+v, want a row: %v", rows, c.wantRow)
+			}
+			if c.wantRow && rows[0].DismissedAt != nil {
+				t.Errorf("row = %+v, want it not dismissed", rows[0])
+			}
+			if got := e.list(x, false); (len(got) == 1) != c.wantShown {
+				t.Errorf("ListForItem(x) = %+v, want it shown: %v", got, c.wantShown)
+			}
+		})
+	}
+}
+
+// A check that reports a dismissed finding again while a restore runs, after
+// the restore's un-dismiss found it unreported and before its delete reads it,
+// leaves the delete nothing to do; the restore then clears the dismissal of
+// the finding that is reported again. The check's uncommitted report holds
+// the row, so the delete waits for it: the un-dismiss skips a row whose
+// committed version does not match without waiting, and the delete, which
+// does match it, waits and then re-reads the reported row.
+func TestDB_ItemFindings_RestoreRacingAReportRestoresIt(t *testing.T) {
+	e := newFindingEnv(t)
+	ids := e.items(2)
+	x, y := ids[0], ids[1]
+	ctx := context.Background()
+	e.apply(x, finding(model.FindingStale, y, "x", "y", "why"))
+	id := e.onlyRow().ID
+	if _, err := e.r.Dismiss(ctx, id, nil, e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.apply(x) // nobody reports it; the dismissal keeps the row
+
+	report := e.holdQueueLock(x)
+	if _, err := report.ExecContext(ctx, `UPDATE item_findings SET reported_by_a = true WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		changed bool
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		changed, err := e.r.Restore(ctx, id)
+		done <- result{changed, err}
+	}()
+	select {
+	case r := <-done:
+		t.Fatalf("Restore returned while the report held the row: %v, %v", r.changed, r.err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if err := report.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		if r.err != nil || !r.changed {
+			t.Errorf("Restore = %v, %v, want true", r.changed, r.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Restore still waiting 10s after the report committed")
+	}
+	if row := e.onlyRow(); row.DismissedAt != nil || !row.ReportedByA {
+		t.Errorf("row = %+v, want it reported and no longer dismissed", row)
+	}
+}
+
 func TestDB_ItemFindings_GetForItem(t *testing.T) {
 	e := newFindingEnv(t)
 	ids := e.items(3)

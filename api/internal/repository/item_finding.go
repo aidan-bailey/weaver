@@ -201,7 +201,8 @@ const (
 	// itemFindingRestoreQuery clears the dismissal of a finding some item still
 	// reports. A finding nobody reports is left to itemFindingRestoreDeleteQuery,
 	// so a check that reports it between the two statements is not undone: the
-	// check's upsert locks the row, and the delete then re-reads it.
+	// check's upsert locks the row, and the delete then re-reads it. When
+	// neither changes a row, the un-dismiss runs again and finds the report.
 	itemFindingRestoreQuery = `UPDATE item_findings SET dismissed_at = NULL, dismissed_by = NULL
 	WHERE id = $1::uuid AND dismissed_at IS NOT NULL AND (reported_by_a OR reported_by_b)`
 
@@ -587,6 +588,17 @@ func (r *ItemCheckRepository) Restore(ctx context.Context, findingID uuid.UUID) 
 	deleted, err := rowsChanged(res, "deleting an unreported finding")
 	if err != nil {
 		return false, err
+	}
+	if !restored && !deleted {
+		// A check reported the finding between the two statements: the delete
+		// waited for it and found it reported, so it can be restored now.
+		res, err = tx.ExecContext(ctx, itemFindingRestoreQuery, findingID)
+		if err != nil {
+			return false, fmt.Errorf("restoring finding %s: %w", findingID, err)
+		}
+		if restored, err = rowsChanged(res, "restoring finding"); err != nil {
+			return false, err
+		}
 	}
 	changed = restored || deleted
 	if err := tx.Commit(); err != nil {

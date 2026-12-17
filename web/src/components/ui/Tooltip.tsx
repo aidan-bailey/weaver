@@ -65,6 +65,8 @@ const arrowClasses = {
 
 export function Tooltip({ content, children, position = 'top', className, style: wrapperStyle, maxWidth }: TooltipProps) {
   const [visible, setVisible] = useState(false)
+  // From the pointer or focus arriving to it leaving: the show delay, then the tooltip itself.
+  const [armed, setArmed] = useState(false)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const triggerRef = useRef<HTMLSpanElement>(null)
   const tooltipRef = useRef<HTMLSpanElement>(null)
@@ -89,23 +91,28 @@ export function Tooltip({ content, children, position = 'top', className, style:
     }
   }, [])
 
-  // A wheel or a scroll can move the trigger out from under a still pointer, which fires
-  // no mouseleave, and the fixed tooltip would stay where the trigger was.
+  // A wheel (a zoom or a scroll the user makes) can move the trigger out from under a still
+  // pointer, which fires no mouseleave, and the fixed tooltip would stay where the trigger was.
+  // A wheel during the show delay cancels the show too. Scroll events are not listened to: a
+  // page's own scrolling (a chat following its replies) would hide every tooltip under a
+  // resting pointer.
   useEffect(() => {
-    if (!visible) return
-    const dismiss = () => setVisible(false)
+    if (!armed) return
+    const dismiss = () => {
+      if (timerRef.current) clearTimeout(timerRef.current)
+      timerRef.current = null
+      setVisible(false)
+      setArmed(false)
+    }
     const options = { capture: true, passive: true }
     window.addEventListener('wheel', dismiss, options)
-    window.addEventListener('scroll', dismiss, options)
-    return () => {
-      window.removeEventListener('wheel', dismiss, options)
-      window.removeEventListener('scroll', dismiss, options)
-    }
-  }, [visible])
+    return () => window.removeEventListener('wheel', dismiss, options)
+  }, [armed])
 
   if (!content) return <>{children}</>
 
   function show() {
+    setArmed(true)
     timerRef.current = setTimeout(() => setVisible(true), 300)
   }
 
@@ -113,6 +120,7 @@ export function Tooltip({ content, children, position = 'top', className, style:
     if (timerRef.current) clearTimeout(timerRef.current)
     timerRef.current = null
     setVisible(false)
+    setArmed(false)
   }
 
   return (

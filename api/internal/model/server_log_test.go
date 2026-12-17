@@ -162,6 +162,26 @@ func TestServerLogEntry_Normalize_CollidingKeysKeepTheSameValue(t *testing.T) {
 	}
 }
 
+// A string holding the six characters \u0000 is text, not a NUL: it encodes
+// as \\u0000 and is kept, while a real NUL the cleaner cannot reach still
+// replaces the metadata.
+func TestServerLogEntry_Normalize_LiteralEscapeTextIsKept(t *testing.T) {
+	for _, s := range []string{`\u0000`, `\\u0000`, `a\u0000b`} {
+		e := ServerLogEntry{Metadata: map[string]any{"s": s}}
+		e.Normalize()
+		if e.Metadata["s"] != s || len(e.Metadata) != 1 {
+			t.Errorf("metadata for %q = %v, want it kept", s, e.Metadata)
+		}
+	}
+	// A literal backslash before a real NUL: the NUL's escape follows an
+	// escaped backslash, so it is a real one.
+	e := ServerLogEntry{Metadata: map[string]any{"s": struct{ V string }{`\` + "\x00"}}}
+	e.Normalize()
+	if e.Metadata["truncated"] != true || len(e.Metadata) != 1 {
+		t.Errorf("metadata = %v, want only truncated", e.Metadata)
+	}
+}
+
 func TestServerLogEntry_Normalize_UnencodableMetadataReplaced(t *testing.T) {
 	e := ServerLogEntry{Metadata: map[string]any{"f": func() {}}}
 	e.Normalize()

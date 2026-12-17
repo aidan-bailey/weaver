@@ -148,9 +148,32 @@ func (e *ServerLogEntry) Normalize() {
 		// A NUL a value of some other type still carries encodes as \u0000,
 		// which Postgres jsonb rejects and which would fail a whole batch.
 		raw, err := json.Marshal(e.Metadata)
-		if err != nil || len(raw) > serverLogMetadataMax || bytes.Contains(raw, []byte(`\u0000`)) {
+		if err != nil || len(raw) > serverLogMetadataMax || hasEncodedNUL(raw) {
 			e.Metadata = map[string]any{"truncated": true}
 		}
+	}
+}
+
+// hasEncodedNUL reports whether JSON text holds the escape \u0000. A
+// backslash run before the u decides it: an odd run ends in the escape's own
+// backslash, while an even one is escaped backslashes followed by the text
+// "u0000", as a string holding the six characters \u0000 encodes.
+func hasEncodedNUL(raw []byte) bool {
+	const esc = `\u0000`
+	for i := 0; ; {
+		j := bytes.Index(raw[i:], []byte(esc))
+		if j < 0 {
+			return false
+		}
+		at := i + j
+		run := 0
+		for k := at - 1; k >= 0 && raw[k] == '\\'; k-- {
+			run++
+		}
+		if run%2 == 0 {
+			return true
+		}
+		i = at + 1
 	}
 }
 

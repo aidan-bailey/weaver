@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -801,6 +802,28 @@ func (e *runEnv) approvalContent(t *testing.T) map[string]any {
 	return found[0]
 }
 
+// approvalEvent waits until the hub's backlog holds the approval_requested
+// event of approval, and returns it as the panel receives it.
+func (e *runEnv) approvalEvent(t *testing.T, approval string) assistant.Event {
+	t.Helper()
+	var found *assistant.Event
+	eventually(t, "the approval published", func() bool {
+		backlog, _, cancel, err := e.svc.Subscribe(context.Background(), e.admin, e.conv, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		for _, ev := range backlog {
+			if ev.Type == assistant.EventApprovalRequested && ev.ApprovalID == approval {
+				found = &ev
+				return true
+			}
+		}
+		return false
+	})
+	return *found
+}
+
 func (e *runEnv) pendingApprovals(t *testing.T) int {
 	t.Helper()
 	v, err := e.svc.Conversation(context.Background(), e.admin, e.conv, nil, 50)
@@ -860,6 +883,9 @@ func TestRunApproval_AllowedCallAnsweredAndStoredAuto(t *testing.T) {
 	if got.conv != e.conv || got.approval != "ap-1" || got.answer != (assistant.ApprovalAnswer{Allow: true}) {
 		t.Fatalf("answered %+v", got)
 	}
+	if ev := e.approvalEvent(t, "ap-1"); !ev.Auto || ev.Reason != "" || len(ev.ReasonParams) != 0 {
+		t.Fatalf("published %+v, want auto with no reason", ev)
+	}
 	eventually(t, "approval stored", func() bool { return len(e.repo.messages()) == 2 })
 	c := e.approvalContent(t)
 	if c["auto"] != true || c["reason"] != nil || c["reason_params"] != nil {
@@ -893,6 +919,10 @@ func TestRunApproval_RefusedCallAnsweredWithReason(t *testing.T) {
 	got := e.runner.answersCopy()[0].answer
 	if got.Allow || got.ForChat || !strings.Contains(got.Message, "status") {
 		t.Fatalf("answered %+v", got)
+	}
+	if ev := e.approvalEvent(t, "ap-1"); !ev.Auto || ev.Reason != "fields" ||
+		!maps.Equal(ev.ReasonParams, map[string]string{"fields": "status", "tool": "update_items"}) {
+		t.Fatalf("published %+v, want auto with reason fields on status", ev)
 	}
 	eventually(t, "approval stored", func() bool { return len(e.repo.messages()) == 2 })
 	c := e.approvalContent(t)
@@ -952,6 +982,9 @@ func TestRunApproval_UserTurnApprovalLeftToTheUser(t *testing.T) {
 	c := e.approvalContent(t)
 	if _, has := c["auto"]; has {
 		t.Fatalf("stored %v", c)
+	}
+	if ev := e.approvalEvent(t, "ap-1"); ev.Auto || ev.Reason != "" {
+		t.Fatalf("published %+v, want the user's to answer", ev)
 	}
 	// No answer and no refusal: the approval stays pending (above), and once
 	// the consumer is past it no hook it could start is still running.

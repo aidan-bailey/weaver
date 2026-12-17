@@ -127,7 +127,7 @@ async function sessionOf(request: APIRequestContext, testUser: TestUser, key: st
     headers: { Authorization: `Bearer ${testUser.token}` },
   });
   if (!res.ok()) throw new Error(`Get agent session failed (${res.status()}): ${await res.text()}`);
-  return (await res.json()).data.session as { close_requested_at: string | null; ended_at: string | null } | null;
+  return (await res.json()).data.session as { close_requested_at: string | null; ended_at: string | null; head: string | null } | null;
 }
 
 const REFUSAL = 'land e2e: the branch is behind main: merge main into the session first';

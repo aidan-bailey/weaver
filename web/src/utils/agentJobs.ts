@@ -168,15 +168,16 @@ function jumpsToTail(held: HeldLog): boolean {
  * appendLog adds a log page to the log held. A reset page, no log yet, or the tail page read after MAX_CATCHUP_PAGES full
  * pages (marked cut) replaces it; any other page is appended. The text is then trimmed to `max` characters at the next line
  * break, and marked cut. `end` is always the page's, loom's byte offset, never a string length. `fullPages` counts the full
- * pages in a row, afresh from a replacing page and back to 0 at a page that isn't full.
+ * pages appended in a row, and is 0 after a replacing page (the tail: what lies behind it is older and not wanted) and after
+ * a page that isn't full.
  */
 export function appendLog(held: HeldLog | undefined, page: JobLog, max: number = MAX_LOG_CHARS): HeldLog {
   const full = isFullPage(page) ? 1 : 0
   let next: HeldLog
   if (held === undefined || page.reset) {
-    next = { text: page.text, end: page.end, cut: page.cut, fullPages: full }
+    next = { text: page.text, end: page.end, cut: page.cut, fullPages: 0 }
   } else if (jumpsToTail(held)) {
-    next = { text: page.text, end: page.end, cut: true, fullPages: full }
+    next = { text: page.text, end: page.end, cut: true, fullPages: 0 }
   } else {
     next = { text: held.text + page.text, end: page.end, cut: held.cut, fullPages: full === 1 ? held.fullPages + 1 : 0 }
   }

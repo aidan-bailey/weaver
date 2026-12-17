@@ -225,15 +225,27 @@ describe('appendLog', () => {
     it('resets the count at a page that is not full', () => {
       expect(appendLog(held({ end: 100, fullPages: 3 }), page({ text: 'y', start: 100, end: 101 })).fullPages).toBe(0)
     })
-    it('starts the count afresh at a reset page or a first page', () => {
-      expect(appendLog(held({ end: 100, fullPages: 3 }), full(500, { reset: true })).fullPages).toBe(1)
+    it('restarts the count at 0 at a reset page or a first page, full or not: the page is the tail, with nothing newer behind it', () => {
+      expect(appendLog(held({ end: 100, fullPages: 3 }), full(500, { reset: true })).fullPages).toBe(0)
       expect(appendLog(held({ end: 100, fullPages: 3 }), page({ text: 'y', start: 0, end: 5, reset: true })).fullPages).toBe(0)
-      expect(appendLog(undefined, full(0)).fullPages).toBe(1)
+      expect(appendLog(undefined, full(0)).fullPages).toBe(0)
+    })
+    it('leaves a live job to its poll after a full reset page', () => {
+      const before = held({ text: 'old\n', end: 100, fullPages: 2 })
+      const next = appendLog(before, full(500, { reset: true }))
+      expect(readAgain(before, next, true)).toBe(false)
+      expect(logAfter(next)).toBe(String(next.end))
     })
     it('replaces the held log by the tail page read after MAX_CATCHUP_PAGES full pages, marking it cut', () => {
       const behind = held({ text: 'old\n', end: 1000, fullPages: MAX_CATCHUP_PAGES })
       expect(appendLog(behind, page({ text: 'tail', start: 5000, end: 5004 }))).toEqual({ text: 'tail', end: 5004, cut: true, fullPages: 0 })
-      expect(appendLog(behind, full(9000)).fullPages).toBe(1)
+      expect(appendLog(behind, full(9000)).fullPages).toBe(0)
+    })
+    it('leaves a live job to its poll after a full tail page', () => {
+      const behind = held({ text: 'old\n', end: 1000, fullPages: MAX_CATCHUP_PAGES })
+      const next = appendLog(behind, full(9000))
+      expect(readAgain(behind, next, true)).toBe(false)
+      expect(logAfter(next)).toBe(String(next.end))
     })
     it('still appends after one page fewer than MAX_CATCHUP_PAGES', () => {
       const behind = held({ text: 'old\n', end: 1000, fullPages: MAX_CATCHUP_PAGES - 1 })

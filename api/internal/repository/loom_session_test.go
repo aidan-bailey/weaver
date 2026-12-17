@@ -434,7 +434,7 @@ func TestSetMergedQuery_Shape(t *testing.T) {
 // SetUsage runs only against Postgres; this pins that it writes JSONB to an
 // active row and never touches an ended one.
 func TestSetUsageQuery_Shape(t *testing.T) {
-	for _, want := range []string{"SET usage = $2::jsonb", "WHERE id = $1 AND ended_at IS NULL", "updated_at = now()"} {
+	for _, want := range []string{"SET usage = $2::jsonb", "WHERE id = $1 AND ended_at IS NULL", "updated_at = now()", "$3::timestamptz IS NULL", "<= $3::timestamptz"} {
 		if !strings.Contains(setUsageQuery, want) {
 			t.Errorf("setUsageQuery lacks %q", want)
 		}

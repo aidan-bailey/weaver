@@ -226,13 +226,26 @@ func (r *LoomSessionRepository) SetAPIKey(ctx context.Context, id, keyID uuid.UU
 }
 
 // setUsageQuery writes the session's usage as JSONB, to an active row only: an
-// ended row's figures are the final ones.
+// ended row's figures are the final ones. It keeps a newer stored block: $3 is
+// the new block's at (NULL when it has none a time can be read from, which
+// stores unconditionally), and a stored block with no readable at is replaced.
+// The CASE keeps Postgres from casting a stored at that is not an RFC 3339 time
+// (a cast of one fails the whole write), as far as a pattern can tell: it does
+// not know a 30th of February.
 const setUsageQuery = `UPDATE loom_sessions SET usage = $2::jsonb, updated_at = now()
-	WHERE id = $1 AND ended_at IS NULL`
+	WHERE id = $1 AND ended_at IS NULL
+	AND CASE
+		WHEN $3::timestamptz IS NULL THEN true
+		WHEN usage IS NULL OR coalesce(usage->>'at', '') = '' THEN true
+		WHEN usage->>'at' !~ '^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$' THEN true
+		ELSE (usage->>'at')::timestamptz <= $3::timestamptz
+	END`
 
 // SetUsage stores what loom last reported the session as having used. An ended
-// row is left alone, and a nil u does nothing (it would store a JSON null, which
-// reads back as no figures at all).
+// row is left alone, a nil u does nothing (it would store a JSON null, which
+// reads back as no figures at all), and a block older than the stored one is
+// dropped, so a live read that lands after the close machine's cannot
+// replace its final figures.
 func (r *LoomSessionRepository) SetUsage(ctx context.Context, id uuid.UUID, u *model.LoomSessionUsage) error {
 	if u == nil {
 		return nil
@@ -241,7 +254,11 @@ func (r *LoomSessionRepository) SetUsage(ctx context.Context, id uuid.UUID, u *m
 	if err != nil {
 		return fmt.Errorf("encoding loom session usage: %w", err)
 	}
-	return r.exec(ctx, "storing loom session usage", setUsageQuery, id, string(b))
+	var at *time.Time
+	if t, err := time.Parse(time.RFC3339, u.At); err == nil {
+		at = &t
+	}
+	return r.exec(ctx, "storing loom session usage", setUsageQuery, id, string(b), at)
 }
 
 // setBranchQuery keeps the first branch stored: a row that has one is left alone.

@@ -433,3 +433,73 @@ func TestDB_LoomSession_UpdateState_StoresStatusSince(t *testing.T) {
 		t.Errorf("StatusSince = %s after a read with no since, want nil", loomStrText(got))
 	}
 }
+
+// A live read's usage can reach the store after the close machine stored a
+// newer block; the older block must not replace it. A block with no usable at
+// stores unconditionally, and so does one over an empty or unreadable stored at.
+func TestDB_LoomSession_SetUsage_KeepsTheNewerBlock(t *testing.T) {
+	db := dbtest.Migrated(t)
+	id, itemID := seedWhereaboutsSession(t, db)
+	r := NewLoomSessionRepository(db)
+	ctx := context.Background()
+	t1, t2, t3 := "2026-12-14T10:00:00Z", "2026-12-14T10:05:00Z", "2026-12-14T10:10:00+00:00"
+
+	usd := func(step string) float64 {
+		t.Helper()
+		s, err := r.GetForItem(ctx, id, itemID)
+		if err != nil || s == nil || s.Usage == nil {
+			t.Fatalf("%s: GetForItem: %v, %v", step, s, err)
+		}
+		return s.Usage.USD
+	}
+	set := func(step string, usd float64, at string) {
+		t.Helper()
+		if err := r.SetUsage(ctx, id, &model.LoomSessionUsage{USD: usd, At: at}); err != nil {
+			t.Fatalf("%s: SetUsage: %v", step, err)
+		}
+	}
+	// A row with no usage takes the first block, whatever its at.
+	set("first", 2, t2)
+	if got := usd("first"); got != 2 {
+		t.Fatalf("first: usd = %v, want 2", got)
+	}
+	// An older block leaves the newer one.
+	set("older", 1, t1)
+	if got := usd("older"); got != 2 {
+		t.Errorf("older block replaced the newer: usd = %v, want 2", got)
+	}
+	// The same instant and a later one replace it.
+	set("same", 2.5, t2)
+	if got := usd("same"); got != 2.5 {
+		t.Errorf("same instant: usd = %v, want 2.5", got)
+	}
+	set("newer", 3, t3)
+	if got := usd("newer"); got != 3 {
+		t.Errorf("newer block: usd = %v, want 3", got)
+	}
+	// A block with an empty or unparseable at stores whatever is there.
+	set("empty at", 4, "")
+	if got := usd("empty at"); got != 4 {
+		t.Errorf("empty at: usd = %v, want 4", got)
+	}
+	// A stored block with an empty at is replaced by any block.
+	set("over an empty at", 5, t1)
+	if got := usd("over an empty at"); got != 5 {
+		t.Errorf("over an empty at: usd = %v, want 5", got)
+	}
+	set("unparseable at", 6, "yesterday")
+	if got := usd("unparseable at"); got != 6 {
+		t.Errorf("unparseable at: usd = %v, want 6", got)
+	}
+	// A stored at that is not a time is replaced rather than failing the write.
+	set("over an unparseable at", 7, t1)
+	if got := usd("over an unparseable at"); got != 7 {
+		t.Errorf("over an unparseable at: usd = %v, want 7", got)
+	}
+	// So is one that looks like a time and is not one.
+	set("impossible at", 8, "2026-13-45T00:00:00Z")
+	set("over an impossible at", 9, t1)
+	if got := usd("over an impossible at"); got != 9 {
+		t.Errorf("over an impossible at: usd = %v, want 9", got)
+	}
+}

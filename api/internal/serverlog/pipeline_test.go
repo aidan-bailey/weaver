@@ -451,14 +451,24 @@ func TestPipeline_ShutdownGivesUpWhenContextEnds(t *testing.T) {
 	// A sink that ignores its context, so only Shutdown's own wait on its
 	// deadline can return it while the write hangs.
 	release := make(chan struct{})
+	writing := make(chan struct{}, 1)
 	sink := sinkFunc(func(context.Context, []model.ServerLogEntry) error {
+		writing <- struct{}{}
 		<-release
 		return nil
 	})
-	p := NewPipeline(Options{Source: "api", Sink: sink, WriteAttempts: 1, WriteTimeout: time.Minute})
+	p := NewPipeline(Options{Source: "api", Sink: sink, WriteAttempts: 1, WriteTimeout: time.Minute,
+		FlushInterval: time.Millisecond})
 	wait := startPipeline(p)
 	defer func() { close(release); wait() }()
 	p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "x"})
+	// Run's write is in flight: Shutdown can only wait on it, not drive the
+	// loop itself.
+	select {
+	case <-writing:
+	case <-time.After(waitFor):
+		t.Fatal("the sink was never written to")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	start := time.Now()

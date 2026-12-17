@@ -172,7 +172,7 @@ answers code requests with `mirror_unavailable` and serves no git.
 **Send to GitHub.** On a GitHub repository's code page, and on a merged pull request, a namespace
 owner or admin (or a system admin) who is signed in to Weaver can send one branch of Weaver's copy to
 GitHub, as a fast-forward of GitHub's branch or as a new branch. An API key cannot send, whoever owns
-it. The worker does the push, within about 15 seconds of the press, with the credential it already
+it; but a system admin's API key is as powerful as the admin (it can create or reset an account through the admin API and sign in as it), so do not give one to an agent that must not send. The worker does the push, within about 15 seconds of the press, with the credential it already
 syncs the repository with, so that credential needs write access:
 
 - a repository's own **fine-grained token** needs read and write access to **Contents**, and a

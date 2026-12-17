@@ -61,7 +61,10 @@ Nothing else ever does.
 Each of these makes the project a failure even if Send works.
 
 - Anything reaches GitHub without an owner or admin pressing Send in a signed-in browser
-  session: an agent's API key, a script, a retry of something nobody confirmed.
+  session: an agent's API key, a script, a retry of something nobody confirmed. (As built, a key
+  cannot send and cannot turn itself into its own user's session, but a system admin's
+  read-write key can still create or reset an account through the admin API and sign in as it;
+  see "My calls", 1.)
 - A send overwrites or removes anything on GitHub: a force, a non-fast-forward, a deletion, a
   tag.
 - A send carries a commit other than the one confirmed.
@@ -515,7 +518,14 @@ English, in `web/src/i18n/en.json`, with the other eight locales translated. Err
 1. **An API key can't send, even an owner's.** Only a signed-in browser session can. This is
    what "agents get no tool for it" needs to be true, since agents often hold their owner's key.
    A script holding an API key can't send either; one that signs in with a password gets a
-   session and can.
+   session and can. What holds: a key cannot send and cannot turn itself into its owner's
+   session (`POST /auth/refresh` and `POST /auth/change-password` refuse a key, which the first
+   build did not). What does not: a system admin's read-write key can still reach a session
+   through the admin API (`POST /admin/users`, `PATCH /admin/users/{userId}`,
+   `POST /admin/users/{userId}/reset-password` and `PUT /admin/settings/smtp_config`), so such a
+   key is as powerful as its admin. Closing that would make user management and mail settings
+   session-only, an auth-wide change, so it is stated as a limit and not built. A key of a user
+   who is not a system admin, a namespace owner included, reaches none of those routes.
 2. **A failed send is never retried by itself.** You press again. Only a worker that died
    mid-push is picked up, because that repeat is harmless.
 3. **Send is refused if GitHub's branch changed at all since the last sync**, even to something

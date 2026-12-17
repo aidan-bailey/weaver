@@ -404,9 +404,7 @@ func main() {
 		}
 		gitHosting = gitServer
 	}
-	if serenaCfg != nil {
-		repoCodeDeps.Symbols = serenaclient.New(serenaclient.Options{URL: serenaCfg.URL, Token: serenaCfg.Token})
-	}
+	repoCodeDeps.Symbols = symbolsClient(serenaCfg)
 	// One service for the code routes and the pull requests' compare.
 	repoCodeService := service.NewRepoCodeService(repoCodeDeps)
 	pullRequestDeps.Code = repoCodeService
@@ -1650,6 +1648,17 @@ func chooseServerLogSink(
 	}
 	sink = serverlog.NewNATSSink(js, limits, logger).WithConnection(conn).WithOnDrop(onDrop)
 	return sink, serverlog.DropPublishFailed, serverlog.NewQueue(js), false
+}
+
+// symbolsClient returns the code intelligence client for cfg, or a nil
+// interface when Serena is not configured. Assigning a nil *serenaclient.Client
+// to the interface would give the service a non-nil Symbols that it could not
+// tell from a real one.
+func symbolsClient(cfg *config.Serena) service.RepoCodeSymbols {
+	if cfg == nil {
+		return nil
+	}
+	return serenaclient.New(serenaclient.Options{URL: cfg.URL, Token: cfg.Token})
 }
 
 // runServerLogTrim trims the server log at start and then every interval

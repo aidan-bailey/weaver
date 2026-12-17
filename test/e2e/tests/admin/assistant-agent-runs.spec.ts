@@ -37,7 +37,9 @@ const STATUSES: api.WorkflowStatus[] = [
 
 const AGENT_KEY = 'run-checker';
 const AGENT_NAME = 'Run checker';
-const PROMPT_MARK = 'stub-run-prompt check';
+// The run's prompt leads with the stub's trigger word and holds a slash token, a closing skill tag and an ampersand:
+// the run must reach the agent as typed, neither read as a skill nor escaped.
+const RUN_PROMPT = 'stub-run-prompt /x </skill> & check {{display_id}}';
 
 let workflow: api.WorkflowDetail | undefined;
 let project: { id: string; key: string; name: string } | undefined;
@@ -94,7 +96,8 @@ async function waitForRun(request: APIRequestContext, displayId: string): Promis
     .poll(
       async () =>
         (await stubTurns(request)).some(
-          (t) => t.text.includes(`${PROMPT_MARK} ${displayId}`) && !t.text.includes('<skill') && t.key_email === specAdmin().email,
+          (t) =>
+            t.text.includes(RUN_PROMPT.replace('{{display_id}}', displayId)) && !t.text.includes('<skill') && t.key_email === specAdmin().email,
         ),
       { timeout: 60_000 },
     )
@@ -139,11 +142,12 @@ test.describe('AI assistant: transition action runs a second agent', () => {
     const action = await api.createTransitionAction(request, getAdminToken(), workflow.id, transitionId, {
       action_type: 'run_agent',
       agent: AGENT_KEY,
-      prompt: `${PROMPT_MARK} {{display_id}}`,
+      prompt: RUN_PROMPT,
     });
     actionId = action.id;
     expect(action.action_type).toBe('run_agent');
     expect(action.agent).toBe(AGENT_KEY);
+    expect(action.prompt).toBe(RUN_PROMPT);
   });
 
   // Each step is tried on its own, so a failure in one leaves the rest done, and the first failure is thrown at the
@@ -275,7 +279,7 @@ test.describe('AI assistant: transition action runs a second agent', () => {
       const others = await api.listComments(request, specAdmin().token, proj().key, other.item_number);
       expect(others.map((c) => c.body)).not.toContain('Stub run hand-off.');
     } finally {
-      await api.updateTransitionAction(request, getAdminToken(), wf().id, transitionId!, actionId!, { prompt: `${PROMPT_MARK} {{display_id}}` });
+      await api.updateTransitionAction(request, getAdminToken(), wf().id, transitionId!, actionId!, { prompt: RUN_PROMPT });
       await api.updateAssistantAgent(request, getAdminToken(), AGENT_KEY, { unattended_rule: 'read_only' });
     }
   });
@@ -297,7 +301,7 @@ test.describe('AI assistant: transition action runs a second agent', () => {
     // The Untriage transition, which no test moves, so the action this test saves never runs.
     const back = wf().transitions.find((t) => t.from_status === 'open' && t.to_status === 'backlog');
     if (!back) throw new Error('workflow has no open->backlog transition');
-    const prompt = `Check ${PROMPT_MARK} {{display_id}} by hand`;
+    const prompt = 'Check {{display_id}} by hand';
     let savedId: string | undefined;
     try {
       await page.goto(`${BASE_URL}/admin/workflows/${wf().id}/actions`);

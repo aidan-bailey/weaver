@@ -315,9 +315,10 @@ test.describe('Agents workspace push', () => {
         await page.goto(path);
         const panel = panelOf(page);
         await expect(panel.getByRole('status').filter({ hasText: BEHIND })).toContainText(`Last pushed ${SHORT_EARLIER_HEAD}`, { timeout: 15000 });
-        await expect(pushButtonOf(page)).toHaveCount(0);
 
+        // Once Push now is enabled the panel has drawn its controls, so the Push button's absence means something.
         await expect(pushNowOf(page)).toBeEnabled();
+        await expect(pushButtonOf(page)).toHaveCount(0);
         const pushed = page.waitForResponse((r) => isPushPost(r.request()));
         await pushNowOf(page).click();
         await expect(page.getByRole('dialog')).toHaveCount(0);

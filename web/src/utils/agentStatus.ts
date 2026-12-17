@@ -1,5 +1,7 @@
 import type { AgentSession } from '@/api/agentSessions'
+import type { AssistantTab } from '@/api/assistantTypes'
 import { agentBadge } from '@/utils/agentSession'
+import { chatWaitsOnYou } from '@/utils/needsYou'
 
 /**
  * What a session's status means to the person looking at it, apart from the word loom or Weaver
@@ -83,4 +85,46 @@ export function sessionWord(s: AgentSession, t: Translate): string {
     return key ? t(key) : label
   }
   return sessionMeaning(s) === 'waiting' ? t('agent.label.waiting') : t(`agent.status.${badge}`)
+}
+
+/** What an agent chat shows for its state: the chat half of the table, as `sessionMeaning` is the session half. */
+export type ChatState = 'approval' | 'needs_you' | 'working' | 'done' | 'idle'
+
+/**
+ * chatState reads a chat: an approval it waits on first (chatWaitsOnYou holds for that too), else a
+ * verdict that needs the user, else a turn in flight, else a done verdict, else at rest.
+ */
+export function chatState(tab: AssistantTab): ChatState {
+  if (tab.awaiting_approval) return 'approval'
+  if (chatWaitsOnYou(tab)) return 'needs_you'
+  if (tab.turn_in_flight) return 'working'
+  if (tab.attention?.verdict === 'done') return 'done'
+  return 'idle'
+}
+
+const CHAT_MEANING: Readonly<Record<ChatState, AgentMeaning>> = {
+  approval: 'answer',
+  needs_you: 'answer',
+  working: 'working',
+  done: 'finished',
+  idle: 'idle',
+}
+
+/** The translation key of each chat state's word. */
+export const CHAT_WORD_KEY: Readonly<Record<ChatState, string>> = {
+  approval: 'assistant.list.awaitingApproval',
+  needs_you: 'agent.status.needs_you',
+  working: 'assistant.list.working',
+  done: 'agent.status.done',
+  idle: 'agents.chat.idle',
+}
+
+/** chatMeaning is the meaning of a chat's state, so a chat and a session that mean the same share a colour. */
+export function chatMeaning(tab: AssistantTab): AgentMeaning {
+  return CHAT_MEANING[chatState(tab)]
+}
+
+/** chatWord is a chat's status as a person reads it. */
+export function chatWord(tab: AssistantTab, t: Translate): string {
+  return t(CHAT_WORD_KEY[chatState(tab)])
 }

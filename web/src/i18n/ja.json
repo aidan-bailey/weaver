@@ -2558,7 +2558,7 @@
   "workitems.graph.legend.agent.working": "エージェント作業中",
   "workitems.graph.legend.agent.waiting": "エージェントが対応待ち",
   "workitems.graph.legend.agent.finished": "エージェント完了",
-  "workitems.graph.legend.agent.stalled": "エージェント停止中",
+  "workitems.graph.legend.agent.stalled": "エージェントがアイドル中または停止中",
   "workitems.graph.card.markDone": "完了にする",
   "workitems.graph.card.moveTo": "移動先",
   "workitems.graph.card.moving": "{{status}} に移動中…",

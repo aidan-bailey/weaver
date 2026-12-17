@@ -2558,7 +2558,7 @@
   "workitems.graph.legend.agent.working": "الوكيل يعمل",
   "workitems.graph.legend.agent.waiting": "الوكيل بانتظارك",
   "workitems.graph.legend.agent.finished": "الوكيل أنهى عمله",
-  "workitems.graph.legend.agent.stalled": "الوكيل متوقف",
+  "workitems.graph.legend.agent.stalled": "الوكيل خامل أو متوقف",
   "workitems.graph.card.markDone": "وضع علامة كمكتمل",
   "workitems.graph.card.moveTo": "نقل إلى",
   "workitems.graph.card.moving": "جارٍ النقل إلى {{status}}…",

@@ -2558,7 +2558,7 @@
   "workitems.graph.legend.agent.working": "Agent arbeitet",
   "workitems.graph.legend.agent.waiting": "Agent wartet auf dich",
   "workitems.graph.legend.agent.finished": "Agent fertig",
-  "workitems.graph.legend.agent.stalled": "Agent angehalten",
+  "workitems.graph.legend.agent.stalled": "Agent untätig oder angehalten",
   "workitems.graph.card.markDone": "Als erledigt markieren",
   "workitems.graph.card.moveTo": "Verschieben nach",
   "workitems.graph.card.moving": "Wird nach {{status}} verschoben…",

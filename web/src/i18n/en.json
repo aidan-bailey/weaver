@@ -658,7 +658,7 @@
   "workitems.graph.legend.agent.working": "Agent working",
   "workitems.graph.legend.agent.waiting": "Agent waiting on you",
   "workitems.graph.legend.agent.finished": "Agent finished",
-  "workitems.graph.legend.agent.stalled": "Agent stalled",
+  "workitems.graph.legend.agent.stalled": "Agent idle or stalled",
   "workitems.graph.card.markDone": "Mark done",
   "workitems.graph.card.moveTo": "Move to",
   "workitems.graph.card.moving": "Moving to {{status}}…",

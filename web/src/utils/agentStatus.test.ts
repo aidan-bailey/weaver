@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { AgentSession } from '@/api/agentSessions'
-import { LOOM_LABEL_KEY, MEANING_COLOR, sessionMeaning, sessionWord, type AgentMeaning } from './agentStatus'
+import type { AssistantTab } from '@/api/assistantTypes'
+import { chatMeaning, chatState, chatWord, LOOM_LABEL_KEY, MEANING_COLOR, sessionMeaning, sessionWord, type AgentMeaning, type ChatState } from './agentStatus'
 
 const row = (over: Partial<AgentSession> = {}): AgentSession => ({
   id: 'r1', work_item_id: 'w1', source_repository_id: 's1', loom_workspace: 'weaver', loom_session_id: 7,
@@ -96,5 +97,41 @@ describe('sessionWord', () => {
     expect(sessionWord(row({ ...stored, close_requested_at: 'x', close_step: 'copying' }), t)).toBe('agent.status.closing')
     expect(sessionWord(row({ ...stored, status: 'starting', session_group: null }), t)).toBe('agent.status.starting')
     expect(sessionWord(row({ ...stored, sync_error: 'loom_unreachable' }), t)).toBe('agent.status.sync_error')
+  })
+})
+
+describe('a chat', () => {
+  const chat = (over: Partial<AssistantTab> = {}): AssistantTab => ({
+    id: 'c1',
+    kind: 'item',
+    agent: { key: 'designer', name: 'Designer', icon: 'compass' },
+    item: { namespace: 'default', project_key: 'ADEVT', number: 1, display_id: 'ADEVT-1', title: 't' },
+    turn_in_flight: false,
+    awaiting_approval: false,
+    last_active_at: '2026-12-15T09:00:00Z',
+    created_at: '2026-12-15T09:00:00Z',
+    attention: null,
+    ...over,
+  })
+  const asks = { verdict: 'needs_you', gist: 'g', at: '2026-12-15T12:40:00Z' } as const
+  const done = { ...asks, verdict: 'done' } as const
+
+  const cases: [string, Partial<AssistantTab>, ChatState, AgentMeaning, string][] = [
+    ['an approval', { awaiting_approval: true }, 'approval', 'answer', 'assistant.list.awaitingApproval'],
+    ['an approval with a turn in flight', { awaiting_approval: true, turn_in_flight: true }, 'approval', 'answer', 'assistant.list.awaitingApproval'],
+    ['an approval beside a done verdict', { awaiting_approval: true, attention: done }, 'approval', 'answer', 'assistant.list.awaitingApproval'],
+    ['a needs-you verdict', { attention: asks }, 'needs_you', 'answer', 'agent.status.needs_you'],
+    ['a turn in flight', { turn_in_flight: true }, 'working', 'working', 'assistant.list.working'],
+    ['a turn in flight over a needs-you verdict', { turn_in_flight: true, attention: asks }, 'working', 'working', 'assistant.list.working'],
+    ['a turn in flight over a done verdict', { turn_in_flight: true, attention: done }, 'working', 'working', 'assistant.list.working'],
+    ['a done verdict', { attention: done }, 'done', 'finished', 'agent.status.done'],
+    ['another verdict', { attention: { ...asks, verdict: 'stopped' } }, 'idle', 'idle', 'agents.chat.idle'],
+    ['no verdict', {}, 'idle', 'idle', 'agents.chat.idle'],
+  ]
+  it.each(cases)('reads %s', (_name, over, state, meaning, word) => {
+    const tab = chat(over)
+    expect(chatState(tab)).toBe(state)
+    expect(chatMeaning(tab)).toBe(meaning)
+    expect(chatWord(tab, t)).toBe(word)
   })
 })

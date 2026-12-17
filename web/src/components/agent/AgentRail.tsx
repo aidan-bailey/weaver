@@ -12,10 +12,9 @@ import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useDockActions } from '@/hooks/useDock'
 import { useNow } from '@/hooks/useNow'
-import { AGENT_CHAT_COLOR, AGENT_CHAT_LABEL, agentChatStatus } from '@/utils/agentChats'
 import { paneNamespace, spansNamespaces, type DockItem } from '@/utils/agentDock'
 import { canCloseAgent, finishedAgents } from '@/utils/agentSession'
-import { MEANING_COLOR, sessionMeaning, sessionWord } from '@/utils/agentStatus'
+import { chatMeaning, chatWord, MEANING_COLOR, sessionMeaning, sessionWord } from '@/utils/agentStatus'
 import { currentEntryKey, railEntries, railGroups, workspacePath, type RailEntry, type RailGroup } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
 import { chatWait, sessionWait, waitedFor, type Wait } from '@/utils/needsYou'
@@ -96,7 +95,6 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
     if (entry.kind === 'chat') {
       const { tab } = entry
       const item = tab.item!
-      const status = agentChatStatus(tab)
       const wait = chatWait(tab)
       const namespace = namespaces.find((ns) => ns.slug === item.namespace)
       return (
@@ -109,9 +107,9 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
             className={linkClass(false)}
           >
             <span className="flex items-center gap-1.5 text-xs">
-              <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${AGENT_DOT[AGENT_CHAT_COLOR[status]]}`} />
+              <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${AGENT_DOT[MEANING_COLOR[chatMeaning(tab)]]}`} />
               <span className="font-mono font-medium">{item.display_id}</span>
-              <span className={MUTED}>{t(AGENT_CHAT_LABEL[status])}</span>
+              <span className={MUTED}>{chatWord(tab, t)}</span>
             </span>
             <span className="line-clamp-2 block break-words font-medium">{item.title}</span>
             <AgentMark agent={tab.agent} className={`text-xs ${MUTED}`} />

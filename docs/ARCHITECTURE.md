@@ -1249,6 +1249,12 @@ agent that asks shows none there (its pane has one), and a closing one leaves th
   pin, the feed and the tooltips read it, and carry `data-agent-meaning` where a spec compares one agent across
   surfaces (`AgentStatusBadge`, `AgentIndicator`, the dock list's `dock-row-status`). `agentBadge` keeps the nine
   states that the close rules and `data-agent-status` read. "Your turn" reads "Idle" in every locale.
+  The same module holds the chat half: `chatState` reads an agent chat (`approval`, `needs_you`, `working`,
+  `done`, `idle`, an approval tested first because `chatWaitsOnYou` holds for it too), `chatMeaning` maps it to the
+  same meanings (an approval and a question are `answer`) and `chatWord` words it. The Agents pages' chat status, the
+  workspace rail's chat rows and the dock's chat markers (`web/src/components/dock/chatMarkers.ts`: yellow for an
+  answer asked, blue and pulsing for a reply under way, indigo for the unread dot that is not a status) read them, so
+  an approval says "Waiting for your approval" on every surface.
 - The prompt gains a "Status" section when the item's workflow has `agent_moves_items` on
   (`ItemWorkflowResolver`, `api/internal/service/item_workflow.go`, finds the workflow: the type's
   mapping in the project, else the project's default; `agentPromptStatusFor`,
@@ -2459,9 +2465,11 @@ of its own (`web/src/utils/workItemGraphShapes.ts`), each scaled to the circle's
 large graph spreads somewhat wider than its shapes need. The legend, the hover tooltip and the
 zoomed-in cards name the type.
 
-A node also shows its agent session's state as a mark inside the dot: working (starting, working,
-closing), waiting on you (needs you, your turn), finished (done) or stalled (paused, can't reach
-loom; drawn muted), and none for an ended session or a stand-in. Each page passes the sessions it
+A node also shows its agent session's state as a mark inside the dot, chosen by the session's meaning
+(`sessionMeaning`, `agentMark` in `web/src/utils/workItemGraphAgents.ts`): working (starting, working, waiting on a
+job, closing), waiting on you (needs you: the dock's "Needs your answer" group), finished (done) or stalled (idle,
+paused, can't reach loom; drawn muted, and the legend reads "Agent idle or stalled"), and none for an ended session
+or a stand-in. Each page passes the sessions it
 already polls: the project pages `useProjectAgentSessions` (`web/src/hooks/useAgentSession.ts`),
 the All level `useGlobalAgentSessionsByItem` (`web/src/hooks/useGlobal.ts`), which pages the global
 list to its end. With loom off neither asks and no mark or legend entry shows; a failed list draws

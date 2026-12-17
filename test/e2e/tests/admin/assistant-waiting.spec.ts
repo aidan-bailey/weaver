@@ -143,6 +143,13 @@ function agentTab(page: Page, name: string) {
   return page.getByTestId('dock').getByTestId('dock-tabs').getByRole('button', { name, exact: true });
 }
 
+/** Starts a Designer chat on the item the dock shows, from the tab row's + button, and waits for its tab. */
+async function startDesigner(page: Page, panel: Panel): Promise<void> {
+  await panel.getByTestId('dock-tabs').getByRole('button', { name: 'Chat with another agent', exact: true }).click();
+  await page.getByRole('menu', { name: 'Agents to chat with', exact: true }).getByRole('menuitem', { name: /^Designer/ }).click();
+  await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true');
+}
+
 /**
  * An item with a Designer chat whose last turn ends on a question the model stub's judge calls needs_you,
  * started from the tab row's + button. Returns once the judge has answered, so the chat waits on the user.
@@ -152,9 +159,7 @@ async function designerAsks(page: Page, request: APIRequestContext, title: strin
   const before = (await modelCalls(request)).length;
   await page.goto(item.url);
   const panel = await openPanel(page);
-  await panel.getByTestId('dock-tabs').getByRole('button', { name: 'Chat with another agent', exact: true }).click();
-  await page.getByRole('menu', { name: 'Agents to chat with', exact: true }).getByRole('menuitem', { name: /^Designer/ }).click();
-  await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true');
+  await startDesigner(page, panel);
   await send(panel, 'ask me');
   await expect(panel.getByText('Which do you want, A or B?', { exact: true })).toBeVisible({ timeout: 15000 });
   await expect(panel.getByTestId('assistant-input')).toBeEnabled({ timeout: 15000 });
@@ -285,7 +290,8 @@ test.describe('AI assistant: a chat waiting on you', () => {
     const group = list.getByRole('group', { name: 'Needs your answer', exact: true });
     const row = group.locator(`[data-row-key="default/${item.displayId}"]`);
     await expect(row).toHaveCount(1);
-    await expect(row.getByText('Needs your answer', { exact: true })).toHaveCount(1);
+    // The chat's marker says the word the Agents pages print for a chat that asks, "Needs you".
+    await expect(row.getByText('Needs you', { exact: true })).toHaveCount(1);
 
     // A page load that names the Designer, with no remembered choice, picks its chat over the Assistant's,
     // which is more recent.
@@ -344,6 +350,39 @@ test.describe('AI assistant: a chat waiting on you', () => {
     // settled this page: without it, the count could be absent because the list hasn't loaded yet.
     await expect(waitingCount(page)).toHaveCount(0);
 
+    expect(await modelCalls(request)).toEqual([]);
+  });
+
+  test("a Designer chat held at an approval reads \"Waiting for your approval\" on the Agents page and in the workspace's rail", async ({ page, request }) => {
+    test.setTimeout(240_000);
+    // An approval waits on you whatever the judge says; the judge is left off, as in the test above.
+    await api.setSystemSetting(request, getAdminToken(), 'feature_assistant_waiting', false);
+    await freshChats(request);
+    await resetModelStub(request);
+    const item = await newItem(request, 'Hold the Designer');
+
+    await page.goto(item.url);
+    const panel = await openPanel(page);
+    await startDesigner(page, panel);
+    await send(panel, 'close this');
+    await expect(panel.getByTestId('assistant-approval')).toBeVisible({ timeout: 15000 });
+
+    // The Agents page names the chat's state as the dock does: an approval, not "Needs you".
+    await page.goto(`/d/projects/${item.key}/agents`);
+    const row = page.getByTestId('agent-chat-row');
+    await reloadUntil(page, async () => {
+      await expect(row).toContainText('Waiting for your approval', { timeout: 5000 });
+    });
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText(item.displayId);
+    await expect(row).not.toContainText('Needs you');
+
+    await api.setPreference(request, specAdmin().token, 'dock_view', 'agent');
+    await page.goto('/user/agents');
+    const railRow = page.getByTestId('agent-workspace-chat-row').filter({ hasText: item.displayId });
+    await reloadUntil(page, async () => {
+      await expect(railRow).toContainText('Waiting for your approval', { timeout: 5000 });
+    });
     expect(await modelCalls(request)).toEqual([]);
   });
 

@@ -2558,7 +2558,7 @@
   "workitems.graph.legend.agent.working": "에이전트 작업 중",
   "workitems.graph.legend.agent.waiting": "에이전트가 확인 대기 중",
   "workitems.graph.legend.agent.finished": "에이전트 완료",
-  "workitems.graph.legend.agent.stalled": "에이전트 정지됨",
+  "workitems.graph.legend.agent.stalled": "에이전트 유휴 또는 정지됨",
   "workitems.graph.card.markDone": "완료로 표시",
   "workitems.graph.card.moveTo": "이동",
   "workitems.graph.card.moving": "{{status}}(으)로 이동 중…",

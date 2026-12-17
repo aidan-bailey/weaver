@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentSession } from '@/api/agentSessions'
-import type { AgentBadge } from './agentSession'
+import type { AgentMeaning } from './agentStatus'
 import { buildWorkItemGraph } from './workItemGraph'
 import type { GraphItem } from './workItemGraphData'
 import {
@@ -52,9 +52,9 @@ const item = (n: number, over: Partial<GraphItem> = {}): GraphItem => ({
 })
 
 describe('agentMark', () => {
-  it('maps every badge as the spec groups them', () => {
-    const badges: AgentBadge[] = ['starting', 'working', 'closing', 'needs_you', 'your_turn', 'done', 'paused', 'sync_error', 'ended']
-    expect(badges.map(agentMark)).toEqual(['working', 'working', 'working', 'waiting', 'waiting', 'finished', 'stalled', 'stalled', null])
+  it('maps every meaning as the spec groups them', () => {
+    const meanings: AgentMeaning[] = ['working', 'waiting', 'closing', 'answer', 'finished', 'idle', 'stalled', 'unreachable', 'ended']
+    expect(meanings.map(agentMark)).toEqual(['working', 'working', 'working', 'waiting', 'finished', 'stalled', 'stalled', 'stalled', null])
   })
 })
 
@@ -81,6 +81,16 @@ describe('nodeAgents', () => {
     expect(agents.get('i1')).toEqual({ session: a, badge: 'working', mark: 'working' })
     expect(agents.get('i1')?.session).toBe(a)
     expect(agents.get('i2')).toEqual({ session: b, badge: 'ended', mark: null })
+  })
+
+  it('gives an idle session the stalled mark and one waiting on a job the working mark', () => {
+    const idle = session('i1', { session_group: 'your_turn', verdict: null })
+    const onAJob = session('i2', { session_group: 'working', verdict: 'waiting' })
+    const asks = session('i1', { session_group: 'needs_you' })
+    const agents = nodeAgents(graph, new Map([['i1', idle], ['i2', onAJob]]))
+    expect(agents.get('i1')?.mark).toBe('stalled')
+    expect(agents.get('i2')?.mark).toBe('working')
+    expect(nodeAgents(graph, new Map([['i1', asks]])).get('i1')?.mark).toBe('waiting')
   })
 
   it('keeps the nodes with a mark (marksByNode)', () => {

@@ -2558,7 +2558,7 @@
   "workitems.graph.legend.agent.working": "Agente trabajando",
   "workitems.graph.legend.agent.waiting": "Agente esperándote",
   "workitems.graph.legend.agent.finished": "Agente terminado",
-  "workitems.graph.legend.agent.stalled": "Agente detenido",
+  "workitems.graph.legend.agent.stalled": "Agente inactivo o detenido",
   "workitems.graph.card.markDone": "Marcar como hecho",
   "workitems.graph.card.moveTo": "Mover a",
   "workitems.graph.card.moving": "Moviendo a {{status}}…",

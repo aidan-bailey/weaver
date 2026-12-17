@@ -6,7 +6,7 @@ import { NamespaceBadge } from '@/components/NamespaceBadge'
 import { Badge } from '@/components/ui/Badge'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
-import { AGENT_CHAT_COLOR, AGENT_CHAT_LABEL, agentChatStatus } from '@/utils/agentChats'
+import { chatMeaning, chatState, chatWord, MEANING_COLOR } from '@/utils/agentStatus'
 import { formatRelativeTime } from '@/utils/duration'
 import { itemChatPath } from '@/utils/needsYou'
 
@@ -21,7 +21,7 @@ export function AgentChatRow({ tab, global }: { tab: AssistantTab; global: boole
   const { namespaces } = useNamespaceContext()
   const item = tab.item
   if (!item) return null
-  const status = agentChatStatus(tab)
+  const state = chatState(tab)
   const namespace = namespaces.find((ns) => ns.slug === item.namespace)
   return (
     <tr data-testid="agent-chat-row" className="bg-white dark:bg-gray-900">
@@ -48,8 +48,8 @@ export function AgentChatRow({ tab, global }: { tab: AssistantTab; global: boole
       </td>
       <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300`}>—</td>
       <td className={TD_CLASS}>
-        <Badge color={AGENT_CHAT_COLOR[status]}>{t(AGENT_CHAT_LABEL[status])}</Badge>
-        {status === 'needs_you' && tab.attention?.gist && (
+        <Badge color={MEANING_COLOR[chatMeaning(tab)]}>{chatWord(tab, t)}</Badge>
+        {(state === 'needs_you' || state === 'approval') && tab.attention?.gist && (
           <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{tab.attention.gist}</p>
         )}
       </td>

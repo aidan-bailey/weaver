@@ -7,6 +7,7 @@ import {
   createLoggedInUser,
   endAgentTurn,
   loomSessionId,
+  pauseStubSession,
   setStubDiff,
   setStubLand,
   setStubWhereabouts,
@@ -243,6 +244,39 @@ test.describe('Agents workspace land', () => {
       await expect(page.getByRole('status').filter({ hasText: `Landed on main at ${NEXT_HEAD.slice(0, 7)}.` })).toBeVisible({ timeout: 15000 });
       expect(await stubLandCalls(request, sessionId)).toEqual([{ head: NEXT_HEAD }]);
     });
+  });
+
+  test("mid-turn Land is disabled with the reason and offered once the turn ends; paused, it says to resume", async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { repo, item } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      // The stub starts its session mid-turn, with a question open; this test leaves it so.
+      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      const sessionId = await loomSessionId(request, testUser, testProject.key, item.item_number);
+      await setStubWhereabouts(request, sessionId, { head: STUB_HEAD, ahead: 2 });
+      await setStubDiff(request, sessionId, { head: STUB_HEAD, files: [oneFile()], uncommitted: [] });
+      await page.goto(`/user/agents/d/${testProject.key}-${item.item_number}`);
+      await expect(panelOf(page).getByText(NOTHING_UNCOMMITTED, { exact: true })).toBeVisible({ timeout: 15000 });
+      const land = landButtonOf(page);
+      await expect(land).toBeVisible();
+      await expect(land).toBeDisabled();
+      // The disabled button takes no pointer events: the tooltip belongs to its wrapper.
+      await land.locator('..').hover();
+      await expect(page.getByRole('tooltip')).toContainText("Land waits for the agent's turn to end.");
+      await page.mouse.move(0, 0);
+
+      await endAgentTurn(request, testUser, testProject.key, item.item_number);
+      await expect(land).toBeEnabled({ timeout: 20000 });
+
+      // Loom refuses a land of a paused session too.
+      await pauseStubSession(request, sessionId);
+      await expect(land).toBeDisabled({ timeout: 20000 });
+      await land.locator('..').hover();
+      await expect(page.getByRole('tooltip')).toContainText('Land is unavailable while the session is paused: resume it first.');
+      expect(await stubLandCalls(request, sessionId)).toEqual([]);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
   });
 
   test('a branch with nothing ahead offers no Land', async ({ page, request, testUser, testProject }) => {

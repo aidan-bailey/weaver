@@ -1248,7 +1248,9 @@ agent that asks shows none there (its pane has one), and a closing one leaves th
   (`loom_sessions.usage`: cost at API list prices, tokens and the plan share) through `applyState`
   and `storeUsage`: `loom.sync`, the item view's live read, the prompt read and `loom.close` (so a
   session closed through Weaver keeps the figure from the read that preceded its kill). A read
-  with no block keeps the stored figures, and an ended row's figures never change (the write is
+  with no block keeps the stored figures, a block older than the stored one (by its `at`) is
+  dropped, so a live read that lands after the close machine's read cannot replace its figures,
+  and an ended row's figures never change (the write is
   `WHERE ended_at IS NULL`), so they are its final cost. Every such read also stores where the
   session's work went (`storeWhereabouts`, `SetWhereabouts`): the branch's head, `ahead` (the
   commits ahead of the base, with the head they were counted at, so a count made at another head
@@ -2631,7 +2633,9 @@ Design: [server activity log](superpowers/specs/2026-12-13-server-activity-log-d
   `agent_document_copy_failed`), the queued start service, `TransitionOutputService.Advance`, the
   assistant run's events (started, requeued, finished, call refused), and `assistant.judge` from
   `judgeTurn` (the verdict, whether it was stored, the token counts; a failed judgement has the error
-  key `judge_failed`, with the provider's error kind as metadata `kind`). With no recorder set a
+  key `judge_failed`, with metadata `kind` from `judgeErrorKind`: the provider's error kind, or
+  `timeout`, `bad_answer` or `other` for a failure that isn't the provider's, and no `kind` for a
+  provider error that has none). With no recorder set a
   service records nothing.
 - **What is left out.** Request and response bodies, every header but `User-Agent`, query strings,
   credentials, the value of a path parameter not named in `safePathParams`

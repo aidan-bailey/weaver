@@ -44,6 +44,10 @@ let project: { id: string; key: string; name: string } | undefined;
 let transitionId: string | undefined;
 let actionId: string | undefined;
 let agentMade = false;
+// The workflows the project mapped Task and its default to before beforeAll pointed both at the spec's: a deleted
+// project keeps its type mappings, and the API refuses to delete a workflow a mapping names.
+let taskWorkflowBefore: string | undefined;
+let defaultWorkflowBefore: string | null = null;
 
 function specAdmin() {
   if (!admin) throw new Error('the spec admin is created in beforeAll');
@@ -115,6 +119,8 @@ test.describe('AI assistant: transition action runs a second agent', () => {
     if (!forward) throw new Error('workflow has no backlog->open transition');
     transitionId = forward.id;
     project = await api.createProject(request, specAdmin().token, `AG${suffix.slice(0, 3).toUpperCase()}`, `E2E Agent Run ${suffix}`);
+    taskWorkflowBefore = (await api.listProjectTypeWorkflows(request, specAdmin().token, project.key)).find((m) => m.work_item_type === 'task')?.workflow_id;
+    defaultWorkflowBefore = await api.getProjectDefaultWorkflow(request, specAdmin().token, project.key);
     // The API runs the item type's workflow and the board offers the project default's; point both at this one.
     await api.setProjectTypeWorkflow(request, specAdmin().token, project.key, 'task', workflow.id);
     await api.setProjectDefaultWorkflow(request, specAdmin().token, project.key, workflow.id);
@@ -140,15 +146,41 @@ test.describe('AI assistant: transition action runs a second agent', () => {
     expect(action.agent).toBe(AGENT_KEY);
   });
 
+  // Each step is tried on its own, so a failure in one leaves the rest done, and the first failure is thrown at the
+  // end: a failed action delete would leave the agent in use, and its delete refused, for the specs after this one.
   test.afterAll(async ({ request }) => {
-    // The action goes first: an agent an action names can't be deleted.
-    if (actionId && workflow && transitionId) {
-      await api.deleteTransitionAction(request, getAdminToken(), workflow.id, transitionId, actionId).catch(() => {});
+    const steps: Array<() => Promise<unknown>> = [
+      // The action goes first: an agent an action names can't be deleted.
+      async () => {
+        if (actionId && workflow && transitionId) await api.deleteTransitionAction(request, getAdminToken(), workflow.id, transitionId, actionId);
+      },
+      async () => {
+        if (agentMade) await api.deleteAssistantAgent(request, getAdminToken(), AGENT_KEY);
+      },
+      () => setAssistantEnabled(request, getAdminToken(), false),
+      // The project gets its own workflows back before the spec's workflow goes.
+      async () => {
+        if (project && taskWorkflowBefore) await api.setProjectTypeWorkflow(request, specAdmin().token, project.key, 'task', taskWorkflowBefore);
+      },
+      async () => {
+        if (project && defaultWorkflowBefore) await api.setProjectDefaultWorkflow(request, specAdmin().token, project.key, defaultWorkflowBefore);
+      },
+      async () => {
+        if (project) await api.deleteProject(request, specAdmin().token, project.key);
+      },
+      async () => {
+        if (workflow) await api.deleteWorkflow(request, getAdminToken(), workflow.id);
+      },
+    ];
+    const failures: unknown[] = [];
+    for (const step of steps) {
+      try {
+        await step();
+      } catch (err) {
+        failures.push(err);
+      }
     }
-    if (agentMade) await api.deleteAssistantAgent(request, getAdminToken(), AGENT_KEY).catch(() => {});
-    await setAssistantEnabled(request, getAdminToken(), false);
-    if (project) await api.deleteProject(request, specAdmin().token, project.key).catch(() => {});
-    if (workflow) await api.deleteWorkflow(request, getAdminToken(), workflow.id).catch(() => {});
+    if (failures.length > 0) throw failures[0];
   });
 
   test('a move runs a second agent in its own chat, and read_only refuses its writes', async ({ page, request }) => {
@@ -298,7 +330,7 @@ test.describe('AI assistant: transition action runs a second agent', () => {
       expect(actions).toHaveLength(1);
       expect(actions[0]).toMatchObject({ id: savedId, action_type: 'run_agent', agent: AGENT_KEY, skill_name: null, prompt });
     } finally {
-      if (savedId) await api.deleteTransitionAction(request, getAdminToken(), wf().id, back.id, savedId).catch(() => {});
+      if (savedId) await api.deleteTransitionAction(request, getAdminToken(), wf().id, back.id, savedId);
     }
   });
 });

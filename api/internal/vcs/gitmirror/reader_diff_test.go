@@ -478,7 +478,8 @@ esac`)
 // of failing the whole compare. The test is at the reader, not the compare
 // route: the behaviour lives here, the route's handler tests use a fake
 // service that never reaches it, and a route test would need a mirror and a
-// fake git for no more coverage than this.
+// fake git for no more coverage than this. The Timeout is long enough for the
+// patch call on a loaded host; only the file list call outlasts it.
 func TestReader_Diff_IndexCallTimingOutKeepsThePatchFiles(t *testing.T) {
 	root, id, _ := newCompareMirror(t)
 	from, to := strings.Repeat("ab", 20), strings.Repeat("cd", 20)
@@ -490,7 +491,7 @@ func TestReader_Diff_IndexCallTimingOutKeepsThePatchFiles(t *testing.T) {
 *--raw*) sleep 30 ;;
 *) cat `+patch+` ;;
 esac`)
-	r := NewReader(ReaderOptions{Root: root, GitPath: git, Timeout: 300 * time.Millisecond})
+	r := NewReader(ReaderOptions{Root: root, GitPath: git, Timeout: 2 * time.Second})
 	r.maxDiffOut = len(first) + 12 // the patch ends inside the second file's header
 
 	var logs bytes.Buffer

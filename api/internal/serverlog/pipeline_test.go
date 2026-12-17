@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -566,6 +567,55 @@ func TestPipeline_ShutdownDeadlineBoundsTheDrain(t *testing.T) {
 	}
 	if got := dropped.Load(); got != 6 {
 		t.Errorf("dropped = %d, want all 6 (none were written)", got)
+	}
+}
+
+// Run's context ends first and starts the drain under one WriteTimeout; a
+// Shutdown after it with a shorter deadline still bounds that drain, and the
+// cancelled write is not logged as a failed attempt.
+func TestPipeline_ShutdownAfterRunEndedBoundsTheDrain(t *testing.T) {
+	var calls atomic.Int32
+	sink := sinkFunc(func(ctx context.Context, _ []model.ServerLogEntry) error {
+		calls.Add(1)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	var logs syncBuffer
+	var dropped atomic.Int64
+	p := NewPipeline(Options{Source: "api", Sink: sink, BatchSize: 100, FlushInterval: time.Hour,
+		WriteAttempts: 1, WriteTimeout: time.Minute, Logger: zerolog.New(&logs),
+		OnDrop: func(_ string, n int) { dropped.Add(int64(n)) }})
+	p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "x"})
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	ran := make(chan struct{})
+	go func() { p.Run(runCtx); close(ran) }()
+	cancelRun()
+
+	// The drain's write is in flight under Run's WriteTimeout before Shutdown.
+	deadline := time.Now().Add(waitFor)
+	for calls.Load() < 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("the drain never wrote to the sink")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	p.Shutdown(ctx)
+	select {
+	case <-ran:
+	case <-time.After(waitFor):
+		t.Fatal("Run kept draining after Shutdown's context ended")
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("Run returned %v after Shutdown, want within about 1s", d)
+	}
+	if got := dropped.Load(); got != 1 {
+		t.Errorf("dropped = %d, want 1", got)
+	}
+	if out := logs.String(); strings.Contains(out, "writing batch failed") || !strings.Contains(out, "dropped batch") {
+		t.Errorf("logs = %q, want the drop and no failed-attempt warning", out)
 	}
 }
 

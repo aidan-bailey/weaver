@@ -180,15 +180,17 @@ func (p *Pipeline) Shutdown(ctx context.Context) {
 
 // stopIntake refuses further entries and closes the queue so the loop drains
 // it. Only the first call's ctx is kept: the loop's final writes run under it.
+// Every call's ctx aborts the drain when it ends, so the shortest deadline of
+// Run's drain and any Shutdown bounds it.
 func (p *Pipeline) stopIntake(ctx context.Context) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	context.AfterFunc(ctx, p.cancelAbort)
 	if p.closed {
 		return
 	}
 	p.closed = true
 	p.stopCtx = ctx
-	context.AfterFunc(ctx, p.cancelAbort)
 	close(p.ch)
 }
 
@@ -277,6 +279,11 @@ func (p *Pipeline) write(ctx context.Context, batch []model.ServerLogEntry) {
 		wcancel()
 		if err == nil {
 			return
+		}
+		if ctx.Err() != nil {
+			// The run or its drain ended under the write: not a failed
+			// attempt worth a warning, and the drop below says what was lost.
+			break
 		}
 		p.o.Logger.Warn().Err(err).Int("attempt", attempt).Int("entries", len(batch)).Msg("server log: writing batch failed")
 		if attempt == p.o.WriteAttempts || !pause(ctx, p.retryGap) {

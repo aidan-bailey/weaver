@@ -12,6 +12,13 @@ async function waitForPageReady(page: import('@playwright/test').Page) {
   }
 }
 
+/** Waits for the page's add-to-inbox POST, which the create modal sends only once the item exists; arm it before Create. */
+function inboxAddResponse(page: import('@playwright/test').Page) {
+  return page.waitForResponse(
+    (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/v1/user/inbox',
+  );
+}
+
 /** Transition a work item to done through valid workflow steps: open → in_progress → in_review → done */
 async function completeWorkItem(
   request: import('@playwright/test').APIRequestContext,
@@ -625,12 +632,14 @@ test.describe('Inbox', () => {
     await page.getByLabel('Title').fill('Inbox created item desktop');
 
     // Click Create
+    const added = inboxAddResponse(page);
     await page.getByRole('button', { name: 'Create' }).click();
 
     // Modal should close
     await expect(page.getByRole('heading', { name: 'New Work Item' })).not.toBeVisible({ timeout: 5000 });
 
-    // Verify item was added to inbox via API
+    // Verify item was added to inbox via API, once the page's add has answered
+    expect((await added).ok()).toBe(true);
     const list = await api.listInboxItems(request, testUser.token);
     expect(list.items.some((i: { title: string }) => i.title === 'Inbox created item desktop')).toBe(true);
 
@@ -659,12 +668,14 @@ test.describe('Inbox', () => {
     // Select type and fill title
     await page.getByLabel('Type').selectOption('bug');
     await page.getByLabel('Title').fill('Inbox keyboard created bug');
+    const added = inboxAddResponse(page);
     await page.getByRole('button', { name: 'Create' }).click();
 
     // Modal should close
     await expect(page.getByRole('heading', { name: 'New Work Item' })).not.toBeVisible({ timeout: 5000 });
 
-    // Verify item was added to inbox
+    // Verify item was added to inbox, once the page's add has answered
+    expect((await added).ok()).toBe(true);
     const list = await api.listInboxItems(request, testUser.token);
     expect(list.items.some((i: { title: string }) => i.title === 'Inbox keyboard created bug')).toBe(true);
   });
@@ -732,12 +743,14 @@ test.describe('Inbox', () => {
     await page.getByLabel('Title').fill('Inbox mobile created item');
 
     // Click Create
+    const added = inboxAddResponse(page);
     await page.getByRole('button', { name: 'Create' }).click();
 
     // Modal should close
     await expect(page.getByRole('heading', { name: 'New Work Item' })).not.toBeVisible({ timeout: 5000 });
 
-    // Verify item was added to inbox via API
+    // Verify item was added to inbox via API, once the page's add has answered
+    expect((await added).ok()).toBe(true);
     const list = await api.listInboxItems(request, testUser.token);
     expect(list.items.some((i: { title: string }) => i.title === 'Inbox mobile created item')).toBe(true);
 

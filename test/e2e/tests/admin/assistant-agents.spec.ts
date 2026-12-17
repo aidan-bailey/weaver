@@ -154,6 +154,42 @@ test.describe('Admin › Assistant agents', () => {
     await expect(row).toContainText('opus · xhigh');
   });
 
+  test('the icon picker is one Tab stop, and the arrow, Home and End keys move its selection', async ({ page }) => {
+    await page.goto(`${LIST}/new`);
+    const group = page.getByRole('radiogroup', { name: 'Icon', exact: true });
+    const icons = group.getByRole('radio');
+    await expect(icons.first()).toBeVisible();
+    const count = await icons.count();
+    expect(count).toBeGreaterThan(2);
+    const tabStops = group.locator('[role="radio"][tabindex="0"]');
+    const expectSelected = async (index: number) => {
+      await expect(icons.nth(index)).toBeFocused();
+      await expect(icons.nth(index)).toHaveAttribute('aria-checked', 'true');
+      await expect(group.locator('[role="radio"][aria-checked="true"]')).toHaveCount(1);
+      await expect(tabStops).toHaveCount(1);
+      await expect(icons.nth(index)).toHaveAttribute('tabindex', '0');
+    };
+
+    // A new agent starts on the first icon, the group's one Tab stop: Tab goes in on it and the next Tab leaves.
+    await expect(icons.first()).toHaveAttribute('aria-checked', 'true');
+    await expect(tabStops).toHaveCount(1);
+    await field(page, 'Description').focus();
+    await page.keyboard.press('Tab');
+    await expect(icons.first()).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(field(page, 'Instructions')).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(icons.first()).toBeFocused();
+
+    await page.keyboard.press('ArrowRight');
+    await expectSelected(1);
+    await page.keyboard.press('End');
+    await expectSelected(count - 1);
+    // Past the last icon the arrow wraps to the first.
+    await page.keyboard.press('ArrowRight');
+    await expectSelected(0);
+  });
+
   test('a taken key is refused and the draft kept', async ({ page, request }) => {
     const n = uniq();
     const key = `taken-${n}`;

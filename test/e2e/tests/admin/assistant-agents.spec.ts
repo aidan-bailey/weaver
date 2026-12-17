@@ -253,7 +253,7 @@ test.describe('Admin › Assistant agents', () => {
       await expect(page.getByRole('heading', { name: before!.name, exact: true })).toBeVisible();
       const instructions = field(page, 'Instructions');
       await expect(instructions).toHaveValue(defaults);
-      await instructions.fill(`${defaults} Marker 1214.`);
+      await instructions.fill(`${defaults} Marker typed-back.`);
       await save(page);
       await expect(page.getByRole('button', { name: 'Reset to default', exact: true })).toBeVisible();
       expect((await api.getAssistantAgent(request, getAdminToken(), 'assistant'))?.instructions_default).toBe(false);

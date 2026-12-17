@@ -2457,6 +2457,25 @@ func TestSync_EmptyBranchStoresNothing(t *testing.T) {
 	}
 }
 
+// Loom's branch is stored trimmed, and one of blanks only is no branch.
+func TestSync_BranchIsTrimmed(t *testing.T) {
+	e := newASEnv(t)
+	e.trackMerges()
+	row := e.sessions.rows[e.start(t).ID]
+
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: "  "}
+	e.sync(t)
+	if len(e.sessions.setBranchCalls) != 0 || row.Branch != nil {
+		t.Fatalf("SetBranch calls %q, branch %v; want none for a blank branch", e.sessions.setBranchCalls, row.Branch)
+	}
+
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running", Branch: " agent/7 "}
+	e.sync(t)
+	if !reflect.DeepEqual(e.sessions.setBranchCalls, []string{"agent/7"}) || row.Branch == nil || *row.Branch != "agent/7" {
+		t.Fatalf("SetBranch calls %q, branch %v; want one call with agent/7 stored", e.sessions.setBranchCalls, row.Branch)
+	}
+}
+
 func TestSync_BranchWriteFailureKeepsState(t *testing.T) {
 	e := newASEnv(t)
 	e.trackMerges()

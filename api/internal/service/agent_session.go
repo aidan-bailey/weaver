@@ -1980,8 +1980,10 @@ func (s *AgentSessionService) applyState(ctx context.Context, row *model.LoomSes
 // storeBranch keeps the branch loom first reported for the session; a stored branch is never
 // overwritten (the write is WHERE branch IS NULL). It stores nothing where loom.merges cannot look
 // for the merge: with merge tracking off (no mirror) or for a session with no repository, whose
-// merged state then stays unknown. Best-effort: a failure is logged, never returned.
+// merged state then stays unknown. The branch is stored trimmed, and one of blanks only is no
+// branch. Best-effort: a failure is logged, never returned.
 func (s *AgentSessionService) storeBranch(ctx context.Context, row *model.LoomSession, branch string) {
+	branch = strings.TrimSpace(branch)
 	if !s.trackMerges || row.SourceRepositoryID == nil || row.Branch != nil || branch == "" {
 		return
 	}

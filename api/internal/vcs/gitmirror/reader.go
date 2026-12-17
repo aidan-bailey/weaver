@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -264,16 +265,23 @@ func (r *Reader) listRefs(ctx context.Context, dir, prefix, format string) ([]mo
 //
 // The walk filters by date (--since-as-filter) instead of stopping at the
 // first old commit (--max-age), because a fast-forwarded commit that keeps an
-// old date would end the walk and hide the merge behind it.
+// old date would end the walk and hide the merge behind it. A since before
+// minEpochFilter (the zero time among them) gets no filter: every merge is at
+// or after it anyway.
+//
+// A record that does not parse is skipped, and the call logs one warning with
+// how many it skipped.
 func (r *Reader) MergeCommits(ctx context.Context, repoID uuid.UUID, ref string, since time.Time) (model.MergeCommitList, error) {
 	resolved, err := r.Resolve(ctx, repoID, ref)
 	if err != nil {
 		return model.MergeCommitList{}, err
 	}
-	out, truncated, code, err := r.runner.run(ctx, r.dir(repoID), r.maxLogOut,
-		"rev-list", "--first-parent", "--merges",
-		fmt.Sprintf("--since-as-filter=%d", since.Unix()),
-		"--format=%H%x00%ct%x00%s", "--end-of-options", resolved.Commit)
+	args := []string{"rev-list", "--first-parent", "--merges"}
+	if since.Unix() >= minEpochFilter {
+		args = append(args, fmt.Sprintf("--since-as-filter=%d", since.Unix()))
+	}
+	args = append(args, "--format=%H%x00%ct%x00%s", "--end-of-options", resolved.Commit)
+	out, truncated, code, err := r.runner.run(ctx, r.dir(repoID), r.maxLogOut, args...)
 	if err != nil {
 		return model.MergeCommitList{}, fmt.Errorf("listing merges (exit %d): %w", code, err)
 	}
@@ -286,20 +294,41 @@ func (r *Reader) MergeCommits(ctx context.Context, repoID uuid.UUID, ref string,
 		}
 	}
 	list := model.MergeCommitList{Commits: []model.MergeCommit{}, Truncated: truncated}
+	malformed := 0
 	for _, line := range strings.Split(string(out), "\n") {
-		// rev-list prints a "commit <hash>" header before each formatted line;
-		// it has no NUL, so it fails this split.
+		// rev-list prints a "commit <hash>" header before each formatted line.
+		if line == "" || isCommitHeader(line) {
+			continue
+		}
 		fields := strings.Split(line, "\x00")
 		if len(fields) != 3 || !validCommit(fields[0]) {
+			malformed++
 			continue
 		}
 		ct, err := strconv.ParseInt(fields[1], 10, 64)
 		if err != nil {
+			malformed++
 			continue
 		}
 		list.Commits = append(list.Commits, model.MergeCommit{Hash: fields[0], CommittedAt: time.Unix(ct, 0).UTC(), Subject: fields[2]})
 	}
+	if malformed > 0 {
+		log.Ctx(ctx).Warn().Int("skipped", malformed).Str("commit", resolved.Commit).
+			Msg("listing merges: skipped rev-list records that did not parse")
+	}
 	return list, nil
+}
+
+// minEpochFilter is the smallest number git's date parser reads as seconds
+// since the epoch (100000000, March 1973); it reads a shorter number as parts
+// of a date, so a filter on one would match the wrong commits.
+const minEpochFilter = 100_000_000
+
+// isCommitHeader reports whether line is the "commit <hash>" line rev-list
+// prints before each formatted record.
+func isCommitHeader(line string) bool {
+	hash, ok := strings.CutPrefix(line, "commit ")
+	return ok && validCommit(hash)
 }
 
 // Resolve resolves ref, a branch or tag name, to its commit. "" means the
@@ -907,7 +936,7 @@ func (r *readRunner) run(ctx context.Context, dir string, maxOut int, args ...st
 			}
 			for _, opt := range refused {
 				if strings.HasPrefix(a, opt) {
-					return nil, false, -1, fmt.Errorf("%w: git %s %s", ErrSubcommandNotAllowed, args[0], opt)
+					return nil, false, -1, fmt.Errorf("%w: git %s %q", ErrSubcommandNotAllowed, args[0], a)
 				}
 			}
 		}

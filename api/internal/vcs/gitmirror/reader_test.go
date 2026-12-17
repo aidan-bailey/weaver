@@ -1,6 +1,7 @@
 package gitmirror
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -1547,35 +1549,94 @@ func TestReader_MergeCommits_Truncated(t *testing.T) {
 	}
 }
 
-func TestReader_MergeCommits_PinsItsArguments(t *testing.T) {
+// mergeCommitsOverFakeGit runs MergeCommits from since over a fake git whose
+// rev-list prints revList, and returns rev-list's arguments, the list and the
+// log the call wrote.
+func mergeCommitsOverFakeGit(t *testing.T, since time.Time, revList string) ([]string, model.MergeCommitList, string) {
+	t.Helper()
 	root, id, _ := newMergeMirror(t)
-	record := filepath.Join(t.TempDir(), "args")
+	dir := t.TempDir()
+	record, out := filepath.Join(dir, "args"), filepath.Join(dir, "rev-list.out")
+	if err := os.WriteFile(out, []byte(revList), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	oid := strings.Repeat("ab", 20)
 	git := fakeGit(t, `printf '%s\n' "$@" >> `+record+`
 printf '\n--\n' >> `+record+`
 case "$1" in
 symbolic-ref) echo refs/heads/main ;;
 rev-parse) echo `+oid+` ;;
+rev-list) cat `+out+` ;;
 esac`)
 	r := NewReader(ReaderOptions{Root: root, GitPath: git})
-	since := utc(t, "2026-01-01T12:00:00Z")
-	if _, err := r.MergeCommits(context.Background(), id, "", since); err != nil {
+	var logs bytes.Buffer
+	ctx := zerolog.New(&logs).WithContext(context.Background())
+	list, err := r.MergeCommits(ctx, id, "", since)
+	if err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(record)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got []string
+	var args []string
 	for _, call := range strings.Split(string(data), "\n--\n") {
 		if lines := strings.Split(strings.TrimSpace(call), "\n"); lines[0] == "rev-list" {
-			got = lines
+			args = lines
 		}
 	}
-	want := []string{"rev-list", "--first-parent", "--merges", fmt.Sprintf("--since-as-filter=%d", since.Unix()),
-		"--format=%H%x00%ct%x00%s", "--end-of-options", oid}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("rev-list arguments = %q, want %q", got, want)
+	return args, list, logs.String()
+}
+
+func TestReader_MergeCommits_PinsItsArguments(t *testing.T) {
+	oid := strings.Repeat("ab", 20)
+	withFilter := func(since time.Time) []string {
+		return []string{"rev-list", "--first-parent", "--merges", fmt.Sprintf("--since-as-filter=%d", since.Unix()),
+			"--format=%H%x00%ct%x00%s", "--end-of-options", oid}
+	}
+	noFilter := []string{"rev-list", "--first-parent", "--merges", "--format=%H%x00%ct%x00%s", "--end-of-options", oid}
+	// git reads a number under 100000000 as a date's parts, not epoch
+	// seconds, so a since before March 1973 gets no filter at all.
+	for _, tc := range []struct {
+		name  string
+		since time.Time
+		want  []string
+	}{
+		{"a since filters by date", utc(t, "2026-01-01T12:00:00Z"), withFilter(utc(t, "2026-01-01T12:00:00Z"))},
+		{"the first second git reads as epoch seconds", time.Unix(100_000_000, 0), withFilter(time.Unix(100_000_000, 0))},
+		{"a since before it filters nothing", time.Unix(99_999_999, 0), noFilter},
+		{"the zero time filters nothing", time.Time{}, noFilter},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, _ := mergeCommitsOverFakeGit(t, tc.since, "")
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("rev-list arguments = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A record that does not parse is skipped, and the call warns once with how
+// many it skipped; the "commit <hash>" header before each record is not one.
+func TestReader_MergeCommits_WarnsOfMalformedRecords(t *testing.T) {
+	good, bad, worse := strings.Repeat("a1", 20), strings.Repeat("b2", 20), strings.Repeat("c3", 20)
+	out := "commit " + good + "\n" + good + "\x001767571200\x00Merge good\n" +
+		"commit " + bad + "\n" + bad + "\x00not-a-time\x00Merge bad\n" +
+		"commit " + worse + "\n" + "a line with no fields\n"
+	_, list, logs := mergeCommitsOverFakeGit(t, utc(t, "2026-01-01T00:00:00Z"), out)
+
+	want := []model.MergeCommit{{Hash: good, CommittedAt: time.Unix(1767571200, 0).UTC(), Subject: "Merge good"}}
+	if !reflect.DeepEqual(list.Commits, want) {
+		t.Errorf("Commits = %+v, want only the good record", list.Commits)
+	}
+	lines := strings.Split(strings.TrimSpace(logs), "\n")
+	if len(lines) != 1 || !strings.Contains(lines[0], `"level":"warn"`) || !strings.Contains(lines[0], `"skipped":2`) {
+		t.Errorf("log = %q, want one warning with skipped 2", logs)
+	}
+
+	_, _, logs = mergeCommitsOverFakeGit(t, utc(t, "2026-01-01T00:00:00Z"), "commit "+good+"\n"+good+"\x001767571200\x00Merge good\n")
+	if logs != "" {
+		t.Errorf("log = %q for well-formed output, want none", logs)
 	}
 }
 
@@ -1601,26 +1662,33 @@ func TestReader_Search_QueryThatLooksLikeAnOutputOption(t *testing.T) {
 func TestReadRunner_RefusesOutputOption(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "started")
 	r := NewReader(ReaderOptions{Root: t.TempDir(), GitPath: fakeGit(t, "touch "+marker)})
-	for _, args := range [][]string{
-		{"rev-list", "--output=/tmp/x", "HEAD"},
-		{"diff", "--output=/tmp/x", "HEAD"},
-		{"diff", "--output", "/tmp/x", "HEAD"},
-		{"diff", "--no-index", "/etc/passwd", "/dev/null"},
-		{"diff", "--no-color", "--no-index", "/etc/passwd", "/dev/null"},
+	// tripped is the argument the error names: the one that was refused,
+	// whole, not the option prefix it matched.
+	for _, tc := range []struct {
+		args    []string
+		tripped string
+	}{
+		{[]string{"rev-list", "--output=/tmp/x", "HEAD"}, "--output=/tmp/x"},
+		{[]string{"diff", "--output=/tmp/x", "HEAD"}, "--output=/tmp/x"},
+		{[]string{"diff", "--output", "/tmp/x", "HEAD"}, `"--output"`},
+		{[]string{"diff", "--no-index", "/etc/passwd", "/dev/null"}, "--no-index"},
+		{[]string{"diff", "--no-color", "--no-index", "/etc/passwd", "/dev/null"}, "--no-index"},
 		// git diff looks for --no-index across its arguments before it parses
 		// any, so --end-of-options does not hide it.
-		{"diff", "--end-of-options", "--no-index", "/etc/passwd", "/dev/null"},
-		{"diff", "--end-of-options", "--output=/tmp/x"},
+		{[]string{"diff", "--end-of-options", "--no-index", "/etc/passwd", "/dev/null"}, "--no-index"},
+		{[]string{"diff", "--end-of-options", "--output=/tmp/x"}, "--output=/tmp/x"},
 		// -O<file> reads an order file, which may be anywhere.
-		{"diff", "-O/etc/passwd", "HEAD"},
-		{"diff", "-O", "/etc/passwd", "HEAD"},
+		{[]string{"diff", "-O/etc/passwd", "HEAD"}, "-O/etc/passwd"},
+		{[]string{"diff", "-O", "/etc/passwd", "HEAD"}, `"-O"`},
 	} {
-		_, _, _, err := r.runner.run(context.Background(), t.TempDir(), 1024, args...)
+		_, _, _, err := r.runner.run(context.Background(), t.TempDir(), 1024, tc.args...)
 		if !errors.Is(err, ErrSubcommandNotAllowed) {
-			t.Errorf("run(%q) error = %v, want ErrSubcommandNotAllowed", args, err)
+			t.Errorf("run(%q) error = %v, want ErrSubcommandNotAllowed", tc.args, err)
+		} else if !strings.Contains(err.Error(), tc.tripped) {
+			t.Errorf("run(%q) error = %q, want it to name %s", tc.args, err, tc.tripped)
 		}
 		if _, err := os.Stat(marker); err == nil {
-			t.Errorf("a process was started for %q", args)
+			t.Errorf("a process was started for %q", tc.args)
 			os.Remove(marker)
 		}
 	}

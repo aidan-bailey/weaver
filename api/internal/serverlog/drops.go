@@ -61,27 +61,10 @@ func (d *DropReporter) run(ctx context.Context, ticks <-chan time.Time) {
 }
 
 func (d *DropReporter) report(ctx context.Context) {
-	// Reset before recording: rec may drop the entry and call OnDrop again
-	// from this goroutine, which adds to the fresh counts for the next tick.
-	d.mu.Lock()
-	counts := d.counts
-	d.counts = make(map[string]int)
-	d.mu.Unlock()
-
-	total := 0
-	for _, n := range counts {
-		total += n
-	}
+	counts, total := d.warn()
 	if total == 0 {
 		return
 	}
-
-	reasons := zerolog.Dict()
-	for reason, n := range counts {
-		reasons.Int(reason, n)
-	}
-	d.logger.Warn().Int("count", total).Dict("reasons", reasons).Msg("server log entries were dropped")
-
 	d.rec(ctx, model.ServerLogEntry{
 		Kind:      model.ServerLogKindTask,
 		Name:      droppedEntryName,
@@ -90,4 +73,37 @@ func (d *DropReporter) report(ctx context.Context) {
 		ActorType: model.ServerLogActorSystem,
 		Metadata:  map[string]any{"count": total, "reasons": counts},
 	})
+}
+
+// FinalReport logs one warning for the drops counted since the last report,
+// and records no entry: it runs once the pipeline has shut, which would drop
+// the entry. It is for the drops of the final flush and the consumer's stop,
+// after Run's context has ended.
+func (d *DropReporter) FinalReport() {
+	d.warn()
+}
+
+// warn takes the counts, starting new ones, and logs one warning when they
+// hold any drops.
+func (d *DropReporter) warn() (counts map[string]int, total int) {
+	// Reset before recording: rec may drop the entry and call OnDrop again
+	// from this goroutine, which adds to the fresh counts for the next tick.
+	d.mu.Lock()
+	counts = d.counts
+	d.counts = make(map[string]int)
+	d.mu.Unlock()
+
+	for _, n := range counts {
+		total += n
+	}
+	if total == 0 {
+		return counts, 0
+	}
+
+	reasons := zerolog.Dict()
+	for reason, n := range counts {
+		reasons.Int(reason, n)
+	}
+	d.logger.Warn().Int("count", total).Dict("reasons", reasons).Msg("server log entries were dropped")
+	return counts, total
 }

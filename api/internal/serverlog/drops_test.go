@@ -2,6 +2,8 @@ package serverlog
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -136,5 +138,41 @@ func TestDropReporter_RunTicksOnItsOwn(t *testing.T) {
 	case <-rec.arrived:
 	case <-time.After(waitFor):
 		t.Fatal("Run recorded nothing on its own ticker")
+	}
+}
+
+// The final report runs after the pipeline has shut, so it logs the drops and
+// records nothing, and a second one has nothing left to log.
+func TestDropReporter_FinalReportLogsWithoutRecording(t *testing.T) {
+	rec := newDropRecorder()
+	logs := &syncBuffer{}
+	d := NewDropReporter(rec.record, zerolog.New(logs))
+	d.OnDrop("buffer_full", 3)
+	d.OnDrop("publish_failed", 1)
+
+	d.FinalReport()
+	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("logged %d lines, want 1: %q", len(lines), logs.String())
+	}
+	var line struct {
+		Level   string         `json:"level"`
+		Count   int            `json:"count"`
+		Reasons map[string]int `json:"reasons"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
+		t.Fatalf("decoding the warning %q: %v", lines[0], err)
+	}
+	if line.Level != "warn" || line.Count != 4 || len(line.Reasons) != 2 ||
+		line.Reasons["buffer_full"] != 3 || line.Reasons["publish_failed"] != 1 {
+		t.Errorf("warning = %+v, want warn, count 4, buffer_full 3, publish_failed 1", line)
+	}
+	if got := rec.snapshot(); len(got) != 0 {
+		t.Errorf("recorded %d entries, want none: the pipeline is shut", len(got))
+	}
+
+	d.FinalReport()
+	if after := strings.TrimSpace(logs.String()); after != lines[0] {
+		t.Errorf("a second final report logged more: %q", after)
 	}
 }

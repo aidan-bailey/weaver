@@ -169,7 +169,11 @@ func main() {
 		Logger: log.Logger,
 	})
 	consumerCtx, stopConsumer := context.WithCancel(baseCtx)
-	go logConsumer.Run(consumerCtx)
+	consumerDone := make(chan struct{})
+	go func() {
+		defer close(consumerDone)
+		logConsumer.Run(consumerCtx)
+	}()
 
 	// Create worker pool
 	pool := workers.NewPool(cfg.WorkerPoolSize)
@@ -796,6 +800,13 @@ func main() {
 	// down are consumed at the next start.
 	activityLog.Shutdown(shutdownCtx)
 	stopConsumer()
+	select {
+	case <-consumerDone:
+	case <-shutdownCtx.Done():
+	}
+	// The drop reporter's ticker stopped with ctx: report what the flush and
+	// the consumer's stop dropped, to stderr only, since the pipeline is shut.
+	drops.FinalReport()
 
 	log.Info().Msg("worker stopped")
 }

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import {
   AGENT_REFETCH_GAP_MS,
+  AGENT_REFETCH_TIMEOUT_MS,
   AGENT_STREAM_RETRY_MAX_MS,
   NO_AGENT_LIVE,
   agentLiveKey,
@@ -310,5 +311,72 @@ describe('createRefetchThrottle', () => {
     th.signal()
     await vi.advanceTimersByTimeAsync(gap * 3)
     expect(run).toHaveBeenCalledTimes(1)
+  })
+
+  describe('a run that never settles', () => {
+    const timeout = AGENT_REFETCH_TIMEOUT_MS
+
+    it('counts as settled after the timeout, then runs the owed follow-up after the gap', async () => {
+      const { run } = runs()
+      const th = createRefetchThrottle(run, gap)
+      th.signal()
+      th.signal()
+      await vi.advanceTimersByTimeAsync(timeout - 1)
+      expect(run).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(gap)
+      expect(run).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(run).toHaveBeenCalledTimes(2)
+    })
+
+    it('lets a later signal run at once when nothing was owed', async () => {
+      const { run } = runs()
+      const th = createRefetchThrottle(run, gap)
+      th.signal()
+      await vi.advanceTimersByTimeAsync(timeout + gap)
+      expect(run).toHaveBeenCalledTimes(1)
+      th.signal()
+      expect(run).toHaveBeenCalledTimes(2)
+    })
+
+    it('ignores the timed-out run settling late: the cycle after it is not ended early', async () => {
+      const { run, settle } = runs()
+      const th = createRefetchThrottle(run, gap)
+      th.signal()
+      th.signal()
+      await vi.advanceTimersByTimeAsync(timeout + gap)
+      expect(run).toHaveBeenCalledTimes(2)
+      settle[0].resolve()
+      await vi.advanceTimersByTimeAsync(gap * 3)
+      th.signal() // the second run is still in flight, so this is owed, not run
+      expect(run).toHaveBeenCalledTimes(2)
+      settle[1].resolve()
+      await vi.advanceTimersByTimeAsync(gap)
+      expect(run).toHaveBeenCalledTimes(3)
+    })
+
+    it('does not time out a run that settled in time', async () => {
+      const { run, settle } = runs()
+      const th = createRefetchThrottle(run, gap)
+      th.signal()
+      await vi.advanceTimersByTimeAsync(1000)
+      settle[0].resolve()
+      await vi.advanceTimersByTimeAsync(gap)
+      th.signal()
+      expect(run).toHaveBeenCalledTimes(2)
+      th.signal() // owed, to run once the second run ends; the first run's timeout must not end it
+      await vi.advanceTimersByTimeAsync(timeout - 1000)
+      expect(run).toHaveBeenCalledTimes(2)
+    })
+
+    it('starts no follow-up after stop', async () => {
+      const { run } = runs()
+      const th = createRefetchThrottle(run, gap)
+      th.signal()
+      th.signal()
+      th.stop()
+      await vi.advanceTimersByTimeAsync(timeout + gap * 3)
+      expect(run).toHaveBeenCalledTimes(1)
+    })
   })
 })

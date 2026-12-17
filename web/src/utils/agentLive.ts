@@ -149,11 +149,14 @@ export function createAgentLiveRegistry(): AgentLiveRegistry {
 
 /** The least time between the end of one signalled refetch of an item's session and the start of the next. */
 export const AGENT_REFETCH_GAP_MS = 300
+/** A refetch that has not settled after this long counts as settled, so a hung request cannot hold the throttle until the browser gives up on it. */
+export const AGENT_REFETCH_TIMEOUT_MS = 10_000
 
 /**
  * A refetch throttle keeps one refetch cycle in flight. A signal while idle starts one at once; signals
  * during a cycle, or within `gapMs` after it ended, fold into one more, which starts `gapMs` after the
- * previous one ended. A run that rejects still ends its cycle. After `stop`, nothing more runs.
+ * previous one ended. A run that rejects still ends its cycle, and so does one that has not settled after
+ * AGENT_REFETCH_TIMEOUT_MS; it settling later changes nothing. After `stop`, nothing more runs.
  */
 export interface RefetchThrottle {
   signal(): void
@@ -165,6 +168,7 @@ export function createRefetchThrottle(run: () => Promise<unknown>, gapMs: number
   let owed = false
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | null = null
+  let guard: ReturnType<typeof setTimeout> | null = null
   const start = () => {
     phase = 'running'
     let cycle: Promise<unknown>
@@ -173,7 +177,17 @@ export function createRefetchThrottle(run: () => Promise<unknown>, gapMs: number
     } catch (err) {
       cycle = Promise.reject(err)
     }
-    cycle.then(end, end)
+    // The run's settling and its timeout race to end the cycle; the one that loses finds it ended.
+    let ended = false
+    const settle = () => {
+      if (ended) return
+      ended = true
+      if (guard !== null) clearTimeout(guard)
+      guard = null
+      end()
+    }
+    guard = setTimeout(settle, AGENT_REFETCH_TIMEOUT_MS)
+    cycle.then(settle, settle)
   }
   const end = () => {
     if (stopped) return
@@ -199,6 +213,8 @@ export function createRefetchThrottle(run: () => Promise<unknown>, gapMs: number
       owed = false
       if (timer !== null) clearTimeout(timer)
       timer = null
+      if (guard !== null) clearTimeout(guard)
+      guard = null
     },
   }
 }

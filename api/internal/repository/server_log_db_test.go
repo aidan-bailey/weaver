@@ -195,13 +195,17 @@ func TestDB_ServerLog_WriteSetsSizeBytes(t *testing.T) {
 	want := map[uuid.UUID]int{}
 	var sum int64
 	for _, e := range entries {
-		raw, err := json.Marshal(e) // SizeBytes is 0 here
+		raw, err := json.Marshal(e) // SizeBytes is 0 here: the size Write must store
 		if err != nil {
 			t.Fatal(err)
 		}
 		want[e.ID] = len(raw)
 		sum += int64(len(raw))
 	}
+	// Wrong sizes on the way in: Write stores the length it computes, never
+	// the one it is given.
+	entries[0].SizeBytes = 1
+	entries[1].SizeBytes = 999999
 	if err := r.Write(ctx, entries); err != nil {
 		t.Fatalf("Write: %v", err)
 	}

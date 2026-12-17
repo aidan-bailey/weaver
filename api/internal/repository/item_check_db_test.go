@@ -563,10 +563,11 @@ func TestDB_ItemCheck_Nearest(t *testing.T) {
 // Nearest is exact within the project: another project's rows, however much
 // nearer, never crowd out the project's own. An hnsw index scan filters by
 // project only after it has returned its nearest rows, so on a large table a
-// plan that uses it can return too few; the query's MATERIALIZED CTE (pinned
-// by TestItemCheckNearestQuery_Shape) keeps it out. At this table size the
-// planner would not pick the hnsw index for this query anyway, so this test pins
-// the contract, not the plan.
+// plan that uses it can return too few; the query's MATERIALIZED CTE keeps it
+// out. At this test's data size Postgres never picks the hnsw index, so this
+// test passes against a post-filtered query too: it pins the contract, not the
+// plan. TestItemCheckNearestQuery_Shape, which pins MATERIALIZED in the query
+// text, is what guards the plan.
 func TestDB_ItemCheck_NearestIsExactWithinProject(t *testing.T) {
 	db := dbtest.Migrated(t)
 	w := seedItemCheckWorld(t, db)

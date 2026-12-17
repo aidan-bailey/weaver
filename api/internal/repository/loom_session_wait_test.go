@@ -24,6 +24,10 @@ func TestUpdateLoomSessionStateQuery_Shape(t *testing.T) {
 		}
 	}
 
+	if strings.Contains(q, "LEAST(") {
+		t.Errorf("the wait start must not be capped at now (a since ahead of the clock must compare equal to itself):\n%s", q)
+	}
+
 	// Everything from the first CASE to the WHERE is a wait expression.
 	start := strings.Index(q, "wait_since = CASE")
 	end := strings.Index(q, "WHERE id = $1")

@@ -399,7 +399,9 @@ func (r *LoomSessionRepository) SetLoomSessionID(ctx context.Context, id uuid.UU
 // done). Every right-hand side reads the row as it was before the statement, under its row
 // lock, so two callers storing the same change agree: the first starts the wait, the second
 // leaves it unchanged. `$7` is loom's since (NULL when none); a new wait starts at the later of
-// `$7` and the previous synced_at, never after `$6`, or at `$6` when loom sent none.
+// `$7` and the row's previous synced_at, or at `$6` when loom sent none. The start is deliberately
+// not capped at `$6`: a since slightly ahead of this host's clock must still compare equal to
+// itself at the next store, or `$7 > wait_since` would read one wait as two and clear its mark.
 //
 // The waits predicate appears three times in this repository: twice here, once for each
 // column, and in loomSessionWaitsSQL. They change together. Every bare parameter inside a CASE
@@ -413,7 +415,7 @@ const updateLoomSessionStateQuery = `UPDATE loom_sessions
 	          OR NOT COALESCE(session_group = 'needs_you' OR (session_group = 'your_turn' AND verdict = 'done'), false)
 	          OR $7::timestamptz > wait_since
 	        THEN CASE WHEN $7::timestamptz IS NULL THEN $6::timestamptz
-	                  ELSE LEAST(GREATEST($7::timestamptz, synced_at), $6::timestamptz) END
+	                  ELSE GREATEST($7::timestamptz, synced_at) END
 	        ELSE wait_since END,
 	    wait_notified_at = CASE
 	        WHEN NOT ($3 = 'needs_you' OR ($3 = 'your_turn' AND $4 = 'done')) THEN NULL

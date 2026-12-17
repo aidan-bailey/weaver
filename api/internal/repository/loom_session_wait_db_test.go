@@ -116,11 +116,19 @@ func TestDB_UpdateState_WaitRule(t *testing.T) {
 	store("7", needsYou(nil), waitAt(10, 4, 30))
 	wantWait(t, db, id, "7 no since again", waitPtr(waitAt(10, 4, 0)), nil)
 
-	// 8. Working, then a wait whose since is in the future: the start is capped at this store.
+	// 8. Working, then a wait whose since is ahead of the clock: the start is loom's since, not
+	// capped at this store.
 	store("8a", model.LoomSessionState{Status: "Running", Group: "working"}, waitAt(10, 5, 0))
 	wantWait(t, db, id, "8a working", nil, nil)
 	store("8b", needsYou(waitPtr(waitAt(10, 6, 0))), waitAt(10, 5, 10))
-	wantWait(t, db, id, "8b future since", waitPtr(waitAt(10, 5, 10)), nil)
+	wantWait(t, db, id, "8b future since", waitPtr(waitAt(10, 6, 0)), nil)
+
+	// The same since stored again is the same wait: nothing moves and the mark survives.
+	runSQL(t, db, `UPDATE loom_sessions SET wait_notified_at = $2 WHERE id = $1`, id, waitAt(10, 5, 20))
+	store("8c", needsYou(waitPtr(waitAt(10, 6, 0))), waitAt(10, 5, 40))
+	wantWait(t, db, id, "8c same future since", waitPtr(waitAt(10, 6, 0)), waitPtr(waitAt(10, 5, 20)))
+	store("8d", needsYou(waitPtr(waitAt(10, 6, 0))), waitAt(10, 6, 30))
+	wantWait(t, db, id, "8d the clock has passed it", waitPtr(waitAt(10, 6, 0)), waitPtr(waitAt(10, 5, 20)))
 
 	// 9. A your_turn with no verdict is not on the Feed.
 	store("9", model.LoomSessionState{Status: "Idle", Group: "your_turn", Since: waitPtr(waitAt(10, 5, 15))}, waitAt(10, 5, 20))

@@ -20,6 +20,7 @@ import {
   serverLogApiParams,
   serverLogFilterFromParams,
   serverLogFilterToParams,
+  shouldScrollToPanel,
 } from './serverLogs'
 
 const UUID_A = '0193f1a2-7b3c-7d4e-8f50-123456789abc'
@@ -464,5 +465,33 @@ describe('logColumnLayout', () => {
   it('reads the rem from the given pixel size', () => {
     expect(columns(51 * 17.6, 17.6)).toEqual(all)
     expect(columns(51 * 17.6 - 1, 17.6)).not.toEqual(all)
+  })
+})
+
+describe('shouldScrollToPanel', () => {
+  const ready = { entryId: UUID_A, panelBeside: false, pending: false, now: 10_000 }
+
+  it('scrolls for an entry that has not been scrolled to yet', () => {
+    expect(shouldScrollToPanel({ ...ready, scrolled: undefined })).toBe(true)
+    expect(shouldScrollToPanel({ ...ready, scrolled: { id: UUID_B, at: 1_000, moved: true } })).toBe(true)
+  })
+
+  it('scrolls again within 2 s of the first scroll while the user has not moved', () => {
+    expect(shouldScrollToPanel({ ...ready, scrolled: { id: UUID_A, at: 8_500, moved: false } })).toBe(true)
+    expect(shouldScrollToPanel({ ...ready, scrolled: { id: UUID_A, at: 8_000, moved: false } })).toBe(true)
+  })
+
+  it('stops after 2 s', () => {
+    expect(shouldScrollToPanel({ ...ready, scrolled: { id: UUID_A, at: 7_999, moved: false } })).toBe(false)
+  })
+
+  it('stops once the user has moved, even inside the 2 s', () => {
+    expect(shouldScrollToPanel({ ...ready, scrolled: { id: UUID_A, at: 9_900, moved: true } })).toBe(false)
+  })
+
+  it('does not scroll with no entry, beside the table, or while the list or entry is loading', () => {
+    expect(shouldScrollToPanel({ ...ready, entryId: undefined, scrolled: undefined })).toBe(false)
+    expect(shouldScrollToPanel({ ...ready, panelBeside: true, scrolled: undefined })).toBe(false)
+    expect(shouldScrollToPanel({ ...ready, pending: true, scrolled: undefined })).toBe(false)
   })
 })

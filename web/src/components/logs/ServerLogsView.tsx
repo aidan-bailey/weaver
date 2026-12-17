@@ -20,6 +20,8 @@ import {
   logSummary,
   mergeServerLogParams,
   serverLogFilterFromParams,
+  shouldScrollToPanel,
+  type PanelScroll,
 } from '@/utils/serverLogs'
 
 const ENTRY_PARAM = 'entry'
@@ -178,7 +180,8 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
         const itemLink = logItemPath(e)
         return (
           <div className="flex items-center gap-1.5">
-            <span className="truncate">
+            {/* Wraps below sm, where the table has no room to spare; DataTable's nowrap cell needs whitespace-normal here. */}
+            <span className="min-w-0 whitespace-normal break-words sm:truncate">
               {logSummary(e)}
               {(e.attempt ?? 0) > 1 && ` (${t('logs.attempt', { count: e.attempt })})`}
             </span>
@@ -208,19 +211,29 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
   // Under the table the panel opens out of sight, so bring it into view once per entry, when the list and the entry
   // have loaded (an address with `entry` opens it before the rows exist, and they push it down; a panel that is
   // still loading is short, and would leave most of itself below the window). The rows change height as the
-  // columns settle, so a layout change in the first 2 s scrolls to the panel again.
+  // columns settle, so a layout change in the first 2 s scrolls to the panel again, unless the user has scrolled
+  // since: then the page is theirs (`shouldScrollToPanel`).
   // The panel reads the same entry query, so this adds no request; it tells when the panel has its full height.
   const entryPending = useServerLog(scope, entryId).isPending && !!entryId
-  const scrolled = useRef<{ id: string; at: number } | undefined>(undefined)
+  const scrolled = useRef<PanelScroll | undefined>(undefined)
   useEffect(() => {
-    if (!entryId) {
-      scrolled.current = undefined
-      return
+    if (!entryId) scrolled.current = undefined
+  }, [entryId])
+  useEffect(() => {
+    const markMoved = () => {
+      if (scrolled.current) scrolled.current.moved = true
     }
-    if (panelBeside || list.isPending || entryPending) return
+    // A script's scroll fires none of these; the user's wheel, finger and keys do.
+    const events = ['wheel', 'touchmove', 'keydown'] as const
+    for (const name of events) window.addEventListener(name, markMoved, { passive: true })
+    return () => {
+      for (const name of events) window.removeEventListener(name, markMoved)
+    }
+  }, [])
+  useEffect(() => {
     const now = Date.now()
-    if (scrolled.current?.id === entryId && now - scrolled.current.at > 2000) return
-    if (scrolled.current?.id !== entryId) scrolled.current = { id: entryId, at: now }
+    if (!shouldScrollToPanel({ entryId, panelBeside, pending: list.isPending || entryPending, scrolled: scrolled.current, now })) return
+    if (scrolled.current?.id !== entryId) scrolled.current = { id: entryId!, at: now, moved: false }
     // A frame later, so it comes after the table's own scroll to the open row (which would otherwise win).
     const frame = requestAnimationFrame(() => {
       const panel = panelBoxRef.current?.firstElementChild

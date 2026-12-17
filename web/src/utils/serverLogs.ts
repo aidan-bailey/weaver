@@ -328,3 +328,32 @@ export function logColumnLayout(widthPx: number | undefined, remPx = 16): { colu
   if (room() < LOG_WHAT_MIN_REM) narrowTime = true
   return { columns: LOG_COLUMN_ORDER.filter((key) => !dropped.has(key)), narrowTime }
 }
+
+/** How long after its first scroll to the open entry's panel the view may scroll to it again: the rows still change height while the columns settle. */
+export const PANEL_RESCROLL_MS = 2000
+
+/** The view's record of its scroll to the open entry's panel: which entry, when, and whether the user has scrolled since. */
+export interface PanelScroll {
+  id: string
+  at: number
+  moved: boolean
+}
+
+/**
+ * Whether the view scrolls to the open entry's panel now. The panel stands under the table below xl, and opens out of sight.
+ * Not while the list or the entry is loading. The first scroll to an entry always happens; a later one, for a layout change,
+ * only within `PANEL_RESCROLL_MS` of the first and only if the user has not scrolled since (wheel, touch or key): that
+ * is the user's page then.
+ */
+export function shouldScrollToPanel(input: {
+  entryId: string | undefined
+  panelBeside: boolean
+  pending: boolean
+  scrolled: PanelScroll | undefined
+  now: number
+}): boolean {
+  const { entryId, panelBeside, pending, scrolled, now } = input
+  if (!entryId || panelBeside || pending) return false
+  if (scrolled?.id !== entryId) return true
+  return !scrolled.moved && now - scrolled.at <= PANEL_RESCROLL_MS
+}

@@ -1,4 +1,4 @@
-import { test, expect } from '../../lib/fixtures';
+import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { randomUUID } from 'crypto';
 
@@ -52,7 +52,7 @@ test.describe('Watchers', () => {
   });
 
   test('add and remove watcher via API', async ({ request, testUser, testProject }) => {
-    const adminToken = (await import('../../lib/fixtures')).getAdminToken();
+    const adminToken = getAdminToken();
     const user2 = await createSecondUser(request, adminToken, testProject.key, testUser.token);
 
     const item = await api.createWorkItem(request, testUser.token, testProject.key, {
@@ -75,7 +75,7 @@ test.describe('Watchers', () => {
   });
 
   test('viewer can only see own watch status and count', async ({ request, testUser, testProject }) => {
-    const adminToken = (await import('../../lib/fixtures')).getAdminToken();
+    const adminToken = getAdminToken();
     const viewer = await createSecondUser(request, adminToken, testProject.key, testUser.token, 'viewer');
 
     const item = await api.createWorkItem(request, testUser.token, testProject.key, {
@@ -118,7 +118,7 @@ test.describe('Watchers', () => {
   });
 
   test('create work item with watcher_ids', async ({ request, testUser, testProject }) => {
-    const adminToken = (await import('../../lib/fixtures')).getAdminToken();
+    const adminToken = getAdminToken();
     const user2 = await createSecondUser(request, adminToken, testProject.key, testUser.token);
 
     const item = await api.createWorkItem(request, testUser.token, testProject.key, {
@@ -171,7 +171,7 @@ test.describe('Watchers', () => {
   });
 
   test('watchers tab shows watcher list and allows adding', async ({ request, testUser, testProject, page }) => {
-    const adminToken = (await import('../../lib/fixtures')).getAdminToken();
+    const adminToken = getAdminToken();
     const user2 = await createSecondUser(request, adminToken, testProject.key, testUser.token);
 
     const item = await api.createWorkItem(request, testUser.token, testProject.key, {
@@ -294,7 +294,7 @@ test.describe('Watchers', () => {
   });
 
   test('create work item with watchers via UI form', async ({ request, testUser, testProject, page }) => {
-    const adminToken = (await import('../../lib/fixtures')).getAdminToken();
+    const adminToken = getAdminToken();
     const user2 = await createSecondUser(request, adminToken, testProject.key, testUser.token);
 
     // Navigate to the work item list page

@@ -50,23 +50,37 @@ test.describe('Agent session cost', () => {
       await tabTo(page, rowCost);
       await expect(listPriceNote).toBeVisible();
       await expect(asOfNote).toHaveCount(0);
+      // A screen reader on the focused cost reads the details too: the trigger names the shown tooltip.
+      const costTrigger = rowCost.locator('..');
+      const noteId = await listPriceNote.getAttribute('id');
+      expect(noteId).toBeTruthy();
+      await expect(costTrigger).toHaveAttribute('aria-describedby', noteId!);
       await page.keyboard.press('Tab');
       await expect(listPriceNote).toHaveCount(0);
+      await expect(costTrigger).not.toHaveAttribute('aria-describedby');
 
       // Hovering the cost opens the details.
       await rowCost.hover();
-      const tooltip = page.getByRole('tooltip');
+      const tooltip = listPriceNote;
       await expect(tooltip).toContainText('$1.25 at API list prices, not a bill');
       await expect(tooltip).toContainText('≈ <1% of the week (estimated)');
       await expect(tooltip).toContainText('Account: default');
       // The stub's one by_model entry, with its tokens beside its dollars.
       await expect(tooltip).toContainText('claude-opus-5-5: $1.25 · in 1.2K · out 800 · cache read 50K · cache written 4K · thinking ~600');
-      // The longer lines still fit: the box stays inside the window.
+      // The longer lines wrap at the 420 px cap, and the box is drawn centred on the cost (or held 4 px inside the
+      // window's edge), where the arrow points; it stays inside the window.
       const viewport = page.viewportSize()!;
       await expect.poll(async () => {
         const box = await tooltip.boundingBox();
-        return box !== null && box.x >= 0 && box.y >= 0 && box.x + box.width <= viewport.width && box.y + box.height <= viewport.height;
-      }, { timeout: 5000 }).toBe(true);
+        const cell = await costTrigger.boundingBox();
+        if (box === null || cell === null) return 'not shown';
+        if (box.width > 420.5) return `${box.width} px wide, over the 420 px cap`;
+        if (box.x < 0 || box.y < 0 || box.x + box.width > viewport.width || box.y + box.height > viewport.height) return 'outside the window';
+        const offCentre = Math.abs(box.x + box.width / 2 - (cell.x + cell.width / 2));
+        const clamped = Math.abs(box.x - 4) < 1 || Math.abs(box.x + box.width - (viewport.width - 4)) < 1;
+        return offCentre <= 3 || clamped ? 'placed' : `centred ${offCentre.toFixed(1)} px from the cost`;
+      }, { timeout: 5000 }).toBe('placed');
+      await expect(costTrigger).toHaveAttribute('aria-describedby', (await tooltip.getAttribute('id'))!);
       await page.screenshot({ path: test.info().outputPath('cost-hover.png') });
 
       // A click on the cost arms the details twice, by the pointer and by the focus it takes; leaving before they show

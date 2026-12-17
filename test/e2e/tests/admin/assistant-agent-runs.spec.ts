@@ -219,21 +219,25 @@ test.describe('AI assistant: transition action runs a second agent', () => {
 
   test("under standard the same run's writes land", async ({ page, request }) => {
     test.setTimeout(120_000);
-    await api.updateAssistantAgent(request, getAdminToken(), AGENT_KEY, { unattended_rule: 'standard' });
-    const item = await backlogItem(request, 'Run the checker as standard');
-    await moveToOpen(page, item.item_number);
+    try {
+      await api.updateAssistantAgent(request, getAdminToken(), AGENT_KEY, { unattended_rule: 'standard' });
+      const item = await backlogItem(request, 'Run the checker as standard');
+      await moveToOpen(page, item.item_number);
 
-    await expect
-      .poll(async () => (await api.getWorkItem(request, specAdmin().token, proj().key, item.item_number)).priority, { timeout: 60_000 })
-      .toBe('high');
-    await expect
-      .poll(async () => (await api.listComments(request, specAdmin().token, proj().key, item.item_number)).map((c) => c.body), { timeout: 60_000 })
-      .toContain('Stub run hand-off.');
-    expect((await api.getWorkItem(request, specAdmin().token, proj().key, item.item_number)).status).toBe('open');
+      await expect
+        .poll(async () => (await api.getWorkItem(request, specAdmin().token, proj().key, item.item_number)).priority, { timeout: 60_000 })
+        .toBe('high');
+      await expect
+        .poll(async () => (await api.listComments(request, specAdmin().token, proj().key, item.item_number)).map((c) => c.body), { timeout: 60_000 })
+        .toContain('Stub run hand-off.');
+      expect((await api.getWorkItem(request, specAdmin().token, proj().key, item.item_number)).status).toBe('open');
 
-    // The run wrote with its chat's key, so the comment is marked with the agent that ran, not the Assistant.
-    const comments = await api.listComments(request, specAdmin().token, proj().key, item.item_number);
-    expect(comments.find((c) => c.body === 'Stub run hand-off.')?.via_agent).toEqual({ key: AGENT_KEY, name: AGENT_NAME });
+      // The run wrote with its chat's key, so the comment is marked with the agent that ran, not the Assistant.
+      const comments = await api.listComments(request, specAdmin().token, proj().key, item.item_number);
+      expect(comments.find((c) => c.body === 'Stub run hand-off.')?.via_agent).toEqual({ key: AGENT_KEY, name: AGENT_NAME });
+    } finally {
+      await api.updateAssistantAgent(request, getAdminToken(), AGENT_KEY, { unattended_rule: 'read_only' });
+    }
   });
 
   test('under own_item a run writes to its item and is refused another', async ({ page, request }) => {
@@ -241,10 +245,10 @@ test.describe('AI assistant: transition action runs a second agent', () => {
     // The earlier tests may have left the dock open (its state is the admin's): start closed, so the toggle opens it.
     await resetDock(request, specAdmin().token);
     const other = await backlogItem(request, 'Another item the run must not touch');
-    await api.updateAssistantAgent(request, getAdminToken(), AGENT_KEY, { unattended_rule: 'own_item' });
     const prompt = `stub-run-other-item ${proj().key}-${other.item_number}`;
-    await api.updateTransitionAction(request, getAdminToken(), wf().id, transitionId!, actionId!, { prompt });
     try {
+      await api.updateAssistantAgent(request, getAdminToken(), AGENT_KEY, { unattended_rule: 'own_item' });
+      await api.updateTransitionAction(request, getAdminToken(), wf().id, transitionId!, actionId!, { prompt });
       const item = await backlogItem(request, 'Run the checker as own_item');
       const displayId = `${proj().key}-${item.item_number}`;
       await moveToOpen(page, item.item_number);
@@ -272,6 +276,7 @@ test.describe('AI assistant: transition action runs a second agent', () => {
       expect(others.map((c) => c.body)).not.toContain('Stub run hand-off.');
     } finally {
       await api.updateTransitionAction(request, getAdminToken(), wf().id, transitionId!, actionId!, { prompt: `${PROMPT_MARK} {{display_id}}` });
+      await api.updateAssistantAgent(request, getAdminToken(), AGENT_KEY, { unattended_rule: 'read_only' });
     }
   });
 

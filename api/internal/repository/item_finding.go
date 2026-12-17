@@ -93,6 +93,14 @@ const (
 		leased_until = NULL, input_hash = NULL, attempts = 0, next_attempt_at = NULL, last_error = NULL
 	WHERE work_item_id = $1::uuid`
 
+	// itemFindingLockQuery locks every finding naming the item ($1) in the
+	// order of the rows' keys, the order ApplyCheck upserts in (kind compared
+	// bytewise, as Go compares it). The statements after it then touch rows it
+	// already holds, so two transactions that share rows lock them in one order
+	// and wait for each other instead of deadlocking.
+	itemFindingLockQuery = `SELECT id FROM item_findings WHERE item_a_id = $1::uuid OR item_b_id = $1::uuid
+	ORDER BY item_a_id, item_b_id, kind COLLATE "C" FOR UPDATE`
+
 	itemFindingForgetQuery = `DELETE FROM item_findings WHERE item_a_id = $1::uuid OR item_b_id = $1::uuid`
 
 	itemCheckForgetQueueQuery = `DELETE FROM item_check_queue WHERE work_item_id = $1::uuid`
@@ -296,17 +304,28 @@ func commitItemCheck(tx *sql.Tx, subjectID uuid.UUID) error {
 	return nil
 }
 
-// unmarkAndSweep clears the item's mark on every finding not among kept, then
-// deletes the findings nobody reports.
+// unmarkAndSweep locks the item's findings in key order, clears the item's
+// mark on every finding not among kept, then deletes the findings nobody
+// reports.
 func unmarkAndSweep(ctx context.Context, db itemFindingExecer, itemID uuid.UUID, kept []uuid.UUID) error {
 	if kept == nil {
 		kept = []uuid.UUID{} // pq.Array sends a nil slice as NULL, and NOT (id = ANY(NULL)) matches nothing
+	}
+	if err := lockItemFindings(ctx, db, itemID); err != nil {
+		return err
 	}
 	if _, err := db.ExecContext(ctx, itemFindingUnmarkQuery, itemID, pq.Array(kept)); err != nil {
 		return fmt.Errorf("clearing the marks of work item %s on its findings: %w", itemID, err)
 	}
 	if _, err := db.ExecContext(ctx, itemFindingOrphanDeleteQuery, itemID); err != nil {
 		return fmt.Errorf("deleting the unreported findings of work item %s: %w", itemID, err)
+	}
+	return nil
+}
+
+func lockItemFindings(ctx context.Context, db itemFindingExecer, itemID uuid.UUID) error {
+	if _, err := db.ExecContext(ctx, itemFindingLockQuery, itemID); err != nil {
+		return fmt.Errorf("locking the findings of work item %s: %w", itemID, err)
 	}
 	return nil
 }
@@ -364,7 +383,8 @@ func (r *ItemCheckRepository) StopReporting(ctx context.Context, itemID uuid.UUI
 
 // ForgetItem deletes every finding naming the item, and its queue row. It
 // deletes the row first, which waits for a check of the item that is running,
-// so the findings that check stored are deleted too.
+// so the findings that check stored are deleted too; it then locks the
+// findings in key order before it deletes them.
 func (r *ItemCheckRepository) ForgetItem(ctx context.Context, itemID uuid.UUID) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -373,6 +393,9 @@ func (r *ItemCheckRepository) ForgetItem(ctx context.Context, itemID uuid.UUID) 
 	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
 	if _, err := tx.ExecContext(ctx, itemCheckForgetQueueQuery, itemID); err != nil {
 		return fmt.Errorf("deleting the queue row of work item %s: %w", itemID, err)
+	}
+	if err := lockItemFindings(ctx, tx, itemID); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, itemFindingForgetQuery, itemID); err != nil {
 		return fmt.Errorf("deleting the findings of work item %s: %w", itemID, err)

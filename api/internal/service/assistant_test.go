@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -3313,69 +3314,76 @@ func TestSend_AgentDeletedDuringReopen_ClosesAgain(t *testing.T) {
 	}
 }
 
-// writeDeleter deletes agent just before the repository writes a chat's row
-// open (inserting it, or reopening a closed one): the Delete that raced the
-// open, whose close of the agent's open chats ran before the row was open.
-type writeDeleter struct {
+// writeHook runs before just before the repository writes a chat's row open
+// (inserting it, upserting it, or reopening a closed one): a Delete, or a
+// database failure, that raced the open.
+type writeHook struct {
 	*asvRepo
-	agents *aagRepo
-	agent  uuid.UUID
+	before func()
 }
 
-func (r writeDeleter) deleteAgent() { _ = r.agents.SoftDelete(context.Background(), r.agent) }
-
-func (r writeDeleter) EnsureItemConversation(ctx context.Context, u, wi, agent uuid.UUID) (*model.AssistantConversation, error) {
-	r.deleteAgent()
+func (r writeHook) EnsureItemConversation(ctx context.Context, u, wi, agent uuid.UUID) (*model.AssistantConversation, error) {
+	r.before()
 	return r.asvRepo.EnsureItemConversation(ctx, u, wi, agent)
 }
 
-func (r writeDeleter) SetClosed(ctx context.Context, id uuid.UUID, closed bool) error {
+func (r writeHook) SetClosed(ctx context.Context, id uuid.UUID, closed bool) error {
 	if !closed {
-		r.deleteAgent()
+		r.before()
 	}
 	return r.asvRepo.SetClosed(ctx, id, closed)
 }
 
+// itemChatOpens are the calls that write an item chat open after resolving its
+// agent; ref names the explainer agent on ADEVT-7.
+var itemChatOpens = map[string]func(e *asvEnv, item, agent uuid.UUID) error{
+	"open creating": func(e *asvEnv, _, _ uuid.UUID) error {
+		_, err := e.svc.OpenItemConversation(context.Background(), e.admin, explainerRef, true)
+		return err
+	},
+	"open reopening": func(e *asvEnv, _, _ uuid.UUID) error {
+		_, err := e.svc.OpenItemConversation(context.Background(), e.admin, explainerRef, false)
+		return err
+	},
+	"run chat": func(e *asvEnv, item, agent uuid.UUID) error {
+		_, err := e.svc.EnsureRunChat(context.Background(), e.admin.UserID, item, agent)
+		return err
+	},
+}
+
+var explainerRef = model.AssistantItemLookup{Namespace: "acme", ProjectKey: "ADEVT", ItemNumber: 7, Agent: "explainer"}
+
 // An agent deleted between an open's lookup and its write of the chat's row is
-// not missed: the open closes the row again and answers as for a deleted agent.
+// not missed: the open closes the chat as the agent's delete does, stopping a
+// live process and revoking its key, and answers as for a deleted agent.
 func TestOpenItemChat_AgentDeletedDuringWrite_ClosesAgain(t *testing.T) {
-	ref := model.AssistantItemLookup{Namespace: "acme", ProjectKey: "ADEVT", ItemNumber: 7, Agent: "explainer"}
 	for _, tc := range []struct {
-		name     string
-		existing bool // a closed chat with the agent is already there
-		open     func(e *asvEnv, item, agent uuid.UUID) error
+		open     string
+		existing string // "", "closed" or "live": the chat already there
 	}{
-		{"open creating", false, func(e *asvEnv, _, _ uuid.UUID) error {
-			_, err := e.svc.OpenItemConversation(context.Background(), e.admin, ref, true)
-			return err
-		}},
-		{"open creating over a closed chat", true, func(e *asvEnv, _, _ uuid.UUID) error {
-			_, err := e.svc.OpenItemConversation(context.Background(), e.admin, ref, true)
-			return err
-		}},
-		{"open reopening", true, func(e *asvEnv, _, _ uuid.UUID) error {
-			_, err := e.svc.OpenItemConversation(context.Background(), e.admin, ref, false)
-			return err
-		}},
-		{"run chat", false, func(e *asvEnv, item, agent uuid.UUID) error {
-			_, err := e.svc.EnsureRunChat(context.Background(), e.admin.UserID, item, agent)
-			return err
-		}},
+		{"open creating", ""}, {"open creating", "closed"}, {"open creating", "live"},
+		{"open reopening", "closed"},
+		{"run chat", ""}, {"run chat", "live"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.open+" "+cmp.Or(tc.existing, "new"), func(t *testing.T) {
 			e := newAsvEnv(t)
 			ctx := context.Background()
 			agent, item := e.readerAgent(t), e.workItem(7)
-			if tc.existing {
+			var key uuid.UUID
+			if tc.existing != "" {
 				c, err := e.repo.EnsureItemConversation(ctx, e.admin.UserID, item, agent)
 				if err != nil {
 					t.Fatal(err)
 				}
-				_ = e.repo.SetClosed(ctx, c.ID, true)
+				if tc.existing == "closed" {
+					_ = e.repo.SetClosed(ctx, c.ID, true)
+				} else {
+					key = e.liveIdle(c.ID, e.now)
+				}
 			}
-			e.svc.repo = writeDeleter{asvRepo: e.repo, agents: e.agents, agent: agent}
+			e.svc.repo = writeHook{asvRepo: e.repo, before: func() { _ = e.agents.SoftDelete(context.Background(), agent) }}
 
-			if err := tc.open(e, item, agent); errKey(err) != "assistant_agent_unknown" {
+			if err := itemChatOpens[tc.open](e, item, agent); errKey(err) != "assistant_agent_unknown" {
 				t.Fatalf("err = %v, want assistant_agent_unknown", err)
 			}
 			c, err := e.repo.GetItemConversation(ctx, e.admin.UserID, item, agent)
@@ -3384,6 +3392,50 @@ func TestOpenItemChat_AgentDeletedDuringWrite_ClosesAgain(t *testing.T) {
 			}
 			if c.ClosedAt == nil {
 				t.Fatalf("chat left open; closes %v", e.repo.closeLog())
+			}
+			if tc.existing == "live" {
+				if got := e.runner.stoppedCopy(); !slices.Contains(got, c.ID) {
+					t.Errorf("stopped %v, want the chat's live process stopped", got)
+				}
+				if !e.keys.wasRevoked(key) {
+					t.Error("the live process's key was not revoked")
+				}
+			}
+		})
+	}
+}
+
+// Any other failure to read the agent back is returned, and leaves the chat as
+// the write left it: open, with its process running.
+func TestOpenItemChat_AgentLookupErrorDuringWrite_LeavesTheChat(t *testing.T) {
+	for _, open := range []string{"open creating", "run chat"} {
+		t.Run(open, func(t *testing.T) {
+			e := newAsvEnv(t)
+			ctx := context.Background()
+			agent, item := e.readerAgent(t), e.workItem(7)
+			c, err := e.repo.EnsureItemConversation(ctx, e.admin.UserID, item, agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := e.liveIdle(c.ID, e.now)
+			e.svc.repo = writeHook{asvRepo: e.repo, before: func() {
+				e.agents.mu.Lock()
+				e.agents.err = errors.New("database down")
+				e.agents.mu.Unlock()
+			}}
+
+			err = itemChatOpens[open](e, item, agent)
+			if err == nil || errKey(err) == "assistant_agent_unknown" || !strings.Contains(err.Error(), "database down") {
+				t.Fatalf("err = %v, want the lookup's error", err)
+			}
+			if e.repo.conv(c.ID).ClosedAt != nil {
+				t.Fatalf("chat closed; closes %v", e.repo.closeLog())
+			}
+			if got := e.runner.stoppedCopy(); len(got) != 0 {
+				t.Errorf("stopped %v, want nothing", got)
+			}
+			if e.keys.wasRevoked(key) {
+				t.Error("the chat's key was revoked")
 			}
 		})
 	}

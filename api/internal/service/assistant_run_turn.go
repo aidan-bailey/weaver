@@ -136,7 +136,7 @@ func (s *AssistantService) EnsureRunChat(ctx context.Context, user, workItemID, 
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("ensuring the run's assistant item conversation: %w", err)
 	}
-	if err := s.closeIfAgentGone(ctx, row.ID, agent.ID); err != nil {
+	if err := s.closeIfAgentDeleted(ctx, row); err != nil {
 		return uuid.Nil, err
 	}
 	return row.ID, nil

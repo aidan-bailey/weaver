@@ -1683,17 +1683,41 @@ func (s *AssistantService) agentByID(ctx context.Context, id uuid.UUID) (*Resolv
 	return s.agents.ResolveByID(ctx, id)
 }
 
-// closeIfAgentGone checks that the agent of conv, a chat just written open, is
-// still live. Delete closes the agent's open chats after it soft-deletes the
-// agent: if the agent is live now, the write committed before that, so Delete
-// will list and close the chat; if not, it closes the chat again here and
-// answers as agentByID does.
+// closeIfAgentGone checks that the agent of conv, a closed chat send has just
+// reopened, is still live. Delete closes the agent's open chats after it
+// soft-deletes the agent: if the agent is live now, the reopen committed before
+// that, so Delete will list and close the chat; if not, it closes the chat
+// again here and answers as agentByID does. The chat was closed a moment ago,
+// so it has no process to stop. Call it holding conv's lock.
 func (s *AssistantService) closeIfAgentGone(ctx context.Context, conv, agentID uuid.UUID) error {
 	if _, err := s.agentByID(ctx, agentID); err != nil {
 		if cerr := s.repo.SetClosed(ctx, conv, true); cerr != nil {
 			log.Ctx(ctx).Error().Err(cerr).Msg("closing the chat of a deleted agent again")
 		}
 		return err
+	}
+	return nil
+}
+
+// closeIfAgentDeleted checks, as closeIfAgentGone does, that the agent of row,
+// a chat just written open without its lock, is still live. The write may have
+// been an upsert of a chat that was already open with a live process, which a
+// Delete that listed the agent's open chats before this close would miss: so a
+// deleted agent's chat is closed as Delete closes it (closeConv: its process
+// stopped, its key revoked, its state dropped), and the answer is
+// errAssistantAgentUnknown. Any other lookup error is returned and leaves the
+// chat as it is. Call it holding no conversation lock.
+func (s *AssistantService) closeIfAgentDeleted(ctx context.Context, row *model.AssistantConversation) error {
+	_, err := s.agentByID(ctx, row.AgentID)
+	switch {
+	case errors.Is(err, errAssistantAgentUnknown):
+		c := &assistantConv{id: row.ID, user: row.UserID, row: row, temp: row.Temporary}
+		if cerr := s.closeConv(ctx, c, true); cerr != nil {
+			log.Ctx(ctx).Error().Err(cerr).Str("conversation_id", row.ID.String()).Msg("closing the chat of a deleted agent")
+		}
+		return errAssistantAgentUnknown
+	case err != nil:
+		return fmt.Errorf("checking the assistant chat's agent: %w", err)
 	}
 	return nil
 }
@@ -1753,7 +1777,7 @@ func (s *AssistantService) OpenItemConversation(ctx context.Context, info *model
 		if row, err = s.repo.EnsureItemConversation(ctx, info.UserID, item.WorkItemID, agent.ID); err != nil {
 			return nil, fmt.Errorf("ensuring assistant item conversation: %w", err)
 		}
-		if err := s.closeIfAgentGone(ctx, row.ID, agent.ID); err != nil {
+		if err := s.closeIfAgentDeleted(ctx, row); err != nil {
 			return nil, err
 		}
 	} else {
@@ -1769,7 +1793,7 @@ func (s *AssistantService) OpenItemConversation(ctx context.Context, info *model
 				return nil, fmt.Errorf("reopening assistant item conversation: %w", err)
 			}
 			row.ClosedAt = nil
-			if err := s.closeIfAgentGone(ctx, row.ID, agent.ID); err != nil {
+			if err := s.closeIfAgentDeleted(ctx, row); err != nil {
 				return nil, err
 			}
 		}

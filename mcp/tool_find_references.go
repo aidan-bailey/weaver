@@ -92,8 +92,25 @@ func handleFindReferences(_ context.Context, request mcp.CallToolRequest) (*mcp.
 		return c.RepoSymbolReferences(repo.ID, symbols[i].Name, symbols[i].Path)
 	})
 
+	// Each symbol's block is planned before any is printed, so the room can
+	// be shared out: context is kept only in what the bare blocks still to
+	// come leave over.
+	plans := make([]findReferencesPlan, len(symbols))
+	printed := make([]bool, len(symbols))
+	// A symbol the stop left unanswered has no block.
+	unanswered := func(a symbolAnswer[*RepoReferences]) bool {
+		return !a.asked || (stop != nil && a.err != nil && !symbolTargetFailure(a.err))
+	}
+	for i, s := range symbols {
+		if !unanswered(answers[i]) {
+			printed[i] = true
+			plans[i] = planFindReferences(s, answers[i])
+		}
+	}
+
 	var out output
 	out.add("# " + repo.Label + "\n\n")
+	reserve := findReferencesReserve(out.room(), plans, printed)
 	succeeded := 0
 	exhausted := false
 	var notReached []int // indexes of symbols the room did not reach
@@ -101,7 +118,7 @@ func handleFindReferences(_ context.Context, request mcp.CallToolRequest) (*mcp.
 	contextDropped := 0
 	for i, s := range symbols {
 		a := answers[i]
-		if !a.asked || (stop != nil && a.err != nil && !symbolTargetFailure(a.err)) {
+		if unanswered(a) {
 			stopped = append(stopped, s.label())
 			continue
 		}
@@ -110,13 +127,13 @@ func handleFindReferences(_ context.Context, request mcp.CallToolRequest) (*mcp.
 			continue
 		}
 		if a.err != nil {
-			if !out.add(fmt.Sprintf("## %s\n\nFAILED: %s\n\n", s.label(), oneLine(a.err.Error()))) {
+			if !out.add(plans[i].failed) {
 				exhausted = true
 				notReached = append(notReached, i)
 			}
 			continue
 		}
-		started, cut, dropped, note := findReferencesBlock(&out, s, a.res)
+		started, cut, dropped, note := findReferencesBlock(&out, s, plans[i], reserve[i])
 		if !started {
 			exhausted = true
 			notReached = append(notReached, i)
@@ -171,39 +188,96 @@ func handleFindReferences(_ context.Context, request mcp.CallToolRequest) (*mcp.
 	return out.result(), nil
 }
 
+// findReferencesPlan is what one symbol prints, built before any of it is
+// added: its heading and count, and each file with and without context. failed
+// is the block of a symbol whose query failed, and empty for the others.
+type findReferencesPlan struct {
+	head, count string
+	files       []*findReferencesFile
+	withContext []string
+	bare        []string
+	failed      string
+}
+
+// planFindReferences builds the blocks of a symbol answered with a.
+func planFindReferences(s findReferencesSymbol, a symbolAnswer[*RepoReferences]) findReferencesPlan {
+	if a.err != nil {
+		return findReferencesPlan{failed: fmt.Sprintf("## %s\n\nFAILED: %s\n\n", s.label(), oneLine(a.err.Error()))}
+	}
+	res := a.res
+	p := findReferencesPlan{head: fmt.Sprintf("## %s · %s (%s) · %s\n", s.label(), res.Ref, shortCommit(res.Commit), syncedLine(res.SyncedAt))}
+	if len(res.References) == 0 {
+		p.head += "No references.\n\n"
+		return p
+	}
+	p.files = findReferencesMerge(res.References)
+	p.count = fmt.Sprintf("%s in %s. Reference lines read N:text and context lines N-text.\n",
+		searchCodeCount(len(res.References), "reference", "references"), searchCodeCount(len(p.files), "file", "files"))
+	if res.Truncated {
+		p.count += "The API cut this list: it holds the first 200 references.\n"
+	}
+	p.count += "\n"
+	p.withContext = make([]string, len(p.files))
+	p.bare = make([]string, len(p.files))
+	for i, f := range p.files {
+		p.withContext[i] = findReferencesFormat(f, true)
+		p.bare[i] = findReferencesFormat(f, false)
+	}
+	return p
+}
+
+// bareSize is how many bytes the block takes with every reference line and
+// no context.
+func (p findReferencesPlan) bareSize() int {
+	if p.failed != "" {
+		return len(p.failed)
+	}
+	n := len(p.head) + len(p.count)
+	for _, b := range p.bare {
+		n += len(b)
+	}
+	return n
+}
+
+// findReferencesReserve says, for each symbol that will be printed, how many
+// bytes the bare blocks after it need, up to the room that is left: the
+// symbol's context is kept only in the room beyond that, so a symbol's
+// context cannot take the room of the reference lines of the next.
+func findReferencesReserve(room int, plans []findReferencesPlan, printed []bool) []int {
+	take := make([]int, len(plans))
+	for i, p := range plans {
+		if printed[i] {
+			take[i] = min(p.bareSize(), room)
+			room -= take[i]
+		}
+	}
+	reserve := make([]int, len(plans))
+	after := 0
+	for i := len(plans) - 1; i >= 0; i-- {
+		reserve[i] = after
+		after += take[i]
+	}
+	return reserve
+}
+
 // findReferencesBlock adds one symbol's references. started is false when
 // there was no room for even its heading. cut is true when files were left
 // out, which the note names; dropped counts the files printed without their
-// context.
-func findReferencesBlock(o *output, s findReferencesSymbol, res *RepoReferences) (started, cut bool, dropped int, note string) {
-	head := fmt.Sprintf("## %s · %s (%s) · %s\n", s.label(), res.Ref, shortCommit(res.Commit), syncedLine(res.SyncedAt))
-	if len(res.References) == 0 {
-		return o.add(head + "No references.\n\n"), false, 0, ""
+// context. reserve is the room kept free for the symbols after this one.
+func findReferencesBlock(o *output, s findReferencesSymbol, p findReferencesPlan, reserve int) (started, cut bool, dropped int, note string) {
+	if len(p.files) == 0 {
+		return o.add(p.head), false, 0, ""
 	}
-	files := findReferencesMerge(res.References)
-	count := fmt.Sprintf("%s in %s. Reference lines read N:text and context lines N-text.\n",
-		searchCodeCount(len(res.References), "reference", "references"), searchCodeCount(len(files), "file", "files"))
-	if res.Truncated {
-		count += "The API cut this list: it holds the first 200 references.\n"
-	}
-	if !o.add(head + count + "\n") {
+	if !o.add(p.head + p.count) {
 		return false, false, 0, ""
 	}
+	files, withContext, bare := p.files, p.withContext, p.bare
 	// Context goes first, and for the whole symbol: files are left out only
 	// when even their reference lines do not fit.
-	withContext := make([]string, len(files))
-	bare := make([]string, len(files))
-	var allWith, allBare strings.Builder
-	for i, f := range files {
-		withContext[i] = findReferencesFormat(f, true)
-		bare[i] = findReferencesFormat(f, false)
-		allWith.WriteString(withContext[i])
-		allBare.WriteString(bare[i])
-	}
-	if o.add(allWith.String()) {
+	if all := strings.Join(withContext, ""); len(all) <= o.room()-reserve && o.add(all) {
 		return true, false, 0, ""
 	}
-	if o.add(allBare.String()) {
+	if o.add(strings.Join(bare, "")) {
 		return true, false, len(files), ""
 	}
 	for fi := range files {

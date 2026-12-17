@@ -1406,3 +1406,56 @@ func TestFindSymbols_TheRestCallLeavesOutARepositoryThatWillNeverAnswer(t *testi
 		}
 	})
 }
+
+func TestFindReferences_ASymbolWhoseContextWouldFillTheResultDoesNotCrowdOutTheNext(t *testing.T) {
+	run := func(pad int, symbols ...string) string {
+		api := newFakeAPI(t)
+		serveCodeRepos(api)
+		var first, second []map[string]any
+		line := strings.Repeat("c", 150)
+		for i := 0; i < 40; i++ {
+			before := []string{line, line}
+			if i == 0 {
+				before[0] += strings.Repeat("p", pad)
+			}
+			first = append(first, referenceJSON(fmt.Sprintf("pkg/one/f%02d.go", i), 100, fmt.Sprintf("\tuse(S1, %d)", i), before, []string{line, line}, nil))
+		}
+		for i := 0; i < 70; i++ {
+			second = append(second, referenceJSON(fmt.Sprintf("pkg/two/f%02d.go", i), 10, fmt.Sprintf("\tuse(S2, %d)", i), nil, nil, nil))
+		}
+		serveReferences(api, codeRepoWeaverID, map[string]any{"S1": referencesAnswer(first...), "S2": referencesAnswer(second...)})
+		var asked []map[string]any
+		for _, s := range symbols {
+			asked = append(asked, map[string]any{"name": s, "path": "a.go"})
+		}
+		text, isErr := runTool(t, handleFindReferences, map[string]any{"repository": "weaver", "symbols": asked})
+		if isErr {
+			t.Fatalf("error result: %.300s", text)
+		}
+		return text
+	}
+	// With S1 alone its context fills the result to within 1,000 bytes, and
+	// the bare lines of S2 need about twice that.
+	pad := fillTo(t, 1000, func(pad int) string { return run(pad, "S1") })
+	text := run(pad, "S1", "S2")
+	if len(text) > maxResultChars {
+		t.Errorf("result is %d bytes, over the %d limit", len(text), maxResultChars)
+	}
+	for i := 0; i < 40; i++ {
+		if want := fmt.Sprintf("100:\tuse(S1, %d)\n", i); !strings.Contains(text, want) {
+			t.Fatalf("S1's reference line %q is missing", want)
+		}
+	}
+	for i := 0; i < 70; i++ {
+		if want := fmt.Sprintf("10:\tuse(S2, %d)\n", i); !strings.Contains(text, want) {
+			t.Fatalf("S2's reference line %q is missing (the context of S1 took its room):\n%s", want, text[max(0, len(text)-800):])
+		}
+	}
+	trailer := text[strings.LastIndex(text, "\n---\n"):]
+	if !strings.Contains(trailer, "the context of 40 files, to fit (their reference lines are shown)") {
+		t.Errorf("the trailer must say S1's context was left out:\n%s", trailer)
+	}
+	if strings.Contains(text, "the call that returns the rest") {
+		t.Errorf("every symbol was reached, so no call to the rest:\n%s", trailer)
+	}
+}

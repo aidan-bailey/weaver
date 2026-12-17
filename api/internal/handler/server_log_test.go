@@ -591,7 +591,7 @@ func (r *logActivityRecorder) Record(_ context.Context, e model.ServerLogEntry) 
 	r.names = append(r.names, e.Name)
 }
 
-// The log's own reads are not recorded: the Logging middleware's skip list
+// The log's own reads that succeed are not recorded: the Logging middleware's skip list
 // compares the matched route pattern, so the patterns chi yields for these
 // routes must be exactly the ones it names.
 func TestServerLogHandler_OwnReadsAreNotRecorded(t *testing.T) {

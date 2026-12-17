@@ -20,7 +20,7 @@ import (
 // PathLogs is the route segment of the server activity log, under /admin and
 // under /namespaces/{slug}. The Logging middleware's skip list
 // (skipActivity) names the resulting route patterns, so the log's own reads
-// are not recorded.
+// are not recorded unless they answer 5xx.
 const PathLogs = "logs"
 
 // serverLogQueryMax is the longest search text (q) a request may carry, in runes.

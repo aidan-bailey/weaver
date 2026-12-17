@@ -352,6 +352,37 @@ func TestResolver_ProjectOnlyEntryGetsNamespace(t *testing.T) {
 	}
 }
 
+// An entry whose item is not found takes its namespace from its project; an
+// entry whose item is found has its namespace from the item, or none, and its
+// project is not asked.
+func TestResolver_ProjectFillsNamespaceWhenItemNotFound(t *testing.T) {
+	f := newFakeLookups()
+	gone, found, goneProject, foundProject, ns := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	f.items[found] = ItemRef{ProjectID: foundProject, DisplayID: "X-1"} // in no namespace
+	f.projects[goneProject] = NamespaceRef{ID: ns, Slug: "acme"}
+	f.projects[foundProject] = NamespaceRef{ID: uuid.New(), Slug: "other"}
+	r, _ := newTestResolver(f)
+
+	itemGone := apiEntry()
+	itemGone.WorkItemID, itemGone.ProjectID = ptr(gone), ptr(goneProject)
+	itemFound := apiEntry()
+	itemFound.WorkItemID, itemFound.ProjectID = ptr(found), ptr(foundProject)
+	entries := []model.ServerLogEntry{itemGone, itemFound}
+	r.Resolve(context.Background(), entries)
+
+	if e := entries[0]; e.NamespaceID == nil || *e.NamespaceID != ns || e.NamespaceSlug != "acme" {
+		t.Errorf("item not found: namespace = %v %q, want %s acme from its project", e.NamespaceID, e.NamespaceSlug, ns)
+	}
+	if e := entries[1]; e.NamespaceID != nil || e.NamespaceSlug != "" {
+		t.Errorf("item found in no namespace: namespace = %v %q, want none", e.NamespaceID, e.NamespaceSlug)
+	}
+	if got := f.askedFor("ProjectNamespaces"); len(got) != 1 || got[0] != goneProject.String() {
+		t.Errorf("ProjectNamespaces asked for %v, want only [%s]", got, goneProject)
+	}
+	checkInvariant(t, entries[0])
+	checkInvariant(t, entries[1])
+}
+
 func TestResolver_FillsEmail(t *testing.T) {
 	f := newFakeLookups()
 	user, known := uuid.New(), uuid.New()

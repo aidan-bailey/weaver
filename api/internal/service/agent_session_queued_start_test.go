@@ -162,11 +162,11 @@ func (f *qsFaults) Delete(ctx context.Context, id uuid.UUID) (bool, error) {
 	return f.asFakeQueue.Delete(ctx, id)
 }
 
-func (f *qsFaults) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) (bool, error) {
+func (f *qsFaults) Fail(ctx context.Context, id uuid.UUID, key string, params map[string]string, at time.Time) (bool, error) {
 	if f.failErr != nil {
 		return false, f.failErr
 	}
-	return f.asFakeQueue.Fail(ctx, id, key, at)
+	return f.asFakeQueue.Fail(ctx, id, key, params, at)
 }
 
 // qsClaimLost is a queue another worker always claims first.
@@ -1196,9 +1196,9 @@ type qsFails struct {
 	n int
 }
 
-func (f *qsFails) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) (bool, error) {
+func (f *qsFails) Fail(ctx context.Context, id uuid.UUID, key string, params map[string]string, at time.Time) (bool, error) {
 	f.n++
-	return f.asFakeQueue.Fail(ctx, id, key, at)
+	return f.asFakeQueue.Fail(ctx, id, key, params, at)
 }
 
 // state is the item's queued start, or nil once deleted.
@@ -1819,8 +1819,8 @@ type qsCounted struct {
 	fails *qsFails
 }
 
-func (f qsCounted) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) (bool, error) {
-	return f.fails.Fail(ctx, id, key, at)
+func (f qsCounted) Fail(ctx context.Context, id uuid.UUID, key string, params map[string]string, at time.Time) (bool, error) {
+	return f.fails.Fail(ctx, id, key, params, at)
 }
 
 // An unkeyed, unmarked confirm error (a store failure in the lookup's held-ID
@@ -2261,9 +2261,9 @@ func (f qsClaimThenCancel) Claim(ctx context.Context, id uuid.UUID, at time.Time
 	return ok, err
 }
 
-func (f qsClaimThenCancel) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) (bool, error) {
+func (f qsClaimThenCancel) Fail(ctx context.Context, id uuid.UUID, key string, params map[string]string, at time.Time) (bool, error) {
 	*f.fails++
-	return f.asFakeQueue.Fail(ctx, id, key, at)
+	return f.asFakeQueue.Fail(ctx, id, key, params, at)
 }
 
 // A shutdown just after the claim puts the row back: it neither starts nor
@@ -2380,6 +2380,25 @@ func TestQueuedStart_LoomRejectionTextNeverReachesTheLog(t *testing.T) {
 	}
 	if params, _ := evs[0].Metadata["reason_params"].(map[string]string); params["message"] != "SECRET loom text" {
 		t.Fatalf("the item event lost its params: %+v", evs[0].Metadata)
+	}
+}
+
+// A failed start stores its error key's params on the row, for the Agent tab
+// to fill the key's placeholders; a key without params stores none.
+func TestQueuedStart_FailStoresTheErrorParams(t *testing.T) {
+	x := newQSTest(t)
+	x.starter.err = errLoomRejected(400, "no such workspace")
+	x.advance()
+	r := x.state()
+	if r == nil || r.State != model.AgentQueuedStartFailed || *r.Error != "loom_rejected" || r.ErrorParams["message"] != "no such workspace" {
+		t.Fatalf("row %+v, want failed with loom_rejected and its message", r)
+	}
+
+	x = newQSTest(t)
+	x.starter.err = errAgentNotAssignee()
+	x.advance()
+	if r := x.state(); r == nil || r.State != model.AgentQueuedStartFailed || r.ErrorParams != nil {
+		t.Fatalf("row %+v, want failed with no params", r)
 	}
 }
 

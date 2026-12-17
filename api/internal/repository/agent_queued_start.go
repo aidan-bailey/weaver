@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -25,7 +26,7 @@ func NewAgentQueuedStartRepository(db *sql.DB) *AgentQueuedStartRepository {
 
 const agentQueuedStartColumns = `id, work_item_id, after_session_id, wait_for, prompt, post_output, allow_home_repo, continue_branch, action_id,
 	action_type, action_position, action_number, workflow_id, from_status, to_status, from_name, to_name, requested_by,
-	state, error, failed_at, attempts, next_attempt_at, retry_until, retry_error, agent_id, created_at, updated_at`
+	state, error, error_params, failed_at, attempts, next_attempt_at, retry_until, retry_error, agent_id, created_at, updated_at`
 
 type agentQueuedStartScanner interface {
 	Scan(dest ...any) error
@@ -43,11 +44,12 @@ func utcPtr(t *time.Time) *time.Time {
 func scanAgentQueuedStart(s agentQueuedStartScanner, q *model.AgentQueuedStart) error {
 	var actionID, workflowID, afterID uuid.NullUUID
 	var qErr, retryErr sql.NullString
+	var errParams []byte
 	var failedAt, nextAt, retryUntil sql.NullTime
 	var agentID uuid.NullUUID
 	if err := s.Scan(&q.ID, &q.WorkItemID, &afterID, &q.WaitFor, &q.Prompt, &q.PostOutput, &q.AllowHomeRepo, &q.ContinueBranch, &actionID,
 		&q.ActionType, &q.ActionPosition, &q.ActionNumber, &workflowID, &q.FromStatus, &q.ToStatus, &q.FromName, &q.ToName,
-		&q.RequestedBy, &q.State, &qErr, &failedAt, &q.Attempts, &nextAt, &retryUntil, &retryErr, &agentID,
+		&q.RequestedBy, &q.State, &qErr, &errParams, &failedAt, &q.Attempts, &nextAt, &retryUntil, &retryErr, &agentID,
 		&q.CreatedAt, &q.UpdatedAt); err != nil {
 		return err
 	}
@@ -64,6 +66,11 @@ func scanAgentQueuedStart(s agentQueuedStartScanner, q *model.AgentQueuedStart) 
 		q.WorkflowID = &workflowID.UUID
 	}
 	q.Error = nullStringToPtr(qErr)
+	if len(errParams) > 0 {
+		if err := json.Unmarshal(errParams, &q.ErrorParams); err != nil {
+			return fmt.Errorf("decoding error params: %w", err)
+		}
+	}
 	if failedAt.Valid {
 		t := failedAt.Time.UTC()
 		q.FailedAt = &t
@@ -101,16 +108,17 @@ const upsertQueuedStartQuery = `INSERT INTO agent_session_queued_starts (id, wor
 		from_name = EXCLUDED.from_name, to_name = EXCLUDED.to_name, requested_by = EXCLUDED.requested_by,
 		attempts = EXCLUDED.attempts, next_attempt_at = EXCLUDED.next_attempt_at, retry_until = EXCLUDED.retry_until,
 		retry_error = EXCLUDED.retry_error, agent_id = EXCLUDED.agent_id,
-		state = 'queued', error = NULL, failed_at = NULL,
+		state = 'queued', error = NULL, error_params = NULL, failed_at = NULL,
 		created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at
 	WHERE agent_session_queued_starts.state <> 'starting'
 	RETURNING created_at, updated_at`
 
 // Upsert makes q the item's queued row: it inserts it, or replaces every column
-// of the item's existing row (id included, error and failed_at cleared; an
-// empty WaitFor means closed, and the retry columns come from q). A row
-// in starting is not replaced and Upsert returns model.ErrConflict. The caller
-// sets ID (UUIDv7); State is ignored, and CreatedAt and UpdatedAt are read back.
+// of the item's existing row (id included; error, its params and failed_at
+// cleared; an empty WaitFor means closed, and the retry columns come from q).
+// A row in starting is not replaced and Upsert returns model.ErrConflict. The
+// caller sets ID (UUIDv7); State is ignored, and CreatedAt and UpdatedAt are
+// read back.
 func (r *AgentQueuedStartRepository) Upsert(ctx context.Context, q *model.AgentQueuedStart) error {
 	waitFor := q.WaitFor
 	if waitFor == "" {
@@ -129,7 +137,7 @@ func (r *AgentQueuedStartRepository) Upsert(ctx context.Context, q *model.AgentQ
 	}
 	q.WaitFor = waitFor
 	q.State = model.AgentQueuedStartQueued
-	q.Error, q.FailedAt = nil, nil
+	q.Error, q.ErrorParams, q.FailedAt = nil, nil, nil
 	q.CreatedAt = q.CreatedAt.UTC()
 	q.UpdatedAt = q.UpdatedAt.UTC()
 	return nil
@@ -215,15 +223,20 @@ func (r *AgentQueuedStartRepository) Claim(ctx context.Context, id uuid.UUID, at
 }
 
 const failQueuedStartQuery = `UPDATE agent_session_queued_starts
-	SET state = 'failed', error = $2, failed_at = $3, updated_at = $3
+	SET state = 'failed', error = $2, error_params = $4::jsonb, failed_at = $3, updated_at = $3
 	WHERE id = $1 AND state <> 'failed'`
 
-// Fail marks the row failed with the error key and the time. It fails a queued
-// or a starting row (the worker's error path fails the row it claimed), and a
-// row already failed keeps its first reason. It reports whether it marked the
-// row: false means it is gone, replaced under a new ID, or already failed.
-func (r *AgentQueuedStartRepository) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) (bool, error) {
-	res, err := r.db.ExecContext(ctx, failQueuedStartQuery, id, key, at.UTC())
+// Fail marks the row failed with the error key, its params (none stores NULL)
+// and the time. It fails a queued or a starting row (the worker's error path
+// fails the row it claimed), and a row already failed keeps its first reason.
+// It reports whether it marked the row: false means it is gone, replaced under
+// a new ID, or already failed.
+func (r *AgentQueuedStartRepository) Fail(ctx context.Context, id uuid.UUID, key string, params map[string]string, at time.Time) (bool, error) {
+	p, err := reasonParamsArg(params)
+	if err != nil {
+		return false, fmt.Errorf("failing queued agent session start: %w", err)
+	}
+	res, err := r.db.ExecContext(ctx, failQueuedStartQuery, id, key, at.UTC(), p)
 	if err != nil {
 		return false, fmt.Errorf("failing queued agent session start: %w", err)
 	}

@@ -20,7 +20,7 @@ export function AgentQueuedStart({ queuedStart, live }: AgentQueuedStartProps): 
   const { t, i18n } = useTranslation()
   if (!queuedStart) return null
   const line = queuedStartLine(queuedStart, live, localTimeFormatter(i18n.language))
-  const params = line.reasonKey ? { reason: t(line.reasonKey, { message: '' }) } : line.params
+  const params = line.reasonKey ? { reason: t(line.reasonKey, { message: '', ...line.reasonParams }) } : line.params
   if (line.tone === 'error') return <p className={`text-sm ${ERROR_TEXT}`}>{t(line.key, params)}</p>
   return (
     <p className={`rounded-md border p-3 text-sm ${ATTENTION}`} aria-live="polite">

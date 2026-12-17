@@ -1226,7 +1226,7 @@ func (f *asFakeQueue) Upsert(ctx context.Context, q *model.AgentQueuedStart) err
 		return model.ErrConflict
 	}
 	cp := *q
-	cp.State = model.AgentQueuedStartQueued
+	cp.State, cp.Error, cp.ErrorParams, cp.FailedAt = model.AgentQueuedStartQueued, nil, nil, nil
 	if cp.WaitFor == "" {
 		cp.WaitFor = model.AgentQueuedStartWaitClosed // as the repository stores it
 	}
@@ -1293,12 +1293,12 @@ func (f *asFakeQueue) Claim(_ context.Context, id uuid.UUID, at time.Time) (bool
 
 // Fail fails a queued or starting row and leaves a failed one alone, and
 // reports whether it failed one, as the repository does.
-func (f *asFakeQueue) Fail(_ context.Context, id uuid.UUID, key string, at time.Time) (bool, error) {
+func (f *asFakeQueue) Fail(_ context.Context, id uuid.UUID, key string, params map[string]string, at time.Time) (bool, error) {
 	r := f.byID(id)
 	if r == nil || r.State == model.AgentQueuedStartFailed {
 		return false, nil
 	}
-	r.State, r.Error, r.FailedAt, r.UpdatedAt = model.AgentQueuedStartFailed, &key, &at, at
+	r.State, r.Error, r.ErrorParams, r.FailedAt, r.UpdatedAt = model.AgentQueuedStartFailed, &key, params, &at, at
 	return true, nil
 }
 
@@ -1328,7 +1328,7 @@ func (f *asFakeQueue) failWaitingOn(id uuid.UUID) error {
 	for _, r := range f.rows {
 		if r.AfterSessionID != nil && *r.AfterSessionID == id && r.State == model.AgentQueuedStartQueued &&
 			r.WaitFor != model.AgentQueuedStartWaitReady {
-			_, err := f.Fail(context.Background(), r.ID, queuedStartCloseFailed, time.Time{})
+			_, err := f.Fail(context.Background(), r.ID, queuedStartCloseFailed, nil, time.Time{})
 			return err
 		}
 	}

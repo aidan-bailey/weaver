@@ -175,6 +175,8 @@ export interface AgentQueuedStart {
   requested_at: string
   /** An `errors.*` key, set when the state is `failed`. */
   error: string | null
+  /** The params of `error`'s placeholders; absent when it has none, or from an older API. */
+  error_params?: Record<string, string>
   /**
    * What a pending start waits for: the session to close, the session to be ready, loom to be
    * reachable again (a retry), or an answer on whether the create reached loom. Absent from an older API.

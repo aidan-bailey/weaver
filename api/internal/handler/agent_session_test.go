@@ -960,6 +960,38 @@ func TestAgentSessionHandler_Get_QueuedStartFields(t *testing.T) {
 			t.Errorf("%s = %q, present %v; want null", k, raw, ok)
 		}
 	}
+	if raw, ok := qs["error_params"]; ok {
+		t.Errorf("a failed start without params carries error_params: %s", raw)
+	}
+}
+
+// A failed start whose error key has params carries them, for the Agent tab to
+// fill the key's placeholders.
+func TestAgentSessionHandler_Get_QueuedStartErrorParams(t *testing.T) {
+	e := newASHEnv(t, true)
+	key := "loom_rejected"
+	failedAt := time.Date(2026, 12, 11, 13, 0, 0, 0, time.UTC)
+	e.item.Status = "design"
+	e.queued.rows[e.item.ID] = &model.AgentQueuedStart{
+		WorkItemID: e.item.ID, State: model.AgentQueuedStartFailed, ToStatus: "design", Error: &key, FailedAt: &failedAt,
+		ErrorParams: map[string]string{"message": "no such workspace"},
+	}
+	w := e.serve(http.MethodGet, ashBase+"/", "", e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusOK {
+		t.Fatalf("get: %d %s", w.Code, w.Body.String())
+	}
+	var view map[string]json.RawMessage
+	srData(t, w, &view)
+	var qs struct {
+		Error       *string           `json:"error"`
+		ErrorParams map[string]string `json:"error_params"`
+	}
+	if err := json.Unmarshal(view["queued_start"], &qs); err != nil {
+		t.Fatalf("queued_start %s: %v", view["queued_start"], err)
+	}
+	if qs.Error == nil || *qs.Error != "loom_rejected" || !reflect.DeepEqual(qs.ErrorParams, map[string]string{"message": "no such workspace"}) {
+		t.Fatalf("queued_start %s, want loom_rejected with its message", view["queued_start"])
+	}
 }
 
 // The GET always carries pull_request: null without one, and with one the

@@ -259,6 +259,14 @@ describe('queuedStartLine', () => {
       key: 'agent.queuedStart.failed', params: {}, reasonKey: 'errors.queued_start_item_moved', tone: 'error',
     })
   })
+  it('gives a failed start\'s error params for its reason, and none when the API sends none', () => {
+    const q = start({ state: 'failed', error: 'loom_rejected', error_params: { message: 'no such workspace' } })
+    expect(queuedStartLine(q, false, fmt)).toEqual({
+      key: 'agent.queuedStart.failed', params: {}, reasonKey: 'errors.loom_rejected',
+      reasonParams: { message: 'no such workspace' }, tone: 'error',
+    })
+    expect(queuedStartLine(start({ state: 'failed', error: 'loom_rejected' }), false, fmt).reasonParams).toBeUndefined()
+  })
   it('reports a failed start with no error as an empty reason', () => {
     expect(queuedStartLine(start({ state: 'failed' }), false, fmt)).toEqual({ key: 'agent.queuedStart.failed', params: { reason: '' }, tone: 'error' })
   })

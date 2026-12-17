@@ -188,6 +188,8 @@ export interface QueuedStartLine {
   params: Record<string, string>
   /** Set for a failed start: the `errors.*` key to translate into the `reason` param. */
   reasonKey?: string
+  /** The params of `reasonKey`'s placeholders, as the API stored them; absent when it sent none. */
+  reasonParams?: Record<string, string>
   tone: 'attention' | 'error'
 }
 
@@ -200,9 +202,9 @@ export interface QueuedStartLine {
  */
 export function queuedStartLine(q: AgentQueuedStart, live: boolean, formatTime: (iso: string) => string): QueuedStartLine {
   if (q.state === 'failed') {
-    // The key may carry a {{message}} placeholder (loom_rejected) that it has no value for.
+    // The key may carry a placeholder ({{message}} for loom_rejected) that an older API sends no value for.
     return q.error
-      ? { key: 'agent.queuedStart.failed', params: {}, reasonKey: `errors.${q.error}`, tone: 'error' }
+      ? { key: 'agent.queuedStart.failed', params: {}, reasonKey: `errors.${q.error}`, reasonParams: q.error_params, tone: 'error' }
       : { key: 'agent.queuedStart.failed', params: { reason: '' }, tone: 'error' }
   }
   // Without a give-up time (a start that never failed has none) "until ." would read as broken: it is starting.

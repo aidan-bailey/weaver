@@ -27,9 +27,10 @@ type AgentQueuedStartRepository interface {
 	// oldest first.
 	ListDue(ctx context.Context, now, staleBefore time.Time, limit int) ([]model.AgentQueuedStart, error)
 	Claim(ctx context.Context, id uuid.UUID, at time.Time) (bool, error)
-	// Fail marks a queued or starting row failed with key, and reports whether
-	// it did: false when the row is gone, replaced or already failed.
-	Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) (bool, error)
+	// Fail marks a queued or starting row failed with key and its params, and
+	// reports whether it did: false when the row is gone, replaced or already
+	// failed.
+	Fail(ctx context.Context, id uuid.UUID, key string, params map[string]string, at time.Time) (bool, error)
 	// Retry puts a row back to queued after a transient failure: one more
 	// attempt, due at next, error key stored, give-up time set to until unless
 	// already set. A failed row is skipped.
@@ -717,13 +718,13 @@ func (s *QueuedStartService) deleteRow(ctx context.Context, q *model.AgentQueued
 	return deleted
 }
 
-// fail marks the row failed with key and records the failed event, as the
-// mover, and reports whether it marked it. The event follows only a Fail that
-// marked the row: one that errored is retried by a later run, which records
-// it then, and one that matched nothing found the row cancelled, replaced or
-// already failed, which this start does not end.
+// fail marks the row failed with key and its params, and records the failed
+// event, as the mover, and reports whether it marked it. The event follows
+// only a Fail that marked the row: one that errored is retried by a later run,
+// which records it then, and one that matched nothing found the row
+// cancelled, replaced or already failed, which this start does not end.
 func (s *QueuedStartService) fail(ctx context.Context, q *model.AgentQueuedStart, key string, params map[string]string) bool {
-	failed, err := s.d.Queue.Fail(ctx, q.ID, key, s.d.Now().UTC())
+	failed, err := s.d.Queue.Fail(ctx, q.ID, key, params, s.d.Now().UTC())
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("reason", key).Msg("queued agent start: marking the row failed")
 		return false

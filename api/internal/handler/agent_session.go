@@ -252,17 +252,20 @@ func toAgentSessionViewResponse(view *service.AgentSessionView) agentSessionView
 // queuedStartResponse is the part of a queued start the Agent tab shows.
 // WaitingFor is "closed" (the session it follows), "ready" (that session to be
 // ready), "loom" (loom's answer, or the backoff after a failure) or "confirm"
-// (its own session being confirmed); absent for a failed start. Reason is the
-// error key of the last transient failure. The times are RFC 3339 UTC.
+// (its own session being confirmed); absent for a failed start. ErrorParams
+// are the params of a failed start's error key, absent when it has none.
+// Reason is the error key of the last transient failure. The times are RFC
+// 3339 UTC.
 type queuedStartResponse struct {
-	State         string     `json:"state"`
-	ToStatus      string     `json:"to_status"`
-	RequestedAt   time.Time  `json:"requested_at"`
-	Error         *string    `json:"error"`
-	WaitingFor    string     `json:"waiting_for,omitempty"`
-	Reason        *string    `json:"reason"`
-	NextAttemptAt *time.Time `json:"next_attempt_at"`
-	RetryUntil    *time.Time `json:"retry_until"`
+	State         string            `json:"state"`
+	ToStatus      string            `json:"to_status"`
+	RequestedAt   time.Time         `json:"requested_at"`
+	Error         *string           `json:"error"`
+	ErrorParams   map[string]string `json:"error_params,omitempty"`
+	WaitingFor    string            `json:"waiting_for,omitempty"`
+	Reason        *string           `json:"reason"`
+	NextAttemptAt *time.Time        `json:"next_attempt_at"`
+	RetryUntil    *time.Time        `json:"retry_until"`
 }
 
 func toQueuedStartResponse(q *model.AgentQueuedStart, waitingFor string) *queuedStartResponse {
@@ -277,7 +280,7 @@ func toQueuedStartResponse(q *model.AgentQueuedStart, waitingFor string) *queued
 		return &u
 	}
 	return &queuedStartResponse{State: q.State, ToStatus: q.ToStatus, RequestedAt: q.CreatedAt.UTC(), Error: q.Error,
-		WaitingFor: waitingFor, Reason: q.RetryError, NextAttemptAt: utc(q.NextAttemptAt), RetryUntil: utc(q.RetryUntil)}
+		ErrorParams: q.ErrorParams, WaitingFor: waitingFor, Reason: q.RetryError, NextAttemptAt: utc(q.NextAttemptAt), RetryUntil: utc(q.RetryUntil)}
 }
 
 // agentChatResponse is one archived chat's index row.

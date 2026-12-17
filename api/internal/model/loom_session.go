@@ -317,7 +317,8 @@ type AgentQueuedStart struct {
 	RequestedBy                  uuid.UUID
 	AgentID                      *uuid.UUID // the assistant agent the session will run as; nil for none
 	State                        string
-	Error                        *string // an error key, when State is failed
+	Error                        *string           // an error key, when State is failed
+	ErrorParams                  map[string]string // the error key's params; nil when it has none
 	FailedAt                     *time.Time
 	// The retry's backoff, written by the worker: tries so far, when the next is
 	// due (nil: now), when to give up (fixed at the first transient failure) and

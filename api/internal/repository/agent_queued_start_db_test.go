@@ -59,7 +59,7 @@ func TestDB_AgentQueuedStart_UpsertReplaces(t *testing.T) {
 		t.Errorf("snapshot columns lost: %+v", got)
 	}
 
-	if _, err := r.Fail(ctx, b.ID, "some_key", time.Now()); err != nil {
+	if _, err := r.Fail(ctx, b.ID, "some_key", nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ = r.GetForItem(ctx, w.I1); got.State != model.AgentQueuedStartFailed || got.Error == nil || *got.Error != "some_key" || got.FailedAt == nil {
@@ -75,6 +75,47 @@ func TestDB_AgentQueuedStart_UpsertReplaces(t *testing.T) {
 	var n int
 	if err := db.QueryRow(`SELECT count(*) FROM agent_session_queued_starts`).Scan(&n); err != nil || n != 1 {
 		t.Errorf("rows = %d, %v; want 1", n, err)
+	}
+}
+
+// Fail stores the error key's params with it, and the next move's Upsert clears
+// them with the error.
+func TestDB_AgentQueuedStart_FailStoresParamsAndUpsertClearsThem(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewAgentQueuedStartRepository(db)
+	ctx := context.Background()
+	s := seedLoomSession(t, db, w.I1)
+
+	a := newQueuedStart(w, w.I1, s, "A")
+	if err := r.Upsert(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.Fail(ctx, a.ID, "loom_rejected", map[string]string{"message": "no such workspace"}, time.Now()); err != nil || !ok {
+		t.Fatalf("Fail = %v, %v; want true", ok, err)
+	}
+	got, err := r.GetForItem(ctx, w.I1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ErrorParams["message"] != "no such workspace" || len(got.ErrorParams) != 1 {
+		t.Fatalf("params after Fail = %v, want the message", got.ErrorParams)
+	}
+
+	if err := r.Upsert(ctx, newQueuedStart(w, w.I1, s, "B")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = r.GetForItem(ctx, w.I1); err != nil || got.Error != nil || got.ErrorParams != nil {
+		t.Fatalf("row after Upsert = %+v, %v; want no error and no params", got, err)
+	}
+
+	// A key without params stores none.
+	if _, err := r.Fail(ctx, got.ID, "agent_not_assignee", nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var stored sql.NullString
+	if err := db.QueryRow(`SELECT error_params::text FROM agent_session_queued_starts WHERE work_item_id = $1`, w.I1).Scan(&stored); err != nil || stored.Valid {
+		t.Fatalf("error_params = %v, %v; want NULL", stored, err)
 	}
 }
 
@@ -132,7 +173,7 @@ func TestDB_AgentQueuedStart_CancelOnlyQueued(t *testing.T) {
 	if err := r.Upsert(ctx, a); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Fail(ctx, a.ID, "k", time.Now()); err != nil {
+	if _, err := r.Fail(ctx, a.ID, "k", nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.CancelQueued(ctx, w.I1); err != nil {
@@ -215,7 +256,7 @@ func TestDB_FailClose_FailsQueuedStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	failedAt := time.Now().Add(-time.Hour)
-	if _, err := starts.Fail(ctx, otherStart.ID, "earlier_key", failedAt); err != nil {
+	if _, err := starts.Fail(ctx, otherStart.ID, "earlier_key", nil, failedAt); err != nil {
 		t.Fatal(err)
 	}
 
@@ -416,7 +457,7 @@ func TestDB_AgentQueuedStart_Retry(t *testing.T) {
 			got.Attempts, got.NextAttemptAt, got.RetryUntil, next2, until1)
 	}
 
-	if _, err := r.Fail(ctx, q.ID, "k", now); err != nil {
+	if _, err := r.Fail(ctx, q.ID, "k", nil, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Retry(ctx, q.ID, "loom_unreachable", next1, until1, now); err != nil {
@@ -451,7 +492,7 @@ func TestDB_AgentQueuedStart_Release(t *testing.T) {
 		t.Fatalf("after Release = %+v, want queued with the retry state kept", got)
 	}
 
-	if _, err := r.Fail(ctx, q.ID, "k", now); err != nil {
+	if _, err := r.Fail(ctx, q.ID, "k", nil, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Release(ctx, q.ID, now); err != nil {

@@ -1,8 +1,11 @@
 // Package gitmirror keeps bare git copies of upstream repositories that
 // Weaver hosts. Upstream's branches are fetched into refs/upstream/heads/*;
 // Weaver's own branches live in refs/heads/*. It is the only code in Weaver
-// that runs git, and it can never write to a remote: its runner starts only
-// the subcommands in allowedSubcommands, and none of them pushes.
+// that runs git. Its fetching runner starts only the subcommands in
+// allowedSubcommands, and none of them writes to a remote. The one write to an
+// upstream is Mirror.Send, which a namespace owner or admin starts by pressing
+// Send to GitHub: a push-only runner, one branch, the commit they confirmed,
+// as a fast-forward or a new branch, never a force, a deletion or a tag.
 package gitmirror
 
 import (
@@ -73,6 +76,7 @@ type Options struct {
 // Mirror creates, fetches and inspects bare mirrors.
 type Mirror struct {
 	r       runner
+	push    pushRunner // starts git push, for Send and nothing else
 	resolve Resolver
 	// hostCheck is checkHost; in-package tests replace it to reach an
 	// httptest server on loopback.
@@ -88,6 +92,7 @@ func New(opts Options) *Mirror {
 	if m.r.gitPath == "" {
 		m.r.gitPath = "git"
 	}
+	m.push = pushRunner{base: m.r}
 	if m.resolve == nil {
 		m.resolve = defaultResolver
 	}

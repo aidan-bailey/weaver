@@ -727,6 +727,22 @@ test.describe('AI assistant: the dock with two agents', () => {
       expect(turn.system_prompt).toContain('Marker 4b1f.');
       expect(turn.system_prompt).not.toContain('approval card');
 
+      // The item's Assistant chat keeps the Assistant's own set and prompt beside the Reader's.
+      await resetStub(request);
+      const sentAssistant = await request.post(`${BASE_URL}/api/v1/assistant/conversations/${assistantChat.id}/messages`, {
+        headers,
+        data: { text: 'hello' },
+      });
+      expect(sentAssistant.status()).toBe(201);
+      await expect
+        .poll(async () => (await stubTurns(request)).filter((t) => t.conversation_id === assistantChat.id).length, { timeout: 10000 })
+        .toBe(1);
+      const [assistantTurn] = (await stubTurns(request)).filter((t) => t.conversation_id === assistantChat.id);
+      expect(assistantTurn.toolset).toBe('assistant');
+      expect(assistantTurn.system_prompt).toContain('You are Assistant,');
+      expect(assistantTurn.system_prompt).toContain('The `delete` tool asks every time');
+      expect(assistantTurn.system_prompt).not.toContain('Marker 4b1f.');
+
       const tabs = async () => {
         const res = await request.get(`${BASE_URL}/api/v1/assistant/conversations`, { headers });
         expect(res.ok(), await res.text()).toBe(true);

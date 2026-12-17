@@ -603,6 +603,56 @@ test.describe('Graph selection card', () => {
     expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).assignee_id ?? null).toBeNull();
   });
 
+  test('a refused Assign to me reads the graph and the members again, and the next one goes through', async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    const item = await itemIn(request, testUser, testProject.key, 'Refused once', []);
+    const other = await itemIn(request, testUser, testProject.key, 'Beside it', []);
+    await relate(request, testUser, testProject.key, item, other);
+    const itemPath = `/projects/${testProject.key}/items/${item.item_number}`;
+    // The first PATCH is refused as a stale card's would be (the user may no longer take it); the rest reach the API.
+    let refused = false;
+    await page.route(`**/api/v1/default${itemPath}`, async (route) => {
+      if (route.request().method() !== 'PATCH' || refused) return route.fallback();
+      refused = true;
+      await route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN', message: 'forbidden' } } });
+    });
+
+    await openGraph(page, testProject.key);
+    await selectNode(page, item.display_id);
+    const card = selectionCard(page);
+    const assign = card.getByRole('button', { name: 'Assign to me', exact: true });
+
+    // What the page sends and hears, in order: only reads sent after the refusal arrived count.
+    const log: string[] = [];
+    page.on('response', (r) => {
+      if (r.request().method() === 'PATCH' && new URL(r.url()).pathname.endsWith(itemPath)) log.push(`patch ${r.status()}`);
+    });
+    page.on('request', (r) => {
+      if (r.method() !== 'GET') return;
+      const url = new URL(r.url());
+      if (url.pathname.endsWith(`/projects/${testProject.key}/items`) && url.searchParams.get('include') === 'relations') log.push('graph');
+      if (url.pathname.endsWith(`/projects/${testProject.key}/members`)) log.push('members');
+    });
+    await assign.click();
+    await expect(page.getByRole('alert').filter({ hasText: `${item.display_id}: ` })).toBeVisible();
+    await expect
+      .poll(() => {
+        const at = log.indexOf('patch 403');
+        return at < 0 ? [] : [...new Set(log.slice(at + 1))].sort();
+      }, { timeout: 5000 })
+      .toEqual(['graph', 'members']);
+
+    // The card drawn from those reads still offers it, and this time it saves.
+    await expect(assign).toBeEnabled();
+    await assign.click();
+    await expect(card.getByTestId('work-item-graph-card-assigned')).toHaveText('Assigned to you');
+    expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).assignee_id).toBe(testUser.id);
+  });
+
   test("Assign to me on another member's item asks first; Cancel and Escape keep them, confirm takes it (ADEVT-922)", async ({
     request,
     testUser,

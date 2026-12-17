@@ -16,8 +16,8 @@ async function waitForTable(page: import('@playwright/test').Page) {
 
 /** Open the saved searches dropdown (desktop) and wait for it to be visible. */
 async function openSelector(page: import('@playwright/test').Page) {
-  // Find the selector button by its chevron-down icon
-  const selectorBtn = page.locator('[class*="relative"]').filter({ has: page.locator('svg.lucide-chevron-down') }).first();
+  // The picker is the group named "Saved Searches"; its trigger is the button there that carries aria-expanded
+  const selectorBtn = page.getByRole('group', { name: 'Saved Searches', exact: true }).getByRole('button', { expanded: false });
   await selectorBtn.click();
   // Wait for the dropdown to appear
   await expect(page.getByPlaceholder('Search...')).toBeVisible({ timeout: 5000 });

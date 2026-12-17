@@ -102,7 +102,7 @@ test.describe('Blocking dependencies in the UI', () => {
     await page.goto(`/d/projects/${testProject.key}/items`);
     await page.locator('#dependency-filter').selectOption('');
     await expect(table.getByText('Filter blocker A')).toBeVisible({ timeout: 10000 });
-    const selectorBtn = page.locator('[class*="relative"]').filter({ has: page.locator('svg.lucide-chevron-down') }).first();
+    const selectorBtn = page.getByRole('group', { name: 'Saved Searches', exact: true }).getByRole('button', { expanded: false });
     await selectorBtn.click();
     await page.getByRole('button', { name: 'Blocked only' }).click();
 

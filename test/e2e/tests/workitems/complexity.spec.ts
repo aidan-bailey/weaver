@@ -131,7 +131,7 @@ test.describe('Complexity levels', () => {
     await expect(table.getByText('Easy one', { exact: true })).toBeVisible({ timeout: 10000 });
     await expect(table.getByText('Unrated one', { exact: true })).toBeVisible();
 
-    await page.locator('[class*="relative"]').filter({ has: page.locator('svg.lucide-chevron-down') }).first().click();
+    await page.getByRole('group', { name: 'Saved Searches', exact: true }).getByRole('button', { expanded: false }).click();
     await expect(page.getByPlaceholder('Search...')).toBeVisible({ timeout: 5000 });
     await page.getByRole('button', { name: 'Hard ones' }).click();
 

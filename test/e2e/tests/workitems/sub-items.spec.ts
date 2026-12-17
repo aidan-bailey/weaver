@@ -356,7 +356,7 @@ test.describe('Sub-items', () => {
     await page.reload();
     await expect(table).toBeVisible({ timeout: 10000 });
 
-    const selectorBtn = filterBar.locator('[class*="relative"]').filter({ has: page.locator('svg.lucide-chevron-down') }).first();
+    const selectorBtn = filterBar.getByRole('group', { name: 'Saved Searches', exact: true }).getByRole('button', { expanded: false });
     await selectorBtn.click();
     await page.getByRole('button', { name: 'Top Parents', exact: true }).click();
 

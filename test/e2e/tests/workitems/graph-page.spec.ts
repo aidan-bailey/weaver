@@ -30,7 +30,7 @@ function isGraphLoad(r: Request) {
 
 /** Opens the saved search selector, as graph-view.spec.ts's saved-search test does, and picks `name`. */
 async function pickSavedSearch(page: Page, name: string) {
-  const selector = page.locator('[class*="relative"]').filter({ has: page.locator('svg.lucide-chevron-down') }).first();
+  const selector = page.getByRole('group', { name: 'Saved Searches', exact: true }).getByRole('button', { expanded: false });
   await selector.click();
   await expect(page.getByPlaceholder('Search...')).toBeVisible({ timeout: 5000 });
   await page.getByRole('button', { name }).last().click();

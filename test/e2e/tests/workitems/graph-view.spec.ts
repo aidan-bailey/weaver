@@ -402,7 +402,7 @@ test.describe('Graph view', () => {
     await expect(page).not.toHaveURL(/view=graph/);
     await expect(page.getByRole('table')).toBeVisible();
 
-    const selector = page.locator('[class*="relative"]').filter({ has: page.locator('svg.lucide-chevron-down') }).first();
+    const selector = page.getByRole('group', { name: 'Saved Searches', exact: true }).getByRole('button', { expanded: false });
     await selector.click();
     await expect(page.getByPlaceholder('Search...')).toBeVisible({ timeout: 5000 });
     // The selector's own button shows the active search's name too; its list entry comes after it.

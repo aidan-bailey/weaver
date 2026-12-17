@@ -11,7 +11,7 @@ async function waitForTable(page: import('@playwright/test').Page) {
 }
 
 async function openSelector(page: import('@playwright/test').Page) {
-  const selectorBtn = page.locator('[class*="relative"]').filter({ has: page.locator('svg.lucide-chevron-down') }).first();
+  const selectorBtn = page.getByRole('group', { name: 'Saved Searches', exact: true }).getByRole('button', { expanded: false });
   await selectorBtn.click();
   await expect(page.getByPlaceholder('Search...')).toBeVisible({ timeout: 5000 });
 }

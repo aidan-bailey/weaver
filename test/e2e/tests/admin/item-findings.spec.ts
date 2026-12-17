@@ -281,10 +281,11 @@ test.describe('Item check findings', () => {
 
     // A saved search keeps it too.
     await page.locator('button[aria-label="Save current filters"]').first().click();
-    await expect(page.getByRole('heading', { name: 'Save Search' })).toBeVisible();
-    await page.getByPlaceholder('e.g. My open bugs').fill('With problems');
-    await page.getByRole('button', { name: 'Save Search' }).click();
-    await expect(page.getByRole('heading', { name: 'Save Search' })).not.toBeVisible();
+    const saveDialog = page.getByRole('dialog');
+    await expect(saveDialog.getByRole('heading', { name: 'Save Search', exact: true })).toBeVisible();
+    await saveDialog.getByPlaceholder('e.g. My open bugs').fill('With problems');
+    await saveDialog.getByRole('button', { name: 'Save Search', exact: true }).click();
+    await expect(saveDialog).not.toBeVisible();
 
     const cleared = itemsListResponse(page, false);
     await page.locator('button[aria-label="Clear all filters"]').first().click();
@@ -293,9 +294,8 @@ test.describe('Item check findings', () => {
     await expect(page).not.toHaveURL(/has_problems/);
 
     const selectorBtn = page
-      .locator('[class*="relative"]')
-      .filter({ has: page.locator('svg.lucide-chevron-down') })
-      .first();
+      .getByRole('group', { name: 'Saved Searches', exact: true })
+      .getByRole('button', { expanded: false });
     await selectorBtn.click();
     const applied = itemsListResponse(page, true);
     await page.getByRole('button', { name: 'With problems' }).click();

@@ -978,6 +978,103 @@ func TestConsumer_HungSingleEndsThePass(t *testing.T) {
 	}
 }
 
+// A run context that ends while a write is in flight ends the pass at once:
+// nothing is dropped or suspected, no write follows, and the messages stay in
+// the stream to come back after their ack wait.
+func TestConsumer_RunContextEndingMidPassDropsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		hangs func(n int) bool
+		calls int // the write that hangs is this pass's last
+	}{
+		{"during the batch write", func(int) bool { return true }, 1},
+		{"during a single write", func(n int) bool { return n == 1 }, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, url := startTestNATS(t)
+			js := newTestJS(t, url)
+			if err := NewNATSSink(js, testLimits, zerolog.Nop()).Write(context.Background(), natsEntries(3)); err != nil {
+				t.Fatalf("Write: %v", err)
+			}
+
+			sink := &hangSink{hangs: tc.hangs}
+			sink.hang.Store(true)
+			drops := &dropLog{}
+			o := outageOptions(drops)
+			o.WriteTimeout = time.Minute // only the run context ends the hung write
+			c := NewConsumer(js, sink, testLimits, o)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				c.Run(ctx)
+			}()
+
+			eventually(t, "the write to hang", func() bool { calls, _ := sink.snapshot(); return len(calls) >= tc.calls })
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(waitFor):
+				t.Fatal("Run did not return after its context ended mid-pass")
+			}
+
+			if calls, _ := sink.snapshot(); len(calls) != tc.calls {
+				t.Errorf("sink saw %d writes, want %d: the pass went on after its context ended", len(calls), tc.calls)
+			}
+			if d := drops.snapshot(); len(d) != 0 {
+				t.Errorf("drops = %v, want none", d)
+			}
+			c.mu.Lock()
+			suspects := len(c.suspects)
+			c.mu.Unlock()
+			if suspects != 0 {
+				t.Errorf("%d entries became suspects, want none", suspects)
+			}
+			if n, err := NewQueue(js).Pending(context.Background()); err != nil || n != 3 {
+				t.Errorf("stream holds %d entries (err %v), want the 3 unacknowledged ones", n, err)
+			}
+		})
+	}
+}
+
+// A consumer that has met maxSuspects poison entries forgets them all rather
+// than grow, and keeps counting the one in hand.
+func TestConsumer_SuspectsResetAtTheirCap(t *testing.T) {
+	_, url := startTestNATS(t)
+	js := newTestJS(t, url)
+	poison := natsEntry("poison")
+	if err := NewNATSSink(js, testLimits, zerolog.Nop()).Write(context.Background(), []model.ServerLogEntry{poison}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	c := NewConsumer(js, &recordingSink{}, testLimits, ConsumerOptions{MaxWait: 5 * time.Second})
+	sub, cancel, err := c.subscribe(context.Background())
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer func() {
+		_ = sub.Unsubscribe()
+		cancel()
+	}()
+	msgs, err := c.fetch(context.Background(), sub)
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("fetch = %d messages, %v; want the 1 published", len(msgs), err)
+	}
+
+	c.mu.Lock()
+	for len(c.suspects) < maxSuspects {
+		c.suspects[uuid.New()] = 1
+	}
+	c.mu.Unlock()
+	c.poisonFailure(msgs[0], poison.ID, errors.New("sink refused the write"))
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.suspects) != 1 || c.suspects[poison.ID] != 1 {
+		t.Errorf("suspects hold %d entries (%d for the poison entry), want only the poison entry at 1", len(c.suspects), c.suspects[poison.ID])
+	}
+}
+
 func TestConsumer_UndecodableMessageIsTerminated(t *testing.T) {
 	_, url := startTestNATS(t)
 	js := newTestJS(t, url)

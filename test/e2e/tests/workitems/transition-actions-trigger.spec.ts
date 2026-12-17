@@ -72,25 +72,16 @@ type AgentItemSetUp = { item: { item_number: number }; displayId: string };
 type SetUp<T extends AgentItemSetUp> = (request: APIRequestContext, testUser: TestUser, testProject: TestProject) => Promise<T>;
 
 /**
- * A system workflow with `actions` added, set as the project's Task and default workflow before the agent item is made,
+ * A system workflow with `actions` added, set as the project's Task and default workflow before `setUp` makes the item,
  * so the item starts in Open. The workflow is removed afterwards (the project may still hold it; then it stays).
- * `setUp` makes the item (setUpAgentItem unless a test needs another, such as setUpPullRequestItem).
  */
-async function withWorkflow(
-  request: APIRequestContext, testUser: TestUser, testProject: TestProject, actions: MoveAction[],
-  body: (setup: Awaited<ReturnType<typeof setUpAgentItem>>) => Promise<void>,
-): Promise<void>;
-async function withWorkflow<T extends AgentItemSetUp>(
-  request: APIRequestContext, testUser: TestUser, testProject: TestProject, actions: MoveAction[],
-  body: (setup: T) => Promise<void>, setUp: SetUp<T>,
-): Promise<void>;
-async function withWorkflow(
+async function withWorkflowUsing<T extends AgentItemSetUp>(
   request: APIRequestContext,
   testUser: TestUser,
   testProject: TestProject,
   actions: MoveAction[],
-  body: (setup: AgentItemSetUp) => Promise<void>,
-  setUp: SetUp<AgentItemSetUp> = setUpAgentItem,
+  setUp: SetUp<T>,
+  body: (setup: T) => Promise<void>,
 ) {
   const adminToken = getAdminToken();
   const wf = await createExampleWorkflow(request);
@@ -105,6 +96,17 @@ async function withWorkflow(
   } finally {
     await api.deleteWorkflow(request, adminToken, wf.id).catch(() => {});
   }
+}
+
+/** withWorkflowUsing with the item setUpAgentItem makes. */
+function withWorkflow(
+  request: APIRequestContext,
+  testUser: TestUser,
+  testProject: TestProject,
+  actions: MoveAction[],
+  body: (setup: Awaited<ReturnType<typeof setUpAgentItem>>) => Promise<void>,
+) {
+  return withWorkflowUsing(request, testUser, testProject, actions, setUpAgentItem, body);
 }
 
 test.describe('Transition actions on a person\'s move', () => {
@@ -262,12 +264,13 @@ test.describe('Transition actions on a person\'s move', () => {
     // The pull request waits up to 60 s for its head, the old session closes on the worker's 30 s ticks, and the
     // queued start runs on a 15 s tick after that.
     test.setTimeout(300000);
-    await withWorkflow(
+    await withWorkflowUsing(
       request, testUser, testProject,
       [
         { from: 'open', to: 'in_progress', input: { action_type: 'end_session', session_policy: 'end', prompt: 'Commit and push your branch.' } },
         { from: 'open', to: 'in_progress', input: { action_type: 'start_session', session_policy: 'new', continue_branch: true, prompt: 'Continue {{display_id}}.' } },
       ],
+      setUpPullRequestItem,
       async ({ item, displayId }) => {
         await startAgentAndWait(request, testUser, testProject.key, item.item_number);
 
@@ -306,11 +309,10 @@ test.describe('Transition actions on a person\'s move', () => {
           return data.session.id !== firstRowId && data.pull_request?.number === pr.number;
         }, { timeout: 30000 }).toBe(true);
       },
-      setUpPullRequestItem,
     );
   });
 
-  const START_ON_MOVE = [
+  const START_ON_MOVE: MoveAction[] = [
     { from: 'open', to: 'in_progress', input: { action_type: 'start_session', session_policy: 'new', prompt: 'Plan the work on {{display_id}}.' } },
   ];
   const FIRST_TURN = 'I read the item and have a question before I start.';

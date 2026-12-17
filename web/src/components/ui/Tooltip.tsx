@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback, type ReactNode } from 'react'
+import { useState, useRef, useEffect, useCallback, useId, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
 interface TooltipProps {
@@ -79,6 +79,8 @@ export function Tooltip({ content, children, position = 'top', className, style:
   const triggerRef = useRef<HTMLSpanElement>(null)
   const tooltipRef = useRef<HTMLSpanElement>(null)
   const [style, setStyle] = useState<React.CSSProperties>({})
+  // The shown tooltip describes its trigger, so a screen reader on a focused trigger reads it too.
+  const tooltipId = useId()
 
   const updatePosition = useCallback(() => {
     if (!triggerRef.current || !tooltipRef.current) return
@@ -138,6 +140,7 @@ export function Tooltip({ content, children, position = 'top', className, style:
       ref={triggerRef}
       className={`${className ?? 'relative inline-flex'}${focusable ? ` ${FOCUS_RING}` : ''}`}
       tabIndex={focusable ? 0 : undefined}
+      aria-describedby={visible ? tooltipId : undefined}
       style={wrapperStyle}
       onMouseEnter={show}
       onMouseLeave={hide}
@@ -148,6 +151,7 @@ export function Tooltip({ content, children, position = 'top', className, style:
       {visible && createPortal(
         <span
           ref={tooltipRef}
+          id={tooltipId}
           className={`z-50 pointer-events-none rounded bg-gray-600 dark:bg-gray-600 px-2 py-1 text-xs text-white shadow-lg animate-in fade-in duration-100 ${maxWidth ? 'whitespace-pre-line' : 'whitespace-nowrap'}`}
           role="tooltip"
           style={{ ...style, ...(maxWidth ? { maxWidth } : {}) }}

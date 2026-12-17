@@ -708,6 +708,26 @@ func TestUpdateNamespace_NoneSlugRefused(t *testing.T) {
 	}
 }
 
+// A namespace that took the slug before it was reserved keeps it: an update
+// that sends its own slug back, as a script may, is not a rename.
+func TestUpdateNamespace_KeepsItsOwnReservedSlug(t *testing.T) {
+	svc, nsRepo, memberRepo, _, userRepo, _ := newTestNamespaceServiceWithSettings()
+	userID := userRepo.addUser(model.RoleUser)
+	info := nsUserAuthInfo(userID)
+	ns := &model.Namespace{ID: uuid.New(), Slug: ServerLogNoNamespace, DisplayName: "Old Name"}
+	nsRepo.Create(context.Background(), ns)
+	memberRepo.Add(context.Background(), &model.NamespaceMember{NamespaceID: ns.ID, UserID: userID, Role: model.NamespaceRoleOwner})
+
+	same, newName := ServerLogNoNamespace, "New Name"
+	updated, err := svc.UpdateNamespace(context.Background(), info, ServerLogNoNamespace, &same, &newName, nil, nil)
+	if err != nil {
+		t.Fatalf("update with its own slug: %v", err)
+	}
+	if updated.Slug != ServerLogNoNamespace || updated.DisplayName != "New Name" {
+		t.Fatalf("updated = %+v", updated)
+	}
+}
+
 func TestCreateNamespace_DuplicateSlug(t *testing.T) {
 	svc, _, _, _, userRepo, settingsRepo := newTestNamespaceServiceWithSettings()
 	enableNamespaces(settingsRepo)

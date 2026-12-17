@@ -279,15 +279,16 @@ func (s *NamespaceService) UpdateNamespace(ctx context.Context, info *model.Auth
 			return nil, model.NewKeyedError(model.ErrValidation, "namespace_slug_invalid",
 				"namespace slug must be 2-30 lowercase alphanumeric characters or hyphens, starting with a letter", nil)
 		}
-		if reservedSlugs[*newSlug] {
-			return nil, model.NewKeyedError(model.ErrValidation, "namespace_slug_reserved",
-				fmt.Sprintf("namespace slug %q is reserved", *newSlug), map[string]string{"slug": *newSlug})
-		}
-		if err := s.checkReservedSlug(ctx, *newSlug); err != nil {
-			return nil, err
-		}
-		// Check for slug collision
+		// Only a rename is checked against the reserved slugs: a namespace
+		// that took a slug before it was reserved may send it back unchanged.
 		if *newSlug != ns.Slug {
+			if reservedSlugs[*newSlug] {
+				return nil, model.NewKeyedError(model.ErrValidation, "namespace_slug_reserved",
+					fmt.Sprintf("namespace slug %q is reserved", *newSlug), map[string]string{"slug": *newSlug})
+			}
+			if err := s.checkReservedSlug(ctx, *newSlug); err != nil {
+				return nil, err
+			}
 			existing, err := s.namespaces.GetBySlug(ctx, *newSlug)
 			if err == nil && existing != nil {
 				return nil, model.NewKeyedError(model.ErrAlreadyExists, "namespace_slug_in_use",

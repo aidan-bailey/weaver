@@ -14,7 +14,8 @@ export async function waitForHead(request: APIRequestContext, testUser: { token:
         const res = await request.get(`${pullsUrl(projectKey)}/${repoId}/${number}`, {
           headers: { Authorization: `Bearer ${testUser.token}` },
         });
-        return res.ok() ? (await res.json()).data.head_commit : undefined;
+        // A failed read is no head: undefined would pass `.not.toBeNull()` and end the wait at once.
+        return res.ok() ? (await res.json()).data.head_commit : null;
       },
       { timeout: 60_000, message: 'the mirror never gave the pull request its head' },
     )

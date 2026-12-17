@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import type { Landed, Notice, Patch } from '@/api/loomTypes'
-import { landable, landOffered, landOutcome, landWaitsFor, reviewedHead } from './agentLand'
+import type { Landed, Notice, Patch, Session } from '@/api/loomTypes'
+import { landable, landBlock, landOffered, landOutcome, landWaitsFor, reviewedHead } from './agentLand'
 
 const H40 = 'a'.repeat(39) + '1'
 const H64 = 'b'.repeat(63) + '2'
@@ -116,5 +116,26 @@ describe('landWaitsFor', () => {
   it("in an older loom's full diff, is 0: its files mix commits with the worktree, so loom's answer decides", () => {
     expect(landWaitsFor({ base: 'base', files: [file('a.go')] })).toBe(0)
     expect(landWaitsFor({ base: 'base', against: 'base', files: [file('a.go')] })).toBe(0)
+  })
+})
+
+describe('landBlock', () => {
+  const session = (group: Session['group'], status: Session['status'] = 'Ready') => ({ group, status }) as Session
+
+  it('is paused for a paused session, by its group or its status', () => {
+    expect(landBlock(session('paused', 'Paused'))).toBe('paused')
+    expect(landBlock(session('paused'))).toBe('paused')
+    expect(landBlock(session('your_turn', 'Paused'))).toBe('paused')
+  })
+
+  it("is turn while the agent's turn is on, as Push's gate reads it", () => {
+    expect(landBlock(session('working', 'Running'))).toBe('turn')
+    expect(landBlock(session('needs_you', 'Prompting'))).toBe('turn')
+  })
+
+  it('is null between turns, and when the page holds no session', () => {
+    expect(landBlock(session('your_turn'))).toBeNull()
+    expect(landBlock(session('needs_you', 'Ready'))).toBeNull()
+    expect(landBlock(null)).toBeNull()
   })
 })

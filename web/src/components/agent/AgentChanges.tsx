@@ -16,7 +16,7 @@ import {
   type DiffSignal,
 } from '@/utils/agentChanges'
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
-import { landable, landOffered, landWaitsFor, reviewedHead, type LandState } from '@/utils/agentLand'
+import { landable, landOffered, landWaitsFor, reviewedHead, type LandBlock, type LandState } from '@/utils/agentLand'
 import { openPullOffered } from '@/utils/agentPullRequest'
 import { toUrlSegment } from '@/utils/namespaceUrl'
 import { pushStatus, type BranchFacts, type PushState } from '@/utils/agentPush'
@@ -51,6 +51,7 @@ export function AgentChanges({
   land,
   onLand,
   working,
+  landBlock,
   branch,
   push,
   onPush,
@@ -70,6 +71,8 @@ export function AgentChanges({
   onLand: (head: string | null) => Promise<void>
   /** The agent's turn is on (working, or paused on a question): loom accepts a push mid-turn and would commit work in progress, so Weaver offers Push only between turns. */
   working: boolean
+  /** Why loom would refuse a land now (`landBlock`): Land shows disabled with the reason. Null when nothing blocks it. */
+  landBlock: LandBlock | null
   /** The session's branch, for the push's outcome line; empty when loom names none. */
   branch: string
   push: PushState
@@ -148,13 +151,22 @@ export function AgentChanges({
   // Loom refuses a land while the worktree has uncommitted files, so in the uncommitted view Land waits for the agent
   // to commit the ones listed, and says so.
   const waits = landWaitsFor(data)
+  // Loom also refuses a land of a paused session and mid-turn; that reason is the first one shown.
+  const landWhy =
+    landBlock === 'paused'
+      ? t('agentLand.paused')
+      : landBlock === 'turn'
+        ? t('agentLand.waitsForTurn')
+        : waits > 0
+          ? t('agentLand.uncommitted', { count: waits })
+          : undefined
   const landButton = (
-    <Tooltip content={waits > 0 ? t('agentLand.uncommitted', { count: waits }) : undefined}>
+    <Tooltip content={landWhy}>
       <Button
         type="button"
         size="sm"
-        className={waits > 0 ? 'pointer-events-none' : undefined}
-        disabled={busy || waits > 0}
+        className={landWhy ? 'pointer-events-none' : undefined}
+        disabled={busy || landWhy !== undefined}
         onClick={() => setConfirm({ head: reviewedHead(data), uncommittedView: scope.kind === 'uncommitted' })}
       >
         {t('agentLand.button')}

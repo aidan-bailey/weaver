@@ -3100,6 +3100,8 @@
   "agentLand.checkedHead": "سيتم دمج {{head}} فقط، وهو الإيداع الذي يذكره تبويب التغييرات. وإذا تحرّك الفرع منذ ذلك الحين، يرفض loom ذلك.",
   "agentLand.uncommitted_one": "ينتظر الدمج حتى يُودِع الوكيل {{count}} ملف: لا يدمج loom إلا شجرة عمل (worktree) نظيفة.",
   "agentLand.uncommitted_other": "ينتظر الدمج حتى يُودِع الوكيل {{count}} ملفات: لا يدمج loom إلا شجرة عمل (worktree) نظيفة.",
+  "agentLand.paused": "الدمج غير متاح أثناء إيقاف الجلسة مؤقتًا: استأنفها أولًا.",
+  "agentLand.waitsForTurn": "ينتظر الدمج حتى ينتهي دور الوكيل.",
   "agentLand.running": "جارٍ الدمج… قد يستغرق ذلك حتى دقيقة.",
   "agentLand.landed": "تم الدمج في {{base}} عند {{head}}. لم يتم دفع أي شيء.",
   "agentLand.already": "موجود بالفعل في {{base}} ({{head}}).",

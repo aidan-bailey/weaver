@@ -1,5 +1,6 @@
-import type { Landed, Notice, Patch } from '@/api/loomTypes'
+import type { Landed, Notice, Patch, Session } from '@/api/loomTypes'
 import { IDLE_ACTION, type ActionState } from './agentAction'
+import { pushWaitsForTurn } from './agentPush'
 
 /**
  * The rules of the Agents workspace's Land action. Pure and client-free (types only from `@/api/*`): the
@@ -43,12 +44,25 @@ export function landOutcome(landed: unknown): LandOutcome {
 
 /**
  * landable: the branch has work to land. In the uncommitted view the files say nothing about it, so it is the commits
- * ahead of the base (`ahead`, null while loom can't tell, as when paused, which offers Land and lets loom answer); in
+ * ahead of the base (`ahead`, null while loom can't tell, as when paused, which offers Land, disabled by `landBlock`); in
  * an older loom's diff against the base it is the files, as before.
  */
 export function landable(patch: Patch, ahead: number | null): boolean {
   if (patch.against === 'head') return ahead === null || ahead > 0
   return (patch.files?.length ?? 0) > 0
+}
+
+/** Why a land can't start yet: the session is paused, or its turn is on. */
+export type LandBlock = 'paused' | 'turn'
+
+/**
+ * landBlock: loom refuses a land of a paused session and of a busy one, so Land shows disabled with the reason. Paused
+ * is the session's group or status; a turn is on by Push's gate (`pushWaitsForTurn`: working, or paused on a question).
+ * Only what the page already holds is read; null when the page holds no session.
+ */
+export function landBlock(loom: Session | null): LandBlock | null {
+  if (loom?.group === 'paused' || loom?.status === 'Paused') return 'paused'
+  return pushWaitsForTurn(loom) ? 'turn' : null
 }
 
 /**

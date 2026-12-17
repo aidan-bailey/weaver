@@ -3100,6 +3100,8 @@
   "agentLand.checkedHead": "Seul {{head}}, le commit qu'indique l'onglet Modifications, est intégré. Si la branche a bougé depuis, loom refuse.",
   "agentLand.uncommitted_one": "Intégrer attend que l'agent valide {{count}} fichier : loom n'intègre qu'un worktree propre.",
   "agentLand.uncommitted_other": "Intégrer attend que l'agent valide {{count}} fichiers : loom n'intègre qu'un worktree propre.",
+  "agentLand.paused": "Intégrer est indisponible tant que la session est en pause : reprenez-la d'abord.",
+  "agentLand.waitsForTurn": "Intégrer attend la fin du tour de l'agent.",
   "agentLand.running": "Intégration en cours… Cela peut prendre jusqu'à une minute.",
   "agentLand.landed": "Intégré dans {{base}} à {{head}}. Rien n'a été poussé.",
   "agentLand.already": "Déjà dans {{base}} ({{head}}).",

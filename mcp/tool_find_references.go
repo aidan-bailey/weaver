@@ -148,7 +148,16 @@ func handleFindReferences(_ context.Context, request mcp.CallToolRequest) (*mcp.
 			exhausted = true
 		}
 	}
-	// The way to the rest goes first, so a full trailer cannot crowd it out.
+	// A stop's note goes first when the result has no room for it: it says
+	// what to do about the symbols the language server would not answer. The
+	// call to the rest follows, shortened to leave it room.
+	stopLeft := ""
+	if stop != nil {
+		if note := symbolStopNote(stop, stopped); !out.add(note) {
+			stopLeft = symbolStopLeft("", stop, stopped)
+			out.left(stopLeft)
+		}
+	}
 	if len(notReached) > 0 {
 		rest := make([]findReferencesSymbol, len(notReached))
 		labels := make([]string, len(notReached))
@@ -156,17 +165,14 @@ func handleFindReferences(_ context.Context, request mcp.CallToolRequest) (*mcp.
 			rest[k] = symbols[i]
 			labels[k] = symbols[i].label()
 		}
+		room := restCallRoom(stopLeft)
 		call, _ := json.Marshal(findReferencesArgs{Repository: args.Repository, Symbols: rest})
-		if len(call) <= 1200 {
+		if len(call) <= room {
 			out.left("the call that returns the rest: find_references " + string(call))
 		} else {
-			out.left("symbols not reached: " + capList(labels, 1200))
+			// The second line below is about 100 bytes.
+			out.left("symbols not reached: " + capList(labels, max(room-100, 200)))
 			out.left("call find_references again with the symbols not reached, in the order named above")
-		}
-	}
-	if stop != nil {
-		if note := symbolStopNote(stop, stopped); !out.add(note) {
-			out.left(symbolStopLeft("", stop, stopped))
 		}
 	}
 	if contextDropped > 0 {

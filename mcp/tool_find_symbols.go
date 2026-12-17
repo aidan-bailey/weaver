@@ -52,7 +52,10 @@ type findSymbolsRun struct {
 	cut      bool // something was left out to fit
 	// notes are the trailer's lines about what was left out, per name or
 	// repository; restNames and restRepos are what a call would ask again.
-	notes     []string
+	notes []string
+	// stops are the trailer's notes of repositories that stopped and had no
+	// room for the note in the result; they go ahead of the call to the rest.
+	stops     []string
 	restNames map[string]bool
 	restRepos map[string]bool
 }
@@ -182,8 +185,13 @@ func handleFindSymbols(_ context.Context, request mcp.CallToolRequest) (*mcp.Cal
 	}
 	findSymbolsPrint(&out, &run, plans)
 
-	// The way to the rest goes first, so a full trailer cannot crowd it out.
-	if call := findSymbolsRestCall(args, names, repos, &run); call != "" {
+	// A stop's note goes first: it says what to do about a repository that
+	// answered nothing. The call to the rest follows, shortened to leave it
+	// room, and then the notes that may be long.
+	for _, n := range run.stops {
+		out.left(n)
+	}
+	if call := findSymbolsRestCall(args, names, repos, &run, restCallRoom(run.stops...)); call != "" {
 		out.left("the call that returns the rest: find_symbols " + call)
 	}
 	if run.dropped > 0 {
@@ -225,8 +233,8 @@ type findSymbolsCall struct {
 
 // findSymbolsRestCall renders the call for the names left out, over the
 // repositories they were left out of, or "" when nothing was left out, no
-// repository could be asked again, or the call is over 1,200 bytes.
-func findSymbolsRestCall(args findSymbolsArgs, names []string, repos []findSymbolsRepo, run *findSymbolsRun) string {
+// repository could be asked again, or the call is over limit bytes.
+func findSymbolsRestCall(args findSymbolsArgs, names []string, repos []findSymbolsRepo, run *findSymbolsRun, limit int) string {
 	call := findSymbolsCall{Path: cleanSymbolPath(args.Path), Body: args.Body, Substring: args.Substring}
 	for _, n := range names {
 		if run.restNames[n] {
@@ -242,7 +250,7 @@ func findSymbolsRestCall(args findSymbolsArgs, names []string, repos []findSymbo
 		return ""
 	}
 	raw, _ := json.Marshal(call)
-	if len(raw) > 1200 {
+	if len(raw) > limit {
 		return ""
 	}
 	return string(raw)
@@ -391,7 +399,7 @@ func findSymbolsPrint(out *output, run *findSymbolsRun, plans []findSymbolsPlan)
 				run.notes = append(run.notes, p.label+": heading and answers not shown: "+capList(p.answers, 600))
 			}
 			if p.stop != nil {
-				run.notes = append(run.notes, symbolStopLeft(p.label, p.stop, p.unsent))
+				run.stops = append(run.stops, symbolStopLeft(p.label, p.stop, p.unsent))
 			}
 			if again {
 				for _, n := range p.unsent {
@@ -413,7 +421,7 @@ func findSymbolsPrint(out *output, run *findSymbolsRun, plans []findSymbolsPlan)
 				}
 			}
 			if !out.add(p.stopNote) {
-				run.notes = append(run.notes, symbolStopLeft(p.label, p.stop, p.unsent))
+				run.stops = append(run.stops, symbolStopLeft(p.label, p.stop, p.unsent))
 			}
 		}
 		for j, sec := range p.sections {

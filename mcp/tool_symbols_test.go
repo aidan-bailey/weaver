@@ -1459,3 +1459,95 @@ func TestFindReferences_ASymbolWhoseContextWouldFillTheResultDoesNotCrowdOutTheN
 		t.Errorf("every symbol was reached, so no call to the rest:\n%s", trailer)
 	}
 }
+
+// A cut result with a stop and a long call to the rest keeps the stop's note
+// whole: the call shortens its target list to make room for it.
+func TestFindReferences_AStopNoteSurvivesALongCallToTheRest(t *testing.T) {
+	path := func(i int) string {
+		return fmt.Sprintf("internal/some/deeply/nested/package/with/long/directory/names/for/tests/dir%02d/file%02d.go", i, i)
+	}
+	run := func(pad int, n int) string {
+		api := newFakeAPI(t)
+		serveCodeRepos(api)
+		api.on(codeRoute(codeRepoWeaverID, "symbols/references"), func(w http.ResponseWriter, r *http.Request) {
+			switch name := r.URL.Query().Get("name"); name {
+			case "S0":
+				writeAPIData(w, referencesAnswer(referenceJSON("x.go", 1, "X"+strings.Repeat("x", pad), nil, nil, nil)), nil)
+			case "S11":
+				writeKeyedError(w, http.StatusServiceUnavailable, "code_intelligence_busy", "code intelligence is busy")
+			default:
+				writeAPIData(w, referencesAnswer(referenceJSON("y.go", 1, "Y", nil, nil, nil)), nil)
+			}
+		})
+		var symbols []map[string]any
+		for i := 0; i < n; i++ {
+			symbols = append(symbols, map[string]any{"name": fmt.Sprintf("S%d", i), "path": path(i)})
+		}
+		text, _ := runTool(t, handleFindReferences, map[string]any{"repository": "weaver", "symbols": symbols})
+		return text
+	}
+	// S0 fills the result, S1 to S10 answer but are not reached, S11 refuses
+	// and S12 to S19 are never asked.
+	pad := fillTo(t, 5, func(pad int) string { return run(pad, 1) })
+	text := run(pad, 20)
+	if len(text) > maxResultChars {
+		t.Errorf("result is %d bytes, over the %d limit", len(text), maxResultChars)
+	}
+	trailer := text[strings.LastIndex(text, "\n---\n"):]
+	if strings.Contains(trailer, "(more was left out)") {
+		t.Errorf("the trailer overflowed:\n%s", trailer)
+	}
+	stop := strings.Index(trailer, "- Code intelligence stopped answering for this repository: code intelligence is busy "+
+		"(HTTP 503, error_key code_intelligence_busy). Use search_code now, or retry in a minute. Not answered: S11 (")
+	if stop < 0 {
+		t.Fatalf("trailer lacks the stop's note:\n%s", trailer)
+	}
+	// The note ends its line with the last name it can list, whole.
+	line, _, _ := strings.Cut(trailer[stop:], "\n")
+	if !strings.HasSuffix(line, ".") || !strings.Contains(line, "S19 (") && !strings.Contains(line, " more.") {
+		t.Errorf("the stop's note is cut: %s", line)
+	}
+	if !strings.Contains(trailer, "symbols not reached: S1 (") {
+		t.Errorf("the symbols not reached must still be named:\n%s", trailer)
+	}
+}
+
+// A repository that stopped with no room for its note in the result gets the
+// note in the trailer ahead of the call to the rest, and the call, when both
+// do not fit, gives way.
+func TestFindSymbols_AStopNoteSurvivesALongCallToTheRest(t *testing.T) {
+	var names []string
+	for i := 0; i < 10; i++ { // two repositories: 20 pairs, the most a call takes
+		names = append(names, fmt.Sprintf("AVeryLongDescriptiveSymbolNameForTheTestNumber%02dWithPlentyOfLetters", i)+strings.Repeat("L", 27))
+	}
+	run := func(pad int, repos ...string) string {
+		api := newFakeAPI(t)
+		serveCodeRepos(api)
+		serveFindSymbols(api, codeRepoWeaverID, map[string]any{
+			names[0]: findAnswer(foundSymbol("Function", "F"+strings.Repeat("x", pad), "f.go", 1, 2, nil)),
+		})
+		api.on(codeRoute(codeRepoLoomID, "symbols/find"), func(w http.ResponseWriter, _ *http.Request) {
+			writeKeyedError(w, http.StatusServiceUnavailable, "code_intelligence_warming", "code intelligence is warming up")
+		})
+		text, _ := runTool(t, handleFindSymbols, map[string]any{"names": names, "repositories": repos})
+		return text
+	}
+	pad := fillTo(t, 5, func(pad int) string { return run(pad, "weaver") })
+	text := run(pad, "weaver", "loom")
+	trailer := text[strings.LastIndex(text, "\n---\n"):]
+	if strings.Contains(trailer, "(more was left out)") {
+		t.Errorf("the trailer overflowed:\n%s", trailer)
+	}
+	stop := strings.Index(trailer, "- acme/loom: Code intelligence stopped answering for this repository: code intelligence is warming up "+
+		"(HTTP 503, error_key code_intelligence_warming). Use search_code now, or retry in a minute. Not answered: "+names[0]+", ")
+	if stop < 0 {
+		t.Fatalf("trailer lacks the stop's note:\n%s", trailer)
+	}
+	line, _, _ := strings.Cut(trailer[stop:], "\n")
+	if !strings.HasSuffix(line, " more.") {
+		t.Errorf("the stop's note must end with the count of the names it leaves unlisted: %s", line)
+	}
+	if call := strings.Index(trailer, "the call that returns the rest"); call >= 0 && call < stop {
+		t.Errorf("the call to the rest must follow the stop's note:\n%s", trailer)
+	}
+}

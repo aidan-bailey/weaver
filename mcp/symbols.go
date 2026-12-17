@@ -124,6 +124,25 @@ func symbolStopPermanent(stop error) bool {
 	return symbolRoutesMissing(stop)
 }
 
+const (
+	// restCallMax is the longest call to the rest a trailer prints.
+	restCallMax = 1200
+	// trailerNotesRoom is what the trailer's notes may take of trailerReserve:
+	// the rest is its heading, the line separators and the short advice lines.
+	trailerNotesRoom = trailerReserve - 400
+)
+
+// restCallRoom is how many bytes the trailer can give the call that returns
+// the rest beside the stop notes it holds (symbolStopLeft), at most
+// restCallMax. A stop's note says what to do, so the call gives way to it.
+func restCallRoom(stopNotes ...string) int {
+	room := trailerNotesRoom
+	for _, n := range stopNotes {
+		room -= len(n) + len("\n- ")
+	}
+	return min(restCallMax, max(room, 300))
+}
+
 // symbolStopNote is the text printed once under a repository that stopped.
 // unanswered names the target that met the refusal and those left unsent.
 func symbolStopNote(stop error, unanswered []string) string {

@@ -95,9 +95,11 @@ const (
 
 	// itemFindingLockQuery locks every finding naming the item ($1) in the
 	// order of the rows' keys, the order ApplyCheck upserts in (kind compared
-	// bytewise, as Go compares it). The statements after it then touch rows it
-	// already holds, so two transactions that share rows lock them in one order
-	// and wait for each other instead of deadlocking.
+	// bytewise, as Go compares it). A check, a stop and a forget run it before
+	// they change a finding, so the statements after it touch rows it already
+	// holds (or rows the transaction inserts), and two transactions that share
+	// rows lock them in one order and wait for each other instead of
+	// deadlocking.
 	itemFindingLockQuery = `SELECT id FROM item_findings WHERE item_a_id = $1::uuid OR item_b_id = $1::uuid
 	ORDER BY item_a_id, item_b_id, kind COLLATE "C" FOR UPDATE`
 
@@ -276,20 +278,23 @@ func (r *ItemCheckRepository) ApplyCheck(ctx context.Context, a model.ItemCheckA
 	return commitItemCheck(tx, a.SubjectID)
 }
 
-// lockItemCheck takes the subject's queue-row lock and reads its status
-// category and project ("" category when the item is gone). A subject without
-// a queue row has no check in flight to wait for.
+// lockItemCheck takes the subject's queue-row lock, reads its status category
+// and project ("" category when the item is gone), then locks every finding
+// naming it in key order, before the caller upserts, unmarks or sweeps any of
+// them. A subject without a queue row has no check in flight to wait for.
 func lockItemCheck(ctx context.Context, tx *sql.Tx, itemID uuid.UUID) (category string, projectID uuid.UUID, err error) {
 	var seq int64
 	if err := tx.QueryRowContext(ctx, itemCheckLockQuery, itemID).Scan(&seq); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", uuid.Nil, fmt.Errorf("locking the queue row of work item %s: %w", itemID, err)
 	}
-	err = tx.QueryRowContext(ctx, itemCheckSubjectQuery, itemID).Scan(&category, &projectID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", uuid.Nil, nil
-	}
-	if err != nil {
+	switch err := tx.QueryRowContext(ctx, itemCheckSubjectQuery, itemID).Scan(&category, &projectID); {
+	case errors.Is(err, sql.ErrNoRows):
+		category, projectID = "", uuid.Nil
+	case err != nil:
 		return "", uuid.Nil, fmt.Errorf("reading work item %s for its check: %w", itemID, err)
+	}
+	if err := lockItemFindings(ctx, tx, itemID); err != nil {
+		return "", uuid.Nil, err
 	}
 	return category, projectID, nil
 }
@@ -305,15 +310,13 @@ func commitItemCheck(tx *sql.Tx, subjectID uuid.UUID) error {
 	return nil
 }
 
-// unmarkAndSweep locks the item's findings in key order, clears the item's
-// mark on every finding not among kept, then deletes the findings nobody
-// reports.
+// unmarkAndSweep clears the item's mark on every finding not among kept, then
+// deletes the findings nobody reports. The caller holds the item's findings
+// already (lockItemCheck): every row it changes names the item and existed
+// when they were locked, or the transaction inserted it.
 func unmarkAndSweep(ctx context.Context, db itemFindingExecer, itemID uuid.UUID, kept []uuid.UUID) error {
 	if kept == nil {
 		kept = []uuid.UUID{} // pq.Array sends a nil slice as NULL, and NOT (id = ANY(NULL)) matches nothing
-	}
-	if err := lockItemFindings(ctx, db, itemID); err != nil {
-		return err
 	}
 	if _, err := db.ExecContext(ctx, itemFindingUnmarkQuery, itemID, pq.Array(kept)); err != nil {
 		return fmt.Errorf("clearing the marks of work item %s on its findings: %w", itemID, err)
@@ -591,8 +594,10 @@ func (r *ItemCheckRepository) Restore(ctx context.Context, findingID uuid.UUID) 
 		return "", err
 	}
 	if !restored && !deleted {
-		// A check reported the finding between the two statements: the delete
-		// waited for it and found it reported, so it can be restored now.
+		// Either the finding was not dismissed (or is gone), and this changes
+		// nothing again, or a check reported it between the two statements:
+		// the delete waited for that report and found it reported, so the
+		// finding can be restored now.
 		res, err = tx.ExecContext(ctx, itemFindingRestoreQuery, findingID)
 		if err != nil {
 			return "", fmt.Errorf("restoring finding %s: %w", findingID, err)

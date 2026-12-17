@@ -65,12 +65,11 @@ func TestItemCheckBackfillLockQuery_Shape(t *testing.T) {
 		[]string{"FROM item_check_queue", "ORDER BY work_item_id FOR UPDATE"})
 }
 
-// The unmark, the sweep and a forget lock the item's findings first, in the
-// order ApplyCheck upserts them: item a, item b, then kind compared bytewise.
-// Two transactions that lock shared rows in different orders deadlock only
-// when their statements interleave just so, which no test can arrange
-// deterministically, so the order is pinned here; the TestDB_ItemFindings_*
-// tests run the statements that take it.
+// A check, a stop and a forget lock the item's findings before they change
+// one, in the order ApplyCheck upserts them: item a, item b, then kind
+// compared bytewise. The order is pinned here; that a check takes the lock
+// before its upserts is pinned by
+// TestDB_ItemFindings_ApplyLocksFindingsInKeyOrderBeforeUpserting.
 func TestItemFindingLockQuery_Shape(t *testing.T) {
 	requireShape(t, "itemFindingLockQuery", itemFindingLockQuery,
 		[]string{"item_a_id = $1::uuid OR item_b_id = $1::uuid", `ORDER BY item_a_id, item_b_id, kind COLLATE "C" FOR UPDATE`})

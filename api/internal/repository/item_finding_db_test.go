@@ -530,6 +530,80 @@ func TestDB_ItemFindings_ApplyStoresInKeyOrder(t *testing.T) {
 	}
 }
 
+// A check locks every finding naming its subject, in key order, before it
+// stores what it reports: while another transaction holds the first of the
+// subject's rows, the check waits without holding a later one. Upserting
+// first would take the reported row before the others, out of key order, and
+// a stop of the other item, locking both in key order, would deadlock with it.
+func TestDB_ItemFindings_ApplyLocksFindingsInKeyOrderBeforeUpserting(t *testing.T) {
+	e := newFindingEnv(t)
+	ctx := context.Background()
+	ids := e.items(2)
+	slices.SortFunc(ids, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
+	s, o := ids[0], ids[1]
+	e.apply(s, finding(model.FindingConflict, o, "s", "o", "c"), finding(model.FindingDuplicate, o, "s", "o", "d"))
+	var first, second uuid.UUID // (s, o, conflict) sorts before (s, o, duplicate)
+	for _, row := range e.rows() {
+		if row.Kind == model.FindingConflict {
+			first = row.ID
+		} else {
+			second = row.ID
+		}
+	}
+	c := e.claim(s)
+
+	holder, err := e.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { holder.Rollback() }) //nolint:errcheck // a no-op once committed
+	var id uuid.UUID
+	if err := holder.QueryRowContext(ctx, `SELECT id FROM item_findings WHERE id = $1 FOR UPDATE`, first).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- e.r.ApplyCheck(ctx, model.ItemCheckApply{
+			SubjectID: s, Seq: c.Seq, InputHash: "h", Now: e.now,
+			Findings: []model.ItemFindingUpsert{finding(model.FindingDuplicate, o, "s", "o", "d again")},
+		})
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("ApplyCheck returned while the subject's first finding was locked: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	probe, err := e.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = probe.QueryRowContext(ctx, `SELECT id FROM item_findings WHERE id = $1 FOR UPDATE NOWAIT`, second).Scan(&id)
+	if rbErr := probe.Rollback(); rbErr != nil {
+		t.Fatal(rbErr)
+	}
+	if err != nil {
+		t.Errorf("locking the reported finding while the check waits for the first: %v; want it not yet locked", err)
+	}
+
+	if err := holder.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ApplyCheck after the lock was released: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("ApplyCheck still waiting 10s after the lock was released")
+	}
+	row := e.onlyRow()
+	if row.ID != second || row.Explanation != "d again" {
+		t.Errorf("row = %+v, want only the duplicate, with the new text", row)
+	}
+}
+
 func TestDB_ItemCheck_MarkCheckedLeavesFindings(t *testing.T) {
 	e := newFindingEnv(t)
 	ids := e.items(2)

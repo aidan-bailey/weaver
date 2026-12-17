@@ -251,7 +251,10 @@ exist yet):
   - on `push`, show the notification the payload describes; if the payload can't be read, show a
     generic one in English (a push that shows nothing costs the subscription on Safari);
   - on `notificationclick`, close it and open its link in the app: focus an existing window and
-    send it there, else open a new one. A link whose origin is not the worker's own is ignored.
+    send it there, else open a new one. A link whose origin is not the worker's own is never
+    opened: the tap opens the Feed on the worker's own origin instead (first written as "is
+    ignored"; changed in review, since a `BASE_URL` that is not the address the phone installed
+    from would make every tap do nothing).
 
 `web/index.html` links the manifest and the icons, sets `theme-color`, and adds
 `viewport-fit=cover` to the viewport tag. It sets no status-bar style: iOS then draws the status

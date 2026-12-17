@@ -48,8 +48,16 @@ func TestClient_HoldGivesWarming(t *testing.T) {
 	isTrue(t, time.Since(start) < 150*time.Millisecond, "the second call was answered at once, not at its deadline")
 	equal(t, 1, f.initializations(id))
 	equal(t, 1, f.toolCallCount())
+	// The held call's session stays open while Serena works on it: a DELETE sent
+	// at the deadline would have reached the fake by now.
+	time.Sleep(100 * time.Millisecond)
+	equal(t, 0, f.deleteCount(id))
 
 	lift()
+	for deadline := time.Now().Add(2 * time.Second); f.deleteCount(id) == 0 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	equal(t, 1, f.deleteCount(id))
 	answersWithin(t, c, id, 2*time.Second)
 }
 
@@ -89,6 +97,9 @@ func TestClient_WaitingBehindALiveCallIsBusy(t *testing.T) {
 	bCtx, cancelB := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancelB()
 	errorIs(t, callOverview(c, bCtx, id), ErrBusy)
+	// B waited for the slot and sent nothing: A's session and tool call are the only ones.
+	equal(t, 1, f.toolCallCount())
+	equal(t, 1, f.initializations(id))
 
 	close(f.block)
 	noErr(t, <-aDone)

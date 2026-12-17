@@ -5,6 +5,7 @@ import * as api from '../../lib/api';
 import {
   ASSISTANT_STUB_URL, createAssistantAdmin, holdStubReply, releaseStubRuns, resetDock, resetStub, setAssistantEnabled, stubTurns,
 } from '../../lib/assistant';
+import { withCleanup } from '../../lib/cleanup';
 import { reloadReadingPreferences } from '../../lib/preferences';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
@@ -563,6 +564,44 @@ test.describe('AI assistant: the dock with two agents', () => {
     } finally {
       await api.deleteAssistantAgent(request, getAdminToken(), key);
     }
+  });
+
+  test("closing a custom agent's busy chat from its tab names that agent in the dialog", async ({ page, request }) => {
+    await freshChat(request);
+    const a = await itemIn(request, 'Busy Reader');
+    const key = readerKey();
+    await makeReader(request, key);
+    await withCleanup(
+      'busy Reader close',
+      async () => {
+        await page.goto(a.url);
+        const panel = await openPanel(page);
+        const tabs = tabsOf(panel);
+        await startReader(page, panel);
+        await say(panel, 'hello reader');
+
+        // The stub holds the Reader's next reply, so its chat is busy when its tab's close control is pressed.
+        await holdStubReply(request);
+        await panel.getByTestId('assistant-input').fill('a slow one');
+        await panel.getByTestId('assistant-send').click();
+        await expect(panel.getByTestId('assistant-user-message')).toHaveText(['hello reader', 'a slow one']);
+        await tabs.closeReader.click();
+
+        const dialog = page.getByRole('dialog');
+        await expect(dialog.getByRole('heading', { name: 'Stop and close?', exact: true })).toBeVisible();
+        // The agent's own name, not the Assistant's: the text interpolates the busy chat's agent.
+        await expect(
+          dialog.getByText(`${READER.name} is still working in this chat. Closing it stops the reply; the history is kept.`, { exact: true }),
+        ).toBeVisible();
+        await dialog.getByRole('button', { name: 'Stop and close', exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        await expect(tabs.reader).toHaveCount(0);
+      },
+      async () => {
+        await releaseStubRuns(request);
+        await api.deleteAssistantAgent(request, getAdminToken(), key);
+      },
+    );
   });
 
   test('deleting the agent removes its tab and the dock falls back', async ({ page, request }) => {

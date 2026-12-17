@@ -224,7 +224,11 @@ describe('agentBody', () => {
   })
 
   it('does not send a start action\'s agent when it becomes a run_agent', () => {
-    expect(agentBody('run_agent', actionAgentsFor('start_session', 'implementer'), { previous: 'implementer' })).toBe('')
+    // As the form saves it: the run agent is the one selected (the options' first, as none was chosen), never the start agent.
+    const stored = { action_type: 'start_session' as const, agent: 'implementer' }
+    const form = actionAgentsFor('start_session', 'implementer')
+    const agents = { ...form, runAgent: selectedAgent(form.runAgent, [{ key: 'assistant' }]) }
+    expect(agentPayload(stored, 'run_agent', agents)).toBe('assistant')
   })
 })
 

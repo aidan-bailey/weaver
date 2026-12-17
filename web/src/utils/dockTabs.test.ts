@@ -280,6 +280,27 @@ describe('dockTabs', () => {
     }
   })
 
+  it("a want or bare item naming another item selects no tab", () => {
+    for (const state of [st({ want: OTHER }), st({ bare: OTHER })]) {
+      const m = dockTabs(input({ agents: AGENTS, tabs: [chat('a', ITEM), chat('r', ITEM, READER)], state }))
+      expect(m.chats.map((c) => [c.agent.key, c.selected])).toEqual([
+        ['assistant', false],
+        ['reader', false],
+      ])
+    }
+  })
+
+  it("a draft whose agent already has an open chat on the item adds no second tab and selects that chat's", () => {
+    const m = dockTabs(
+      input({ agents: AGENTS, tabs: [chat('a', ITEM), chat('r', ITEM, READER)], state: st({ draft: { item: ITEM, agent: 'reader' } }) }),
+    )
+    expect(m.chats.map((c) => [c.agent.key, c.chatId, c.selected])).toEqual([
+      ['assistant', 'a', false],
+      ['reader', 'r', true],
+    ])
+    expect(m.plus.map((a) => a.key)).toEqual(['editor'])
+  })
+
   it('an agent deleted while its tab shows falls back to the Assistant\'s tab', () => {
     const a = chat('a', ITEM)
     const r = chat('r', ITEM, READER)

@@ -62,7 +62,7 @@ func Logging(logger zerolog.Logger, rec ActivityRecorder, trustedProxies []netip
 			}
 			// chi fills the route context while routing, below this middleware.
 			rctx := chi.RouteContext(r.Context())
-			if rctx != nil && skipActivity(rctx.RoutePattern()) {
+			if rctx != nil && skipActivity(rctx.RoutePattern(), wrapped.statusCode) {
 				return
 			}
 			rec.Record(ctx, requestEntry(r, rctx, holder.auth.Load(), wrapped.statusCode, time.Since(start), trustedProxies))

@@ -304,6 +304,38 @@ func TestLogging_SkipsHealthMetricsAndLogReads(t *testing.T) {
 	if e := rec.only(t); e.Name != "/api/v1/admin/users" {
 		t.Errorf("Name = %q", e.Name)
 	}
+
+	// A log read that fails shows the log itself failing, so a 5xx is
+	// recorded; a 4xx is not, so a stale Logs tab that polls writes nothing.
+	// A probe stays out at any status.
+	answering := func(status int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }
+	}
+	for _, tc := range []struct {
+		status      int
+		path        string
+		wantEntries int
+	}{
+		{http.StatusInternalServerError, "/api/v1/namespaces/acme/logs", 1},
+		{http.StatusForbidden, "/api/v1/namespaces/acme/logs", 0},
+		{http.StatusInternalServerError, "/healthz", 0},
+	} {
+		rec := &fakeRecorder{}
+		r := newActivityRouter(rec)
+		r.Get("/healthz", answering(tc.status))
+		r.Get("/api/v1/namespaces/{slug}/logs", answering(tc.status))
+
+		serve(r, http.MethodGet, tc.path)
+
+		got := rec.all()
+		if len(got) != tc.wantEntries {
+			t.Errorf("GET %s answering %d recorded %d entries, want %d", tc.path, tc.status, len(got), tc.wantEntries)
+			continue
+		}
+		if tc.wantEntries == 1 && (got[0].Status != tc.status || got[0].Name != "/api/v1/namespaces/{slug}/logs") {
+			t.Errorf("GET %s entry = name %q status %d", tc.path, got[0].Name, got[0].Status)
+		}
+	}
 }
 
 func TestSkipActivity_TrimsTrailingSlash(t *testing.T) {
@@ -318,7 +350,7 @@ func TestSkipActivity_TrimsTrailingSlash(t *testing.T) {
 		"unmatched":                       false,
 		"":                                false,
 	} {
-		if got := skipActivity(pattern); got != want {
+		if got := skipActivity(pattern, http.StatusOK); got != want {
 			t.Errorf("skipActivity(%q) = %v, want %v", pattern, got, want)
 		}
 	}

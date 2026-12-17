@@ -2537,9 +2537,10 @@ Design: [server activity log](superpowers/specs/2026-12-13-server-activity-log-d
   tool input, and an error's message and its `reason_params`. A client's `X-Request-ID` header is kept for the stderr line and the response header, but an entry's
   `request_id` is stored only when it is a UUID (written in canonical form) and is empty otherwise
   (`Pipeline.Record`, for every entry). A request whose method its route does not allow (405) has no route
-  pattern and is stored like an unmatched one: path `/…`, name `unmatched`. `/healthz`, `/readyz`, `/metrics` and the
-  log's own read routes (`skipActivity`) are not recorded, so an open Logs page does not fill the log
-  with itself; the server's own health probes (Ollama, Graphiti) are not API calls or actions and are
+  pattern and is stored like an unmatched one: path `/…`, name `unmatched`. `/healthz`, `/readyz` and `/metrics` are not
+  recorded, nor are the log's own read routes below status 500 (`skipActivity`), so an open Logs page
+  does not fill the log with itself; a log read that answers 5xx is recorded, since it shows the log
+  failing. The server's own health probes (Ollama, Graphiti) are not API calls or actions and are
   not recorded.
 - **How an entry gets its namespace.** The capture site passes only the IDs it holds and
   `serverlog.Resolver` (`api/internal/serverlog/resolver.go`) looks up the rest, in the capturing

@@ -159,18 +159,22 @@ func closingBrace(s string, open int) int {
 	return -1
 }
 
-// skipActivity reports whether a request to the route pattern is left out of
-// the log: probes, scrapes and the log's own reads, which would otherwise
-// fill the log with entries about reading it.
-func skipActivity(pattern string) bool {
+// skipActivity reports whether a request to the route pattern that answered
+// status is left out of the log: probes and scrapes at any status, and the
+// log's own reads below 500, which would otherwise fill the log with entries
+// about reading it. A log read that answers 5xx is kept, since it shows the
+// log itself failing; a 4xx is not, so a stale Logs tab that keeps polling
+// writes nothing.
+func skipActivity(pattern string, status int) bool {
 	if len(pattern) > 1 {
 		pattern = strings.TrimSuffix(pattern, "/")
 	}
 	switch pattern {
-	case "/healthz", "/readyz", "/metrics",
-		"/api/v1/admin/logs", "/api/v1/admin/logs/stats", "/api/v1/admin/logs/{logId}",
-		"/api/v1/namespaces/{slug}/logs", "/api/v1/namespaces/{slug}/logs/{logId}":
+	case "/healthz", "/readyz", "/metrics":
 		return true
+	case "/api/v1/admin/logs", "/api/v1/admin/logs/stats", "/api/v1/admin/logs/{logId}",
+		"/api/v1/namespaces/{slug}/logs", "/api/v1/namespaces/{slug}/logs/{logId}":
+		return status < http.StatusInternalServerError
 	}
 	return false
 }

@@ -249,8 +249,11 @@ and stay.
     (`AuthInfo.KeyType` is empty). A user's `wvk_` key and a system key are refused with 403
     `send_requires_sign_in`, which is what keeps an agent, whose key is often its owner's, from
     sending; that holds only because `POST /api/v1/auth/refresh` and `POST /api/v1/auth/change-password`
-    (both answer with a session token) answer 403 to a key, so no route turns a key into a
-    session token. Anyone who may read the repository's code may read the state.
+    (both answer with a session token) answer 403 to a key, so no route turns a key into its own
+    user's session token. A system admin's read-write key is the exception: it can still create or
+    reset an account through the admin API and sign in as it
+    ([guide](claude/changing-the-hosted-copy.md)). Anyone who may read the repository's code may
+    read the state.
   - **Routes** (`api/internal/handler/repo_send.go`, `api/internal/service/repo_send.go`), beside
     the code routes, keyed by repository ID and outside the namespace middleware.
     `GET /api/v1/repositories/{repoId}/send?branch=<name>` answers the state: `branch`, `commit`,

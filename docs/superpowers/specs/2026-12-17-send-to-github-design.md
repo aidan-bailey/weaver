@@ -208,7 +208,9 @@ The 202 answer's `requested_by` is read back from the row after it is created, b
 leaves the requester's display name unset; the answer holds the row as created if that read fails.
 
 The API-key refusal is what keeps an agent from sending: sessions and scripts hold `wvk_` keys,
-often their owner's. `AuthInfo.KeyType` is empty for a browser session.
+often their owner's. `AuthInfo.KeyType` is empty for a browser session. It holds for a key acting
+as its own user; a system admin's read-write key can still reach a session through the admin API
+(Anti-goals).
 
 ### 3. The record
 

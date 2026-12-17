@@ -732,6 +732,35 @@ test.describe('AI assistant: the dock with two agents', () => {
     await expect(panel.getByTestId('dock-top-line')).toHaveText(new RegExp(`^${b.displayId}( |$)`), { timeout: 15000 });
   });
 
+  test('a pin on a dock with nothing to show can still be turned off, and the dock follows the page again', async ({ page, request }) => {
+    await freshChat(request);
+    const a = await itemIn(request, 'Where the pin was set');
+    const b = await itemIn(request, 'Opened while the pin is on', a.key);
+    await page.goto(a.url);
+    const panel = await openPanel(page);
+    await (await openList(panel)).locator('[data-row-key="general"]').click();
+    const keep = panel.getByTestId('dock-keep');
+    await keep.click();
+    await expect(keep).toHaveAttribute('aria-pressed', 'true');
+
+    // The agent view with General kept and no agent to show: the dock shows the agents' text, and the pin stays drawn.
+    await page.getByTestId('agent-dock-toggle').click();
+    await expect(panel.getByTestId('dock-top-line')).toHaveText('Agents');
+    await expect(keep).toBeVisible();
+    await expect(keep).toHaveAttribute('aria-pressed', 'true');
+
+    // The page is not followed.
+    await goWithinApp(page, b.url);
+    await expect(page.getByText('Opened while the pin is on', { exact: true }).first()).toBeVisible({ timeout: 15000 });
+    await expect(panel.getByTestId('dock-top-line')).toHaveText('Agents');
+    await expect(keep).toHaveAttribute('aria-pressed', 'true');
+
+    // Pressing it turns it off, and the dock shows the page's item.
+    await keep.click();
+    await expect(keep).toHaveAttribute('aria-pressed', 'false');
+    await expect(panel.getByTestId('dock-top-line')).toHaveText(new RegExp(`^${b.displayId}( |$)`), { timeout: 15000 });
+  });
+
   test('at its narrowest the who line stays one row: a long name truncates and the word stays whole', async ({ page, request }) => {
     test.setTimeout(120_000);
     await freshChat(request);

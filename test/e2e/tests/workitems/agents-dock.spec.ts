@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { test, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
@@ -398,12 +399,13 @@ test.describe('Agents dock', () => {
         await expect(topLineOf(dock)).toHaveText(names(idA));
         await expect(keep).toHaveAttribute('aria-pressed', 'true');
 
-        // A page with no item: still A, and nothing says "elsewhere": the pressed pin says why.
+        // A page with no item: still A, and nothing says "elsewhere": the pressed pin says why. The line was up for B's
+        // page, so its going is what shows the provider has taken the new route; only then is the mark's absence a fact.
         await goWithinApp(page, `/d/projects/${testProject.key}/items?view=board`);
+        await expect(line).toHaveCount(0);
         await expect(page).toHaveURL(/items\?view=board$/);
         await expect(topLineOf(dock)).toHaveText(names(idA));
         await expect(dock.getByTestId('dock-elsewhere')).toHaveCount(0);
-        await expect(line).toHaveCount(0);
         await expect(keep).toHaveAttribute('aria-pressed', 'true');
 
         // Follow the page, on B's page: B shows and the pin is off.
@@ -528,6 +530,71 @@ test.describe('Agents dock', () => {
         await expect(keep).toHaveAttribute('aria-pressed', 'false');
         await expect(dock.getByTestId('dock-mismatch')).toHaveCount(0);
       } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test("a pin is its user's: the next user signed in on the tab does not inherit it", async ({ page, request, testUser, testProject }) => {
+      const { repo, a, b, idA, idB } = await twoAgentItems(request, testUser, testProject);
+      const email = `e2e-pin-${randomUUID().slice(0, 8)}@test.local`;
+      const created = await api.createUser(request, getAdminToken(), email, 'Second Pin User');
+      const temp = await api.login(request, email, created.temporary_password);
+      const password = 'TestPass123!';
+      await api.changePassword(request, temp.token, created.temporary_password, password);
+      const second = await api.login(request, email, password);
+      try {
+        await api.addMember(request, testUser.token, testProject.key, second.user.id, 'member');
+        await api.setPreference(request, second.token, 'welcome_dismissed', true);
+        await api.setPreference(request, second.token, 'dock_open', true);
+        await api.setPreference(request, second.token, 'dock_view', 'agent');
+
+        // User 1 keeps A and moves to B's page.
+        await page.goto(`/d/projects/${testProject.key}/items/${a.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await expect(topLineOf(dock)).toHaveText(names(idA), { timeout: 15000 });
+        await dock.getByTestId('dock-keep').click();
+        await goWithinApp(page, `/d/projects/${testProject.key}/items/${b.item_number}`);
+        await expect(dock.getByTestId('dock-mismatch')).toBeVisible();
+
+        // Signs out: the tab's storage outlives the session.
+        await page.locator('nav').first().getByRole('button', { name: testUser.displayName }).click();
+        await page.getByRole('button', { name: 'Sign out' }).click();
+        await expect(page).toHaveURL(/\/login/, { timeout: 10000 });
+        expect(await page.evaluate(() => sessionStorage.getItem('weaver.dock.keep'))).not.toBeNull();
+
+        // The sign-in page is reloaded, so user 2 meets no query cache of user 1's (an in-app sign-out keeps it, and the
+        // dock's agent fallback can pick user 1's cached agent on user 2's first pass); the tab's storage stays.
+        await page.reload();
+        await expect(page.getByLabel('Email')).toBeVisible({ timeout: 15000 });
+        expect(await page.evaluate(() => sessionStorage.getItem('weaver.dock.keep'))).not.toBeNull();
+
+        // Records every moment the dock says it keeps something, from here on.
+        await page.evaluate(() => {
+          const seen: string[] = [];
+          (window as unknown as { __seenKept: string[] }).__seenKept = seen;
+          const look = () => {
+            if (document.querySelector('[data-testid="dock-mismatch"]')?.textContent?.startsWith('Kept')) seen.push('line');
+            if (document.querySelector('[data-testid="dock-keep"][aria-pressed="true"]')) seen.push('pressed');
+          };
+          new MutationObserver(look).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
+        });
+
+        // User 2 signs in on the same tab.
+        await page.getByLabel('Email').fill(email);
+        await page.getByLabel('Password').fill(password);
+        await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+        // The sign-in returns to the page the tab was on: B's.
+        await expect(page).toHaveURL(new RegExp(`/items/${b.item_number}$`), { timeout: 15000 });
+        await expect(dock).toBeVisible({ timeout: 15000 });
+        await expect(topLineOf(dock)).toHaveText(names(idB), { timeout: 15000 });
+        await expect(dock.getByTestId('dock-keep')).toHaveAttribute('aria-pressed', 'false');
+        await expect(dock.getByTestId('dock-mismatch')).toHaveCount(0);
+        await page.waitForTimeout(1000);
+        expect(await page.evaluate(() => (window as unknown as { __seenKept: string[] }).__seenKept)).toEqual([]);
+        expect(await page.evaluate(() => sessionStorage.getItem('weaver.dock.keep'))).toBeNull();
+      } finally {
+        await api.deactivateUser(request, getAdminToken(), second.user.id).catch(() => {});
         await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
       }
     });

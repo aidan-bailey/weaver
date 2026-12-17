@@ -301,14 +301,18 @@ export interface KeepRecord {
   view: DockView
 }
 
-/** serializeKeep: the record as sessionStorage holds it. */
-export function serializeKeep(r: KeepRecord): string {
-  return JSON.stringify({ item: r.item ? { namespace: r.item.namespace, project_key: r.item.project_key, number: r.item.number } : null, view: r.view })
+/** serializeKeep: the record as sessionStorage holds it, with the id of the user who kept the chat: a tab outlives a sign-out, and the next user must not inherit it. */
+export function serializeKeep(r: KeepRecord, userId: string): string {
+  return JSON.stringify({
+    user: userId,
+    item: r.item ? { namespace: r.item.namespace, project_key: r.item.project_key, number: r.item.number } : null,
+    view: r.view,
+  })
 }
 
-/** parseKeep: the stored record; null for nothing stored or anything malformed (not JSON, an unknown view, an item missing a field). */
-export function parseKeep(raw: string | null): KeepRecord | null {
-  if (raw === null) return null
+/** parseKeep: the stored record of `userId`; null for nothing stored, another user's record or one with no user, and anything malformed (not JSON, an unknown view, an item missing a field). */
+export function parseKeep(raw: string | null, userId: string): KeepRecord | null {
+  if (raw === null || userId === '') return null
   let v: unknown
   try {
     v = JSON.parse(raw)
@@ -316,7 +320,8 @@ export function parseKeep(raw: string | null): KeepRecord | null {
     return null
   }
   if (typeof v !== 'object' || v === null) return null
-  const { item, view } = v as { item?: unknown; view?: unknown }
+  const { user, item, view } = v as { user?: unknown; item?: unknown; view?: unknown }
+  if (user !== userId) return null
   if (view !== 'assistant' && view !== 'agent') return null
   if (item === null) return { item: null, view }
   if (typeof item !== 'object' || item === undefined) return null
@@ -340,4 +345,12 @@ export function keepRecordOf(shown: DockShown, view: DockView): KeepRecord | nul
 export function followNeeded(shown: DockShown, pageItem: AssistantItemRef | null): boolean {
   if (!pageItem) return false
   return shown.kind !== 'item' || itemKey(shown.item) !== itemKey(pageItem)
+}
+
+/**
+ * keepToggleShown: the pin's toggle draws for an item or General, and for any view while the pin is on: a pin on
+ * the agents fallback (General kept, then the agent view with no agents) must still be able to turn itself off.
+ */
+export function keepToggleShown(kind: DockShown['kind'], keep: boolean): boolean {
+  return keep || kind !== 'agents'
 }

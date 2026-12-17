@@ -88,19 +88,25 @@ function shownConversation(s: TabState, view: DockView, generalId: string | null
   return s.activeId ?? generalId
 }
 
-/** The kept chat stored for this browser tab; null for none, or a storage that fails. */
-function readKeep(): KeepRecord | null {
+/**
+ * The kept chat stored for this browser tab by `userId`; null for none or a storage that fails. A record of another user (or
+ * one with no user, or none that parses) is removed: a tab outlives a sign-out, so the next sign-in must not inherit it.
+ */
+function readKeep(userId: string): KeepRecord | null {
   try {
-    return parseKeep(sessionStorage.getItem(DOCK_KEEP_KEY))
+    const raw = sessionStorage.getItem(DOCK_KEEP_KEY)
+    const record = parseKeep(raw, userId)
+    if (raw !== null && !record) sessionStorage.removeItem(DOCK_KEEP_KEY)
+    return record
   } catch {
     return null
   }
 }
 
-/** Stores the record, or removes it for null; a storage that fails leaves the pin in memory for the page's life. */
-function writeKeep(record: KeepRecord | null): void {
+/** Stores the record for `userId`, or removes it for null; a storage that fails leaves the pin in memory for the page's life. */
+function writeKeep(record: KeepRecord | null, userId: string): void {
   try {
-    if (record) sessionStorage.setItem(DOCK_KEEP_KEY, serializeKeep(record))
+    if (record) sessionStorage.setItem(DOCK_KEEP_KEY, serializeKeep(record, userId))
     else sessionStorage.removeItem(DOCK_KEEP_KEY)
   } catch {
     // No storage: the pin lives in memory.
@@ -174,9 +180,14 @@ export function DockProvider({ children }: { children: ReactNode }) {
   // the stored record follows them. The flag has a ref beside it, which the route effect and the ways in read: a
   // page's `?tab=` effect runs before this provider's in the same commit, so turning the pin off must be
   // readable there at once, on a reload with a stored pin as well. The stored record starts the dock on its chat.
-  const [stored] = useState(readKeep)
+  // The provider mounts inside ProtectedRoute, so the user is known from its first render and a sign-out unmounts it: a
+  // stored record is read once, for the user who is signed in, and a sign-in as another user meets a fresh provider.
+  const userId = user?.id ?? ''
+  const [stored] = useState(() => readKeep(userId))
   const [keep, setKeepFlag] = useState(stored !== null)
   const keepRef = useRef(stored !== null)
+  const userIdRef = useRef(userId)
+  userIdRef.current = userId
   const [tabState, setTabState] = useState<TabState>(() => keptInitialState(stored))
   const stateRef = useRef(tabState)
   const commit = useCallback((next: TabState) => {
@@ -524,7 +535,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
     if (!keepRef.current) return
     keepRef.current = false
     setKeepFlag(false)
-    writeKeep(null)
+    writeKeep(null, userIdRef.current)
   }, [])
 
   const showAgent = useCallback(
@@ -659,12 +670,12 @@ export function DockProvider({ children }: { children: ReactNode }) {
         if (!record) return
         keepRef.current = true
         setKeepFlag(true)
-        writeKeep(record)
+        writeKeep(record, userIdRef.current)
         return
       }
       keepRef.current = false
       setKeepFlag(false)
-      writeKeep(null)
+      writeKeep(null, userIdRef.current)
       if (followNeeded(displayRef.current.shown, route.current.item)) await showPageItem()
     },
     [showPageItem],
@@ -676,7 +687,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!keepRef.current) return
     const record = keepRecordOf(displayRef.current.shown, displayRef.current.view)
-    if (record) writeKeep(record)
+    if (record) writeKeep(record, userIdRef.current)
   }, [keep, shownKind, shownItemKey, shownView])
 
   const chooseChat = useCallback(

@@ -4,6 +4,7 @@ import { ArrowUpRight, Bot, ChevronDown, Maximize2, PanelRightClose, Pin, Sparkl
 import { AGENT_DOT } from '@/components/agent/styles'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { MEANING_COLOR, type AgentMeaning } from '@/utils/agentStatus'
+import { keepToggleShown } from '@/utils/dock'
 
 /** What the dock shows: an item, with its page's path and the pull request whose page it is, if any; General; or the agent view with no item. */
 export type DockTopLineShown =
@@ -131,7 +132,7 @@ export function DockTopLine({ shown, who, listId, listOpen, onToggleList, hideLa
             <ArrowUpRight className="h-4 w-4" aria-hidden />
           </a>
         )}
-        {shown.kind !== 'agents' && (
+        {keepToggleShown(shown.kind, keep) && (
           <span className="relative group/keep shrink-0">
             <button
               type="button"

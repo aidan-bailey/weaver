@@ -1895,7 +1895,8 @@ never passes through a page with no item) beside the shown one, set in the same 
   line instead, except while the dock shows the item that page's own selection put there
   (`showItem`, remembered until the pathname changes); on the Agents workspace the shown item is
   the page's subject, so it is never marked. A pin in the top line (`dock-keep`, `aria-pressed`, "Keep this chat while you
-  browse"; drawn while the dock shows an item or General) stops the dock following the page: the provider's `keep`
+  browse"; drawn while the dock shows an item or General, and whatever it shows while the pin is on, `keepToggleShown`, so a
+  pin can always be turned off) stops the dock following the page: the provider's `keep`
   (in the frame, with `setKeep` in the actions and a ref beside the state, which the route effect and the ways in read)
   makes the route effect record the page's item and skip its step and lookup, and `showItem` does nothing. The line then
   reads "Kept on ADEVT-12. This page is ADEVT-40." with "Follow the page" for its button, and a page with no item draws
@@ -1903,9 +1904,11 @@ never passes through a page with no item) beside the shown one, set in the same 
   shows, and the pin stays on; `showAgent`, `showChat` and `openWithPrefill` (a `?tab=` link, a header button, a rail or
   table row, an "ask the assistant" button) turn it off before they act; "Follow the page" or pressing the pin again
   turns it off and shows the page's item as "Show this page's chat" does (`followNeeded`). The kept chat is stored for the
-  tab in sessionStorage (`DOCK_KEEP_KEY`, `weaver.dock.keep`, `KeepRecord`: the item or General, and the view; `parseKeep`
-  and `serializeKeep` in `web/src/utils/dock.ts`), rewritten as the shown chat changes and removed when the pin turns
-  off; a load with a record starts the dock on it, pinned, and a `?tab=` link on that load wins. A storage that fails
+  tab in sessionStorage (`DOCK_KEEP_KEY`, `weaver.dock.keep`, `KeepRecord`: the item or General, and the view, stored with
+  the id of the user who kept it; `parseKeep` and `serializeKeep` in `web/src/utils/dock.ts`), rewritten as the shown chat
+  changes and removed when the pin turns off. A tab outlives a sign-out, so a record of another user, or with no user, is
+  ignored and removed on load; the provider mounts inside `ProtectedRoute`, so the user is known from its first render and every
+  sign-in meets a fresh provider. A load with the user's own record starts the dock on it, pinned, and a `?tab=` link on that load wins. A storage that fails
   leaves the pin in memory. The provider also keeps the closes asked in this tab
   (`closeAsks`, item key to session id; `noteAgentClose`, called by `useCloseAgents`), only while
   the dock shows that item on the agent view (`closeAskKept`): an ask made while it shows anything

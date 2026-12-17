@@ -20,6 +20,7 @@ import {
   draftShown,
   followNeeded,
   keepRecordOf,
+  keepToggleShown,
   parseKeep,
   serializeKeep,
   pinFoldedLabelKey,
@@ -622,46 +623,62 @@ describe('dockWho: who the top line says the dock is with', () => {
 })
 
 describe('the keep record', () => {
+  const ME = 'user-1'
+
   it('round-trips an item with its view', () => {
     const r = { item: ref(3), view: 'agent' as const }
-    expect(parseKeep(serializeKeep(r))).toEqual(r)
+    expect(parseKeep(serializeKeep(r, ME), ME)).toEqual(r)
   })
 
   it('round-trips General', () => {
     const r = { item: null, view: 'assistant' as const }
-    expect(parseKeep(serializeKeep(r))).toEqual(r)
+    expect(parseKeep(serializeKeep(r, ME), ME)).toEqual(r)
+  })
+
+  it("is the user's: another user's record gives null", () => {
+    expect(parseKeep(serializeKeep({ item: ref(3), view: 'agent' }, 'user-2'), ME)).toBeNull()
+  })
+
+  it('is null for a record with no user', () => {
+    expect(parseKeep(JSON.stringify({ item: null, view: 'assistant' }), ME)).toBeNull()
+    expect(parseKeep(JSON.stringify({ item: null, view: 'assistant', user: 7 }), ME)).toBeNull()
+  })
+
+  it('is null for no user to match', () => {
+    expect(parseKeep(serializeKeep({ item: null, view: 'assistant' }, ME), '')).toBeNull()
   })
 
   it('is null for nothing stored', () => {
-    expect(parseKeep(null)).toBeNull()
+    expect(parseKeep(null, ME)).toBeNull()
   })
 
   it('is null for text that is not JSON', () => {
-    expect(parseKeep('{nope')).toBeNull()
-    expect(parseKeep('')).toBeNull()
+    expect(parseKeep('{nope', ME)).toBeNull()
+    expect(parseKeep('', ME)).toBeNull()
   })
 
   it('is null for JSON that is not a record', () => {
-    expect(parseKeep('null')).toBeNull()
-    expect(parseKeep('3')).toBeNull()
-    expect(parseKeep('"assistant"')).toBeNull()
+    expect(parseKeep('null', ME)).toBeNull()
+    expect(parseKeep('3', ME)).toBeNull()
+    expect(parseKeep('"assistant"', ME)).toBeNull()
   })
 
   it('is null for a view that is neither assistant nor agent', () => {
-    expect(parseKeep(JSON.stringify({ item: null, view: 'both' }))).toBeNull()
-    expect(parseKeep(JSON.stringify({ item: null }))).toBeNull()
+    expect(parseKeep(JSON.stringify({ user: ME, item: null, view: 'both' }), ME)).toBeNull()
+    expect(parseKeep(JSON.stringify({ user: ME, item: null }), ME)).toBeNull()
   })
 
   it('is null for an item missing a field or holding a wrong type', () => {
-    expect(parseKeep(JSON.stringify({ item: { namespace: 'acme', project_key: 'PROJ' }, view: 'assistant' }))).toBeNull()
-    expect(parseKeep(JSON.stringify({ item: { namespace: 'acme', number: 1 }, view: 'assistant' }))).toBeNull()
-    expect(parseKeep(JSON.stringify({ item: { project_key: 'PROJ', number: 1 }, view: 'assistant' }))).toBeNull()
-    expect(parseKeep(JSON.stringify({ item: { namespace: 'acme', project_key: 'PROJ', number: '1' }, view: 'assistant' }))).toBeNull()
+    const keep = (item: unknown) => parseKeep(JSON.stringify({ user: ME, item, view: 'assistant' }), ME)
+    expect(keep({ namespace: 'acme', project_key: 'PROJ' })).toBeNull()
+    expect(keep({ namespace: 'acme', number: 1 })).toBeNull()
+    expect(keep({ project_key: 'PROJ', number: 1 })).toBeNull()
+    expect(keep({ namespace: 'acme', project_key: 'PROJ', number: '1' })).toBeNull()
   })
 
   it('drops fields it does not know', () => {
-    const raw = JSON.stringify({ item: { namespace: 'acme', project_key: 'PROJ', number: 1, extra: true }, view: 'agent', more: 1 })
-    expect(parseKeep(raw)).toEqual({ item: ref(1), view: 'agent' })
+    const raw = JSON.stringify({ user: ME, item: { namespace: 'acme', project_key: 'PROJ', number: 1, extra: true }, view: 'agent', more: 1 })
+    expect(parseKeep(raw, ME)).toEqual({ item: ref(1), view: 'agent' })
   })
 })
 
@@ -693,5 +710,21 @@ describe('followNeeded', () => {
     expect(followNeeded({ kind: 'item', item: ref(1) }, ref(2))).toBe(true)
     expect(followNeeded({ kind: 'general' }, ref(2))).toBe(true)
     expect(followNeeded({ kind: 'agents' }, ref(2))).toBe(true)
+  })
+})
+
+describe('keepToggleShown', () => {
+  it('shows for an item or General, kept or not', () => {
+    expect(keepToggleShown('item', false)).toBe(true)
+    expect(keepToggleShown('general', false)).toBe(true)
+    expect(keepToggleShown('item', true)).toBe(true)
+  })
+
+  it('hides on the agents fallback while the pin is off: there is nothing to keep', () => {
+    expect(keepToggleShown('agents', false)).toBe(false)
+  })
+
+  it('shows on the agents fallback while the pin is on, so it can be turned off', () => {
+    expect(keepToggleShown('agents', true)).toBe(true)
   })
 })

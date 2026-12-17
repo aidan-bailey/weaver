@@ -276,6 +276,26 @@ func (r *AgentQueuedStartRepository) Release(ctx context.Context, id uuid.UUID, 
 	return nil
 }
 
+// releaseReadQueuedStartQuery puts a starting row back to queued after a read
+// that reached the session, and blanks the last try's transient reason to the
+// empty string, not NULL: NULL means no try has failed yet, and the worker
+// records the retrying event only for that first failure.
+const releaseReadQueuedStartQuery = `UPDATE agent_session_queued_starts
+	SET state = 'queued', retry_error = CASE WHEN retry_error IS NULL THEN NULL ELSE '' END, updated_at = $2
+	WHERE id = $1 AND state = 'starting'`
+
+// ReleaseRead puts a starting row back to queued after a read that reached the
+// session it waits for, which could not take the prompt yet: the last try's
+// transient reason no longer holds, so it is blanked (kept non-NULL when set,
+// so that a later transient failure is not the first). A row in any other
+// state is left alone.
+func (r *AgentQueuedStartRepository) ReleaseRead(ctx context.Context, id uuid.UUID, at time.Time) error {
+	if _, err := r.db.ExecContext(ctx, releaseReadQueuedStartQuery, id, at.UTC()); err != nil {
+		return fmt.Errorf("releasing the queued agent session start after a read: %w", err)
+	}
+	return nil
+}
+
 const deleteQueuedStartQuery = `DELETE FROM agent_session_queued_starts WHERE id = $1`
 
 // Delete removes the row (a started session, a superseded start). It reports

@@ -1322,6 +1322,19 @@ func (f *asFakeQueue) Release(_ context.Context, id uuid.UUID, at time.Time) err
 	return nil
 }
 
+// ReleaseRead puts a starting row back to queued and blanks a set retry
+// reason, as the repository does.
+func (f *asFakeQueue) ReleaseRead(_ context.Context, id uuid.UUID, at time.Time) error {
+	if r := f.byID(id); r != nil && r.State == model.AgentQueuedStartStarting {
+		r.State, r.UpdatedAt = model.AgentQueuedStartQueued, at
+		if r.RetryError != nil {
+			blank := ""
+			r.RetryError = &blank
+		}
+	}
+	return nil
+}
+
 // failWaitingOn fails the queued start waiting for session id to close, with
 // queued_start_close_failed.
 func (f *asFakeQueue) failWaitingOn(id uuid.UUID) error {

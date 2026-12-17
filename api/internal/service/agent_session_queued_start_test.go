@@ -2077,6 +2077,38 @@ func TestQueuedStart_ReadyRetryRecordsTheRetryingEventOnce(t *testing.T) {
 	}
 }
 
+// A read that reaches the session clears the last try's transient reason: a
+// start that later gives up says what it waited on, not that loom was
+// unreachable an hour ago, and a later transient failure does not record a
+// second retrying event.
+func TestQueuedStart_ReadyGoodReadClearsTheRetryReason(t *testing.T) {
+	x := newQSTest(t)
+	x.readyRow("Idle")
+	x.starter.prompts = []qsPrompt{{err: qsPromptNotSent()}, {}, {err: qsPromptNotSent()}, {}}
+	for range 4 {
+		x.advance()
+		x.untilDue()
+	}
+	if len(x.starter.promptCalls) != 4 {
+		t.Fatalf("%d prompts, want 4", len(x.starter.promptCalls))
+	}
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartQueued || strVal(row.RetryError) != "" {
+		t.Fatalf("row %+v, want queued with no retry reason", row)
+	}
+
+	x.old.Status = "Paused"
+	x.now = x.state().RetryUntil.Add(time.Second)
+	x.advance()
+
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartFailed || strVal(row.Error) != "agent_session_paused" {
+		t.Fatalf("row %+v, want failed with agent_session_paused", row)
+	}
+	want := "transition_action_failed:queued_start_retrying,transition_action_failed:agent_session_paused"
+	if got := strings.Join(x.eventNames(x.item.ID), ","); got != want {
+		t.Errorf("events %q, want %q", got, want)
+	}
+}
+
 // The sweep: kept session rows nothing wants.
 
 // unwanted turns the test's queued start into one that no longer names own, as

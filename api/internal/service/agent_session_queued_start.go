@@ -37,6 +37,10 @@ type AgentQueuedStartRepository interface {
 	Retry(ctx context.Context, id uuid.UUID, key string, next, until, at time.Time) error
 	// Release puts a starting row back to queued, nothing else changed.
 	Release(ctx context.Context, id uuid.UUID, at time.Time) error
+	// ReleaseRead puts a starting row back to queued after a read that reached
+	// the session, blanking the last try's transient reason: "" when one was
+	// set, so a later transient failure is not taken for the first.
+	ReleaseRead(ctx context.Context, id uuid.UUID, at time.Time) error
 	// Delete removes the row and reports whether it did: false when it is gone
 	// or replaced.
 	Delete(ctx context.Context, id uuid.UUID) (bool, error)
@@ -364,10 +368,12 @@ func (s *QueuedStartService) readyTarget(ctx context.Context, q *model.AgentQueu
 // promptReady is one try at prompting target, the open session q waited for,
 // with q's prompt (and, for a post-output action, the note the move would have
 // added). A prompt that was sent finishes the start. One that cannot be taken
-// yet, or whose session loom no longer has (the next run starts a new one),
-// puts the row back unchanged. One that provably delivered nothing is retried
-// with a backoff. Any other failure fails the start, the prompt never sent
-// again: it may have been delivered.
+// yet puts the row back with the last try's transient reason blanked: loom
+// answered, so a give-up says what the session was doing instead. One whose
+// session loom no longer has (the next run starts a new one) puts the row back
+// unchanged. One that provably delivered nothing is retried with a backoff.
+// Any other failure fails the start, the prompt never sent again: it may have
+// been delivered.
 func (s *QueuedStartService) promptReady(ctx context.Context, q *model.AgentQueuedStart, target *model.LoomSession, projectKey string, itemNumber int) {
 	sent := q.Prompt
 	if q.PostOutput {
@@ -378,7 +384,11 @@ func (s *QueuedStartService) promptReady(ctx context.Context, q *model.AgentQueu
 	switch {
 	case err == nil && d != nil:
 		s.complete(ctx, q, d)
-	case err == nil, key == "agent_session_gone":
+	case err == nil:
+		if err := s.d.Queue.ReleaseRead(ctx, q.ID, s.d.Now().UTC()); err != nil {
+			log.Ctx(ctx).Error().Err(err).Msg("queued agent start: putting the row back to queued after a read")
+		}
+	case key == "agent_session_gone":
 		s.release(ctx, q)
 	case isPromptNotSent(err):
 		if key == "" {

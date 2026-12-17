@@ -254,8 +254,9 @@ func toAgentSessionViewResponse(view *service.AgentSessionView) agentSessionView
 // ready), "loom" (loom's answer, or the backoff after a failure) or "confirm"
 // (its own session being confirmed); absent for a failed start. ErrorParams
 // are the params of a failed start's error key, absent when it has none.
-// Reason is the error key of the last transient failure. The times are RFC
-// 3339 UTC.
+// Reason is the error key of the last transient failure, null when none holds
+// (a later read reached the session and blanked it). The times are RFC 3339
+// UTC.
 type queuedStartResponse struct {
 	State         string            `json:"state"`
 	ToStatus      string            `json:"to_status"`
@@ -279,8 +280,12 @@ func toQueuedStartResponse(q *model.AgentQueuedStart, waitingFor string) *queued
 		u := t.UTC()
 		return &u
 	}
+	reason := q.RetryError
+	if reason != nil && *reason == "" {
+		reason = nil
+	}
 	return &queuedStartResponse{State: q.State, ToStatus: q.ToStatus, RequestedAt: q.CreatedAt.UTC(), Error: q.Error,
-		ErrorParams: q.ErrorParams, WaitingFor: waitingFor, Reason: q.RetryError, NextAttemptAt: utc(q.NextAttemptAt), RetryUntil: utc(q.RetryUntil)}
+		ErrorParams: q.ErrorParams, WaitingFor: waitingFor, Reason: reason, NextAttemptAt: utc(q.NextAttemptAt), RetryUntil: utc(q.RetryUntil)}
 }
 
 // agentChatResponse is one archived chat's index row.

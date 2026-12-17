@@ -503,6 +503,59 @@ func TestDB_AgentQueuedStart_Release(t *testing.T) {
 	}
 }
 
+// ReleaseRead puts a starting row back to queued with a set retry reason
+// blanked to the empty string and an unset one left NULL, the rest of the
+// retry state kept; a row not starting is left alone.
+func TestDB_AgentQueuedStart_ReleaseRead(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewAgentQueuedStartRepository(db)
+	ctx := context.Background()
+	s := seedLoomSession(t, db, w.I1)
+	now := time.Now().UTC()
+
+	q := newQueuedStart(w, w.I1, s, "A")
+	if err := r.Upsert(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.Claim(ctx, q.ID, now); err != nil || !ok {
+		t.Fatalf("Claim = %v, %v", ok, err)
+	}
+	if err := r.ReleaseRead(ctx, q.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.GetForItem(ctx, w.I1)
+	if got.State != model.AgentQueuedStartQueued || got.RetryError != nil {
+		t.Fatalf("after ReleaseRead with no reason = %+v, want queued with a NULL reason", got)
+	}
+
+	if err := r.Retry(ctx, q.ID, "loom_unreachable", now, now.Add(time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.Claim(ctx, q.ID, now); err != nil || !ok {
+		t.Fatalf("Claim = %v, %v", ok, err)
+	}
+	if err := r.ReleaseRead(ctx, q.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = r.GetForItem(ctx, w.I1)
+	if got.State != model.AgentQueuedStartQueued || got.RetryError == nil || *got.RetryError != "" ||
+		got.Attempts != 1 || got.RetryUntil == nil {
+		t.Fatalf("after ReleaseRead = %+v, want queued with a blank reason and the retry state kept", got)
+	}
+
+	// A queued row (not starting) keeps its reason.
+	if err := r.Retry(ctx, q.ID, "loom_unreachable", now, now.Add(time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ReleaseRead(ctx, q.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = r.GetForItem(ctx, w.I1); got.RetryError == nil || *got.RetryError != "loom_unreachable" {
+		t.Errorf("a queued row after ReleaseRead = %+v, want untouched", got)
+	}
+}
+
 // A failed close fails a start waiting on the session to close, and leaves one
 // waiting only for loom to be ready queued.
 func TestDB_FailClose_LeavesAReadyStartQueued(t *testing.T) {

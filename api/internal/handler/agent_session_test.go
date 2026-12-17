@@ -965,6 +965,28 @@ func TestAgentSessionHandler_Get_QueuedStartFields(t *testing.T) {
 	}
 }
 
+// A blank retry reason (a later read reached the session) is sent as no reason.
+func TestAgentSessionHandler_Get_QueuedStartBlankReasonIsNull(t *testing.T) {
+	e := newASHEnv(t, true)
+	blank := ""
+	e.queued.rows[e.item.ID] = &model.AgentQueuedStart{
+		WorkItemID: e.item.ID, State: model.AgentQueuedStartQueued, ToStatus: "design", RetryError: &blank,
+	}
+	w := e.serve(http.MethodGet, ashBase+"/", "", e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusOK {
+		t.Fatalf("get: %d %s", w.Code, w.Body.String())
+	}
+	var view map[string]json.RawMessage
+	srData(t, w, &view)
+	var qs map[string]json.RawMessage
+	if err := json.Unmarshal(view["queued_start"], &qs); err != nil {
+		t.Fatalf("queued_start %s: %v", view["queued_start"], err)
+	}
+	if raw, ok := qs["reason"]; !ok || string(raw) != "null" {
+		t.Fatalf("reason = %q, present %v; want null", raw, ok)
+	}
+}
+
 // A failed start whose error key has params carries them, for the Agent tab to
 // fill the key's placeholders.
 func TestAgentSessionHandler_Get_QueuedStartErrorParams(t *testing.T) {

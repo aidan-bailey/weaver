@@ -25,10 +25,12 @@ func TestQueuedStartQueries_Shape(t *testing.T) {
 		retryQueuedStartQuery: {"WHERE id = $1 AND state <> 'failed'", "state = 'queued'", "attempts = attempts + 1",
 			"retry_until = COALESCE(retry_until, $4)", "retry_error = $2"},
 		releaseQueuedStartQuery: {"WHERE id = $1 AND state = 'starting'", "state = 'queued'"},
-		claimQueuedStartQuery:   {"WHERE id = $1 AND state = 'queued'"},
-		failQueuedStartQuery:    {"WHERE id = $1 AND state <> 'failed'", "error_params = $4::jsonb"},
-		cancelQueuedStartQuery:  {"work_item_id = $1", "state = 'queued'"},
-		failCloseQuery:          {"after_session_id", "queued_start_close_failed", "state = 'queued'", "wait_for = 'closed'"},
+		releaseReadQueuedStartQuery: {"WHERE id = $1 AND state = 'starting'", "state = 'queued'",
+			"retry_error = CASE WHEN retry_error IS NULL THEN NULL ELSE '' END", "updated_at = $2"},
+		claimQueuedStartQuery:  {"WHERE id = $1 AND state = 'queued'"},
+		failQueuedStartQuery:   {"WHERE id = $1 AND state <> 'failed'", "error_params = $4::jsonb"},
+		cancelQueuedStartQuery: {"work_item_id = $1", "state = 'queued'"},
+		failCloseQuery:         {"after_session_id", "queued_start_close_failed", "state = 'queued'", "wait_for = 'closed'"},
 	} {
 		for _, w := range wants {
 			if !strings.Contains(q, w) {

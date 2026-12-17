@@ -32,8 +32,10 @@ interface DockTopLineProps {
   /** The shortcut that hides the view shown, for the button's tooltip. */
   hideKeys: string
   onHide: () => void
-  /** The agent workspace's path for what the agent view shows; null hides the expand button. */
+  /** The agent workspace's path for what the dock shows, on either view; null (on the workspace itself) hides the expand button. */
   expandPath: string | null
+  /** Runs before the expand button navigates. */
+  onExpand: () => void
   /** The page has no item of its own, so the item shown is not "of" this page: draws a mark between the heading and the open-item link. */
   elsewhere: boolean
   /** The line's button, so the list can hand focus back when it closes. */
@@ -49,10 +51,10 @@ const ICON_BUTTON = 'shrink-0 rounded-md p-1 text-gray-500 hover:bg-gray-100 dar
 
 /**
  * The dock's first line: what it shows (the item's ID and title, General, or the agents), which opens
- * the list of chats and agents; ↗ to the item's page through the navigation guard; on the agent view,
- * the agent workspace; and hide, which only hides the panel (a ✕ elsewhere in the dock closes a chat or an agent).
+ * the list of chats and agents; ↗ to the item's page through the navigation guard; the agent workspace
+ * (not shown on the workspace itself); and hide, which only hides the panel (a ✕ elsewhere in the dock closes a chat or an agent).
  */
-export function DockTopLine({ shown, who, listId, listOpen, onToggleList, hideLabel, hideKeys, onHide, expandPath, elsewhere, buttonRef }: DockTopLineProps): ReactElement {
+export function DockTopLine({ shown, who, listId, listOpen, onToggleList, hideLabel, hideKeys, onHide, expandPath, onExpand, elsewhere, buttonRef }: DockTopLineProps): ReactElement {
   const { t } = useTranslation()
   const { guardedNavigate } = useNavigationGuard()
   return (
@@ -128,7 +130,10 @@ export function DockTopLine({ shown, who, listId, listOpen, onToggleList, hideLa
         {expandPath !== null && (
           <button
             type="button"
-            onClick={() => guardedNavigate(expandPath)}
+            onClick={() => {
+              onExpand()
+              guardedNavigate(expandPath)
+            }}
             aria-label={t('agentDock.expand')}
             data-testid="agent-dock-expand"
             className={ICON_BUTTON}

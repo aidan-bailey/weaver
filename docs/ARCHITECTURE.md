@@ -1836,7 +1836,12 @@ a turn finds on the other value.
   chat on the item leaves it. The top line's last button only hides the panel: `PanelRightClose`,
   named "Hide the …" (`dock.hide`, `assistant.hide`, `agentDock.hide`), `data-testid` `dock-hide`, its
   tooltip the shortcut that hides the view shown (`Ctrl+.` on the assistant view, `Ctrl+;` on the
-  agent view); ✕ stays on the controls that close a chat or an agent.
+  agent view); ✕ stays on the controls that close a chat or an agent. Before it, on either view, an expand button
+  (`agent-dock-expand`, "Open in the agent workspace") opens the Agents workspace on the item the dock shows, or the
+  bare workspace for General or the agent view with no item; it is not drawn on the workspace itself. A click from
+  the assistant view first chooses that view (`chooseView('assistant')`, which saves `dock_view`), so a chat picked
+  from the list, which shows on a one-off override, is still open on the workspace, where the dock renders its
+  assistant view; from the agent view nothing is chosen and the dock hides there, as the workspace shows the agent.
   Under the top line's row, inside the same `<header>`, one more line (`data-testid` `dock-who`, `dockWho` in
   `web/src/utils/dock.ts`) says who the dock is with and what they are doing: on the assistant view the shown
   chat's agent (or a draft's), on the agent view the item's active session (its agent, else the robot icon and

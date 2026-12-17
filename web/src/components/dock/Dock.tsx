@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useLocation } from 'react-router-dom'
 import { Bot } from 'lucide-react'
 import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
 import { CloseAgentModal } from '@/components/agent/CloseAgentModal'
@@ -23,7 +24,7 @@ import { paneNamespace } from '@/utils/agentDock'
 import { finishedAgents, isCloseFailed } from '@/utils/agentSession'
 import { agentIcon, agentLabel } from '@/utils/agentIcons'
 import { chatWord, sessionWord } from '@/utils/agentStatus'
-import { workspacePath } from '@/utils/agentWorkspace'
+import { isWorkspacePath, workspacePath } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
 import type { MyAgentSession } from '@/api/agentSessions'
 import type { AssistantScreen } from '@/api/assistantTypes'
@@ -68,6 +69,7 @@ export function Dock(): ReactElement {
   const { display, tabs, tabState, unread, agents, agentsError, generalId, mismatch, pagePullRequest } = useDockLists()
   const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, showPageItem, chooseChat, closeChats, agentCloseSeen } = useDockActions()
   const { activeNamespace, namespaces } = useNamespaceContext()
+  const onWorkspace = isWorkspacePath(useLocation().pathname)
   const labels = dockLabelKeys(halves)
   const { width, onResize, onCommit, onReset } = useDockWidth(DOCK_WIDTH_PREF, savedWidth)
   // Below sm the dock covers the whole page, which must not scroll behind it.
@@ -331,7 +333,12 @@ export function Dock(): ReactElement {
         hideLabel={t(labels.hide)}
         hideKeys={display.view === 'agent' ? 'Ctrl+;' : 'Ctrl+.'}
         onHide={() => setOpen(false)}
-        expandPath={display.view === 'agent' ? workspacePath(agentItem) : null}
+        expandPath={onWorkspace ? null : workspacePath(agentItem)}
+        onExpand={() => {
+          // A chat picked from the list shows on a one-off view; the workspace's route step would clear it and
+          // hide the dock with the chat, so the view the user is looking at becomes the saved one first.
+          if (display.view === 'assistant') chooseView('assistant')
+        }}
         elsewhere={mismatch.kind === 'elsewhere'}
         buttonRef={topLineRef}
       />

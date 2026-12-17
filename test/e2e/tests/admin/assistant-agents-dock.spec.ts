@@ -657,6 +657,53 @@ test.describe('AI assistant: the dock with two agents', () => {
     }
   });
 
+  test('from a chat the expand button opens the workspace on that item, with the chat still open', async ({ page, request }) => {
+    test.setTimeout(120_000);
+    await freshChat(request);
+    const a = await itemIn(request, 'Where the user is');
+    const b = await itemIn(request, 'Where the chat is', a.key);
+    // A Designer chat on b, made from b's page.
+    await page.goto(b.url);
+    const panel = await openPanel(page);
+    await tabsOf(panel).plus.click();
+    await page.getByRole('menu', { name: 'Agents to chat with', exact: true }).getByRole('menuitem', { name: /^Designer/ }).click();
+    await expect(tabsOf(panel).group.getByRole('button', { name: 'Designer', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await say(panel, 'design it');
+    await expect.poll(() => api.getPreference(request, specAdmin().token, 'dock_open'), { timeout: 10000 }).toBe(true);
+
+    // The saved view is the agent's; picking b's chat from the list on a's page is a one-off override of it.
+    await api.setPreference(request, specAdmin().token, 'dock_view', 'agent');
+    await page.goto(a.url);
+    await expect(panel).toBeVisible({ timeout: 15000 });
+    await pick(panel, b.displayId);
+    await expect(panel.getByTestId('dock-who')).toHaveText('Designer', { timeout: 15000 });
+    expect(await api.getPreference(request, specAdmin().token, 'dock_view')).toBe('agent');
+
+    // The button is on the chat's view; the click keeps that view, and the workspace shows b with the dock still open on its chat.
+    await panel.getByTestId('agent-dock-expand').click();
+    await expect(page).toHaveURL(new RegExp(`/user/agents/d/${b.displayId}$`));
+    await expect(panel).toBeVisible({ timeout: 15000 });
+    await expect(panel.getByTestId('dock-who')).toHaveText('Designer', { timeout: 15000 });
+    await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(1);
+    await expect(panel.getByTestId('agent-dock-expand')).toHaveCount(0);
+    await expect.poll(() => api.getPreference(request, specAdmin().token, 'dock_view'), { timeout: 10000 }).toBe('assistant');
+  });
+
+  test('from General it opens the bare workspace and General stays', async ({ page, request }) => {
+    await freshChat(request);
+    const a = await itemIn(request, 'Beside General');
+    await page.goto(a.url);
+    const panel = await openPanel(page);
+    await (await openList(panel)).locator('[data-row-key="general"]').click();
+    await expect(panel.getByTestId('dock-top-line')).toHaveText('General');
+
+    await panel.getByTestId('agent-dock-expand').click();
+    await expect(page).toHaveURL(/\/user\/agents$/);
+    await expect(panel).toBeVisible({ timeout: 15000 });
+    await expect(panel.getByTestId('dock-top-line')).toHaveText('General');
+    await expect(panel.getByTestId('agent-dock-expand')).toHaveCount(0);
+  });
+
   test('at its narrowest the who line stays one row: a long name truncates and the word stays whole', async ({ page, request }) => {
     test.setTimeout(120_000);
     await freshChat(request);

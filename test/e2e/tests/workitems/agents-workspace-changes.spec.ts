@@ -4,6 +4,7 @@ import * as api from '../../lib/api';
 import {
   STUB_BASE,
   STUB_HEAD,
+  clearStubDiff,
   clearStubMockup,
   loomSessionId,
   sendAgentReply,
@@ -212,6 +213,32 @@ test.describe('Agents workspace changes', () => {
       const reload = page.waitForRequest(isDiffGet, { timeout: 10000 });
       await panel.getByRole('button', { name: 'Reload the changes', exact: true }).click();
       await reload;
+    });
+  });
+
+  test('a patch that goes away reads as no changes again', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubDiff(request, sessionId, { files: [goFile(['+only'])] });
+      await page.goto(path);
+      const panel = panelOf(page);
+      await expect(panel).toBeVisible({ timeout: 15000 });
+      await expect(rowFor(page, GO_FILE)).toBeVisible({ timeout: 15000 });
+
+      // Opened from the header, the panel stays open at zero counts; opened by the changes alone, it would shut with them.
+      await panel.getByRole('button', { name: 'Hide the panel', exact: true }).click();
+      await expect(panel).toHaveCount(0);
+      const mounted = page.waitForResponse((r) => isDiffGet(r.request()), { timeout: 15000 });
+      await page.getByRole('button', { name: /^Changes/ }).click();
+      await mounted;
+      await expect(rowFor(page, GO_FILE)).toBeVisible();
+
+      // Clearing the patch zeroes the session's counts; the next session read brings them, and the tab reads the diff again.
+      const reread = page.waitForResponse((r) => isDiffGet(r.request()), { timeout: 20000 });
+      await clearStubDiff(request, sessionId);
+      await reread;
+      await expect(panel.getByText(`No changes since ${SHORT_BASE}.`, { exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(rowFor(page, GO_FILE)).toHaveCount(0);
     });
   });
 

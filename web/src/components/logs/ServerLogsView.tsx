@@ -129,6 +129,8 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
   }
 
   const list = useServerLogList(scope, filter, { live })
+  // The rows of the previous filter stay up (dimmed) while the new list loads: they are not this list's, so nothing scrolls to or opens from them.
+  const listStale = list.isPlaceholderData
   const entries = list.data?.pages.flatMap((page) => page.data) ?? []
   const activeRowIndex = entryId ? entries.findIndex((e) => e.id === entryId) : -1
 
@@ -232,7 +234,7 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
   }, [])
   useEffect(() => {
     const now = Date.now()
-    if (!shouldScrollToPanel({ entryId, panelBeside, pending: list.isPending || entryPending, scrolled: scrolled.current, now })) return
+    if (!shouldScrollToPanel({ entryId, panelBeside, pending: list.isPending || listStale || entryPending, scrolled: scrolled.current, now })) return
     if (scrolled.current?.id !== entryId) scrolled.current = { id: entryId!, at: now, moved: false }
     // A frame later, so it comes after the table's own scroll to the open row (which would otherwise win).
     const frame = requestAnimationFrame(() => {
@@ -240,7 +242,7 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
       if (panel) scrollBelowStickyHeader(panel)
     })
     return () => cancelAnimationFrame(frame)
-  }, [entryId, panelBeside, list.isPending, entryPending, tableWidth, layout.narrowTime, layout.columns.length])
+  }, [entryId, panelBeside, list.isPending, listStale, entryPending, tableWidth, layout.narrowTime, layout.columns.length])
 
   function renderBody() {
     if (list.isPending) {
@@ -277,7 +279,7 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
         />
         {list.hasNextPage && !live && (
           <div className="flex justify-center pt-2">
-            <Button variant="secondary" disabled={list.isFetchingNextPage} onClick={() => list.fetchNextPage()}>
+            <Button variant="secondary" disabled={list.isFetchingNextPage || listStale} onClick={() => list.fetchNextPage()}>
               {t('common.loadMore')}
             </Button>
           </div>
@@ -306,7 +308,11 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
         onSearchChange={setSearch}
       />
       <div className="flex flex-col gap-4 xl:flex-row">
-        <div ref={tableBoxRef} className="min-w-0 flex-1">
+        <div
+          ref={tableBoxRef}
+          aria-busy={listStale}
+          className={`min-w-0 flex-1 transition-opacity ${listStale ? 'pointer-events-none opacity-50' : ''}`}
+        >
           {renderBody()}
         </div>
         {/* `contents` keeps the panel a direct child of the flex row (it sticks within the row), and gives a ref to scroll it into view. */}

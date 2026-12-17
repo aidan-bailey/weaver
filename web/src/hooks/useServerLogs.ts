@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   getServerLog,
   getServerLogRetention,
@@ -27,7 +27,8 @@ export const serverLogKeys = {
 /**
  * Pages by cursor: read `data.pages`, call `fetchNextPage` while `hasNextPage`. `live` is part of the key,
  * so switching it on starts a one-page query that refetches every 5 s. A `range` is turned into `from` on each
- * fetch, so it slides forward with every refresh.
+ * fetch, so it slides forward with every refresh. A change of filter keeps the previous list on screen
+ * (`isPlaceholderData`) until the new one arrives, so the table never swaps for a spinner.
  */
 export function useServerLogList(scope: ServerLogScope, filter: ServerLogFilter, opts: { live: boolean }) {
   return useInfiniteQuery({
@@ -35,6 +36,7 @@ export function useServerLogList(scope: ServerLogScope, filter: ServerLogFilter,
     queryFn: ({ pageParam }) => listServerLogs(scope, serverLogApiParams(filter, scope, new Date()), pageParam || undefined),
     initialPageParam: '',
     getNextPageParam: (last) => (last.meta.has_more ? last.meta.cursor : undefined),
+    placeholderData: keepPreviousData,
     refetchInterval: opts.live ? LIVE_REFRESH_MS : false,
   })
 }

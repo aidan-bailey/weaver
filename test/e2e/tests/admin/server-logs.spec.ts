@@ -139,6 +139,24 @@ test.describe('Server log (System Settings → Logs)', () => {
     }
   });
 
+  test("a user filter's chip names the user once a row of theirs is loaded, and keeps the ID for a user with none", async ({ page, request }) => {
+    test.setTimeout(60000);
+    const token = getAdminToken();
+    const me = await api.getMe(request, token);
+    const { marker } = await markerEntry(request, token);
+
+    await page.goto(`/admin/logs?q=${marker}&user=${me.id}`);
+    await expect(page.getByRole('row').filter({ hasText: 'GET' })).toHaveCount(1);
+    await expect(page.getByRole('button', { name: `Remove filter User: ${me.email}`, exact: true })).toBeVisible();
+
+    const nobody = randomUUID();
+    const listed = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/admin/logs' && r.request().method() === 'GET');
+    await page.goto(`/admin/logs?q=${marker}&user=${nobody}`);
+    await listed;
+    await expect(page.getByText('No log entries match these filters.', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: `Remove filter User: ${nobody}`, exact: true })).toBeVisible();
+  });
+
   test('does not record its own reads', async ({ page, request }) => {
     test.setTimeout(60000);
     const token = getAdminToken();

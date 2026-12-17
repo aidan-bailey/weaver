@@ -2182,8 +2182,8 @@ in [`docs/claude/feed-push-notifications.md`](claude/feed-push-notifications.md)
   `attention_notified_at`. The migration marks every wait and verdict that exists when it runs as told.
 - **The wait rule.** `LoomSessionRepository.UpdateState` (`api/internal/repository/loom_session.go`), the one
   method that stores a session's state, sets both session columns in its one `UPDATE`, from the row's old values
-  and the state being stored. Its callers (the API's live feed, `Get`, the worker's `loom.sync`, the close
-  machine) differ in which runs when, so the rule cannot live in any one of them; the statement reads the old
+  and the state being stored. Its callers, all through `AgentSessionService.applyState` (the API's live feed, `Get`, the worker's `loom.sync`, the
+  close machine, and `readPromptState`, which a prompt send reads first) differ in which runs when, so the rule cannot live in any one of them; the statement reads the old
   row under its row lock, so two callers storing the same change agree. A session waits by the Feed's
   predicate (`needs_you`, or `your_turn` with verdict `done`). Not waiting clears both columns. A wait that
   begins sets `wait_since` and clears the mark; so does a stored loom `since` later than `wait_since`, which
@@ -2223,7 +2223,7 @@ in [`docs/claude/feed-push-notifications.md`](claude/feed-push-notifications.md)
   service's answer, at most once every 10 seconds per user (429 `push_test_too_soon`).
 - **The service worker.** `web/public/sw.js` is plain JavaScript at a fixed address so its scope is the whole
   site. It shows the notification a push describes (a generic one when the payload cannot be read), opens the
-  link on a tap (ignoring one to another origin), and takes over at once on install. It has no `fetch`
+  link on a tap (a link to another origin opens the Feed on its own origin instead), and takes over at once on install. It has no `fetch`
   handler and caches nothing. `docker/nginx.conf` serves it and `manifest.webmanifest` with
   `Cache-Control: no-cache` and `/icons/` for a day. `registerServiceWorker` and the device section
   (`web/src/utils/pushDevice.ts`, `web/src/components/preferences/PushDeviceSection.tsx`) are the client.

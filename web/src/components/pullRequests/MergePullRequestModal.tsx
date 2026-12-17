@@ -4,10 +4,12 @@ import type { PullRequestDetail } from '@/api/pullRequests'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { MUTED } from '@/components/agent/styles'
-import { mergeCloseChoice, pullRef, shortHash } from '@/utils/pullRequests'
+import { mergeCloseChoice, mergeCloseTicked, pullRef, shortHash } from '@/utils/pullRequests'
 
 interface MergePullRequestModalProps {
   pr: PullRequestDetail
+  /** The page can close the session (it has the session's item); without it the dialog offers no tick. */
+  canClose: boolean
   /** The commit this dialog asks to land: the page's head when Merge was pressed, not a later refetch's. */
   head: string
   /** The merge is running; Merge is disabled, Cancel and Escape still dismiss the dialog and the merge carries on. */
@@ -21,10 +23,14 @@ interface MergePullRequestModalProps {
  * Confirms a merge: what lands (the head the page shows), where, and that nothing is pushed. A live session gets a
  * tick to close it after the merge, on unless the session has commits this merge does not land.
  */
-export function MergePullRequestModal({ pr, head, pending, onConfirm, onClose }: MergePullRequestModalProps) {
+export function MergePullRequestModal({ pr, head, canClose, pending, onConfirm, onClose }: MergePullRequestModalProps) {
   const { t } = useTranslation()
-  const choice = mergeCloseChoice(pr, head)
-  const [closeAfter, setCloseAfter] = useState(choice.byDefault)
+  const choice = mergeCloseChoice(pr, head, canClose)
+  // The tick follows the default (which a refetch can turn off when the session turns out to be ahead) until the
+  // user touches it; then it keeps their pick.
+  const [touched, setTouched] = useState(false)
+  const [picked, setPicked] = useState(false)
+  const ticked = mergeCloseTicked(choice, touched, picked)
   return (
     <Modal open onClose={onClose} title={t('pullRequests.merge.title', { ref: pullRef(pr) })}>
       <div className="space-y-4">
@@ -37,8 +43,11 @@ export function MergePullRequestModal({ pr, head, pending, onConfirm, onClose }:
               <input
                 type="checkbox"
                 data-testid="merge-close-session"
-                checked={closeAfter}
-                onChange={(e) => setCloseAfter(e.target.checked)}
+                checked={ticked}
+                onChange={(e) => {
+                  setTouched(true)
+                  setPicked(e.target.checked)
+                }}
                 className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-800"
               />
               {t('pullRequests.merge.closeSession')}
@@ -51,7 +60,7 @@ export function MergePullRequestModal({ pr, head, pending, onConfirm, onClose }:
           <Button type="button" variant="secondary" onClick={onClose}>
             {t('common.cancel')}
           </Button>
-          <Button type="button" onClick={() => onConfirm(choice.offered && closeAfter)} disabled={pending}>
+          <Button type="button" onClick={() => onConfirm(ticked)} disabled={pending}>
             {t('pullRequests.merge.confirm')}
           </Button>
         </div>

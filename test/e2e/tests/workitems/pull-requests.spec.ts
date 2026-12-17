@@ -9,6 +9,8 @@ import {
   loomSessionId,
   setStubDiff,
   setStubLand,
+  setStubWhereabouts,
+  STUB_HEAD,
   setUpPullRequestItem,
   startAgentAndWait,
   stubLandCalls,
@@ -525,6 +527,31 @@ test.describe('Pull requests', () => {
     await refetched;
     await expect(page.getByTestId('pull-request-merge')).toBeDisabled();
     await expect(dialog.getByTestId('merge-close-session')).toHaveCount(0);
+  });
+
+  test('the tick turns off when the session turns out to be ahead while the dialog is open', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { item } = await setUpStartedItem(request, testUser, testProject);
+    const pr = await openThroughApi(request, testUser, testProject, item, 'Merge, then ahead');
+    const loomId = await loomSessionId(request, testUser, testProject.key, item.item_number);
+    await page.goto(pr.path);
+    await page.getByTestId('pull-request-merge').click();
+    const dialog = page.getByRole('dialog');
+    // Loom reports no head for the session yet, so the tick starts on and nothing is said about newer commits.
+    await expect(dialog.getByTestId('merge-close-session')).toBeChecked();
+    await expect(dialog.getByText(/The session has newer commits/)).toHaveCount(0);
+
+    // The session moves past the commit the merge lands; a focus refetches the pull request, which now says so.
+    await setStubWhereabouts(request, loomId, { head: STUB_HEAD });
+    // A read of the item's session stores loom's state on the row, which the pull request then reports.
+    await expect.poll(async () => (await sessionOf(request, testUser, testProject.key, item.item_number))?.head ?? null, { timeout: 30_000 }).toBe(STUB_HEAD);
+    const refetched = page.waitForResponse(
+      (r) => r.request().method() === 'GET' && r.url().endsWith(`/pull-requests/${pr.repoId}/${pr.number}`),
+    );
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+    await refetched;
+    await expect(dialog.getByText(/The session has newer commits/)).toBeVisible();
+    await expect(dialog.getByTestId('merge-close-session')).not.toBeChecked();
   });
 
   test('a merge that fails closes nothing', async ({ page, request, testUser, testProject }) => {

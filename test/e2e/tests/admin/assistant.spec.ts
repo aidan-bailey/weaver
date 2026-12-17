@@ -1050,6 +1050,49 @@ test.describe('AI assistant (admin)', () => {
     }
   });
 
+  test("closing both parts of the shown item's row leaves the dock off the ended session", async ({ page, request }) => {
+    // The worker's close task ticks every 30 s, and the row ends on a tick after the loom session is deleted.
+    test.setTimeout(240000);
+    const { key, repo, number, displayId, itemRow } = await itemWithChatAndAgent(page, request, 'finished');
+    try {
+      const panel = page.getByTestId('dock');
+      // The dock shows this item's chat, on the assistant view.
+      await pick(panel, displayId);
+      await switchOf(panel).assistant.click();
+      await expect(switchOf(panel).assistant).toHaveAttribute('aria-pressed', 'true');
+      await expect(topLine(panel)).toHaveText(new RegExp(`^${displayId}( |$)`));
+
+      const list = await openList(panel);
+      await itemRow.getByTestId('close-item').click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('checkbox', { name: 'Its chat', exact: true })).toBeChecked();
+      await expect(dialog.getByRole('checkbox', { name: 'Its agent session', exact: true })).toBeChecked();
+      // Skip the wrap-up so the worker's next ticks end the session.
+      await dialog.getByTestId('skip-wrap-up').check();
+      const chatClosed = page.waitForRequest(isChatClose);
+      const agentClosed = page.waitForRequest(isAgentClose(key, number));
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+      await Promise.all([chatClosed, agentClosed]);
+      await expect(dialog).toHaveCount(0, { timeout: 15000 });
+
+      // Once the session has ended the dock is not left on it: with nothing else waiting and both halves on, it is
+      // on the assistant view. Waiting for that view is what fails when the dock was left on the ended session.
+      const url = `/api/v1/default/projects/${key}/items/${number}/agent-session`;
+      await expect
+        .poll(
+          async () =>
+            (await (await page.request.get(url, { headers: { Authorization: `Bearer ${specAdmin().token}` } })).json()).data.session
+              ?.ended_at ?? null,
+          { timeout: 150000, intervals: [2000] },
+        )
+        .toEqual(expect.any(String));
+      await expect(switchOf(panel).assistant).toHaveAttribute('aria-pressed', 'true', { timeout: 60000 });
+      await expect(panel.getByText('This agent session has ended.')).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
   test('New chat clears the conversation', async ({ page, request }) => {
     const seen = await freshChat(request);
     await page.goto('/admin/integrations');

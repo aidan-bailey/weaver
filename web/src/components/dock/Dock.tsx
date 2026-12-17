@@ -250,7 +250,9 @@ export function Dock(): ReactElement {
   const onCloseItem = (row: ListRow) => setDialog({ kind: 'item', row })
   const onCloseFinished = (rows: ListRow[]) => {
     const found = rows.map((r) => activeAgentRow(agents, r.item)).filter((a): a is MyAgentSession => !!a)
-    setDialog({ kind: 'finished', agents: finishedAgents(found) })
+    const finished = finishedAgents(found)
+    // The button shows for two or more, but the list can change between render and click.
+    if (finished.length >= 2) setDialog({ kind: 'finished', agents: finished })
   }
 
   // The tab row's chat side picks: a failed lookup shows under the top line, as a list pick's does.

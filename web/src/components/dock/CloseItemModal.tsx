@@ -19,9 +19,14 @@ interface CloseItemModalProps {
   onClose: () => void
 }
 
+/** One request's outcome, so a refusal is data and the next part still runs. */
+function settle(p: Promise<unknown>): Promise<PromiseSettledResult<unknown>> {
+  return Promise.allSettled([p]).then(([r]) => r)
+}
+
 /**
  * One dialog for an item's chats and its agent session, from its row in the dock's list. A tick per kind: the
- * ticked ones close together, and a part that succeeded leaves the dialog while one that failed stays, ticked, with
+ * ticked ones close in turn (the chats, then the agent), and a part that succeeded leaves the dialog while one that failed stays, ticked, with
  * its error under it, for Confirm to try again. The owner (`Dock`) hands it a snapshot of the row: the close's
  * refetch re-renders the row and takes it out of the list, and this dialog, with what it has left to do, outlives
  * both.
@@ -46,13 +51,15 @@ export function CloseItemModal({ item, displayId, chatIds, finished, onClose }: 
     setRunning(true)
     setChatsError('')
     setAgentError('')
-    // Both requests go out together and both are waited for: one's refusal never stops the other.
-    const [chats, agent] = await Promise.allSettled([
-      closeChatsNow ? closeChats(chatIds) : Promise.resolve(),
+    // The chats first, to their end, then the agent: closing the shown item's chat moves the dock to the item's agent
+    // view, and the agent's close keeps its ask only if the dock is already there when it answers. A chats failure
+    // does not stop the agent's close: each part reports its own.
+    const chats = await settle(closeChatsNow ? closeChats(chatIds) : Promise.resolve())
+    const agent = await settle(
       closeAgentNow
         ? closeAgents({ projectKey: item.project_key, itemNumber: item.number, namespace: item.namespace }, { skipWrapUp })
         : Promise.resolve(),
-    ])
+    )
     setRunning(false)
     if (chats.status === 'rejected') setChatsError(getLocalizedError(chats.reason, t, 'assistant.loadFailed'))
     else if (closeChatsNow) setChatsLeft(false)

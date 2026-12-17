@@ -128,19 +128,31 @@ export function mergeBlock(pr: PullRequestDetail): MergeBlock | null {
   return null
 }
 
+export type MergeCloseChoice = { offered: boolean; byDefault: boolean; ahead: boolean }
+
 /**
- * The merge dialog's tick for closing the session: `offered` while the session is live; `ahead` when loom reports a
- * head for it that is not the commit the merge lands (closing then deletes commits the merge does not carry unless
- * they are pushed); `byDefault` (the tick starts on) when offered and not ahead. An unreported head is no difference.
+ * The merge dialog's tick for closing the session: `offered` while the session is live and the page can close it
+ * (`canClose`: the page has the session's item); `ahead` when loom reports a head for it that is not the commit the
+ * merge lands (closing then deletes commits the merge does not carry unless they are pushed); `byDefault` (the tick
+ * starts on) when offered and not ahead. An unreported head is no difference.
  */
 export function mergeCloseChoice(
   pr: Pick<PullRequestDetail, 'session'>,
   head: string,
-): { offered: boolean; byDefault: boolean; ahead: boolean } {
+  canClose: boolean,
+): MergeCloseChoice {
   const s = pr.session
-  const offered = !!s && s.ended_at === null
+  const offered = canClose && !!s && s.ended_at === null
   const ahead = offered && s.head !== null && s.head !== head
   return { offered, byDefault: offered && !ahead, ahead }
+}
+
+/**
+ * Whether the merge dialog's tick is on: the user's pick (`picked`) once they touched it, else the default as it
+ * stands now, which a refetch can turn off when the session turns out to be ahead. Never on when nothing is offered.
+ */
+export function mergeCloseTicked(choice: MergeCloseChoice, touched: boolean, picked: boolean): boolean {
+  return choice.offered && (touched ? picked : choice.byDefault)
 }
 
 /** The first seven characters of a commit hash, or '' for none. */

@@ -289,6 +289,7 @@ export function PullRequestPage() {
         <MergePullRequestModal
           pr={pr}
           head={mergeHead}
+          canClose={!!sessionItem}
           pending={mergeMutation.isPending}
           onConfirm={(closeAfter) => void merge(mergeHead, closeAfter)}
           onClose={() => setMergeHead(null)}

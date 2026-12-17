@@ -141,6 +141,27 @@ func TestStartRun_StopsALiveProcessAndStartsFresh(t *testing.T) {
 	}
 }
 
+// A run's fresh process resumes the chat's Claude session, so the run sees
+// what the chat said before it.
+func TestStartRun_ResumesTheChatsClaudeSession(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	if err := e.repo.SetSession(ctx, e.conv, "sess-1"); err != nil {
+		t.Fatal(err)
+	}
+	e.liveIdle(e.conv, e.now)
+	if err := e.svc.StartRun(ctx, e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.runner.stoppedCopy(); len(got) != 1 || got[0] != e.conv {
+		t.Fatalf("stopped %v, want the live process stopped first", got)
+	}
+	turns := e.runner.turnsCopy()
+	if len(turns) != 1 || turns[0].ResumeSessionID != "sess-1" {
+		t.Fatalf("turns %+v, want one resuming sess-1", turns)
+	}
+}
+
 // A run on another agent's tool set that an older runner cannot start is
 // refused before the chat's live process is stopped or its key revoked.
 func TestStartRun_OutdatedRunnerStopsNothing(t *testing.T) {

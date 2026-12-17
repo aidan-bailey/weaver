@@ -1649,6 +1649,7 @@
   "agent.cost.detail.tokens": "令牌：输入 {{input}} · 输出 {{output}} · 缓存读取 {{cacheRead}} · 缓存写入 {{cacheWrite}} · 思考约 {{thinking}}（估算）",
   "agent.cost.detail.model": "{{model}}：{{usd}}",
   "agent.cost.detail.modelUnpriced": "{{model}}：未定价",
+  "agent.cost.detail.modelTokens": "输入 {{input}} · 输出 {{output}} · 缓存读取 {{cacheRead}} · 缓存写入 {{cacheWrite}} · 思考约 {{thinking}}",
   "agent.cost.detail.at": "截至 {{when}}",
   "agent.accountNoUsage": "暂无用量",
   "agent.noRepositories": "请先将一个有 loom 工作区的仓库关联到此事项。",

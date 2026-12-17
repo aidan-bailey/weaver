@@ -1649,6 +1649,7 @@
   "agent.cost.detail.tokens": "Tokens : entrée {{input}} · sortie {{output}} · cache lu {{cacheRead}} · cache écrit {{cacheWrite}} · réflexion ~{{thinking}} (estimation)",
   "agent.cost.detail.model": "{{model}} : {{usd}}",
   "agent.cost.detail.modelUnpriced": "{{model}} : sans tarif",
+  "agent.cost.detail.modelTokens": "entrée {{input}} · sortie {{output}} · cache lu {{cacheRead}} · cache écrit {{cacheWrite}} · réflexion ~{{thinking}}",
   "agent.cost.detail.at": "À jour au {{when}}",
   "agent.accountNoUsage": "aucune utilisation",
   "agent.noRepositories": "Liez d'abord à cet élément un dépôt qui a un espace de travail loom.",

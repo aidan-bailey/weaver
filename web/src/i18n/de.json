@@ -1649,6 +1649,7 @@
   "agent.cost.detail.tokens": "Tokens: Eingabe {{input}} · Ausgabe {{output}} · Cache gelesen {{cacheRead}} · Cache geschrieben {{cacheWrite}} · Denken ~{{thinking}} (geschätzt)",
   "agent.cost.detail.model": "{{model}}: {{usd}}",
   "agent.cost.detail.modelUnpriced": "{{model}}: ohne Preis",
+  "agent.cost.detail.modelTokens": "Eingabe {{input}} · Ausgabe {{output}} · Cache gelesen {{cacheRead}} · Cache geschrieben {{cacheWrite}} · Denken ~{{thinking}}",
   "agent.cost.detail.at": "Stand: {{when}}",
   "agent.accountNoUsage": "noch keine Nutzung",
   "agent.noRepositories": "Verknüpfe zuerst ein Repository mit Loom-Arbeitsbereich mit diesem Element.",

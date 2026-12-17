@@ -1,4 +1,4 @@
-import type { AgentSessionUsage } from '@/api/agentSessions'
+import type { AgentSessionUsage, AgentTokenCounts } from '@/api/agentSessions'
 
 type Translate = (key: string, opts?: Record<string, unknown>) => string
 
@@ -15,6 +15,16 @@ function dollars(locale: string, usd: number): string {
 
 function tokens(locale: string, n: number): string {
   return new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(n)
+}
+
+function tokenFigures(locale: string, n: AgentTokenCounts): Record<string, string> {
+  return {
+    input: tokens(locale, n.input),
+    output: tokens(locale, n.output),
+    cacheRead: tokens(locale, n.cache_read),
+    cacheWrite: tokens(locale, n.cache_write),
+    thinking: tokens(locale, n.thinking),
+  }
 }
 
 /** The cost cell: the headline dollars, then the five-hour plan share when loom reported one; '—' without figures. */
@@ -37,20 +47,14 @@ export function agentCostDetails(usage: AgentSessionUsage, t: Translate, locale:
   if (usage.plan?.seven_day != null) lines.push(t('agent.cost.detail.plan7d', { share: planShare(usage.plan.seven_day) }))
   lines.push(
     t('agent.cost.detail.account', { account: usage.account }),
-    t('agent.cost.detail.tokens', {
-      input: tokens(locale, usage.tokens.input),
-      output: tokens(locale, usage.tokens.output),
-      cacheRead: tokens(locale, usage.tokens.cache_read),
-      cacheWrite: tokens(locale, usage.tokens.cache_write),
-      thinking: tokens(locale, usage.tokens.thinking),
-    }),
+    t('agent.cost.detail.tokens', tokenFigures(locale, usage.tokens)),
   )
   for (const m of usage.by_model) {
-    lines.push(
+    const priced =
       m.usd == null
         ? t('agent.cost.detail.modelUnpriced', { model: m.model })
-        : t('agent.cost.detail.model', { model: m.model, usd: dollars(locale, m.usd + (m.usd_thinking ?? 0)) }),
-    )
+        : t('agent.cost.detail.model', { model: m.model, usd: dollars(locale, m.usd + (m.usd_thinking ?? 0)) })
+    lines.push(`${priced} · ${t('agent.cost.detail.modelTokens', tokenFigures(locale, m))}`)
   }
   lines.push(t('agent.cost.detail.at', { when: formatTime(usage.at) }))
   return lines.join('\n')

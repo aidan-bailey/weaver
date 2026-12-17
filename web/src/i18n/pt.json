@@ -1649,6 +1649,7 @@
   "agent.cost.detail.tokens": "Tokens: entrada {{input}} · saída {{output}} · cache lido {{cacheRead}} · cache gravado {{cacheWrite}} · raciocínio ~{{thinking}} (estimado)",
   "agent.cost.detail.model": "{{model}}: {{usd}}",
   "agent.cost.detail.modelUnpriced": "{{model}}: sem preço",
+  "agent.cost.detail.modelTokens": "entrada {{input}} · saída {{output}} · cache lido {{cacheRead}} · cache gravado {{cacheWrite}} · raciocínio ~{{thinking}}",
   "agent.cost.detail.at": "Em {{when}}",
   "agent.accountNoUsage": "sem uso ainda",
   "agent.noRepositories": "Primeiro vincule a este item um repositório que tenha um espaço de trabalho do loom.",

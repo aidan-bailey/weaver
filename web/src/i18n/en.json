@@ -1184,6 +1184,7 @@
   "agent.cost.detail.tokens": "Tokens: in {{input}} · out {{output}} · cache read {{cacheRead}} · cache written {{cacheWrite}} · thinking ~{{thinking}} (estimated)",
   "agent.cost.detail.model": "{{model}}: {{usd}}",
   "agent.cost.detail.modelUnpriced": "{{model}}: unpriced",
+  "agent.cost.detail.modelTokens": "in {{input}} · out {{output}} · cache read {{cacheRead}} · cache written {{cacheWrite}} · thinking ~{{thinking}}",
   "agent.cost.detail.at": "As of {{when}}",
   "agent.accountNoUsage": "no usage yet",
   "agent.noRepositories": "Link a repository that has a loom workspace to this item first.",

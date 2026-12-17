@@ -1649,6 +1649,7 @@
   "agent.cost.detail.tokens": "الرموز: إدخال {{input}} · إخراج {{output}} · ذاكرة مؤقتة مقروءة {{cacheRead}} · ذاكرة مؤقتة مكتوبة {{cacheWrite}} · تفكير ~{{thinking}} (تقديري)",
   "agent.cost.detail.model": "{{model}}: {{usd}}",
   "agent.cost.detail.modelUnpriced": "{{model}}: بلا سعر",
+  "agent.cost.detail.modelTokens": "إدخال {{input}} · إخراج {{output}} · ذاكرة مؤقتة مقروءة {{cacheRead}} · ذاكرة مؤقتة مكتوبة {{cacheWrite}} · تفكير ~{{thinking}}",
   "agent.cost.detail.at": "حتى {{when}}",
   "agent.accountNoUsage": "لا استخدام بعد",
   "agent.noRepositories": "اربط أولًا بهذا العنصر مستودعًا له مساحة عمل loom.",

@@ -1649,6 +1649,7 @@
   "agent.cost.detail.tokens": "토큰: 입력 {{input}} · 출력 {{output}} · 캐시 읽기 {{cacheRead}} · 캐시 쓰기 {{cacheWrite}} · 사고 ~{{thinking}} (추정)",
   "agent.cost.detail.model": "{{model}}: {{usd}}",
   "agent.cost.detail.modelUnpriced": "{{model}}: 가격 미정",
+  "agent.cost.detail.modelTokens": "입력 {{input}} · 출력 {{output}} · 캐시 읽기 {{cacheRead}} · 캐시 쓰기 {{cacheWrite}} · 사고 ~{{thinking}}",
   "agent.cost.detail.at": "{{when}} 기준",
   "agent.accountNoUsage": "아직 사용량 없음",
   "agent.noRepositories": "먼저 loom 작업 공간이 있는 저장소를 이 항목에 연결하세요.",

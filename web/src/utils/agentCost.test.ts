@@ -64,8 +64,8 @@ describe('agentCostDetails', () => {
       'agent.cost.detail.plan7d{"share":"<1%"}',
       'agent.cost.detail.account{"account":"default"}',
       'agent.cost.detail.tokens{"input":"150K","output":"60K","cacheRead":"9.7M","cacheWrite":"450K","thinking":"40K"}',
-      'agent.cost.detail.model{"model":"claude-opus-5-5","usd":"$10.95"}',
-      'agent.cost.detail.modelUnpriced{"model":"x-model"}',
+      'agent.cost.detail.model{"model":"claude-opus-5-5","usd":"$10.95"} · agent.cost.detail.modelTokens{"input":"100K","output":"40K","cacheRead":"9M","cacheWrite":"400K","thinking":"30K"}',
+      'agent.cost.detail.modelUnpriced{"model":"x-model"} · agent.cost.detail.modelTokens{"input":"50K","output":"20K","cacheRead":"700K","cacheWrite":"50K","thinking":"10K"}',
       'agent.cost.detail.at{"when":"<2026-12-10T14:02:00Z>"}',
     ])
   })

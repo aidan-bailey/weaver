@@ -258,6 +258,18 @@ func (x *qsTest) service() *QueuedStartService {
 	})
 }
 
+// queuedStarts is a queued start service over the env's queue and sessions,
+// with the env's AgentSessionService as its starter, for item 23 in PROJ, the
+// item's events going to events.
+func (e *asEnv) queuedStarts(events TriggerEvents) *QueuedStartService {
+	return NewQueuedStartService(QueuedStartDeps{
+		Queue: e.queue, Sessions: e.sessions, Starter: e.svc,
+		Items:    &asFakeItems{byNumber: map[int]*model.WorkItem{23: e.item}},
+		Projects: &asFakeProjects{byKey: map[string]*model.Project{"PROJ": e.project}},
+		Users:    e.users, Recorder: &fakeTriggerRecorder{}, Events: events, Now: func() time.Time { return e.now },
+	})
+}
+
 func (x *qsTest) advance() {
 	x.t.Helper()
 	if err := x.service().Advance(context.Background()); err != nil {
@@ -693,13 +705,8 @@ func TestQueuedStart_EndThenStartThroughClose(t *testing.T) {
 		t.Fatalf("start: %+v %v", start, err)
 	}
 
-	items := &asFakeItems{byNumber: map[int]*model.WorkItem{23: e.item}}
 	events := newMockWorkItemEventRepo()
-	qs := NewQueuedStartService(QueuedStartDeps{
-		Queue: e.queue, Sessions: e.sessions, Starter: e.svc, Items: items,
-		Projects: &asFakeProjects{byKey: map[string]*model.Project{"PROJ": e.project}},
-		Users:    e.users, Recorder: &fakeTriggerRecorder{}, Events: events, Now: func() time.Time { return e.now },
-	})
+	qs := e.queuedStarts(events)
 	advanceQueued := func() {
 		t.Helper()
 		if err := qs.Advance(ctx); err != nil {
@@ -813,11 +820,7 @@ func TestQueuedStart_FailedCloseRecordsTheFailedStart(t *testing.T) {
 		t.Fatalf("start: %+v %v", d, err)
 	}
 	events := newMockWorkItemEventRepo()
-	qs := NewQueuedStartService(QueuedStartDeps{
-		Queue: e.queue, Sessions: e.sessions, Starter: e.svc, Items: &asFakeItems{byNumber: map[int]*model.WorkItem{23: e.item}},
-		Projects: &asFakeProjects{byKey: map[string]*model.Project{"PROJ": e.project}},
-		Users:    e.users, Recorder: &fakeTriggerRecorder{}, Events: events, Now: func() time.Time { return e.now },
-	})
+	qs := e.queuedStarts(events)
 	e.svc.SetCloseFailures(qs)
 
 	e.loom.chatsErr = rejected(409)
@@ -1113,12 +1116,7 @@ func TestQueuedStart_HomeRepoSwitch(t *testing.T) {
 			old.EndedAt, old.CloseStep = &ended, &step
 			created := len(e.loom.created)
 
-			qs := NewQueuedStartService(QueuedStartDeps{
-				Queue: e.queue, Sessions: e.sessions, Starter: e.svc,
-				Items:    &asFakeItems{byNumber: map[int]*model.WorkItem{23: e.item}},
-				Projects: &asFakeProjects{byKey: map[string]*model.Project{"PROJ": e.project}},
-				Users:    e.users, Recorder: &fakeTriggerRecorder{}, Events: newMockWorkItemEventRepo(), Now: func() time.Time { return e.now },
-			})
+			qs := e.queuedStarts(newMockWorkItemEventRepo())
 			if err := qs.Advance(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -2679,12 +2677,7 @@ func (e *asEnv) runQueuedAgentStart(t *testing.T, agents []model.AssistantAgent,
 	old.EndedAt, old.CloseStep = &ended, &step
 	created := len(e.loom.created)
 
-	qs := NewQueuedStartService(QueuedStartDeps{
-		Queue: e.queue, Sessions: e.sessions, Starter: e.svc,
-		Items:    &asFakeItems{byNumber: map[int]*model.WorkItem{23: e.item}},
-		Projects: &asFakeProjects{byKey: map[string]*model.Project{"PROJ": e.project}},
-		Users:    e.users, Recorder: &fakeTriggerRecorder{}, Events: newMockWorkItemEventRepo(), Now: func() time.Time { return e.now },
-	})
+	qs := e.queuedStarts(newMockWorkItemEventRepo())
 	if err := qs.Advance(ctx); err != nil {
 		t.Fatal(err)
 	}

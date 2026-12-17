@@ -35,6 +35,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/storage"
 	ghapp "github.com/aidan-bailey/weaver/internal/vcs/github/app"
 	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
+	"github.com/aidan-bailey/weaver/internal/webpush"
 	"github.com/aidan-bailey/weaver/internal/workers"
 )
 
@@ -280,6 +281,12 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("failed to create encryptor")
 	}
+
+	pushRepo := repository.NewPushRepository(db)
+	pushService := service.NewPushService(service.PushDeps{
+		Repo: pushRepo, Cipher: encryptor, UserSettings: userSettingRepo, SystemSettings: systemSettingRepo,
+		Sender: webpush.NewSender(webpush.Config{Subject: webpush.Subject(cfg.BaseURL)}), BaseURL: cfg.BaseURL,
+	})
 
 	systemSettingService.SetModelProviderCheck(func(ctx context.Context) error {
 		_, err := modelprovider.LoadConfig(ctx, systemSettingRepo, encryptor)
@@ -886,6 +893,7 @@ func main() {
 	items := handler.NewWorkItemHandler(workItemService, slaService, cfg.MaxUploadSize, cfg.BaseURL)
 	globalHandler := handler.NewGlobalHandler(projectService, workItemService, milestoneService, sourceRepoService, agentSessionService, slaService, cfg.BaseURL)
 	userSettings := handler.NewUserSettingHandler(userSettingService)
+	pushHandler := handler.NewPushHandler(pushService)
 	systemSettings := handler.NewSystemSettingHandler(systemSettingService, encryptor, emailSender, cfg.MaxUploadSize)
 	systemSettings.SetLoomEnabled(agentSessionService.Enabled())
 	if loomCfg != nil {
@@ -999,6 +1007,14 @@ func main() {
 					r.Put("/", userSettings.SetGlobal)
 					r.Delete("/", userSettings.DeleteGlobal)
 				})
+			})
+
+			// Web Push: this device's subscription and a test notification
+			r.Route("/user/push", func(r chi.Router) {
+				r.Get("/", pushHandler.Config)
+				r.Post("/subscriptions", pushHandler.Subscribe)
+				r.Delete("/subscriptions", pushHandler.Unsubscribe)
+				r.Post("/test", pushHandler.Test)
 			})
 
 			// Assistant skills: the caller's personal collection, and every

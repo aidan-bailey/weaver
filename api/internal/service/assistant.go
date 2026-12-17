@@ -960,14 +960,7 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 			return nil, fmt.Errorf("reopening assistant conversation: %w", err)
 		}
 		row.ClosedAt = nil
-		// Delete closes the agent's open chats after it soft-deletes the
-		// agent. If the agent is still live now, this reopen committed before
-		// that, so Delete will list and close the chat; if not, close it
-		// again here.
-		if _, err := s.agentByID(ctx, row.AgentID); err != nil {
-			if cerr := s.repo.SetClosed(ctx, id, true); cerr != nil {
-				log.Ctx(ctx).Error().Err(cerr).Msg("closing the chat of a deleted agent again")
-			}
+		if err := s.closeIfAgentGone(ctx, id, row.AgentID); err != nil {
 			return nil, err
 		}
 	}
@@ -1659,6 +1652,21 @@ func (s *AssistantService) agentByID(ctx context.Context, id uuid.UUID) (*Resolv
 	return s.agents.ResolveByID(ctx, id)
 }
 
+// closeIfAgentGone checks that the agent of conv, a chat just written open, is
+// still live. Delete closes the agent's open chats after it soft-deletes the
+// agent: if the agent is live now, the write committed before that, so Delete
+// will list and close the chat; if not, it closes the chat again here and
+// answers as agentByID does.
+func (s *AssistantService) closeIfAgentGone(ctx context.Context, conv, agentID uuid.UUID) error {
+	if _, err := s.agentByID(ctx, agentID); err != nil {
+		if cerr := s.repo.SetClosed(ctx, conv, true); cerr != nil {
+			log.Ctx(ctx).Error().Err(cerr).Msg("closing the chat of a deleted agent again")
+		}
+		return err
+	}
+	return nil
+}
+
 // AssistantAgentSummary is an agent as the panel's picker lists it.
 type AssistantAgentSummary struct {
 	Key         string `json:"key"`
@@ -1714,6 +1722,9 @@ func (s *AssistantService) OpenItemConversation(ctx context.Context, info *model
 		if row, err = s.repo.EnsureItemConversation(ctx, info.UserID, item.WorkItemID, agent.ID); err != nil {
 			return nil, fmt.Errorf("ensuring assistant item conversation: %w", err)
 		}
+		if err := s.closeIfAgentGone(ctx, row.ID, agent.ID); err != nil {
+			return nil, err
+		}
 	} else {
 		row, err = s.repo.GetItemConversation(ctx, info.UserID, item.WorkItemID, agent.ID)
 		if errors.Is(err, model.ErrNotFound) {
@@ -1727,6 +1738,9 @@ func (s *AssistantService) OpenItemConversation(ctx context.Context, info *model
 				return nil, fmt.Errorf("reopening assistant item conversation: %w", err)
 			}
 			row.ClosedAt = nil
+			if err := s.closeIfAgentGone(ctx, row.ID, agent.ID); err != nil {
+				return nil, err
+			}
 		}
 	}
 	v := s.tabView(row.ID, row, tabItem(*item), agent.Ref(), s.waitingOn(ctx))

@@ -3313,6 +3313,82 @@ func TestSend_AgentDeletedDuringReopen_ClosesAgain(t *testing.T) {
 	}
 }
 
+// writeDeleter deletes agent just before the repository writes a chat's row
+// open (inserting it, or reopening a closed one): the Delete that raced the
+// open, whose close of the agent's open chats ran before the row was open.
+type writeDeleter struct {
+	*asvRepo
+	agents *aagRepo
+	agent  uuid.UUID
+}
+
+func (r writeDeleter) deleteAgent() { _ = r.agents.SoftDelete(context.Background(), r.agent) }
+
+func (r writeDeleter) EnsureItemConversation(ctx context.Context, u, wi, agent uuid.UUID) (*model.AssistantConversation, error) {
+	r.deleteAgent()
+	return r.asvRepo.EnsureItemConversation(ctx, u, wi, agent)
+}
+
+func (r writeDeleter) SetClosed(ctx context.Context, id uuid.UUID, closed bool) error {
+	if !closed {
+		r.deleteAgent()
+	}
+	return r.asvRepo.SetClosed(ctx, id, closed)
+}
+
+// An agent deleted between an open's lookup and its write of the chat's row is
+// not missed: the open closes the row again and answers as for a deleted agent.
+func TestOpenItemChat_AgentDeletedDuringWrite_ClosesAgain(t *testing.T) {
+	ref := model.AssistantItemLookup{Namespace: "acme", ProjectKey: "ADEVT", ItemNumber: 7, Agent: "explainer"}
+	for _, tc := range []struct {
+		name     string
+		existing bool // a closed chat with the agent is already there
+		open     func(e *asvEnv, item, agent uuid.UUID) error
+	}{
+		{"open creating", false, func(e *asvEnv, _, _ uuid.UUID) error {
+			_, err := e.svc.OpenItemConversation(context.Background(), e.admin, ref, true)
+			return err
+		}},
+		{"open creating over a closed chat", true, func(e *asvEnv, _, _ uuid.UUID) error {
+			_, err := e.svc.OpenItemConversation(context.Background(), e.admin, ref, true)
+			return err
+		}},
+		{"open reopening", true, func(e *asvEnv, _, _ uuid.UUID) error {
+			_, err := e.svc.OpenItemConversation(context.Background(), e.admin, ref, false)
+			return err
+		}},
+		{"run chat", false, func(e *asvEnv, item, agent uuid.UUID) error {
+			_, err := e.svc.EnsureRunChat(context.Background(), e.admin.UserID, item, agent)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAsvEnv(t)
+			ctx := context.Background()
+			agent, item := e.readerAgent(t), e.workItem(7)
+			if tc.existing {
+				c, err := e.repo.EnsureItemConversation(ctx, e.admin.UserID, item, agent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = e.repo.SetClosed(ctx, c.ID, true)
+			}
+			e.svc.repo = writeDeleter{asvRepo: e.repo, agents: e.agents, agent: agent}
+
+			if err := tc.open(e, item, agent); errKey(err) != "assistant_agent_unknown" {
+				t.Fatalf("err = %v, want assistant_agent_unknown", err)
+			}
+			c, err := e.repo.GetItemConversation(ctx, e.admin.UserID, item, agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.ClosedAt == nil {
+				t.Fatalf("chat left open; closes %v", e.repo.closeLog())
+			}
+		})
+	}
+}
+
 // A deleted agent's chats close even when the runner can't be reached, since
 // nothing could close them later; a user's own close still reports it.
 func TestCloseAgentChats_RunnerUnreachableStillCloses(t *testing.T) {
@@ -3387,9 +3463,9 @@ func TestCloseAgentChats_OtherStopErrorReturned(t *testing.T) {
 	}
 }
 
-// readerChat adds a custom agent on the reader set and returns the admin's
-// chat with it on a new item ADEVT-n.
-func (e *asvEnv) readerChat(t *testing.T, n int) uuid.UUID {
+// readerAgent adds the custom agent explainer, on the reader set, and returns
+// its ID.
+func (e *asvEnv) readerAgent(t *testing.T) uuid.UUID {
 	t.Helper()
 	text := "Explain items."
 	a := model.AssistantAgent{Key: "explainer", Name: "Explainer", Description: "Answers questions", Icon: "search",
@@ -3397,7 +3473,14 @@ func (e *asvEnv) readerChat(t *testing.T, n int) uuid.UUID {
 	if err := e.agents.Create(context.Background(), &a); err != nil {
 		t.Fatal(err)
 	}
-	c, err := e.repo.EnsureItemConversation(context.Background(), e.admin.UserID, e.workItem(n), a.ID)
+	return a.ID
+}
+
+// readerChat adds a custom agent on the reader set and returns the admin's
+// chat with it on a new item ADEVT-n.
+func (e *asvEnv) readerChat(t *testing.T, n int) uuid.UUID {
+	t.Helper()
+	c, err := e.repo.EnsureItemConversation(context.Background(), e.admin.UserID, e.workItem(n), e.readerAgent(t))
 	if err != nil {
 		t.Fatal(err)
 	}

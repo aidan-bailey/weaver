@@ -41,3 +41,33 @@ func TestUpdateLoomSessionStateQuery_Shape(t *testing.T) {
 		t.Errorf("%d uses of $6/$7 inside the CASE expressions, %d cast to timestamptz:\n%s", all, casts, body)
 	}
 }
+
+// TestSessionWaitsPredicate_SharedByFeedAndClaim pins that the Feed's query and the check's
+// claim hold one waits predicate, and that the claim keeps the Feed's other conditions: a
+// session being closed, an inactive assignee, and a wait already told are all left out.
+func TestSessionWaitsPredicate_SharedByFeedAndClaim(t *testing.T) {
+	for name, q := range map[string]string{"needsYouForUserQuery": needsYouForUserQuery, "claimDueWaitsQuery": claimDueWaitsQuery} {
+		if !strings.Contains(q, loomSessionWaitsSQL) {
+			t.Errorf("%s lacks loomSessionWaitsSQL %q", name, loomSessionWaitsSQL)
+		}
+	}
+	for _, want := range []string{
+		"ls.close_requested_at IS NULL", "u.is_active", "ls.wait_notified_at IS NULL", "RETURNING",
+	} {
+		if !strings.Contains(claimDueWaitsQuery, want) {
+			t.Errorf("claimDueWaitsQuery lacks %q", want)
+		}
+	}
+}
+
+// TestNeedsYouForUserQuery_TextUnchanged pins the Feed's statement byte for byte, so that
+// building it from loomSessionWaitsSQL changes nothing the database sees.
+func TestNeedsYouForUserQuery_TextUnchanged(t *testing.T) {
+	const tail = `
+	  AND ls.close_requested_at IS NULL
+	  AND (ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done'))
+	ORDER BY (ls.session_group = 'needs_you') DESC, ls.created_at DESC`
+	if want := assignedActiveSessionsSelect + tail; needsYouForUserQuery != want {
+		t.Errorf("needsYouForUserQuery changed:\n got: %q\nwant: %q", needsYouForUserQuery, want)
+	}
+}

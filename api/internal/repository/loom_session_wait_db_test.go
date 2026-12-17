@@ -181,3 +181,140 @@ func TestDB_UpdateState_EndedRowLeftAlone(t *testing.T) {
 	}
 	wantWait(t, db, id, "ended row", nil, nil)
 }
+
+// claimWorld is a session waiting on the world's user, who is the item's assignee and a member
+// of its project, put in needs_you through UpdateState so that wait_since is known.
+type claimWorld struct {
+	labelWorld
+	db      *sql.DB
+	repo    *LoomSessionRepository
+	session uuid.UUID
+	since   time.Time
+}
+
+func seedClaimWorld(t *testing.T) claimWorld {
+	t.Helper()
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	runSQL(t, db, `UPDATE work_items SET assignee_id = $2, title = 'A title' WHERE id = $1`, w.I1, w.User)
+	runSQL(t, db, `INSERT INTO project_members (id, project_id, user_id, role) VALUES (gen_random_uuid(), $1, $2, 'member')`, w.P1, w.User)
+	c := claimWorld{labelWorld: w, db: db, repo: NewLoomSessionRepository(db), session: seedLoomSession(t, db, w.I1), since: waitAt(10, 0, 0)}
+	runSQL(t, db, `UPDATE loom_sessions SET synced_at = $2 WHERE id = $1`, c.session, c.since)
+	c.store(t, model.LoomSessionState{Status: "Prompting", Group: "needs_you", Verdict: "needs_you", WaitReason: "Which database?"}, c.since)
+	wantWait(t, db, c.session, "seed", &c.since, nil)
+	return c
+}
+
+func (c claimWorld) store(t *testing.T, st model.LoomSessionState, at time.Time) {
+	t.Helper()
+	if err := c.repo.UpdateState(context.Background(), c.session, st, at); err != nil {
+		t.Fatalf("UpdateState: %v", err)
+	}
+}
+
+func (c claimWorld) claim(t *testing.T, startedBy, now time.Time) []model.DueSessionWait {
+	t.Helper()
+	got, err := c.repo.ClaimDueWaits(context.Background(), startedBy, now)
+	if err != nil {
+		t.Fatalf("ClaimDueWaits: %v", err)
+	}
+	return got
+}
+
+func TestDB_ClaimDueWaits_OnceEach(t *testing.T) {
+	c := seedClaimWorld(t)
+	now := waitAt(10, 1, 5)
+
+	if got := c.claim(t, c.since.Add(-time.Second), now); len(got) != 0 {
+		t.Fatalf("a wait younger than the delay was claimed: %+v", got)
+	}
+	wantWait(t, c.db, c.session, "after an early claim", &c.since, nil)
+
+	got := c.claim(t, c.since, now)
+	if len(got) != 1 {
+		t.Fatalf("claimed %d waits, want 1: %+v", len(got), got)
+	}
+	want := model.DueSessionWait{
+		SessionID: c.session, UserID: c.User, Namespace: "n1", ProjectKey: "P1", ItemNumber: 1, ItemTitle: "A title",
+		Group: "needs_you", WaitReason: "Which database?", WaitSince: c.since,
+	}
+	if !got[0].WaitSince.Equal(want.WaitSince) {
+		t.Errorf("WaitSince = %s, want %s", got[0].WaitSince, want.WaitSince)
+	}
+	got[0].WaitSince = want.WaitSince
+	if got[0] != want {
+		t.Errorf("claimed %+v, want %+v", got[0], want)
+	}
+	wantWait(t, c.db, c.session, "after the claim", &c.since, &now)
+
+	if again := c.claim(t, c.since, now.Add(time.Minute)); len(again) != 0 {
+		t.Errorf("the same wait was claimed twice: %+v", again)
+	}
+}
+
+func TestDB_ClaimDueWaits_AnsweredInsideTheMinute(t *testing.T) {
+	c := seedClaimWorld(t)
+	c.store(t, model.LoomSessionState{Status: "Running", Group: "working"}, c.since.Add(30*time.Second))
+	if got := c.claim(t, c.since.Add(time.Hour), c.since.Add(2*time.Hour)); len(got) != 0 {
+		t.Errorf("a session that went back to work was claimed: %+v", got)
+	}
+}
+
+func TestDB_ClaimDueWaits_OnlyWhatTheFeedShows(t *testing.T) {
+	cases := []struct {
+		name  string
+		spoil string
+		args  func(c claimWorld) []any
+	}{
+		{"no assignee", `UPDATE work_items SET assignee_id = NULL WHERE id = $1`, func(c claimWorld) []any { return []any{c.I1} }},
+		{"the assignee not a member", `DELETE FROM project_members WHERE project_id = $1 AND user_id = $2`, func(c claimWorld) []any { return []any{c.P1, c.User} }},
+		{"the assignee inactive", `UPDATE users SET is_active = false WHERE id = $1`, func(c claimWorld) []any { return []any{c.User} }},
+		{"the item deleted", `UPDATE work_items SET deleted_at = now() WHERE id = $1`, func(c claimWorld) []any { return []any{c.I1} }},
+		{"the project deleted", `UPDATE projects SET deleted_at = now() WHERE id = $1`, func(c claimWorld) []any { return []any{c.P1} }},
+		{"a close requested", `UPDATE loom_sessions SET close_requested_at = now() WHERE id = $1`, func(c claimWorld) []any { return []any{c.session} }},
+		{"the row ended", `UPDATE loom_sessions SET ended_at = now() WHERE id = $1`, func(c claimWorld) []any { return []any{c.session} }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := seedClaimWorld(t)
+			runSQL(t, c.db, tc.spoil, tc.args(c)...)
+			if got := c.claim(t, c.since.Add(time.Hour), c.since.Add(2*time.Hour)); len(got) != 0 {
+				t.Errorf("claimed a wait the Feed does not show: %+v", got)
+			}
+			wantWait(t, c.db, c.session, "unclaimed", &c.since, nil)
+		})
+	}
+}
+
+func TestDB_ClaimDueWaits_AssignedLater(t *testing.T) {
+	c := seedClaimWorld(t)
+	runSQL(t, c.db, `UPDATE work_items SET assignee_id = NULL WHERE id = $1`, c.I1)
+	now := c.since.Add(time.Hour)
+	if got := c.claim(t, now.Add(-time.Minute), now); len(got) != 0 {
+		t.Fatalf("an unassigned wait was claimed: %+v", got)
+	}
+	runSQL(t, c.db, `UPDATE work_items SET assignee_id = $2 WHERE id = $1`, c.I1, c.User)
+	got := c.claim(t, now.Add(-time.Minute), now.Add(time.Second))
+	if len(got) != 1 || got[0].UserID != c.User {
+		t.Errorf("after assigning, claimed %+v, want the one wait for the user", got)
+	}
+}
+
+func TestDB_ClaimDueWaits_NewWaitAfterAClaim(t *testing.T) {
+	c := seedClaimWorld(t)
+	if got := c.claim(t, c.since, c.since.Add(time.Minute)); len(got) != 1 {
+		t.Fatalf("first claim: %d waits, want 1", len(got))
+	}
+	// A new wait: loom's later since, a different reason.
+	later := waitAt(10, 5, 0)
+	c.store(t, model.LoomSessionState{Status: "Prompting", Group: "needs_you", Verdict: "needs_you", WaitReason: "Which port?", Since: &later}, waitAt(10, 5, 10))
+	wantWait(t, c.db, c.session, "new wait", &later, nil)
+
+	if got := c.claim(t, later.Add(-time.Second), waitAt(10, 5, 30)); len(got) != 0 {
+		t.Errorf("the new wait was claimed before its minute: %+v", got)
+	}
+	got := c.claim(t, later, waitAt(10, 6, 5))
+	if len(got) != 1 || got[0].WaitReason != "Which port?" || !got[0].WaitSince.Equal(later) {
+		t.Errorf("a minute after the new wait, claimed %+v", got)
+	}
+}

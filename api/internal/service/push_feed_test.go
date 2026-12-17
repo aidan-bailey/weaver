@@ -1,0 +1,172 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/webpush"
+)
+
+// fpSessions is a FeedPushSessions: each call hands out what was queued and records its arguments.
+type fpSessions struct {
+	due       []model.DueSessionWait
+	err       error
+	calls     int
+	startedBy time.Time
+	now       time.Time
+}
+
+func (f *fpSessions) ClaimDueWaits(_ context.Context, startedBy, now time.Time) ([]model.DueSessionWait, error) {
+	f.calls++
+	f.startedBy, f.now = startedBy, now
+	out := f.due
+	f.due = nil // a claim marks what it returns, so a second call finds nothing
+	return out, f.err
+}
+
+type fpSent struct {
+	user uuid.UUID
+	n    webpush.Notification
+}
+
+// fpPusher is a FeedPusher: it records each Notify, answers accepted, and with block set waits for the context to end.
+type fpPusher struct {
+	mu       sync.Mutex
+	sent     []fpSent
+	accepted int
+	block    bool
+}
+
+func (p *fpPusher) Notify(ctx context.Context, userID uuid.UUID, n webpush.Notification) int {
+	p.mu.Lock()
+	p.sent = append(p.sent, fpSent{userID, n})
+	p.mu.Unlock()
+	if p.block {
+		<-ctx.Done()
+		return 0
+	}
+	return p.accepted
+}
+
+func (p *fpPusher) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.sent)
+}
+
+var fpNow = time.Date(2026, 12, 17, 9, 1, 0, 0, time.UTC)
+
+func fpWait(reason string) model.DueSessionWait {
+	return model.DueSessionWait{
+		SessionID: uuid.New(), UserID: uuid.New(), Namespace: "acme", ProjectKey: "ADEVT", ItemNumber: 1568,
+		ItemTitle: "PWA for iPhone 15", Group: "needs_you", WaitReason: reason, WaitSince: fpNow.Add(-time.Minute),
+	}
+}
+
+func newFeedPush(sessions FeedPushSessions, pusher FeedPusher, budget time.Duration) *FeedPushService {
+	settings := &pshSettings{lang: map[uuid.UUID]json.RawMessage{}, system: map[string]json.RawMessage{}}
+	return NewFeedPushService(FeedPushDeps{
+		Sessions: sessions, Push: pusher, UserSettings: settings, SystemSettings: pshSystemSettings{settings},
+		BaseURL: pshBase, Now: func() time.Time { return fpNow }, Budget: budget,
+	})
+}
+
+func TestFeedPush_Check_SendsOnce(t *testing.T) {
+	w := fpWait("Which database?")
+	sessions := &fpSessions{due: []model.DueSessionWait{w}}
+	pusher := &fpPusher{accepted: 1}
+	svc := newFeedPush(sessions, pusher, 0)
+
+	if err := svc.Check(context.Background()); err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if !sessions.startedBy.Equal(fpNow.Add(-PushWaitDelay)) || !sessions.now.Equal(fpNow) {
+		t.Errorf("the claim was asked with startedBy %s and now %s, want %s and %s",
+			sessions.startedBy, sessions.now, fpNow.Add(-PushWaitDelay), fpNow)
+	}
+	if len(pusher.sent) != 1 || pusher.sent[0].user != w.UserID {
+		t.Fatalf("sent %+v, want one notification for the assignee", pusher.sent)
+	}
+	if want := sessionWaitNotification("en", pshBase, w); pusher.sent[0].n != want {
+		t.Errorf("sent %+v, want %+v", pusher.sent[0].n, want)
+	}
+
+	if err := svc.Check(context.Background()); err != nil {
+		t.Fatalf("second Check: %v", err)
+	}
+	if len(pusher.sent) != 1 {
+		t.Errorf("the second Check sent %d more", len(pusher.sent)-1)
+	}
+}
+
+func TestFeedPush_Check_NoDeviceIsNotAnError(t *testing.T) {
+	sessions := &fpSessions{due: []model.DueSessionWait{fpWait("")}}
+	pusher := &fpPusher{accepted: 0}
+	if err := newFeedPush(sessions, pusher, 0).Check(context.Background()); err != nil {
+		t.Errorf("Check = %v, want nil when no device took it", err)
+	}
+	if len(pusher.sent) != 1 {
+		t.Errorf("Notify called %d times, want 1", len(pusher.sent))
+	}
+}
+
+func TestFeedPush_Check_ClaimErrorIsReturned(t *testing.T) {
+	boom := errors.New("db down")
+	sessions := &fpSessions{err: boom}
+	pusher := &fpPusher{}
+	err := newFeedPush(sessions, pusher, 0).Check(context.Background())
+	if !errors.Is(err, boom) {
+		t.Fatalf("Check = %v, want it to wrap %v", err, boom)
+	}
+	if len(pusher.sent) != 0 {
+		t.Errorf("Notify called %d times after a failed claim", len(pusher.sent))
+	}
+}
+
+func TestFeedPush_Check_StopsAtBudget(t *testing.T) {
+	sessions := &fpSessions{due: []model.DueSessionWait{fpWait("a"), fpWait("b"), fpWait("c")}}
+	pusher := &fpPusher{block: true}
+	svc := newFeedPush(sessions, pusher, 50*time.Millisecond)
+
+	start := time.Now()
+	err := svc.Check(context.Background())
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("Check took %s with a 50ms budget", elapsed)
+	}
+	if err == nil || !strings.Contains(err.Error(), "2 claimed waits were not sent") {
+		t.Fatalf("Check = %v, want an error naming 2 claimed waits not sent", err)
+	}
+	if pusher.count() != 1 {
+		t.Errorf("Notify called %d times, want 1 (the others dropped once the budget ended)", pusher.count())
+	}
+
+	// A later check with a working pusher is not held back by the earlier one.
+	working := &fpPusher{accepted: 1}
+	svc = newFeedPush(sessions, working, 0)
+	sessions.due = []model.DueSessionWait{fpWait("d")}
+	if err := svc.Check(context.Background()); err != nil {
+		t.Errorf("a later Check = %v, want nil", err)
+	}
+	if working.count() != 1 {
+		t.Errorf("a later Check sent %d, want 1", working.count())
+	}
+}
+
+func TestFeedPush_Check_NilSessionsAndChats(t *testing.T) {
+	pusher := &fpPusher{}
+	svc := newFeedPush(nil, pusher, 0)
+	if err := svc.Check(context.Background()); err != nil {
+		t.Errorf("Check = %v, want nil", err)
+	}
+	if len(pusher.sent) != 0 {
+		t.Errorf("Notify called %d times with nothing to check", len(pusher.sent))
+	}
+}

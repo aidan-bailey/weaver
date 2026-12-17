@@ -30,6 +30,7 @@ import (
 	vcsgithub "github.com/aidan-bailey/weaver/internal/vcs/github"
 	ghapp "github.com/aidan-bailey/weaver/internal/vcs/github/app"
 	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
+	"github.com/aidan-bailey/weaver/internal/webpush"
 	"github.com/aidan-bailey/weaver/internal/workers"
 )
 
@@ -493,6 +494,23 @@ func main() {
 		Name:     "serverlog.retention",
 		Interval: service.ServerLogTrimInterval,
 		Fn:       logTrimmer.Trim,
+	})
+
+	// Buzz a user's devices for an entry that has waited on their Feed for a
+	// minute. Its own task with a time budget (service.PushCheckBudget), outside
+	// the loom block: it only reads the database. The scheduler records each run.
+	pushService := service.NewPushService(service.PushDeps{
+		Repo: repository.NewPushRepository(db), Cipher: encryptor, UserSettings: userSettingRepo, SystemSettings: systemSettingRepo,
+		Sender: webpush.NewSender(webpush.Config{Subject: webpush.Subject(cfg.BaseURL)}), BaseURL: cfg.BaseURL,
+	})
+	feedPush := service.NewFeedPushService(service.FeedPushDeps{
+		Sessions: repository.NewLoomSessionRepository(db), Push: pushService,
+		UserSettings: userSettingRepo, SystemSettings: systemSettingRepo, BaseURL: cfg.BaseURL,
+	})
+	scheduler.Add(workers.PeriodicTask{
+		Name:     "push.feed",
+		Interval: service.PushCheckInterval,
+		Fn:       feedPush.Check,
 	})
 	if now, err := issueSettings.Effective(ctx); err != nil {
 		log.Warn().Err(err).Msg("GitHub issue sync scheduled; could not read whether it is on")

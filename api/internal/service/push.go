@@ -286,6 +286,11 @@ func (s *PushService) Notify(ctx context.Context, userID uuid.UUID, n webpush.No
 	}
 	accepted := 0
 	for _, sub := range subs {
+		if ctx.Err() != nil {
+			// A caller with a time budget gets back what was accepted, not a
+			// wait on every remaining device.
+			break
+		}
 		if s.deliver(ctx, sub, keys, payload).Outcome == webpush.Delivered {
 			accepted++
 		}

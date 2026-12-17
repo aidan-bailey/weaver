@@ -1,7 +1,10 @@
 package service
 
 import (
+	"fmt"
+
 	"github.com/aidan-bailey/weaver/internal/i18n"
+	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/webpush"
 	"github.com/aidan-bailey/weaver/internal/weburl"
 )
@@ -33,5 +36,25 @@ func testNotification(lang, brand, baseURL string) webpush.Notification {
 		Body:     ellipsize(i18n.T(lang, "push.test.body"), pushBodyMax),
 		Navigate: weburl.Feed(baseURL),
 		Tag:      "test",
+	}
+}
+
+// sessionWaitNotification is what a session that waits on its assignee sends: the item as the
+// title, loom's reason for the wait as the body (a fixed text when it gave none), and the
+// item's Agents tab to open. The tag names the wait, so a device shows a wait once.
+func sessionWaitNotification(lang, baseURL string, w model.DueSessionWait) webpush.Notification {
+	body := w.WaitReason
+	if body == "" {
+		key := "push.session.needs_you"
+		if w.Group == "your_turn" {
+			key = "push.session.done"
+		}
+		body = i18n.T(lang, key)
+	}
+	return webpush.Notification{
+		Title:    ellipsize(fmt.Sprintf("%s-%d %s", w.ProjectKey, w.ItemNumber, w.ItemTitle), pushTitleMax),
+		Body:     ellipsize(body, pushBodyMax),
+		Navigate: weburl.WorkItemAgentTab(baseURL, w.Namespace, w.ProjectKey, w.ItemNumber),
+		Tag:      fmt.Sprintf("session:%s:%d", w.SessionID, w.WaitSince.Unix()),
 	}
 }

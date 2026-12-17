@@ -697,6 +697,47 @@ func TestPush_Notify_SendsToEachDevice(t *testing.T) {
 	}
 }
 
+// cancelOnSend is a sender that ends its context on the first send.
+type cancelOnSend struct {
+	pshSender
+	cancel context.CancelFunc
+}
+
+func (s *cancelOnSend) Send(ctx context.Context, sub webpush.Subscription, keys webpush.Keys, payload []byte) (webpush.Result, error) {
+	res, err := s.pshSender.Send(ctx, sub, keys, payload)
+	s.cancel()
+	return res, err
+}
+
+func TestPush_Notify_StopsWhenContextEnds(t *testing.T) {
+	f := newPshFixture(t)
+	info := pshInfo()
+	f.subscribe(t, info, pshEndpoint(1))
+	f.subscribe(t, info, pshEndpoint(2))
+	ctx, cancel := context.WithCancel(context.Background())
+	sender := &cancelOnSend{cancel: cancel}
+	f.svc = NewPushService(PushDeps{
+		Repo: f.repo, Sender: sender, Cipher: pshCipher{},
+		UserSettings: f.settings, SystemSettings: pshSystemSettings{f.settings}, BaseURL: pshBase,
+		Now: func() time.Time { return f.now },
+	})
+
+	// The first send ends the context: the second device is not tried, and the
+	// first, which was accepted, is counted.
+	if got := f.svc.Notify(ctx, info.UserID, webpush.Notification{Title: "T"}); got != 1 {
+		t.Errorf("Notify = %d, want 1 (what was accepted)", got)
+	}
+	if len(sender.calls) != 1 {
+		t.Errorf("sender saw %d calls, want 1", len(sender.calls))
+	}
+
+	// A context that has already ended sends nothing.
+	sender.calls = nil
+	if got := f.svc.Notify(ctx, info.UserID, webpush.Notification{Title: "T"}); got != 0 || len(sender.calls) != 0 {
+		t.Errorf("an ended context: Notify = %d with %d calls, want 0 and none", got, len(sender.calls))
+	}
+}
+
 func TestPush_Notify_NoDevices(t *testing.T) {
 	f := newPshFixture(t)
 	if got := f.svc.Notify(context.Background(), uuid.New(), webpush.Notification{Title: "T"}); got != 0 {

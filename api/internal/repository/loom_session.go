@@ -1053,8 +1053,56 @@ var assignedActiveSessionsSelect = `SELECT ` + qualifiedLoomSessionColumns + `, 
 // sessions come first, then newest first. Sessions being closed are left out.
 var needsYouForUserQuery = assignedActiveSessionsSelect + `
 	  AND ls.close_requested_at IS NULL
-	  AND (ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done'))
+	  AND ` + loomSessionWaitsSQL + `
 	ORDER BY (ls.session_group = 'needs_you') DESC, ls.created_at DESC`
+
+// loomSessionWaitsSQL is the Feed's rule for which sessions wait on a person: needs-you, or
+// done and awaiting review. The Feed (needsYouForUserQuery) and the check's claim
+// (claimDueWaitsQuery) are built from it; updateLoomSessionStateQuery holds it twice more, in
+// the shape its CASE expressions need, and changes with it.
+const loomSessionWaitsSQL = `(ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done'))`
+
+// claimDueWaitsQuery is the Feed's own rule (needsYouForUserQuery) for every user at once, and
+// one UPDATE that marks what it finds: `$1` is the latest start of a wait that is due, `$2` is
+// now. A wait is claimed whether or not its assignee has a device, so a device added later is
+// not buzzed about an old wait. The mark is what makes the check send each wait at most once; a
+// new wait clears it in updateLoomSessionStateQuery.
+const claimDueWaitsQuery = `UPDATE loom_sessions ls
+	SET wait_notified_at = $2
+	FROM work_items w, projects p, namespaces ns, project_members pm, users u
+	WHERE w.id = ls.work_item_id AND p.id = w.project_id AND ns.id = p.namespace_id
+	  AND pm.project_id = p.id AND pm.user_id = w.assignee_id AND pm.role IN ('owner', 'admin', 'member', 'viewer')
+	  AND u.id = w.assignee_id AND u.is_active
+	  AND ls.ended_at IS NULL AND ls.close_requested_at IS NULL
+	  AND ` + loomSessionWaitsSQL + `
+	  AND w.deleted_at IS NULL AND p.deleted_at IS NULL
+	  AND ls.wait_since <= $1 AND ls.wait_notified_at IS NULL
+	RETURNING ls.id, w.assignee_id, ns.slug, p.key, w.item_number, w.title, ls.session_group, COALESCE(ls.wait_reason, ''), ls.wait_since`
+
+// ClaimDueWaits marks every session wait that began at or before startedBy, and that the Feed
+// shows its assignee, as told at now, and returns them. Each wait is returned by one call only,
+// even across processes: the one UPDATE decides, under the rows' locks.
+func (r *LoomSessionRepository) ClaimDueWaits(ctx context.Context, startedBy, now time.Time) ([]model.DueSessionWait, error) {
+	rows, err := r.db.QueryContext(ctx, claimDueWaitsQuery, startedBy.UTC(), now.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("claiming due session waits: %w", err)
+	}
+	defer rows.Close()
+	var out []model.DueSessionWait
+	for rows.Next() {
+		var w model.DueSessionWait
+		if err := rows.Scan(&w.SessionID, &w.UserID, &w.Namespace, &w.ProjectKey, &w.ItemNumber,
+			&w.ItemTitle, &w.Group, &w.WaitReason, &w.WaitSince); err != nil {
+			return nil, fmt.Errorf("scanning a due session wait: %w", err)
+		}
+		w.WaitSince = w.WaitSince.UTC()
+		out = append(out, w)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("claiming due session waits: %w", err)
+	}
+	return out, nil
+}
 
 // activeForUserQuery lists every active session on the user's assigned items
 // (see assignedActiveSessionsSelect), the ones being closed kept, for the Agents

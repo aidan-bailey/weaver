@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
@@ -821,12 +823,17 @@ func TestRepoSend_Request_Creates(t *testing.T) {
 	t.Run("a failed re-read does not fail a recorded request", func(t *testing.T) {
 		f := newRSFixture()
 		f.store.rereadErr = errors.New("db blip")
-		got, err := f.svc().Request(ctx, f.info, f.repoID, f.input())
+		var logs bytes.Buffer
+		got, err := f.svc().Request(zerolog.New(&logs).WithContext(ctx), f.info, f.repoID, f.input())
 		if err != nil {
 			t.Fatalf("err = %v, want the send that was recorded", err)
 		}
 		if got.ID != f.store.created[0].ID || got.State != model.RepoSendPending {
 			t.Errorf("send = %+v, want the created row", got)
+		}
+		// The failure is not swallowed: it is logged at warn with the send's ID.
+		if l := logs.String(); !strings.Contains(l, `"level":"warn"`) || !strings.Contains(l, "db blip") || !strings.Contains(l, got.ID.String()) {
+			t.Errorf("log = %q, want a warning naming the error and the send", l)
 		}
 	})
 	t.Run("new", func(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/vcs"
@@ -213,7 +214,12 @@ func (s *RepoSendService) Request(ctx context.Context, info *model.AuthInfo, rep
 	// Create leaves the requester's display name unset; the answer shows it, so
 	// read the row back the way State does. The send is recorded either way:
 	// a failed read answers with the row as created.
-	if latest, err := s.sends.Latest(ctx, repoID, in.Branch); err == nil && latest.ID == send.ID {
+	latest, err := s.sends.Latest(ctx, repoID, in.Branch)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("send_id", send.ID.String()).Msg("reading back the requested send failed; answering with the row as created")
+		return send, nil
+	}
+	if latest.ID == send.ID {
 		return latest, nil
 	}
 	return send, nil

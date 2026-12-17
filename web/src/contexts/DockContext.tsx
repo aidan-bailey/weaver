@@ -45,6 +45,7 @@ import {
   closeAskKept,
   DOCK_OPEN_PREF,
   DOCK_PIN_FOLDED_PREF,
+  DOCK_KEEP_KEY,
   DOCK_VIEW_PREF,
   DOCK_WIDTH_PREF,
   dockDisplay,
@@ -52,9 +53,14 @@ import {
   dockPrefs,
   dockRendered,
   draftShown,
+  followNeeded,
+  keepRecordOf,
   pageMismatch,
+  parseKeep,
   refOfDockItem,
+  serializeKeep,
   shownPullRequest,
+  type KeepRecord,
 } from '@/utils/dock'
 import { chatAfterClose, chatToShow, DOCK_CHOSEN_CHATS_KEY, parseChosenChats, serializeChosenChats } from '@/utils/dockTabs'
 import {
@@ -80,6 +86,34 @@ function refOfChat(tab: AssistantTab | undefined): AssistantItemRef | null {
 function shownConversation(s: TabState, view: DockView, generalId: string | null): string | null {
   if (view !== 'assistant' || s.draft || s.want || s.bare) return null
   return s.activeId ?? generalId
+}
+
+/** The kept chat stored for this browser tab; null for none, or a storage that fails. */
+function readKeep(): KeepRecord | null {
+  try {
+    return parseKeep(sessionStorage.getItem(DOCK_KEEP_KEY))
+  } catch {
+    return null
+  }
+}
+
+/** Stores the record, or removes it for null; a storage that fails leaves the pin in memory for the page's life. */
+function writeKeep(record: KeepRecord | null): void {
+  try {
+    if (record) sessionStorage.setItem(DOCK_KEEP_KEY, serializeKeep(record))
+    else sessionStorage.removeItem(DOCK_KEEP_KEY)
+  } catch {
+    // No storage: the pin lives in memory.
+  }
+}
+
+/**
+ * The state a stored kept chat starts the dock on: General, or the item bare on the stored view (the assistant
+ * view then asks for its chat as a pick does, once the dock is open). The route's own step is skipped while kept.
+ */
+function keptInitialState(record: KeepRecord | null): TabState {
+  if (!record) return initialTabState
+  return record.item ? onPick(initialTabState, record.item, null, { ask: false, override: record.view }).state : onGeneral()
 }
 
 /**
@@ -135,7 +169,15 @@ export function DockProvider({ children }: { children: ReactNode }) {
 
   // The state is read inside async callbacks and effects that must not re-run when it changes, so a
   // ref mirrors it; commit() updates both.
-  const [tabState, setTabState] = useState<TabState>(initialTabState)
+  // "Keep this chat" (design: docs/superpowers/specs/2026-12-17-agent-chats-status-and-ways-design.md, section 7):
+  // while kept, a change of page does not change what the dock shows; the dock's own controls still do, and
+  // the stored record follows them. The flag has a ref beside it, which the route effect and the ways in read: a
+  // page's `?tab=` effect runs before this provider's in the same commit, so turning the pin off must be
+  // readable there at once, on a reload with a stored pin as well. The stored record starts the dock on its chat.
+  const [stored] = useState(readKeep)
+  const [keep, setKeepFlag] = useState(stored !== null)
+  const keepRef = useRef(stored !== null)
+  const [tabState, setTabState] = useState<TabState>(() => keptInitialState(stored))
   const stateRef = useRef(tabState)
   const commit = useCallback((next: TabState) => {
     stateRef.current = next
@@ -349,6 +391,11 @@ export function DockProvider({ children }: { children: ReactNode }) {
       if (applied.current?.key === key && applied.current.itemPage === itemPage) return
     }
     applied.current = { key, itemPage }
+    // Kept: the page's item is still recorded, so the line can compare it with the kept chat; nothing moves.
+    if (keepRef.current) {
+      setPageItem(item)
+      return
+    }
     const step = onRouteChange(stateRef.current, item, item ? chatIdFor(item) : null, {
       ask: assistantHalf && itemPage,
       view: displayRef.current.view,
@@ -472,8 +519,17 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const toggleAssistant = useCallback(() => toggleView('assistant'), [toggleView])
   const toggleAgents = useCallback(() => toggleView('agent'), [toggleView])
 
+  /** A way in that names a chat turns the pin off (in the ref first, for the route effect that follows) and drops the record. */
+  const dropKeep = useCallback(() => {
+    if (!keepRef.current) return
+    keepRef.current = false
+    setKeepFlag(false)
+    writeKeep(null)
+  }, [])
+
   const showAgent = useCallback(
     (item: DockItem | null) => {
+      dropKeep()
       chooseView('agent')
       if (item) {
         const ref = refOfDockItem(item)
@@ -481,14 +537,16 @@ export function DockProvider({ children }: { children: ReactNode }) {
       }
       setOpen(true)
     },
-    [chooseView, commit, chatIdFor, setOpen],
+    [dropKeep, chooseView, commit, chatIdFor, setOpen],
   )
 
   // A selection (the graph) shows the item on the view the dock shows now. It never calls chooseView,
   // lookUp or openItemConversation: the lookup endpoint reopens a closed chat. A closed dock opens
-  // only from lg up, where it does not cover the page the selection came from.
+  // only from lg up, where it does not cover the page the selection came from. While the chat is kept it
+  // does nothing: a selection is a kind of following.
   const showItem = useCallback(
     (item: DockItem) => {
+      if (keepRef.current) return
       const h = halvesRef.current
       if (!h.assistant && !h.agents) return
       const ref = refOfDockItem(item)
@@ -511,6 +569,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const showChat = useCallback(
     (item: DockItem, agent?: string) => {
       if (!halvesRef.current.assistant) return
+      dropKeep()
       const ref = refOfDockItem(item)
       /** Shows `agent`'s open chat, remembering the choice: the route effect, which runs after the page's effect in the same commit, replaces the state with chatIdFor's chat and no override, so the view is chosen, not overridden. */
       const showAgentChat = (agentKey: string, chatId: string) => {
@@ -541,7 +600,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
         })
         .catch(() => {})
     },
-    [chooseView, commit, chatIdFor, chosenChats, saveChosen, lookUp, qc, setOpen],
+    [dropKeep, chooseView, commit, chatIdFor, chosenChats, saveChosen, lookUp, qc, setOpen],
   )
 
   const setListOpen = useCallback((v: boolean) => setListOpenLocal(v), [])
@@ -587,6 +646,38 @@ export function DockProvider({ children }: { children: ReactNode }) {
     // Another client may have changed the chats since the last poll.
     else if (halvesRef.current.assistant) void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
   }, [commit, lookUp, qc, chatIdFor])
+
+  /**
+   * The pin. On: keeps what the dock shows now (an item or General; the agent view with no item has nothing to keep, so the pin
+   * stays off). Off: forgets the record and shows the page's item, as "Show this page's chat" does, unless the dock already
+   * shows it or the page has none. Rejects when that lookup fails; the pin is off by then.
+   */
+  const setKeep = useCallback(
+    async (on: boolean) => {
+      if (on) {
+        const record = keepRecordOf(displayRef.current.shown, displayRef.current.view)
+        if (!record) return
+        keepRef.current = true
+        setKeepFlag(true)
+        writeKeep(record)
+        return
+      }
+      keepRef.current = false
+      setKeepFlag(false)
+      writeKeep(null)
+      if (followNeeded(displayRef.current.shown, route.current.item)) await showPageItem()
+    },
+    [showPageItem],
+  )
+
+  // While kept, the stored record follows what the dock shows, so a reload keeps the chat the dock was left on. The
+  // agent view with no item (its fallback, still choosing) has no record and leaves the last one.
+  const shownKind = display.shown.kind
+  useEffect(() => {
+    if (!keepRef.current) return
+    const record = keepRecordOf(displayRef.current.shown, displayRef.current.view)
+    if (record) writeKeep(record)
+  }, [keep, shownKind, shownItemKey, shownView])
 
   const chooseChat = useCallback(
     async (agent: string) => {
@@ -649,12 +740,13 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const prefillSeq = useRef(0)
   const openWithPrefill = useCallback(
     (text: string) => {
+      dropKeep()
       prefillSeq.current += 1
       setPrefill({ text, seq: prefillSeq.current })
       pickGeneral()
       setOpen(true)
     },
-    [pickGeneral, setOpen],
+    [dropKeep, pickGeneral, setOpen],
   )
   const clearPrefill = useCallback((seq: number) => setPrefill((p) => (p?.seq === seq ? null : p)), [])
 
@@ -722,17 +814,17 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const actions = useMemo<DockActions>(
     () => ({
       setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showChat, showItem, setListOpen, toggleList, pickGeneral, pickRow, showPageItem, chooseChat, closeChats,
-      adoptDraft, setExtras, reportPageItem, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded, noteAgentClose, agentCloseSeen,
+      adoptDraft, setExtras, reportPageItem, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded, noteAgentClose, agentCloseSeen, setKeep,
     }),
     [
       setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showChat, showItem, setListOpen, toggleList, pickGeneral, pickRow, showPageItem, chooseChat, closeChats,
-      adoptDraft, reportPageItem, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded, noteAgentClose, agentCloseSeen,
+      adoptDraft, reportPageItem, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded, noteAgentClose, agentCloseSeen, setKeep,
     ],
   )
   const savedWidth = prefs.width
   const frame = useMemo<DockFrame>(
-    () => ({ open, view: shownView, rendered, savedWidth, listOpen, pinFolded, assistantAgents }),
-    [open, shownView, rendered, savedWidth, listOpen, pinFolded, assistantAgents],
+    () => ({ open, view: shownView, rendered, savedWidth, listOpen, pinFolded, assistantAgents, keep }),
+    [open, shownView, rendered, savedWidth, listOpen, pinFolded, assistantAgents, keep],
   )
   const lists = useMemo<DockLists>(
     () => ({ display, extras, tabs, tabState, unread, generalId, tabsError, prefill, agents, agentsError, mismatch, pagePullRequest }),

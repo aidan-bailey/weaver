@@ -3,6 +3,7 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { createAssistantAdmin, resetDock, resetStub, setAssistantEnabled, stubTurns } from '../../lib/assistant';
+import { goWithinApp } from '../../lib/navigation';
 import { killStubSession, loomSessionId, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
@@ -702,6 +703,33 @@ test.describe('AI assistant: the dock with two agents', () => {
     await expect(panel).toBeVisible({ timeout: 15000 });
     await expect(panel.getByTestId('dock-top-line')).toHaveText('General');
     await expect(panel.getByTestId('agent-dock-expand')).toHaveCount(0);
+  });
+
+  test('General can be kept', async ({ page, request }) => {
+    await freshChat(request);
+    const a = await itemIn(request, 'Beside kept General');
+    const b = await itemIn(request, 'Opened while General is kept', a.key);
+    await page.goto(a.url);
+    const panel = await openPanel(page);
+    await (await openList(panel)).locator('[data-row-key="general"]').click();
+    await expect(panel.getByTestId('dock-top-line')).toHaveText('General');
+    const keep = panel.getByTestId('dock-keep');
+    await keep.click();
+    await expect(keep).toHaveAttribute('aria-pressed', 'true');
+
+    // An item's page: General stays, and with no item kept there is nothing to compare, so no line.
+    await goWithinApp(page, b.url);
+    await expect(page).toHaveURL(new RegExp(`/items/${b.number}$`));
+    await expect(page.getByText('Opened while General is kept', { exact: true }).first()).toBeVisible({ timeout: 15000 });
+    await expect(panel.getByTestId('dock-top-line')).toHaveText('General');
+    await expect(panel.getByTestId('dock-mismatch')).toHaveCount(0);
+    await expect(panel.getByTestId('dock-elsewhere')).toHaveCount(0);
+    await expect(keep).toHaveAttribute('aria-pressed', 'true');
+
+    // Pressing it again turns it off and shows the page's item.
+    await keep.click();
+    await expect(keep).toHaveAttribute('aria-pressed', 'false');
+    await expect(panel.getByTestId('dock-top-line')).toHaveText(new RegExp(`^${b.displayId}( |$)`), { timeout: 15000 });
   });
 
   test('at its narrowest the who line stays one row: a long name truncates and the word stays whole', async ({ page, request }) => {

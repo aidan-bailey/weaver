@@ -1,6 +1,6 @@
 import type { MouseEvent, ReactElement, Ref } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowUpRight, Bot, ChevronDown, Maximize2, PanelRightClose, Sparkles, Unlink, type LucideIcon } from 'lucide-react'
+import { ArrowUpRight, Bot, ChevronDown, Maximize2, PanelRightClose, Pin, Sparkles, Unlink, type LucideIcon } from 'lucide-react'
 import { AGENT_DOT } from '@/components/agent/styles'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { MEANING_COLOR, type AgentMeaning } from '@/utils/agentStatus'
@@ -36,6 +36,10 @@ interface DockTopLineProps {
   expandPath: string | null
   /** Runs before the expand button navigates. */
   onExpand: () => void
+  /** The dock keeps its chat while the user browses: the toggle reads pressed, and the page-less mark is not drawn. */
+  keep: boolean
+  /** Presses the toggle, which turns the pin on or off. */
+  onKeep: () => void
   /** The page has no item of its own, so the item shown is not "of" this page: draws a mark between the heading and the open-item link. */
   elsewhere: boolean
   /** The line's button, so the list can hand focus back when it closes. */
@@ -54,7 +58,7 @@ const ICON_BUTTON = 'shrink-0 rounded-md p-1 text-gray-500 hover:bg-gray-100 dar
  * the list of chats and agents; ↗ to the item's page through the navigation guard; the agent workspace
  * (not shown on the workspace itself); and hide, which only hides the panel (a ✕ elsewhere in the dock closes a chat or an agent).
  */
-export function DockTopLine({ shown, who, listId, listOpen, onToggleList, hideLabel, hideKeys, onHide, expandPath, onExpand, elsewhere, buttonRef }: DockTopLineProps): ReactElement {
+export function DockTopLine({ shown, who, listId, listOpen, onToggleList, hideLabel, hideKeys, onHide, expandPath, onExpand, keep, onKeep, elsewhere, buttonRef }: DockTopLineProps): ReactElement {
   const { t } = useTranslation()
   const { guardedNavigate } = useNavigationGuard()
   return (
@@ -95,7 +99,7 @@ export function DockTopLine({ shown, who, listId, listOpen, onToggleList, hideLa
             )}
           </button>
         </h2>
-        {elsewhere && (
+        {elsewhere && !keep && (
           // Outside the heading button, so the button's name and text stay the item's.
           <span
             role="img"
@@ -126,6 +130,26 @@ export function DockTopLine({ shown, who, listId, listOpen, onToggleList, hideLa
           >
             <ArrowUpRight className="h-4 w-4" aria-hidden />
           </a>
+        )}
+        {shown.kind !== 'agents' && (
+          <span className="relative group/keep shrink-0">
+            <button
+              type="button"
+              onClick={onKeep}
+              aria-pressed={keep}
+              aria-label={t('dock.keep.label')}
+              data-testid="dock-keep"
+              className={`shrink-0 rounded-md p-1 ${keep ? 'bg-indigo-100 text-indigo-700 hover:bg-indigo-200 dark:bg-indigo-900/40 dark:text-indigo-300 dark:hover:bg-indigo-900/60' : 'text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800'}`}
+            >
+              <Pin className={`h-4 w-4 ${keep ? 'fill-current' : ''}`} aria-hidden />
+            </button>
+            <span
+              aria-hidden
+              className="pointer-events-none absolute right-0 top-full z-10 mt-1 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/keep:opacity-100 group-focus-within/keep:opacity-100 transition-opacity"
+            >
+              {keep ? t('dock.keep.on') : t('dock.keep.label')}
+            </span>
+          </span>
         )}
         {expandPath !== null && (
           <button

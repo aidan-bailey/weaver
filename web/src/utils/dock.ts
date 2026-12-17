@@ -291,3 +291,53 @@ export function dockWho(
   if (chat) return { kind: 'chat', agent: chat.agent, state: chatState(chat), meaning: chatMeaning(chat) }
   return draftAgent ? { kind: 'chat', agent: draftAgent, state: 'idle', meaning: 'idle' } : null
 }
+
+/** The sessionStorage key holding the kept chat for the browser tab ("Keep this chat"); removed when the pin turns off. */
+export const DOCK_KEEP_KEY = 'weaver.dock.keep'
+
+/** The chat the pin keeps: an item (null is General) and the view it showed. */
+export interface KeepRecord {
+  item: AssistantItemRef | null
+  view: DockView
+}
+
+/** serializeKeep: the record as sessionStorage holds it. */
+export function serializeKeep(r: KeepRecord): string {
+  return JSON.stringify({ item: r.item ? { namespace: r.item.namespace, project_key: r.item.project_key, number: r.item.number } : null, view: r.view })
+}
+
+/** parseKeep: the stored record; null for nothing stored or anything malformed (not JSON, an unknown view, an item missing a field). */
+export function parseKeep(raw: string | null): KeepRecord | null {
+  if (raw === null) return null
+  let v: unknown
+  try {
+    v = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (typeof v !== 'object' || v === null) return null
+  const { item, view } = v as { item?: unknown; view?: unknown }
+  if (view !== 'assistant' && view !== 'agent') return null
+  if (item === null) return { item: null, view }
+  if (typeof item !== 'object' || item === undefined) return null
+  const { namespace, project_key, number } = item as { namespace?: unknown; project_key?: unknown; number?: unknown }
+  if (typeof namespace !== 'string' || typeof project_key !== 'string' || typeof number !== 'number' || !Number.isFinite(number)) return null
+  return { item: { namespace, project_key, number }, view }
+}
+
+/** keepRecordOf: what the pin keeps while the dock shows `shown` on `view`; null for the agent view with no item, which has nothing to keep. */
+export function keepRecordOf(shown: DockShown, view: DockView): KeepRecord | null {
+  if (shown.kind === 'item') return { item: shown.item, view }
+  if (shown.kind === 'general') return { item: null, view: 'assistant' }
+  return null
+}
+
+/**
+ * followNeeded: turning the pin off shows the page's item, as "Show this page's chat" does, unless the
+ * page has none (the pin only goes off) or the dock already shows it (nothing to move, and the step would
+ * re-ask for a chat the user may have left on another tab).
+ */
+export function followNeeded(shown: DockShown, pageItem: AssistantItemRef | null): boolean {
+  if (!pageItem) return false
+  return shown.kind !== 'item' || itemKey(shown.item) !== itemKey(pageItem)
+}

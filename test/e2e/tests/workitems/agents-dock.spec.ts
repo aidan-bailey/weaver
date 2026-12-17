@@ -2,6 +2,7 @@ import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { test, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { driveAgent, killStubSession, loomSessionId, setStubState, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
+import { goWithinApp } from '../../lib/navigation';
 import { reloadReadingPreferences } from '../../lib/preferences';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
@@ -354,6 +355,204 @@ test.describe('Agents dock', () => {
         await expect(dock.getByTestId('dock-mismatch')).toHaveCount(0);
         // The mark is not inside the heading button, whose name stays the item's.
         await expect(topLineOf(dock).getByTestId('dock-elsewhere')).toHaveCount(0);
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test("unkept, the dock shows each item page's own item", async ({ page, request, testUser, testProject }) => {
+      const { repo, a, b, idA, idB } = await twoAgentItems(request, testUser, testProject);
+      try {
+        await page.goto(`/d/projects/${testProject.key}/items/${a.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await expect(topLineOf(dock)).toHaveText(names(idA), { timeout: 15000 });
+        await expect(dock.getByTestId('dock-keep')).toHaveAttribute('aria-pressed', 'false');
+
+        await goWithinApp(page, `/d/projects/${testProject.key}/items/${b.item_number}`);
+        await expect(topLineOf(dock)).toHaveText(names(idB), { timeout: 15000 });
+        await expect(dock.getByTestId('dock-mismatch')).toHaveCount(0);
+        await goWithinApp(page, `/d/projects/${testProject.key}/items/${a.item_number}`);
+        await expect(topLineOf(dock)).toHaveText(names(idA), { timeout: 15000 });
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('kept, the dock keeps its chat across item pages and says so', async ({ page, request, testUser, testProject }) => {
+      const { repo, a, b, idA, idB } = await twoAgentItems(request, testUser, testProject);
+      try {
+        await page.goto(`/d/projects/${testProject.key}/items/${a.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await expect(topLineOf(dock)).toHaveText(names(idA), { timeout: 15000 });
+        const keep = dock.getByTestId('dock-keep');
+        await expect(keep).toHaveAccessibleName('Keep this chat while you browse');
+        await keep.click();
+        await expect(keep).toHaveAttribute('aria-pressed', 'true');
+
+        // B's page: still A, and the line names both.
+        await goWithinApp(page, `/d/projects/${testProject.key}/items/${b.item_number}`);
+        const line = dock.getByTestId('dock-mismatch');
+        await expect(line).toHaveText(new RegExp(`^Kept on ${idA}\\. This page is ${idB}\\.`));
+        await expect(topLineOf(dock)).toHaveText(names(idA));
+        await expect(keep).toHaveAttribute('aria-pressed', 'true');
+
+        // A page with no item: still A, and nothing says "elsewhere": the pressed pin says why.
+        await goWithinApp(page, `/d/projects/${testProject.key}/items?view=board`);
+        await expect(page).toHaveURL(/items\?view=board$/);
+        await expect(topLineOf(dock)).toHaveText(names(idA));
+        await expect(dock.getByTestId('dock-elsewhere')).toHaveCount(0);
+        await expect(line).toHaveCount(0);
+        await expect(keep).toHaveAttribute('aria-pressed', 'true');
+
+        // Follow the page, on B's page: B shows and the pin is off.
+        await goWithinApp(page, `/d/projects/${testProject.key}/items/${b.item_number}`);
+        await expect(line).toBeVisible();
+        const back = line.getByTestId('dock-mismatch-back');
+        await expect(back).toHaveText('Follow the page');
+        await back.click();
+        await expect(topLineOf(dock)).toHaveText(names(idB));
+        await expect(line).toHaveCount(0);
+        await expect(keep).toHaveAttribute('aria-pressed', 'false');
+        await expect(dock.getByTestId('agent-view')).toBeVisible();
+
+        // Off, it follows again.
+        await goWithinApp(page, `/d/projects/${testProject.key}/items/${a.item_number}`);
+        await expect(topLineOf(dock)).toHaveText(names(idA));
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('pressing the pin again turns it off and shows the page', async ({ page, request, testUser, testProject }) => {
+      const { repo, a, b, idA, idB } = await twoAgentItems(request, testUser, testProject);
+      try {
+        await page.goto(`/d/projects/${testProject.key}/items/${a.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await expect(topLineOf(dock)).toHaveText(names(idA), { timeout: 15000 });
+        const keep = dock.getByTestId('dock-keep');
+        await keep.click();
+        await goWithinApp(page, `/d/projects/${testProject.key}/items/${b.item_number}`);
+        await expect(dock.getByTestId('dock-mismatch')).toHaveText(new RegExp(`^Kept on ${idA}`));
+
+        await keep.click();
+        await expect(keep).toHaveAttribute('aria-pressed', 'false');
+        await expect(topLineOf(dock)).toHaveText(names(idB));
+        await expect(dock.getByTestId('dock-mismatch')).toHaveCount(0);
+        expect(await page.evaluate(() => sessionStorage.getItem('weaver.dock.keep'))).toBeNull();
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test("a pick in the dock's list keeps the pin on", async ({ page, request, testUser, testProject }) => {
+      const { repo, a, b, idA, idB } = await twoAgentItems(request, testUser, testProject);
+      try {
+        await page.goto(`/d/projects/${testProject.key}/items/${a.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await expect(topLineOf(dock)).toHaveText(names(idA), { timeout: 15000 });
+        const keep = dock.getByTestId('dock-keep');
+        await keep.click();
+        await expect(keep).toHaveAttribute('aria-pressed', 'true');
+
+        // A third page, with no item: the pick keeps the pin and the dock now keeps B.
+        await goWithinApp(page, `/d/projects/${testProject.key}/items?view=board`);
+        await expect(page).toHaveURL(/items\?view=board$/);
+        await pickAgent(dock, idB);
+        await expect(keep).toHaveAttribute('aria-pressed', 'true');
+
+        await goWithinApp(page, `/d/projects/${testProject.key}/items/${a.item_number}`);
+        await expect(topLineOf(dock)).toHaveText(names(idB));
+        await expect(dock.getByTestId('dock-mismatch')).toHaveText(new RegExp(`^Kept on ${idB}\\. This page is ${idA}\\.`));
+        await expect(keep).toHaveAttribute('aria-pressed', 'true');
+        // The record follows the pick.
+        const stored = await page.evaluate(() => sessionStorage.getItem('weaver.dock.keep'));
+        expect(JSON.parse(stored ?? 'null')).toMatchObject({ item: { project_key: testProject.key, number: b.item_number }, view: 'agent' });
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('a link that names an item turns the pin off', async ({ page, request, testUser, testProject }) => {
+      const { repo, a, b, idA, idB } = await twoAgentItems(request, testUser, testProject);
+      try {
+        await page.goto(`/d/projects/${testProject.key}/items/${a.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await expect(topLineOf(dock)).toHaveText(names(idA), { timeout: 15000 });
+        const keep = dock.getByTestId('dock-keep');
+        await keep.click();
+        await expect(keep).toHaveAttribute('aria-pressed', 'true');
+
+        await page.goto(`/d/projects/${testProject.key}/items/${b.item_number}?tab=agent`);
+        await expect(dock).toBeVisible({ timeout: 15000 });
+        await expect(topLineOf(dock)).toHaveText(names(idB), { timeout: 15000 });
+        await expect(dock.getByTestId('agent-view')).toBeVisible();
+        await expect(keep).toHaveAttribute('aria-pressed', 'false');
+        await expect(dock.getByTestId('dock-mismatch')).toHaveCount(0);
+        expect(await page.evaluate(() => sessionStorage.getItem('weaver.dock.keep'))).toBeNull();
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('the pin lasts through a reload, and a link on that load still wins', async ({ page, request, testUser, testProject }) => {
+      const { repo, a, b, idA, idB } = await twoAgentItems(request, testUser, testProject);
+      try {
+        const saved = dockSaved(page);
+        await page.goto(`/d/projects/${testProject.key}/items/${a.item_number}`);
+        await toggleOf(page).click();
+        await saved;
+        const dock = dockOf(page);
+        await expect(topLineOf(dock)).toHaveText(names(idA), { timeout: 15000 });
+        const keep = dock.getByTestId('dock-keep');
+        await keep.click();
+        await goWithinApp(page, `/d/projects/${testProject.key}/items/${b.item_number}`);
+        await expect(dock.getByTestId('dock-mismatch')).toBeVisible();
+
+        // B's page, reloaded: the dock still keeps A.
+        await reloadReadingPreferences(page);
+        await expect(dock).toBeVisible({ timeout: 15000 });
+        await expect(topLineOf(dock)).toHaveText(names(idA), { timeout: 15000 });
+        await expect(keep).toHaveAttribute('aria-pressed', 'true');
+        await expect(dock.getByTestId('dock-mismatch')).toHaveText(new RegExp(`^Kept on ${idA}\\. This page is ${idB}\\.`));
+        await expect(dock.getByTestId('agent-view')).toBeVisible();
+
+        // A link that names an item, on a load with the pin stored, wins.
+        await page.goto(`/d/projects/${testProject.key}/items/${b.item_number}?tab=agent`);
+        await expect(dock).toBeVisible({ timeout: 15000 });
+        await expect(topLineOf(dock)).toHaveText(names(idB), { timeout: 15000 });
+        await expect(keep).toHaveAttribute('aria-pressed', 'false');
+        await expect(dock.getByTestId('dock-mismatch')).toHaveCount(0);
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('the toggle works from the keyboard', async ({ page, request, testUser, testProject }) => {
+      const { repo, a, idA } = await twoAgentItems(request, testUser, testProject);
+      try {
+        await page.goto(`/d/projects/${testProject.key}/items/${a.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await expect(topLineOf(dock)).toHaveText(names(idA), { timeout: 15000 });
+
+        // From the top line's first button: the item's link, then the toggle.
+        await topLineOf(dock).focus();
+        await page.keyboard.press('Tab');
+        await expect(dock.getByTestId('dock-open-item')).toBeFocused();
+        await page.keyboard.press('Tab');
+        const keep = dock.getByRole('button', { name: 'Keep this chat while you browse', exact: true });
+        await expect(keep).toBeFocused();
+        await expect(keep).toHaveAttribute('aria-pressed', 'false');
+        await page.keyboard.press('Space');
+        await expect(keep).toHaveAttribute('aria-pressed', 'true');
+        await expect(dock.getByRole('button', { name: 'Keep this chat while you browse', exact: true, pressed: true })).toBeFocused();
+        await page.keyboard.press('Space');
+        await expect(keep).toHaveAttribute('aria-pressed', 'false');
       } finally {
         await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
       }

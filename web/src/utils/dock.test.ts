@@ -18,6 +18,10 @@ import {
   dockRendered,
   dockWho,
   draftShown,
+  followNeeded,
+  keepRecordOf,
+  parseKeep,
+  serializeKeep,
   pinFoldedLabelKey,
   pinQuestion,
   pageMismatch,
@@ -614,5 +618,80 @@ describe('dockWho: who the top line says the dock is with', () => {
 
   it('says nothing on the agents-only dock with nothing picked', () => {
     expect(dockWho(agents, null, null, null)).toBeNull()
+  })
+})
+
+describe('the keep record', () => {
+  it('round-trips an item with its view', () => {
+    const r = { item: ref(3), view: 'agent' as const }
+    expect(parseKeep(serializeKeep(r))).toEqual(r)
+  })
+
+  it('round-trips General', () => {
+    const r = { item: null, view: 'assistant' as const }
+    expect(parseKeep(serializeKeep(r))).toEqual(r)
+  })
+
+  it('is null for nothing stored', () => {
+    expect(parseKeep(null)).toBeNull()
+  })
+
+  it('is null for text that is not JSON', () => {
+    expect(parseKeep('{nope')).toBeNull()
+    expect(parseKeep('')).toBeNull()
+  })
+
+  it('is null for JSON that is not a record', () => {
+    expect(parseKeep('null')).toBeNull()
+    expect(parseKeep('3')).toBeNull()
+    expect(parseKeep('"assistant"')).toBeNull()
+  })
+
+  it('is null for a view that is neither assistant nor agent', () => {
+    expect(parseKeep(JSON.stringify({ item: null, view: 'both' }))).toBeNull()
+    expect(parseKeep(JSON.stringify({ item: null }))).toBeNull()
+  })
+
+  it('is null for an item missing a field or holding a wrong type', () => {
+    expect(parseKeep(JSON.stringify({ item: { namespace: 'acme', project_key: 'PROJ' }, view: 'assistant' }))).toBeNull()
+    expect(parseKeep(JSON.stringify({ item: { namespace: 'acme', number: 1 }, view: 'assistant' }))).toBeNull()
+    expect(parseKeep(JSON.stringify({ item: { project_key: 'PROJ', number: 1 }, view: 'assistant' }))).toBeNull()
+    expect(parseKeep(JSON.stringify({ item: { namespace: 'acme', project_key: 'PROJ', number: '1' }, view: 'assistant' }))).toBeNull()
+  })
+
+  it('drops fields it does not know', () => {
+    const raw = JSON.stringify({ item: { namespace: 'acme', project_key: 'PROJ', number: 1, extra: true }, view: 'agent', more: 1 })
+    expect(parseKeep(raw)).toEqual({ item: ref(1), view: 'agent' })
+  })
+})
+
+describe('keepRecordOf', () => {
+  it('records the item shown with the view', () => {
+    expect(keepRecordOf({ kind: 'item', item: ref(1) }, 'agent')).toEqual({ item: ref(1), view: 'agent' })
+  })
+
+  it('records General on the assistant view', () => {
+    expect(keepRecordOf({ kind: 'general' }, 'assistant')).toEqual({ item: null, view: 'assistant' })
+  })
+
+  it('records nothing for the agent view with no item', () => {
+    expect(keepRecordOf({ kind: 'agents' }, 'agent')).toBeNull()
+  })
+})
+
+describe('followNeeded', () => {
+  it('is false on a page with no item: the dock only stops being kept', () => {
+    expect(followNeeded({ kind: 'item', item: ref(1) }, null)).toBe(false)
+    expect(followNeeded({ kind: 'general' }, null)).toBe(false)
+  })
+
+  it('is false while the dock already shows the page item', () => {
+    expect(followNeeded({ kind: 'item', item: ref(1) }, ref(1))).toBe(false)
+  })
+
+  it('is true for another item, General or the agents fallback on a page with an item', () => {
+    expect(followNeeded({ kind: 'item', item: ref(1) }, ref(2))).toBe(true)
+    expect(followNeeded({ kind: 'general' }, ref(2))).toBe(true)
+    expect(followNeeded({ kind: 'agents' }, ref(2))).toBe(true)
   })
 })

@@ -65,9 +65,9 @@ type DockDialog =
 export function Dock(): ReactElement {
   const { t } = useTranslation()
   const halves = useDockHalves()
-  const { open, listOpen, savedWidth, assistantAgents } = useDockFrame()
+  const { open, listOpen, savedWidth, assistantAgents, keep } = useDockFrame()
   const { display, tabs, tabState, unread, agents, agentsError, generalId, mismatch, pagePullRequest } = useDockLists()
-  const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, showPageItem, chooseChat, closeChats, agentCloseSeen } = useDockActions()
+  const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, showPageItem, setKeep, chooseChat, closeChats, agentCloseSeen } = useDockActions()
   const { activeNamespace, namespaces } = useNamespaceContext()
   const onWorkspace = isWorkspacePath(useLocation().pathname)
   const labels = dockLabelKeys(halves)
@@ -238,7 +238,18 @@ export function Dock(): ReactElement {
     closeList()
     setError(null)
     try {
-      await showPageItem()
+      // While the chat is kept the same button is "Follow the page": it turns the pin off, which shows the page's item.
+      await (keep ? setKeep(false) : showPageItem())
+    } catch (err) {
+      setError(getLocalizedError(err, t, 'assistant.loadFailed'))
+    }
+  }
+
+  // The pin: on keeps what shows; off shows the page's item, and a failed lookup shows under the top line as a pick's does.
+  const onKeepToggle = async () => {
+    setError(null)
+    try {
+      await setKeep(!keep)
     } catch (err) {
       setError(getLocalizedError(err, t, 'assistant.loadFailed'))
     }
@@ -339,6 +350,8 @@ export function Dock(): ReactElement {
           // hide the dock with the chat, so the view the user is looking at becomes the saved one first.
           if (display.view === 'assistant') chooseView('assistant')
         }}
+        keep={keep}
+        onKeep={() => void onKeepToggle()}
         elsewhere={mismatch.kind === 'elsewhere'}
         buttonRef={topLineRef}
       />
@@ -350,7 +363,7 @@ export function Dock(): ReactElement {
           className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-200"
         >
           <span className="min-w-0 break-words">
-            {t('dock.mismatch.line', {
+            {t(keep ? 'dock.keep.line' : 'dock.mismatch.line', {
               shown: topLine.kind === 'item' ? topLine.displayId : `${shownRef.project_key}-${shownRef.number}`,
               page: `${mismatch.page.project_key}-${mismatch.page.number}`,
             })}
@@ -361,7 +374,7 @@ export function Dock(): ReactElement {
             data-testid="dock-mismatch-back"
             className="rounded-md border border-amber-300 px-2 py-0.5 font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-100 dark:hover:bg-amber-900/40"
           >
-            {t('dock.mismatch.back')}
+            {t(keep ? 'dock.keep.follow' : 'dock.mismatch.back')}
           </button>
         </div>
       )}

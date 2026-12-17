@@ -548,9 +548,9 @@ queries it for symbols (the routes below; design:
   malformed one changes nothing and is logged) and moves each listed repository toward a ready
   instance at its mirror's default-branch head, one repository at a time:
   - A listed repository with a head but no checkout is cloned (`git clone --shared --no-checkout`
-    from the mirror, then a detached checkout of the head), prepared and started. A new
-    head stops the instance, fetches into the checkout (untracked files such as `node_modules` stay),
-    prepares and starts it again. A checkout git cannot update is deleted and cloned again.
+    from the mirror, then a detached checkout of the head), prepared and started. A new head stops
+    the instance, fetches into the checkout (untracked files such as `node_modules` stay), prepares
+    and starts it again. A checkout git cannot update is deleted and cloned again.
   - A repository that is no longer listed, or whose mirror directory is gone, loses its instance,
     checkout and instance directory. A listed repository whose mirror has no head yet waits.
   - The supervisor follows the mirror, not the upstream: a new upstream commit reaches the
@@ -565,36 +565,37 @@ queries it for symbols (the routes below; design:
   launched, not yet verified), `ready`, `error` (with a reason, retried) and `unsupported` (no
   language qualifies, so no instance). **Ready means usable.** An instance is `ready` only once
   `initialize` and the tool list over MCP return exactly `get_symbols_overview`, `find_symbol` and
-  `find_referencing_symbols` (any other list is an `error` at once), and then, when a candidate
-  file exists, a `get_symbols_overview` call succeeds: Serena serves the tool list while it starts its language
-  servers in the background and keeps serving it when they failed. The supervisor tries up to
-  three tracked source files of the main language, shallowest first and never a tracked file the
-  checkout's `.gitignore` matches (Serena refuses those), and counts the language servers as
-  failed only when every candidate got a tool error. With no candidate (every source file is
-  vendored, in a dot-directory or ignored) the tool list alone decides. That failure drops the last language and
+  `find_referencing_symbols` (any other list is an `error` at once), and then, when a candidate file
+  exists, a `get_symbols_overview` call succeeds: Serena serves the tool list while it starts its
+  language servers in the background and keeps serving it when they failed. The supervisor tries up
+  to three tracked source files of the main language, shallowest first and never a tracked file the
+  checkout's `.gitignore` matches (Serena refuses those), and counts the language servers as failed
+  only when every candidate got a tool error. With no candidate (every source file is vendored, in a
+  dot-directory or ignored) the tool list alone decides. That failure drops the last language and
   retries, as under Languages. The readiness deadline is five minutes per attempt.
-- **Languages.** From the checkout's tracked files: Go files give `go`, TypeScript files (.ts and .tsx) give
-  `typescript`, Python files give `python`; a language counts from five files, most files first. When an
-  instance with several languages does not start (Serena fails an activation when any listed server
-  cannot), the supervisor starts it again without the least common one, down to the most common
-  alone; `languages_dropped` records what was left out, and the full list is tried again at the
-  next commit.
+- **Languages.** From the checkout's tracked files: Go files give `go`, TypeScript files (.ts and
+  .tsx) give `typescript`, Python files give `python`; a language counts from five files, most files
+  first. When an instance with several languages does not start (Serena fails an activation when any
+  listed server cannot), the supervisor starts it again without the least common one, down to the
+  most common alone; `languages_dropped` records what was left out, and the full list is tried again
+  at the next commit.
 - **Dependencies** run after a checkout changes, each step under a timeout, and a failed one is
   recorded (`dependencies.<kind>: failed`) while the instance still starts. Go: `go mod download`
   per tracked go.mod without a `vendor/modules.txt` beside it (`GOTOOLCHAIN=auto`, so a go.mod
   asking for a newer Go downloads that toolchain). Node: `npm ci` (with a `package-lock.json`) or
   `npm install --no-package-lock`, both with `--ignore-scripts` and `--git=/nonexistent/git`, so a
   repository with npm git dependencies fails its node step. Python: a `.venv` per directory with a
-  pyproject.toml or requirements.txt, from wheels only, without building or installing the
-  project, and a requirements file asking for an editable install, directly or through an include,
-  is refused. Each is `ok`, `failed` or `skipped` (nothing of that kind). A step is skipped when
-  none of its manifests changed and its last run succeeded, unless the checkout was made again (a
-  failed update re-clones it, and a fresh checkout holds no `node_modules` or `.venv`):
-  `instances/<id>/state.json` keeps the commit and results, so a container restart starts
-  instances from the existing checkouts without reinstalling. A repository with no supported
-  language runs no installer. Manifests under `node_modules`, `vendor`, `testdata`, dot-directories, or more than
+  pyproject.toml or requirements.txt, from wheels only, without building or installing the project,
+  and a requirements file asking for an editable install, directly or through an include, is
+  refused. Each is `ok`, `failed` or `skipped` (nothing of that kind). A step is skipped when none
+  of its manifests changed and its last run succeeded, unless the checkout was made again (a failed
+  update re-clones it, and a fresh checkout holds no `node_modules` or `.venv`):
+  `instances/<id>/state.json` keeps the commit and results, so a container restart starts instances
+  from the existing checkouts without reinstalling. A repository with no supported language runs no
+  installer. Manifests under `node_modules`, `vendor`, `testdata`, dot-directories, or more than
   three directories deep are not planned. Caches (Go modules, npm, uv) are shared under
-  `/var/lib/serena/cache`. Pyright finds a `.venv` only as described under Pyright and the venv below.
+  `/var/lib/serena/cache`. Pyright finds a `.venv` only as described under Pyright and the venv
+  below.
 - **Serena's configuration** is the supervisor's, never the repository's: before each start it
   writes a `SERENA_HOME` of its own at `/var/lib/serena/instances/<id>`
   (`agent_interface: tools`, no dashboard), a context with `single_project: true` and
@@ -641,30 +642,30 @@ queries it for symbols (the routes below; design:
   reads that file from the container), and the wheel's `.pth` then steers Pyright. Turning the
   switch on is therefore for repositories whose committers may read every switched-on one.
 - **Children** (git, installers, Serena) run as the service's unprivileged user, each in its own
-  process group, with an environment built from scratch (`PATH`, `HOME`, cache locations): the
-  token is in none of their environments. They run as the supervisor's own user, so the
-  supervisor makes itself non-dumpable at startup (`prctl(PR_SET_DUMPABLE, 0)`), which makes its
+  process group, with an environment built from scratch (`PATH`, `HOME`, cache locations): the token
+  is in none of their environments. They run as the supervisor's own user, so the supervisor makes
+  itself non-dumpable at startup (`prctl(PR_SET_DUMPABLE, 0)`), which makes its
   `/proc/<pid>/environ` unreadable to them; that does not hold against root or a process with
-  `CAP_SYS_PTRACE`, and the compose service drops every capability and sets `no-new-privileges`.
-  The token is still readable in Docker's init (pid 1 with `init: true`) and in any process
-  started by `docker exec`, both dumpable and carrying the container's environment; that grants a
-  process in the container nothing it cannot already reach, since every instance listens on
-  loopback without authentication and every checkout is a file the same user reads, while the
-  token opens only the supervisor on the `serena` network.
-  Without an init the supervisor would be PID 1, which does not reap what it did not start, so
-  the compose service sets `init: true`. Each Serena process carries a random `WEAVER_SERENA_INSTANCE` marker
-  that its children inherit, so a language server left behind by a crashed Serena is found and
-  killed. Memory (`rss_bytes`) and stopping cover the instance's whole process tree, read from
-  `/proc`.
+  `CAP_SYS_PTRACE`, and the compose service drops every capability and sets `no-new-privileges`. The
+  token is still readable in Docker's init (pid 1 with `init: true`) and in any process started by
+  `docker exec`, both dumpable and carrying the container's environment; that grants a process in
+  the container nothing it cannot already reach, since every instance listens on loopback without
+  authentication and every checkout is a file the same user reads, while the token opens only the
+  supervisor on the `serena` network. Without an init the supervisor would be PID 1, which does not
+  reap what it did not start, so the compose service sets `init: true`. Each Serena process carries
+  a random `WEAVER_SERENA_INSTANCE` marker that its children inherit, so a language server left
+  behind by a crashed Serena is found and killed. Memory (`rss_bytes`) and stopping cover the
+  instance's whole process tree, read from `/proc`.
 - **What it answers** on `:9140`: `GET /health` (no auth; 200 after the first pass) and, with
   `Authorization: Bearer <SERENA_TOKEN>` (constant-time compare; the service refuses to start
   without a token), `GET /status` (per repository: `id`, `name`, `state`, `branch`, `commit`,
   `languages`, `languages_dropped`, `dependencies`, `rss_bytes` (0 unless the repository is
-  `ready`), `since`, `error`) and
-  `/repos/<id>/mcp`, a streaming reverse proxy to that repository's instance whose responses carry
-  `X-Weaver-Commit: <sha>`. A repository that is not `ready` answers 503 with `Retry-After`, and an
-  unlisted id 404. The supervisor logs each instance's `rss_bytes` when it becomes ready and every
-  ten minutes.
+  `ready`), `since`, `error`) and `/repos/<id>/mcp`, a streaming reverse proxy to that repository's
+  instance whose responses carry `X-Weaver-Commit: <sha>`. A repository that is not `ready` answers
+  503 with `Retry-After`, and an unlisted id 404. A call the instance does not answer is answered
+  from the repository's record at that moment, the same way, so an instance stopped meanwhile gives
+  503 or 404, and 502 only while the instance that failed is still the one served. The supervisor
+  logs each instance's `rss_bytes` when it becomes ready and every ten minutes.
 - **Mirrors.** The service reads the mirrors as uid 10001 through a read-only mount, so the mirror
   directory (`<MIRROR_DIR>/<id>.git`) is mode 0755 (`gitmirror.mirrorDirMode`: `os.MkdirTemp`
   makes 0700 and a rename keeps it); `Ensure` sets it on a new mirror and every `Fetch` on an
@@ -672,10 +673,11 @@ queries it for symbols (the routes below; design:
 - **Network.** The service joins only the `serena` network, which `api` also joins; it publishes no
   port and has no `env_file`, so it reaches the internet (for dependencies) and `api`, and not
   Postgres, NATS or object storage in the production compose file, which publishes only `web`.
-  Anything an install publishes on the host (the dev override publishes Postgres, NATS, MinIO, graphiti,
-  Ollama and Mailpit on every interface) is reachable from the service through the network's gateway. It mounts `repomirrors` read-only and keeps its own
-  `serena_data` volume (`/var/lib/serena`: `checkouts/<id>`, `instances/<id>`, `cache/`, `home/`).
-  `SERENA_MEMORY_LIMIT` caps the whole container.
+  Anything an install publishes on the host (the dev override publishes Postgres, NATS, MinIO,
+  graphiti, Ollama and Mailpit on every interface) is reachable from the service through the
+  network's gateway. It mounts `repomirrors` read-only and keeps its own `serena_data` volume
+  (`/var/lib/serena`: `checkouts/<id>`, `instances/<id>`, `cache/`, `home/`). `SERENA_MEMORY_LIMIT`
+  caps the whole container.
 - Pins in `docker/Dockerfile.serena`: Serena 2.1.0 (`serena-agent` on PyPI), uv 0.13.0 and gopls
   v0.21.1 (the newest that builds on the image's Go 1.25). The image has no C compiler, so cgo
   packages do not type-check fully, and Python source distributions are refused anyway.

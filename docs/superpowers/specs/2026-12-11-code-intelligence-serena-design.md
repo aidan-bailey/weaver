@@ -445,12 +445,13 @@ five more points and left one risk open:
     never fetched at build) and the tree is read-only. Each instance's
     `SERENA_HOME/language_servers` (and its `static`) is now a real directory whose entries link
     to the shared tree's.
-12. **Ready means usable.** Serena serves `tools/list` while its language servers start, and
-    keeps serving it when they failed. After the tool list matches, an instance with a candidate file must answer a
-    `get_symbols_overview` call (with none, the tool list alone decides): the supervisor tries up to three tracked source files of the main
-    language, shallowest first, never a tracked-but-ignored one (Serena refuses those), and counts
-    the language servers as failed only when every candidate got a tool error. A failure drops the
-    last language, as before.
+12. **Ready means usable.** Serena serves `tools/list` while its language servers start, and keeps
+    serving it when they failed. After the tool list matches, an instance with a candidate file
+    must answer a `get_symbols_overview` call (with none, the tool list alone decides): the
+    supervisor tries up to three tracked source files of the main language, shallowest first,
+    never a tracked-but-ignored one (Serena refuses those), and counts the language servers as
+    failed only when every candidate got a tool error. A failure drops the last language, as
+    before.
 13. **Serena trusts no project.** `serena_config.yml` sets `trusted_project_path_patterns: []`.
     By default Serena trusts every project and follows a symlink that leaves its root, so a
     symlink committed to a repository returned symbols of files outside it.

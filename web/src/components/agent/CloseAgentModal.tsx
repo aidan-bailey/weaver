@@ -4,7 +4,7 @@ import { Modal } from '@/components/ui/Modal'
 import { Button } from '@/components/ui/Button'
 import { useCloseAgentSession } from '@/hooks/useAgentSession'
 import { getLocalizedError } from '@/utils/apiError'
-import { ERROR_TEXT } from './styles'
+import { ERROR_TEXT } from '@/components/ui/styles'
 
 interface CloseAgentModalProps {
   projectKey: string

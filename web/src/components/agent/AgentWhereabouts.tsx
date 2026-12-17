@@ -6,7 +6,7 @@ import { shortBase } from '@/utils/agentChanges'
 import { pullRequestLabelKey } from '@/utils/agentPullRequest'
 import { pullRequestPath } from '@/utils/pullRequests'
 import { whereaboutsParts } from '@/utils/agentWhereabouts'
-import { MUTED } from './styles'
+import { MUTED } from '@/components/ui/styles'
 
 interface AgentWhereaboutsProps {
   session: Pick<AgentSession, 'ended_at' | 'head' | 'ahead' | 'landed' | 'pushed' | 'merged_at'>

@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle } from 'lucide-react'
 import type { PullRequestDetail } from '@/api/pullRequests'
-import { ATTENTION } from '@/components/agent/styles'
+import { ATTENTION } from '@/components/ui/styles'
 import { shortHash, type PullRequestNotice } from '@/utils/pullRequests'
 
 /** What the page says about the mirror: the branch has not reached it, it lags loom, a commit or the base is gone. */

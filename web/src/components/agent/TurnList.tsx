@@ -4,7 +4,8 @@ import { useTranslation } from 'react-i18next'
 import type { Item as ItemData, ItemKind, Step, Turn } from '@/api/loomTypes'
 import { clock, turnLabel } from '@/utils/loomTurns'
 import { LoomMarkdown } from './LoomMarkdown'
-import { BORDER, ERROR_TEXT, FAINT, MUTED } from './styles'
+import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
+import { FAINT } from './styles'
 
 const FOLD_LINES = 12
 

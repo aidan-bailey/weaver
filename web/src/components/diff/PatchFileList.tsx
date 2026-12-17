@@ -1,8 +1,8 @@
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { Hunk, PatchFile } from '@/api/loomTypes'
-import { BORDER, MUTED } from '@/components/agent/styles'
-import { ChangeCounts } from '@/components/agent/ChangeCounts'
+import { BORDER, MUTED } from '@/components/ui/styles'
+import { ChangeCounts } from '@/components/ui/ChangeCounts'
 import {
   fileNote,
   fileSubline,

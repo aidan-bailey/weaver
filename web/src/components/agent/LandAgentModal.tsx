@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { shortBase } from '@/utils/agentChanges'
-import { ATTENTION, MUTED } from './styles'
+import { ATTENTION, MUTED } from '@/components/ui/styles'
 
 interface LandAgentModalProps {
   /** The commit the diff on screen was read at; null when loom sent none, so the land can't be held to it. */

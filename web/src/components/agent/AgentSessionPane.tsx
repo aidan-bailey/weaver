@@ -23,7 +23,7 @@ import { AgentStatusBadge } from './AgentStatusBadge'
 import { CloseAgentModal } from './CloseAgentModal'
 import { StartAgentModal } from './StartAgentModal'
 import { AgentBranchHead, AgentPR, AgentPullRequestLink, AgentWhereabouts } from './AgentWhereabouts'
-import { ATTENTION, ERROR_TEXT, MUTED } from './styles'
+import { ATTENTION, ERROR_TEXT, MUTED } from '@/components/ui/styles'
 
 interface AgentSessionPaneProps {
   /** The item's real namespace slug, never the URL segment. */

@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { Spinner } from '@/components/ui/Spinner'
-import { ERROR_TEXT, MUTED } from '@/components/agent/styles'
+import { ERROR_TEXT, MUTED } from '@/components/ui/styles'
 import { PatchFileList } from '@/components/diff/PatchFileList'
 import { getLocalizedError } from '@/utils/apiError'
 import type { CompareView } from '@/utils/pullRequests'

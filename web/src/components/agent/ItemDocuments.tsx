@@ -7,7 +7,7 @@ import { useStoredAgentDocument } from '@/hooks/useAgentSession'
 import { documentLabel, type DocumentKind } from '@/utils/agentDocuments'
 import { getLocalizedError } from '@/utils/apiError'
 import { AgentDocumentView } from './AgentDocument'
-import { ERROR_TEXT, MUTED } from './styles'
+import { ERROR_TEXT, MUTED } from '@/components/ui/styles'
 
 const KINDS: DocumentKind[] = ['design', 'plan']
 

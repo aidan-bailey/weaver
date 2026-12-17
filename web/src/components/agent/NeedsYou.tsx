@@ -3,7 +3,8 @@ import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Session } from '@/api/loomTypes'
 import { Asks } from './Asks'
-import { ATTENTION, MONO_BLOCK } from './styles'
+import { ATTENTION } from '@/components/ui/styles'
+import { MONO_BLOCK } from './styles'
 
 interface NeedsYouProps {
   projectKey: string

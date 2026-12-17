@@ -13,7 +13,7 @@ import type { WorkItemRepo } from '@/api/repositories'
 import { defaultSplitTitle, repoDisplayName } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { itemPath } from '@/utils/globalView'
-import { ERROR_TEXT, MUTED } from './styles'
+import { ERROR_TEXT, MUTED } from '@/components/ui/styles'
 
 interface SplitWorkItemModalProps {
   projectKey: string

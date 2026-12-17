@@ -7,7 +7,7 @@ import { useSendAgentReply } from '@/hooks/useAgentSession'
 import { canReply } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { MAX_MESSAGE_BYTES } from '@/utils/loomAsks'
-import { MUTED } from './styles'
+import { MUTED } from '@/components/ui/styles'
 
 interface ReplyBoxProps {
   projectKey: string

@@ -21,7 +21,8 @@ import {
   type QuestionDraft,
 } from '@/utils/loomAsks'
 import { AskTextModal } from './AskTextModal'
-import { BORDER, ERROR_TEXT, MONO_BLOCK, MUTED, TEXT_INPUT } from './styles'
+import { BORDER, ERROR_TEXT, MUTED, TEXT_INPUT } from '@/components/ui/styles'
+import { MONO_BLOCK } from './styles'
 
 interface ItemRef {
   projectKey: string

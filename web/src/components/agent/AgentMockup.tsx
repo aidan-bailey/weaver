@@ -7,7 +7,7 @@ import { mockupFrameProps } from '@/utils/agentMockup'
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
 import { getLocalizedError } from '@/utils/apiError'
 import { formatRelativeTime } from '@/utils/duration'
-import { BORDER, ERROR_TEXT, MUTED } from './styles'
+import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
 
 interface AgentMockupBodyProps {
   item: DockItem

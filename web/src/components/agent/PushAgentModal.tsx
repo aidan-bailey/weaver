@@ -2,7 +2,7 @@ import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
-import { ATTENTION, MUTED } from './styles'
+import { ATTENTION, MUTED } from '@/components/ui/styles'
 
 interface PushAgentModalProps {
   running: boolean

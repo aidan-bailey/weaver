@@ -17,8 +17,8 @@ import { AgentChanges } from './AgentChanges'
 import { AgentDocumentBody } from './AgentDocument'
 import { AgentJobs } from './AgentJobs'
 import { AgentMockupBody } from './AgentMockup'
-import { ChangeCounts } from './ChangeCounts'
-import { BORDER } from './styles'
+import { ChangeCounts } from '@/components/ui/ChangeCounts'
+import { BORDER } from '@/components/ui/styles'
 
 interface AgentSidePanelProps {
   item: DockItem

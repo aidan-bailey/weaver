@@ -9,7 +9,7 @@ import { ConfirmCheck } from '@/components/ui/ConfirmCheck'
 import { getMarkdownComponents } from '@/components/ui/markdownComponents'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
-import { ERROR_TEXT, MUTED, TEXT_INPUT } from '@/components/agent/styles'
+import { ERROR_TEXT, MUTED, TEXT_INPUT } from '@/components/ui/styles'
 import { PullRequestTime } from '@/components/pullRequests/PullRequestBits'
 import {
   useCreatePullRequestComment,

@@ -28,10 +28,10 @@ import { AgentLandOutcome } from './AgentLandOutcome'
 import { AgentPushOutcome } from './AgentPushOutcome'
 import { AgentPushStatus } from './AgentPushStatus'
 import { AgentPullRequestLink } from './AgentWhereabouts'
-import { ChangeCounts } from './ChangeCounts'
+import { ChangeCounts } from '@/components/ui/ChangeCounts'
 import { LandAgentModal } from './LandAgentModal'
 import { PushAgentModal } from './PushAgentModal'
-import { ERROR_TEXT, MUTED } from './styles'
+import { ERROR_TEXT, MUTED } from '@/components/ui/styles'
 
 /** The open files of a patch that hasn't seeded them: one Set, so the list's prop keeps its identity across renders. */
 const NO_OPEN_FILES: Set<string> = new Set()

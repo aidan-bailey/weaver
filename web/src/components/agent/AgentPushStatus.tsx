@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Check } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { pushNowOffered, pushStatusParts, pushedWhen, type PushStatus } from '@/utils/agentPush'
-import { ERROR_TEXT, MUTED } from './styles'
+import { ERROR_TEXT, MUTED } from '@/components/ui/styles'
 
 // The relative time ("2 minutes ago") is worded again this often while the line shows.
 const CLOCK_TICK_MS = 30_000

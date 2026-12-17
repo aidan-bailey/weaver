@@ -13,8 +13,8 @@ import { paneNamespace, type DockItem } from '@/utils/agentDock'
 import { getLocalizedError } from '@/utils/apiError'
 import type { PanelTab } from '@/utils/agentPanel'
 import { itemPath } from '@/utils/globalView'
-import { ChangeCounts } from './ChangeCounts'
-import { BORDER, ERROR_TEXT, MUTED } from './styles'
+import { ChangeCounts } from '@/components/ui/ChangeCounts'
+import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
 
 interface AgentItemHeaderProps {
   item: DockItem

@@ -5,7 +5,7 @@ import { shortBase } from '@/utils/agentChanges'
 import { getLocalizedError } from '@/utils/apiError'
 import type { LandOutcome } from '@/utils/agentLand'
 import { AgentNotices } from './AgentNotices'
-import { ERROR_TEXT } from './styles'
+import { ERROR_TEXT } from '@/components/ui/styles'
 
 /** How the last land ended: a status line (with loom's notices) for a landed or already-landed branch, an alert for a failure. Notice text is a React text child. */
 export function AgentLandOutcome({ outcome }: { outcome: LandOutcome }): ReactElement {

@@ -8,7 +8,7 @@ import { useAgentJobLog } from '@/hooks/useAgentSession'
 import { atFollowEdge, clockTickMs, isLiveJob, jobGlyph, jobLine, jobStateText, jobTitle, jobTone, shownJob } from '@/utils/agentJobs'
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
-import { BORDER, ERROR_TEXT, MUTED } from './styles'
+import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
 
 interface JobLogBodyProps {
   item: DockItem

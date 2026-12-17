@@ -9,7 +9,7 @@ import type { HeldTurns } from '@/utils/loomTurns'
 import { NeedsYou } from './NeedsYou'
 import { ReplyBox } from './ReplyBox'
 import { TurnList } from './TurnList'
-import { ERROR_TEXT, MUTED } from './styles'
+import { ERROR_TEXT, MUTED } from '@/components/ui/styles'
 
 // A reader this close to the bottom (px) follows a refreshed conversation down.
 const BOTTOM_MARGIN = 48

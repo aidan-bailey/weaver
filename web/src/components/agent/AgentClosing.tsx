@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/Button'
 import { useCloseAgentSession, useCopyAgentNow, useSkipAgentWrapUp } from '@/hooks/useAgentSession'
 import { closeStepKey, isCloseFailed, isClosing, liveJobCount } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
-import { ATTENTION, ERROR_TEXT, MUTED } from './styles'
+import { ATTENTION, ERROR_TEXT, MUTED } from '@/components/ui/styles'
 
 // The close steps that have progress text; 'closed' and 'failed' end the progress.
 const STEP_TEXT = new Set(['wrapping_up', 'pausing', 'waiting_jobs', 'copying', 'archiving', 'killing'])

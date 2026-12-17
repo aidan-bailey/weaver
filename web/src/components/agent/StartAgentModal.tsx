@@ -21,7 +21,7 @@ import {
 import { agentEnvOwnerText, agentEnvSelection, toggleAgentEnvPick } from '@/utils/agentEnv'
 import { getLocalizedError } from '@/utils/apiError'
 import { SplitWorkItemModal } from './SplitWorkItemModal'
-import { BORDER, ERROR_TEXT, MUTED, TEXT_INPUT } from './styles'
+import { BORDER, ERROR_TEXT, MUTED, TEXT_INPUT } from '@/components/ui/styles'
 
 interface StartAgentModalProps {
   projectKey: string

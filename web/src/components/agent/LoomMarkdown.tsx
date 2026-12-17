@@ -1,7 +1,7 @@
 // Ported from loom internal/web/ui/src/conversation/Markdown.tsx @ e68262ec.
 import type { ReactElement, ReactNode } from 'react'
 import type { MdNode } from '@/api/loomTypes'
-import { BORDER, MUTED } from './styles'
+import { BORDER, MUTED } from '@/components/ui/styles'
 
 const ALIGN: Record<string, string> = { left: 'text-left', right: 'text-right', center: 'text-center' }
 

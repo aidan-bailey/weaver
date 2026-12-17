@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Modal } from '@/components/ui/Modal'
 import { Button } from '@/components/ui/Button'
 import { MAX_MESSAGE_BYTES, utf8Length } from '@/utils/loomAsks'
-import { ERROR_TEXT, TEXT_INPUT } from './styles'
+import { ERROR_TEXT, TEXT_INPUT } from '@/components/ui/styles'
 
 interface AskTextModalProps {
   title: string

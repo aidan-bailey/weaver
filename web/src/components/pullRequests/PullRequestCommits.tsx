@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { Spinner } from '@/components/ui/Spinner'
-import { ERROR_TEXT, MUTED } from '@/components/agent/styles'
+import { ERROR_TEXT, MUTED } from '@/components/ui/styles'
 import { PullRequestTime } from '@/components/pullRequests/PullRequestBits'
 import { getLocalizedError } from '@/utils/apiError'
 import { shortHash, type CompareView } from '@/utils/pullRequests'

@@ -13,7 +13,8 @@ import { spansNamespaces, type DockItem } from '@/utils/agentDock'
 import { AGENT_BADGE_COLOR, agentBadge } from '@/utils/agentSession'
 import { currentEntryKey, railEntries, workspacePath } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
-import { AGENT_DOT, BORDER, ERROR_TEXT, MUTED } from './styles'
+import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
+import { AGENT_DOT } from './styles'
 
 interface AgentRailProps {
   /** The user's agents in the order to list them; undefined while they load. */

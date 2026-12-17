@@ -5,7 +5,7 @@ import { Avatar } from '@/components/ui/Avatar'
 import { Button } from '@/components/ui/Button'
 import { ConfirmCheck } from '@/components/ui/ConfirmCheck'
 import { GuardedLink, PullRequestStateBadge } from '@/components/pullRequests/PullRequestBits'
-import { ERROR_TEXT, MUTED } from '@/components/agent/styles'
+import { ERROR_TEXT, MUTED } from '@/components/ui/styles'
 import { pullRef, type MergeBlock } from '@/utils/pullRequests'
 
 interface PullRequestHeaderProps {

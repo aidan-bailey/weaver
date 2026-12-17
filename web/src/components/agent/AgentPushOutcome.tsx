@@ -4,7 +4,7 @@ import { Check } from 'lucide-react'
 import { getLocalizedError } from '@/utils/apiError'
 import { pushedText, type PushOutcome } from '@/utils/agentPush'
 import { AgentNotices } from './AgentNotices'
-import { ERROR_TEXT } from './styles'
+import { ERROR_TEXT } from '@/components/ui/styles'
 
 /**
  * How the last push ended: a status line (with loom's notices) for a pushed branch, an alert for a failure. `branch` is

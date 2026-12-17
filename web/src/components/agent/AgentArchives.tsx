@@ -12,7 +12,7 @@ import { getLocalizedError } from '@/utils/apiError'
 import { AgentCost } from './AgentCost'
 import { AgentBranchHead, AgentPR, AgentWhereabouts } from './AgentWhereabouts'
 import { TurnList } from './TurnList'
-import { BORDER, ERROR_TEXT, MUTED } from './styles'
+import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
 
 interface AgentArchivesProps {
   projectKey: string

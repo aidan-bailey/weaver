@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import type { PullRequestDetail } from '@/api/pullRequests'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
-import { MUTED } from '@/components/agent/styles'
+import { MUTED } from '@/components/ui/styles'
 import { pullRef, shortHash } from '@/utils/pullRequests'
 
 interface MergePullRequestModalProps {

@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import type { AgentQueuedStart as QueuedStart } from '@/api/agentSessions'
 import { queuedStartLine } from '@/utils/agentSession'
 import { localTimeFormatter } from '@/utils/localTime'
-import { ATTENTION, ERROR_TEXT } from './styles'
+import { ATTENTION, ERROR_TEXT } from '@/components/ui/styles'
 
 interface AgentQueuedStartProps {
   queuedStart: QueuedStart | null | undefined

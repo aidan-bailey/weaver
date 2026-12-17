@@ -92,6 +92,14 @@ func TestDB_UpdateState_WaitRule(t *testing.T) {
 	// 1. The first wait starts at the floor: the previous synced_at, later than loom's old since.
 	store("1", needsYou(loomSince(waitAt(9, 0, 0))), waitAt(10, 0, 30))
 	wantWait(t, db, id, "1 needs_you", waitPtr(waitAt(10, 0, 0)), nil)
+	// The same statement stores loom's since as loom wrote it.
+	var statusSince sql.NullString
+	if err := db.QueryRow(`SELECT status_since FROM loom_sessions WHERE id = $1`, id).Scan(&statusSince); err != nil {
+		t.Fatalf("reading status_since: %v", err)
+	}
+	if want := "2026-01-01T09:00:00Z"; statusSince.String != want {
+		t.Errorf("1: status_since = %q (valid %v), want %q", statusSince.String, statusSince.Valid, want)
+	}
 
 	// 2. The same wait stored again keeps its start and the mark the check set.
 	runSQL(t, db, `UPDATE loom_sessions SET wait_notified_at = $2 WHERE id = $1`, id, waitAt(10, 1, 0))

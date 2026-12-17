@@ -116,8 +116,7 @@ func fakeClaude() {
 			// Two targets and a description too large for an approval card.
 			call("update_items", json.RawMessage(`{"updates":[{"items":["TF-1","TF-2"],"description":"`+strings.Repeat("x", approvalInputMaxBytes)+`"}]}`))
 		case strings.Contains(text, "huge drop"):
-			// One removal that drops actions, with a description too large for an approval card.
-			call("save_workflow", json.RawMessage(`{"workflow":"Dev","description":"`+strings.Repeat("x", approvalInputMaxBytes)+`","statuses":[{"name":"review","remove":true}],"drops_actions_on":["review -> done"]}`))
+			call("save_workflow", hugeDropInput())
 		case strings.Contains(text, "huge single"):
 			call("update_items", json.RawMessage(`{"updates":[{"items":["TF-1"],"description":"`+strings.Repeat("x", approvalInputMaxBytes)+`"}]}`))
 		case strings.Contains(text, "delete"):
@@ -750,6 +749,12 @@ func TestManager_ApproveAllCoversABatchTooLargeToShow(t *testing.T) {
 	}
 }
 
+// hugeDropInput is a save_workflow input with one removal that drops actions
+// and a description too large for an approval card.
+func hugeDropInput() json.RawMessage {
+	return json.RawMessage(`{"workflow":"Dev","description":"` + strings.Repeat("x", approvalInputMaxBytes) + `","statuses":[{"name":"review","remove":true}],"drops_actions_on":["review -> done"]}`)
+}
+
 // A save_workflow call that drops actions, with an input too large for the
 // card, is denied without asking: the summary line cuts the drops it must name.
 func TestManager_DropTooLargeToShowIsDenied(t *testing.T) {
@@ -762,6 +767,14 @@ func TestManager_DropTooLargeToShowIsDenied(t *testing.T) {
 	}
 	if fin := lastOf(evs, assistant.EventToolFinished); !fin.IsError {
 		t.Fatal("a drop too large to show must be denied")
+	}
+	// The tool-finished event carries no text, so the message the model reads
+	// is checked by asking again on the live process. A request that asked
+	// instead would wait for an answer: the deadline ends it as a cancel.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if allow, msg := h.m.RequestApproval(ctx, h.conv, "mcp__weaver__save_workflow", hugeDropInput()); allow || msg != approvalTooLargeMessage {
+		t.Fatalf("answer = (%v, %q), want a deny with approvalTooLargeMessage", allow, msg)
 	}
 }
 

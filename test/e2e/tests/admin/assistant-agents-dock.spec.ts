@@ -180,6 +180,10 @@ test.describe('AI assistant: the dock with two agents', () => {
   });
 
   test.afterEach(async ({ request }) => {
+    // A test that failed or timed out early leaves neither the reply hold armed nor a held reply for the next one:
+    // after a timeout the test's own finally may never run, and this hook still does.
+    await resetStub(request);
+    await releaseStubRuns(request);
     for (const key of itemProjects.splice(0)) await api.deleteProject(request, specAdmin().token, key).catch(() => {});
   });
 
@@ -333,7 +337,8 @@ test.describe('AI assistant: the dock with two agents', () => {
       await expect(tabs.reader).toHaveAttribute('aria-pressed', 'true');
       // The chat list is polled every 5 s while a chat is busy: it shows the turn under way, then its reply as new.
       await expect(tabs.assistant).toHaveAccessibleDescription('Replying', { timeout: 15000 });
-      expect(await releaseStubRuns(request)).toBe(1);
+      // The chat reads as busy once the API has the turn, which can be before the stub has reached the hold.
+      await expect.poll(() => releaseStubRuns(request), { timeout: 15000 }).toBe(1);
       await expect(tabs.assistant).toHaveAccessibleDescription('New reply', { timeout: 15000 });
       await expect(tabs.reader).not.toHaveAccessibleDescription('New reply');
 
@@ -343,9 +348,6 @@ test.describe('AI assistant: the dock with two agents', () => {
       await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(2, { timeout: 15000 });
       await expect(tabs.assistant).not.toHaveAccessibleDescription('New reply');
     } finally {
-      // A test that failed early leaves neither the hold nor a held reply for the next one.
-      await resetStub(request);
-      await releaseStubRuns(request);
       await api.deleteAssistantAgent(request, getAdminToken(), key);
     }
   });

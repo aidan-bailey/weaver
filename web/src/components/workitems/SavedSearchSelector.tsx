@@ -254,7 +254,6 @@ export function SavedSearchSelector({
       ) : (
         <div className="relative" ref={dropdownRef} role="group" aria-label={t('savedSearches.placeholder')}>
           <button
-            aria-haspopup="true"
             aria-expanded={open}
             onClick={() => {
               if (!open) {

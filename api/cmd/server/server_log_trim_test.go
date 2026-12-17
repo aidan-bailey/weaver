@@ -71,7 +71,7 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-func runTrim(t *testing.T, settings *blockingSettings, rec service.ActivityRecorder) (cancel context.CancelFunc, done <-chan struct{}) {
+func runTrim(t *testing.T, settings *blockingSettings, rec service.ActivityRecorder, interval time.Duration) (cancel context.CancelFunc, done <-chan struct{}) {
 	t.Helper()
 	reader := service.NewServerLogRetentionReader(settings, model.ServerLogRetention{MaxAgeDays: 30, MaxSizeMB: 1024}, zerolog.Nop())
 	trimmer := service.NewServerLogTrimmer(nil, reader, time.Now, time.Second)
@@ -79,7 +79,7 @@ func runTrim(t *testing.T, settings *blockingSettings, rec service.ActivityRecor
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		runServerLogTrim(ctx, trimmer, rec, 5*time.Millisecond)
+		runServerLogTrim(ctx, trimmer, rec, interval)
 	}()
 	return cancel, finished
 }
@@ -99,7 +99,7 @@ func TestRunServerLogTrim_ShutdownCancelIsNotLoggedAsAFailure(t *testing.T) {
 	buf := captureLog(t)
 	settings := &blockingSettings{reading: make(chan struct{})}
 	rec := &recordedEntries{}
-	cancel, done := runTrim(t, settings, rec)
+	cancel, done := runTrim(t, settings, rec, 5*time.Millisecond)
 
 	waitClosed(t, settings.reading, "the trim to start reading")
 	cancel()
@@ -118,7 +118,7 @@ func TestRunServerLogTrim_FailureIsLoggedAndRecorded(t *testing.T) {
 	buf := captureLog(t)
 	settings := &blockingSettings{reading: make(chan struct{}), err: errors.New("connection refused")}
 	rec := &recordedEntries{}
-	cancel, done := runTrim(t, settings, rec)
+	cancel, done := runTrim(t, settings, rec, 5*time.Millisecond)
 	defer func() { cancel(); waitClosed(t, done, "runServerLogTrim to return") }()
 
 	waitClosed(t, settings.reading, "the trim to start reading")
@@ -142,5 +142,30 @@ func TestRunServerLogTrim_FailureIsLoggedAndRecorded(t *testing.T) {
 	defer rec.mu.Unlock()
 	if rec.entries[0].Outcome != model.ServerLogOutcomeError {
 		t.Errorf("outcome = %q, want error", rec.entries[0].Outcome)
+	}
+}
+
+// The first trim runs at start, not an interval later: a process that
+// restarts more often than the interval would otherwise never trim.
+func TestRunServerLogTrim_TrimsAtStart(t *testing.T) {
+	captureLog(t)
+	settings := &blockingSettings{reading: make(chan struct{}), err: errors.New("connection refused")}
+	rec := &recordedEntries{}
+	cancel, done := runTrim(t, settings, rec, time.Hour)
+	defer func() { cancel(); waitClosed(t, done, "runServerLogTrim to return") }()
+
+	waitClosed(t, settings.reading, "the first trim to start")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		rec.mu.Lock()
+		n := len(rec.entries)
+		rec.mu.Unlock()
+		if n == 1 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("recorded %d entries an hour's interval in, want the start's trim", n)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

@@ -1617,41 +1617,52 @@ func main() {
 	log.Info().Msg("server stopped")
 }
 
-// runServerLogTrim trims the server log every interval until ctx ends and
-// records each run as a task entry. It runs only in a process that writes the
-// log to Postgres itself: with NATS the worker's scheduler trims it.
+// runServerLogTrim trims the server log at start and then every interval
+// until ctx ends, recording each run as a task entry. The first run does not
+// wait for the ticker: a process that restarts more often than the interval
+// would never trim. It runs only in a process that writes the log to Postgres
+// itself: with NATS the worker's scheduler trims it.
 func runServerLogTrim(ctx context.Context, trimmer *service.ServerLogTrimmer, rec service.ActivityRecorder, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
+		if !trimServerLogOnce(ctx, trimmer, rec) {
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
-		start := time.Now()
-		err := trimmer.Trim(ctx)
-		if ctx.Err() != nil {
-			// The shutdown cut the run short: not a failure to report.
-			return
-		}
-		if err != nil {
-			log.Error().Err(err).Msg("server log trim failed")
-		}
-		e := model.ServerLogEntry{
-			Kind:       model.ServerLogKindTask,
-			Name:       "serverlog.retention",
-			Trigger:    model.ServerLogTriggerSchedule,
-			ActorType:  model.ServerLogActorSystem,
-			DurationMS: time.Since(start).Milliseconds(),
-			Outcome:    model.ServerLogOutcomeOK,
-		}
-		if err != nil {
-			e.Outcome = model.ServerLogOutcomeError
-			e.ErrorKey, _ = model.ErrorKey(err)
-		}
-		rec.Record(ctx, e)
 	}
+}
+
+// trimServerLogOnce runs one trim and records it, and reports false when ctx
+// ended during it.
+func trimServerLogOnce(ctx context.Context, trimmer *service.ServerLogTrimmer, rec service.ActivityRecorder) bool {
+	start := time.Now()
+	err := trimmer.Trim(ctx)
+	if ctx.Err() != nil {
+		// The shutdown cut the run short: not a failure to report.
+		return false
+	}
+	if err != nil {
+		log.Error().Err(err).Msg("server log trim failed")
+	}
+	e := model.ServerLogEntry{
+		Kind:       model.ServerLogKindTask,
+		Name:       "serverlog.retention",
+		Trigger:    model.ServerLogTriggerSchedule,
+		ActorType:  model.ServerLogActorSystem,
+		DurationMS: time.Since(start).Milliseconds(),
+		Outcome:    model.ServerLogOutcomeOK,
+	}
+	if err != nil {
+		e.Outcome = model.ServerLogOutcomeError
+		e.ErrorKey, _ = model.ErrorKey(err)
+	}
+	rec.Record(ctx, e)
+	return true
 }
 
 // initEventPublisher returns the event publisher and the NATS connection. The

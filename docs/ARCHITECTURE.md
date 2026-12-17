@@ -2603,7 +2603,9 @@ Design: [server activity log](superpowers/specs/2026-12-13-server-activity-log-d
   `kind`, `actor_type` and `status_class` (comma-separated), `user`, `key_id`, `session_id`, `method`,
   `q` (in `name` or `path`), `request_id`, `item` (a display ID), `outcome`, `cursor` and `limit`
   (default 50, at most 200); an unknown value is 400. The system list also takes `namespace`, a slug or
-  `none` for entries without one. The response is `{data, meta: {has_more, cursor}}`, newest first,
+  `none` for entries without one. Project keys are unique only within a namespace, so on the system
+  list `item=KEY-N` matches that display ID in every namespace; with `namespace` it matches that
+  namespace's item alone, since the two filters combine. The response is `{data, meta: {has_more, cursor}}`, newest first,
   and only the detail endpoint carries `metadata`. Stats is a full-table aggregate (`total_bytes`,
   `entries`, `oldest_at`, and `pending`, the entries waiting in the stream, absent without NATS).
 - **The pages.** System Settings → Logs at `/admin/logs` (`web/src/pages/SystemLogsPage.tsx`) is the

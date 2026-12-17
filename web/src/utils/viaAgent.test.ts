@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { eventViaAgentName } from './viaAgent'
+import { commentViaAgentName, eventViaAgentName } from './viaAgent'
 
 describe('eventViaAgentName', () => {
   it('returns the agent name an event carries', () => {
@@ -15,5 +15,20 @@ describe('eventViaAgentName', () => {
     ['a non-string name', { via_agent_name: 7 }],
   ])('returns null for %s', (_label, metadata) => {
     expect(eventViaAgentName(metadata as Record<string, unknown> | null | undefined)).toBeNull()
+  })
+})
+
+describe('commentViaAgentName', () => {
+  it('returns the name of the agent a comment came through', () => {
+    expect(commentViaAgentName({ key: 'designer', name: 'Designer' })).toBe('Designer')
+  })
+
+  it.each([
+    ['no agent (null)', null],
+    ['no agent (undefined)', undefined],
+    ['an empty name', { key: 'x', name: '' }],
+    ['a blank name', { key: 'y', name: '  ' }],
+  ])('returns null for %s', (_label, via) => {
+    expect(commentViaAgentName(via)).toBeNull()
   })
 })

@@ -703,6 +703,8 @@ func TestGetItems_CommentLineShowsTheAgent(t *testing.T) {
 		{"id": "c2", "author_id": "u1", "body": "From the user", "visibility": "public", "created_at": "2026-12-04T00:00:00Z"},
 		{"id": "c3", "author_id": "u1", "body": "Nameless agent", "visibility": "public", "created_at": "2026-12-05T00:00:00Z",
 			"via_agent": map[string]any{"key": "x", "name": ""}},
+		{"id": "c4", "author_id": "u1", "body": "Blank-named agent", "visibility": "public", "created_at": "2026-12-06T00:00:00Z",
+			"via_agent": map[string]any{"key": "y", "name": "  "}},
 	})
 	text, isErr := runTool(t, handleGetItems, map[string]any{"items": []string{"TF-7"}, "include": []string{"comments"}})
 	if isErr {
@@ -712,6 +714,7 @@ func TestGetItems_CommentLineShowsTheAgent(t *testing.T) {
 		"**Ada** · via Designer · 2026-12-03T00:00:00Z · comment id c1\n",
 		"**Ada** · 2026-12-04T00:00:00Z · comment id c2\n",
 		"**Ada** · 2026-12-05T00:00:00Z · comment id c3\n",
+		"**Ada** · 2026-12-06T00:00:00Z · comment id c4\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("result lacks %q:\n%s", want, text)
@@ -740,6 +743,7 @@ func TestGetItems_HistoryLineShowsTheAgent(t *testing.T) {
 		event("c", map[string]any{"via_agent_name": 7}),
 		event("d", map[string]any{"via_agent_name": ""}),
 		event("e", nil),
+		event("f", map[string]any{"via_agent_name": "  "}),
 	})
 	text, isErr := runTool(t, handleGetItems, map[string]any{"items": []string{"TF-7"}, "include": []string{"history"}})
 	if isErr {
@@ -751,6 +755,7 @@ func TestGetItems_HistoryLineShowsTheAgent(t *testing.T) {
 		"- T-c priority_changed by Ada (priority: medium → high)\n",
 		"- T-d priority_changed by Ada (priority: medium → high)\n",
 		"- T-e priority_changed by Ada (priority: medium → high)\n",
+		"- T-f priority_changed by Ada (priority: medium → high)\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("result lacks %q:\n%s", want, text)

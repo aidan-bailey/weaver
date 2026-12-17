@@ -7,6 +7,7 @@ import { Avatar } from '@/components/ui/Avatar'
 import { Button } from '@/components/ui/Button'
 import { ScrollableDate } from '@/components/ui/ScrollableDate'
 import { ViaAgentMark } from '@/components/workitems/ViaAgentMark'
+import { commentViaAgentName } from '@/utils/viaAgent'
 import { useCreateInlineComment } from '@/hooks/useWorkItems'
 import type { Comment } from '@/api/workitems'
 
@@ -145,7 +146,10 @@ export function InlineCommentThread({
               <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
                 {authorName(c.author_id)}
               </span>
-              {c.via_agent && <ViaAgentMark name={c.via_agent.name} />}
+              {(() => {
+                const viaName = commentViaAgentName(c.via_agent)
+                return viaName ? <ViaAgentMark name={viaName} /> : null
+              })()}
               <ScrollableDate date={c.created_at} />
             </div>
             <div className="prose prose-sm dark:prose-invert max-w-none text-gray-900 dark:text-gray-100 break-words pl-7">

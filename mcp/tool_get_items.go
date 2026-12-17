@@ -168,7 +168,7 @@ func loadItemView(c *Client, ref string, include []string, commentsSkip int) ite
 						actor = e.Actor.DisplayName
 					}
 					fmt.Fprintf(&sb, "- %s %s by %s", e.CreatedAt, e.EventType, actor)
-					if name, ok := e.Metadata["via_agent_name"].(string); ok && name != "" {
+					if name := viaAgentName(e.Metadata["via_agent_name"]); name != "" {
 						fmt.Fprintf(&sb, " via %s", name)
 					}
 					if e.FieldName != nil {
@@ -348,6 +348,14 @@ func formatRepoLine(r SourceRepo) string {
 	return name
 }
 
+// viaAgentName is the agent name a via-agent mark shows, or "" for none: a
+// name that is not a string, or is blank after trimming, draws no mark, as on
+// the web (web/src/utils/viaAgent.ts).
+func viaAgentName(name any) string {
+	s, _ := name.(string)
+	return strings.TrimSpace(s)
+}
+
 func formatComment(cm Comment, names map[string]string) string {
 	author := "unknown"
 	if cm.AuthorID != nil {
@@ -358,8 +366,10 @@ func formatComment(cm Comment, names map[string]string) string {
 		flag = " [internal]"
 	}
 	via := ""
-	if cm.ViaAgent != nil && cm.ViaAgent.Name != "" {
-		via = " · via " + cm.ViaAgent.Name
+	if cm.ViaAgent != nil {
+		if name := viaAgentName(cm.ViaAgent.Name); name != "" {
+			via = " · via " + name
+		}
 	}
 	return fmt.Sprintf("**%s**%s · %s · comment id %s%s\n%s\n\n", author, via, cm.CreatedAt, cm.ID, flag, strings.TrimRight(cm.Body, "\n"))
 }

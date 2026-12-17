@@ -103,17 +103,18 @@ export function pushSeen(facts: BranchFacts | null): PushSeen | null {
 
 /**
  * pushFailureShown: whether a failed push's own alert still shows. A loom with push state (`facts.push`) reports the
- * branch itself, in a status line, so the alert goes once that state has moved on from what the failure recorded: a
- * later push, a later failure, or another status. Only loom's values are compared, never the browser's clock, and a
- * status that already read pushed when the failure came back does not hide it. A failure that recorded no push
- * state goes once the status reads pushed. Without push state the alert is the only report.
+ * branch itself, in a status line, so the alert goes once loom has pushed or failed since the failure was recorded
+ * (its `at` or `error_at` differs from the snapshot), or once the status reads pushed where it did not then. Only
+ * loom's values are compared, never the browser's clock. Any other change of status (a new commit turning pushed
+ * into behind) leaves it: loom has not reported this failure. A failure recorded with no push state held has a
+ * snapshot of none, so any push state loom reports differs from it. Without push state the alert is the only report.
  */
 export function pushFailureShown(outcome: { seen: PushSeen | null }, facts: BranchFacts): boolean {
   const now = pushSeen(facts)
   if (now === null) return true
   const { seen } = outcome
-  if (seen === null) return now.kind !== 'pushed'
-  return now.at === seen.at && now.error_at === seen.error_at && now.kind === seen.kind
+  if (now.at !== seen?.at || now.error_at !== seen?.error_at) return false
+  return now.kind !== 'pushed' || seen?.kind === 'pushed'
 }
 
 /** pushNowOffered: "Push now" shows after a failure, with push on commit off, and while commits wait; never once pushed or with nothing to push. */

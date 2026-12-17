@@ -254,9 +254,15 @@ describe('pushFailureShown', () => {
     expect(pushFailureShown(failedSeeing(future), facts(past))).toBe(false)
   })
 
-  it('keeps a failure recorded with no push state known until the status reads pushed', () => {
+  it('keeps it when the status moves away from pushed with no new push or failure, such as on a new commit', () => {
+    const pushed = push({ head: A, at: '2026-12-15T09:59:00Z' })
+    expect(pushFailureShown(failedSeeing(pushed), facts(pushed, B))).toBe(true)
+    expect(pushFailureShown(failedSeeing(pushed), facts(pushed, B, 0))).toBe(true)
+  })
+
+  it('reads a failure recorded with no push state as a snapshot of none, so a later loom failure drops it', () => {
     const unseen = { kind: 'failed' as const, error: new Error('x'), seen: null }
-    expect(pushFailureShown(unseen, facts(earlier))).toBe(true)
-    expect(pushFailureShown(unseen, facts(push({ head: A, at: 't' })))).toBe(false)
+    expect(pushFailureShown(unseen, facts(push({ head: B, at: earlier.at, error: 'rejected', error_at: '2026-12-15T10:00:00Z' })))).toBe(false)
+    expect(pushFailureShown(unseen, facts(null))).toBe(true)
   })
 })

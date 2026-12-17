@@ -154,6 +154,37 @@ describe('createAgentLiveRegistry', () => {
     expect(listener).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps a signal the stream delivers from inside start, before acquire returns', () => {
+    const reg = createAgentLiveRegistry()
+    const listener = vi.fn()
+    reg.subscribe(listener)
+    const stop = vi.fn()
+    const release = reg.acquire('k', () => {
+      reg.setLive('k', true)
+      reg.bumpTurns('k')
+      return stop
+    })
+    expect(reg.get('k')).toEqual({ live: true, turns: 1 })
+    expect(listener).toHaveBeenCalledTimes(2)
+    // The state survives to be released: the stream's stop runs once, and the key is forgotten.
+    release()
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(reg.get('k')).toBe(NO_AGENT_LIVE)
+  })
+
+  it('notifies nobody on the release of a key whose state never changed', () => {
+    const reg = createAgentLiveRegistry()
+    const first = reg.acquire('k', () => () => {})
+    const second = reg.acquire('k', () => () => {})
+    reg.setLive('k', false) // not a change
+    const listener = vi.fn()
+    reg.subscribe(listener)
+    first()
+    second()
+    expect(reg.get('k')).toBe(NO_AGENT_LIVE)
+    expect(listener).not.toHaveBeenCalled()
+  })
+
   it('keeps keys apart', () => {
     const reg = createAgentLiveRegistry()
     reg.acquire('a', () => () => {})

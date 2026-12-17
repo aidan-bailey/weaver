@@ -1,5 +1,6 @@
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test, expect, type TestProject, type TestUser } from '../../lib/fixtures';
+import { withCleanup } from '../../lib/cleanup';
 import {
   STUB_HEAD,
   loomSessionId,
@@ -8,6 +9,7 @@ import {
   setUpPullRequestItem,
   startAgentAndWait,
 } from '../../lib/loom';
+import { pullsUrl } from '../../lib/pullRequests';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 const ITEM_TITLE = 'Fix login redirect';
@@ -29,6 +31,11 @@ test.describe('Agents workspace pull request', () => {
   /** An item with a started agent on the mirrored branch, a diff that opens the side panel, and the branch one commit ahead. */
   async function setUpSession(request: APIRequestContext, testUser: TestUser, testProject: TestProject) {
     const { repo, item } = await setUpPullRequestItem(request, testUser, testProject);
+    return { repo, ...(await startSession(request, testUser, testProject, item)) };
+  }
+
+  /** Starts the item's agent and gives its stub session the diff and the commit ahead that setUpSession gives. */
+  async function startSession(request: APIRequestContext, testUser: TestUser, testProject: TestProject, item: { item_number: number }) {
     await startAgentAndWait(request, testUser, testProject.key, item.item_number);
     const sessionId = await loomSessionId(request, testUser, testProject.key, item.item_number);
     await setStubWhereabouts(request, sessionId, { head: STUB_HEAD, ahead: 1 });
@@ -47,8 +54,34 @@ test.describe('Agents workspace pull request', () => {
         },
       ],
     });
-    return { repo, item, sessionId, path: `/user/agents/d/${testProject.key}-${item.item_number}` };
+    return { item, sessionId, path: `/user/agents/d/${testProject.key}-${item.item_number}` };
   }
+
+  /** Opens the item's first listed session as a pull request through the API, as an agent or another tab would. */
+  async function openForItem(request: APIRequestContext, testUser: TestUser, testProject: TestProject, itemNumber: number) {
+    const headers = { Authorization: `Bearer ${testUser.token}` };
+    const sessions = await request.get(`${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${itemNumber}/pull-requests/sessions`, { headers });
+    if (!sessions.ok()) throw new Error(`List sessions failed (${sessions.status()}): ${await sessions.text()}`);
+    const sessionId: string = (await sessions.json()).data[0].id;
+    const opened = await request.post(pullsUrl(testProject.key), {
+      headers,
+      data: { session_id: sessionId, title: 'Opened outside the page', description: 'Opened by the spec.' },
+    });
+    if (opened.status() !== 201) throw new Error(`Open pull request failed (${opened.status()}): ${await opened.text()}`);
+    const pr = (await opened.json()).data;
+    return { repoId: pr.repository.id as string, number: pr.number as number };
+  }
+
+  /** Closes a pull request the test opened, so it holds its branch no longer. */
+  async function closePull(request: APIRequestContext, testUser: TestUser, testProject: TestProject, pr: { repoId: string; number: number }) {
+    const res = await request.post(`${pullsUrl(testProject.key)}/${pr.repoId}/${pr.number}/close`, {
+      headers: { Authorization: `Bearer ${testUser.token}` },
+    });
+    if (!res.ok()) throw new Error(`Close pull request failed (${res.status()}): ${await res.text()}`);
+  }
+
+  const isOpenPost = (r: { method(): string; url(): string }, projectKey: string) =>
+    r.method() === 'POST' && new URL(r.url()).pathname.endsWith(`/projects/${projectKey}/pull-requests`);
 
   test('open a pull request from the Changes tab', async ({ page, request, testUser, testProject }) => {
     // Agent set-up and the mirror's first sync outrun Playwright's 30 s default.
@@ -106,5 +139,39 @@ test.describe('Agents workspace pull request', () => {
     await expect(panel.getByRole('link', { name: LINK, exact: true })).toBeVisible({ timeout: 15000 });
     await expect(headerLinkOf(page)).toHaveText(LINK);
     await expect(panel.getByRole('button', { name: 'Open pull request', exact: true })).toHaveCount(0);
+  });
+
+  test('a pull request opened while the dialog is up closes the dialog and shows in the Changes tab', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { item, path } = await setUpSession(request, testUser, testProject);
+
+    await page.goto(path);
+    const panel = panelOf(page);
+    await expect(panel).toBeVisible({ timeout: 15000 });
+    await panel.getByRole('button', { name: 'Open pull request', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading', { name: 'Open pull request', exact: true })).toBeVisible();
+
+    // The session's own pull request opens elsewhere while the dialog is up.
+    const pr = await openForItem(request, testUser, testProject, item.item_number);
+    await withCleanup(
+      'opened meanwhile',
+      async () => {
+        const refused = page.waitForResponse((r) => isOpenPost(r.request(), testProject.key));
+        await dialog.getByRole('button', { name: 'Open pull request', exact: true }).click();
+        const answer = await refused;
+        expect(answer.status()).toBe(409);
+        expect((await answer.json()).error).toMatchObject({ error_key: 'pull_request_already_open' });
+
+        // The dialog closes on the refusal, and the refetch the refusal starts shows the pull request; the session's
+        // own poll would take longer than this to bring it.
+        await expect(dialog).toHaveCount(0, { timeout: 5000 });
+        await expect(page.getByText('This session already has an open pull request.')).toHaveCount(0);
+        await expect(panel.getByRole('link', { name: LINK, exact: true })).toBeVisible({ timeout: 10000 });
+        await expect(headerLinkOf(page)).toHaveText(LINK);
+        await expect(panel.getByRole('button', { name: 'Open pull request', exact: true })).toHaveCount(0);
+      },
+      () => closePull(request, testUser, testProject, pr),
+    );
   });
 });

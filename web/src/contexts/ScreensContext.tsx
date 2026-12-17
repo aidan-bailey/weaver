@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
 import { PANEL_START, closePanel, type PanelState } from '@/utils/screenPanel'
@@ -14,6 +14,10 @@ interface ScreensValue {
   picks: (conv: string) => HeldPick[]
   holdPickFor: (conv: string, p: HeldPick) => void
   dropPickFor: (conv: string, index: number) => void
+  /** A send carrying `sent` is on its way: a click that repeats the last of them is held, as it is not what stays. Ended by dropSentFor or sendEndedFor. */
+  sendingFor: (conv: string, sent: HeldPick[]) => void
+  /** A send failed or was abandoned: its picks stay held, and are no longer in flight. */
+  sendEndedFor: (conv: string) => void
   /** A send was accepted: the picks it carried leave the chat's held ones, and any clicked since stay. */
   dropSentFor: (conv: string, sent: HeldPick[]) => void
   /** New chat: the chat's picks and panel go back to the start. */
@@ -59,11 +63,29 @@ export function ScreensProvider({ children }: { children: ReactNode }) {
       return next === cur ? all : { ...all, [conv]: next }
     })
   }, [])
-  const holdPickFor = useCallback((conv: string, p: HeldPick) => setPicks(conv, (h) => holdPick(h, p)), [setPicks])
+  // The picks each chat's running send carries; a ref, as no render reads it.
+  const inFlight = useRef<Record<string, HeldPick[]>>({})
+  const holdPickFor = useCallback(
+    (conv: string, p: HeldPick) => setPicks(conv, (h) => holdPick(h, p, inFlight.current[conv] ?? NO_PICKS)),
+    [setPicks],
+  )
+  const sendingFor = useCallback((conv: string, sent: HeldPick[]) => {
+    inFlight.current[conv] = sent
+  }, [])
+  const sendEndedFor = useCallback((conv: string) => {
+    delete inFlight.current[conv]
+  }, [])
   const dropPickFor = useCallback((conv: string, index: number) => setPicks(conv, (h) => dropPick(h, index)), [setPicks])
-  const dropSentFor = useCallback((conv: string, sent: HeldPick[]) => setPicks(conv, (h) => dropSent(h, sent)), [setPicks])
+  const dropSentFor = useCallback(
+    (conv: string, sent: HeldPick[]) => {
+      delete inFlight.current[conv]
+      setPicks(conv, (h) => dropSent(h, sent))
+    },
+    [setPicks],
+  )
   const forgetChat = useCallback(
     (conv: string) => {
+      delete inFlight.current[conv]
       setPicks(conv, () => NO_PICKS)
       // New chat deleted every screen, so what this page has seen is 0, not unknown: the first screen after
       // it must open the panel.
@@ -73,8 +95,8 @@ export function ScreensProvider({ children }: { children: ReactNode }) {
   )
 
   const value = useMemo(
-    () => ({ panel, setPanel, picks, holdPickFor, dropPickFor, dropSentFor, forgetChat }),
-    [panel, setPanel, picks, holdPickFor, dropPickFor, dropSentFor, forgetChat],
+    () => ({ panel, setPanel, picks, holdPickFor, dropPickFor, sendingFor, sendEndedFor, dropSentFor, forgetChat }),
+    [panel, setPanel, picks, holdPickFor, dropPickFor, sendingFor, sendEndedFor, dropSentFor, forgetChat],
   )
   return <ScreensContext.Provider value={value}>{children}</ScreensContext.Provider>
 }
@@ -85,6 +107,8 @@ const outside: ScreensValue = {
   picks: () => NO_PICKS,
   holdPickFor: () => {},
   dropPickFor: () => {},
+  sendingFor: () => {},
+  sendEndedFor: () => {},
   dropSentFor: () => {},
   forgetChat: () => {},
 }

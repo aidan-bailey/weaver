@@ -20,10 +20,14 @@ function samePick(a: HeldPick, b: HeldPick): boolean {
   return a.screen === b.screen && a.choice === b.choice && a.text === b.text && a.id === b.id
 }
 
-/** Holds `p` after the others: one equal to the last held is not added again, and the oldest goes past the cap. */
-export function holdPick(held: HeldPick[], p: HeldPick): HeldPick[] {
+/**
+ * Holds `p` after the others: one equal to the last held is not added again, and the oldest goes past the cap.
+ * A held pick that a send is carrying (`inFlight`, by identity) leaves the list when the send is accepted, so
+ * it does not count as the last: a click that repeats it is held, and is what stays.
+ */
+export function holdPick(held: HeldPick[], p: HeldPick, inFlight: readonly HeldPick[] = []): HeldPick[] {
   const last = held[held.length - 1]
-  if (last && samePick(last, p)) return held
+  if (last && !inFlight.includes(last) && samePick(last, p)) return held
   return [...held, p].slice(-MAX_HELD_PICKS)
 }
 

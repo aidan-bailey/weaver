@@ -27,6 +27,32 @@ describe('holdPick', () => {
     expect(holdPick(held, pick('a', { id: 'x', screen: 'id-4', screenNumber: 4 }))).toHaveLength(2)
   })
 
+  it('holds a re-click of the last pick while that pick is in flight in a send', () => {
+    const inFlight = pick('b')
+    const held = [pick('a'), inFlight]
+    const next = holdPick(held, pick('b'), [inFlight])
+    expect(next.map((p) => p.choice)).toEqual(['a', 'b', 'b'])
+    // Once the send is accepted only the re-click is left: it was not lost.
+    expect(dropSent(next, [inFlight]).map((p) => p.choice)).toEqual(['a', 'b'])
+  })
+
+  it("compares with the last held pick that is not in flight, so a second re-click is still not added", () => {
+    const inFlight = pick('b')
+    const reclick = pick('b')
+    const held = [pick('a'), inFlight, reclick]
+    expect(holdPick(held, pick('b'), [inFlight])).toBe(held)
+  })
+
+  it('holds a pick equal to an in-flight one even when the in-flight pick is the only one held', () => {
+    const inFlight = pick('a')
+    expect(holdPick([inFlight], pick('a'), [inFlight]).map((p) => p.choice)).toEqual(['a', 'a'])
+  })
+
+  it('still skips a pick equal to the last held when that one is not in flight', () => {
+    const held = [pick('a'), pick('b')]
+    expect(holdPick(held, pick('b'), [held[0]])).toBe(held)
+  })
+
   it('drops the oldest when the 21st is held', () => {
     let held: HeldPick[] = []
     for (let i = 0; i < MAX_HELD_PICKS + 1; i++) held = holdPick(held, pick(`c${i}`))

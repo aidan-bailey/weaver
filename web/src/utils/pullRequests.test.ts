@@ -7,6 +7,7 @@ import {
   countLabel,
   eventLine,
   mergeBlock,
+  mergeCloseChoice,
   parsePullRoute,
   pullFilterFromParams,
   pullFilterToParams,
@@ -150,6 +151,23 @@ describe('mergeBlock', () => {
     expect(mergeBlock(detail({ session: session() }))).toBeNull()
     expect(mergeBlock(detail({ session: session({ head: OTHER }) }))).toBeNull()
   })
+})
+
+describe('mergeCloseChoice', () => {
+  it('offers nothing without a session', () =>
+    expect(mergeCloseChoice(detail({ session: null }), HEAD)).toEqual({ offered: false, byDefault: false, ahead: false }))
+  it('offers nothing once the session ended', () =>
+    expect(mergeCloseChoice(detail({ session: session({ ended_at: '2026-12-15T11:00:00Z' }) }), HEAD)).toEqual({
+      offered: false,
+      byDefault: false,
+      ahead: false,
+    }))
+  it('is on for a live session whose head is unknown', () =>
+    expect(mergeCloseChoice(detail({ session: session({ head: null }) }), HEAD)).toEqual({ offered: true, byDefault: true, ahead: false }))
+  it('is on for a live session at the head the merge lands', () =>
+    expect(mergeCloseChoice(detail({ session: session({ head: HEAD }) }), HEAD)).toEqual({ offered: true, byDefault: true, ahead: false }))
+  it('is off and ahead for a live session at another head', () =>
+    expect(mergeCloseChoice(detail({ session: session({ head: OTHER }) }), HEAD)).toEqual({ offered: true, byDefault: false, ahead: true }))
 })
 
 describe('pullRequestNotices', () => {

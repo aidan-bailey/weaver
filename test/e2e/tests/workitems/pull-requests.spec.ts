@@ -113,6 +113,21 @@ async function mergeThroughPage(page: Page, request: APIRequestContext, testUser
   await expect(page.getByText('Merged', { exact: true })).toBeVisible();
 }
 
+/** True for the merge request of a pull request, and for the close request of an item's agent session. */
+const isMergeOf = (repoId: string, number: number) => (r: { method(): string; url(): string }) =>
+  r.method() === 'POST' && r.url().endsWith(`/pull-requests/${repoId}/${number}/merge`);
+const isCloseOf = (key: string, n: number) => (r: { method(): string; url(): string }) =>
+  r.method() === 'POST' && r.url().includes(`/projects/${key}/items/${n}/agent-session/close`);
+
+/** The item's session as its page reads it: null when it has none. */
+async function sessionOf(request: APIRequestContext, testUser: TestUser, key: string, n: number) {
+  const res = await request.get(`${BASE_URL}/api/v1/default/projects/${key}/items/${n}/agent-session`, {
+    headers: { Authorization: `Bearer ${testUser.token}` },
+  });
+  if (!res.ok()) throw new Error(`Get agent session failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data.session as { close_requested_at: string | null; ended_at: string | null } | null;
+}
+
 const REFUSAL = 'land e2e: the branch is behind main: merge main into the session first';
 
 test.describe('Pull requests', () => {
@@ -395,7 +410,13 @@ test.describe('Pull requests', () => {
       await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { status: 'review' });
       expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('review');
 
+      // The dialog's tick for closing the session is on, so the page also asks for a close: the move's own end_session
+      // action got there first, so loom's answer is that the session is closing (or gone), and the page says nothing
+      // of it as an error.
+      const closeAsked = page.waitForResponse((r) => isCloseOf(testProject.key, item.item_number)(r.request()));
       await mergeThroughPage(page, request, testUser, testProject, item, pr);
+      await closeAsked;
+      await expect(page.getByText("Couldn't close the agent session", { exact: false })).toHaveCount(0);
       // Nothing is left to say about a move that worked.
       await expect(page.getByTestId('pull-request-item-move-notices')).toHaveCount(0);
 
@@ -430,6 +451,102 @@ test.describe('Pull requests', () => {
       );
       expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('open');
     });
+  });
+
+  test('merge closes the agent session when asked', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { item } = await setUpStartedItem(request, testUser, testProject);
+    const pr = await openThroughApi(request, testUser, testProject, item, 'Merge and close');
+    const head = await pullHead(request, testUser, testProject.key, pr.repoId, pr.number);
+    await setStubDiff(request, await loomSessionId(request, testUser, testProject.key, item.item_number), { head });
+    await page.goto(pr.path);
+    await page.getByTestId('pull-request-merge').click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByTestId('merge-close-session')).toBeChecked();
+    await expect(dialog.getByText('Close the agent session after merging', { exact: true })).toBeVisible();
+    await expect(dialog.getByText(/The session has newer commits/)).toHaveCount(0);
+
+    // The close is asked only after the merge has answered.
+    const seen: string[] = [];
+    page.on('response', (r) => isMergeOf(pr.repoId, pr.number)(r.request()) && seen.push('merge answered'));
+    page.on('request', (r) => isCloseOf(testProject.key, item.item_number)(r) && seen.push('close sent'));
+    const closeSent = page.waitForRequest(isCloseOf(testProject.key, item.item_number));
+    await dialog.getByRole('button', { name: 'Merge', exact: true }).click();
+    await closeSent;
+    expect(seen).toEqual(['merge answered', 'close sent']);
+
+    await expect(page.getByText('The agent session is closing.', { exact: true })).toBeVisible();
+    await expect(page.getByText('Merged', { exact: true })).toBeVisible();
+    expect((await sessionOf(request, testUser, testProject.key, item.item_number))?.close_requested_at).not.toBeNull();
+  });
+
+  test('merge with the tick off leaves the session', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { item } = await setUpStartedItem(request, testUser, testProject);
+    const pr = await openThroughApi(request, testUser, testProject, item, 'Merge and keep');
+    const head = await pullHead(request, testUser, testProject.key, pr.repoId, pr.number);
+    await setStubDiff(request, await loomSessionId(request, testUser, testProject.key, item.item_number), { head });
+    const closes: string[] = [];
+    page.on('request', (r) => isCloseOf(testProject.key, item.item_number)(r) && closes.push(r.url()));
+    await page.goto(pr.path);
+    await page.getByTestId('pull-request-merge').click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByTestId('merge-close-session').uncheck();
+
+    const merged = page.waitForResponse((r) => isMergeOf(pr.repoId, pr.number)(r.request()));
+    await dialog.getByRole('button', { name: 'Merge', exact: true }).click();
+    expect((await merged).ok()).toBe(true);
+    // The pull request refetches after the merge; once it reads Merged the page has finished with the merge.
+    await expect(page.getByText('Merged', { exact: true })).toBeVisible();
+    await expect(page.getByText('The agent session is closing.')).toHaveCount(0);
+    expect(closes).toEqual([]);
+    const session = await sessionOf(request, testUser, testProject.key, item.item_number);
+    expect(session?.close_requested_at).toBeNull();
+    expect(session?.ended_at).toBeNull();
+  });
+
+  test('no tick once the session has ended', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { item } = await setUpStartedItem(request, testUser, testProject);
+    const pr = await openThroughApi(request, testUser, testProject, item, 'Merge after the session ended');
+    await page.goto(pr.path);
+    await page.getByTestId('pull-request-merge').click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByTestId('merge-close-session')).toBeChecked();
+
+    // The session ends while the dialog is open (a merge is blocked for an ended session, so the dialog cannot open for one).
+    await killStubSession(request, await loomSessionId(request, testUser, testProject.key, item.item_number));
+    await expect.poll(async () => (await sessionOf(request, testUser, testProject.key, item.item_number))?.ended_at ?? null, { timeout: 30_000 }).not.toBeNull();
+    // A focus refetches the pull request, which now carries the ended session.
+    const refetched = page.waitForResponse(
+      (r) => r.request().method() === 'GET' && r.url().endsWith(`/pull-requests/${pr.repoId}/${pr.number}`),
+    );
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+    await refetched;
+    await expect(page.getByTestId('pull-request-merge')).toBeDisabled();
+    await expect(dialog.getByTestId('merge-close-session')).toHaveCount(0);
+  });
+
+  test('a merge that fails closes nothing', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { item } = await setUpStartedItem(request, testUser, testProject);
+    const pr = await openThroughApi(request, testUser, testProject, item, 'Merge refused');
+    const head = await pullHead(request, testUser, testProject.key, pr.repoId, pr.number);
+    const loomId = await loomSessionId(request, testUser, testProject.key, item.item_number);
+    await setStubDiff(request, loomId, { head });
+    await setStubLand(request, loomId, { refuse: REFUSAL });
+    const closes: string[] = [];
+    page.on('request', (r) => isCloseOf(testProject.key, item.item_number)(r) && closes.push(r.url()));
+    await page.goto(pr.path);
+    await page.getByTestId('pull-request-merge').click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByTestId('merge-close-session')).toBeChecked();
+    await dialog.getByRole('button', { name: 'Merge', exact: true }).click();
+    await expect(page.getByText(`Loom refused the request: ${REFUSAL}`)).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    expect(closes).toEqual([]);
+    await expect(page.getByText('The agent session is closing.')).toHaveCount(0);
+    expect((await sessionOf(request, testUser, testProject.key, item.item_number))?.close_requested_at).toBeNull();
   });
 
   test('a viewer reads the page and changes nothing', async ({ page, browser, request, testUser, testProject }) => {

@@ -342,6 +342,17 @@ its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-reques
   service's error key (`sub_items_incomplete` for a done status over open sub-items) or `failed`, and
   `warnings` is the move's `WorkItemWarning`s. Each move or failure also files a `pull_request.item_move`
   server log entry (ids, the status and the error key, no item text).
+- **The page's merge can close the session** (`MergePullRequestModal`, `PullRequestPage.merge`). The
+  dialog offers a tick, "Close the agent session after merging", while the pull request's session is
+  live (`mergeCloseChoice` in `web/src/utils/pullRequests.ts`): on, unless loom reports a head for the
+  session other than the commit the dialog lands, when it is off and says closing deletes those commits
+  unless pushed. The dialog hands the tick to the page with the confirm. The page awaits the merge,
+  and only after it succeeds, with the tick on, closes the session item's session through
+  `useCloseAgents` (the one close every control uses, so a dock showing the session moves on when it
+  ends), reading the item before the merge is awaited. A close that fails shows "Merged. Couldn't close
+  the agent session: ...", except `agent_session_gone` and `agent_session_not_found`, which mean the
+  merge's own transition already ended it; a merge that fails closes nothing. This is a web-side
+  sequence of two requests: the API's merge does not close the session.
 - **Open** stores the session's branch as the head branch and the mirror's default branch (else the
   catalog's) as the base, and requests a mirror sync. If the mirror already has the branch it stores
   the tip as `opened_commit` and `head_commit`, with the merge base; otherwise those stay null and the

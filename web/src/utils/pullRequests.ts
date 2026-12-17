@@ -128,6 +128,21 @@ export function mergeBlock(pr: PullRequestDetail): MergeBlock | null {
   return null
 }
 
+/**
+ * The merge dialog's tick for closing the session: `offered` while the session is live; `ahead` when loom reports a
+ * head for it that is not the commit the merge lands (closing then deletes commits the merge does not carry unless
+ * they are pushed); `byDefault` (the tick starts on) when offered and not ahead. An unreported head is no difference.
+ */
+export function mergeCloseChoice(
+  pr: Pick<PullRequestDetail, 'session'>,
+  head: string,
+): { offered: boolean; byDefault: boolean; ahead: boolean } {
+  const s = pr.session
+  const offered = !!s && s.ended_at === null
+  const ahead = offered && s.head !== null && s.head !== head
+  return { offered, byDefault: offered && !ahead, ahead }
+}
+
 /** The first seven characters of a commit hash, or '' for none. */
 export function shortHash(hash: string | null): string {
   return hash ? hash.slice(0, 7) : ''

@@ -63,12 +63,13 @@ test.describe('Code intelligence', () => {
 
   test('refusals carry their keys', async ({ request, testUser, testProject }) => {
     const suffix = randomUUID().slice(0, 8);
-    // Made inside the try, so a failure making the second still deactivates the first.
-    let customer: Awaited<ReturnType<typeof api.createUser>> | undefined;
-    let stranger: Awaited<ReturnType<typeof api.createUser>> | undefined;
+    // The users made so far: made inside the try, so a failure making the second still deactivates the first.
+    const made: Awaited<ReturnType<typeof api.createUser>>[] = [];
     try {
-      customer = await api.createUser(request, getAdminToken(), `e2e-cust-${suffix}@test.local`, `E2E Customer ${suffix}`);
-      stranger = await api.createUser(request, getAdminToken(), `e2e-stranger-${suffix}@test.local`, `E2E Stranger ${suffix}`);
+      const customer = await api.createUser(request, getAdminToken(), `e2e-cust-${suffix}@test.local`, `E2E Customer ${suffix}`);
+      made.push(customer);
+      const stranger = await api.createUser(request, getAdminToken(), `e2e-stranger-${suffix}@test.local`, `E2E Stranger ${suffix}`);
+      made.push(stranger);
       await withSymbolRepo(request, testUser.token, testProject.key, async ({ id, commit }) => {
         const refused = async (route: string, status: number, key: string) => {
           const res = await api.codeGet(request, testUser.token, id, route);
@@ -127,8 +128,8 @@ test.describe('Code intelligence', () => {
         }
       });
     } finally {
-      for (const made of [customer, stranger]) {
-        if (made) await api.deactivateUser(request, getAdminToken(), made.user.id).catch(() => {});
+      for (const user of made) {
+        await api.deactivateUser(request, getAdminToken(), user.user.id).catch(() => {});
       }
     }
   });

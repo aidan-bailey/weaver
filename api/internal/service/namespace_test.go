@@ -678,6 +678,36 @@ func TestCreateNamespace_RepositoriesSlugRefused(t *testing.T) {
 	}
 }
 
+// "none" is the server log's marker for entries without a namespace
+// (ServerLogNoNamespace), so a namespace of that slug could not be picked on
+// the system log's namespace filter. The loop in
+// TestCreateNamespace_ReservedSlug would pass if the slug were dropped.
+func TestCreateNamespace_NoneSlugRefused(t *testing.T) {
+	svc, _, _, _, userRepo, settingsRepo := newTestNamespaceServiceWithSettings()
+	enableNamespaces(settingsRepo)
+	info := nsUserAuthInfo(userRepo.addUser(model.RoleUser))
+
+	_, err := svc.CreateNamespace(context.Background(), info, ServerLogNoNamespace, "None")
+	if key, _ := model.ErrorKey(err); !errors.Is(err, model.ErrValidation) || key != "namespace_slug_reserved" {
+		t.Fatalf("err = %v, key %q, want ErrValidation namespace_slug_reserved", err, key)
+	}
+}
+
+func TestUpdateNamespace_NoneSlugRefused(t *testing.T) {
+	svc, _, _, _, userRepo, settingsRepo := newTestNamespaceServiceWithSettings()
+	enableNamespaces(settingsRepo)
+	info := nsUserAuthInfo(userRepo.addUser(model.RoleUser))
+	if _, err := svc.CreateNamespace(context.Background(), info, "myns", "My Namespace"); err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+
+	none := ServerLogNoNamespace
+	_, err := svc.UpdateNamespace(context.Background(), info, "myns", &none, nil, nil, nil)
+	if key, _ := model.ErrorKey(err); !errors.Is(err, model.ErrValidation) || key != "namespace_slug_reserved" {
+		t.Fatalf("err = %v, key %q, want ErrValidation namespace_slug_reserved", err, key)
+	}
+}
+
 func TestCreateNamespace_DuplicateSlug(t *testing.T) {
 	svc, _, _, _, userRepo, settingsRepo := newTestNamespaceServiceWithSettings()
 	enableNamespaces(settingsRepo)

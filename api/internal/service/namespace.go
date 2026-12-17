@@ -28,6 +28,10 @@ var reservedSlugs = map[string]bool{
 	"assistant-skills": true, // mounted at /assistant-skills, ahead of /{namespace}/...
 	"labels":           true, // mounted at /labels, ahead of /{namespace}/...
 	"ci-runs":          true, // mounted at /ci-runs, ahead of /{namespace}/...
+	// Not a route segment: the server log's filter marker for entries with no
+	// namespace (ServerLogNoNamespace), which a namespace of that slug could
+	// never be picked apart from.
+	ServerLogNoNamespace: true,
 }
 
 // NamespaceRepository defines persistence operations for namespaces.

@@ -2613,9 +2613,10 @@ Design: [server activity log](superpowers/specs/2026-12-13-server-activity-log-d
   URL (`web/src/utils/serverLogs.ts`), load more, a detail panel and an auto-refresh toggle that
   refetches the newest page every five seconds. The stats are read when the retention card loads
   and after a save or reset, never on a timer or on window focus.
-- **Known limits.** A key refused for its scope or method is recorded as an anonymous caller. A
-  namespace whose slug is `none` cannot be picked on the system endpoint's `namespace` filter (it is
-  reachable through its own namespace endpoint).
+- **Known limits.** A key refused for its scope or method is recorded as an anonymous caller. The
+  slug `none` is reserved (`reservedSlugs`), since it is the system endpoint's marker for entries
+  without a namespace; a namespace created before the slug was reserved keeps it, cannot be picked on
+  that `namespace` filter, and is reachable through its own namespace endpoint.
 
 ### Labels
 

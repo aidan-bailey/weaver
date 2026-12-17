@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { FlaskConical } from 'lucide-react'
@@ -6,12 +7,17 @@ import { Toggle } from '@/components/ui/Toggle'
 import { Spinner } from '@/components/ui/Spinner'
 import { AssistantCard } from '@/components/assistant/AssistantCard'
 import { ItemChecksCard } from '@/components/itemChecks/ItemChecksCard'
+import { getLocalizedError } from '@/utils/apiError'
+import { providerReady } from '@/utils/systemFeatures'
 
 export function SystemFeaturesPage() {
   const { t } = useTranslation()
   const { data: publicSettings, isLoading } = usePublicSettings()
   const setSetting = useSetSystemSetting()
   const { data: modelProvider } = useModelProvider()
+  // The switch whose save the API refused and why: it stays until the next toggle, so the card
+  // that snapped back says what happened.
+  const [failed, setFailed] = useState<{ key: string; error: unknown } | null>(null)
 
   if (isLoading) {
     return (
@@ -32,14 +38,26 @@ export function SystemFeaturesPage() {
 
   // The judge needs a saved, readable model provider key; without one the switch can only be turned off.
   const assistantWaitingEnabled = settings.feature_assistant_waiting === true
-  const providerReady = !!modelProvider && modelProvider.api_key !== '' && !modelProvider.key_unreadable
+  const assistantProviderReady = providerReady(modelProvider)
 
   const namespacesEnabled = settings.namespaces_enabled === true
   const hasCustomNamespaces = (settings.custom_namespace_count as number | undefined) ?? 0
 
-  const handleToggle = (key: string, value: boolean) => {
-    setSetting.mutate({ key, value })
+  const handleToggle = async (key: string, value: boolean) => {
+    setFailed(null)
+    try {
+      await setSetting.mutateAsync({ key, value })
+    } catch (error) {
+      setFailed({ key, error })
+    }
   }
+
+  const toggleError = (key: string) =>
+    failed?.key === key && (
+      <p className="mt-3 text-xs text-red-600 dark:text-red-400" role="alert" data-testid={`feature-error-${key}`}>
+        {getLocalizedError(failed.error, t, 'admin.features.toggleError')}
+      </p>
+    )
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
@@ -68,6 +86,7 @@ export function SystemFeaturesPage() {
             onChange={(val) => handleToggle('feature_stats_timeline', val)}
           />
         </div>
+        {toggleError('feature_stats_timeline')}
       </div>
 
       {/* Semantic Search */}
@@ -98,6 +117,7 @@ export function SystemFeaturesPage() {
             disabled={!ollamaAvailable}
           />
         </div>
+        {toggleError('feature_semantic_search')}
       </div>
 
       {/* Item checks: below Semantic Search, which it needs; feature specs find the first two switches by position */}
@@ -113,7 +133,7 @@ export function SystemFeaturesPage() {
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
               {t('admin.features.assistantWaiting.description')}
             </p>
-            {!providerReady && (
+            {!assistantProviderReady && (
               <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">
                 <Link to="/admin/integrations" className="underline hover:no-underline">
                   {t('admin.features.assistantWaiting.needsProvider')}
@@ -124,10 +144,11 @@ export function SystemFeaturesPage() {
           <Toggle
             enabled={assistantWaitingEnabled}
             onChange={(val) => handleToggle('feature_assistant_waiting', val)}
-            disabled={!providerReady && !assistantWaitingEnabled}
+            disabled={!assistantProviderReady && !assistantWaitingEnabled}
             label={t('admin.features.assistantWaiting.title')}
           />
         </div>
+        {toggleError('feature_assistant_waiting')}
       </div>
 
       {/* Namespaces */}
@@ -152,6 +173,7 @@ export function SystemFeaturesPage() {
             disabled={!namespacesEnabled ? false : hasCustomNamespaces > 0}
           />
         </div>
+        {toggleError('namespaces_enabled')}
       </div>
 
       {/* AI assistant: last, because feature specs find the switches above by position */}

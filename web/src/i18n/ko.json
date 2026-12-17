@@ -177,6 +177,7 @@
   "admin.features.assistantWaiting.title": "에이전트 채팅에서 내 응답 대기",
   "admin.features.assistantWaiting.description": "항목에 대한 에이전트 채팅에서 각 턴이 끝날 때마다, 그 턴을 시작한 메시지와 에이전트의 마지막 답변을 통합에서 설정한 모델 공급자에게 보내 에이전트가 나를 기다리고 있는지 판단하게 합니다. 대기 중인 승인은 이 설정과 관계없이 표시됩니다.",
   "admin.features.assistantWaiting.needsProvider": "이 기능을 켜려면 통합에서 모델 공급자 키를 저장하세요.",
+  "admin.features.toggleError": "설정을 저장하지 못했습니다.",
   "admin.features.statsTimeline.description": "프로젝트 개요 페이지에 활동 타임라인 차트를 표시하여 시간 경과에 따른 작업 항목 상태 추세를 보여줍니다.",
   "admin.features.statsTimeline.title": "활동 그래프",
   "admin.features.title": "기능",

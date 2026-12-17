@@ -177,6 +177,7 @@
   "admin.features.assistantWaiting.title": "Esperando tu respuesta en chats de agentes",
   "admin.features.assistantWaiting.description": "Después de cada turno del chat de un agente sobre un elemento, envía el mensaje que inició el turno y la última respuesta del agente al proveedor de modelos configurado en Integraciones, que juzga si el agente está esperando tu respuesta. Las aprobaciones pendientes se muestran en cualquier caso.",
   "admin.features.assistantWaiting.needsProvider": "Guarda una clave de proveedor de modelos en Integraciones para activar esto.",
+  "admin.features.toggleError": "No se pudo guardar el ajuste.",
   "admin.features.statsTimeline.description": "Mostrar el gráfico de línea de tiempo de actividad en las páginas de resumen del proyecto, mostrando tendencias de estado de los elementos de trabajo a lo largo del tiempo.",
   "admin.features.statsTimeline.title": "Gráfico de actividad",
   "admin.features.title": "Funciones",

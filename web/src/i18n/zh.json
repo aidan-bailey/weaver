@@ -177,6 +177,7 @@
   "admin.features.assistantWaiting.title": "代理聊天中等待您",
   "admin.features.assistantWaiting.description": "在代理就某个工作项的聊天中，每一轮结束后，会把发起这一轮的消息和代理的最后一条回复发送给在“集成”下设置的模型提供商，由其判断代理是否在等待您。待处理的批准无论如何都会显示。",
   "admin.features.assistantWaiting.needsProvider": "请在“集成”下保存模型提供商的密钥以启用此功能。",
+  "admin.features.toggleError": "保存设置失败。",
   "admin.features.statsTimeline.description": "在项目概览页面显示活动时间线图表，展示工作项状态随时间的变化趋势。",
   "admin.features.statsTimeline.title": "活动图表",
   "admin.features.title": "功能",

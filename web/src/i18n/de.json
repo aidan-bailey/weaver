@@ -177,6 +177,7 @@
   "admin.features.assistantWaiting.title": "Warten auf Sie bei Agenten-Chats",
   "admin.features.assistantWaiting.description": "Sendet nach jeder Runde eines Agenten-Chats zu einem Element die Nachricht, die die Runde ausgelöst hat, und die letzte Antwort des Agenten an den unter Integrationen festgelegten Modellanbieter, der beurteilt, ob der Agent auf Sie wartet. Ausstehende Genehmigungen werden in jedem Fall angezeigt.",
   "admin.features.assistantWaiting.needsProvider": "Speichern Sie unter Integrationen einen Schlüssel für einen Modellanbieter, um dies zu aktivieren.",
+  "admin.features.toggleError": "Die Einstellung konnte nicht gespeichert werden.",
   "admin.features.statsTimeline.description": "Das Aktivitätszeitdiagramm auf Projektübersichtsseiten anzeigen, das Statustrends der Arbeitselemente im Zeitverlauf darstellt.",
   "admin.features.statsTimeline.title": "Aktivitätsdiagramm",
   "admin.features.title": "Funktionen",

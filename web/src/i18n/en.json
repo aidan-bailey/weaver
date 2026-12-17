@@ -2133,6 +2133,7 @@
   "admin.features.assistantWaiting.title": "Waiting on you for agent chats",
   "admin.features.assistantWaiting.description": "After each turn of an agent's chat on an item, sends the message that started the turn and the agent's last reply to the model provider set under Integrations, which judges whether the agent is waiting on you. Pending approvals show either way.",
   "admin.features.assistantWaiting.needsProvider": "Save a model provider key under Integrations to turn this on.",
+  "admin.features.toggleError": "Failed to save the setting.",
   "admin.features.semanticSearch.description": "Enable AI-powered semantic search across work items, comments, projects, milestones, and queues using Ollama embeddings.",
   "admin.features.semanticSearch.ollamaAvailable": "Ollama is connected and ready.",
   "admin.features.semanticSearch.ollamaUnavailable": "Ollama is not available. Add Ollama to your deployment to enable this feature.",

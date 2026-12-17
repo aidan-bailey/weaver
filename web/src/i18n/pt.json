@@ -177,6 +177,7 @@
   "admin.features.assistantWaiting.title": "Aguardando você em chats de agentes",
   "admin.features.assistantWaiting.description": "Após cada turno do chat de um agente em um item, envia a mensagem que iniciou o turno e a última resposta do agente ao provedor de modelos definido em Integrações, que avalia se o agente está aguardando você. As aprovações pendentes aparecem de qualquer forma.",
   "admin.features.assistantWaiting.needsProvider": "Salve uma chave de provedor de modelos em Integrações para ativar isto.",
+  "admin.features.toggleError": "Falha ao salvar a configuração.",
   "admin.features.statsTimeline.description": "Mostrar o gráfico de linha do tempo de atividades nas páginas de visão geral do projeto, exibindo tendências de status dos itens de trabalho ao longo do tempo.",
   "admin.features.statsTimeline.title": "Gráfico de atividade",
   "admin.features.title": "Funcionalidades",

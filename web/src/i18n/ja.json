@@ -177,6 +177,7 @@
   "admin.features.assistantWaiting.title": "エージェントのチャットであなたの対応待ち",
   "admin.features.assistantWaiting.description": "項目に関するエージェントのチャットでターンが終わるたびに、そのターンを始めたメッセージとエージェントの最後の返信を、「連携」で設定したモデルプロバイダーに送り、エージェントがあなたを待っているかどうかを判定させます。保留中の承認は、この設定にかかわらず表示されます。",
   "admin.features.assistantWaiting.needsProvider": "これを有効にするには、「連携」でモデルプロバイダーのキーを保存してください。",
+  "admin.features.toggleError": "設定を保存できませんでした。",
   "admin.features.statsTimeline.description": "プロジェクト概要ページにアクティビティタイムラインチャートを表示し、作業項目のステータス推移を時系列で表示します。",
   "admin.features.statsTimeline.title": "アクティビティグラフ",
   "admin.features.title": "機能",

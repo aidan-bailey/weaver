@@ -177,6 +177,7 @@
   "admin.features.assistantWaiting.title": "En attente de votre réponse dans les chats d'agent",
   "admin.features.assistantWaiting.description": "Après chaque tour du chat d'un agent sur un élément, envoie le message qui a lancé le tour et la dernière réponse de l'agent au fournisseur de modèles défini sous Intégrations, qui juge si l'agent attend votre réponse. Les approbations en attente s'affichent dans tous les cas.",
   "admin.features.assistantWaiting.needsProvider": "Enregistrez une clé de fournisseur de modèles sous Intégrations pour activer cette option.",
+  "admin.features.toggleError": "Impossible d'enregistrer le paramètre.",
   "admin.features.statsTimeline.description": "Afficher le graphique chronologique d'activité sur les pages de vue d'ensemble des projets, montrant les tendances de statut des éléments de travail au fil du temps.",
   "admin.features.statsTimeline.title": "Graphique d'activité",
   "admin.features.title": "Fonctionnalités",

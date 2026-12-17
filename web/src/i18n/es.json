@@ -3248,6 +3248,7 @@
   "pullRequests.filter.repository": "Repositorio",
   "pullRequests.filter.anyRepository": "Todos los repositorios",
   "pullRequests.filter.otherRepository": "Un repositorio que no es de este proyecto",
+  "pullRequests.filter.loadingRepositories": "Cargando repositorios…",
   "pullRequests.column.pullRequest": "Solicitud de incorporación",
   "pullRequests.column.state": "Estado",
   "pullRequests.column.author": "Autor",

@@ -265,21 +265,21 @@ describe('commentEditUnsaved', () => {
 describe('repositoryFilterView', () => {
   const repos = [{ id: UUID }, { id: OTHER }]
   it('shows the filter for a project with several repositories', () =>
-    expect(repositoryFilterView(repos)).toEqual({ shown: true, unknown: false }))
+    expect(repositoryFilterView(repos)).toEqual({ shown: true, unknown: false, pending: false }))
   it('hides it for one repository and none named', () => {
-    expect(repositoryFilterView([{ id: UUID }])).toEqual({ shown: false, unknown: false })
-    expect(repositoryFilterView(undefined)).toEqual({ shown: false, unknown: false })
+    expect(repositoryFilterView([{ id: UUID }])).toEqual({ shown: false, unknown: false, pending: false })
+    expect(repositoryFilterView(undefined)).toEqual({ shown: false, unknown: false, pending: false })
   })
   it('shows it whenever the address names a repository, so it can be cleared', () =>
-    expect(repositoryFilterView([{ id: UUID }], UUID)).toEqual({ shown: true, unknown: false }))
+    expect(repositoryFilterView([{ id: UUID }], UUID)).toEqual({ shown: true, unknown: false, pending: false }))
   it("marks a named repository that is not the project's", () => {
-    expect(repositoryFilterView([{ id: UUID }], OTHER)).toEqual({ shown: true, unknown: true })
-    expect(repositoryFilterView([], OTHER)).toEqual({ shown: true, unknown: true })
+    expect(repositoryFilterView([{ id: UUID }], OTHER)).toEqual({ shown: true, unknown: true, pending: false })
+    expect(repositoryFilterView([], OTHER)).toEqual({ shown: true, unknown: true, pending: false })
   })
-  it('gives a named repository its own option while the repositories load, so the select does not read "All repositories"', () =>
-    expect(repositoryFilterView(undefined, OTHER)).toEqual({ shown: true, unknown: true }))
+  it('gives a named repository a pending option, not the other-repository one, while the repositories are not known', () =>
+    expect(repositoryFilterView(undefined, OTHER)).toEqual({ shown: true, unknown: false, pending: true }))
   it('takes that option back once the loaded repositories hold it', () =>
-    expect(repositoryFilterView(repos, OTHER)).toEqual({ shown: true, unknown: false }))
+    expect(repositoryFilterView(repos, OTHER)).toEqual({ shown: true, unknown: false, pending: false }))
 })
 
 function openable(id: string, created_at: string, open: boolean): OpenableSession {

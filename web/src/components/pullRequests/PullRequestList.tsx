@@ -185,6 +185,7 @@ export function PullRequestList({ projectKey, repositoryId }: { projectKey: stri
               onChange={(e) => updateFilter({ repository: e.target.value || undefined })}
             >
               <option value="">{t('pullRequests.filter.anyRepository')}</option>
+              {repoFilter.pending && <option value={filter.repository}>{t('pullRequests.filter.loadingRepositories')}</option>}
               {repoFilter.unknown && <option value={filter.repository}>{t('pullRequests.filter.otherRepository')}</option>}
               {repos?.map((repo) => (
                 <option key={repo.id} value={repo.id}>

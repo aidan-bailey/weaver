@@ -173,16 +173,17 @@ export function pullFilterToParams(f: PullRequestFilter): URLSearchParams {
 }
 
 /**
- * Whether the list shows its repository filter, and whether the repository the address names is not one of the
- * project's. The filter shows for a project with several repositories, and whenever the address names one, so a
- * stale `?repository=` (the list answers it with an empty page, not an error) can always be cleared. `unknown` also
- * means the named repository needs an option of its own: while the repositories load that holds for it too, so the
- * select reads the other-repository label, not "All repositories", until the list arrives.
+ * Whether the list shows its repository filter, and whether the repository the address names needs an option of its
+ * own. The filter shows for a project with several repositories, and whenever the address names one, so a stale
+ * `?repository=` (the list answers it with an empty page, not an error) can always be cleared. `unknown`: the loaded
+ * repositories don't hold the named one. `pending`: the repositories are not known (loading, or their query failed),
+ * so the named one gets a neutral option rather than "All repositories" or a claim that it is not the project's.
  */
-export function repositoryFilterView(repos: { id: string }[] | undefined, selected?: string): { shown: boolean; unknown: boolean } {
+export function repositoryFilterView(repos: { id: string }[] | undefined, selected?: string): { shown: boolean; unknown: boolean; pending: boolean } {
   return {
     shown: (repos?.length ?? 0) > 1 || !!selected,
-    unknown: !!selected && !repos?.some((repo) => repo.id === selected),
+    unknown: !!selected && repos !== undefined && !repos.some((repo) => repo.id === selected),
+    pending: !!selected && repos === undefined,
   }
 }
 

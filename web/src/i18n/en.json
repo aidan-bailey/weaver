@@ -3352,6 +3352,7 @@
   "pullRequests.filter.repository": "Repository",
   "pullRequests.filter.anyRepository": "All repositories",
   "pullRequests.filter.otherRepository": "A repository not in this project",
+  "pullRequests.filter.loadingRepositories": "Loading repositories…",
   "pullRequests.column.pullRequest": "Pull request",
   "pullRequests.column.state": "State",
   "pullRequests.column.author": "Author",

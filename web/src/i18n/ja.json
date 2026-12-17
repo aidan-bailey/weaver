@@ -3248,6 +3248,7 @@
   "pullRequests.filter.repository": "リポジトリ",
   "pullRequests.filter.anyRepository": "すべてのリポジトリ",
   "pullRequests.filter.otherRepository": "このプロジェクトにないリポジトリ",
+  "pullRequests.filter.loadingRepositories": "リポジトリを読み込み中…",
   "pullRequests.column.pullRequest": "プルリクエスト",
   "pullRequests.column.state": "状態",
   "pullRequests.column.author": "作成者",

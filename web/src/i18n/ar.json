@@ -3248,6 +3248,7 @@
   "pullRequests.filter.repository": "المستودع",
   "pullRequests.filter.anyRepository": "كل المستودعات",
   "pullRequests.filter.otherRepository": "مستودع ليس في هذا المشروع",
+  "pullRequests.filter.loadingRepositories": "جارٍ تحميل المستودعات…",
   "pullRequests.column.pullRequest": "طلب السحب",
   "pullRequests.column.state": "الحالة",
   "pullRequests.column.author": "المؤلف",

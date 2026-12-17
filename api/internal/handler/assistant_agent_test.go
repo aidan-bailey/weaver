@@ -421,7 +421,8 @@ func TestAssistantAgentHandler_Refusals(t *testing.T) {
 // A name or description is printed into the prompt frame's first line, so a
 // line separator, a bidi override or another invisible format character is
 // refused on create and patch alike. The zero-width joiner and non-joiner,
-// which emoji sequences and Persian and Indic text need, are kept.
+// which emoji sequences and Persian and Indic text need, are kept, and so are
+// the bidi marks that mixed Hebrew or Arabic and Latin text carries.
 func TestAssistantAgentHandler_InvisibleCharacters(t *testing.T) {
 	e := newAahEnv(t)
 	aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, nil)), http.StatusCreated)
@@ -430,6 +431,7 @@ func TestAssistantAgentHandler_InvisibleCharacters(t *testing.T) {
 		"a line separator in the name":          {"name", "Ex\u2028plainer", "assistant_agent_name_invalid"},
 		"a paragraph separator in the name":     {"name", "Ex\u2029plainer", "assistant_agent_name_invalid"},
 		"a bidi override in the name":           {"name", "\u202erenialpxe", "assistant_agent_name_invalid"},
+		"a bidi isolate in the name":            {"name", "Ex\u2067plainer", "assistant_agent_name_invalid"},
 		"a zero-width space in the description": {"description", "Explains\u200bthings", "assistant_agent_description_invalid"},
 	} {
 		t.Run("create "+name, func(t *testing.T) {
@@ -461,6 +463,18 @@ func TestAssistantAgentHandler_InvisibleCharacters(t *testing.T) {
 	patched := aahData(t, e.do(e.admin, "PATCH", aahPath+"/explainer", string(body)), http.StatusOK)
 	if patched["name"] != persian || patched["description"] != coder {
 		t.Errorf("patched %q / %q, want the joiners kept", patched["name"], patched["description"])
+	}
+
+	hebrew := "\u05e2\u05d5\u05d6\u05e8 AI\u200f"                // a right-to-left mark after Latin text in a Hebrew name
+	latin := "Helper\u200e \u0645\u0633\u0627\u0639\u062f\u061c" // a left-to-right mark and an Arabic letter mark
+	created = aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, map[string]any{"key": "marks", "name": hebrew, "description": latin})), http.StatusCreated)
+	if created["name"] != hebrew || created["description"] != latin {
+		t.Errorf("created %q / %q, want the bidi marks kept", created["name"], created["description"])
+	}
+	body, _ = json.Marshal(map[string]string{"name": hebrew, "description": latin})
+	patched = aahData(t, e.do(e.admin, "PATCH", aahPath+"/explainer", string(body)), http.StatusOK)
+	if patched["name"] != hebrew || patched["description"] != latin {
+		t.Errorf("patched %q / %q, want the bidi marks kept", patched["name"], patched["description"])
 	}
 }
 

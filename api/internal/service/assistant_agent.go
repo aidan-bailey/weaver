@@ -770,10 +770,15 @@ func agentLine(s string, limit int, refusal error) (string, error) {
 
 // hiddenInLine reports whether r breaks or disguises a printed line: a
 // control character, a line or paragraph separator, or a format character (a
-// zero-width space, a bidi override). The zero-width joiner and non-joiner stay
-// allowed, since emoji sequences and Persian and Indic words need them.
+// zero-width space, a bidi override or isolate). Five format characters stay
+// allowed: the zero-width non-joiner and joiner (U+200C, U+200D), which emoji
+// sequences and Persian and Indic words need, and the bidi marks LRM, RLM and
+// ALM (U+200E, U+200F, U+061C), which mixed Hebrew or Arabic and Latin text
+// pasted from other apps carries and which, unlike an override or an isolate,
+// cannot reorder the text around them.
 func hiddenInLine(r rune) bool {
-	if r == '\u200c' || r == '\u200d' {
+	switch r {
+	case '\u200c', '\u200d', '\u200e', '\u200f', '\u061c':
 		return false
 	}
 	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)

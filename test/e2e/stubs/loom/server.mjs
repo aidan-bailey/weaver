@@ -31,6 +31,24 @@
 //     workspace with exactly that title as [{id, created_at}] (created_at RFC 3339 with milliseconds; 400 without
 //     both parameters), and POST /api/v1/sessions/{id}/resume makes a paused session Ready (409 `the session is
 //     not paused (<status>)` otherwise).
+//   - workspaces on Weaver (ADEVT-1406; the contract is section 3 of
+//     docs/superpowers/specs/2026-12-16-loom-clones-from-weaver-design.md): GET /api/v1/workspaces gives each workspace
+//     an `origin` {kind, repository_id}, the two fixed ones {other, ""} except that the legacy one has no `origin` at
+//     all, as a loom older than this. PUT /api/v1/weaver/repositories/{repo}/workspace (body {retry}) is 400 for a
+//     {repo} that is not a UUID and 409 `loom has no Weaver connection` before PUT /api/v1/weaver has run; else a
+//     repository with a workspace whose origin is its own answers `ready`, and otherwise the first call answers
+//     `cloning` and the next `ready` with a new workspace `e2e-<first 8 of the ID>` (origin {weaver, repo}) added to the
+//     list. A repository scripted to fail answers `failed` with its text, as loom does for a failed clone, until a call
+//     carries `retry: true`, which starts the clone again; a scripted refusal is 409 with its text. PUT
+//     /api/v1/weaver/repositories/{repo}/origin (body {workspace, target}) is 409 `no workspace named <name>` for an
+//     unknown workspace, 409 with the scripted `moveRefuse`, else it sets the workspace's origin (`weaver` with the
+//     repository's ID, or `other`) and answers {origin, warning: ""}. Neither route answers 404: Weaver reads that as a
+//     loom older than the routes.
+// POST /__stub/workspaces (no auth) with {name, origin} adds a workspace (`origin` is a kind such as "other", or
+// {kind, repository_id}); POST /__stub/setups with {repository_id, fail?, refuse?, moveRefuse?, moveUnconfirmed?} scripts one
+// repository's answers (replacing any script before it; `moveUnconfirmed: true` makes the origin route make the move and then
+// answer 503, as loom does when its call runs out of time while it carries on); GET /__stub/workspace-calls lists the calls both routes received, in order, as
+// [{route: "workspace"|"origin", repository_id, body}].
 // GET /__stub/sessions (no auth) returns what Weaver sent, for assertions; it
 // still lists a killed session, flagged killed, and reports paused and the git branch the session reports.
 // PUT /__stub/create-faults (no auth) with {drop_before, drop_after, title_prefix?} makes creates fail as a dropped
@@ -118,7 +136,12 @@ import http from 'node:http'
 const PORT = Number(process.env.PORT || 7421)
 const TOKEN = process.env.LOOM_TOKEN || 'e2e-loom-token'
 const LEGACY_WORKSPACE = 'weaver-e2e-legacy'
-const WORKSPACES = [{ name: 'weaver-e2e', label: 'Weaver E2E' }, { name: LEGACY_WORKSPACE, label: 'Weaver E2E (legacy loom)' }]
+// The workspaces loom lists: the two fixed ones, then those the hooks and a clone add. Only the legacy one has no
+// `origin`, as a loom older than ADEVT-1406.
+const WORKSPACES = [
+  { name: 'weaver-e2e', label: 'Weaver E2E', origin: { kind: 'other', repository_id: '' } },
+  { name: LEGACY_WORKSPACE, label: 'Weaver E2E (legacy loom)' },
+]
 const ACCOUNTS = ['default', 'work']
 // Loom's lists (config.ClaudeModelAliases() and config.ClaudeEfforts).
 const MODELS = ['default', 'sonnet', 'opus', 'fable', 'haiku']
@@ -186,6 +209,76 @@ function connectWeaver(res, body) {
   weaver = { url: `${u.protocol}//${u.host}`, api_key: key, puts: weaver.puts + 1 }
   res.writeHead(204)
   res.end()
+}
+
+// setups is what POST /__stub/setups scripted, by repository ID: {fail, refuse, moveRefuse, moveUnconfirmed, retried}.
+const setups = new Map()
+// clones holds the repositories whose first workspace call answered `cloning`.
+const clones = new Set()
+// workspaceCalls is every call of the two Weaver routes, for GET /__stub/workspace-calls.
+const workspaceCalls = []
+
+const noWeaverConnection = 'loom has no Weaver connection'
+
+// ensureWorkspace is PUT /api/v1/weaver/repositories/{repo}/workspace.
+function ensureWorkspace(res, repo, body) {
+  if (!UUID.test(repo)) return send(res, 400, { error: `repository: ${repo} is not a UUID` })
+  workspaceCalls.push({ route: 'workspace', repository_id: repo, body: body ?? null })
+  if (weaver.url === null) return send(res, 409, { error: noWeaverConnection })
+  const script = setups.get(repo) ?? {}
+  if (script.refuse) return send(res, 409, { error: script.refuse })
+  const own = WORKSPACES.find((w) => w.origin?.kind === 'weaver' && w.origin.repository_id === repo)
+  if (own) return send(res, 200, { state: 'ready', workspace: own.name, origin: own.origin, error: '' })
+  if (script.fail && !script.retried) {
+    if (body?.retry !== true) return send(res, 200, { state: 'failed', workspace: '', origin: null, error: script.fail })
+    script.retried = true
+  }
+  if (!clones.has(repo)) {
+    clones.add(repo)
+    return send(res, 200, { state: 'cloning', workspace: '', origin: null, error: '' })
+  }
+  const added = { name: `e2e-${repo.slice(0, 8)}`, label: `e2e-${repo.slice(0, 8)}`, origin: { kind: 'weaver', repository_id: repo } }
+  WORKSPACES.push(added)
+  send(res, 200, { state: 'ready', workspace: added.name, origin: added.origin, error: '' })
+}
+
+// moveOrigin is PUT /api/v1/weaver/repositories/{repo}/origin.
+function moveOrigin(res, repo, body) {
+  if (!UUID.test(repo)) return send(res, 400, { error: `repository: ${repo} is not a UUID` })
+  workspaceCalls.push({ route: 'origin', repository_id: repo, body: body ?? null })
+  if (weaver.url === null) return send(res, 409, { error: noWeaverConnection })
+  const ws = WORKSPACES.find((w) => w.name === body?.workspace)
+  if (!ws) return send(res, 409, { error: `no workspace named ${body?.workspace}` })
+  const script = setups.get(repo) ?? {}
+  if (script.moveRefuse) return send(res, 409, { error: script.moveRefuse })
+  if (body?.target !== 'weaver' && body?.target !== 'github') return send(res, 400, { error: 'target must be weaver or github' })
+  ws.origin = body.target === 'weaver' ? { kind: 'weaver', repository_id: repo } : { kind: 'other', repository_id: '' }
+  // The move is made; loom's answer never arrives in time.
+  if (script.moveUnconfirmed) return send(res, 503, { error: 'the move is still running' })
+  send(res, 200, { origin: ws.origin, warning: '' })
+}
+
+// stubWorkspace is POST /__stub/workspaces: it adds a workspace to the list.
+function stubWorkspace(res, body) {
+  if (typeof body?.name !== 'string' || body.name === '') return send(res, 400, { error: 'name is required' })
+  if (WORKSPACES.some((w) => w.name === body.name)) return send(res, 409, { error: `a workspace named ${body.name} exists` })
+  const origin = typeof body.origin === 'string' ? { kind: body.origin, repository_id: '' } : body.origin
+  if (!origin || typeof origin.kind !== 'string') return send(res, 400, { error: 'origin is required' })
+  WORKSPACES.push({ name: body.name, label: body.name, origin: { kind: origin.kind, repository_id: origin.repository_id ?? '' } })
+  send(res, 200, {})
+}
+
+// stubSetup is POST /__stub/setups: it scripts one repository's answers, forgetting any script before it.
+function stubSetup(res, body) {
+  if (typeof body?.repository_id !== 'string' || !UUID.test(body.repository_id)) return send(res, 400, { error: 'repository_id must be a UUID' })
+  setups.set(body.repository_id, {
+    fail: typeof body.fail === 'string' ? body.fail : '',
+    refuse: typeof body.refuse === 'string' ? body.refuse : '',
+    moveRefuse: typeof body.moveRefuse === 'string' ? body.moveRefuse : '',
+    moveUnconfirmed: body.moveUnconfirmed === true,
+    retried: false,
+  })
+  send(res, 200, {})
 }
 
 function send(res, status, body) {
@@ -874,6 +967,16 @@ const server = http.createServer(async (req, res) => {
     return setBranch(res, hook)
   }
   if (req.method === 'GET' && path === '/__stub/weaver') return send(res, 200, weaver)
+  if (req.method === 'GET' && path === '/__stub/workspace-calls') return send(res, 200, workspaceCalls)
+  if (req.method === 'POST' && (path === '/__stub/workspaces' || path === '/__stub/setups')) {
+    let hook
+    try {
+      hook = await readBody(req)
+    } catch {
+      return send(res, 400, { error: 'invalid JSON' })
+    }
+    return path === '/__stub/workspaces' ? stubWorkspace(res, hook) : stubSetup(res, hook)
+  }
   const hook = path.match(/^\/__stub\/sessions\/(\d+)\/mockup$/)
   if (hook && (req.method === 'PUT' || req.method === 'DELETE')) return stubMockup(req, res, Number(hook[1]))
   const flowsHook = path.match(/^\/__stub\/sessions\/(\d+)\/flows$/)
@@ -911,6 +1014,10 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && path === '/api/v1/sessions') return findSessions(res, url.searchParams)
   if (req.method === 'POST' && path === '/api/v1/sessions') return create(req, res, body)
   if (req.method === 'PUT' && path === '/api/v1/weaver') return connectWeaver(res, body)
+  const weaverRepo = path.match(/^\/api\/v1\/weaver\/repositories\/([^/]+)\/(workspace|origin)$/)
+  if (weaverRepo && req.method === 'PUT') {
+    return weaverRepo[2] === 'workspace' ? ensureWorkspace(res, weaverRepo[1], body) : moveOrigin(res, weaverRepo[1], body)
+  }
 
   const m = path.match(/^\/api\/v1\/sessions\/(\d+)(\/.*)?$/)
   if (!m) return send(res, 404, { error: 'not found' })

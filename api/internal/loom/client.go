@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -38,6 +39,10 @@ const (
 	// PushTimeout bounds Push. Loom answers a token 503 once a push has run
 	// 30 s and carries on, so this outlasts that answer.
 	PushTimeout = 45 * time.Second
+	// OriginTimeout bounds EnsureWorkspace and SetWorkspaceOrigin. Loom answers
+	// a token 503 once either has run 30 s and carries on, so this outlasts
+	// that answer.
+	OriginTimeout = 45 * time.Second
 	// maxBody caps a response read from loom.
 	maxBody = 8 << 20
 )
@@ -66,6 +71,18 @@ var (
 	// ErrInvalidBody is a 2xx answer whose body isn't valid JSON, such as one
 	// cut at maxBody.
 	ErrInvalidBody = errors.New("loom's answer could not be read")
+	// ErrWorkspaceSetupUnsupported is loom answering 404 or 405 to either
+	// workspace route: it predates them.
+	ErrWorkspaceSetupUnsupported = errors.New("loom cannot set up workspaces for Weaver")
+)
+
+// The kinds of a workspace's origin, the states of a repository's workspace
+// set-up, and the targets SetWorkspaceOrigin moves a workspace's origin to,
+// as loom names them.
+const (
+	OriginWeaver, OriginOther, OriginNone, OriginUnknown = "weaver", "other", "none", "unknown"
+	SetupReady, SetupCloning, SetupFailed                = "ready", "cloning", "failed"
+	TargetWeaver, TargetGitHub                           = "weaver", "github"
 )
 
 // RejectedError is loom answering 400 or 409; Message is loom's error text.
@@ -82,6 +99,34 @@ func (e *RejectedError) Error() string {
 type Workspace struct {
 	Name  string `json:"name"`
 	Label string `json:"label"`
+	// Origin is where the workspace's clone came from; nil from a loom that
+	// predates it.
+	Origin *WorkspaceOrigin `json:"origin"`
+}
+
+// WorkspaceOrigin is what a workspace's origin remote is. Kind is one of
+// OriginWeaver, OriginOther, OriginNone and OriginUnknown; RepositoryID names
+// the Weaver repository of a OriginWeaver origin.
+type WorkspaceOrigin struct {
+	Kind         string `json:"kind"`
+	RepositoryID string `json:"repository_id"`
+}
+
+// WorkspaceSetup is loom's answer to EnsureWorkspace. State is one of
+// SetupReady, SetupCloning and SetupFailed; Workspace and Origin name the
+// workspace once there is one, and Error says why a SetupFailed failed.
+type WorkspaceSetup struct {
+	State     string           `json:"state"`
+	Workspace string           `json:"workspace"`
+	Origin    *WorkspaceOrigin `json:"origin"`
+	Error     string           `json:"error"`
+}
+
+// OriginMove is loom's answer to SetWorkspaceOrigin: the origin the workspace
+// has now, and a Warning for a move that went through with a caveat.
+type OriginMove struct {
+	Origin  WorkspaceOrigin `json:"origin"`
+	Warning string          `json:"warning"`
 }
 
 // MCPServer is one entry of a create request's mcp_servers.
@@ -205,6 +250,7 @@ type Client struct {
 	createHTTP *http.Client
 	landHTTP   *http.Client
 	pushHTTP   *http.Client
+	originHTTP *http.Client
 	// streamHTTP has no overall timeout, so the integration stream can stay
 	// open; Stream's watchdog ends a silent one after streamIdle.
 	streamHTTP *http.Client
@@ -222,6 +268,7 @@ func New(baseURL, token string) *Client {
 		createHTTP: &http.Client{Timeout: CreateTimeout},
 		landHTTP:   &http.Client{Timeout: LandTimeout},
 		pushHTTP:   &http.Client{Timeout: PushTimeout},
+		originHTTP: &http.Client{Timeout: OriginTimeout},
 		streamHTTP: &http.Client{Transport: t},
 		streamIdle: StreamIdleTimeout,
 	}
@@ -573,6 +620,66 @@ func (c *Client) Push(ctx context.Context, id int64) (json.RawMessage, error) {
 	return json.RawMessage(data), nil
 }
 
+// EnsureWorkspace has loom set up a workspace cloned from Weaver's repository
+// repoID, or report where that stands, and answers as loom does. loom starts
+// the clone and answers SetupCloning, so a caller asks again until it answers
+// SetupReady or SetupFailed; retry asks it to try a SetupFailed again. A
+// state outside the three is ErrInvalidBody. Loom's 404 or 405 is
+// ErrWorkspaceSetupUnsupported, never ErrNotFound; a refusal (several
+// workspaces match the repository, say) is a RejectedError (409); a 503,
+// loom's answer once the call has run 30 s while it carries on, is
+// ErrUnreachable.
+func (c *Client) EnsureWorkspace(ctx context.Context, repoID uuid.UUID, retry bool) (WorkspaceSetup, error) {
+	body, err := json.Marshal(struct {
+		Retry bool `json:"retry"`
+	}{retry})
+	if err != nil {
+		return WorkspaceSetup{}, fmt.Errorf("encoding the workspace request: %w", err)
+	}
+	path := "/weaver/repositories/" + repoID.String() + "/workspace"
+	data, err := c.do(ctx, c.originHTTP, http.MethodPut, path, nil, body, workspaceSetupUnsupportedOn404or405)
+	if err != nil {
+		return WorkspaceSetup{}, err
+	}
+	var out WorkspaceSetup
+	if err := json.Unmarshal(data, &out); err != nil {
+		return WorkspaceSetup{}, fmt.Errorf("%w: PUT %s: %v", ErrInvalidBody, path, err)
+	}
+	switch out.State {
+	case SetupReady, SetupCloning, SetupFailed:
+	default:
+		return WorkspaceSetup{}, fmt.Errorf("%w: PUT %s: an unknown state", ErrInvalidBody, path)
+	}
+	return out, nil
+}
+
+// SetWorkspaceOrigin has loom point the named workspace's origin at target
+// (TargetWeaver: Weaver's repository repoID; TargetGitHub: the repository's
+// GitHub remote) and answers as loom does. Loom's 404 or 405 is
+// ErrWorkspaceSetupUnsupported, never ErrNotFound; a refusal is a
+// RejectedError (409); a 503, loom's answer once the call has run 30 s while
+// it carries on, is ErrUnreachable and never ErrNotSent. An answer that is
+// not a JSON object is ErrInvalidBody.
+func (c *Client) SetWorkspaceOrigin(ctx context.Context, repoID uuid.UUID, workspace, target string) (OriginMove, error) {
+	body, err := json.Marshal(struct {
+		Workspace string `json:"workspace"`
+		Target    string `json:"target"`
+	}{workspace, target})
+	if err != nil {
+		return OriginMove{}, fmt.Errorf("encoding the origin request: %w", err)
+	}
+	path := "/weaver/repositories/" + repoID.String() + "/origin"
+	data, err := c.do(ctx, c.originHTTP, http.MethodPut, path, nil, body, workspaceSetupUnsupportedOn404or405)
+	if err != nil {
+		return OriginMove{}, err
+	}
+	var out OriginMove
+	if !bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte("{")) || json.Unmarshal(data, &out) != nil {
+		return OriginMove{}, fmt.Errorf("%w: PUT %s", ErrInvalidBody, path)
+	}
+	return out, nil
+}
+
 // Send queues body ({text}) as the person's message.
 func (c *Client) Send(ctx context.Context, id int64, body json.RawMessage) error {
 	_, err := c.do(ctx, c.http, http.MethodPost, sessionPath(id, "/send"), nil, body)
@@ -714,6 +821,16 @@ func notFinishedOn503(status int) error {
 func lookupUnsupportedOn404or405(status int) error {
 	if status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
 		return ErrLookupUnsupported
+	}
+	return nil
+}
+
+// workspaceSetupUnsupportedOn404or405 maps the statuses of a loom without the
+// workspace routes to ErrWorkspaceSetupUnsupported, for EnsureWorkspace and
+// SetWorkspaceOrigin.
+func workspaceSetupUnsupportedOn404or405(status int) error {
+	if status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
+		return ErrWorkspaceSetupUnsupported
 	}
 	return nil
 }

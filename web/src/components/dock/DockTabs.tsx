@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import { createElement, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Bot, Plus, X } from 'lucide-react'
 import { AGENT_DOT } from '@/components/agent/styles'
@@ -217,8 +217,18 @@ export function DockTabs({ model, badge, onChooseChat, onChooseLoom, onCloseChat
             onClick={onChooseLoom}
             className={tabClass(model.loomSelected)}
           >
-            <Bot className="h-3.5 w-3.5" aria-hidden />
-            {t('dock.tabs.agent')}
+            {model.loomAgent ? (
+              <>
+                {/* createElement, not <Icon />: the icon is a lookup's result, which the compiler lint takes for a component made during render. */}
+                {createElement(agentIcon(model.loomAgent.icon), { className: 'h-3.5 w-3.5 shrink-0', 'aria-hidden': true })}
+                <span className="max-w-[9rem] truncate">{model.loomAgent.name}</span>
+              </>
+            ) : (
+              <>
+                <Bot className="h-3.5 w-3.5" aria-hidden />
+                {t('dock.tabs.agent')}
+              </>
+            )}
             {badge && <span aria-hidden className={`h-2 w-2 rounded-full ${AGENT_DOT[AGENT_BADGE_COLOR[badge]]}`} />}
           </button>
           {badge && (

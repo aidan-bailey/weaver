@@ -10,7 +10,7 @@ const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 const MODEL_STUB_URL = process.env.MODEL_STUB_URL || 'http://model-stub:8080';
 
 // An item chat waiting on the user (ADEVT-921): a chat whose turn ends on a question is judged by the model
-// provider (the stub), and then shows under "Waiting on you" in the dock's list, in the Assistant button's
+// provider (the stub), and then shows under "Needs your answer" in the dock's list, in the Assistant button's
 // count and on the Feed, where a Designer or Planner chat shows under its own name and opens that agent's chat;
 // the same chats are rows on the project and global Agents pages and in the Agents workspace's rail, with loom
 // on or off; a pending approval waits on the user with no model call. The count and the Feed
@@ -111,9 +111,14 @@ function waitingCount(page: Page) {
   return page.getByTestId('assistant-waiting-count');
 }
 
-/** The Feed's entries for chats waiting on the user. */
+/** The Feed's entries for chats that need an answer (its "Needs your answer" section). */
 function waitingEntries(page: Page) {
-  return page.getByTestId('waiting-chat-entry');
+  return page.getByTestId('feed-answer').getByTestId('waiting-chat-entry');
+}
+
+/** The Feed's entries for chats judged done (its "Finished, to review" section). */
+function finishedEntries(page: Page) {
+  return page.getByTestId('feed-review').getByTestId('waiting-chat-entry');
 }
 
 /**
@@ -198,7 +203,7 @@ test.describe('AI assistant: a chat waiting on you', () => {
     for (const key of projectKeys) await api.deleteProject(request, specAdmin().token, key).catch(() => {});
   });
 
-  test('a chat that asks shows under Waiting on you, in the count and on the Feed, and leaves once answered', async ({ page, request }) => {
+  test('a chat that asks shows under Needs your answer, in the count and on the Feed, and leaves once answered', async ({ page, request }) => {
     test.setTimeout(240_000);
     await freshChats(request);
     await resetModelStub(request);
@@ -212,19 +217,21 @@ test.describe('AI assistant: a chat waiting on you', () => {
     // The judge runs after the turn ends; its verdict is stored once the stub has answered.
     await expect.poll(async () => (await modelCalls(request)).length, { timeout: 30000 }).toBe(1);
 
-    // The count reads the list afresh after a reload; the dock list groups the chat under Waiting on you.
+    // The count reads the list afresh after a reload; the dock list groups the chat under Needs your answer.
     await reloadUntil(page, async () => {
       await expect(waitingCount(page)).toHaveText('1', { timeout: 5000 });
     });
     const reloaded = await openPanel(page);
     const list = await openList(reloaded);
-    const group = list.getByRole('group', { name: 'Waiting on you', exact: true });
+    const group = list.getByRole('group', { name: 'Needs your answer', exact: true });
     await expect(group).toBeVisible();
     await expect(group.locator(`[data-row-key="default/${item.displayId}"]`)).toHaveCount(1);
 
     // The Feed shows the chat with the judge's gist and a way back into it.
     await page.goto('/user/feed');
     await expect(waitingEntries(page)).toHaveCount(1, { timeout: 15000 });
+    await expect(page.getByTestId('feed-answer').getByRole('heading', { name: 'Needs your answer', exact: true })).toBeVisible();
+    await expect(page.getByTestId('feed-review')).toHaveCount(0);
     const entry = waitingEntries(page).first();
     await expect(entry).toContainText("answer the stub's question");
     await expect(entry).toContainText(`${item.displayId} ${item.title}`);
@@ -247,6 +254,15 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await reloadUntil(page, async () => {
       await expect(waitingEntries(page)).toHaveCount(0, { timeout: 5000 });
     });
+    // The chat judged done is not gone: it lists under "Finished, to review", with the time it finished.
+    const review = page.getByTestId('feed-review');
+    await expect(review.getByRole('heading', { name: 'Finished, to review', exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(finishedEntries(page)).toHaveCount(1);
+    await expect(finishedEntries(page).first()).toContainText(`${item.displayId} ${item.title}`);
+    await expect(finishedEntries(page).first()).toContainText(/Finished (< 1m|\d+m) ago/);
+    await expect(page.getByTestId('feed-answer')).toHaveCount(0);
+    // And it does not count as waiting on an answer.
+    await expect(waitingCount(page)).toHaveCount(0);
 
     const calls = await modelCalls(request);
     expect(calls.map((c) => c.effort)).toEqual(['low', 'low']);
@@ -278,13 +294,13 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
     await expect(page.getByTestId('dock').getByText('Which do you want, A or B?', { exact: true })).toBeVisible();
 
-    // The dock's list files the item under Waiting on you and marks only the Designer's chat: the
+    // The dock's list files the item under Needs your answer and marks only the Designer's chat: the
     // Assistant's chat on the item has replied and waits on nothing.
     const list = await openList(page.getByTestId('dock'));
-    const group = list.getByRole('group', { name: 'Waiting on you', exact: true });
+    const group = list.getByRole('group', { name: 'Needs your answer', exact: true });
     const row = group.locator(`[data-row-key="default/${item.displayId}"]`);
     await expect(row).toHaveCount(1);
-    await expect(row.getByText('Waiting on you', { exact: true })).toHaveCount(1);
+    await expect(row.getByText('Needs your answer', { exact: true })).toHaveCount(1);
 
     // A page load that names the Designer, with no remembered choice, picks its chat over the Assistant's,
     // which is more recent.
@@ -458,7 +474,8 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await expect(page.getByTestId('agent-chat-row')).toHaveCount(1, { timeout: 15000 });
     await expect(page.getByText("Agents aren't enabled on this Weaver instance.")).toHaveCount(0);
 
-    await page.getByRole('link', { name: 'Agent workspace', exact: true }).click();
+    // Not the sidebar's entry for the workspace, which has the same name while nothing needs an answer.
+    await page.getByRole('link', { name: 'Agent workspace', exact: true }).and(page.locator(':not([data-app-sidebar] *)')).click();
     await expect(page.getByTestId('agent-workspace-chat-row').filter({ hasText: item.displayId })).toBeVisible({ timeout: 15000 });
     await expect(page.getByText("Agents aren't enabled on this Weaver instance.")).toHaveCount(0);
 

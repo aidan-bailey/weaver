@@ -13,7 +13,7 @@ import { itemChatPath } from '@/utils/needsYou'
 const TD_CLASS = 'px-3 py-3 text-sm align-top'
 
 /**
- * One agent chat in the Agents pages' table, drawn in the loom rows' five columns. `global` draws the
+ * One agent chat in the Agents pages' table, drawn in the loom rows' six columns. `global` draws the
  * item as the global page does, with its namespace; the project page shows the display ID and title.
  */
 export function AgentChatRow({ tab, global }: { tab: AssistantTab; global: boolean }) {
@@ -59,6 +59,8 @@ export function AgentChatRow({ tab, global }: { tab: AssistantTab; global: boole
         </Tooltip>
       </td>
       <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300`}>—</td>
+      {/* No close control: a chat closes from the dock's list. */}
+      <td className={TD_CLASS} />
     </tr>
   )
 }

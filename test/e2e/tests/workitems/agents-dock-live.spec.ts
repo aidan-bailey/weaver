@@ -64,7 +64,7 @@ test.describe('The open agent chat follows its session live', () => {
       await setStubState(request, id, { status: 'Running', group: 'working' });
       await expect(paneBadge).toHaveText('Working', { timeout: 3000 });
       await dock.getByTestId('dock-top-line').click();
-      await expect(dock.getByTestId('dock-list').locator(`[data-row-key="default/${displayId}"]`)).toContainText('Agent: Working', { timeout: 3000 });
+      await expect(dock.getByTestId('dock-list').locator(`[data-row-key="default/${displayId}"]`)).toContainText('Working', { timeout: 3000 });
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

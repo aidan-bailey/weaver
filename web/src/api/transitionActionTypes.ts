@@ -9,7 +9,7 @@ export interface TransitionAction {
   transition_id: string
   action_type: TransitionActionType
   prompt: string | null
-  /** The key of the assistant agent a run_agent action runs; kept after the agent is deleted. Null for every other type. */
+  /** The key of the agent the action runs as: the chat agent of a run_agent action, the session agent of a start_session action (null for none); kept after the agent is deleted. Null for every other type. */
   agent: string | null
   /** The shared assistant skill a run_agent action runs, or a start_session action appends to its prompt, without a leading slash; null when it has none and for every other type. */
   skill_name: string | null
@@ -48,7 +48,16 @@ export interface TransitionActionAgentOption {
   unattended_rule: string
 }
 
+/** A session agent a start_session action may name. */
+export interface TransitionActionSessionAgent {
+  key: string
+  name: string
+}
+
 /** What GET /admin/workflows/transition-action-options answers, typing only what the web reads. */
 export interface TransitionActionOptions {
+  /** The chat agents a run_agent action may name. */
   agents: TransitionActionAgentOption[]
+  /** The session agents a start_session action may name. An API older than the web leaves it out: read it as `?? []`. */
+  session_agents?: TransitionActionSessionAgent[]
 }

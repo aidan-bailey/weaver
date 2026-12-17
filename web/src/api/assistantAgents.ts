@@ -12,6 +12,7 @@ export type {
   AssistantAgentDetail,
   AssistantAgentOptions,
   AssistantAgentPatch,
+  AssistantAgentPlace,
   AssistantAgentSummary,
   AssistantToolOption,
   AssistantToolSetOption,

@@ -9,6 +9,7 @@ import {
   type DockFrame,
   type DockLists,
 } from '@/contexts/dockContext'
+import type { DockItem } from '@/utils/agentDock'
 import { initialTabState } from '@/utils/assistantTabs'
 import type { DockHalves } from '@/utils/dock'
 
@@ -29,10 +30,12 @@ const closedActions: DockActions = {
   toggleList: () => {},
   pickGeneral: () => {},
   pickRow: () => Promise.resolve(),
+  showPageItem: () => Promise.resolve(),
   chooseChat: () => Promise.resolve(),
   closeChats: () => Promise.resolve(),
   adoptDraft: () => {},
   setExtras: () => {},
+  reportPageItem: () => {},
   retryTabs: () => {},
   openWithPrefill: () => {},
   clearPrefill: () => {},
@@ -64,10 +67,12 @@ const closedLists: DockLists = {
   prefill: null,
   agents: undefined,
   agentsError: null,
+  mismatch: { kind: 'none' },
+  pagePullRequest: null,
 }
 
-/** The dock's actions; they never change, so reading them never re-renders. setExtras is useAssistantPageExtras's. */
-export function useDockActions(): Omit<DockActions, 'setExtras'> {
+/** The dock's actions; they never change, so reading them never re-renders. setExtras and reportPageItem are the page hooks'. */
+export function useDockActions(): Omit<DockActions, 'setExtras' | 'reportPageItem'> {
   return useContext(DockActionsContext) ?? closedActions
 }
 
@@ -95,4 +100,25 @@ export function useAssistantPageExtras(extras: AssistantPageExtras): void {
     setExtras({ savedSearchId })
     return () => setExtras({})
   }, [setExtras, savedSearchId])
+}
+
+/**
+ * Tells the dock which item a page that names none in its path is about; cleared when the page unmounts or the
+ * item changes. While `pending` (the page is still loading what names its item) it says so, and the dock holds
+ * the item it had rather than treat the page as one with none.
+ */
+export function useDockPageItem(item: DockItem | null, pullRequest: number | null, pending = false): void {
+  const reportPageItem = useContext(DockActionsContext)?.reportPageItem
+  const namespace = item?.namespace
+  const projectKey = item?.projectKey
+  const itemNumber = item?.itemNumber
+  useEffect(() => {
+    if (!reportPageItem) return
+    if (namespace !== undefined && projectKey !== undefined && itemNumber !== undefined) {
+      reportPageItem({ item: { namespace, projectKey, itemNumber }, pullRequest })
+    } else if (pending) {
+      reportPageItem({ pending: true })
+    } else return
+    return () => reportPageItem(null)
+  }, [reportPageItem, namespace, projectKey, itemNumber, pullRequest, pending])
 }

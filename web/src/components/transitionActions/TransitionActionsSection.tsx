@@ -54,7 +54,9 @@ export function TransitionActionsSection({
   const sorted = actions ? [...actions].sort((a, b) => a.position - b.position) : []
   const update = useUpdateTransitionAction(workflowId)
   const reorder = useReorderTransitionActions(workflowId)
-  const agentNames = new Map((useTransitionActionOptions().data?.agents ?? []).map((a) => [a.key, a.name]))
+  const options = useTransitionActionOptions().data
+  const agentNames = new Map((options?.agents ?? []).map((a) => [a.key, a.name]))
+  const sessionAgentNames = new Map((options?.session_agents ?? []).map((a) => [a.key, a.name]))
 
   function move(action: TransitionAction, index: number, delta: -1 | 1) {
     reorder.mutate(
@@ -113,7 +115,12 @@ export function TransitionActionsSection({
                 <TransitionActionRow
                   key={action.id}
                   action={action}
-                  agentName={action.agent ? (agentNames.get(action.agent) ?? action.agent) : undefined}
+                  agentName={
+                    action.agent
+                      ? ((action.action_type === 'start_session' ? sessionAgentNames : agentNames).get(action.agent) ??
+                        action.agent)
+                      : undefined
+                  }
                   index={i}
                   saved={savedId === action.id}
                   isFirst={i === 0}

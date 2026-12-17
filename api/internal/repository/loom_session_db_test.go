@@ -343,3 +343,93 @@ func TestDB_LoomSession_GetByIDAndListBranchedForItem(t *testing.T) {
 		t.Errorf("GetByID of an unknown ID: err = %v, want ErrNotFound", err)
 	}
 }
+
+// A session inserted with an agent reads back with it from every read that
+// scans the session's columns, and one with none reads back nil. Agent, which no
+// query fills, stays nil.
+func TestDB_LoomSession_AgentRoundTrip(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLoomSessionRepository(db)
+	ctx := context.Background()
+
+	var agentID uuid.UUID
+	if err := db.QueryRow(`SELECT id FROM assistant_agents WHERE key = 'assistant'`).Scan(&agentID); err != nil {
+		t.Fatal(err)
+	}
+	with := &model.LoomSession{ID: uuid.New(), WorkItemID: w.I1, LoomWorkspace: "ws", Title: "t", Status: model.LoomSessionStarting, AgentID: &agentID}
+	if err := r.Create(ctx, with); err != nil {
+		t.Fatalf("Create with an agent: %v", err)
+	}
+	without := &model.LoomSession{ID: uuid.New(), WorkItemID: w.I2, LoomWorkspace: "ws", Title: "t", Status: model.LoomSessionStarting}
+	if err := r.Create(ctx, without); err != nil {
+		t.Fatalf("Create without an agent: %v", err)
+	}
+
+	got, err := r.GetByID(ctx, with.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AgentID == nil || *got.AgentID != agentID || got.Agent != nil {
+		t.Errorf("GetByID: AgentID = %v, Agent = %v; want %s and nil", got.AgentID, got.Agent, agentID)
+	}
+	got, err = r.GetByID(ctx, without.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AgentID != nil {
+		t.Errorf("a session with no agent read back AgentID %v, want nil", got.AgentID)
+	}
+
+	// A read that appends joined columns after the session's still scans.
+	active, err := r.ActiveForProject(ctx, w.P1)
+	if err != nil {
+		t.Fatalf("ActiveForProject: %v", err)
+	}
+	var found bool
+	for _, s := range active {
+		if s.ID == with.ID {
+			found = true
+			if s.AgentID == nil || *s.AgentID != agentID {
+				t.Errorf("ActiveForProject: AgentID = %v, want %s", s.AgentID, agentID)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("ActiveForProject did not return the session: %d sessions", len(active))
+	}
+}
+
+// UpdateState stores loom's since as the text loom wrote, and an empty since (loom sent none)
+// as NULL, so a read returns nil.
+func TestDB_LoomSession_UpdateState_StoresStatusSince(t *testing.T) {
+	db := dbtest.Migrated(t)
+	id, _ := seedWhereaboutsSession(t, db)
+	r := NewLoomSessionRepository(db)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+
+	read := func(step string) *string {
+		t.Helper()
+		s, err := r.GetByID(ctx, id)
+		if err != nil {
+			t.Fatalf("%s: GetByID: %v", step, err)
+		}
+		return s.StatusSince
+	}
+	if got := read("fresh row"); got != nil {
+		t.Errorf("a row never synced has StatusSince %s, want nil", loomStrText(got))
+	}
+	if err := r.UpdateState(ctx, id, model.LoomSessionState{Status: "Prompting", Since: "2026-12-16T08:00:00Z"}, at); err != nil {
+		t.Fatalf("UpdateState with a since: %v", err)
+	}
+	if got := read("with a since"); !eqStr(got, loomStrPtr("2026-12-16T08:00:00Z")) {
+		t.Errorf("StatusSince = %s, want 2026-12-16T08:00:00Z", loomStrText(got))
+	}
+	if err := r.UpdateState(ctx, id, model.LoomSessionState{Status: "Running"}, at); err != nil {
+		t.Fatalf("UpdateState without a since: %v", err)
+	}
+	if got := read("without a since"); got != nil {
+		t.Errorf("StatusSince = %s after a read with no since, want nil", loomStrText(got))
+	}
+}

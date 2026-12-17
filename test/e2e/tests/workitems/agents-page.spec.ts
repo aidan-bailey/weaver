@@ -94,4 +94,21 @@ test.describe('Agents page', () => {
     expect(asked).toEqual([]);
     await expect(page.getByTestId('agent-chat-row')).toHaveCount(0);
   });
+
+  test('without agents or the assistant the sidebar has no Agent workspace entry', async ({ page, testProject }) => {
+    // The API runs with loom on; the page learns of it from the public settings, rewritten here as off.
+    await page.route('**/api/v1/settings/public', async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      await route.fulfill({ response, json: { ...body, data: { ...body.data, loom_enabled: false } } });
+    });
+    const settingsRead = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/api/v1/settings/public'));
+    await page.goto(`/d/projects/${testProject.key}/items`);
+    await settingsRead;
+
+    const sidebar = page.getByTestId('app-sidebar');
+    await expect(sidebar.getByRole('link', { name: 'Feed', exact: true })).toBeVisible();
+    await expect(sidebar.getByRole('link', { name: /Agent workspace/ })).toHaveCount(0);
+    await expect(sidebar.locator('a[href="/user/agents"]')).toHaveCount(0);
+  });
 });

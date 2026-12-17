@@ -1,5 +1,6 @@
 import type { AgentSession, AgentSessionView, MyAgentSession, NeedsYouSession } from '@/api/agentSessions'
 import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
+import type { PageItemReport } from '@/contexts/dockContext'
 import type { Session } from '@/api/loomTypes'
 import { dockAvailable, type DockItem } from '@/utils/agentDock'
 import { agentBadge } from '@/utils/agentSession'
@@ -198,4 +199,34 @@ export function pinQuestion(row: NeedsYouSession, loom: Session | null): string 
 /** pinFoldedLabelKey: the folded pin's label, which tells a finished agent from one that needs you. */
 export function pinFoldedLabelKey(session: AgentSession): 'dock.pin.foldedDone' | 'dock.pin.foldedNeedsYou' {
   return agentBadge(session) === 'done' ? 'dock.pin.foldedDone' : 'dock.pin.foldedNeedsYou'
+}
+
+/**
+ * What the dock says about the page: nothing, that it shows another item than the page's (`page`),
+ * or that the page has no item at all.
+ */
+export type PageMismatch = { kind: 'none' } | { kind: 'differs'; page: AssistantItemRef } | { kind: 'elsewhere' }
+
+/**
+ * pageMismatch: the dock follows the page's item, but a pick in its list can show another. Only an
+ * item shown can disagree with the page (General and the agent view with no item are not "of" any page).
+ * With no page item the dock is elsewhere, unless the page owns what the dock shows (`pageOwnsShown`):
+ * the Agents workspace, where the shown item is the page's subject by design, or a page whose own
+ * selection (the graph's) put the item there. A page item that differs from the shown item is named
+ * whether or not the page owns what is shown.
+ */
+export function pageMismatch(shown: DockShown, pageItem: AssistantItemRef | null, pageOwnsShown: boolean): PageMismatch {
+  if (shown.kind !== 'item') return { kind: 'none' }
+  if (!pageItem) return pageOwnsShown ? { kind: 'none' } : { kind: 'elsewhere' }
+  return itemKey(shown.item) === itemKey(pageItem) ? { kind: 'none' } : { kind: 'differs', page: pageItem }
+}
+
+/**
+ * shownPullRequest: the pull request the top line names: the report's, while the path names no item
+ * (`pathItem`) and the dock shows the reported item. Any other item shown, or an item page, is not the
+ * pull request's page.
+ */
+export function shownPullRequest(shown: DockShown, pathItem: AssistantItemRef | null, report: PageItemReport | null): number | null {
+  if (!report || report.pullRequest === null || pathItem !== null || shown.kind !== 'item') return null
+  return itemKey(shown.item) === itemKey(refOfDockItem(report.item)) ? report.pullRequest : null
 }

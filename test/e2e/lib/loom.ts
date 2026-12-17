@@ -57,6 +57,8 @@ export interface StubSession {
     account?: string;
     model?: string;
     effort?: string;
+    /** Set only for a session that runs as an agent with a permission mode. */
+    permission_mode?: string;
     mcp_servers?: Record<string, { command: string; env?: Record<string, string> }>;
   };
   answers: { ask: string; body: Record<string, unknown> }[];
@@ -461,6 +463,20 @@ export async function endAgentTurn(request: APIRequestContext, testUser: TestUse
     if (Date.now() > deadline) throw new Error(`Agent on ${projectKey}-${itemNumber} never reached your_turn`);
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
+}
+
+/** Answers the stub agent's first question ("Which approach should I take?") with its first option, as the Answer button does. */
+export async function answerAgentQuestion(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+): Promise<void> {
+  const res = await request.post(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/agent-session/asks/ask-1/answer`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { answers: { 'Which approach should I take?': { labels: ['Small fix'] } } },
+  });
+  if (!res.ok()) throw new Error(`Agent answer failed (${res.status()}): ${await res.text()}`);
 }
 
 /** Makes the loom agent bot a member of the project, so an agent can be started on its items. */

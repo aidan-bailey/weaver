@@ -2,7 +2,7 @@ import { useId, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AssistantToolSetOption } from '@/api/assistantAgents'
 import { agentIcon } from '@/utils/agentIcons'
-import { ruleLabelKeys, toolSetSplit } from '@/utils/assistantAgents'
+import { placeKeys, ruleLabelKeys, toolSetSplit, type AgentPlace } from '@/utils/assistantAgents'
 import { radioKeyTarget, tabbableRadioIndex } from '@/utils/radioGroupKeys'
 
 const legendClass = 'block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1'
@@ -152,6 +152,131 @@ export function ToolSetPicker({
         })}
       </div>
       {changedNote && <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">{changedNote}</p>}
+    </div>
+  )
+}
+
+/**
+ * Where the agent runs. A new agent picks (`places` lists what the API offers;
+ * with one the choice is made), each place saying what it means; a saved
+ * agent's place never changes, so it shows as text.
+ */
+export function PlacePicker({
+  places,
+  value,
+  onChange,
+}: {
+  places: AgentPlace[]
+  value: AgentPlace
+  /** Absent for a saved agent: the place shows read-only. */
+  onChange?: (place: AgentPlace) => void
+}) {
+  const { t } = useTranslation()
+  const labelId = useId()
+  const optionId = useId()
+  if (!onChange) {
+    return (
+      <div>
+        <span className={legendClass}>{t('assistantAgents.form.place')}</span>
+        <div className={optionClass}>
+          <p className="text-sm text-gray-900 dark:text-gray-100">{t(placeKeys(value).label)}</p>
+          <p className={hintClass}>{t(placeKeys(value).description)}</p>
+        </div>
+      </div>
+    )
+  }
+  return (
+    <div>
+      <span id={labelId} className={legendClass}>
+        {t('assistantAgents.form.place')}
+      </span>
+      <div role="radiogroup" aria-labelledby={labelId} className="space-y-2">
+        {places.map((place) => {
+          const id = `${optionId}-${place}`
+          const keys = placeKeys(place)
+          return (
+            <div key={place} className={optionClass}>
+              <div className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  id={id}
+                  name={`${optionId}-place`}
+                  value={place}
+                  checked={place === value}
+                  onChange={() => onChange(place)}
+                  aria-describedby={`${id}-description`}
+                  className="h-4 w-4 text-indigo-600 focus:ring-indigo-500"
+                />
+                <label htmlFor={id} className="text-sm text-gray-900 dark:text-gray-100">
+                  {t(keys.label)}
+                </label>
+              </div>
+              <p id={`${id}-description`} className={`ml-6 ${hintClass}`}>
+                {t(keys.description)}
+              </p>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * A session agent's tool set: one of the names the API lists. While it lists
+ * one, that one shows as text; the sets' tools are the chat sets' alone, so
+ * none are listed.
+ */
+export function SessionToolSetPicker({
+  sets,
+  value,
+  onChange,
+}: {
+  sets: readonly string[]
+  value: string
+  onChange: (name: string) => void
+}) {
+  const { t } = useTranslation()
+  const labelId = useId()
+  const optionId = useId()
+  const names = value && !sets.includes(value) ? [...sets, value] : sets
+  if (names.length <= 1) {
+    return (
+      <div>
+        <span className={legendClass}>{t('assistantAgents.form.toolSet')}</span>
+        <div className={optionClass}>
+          <p className="font-mono text-sm text-gray-900 dark:text-gray-100">{value}</p>
+          <p className={hintClass}>{t('assistantAgents.form.sessionToolSetFixed')}</p>
+        </div>
+      </div>
+    )
+  }
+  return (
+    <div>
+      <span id={labelId} className={legendClass}>
+        {t('assistantAgents.form.toolSet')}
+      </span>
+      <div role="radiogroup" aria-labelledby={labelId} className="space-y-2">
+        {names.map((name) => {
+          const id = `${optionId}-${name}`
+          return (
+            <div key={name} className={`${optionClass} flex items-center gap-2`}>
+              <input
+                type="radio"
+                id={id}
+                name={`${optionId}-tool-set`}
+                value={name}
+                checked={name === value}
+                onChange={() => onChange(name)}
+                className="h-4 w-4 text-indigo-600 focus:ring-indigo-500"
+              />
+              <label htmlFor={id} className="font-mono text-sm text-gray-900 dark:text-gray-100">
+                {name}
+              </label>
+            </div>
+          )
+        })}
+      </div>
     </div>
   )
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/storage"
@@ -108,6 +109,7 @@ func (f *asFakeSessions) UpdateState(_ context.Context, id uuid.UUID, st model.L
 		return nil
 	}
 	r.Status, r.SessionGroup, r.Verdict, r.WaitReason = st.Status, asNilIfEmpty(st.Group), asNilIfEmpty(st.Verdict), asNilIfEmpty(st.WaitReason)
+	r.StatusSince = asNilIfEmpty(st.Since)
 	r.SyncedAt, r.SyncError = &at, nil
 	return nil
 }
@@ -1981,7 +1983,7 @@ func TestAgentGet(t *testing.T) {
 
 	row := e.start(t)
 	e.loom.raw[7001] = `{"id":7001,"status":"Prompting"}`
-	e.loom.states[7001] = loom.SessionState{Status: "Prompting", Group: "needs_you", WaitReason: "question"}
+	e.loom.states[7001] = loom.SessionState{Status: "Prompting", Group: "needs_you", WaitReason: "question", Since: "2026-12-16T08:00:00Z"}
 	view, err := e.svc.Get(ctx, viewer, "PROJ", 23)
 	if err != nil {
 		t.Fatal(err)
@@ -1992,6 +1994,12 @@ func TestAgentGet(t *testing.T) {
 	stored := e.sessions.rows[row.ID]
 	if stored.Status != "Prompting" || *stored.SessionGroup != "needs_you" || *stored.WaitReason != "question" || stored.SyncedAt == nil {
 		t.Fatalf("Get must store loom's state: %+v", stored)
+	}
+	if stored.StatusSince == nil || *stored.StatusSince != "2026-12-16T08:00:00Z" {
+		t.Fatalf("Get must store loom's since: %v", stored.StatusSince)
+	}
+	if view.Session.StatusSince == nil || *view.Session.StatusSince != "2026-12-16T08:00:00Z" {
+		t.Fatalf("the returned row must carry loom's since: %v", view.Session.StatusSince)
 	}
 	if view.Session.Status != "Prompting" {
 		t.Fatalf("the returned row must carry the new state: %+v", view.Session)
@@ -3848,5 +3856,113 @@ func TestAgentSessionService_Get_PullRequestReadFailureLeavesItNil(t *testing.T)
 	}
 	if view.PullRequest != nil || view.Session == nil {
 		t.Fatalf("view %+v", view)
+	}
+}
+
+// createInLoom sends the plan's tool set as WEAVER_TOOLSET, whatever it is: a
+// session agent's set is validated when it is saved (only agent is valid end
+// to end), so this is the one place a different name can be seen.
+func TestStartToolSet_IsTheAgents(t *testing.T) {
+	e := newASEnv(t)
+	plan := &startPlan{prompt: "go", toolSet: "other", permissionMode: "plan", slug: "acme"}
+	row := &model.LoomSession{Title: "PROJ-23", LoomWorkspace: "weaver"}
+	if _, err := e.svc.createInLoom(context.Background(), plan, row, "secret"); err != nil {
+		t.Fatal(err)
+	}
+	req := e.loom.created[0]
+	if got := req.MCPServers["weaver"].Env["WEAVER_TOOLSET"]; got != "other" {
+		t.Fatalf("WEAVER_TOOLSET = %q, want the plan's", got)
+	}
+	if req.PermissionMode != "plan" {
+		t.Fatalf("PermissionMode = %q, want the plan's", req.PermissionMode)
+	}
+}
+
+// A start that names both an id and a key runs as the id's agent: AgentID wins.
+func TestAgentStart_AgentIDWinsOverAgent(t *testing.T) {
+	e := newASEnv(t)
+	agent := qsSessionAgent("implementer")
+	d := e.deps(e.loom)
+	d.Agents = NewAssistantAgentService(AssistantAgentDeps{Repo: newAagRepo(agent)}).In(assistant.PlaceSession)
+	e.svc = NewAgentSessionService(d)
+
+	row, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23,
+		StartAgentInput{Agent: "someone-else", AgentID: &agent.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.AgentID == nil || *row.AgentID != agent.ID {
+		t.Fatalf("row AgentID = %v, want %s", row.AgentID, agent.ID)
+	}
+	// An id that names nothing reports the id's text as the agent.
+	missing := uuid.New()
+	_, err = e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{AgentID: &missing})
+	if _, params := model.ErrorKey(err); asKey(err) != "agent_session_agent_unknown" || params["agent"] != missing.String() {
+		t.Fatalf("missing id: %v", err)
+	}
+}
+
+// A start naming a session agent whose stored tool set is not a session tool
+// set is refused as agent_session_agent_unknown, as a gone agent is, before
+// loom is called: it is the start's input that is wrong, not a lookup failure.
+func TestAgentStart_AgentWithAnUnknownToolSetIsUnknown(t *testing.T) {
+	e := newASEnv(t)
+	agent := qsSessionAgent("odd-tools")
+	agent.ToolSet = "no-such-set"
+	d := e.deps(e.loom)
+	d.Agents = NewAssistantAgentService(AssistantAgentDeps{Repo: newAagRepo(agent)}).In(assistant.PlaceSession)
+	e.svc = NewAgentSessionService(d)
+
+	_, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{Agent: "odd-tools"})
+	if _, params := model.ErrorKey(err); asKey(err) != "agent_session_agent_unknown" || params["agent"] != "odd-tools" {
+		t.Fatalf("err = %v, want agent_session_agent_unknown naming odd-tools", err)
+	}
+	if len(e.loom.created) != 0 {
+		t.Fatalf("loom got %d creates, want none", len(e.loom.created))
+	}
+}
+
+// A start whose agent's instructions and task together pass the transition
+// prompt cap fails before loom is called or a row is written; one byte fewer
+// starts, with the agent's section in the first prompt.
+func TestStart_AgentAndTaskOverTheCap(t *testing.T) {
+	const instructionsLen = 16384
+	agent := qsSessionAgent("implementer")
+	text := strings.Repeat("i", instructionsLen)
+	agent.Instructions = &text
+	start := func(e *asEnv, in StartAgentInput) error {
+		d := e.deps(e.loom)
+		d.Agents = NewAssistantAgentService(AssistantAgentDeps{Repo: newAagRepo(agent)}).In(assistant.PlaceSession)
+		e.svc = NewAgentSessionService(d)
+		_, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, in)
+		return err
+	}
+
+	e := newASEnv(t)
+	err := start(e, StartAgentInput{Agent: "implementer", TransitionPrompt: strings.Repeat("t", agentMaxTransitionPrompt-instructionsLen+1)})
+	_, params := model.ErrorKey(err)
+	if !errors.Is(err, model.ErrUnprocessable) || asKey(err) != "agent_session_agent_too_large" || params["max"] != fmt.Sprint(agentMaxTransitionPrompt) {
+		t.Fatalf("got %v %v", err, params)
+	}
+	if len(e.sessions.rows) != 0 || len(e.keys.minted) != 0 || len(e.loom.created) != 0 {
+		t.Fatalf("a refused start must write nothing: rows %d keys %d creates %d", len(e.sessions.rows), len(e.keys.minted), len(e.loom.created))
+	}
+
+	e = newASEnv(t)
+	if err := start(e, StartAgentInput{Agent: "implementer", TransitionPrompt: strings.Repeat("t", agentMaxTransitionPrompt-instructionsLen)}); err != nil {
+		t.Fatalf("one byte fewer must start: %v", err)
+	}
+	if len(e.loom.created) != 1 {
+		t.Fatalf("loom creates: %d", len(e.loom.created))
+	}
+	if p := e.loom.created[0].Prompt; !strings.Contains(p, "## Your role: implementer\n") || !strings.Contains(p, "[Instructions]\n"+text+"\n[End instructions]") {
+		t.Fatalf("the first prompt lacks the agent's section:\n%.600s", p)
+	}
+
+	// No agent, no rule: a task at the cap on its own starts.
+	e = newASEnv(t)
+	if _, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23,
+		StartAgentInput{TransitionPrompt: strings.Repeat("t", agentMaxTransitionPrompt)}); err != nil {
+		t.Fatalf("a plain start's task at the cap must start: %v", err)
 	}
 }

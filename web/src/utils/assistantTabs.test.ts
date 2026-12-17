@@ -14,6 +14,7 @@ import {
   onGeneral,
   onLookupFailed,
   onPick,
+  onReturn,
   onRouteChange,
   onSelect,
   onTabsListed,
@@ -570,5 +571,47 @@ describe('stillWanted', () => {
     expect(stillWanted(onGeneral(), refA)).toBe(false)
     expect(stillWanted(onPick(asked.state, refB, 'b', PICK).state, refA)).toBe(false)
     expect(stillWanted(onRouteChange(asked.state, null, null, VISIT).state, refA)).toBe(false)
+  })
+})
+
+describe('onReturn: back to the page\'s item, on the view the dock shows now', () => {
+  const KEPT = { ask: true, view: 'assistant', kept: 'assistant' } as const
+
+  it('shows the open chat of the item, with no lookup', () => {
+    const step = onReturn(st({ activeId: 'b' }), refA, 'a', KEPT)
+    expect(step.state).toEqual(st({ activeId: 'a' }))
+    expect(step.lookup).toBeNull()
+  })
+
+  it('keeps the view the dock shows when it is not the kept one', () => {
+    expect(onReturn(st({ activeId: 'b' }), refA, 'a', { ask: true, view: 'agent', kept: 'assistant' }).state.override).toBe('agent')
+    expect(onReturn(st({ activeId: 'b' }), refA, 'a', { ask: true, view: 'assistant', kept: 'agent' }).state.override).toBe('assistant')
+  })
+
+  it('leaves no override when the shown view is the kept one', () => {
+    expect(onReturn(st({ activeId: 'b', override: 'agent' }), refA, 'a', KEPT).state.override).toBeNull()
+  })
+
+  it('asks for the item\'s chat when it has none open and the page is an item page with the assistant', () => {
+    const step = onReturn(st({ activeId: 'b' }), refA, null, KEPT)
+    expect(step.lookup).toEqual(refA)
+    expect(step.state.want).toEqual(refA)
+    expect(step.state.override).toBeNull()
+    expect(onReturn(st({ activeId: 'b' }), refA, null, { ask: true, view: 'agent', kept: 'assistant' }).state.override).toBe('agent')
+  })
+
+  it('shows the item bare, asking for nothing, when it may not ask', () => {
+    const step = onReturn(st({ activeId: 'b' }), refA, null, { ask: false, view: 'agent', kept: 'assistant' })
+    expect(step.lookup).toBeNull()
+    expect(step.state.bare).toEqual(refA)
+    expect(step.state.override).toBe('agent')
+  })
+
+  it('answers as onRouteChange does, apart from the override', () => {
+    for (const [chatId, ask] of [['a', true], [null, true], [null, false]] as const) {
+      const route = onRouteChange(st({ activeId: 'b' }), refA, chatId, { ask, view: 'assistant' })
+      const back = onReturn(st({ activeId: 'b' }), refA, chatId, { ask, view: 'assistant', kept: 'assistant' })
+      expect(back).toEqual(route)
+    }
   })
 })

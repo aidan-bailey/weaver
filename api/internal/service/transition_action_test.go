@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
@@ -138,7 +140,8 @@ type transitionActionFixture struct {
 }
 
 // fakeActionAgents is the TransitionActionAgents of these tests. It holds the
-// built-in Assistant (standard), reader-bot (read_only) and parked (off), and
+// built-in Assistant (standard), reader-bot (read_only) and parked (off), all
+// chat agents, and implementer, a session agent, and
 // answers a missing or deleted agent as AssistantAgentService does.
 type fakeActionAgents struct {
 	agents []ResolvedAgent
@@ -149,10 +152,13 @@ func newFakeActionAgents() *fakeActionAgents {
 	mk := func(key, name, rule string, builtin bool) ResolvedAgent {
 		return ResolvedAgent{AssistantAgent: model.AssistantAgent{ID: uuid.New(), Key: key, Name: name, Builtin: builtin}, Rule: rule}
 	}
+	implementer := mk("implementer", "Implementer", "off", false)
+	implementer.Place = assistant.PlaceSession
 	return &fakeActionAgents{agents: []ResolvedAgent{
 		mk("assistant", "Assistant", "standard", true),
 		mk("reader-bot", "Reader Bot", "read_only", false),
 		mk("parked", "Parked", "off", false),
+		implementer,
 	}}
 }
 
@@ -375,7 +381,9 @@ func TestTransitionAction_SkillValidation(t *testing.T) {
 		{"blank agent", CreateTransitionActionInput{ActionType: skill, Agent: strPtr(" "), SkillName: strPtr("triage")}, "transition_action_agent_required"},
 		{"unknown agent", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("nobody"), SkillName: strPtr("triage")}, "transition_action_agent_unknown"},
 		{"agent off", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("parked"), SkillName: strPtr("triage")}, "transition_action_agent_not_unattended"},
-		{"agent on start_session", CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), Agent: strPtr("assistant")}, "transition_action_agent_unsupported"},
+		{"agent on prompt_session", CreateTransitionActionInput{ActionType: model.TransitionActionPromptSession, Prompt: strPtr("x"), Agent: strPtr("implementer")}, "transition_action_agent_unsupported"},
+		{"chat agent on start_session", CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), Agent: strPtr("assistant")}, "transition_action_agent_place"},
+		{"unknown agent on start_session", CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), Agent: strPtr("nobody")}, "transition_action_agent_unknown"},
 		{"agent on end_session", CreateTransitionActionInput{ActionType: model.TransitionActionEndSession, Agent: strPtr("assistant")}, "transition_action_agent_unsupported"},
 		{"unknown placeholder in prompt", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant"), Prompt: strPtr("{{nope}}")}, "transition_action_unknown_placeholder"},
 		{"uppercase skill", CreateTransitionActionInput{ActionType: skill, Agent: strPtr("assistant"), SkillName: strPtr("Triage")}, "transition_action_skill_invalid"},
@@ -905,6 +913,9 @@ func TestTransitionActionService_Options(t *testing.T) {
 		if rule.AgentRequired != wantAgent {
 			t.Errorf("%s agent_required = %v, want %v", rule.Type, rule.AgentRequired, wantAgent)
 		}
+		if wantOptional := rule.Type == model.TransitionActionStartSession; rule.AgentOptional != wantOptional {
+			t.Errorf("%s agent_optional = %v, want %v", rule.Type, rule.AgentOptional, wantOptional)
+		}
 	}
 	last := opts.ActionTypes[len(opts.ActionTypes)-1]
 	if !slices.Equal(last.SessionPolicies, []string{model.SessionPolicyItemChat}) {
@@ -1135,12 +1146,97 @@ func TestTransitionActionService_OptionsListsAgentsThatMayRun(t *testing.T) {
 	if opts.Agents == nil || len(opts.Agents) != 0 {
 		t.Errorf("agents with none set = %#v, want an empty list", opts.Agents)
 	}
+	if opts.SessionAgents == nil || len(opts.SessionAgents) != 0 {
+		t.Errorf("session agents with none set = %#v, want an empty list", opts.SessionAgents)
+	}
 
 	broken := NewTransitionActionService(f.repo)
 	broken.SetAgents(&fakeActionAgents{err: errors.New("db down")})
 	if _, err := broken.Options(context.Background(), f.admin); err == nil {
 		t.Error("Options hid a failure to list the agents")
 	}
+}
+
+// The options list the session agents, which a start_session may name, apart
+// from the chat agents a run_agent may.
+func TestTransitionActionService_OptionsListsSessionAgents(t *testing.T) {
+	f := newTransitionActionFixture()
+	opts, err := f.svc.Options(context.Background(), f.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []model.TransitionActionSessionAgent{{Key: "implementer", Name: "Implementer"}}
+	if !slices.Equal(opts.SessionAgents, want) {
+		t.Errorf("session agents = %+v, want %+v", opts.SessionAgents, want)
+	}
+}
+
+// A start_session action's agent is stored with its row id, kept by a partial
+// update, and cleared by a blank one or a type change; the unattended rule is
+// run_agent's alone, so an "off" session agent is allowed.
+func TestTransitionAction_StartSessionAgent(t *testing.T) {
+	f := newTransitionActionFixture()
+	a := f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), Agent: strPtr("implementer")})
+	implementer, _ := f.svc.agents.ResolveByKey(context.Background(), "implementer")
+	if a.AgentID == nil || *a.AgentID != implementer.ID || a.Agent == nil || *a.Agent != "implementer" {
+		t.Fatalf("agent = %v / %v, want implementer with its row id", a.Agent, a.AgentID)
+	}
+
+	kept, err := f.svc.Update(context.Background(), f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{Prompt: strPtr("y")})
+	if err != nil || kept.AgentID == nil || *kept.AgentID != implementer.ID {
+		t.Fatalf("after a partial update: %+v, %v; want the agent kept", kept, err)
+	}
+
+	cleared, err := f.svc.Update(context.Background(), f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{Agent: strPtr("")})
+	if err != nil || cleared.Agent != nil || cleared.AgentID != nil {
+		t.Fatalf("after a blank agent: %+v, %v; want none", cleared, err)
+	}
+
+	again, err := f.svc.Update(context.Background(), f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{Agent: strPtr("implementer")})
+	if err != nil || again.AgentID == nil {
+		t.Fatalf("naming the agent again: %+v, %v", again, err)
+	}
+	moved, err := f.svc.Update(context.Background(), f.admin, f.workflowID, f.transitionID, a.ID,
+		UpdateTransitionActionInput{ActionType: strPtr(model.TransitionActionPromptSession), SessionPolicy: strPtr(model.SessionPolicyReuse)})
+	if err != nil || moved.Agent != nil || moved.AgentID != nil {
+		t.Fatalf("after a type change: %+v, %v; want the agent cleared", moved, err)
+	}
+
+	// Changing to run_agent drops the session agent, so the action then needs a chat one.
+	b := f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), Agent: strPtr("implementer")})
+	_, err = f.svc.Update(context.Background(), f.admin, f.workflowID, f.transitionID, b.ID,
+		UpdateTransitionActionInput{ActionType: strPtr(model.TransitionActionRunAgent), SessionPolicy: strPtr(model.SessionPolicyItemChat)})
+	wantKey(t, err, model.ErrValidation, "transition_action_agent_required")
+}
+
+// A start_session agent that was deleted after the save is unknown when the
+// action is saved again with it kept.
+func TestTransitionAction_StartSessionAgentDeletedIsUnknown(t *testing.T) {
+	f := newTransitionActionFixture()
+	a := f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), Agent: strPtr("implementer")})
+	now := time.Now()
+	agents := f.svc.agents.(*fakeActionAgents)
+	for i := range agents.agents {
+		if agents.agents[i].Key == "implementer" {
+			agents.agents[i].DeletedAt = &now
+		}
+	}
+	_, err := f.svc.Update(context.Background(), f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{Prompt: strPtr("y")})
+	wantKey(t, err, model.ErrValidation, "transition_action_agent_unknown")
+}
+
+// With no agent service set, a start_session with no agent still saves.
+func TestTransitionActionCreate_StartSessionNoAgentServiceSet(t *testing.T) {
+	f := newTransitionActionFixture()
+	f.svc = NewTransitionActionService(f.repo)
+	a, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID,
+		CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x")})
+	if err != nil || a.Agent != nil {
+		t.Fatalf("Create: %+v, %v", a, err)
+	}
+	_, err = f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID,
+		CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), Agent: strPtr("implementer")})
+	wantKey(t, err, model.ErrValidation, "transition_action_agent_unknown")
 }
 
 // With no agent service set, a run_agent save has no agent to find.
@@ -1175,9 +1271,16 @@ func TestTransitionActionCreate_AgentErrorParams(t *testing.T) {
 		}
 	}
 	_, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID,
+		CreateTransitionActionInput{ActionType: model.TransitionActionPromptSession, Prompt: strPtr("x"), Agent: strPtr("assistant")})
+	if _, params := model.ErrorKey(err); params["type"] != model.TransitionActionPromptSession {
+		t.Errorf("agent_unsupported params = %v, want type=prompt_session", params)
+	}
+	_, err = f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID,
 		CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), Agent: strPtr("assistant")})
-	if _, params := model.ErrorKey(err); params["type"] != model.TransitionActionStartSession {
-		t.Errorf("agent_unsupported params = %v, want type=start_session", params)
+	wantKey(t, err, model.ErrValidation, "transition_action_agent_place")
+	want := map[string]string{"agent": "assistant", "type": model.TransitionActionStartSession, "place": "session"}
+	if _, params := model.ErrorKey(err); !maps.Equal(params, want) {
+		t.Errorf("agent_place params = %v, want %v", params, want)
 	}
 }
 

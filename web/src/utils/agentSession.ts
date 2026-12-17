@@ -1,5 +1,5 @@
 import type { TFunction } from 'i18next'
-import type { AgentAccountUsage, AgentChat, AgentLaunchOptions, AgentLaunchRepo, AgentQueuedStart, AgentSession, AgentSessionView, AgentUsageWindow } from '@/api/agentSessions'
+import type { AgentAccountUsage, AgentChat, AgentLaunchAgent, AgentLaunchOptions, AgentLaunchRepo, AgentQueuedStart, AgentSession, AgentSessionView, AgentUsageWindow, StartAgentInput } from '@/api/agentSessions'
 import type { WorkItemRepo } from '@/api/repositories'
 import type { Session } from '@/api/loomTypes'
 import { isLiveJob } from '@/utils/agentJobs'
@@ -57,6 +57,11 @@ export function isClosing(s: AgentSession | null | undefined): boolean {
 /** isCloseFailed: a live session whose last close attempt failed and that no close is retrying. */
 export function isCloseFailed(s: AgentSession | null | undefined): boolean {
   return !!s && !s.ended_at && !s.close_requested_at && s.close_step === 'failed'
+}
+
+/** canCloseAgent: a live session that is not closing, has no failed close, and whose viewer may manage it. */
+export function canCloseAgent(s: AgentSession | null | undefined, canManage: boolean): boolean {
+  return canManage && isLive(s) && !isClosing(s) && !isCloseFailed(s)
 }
 
 /**
@@ -202,9 +207,18 @@ export function sessionsByItem(rows: AgentSession[] | undefined): Map<string, Ag
 
 type Translate = (key: string, opts?: Record<string, unknown>) => string
 
+/**
+ * agentStatusLabel is a session's status in words: "<agent's name>: <status>" for a session that runs
+ * as an agent, else today's "Agent: <status>". An API older than agents sends no `agent`: a plain session.
+ */
+export function agentStatusLabel(s: Pick<AgentSession, 'agent'>, status: string, t: Translate): string {
+  const agent = s.agent ?? null
+  return agent ? t('agent.indicator.named', { name: agent.name, status }) : t('agent.indicator.label', { status })
+}
+
 /** agentStateLines is the session's state in words: its status, and what a live session waits on. */
 export function agentStateLines(s: AgentSession, t: Translate): string[] {
-  const lines = [t('agent.indicator.label', { status: t(`agent.status.${agentBadge(s)}`) })]
+  const lines = [agentStatusLabel(s, t(`agent.status.${agentBadge(s)}`), t)]
   if (isLive(s) && s.wait_reason) lines.push(t('agent.indicator.waiting', { reason: s.wait_reason }))
   return lines
 }
@@ -336,6 +350,77 @@ export function agentLaunchValueLabel(value: string, t: TFunction): string {
 export function agentLaunchOptionLabel(choice: AgentLaunchChoice, t: TFunction): string {
   const label = agentLaunchValueLabel(choice.value, t)
   return choice.isDefault ? t('agent.launchOptionDefault', { name: label }) : label
+}
+
+/**
+ * agentLaunchChoicesFor is a picker's choices with the agent's own value added when loom's list lacks it, so a
+ * model the agent names is offered, not silently replaced by the preselect. Like agentLaunchChoices it hides
+ * (null) when loom lists no values: the start then sends nothing and the server applies the agent's value.
+ */
+export function agentLaunchChoicesFor(values: string[] | undefined, def: string | undefined, agentValue: string | null): AgentLaunchChoices | null {
+  const choices = agentLaunchChoices(values, def)
+  if (!choices || agentValue === null || choices.options.some((o) => o.value === agentValue)) return choices
+  return { ...choices, options: [...choices.options, { value: agentValue, isDefault: false }] }
+}
+
+/** agentAccountChoicesFor is the account picker with the agent's account added when loom's list lacks it; null still hides. */
+export function agentAccountChoicesFor(choices: AgentAccountChoices | null, agentAccount: string | null): AgentAccountChoices | null {
+  if (!choices || agentAccount === null || choices.options.some((o) => o.name === agentAccount)) return choices
+  return { ...choices, options: [...choices.options, { name: agentAccount, isDefault: false, usage: undefined, stale: false }] }
+}
+
+/** launchValueAfterAgentPick is what a picker shows once an agent is picked: the agent's value when it sets one, else what was chosen. */
+export function launchValueAfterAgentPick(agentValue: string | null, chosen: string): string {
+  return agentValue ?? chosen
+}
+
+/** The Start dialog's account, model and effort picks; '' is a pick not made, which shows loom's default. */
+export interface AgentLaunchPicks {
+  account: string
+  model: string
+  effort: string
+}
+
+/**
+ * launchPicksAfterAgent is the picks once an agent (null: the plain "Agent" option) is picked: each is the
+ * agent's value where it sets one, else '' (loom's default). A pick made before is dropped, so picking
+ * another agent, or "Agent" again, starts from loom's defaults; the user's changes after the pick are kept
+ * by the dialog, which only calls this on a pick of an agent.
+ */
+export function launchPicksAfterAgent(agent: AgentLaunchAgent | null): AgentLaunchPicks {
+  return {
+    account: launchValueAfterAgentPick(agent?.account ?? null, ''),
+    model: launchValueAfterAgentPick(agent?.model ?? null, ''),
+    effort: launchValueAfterAgentPick(agent?.effort ?? null, ''),
+  }
+}
+
+/**
+ * agentStartBody is the start request: the dialog's fields as it sends them (an empty one is left out),
+ * and `agent` only when one is picked, so a plain start's body has no `agent` key at all.
+ */
+export function agentStartBody(
+  fields: { repositoryId: string; instructions: string; account: string; model: string; effort: string; env: string[] | undefined },
+  agentKey: string,
+): StartAgentInput {
+  return {
+    source_repository_id: fields.repositoryId || undefined,
+    instructions: fields.instructions.trim() || undefined,
+    account: fields.account || undefined,
+    model: fields.model || undefined,
+    effort: fields.effort || undefined,
+    env: fields.env,
+    ...(agentKey ? { agent: agentKey } : {}),
+  }
+}
+
+/**
+ * startBlockedByAgent is true when an agent is picked (`agentKey` is not '') but the loaded launch options
+ * do not list it, as while they reload or after the agent is deleted: the start would go out with no agent,
+ * a plain session the user did not ask for.
+ */
+export function startBlockedByAgent(agentKey: string, agents: readonly Pick<AgentLaunchAgent, 'key'>[]): boolean {
+  return agentKey !== '' && !agents.some((a) => a.key === agentKey)
 }
 
 /** canReply is loom's sessionActions(session).send: not while loading, deleting or paused. */

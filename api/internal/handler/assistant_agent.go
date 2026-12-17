@@ -47,6 +47,9 @@ type assistantAgentSummary struct {
 	Builtin             bool      `json:"builtin"`
 	ToolSet             string    `json:"tool_set"`
 	UnattendedRule      string    `json:"unattended_rule"`
+	Place               string    `json:"place"`
+	Account             *string   `json:"account"`
+	PermissionMode      *string   `json:"permission_mode"`
 	Model               *string   `json:"model"`
 	Effort              *string   `json:"effort"`
 	InstructionsDefault bool      `json:"instructions_default"`
@@ -62,12 +65,15 @@ type assistantAgentResponse struct {
 	DefaultInstructions *string `json:"default_instructions,omitempty"`
 }
 
-// toAssistantAgentSummary takes the tool set and unattended rule from what
-// resolved, not the stored row: a built-in's come from code.
+// toAssistantAgentSummary takes the tool set, unattended rule, place and
+// permission mode from what resolved, not the stored row: a built-in's come
+// from code. The tool set is the name, not Set.Name: a session agent's Set is
+// the zero ToolSet.
 func toAssistantAgentSummary(a *service.ResolvedAgent) assistantAgentSummary {
 	return assistantAgentSummary{
 		Key: a.Key, Name: a.Name, Description: a.Description, Icon: a.Icon, Builtin: a.Builtin,
-		ToolSet: a.Set.Name, UnattendedRule: a.Rule, Model: a.Model, Effort: a.Effort,
+		ToolSet: a.ToolSet, UnattendedRule: a.Rule, Place: a.Place, Account: a.Account, PermissionMode: a.PermissionMode,
+		Model: a.Model, Effort: a.Effort,
 		InstructionsDefault: a.InstructionsDefault, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
 	}
 }
@@ -89,6 +95,9 @@ type assistantAgentRequest struct {
 	UnattendedRule *string `json:"unattended_rule"`
 	Model          *string `json:"model"`
 	Effort         *string `json:"effort"`
+	Place          *string `json:"place"`
+	Account        *string `json:"account"`
+	PermissionMode *string `json:"permission_mode"`
 }
 
 func decodeAssistantAgentRequest(w http.ResponseWriter, r *http.Request) (assistantAgentRequest, bool) {
@@ -125,6 +134,7 @@ func (h *AssistantAgentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Icon: stringOrEmpty(req.Icon), Instructions: stringOrEmpty(req.Instructions),
 		ToolSet: stringOrEmpty(req.ToolSet), UnattendedRule: req.UnattendedRule,
 		Model: stringOrEmpty(req.Model), Effort: stringOrEmpty(req.Effort),
+		Place: stringOrEmpty(req.Place), Account: stringOrEmpty(req.Account), PermissionMode: stringOrEmpty(req.PermissionMode),
 	})
 	if err != nil {
 		handleAssistantError(w, r, err, "assistant agent create")
@@ -162,6 +172,7 @@ func (h *AssistantAgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 	a, err := h.agents.Update(r.Context(), model.AuthInfoFromContext(r.Context()), chi.URLParam(r, "key"), service.AssistantAgentPatch{
 		Name: req.Name, Description: req.Description, Icon: req.Icon, Instructions: req.Instructions,
 		ToolSet: req.ToolSet, UnattendedRule: req.UnattendedRule, Model: req.Model, Effort: req.Effort,
+		Place: req.Place, Account: req.Account, PermissionMode: req.PermissionMode,
 	})
 	if err != nil {
 		handleAssistantError(w, r, err, "assistant agent update")

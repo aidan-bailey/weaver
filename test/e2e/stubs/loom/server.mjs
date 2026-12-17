@@ -21,9 +21,9 @@
 //   - launch defaults: GET /launch-defaults?workspace=<name> offers the accounts
 //     `default` (the workspace default) and `work` with their plan usage, `work`'s
 //     sample an hour old and so stale, and loom's own model and effort lists with
-//     `sonnet` and `high` as the workspace's settings; an unknown workspace is 400,
-//     and a create naming an account, model or effort outside them is 400, as loom
-//     answers both;
+//     `sonnet` and `high` as the workspace's settings and loom's seven permission modes
+//     (the workspace's own setting is none); an unknown workspace is 400, and a create naming
+//     an account, model, effort or permission mode outside them is 400, as loom answers each;
 //   - memory sync: PUT /api/v1/weaver stores Weaver's origin and the Loom Agent
 //     key as loom does (204), refusing a key without the wvk_ prefix or a URL
 //     that is not an http(s) origin with a 400 quoting neither;
@@ -147,6 +147,8 @@ const ACCOUNTS = ['default', 'work']
 // Loom's lists (config.ClaudeModelAliases() and config.ClaudeEfforts).
 const MODELS = ['default', 'sonnet', 'opus', 'fable', 'haiku']
 const EFFORTS = ['default', 'low', 'medium', 'high', 'xhigh', 'max']
+// Loom's permission modes (the daemon's list; the workspace's own setting is the empty one, "not set").
+const PERMISSION_MODES = ['default', 'manual', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions']
 const QUESTION = {
   question: 'Which approach should I take?',
   header: 'Approach',
@@ -755,7 +757,7 @@ function create(req, res, body) {
   if (typeof body.account === 'string' && body.account !== '' && !ACCOUNTS.includes(body.account)) {
     return send(res, 400, { error: `account "${body.account}" is not registered` })
   }
-  for (const [name, allowed] of [['model', MODELS], ['effort', EFFORTS]]) {
+  for (const [name, allowed] of [['model', MODELS], ['effort', EFFORTS], ['permission_mode', PERMISSION_MODES]]) {
     const v = body[name]
     if (typeof v === 'string' && v !== '' && !allowed.includes(v)) {
       return send(res, 400, { error: `${name} "${v}": want one of ${allowed.join(', ')}` })
@@ -793,7 +795,7 @@ function launchDefaults(res, query) {
   const at = (offset) => new Date(Date.now() + offset).toISOString()
   send(res, 200, {
     account: 'default', accounts: ACCOUNTS,
-    model: 'sonnet', models: MODELS, permission_mode: '', permission_modes: [], effort: 'high', efforts: EFFORTS,
+    model: 'sonnet', models: MODELS, permission_mode: '', permission_modes: PERMISSION_MODES, effort: 'high', efforts: EFFORTS,
     usage: [
       { account: 'default', plan: 'max', five_hour: { pct: 42, resets_at: at(2 * H) }, seven_day: { pct: 18, resets_at: at(72 * H) }, at: at(0) },
       { account: 'work', plan: 'max', five_hour: { pct: 91, resets_at: at(H) }, seven_day: { pct: 64, resets_at: at(48 * H) }, at: at(-H) },

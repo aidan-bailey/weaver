@@ -97,6 +97,8 @@ export interface DockTabsModel {
   /** The loom agent's tab shows. */
   loom: boolean
   loomSelected: boolean
+  /** The agent the loom tab names, for a session that runs as one; null for a plain session and when the loom tab doesn't show. */
+  loomAgent: AssistantAgentRef | null
   /** False when the row would hold the Assistant's tab alone. */
   shown: boolean
 }
@@ -111,6 +113,8 @@ export interface DockTabsInput {
   view: DockView
   /** DockDisplay.loomTabShown. */
   loom: boolean
+  /** The shown item's active session's agent; null for a plain session. */
+  loomAgent: AssistantAgentRef | null
   unread: ReadonlySet<string>
   live: LiveTabState | null
 }
@@ -129,7 +133,7 @@ function refOf(a: AssistantAgent): AssistantAgentRef {
  * one whose chat is the active one.
  */
 export function dockTabs(input: DockTabsInput): DockTabsModel {
-  const { item, agents, state, view, loom, unread, live } = input
+  const { item, agents, state, view, loom, loomAgent, unread, live } = input
   const tabs = live
     ? input.tabs.map((t) =>
         t.id === live.id ? { ...t, turn_in_flight: live.turnInFlight, awaiting_approval: live.awaitingApproval } : t,
@@ -170,7 +174,7 @@ export function dockTabs(input: DockTabsInput): DockTabsModel {
 
   const have = new Set(refs.map((r) => r.key))
   const plus = (agents ?? []).filter((a) => a.key !== ASSISTANT_AGENT_KEY && !have.has(a.key))
-  return { chats, plus, loom, loomSelected: view === 'agent', shown: chats.length > 1 || plus.length > 0 || loom }
+  return { chats, plus, loom, loomSelected: view === 'agent', loomAgent: loom ? (loomAgent ?? null) : null, shown: chats.length > 1 || plus.length > 0 || loom }
 }
 
 function refOfKey(agents: AssistantAgent[] | undefined, key: string): AssistantAgentRef | undefined {

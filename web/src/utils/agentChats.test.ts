@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { AssistantTab } from '@/api/assistantTypes'
-import { agentChats, agentChatStatus, chatsInProject, chatsInScope, isAgentChat } from './agentChats'
+import { agentChats, agentChatStatus, chatsInProject, chatsInScope, isAgentChat, waitingAgentChatCount } from './agentChats'
 import { ASSISTANT_AGENT } from './testFixtures/assistantAgent'
 
 const tab = (id: string, over: Partial<AssistantTab> = {}): AssistantTab => ({
@@ -32,6 +32,25 @@ describe('agentChats', () => {
     expect(agentChatStatus(tab('4', { attention: { ...asks, verdict: 'done' } }))).toBe('done')
     expect(agentChatStatus(tab('5', { attention: { ...asks, verdict: 'stopped' } }))).toBe('idle')
     expect(agentChatStatus(tab('6'))).toBe('idle')
+  })
+
+  it('counts the agent chats that wait for an answer, not the Assistant\'s, finished ones or working ones', () => {
+    const asks = { verdict: 'needs_you', gist: 'g', at: '2026-12-15T12:40:00Z' } as const
+    const t = [
+      tab('approval', { awaiting_approval: true }),
+      tab('asks', { attention: asks }),
+      tab('assistant-asks', { agent: { key: 'assistant', name: 'Helper' }, attention: asks }),
+      tab('finished', { attention: { ...asks, verdict: 'done' } }),
+      tab('working', { attention: asks, turn_in_flight: true }),
+      tab('idle'),
+    ]
+    expect(waitingAgentChatCount(t)).toBe(2)
+  })
+
+  it('has no count for no waiting agent chat, an empty list or no list', () => {
+    expect(waitingAgentChatCount([tab('idle'), tab('g', { kind: 'general', item: undefined, awaiting_approval: true })])).toBeUndefined()
+    expect(waitingAgentChatCount([])).toBeUndefined()
+    expect(waitingAgentChatCount(undefined)).toBeUndefined()
   })
 
   it('orders by status, then oldest first, dropping other chats', () => {

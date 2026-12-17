@@ -141,7 +141,7 @@ export function useMyAgentSessions(enabled: boolean) {
   })
 }
 
-/** The number of waiting sessions for the sidebar badge (undefined when none); shares useNeedsYou's cache entry. */
+/** The number of agents that need an answer, for the sidebar badge and the top bar (undefined when none; finished agents do not count); shares useNeedsYou's cache entry. */
 export function useNeedsYouCount(): number | undefined {
   const { enabled } = useLoomSettings()
   const { data } = useQuery({
@@ -178,13 +178,14 @@ export function useStartAgentSession(projectKey: string, itemNumber: number, nam
   })
 }
 
-/** Invalidates what a start or a close request changes: the session view, the project's rows, the Feed and the Agents dock. */
+/** Invalidates what a start or a close request changes: the session view, the project's and the global Agents tables' rows, the Feed and the Agents dock. */
 function useInvalidateAgentSession(projectKey: string, itemNumber: number, namespace?: string) {
   const qc = useQueryClient()
   return () =>
     Promise.all([
       qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber, namespace) }),
       qc.invalidateQueries({ queryKey: ['projects', projectKey, 'agent-sessions'] }),
+      qc.invalidateQueries({ queryKey: ['global', 'agent-sessions'] }),
       qc.invalidateQueries({ queryKey: NEEDS_YOU_KEY }),
       qc.invalidateQueries({ queryKey: MY_AGENTS_KEY }),
     ])

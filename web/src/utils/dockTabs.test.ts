@@ -50,6 +50,7 @@ function input(over: Partial<DockTabsInput> = {}): DockTabsInput {
     state: st(),
     view: 'assistant',
     loom: false,
+    loomAgent: null,
     unread: new Set(),
     live: null,
     ...over,
@@ -139,6 +140,17 @@ describe('compareAgents', () => {
 })
 
 describe('dockTabs', () => {
+  const IMPLEMENTER = { key: 'implementer', name: 'Implementer', icon: 'wrench' }
+
+  it('the loom tab names the agent a session runs as', () => {
+    expect(dockTabs(input({ loom: true, loomAgent: IMPLEMENTER })).loomAgent?.name).toBe('Implementer')
+  })
+
+  it('names no agent when the loom tab does not show, or the session is plain', () => {
+    expect(dockTabs(input({ loom: false, loomAgent: IMPLEMENTER })).loomAgent).toBeNull()
+    expect(dockTabs(input({ loom: true, loomAgent: null })).loomAgent).toBeNull()
+  })
+
   it('the Assistant alone with the loom half is today\'s switch', () => {
     const m = dockTabs(input({ loom: true }))
     expect(m.chats.map((c) => c.agent.key)).toEqual(['assistant'])

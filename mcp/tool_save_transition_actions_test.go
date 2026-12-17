@@ -344,3 +344,39 @@ func TestSaveTransitionActions_SkillNamePropertyCarriesNoSlash(t *testing.T) {
 		t.Errorf("description does not say what commenting means:\n%s", tool.Description)
 	}
 }
+
+// A start_session's agent travels as run_agent's does: sent when given, and ""
+// is sent too, which clears it on an update.
+func TestSaveTransitionActions_SendsAStartSessionsAgentOnlyWhenGiven(t *testing.T) {
+	api := newFakeAPI(t)
+	serveTransitionWorkflow(api)
+	api.data("POST "+testActionsRoute, map[string]any{"id": "a2", "transition_id": "t1", "action_type": "start_session"})
+	api.data("PATCH "+testActionsRoute+"/a1", map[string]any{"id": "a1", "transition_id": "t1", "action_type": "start_session"})
+	api.data("PATCH "+testActionsRoute+"/a3", map[string]any{"id": "a3", "transition_id": "t1", "action_type": "start_session"})
+
+	text, isErr := runTool(t, handleSaveTransitionActions, map[string]any{
+		"workflow": "default", "transition": "t1",
+		"actions": []any{
+			map[string]any{"action_type": "start_session", "prompt": "go", "agent": "reviewer"},
+			map[string]any{"id": "a1", "enabled": false},
+			map[string]any{"id": "a3", "agent": ""},
+		},
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	wantJSONBody(t, onlyOne(t, api, "POST "+testActionsRoute), map[string]any{"action_type": "start_session", "prompt": "go", "agent": "reviewer"})
+	wantJSONBody(t, onlyOne(t, api, "PATCH "+testActionsRoute+"/a1"), map[string]any{"enabled": false})
+	wantJSONBody(t, onlyOne(t, api, "PATCH "+testActionsRoute+"/a3"), map[string]any{"agent": ""})
+
+	api2 := newFakeAPI(t)
+	serveTransitionWorkflow(api2)
+	api2.data("POST "+testActionsRoute, map[string]any{"id": "a4", "transition_id": "t1", "action_type": "start_session"})
+	if text, isErr := runTool(t, handleSaveTransitionActions, map[string]any{
+		"workflow": "default", "transition": "t1",
+		"actions": []any{map[string]any{"action_type": "start_session", "prompt": "go"}},
+	}); isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	wantJSONBody(t, onlyOne(t, api2, "POST "+testActionsRoute), map[string]any{"action_type": "start_session", "prompt": "go"})
+}

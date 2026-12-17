@@ -50,15 +50,32 @@ const listOpenItemConversationsQuery = `SELECT ` + qualifiedAssistantConversatio
 	  AND wi.deleted_at IS NULL AND p.deleted_at IS NULL
 	ORDER BY c.created_at`
 
-// agentByAPIKeyQuery finds the agent whose chat holds an API key (the key a
-// chat's Claude process runs with). It has no deleted_at filter on the agent:
-// deleting an agent closes its chats and revokes their keys, so a deleted
-// agent's keys never validate, and a request in the moment between is still
-// that agent's.
+// agentByAPIKeyQuery finds the agent a key runs as, from three arms: the chat
+// that holds the key (the key a chat's Claude process runs with), a live
+// loom session whose current key it is, and a live session with it among the
+// keys minted for a start still in flight. A plain session has no agent to
+// join, so its key yields nothing. The session arms read only a session with
+// ended_at IS NULL, the predicate of the partial indexes that serve them
+// (idx_loom_sessions_api_key and the GIN idx_loom_sessions_pending_keys,
+// which needs @>), so an ended session's keys name no agent.
+//
+// No arm filters the agent's deleted_at: deleting an agent closes its chats
+// and revokes their keys, so a deleted agent's keys never validate, and a
+// request in the moment between is still that agent's.
 const agentByAPIKeyQuery = `SELECT a.id, a.key, a.name, a.icon
 	FROM assistant_conversations c
 	JOIN assistant_agents a ON a.id = c.agent_id
 	WHERE c.api_key_id = $1
+	UNION ALL
+	SELECT a.id, a.key, a.name, a.icon
+	FROM loom_sessions s
+	JOIN assistant_agents a ON a.id = s.agent_id
+	WHERE s.ended_at IS NULL AND s.api_key_id = $1
+	UNION ALL
+	SELECT a.id, a.key, a.name, a.icon
+	FROM loom_sessions s
+	JOIN assistant_agents a ON a.id = s.agent_id
+	WHERE s.ended_at IS NULL AND s.pending_key_ids @> ARRAY[$1]::uuid[]
 	LIMIT 1`
 
 // getItemRefQuery finds the item a conversation is bound to. A General
@@ -257,8 +274,8 @@ func (a assistantItemScanner) Scan(dest ...any) error {
 		&a.agent.ID, &a.agent.Key, &a.agent.Name, &a.agent.Icon)...)
 }
 
-// AgentByAPIKey returns the agent whose chat holds the API key, or nil, nil
-// when no chat does (a person's key).
+// AgentByAPIKey returns the agent whose chat or live session holds the API
+// key, or nil, nil when none does (a person's key, or a plain session's).
 func (r *AssistantRepository) AgentByAPIKey(ctx context.Context, keyID uuid.UUID) (*model.AssistantAgentRef, error) {
 	var a model.AssistantAgentRef
 	err := r.db.QueryRowContext(ctx, agentByAPIKeyQuery, keyID).Scan(&a.ID, &a.Key, &a.Name, &a.Icon)

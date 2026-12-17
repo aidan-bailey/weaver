@@ -1065,9 +1065,29 @@ and worker reach its integration listener at `LOOM_URL` with a bearer token (`ap
 through `host.docker.internal` in Compose. The two Agents pages and the workspace also list your
 open Weaver agent chats (any assistant agent but the Assistant, told apart by key, from `GET
 /assistant/conversations` through `web/src/utils/agentChats.ts`), the pages' tables above the loom
-rows and the workspace's rail with its waiting rows first (loom, then chats), while loom is on or
-you have the assistant; with loom off they show those chats alone and ask loom nothing, and their
-sidebar entry, palette entries and workspace link show for that user too.
+rows and the workspace's rail, while loom is on or you have the assistant; with loom off they show
+those chats alone and ask loom nothing, and their sidebar entry, palette entries and workspace link
+show for that user too. The workspace has its own sidebar entry, after Feed (`userNavItems`'s
+`agentWorkspace` option, which the sidebar and the palette's catalog both pass while loom is on or
+the user has the assistant), badged with the agents that need an answer: loom's sessions plus the
+agent chats, not the Assistant's own (`useNeedsYouCount`, `useWaitingAgentChatCount`). The rail
+(`web/src/components/agent/AgentRail.tsx`) draws three groups, as the dock's list does: Needs your answer, then Finished, to review, then Agents (the rest), each
+holding its loom rows before its chats (`railEntries`, `railGroups` in
+`web/src/utils/agentWorkspace.ts`). A waiting row adds its reason and how long it has waited
+(`feed.needsYou.waiting`, or `agent.wait.finished` for a finished one) under its title, read
+against a 30-second clock (`useNow`, `web/src/hooks/useNow.ts`).
+A live session can be closed from its row as well as from its pane: the dock list's rows (`ListRow.closable`),
+the rail's loom rows and both Agents tables carry a Close session control that asks first
+(`CloseAgentModal`). A table's row draws `CloseAgentButton` (through `AgentRowClose`, both in
+`web/src/components/agent/`), which owns its confirm; the dock list's and the rail's rows draw only the icon
+(`CloseAgentIcon`), and the dock and the rail each own one dialog for whichever row is being closed, so a row
+that re-renders, or moves to another group, never takes an open confirm with it. The list and the
+rail read the permission from the row's `can_answer`, the tables from the project's members
+(`useAgentCanManage`); all of them gate on `canCloseAgent` (`web/src/utils/agentSession.ts`), so a closing
+session or one whose close failed (the pane's Retry close) shows none. A finished agent (`agentBadge` `done`, body
+`reply`) is closed from its Feed entry and from the dock's pin, which both render `NeedsYouAnswer`: a text Close
+session button beside Approve, labelled Retry close with the pane's failure line above it after a failed close; an
+agent that asks shows none there (its pane has one), and a closing one leaves the Feed and the pin.
 
 - `AgentSessionService` (`api/internal/service/agent_session.go`) owns the rules. A start
   inserts the `loom_sessions` row first (the partial unique index `loom_sessions_active` allows
@@ -1083,6 +1103,25 @@ sidebar entry, palette entries and workspace link show for that user too.
   effort on the row (`loom_sessions.model`, `.effort`), since loom's session reports neither;
   workflow starts set none of the three, so they run on the workspace's settings. A start, by hand
   or by a transition, leaves the item's status as it is.
+- A session may run as a session agent (`loom_sessions.agent_id`, migration `000119`): a hand
+  start names it by key (`StartAgentInput.Agent`), a queued start by id (`agent_id`, as
+  `StartAgentInput.AgentID`), and `resolveStartAgent` refuses a gone one, or one of another place,
+  with `agent_session_agent_unknown`. The agent bot may not name one (`planStartFor` refuses it
+  with `agent_session_agent_refused`): a session could then start another under a looser
+  permission mode than its own. Each setting is resolved in order: account, model and effort are
+  the start's value, else the agent's, else the workspace's; the permission mode is the agent's
+  (none leaves it to the workspace); the tool set the session's MCP server gets as `WEAVER_TOOLSET`
+  is the agent's, else `agent`. What the session writes with its key is marked "via <agent>" (see
+  below). The agent's instructions travel in the first prompt as a `## Your role: <Name>` section
+  between the Environment block and `## Task`; a start whose agent instructions plus task text pass
+  `agentMaxTransitionPrompt` fails with `agent_session_agent_too_large`, before loom is called.
+  Every session object the API returns carries `agent` (`key`, `name`, `icon`, or `null`), filled
+  by `attachAgents` with one lookup per response, and a deleted agent still names its sessions.
+  The web app shows a session that runs as an agent by its icon and name on the dock's loom tab
+  (`web/src/components/dock/DockTabs.tsx`, from `dockTabs`' `loomAgent`), the session pane's header, the Agents pages' rows,
+  the workspace rail and the needs-you feed (`web/src/components/agent/AgentMark.tsx`), and in the status label
+  `agentStatusLabel` words, "<name>: <status>" (`web/src/utils/agentSession.ts`); an API older than
+  agents sends none, which reads as a plain session, drawn as before.
 - The prompt gains a "Status" section when the item's workflow has `agent_moves_items` on
   (`ItemWorkflowResolver`, `api/internal/service/item_workflow.go`, finds the workflow: the type's
   mapping in the project, else the project's default; `agentPromptStatusFor`,
@@ -1203,8 +1242,9 @@ sidebar entry, palette entries and workspace link show for that user too.
   left the queue) is `agent_job_log_gone`. A `job` that isn't a positive int64, or an `after` that isn't a
   non-negative one, is a 400 and loom isn't called.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
-  verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
-  revokes the ended session's key. Every read of loom's session stores its usage block
+  verdict (and loom's `since` for the status, as loom wrote it, in `loom_sessions.status_since`;
+  every session row in the API answers it as `status_since`, null until loom sent one), ends a
+  session loom no longer has, gives up a start that never got loom's ID, and revokes the ended session's key. Every read of loom's session stores its usage block
   (`loom_sessions.usage`: cost at API list prices, tokens and the plan share) through `applyState`
   and `storeUsage`: `loom.sync`, the item view's live read, the prompt read and `loom.close` (so a
   session closed through Weaver keeps the figure from the read that preceded its kill). A read
@@ -1330,7 +1370,13 @@ sidebar entry, palette entries and workspace link show for that user too.
 - `GET /user/agent-sessions/needs-you` (`AgentSessionService.ListNeedsYou`) returns the active
   sessions waiting on the user (`needs_you`, or `your_turn` with verdict `done`) on items assigned
   to them, in projects where they hold a read role, across namespaces. It never calls loom. The
-  Feed polls it every 30 s and the nav badge shares the query. Each Feed entry reads its item's
+  Feed polls it every 30 s and the nav badge shares the query. The Feed lists them in two sections
+  (`NeedsYouFeed`): "Needs your answer" (`feed-answer`: the `answer` rows, then the item chats that
+  need an answer, `useWaitingChats`) and "Finished, to review" (`feed-review`: the `review` rows,
+  then the chats judged done, `useFinishedChats`), each left out when empty; a closing row is in
+  neither, and each entry's time reads from the one 30 s clock `useNow`. The sidebar's Feed badge
+  and the top bar's Agents count (`useNeedsYouCount`, `useWaitingChatCount`) count only the agents
+  and chats that need an answer (`needsYouBadge`), never a finished one. Each Feed entry reads its item's
   session live (5 s) and refreshes the list once loom shows it no longer waiting, because `Send`
   and `Answer` don't store state. While namespaces are disabled, sessions in non-default
   namespaces are still listed (as the Inbox lists them) but their per-item reads 404 until
@@ -1629,8 +1675,9 @@ a turn finds on the other value.
 - Conversations are private to their user: one General chat (its id is the user's id) plus one chat
   per work item and agent. The dock's top line names what it shows and opens its list: General, then
   one row per item, merged in the browser from the open chats and the user's active agents (`GET
-  /user/agent-sessions`), grouped Waiting on you, Other agents and Chats
-  (`web/src/utils/assistantList.ts`). An item's row carries one mark per open chat on it (the
+  /user/agent-sessions`), grouped Needs your answer (oldest wait first), Finished, to review, Other agents and Chats
+  (`web/src/utils/assistantList.ts`; a row is in the first group that fits any of its agent's and chats' waits,
+  and a waiting row shows what is asked and how long it has waited, the agent's status word on every agent row). An item's row carries one mark per open chat on it (the
   agent's icon and the chat's marker: approval, waiting, replying or unread,
   `web/src/components/dock/chatMarkers.ts`), and its close closes all of them. The dock opens or
   drafts the chat for the item on the current route, or for a row picked in the list without
@@ -1661,8 +1708,23 @@ a turn finds on the other value.
   (`dockPrefs`). While the item's agent waits on the user, its question is pinned at the top of the
   chat side (`DockPin`): the Inbox entry's body (`NeedsYouAnswer`), shown by the Inbox's rules
   (`pinShown`), folded to one line by the `dock_pin_folded` preference, and its reply box sharing
-  the loom agent's draft. Both chats type into one message box, `MessageBox`
-  (`web/src/components/chat/MessageBox.tsx`): the assistant's `AssistantInput` (the panel and the
+  the loom agent's draft. The dock follows the page's item, but a pick in its list can show another,
+  so the provider keeps the page's item (the route's: an item page's, the Agents workspace's
+  selection, or, for a page that names none in its path, the item the page reports through
+  `useDockPageItem` in `web/src/hooks/useDock.ts`: the pull request page reports its session item
+  and the pull request, which the top line then names as `ADEVT-12 · PR #4` while the path names no
+  item and the dock shows that item, `shownPullRequest`; a report counts only on the pathname it
+  was made on, and counts as an item page; while its pull request loads the page reports itself pending, and
+the route effect holds the route as it was, with no commit, so the way from an item's page to its pull request's
+never passes through a page with no item) beside the shown one, set in the same effect pass as the route's commit so moving between
+  pages with items never shows a disagreement, and `pageMismatch` (`web/src/utils/dock.ts`) says which
+  it is. Another item than the page's draws a line under the top line with a button, "Show this
+  page's chat" (`showPageItem`, `onReturn` in `web/src/utils/assistantTabs.ts`), which shows the
+  page's item on the view the dock shows now. A page with no item (a list, the graph) marks the top
+  line instead, except while the dock shows the item that page's own selection put there
+  (`showItem`, remembered until the pathname changes); on the Agents workspace the shown item is
+  the page's subject, so it is never marked. Both chats type into one message box,
+  `MessageBox` (`web/src/components/chat/MessageBox.tsx`): the assistant's `AssistantInput` (the panel and the
   temp chat) turns on its `/` and `@` pickers, and the agent's `ReplyBox` sets loom's byte limit and
   the kept draft; its text field sits behind `MessageField`, the one place a richer editor would
   replace the textarea. Designs:
@@ -1683,10 +1745,29 @@ a turn finds on the other value.
   chat on an item names its agent in `POST /assistant/conversations/items` (none means the
   Assistant); General and temp chats are always the Assistant's. Guide:
   [`docs/claude/assistant-agents.md`](claude/assistant-agents.md).
+- An agent has a place (`chat` or `session`; migration `000118`, `assistant.Places`). A chat agent
+  is the one above: a tool set from `assistant.ToolSets`, an unattended rule, optional model and
+  effort. A session agent is the instructions of a loom agent session that Weaver starts: its tool
+  set is one of `assistant.SessionToolSets`, its rule is always `off`, it may name a loom account
+  and a permission mode (`assistant.PermissionModes`), and its instructions are required and at
+  most `assistant.MaxSessionAgentInstructionsBytes` (16,384 bytes). The chat runner never starts a
+  session agent, so `resolveAgent` gives it an empty `Set`. Everything on the chat side reads
+  agents through `AssistantAgentService.In(assistant.PlaceChat)` (`PlacedAgents`): an agent of
+  another place answers `assistant_agent_unknown`, as a key that was never stored does, and
+  `ListResolved` holds that place only. `api/cmd/server/main.go` gives `AssistantService` and
+  `AssistantRunService` that view, and keeps the whole service for `TransitionActionService`,
+  which names agents of both places: a `run_agent` action naming a session agent is refused with
+  `transition_action_agent_place` (`agent`, `type` and the `place` the type needs), and the options'
+  `agents` list holds chat agents only.
 - What an agent writes is marked "via <agent>" (migration `000102_via_agent`). `ValidateAPIKey`
   looks up the chat key it authenticated (`AssistantRepository.AgentByAPIKey`, an indexed read
   through `AgentKeyLookup`) and sets `AuthInfo.ViaAgent`; nothing in a request body can set it,
-  and a failed lookup logs a warning and carries no mark. A comment stores `comments.via_agent_id`
+  and a failed lookup logs a warning and carries no mark. The key's agent has two sources: the
+  chat that holds the key, and a live loom session (`ended_at IS NULL`) that runs as a session
+  agent whose current key (`api_key_id`) or in-flight keys (`pending_key_ids`) it is, the
+  partial indexes `idx_loom_sessions_api_key` and `idx_loom_sessions_pending_keys` serving the
+  two. A plain session's key, and any key of an ended session, name no agent
+  (`TestDB_ViaAgent_SessionKeys`). A comment stores `comments.via_agent_id`
   (the agent's row id) and responses read back the agent's current key and name as `via_agent`; an
   event stores `via_agent_key` and `via_agent_name` in its metadata as they were then
   (`eventActorFromAuthInfo`). `get_items` prints `via <name>` on comment and history lines, and
@@ -2420,10 +2501,10 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   every reference to an agent is) and carries a shared skill in `skill_name`, a `prompt`, or both. A
   CHECK requires an agent and at least one of skill and prompt, `context_fields` empty (the item
   chat's own preamble describes the item) and `post_output_as_comment` false (the agent posts its own
-  hand-off), and forbids an agent on every other type, and a skill on every type but `start_session`. A write names the agent by `agent`,
+  hand-off), and forbids an agent on `prompt_session` and `end_session`, and a skill on every type but `start_session`. A write names the agent by `agent`,
   its key, and every read returns the key in `agent`. The service rejects a missing or unknown agent
   (`transition_action_agent_required`, `transition_action_agent_unknown`), one whose unattended rule
-  is `off` (`transition_action_agent_not_unattended`), an agent on another type
+  is `off` (`transition_action_agent_not_unattended`), an agent on `prompt_session` or `end_session`
   (`transition_action_agent_unsupported`), neither skill nor prompt
   (`transition_action_run_needs_skill_or_prompt`) and the context-fields and post-output cases
   (`transition_action_context_fields_unsupported`, `transition_action_post_output_unsupported`).
@@ -2435,6 +2516,22 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   move's action with `transition_action_prompt_empty`. Deleting an agent, or turning its rule `off`,
   is refused while any action, disabled ones too, names it (`assistant_agent_in_use`).
   `ApplyTransitionAction` refuses the type, since a run never goes through an agent session.
+- A `start_session` action may name a session agent (migration `000120_start_session_agent` dropped
+  `agent_id IS NULL` from its arm of the CHECK `workflow_transition_actions_type_policy`; the down
+  migration clears those agents first). The agent is optional, and a write names it by `agent`, its key, as
+  `run_agent`'s is: `""` on an update clears it, and a type change clears a kept one unless the request
+  names one. `resolveActionAgent` refuses a key that names no agent (`transition_action_agent_unknown`) and a
+  chat agent (`transition_action_agent_place`, `place` `session`), as it refuses a session agent on a
+  `run_agent`; the unattended rule is `run_agent`'s alone, and a save checks no sizes (the start checks
+  the agent's instructions and the prompt against `agentMaxTransitionPrompt`). `startForTransition` and
+  `newQueuedStart` pass the action's `AgentID` on, so the session, or the queued start the worker later
+  runs, is started as that agent (see "Loom agent sessions"); with `reuse_or_new` a live session is
+  prompted as it is, whatever agent the action names. Deleting an agent is refused while any action names it
+  (`assistant_agent_in_use`), so only a start already waiting in the queue can name a deleted one,
+  and the worker then fails that start with `agent_session_agent_unknown`. The options list the choices: `session_agents` (`key` and `name`,
+  never null) beside `agents`, which stays the chat agents a `run_agent` may name, and each type's rule
+  has `agent_optional` (true for `start_session`) beside `agent_required`, which stays true for
+  `run_agent` only.
 - A `start_session` action may also carry a `skill_name`: the skill's body follows the rendered
   prompt (`RenderTransitionPrompt`), resolved as the mover in the item's project and never a
   personal skill, and a missing one fails the action with `transition_action_skill_not_found`.

@@ -260,6 +260,7 @@ func (s *AssistantRunService) Enqueue(ctx context.Context, info *model.AuthInfo,
 const (
 	transitionActionAgentUnknown       = "transition_action_agent_unknown"
 	transitionActionAgentNotUnattended = "transition_action_agent_not_unattended"
+	transitionActionAgentPlace         = "transition_action_agent_place"
 )
 
 // errTransitionActionAgentUnknown is the refusal of a move or a save for an
@@ -276,6 +277,16 @@ func errTransitionActionAgentUnknown(key string) error {
 func errTransitionActionAgentNotUnattended(key string) error {
 	return model.NewKeyedError(model.ErrValidation, transitionActionAgentNotUnattended,
 		fmt.Sprintf("the agent %q can't run from a move: its unattended rule is off", key), map[string]string{"agent": key})
+}
+
+// errTransitionActionAgentPlace is the refusal for an agent of the wrong place
+// for an action type: agentKey is the agent's, actionType the action's and
+// place the place that type needs (chat for run_agent, session for
+// start_session).
+func errTransitionActionAgentPlace(agentKey, actionType, place string) error {
+	return model.NewKeyedError(model.ErrValidation, transitionActionAgentPlace,
+		fmt.Sprintf("a %s action needs a %s agent, and %q is not one", actionType, place, agentKey),
+		map[string]string{"agent": agentKey, "type": actionType, "place": place})
 }
 
 // isAgentGone reports whether err says the agent is missing or deleted, as

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -161,4 +162,91 @@ func TestDB_ViaAgent_KeysAndComments(t *testing.T) {
 	if got2.Body != "edited" || got2.ViaAgentID == nil || *got2.ViaAgentID != drafter.ID {
 		t.Errorf("after Update, body %q ViaAgentID %v; want edited and the drafter's id", got2.Body, got2.ViaAgentID)
 	}
+}
+
+// TestDB_ViaAgent_SessionKeys: a live loom session that runs as an agent marks
+// what its key does, whether the key is the session's current one or one still
+// pending for a start in flight. A plain session's key, and any key of an ended
+// session, name no agent.
+func TestDB_ViaAgent_SessionKeys(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	agents := NewAssistantAgentRepository(db)
+	chats := NewAssistantRepository(db)
+	comments := NewCommentRepository(db)
+	ctx := context.Background()
+
+	text := "Review things."
+	reviewer := &model.AssistantAgent{Key: "reviewer", Name: "Reviewer", Description: "Reviews", Icon: "eye",
+		Instructions: &text, ToolSet: "assistant", UnattendedRule: "off"}
+	if err := agents.Create(ctx, reviewer); err != nil {
+		t.Fatalf("Create(reviewer): %v", err)
+	}
+
+	newKey := func(name string) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		if err := db.QueryRow(`INSERT INTO api_keys (user_id, name, key_hash, key_prefix) VALUES ($1, $2, $2, 'wvk_test') RETURNING id`,
+			w.User, name).Scan(&id); err != nil {
+			t.Fatalf("inserting api key %s: %v", name, err)
+		}
+		return id
+	}
+	// session inserts a live loom session on an item; agent is nil for a plain one.
+	session := func(item uuid.UUID, agent *uuid.UUID, current *uuid.UUID, pending ...uuid.UUID) uuid.UUID {
+		t.Helper()
+		ids := make([]string, 0, len(pending))
+		for _, k := range pending {
+			ids = append(ids, k.String())
+		}
+		var id uuid.UUID
+		if err := db.QueryRow(`INSERT INTO loom_sessions (work_item_id, loom_workspace, title, status, agent_id, api_key_id, pending_key_ids)
+			VALUES ($1, 'ws', 'session', 'running', $2, $3, $4::uuid[]) RETURNING id`,
+			item, agent, current, pq.Array(ids)).Scan(&id); err != nil {
+			t.Fatalf("inserting a session: %v", err)
+		}
+		return id
+	}
+	wantAgent := func(what string, key uuid.UUID, want *model.AssistantAgent) {
+		t.Helper()
+		got, err := chats.AgentByAPIKey(ctx, key)
+		if err != nil {
+			t.Fatalf("AgentByAPIKey(%s): %v", what, err)
+		}
+		switch {
+		case want == nil && got != nil:
+			t.Errorf("AgentByAPIKey(%s) = %+v; want nil", what, got)
+		case want != nil && (got == nil || got.ID != want.ID || got.Key != want.Key || got.Name != want.Name):
+			t.Errorf("AgentByAPIKey(%s) = %+v; want the %s", what, got, want.Key)
+		}
+	}
+
+	current, pending, plain, other := newKey("current"), newKey("pending"), newKey("plain"), newKey("other")
+	live := session(w.I1, &reviewer.ID, &current, pending)
+	session(w.I2, nil, &plain)
+	wantAgent("a live session's current key", current, reviewer)
+	wantAgent("a live session's pending key", pending, reviewer)
+	wantAgent("a plain session's key", plain, nil)
+	wantAgent("a key nothing holds", other, nil)
+
+	// A comment written with the session's key reads back marked.
+	c := &model.Comment{ID: uuid.New(), WorkItemID: w.I1, AuthorID: &w.User, Body: "from a session", Visibility: "internal", ViaAgentID: &reviewer.ID}
+	if err := comments.Create(ctx, c); err != nil {
+		t.Fatalf("Create(comment): %v", err)
+	}
+	got, err := comments.GetByID(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if got.ViaAgent == nil || got.ViaAgent.Key != "reviewer" || got.ViaAgent.Name != "Reviewer" {
+		t.Errorf("comment ViaAgent = %+v; want the reviewer's key and name", got.ViaAgent)
+	}
+
+	// Ending a session clears its keys in production; the lookup also ignores an
+	// ended row that still holds them, so a key can never outlive its session.
+	if _, err := db.Exec(`UPDATE loom_sessions SET ended_at = now() WHERE id = $1`, live); err != nil {
+		t.Fatalf("ending the session: %v", err)
+	}
+	wantAgent("an ended session's current key", current, nil)
+	wantAgent("an ended session's pending key", pending, nil)
 }

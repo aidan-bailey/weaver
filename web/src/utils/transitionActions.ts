@@ -98,19 +98,18 @@ export function agentError(type: TransitionActionType, agent: string): string | 
 
 /**
  * The `agent` a save request carries, or undefined to leave it out. The server keeps an omitted
- * agent (its PATCH treats a null the same way) and resolves a sent one by key again, so a save
- * names the agent only when it differs from the stored run_agent action's, or when the action
- * becomes run_agent. A type change away from run_agent sends null, which clears the agent the
- * server would otherwise refuse on the new type.
+ * agent and resolves a sent one by key again, so an update whose type and agent of that type are
+ * both unchanged leaves the agent out. Every other save sends what agentBody does: a create the
+ * type's own agent, an update the changed one, and a type change null or '', which clears an agent
+ * the new type does not take.
  */
 export function agentPayload(
   stored: { action_type: TransitionActionType; agent: string | null } | null,
   type: TransitionActionType,
-  agent: string,
+  agents: ActionAgents,
 ): string | null | undefined {
-  const wasRun = stored?.action_type === 'run_agent'
-  if (type !== 'run_agent') return wasRun ? null : undefined
-  return wasRun && stored.agent === agent ? undefined : agent
+  if (stored && stored.action_type === type && (stored.agent ?? '') === agentOfType(type, agents)) return undefined
+  return agentBody(type, agents, stored ? { previous: stored.agent } : null)
 }
 
 /** The agent a new run_agent action starts with: the first one the options list (the Assistant sorts first), or '' when none is listed or the options are not loaded. */
@@ -121,6 +120,90 @@ export function defaultAgentKey(agents: readonly { key: string }[] | undefined):
 /** The agent the form acts on: the one chosen (or stored), else the default; '' leaves a run_agent save blocked. */
 export function selectedAgent(chosen: string, agents: readonly { key: string }[] | undefined): string {
   return chosen !== '' ? chosen : defaultAgentKey(agents)
+}
+
+/** Whether the type may name an agent: run_agent must (a chat agent), start_session may (a session agent). */
+export function actionTakesAgent(type: TransitionActionType): 'required' | 'optional' | 'none' {
+  if (type === 'run_agent') return 'required'
+  return type === 'start_session' ? 'optional' : 'none'
+}
+
+/** The agent a save sends: the form's for run_agent, the form's or null for start_session, null otherwise. */
+export function agentToSend(type: TransitionActionType, agent: string): string | null {
+  switch (actionTakesAgent(type)) {
+    case 'required':
+      return agent
+    case 'optional':
+      return agent === '' ? null : agent
+    default:
+      return null
+  }
+}
+
+/**
+ * The agent an update sends. A null agent leaves the stored one as it is, and the server clears a
+ * start_session action's agent only on an empty string, so a start that had an agent (`previous`)
+ * and now has none sends ''. Every other case sends what agentToSend does.
+ */
+export function agentPatch(type: TransitionActionType, previous: string | null, agent: string): string | null {
+  const next = agentToSend(type, agent)
+  return next === null && type === 'start_session' && previous !== null ? '' : next
+}
+
+/** The choices of a start_session action's agent select: the no-agent choice, the session agents, then the action's own agent when the list lacks it (deleted since). */
+export function startAgentOptions(
+  sessionAgents: readonly { key: string; name: string }[],
+  current: string,
+  noAgentLabel: string,
+): { key: string; name: string }[] {
+  const options = [{ key: '', name: noAgentLabel }, ...sessionAgents.map((a) => ({ key: a.key, name: a.name }))]
+  if (current !== '' && !sessionAgents.some((a) => a.key === current)) options.push({ key: current, name: current })
+  return options
+}
+
+/**
+ * The two agents a form holds: a run_agent action's (a chat agent) and a start_session action's (a
+ * session agent). The lists share no agent, so each type reads and sends only its own, and a type
+ * change moves between them without losing either.
+ */
+export interface ActionAgents {
+  runAgent: string
+  startAgent: string
+}
+
+/**
+ * The form's agents for an action of `type` that stored `stored` (null for none, or for a new
+ * action): the stored one lands in its type's field, and the other holds none (''). A run_agent
+ * form with none shows the first agent the options list in its place (selectedAgent); a
+ * start_session's agent is optional, and a session agent, which the Assistant is not.
+ */
+export function actionAgentsFor(type: TransitionActionType, stored: string | null): ActionAgents {
+  return {
+    runAgent: type === 'run_agent' ? (stored ?? '') : '',
+    startAgent: type === 'start_session' ? (stored ?? '') : '',
+  }
+}
+
+/** The form's agent for the type: the run agent for run_agent, the start agent for start_session, '' for a type that takes none. */
+export function agentOfType(type: TransitionActionType, agents: ActionAgents): string {
+  switch (actionTakesAgent(type)) {
+    case 'required':
+      return agents.runAgent
+    case 'optional':
+      return agents.startAgent
+    default:
+      return ''
+  }
+}
+
+/** The `agent` of a save's body: agentPatch when editing an action that stored `previous`, agentToSend when creating (`edit` null). */
+export function agentBody(
+  type: TransitionActionType,
+  agents: ActionAgents,
+  edit: { previous: string | null } | null,
+): string | null {
+  const agent = agentOfType(type, agents)
+  return edit ? agentPatch(type, edit.previous, agent) : agentToSend(type, agent)
 }
 
 /** The i18n key for a run_agent action with neither a skill nor a prompt, or null; mirrors the server's transition_action_run_needs_skill_or_prompt. */

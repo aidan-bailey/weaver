@@ -4,9 +4,12 @@ import { useTranslation } from 'react-i18next'
 import { Sparkles, X } from 'lucide-react'
 import { ASSISTANT_AGENT_KEY } from '@/api/assistantTypes'
 import { agentIcon, agentLabel } from '@/utils/agentIcons'
+import { CloseAgentIcon } from '@/components/agent/CloseAgentButton'
 import { AGENT_DOT } from '@/components/agent/styles'
+import { useNow } from '@/hooks/useNow'
 import { AGENT_BADGE_COLOR } from '@/utils/agentSession'
 import { filterList, type ListGroup, type ListModel, type ListRow, type RowChat } from '@/utils/assistantList'
+import { waitedFor, type Wait } from '@/utils/needsYou'
 import { MARKER_CLASS, MARKER_LABEL } from './chatMarkers'
 
 interface DockListProps {
@@ -23,15 +26,24 @@ interface DockListProps {
   onPickGeneral: () => void
   onPick: (row: ListRow) => void
   onCloseChat: (row: ListRow) => void
+  /** The row's agent session close control was used; the owner draws the confirm. */
+  onCloseAgent: (row: ListRow) => void
   /** Escape: close the list without picking. */
   onDismiss: () => void
 }
 
 const GROUP_LABEL: Record<ListGroup, string> = {
-  waiting: 'assistant.list.waiting',
+  answer: 'assistant.list.answer',
+  review: 'assistant.list.review',
   agents: 'assistant.list.agents',
   chats: 'assistant.list.chats',
 }
+
+/** How often the waits' durations are read again. */
+const CLOCK_TICK_MS = 30_000
+
+/** The pick button's right padding by how many controls (the agent's close, the chats' ✕) sit over its end. */
+const PICK_PADDING = ['pr-2', 'pr-8', 'pr-14']
 
 /** Every row's pick button carries this, so the arrow keys can walk them in order. */
 const PICK_ATTR = 'data-list-pick'
@@ -40,6 +52,21 @@ function rowClass(active: boolean): string {
   return active
     ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300'
     : 'text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-800'
+}
+
+/** The second line of a waiting row: what is asked (or that an approval waits) and for how long; no time when unknown, no line when neither is. */
+function WaitLine({ wait, now }: { wait: Wait; now: number }): ReactElement | null {
+  const { t } = useTranslation()
+  const reason = wait.approval ? t('feed.chat.approval') : wait.reason
+  const when = waitedFor(wait.since, now)
+  if (reason === '' && when === null) return null
+  const key = wait.kind === 'answer' ? 'feed.needsYou.waiting' : 'agent.wait.finished'
+  return (
+    <span data-testid="dock-row-wait" className="flex min-w-0 gap-1 pl-4 text-xs text-gray-500 dark:text-gray-400">
+      {reason !== '' && <span className="min-w-0 truncate">{reason}</span>}{' '}
+      {when !== null && <span className="shrink-0">{t(key, { when })}</span>}
+    </span>
+  )
 }
 
 /**
@@ -68,7 +95,7 @@ function ChatMark({ chat }: { chat: RowChat }): ReactElement {
  * dock and never navigate; ArrowUp and ArrowDown walk them, Enter in the filter picks the first,
  * Escape closes.
  */
-export function DockList({ id, model, label, filterLabel, emptyText, namespaceName, onPickGeneral, onPick, onCloseChat, onDismiss }: DockListProps): ReactElement {
+export function DockList({ id, model, label, filterLabel, emptyText, namespaceName, onPickGeneral, onPick, onCloseChat, onCloseAgent, onDismiss }: DockListProps): ReactElement {
   const { t } = useTranslation()
   const [query, setQuery] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
@@ -76,6 +103,8 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
   const shown = useMemo(() => filterList(model, query, t('assistant.list.general')), [model, query, t])
 
   useEffect(() => inputRef.current?.focus(), [])
+  // One clock for every row's wait, moved on while the list is open so "5m" does not stand still.
+  const now = useNow(CLOCK_TICK_MS)
 
   const picks = () => Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>(`[${PICK_ATTR}]`) ?? [])
 
@@ -168,36 +197,55 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
                       aria-current={row.active ? 'true' : undefined}
                       data-testid="dock-row"
                       data-row-key={row.key}
-                      className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 text-left text-sm ${row.chats.length > 0 ? 'pr-8' : 'pr-2'} ${rowClass(row.active)}`}
+                      className={`flex w-full min-w-0 flex-col gap-0.5 rounded-md py-1.5 pl-2 text-left text-sm ${PICK_PADDING[(row.chats.length > 0 ? 1 : 0) + (row.closable ? 1 : 0)]} ${rowClass(row.active)}`}
                     >
-                      {/* The ID and title lead the row's name; the dot's status follows them for screen readers. */}
-                      <span
-                        aria-hidden
-                        className={`h-2 w-2 shrink-0 rounded-full ${row.badge ? AGENT_DOT[AGENT_BADGE_COLOR[row.badge]] : ''}`}
-                      />
-                      <span className="shrink-0 font-medium">{row.displayId}</span>{' '}
-                      <span className="min-w-0 flex-1 truncate">{row.title}</span>{' '}
-                      {model.labelled && (
-                        <>
-                          <span className="max-w-24 shrink-0 truncate text-xs text-gray-500 dark:text-gray-400">
-                            {row.namespaceName ?? namespaceName(row.item.namespace)}
-                          </span>{' '}
-                        </>
-                      )}
-                      {row.badge && (
-                        <>
-                          <span className="sr-only">{t('agent.indicator.label', { status: t(`agent.status.${row.badge}`) })}</span>{' '}
-                        </>
-                      )}
-                      {row.chats.length === 1 && <ChatMark chat={row.chats[0]} />}
-                      {row.chats.length > 1 && (
-                        <span className="flex shrink-0 items-center gap-1">
-                          {row.chats.map((chat) => (
-                            <ChatMark key={chat.id} chat={chat} />
-                          ))}
-                        </span>
-                      )}
+                      {/* The ID and title lead the row's name; the status word follows them. */}
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span
+                          aria-hidden
+                          className={`h-2 w-2 shrink-0 rounded-full ${row.badge ? AGENT_DOT[AGENT_BADGE_COLOR[row.badge]] : ''}`}
+                        />
+                        <span className="shrink-0 font-medium">{row.displayId}</span>{' '}
+                        <span className="min-w-0 flex-1 truncate">{row.title}</span>{' '}
+                        {model.labelled && (
+                          <>
+                            <span className="max-w-24 shrink-0 truncate text-xs text-gray-500 dark:text-gray-400">
+                              {row.namespaceName ?? namespaceName(row.item.namespace)}
+                            </span>{' '}
+                          </>
+                        )}
+                        {row.badge && (
+                          <>
+                            <span data-testid="dock-row-status" className="shrink-0 text-xs text-gray-500 dark:text-gray-400">
+                              {t(`agent.status.${row.badge}`)}
+                            </span>{' '}
+                            {row.agent && (
+                              <>
+                                <span className="sr-only">{row.agent.name}</span>{' '}
+                              </>
+                            )}
+                          </>
+                        )}
+                        {row.chats.length === 1 && <ChatMark chat={row.chats[0]} />}
+                        {row.chats.length > 1 && (
+                          <span className="flex shrink-0 items-center gap-1">
+                            {row.chats.map((chat) => (
+                              <ChatMark key={chat.id} chat={chat} />
+                            ))}
+                          </span>
+                        )}
+                      </span>
+                      {row.wait && <WaitLine wait={row.wait} now={now} />}
                     </button>
+                    {row.closable && (
+                      // Left of the chats' ✕ when the row has both; shown on hover and on focus anywhere in the row (its
+                      // pick button included), and always for the active row.
+                      <CloseAgentIcon
+                        displayId={row.displayId}
+                        onClick={() => onCloseAgent(row)}
+                        className={`absolute ${row.chats.length > 0 ? 'right-8' : 'right-1'} group-hover/row:opacity-100 group-focus-within/row:opacity-100 ${row.active ? 'opacity-100' : 'can-hover:opacity-0'}`}
+                      />
+                    )}
                     {row.chats.length > 0 && (
                       <button
                         type="button"

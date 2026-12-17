@@ -273,7 +273,11 @@ test.describe('Inbox', () => {
     const sidebar = page.locator('nav.hidden.sm\\:block');
     await sidebar.getByText('Feed').click();
     await expect(page).toHaveURL(/\/user\/feed/);
-    await expect(page.getByRole('heading', { name: 'Need yous', exact: true })).toBeVisible();
+    // The Feed has no title of its own: its sections show when something waits, else its empty text. The setup
+    // admin is shared, so a parallel spec may have left an agent or chat waiting: any of the three proves the page.
+    await expect(
+      page.getByTestId('feed-answer').or(page.getByTestId('feed-review')).or(page.getByText('No agents are waiting on you.')).first(),
+    ).toBeVisible();
 
     // Click Watchlist in sidebar
     await sidebar.getByText('Watchlist').click();

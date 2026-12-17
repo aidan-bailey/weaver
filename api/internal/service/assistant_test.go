@@ -807,7 +807,7 @@ func newAsvEnv(t *testing.T) *asvEnv {
 		KeyMinter: e.keys, KeyRevoker: e.keys, SavedSearches: e.saved, Projects: e.projects, Workflows: e.workflows,
 		Namespaces: asvNamespaces{"acme": {ID: asvAcmeID, Slug: "acme"}}, WorkItems: e.items, Users: asvUsers{},
 		Skills:  e.skills,
-		Agents:  NewAssistantAgentService(AssistantAgentDeps{Repo: e.agents}),
+		Agents:  NewAssistantAgentService(AssistantAgentDeps{Repo: e.agents}).In(assistant.PlaceChat),
 		BaseURL: "https://weaver.example", Now: func() time.Time { return e.now }, Logger: &quiet,
 	})
 	e.svc.retryBase = time.Millisecond

@@ -27,14 +27,14 @@ func NewLoomSessionRepository(db *sql.DB) *LoomSessionRepository {
 }
 
 const loomSessionColumns = `id, work_item_id, source_repository_id, loom_workspace, loom_session_id, title, model, effort,
-	started_by, api_key_id, status, session_group, verdict, wait_reason, synced_at, sync_error, ended_at,
+	started_by, api_key_id, status, session_group, verdict, wait_reason, status_since, synced_at, sync_error, ended_at,
 	close_requested_at, close_requested_by, close_step, close_error, close_skip_jobs,
 	close_wrap_up_sent_at, close_wrap_up_since, close_skip_wrap_up,
 	close_prompt, close_prompt_sent_at, close_prompt_since, archive_zip_key, archive_zip_bytes, archived_at,
 	queued_start_id, pending_key_ids, usage, branch, merged_at, merge_commit,
 	head_commit, ahead, ahead_head, pr_number, pr_url,
 	landed_base, landed_head, landed_at, pushed_at, pushed_head,
-	loom_push_head, loom_push_at, loom_push_error, loom_push_error_at, created_at, updated_at`
+	loom_push_head, loom_push_at, loom_push_error, loom_push_error_at, agent_id, created_at, updated_at`
 
 type loomSessionScanner interface {
 	Scan(dest ...any) error
@@ -66,20 +66,21 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	var srcRepo, startedBy, keyID, closeBy, queuedStart uuid.NullUUID
 	var loomID, zipBytes sql.NullInt64
 	var branch, mergeCommit sql.NullString
-	var launchModel, launchEffort, group, verdict, wait, syncErr, closeStep, closeErr, wrapSince, promptText, promptSince, zipKey sql.NullString
+	var launchModel, launchEffort, group, verdict, wait, since, syncErr, closeStep, closeErr, wrapSince, promptText, promptSince, zipKey sql.NullString
 	var synced, ended, closeAt, wrapSent, promptSent, archived, mergedAt sql.NullTime
 	var pendingKeys []uuid.UUID
 	var usage []byte
 	var headCommit, aheadHead, prURL, landedBase, landedHead, pushedHead, loomPushHead, loomPushErr sql.NullString
 	var ahead, prNumber sql.NullInt64
 	var landedAt, pushedAt, loomPushAt, loomPushErrAt sql.NullTime
+	var agentID uuid.NullUUID
 	if err := s.Scan(&r.ID, &r.WorkItemID, &srcRepo, &r.LoomWorkspace, &loomID, &r.Title, &launchModel, &launchEffort,
-		&startedBy, &keyID, &r.Status, &group, &verdict, &wait, &synced, &syncErr, &ended,
+		&startedBy, &keyID, &r.Status, &group, &verdict, &wait, &since, &synced, &syncErr, &ended,
 		&closeAt, &closeBy, &closeStep, &closeErr, &r.CloseSkipJobs, &wrapSent, &wrapSince, &r.CloseSkipWrapUp,
 		&promptText, &promptSent, &promptSince, &zipKey, &zipBytes, &archived,
 		&queuedStart, pq.Array(&pendingKeys), &usage, &branch, &mergedAt, &mergeCommit,
 		&headCommit, &ahead, &aheadHead, &prNumber, &prURL, &landedBase, &landedHead, &landedAt, &pushedAt, &pushedHead,
-		&loomPushHead, &loomPushAt, &loomPushErr, &loomPushErrAt,
+		&loomPushHead, &loomPushAt, &loomPushErr, &loomPushErrAt, &agentID,
 		&r.CreatedAt, &r.UpdatedAt); err != nil {
 		return err
 	}
@@ -120,6 +121,7 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	r.SessionGroup = nullStringToPtr(group)
 	r.Verdict = nullStringToPtr(verdict)
 	r.WaitReason = nullStringToPtr(wait)
+	r.StatusSince = nullStringToPtr(since)
 	r.SyncError = nullStringToPtr(syncErr)
 	if synced.Valid {
 		t := synced.Time.UTC()
@@ -172,6 +174,9 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 		r.QueuedStartID = &queuedStart.UUID
 	}
 	r.PendingKeyIDs = pendingKeys
+	if agentID.Valid {
+		r.AgentID = &agentID.UUID
+	}
 	r.CreatedAt = r.CreatedAt.UTC()
 	r.UpdatedAt = r.UpdatedAt.UTC()
 	return nil
@@ -181,8 +186,8 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 // model and effort the start asked loom for.
 const createLoomSessionQuery = `INSERT INTO loom_sessions
 	(id, work_item_id, source_repository_id, loom_workspace, title, started_by, status, model, effort, env_names,
-		queued_start_id)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		queued_start_id, agent_id)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 	RETURNING created_at, updated_at`
 
 // Create inserts s. It returns model.ErrConflict when the work item already
@@ -193,7 +198,7 @@ func (r *LoomSessionRepository) Create(ctx context.Context, s *model.LoomSession
 		envNames = []string{}
 	}
 	err := r.db.QueryRowContext(ctx, createLoomSessionQuery,
-		s.ID, s.WorkItemID, s.SourceRepositoryID, s.LoomWorkspace, s.Title, s.StartedBy, s.Status, s.Model, s.Effort, pq.Array(envNames), s.QueuedStartID,
+		s.ID, s.WorkItemID, s.SourceRepositoryID, s.LoomWorkspace, s.Title, s.StartedBy, s.Status, s.Model, s.Effort, pq.Array(envNames), s.QueuedStartID, s.AgentID,
 	).Scan(&s.CreatedAt, &s.UpdatedAt)
 	if err != nil {
 		var pqErr *pq.Error
@@ -394,15 +399,15 @@ func (r *LoomSessionRepository) SetLoomSessionID(ctx context.Context, id uuid.UU
 		`UPDATE loom_sessions SET loom_session_id = $2, updated_at = now() WHERE id = $1`, id, loomID)
 }
 
-// UpdateState stores loom's state as read at `at` and clears sync_error.
+// UpdateState stores loom's state as read at `at` (its since as loom wrote it) and clears sync_error.
 // An ended row is left alone.
 func (r *LoomSessionRepository) UpdateState(ctx context.Context, id uuid.UUID, st model.LoomSessionState, at time.Time) error {
 	return r.exec(ctx, "updating loom session state",
 		`UPDATE loom_sessions
 		 SET status = $2, session_group = NULLIF($3, ''), verdict = NULLIF($4, ''), wait_reason = NULLIF($5, ''),
-		     synced_at = $6, sync_error = NULL, updated_at = now()
+		     status_since = NULLIF($6, ''), synced_at = $7, sync_error = NULL, updated_at = now()
 		 WHERE id = $1 AND ended_at IS NULL`,
-		id, st.Status, st.Group, st.Verdict, st.WaitReason, at.UTC())
+		id, st.Status, st.Group, st.Verdict, st.WaitReason, st.Since, at.UTC())
 }
 
 // SetSyncError records why loom could not be read at `at`.

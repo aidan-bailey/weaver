@@ -136,20 +136,21 @@ type MCPServer struct {
 	Env     map[string]string `json:"env,omitempty"`
 }
 
-// CreateRequest is POST /sessions' body. An empty Account, Model or Effort is
-// left out, so loom launches the session with the workspace's setting. Branch
-// names an existing branch, local or on origin, for the session to start on;
-// empty, loom cuts a new one. Loom refuses a branch it can't use (400, 409 or
-// 502) rather than cut a new one.
+// CreateRequest is POST /sessions' body. An empty Account, Model, Effort or
+// PermissionMode is left out, so loom launches the session with the
+// workspace's setting. Branch names an existing branch, local or on origin, for
+// the session to start on; empty, loom cuts a new one. Loom refuses a branch
+// it can't use (400, 409 or 502) rather than cut a new one.
 type CreateRequest struct {
-	Workspace  string               `json:"workspace"`
-	Title      string               `json:"title"`
-	Prompt     string               `json:"prompt"`
-	Account    string               `json:"account,omitempty"`
-	Model      string               `json:"model,omitempty"`
-	Effort     string               `json:"effort,omitempty"`
-	Branch     string               `json:"branch,omitempty"`
-	MCPServers map[string]MCPServer `json:"mcp_servers,omitempty"`
+	Workspace      string               `json:"workspace"`
+	Title          string               `json:"title"`
+	Prompt         string               `json:"prompt"`
+	Account        string               `json:"account,omitempty"`
+	Model          string               `json:"model,omitempty"`
+	Effort         string               `json:"effort,omitempty"`
+	PermissionMode string               `json:"permission_mode,omitempty"`
+	Branch         string               `json:"branch,omitempty"`
+	MCPServers     map[string]MCPServer `json:"mcp_servers,omitempty"`
 }
 
 // UsageWindow is one plan window: the share used, 0 to 100, and when it

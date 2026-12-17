@@ -1,16 +1,23 @@
 import { describe, it, expect } from 'vitest'
 import { AxiosError, AxiosHeaders } from 'axios'
 import type { TFunction } from 'i18next'
-import type { AgentAccountUsage, AgentChat, AgentLaunchOptions, AgentQueuedStart, AgentSession, AgentSessionView } from '@/api/agentSessions'
+import type { AgentAccountUsage, AgentChat, AgentLaunchAgent, AgentLaunchOptions, AgentQueuedStart, AgentSession, AgentSessionView } from '@/api/agentSessions'
 import type { WorkItemRepo } from '@/api/repositories'
 import type { Job, Session } from '@/api/loomTypes'
 import {
   AGENT_BADGE_COLOR,
   AGENT_POLL_IDLE_MS,
   AGENT_POLL_OPEN_MS,
+  agentAccountChoicesFor,
   agentBadge,
+  agentLaunchChoicesFor,
+  agentStartBody,
+  startBlockedByAgent,
+  launchPicksAfterAgent,
+  launchValueAfterAgentPick,
   agentIndicatorTooltip,
   agentStateLines,
+  agentStatusLabel,
   agentPollMs,
   agentStreamCovers,
   agentStreamPollMs,
@@ -19,6 +26,7 @@ import {
   agentStartableBy,
   agentRepoChoices,
   groupArchiveChats,
+  canCloseAgent,
   isClosing,
   liveJobCount,
   canReply,
@@ -46,7 +54,7 @@ const row = (over: Partial<AgentSession> = {}): AgentSession => ({
   wait_reason: null, synced_at: null, sync_error: null, ended_at: null, created_at: '', updated_at: '',
   close_requested_at: null, close_step: null, close_error: null, close_skip_jobs: false, close_wrap_up_sent_at: null, close_skip_wrap_up: false, archived_at: null,
   model: null, effort: null, usage: null, branch: null, merged_at: null, merge_commit: null,
-  head: null, ahead: null, pr: null, landed: null, pushed: null,
+  head: null, ahead: null, pr: null, landed: null, pushed: null, agent: null,
   ...over,
 })
 
@@ -383,6 +391,23 @@ describe('agentIndicatorTooltip', () => {
   })
 })
 
+describe('agentStatusLabel', () => {
+  const t = (key: string, opts?: Record<string, unknown>) => (opts ? `${key}${JSON.stringify(opts)}` : key)
+
+  it('names the agent a session runs as', () => {
+    const s = row({ agent: { key: 'implementer', name: 'Implementer' } })
+    expect(agentStatusLabel(s, 'Working', t)).toBe('agent.indicator.named{"name":"Implementer","status":"Working"}')
+  })
+
+  it('keeps today\'s label for a plain session, whether the API sends null or (older) nothing', () => {
+    const plain = t('agent.indicator.label', { status: 'Working' })
+    expect(agentStatusLabel(row({ agent: null }), 'Working', t)).toBe(plain)
+    const older = row()
+    delete (older as Partial<AgentSession>).agent
+    expect(agentStatusLabel(older, 'Working', t)).toBe(plain)
+  })
+})
+
 describe('agentStateLines', () => {
   const t = (key: string, opts?: Record<string, unknown>) => (opts ? `${key}${JSON.stringify(opts)}` : key)
 
@@ -392,6 +417,11 @@ describe('agentStateLines', () => {
       'agent.indicator.label{"status":"agent.status.needs_you"}',
       'agent.indicator.waiting{"reason":"Claude asked a question"}',
     ])
+  })
+
+  it('leads with the agent\'s name for a session that runs as one', () => {
+    const s = row({ session_group: 'needs_you', agent: { key: 'implementer', name: 'Implementer', icon: 'wrench' } })
+    expect(agentStateLines(s, t)).toEqual(['agent.indicator.named{"name":"Implementer","status":"agent.status.needs_you"}'])
   })
 
   it('words an ended session without its stale wait reason', () => {
@@ -564,7 +594,7 @@ describe('the Start dialog account picker', () => {
   const opts = (over: Partial<AgentLaunchOptions> = {}): AgentLaunchOptions => ({
     account: 'work', accounts: ['default', 'work', 'spare'], model: 'default', models: [], effort: 'default', efforts: [],
     usage: [entry('work'), entry('default', { at: ago(3600) })], usage_stale_after_s: 240, env: [],
-    repository: { id: 'r', name: 'weaver', full_name: null, home: false }, ...over,
+    repository: { id: 'r', name: 'weaver', full_name: null, home: false }, agents: [], ...over,
   })
   const option = (over: Partial<AgentAccountOption> = {}): AgentAccountOption => ({
     name: 'work', isDefault: false, usage: entry('work'), stale: false, ...over,
@@ -662,5 +692,93 @@ describe('the Start dialog model and effort pickers', () => {
     expect(agentLaunchOptionLabel({ value: 'opus', isDefault: true }, t)).toBe('opus (default)')
     expect(agentLaunchOptionLabel({ value: 'default', isDefault: true }, t)).toBe('Claude decides (default)')
     expect(agentLaunchOptionLabel({ value: 'high', isDefault: false }, t)).toBe('high')
+  })
+})
+
+describe('the Start dialog "Run as" agent', () => {
+  const agent = (over: Partial<AgentLaunchAgent> = {}): AgentLaunchAgent => ({
+    key: 'reviewer', name: 'Reviewer', description: '', icon: '', model: null, effort: null, account: null, permission_mode: null, ...over,
+  })
+
+  it('offers an agent model outside loom\'s list, and leaves the list alone otherwise', () => {
+    expect(agentLaunchChoicesFor(['default', 'opus'], 'default', 'claude-x')!.options.map((o) => o.value)).toContain('claude-x')
+    expect(agentLaunchChoicesFor(['default', 'opus'], 'default', 'claude-x')!.options.find((o) => o.value === 'claude-x')!.isDefault).toBe(false)
+    expect(agentLaunchChoicesFor(['default', 'opus'], 'default', 'opus')!.options).toHaveLength(2)
+    expect(agentLaunchChoicesFor(['default', 'opus'], 'default', null)).toEqual(agentLaunchChoices(['default', 'opus'], 'default'))
+  })
+
+  it('keeps a picker hidden when loom lists no values, whatever the agent sets', () => {
+    expect(agentLaunchChoicesFor(undefined, undefined, 'opus')).toBeNull()
+    expect(agentLaunchChoicesFor([], 'default', 'opus')).toBeNull()
+  })
+
+  it('offers an agent account outside loom\'s list, and keeps the account picker hidden', () => {
+    const c = agentAccountChoices(
+      { account: 'work', accounts: ['work', 'spare'], usage: [], usage_stale_after_s: 0 } as unknown as AgentLaunchOptions, 0)
+    expect(agentAccountChoicesFor(c, 'other')!.options.map((o) => o.name)).toEqual(['work', 'spare', 'other'])
+    expect(agentAccountChoicesFor(c, 'spare')).toBe(c)
+    expect(agentAccountChoicesFor(c, null)).toBe(c)
+    expect(agentAccountChoicesFor(null, 'other')).toBeNull()
+  })
+
+  it('shows the agent value when it sets one, else what was chosen', () => {
+    expect(launchValueAfterAgentPick('opus', 'sonnet')).toBe('opus')
+    expect(launchValueAfterAgentPick(null, 'sonnet')).toBe('sonnet')
+  })
+
+  it('moves the picks to the agent, and back to loom\'s defaults on "Agent"', () => {
+    const a = agent({ key: 'a', model: 'opus', effort: 'high', account: 'work' })
+    const b = agent({ key: 'b' })
+    expect(launchPicksAfterAgent(a)).toEqual({ account: 'work', model: 'opus', effort: 'high' })
+    // B sets nothing: its picks are loom's defaults, not what A or the user had picked.
+    expect(launchPicksAfterAgent(b)).toEqual({ account: '', model: '', effort: '' })
+    expect(launchPicksAfterAgent(null)).toEqual({ account: '', model: '', effort: '' })
+  })
+
+  it('shows opus after the pick, keeps a later manual choice, and returns to the default on another pick', () => {
+    const models = agentLaunchChoicesFor(['default', 'sonnet', 'opus'], 'default', 'opus')
+    let model = launchPicksAfterAgent(agent({ model: 'opus' })).model
+    expect(agentSelectedLaunchValue(models, model)).toBe('opus')
+    model = 'sonnet' // the user changes the model after the pick
+    expect(agentSelectedLaunchValue(models, model)).toBe('sonnet')
+    model = launchPicksAfterAgent(agent({ key: 'b' })).model
+    expect(agentSelectedLaunchValue(agentLaunchChoicesFor(['default', 'sonnet', 'opus'], 'default', null), model)).toBe('default')
+  })
+
+  it('sends no agent key for a plain start, and the key for an agent', () => {
+    const fields = { repositoryId: 'r1', instructions: ' go ', account: '', model: 'opus', effort: '', env: ['A'] }
+    const plain = agentStartBody(fields, '')
+    expect(plain).not.toHaveProperty('agent')
+    expect(plain).toEqual({ source_repository_id: 'r1', instructions: 'go', account: undefined, model: 'opus', effort: undefined, env: ['A'] })
+    expect(agentStartBody(fields, 'reviewer')).toHaveProperty('agent', 'reviewer')
+  })
+
+  it('holds a start back only when the picked agent is not in the loaded list', () => {
+    const listed = [agent({ key: 'a' }), agent({ key: 'b' })]
+    expect(startBlockedByAgent('', listed)).toBe(false)
+    expect(startBlockedByAgent('', [])).toBe(false)
+    expect(startBlockedByAgent('a', listed)).toBe(false)
+    expect(startBlockedByAgent('gone', listed)).toBe(true)
+    expect(startBlockedByAgent('a', [])).toBe(true)
+  })
+})
+
+describe('canCloseAgent', () => {
+  it('is a live session that is not closing, for a viewer who may manage it', () => {
+    expect(canCloseAgent(row(), true)).toBe(true)
+  })
+  it('is not without the permission, nor without a session', () => {
+    expect(canCloseAgent(row(), false)).toBe(false)
+    expect(canCloseAgent(null, true)).toBe(false)
+    expect(canCloseAgent(undefined, true)).toBe(false)
+  })
+  it('is not once the session ended', () => {
+    expect(canCloseAgent(row({ ended_at: '2026-12-03T00:01:00Z' }), true)).toBe(false)
+  })
+  it('is not while a close is under way', () => {
+    expect(canCloseAgent(row({ close_requested_at: '2026-12-03T00:00:00Z', close_step: 'pausing' }), true)).toBe(false)
+  })
+  it('is not after a failed close that nothing retries, where the pane offers Retry close instead', () => {
+    expect(canCloseAgent(row({ close_step: 'failed' }), true)).toBe(false)
   })
 })

@@ -94,7 +94,15 @@ type agentPromptData struct {
 	// (agent_moves_items); nil leaves the Status section out and keeps the
 	// instruction never to change the status.
 	Status *agentPromptStatus
+	// Agent is the session agent the session runs as; nil for a plain session,
+	// which leaves the Your role section out. Its instructions are data to the
+	// template, never parsed as one.
+	Agent *agentPromptAgent
 }
+
+// agentPromptAgent is the Your role section's data: the agent's name and the
+// standing instructions that run.
+type agentPromptAgent struct{ Name, Instructions string }
 
 // agentPromptStatus is what the Status section tells a session that moves its
 // item. Every name is one line with data tags neutralised.

@@ -82,16 +82,19 @@ type CreateTransitionActionInput struct {
 	// SkillName names the assistant skill a run_agent or start_session action
 	// runs.
 	SkillName *string
-	// Agent is the key of the assistant agent a run_agent action runs. The
-	// deprecated type run_assistant_skill takes none: it means the Assistant.
+	// Agent is the key of the assistant agent a run_agent action runs, or the
+	// session agent a start_session action's session runs as (optional there).
+	// The deprecated type run_assistant_skill takes none: it means the Assistant.
 	Agent *string
 }
 
 // UpdateTransitionActionInput holds a partial update: nil fields are kept.
 // An empty Prompt or SkillName clears it, and a non-nil empty ContextFields
 // clears them. Changing a run_agent action to another type clears its skill
-// unless SkillName says otherwise, and its agent unless Agent does; a skill
-// stays valid on start_session. An Agent that is sent is resolved again.
+// unless SkillName says otherwise; changing the type of an action that names
+// an agent clears it unless Agent says otherwise; a skill stays valid on
+// start_session. An Agent that is sent is resolved again, and a blank one
+// clears a start_session action's agent.
 type UpdateTransitionActionInput struct {
 	ActionType          *string
 	Prompt              *string
@@ -211,15 +214,15 @@ func (s *TransitionActionService) Update(ctx context.Context, info *model.AuthIn
 		input.ActionType = strPtr(model.TransitionActionRunAgent)
 		input.Agent = strPtr(assistant.AgentKeyAssistant)
 	}
-	if input.ActionType != nil {
-		if a.ActionType == model.TransitionActionRunAgent && *input.ActionType != a.ActionType {
-			if input.SkillName == nil {
-				a.SkillName = nil
-			}
-			if input.Agent == nil {
-				a.Agent, a.AgentID = nil, nil
-			}
+	if input.ActionType != nil && *input.ActionType != a.ActionType {
+		if a.ActionType == model.TransitionActionRunAgent && input.SkillName == nil {
+			a.SkillName = nil
 		}
+		if input.Agent == nil {
+			a.Agent, a.AgentID = nil, nil
+		}
+	}
+	if input.ActionType != nil {
 		a.ActionType = *input.ActionType
 	}
 	if input.SkillName != nil {
@@ -306,12 +309,23 @@ func warnDeprecatedType(ctx context.Context, actionID string) {
 		Msg("the transition action type run_assistant_skill is deprecated and saved as run_agent naming the Assistant; use run_agent")
 }
 
-// resolveActionAgent checks a run_agent action's agent exists and may run
-// unattended, and sets the action's AgentID and Agent key from it. It resolves
-// by the stored row id when there is one, so a kept agent whose row was deleted
-// is unknown even if a new agent has taken its key. Other types pass.
+// resolveActionAgent checks the agent an action names exists and is of the
+// place its type runs in, and sets the action's AgentID and Agent key from it.
+// A run_agent action needs a chat agent that may run unattended. A start_session
+// action's agent is optional: none passes, and one must be a session agent. It
+// resolves by the stored row id when there is one, so a kept agent whose row was
+// deleted is unknown even if a new agent has taken its key. Other types pass.
 func (s *TransitionActionService) resolveActionAgent(ctx context.Context, a *model.TransitionAction) error {
-	if a.ActionType != model.TransitionActionRunAgent {
+	place := assistant.PlaceChat
+	switch a.ActionType {
+	case model.TransitionActionRunAgent:
+	case model.TransitionActionStartSession:
+		if a.Agent == nil {
+			a.AgentID = nil
+			return nil
+		}
+		place = assistant.PlaceSession
+	default:
 		return nil
 	}
 	key := ""
@@ -339,7 +353,10 @@ func (s *TransitionActionService) resolveActionAgent(ctx context.Context, a *mod
 		}
 		return fmt.Errorf("resolving the action's agent: %w", err)
 	}
-	if r.Rule == assistant.UnattendedOff {
+	if rowPlace(&r.AssistantAgent) != place {
+		return errTransitionActionAgentPlace(r.Key, a.ActionType, place)
+	}
+	if a.ActionType == model.TransitionActionRunAgent && r.Rule == assistant.UnattendedOff {
 		return errTransitionActionAgentNotUnattended(r.Key)
 	}
 	id := r.ID
@@ -413,23 +430,29 @@ func (s *TransitionActionService) Options(ctx context.Context, info *model.AuthI
 			SessionPolicies: slices.Clone(allowedSessionPolicies[t]),
 			PromptRequired:  promptRequired(t),
 			AgentRequired:   t == model.TransitionActionRunAgent,
+			AgentOptional:   t == model.TransitionActionStartSession,
 		})
 	}
 	agents, err := s.runnableAgents(ctx)
 	if err != nil {
 		return nil, err
 	}
+	sessionAgents, err := s.sessionAgents(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return &model.TransitionActionOptions{
 		ActionTypes:     types,
 		Agents:          agents,
+		SessionAgents:   sessionAgents,
 		ContextFields:   slices.Clone(model.TransitionActionContextFields),
 		Placeholders:    slices.Clone(model.TransitionActionPlaceholders),
 		PromptMaxLength: maxTransitionActionPromptLength,
 	}, nil
 }
 
-// runnableAgents lists the agents an action may name: those whose unattended
-// rule isn't off, in ListResolved's order.
+// runnableAgents lists the agents a run_agent action may name: the chat agents
+// whose unattended rule isn't off, in ListResolved's order.
 func (s *TransitionActionService) runnableAgents(ctx context.Context) ([]model.TransitionActionAgentOption, error) {
 	out := []model.TransitionActionAgentOption{}
 	if s.agents == nil {
@@ -440,10 +463,29 @@ func (s *TransitionActionService) runnableAgents(ctx context.Context) ([]model.T
 		return nil, fmt.Errorf("listing assistant agents: %w", err)
 	}
 	for _, a := range all {
-		if a.Rule == assistant.UnattendedOff {
+		if rowPlace(&a.AssistantAgent) != assistant.PlaceChat || a.Rule == assistant.UnattendedOff {
 			continue
 		}
 		out = append(out, model.TransitionActionAgentOption{Key: a.Key, Name: a.Name, UnattendedRule: a.Rule})
+	}
+	return out, nil
+}
+
+// sessionAgents lists the session agents a start_session action may name, in
+// ListResolved's order.
+func (s *TransitionActionService) sessionAgents(ctx context.Context) ([]model.TransitionActionSessionAgent, error) {
+	out := []model.TransitionActionSessionAgent{}
+	if s.agents == nil {
+		return out, nil
+	}
+	all, err := s.agents.ListResolved(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing assistant agents: %w", err)
+	}
+	for _, a := range all {
+		if rowPlace(&a.AssistantAgent) == assistant.PlaceSession {
+			out = append(out, model.TransitionActionSessionAgent{Key: a.Key, Name: a.Name})
+		}
 	}
 	return out, nil
 }
@@ -594,7 +636,7 @@ func normalizeAndValidate(a *model.TransitionAction) error {
 // validateTransitionActionRun checks the rules of running an agent: a run_agent
 // action names an agent, runs a valid skill, a prompt or both, and sends no
 // context fields and posts nothing; a start_session action may also run a valid
-// skill, and no other type names an agent or a skill. Whether the agent exists
+// skill and name a session agent, and no other type names an agent or a skill. Whether the agent exists
 // is resolveActionAgent's check.
 func validateTransitionActionRun(a *model.TransitionAction) error {
 	typeParam := map[string]string{"type": a.ActionType}
@@ -608,7 +650,7 @@ func validateTransitionActionRun(a *model.TransitionAction) error {
 				return errTransitionSkillInvalid(*a.SkillName)
 			}
 		}
-		if a.Agent != nil {
+		if a.Agent != nil && a.ActionType != model.TransitionActionStartSession {
 			return model.NewKeyedError(model.ErrValidation, "transition_action_agent_unsupported",
 				fmt.Sprintf("a %s action does not run an agent", a.ActionType), typeParam)
 		}

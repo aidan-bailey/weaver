@@ -8,16 +8,16 @@ import { Spinner } from '@/components/ui/Spinner'
 import { AssistantCard } from '@/components/assistant/AssistantCard'
 import { ItemChecksCard } from '@/components/itemChecks/ItemChecksCard'
 import { getLocalizedError } from '@/utils/apiError'
-import { providerReady } from '@/utils/systemFeatures'
+import { providerReady, toggleFailures, type ToggleFailures } from '@/utils/systemFeatures'
 
 export function SystemFeaturesPage() {
   const { t } = useTranslation()
   const { data: publicSettings, isLoading } = usePublicSettings()
   const setSetting = useSetSystemSetting()
   const { data: modelProvider } = useModelProvider()
-  // The switch whose save the API refused and why: it stays until the next toggle, so the card
-  // that snapped back says what happened.
-  const [failed, setFailed] = useState<{ key: string; error: unknown } | null>(null)
+  // Each switch whose save the API refused and why: it stays until that switch is toggled again,
+  // so every card that snapped back says what happened.
+  const [failures, setFailures] = useState<ToggleFailures>({})
 
   if (isLoading) {
     return (
@@ -44,18 +44,18 @@ export function SystemFeaturesPage() {
   const hasCustomNamespaces = (settings.custom_namespace_count as number | undefined) ?? 0
 
   const handleToggle = async (key: string, value: boolean) => {
-    setFailed(null)
+    setFailures((f) => toggleFailures(f, { kind: 'toggled', key }))
     try {
       await setSetting.mutateAsync({ key, value })
     } catch (error) {
-      setFailed({ key, error })
+      setFailures((f) => toggleFailures(f, { kind: 'refused', key, error }))
     }
   }
 
   const toggleError = (key: string) =>
-    failed?.key === key && (
+    Object.hasOwn(failures, key) && (
       <p className="mt-3 text-xs text-red-600 dark:text-red-400" role="alert" data-testid={`feature-error-${key}`}>
-        {getLocalizedError(failed.error, t, 'admin.features.toggleError')}
+        {getLocalizedError(failures[key], t, 'admin.features.toggleError')}
       </p>
     )
 

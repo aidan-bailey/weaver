@@ -180,6 +180,14 @@ describe('mergeServerLogParams', () => {
     expect(mergeServerLogParams(current, { outcome: 'error' }).toString()).toBe('tab=logs&outcome=error')
   })
 
+  it('with an empty filter clears every owned key and keeps the tab, as a tab switch needs', () => {
+    const current = new URLSearchParams([['tab', 'logs'], ...SERVER_LOG_PARAM_KEYS.map((key): [string, string] => [key, 'x'])])
+    const next = mergeServerLogParams(current, {})
+    expect(next.toString()).toBe('tab=logs')
+    next.set('tab', 'members')
+    expect(next.toString()).toBe('tab=members')
+  })
+
   it('does not change the params it was given', () => {
     const current = new URLSearchParams('tab=logs&kind=api')
     mergeServerLogParams(current, {})

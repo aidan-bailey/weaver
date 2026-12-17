@@ -27,6 +27,7 @@ import { Badge } from '@/components/ui/Badge'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { Tabs } from '@/components/ui/Tabs'
 import { getLocalizedError } from '@/utils/apiError'
+import { mergeServerLogParams } from '@/utils/serverLogs'
 import { RepositoryCatalog } from '@/components/repositories/RepositoryCatalog'
 import { AssistantSkillsManager } from '@/components/assistantSkills/AssistantSkillsManager'
 import { ServerLogsView } from '@/components/logs/ServerLogsView'
@@ -86,7 +87,8 @@ export function NamespaceSettingsPage() {
 
   const activeTab = searchParams.get('tab') || 'general'
   function setActiveTab(tab: string) {
-    const params = new URLSearchParams(searchParams)
+    // The log filters belong to the Logs tab: they stay behind when the tab changes.
+    const params = mergeServerLogParams(searchParams, {})
     if (tab === 'general') {
       params.delete('tab')
     } else {

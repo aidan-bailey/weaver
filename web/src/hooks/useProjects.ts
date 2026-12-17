@@ -66,15 +66,18 @@ export function useProject(projectKey: string, namespaceSlug?: string) {
   })
 }
 
+/**
+ * The key of a project's members. It is scoped by namespace when one is provided so two projects that happen
+ * to share the same key in different namespaces don't collide; the short shape stays when no override is
+ * passed, to preserve existing invalidations.
+ */
+export function membersQueryKey(projectKey: string, namespaceSlug?: string): string[] {
+  return namespaceSlug ? ['projects', namespaceSlug, projectKey, 'members'] : ['projects', projectKey, 'members']
+}
+
 export function useMembers(projectKey: string, namespaceSlug?: string) {
   const query = useQuery({
-    // Scope the cache by namespace when provided so two projects that happen
-    // to share the same key in different namespaces don't collide. Keep the
-    // short key shape when no override is passed to preserve existing
-    // invalidations.
-    queryKey: namespaceSlug
-      ? ['projects', namespaceSlug, projectKey, 'members']
-      : ['projects', projectKey, 'members'],
+    queryKey: membersQueryKey(projectKey, namespaceSlug),
     queryFn: () => listMembers(projectKey, namespaceSlug),
     enabled: !!projectKey,
   })

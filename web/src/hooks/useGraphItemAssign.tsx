@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { atMost, REFETCH_HOLD_MS, type GraphMoveError } from '@/hooks/useGraphItemMove'
+import { membersQueryKey } from '@/hooks/useProjects'
 import { invalidateWorkItemQueries } from '@/hooks/useWorkItems'
 import { paneNamespace } from '@/utils/agentDock'
 import type { GraphNode } from '@/utils/workItemGraph'
@@ -114,7 +115,11 @@ export function useGraphItemAssign(): GraphItemAssign {
       updateWorkItem(node.projectKey, node.itemNumber, { assignee_id: userId }, nsOf(node)),
     onSuccess: (_data, { node }) => refresh(node),
     onError: (_err, { node }) => {
-      void invalidateWorkItemQueries(qc, node.projectKey, node.itemNumber, nsOf(node), { itemOnly: true })
+      // A refusal can mean the card's picture is stale (the item's holder, the user's membership), so the card
+      // is read again from the lists and the members it is drawn from, or it keeps offering an Assign that fails.
+      const ns = nsOf(node)
+      void invalidateWorkItemQueries(qc, node.projectKey, node.itemNumber, ns)
+      void qc.invalidateQueries({ queryKey: membersQueryKey(node.projectKey, ns) })
     },
   })
 

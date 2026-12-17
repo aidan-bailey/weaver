@@ -102,7 +102,12 @@ test.describe('Code intelligence', () => {
         await refused('symbols/references?name=Nope&path=src/hello.go', 404, 'symbol_not_found');
         await refused('symbols?path=src', 400, 'path_not_a_file');
 
-        // A customer and a stranger cannot see the repository at all.
+        // A customer and a stranger cannot see the repository at all: the answer is the bare not-found a missing
+        // repository gets, with no key that would tell the two apart, for URLs that answer the member.
+        const routes = ['symbols?path=src/hello.go', 'symbols/find?name=Total', 'symbols/references?name=Circle&path=src/hello.go'];
+        for (const route of routes) {
+          expect((await api.codeGet(request, testUser.token, id, route)).status(), `member ${route}`).toBe(200);
+        }
         await api.addMember(request, testUser.token, testProject.key, customer.user.id, 'customer');
         for (const [label, email, password] of [
           ['customer', customer.user.email, customer.temporary_password],
@@ -112,9 +117,12 @@ test.describe('Code intelligence', () => {
           const temp = await api.login(request, email, password);
           await api.changePassword(request, temp.token, password, 'E2eTestPass123!');
           const { token } = await api.login(request, email, 'E2eTestPass123!');
-          for (const route of ['symbols?path=src/hello.go', 'symbols/find?name=Total', 'symbols/references?name=Circle&path=src/hello.go']) {
+          for (const route of routes) {
             const res = await api.codeGet(request, token, id, route);
             expect(res.status(), `${label} ${route}`).toBe(404);
+            const err = (await res.json()).error;
+            expect(err.message, `${label} ${route}`).toBe('repository not found');
+            expect(err.error_key, `${label} ${route}`).toBeUndefined();
           }
         }
       });

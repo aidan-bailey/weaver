@@ -19,7 +19,7 @@ type ItemFindingStore interface {
 	GetForItem(ctx context.Context, itemID, findingID uuid.UUID) (*model.ItemFinding, error)
 	CountOpen(ctx context.Context, itemIDs []uuid.UUID) (map[uuid.UUID]int, error)
 	Dismiss(ctx context.Context, findingID uuid.UUID, userID *uuid.UUID, now time.Time) (bool, error)
-	Restore(ctx context.Context, findingID uuid.UUID) (bool, error)
+	Restore(ctx context.Context, findingID uuid.UUID) (model.FindingRestoreResult, error)
 }
 
 // SetItemFindings configures the store of item check findings. The findings
@@ -64,29 +64,42 @@ func (s *WorkItemService) ListFindings(ctx context.Context, info *model.AuthInfo
 // that is already dismissed is left as it is and records no event.
 func (s *WorkItemService) DismissFinding(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, findingID uuid.UUID) error {
 	return s.changeFinding(ctx, info, projectKey, itemNumber, findingID, "finding_dismissed",
-		func(ctx context.Context) (bool, error) {
+		func(ctx context.Context) (bool, map[string]interface{}, error) {
 			var by *uuid.UUID
 			if !info.IsSystemKey() {
 				uid := info.UserID
 				by = &uid
 			}
-			return s.findings.Dismiss(ctx, findingID, by, time.Now().UTC())
+			changed, err := s.findings.Dismiss(ctx, findingID, by, time.Now().UTC())
+			return changed, nil, err
 		})
 }
 
-// RestoreFinding restores a dismissed finding the item shows. A finding that
-// is not dismissed is left as it is and records no event.
+// RestoreFinding restores a dismissed finding the item shows. A dismissed
+// finding nobody reports is deleted instead, and its event carries "removed":
+// true. A finding that is not dismissed is left as it is and records no event.
 func (s *WorkItemService) RestoreFinding(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, findingID uuid.UUID) error {
 	return s.changeFinding(ctx, info, projectKey, itemNumber, findingID, "finding_restored",
-		func(ctx context.Context) (bool, error) {
-			return s.findings.Restore(ctx, findingID)
+		func(ctx context.Context) (bool, map[string]interface{}, error) {
+			result, err := s.findings.Restore(ctx, findingID)
+			if err != nil {
+				return false, nil, err
+			}
+			switch result {
+			case model.FindingRestored:
+				return true, nil, nil
+			case model.FindingRestoreRemoved:
+				return true, map[string]interface{}{"removed": true}, nil
+			}
+			return false, nil, nil
 		})
 }
 
 // changeFinding is what dismiss and restore share: the role check, the
 // feature check, the finding lookup through the item, the change, and, when
-// the change did something, the item's event.
-func (s *WorkItemService) changeFinding(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, findingID uuid.UUID, eventType string, change func(context.Context) (bool, error)) error {
+// the change did something, the item's event, with any metadata the change
+// adds.
+func (s *WorkItemService) changeFinding(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, findingID uuid.UUID, eventType string, change func(context.Context) (bool, map[string]interface{}, error)) error {
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {
 		return err
@@ -109,7 +122,7 @@ func (s *WorkItemService) changeFinding(ctx context.Context, info *model.AuthInf
 		}
 		return fmt.Errorf("reading finding: %w", err)
 	}
-	changed, err := change(ctx)
+	changed, extra, err := change(ctx)
 	if err != nil {
 		return fmt.Errorf("changing finding: %w", err)
 	}
@@ -121,11 +134,15 @@ func (s *WorkItemService) changeFinding(ctx context.Context, info *model.AuthInf
 	if other == "" {
 		other = fmt.Sprintf("%s-%d", finding.Other.ProjectKey, finding.Other.ItemNumber)
 	}
-	s.recordEventWithMetadata(ctx, item.ID, info, eventType, model.VisibilityInternal, map[string]interface{}{
+	metadata := map[string]interface{}{
 		"finding_id": finding.ID.String(),
 		"kind":       finding.Kind,
 		"other":      other,
-	})
+	}
+	for k, v := range extra {
+		metadata[k] = v
+	}
+	s.recordEventWithMetadata(ctx, item.ID, info, eventType, model.VisibilityInternal, metadata)
 	return nil
 }
 

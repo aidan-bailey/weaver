@@ -715,8 +715,8 @@ func TestDB_ItemFindings_DismissAndRestore(t *testing.T) {
 	e.apply(x, finding(model.FindingStale, y, "x", "y", "why"))
 	id := e.onlyRow().ID
 
-	if changed, err := e.r.Restore(ctx, id); err != nil || changed {
-		t.Errorf("Restore of an open finding = %v, %v, want false", changed, err)
+	if got, err := e.r.Restore(ctx, id); err != nil || got != model.FindingRestoreUnchanged {
+		t.Errorf("Restore of an open finding = %q, %v, want unchanged", got, err)
 	}
 	at := e.now.Add(time.Minute)
 	if changed, err := e.r.Dismiss(ctx, id, &e.User, at); err != nil || !changed {
@@ -732,8 +732,8 @@ func TestDB_ItemFindings_DismissAndRestore(t *testing.T) {
 	}
 	requireTime(t, "dismissed_at after a second Dismiss", e.onlyRow().DismissedAt, at)
 
-	if changed, err := e.r.Restore(ctx, id); err != nil || !changed {
-		t.Fatalf("Restore = %v, %v, want true", changed, err)
+	if got, err := e.r.Restore(ctx, id); err != nil || got != model.FindingRestored {
+		t.Fatalf("Restore = %q, %v, want restored", got, err)
 	}
 	if row := e.onlyRow(); row.DismissedAt != nil || row.DismissedBy != nil || !row.ReportedByA {
 		t.Errorf("row after Restore = %+v, want it open and still reported", row)
@@ -745,8 +745,8 @@ func TestDB_ItemFindings_DismissAndRestore(t *testing.T) {
 	}
 	e.apply(x)
 	e.onlyRow()
-	if changed, err := e.r.Restore(ctx, id); err != nil || !changed {
-		t.Errorf("Restore of an unreported finding = %v, %v, want true", changed, err)
+	if got, err := e.r.Restore(ctx, id); err != nil || got != model.FindingRestoreRemoved {
+		t.Errorf("Restore of an unreported finding = %q, %v, want removed", got, err)
 	}
 	if rows := e.rows(); len(rows) != 0 {
 		t.Errorf("rows after restoring an unreported finding = %+v, want none", rows)
@@ -785,15 +785,15 @@ func TestDB_ItemFindings_RestoreOfAnUnreportedFindingNeverReopensIt(t *testing.T
 		t.Fatalf("row = %+v, want it still dismissed", row)
 	}
 
-	if changed, err := e.r.Restore(ctx, id); err != nil || !changed {
-		t.Fatalf("Restore = %v, %v, want true", changed, err)
+	if got, err := e.r.Restore(ctx, id); err != nil || got != model.FindingRestoreRemoved {
+		t.Fatalf("Restore = %q, %v, want removed", got, err)
 	}
 	if rows := e.rows(); len(rows) != 0 {
 		t.Fatalf("rows = %+v, want the unreported finding deleted", rows)
 	}
 	// A second restore finds nothing to do.
-	if changed, err := e.r.Restore(ctx, id); err != nil || changed {
-		t.Errorf("second Restore = %v, %v, want false", changed, err)
+	if got, err := e.r.Restore(ctx, id); err != nil || got != model.FindingRestoreUnchanged {
+		t.Errorf("second Restore = %q, %v, want unchanged", got, err)
 	}
 }
 
@@ -804,12 +804,12 @@ func TestDB_ItemFindings_RestoreOutcomes(t *testing.T) {
 	for _, c := range []struct {
 		name               string
 		dismiss, unreport  bool
-		wantChanged        bool
+		want               model.FindingRestoreResult
 		wantRow, wantShown bool
 	}{
-		{"dismissed and reported", true, false, true, true, true},
-		{"dismissed and unreported", true, true, true, false, false},
-		{"not dismissed", false, false, false, true, true},
+		{"dismissed and reported", true, false, model.FindingRestored, true, true},
+		{"dismissed and unreported", true, true, model.FindingRestoreRemoved, false, false},
+		{"not dismissed", false, false, model.FindingRestoreUnchanged, true, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newFindingEnv(t)
@@ -827,9 +827,9 @@ func TestDB_ItemFindings_RestoreOutcomes(t *testing.T) {
 				e.apply(x)
 			}
 
-			changed, err := e.r.Restore(ctx, id)
-			if err != nil || changed != c.wantChanged {
-				t.Fatalf("Restore = %v, %v, want %v", changed, err, c.wantChanged)
+			got, err := e.r.Restore(ctx, id)
+			if err != nil || got != c.want {
+				t.Fatalf("Restore = %q, %v, want %q", got, err, c.want)
 			}
 			rows := e.rows()
 			if (len(rows) == 1) != c.wantRow {
@@ -869,17 +869,17 @@ func TestDB_ItemFindings_RestoreRacingAReportRestoresIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	type result struct {
-		changed bool
-		err     error
+		got model.FindingRestoreResult
+		err error
 	}
 	done := make(chan result, 1)
 	go func() {
-		changed, err := e.r.Restore(ctx, id)
-		done <- result{changed, err}
+		got, err := e.r.Restore(ctx, id)
+		done <- result{got, err}
 	}()
 	select {
 	case r := <-done:
-		t.Fatalf("Restore returned while the report held the row: %v, %v", r.changed, r.err)
+		t.Fatalf("Restore returned while the report held the row: %q, %v", r.got, r.err)
 	case <-time.After(500 * time.Millisecond):
 	}
 	if err := report.Commit(); err != nil {
@@ -887,8 +887,8 @@ func TestDB_ItemFindings_RestoreRacingAReportRestoresIt(t *testing.T) {
 	}
 	select {
 	case r := <-done:
-		if r.err != nil || !r.changed {
-			t.Errorf("Restore = %v, %v, want true", r.changed, r.err)
+		if r.err != nil || r.got != model.FindingRestored {
+			t.Errorf("Restore = %q, %v, want restored", r.got, r.err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Restore still waiting 10s after the report committed")

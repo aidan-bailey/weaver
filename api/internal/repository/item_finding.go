@@ -566,45 +566,51 @@ func (r *ItemCheckRepository) Dismiss(ctx context.Context, findingID uuid.UUID, 
 }
 
 // Restore clears the dismissal, and deletes the finding when no item reports
-// it any more; changed is false when it was not dismissed.
-func (r *ItemCheckRepository) Restore(ctx context.Context, findingID uuid.UUID) (changed bool, err error) {
+// it any more; it says which it did, or model.FindingRestoreUnchanged when the
+// finding was not dismissed (or there is no such finding).
+func (r *ItemCheckRepository) Restore(ctx context.Context, findingID uuid.UUID) (model.FindingRestoreResult, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, fmt.Errorf("beginning the restore of finding %s: %w", findingID, err)
+		return "", fmt.Errorf("beginning the restore of finding %s: %w", findingID, err)
 	}
 	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
 	res, err := tx.ExecContext(ctx, itemFindingRestoreQuery, findingID)
 	if err != nil {
-		return false, fmt.Errorf("restoring finding %s: %w", findingID, err)
+		return "", fmt.Errorf("restoring finding %s: %w", findingID, err)
 	}
 	restored, err := rowsChanged(res, "restoring finding")
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	res, err = tx.ExecContext(ctx, itemFindingRestoreDeleteQuery, findingID)
 	if err != nil {
-		return false, fmt.Errorf("deleting the unreported finding %s: %w", findingID, err)
+		return "", fmt.Errorf("deleting the unreported finding %s: %w", findingID, err)
 	}
 	deleted, err := rowsChanged(res, "deleting an unreported finding")
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if !restored && !deleted {
 		// A check reported the finding between the two statements: the delete
 		// waited for it and found it reported, so it can be restored now.
 		res, err = tx.ExecContext(ctx, itemFindingRestoreQuery, findingID)
 		if err != nil {
-			return false, fmt.Errorf("restoring finding %s: %w", findingID, err)
+			return "", fmt.Errorf("restoring finding %s: %w", findingID, err)
 		}
 		if restored, err = rowsChanged(res, "restoring finding"); err != nil {
-			return false, err
+			return "", err
 		}
 	}
-	changed = restored || deleted
 	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("committing the restore of finding %s: %w", findingID, err)
+		return "", fmt.Errorf("committing the restore of finding %s: %w", findingID, err)
 	}
-	return changed, nil
+	switch {
+	case restored:
+		return model.FindingRestored, nil
+	case deleted:
+		return model.FindingRestoreRemoved, nil
+	}
+	return model.FindingRestoreUnchanged, nil
 }
 
 func rowsChanged(res sql.Result, what string) (bool, error) {

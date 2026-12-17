@@ -19,7 +19,8 @@ type fakeItemFindingStore struct {
 	counts   map[uuid.UUID]int
 
 	listErr, getErr, countErr, dismissErr, restoreErr error
-	changed                                           bool // what Dismiss and Restore answer
+	changed                                           bool                       // what Dismiss answers
+	restoreResult                                     model.FindingRestoreResult // what Restore answers
 
 	listCalls, getCalls, countCalls, dismissCalls, restoreCalls int
 	listedIncludeDismissed                                      bool
@@ -61,10 +62,10 @@ func (f *fakeItemFindingStore) Dismiss(_ context.Context, id uuid.UUID, by *uuid
 	return f.changed, f.dismissErr
 }
 
-func (f *fakeItemFindingStore) Restore(_ context.Context, id uuid.UUID) (bool, error) {
+func (f *fakeItemFindingStore) Restore(_ context.Context, id uuid.UUID) (model.FindingRestoreResult, error) {
 	f.restoreCalls++
 	f.restoredID = id
-	return f.changed, f.restoreErr
+	return f.restoreResult, f.restoreErr
 }
 
 func testFinding(otherKey string, otherNumber int) model.ItemFinding {
@@ -79,7 +80,8 @@ func testFinding(otherKey string, otherNumber int) model.ItemFinding {
 }
 
 // findingsSetup is a service with a project TEST the info's user has role in,
-// one item, and a findings store (changed = true) with one finding on it.
+// one item, and a findings store (Dismiss changes, Restore restores) with one
+// finding on it.
 func findingsSetup(t *testing.T, role string, on bool) (*testWorkItemSetup, *model.AuthInfo, *model.WorkItem, *fakeItemFindingStore) {
 	t.Helper()
 	s := newTestWorkItemSetup()
@@ -89,7 +91,7 @@ func findingsSetup(t *testing.T, role string, on bool) (*testWorkItemSetup, *mod
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := &fakeItemFindingStore{findings: []model.ItemFinding{testFinding("TEST", 2)}, changed: true}
+	store := &fakeItemFindingStore{findings: []model.ItemFinding{testFinding("TEST", 2)}, changed: true, restoreResult: model.FindingRestored}
 	s.svc.SetItemFindings(store)
 	s.svc.SetItemCheckCache(itemChecksFlag(on))
 	return s, info, item, store
@@ -323,6 +325,37 @@ func TestRestoreFinding_RecordsEvent(t *testing.T) {
 	}
 }
 
+// A restore that deleted the finding, because nobody reports it any more,
+// says so in its event; a restore that showed it again does not.
+func TestRestoreFinding_EventSaysWhetherItWasRemoved(t *testing.T) {
+	for _, c := range []struct {
+		result      model.FindingRestoreResult
+		wantRemoved bool
+	}{{model.FindingRestoreRemoved, true}, {model.FindingRestored, false}} {
+		t.Run(string(c.result), func(t *testing.T) {
+			s, info, item, store := findingsSetup(t, model.ProjectRoleMember, true)
+			store.restoreResult = c.result
+			if err := s.svc.RestoreFinding(context.Background(), info, "TEST", item.ItemNumber, store.findings[0].ID); err != nil {
+				t.Fatal(err)
+			}
+			evs := findingEvents(s, item.ID, "finding_restored")
+			if len(evs) != 1 {
+				t.Fatalf("%d finding_restored events, want 1", len(evs))
+			}
+			removed, has := evs[0].Metadata["removed"]
+			if c.wantRemoved && removed != true {
+				t.Errorf("metadata = %v, want removed: true", evs[0].Metadata)
+			}
+			if !c.wantRemoved && has {
+				t.Errorf("metadata = %v, want no removed field", evs[0].Metadata)
+			}
+			if evs[0].Metadata["finding_id"] != store.findings[0].ID.String() || evs[0].Metadata["other"] != "TEST-2" {
+				t.Errorf("metadata = %v, want finding_id and other kept", evs[0].Metadata)
+			}
+		})
+	}
+}
+
 func TestRestoreFinding_ViewerForbidden(t *testing.T) {
 	s, info, item, store := findingsSetup(t, model.ProjectRoleViewer, true)
 	err := s.svc.RestoreFinding(context.Background(), info, "TEST", item.ItemNumber, store.findings[0].ID)
@@ -344,7 +377,7 @@ func TestRestoreFinding_OffNotFound(t *testing.T) {
 
 func TestRestoreFinding_RepeatRecordsNothing(t *testing.T) {
 	s, info, item, store := findingsSetup(t, model.ProjectRoleMember, true)
-	store.changed = false
+	store.restoreResult = model.FindingRestoreUnchanged
 	if err := s.svc.RestoreFinding(context.Background(), info, "TEST", item.ItemNumber, store.findings[0].ID); err != nil {
 		t.Fatal(err)
 	}

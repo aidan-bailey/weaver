@@ -51,9 +51,9 @@ func (f *findingStoreFake) Dismiss(_ context.Context, id uuid.UUID, _ *uuid.UUID
 	return true, nil
 }
 
-func (f *findingStoreFake) Restore(_ context.Context, id uuid.UUID) (bool, error) {
+func (f *findingStoreFake) Restore(_ context.Context, id uuid.UUID) (model.FindingRestoreResult, error) {
 	f.restored = append(f.restored, id)
-	return true, nil
+	return model.FindingRestored, nil
 }
 
 // findingFlags is a settings store with every flag on or every flag off.

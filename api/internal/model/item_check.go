@@ -194,6 +194,20 @@ type ItemFinding struct {
 	UpdatedAt      time.Time
 }
 
+// FindingRestoreResult is what restoring a finding did.
+type FindingRestoreResult string
+
+const (
+	// FindingRestoreUnchanged: the finding was not dismissed, or no longer
+	// exists, so nothing changed.
+	FindingRestoreUnchanged FindingRestoreResult = "unchanged"
+	// FindingRestored: the finding's dismissal was cleared; some item reports it.
+	FindingRestored FindingRestoreResult = "restored"
+	// FindingRestoreRemoved: no item reports the finding any more, so it was
+	// deleted instead of shown again.
+	FindingRestoreRemoved FindingRestoreResult = "removed"
+)
+
 // ItemChecksPause is the value of the item_checks_status setting while the
 // worker's model calls are paused: why, what the user should know, when the
 // pause began, and when the worker next probes the model.

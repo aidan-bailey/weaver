@@ -114,10 +114,24 @@ func errTransitionSkillNotFound(name string) error {
 		map[string]string{"skill": name})
 }
 
-func errTransitionPromptTooLarge() error {
+func errTransitionPromptTooLarge(limit int) error {
 	return model.NewKeyedError(model.ErrUnprocessable, "transition_action_prompt_too_large",
 		"the action's prompt is too large to send to the agent, even with the comments and description left out",
-		map[string]string{"max": fmt.Sprint(agentMaxTransitionPrompt)})
+		map[string]string{"max": fmt.Sprint(limit)})
+}
+
+// transitionPromptLimit is the most bytes action's rendered prompt may have.
+// A run_agent's prompt follows its skill's slash command and a space in the
+// run's message, which Enqueue and the run's turn cap at assistantMaxText;
+// every other action's prompt goes to a session.
+func transitionPromptLimit(action model.TransitionAction) int {
+	if action.ActionType != model.TransitionActionRunAgent {
+		return agentMaxTransitionPrompt
+	}
+	if action.SkillName != nil && *action.SkillName != "" {
+		return assistantMaxText - len("/"+*action.SkillName+" ")
+	}
+	return assistantMaxText
 }
 
 // startFramingFields are the context fields a start_session's framing
@@ -142,7 +156,7 @@ var contextHeadings = map[string]string{
 // model.TransitionActionContextFields order. The item's content sits in
 // <work_item_data> blocks labelled as data, not instructions. Data is loaded
 // as info, so the usual visibility rules apply, and only what the prompt
-// shows is loaded. The result is trimmed and fits agentMaxTransitionPrompt:
+// shows is loaded. The result is trimmed and fits transitionPromptLimit:
 // the oldest comments are dropped first, then the description is cut, each
 // with a note; a prompt that still does not fit is an error keyed
 // transition_action_prompt_too_large. A start_session action that names a
@@ -182,7 +196,7 @@ func (s *TransitionPromptService) RenderTransitionPrompt(ctx context.Context, in
 	if err != nil {
 		return "", fmt.Errorf("rendering the prompt of transition action %s: %w", action.ID, err)
 	}
-	out, err := d.fit(tokens, sections, skill)
+	out, err := d.fit(tokens, sections, skill, transitionPromptLimit(action))
 	if err != nil {
 		return "", fmt.Errorf("rendering the prompt of transition action %s: %w", action.ID, err)
 	}
@@ -409,14 +423,14 @@ type transitionPromptData struct {
 }
 
 // fit renders the prompt, dropping the oldest comments and then cutting the
-// description until it fits agentMaxTransitionPrompt. skill, the trimmed
+// description until it is at most limit bytes. skill, the trimmed
 // body of a start_session's skill or "", ends every pass's output, so it
 // counts toward the limit and is never cut. Each pass drops at least one
 // comment or shortens the description, so it ends.
-func (d *transitionPromptData) fit(tokens []promptToken, sections []string, skill string) (string, error) {
+func (d *transitionPromptData) fit(tokens []promptToken, sections []string, skill string, limit int) (string, error) {
 	for {
 		out := d.render(tokens, sections, skill)
-		over := len(out) - agentMaxTransitionPrompt
+		over := len(out) - limit
 		switch {
 		case over <= 0:
 			return out, nil
@@ -426,7 +440,7 @@ func (d *transitionPromptData) fit(tokens []promptToken, sections []string, skil
 			d.descriptionCut = true
 			d.description = cutUTF8(d.description, max(len(d.description)-over-transitionPromptCutSlack, 0))
 		default:
-			return "", errTransitionPromptTooLarge()
+			return "", errTransitionPromptTooLarge(limit)
 		}
 	}
 }

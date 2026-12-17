@@ -2784,7 +2784,8 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   render inline; the selected `context_fields` not used inline follow under `## Work item context`
   (a `start_session` leaves out the title and description, which its framing already shows). The
   item's content sits in `<work_item_data>` blocks labelled as data, not instructions. The result fits
-  `agentMaxTransitionPrompt` (48 KiB, what `ApplyTransitionAction` accepts): the oldest comments go
+  `transitionPromptLimit`: `agentMaxTransitionPrompt` (48 KiB, what `ApplyTransitionAction` accepts), or
+  for a `run_agent` the run's 16 KiB message less the skill's `/name `: the oldest comments go
   first (at most the latest 50 are sent), then the description is cut, each with a note naming the
   MCP tool that reads the rest; past that it fails with `transition_action_prompt_too_large`.
 - `ActionsFor(workflowID, from, to)` is the trigger engine's lookup: enabled actions, by `position`.

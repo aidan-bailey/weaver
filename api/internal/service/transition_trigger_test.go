@@ -605,7 +605,7 @@ func TestTransitionTrigger_RenderErrors(t *testing.T) {
 		reason string
 		params map[string]string
 	}{
-		{"keyed", errTransitionPromptTooLarge(), "transition_action_prompt_too_large", nil},
+		{"keyed", errTransitionPromptTooLarge(agentMaxTransitionPrompt), "transition_action_prompt_too_large", nil},
 		{"unkeyed", errors.New("loading the item"), "transition_action_dispatch_failed", nil},
 	}
 	for _, tc := range tests {

@@ -640,6 +640,55 @@ func TestRenderTransitionPrompt_CutsDescriptionAfterComments(t *testing.T) {
 	}
 }
 
+// A run_agent action's prompt is the run's message after the skill's slash
+// command, so it is cut to the run's limit, not a session prompt's.
+func TestRenderTransitionPrompt_RunAgentCutsToTheRunsLimit(t *testing.T) {
+	withComments := func() *tpFixture {
+		f := newTPFixture()
+		f.items.comments = nil
+		for i := range 40 {
+			f.items.comments = append(f.items.comments, model.Comment{
+				AuthorID: &f.alice, Body: fmt.Sprintf("c%02d ", i) + strings.Repeat("x", 2<<10), CreatedAt: tpEpoch.Add(time.Duration(i) * time.Minute),
+			})
+		}
+		return f
+	}
+	tests := []struct {
+		name   string
+		action model.TransitionAction
+		max    int
+	}{
+		{"with a skill", tpSkillAction(model.TransitionActionRunAgent, "{{comments}}", "triage"), assistantMaxText - len("/triage ")},
+		{"without a skill", tpAction(model.TransitionActionRunAgent, "{{comments}}"), assistantMaxText},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out := withComments().render(t, tc.action)
+			if len(out) > tc.max {
+				t.Fatalf("prompt is %d bytes, over the run's %d", len(out), tc.max)
+			}
+			wantContains(t, out, "oldest comments are not shown", "c39 ")
+		})
+	}
+
+	t.Run("a session action keeps the session limit", func(t *testing.T) {
+		out := withComments().render(t, tpAction(model.TransitionActionStartSession, "{{comments}}"))
+		if len(out) <= assistantMaxText || len(out) > agentMaxTransitionPrompt {
+			t.Fatalf("prompt is %d bytes, want over %d and at most %d", len(out), assistantMaxText, agentMaxTransitionPrompt)
+		}
+	})
+
+	t.Run("too large reports the run's limit", func(t *testing.T) {
+		f := newTPFixture()
+		_, err := f.svc.RenderTransitionPrompt(context.Background(), f.info, f.item,
+			tpSkillAction(model.TransitionActionRunAgent, strings.Repeat("p", assistantMaxText), "triage"), "todo", "in_progress")
+		wantKey(t, err, model.ErrUnprocessable, "transition_action_prompt_too_large")
+		if _, params := model.ErrorKey(err); params["max"] != fmt.Sprint(assistantMaxText-len("/triage ")) {
+			t.Fatalf("params = %v, want max %d", params, assistantMaxText-len("/triage "))
+		}
+	})
+}
+
 func TestRenderTransitionPrompt_TooLarge(t *testing.T) {
 	f := newTPFixture()
 	f.items.subItems = nil

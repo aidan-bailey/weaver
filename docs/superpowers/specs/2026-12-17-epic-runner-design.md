@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 item: personal/ADEVT-1607
 repository: aidan-bailey/weaver
 commit: 7512528

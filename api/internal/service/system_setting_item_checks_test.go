@@ -431,7 +431,38 @@ func TestSemanticSearchOff_ReportsAFailedReadOfTheSwitch(t *testing.T) {
 			if err := off(svc); err == nil {
 				t.Fatal("a failed read of the item checks switch was read as off and swallowed")
 			}
+			// The switch is read before semantic search is written, so a refusal
+			// leaves both as they were.
+			if _, ok := repo.settings[model.SettingFeatureSemanticSearch]; !ok || string(repo.settings[model.SettingFeatureSemanticSearch].Value) != "true" {
+				t.Fatal("semantic search was changed although the switch could not be read")
+			}
 		})
+	}
+}
+
+// A failed read of the switch while turning it on is an error, not "off": off
+// would run the backfill and clear the pause for a switch that may already be on.
+func TestSetItemChecks_OnWithUnreadableSwitchIsAnError(t *testing.T) {
+	repo := failingGetRepo{mockSystemSettingRepo: newMockSystemSettingRepo(), failKey: model.SettingFeatureItemChecks}
+	svc := NewSystemSettingService(repo)
+	queue := &fakeItemCheckQueue{}
+	svc.SetItemChecks(queue)
+	repo.settings[model.SettingFeatureSemanticSearch] = &model.SystemSetting{Key: model.SettingFeatureSemanticSearch, Value: json.RawMessage(`true`)}
+	repo.settings[model.SettingModelProvider] = &model.SystemSetting{Key: model.SettingModelProvider, Value: json.RawMessage(`{"api_key":"c"}`)}
+	repo.settings[model.SettingItemChecksStatus] = &model.SystemSetting{Key: model.SettingItemChecksStatus, Value: json.RawMessage(pauseJSON)}
+
+	_, err := svc.Set(context.Background(), adminInfo(), model.SettingFeatureItemChecks, json.RawMessage(`true`))
+	if err == nil || errors.Is(err, model.ErrValidation) {
+		t.Fatalf("error = %v, want a server error", err)
+	}
+	if queue.markCalls != 0 {
+		t.Fatalf("backfill ran %d times", queue.markCalls)
+	}
+	if _, ok := repo.settings[model.SettingItemChecksStatus]; !ok {
+		t.Fatal("the pause was cleared")
+	}
+	if _, ok := repo.settings[model.SettingFeatureItemChecks]; ok {
+		t.Fatal("item checks was stored")
 	}
 }
 

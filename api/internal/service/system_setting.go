@@ -219,7 +219,21 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 		if err != nil {
 			return nil, err
 		}
-		turningOnItemChecks = on && !itemChecksEnabled(ctx, s.settings)
+		if on {
+			wasOn, err := itemChecksStored(ctx, s.settings)
+			if err != nil {
+				return nil, fmt.Errorf("checking whether item checks is already on: %w", err)
+			}
+			turningOnItemChecks = !wasOn
+		}
+	}
+
+	// Item checks follows semantic search off, so the switch is read before the
+	// write that takes semantic search off: a read that fails afterwards would
+	// leave semantic search off with item checks still on.
+	itemChecksFollowSearch, err := s.itemChecksFollowingSemanticSearch(ctx, key, value)
+	if err != nil {
+		return nil, err
 	}
 
 	if err := s.checkSignInKept(ctx, info, key, value); err != nil {
@@ -252,7 +266,7 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 	}
 
 	// Item checks needs semantic search: it goes off with it.
-	if key == model.SettingFeatureSemanticSearch && !settingIsTrue(value) {
+	if itemChecksFollowSearch {
 		if err := s.turnItemChecksOffWithSemanticSearch(ctx); err != nil {
 			return nil, err
 		}
@@ -308,6 +322,10 @@ func (s *SystemSettingService) Delete(ctx context.Context, info *model.AuthInfo,
 	if err := s.checkSignInKept(ctx, info, key, nil); err != nil {
 		return err
 	}
+	itemChecksFollowSearch, err := s.itemChecksFollowingSemanticSearch(ctx, key, nil)
+	if err != nil {
+		return err
+	}
 	if err := s.settings.Delete(ctx, key); err != nil {
 		return err
 	}
@@ -322,7 +340,9 @@ func (s *SystemSettingService) Delete(ctx context.Context, info *model.AuthInfo,
 		if s.onChange != nil {
 			s.onChange(ctx, key, nil)
 		}
-		return s.turnItemChecksOffWithSemanticSearch(ctx)
+		if itemChecksFollowSearch {
+			return s.turnItemChecksOffWithSemanticSearch(ctx)
+		}
 	}
 	return nil
 }
@@ -378,23 +398,38 @@ func (s *SystemSettingService) clearPause(ctx context.Context) {
 	}
 }
 
-// turnItemChecksOffWithSemanticSearch stores item checks as off after
-// semantic search went off, when it was on. Its error is the admin's to see,
-// including a failed read of the switch: reading it as off would leave item
-// checks on with semantic search off.
-func (s *SystemSettingService) turnItemChecksOffWithSemanticSearch(ctx context.Context) error {
+// itemChecksFollowingSemanticSearch reports whether the change of key, to
+// value (nil for a delete), takes semantic search off while item checks is
+// stored on, so that item checks has to go off with it. Its error is the
+// admin's to see, and it comes before anything is written: reading the switch
+// as off would leave item checks on with semantic search off.
+func (s *SystemSettingService) itemChecksFollowingSemanticSearch(ctx context.Context, key string, value json.RawMessage) (bool, error) {
+	if key != model.SettingFeatureSemanticSearch || settingIsTrue(value) {
+		return false, nil
+	}
 	on, err := itemChecksStored(ctx, s.settings)
 	if err != nil {
+		return false, fmt.Errorf("reading item checks before turning semantic search off: %w", err)
+	}
+	return on, nil
+}
+
+// turnItemChecksOffWithSemanticSearch stores item checks as off after
+// semantic search went off.
+func (s *SystemSettingService) turnItemChecksOffWithSemanticSearch(ctx context.Context) error {
+	if err := s.storeItemChecksOff(ctx); err != nil {
 		return fmt.Errorf("turning item checks off with semantic search: %w", err)
 	}
-	if !on {
-		return nil
-	}
+	return nil
+}
+
+// storeItemChecksOff stores item checks as off and tells the change hook.
+func (s *SystemSettingService) storeItemChecksOff(ctx context.Context) error {
 	off := json.RawMessage(`false`)
 	if err := s.settings.Upsert(ctx, &model.SystemSetting{Key: model.SettingFeatureItemChecks, Value: off}); err != nil {
-		return fmt.Errorf("turning item checks off with semantic search: %w", err)
+		return err
 	}
-	log.Ctx(ctx).Info().Str("key", model.SettingFeatureItemChecks).Msg("system setting saved: item checks off with semantic search")
+	log.Ctx(ctx).Info().Str("key", model.SettingFeatureItemChecks).Msg("system setting saved: item checks off")
 	if s.onChange != nil {
 		s.onChange(ctx, model.SettingFeatureItemChecks, off)
 	}

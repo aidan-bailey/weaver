@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -34,6 +35,14 @@ func (q *icQueue) CountWaiting(context.Context) (int, error) { return q.waiting,
 func itemChecksRouter(t *testing.T) (http.Handler, *mockSystemSettingRepo, *icQueue) {
 	t.Helper()
 	repo := newMockSystemSettingRepo()
+	r, queue := itemChecksRouterOver(t, repo)
+	return r, repo, queue
+}
+
+// itemChecksRouterOver is itemChecksRouter over a repository the test wraps,
+// to make a read or a write fail or change its answer.
+func itemChecksRouterOver(t *testing.T, repo service.SystemSettingRepositoryInterface) (http.Handler, *icQueue) {
+	t.Helper()
 	svc := service.NewSystemSettingService(repo)
 	queue := &icQueue{}
 	svc.SetItemChecks(queue)
@@ -60,7 +69,7 @@ func itemChecksRouter(t *testing.T) (http.Handler, *mockSystemSettingRepo, *icQu
 			})
 		})
 	})
-	return r, repo, queue
+	return r, queue
 }
 
 func icDo(r http.Handler, ctx context.Context, method, path, body string) *httptest.ResponseRecorder {
@@ -72,6 +81,14 @@ func icDo(r http.Handler, ctx context.Context, method, path, body string) *httpt
 
 func icSeed(repo *mockSystemSettingRepo, key, value string) {
 	repo.settings[key] = &model.SystemSetting{Key: key, Value: json.RawMessage(value)}
+}
+
+// icStored is the stored value of a key, or "<absent>".
+func icStored(repo *mockSystemSettingRepo, key string) string {
+	if s, ok := repo.settings[key]; ok {
+		return string(s.Value)
+	}
+	return "<absent>"
 }
 
 func icSeedPrerequisites(repo *mockSystemSettingRepo) {
@@ -226,5 +243,44 @@ func TestItemChecks_PublicRouteShowsTheSwitch(t *testing.T) {
 	b := icStatus(t, w, http.StatusOK)
 	if string(b.Data[model.SettingFeatureItemChecks]) != "true" {
 		t.Fatalf("public settings = %v", b.Data)
+	}
+}
+
+// icFailingReadRepo fails the read of one key, as a database error would.
+type icFailingReadRepo struct {
+	*mockSystemSettingRepo
+	failKey string
+}
+
+func (r icFailingReadRepo) Get(ctx context.Context, key string) (*model.SystemSetting, error) {
+	if key == r.failKey {
+		return nil, errors.New("read failed")
+	}
+	return r.mockSystemSettingRepo.Get(ctx, key)
+}
+
+const icSemanticSearchPath = "/api/v1/admin/settings/feature_semantic_search"
+
+func TestItemChecks_SemanticSearchOffWithUnreadableSwitchStoresNothing(t *testing.T) {
+	for _, tc := range []struct{ name, method, body string }{
+		{"put false", http.MethodPut, `{"value": false}`},
+		{"delete", http.MethodDelete, ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := newMockSystemSettingRepo()
+			r, _ := itemChecksRouterOver(t, icFailingReadRepo{mockSystemSettingRepo: mock, failKey: model.SettingFeatureItemChecks})
+			icSeedPrerequisites(mock)
+			icSeed(mock, model.SettingFeatureItemChecks, `true`)
+
+			w := icDo(r, sysAdminCtx(), tc.method, icSemanticSearchPath, tc.body)
+			if w.Code != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want 500: %s", w.Code, w.Body.String())
+			}
+			for _, key := range []string{model.SettingFeatureSemanticSearch, model.SettingFeatureItemChecks} {
+				if got := icStored(mock, key); got != "true" {
+					t.Fatalf("%s is stored as %s after a refused change", key, got)
+				}
+			}
+		})
 	}
 }

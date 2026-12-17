@@ -14,8 +14,8 @@
 //          error or unsupported; delay_ms holds every later tools/call that long before it answers
 //   DELETE /__stub/repos/<id>                              the repository is unlisted
 // Answers are the recordings of Serena 2.1.0 in ./answers (the API's own fixtures):
-//   - find_symbol with name_path_pattern "/" (an overview) answers go-overview, its file name
-//     replaced by the relative_path asked for;
+//   - find_symbol with name_path_pattern "/" (an overview) answers go-overview, each symbol's
+//     relative_path set to the one asked for;
 //   - find_symbol "Total" answers go-find-body (its body left out unless include_body), and any
 //     other name answers [];
 //   - find_referencing_symbols "Circle" answers go-references; any other name is a tool error, as
@@ -40,7 +40,8 @@ const repos = new Map()
 function toolResult(name, args) {
   if (name === 'find_symbol') {
     if (args.name_path_pattern === '/') {
-      return { text: OVERVIEW.split(FIXTURE_FILE).join(args.relative_path || FIXTURE_FILE), isError: false }
+      const symbols = JSON.parse(OVERVIEW).map((symbol) => ({ ...symbol, relative_path: args.relative_path || FIXTURE_FILE }))
+      return { text: JSON.stringify(symbols), isError: false }
     }
     if (args.name_path_pattern === 'Total') {
       if (args.include_body) return { text: FIND_BODY, isError: false }

@@ -481,7 +481,7 @@ func main() {
 			log.Warn().Err(err).Msg("failed to open JetStream, the activity log writes directly to Postgres for this process's life")
 		} else {
 			limits := serverlog.StreamLimits{MaxBytes: serverLogCfg.QueueMaxBytes(), MaxAge: 24 * time.Hour}
-			serverLogOpts.Sink = serverlog.NewNATSSink(js, limits, log.Logger).WithConnection(natsConn)
+			serverLogOpts.Sink = serverlog.NewNATSSink(js, limits, log.Logger).WithConnection(natsConn).WithOnDrop(serverLogOpts.OnDrop)
 			serverLogOpts.SinkDropReason = serverlog.DropPublishFailed
 			logQueue = serverlog.NewQueue(js)
 			logWrittenDirectly = false

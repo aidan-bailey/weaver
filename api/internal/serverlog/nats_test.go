@@ -258,6 +258,42 @@ func TestNATSSink_EncodesEntryBeforeWriteReturns(t *testing.T) {
 	}
 }
 
+// An entry that cannot be encoded (Normalize makes one impossible, so the
+// test calls Write directly) is skipped without failing the entry beside it,
+// and counted as a publish failure.
+func TestNATSSink_UnencodableEntryIsCountedAndSkipped(t *testing.T) {
+	_, url := startTestNATS(t)
+	js := newTestJS(t, url)
+	drops := &dropLog{}
+	sink := NewNATSSink(js, testLimits, zerolog.Nop()).WithOnDrop(drops.onDrop)
+
+	bad := natsEntry("bad")
+	bad.Metadata = map[string]any{"ch": make(chan int)}
+	good := natsEntry("good")
+	if err := sink.Write(context.Background(), []model.ServerLogEntry{bad, good}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if d := drops.snapshot(); len(d) != 1 || d[0] != DropPublishFailed+":1" {
+		t.Errorf("drops = %v, want [%s:1]", d, DropPublishFailed)
+	}
+	msg, err := js.GetLastMsg(StreamName, Subject)
+	if err != nil {
+		t.Fatalf("reading the stream: %v", err)
+	}
+	var stored model.ServerLogEntry
+	if err := json.Unmarshal(msg.Data, &stored); err != nil {
+		t.Fatalf("decoding the stored entry: %v", err)
+	}
+	if msg.Sequence != 1 || stored.ID != good.ID {
+		t.Errorf("stream's last message is #%d %s, want #1, the good entry %s", msg.Sequence, stored.ID, good.ID)
+	}
+
+	// Without a drop hook the entry is skipped all the same.
+	if err := NewNATSSink(js, testLimits, zerolog.Nop()).Write(context.Background(), []model.ServerLogEntry{bad}); err != nil {
+		t.Errorf("Write of only an unencodable entry without a drop hook: %v", err)
+	}
+}
+
 func TestNATSSink_EnsuresStreamOnFirstWrite(t *testing.T) {
 	_, url := startTestNATS(t)
 	js := newTestJS(t, url)

@@ -104,7 +104,8 @@ func ensureStream(ctx context.Context, js nats.JetStreamContext, l StreamLimits)
 // registered on the context forever.
 type NATSSink struct {
 	js     nats.JetStreamContext
-	nc     *nats.Conn // when set, Write refuses while it is not connected
+	nc     *nats.Conn                 // when set, Write refuses while it is not connected
+	onDrop func(reason string, n int) // when set, counts the entries Write skips
 	limits StreamLimits
 	logger zerolog.Logger
 
@@ -126,6 +127,14 @@ func (s *NATSSink) WithConnection(nc *nats.Conn) *NATSSink {
 	return s
 }
 
+// WithOnDrop gives the sink the drop counter its pipeline uses (Options.OnDrop),
+// which counts an entry Write skips because it cannot be encoded: the
+// pipeline never sees that entry fail, so nothing else counts it.
+func (s *NATSSink) WithOnDrop(onDrop func(reason string, n int)) *NATSSink {
+	s.onDrop = onDrop
+	return s
+}
+
 // Write publishes one message per entry and waits for the acks until ctx ends.
 // It ensures the stream on first use and again after a failure. It encodes
 // every entry before it returns and keeps neither entries nor their backing
@@ -142,12 +151,14 @@ func (s *NATSSink) Write(ctx context.Context, entries []model.ServerLogEntry) er
 	}
 
 	futures := make([]nats.PubAckFuture, 0, len(entries))
+	skipped := 0
 	for i := range entries {
 		body, err := json.Marshal(&entries[i])
 		if err != nil {
 			// Normalize makes this unreachable; an entry that cannot be
 			// encoded must not fail the batch it travels with, on every retry.
 			s.logger.Error().Err(err).Str("entry_id", entries[i].ID.String()).Msg("server log entry cannot be encoded, skipping it")
+			skipped++
 			continue
 		}
 		f, err := s.js.PublishAsync(Subject, body, nats.MsgId(entries[i].ID.String()))
@@ -165,6 +176,12 @@ func (s *NATSSink) Write(ctx context.Context, entries []model.ServerLogEntry) er
 		case <-ctx.Done():
 			return s.failed(fmt.Errorf("waiting for server log acks: %w", ctx.Err()))
 		}
+	}
+	// Counted only when the batch is stored: a Write that fails is retried,
+	// skipping the entry again, and a batch the pipeline gives up on is
+	// counted whole, this entry included.
+	if skipped > 0 && s.onDrop != nil {
+		s.onDrop(DropPublishFailed, skipped)
 	}
 	return nil
 }

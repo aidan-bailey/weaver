@@ -306,6 +306,89 @@ func TestItemChecks_SemanticSearchOffWithUnreadableSwitchStoresNothing(t *testin
 	}
 }
 
+// icScriptedRepo answers the nth read of one key (counting from 1) from
+// script, which returns nil, nil to let the stored value through.
+type icScriptedRepo struct {
+	*mockSystemSettingRepo
+	key    string
+	script func(n int) (*model.SystemSetting, error)
+	reads  int
+}
+
+func (r *icScriptedRepo) Get(ctx context.Context, key string) (*model.SystemSetting, error) {
+	if key == r.key {
+		r.reads++
+		if s, err := r.script(r.reads); s != nil || err != nil {
+			return s, err
+		}
+	}
+	return r.mockSystemSettingRepo.Get(ctx, key)
+}
+
+// Another admin turns item checks on after the first read of the switch: the
+// cascade reads it again after semantic search was stored off.
+func TestItemChecks_SemanticSearchOffTurnsOffItemChecksTurnedOnMeanwhile(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		second func() (*model.SystemSetting, error)
+	}{
+		{"turned on in between", func() (*model.SystemSetting, error) {
+			return &model.SystemSetting{Key: model.SettingFeatureItemChecks, Value: json.RawMessage(`true`)}, nil
+		}},
+		{"second read fails", func() (*model.SystemSetting, error) { return nil, errors.New("read failed") }},
+	} {
+		for _, method := range []string{http.MethodPut, http.MethodDelete} {
+			t.Run(tc.name+" "+method, func(t *testing.T) {
+				mock := newMockSystemSettingRepo()
+				repo := &icScriptedRepo{mockSystemSettingRepo: mock, key: model.SettingFeatureItemChecks, script: func(n int) (*model.SystemSetting, error) {
+					switch n {
+					case 1:
+						return &model.SystemSetting{Key: model.SettingFeatureItemChecks, Value: json.RawMessage(`false`)}, nil
+					case 2:
+						return tc.second()
+					}
+					return nil, nil
+				}}
+				r, _ := itemChecksRouterOver(t, repo)
+				icSeed(mock, model.SettingFeatureSemanticSearch, `true`)
+
+				body := ""
+				if method == http.MethodPut {
+					body = `{"value": false}`
+				}
+				if w := icDo(r, sysAdminCtx(), method, icSemanticSearchPath, body); w.Code >= 300 {
+					t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+				}
+				if got := icStored(mock, model.SettingFeatureItemChecks); got != "false" {
+					t.Fatalf("item checks is stored as %s with semantic search off", got)
+				}
+			})
+		}
+	}
+}
+
+// A failed re-read of semantic search after item checks was stored on is a 5xx,
+// and item checks goes back off.
+func TestItemChecks_TurnOnWithUnreadableRecheckIsAServerError(t *testing.T) {
+	mock := newMockSystemSettingRepo()
+	repo := &icScriptedRepo{mockSystemSettingRepo: mock, key: model.SettingFeatureSemanticSearch, script: func(n int) (*model.SystemSetting, error) {
+		if n > 1 {
+			return nil, errors.New("read failed")
+		}
+		return nil, nil
+	}}
+	r, _ := itemChecksRouterOver(t, repo)
+	icSeedPrerequisites(mock)
+
+	w := icDo(r, sysAdminCtx(), http.MethodPut, icSwitchPath, `{"value": true}`)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500: %s", w.Code, w.Body.String())
+	}
+	if got := icStored(mock, model.SettingFeatureItemChecks); got != "false" {
+		t.Fatalf("item checks is stored as %s", got)
+	}
+}
+
 func TestItemChecks_TurnOnLosesToSemanticSearchTurnedOffMeanwhile(t *testing.T) {
 	mock := newMockSystemSettingRepo()
 	reads := 0

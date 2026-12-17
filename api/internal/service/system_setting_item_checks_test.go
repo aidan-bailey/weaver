@@ -484,6 +484,100 @@ func (r *semanticSearchFlipRepo) Get(ctx context.Context, key string) (*model.Sy
 	return r.mockSystemSettingRepo.Get(ctx, key)
 }
 
+// scriptedReadRepo answers the nth read of one key (counting from 1) from
+// script, which returns nil, nil to let the stored value through.
+type scriptedReadRepo struct {
+	*mockSystemSettingRepo
+	key    string
+	script func(n int) (*model.SystemSetting, error)
+	reads  int
+}
+
+func (r *scriptedReadRepo) Get(ctx context.Context, key string) (*model.SystemSetting, error) {
+	if key == r.key {
+		r.reads++
+		if s, err := r.script(r.reads); s != nil || err != nil {
+			return s, err
+		}
+	}
+	return r.mockSystemSettingRepo.Get(ctx, key)
+}
+
+// itemChecksReadAs scripts the reads of the item checks switch: the first
+// answers off, the second what the test passes.
+func itemChecksReadAs(second *model.SystemSetting, secondErr error) func(n int) (*model.SystemSetting, error) {
+	return func(n int) (*model.SystemSetting, error) {
+		switch n {
+		case 1:
+			return &model.SystemSetting{Key: model.SettingFeatureItemChecks, Value: json.RawMessage(`false`)}, nil
+		case 2:
+			return second, secondErr
+		}
+		return nil, nil
+	}
+}
+
+// Another admin may turn item checks on between the read that fails fast and
+// the cascade, so the cascade decides on a second read.
+func TestSemanticSearchOff_CascadeReadsTheSwitchAfterTheWrite(t *testing.T) {
+	on := &model.SystemSetting{Key: model.SettingFeatureItemChecks, Value: json.RawMessage(`true`)}
+	for name, tc := range map[string]struct {
+		second    *model.SystemSetting
+		secondErr error
+	}{
+		"turned on in between":       {second: on},
+		"second read fails":          {secondErr: errors.New("read failed")},
+		"still off after both reads": {second: &model.SystemSetting{Key: model.SettingFeatureItemChecks, Value: json.RawMessage(`false`)}},
+	} {
+		for _, via := range []string{"set false", "delete"} {
+			t.Run(name+" "+via, func(t *testing.T) {
+				repo := &scriptedReadRepo{mockSystemSettingRepo: newMockSystemSettingRepo(), key: model.SettingFeatureItemChecks, script: itemChecksReadAs(tc.second, tc.secondErr)}
+				svc := NewSystemSettingService(repo)
+				repo.settings[model.SettingFeatureSemanticSearch] = &model.SystemSetting{Key: model.SettingFeatureSemanticSearch, Value: json.RawMessage(`true`)}
+				var err error
+				if via == "set false" {
+					_, err = svc.Set(context.Background(), adminInfo(), model.SettingFeatureSemanticSearch, json.RawMessage(`false`))
+				} else {
+					err = svc.Delete(context.Background(), adminInfo(), model.SettingFeatureSemanticSearch)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, stored := repo.settings[model.SettingFeatureItemChecks]
+				wantOff := tc.second != nil && string(tc.second.Value) == "true" || tc.secondErr != nil
+				if wantOff && (!stored || string(repo.settings[model.SettingFeatureItemChecks].Value) != "false") {
+					t.Fatalf("item checks stored as %v, want false: semantic search is off", repo.settings[model.SettingFeatureItemChecks])
+				}
+				if !wantOff && stored {
+					t.Fatal("item checks was written although it read off")
+				}
+			})
+		}
+	}
+}
+
+// A failed re-read of semantic search after item checks was stored on is a
+// server error, and item checks goes back off.
+func TestSetItemChecks_OnWithUnreadableSemanticSearchRecheckIsAServerError(t *testing.T) {
+	repo := &scriptedReadRepo{mockSystemSettingRepo: newMockSystemSettingRepo(), key: model.SettingFeatureSemanticSearch, script: func(n int) (*model.SystemSetting, error) {
+		if n > 1 {
+			return nil, errors.New("read failed")
+		}
+		return nil, nil
+	}}
+	svc := NewSystemSettingService(repo)
+	repo.settings[model.SettingFeatureSemanticSearch] = &model.SystemSetting{Key: model.SettingFeatureSemanticSearch, Value: json.RawMessage(`true`)}
+	repo.settings[model.SettingModelProvider] = &model.SystemSetting{Key: model.SettingModelProvider, Value: json.RawMessage(`{"api_key":"c"}`)}
+
+	_, err := svc.Set(context.Background(), adminInfo(), model.SettingFeatureItemChecks, json.RawMessage(`true`))
+	if err == nil || errors.Is(err, model.ErrValidation) {
+		t.Fatalf("error = %v, want a server error", err)
+	}
+	if got := string(repo.settings[model.SettingFeatureItemChecks].Value); got != "false" {
+		t.Fatalf("item checks stored as %s", got)
+	}
+}
+
 func TestSetItemChecks_OnLosesToSemanticSearchTurnedOffMeanwhile(t *testing.T) {
 	repo := &semanticSearchFlipRepo{mockSystemSettingRepo: newMockSystemSettingRepo(), readsBeforeFlip: 1}
 	svc := NewSystemSettingService(repo)

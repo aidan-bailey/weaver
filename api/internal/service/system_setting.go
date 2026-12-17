@@ -229,12 +229,15 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 		}
 	}
 
-	// Item checks follows semantic search off, so the switch is read before the
-	// write that takes semantic search off: a read that fails afterwards would
-	// leave semantic search off with item checks still on.
-	itemChecksFollowSearch, err := s.itemChecksFollowingSemanticSearch(ctx, key, value)
-	if err != nil {
-		return nil, err
+	// Item checks goes off with semantic search, and that needs a read of the
+	// switch after semantic search is stored off. A read that fails only then
+	// is handled there, but one that fails here is refused before anything is
+	// written, so the admin sees the failure with nothing changed.
+	semanticSearchOff := key == model.SettingFeatureSemanticSearch && !settingIsTrue(value)
+	if semanticSearchOff {
+		if err := s.checkItemChecksReadable(ctx); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := s.checkSignInKept(ctx, info, key, value); err != nil {
@@ -267,14 +270,14 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 	}
 
 	// Item checks needs semantic search: it goes off with it.
-	if itemChecksFollowSearch {
+	if semanticSearchOff {
 		if err := s.turnItemChecksOffWithSemanticSearch(ctx); err != nil {
 			return nil, err
 		}
 	}
 
 	// Semantic search may have gone off between the prerequisite check and the
-	// write above. Its own cascade reads the switch after its write, so
+	// write above. The cascade above reads the switch after its own write, so
 	// whichever of the two writes lands last sees the other.
 	if itemChecksOn {
 		if err := s.keepItemChecksOnlyWithSemanticSearch(ctx); err != nil {
@@ -332,9 +335,10 @@ func (s *SystemSettingService) Delete(ctx context.Context, info *model.AuthInfo,
 	if err := s.checkSignInKept(ctx, info, key, nil); err != nil {
 		return err
 	}
-	itemChecksFollowSearch, err := s.itemChecksFollowingSemanticSearch(ctx, key, nil)
-	if err != nil {
-		return err
+	if key == model.SettingFeatureSemanticSearch {
+		if err := s.checkItemChecksReadable(ctx); err != nil {
+			return err
+		}
 	}
 	if err := s.settings.Delete(ctx, key); err != nil {
 		return err
@@ -344,7 +348,7 @@ func (s *SystemSettingService) Delete(ctx context.Context, info *model.AuthInfo,
 	if s.onChange != nil && (key == model.SettingFeatureItemChecks || key == model.SettingFeatureSemanticSearch) {
 		s.onChange(ctx, key, nil)
 	}
-	if itemChecksFollowSearch {
+	if key == model.SettingFeatureSemanticSearch {
 		return s.turnItemChecksOffWithSemanticSearch(ctx)
 	}
 	return nil
@@ -401,25 +405,29 @@ func (s *SystemSettingService) clearPause(ctx context.Context) {
 	}
 }
 
-// itemChecksFollowingSemanticSearch reports whether the change of key, to
-// value (nil for a delete), takes semantic search off while item checks is
-// stored on, so that item checks has to go off with it. Its error is the
-// admin's to see, and it comes before anything is written: reading the switch
-// as off would leave item checks on with semantic search off.
-func (s *SystemSettingService) itemChecksFollowingSemanticSearch(ctx context.Context, key string, value json.RawMessage) (bool, error) {
-	if key != model.SettingFeatureSemanticSearch || settingIsTrue(value) {
-		return false, nil
+// checkItemChecksReadable fails when the item checks switch cannot be read, so
+// a change that takes semantic search off is refused before it is written.
+func (s *SystemSettingService) checkItemChecksReadable(ctx context.Context) error {
+	if _, err := itemChecksStored(ctx, s.settings); err != nil {
+		return fmt.Errorf("reading item checks before turning semantic search off: %w", err)
 	}
-	on, err := itemChecksStored(ctx, s.settings)
-	if err != nil {
-		return false, fmt.Errorf("reading item checks before turning semantic search off: %w", err)
-	}
-	return on, nil
+	return nil
 }
 
-// turnItemChecksOffWithSemanticSearch stores item checks as off after
-// semantic search went off.
+// turnItemChecksOffWithSemanticSearch runs after semantic search was stored
+// off: it reads the switch again, since another admin may have turned it on
+// since the read before the write, and stores it off when it is on. A switch
+// that cannot be read may be on, so it is stored off as well: off is the only
+// state item checks can have while semantic search is off.
 func (s *SystemSettingService) turnItemChecksOffWithSemanticSearch(ctx context.Context) error {
+	on, err := itemChecksStored(ctx, s.settings)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("item checks switch unreadable after semantic search went off; storing it off")
+		on = true
+	}
+	if !on {
+		return nil
+	}
 	if err := s.storeItemChecksOff(ctx); err != nil {
 		return fmt.Errorf("turning item checks off with semantic search: %w", err)
 	}
@@ -428,14 +436,18 @@ func (s *SystemSettingService) turnItemChecksOffWithSemanticSearch(ctx context.C
 
 // keepItemChecksOnlyWithSemanticSearch runs after item checks was stored on:
 // if semantic search is no longer on, it stores item checks off again and
-// refuses the change. A failed read counts as off, which is the safe side
-// here: the switch only stays on when semantic search is seen on.
+// refuses the change with item_checks_needs_semantic_search. A failed read of
+// semantic search also stores item checks off, and returns the read error.
 func (s *SystemSettingService) keepItemChecksOnlyWithSemanticSearch(ctx context.Context) error {
-	if s.storedTrue(ctx, model.SettingFeatureSemanticSearch) {
+	setting, err := s.settings.Get(ctx, model.SettingFeatureSemanticSearch)
+	if err == nil && settingIsTrue(setting.Value) {
 		return nil
 	}
-	if err := s.storeItemChecksOff(ctx); err != nil {
-		return fmt.Errorf("turning item checks off after semantic search went off: %w", err)
+	if offErr := s.storeItemChecksOff(ctx); offErr != nil {
+		return fmt.Errorf("turning item checks off after semantic search went off: %w", offErr)
+	}
+	if err != nil && !errors.Is(err, model.ErrNotFound) {
+		return fmt.Errorf("reading semantic search after turning item checks on: %w", err)
 	}
 	return model.NewKeyedError(model.ErrValidation, "item_checks_needs_semantic_search",
 		"Turn on semantic search before turning on item checks.", nil)

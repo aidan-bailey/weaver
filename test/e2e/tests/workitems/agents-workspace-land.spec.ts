@@ -56,6 +56,10 @@ function landTimeline(page: Page) {
   };
 }
 
+/** Resolves once the page has painted two more frames, after what an answer that just arrived renders. */
+const nextPaint = (page: Page) =>
+  page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+
 /** One of loom's file objects: a modified file with one added line. */
 const oneFile = () => ({
   path: 'api/internal/x.go',
@@ -175,12 +179,12 @@ test.describe('Agents workspace land', () => {
         });
         try {
           const viewerPage = await context.newPage();
-          // The Land button waits for the members, so the absence holds only once they have been read.
-          const membersRead = viewerPage.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith(`/projects/${testProject.key}/members`));
           await viewerPage.goto(path);
-          await membersRead;
           await expect(panelOf(viewerPage).getByText('1 file')).toBeVisible({ timeout: 20000 });
           await expect(panelOf(viewerPage).getByRole('button', { name: /x\.go/ })).toBeVisible();
+          // The Land button waits for the viewer's role, so its absence holds only once the page knows it: the
+          // read-only line in place of the reply box shows only then, and only for a role that cannot act.
+          await expect(viewerPage.getByText('You can view this session but not answer it.', { exact: true })).toBeVisible();
           await expect(landButtonOf(viewerPage)).toHaveCount(0);
         } finally {
           await context.close();
@@ -204,6 +208,7 @@ test.describe('Agents workspace land', () => {
       await expect(panel.getByText('1 file')).toBeVisible({ timeout: 15000 });
 
       await landButtonOf(page).click();
+      const timeline = landTimeline(page);
       await confirmButtonOf(page).click();
       const dialog = page.getByRole('dialog');
       await expect(dialog).toContainText('Landing… This can take up to a minute.');
@@ -220,7 +225,11 @@ test.describe('Agents workspace land', () => {
       const status = page.getByRole('status').filter({ hasText: `Landed on main at ${SHORT_HEAD}.` });
       await expect(status).toBeVisible({ timeout: 20000 });
       await expect(landButtonOf(page)).toBeEnabled();
-      await page.waitForTimeout(2000);
+      // What could take the outcome away is the session as it is after the land, which the land's own follow-up read
+      // brings: once that read has finished and the page has painted past it, the outcome is still there.
+      await expect.poll(() => timeline.readsAfterLand('session').length, { timeout: 15000 }).toBeGreaterThan(0);
+      await (await timeline.readsAfterLand('session')[0].response())?.finished();
+      await nextPaint(page);
       await expect(status).toBeVisible();
       expect(await stubLandCalls(request, sessionId)).toEqual([{ head: STUB_HEAD }]);
     });

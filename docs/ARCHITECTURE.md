@@ -2123,7 +2123,7 @@ never passes through a page with no item) beside the shown one, set in the same 
     The rule allows `update_items` and `create_items` unless a call has a top-level key besides
     `updates` or `items`, or names `status`, `assignee` or `due_date` or a field the rule has not
     classified; allows `add_comments` without `edits` or any other top-level key; and refuses a call
-    of these three whose input is missing or not a JSON object. It allows `split_item` and
+    of these three whose input is missing (reason `input`) or not the shape it checks (`malformed`). It allows `split_item` and
     `relate_items` whatever the input, and refuses every other tool (`log_time`, `update_project`,
     `save_transition_actions`, `save_labels`, `delete`). The `standard` rule works on field
     allowlists, so a field added to a tool later is refused until it is classified; `read_only`

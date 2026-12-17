@@ -1,5 +1,5 @@
 // The refusal reasons of an unattended run (api/internal/assistant/unattended.go's RunRefused*).
-const AUTO_REASONS = new Set(['fields', 'unknown_field', 'comment_edit', 'tool', 'input', 'read_only', 'other_item'])
+const AUTO_REASONS = new Set(['fields', 'unknown_field', 'comment_edit', 'tool', 'input', 'malformed', 'read_only', 'other_item'])
 
 /** The reason when the card has a line for it, else '': the card then shows the outcome alone. */
 export function autoReason(reason: unknown): string {

@@ -11,7 +11,7 @@
 1. Add the tool to `mcp/toolset.json` or the field to the tool's input schema (`mcp/tool_update_items.go`, `mcp/tool_create_items.go`).
 2. `TestDecideUnattended_ClassifiesEveryRunnerWriteTool`, `TestDecideUnattended_ClassifiesEveryUpdateItemsField` and `TestDecideUnattended_ClassifiesEveryCreateItemsField` (`api/internal/assistant/unattended_test.go`) now fail, naming it. The tool test iterates every runner set in `assistant.ToolSets`, which `TestToolSets_MatchTheMCPSets` (`api/internal/assistant/toolsets_test.go`) holds equal to `mcp/toolset.json`; the two field tests read the `mcp/` schema files from disk.
 3. Classify it in `unattendedTools` (a tool: allowed, refused or inspected), or in `updateItemsFields` / `createItemsFields` (a field a run may set), or leave it out of both to keep refusing it. `status`, `assignee` and `due_date` stay in `unattendedForbiddenFields`: a run never changes who owns an item, when it is due or how far it has got. Add a row to the table in `api/internal/assistant/unattended_test.go`.
-4. A new refusal reason (not a new field or tool, which reuse `fields`, `unknown_field` and `tool`) is a `RunRefused*` constant with its key under `assistant.autoApproval.reasons` in every locale.
+4. A new refusal reason (not a new field or tool, which reuse `fields`, `unknown_field` and `tool`) is a `RunRefused*` constant with its key under `assistant.autoApproval.reasons` in every locale and in `AUTO_REASONS` (`web/src/utils/autoApproval.ts`); the approval card shows a reason missing from that set with no reason line.
 
 Traps:
 - `schemaProperties` reads the schema source with a regexp for lines that start `"name":{`. Reformatting a schema file fails the test with "found no schema property"; reformat back or update the regexp.

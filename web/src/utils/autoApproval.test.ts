@@ -5,6 +5,7 @@ describe('autoReason', () => {
   it('keeps a reason the card has a line for', () => {
     expect(autoReason('fields')).toBe('fields')
     expect(autoReason('other_item')).toBe('other_item')
+    expect(autoReason('malformed')).toBe('malformed')
   })
 
   it("gives '' for a reason it does not know, or one that is no string", () => {

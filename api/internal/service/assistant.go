@@ -236,6 +236,11 @@ type AssistantService struct {
 	// the judgement's goroutine, so a Wait that follows the turn's end never
 	// races an Add: keep the Add there, not inside judgeTurn.
 	judging sync.WaitGroup
+	// hooking counts the run hook calls started and not yet returned; tests
+	// wait on it. runTurnEnded and runCallRefused Add before they start the
+	// hook's goroutine, on the goroutine that saw the turn end or the call
+	// refused, so a Wait that follows that event never races the Add.
+	hooking sync.WaitGroup
 
 	hub *assistantHub
 	// runHooks hears when a run's turn ends (SetRunHooks); guarded by mu.

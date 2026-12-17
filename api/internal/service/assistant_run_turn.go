@@ -81,7 +81,11 @@ func (s *AssistantService) runTurnEnded(conv uuid.UUID, r *assistantRunMark, fal
 	if code == "" {
 		code = fallback
 	}
-	go h.RunTurnEnded(s.bg, r.id, conv, code)
+	s.hooking.Add(1)
+	go func() {
+		defer s.hooking.Done()
+		h.RunTurnEnded(s.bg, r.id, conv, code)
+	}()
 }
 
 // runCallRefused tells the run hooks that run's turn asked for a call the
@@ -94,7 +98,11 @@ func (s *AssistantService) runCallRefused(runID uuid.UUID, r model.AssistantRunR
 	if h == nil {
 		return
 	}
-	go h.RunCallRefused(s.bg, runID, r)
+	s.hooking.Add(1)
+	go func() {
+		defer s.hooking.Done()
+		h.RunCallRefused(s.bg, runID, r)
+	}()
 }
 
 // assistantRunChatStopped is the code a run's turn ends with when its chat's

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -94,8 +93,26 @@ func (e *runEnv) waitTurnDone(t *testing.T) {
 	})
 }
 
-// settle gives a hook goroutine that should not exist the time to show up.
-func settle() { time.Sleep(50 * time.Millisecond) }
+// handled feeds a text delta numbered seq and waits until the consumer has
+// handled it. The consumer handles one event at a time, so every earlier
+// event's handle, the hook calls its deferred tail starts included, has
+// returned; the delta itself starts none.
+func (e *runEnv) handled(t *testing.T, seq int64) {
+	t.Helper()
+	e.feed(assistant.Event{Seq: seq, Type: assistant.EventTextDelta, Text: "."})
+	eventually(t, "the consumer reached the barrier", func() bool {
+		e.svc.mu.Lock()
+		defer e.svc.mu.Unlock()
+		st := e.svc.states[e.conv]
+		return st != nil && st.lastSeq >= seq
+	})
+}
+
+// hooksDone waits until every run hook call already started has returned. Call
+// it only once nothing can start another (after handled, or once the call that
+// would start one has returned): a hook started while it waits is a misuse of
+// the WaitGroup, which the race detector reports.
+func (e *runEnv) hooksDone() { e.svc.hooking.Wait() }
 
 func TestStartRun_StopsALiveProcessAndStartsFresh(t *testing.T) {
 	e := newRunEnv(t)
@@ -255,8 +272,8 @@ func TestStartRun_RefusedSendLeavesNoRunMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.feed(assistant.Event{Seq: 1, Type: assistant.EventTurnDone})
-	e.waitTurnDone(t)
-	settle()
+	e.handled(t, 2)
+	e.hooksDone()
 	if got := e.hooks.endedCopy(); len(got) != 0 {
 		t.Fatalf("hook called %+v", got)
 	}
@@ -336,7 +353,8 @@ func TestRunTurn_EndCallsHookWithErrorCode(t *testing.T) {
 		assistant.Event{Seq: 2, Type: assistant.EventError, Code: assistant.ErrCodeTurnFailed},
 		assistant.Event{Seq: 3, Type: assistant.EventTurnDone})
 	eventually(t, "hook", func() bool { return len(e.hooks.endedCopy()) == 1 })
-	settle()
+	e.handled(t, 4)
+	e.hooksDone()
 	got := e.hooks.endedCopy()
 	if len(got) != 1 || got[0] != (runEnd{e.turn.RunID, e.conv, "usage_limit"}) {
 		t.Fatalf("hook %+v", got)
@@ -370,8 +388,8 @@ func TestRunTurn_LaterTurnIsNotARun(t *testing.T) {
 	}
 	e.feed(assistant.Event{Seq: 2, Type: assistant.EventError, Code: assistant.ErrCodeTurnFailed},
 		assistant.Event{Seq: 3, Type: assistant.EventTurnDone})
-	e.waitTurnDone(t)
-	settle()
+	e.handled(t, 4)
+	e.hooksDone()
 	if got := e.hooks.endedCopy(); len(got) != 1 {
 		t.Fatalf("hook called %d times: %+v", len(got), got)
 	}
@@ -619,7 +637,7 @@ func (e *runEnv) assertStoppedOnce(t *testing.T) {
 	e.feed(assistant.Event{Seq: 1, Type: assistant.EventTurnDone},
 		assistant.Event{Seq: 2, Type: assistant.EventProcessExited})
 	e.svc.processGone(context.Background(), e.conv, true, 2, true, 1)
-	settle()
+	e.hooksDone()
 	if got := e.hooks.endedCopy(); len(got) != 1 {
 		t.Fatalf("hook called %d times: %+v", len(got), got)
 	}
@@ -688,8 +706,8 @@ func TestRunTurn_SendOverAStaleMarkEndsThatRun(t *testing.T) {
 		t.Fatalf("hook %+v", got)
 	}
 	e.feed(assistant.Event{Seq: 1, Type: assistant.EventTurnDone})
-	e.waitTurnDone(t)
-	settle()
+	e.handled(t, 2)
+	e.hooksDone()
 	if got := e.hooks.endedCopy(); len(got) != 1 {
 		t.Fatalf("hook called %d times: %+v", len(got), got)
 	}
@@ -711,7 +729,8 @@ func TestStartRun_OverAStaleMarkEndsThatRun(t *testing.T) {
 	}
 	e.feed(assistant.Event{Seq: 1, Type: assistant.EventTurnDone})
 	eventually(t, "run ended", func() bool { return len(e.hooks.endedCopy()) == 2 })
-	settle()
+	e.handled(t, 2)
+	e.hooksDone()
 	got := e.hooks.endedCopy()
 	if len(got) != 2 || got[1] != (runEnd{e.turn.RunID, e.conv, ""}) {
 		t.Fatalf("hooks %+v", got)
@@ -741,7 +760,8 @@ func TestReattachRun_OverAnotherRunsMarkEndsIt(t *testing.T) {
 	}
 	e.feed(assistant.Event{Seq: 8, Type: assistant.EventTurnDone})
 	eventually(t, "new run ended", func() bool { return len(e.hooks.endedCopy()) == 2 })
-	settle()
+	e.handled(t, 9)
+	e.hooksDone()
 	got := e.hooks.endedCopy()
 	if len(got) != 2 || got[1] != (runEnd{e.turn.RunID, e.conv, ""}) {
 		t.Fatalf("hooks %+v", got)
@@ -836,7 +856,9 @@ func TestRunApproval_AllowedCallAnsweredAndStoredAuto(t *testing.T) {
 	if n := e.pendingApprovals(t); n != 0 {
 		t.Fatalf("%d pending approvals", n)
 	}
-	settle()
+	// The call was answered, and handle starts a refusal's hook before the
+	// answer's goroutine, so a refusal would be counted already.
+	e.hooksDone()
 	if got := e.hooks.refusedCopy(); len(got) != 0 {
 		t.Fatalf("refused %+v", got)
 	}
@@ -914,7 +936,10 @@ func TestRunApproval_UserTurnApprovalLeftToTheUser(t *testing.T) {
 	if _, has := c["auto"]; has {
 		t.Fatalf("stored %v", c)
 	}
-	settle()
+	// No answer and no refusal: the approval stays pending (above), and once
+	// the consumer is past it no hook it could start is still running.
+	e.handled(t, 2)
+	e.hooksDone()
 	if got := e.runner.answersCopy(); len(got) != 0 {
 		t.Fatalf("answered %+v", got)
 	}

@@ -377,6 +377,99 @@ func TestCopyDocuments_ADatabaseFailureIsRetried(t *testing.T) {
 	}
 }
 
+// secretFlows is a flow past the design stage whose paths and title hold a
+// secret, so its design and its plan are both copied.
+func secretFlows(updated string) json.RawMessage {
+	return json.RawMessage(flowsRaw(flowJSON("docs/SECRET-plan.md", "docs/SECRET-design.md", "SECRET title", "run", updated)))
+}
+
+// Each stored copy records one session.document_copied entry with the
+// document's kind, size and cut flag, never its title, path or body. A close's
+// copy is on behalf of who asked for the close.
+func TestCopyDocuments_RecordsEachStoredCopy(t *testing.T) {
+	e, row, deadline := docEnv(t)
+	ctx := context.Background()
+	act := &fakeActivity{}
+	e.svc.log = act
+	starter, closer := uuid.New(), uuid.New()
+	row.StartedBy = &starter
+	design, plan := `{"text":"SECRET design","cut":true}`, `{"text":"SECRET plan"}`
+	e.loom.docs["docs/SECRET-plan.md|spec"] = design
+	e.loom.docs["docs/SECRET-plan.md|plan"] = plan
+
+	e.svc.copyDocuments(ctx, row, secretFlows(stamp1), deadline, false)
+	got := act.named("session.document_copied")
+	if len(got) != 2 {
+		t.Fatalf("entries = %+v, want one per document", act.all())
+	}
+	for i, want := range []struct {
+		kind  string
+		bytes int64
+		cut   bool
+	}{{"design", int64(len(design)), true}, {"plan", int64(len(plan)), false}} {
+		g := got[i]
+		if g.Outcome != model.ServerLogOutcomeOK || g.Trigger != model.ServerLogTriggerSchedule ||
+			g.SessionID == nil || *g.SessionID != row.ID || g.WorkItemID == nil || *g.WorkItemID != row.WorkItemID ||
+			g.UserID == nil || *g.UserID != starter {
+			t.Errorf("entry %d = %+v", i, g)
+		}
+		if g.Metadata["kind"] != want.kind || g.Metadata["bytes"] != want.bytes || g.Metadata["cut"] != want.cut || len(g.Metadata) != 3 {
+			t.Errorf("entry %d metadata = %v, want kind %s, bytes %d, cut %v", i, g.Metadata, want.kind, want.bytes, want.cut)
+		}
+		assertEntryHasNoText(t, g, "SECRET")
+	}
+
+	// Nothing changed: nothing is copied, and nothing recorded.
+	e.svc.copyDocuments(ctx, row, secretFlows(stamp1), deadline, false)
+	if n := len(act.named("session.document_copied")); n != 2 {
+		t.Fatalf("entries = %d after a run that copied nothing, want 2", n)
+	}
+
+	row.CloseRequestedBy = &closer
+	e.svc.copyDocuments(ctx, row, secretFlows(stamp2), deadline, true)
+	got = act.named("session.document_copied")
+	if len(got) != 4 || got[2].UserID == nil || *got[2].UserID != closer {
+		t.Fatalf("entries after the close's copy = %+v", got)
+	}
+}
+
+// A storage or database failure records the copy as failed, with no message.
+func TestCopyDocuments_RecordsAFailedCopy(t *testing.T) {
+	for name, fail := range map[string]func(e *asEnv){
+		"storage":  func(e *asEnv) { e.store.putErr = func(string) error { return errors.New("SECRET disk full") } },
+		"database": func(e *asEnv) { e.docs.upsertErr = errors.New("SECRET database down") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, row, deadline := docEnv(t)
+			act := &fakeActivity{}
+			e.svc.log = act
+			e.loom.docs[docSpec+"|spec"] = `{}`
+			fail(e)
+			e.svc.copyDocuments(context.Background(), row, designFlows(stamp1), deadline, false)
+			g := act.only(t, "session.document_copied")
+			if g.Outcome != model.ServerLogOutcomeError || g.ErrorKey != agentDocumentCopyFailed || g.Metadata["kind"] != "design" {
+				t.Fatalf("entry = %+v", g)
+			}
+			assertEntryHasNoText(t, g, "SECRET")
+		})
+	}
+}
+
+// A document loom refuses, or one an earlier refusal skips, is not a copy and
+// records nothing.
+func TestCopyDocuments_ALoomRefusalRecordsNothing(t *testing.T) {
+	e, row, deadline := docEnv(t)
+	ctx := context.Background()
+	act := &fakeActivity{}
+	e.svc.log = act
+	e.loom.docErrs[docSpec+"|spec"] = &loom.RejectedError{Status: 409, Message: "the session is Loading"}
+	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false)
+	e.svc.copyDocuments(ctx, row, designFlows(stamp1), deadline, false) // skipped
+	if got := act.all(); len(got) != 0 {
+		t.Fatalf("entries = %+v, want none", got)
+	}
+}
+
 func TestCopyDocuments_AListFailureCopiesNothing(t *testing.T) {
 	e, row, deadline := docEnv(t)
 	e.docs.listErr = errors.New("database down")

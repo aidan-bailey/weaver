@@ -250,21 +250,46 @@ func (s *AgentSessionService) copyDocuments(ctx context.Context, row *model.Loom
 		}
 		_ = json.Unmarshal(body, &meta) // a body without the flag is not cut
 		key := documentKey(row.ID, d.Kind, d.Path)
-		if _, err := s.storage.Put(ctx, key, bytes.NewReader(body), int64(len(body)), "application/json"); err != nil {
-			lg.Warn().Err(err).Msg("storing a session document")
-			continue
-		}
 		doc := &model.LoomSessionDocument{
 			LoomSessionRowID: row.ID, Kind: d.Kind, Path: d.Path, Title: d.Title, FlowPlan: d.FlowPlan,
 			LoomUpdatedAt: at, Cut: meta.Cut, Bytes: int64(len(body)), StorageKey: key,
 		}
+		if _, err := s.storage.Put(ctx, key, bytes.NewReader(body), doc.Bytes, "application/json"); err != nil {
+			lg.Warn().Err(err).Msg("storing a session document")
+			s.recordDocumentCopy(ctx, row, doc, force, err)
+			continue
+		}
 		if err := s.documents.Upsert(ctx, doc); err != nil {
 			lg.Warn().Err(err).Msg("recording a stored session document")
+			s.recordDocumentCopy(ctx, row, doc, force, err)
 			continue
 		}
 		s.docSkips.forget(row.ID, d.Kind, d.Path)
+		s.recordDocumentCopy(ctx, row, doc, force, nil)
 	}
 	return true
+}
+
+// agentDocumentCopyFailed is the error key of a document copy whose storage put
+// or row upsert failed.
+const agentDocumentCopyFailed = "agent_document_copy_failed"
+
+// recordDocumentCopy records the session.document_copied entry of the copy of
+// doc on row's session: stored (err nil), or failed with
+// agent_document_copy_failed. A close's copy (force) is on behalf of who asked
+// for the close, the worker's on behalf of who started the session. It carries
+// the document's kind, size and cut flag, never its title or path.
+func (s *AgentSessionService) recordDocumentCopy(ctx context.Context, row *model.LoomSession, doc *model.LoomSessionDocument, force bool, err error) {
+	by := startedBy(row)
+	if force {
+		by = closedBy(row)
+	}
+	e := sessionEntry("session.document_copied", model.ServerLogTriggerSchedule, row, by)
+	if err != nil {
+		e = withErrorKey(e, agentDocumentCopyFailed)
+	}
+	e.Metadata = map[string]any{"kind": doc.Kind, "bytes": doc.Bytes, "cut": doc.Cut}
+	s.record(ctx, e)
 }
 
 // SyncDocuments copies the documents of every active session from loom (the

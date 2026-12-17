@@ -3850,6 +3850,108 @@ func TestAssistantService_TurnEnd_FailedJudgementStoresNothing(t *testing.T) {
 	}
 }
 
+// attnFailRepo fails every SetAttention, as a database that is down does.
+type attnFailRepo struct{ *asvRepo }
+
+func (attnFailRepo) SetAttention(context.Context, uuid.UUID, int64, model.AssistantAttention) (bool, error) {
+	return false, errors.New("SECRET database down")
+}
+
+// Each judged turn records one assistant.judge entry: the chat, the item, the
+// verdict or the failure's kind, and the token counts, never the prompt, the
+// reply, the item's title, the gist or an error's message. A judgement never
+// made (no usable key) records nothing.
+func TestAssistantService_TurnEnd_JudgementRecorded(t *testing.T) {
+	cases := []struct {
+		name    string
+		err     error
+		failSet bool
+		want    func(t *testing.T, e model.ServerLogEntry)
+	}{
+		{name: "judged", want: func(t *testing.T, e model.ServerLogEntry) {
+			if e.Outcome != model.ServerLogOutcomeOK || e.ErrorKey != "" || e.Metadata["verdict"] != attention.NeedsYou || e.Metadata["stored"] != true {
+				t.Fatalf("entry = %+v", e)
+			}
+		}},
+		{name: "provider error", err: fmt.Errorf("judging a chat turn: %w",
+			&modelprovider.Error{Kind: modelprovider.KindRateLimited, Status: 429, Message: "SECRET provider message"}),
+			want: func(t *testing.T, e model.ServerLogEntry) {
+				if e.Outcome != model.ServerLogOutcomeError || e.ErrorKey != string(modelprovider.KindRateLimited) {
+					t.Fatalf("entry = %+v", e)
+				}
+				if _, has := e.Metadata["verdict"]; has {
+					t.Fatalf("a failed judgement has a verdict: %+v", e)
+				}
+			}},
+		{name: "other error", err: errors.New("SECRET bad answer"), want: func(t *testing.T, e model.ServerLogEntry) {
+			if e.Outcome != model.ServerLogOutcomeError || e.ErrorKey != assistantJudgeFailed {
+				t.Fatalf("entry = %+v", e)
+			}
+		}},
+		{name: "verdict not stored", failSet: true, want: func(t *testing.T, e model.ServerLogEntry) {
+			if e.Outcome != model.ServerLogOutcomeError || e.ErrorKey != assistantJudgeUnstored || e.Metadata["verdict"] != attention.NeedsYou {
+				t.Fatalf("entry = %+v", e)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAsvEnv(t)
+			act := &fakeActivity{}
+			e.svc.log = act
+			j := e.withJudge()
+			j.answer.Gist, j.err = "SECRET gist", tc.err
+			conv := e.itemConv(t, e.admin.UserID, 1)
+			item := *e.repo.conv(conv).WorkItemID
+			e.repo.mu.Lock()
+			ref := e.repo.items[item]
+			ref.Title = "SECRET title"
+			e.repo.items[item] = ref
+			e.repo.mu.Unlock()
+			if tc.failSet {
+				e.svc.repo = attnFailRepo{e.repo}
+			}
+			e.playTurn(t, conv, "SECRET prompt", replyTurn("SECRET reply")...)
+			e.svc.judging.Wait()
+
+			got := act.only(t, "assistant.judge")
+			if got.Kind != model.ServerLogKindAction || got.Trigger != model.ServerLogTriggerEvent ||
+				got.ConversationID == nil || *got.ConversationID != conv || got.WorkItemID == nil || *got.WorkItemID != item ||
+				got.Metadata["input_tokens"] != int64(120) || got.Metadata["output_tokens"] != int64(30) {
+				t.Fatalf("entry = %+v", got)
+			}
+			tc.want(t, got)
+			assertEntryHasNoText(t, got, "SECRET")
+		})
+	}
+
+	t.Run("no usable key", func(t *testing.T) {
+		e := newAsvEnv(t)
+		act := &fakeActivity{}
+		e.svc.log = act
+		j := e.withJudge()
+		j.err = fmt.Errorf("loading the model provider: %w", modelprovider.ErrNotConfigured)
+		conv := e.itemConv(t, e.admin.UserID, 1)
+		e.playTurn(t, conv, "hello", replyTurn("Which one?")...)
+		e.svc.judging.Wait()
+		if got := act.named("assistant.judge"); len(got) != 0 {
+			t.Fatalf("entries = %+v, want none for a turn never judged", got)
+		}
+	})
+
+	// Without a recorder the turn is judged and its verdict stored all the same.
+	t.Run("no recorder", func(t *testing.T) {
+		e := newAsvEnv(t)
+		e.svc.log = nil
+		e.withJudge()
+		conv := e.itemConv(t, e.admin.UserID, 1)
+		e.playTurn(t, conv, "hello", replyTurn("Which one?")...)
+		if sets := e.waitAttnSets(t, 1); !sets[0].landed {
+			t.Fatalf("SetAttention %+v", sets[0])
+		}
+	})
+}
+
 func TestAssistantService_RunTurn_JudgedAsAMove(t *testing.T) {
 	e := newRunEnv(t)
 	j := e.withJudge()

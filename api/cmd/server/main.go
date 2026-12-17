@@ -673,6 +673,7 @@ func main() {
 		Screens:       assistantRepo,
 		Judge:         service.NewAttentionJudge(systemSettingRepo, encryptor),
 		BaseURL:       cfg.BaseURL,
+		Log:           activityLog,
 	}
 	if assistantCfg != nil {
 		// Set Runner only when configured: a nil *assistant.Client in the

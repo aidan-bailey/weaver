@@ -185,6 +185,8 @@ type AssistantDeps struct {
 	// Logger is what background work with no request logs to (a turn's
 	// judgement); nil means log.Logger.
 	Logger *zerolog.Logger
+	// Log is optional: it gets one server log entry per judged turn.
+	Log ActivityRecorder
 }
 
 // AssistantService runs the AI assistant panel: it sends turns to the runner,
@@ -209,6 +211,7 @@ type AssistantService struct {
 	judge         AssistantJudge
 	screens       AssistantScreenStore
 	logger        zerolog.Logger
+	log           ActivityRecorder
 	baseURL       string
 	runDefault    int
 	now           func() time.Time
@@ -280,7 +283,7 @@ func NewAssistantService(d AssistantDeps) *AssistantService {
 	return &AssistantService{
 		repo: d.Repo, runner: d.Runner, settings: d.Settings, keys: d.KeyMinter, revoker: d.KeyRevoker,
 		savedSearches: d.SavedSearches, projects: d.Projects, workflows: d.Workflows, namespaces: d.Namespaces, workItems: d.WorkItems,
-		users: d.Users, skills: d.Skills, tags: d.Tags, agents: d.Agents, judge: d.Judge, screens: d.Screens, logger: logger, baseURL: strings.TrimRight(d.BaseURL, "/"), runDefault: runConcurrencyDefault(d.RunConcurrency), now: now, retryBase: time.Second,
+		users: d.Users, skills: d.Skills, tags: d.Tags, agents: d.Agents, judge: d.Judge, screens: d.Screens, logger: logger, log: d.Log, baseURL: strings.TrimRight(d.BaseURL, "/"), runDefault: runConcurrencyDefault(d.RunConcurrency), now: now, retryBase: time.Second,
 		hub: newAssistantHub(), bg: bg, stopBg: stop, states: map[uuid.UUID]*assistantState{},
 		convLocks: map[uuid.UUID]*sync.Mutex{}, capLocks: map[uuid.UUID]*sync.Mutex{},
 		views: map[uuid.UUID]*sync.RWMutex{},
@@ -1159,8 +1162,8 @@ type attentionJob struct {
 // judgeTurn judges a finished item chat turn and stores the verdict for the
 // turn it ran under. It runs on its own goroutine, after the state's lock is
 // released, so a turn's end never waits on the model provider. Its log lines
-// carry the conversation, the verdict or error kind, the duration and the
-// token usage, never the prompt, the reply or the gist.
+// and its server log entry carry the conversation, the verdict or error kind,
+// the duration and the token usage, never the prompt, the reply or the gist.
 func (s *AssistantService) judgeTurn(j attentionJob) {
 	defer s.judging.Done()
 	ctx := s.logger.With().Str("conversation_id", j.conv.String()).Logger().WithContext(s.bg)
@@ -1187,20 +1190,48 @@ func (s *AssistantService) judgeTurn(j attentionJob) {
 	case err != nil:
 		ev := log.Ctx(ctx).Warn().Err(err).Dur("duration", took).
 			Int64("input_tokens", usage.InputTokens).Int64("output_tokens", usage.OutputTokens)
+		key := assistantJudgeFailed
 		if errors.As(err, &perr) {
 			ev = ev.Str("kind", string(perr.Kind))
+			key = string(perr.Kind)
 		}
 		ev.Msg("judging an assistant chat turn")
+		s.recordJudged(ctx, j.conv, ref.WorkItemID, took, usage, key, nil)
 		return
 	}
 	landed, err := s.repo.SetAttention(ctx, j.conv, j.turn, model.AssistantAttention{Verdict: ans.Verdict, Gist: ans.Gist, At: j.at})
 	if err != nil {
 		log.Ctx(ctx).Warn().Err(err).Msg("storing an assistant chat turn's verdict")
+		s.recordJudged(ctx, j.conv, ref.WorkItemID, took, usage, assistantJudgeUnstored, map[string]any{"verdict": ans.Verdict})
 		return
 	}
 	log.Ctx(ctx).Info().Str("verdict", ans.Verdict).Dur("duration", took).Bool("stored", landed).
 		Int64("input_tokens", usage.InputTokens).Int64("output_tokens", usage.OutputTokens).
 		Msg("judged an assistant chat turn")
+	s.recordJudged(ctx, j.conv, ref.WorkItemID, took, usage, "", map[string]any{"verdict": ans.Verdict, "stored": landed})
+}
+
+// The error keys of an assistant.judge entry besides a modelprovider.Kind: a
+// failure that is not the provider's, and a verdict that could not be stored.
+const (
+	assistantJudgeFailed   = "judge_failed"
+	assistantJudgeUnstored = "attention_store_failed"
+)
+
+// recordJudged records the assistant.judge entry of a judged turn of conv, on
+// item, with the duration, the token counts and meta: an error with key, or ok
+// for "". It never carries the turn's text, the item's title or the gist.
+func (s *AssistantService) recordJudged(ctx context.Context, conv, item uuid.UUID, took time.Duration, usage modelprovider.Usage, key string, meta map[string]any) {
+	e := actionEntry("assistant.judge", model.ServerLogTriggerEvent)
+	e.ConversationID, e.WorkItemID, e.DurationMS = uuidRef(conv), uuidRef(item), took.Milliseconds()
+	if key != "" {
+		e = withErrorKey(e, key)
+	}
+	e.Metadata = map[string]any{"input_tokens": usage.InputTokens, "output_tokens": usage.OutputTokens}
+	for k, v := range meta {
+		e.Metadata[k] = v
+	}
+	recordActivity(ctx, s.log, e)
 }
 
 // renderTags resolves the tags a message carries, by the chat's context: an

@@ -760,6 +760,7 @@ func main() {
 			Runner:     assistant.NewClient(assistantCfg.URL, assistantCfg.Token),
 			Settings:   systemSettingRepo,
 			KeyRevoker: repository.NewAPIKeyRepository(db),
+			Log:        activityLog,
 		})
 		scheduler.Add(workers.PeriodicTask{
 			Name:     "assistant.sweep",

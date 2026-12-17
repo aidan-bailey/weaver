@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { RepoSend, RepoSendState } from '@/api/repoSend'
-import { sendDialogView, showSendButton, showPullRequestSendNotice } from './repoSend'
+import { pullRequestNoticeKey, sendDialogView, shownBranch, showSendButton, showPullRequestSendNotice } from './repoSend'
 
 function send(over: Partial<RepoSend> = {}): RepoSend {
   return {
@@ -142,5 +142,40 @@ describe('showPullRequestSendNotice', () => {
 
   it.each(['same', 'behind', 'diverged'] as const)('hides when the relation is %s', (relation) => {
     expect(showPullRequestSendNotice('merged', true, state({ relation }))).toBe(false)
+  })
+})
+
+describe('shownBranch', () => {
+  const refs = { default_branch: 'main', branches: [{ name: 'main', commit: 'a' }, { name: 'dev', commit: 'b' }] }
+
+  it('is the default branch when no ref is given', () => {
+    expect(shownBranch(undefined, refs)).toBe('main')
+  })
+
+  it('is the ref when it names a branch', () => {
+    expect(shownBranch('dev', refs)).toBe('dev')
+  })
+
+  it('is null for a tag or a commit', () => {
+    expect(shownBranch('v1.0', refs)).toBeNull()
+    expect(shownBranch('a1b2c3d4e5f6', refs)).toBeNull()
+  })
+
+  it('is null when there is no default branch to show', () => {
+    expect(shownBranch(undefined, { default_branch: '', branches: [] })).toBeNull()
+  })
+})
+
+describe('pullRequestNoticeKey', () => {
+  it('counts the commits of an ahead branch', () => {
+    expect(pullRequestNoticeKey({ relation: 'ahead', ahead: 3 })).toBe('repositories.send.prNotice')
+  })
+
+  it('counts the commits of a new branch that has some', () => {
+    expect(pullRequestNoticeKey({ relation: 'new', ahead: 2 })).toBe('repositories.send.prNotice')
+  })
+
+  it('says a new branch will be created when it has no commits to count', () => {
+    expect(pullRequestNoticeKey({ relation: 'new', ahead: 0 })).toBe('repositories.send.new')
   })
 })

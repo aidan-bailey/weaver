@@ -1,4 +1,5 @@
 import type { RepoSend, RepoSendState } from '@/api/repoSend'
+import type { RepoRefs } from '@/api/repoCode'
 
 export type SendDialogBody =
   | { kind: 'sending'; commit: string }
@@ -61,4 +62,15 @@ export function showPullRequestSendNotice(
     state.blocked === null &&
     (state.relation === 'ahead' || state.relation === 'new')
   )
+}
+
+/** The branch the code page shows, or null when `ref` names a tag or a commit: only a branch can be sent. */
+export function shownBranch(ref: string | undefined, refs: Pick<RepoRefs, 'default_branch' | 'branches'>): string | null {
+  if (!ref) return refs.default_branch || null
+  return refs.branches.some((branch) => branch.name === ref) ? ref : null
+}
+
+/** The text of the pull request notice: a new branch with no commits of its own has no count to give. */
+export function pullRequestNoticeKey(state: Pick<RepoSendState, 'relation' | 'ahead'>): 'repositories.send.prNotice' | 'repositories.send.new' {
+  return state.relation === 'new' && state.ahead === 0 ? 'repositories.send.new' : 'repositories.send.prNotice'
 }

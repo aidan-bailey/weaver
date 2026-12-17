@@ -19,11 +19,9 @@ const loom = (over: Partial<Session> = {}): Session => ({
 describe('agentDiffQueryKey', () => {
   it('is rooted at agent-diff', () => expect(agentDiffQueryKey('ADEVT', 685)).toEqual(['agent-diff', 'ADEVT', 685]))
 
-  it('stays outside projects and the session view key', () => {
-    const key = agentDiffQueryKey('ADEVT', 685)
-    expect(key[0]).not.toBe('projects')
-    const session = agentSessionQueryKey('ADEVT', 685)
-    expect(key.slice(0, session.length)).not.toEqual(session)
+  it('stays outside projects, where the session view key lives', () => {
+    expect(agentDiffQueryKey('ADEVT', 685)[0]).not.toBe('projects')
+    expect(agentSessionQueryKey('ADEVT', 685)[0]).toBe('projects')
   })
 
   it('takes a namespace', () => {

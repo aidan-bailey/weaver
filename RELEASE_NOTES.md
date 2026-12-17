@@ -99,7 +99,7 @@ Weaver forked from Taskwondo at `ac6bd4d` (2026-11-08); see `NOTICE.md`. The rel
 - **Opening a pull request on a branch that has one says which** — the dialog stays open and reads "Branch X already has an open pull request, #N.", where it said "This session already has an open pull request" and closed with nothing opened. Opened from an agent's Changes tab when the session's own pull request was opened meanwhile, the dialog closes at once and the tab refreshes behind it.
 - **Editing a pull request's title no longer re-reads its commits and files** — an edit refreshes the pull request, its timeline and the lists, and only a close or reopen reads the compare from the mirror again.
 - **The pull request list keeps its repository filter while repositories load** — a list opened with `?repository=` keeps that repository selected, reading "Loading repositories…" until the project's repositories load (and if they fail to), where it showed "All repositories".
-- **A failed push's alert goes once loom reports the branch** — with a loom that reports push state, the red alert of a failed Push now goes once loom's push state has moved on from what it said when the push failed (a later push, a later failure, or another status), instead of staying above a later "Pushed …" line. The browser's clock plays no part, and a failure on a branch that already read pushed still shows.
+- **A failed push's alert goes once loom reports the branch** — with a loom that reports push state, the red alert of a failed Push now goes once loom has pushed or failed since the push failed, or once the status line reads pushed where it did not then, instead of staying above a later "Pushed …" line. Another change of status (a new commit after a push) leaves it, the browser's clock plays no part, and a failure on a branch that already read pushed still shows.
 - **Leaving an item quickly no longer reopens its chat** — a visit to an item left before the dock's chat list answered no longer asks the server for that item's chat, which reopened a closed one.
 - **Closing several chats shows a chat that still exists** — the next chat is picked from the list as it is after the closes, never a chat another tab or client closed meanwhile.
 - **A hung refresh no longer stops an agent's live updates** — a refresh of an item's agent that has not answered after 10 seconds counts as done, so the next one runs.
@@ -113,6 +113,8 @@ Weaver forked from Taskwondo at `ac6bd4d` (2026-11-08); see `NOTICE.md`. The rel
 - **Switching the theme to System no longer reloads a shown screen twice**.
 - **Layout that follows the app sidebar measures a sidebar that appears late** — a sidebar that mounts after its page first draws is measured, not only on a route change.
 - **Possible problems shows a failed Dismiss or Restore under its finding** — the error clears when the findings reload after it or the dismissed list is toggled.
+- **A tooltip goes when the wheel moves its trigger** — a wheel turn that zooms the graph or scrolls the page under a tooltip hides it, where it stayed where its trigger had been; a wheel turn during the tooltip's short delay stops it showing. A page that scrolls itself (a chat following its replies) leaves tooltips alone.
+- **The saved-search picker is named for screen readers** — the desktop picker is a group named "Saved Searches", and its button reports whether the list is open.
 
 ## Breaking Changes
 

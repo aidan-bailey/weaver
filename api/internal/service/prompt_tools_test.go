@@ -105,6 +105,21 @@ func namedTools(text string, names []string) []string {
 	return found
 }
 
+// namedToolsStrict is namedTools for the guard that a text names some tool: a
+// name without an underscore (delete, login, logout) is an English word too,
+// so it counts only written as `name`.
+func namedToolsStrict(text string, names []string) []string {
+	var found []string
+	for _, n := range names {
+		if strings.Contains(n, "_") {
+			found = append(found, namedTools(text, []string{n})...)
+		} else if strings.Contains(text, "`"+n+"`") {
+			found = append(found, n)
+		}
+	}
+	return found
+}
+
 // goStrings returns the string literals of a Go source file, unquoted: the
 // text a Go file can give a model, without its identifiers and comments.
 func goStrings(t *testing.T, path string) string {
@@ -152,7 +167,7 @@ func checkPromptTools(t *testing.T, ts toolSets, set string, texts []promptText)
 	known := append(slices.Clone(ts.names), oldToolNames...)
 	for _, p := range texts {
 		found := namedTools(p.text, known)
-		if p.named && len(found) == 0 {
+		if p.named && len(namedToolsStrict(p.text, known)) == 0 {
 			t.Errorf("%s names no tool; the scan or the text is wrong", p.name)
 		}
 		for _, n := range found {
@@ -176,7 +191,10 @@ var screensGated = regexp.MustCompile(`(?s)\{\{if \.Screens\}\}.*?\{\{end\}\}`)
 func TestPromptTools_AssistantTextsNameAssistantTools(t *testing.T) {
 	ts := loadToolSets(t)
 	checkPromptTools(t, ts, "assistant", []promptText{
-		{name: "assistant_prompt.tmpl without its screens parts", text: screensGated.ReplaceAllString(assistantPromptSource, ""), named: true},
+		// Outside its screens parts the frame names a tool only in prose ("the
+		// delete tool"), which the named guard does not count; the texts below
+		// keep the scan honest.
+		{name: "assistant_prompt.tmpl without its screens parts", text: screensGated.ReplaceAllString(assistantPromptSource, "")},
 		{name: "assistant_tags_render.go", text: goStrings(t, "assistant_tags_render.go"), named: true},
 		{name: "assistant_preamble.go", text: goStrings(t, "assistant_preamble.go")},
 		{name: "the /agentic-workflow skill of " + toolSetSwitchMigration, text: skillBody(t, toolSetSwitchMigration), named: true},
@@ -203,6 +221,18 @@ func TestNamedTools_WholeWords(t *testing.T) {
 	}
 	if got := namedTools("`get_items`", names); !slices.Equal(got, []string{"get_items"}) {
 		t.Fatalf("namedTools in backticks = %v", got)
+	}
+
+	// The named guard's scan counts a name without an underscore, an English
+	// word too, only in backticks.
+	if got := namedToolsStrict("delete the item, then get_items", names); !slices.Equal(got, []string{"get_items"}) {
+		t.Fatalf("namedToolsStrict in prose = %v, want [get_items]", got)
+	}
+	if got := namedToolsStrict("call `delete` on it", names); !slices.Equal(got, []string{"delete"}) {
+		t.Fatalf("namedToolsStrict in backticks = %v, want [delete]", got)
+	}
+	if got := namedToolsStrict("`delete_comment` or `deleted`", names); len(got) != 0 {
+		t.Fatalf("namedToolsStrict inside longer names = %v, want none", got)
 	}
 }
 

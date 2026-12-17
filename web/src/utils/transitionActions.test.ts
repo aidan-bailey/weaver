@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   ACTION_TYPES, CONTEXT_FIELDS, PLACEHOLDERS, MAX_PROMPT_LENGTH, POLICIES_BY_TYPE,
   defaultPolicy, policyAfterTypeChange, usesSession, skillNameError, actionContinuesBranch, actionTakesSkill, agentError, runContentError, SKILL_NAME_PATTERN, promptRequired, promptLength, tokenizePrompt, validatePrompt, promptError,
-  placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary, postOutputTaken, actionAllowsHomeRepo,
+  placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary, postOutputTaken, actionAllowsHomeRepo, agentPayload,
 } from './transitionActions'
 
 describe('rule tables', () => {
@@ -301,5 +301,35 @@ describe('actionTakesSkill', () => {
     expect(actionTakesSkill('run_agent')).toBe(true)
     expect(actionTakesSkill('prompt_session')).toBe(false)
     expect(actionTakesSkill('end_session')).toBe(false)
+  })
+})
+
+describe('agentPayload', () => {
+  const stored = { action_type: 'run_agent', agent: 'reviewer' } as const
+
+  it('omits an agent that is unchanged from the stored run_agent action', () => {
+    expect(agentPayload(stored, 'run_agent', 'reviewer')).toBeUndefined()
+  })
+
+  it('sends an agent changed from the stored one', () => {
+    expect(agentPayload(stored, 'run_agent', 'assistant')).toBe('assistant')
+  })
+
+  it('sends null when the type changes away from run_agent', () => {
+    expect(agentPayload(stored, 'start_session', 'reviewer')).toBeNull()
+    expect(agentPayload(stored, 'end_session', '')).toBeNull()
+  })
+
+  it('sends the agent when the type changes to run_agent', () => {
+    expect(agentPayload({ action_type: 'start_session', agent: null }, 'run_agent', 'assistant')).toBe('assistant')
+  })
+
+  it('omits the agent of an action that is not and does not become run_agent', () => {
+    expect(agentPayload({ action_type: 'start_session', agent: null }, 'prompt_session', 'assistant')).toBeUndefined()
+  })
+
+  it('sends the agent of a new run_agent action and none for another type', () => {
+    expect(agentPayload(null, 'run_agent', 'assistant')).toBe('assistant')
+    expect(agentPayload(null, 'start_session', 'assistant')).toBeUndefined()
   })
 })

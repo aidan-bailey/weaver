@@ -19,6 +19,7 @@ import {
   actionContinuesBranch,
   actionTakesSkill,
   agentError,
+  agentPayload,
   CONTEXT_FIELDS,
   POLICIES_BY_TYPE,
   policyAfterTypeChange,
@@ -179,7 +180,7 @@ export function TransitionActionFormModal({
       action_type: form.action_type,
       session_policy: form.session_policy,
       prompt: form.prompt,
-      agent: isRun ? form.agent : null,
+      agent: agentPayload(action, form.action_type, form.agent),
       // An empty skill clears one left by a type change; the server refuses a skill on a type that takes none.
       skill_name: actionTakesSkill(form.action_type) ? form.skill_name : '',
       context_fields: isRun ? [] : CONTEXT_FIELDS.filter((f) => form.context_fields.includes(f)),

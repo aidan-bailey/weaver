@@ -96,6 +96,23 @@ export function agentError(type: TransitionActionType, agent: string): string | 
   return agent.trim() === '' ? 'errors.transition_action_agent_required' : null
 }
 
+/**
+ * The `agent` a save request carries, or undefined to leave it out. The server keeps an omitted
+ * agent (its PATCH treats a null the same way) and resolves a sent one by key again, so a save
+ * names the agent only when it differs from the stored run_agent action's, or when the action
+ * becomes run_agent. A type change away from run_agent sends null, which clears the agent the
+ * server would otherwise refuse on the new type.
+ */
+export function agentPayload(
+  stored: { action_type: TransitionActionType; agent: string | null } | null,
+  type: TransitionActionType,
+  agent: string,
+): string | null | undefined {
+  const wasRun = stored?.action_type === 'run_agent'
+  if (type !== 'run_agent') return wasRun ? null : undefined
+  return wasRun && stored.agent === agent ? undefined : agent
+}
+
 /** The i18n key for a run_agent action with neither a skill nor a prompt, or null; mirrors the server's transition_action_run_needs_skill_or_prompt. */
 export function runContentError(type: TransitionActionType, skill: string, prompt: string): string | null {
   if (type !== 'run_agent') return null

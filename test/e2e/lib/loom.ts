@@ -494,14 +494,15 @@ export const PULL_BRANCH = 'e2e/pull-work';
  * repository `weaver-e2e/<prefix>-*`), assigned to the project, the bot a member, and an item linked to it and
  * assigned to testUser. It waits for the mirror's first sync, which both the merge scan and a pull request's compare
  * need, and sets the stub's branch for the item's session to `branch` before any start, since the first read of the
- * session from loom stores it.
+ * session from loom stores it. With a `token` the repository has a credential, as Send to GitHub needs.
  */
 async function setUpMirroredAgentItem(
   request: APIRequestContext,
   testUser: TestUser,
   project: { key: string },
-  prefix: 'merged' | 'pulls',
+  prefix: 'merged' | 'pulls' | 'send-pulls',
   branch: string,
+  token?: string,
 ) {
   await addAgentBot(request, testUser, project);
   const adminToken = getAdminToken();
@@ -509,6 +510,7 @@ async function setUpMirroredAgentItem(
   const repo = await api.createNamespaceRepository(request, adminToken, 'default', {
     url: `weaver-e2e/${prefix}-${suffix}`,
     name: `${prefix}-${suffix}`,
+    ...(token ? { token } : {}),
   });
   await api.updateNamespaceRepository(request, adminToken, 'default', repo.id, { loom_workspace: LOOM_WORKSPACE });
   await api.assignProjectRepository(request, testUser.token, project.key, repo.id, 'default');
@@ -546,6 +548,14 @@ export async function setUpMergedAgentItem(request: APIRequestContext, testUser:
  */
 export async function setUpPullRequestItem(request: APIRequestContext, testUser: TestUser, project: { key: string }) {
   return setUpMirroredAgentItem(request, testUser, project, 'pulls', PULL_BRANCH);
+}
+
+/**
+ * setUpPullRequestItem on a repository the GitHub stub also takes pushes to (`send-pulls-<suffix>`, a copy of pulls.git),
+ * with a repository token so Weaver has a credential to send with.
+ */
+export async function setUpSendPullRequestItem(request: APIRequestContext, testUser: TestUser, project: { key: string }) {
+  return setUpMirroredAgentItem(request, testUser, project, 'send-pulls', PULL_BRANCH, 'ghp_e2e_send_repository_token');
 }
 
 /**

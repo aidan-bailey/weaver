@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -81,21 +82,25 @@ func validModelProviderBaseURL(raw string) bool {
 	return u.Hostname() != "" && u.User == nil
 }
 
-// ValidateModelProviderKey checks a plaintext API key: 1 to 512 bytes with no
-// whitespace, control character or password-mask bullet. It does not trim; the
-// caller does. The error never carries the key.
+// ValidateModelProviderKey checks a plaintext API key: 1 to 512 bytes of valid
+// UTF-8 with no whitespace, control character or password-mask bullet. It does
+// not trim; the caller does. The error never carries the key.
 func ValidateModelProviderKey(key string) error {
-	invalid := NewKeyedError(ErrValidation, "model_provider_key_invalid",
-		"The API key can't contain spaces or line breaks. Paste the key on its own.", nil)
-	if key == "" || len(key) > modelProviderMaxKeyBytes {
-		return invalid
+	// A range over invalid UTF-8 yields U+FFFD, which no check below rejects.
+	if key == "" || len(key) > modelProviderMaxKeyBytes || !utf8.ValidString(key) {
+		return errModelProviderKeyInvalid()
 	}
 	for _, r := range key {
 		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '•' {
-			return invalid
+			return errModelProviderKeyInvalid()
 		}
 	}
 	return nil
+}
+
+func errModelProviderKeyInvalid() error {
+	return NewKeyedError(ErrValidation, "model_provider_key_invalid",
+		"The API key can't contain spaces or line breaks. Paste the key on its own.", nil)
 }
 
 // MaskModelProviderValue returns the stored setting value with a non-empty

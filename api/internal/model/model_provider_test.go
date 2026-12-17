@@ -91,6 +91,8 @@ func TestValidateModelProviderKey(t *testing.T) {
 		"nul":          "sk-\x00",
 		"unicode room": "sk-ant x",
 		"too long":     strings.Repeat("k", 513),
+		"invalid utf8": "sk-\xff",
+		"cut utf8":     "\xc3",
 	}
 	for name, key := range bad {
 		t.Run(name, func(t *testing.T) {

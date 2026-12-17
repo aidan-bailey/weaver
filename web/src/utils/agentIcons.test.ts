@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Sparkles } from 'lucide-react'
 import { agentIcon, agentLabel, FALLBACK_AGENT_ICON } from './agentIcons'
+import { ASSISTANT_AGENT } from './testFixtures/assistantAgent'
 
 // Read with import.meta.glob, never an import statement: the web image build
 // (docker/Dockerfile.web) type-checks this file with only web/ in its build
@@ -42,7 +43,7 @@ describe('agentIcon', () => {
 
 describe('agentLabel', () => {
   it('shows the Assistant under its default name as the translated title', () => {
-    expect(agentLabel({ key: 'assistant', name: 'Assistant' }, 'Asistente')).toBe('Asistente')
+    expect(agentLabel(ASSISTANT_AGENT, 'Asistente')).toBe('Asistente')
   })
 
   // The web's copy of the default name must be the one the Go built-in ships with, or a translated UI
@@ -50,11 +51,11 @@ describe('agentLabel', () => {
   it("knows the built-in Assistant's name in agents.go as the default", () => {
     const builtin = /Key:\s+AgentKeyAssistant,\s+Name:\s+"([^"]+)"/.exec(source)?.[1]
     expect(builtin).toBeTruthy()
-    expect(agentLabel({ key: 'assistant', name: builtin! }, 'Asistente')).toBe('Asistente')
+    expect(agentLabel({ ...ASSISTANT_AGENT, name: builtin! }, 'Asistente')).toBe('Asistente')
   })
 
   it('shows a renamed Assistant as typed', () => {
-    expect(agentLabel({ key: 'assistant', name: 'Helper' }, 'Asistente')).toBe('Helper')
+    expect(agentLabel({ ...ASSISTANT_AGENT, name: 'Helper' }, 'Asistente')).toBe('Helper')
   })
 
   it('shows another agent as typed, even named Assistant', () => {

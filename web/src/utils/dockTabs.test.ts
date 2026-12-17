@@ -10,11 +10,12 @@ import {
   serializeChosenChats,
   type DockTabsInput,
 } from './dockTabs'
+import { ASSISTANT_AGENT } from './testFixtures/assistantAgent'
 
 const ITEM: AssistantItemRef = { namespace: 'acme', project_key: 'PROJ', number: 1 }
 const OTHER: AssistantItemRef = { namespace: 'acme', project_key: 'PROJ', number: 2 }
 
-const ASSISTANT = { key: 'assistant', name: 'Assistant', icon: 'sparkles' }
+const ASSISTANT = ASSISTANT_AGENT
 const READER = { key: 'reader', name: 'Reader', icon: 'book-open' }
 const EDITOR = { key: 'editor', name: 'Editor', icon: 'pen-tool' }
 
@@ -153,7 +154,7 @@ describe('dockTabs', () => {
   })
 
   it('the Assistant\'s tab takes its agent from the open chat, else the list, else the default', () => {
-    const renamed = { key: 'assistant', name: 'Helper', icon: 'wrench' }
+    const renamed = { ...ASSISTANT_AGENT, name: 'Helper', icon: 'wrench' }
     expect(dockTabs(input({ tabs: [chat('a', ITEM, renamed)] })).chats[0].agent).toEqual(renamed)
     expect(dockTabs(input({ agents: [listed(renamed)] })).chats[0].agent).toEqual(renamed)
     expect(dockTabs(input({ agents: undefined })).chats[0].agent).toEqual(ASSISTANT)

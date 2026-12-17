@@ -3,24 +3,24 @@ import type { MyAgentSession } from '@/api/agentSessions'
 import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
 import { filterList, listModel, markerOf, shownItem, type ListModel } from './assistantList'
 import { initialTabState, type TabState } from './assistantTabs'
+import { ASSISTANT_AGENT } from './testFixtures/assistantAgent'
 
 function ref(number: number, namespace = 'acme', project_key = 'PROJ'): AssistantItemRef {
   return { namespace, project_key, number }
 }
 
-const ASSISTANT = { key: 'assistant', name: 'Assistant', icon: 'sparkles' }
 const READER = { key: 'reader', name: 'Reader', icon: 'book-open' }
 const WRITER = { key: 'writer', name: 'Writer', icon: 'pen-tool' }
 
 function general(extra: Partial<AssistantTab> = {}): AssistantTab {
-  return { id: 'g', kind: 'general', agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' }, turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', created_at: '2026-01-01T00:00:00Z', ...extra }
+  return { id: 'g', kind: 'general', agent: ASSISTANT_AGENT, turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', created_at: '2026-01-01T00:00:00Z', ...extra }
 }
 
 function chat(id: string, r: AssistantItemRef, extra: Partial<AssistantTab> = {}): AssistantTab {
   return {
     id,
     kind: 'item',
-    agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' },
+    agent: ASSISTANT_AGENT,
     item: { ...r, display_id: `${r.project_key}-${r.number}`, title: `Chat title ${r.number}` },
     turn_in_flight: false,
     awaiting_approval: false,
@@ -72,7 +72,7 @@ describe('listModel: the merge', () => {
       key: 'acme/PROJ-9',
       item: ref(9),
       title: 'Chat title 9',
-      chats: [{ id: 'c9', agent: ASSISTANT, marker: null }],
+      chats: [{ id: 'c9', agent: ASSISTANT_AGENT, marker: null }],
       badge: null,
       namespaceName: null,
     })
@@ -94,7 +94,7 @@ describe('listModel: the merge', () => {
   it('makes one row of an item with both a chat and an agent, in the agent group', () => {
     const m = listModel([general(), chat('c1', ref(1), { turn_in_flight: true })], [agent('s1', ref(1), 'needs_you', 'needs_you')], st(), NONE, LISTED)
     expect(shape(m)).toEqual([['waiting', ['PROJ-1']]])
-    expect(m.groups[0].rows[0]).toMatchObject({ chats: [{ id: 'c1', agent: ASSISTANT, marker: 'busy' }], badge: 'needs_you' })
+    expect(m.groups[0].rows[0]).toMatchObject({ chats: [{ id: 'c1', agent: ASSISTANT_AGENT, marker: 'busy' }], badge: 'needs_you' })
   })
 
   it('keeps the same project key and number in two namespaces apart, and labels the rows', () => {
@@ -136,7 +136,7 @@ describe('listModel: an item with several chats', () => {
       chat('y', ref(1), { agent: { key: 'y', name: 'Abe' } }),
     ]
     const agents = [
-      { ...ASSISTANT, description: '', builtin: true },
+      { ...ASSISTANT_AGENT, description: '', builtin: true },
       { ...WRITER, description: '', builtin: false },
       { ...READER, description: '', builtin: false },
     ]

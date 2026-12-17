@@ -23,6 +23,7 @@ import {
   type DockHalves,
   type SavedDockPrefs,
 } from './dock'
+import { ASSISTANT_AGENT } from './testFixtures/assistantAgent'
 
 function ref(number: number, namespace = 'acme'): AssistantItemRef {
   return { namespace, project_key: 'PROJ', number }
@@ -32,7 +33,7 @@ function chat(id: string, r: AssistantItemRef): AssistantTab {
   return {
     id,
     kind: 'item',
-    agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' },
+    agent: ASSISTANT_AGENT,
     item: { ...r, display_id: `${r.project_key}-${r.number}`, title: `Chat ${r.number}` },
     turn_in_flight: false,
     awaiting_approval: false,
@@ -176,7 +177,7 @@ describe('dockRendered', () => {
 })
 
 describe('agentFallbackDue: when the agent view picks an agent itself', () => {
-  const generalTab: AssistantTab = { id: 'g', kind: 'general', agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' }, turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', created_at: '2026-01-01T00:00:00Z' }
+  const generalTab: AssistantTab = { id: 'g', kind: 'general', agent: ASSISTANT_AGENT, turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', created_at: '2026-01-01T00:00:00Z' }
 
   it('is due when the dock holds no item: nothing yet, or General', () => {
     expect(agentFallbackDue(initialTabState, [])).toBe(true)

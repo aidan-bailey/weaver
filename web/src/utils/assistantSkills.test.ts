@@ -19,6 +19,7 @@ import {
   skillFormErrors,
   utf8Bytes,
 } from './assistantSkills'
+import { ASSISTANT_AGENT } from './testFixtures/assistantAgent'
 
 describe('constants and utf8Bytes', () => {
   it('pins the server limits', () => {
@@ -190,7 +191,7 @@ describe('skillContextFor', () => {
   const itemTab: AssistantTab = {
     id: 'c1',
     kind: 'item',
-    agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' },
+    agent: ASSISTANT_AGENT,
     item: { ...item, display_id: 'ADEVT-7', title: 't' },
     turn_in_flight: false,
     awaiting_approval: false,

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { AssistantTab } from '@/api/assistantTypes'
 import { agentChats, agentChatStatus, chatsInProject, chatsInScope, isAgentChat } from './agentChats'
+import { ASSISTANT_AGENT } from './testFixtures/assistantAgent'
 
 const tab = (id: string, over: Partial<AssistantTab> = {}): AssistantTab => ({
   id,
@@ -18,7 +19,7 @@ const tab = (id: string, over: Partial<AssistantTab> = {}): AssistantTab => ({
 describe('agentChats', () => {
   it('keeps item chats of any agent but the Assistant, by key', () => {
     expect(isAgentChat(tab('d'))).toBe(true)
-    expect(isAgentChat(tab('a', { agent: { key: 'assistant', name: 'Helper' } }))).toBe(false)
+    expect(isAgentChat(tab('a', { agent: { ...ASSISTANT_AGENT, name: 'Helper' } }))).toBe(false)
     expect(isAgentChat(tab('n', { agent: { key: 'designer', name: 'Assistant' } }))).toBe(true)
     expect(isAgentChat(tab('g', { kind: 'general', item: undefined }))).toBe(false)
   })
@@ -39,7 +40,7 @@ describe('agentChats', () => {
       tab('work', { turn_in_flight: true }),
       tab('ask-new', { awaiting_approval: true, created_at: '2026-12-15T11:00:00Z' }),
       tab('ask-old', { awaiting_approval: true, created_at: '2026-12-15T07:00:00Z' }),
-      tab('asst', { agent: { key: 'assistant', name: 'Assistant' }, awaiting_approval: true }),
+      tab('asst', { agent: ASSISTANT_AGENT, awaiting_approval: true }),
     ]
     expect(agentChats(t).map((x) => x.id)).toEqual(['ask-old', 'ask-new', 'work', 'idle-old'])
   })

@@ -15,6 +15,7 @@ import {
   sumBadge,
   waitingChats,
 } from './needsYou'
+import { ASSISTANT_AGENT } from './testFixtures/assistantAgent'
 
 const session = (over: Partial<AgentSession> = {}): AgentSession => ({
   id: 'r1', work_item_id: 'w1', source_repository_id: 's1', loom_workspace: 'weaver', loom_session_id: 7,
@@ -155,7 +156,7 @@ describe('APPROVE_TEXT', () => {
 const tab = (over: Partial<AssistantTab> = {}): AssistantTab => ({
   id: 'c1',
   kind: 'item',
-  agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' },
+  agent: ASSISTANT_AGENT,
   item: { namespace: 'default', project_key: 'P', number: 1, display_id: 'P-1', title: 't' },
   turn_in_flight: false,
   awaiting_approval: false,

@@ -572,3 +572,42 @@ func TestParseItemCheckFindings_DropsAPairFindingAgainstTheSubject(t *testing.T)
 		}
 	}
 }
+
+// The Relations line shows at most itemCheckRelationCap relations, the first in
+// the item's order, then says how many it left out.
+func TestRenderItemCheckItem_RelationsCap(t *testing.T) {
+	relations := func(n int) []model.ItemCheckRelation {
+		out := make([]model.ItemCheckRelation, n)
+		for i := range out {
+			out[i] = model.ItemCheckRelation{SourceDisplayID: "P1-1", TargetDisplayID: fmt.Sprintf("P1-%d", i+2), Type: "relates_to"}
+		}
+		return out
+	}
+	line := func(n int) string {
+		it := model.ItemCheckItem{DisplayID: "P1-1", Type: "task", Title: "T", CreatedAt: icDay(1), Relations: relations(n)}
+		for _, l := range strings.Split(renderItemCheckItem(it, 100, 100), "\n") {
+			if strings.HasPrefix(l, "Relations: ") {
+				return l
+			}
+		}
+		t.Fatalf("no Relations line for %d relations", n)
+		return ""
+	}
+
+	got := line(45)
+	if n := strings.Count(got, " relates_to "); n != 40 {
+		t.Errorf("45 relations render %d, want 40: %s", n, got)
+	}
+	if !strings.Contains(got, "P1-41") || strings.Contains(got, "P1-42") {
+		t.Errorf("want the first 40 relations (to P1-2 … P1-41): %s", got)
+	}
+	if !strings.HasSuffix(got, "P1-1 relates_to P1-41 (5 more relations left out)") {
+		t.Errorf("want the line to end with the 40th relation and (5 more relations left out): %s", got)
+	}
+	if got := line(41); !strings.HasSuffix(got, " (1 more relation left out)") {
+		t.Errorf("41 relations: want (1 more relation left out): %s", got)
+	}
+	if got := line(40); strings.Contains(got, "left out") || strings.Count(got, " relates_to ") != 40 {
+		t.Errorf("40 relations: want all of them and no left-out note: %s", got)
+	}
+}

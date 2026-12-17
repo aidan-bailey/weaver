@@ -32,6 +32,10 @@ const (
 	itemCheckTextCap             = 500
 )
 
+// itemCheckRelationCap is how many of an item's relations the model is shown,
+// the first in the item's order; a note says how many more were left out.
+const itemCheckRelationCap = 40
+
 // itemCheckSchema is the JSON schema of the model's answer: an object holding
 // the findings array, closed at both levels. Lists are []string and nested
 // objects map[string]any.
@@ -89,9 +93,10 @@ func neutraliseItemCheckTags(s string) string {
 
 const itemCheckDateLayout = "2006-01-02"
 
-// renderItemCheckItem writes one item as the model reads it, with its
-// description cut to descCap runes and its newest comments kept whole while
-// they fit in commentCap runes. It has no trailing newline.
+// renderItemCheckItem writes one item as the model reads it, with at most
+// itemCheckRelationCap relations, its description cut to descCap runes and
+// its newest comments kept whole while they fit in commentCap runes. It has no
+// trailing newline.
 func renderItemCheckItem(it model.ItemCheckItem, descCap, commentCap int) string {
 	var b strings.Builder
 
@@ -113,11 +118,17 @@ func renderItemCheckItem(it model.ItemCheckItem, descCap, commentCap int) string
 
 	relations := "none"
 	if len(it.Relations) > 0 {
-		parts := make([]string, len(it.Relations))
-		for i, r := range it.Relations {
+		shown := it.Relations[:min(len(it.Relations), itemCheckRelationCap)]
+		parts := make([]string, len(shown))
+		for i, r := range shown {
 			parts[i] = r.SourceDisplayID + " " + r.Type + " " + r.TargetDisplayID
 		}
 		relations = strings.Join(parts, ", ")
+		if left := len(it.Relations) - len(shown); left == 1 {
+			relations += " (1 more relation left out)"
+		} else if left > 1 {
+			relations += fmt.Sprintf(" (%d more relations left out)", left)
+		}
 	}
 	b.WriteString("\nRelations: " + relations)
 

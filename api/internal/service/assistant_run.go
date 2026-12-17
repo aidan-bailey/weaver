@@ -27,13 +27,14 @@ const (
 // Keys a run ends with, as translation keys. assistant_run_turn_failed carries
 // the turn's error code as the param code.
 const (
-	assistantRunTimedOut    = "assistant_run_timed_out"
-	assistantRunStartFailed = "assistant_run_start_failed"
-	assistantRunItemDeleted = "assistant_run_item_deleted"
-	assistantRunItemMoved   = "assistant_run_item_moved"
-	assistantRunSuperseded  = "assistant_run_superseded"
-	assistantRunInterrupted = "assistant_run_interrupted"
-	assistantRunTurnFailed  = "assistant_run_turn_failed"
+	assistantRunTimedOut      = "assistant_run_timed_out"
+	assistantRunStartFailed   = "assistant_run_start_failed"
+	assistantRunItemDeleted   = "assistant_run_item_deleted"
+	assistantRunActionDeleted = "assistant_run_action_deleted"
+	assistantRunItemMoved     = "assistant_run_item_moved"
+	assistantRunSuperseded    = "assistant_run_superseded"
+	assistantRunInterrupted   = "assistant_run_interrupted"
+	assistantRunTurnFailed    = "assistant_run_turn_failed"
 )
 
 // AssistantRunStore is the run queue (*repository.AssistantRunRepository).
@@ -451,6 +452,12 @@ func (s *AssistantRunService) startQueued(ctx context.Context, r *model.Assistan
 	}
 	if user == nil || !user.IsActive || user.GlobalRole != model.RoleAdmin {
 		s.endQueued(ctx, r, model.AssistantRunFailed, "transition_action_needs_admin", nil, true)
+		return runNotStarted
+	}
+	// Only Enqueue builds a run, always with its action, and action_id goes
+	// NULL when the action is deleted.
+	if r.ActionID == nil {
+		s.endQueued(ctx, r, model.AssistantRunCancelled, assistantRunActionDeleted, nil, false)
 		return runNotStarted
 	}
 	item, err := s.items.GetByID(ctx, r.WorkItemID)

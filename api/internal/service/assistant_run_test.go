@@ -336,9 +336,9 @@ func (e *runSvcEnv) queue(t *testing.T) model.AssistantRun {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item := uuid.New()
+	item, action := uuid.New(), uuid.New()
 	e.items.items[item] = &model.WorkItem{ID: item, Status: "open"}
-	r := model.AssistantRun{ID: id, WorkItemID: item, UserID: uuid.New(), ToStatus: "open", SkillName: ptr("triage"),
+	r := model.AssistantRun{ID: id, ActionID: &action, WorkItemID: item, UserID: uuid.New(), ToStatus: "open", SkillName: ptr("triage"),
 		AgentID: e.assistantAgent().ID, AgentName: e.assistantAgent().Name,
 		Message: "/triage", State: model.AssistantRunQueued}
 	e.store.queued = append(e.store.queued, r)
@@ -765,6 +765,23 @@ func TestAssistantRunPass_ItemMovedOnIsCancelled(t *testing.T) {
 	}
 	if e.comments.count() != 0 || len(e.notes()) != 0 || len(e.chats.started) != 0 {
 		t.Fatal("a moved item posted a note or started")
+	}
+}
+
+// Only Enqueue builds a run, always with its action, and the column goes NULL
+// when the action is deleted: a run whose action is gone is cancelled when
+// picked.
+func TestAssistantRunPass_ActionDeletedIsCancelled(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	r := e.queue(t)
+	e.store.queued[len(e.store.queued)-1].ActionID = nil
+	e.svc.Pass(context.Background())
+	got := e.endedRuns()
+	if len(got) != 1 || got[0].id != r.ID || !got[0].queued || got[0].state != model.AssistantRunCancelled || got[0].reason != "assistant_run_action_deleted" {
+		t.Fatalf("ended = %+v", got)
+	}
+	if e.comments.count() != 0 || len(e.notes()) != 0 || len(e.chats.started) != 0 {
+		t.Fatal("a run whose action is gone posted a note or started")
 	}
 }
 

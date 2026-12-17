@@ -2087,7 +2087,9 @@ never passes through a page with no item) beside the shown one, set in the same 
   - The start checks decide each queued run. The mover gone, inactive or no longer an admin fails it
     (`transition_action_needs_admin`), as does the assistant switched off (`assistant_unavailable`) or
     a skill that no longer resolves (`assistant_skill_unknown`). An item that is deleted, or no
-    longer in the run's target status, cancels it with no note. An agent that is gone
+    longer in the run's target status, cancels it with no note, and so does an action deleted since
+    the move (`assistant_run_action_deleted`, its `action_id` gone NULL); a disabled action still runs.
+    An agent that is gone
     (`transition_action_agent_unknown`) or turned `off` (`transition_action_agent_not_unattended`) fails
     it, checked again here because it can change after the move queued the run, and so does an agent
     whose tool set the assistant container lacks (`assistant_toolset_unknown`). A chat with a turn in

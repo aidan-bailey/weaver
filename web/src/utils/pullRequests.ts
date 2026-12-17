@@ -175,13 +175,14 @@ export function pullFilterToParams(f: PullRequestFilter): URLSearchParams {
 /**
  * Whether the list shows its repository filter, and whether the repository the address names is not one of the
  * project's. The filter shows for a project with several repositories, and whenever the address names one, so a
- * stale `?repository=` (the list answers it with an empty page, not an error) can always be cleared. While the
- * repositories load, no repository is called unknown.
+ * stale `?repository=` (the list answers it with an empty page, not an error) can always be cleared. `unknown` also
+ * means the named repository needs an option of its own: while the repositories load that holds for it too, so the
+ * select reads the other-repository label, not "All repositories", until the list arrives.
  */
 export function repositoryFilterView(repos: { id: string }[] | undefined, selected?: string): { shown: boolean; unknown: boolean } {
   return {
     shown: (repos?.length ?? 0) > 1 || !!selected,
-    unknown: !!selected && !!repos && !repos.some((repo) => repo.id === selected),
+    unknown: !!selected && !repos?.some((repo) => repo.id === selected),
   }
 }
 

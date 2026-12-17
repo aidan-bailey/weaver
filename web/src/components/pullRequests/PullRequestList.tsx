@@ -43,7 +43,7 @@ export function PullRequestList({ projectKey, repositoryId }: { projectKey: stri
   const list = usePullRequestList(projectKey, filter)
 
   // A repository in the address that is not one of the project's lists nothing; the filter stays, with an option
-  // for it, so it can be cleared.
+  // for it, so it can be cleared. The option also holds the place of one the project's repositories have not yet loaded.
   const repoFilter = repositoryFilterView(repos, urlFilter.repository)
 
   const pullRequests = list.data?.pages.flatMap((page) => page.data) ?? []

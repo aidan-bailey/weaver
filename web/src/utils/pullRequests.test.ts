@@ -276,8 +276,10 @@ describe('repositoryFilterView', () => {
     expect(repositoryFilterView([{ id: UUID }], OTHER)).toEqual({ shown: true, unknown: true })
     expect(repositoryFilterView([], OTHER)).toEqual({ shown: true, unknown: true })
   })
-  it('does not call a repository unknown while the repositories load', () =>
-    expect(repositoryFilterView(undefined, OTHER)).toEqual({ shown: true, unknown: false }))
+  it('gives a named repository its own option while the repositories load, so the select does not read "All repositories"', () =>
+    expect(repositoryFilterView(undefined, OTHER)).toEqual({ shown: true, unknown: true }))
+  it('takes that option back once the loaded repositories hold it', () =>
+    expect(repositoryFilterView(repos, OTHER)).toEqual({ shown: true, unknown: false }))
 })
 
 function openable(id: string, created_at: string, open: boolean): OpenableSession {

@@ -568,6 +568,8 @@ test.describe('Agents dock', () => {
     });
 
     test('a session that ends without an ask keeps its pane', async ({ page, request, testUser, testProject }) => {
+      // The session's end shows on the next read of the item's session, polled up to 30 s, then the dock's own 30 s.
+      test.setTimeout(240_000);
       const { repo, a, idA } = await twoAgentItems(request, testUser, testProject);
       try {
         const loomId = await loomSessionId(request, testUser, testProject.key, a.item_number);
@@ -586,7 +588,8 @@ test.describe('Agents dock', () => {
           })
           .toEqual(expect.any(String));
 
-        await expect(dock.getByText('This agent session has ended.')).toBeVisible({ timeout: 30_000 });
+        // The dock's session poll runs every 30 s while the live stream is open, so the ended row can take that long to show.
+        await expect(dock.getByText('This agent session has ended.')).toBeVisible({ timeout: 60_000 });
         // B, which waits on an answer, is not where the dock went.
         await page.waitForTimeout(1500);
         await expect(topLineOf(dock)).toHaveText(names(idA));

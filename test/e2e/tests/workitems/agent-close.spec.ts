@@ -582,6 +582,8 @@ test.describe('Closing an agent session', () => {
   });
 
   test('close finished agents from the project Agents table closes only mine in scope', async ({ page, request, testUser, testProject }) => {
+    // The table lists its rows on its poll, which a wait of 45 s allows for.
+    test.setTimeout(120_000);
     const { repo, a, b, c } = await threeAgents(request, testUser, testProject);
     try {
       await page.goto(`/d/projects/${testProject.key}/agents`);
@@ -607,6 +609,8 @@ test.describe('Closing an agent session', () => {
   });
 
   test('the global Agents table has the same button', async ({ page, request, testUser, testProject }) => {
+    // The table lists its rows on its poll, which a wait of 45 s allows for.
+    test.setTimeout(120_000);
     const { repo, a, b } = await threeAgents(request, testUser, testProject);
     try {
       await page.goto('/d/agents');

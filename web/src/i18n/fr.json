@@ -565,6 +565,7 @@
   "errors.pull_request_no_branch": "Cette session n'a pas encore de branche, il n'y a donc rien pour ouvrir une demande de fusion.",
   "errors.pull_request_no_repository": "Le dépôt de cette session est introuvable, supprimé ou n'est plus affecté à ce projet.",
   "errors.pull_request_already_open": "Cette session a déjà une demande de fusion ouverte.",
+  "errors.pull_request_already_open_on_branch": "La branche {{branch}} a déjà une demande de fusion ouverte, #{{number}}.",
   "errors.pull_request_base_unknown": "La branche par défaut du dépôt est inconnue, il n'y a donc aucune branche cible.",
   "errors.pull_request_already_on_base": "Cette branche est déjà dans {{base}} ; il n'y a rien à relire.",
   "errors.pull_request_merged": "Cette demande de fusion est fusionnée et son état ne peut plus changer.",

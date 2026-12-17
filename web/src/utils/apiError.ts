@@ -44,6 +44,12 @@ export function getErrorKey(err: unknown): string | undefined {
   return err.response?.data?.error?.error_key
 }
 
+/** The `params` of an API error response, or undefined. */
+export function getErrorParams(err: unknown): Record<string, string> | undefined {
+  if (!isAxiosError<APIErrorBody>(err)) return undefined
+  return err.response?.data?.error?.params
+}
+
 /** Whether err is an API response with status 404. */
 export function isNotFound(err: unknown): boolean {
   return isAxiosError(err) && err.response?.status === 404

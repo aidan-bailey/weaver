@@ -565,6 +565,7 @@
   "errors.pull_request_no_branch": "Diese Sitzung hat noch keinen Branch, daher gibt es nichts, wofür ein Pull Request geöffnet werden könnte.",
   "errors.pull_request_no_repository": "Das Repository dieser Sitzung fehlt, wurde gelöscht oder ist diesem Projekt nicht mehr zugewiesen.",
   "errors.pull_request_already_open": "Diese Sitzung hat bereits einen offenen Pull Request.",
+  "errors.pull_request_already_open_on_branch": "Der Branch {{branch}} hat bereits einen offenen Pull Request, #{{number}}.",
   "errors.pull_request_base_unknown": "Der Standard-Branch des Repositorys ist unbekannt, daher gibt es kein Ziel zum Zusammenführen.",
   "errors.pull_request_already_on_base": "Dieser Branch ist bereits in {{base}}; es gibt nichts zu prüfen.",
   "errors.pull_request_merged": "Dieser Pull Request ist zusammengeführt und kann seinen Status nicht mehr ändern.",

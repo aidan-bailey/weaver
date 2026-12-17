@@ -565,6 +565,7 @@
   "errors.pull_request_no_branch": "Esta sessão ainda não tem branch, então não há nada para abrir um pull request.",
   "errors.pull_request_no_repository": "O repositório desta sessão está ausente, foi excluído ou não está mais atribuído a este projeto.",
   "errors.pull_request_already_open": "Esta sessão já tem um pull request aberto.",
+  "errors.pull_request_already_open_on_branch": "A branch {{branch}} já tem um pull request aberto, #{{number}}.",
   "errors.pull_request_base_unknown": "O branch padrão do repositório é desconhecido, então não há destino para a integração.",
   "errors.pull_request_already_on_base": "Este branch já está em {{base}}; não há nada para revisar.",
   "errors.pull_request_merged": "Este pull request foi mesclado e não pode mais mudar de estado.",

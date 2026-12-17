@@ -75,6 +75,7 @@
   "errors.pull_request_no_branch": "This session has no branch yet, so there is nothing to open a pull request for.",
   "errors.pull_request_no_repository": "This session's repository is missing, deleted or no longer assigned to this project.",
   "errors.pull_request_already_open": "This session already has an open pull request.",
+  "errors.pull_request_already_open_on_branch": "Branch {{branch}} already has an open pull request, #{{number}}.",
   "errors.pull_request_base_unknown": "The repository's default branch is unknown, so there is nothing to merge into.",
   "errors.pull_request_already_on_base": "This branch is already on {{base}}; there is nothing to review.",
   "errors.pull_request_merged": "This pull request is merged and can no longer change state.",

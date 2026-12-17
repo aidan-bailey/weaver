@@ -565,6 +565,7 @@
   "errors.pull_request_no_branch": "ليس لهذه الجلسة فرع بعد، لذا لا يوجد ما يُفتح له طلب سحب.",
   "errors.pull_request_no_repository": "مستودع هذه الجلسة مفقود أو محذوف أو لم يعد معيّنًا لهذا المشروع.",
   "errors.pull_request_already_open": "لهذه الجلسة طلب سحب مفتوح بالفعل.",
+  "errors.pull_request_already_open_on_branch": "الفرع {{branch}} لديه بالفعل طلب سحب مفتوح، #{{number}}.",
   "errors.pull_request_base_unknown": "الفرع الافتراضي للمستودع غير معروف، لذا لا يوجد هدف للدمج.",
   "errors.pull_request_already_on_base": "هذا الفرع موجود بالفعل في {{base}}؛ لا يوجد ما يستدعي المراجعة.",
   "errors.pull_request_merged": "تم دمج طلب السحب هذا ولا يمكن تغيير حالته بعد الآن.",

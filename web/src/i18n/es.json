@@ -565,6 +565,7 @@
   "errors.pull_request_no_branch": "Esta sesión aún no tiene rama, así que no hay nada para abrir una solicitud de incorporación.",
   "errors.pull_request_no_repository": "El repositorio de esta sesión falta, se eliminó o ya no está asignado a este proyecto.",
   "errors.pull_request_already_open": "Esta sesión ya tiene una solicitud de incorporación abierta.",
+  "errors.pull_request_already_open_on_branch": "La rama {{branch}} ya tiene una solicitud de incorporación abierta, #{{number}}.",
   "errors.pull_request_base_unknown": "Se desconoce la rama predeterminada del repositorio, así que no hay dónde incorporar los cambios.",
   "errors.pull_request_already_on_base": "Esta rama ya está en {{base}}; no hay nada que revisar.",
   "errors.pull_request_merged": "Esta solicitud de incorporación ya está fusionada y su estado ya no puede cambiar.",

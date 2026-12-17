@@ -9,9 +9,9 @@ import { Spinner } from '@/components/ui/Spinner'
 import { ERROR_TEXT, MUTED, TEXT_INPUT } from '@/components/ui/styles'
 import { useOpenableSessions, useOpenPullRequest } from '@/hooks/usePullRequests'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
-import { getErrorKey, getLocalizedError } from '@/utils/apiError'
+import { getErrorKey, getErrorParams, getLocalizedError } from '@/utils/apiError'
 import { toUrlSegment } from '@/utils/namespaceUrl'
-import { newestFreeSession, pullRef, pullRequestPath, sessionsNewestFirst } from '@/utils/pullRequests'
+import { newestFreeSession, openConflictKind, pullRef, pullRequestPath, sessionsNewestFirst } from '@/utils/pullRequests'
 
 interface OpenPullRequestModalProps {
   projectKey: string
@@ -64,10 +64,16 @@ export function OpenPullRequestModal({ projectKey, itemNumber, defaultTitle, onC
       onClose()
       navigate(pullRequestPath(projectBase, created.repository.id, created.number))
     } catch (err) {
-      // The session's pull request was opened meanwhile (by the agent, or another person): the caller's refetch shows it.
-      if (onOpened && getErrorKey(err) === 'pull_request_already_open') {
+      const conflict = openConflictKind(getErrorKey(err), getErrorParams(err))
+      // The session's pull request was opened meanwhile (by the agent, or another person): the refetch shows it.
+      if (onOpened && conflict === 'session') {
         onOpened()
         onClose()
+        return
+      }
+      // Another pull request holds the branch; the dialog says which.
+      if (conflict === 'branch') {
+        setError(t('errors.pull_request_already_open_on_branch', getErrorParams(err)))
         return
       }
       setError(getLocalizedError(err, t, 'pullRequests.openFailed'))

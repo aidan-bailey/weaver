@@ -128,6 +128,16 @@ export function mergeBlock(pr: PullRequestDetail): MergeBlock | null {
   return null
 }
 
+/**
+ * Which `pull_request_already_open` conflict an open request met: `session` (the session's own pull request, opened
+ * meanwhile) or `branch` (an open pull request already on the branch, its `number` and `branch` in the params);
+ * null for any other error.
+ */
+export function openConflictKind(errorKey: string | undefined, params: Record<string, string> | undefined): 'session' | 'branch' | null {
+  if (errorKey !== 'pull_request_already_open') return null
+  return params?.number ? 'branch' : 'session'
+}
+
 /** The first seven characters of a commit hash, or '' for none. */
 export function shortHash(hash: string | null): string {
   return hash ? hash.slice(0, 7) : ''

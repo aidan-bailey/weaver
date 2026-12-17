@@ -565,6 +565,7 @@
   "errors.pull_request_no_branch": "このセッションにはまだブランチがないため、プルリクエストを開くものがありません。",
   "errors.pull_request_no_repository": "このセッションのリポジトリが見つからない、削除された、またはこのプロジェクトに割り当てられていません。",
   "errors.pull_request_already_open": "このセッションには、すでに開いているプルリクエストがあります。",
+  "errors.pull_request_already_open_on_branch": "ブランチ {{branch}} には、すでに開いているプルリクエスト #{{number}} があります。",
   "errors.pull_request_base_unknown": "リポジトリのデフォルトブランチが不明なため、マージ先がありません。",
   "errors.pull_request_already_on_base": "このブランチはすでに {{base}} に含まれており、レビューするものがありません。",
   "errors.pull_request_merged": "このプルリクエストはマージ済みのため、状態を変更できません。",

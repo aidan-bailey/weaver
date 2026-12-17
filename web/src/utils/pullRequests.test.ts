@@ -14,6 +14,7 @@ import {
   pullRequestNotices,
   pullRequestPath,
   newestFreeSession,
+  openConflictKind,
   pullStateKey,
   pullTabFromParam,
   repositoryFilterView,
@@ -387,5 +388,18 @@ describe('compareView', () => {
     const error = new Error('busy')
     expect(compareView({ error, errorKey: 'mirror_busy', enabled: true })).toEqual({ kind: 'failed', error })
     expect(compareView({ error, enabled: true })).toEqual({ kind: 'failed', error })
+  })
+})
+
+describe('openConflictKind', () => {
+  it('reads pull_request_already_open without params as the session case', () => {
+    expect(openConflictKind('pull_request_already_open', undefined)).toBe('session')
+    expect(openConflictKind('pull_request_already_open', {})).toBe('session')
+  })
+  it('reads pull_request_already_open with a number as the branch case', () =>
+    expect(openConflictKind('pull_request_already_open', { number: '5', branch: 'weaver/x' })).toBe('branch'))
+  it('is null for any other error', () => {
+    expect(openConflictKind('pull_request_no_branch', undefined)).toBeNull()
+    expect(openConflictKind(undefined, { number: '5' })).toBeNull()
   })
 })

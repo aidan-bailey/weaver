@@ -12,12 +12,12 @@ import (
 )
 
 const (
-	epicRunnerVersion = 121
+	epicRunnerVersion = 122
 	epicRunnerPrev    = epicRunnerVersion - 1
 	epicRunnerID      = "4b052c12-8b56-4851-9b65-8617a9883aea"
 )
 
-// TestDB_EpicRunnerAgentMigration pins 000121. The up migration seeds one
+// TestDB_EpicRunnerAgentMigration pins 000122. The up migration seeds one
 // ordinary session agent, epic-runner, under a fixed id, and skips when a live
 // agent already holds the key. The down migration acts on the fixed id alone:
 // it removes the row, or soft-deletes it when something references it, since

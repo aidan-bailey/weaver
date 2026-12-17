@@ -2,7 +2,9 @@ package gitmirror
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -70,5 +72,26 @@ func TestRunner_EnvAbortsStalledTransfers(t *testing.T) {
 	}
 	if got["http.lowSpeedLimit"] != "1000" || got["http.lowSpeedTime"] != "60" {
 		t.Errorf("lowSpeedLimit=%q lowSpeedTime=%q, want 1000 and 60", got["http.lowSpeedLimit"], got["http.lowSpeedTime"])
+	}
+}
+
+func TestScrub_EveryFormOfTheToken(t *testing.T) {
+	// A token whose escapes differ: a space is %20 in a path and + in a query.
+	const token = "s3cr3t to+ken/?"
+	forms := map[string]string{
+		"raw":                  token,
+		"the Basic credential": basicAuth(token),
+		"bare base64":          base64.StdEncoding.EncodeToString([]byte(token)),
+		"query-escaped":        url.QueryEscape(token),
+		"path-escaped":         url.PathEscape(token),
+	}
+	for name, form := range forms {
+		got := scrub("fatal: "+form+" end", token)
+		if strings.Contains(got, form) || got != "fatal: *** end" {
+			t.Errorf("%s: scrub = %q, want the form replaced with ***", name, got)
+		}
+	}
+	if got := scrub("nothing here", ""); got != "nothing here" {
+		t.Errorf("an empty token must leave the text alone, got %q", got)
 	}
 }

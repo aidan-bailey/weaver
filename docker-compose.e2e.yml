@@ -71,8 +71,9 @@ services:
   github-stub:
     # Stands in for api.github.com (test/e2e/stubs/github/server.mjs) and
     # generates the GitHub App key the API and worker read from /keys. It also
-    # serves the git fixture to repository mirrors.
-    image: node:22-alpine
+    # serves the git fixture to repository mirrors, and takes a push to a
+    # send-* repository (git runs inside it).
+    build: ./test/e2e/stubs/github
     command: ["node", "/stub/server.mjs"]
     depends_on:
       git-fixture:
@@ -370,6 +371,7 @@ services:
       ADMIN_PASSWORD: "E2eAdminPass123!"
       MAILPIT_URL: "http://mailpit:8025"
       LOOM_STUB_URL: "http://loom-stub:7421"
+      GITHUB_STUB_URL: "http://github-stub:8090"
       ASSISTANT_STUB_URL: "http://assistant-stub:7431"
       GRAPHITI_STUB_URL: "http://graphiti-stub:7441"
       SERENA_STUB_URL: "http://serena-stub:9140"

@@ -93,6 +93,13 @@ func (r *Reader) Commits(ctx context.Context, repoID uuid.UUID, base, head strin
 		}
 		return model.CodeCommitList{}, fmt.Errorf("listing commits (exit %d): %w", code, err)
 	}
+	return r.parseCommitList(out, truncated), nil
+}
+
+// parseCommitList reads the output of rev-list with the format Commits and
+// NewBranchCommits ask for. truncated says the output hit its cap, which leaves
+// the oldest commits out; the list is also cut at the reader's commit limit.
+func (r *Reader) parseCommitList(out []byte, truncated bool) model.CodeCommitList {
 	if truncated {
 		// Drop the line the cut left half-written.
 		if i := bytes.LastIndexByte(out, '\n'); i >= 0 {
@@ -124,7 +131,7 @@ func (r *Reader) Commits(ctx context.Context, repoID uuid.UUID, base, head strin
 			Subject:    cutText(fields[3], maxCommitSubject),
 		})
 	}
-	return list, nil
+	return list
 }
 
 // commitsTarget checks that every commit is a full object ID, as Resolve

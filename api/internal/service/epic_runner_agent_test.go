@@ -14,7 +14,7 @@ import (
 // session agent passes; the row a database ends up with is
 // TestDB_EpicRunnerAgentMigration's, which runs only under make test-db.
 
-const epicRunnerMigration = "../database/migrations/000121_seed_epic_runner_agent.up.sql"
+const epicRunnerMigration = "../database/migrations/000122_seed_epic_runner_agent.up.sql"
 
 // epicRunnerTag quotes the instructions in the migration.
 const epicRunnerTag = "$epic_runner_instructions$"

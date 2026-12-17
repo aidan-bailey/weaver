@@ -61,7 +61,7 @@ func TestDB_AssistantAgents_ChatsPerAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetByKey(planner): %v", err)
 	}
-	// The Epic Runner is the session agent migration 000121 seeds: a migrated
+	// The Epic Runner is the session agent migration 000122 seeds: a migrated
 	// database has it, in the list by name with the rest.
 	runner, err := agents.GetByKey(ctx, "epic-runner")
 	if err != nil {

@@ -408,6 +408,7 @@ func main() {
 	// Weaver's copies of repositories (optional): keep a bare git repository of
 	// every repository linked to a project, in MIRROR_DIR.
 	var mirrorTask *workers.MirrorTask
+	var sendTask *workers.SendTask
 	mirrorCfg := config.LoadMirror(os.Getenv)
 	if mirrorCfg.Enabled() {
 		if err := os.MkdirAll(mirrorCfg.Dir, 0o750); err != nil {
@@ -423,6 +424,17 @@ func main() {
 			Name:     "repository.mirror",
 			Interval: mirrorCfg.PollInterval,
 			Fn:       mirrorTask.Run,
+		})
+		// Push the sends that owners and admins requested (Send to GitHub), in a
+		// pool apart from the sync's.
+		sendTask = workers.NewSendTask(
+			repository.NewRepoSendRepository(db), sourceRepoRepo, gitmirror.New(gitmirror.Options{}), repoSyncer.Credentials(),
+			repository.NewRepoMirrorRepository(db),
+			workers.SendConfig{Dir: mirrorCfg.Dir, Timeout: mirrorCfg.FetchTimeout, Concurrency: 2}, log.Logger)
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "repository.sends",
+			Interval: 15 * time.Second,
+			Fn:       sendTask.Run,
 		})
 		// Follow each open pull request's branch in the mirrors.
 		prHeads := service.NewPullRequestHeadsService(
@@ -794,6 +806,9 @@ func main() {
 	scheduler.Shutdown()
 	if mirrorTask != nil {
 		mirrorTask.Shutdown()
+	}
+	if sendTask != nil {
+		sendTask.Shutdown()
 	}
 	issueTask.Shutdown()
 	ciTask.Shutdown()

@@ -71,7 +71,7 @@ No built-in session agent ships today. To add one:
 
 ### Seeding an ordinary session agent
 
-The model is the Epic Runner (migration `000121_seed_epic_runner_agent`, ADEVT-1607): a session agent that ships with Weaver and is not a built-in. Its row has `builtin` false and a fixed id; there is no `BuiltinAgents` entry and no reserved key, so an admin can edit or delete it and nothing in code looks it up.
+The model is the Epic Runner (migration `000122_seed_epic_runner_agent`, ADEVT-1607): a session agent that ships with Weaver and is not a built-in. Its row has `builtin` false and a fixed id; there is no `BuiltinAgents` entry and no reserved key, so an admin can edit or delete it and nothing in code looks it up.
 
 - **The up migration skips when a live agent holds the key, and revives its own soft-deleted row only while that row still has the key.** `uq_assistant_agents_key` covers live rows, so a seed or a revival over a key an admin took fails the migration, and the API stops at startup. **Enforced** by `TestDB_EpicRunnerAgentMigration`, which runs only under `make test-db`.
 - **The down migration acts on the fixed id alone: it removes the row, or soft-deletes it when anything references it.** Comments, chats, runs, sessions, queued starts and transition actions reference an agent with no delete action, so a plain `DELETE` aborts the rollback once a session has run as the agent; and a down that went by key would take an admin's own agent of that key. **Enforced** by the same test.

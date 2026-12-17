@@ -332,6 +332,30 @@ test.describe('Agents workspace push', () => {
       });
     });
 
+    test("a failed Push now shows its alert, which is gone once the status line reads pushed", async ({ page, request, testUser, testProject }) => {
+      test.setTimeout(90_000);
+      await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+        const refusal = 'push x: the remote refused the branch';
+        await armSession(request, sessionId, { head: EARLIER_HEAD, at: minutesAgo(5) });
+        await setStubPush(request, sessionId, { refuse: refusal, state: { head: EARLIER_HEAD, at: minutesAgo(5) } });
+        await page.goto(path);
+        const panel = panelOf(page);
+        await expect(panel.getByRole('status').filter({ hasText: BEHIND })).toBeVisible({ timeout: 15000 });
+
+        const pushed = page.waitForResponse((r) => isPushPost(r.request()));
+        await pushNowOf(page).click();
+        expect((await pushed).ok()).toBe(false);
+        // Loom's push state records the refusal too, so its words may show twice.
+        const failure = page.getByRole('alert').filter({ hasText: refusal });
+        await expect(failure.first()).toBeVisible({ timeout: 15000 });
+
+        // Loom then pushes the branch by itself.
+        await setStubPush(request, sessionId, { state: { head: STUB_HEAD, at: new Date().toISOString() } });
+        await expect(panel.getByRole('status').filter({ hasText: `Pushed ${SHORT_HEAD}` })).toBeVisible({ timeout: 20000 });
+        await expect(failure).toHaveCount(0);
+      });
+    });
+
     test("a failed push shows loom's words, with Push now", async ({ page, request, testUser, testProject }) => {
       test.setTimeout(90_000);
       await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {

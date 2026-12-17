@@ -75,6 +75,8 @@ const TOKEN = process.env.ASSISTANT_TOKEN || 'e2e-assistant-token'
 const WEAVER_URL = (process.env.WEAVER_URL || 'http://api:8080').replace(/\/$/, '')
 const EPOCH = 'stub-epoch'
 const SESSION_ID = 'stub-session-1'
+// The page context block's opening and closing lines (BuildPreamble in api/internal/service/assistant_preamble.go).
+const PREAMBLE_START = '[Weaver page context: what the user is looking at]'
 const PREAMBLE_END = '[End page context]'
 // The opening and closing lines of the blocks the API writes ahead of the person's words (tagBlockStart and
 // picksBlockStart in api/internal/service/assistant_tags.go and assistant_picks.go).
@@ -366,11 +368,21 @@ function afterBlock(text, start, end) {
   return at < 0 ? text : lead.slice(at + end.length)
 }
 
+// blockOf is the block from start up to its end marker that text opens with; '' when text doesn't open with start,
+// by afterBlock's rule.
+function blockOf(text, start, end) {
+  const lead = text.trimStart()
+  if (!lead.startsWith(start)) return ''
+  const at = lead.indexOf(end)
+  return at < 0 ? '' : lead.slice(0, at)
+}
+
 async function playTurn(c, proc, record) {
   const text = record.text
   // A skill turn leads with its <skill …>…</skill> block, ahead of the page context: the trigger words match only what the person typed.
   const afterSkill = text.replace(/^<skill [^>]*>[\s\S]*?<\/skill>\s*/, '')
-  const afterPreamble = afterSkill.includes(PREAMBLE_END) ? afterSkill.slice(afterSkill.indexOf(PREAMBLE_END) + PREAMBLE_END.length) : afterSkill
+  // The page context opens the turn when the page sent one; a turn without it is the person's own words, whole.
+  const afterPreamble = afterBlock(afterSkill, PREAMBLE_START, PREAMBLE_END)
   // A tagged message carries its tag block after the page context, ahead of the person's own words.
   const afterTags = afterBlock(afterPreamble, TAGS_START, TAGS_END)
   // Picks on screens the agent showed follow the tag block, so a turn of only picks has empty words.
@@ -403,7 +415,7 @@ async function playTurn(c, proc, record) {
   }
   const otherRef = skill ? undefined : userText.trimStart().match(/^stub-run-other-item\s+(\S+)/)?.[1]
   if (skill === 'stub-run' || (!skill && userText.trimStart().startsWith('stub-run-prompt')) || otherRef) {
-    const preamble = afterSkill.includes(PREAMBLE_END) ? afterSkill.slice(0, afterSkill.indexOf(PREAMBLE_END)) : ''
+    const preamble = blockOf(afterSkill, PREAMBLE_START, PREAMBLE_END)
     let done
     try {
       done = await runTurn(c, proc, preamble, alive, otherRef)
@@ -424,7 +436,7 @@ async function playTurn(c, proc, record) {
   // "ask me" ends the turn on a question, which the model stub's judge reads as waiting on the person.
   if (/ask me/i.test(userText)) reply = 'Which do you want, A or B?'
   if (/close/i.test(userText)) {
-    const preamble = afterSkill.includes(PREAMBLE_END) ? afterSkill.slice(0, afterSkill.indexOf(PREAMBLE_END)) : ''
+    const preamble = blockOf(afterSkill, PREAMBLE_START, PREAMBLE_END)
     const item = preamble.match(ITEM_PAGE)?.[1]
     const input = item ? { updates: [{ items: [item], status: 'Done' }] } : undefined
     // The summary the runner gives a call on one item (Summarize, api/internal/assistant/runner/summary.go).

@@ -68,7 +68,10 @@ const goFile = (lines: string[]) => f(GO_FILE, { hunks: [{ header: '@@ -401,6 +4
 const tsxFile = () => f('web/src/x.tsx', { status: 'A', hunks: [{ header: '@@ -0,0 +1 @@', lines: ['+a'] }] });
 const NOTES_FILE = 'docs/notes.md';
 const notesFile = () => f(NOTES_FILE, { hunks: [{ header: '@@ -1 +1,2 @@', lines: [' a', '+not yet committed'] }] });
-const rowFor = (page: Page, path: string) => panelOf(page).getByRole('button', { name: new RegExp(path.split('/').pop()!.replace(/\./g, '\\.')) });
+// A file's row: the fold button whose file-name line is exactly the path's last part. The button's accessible name
+// also holds the status word, the directory and the counts, so a pattern over it matches a longer name too.
+const rowFor = (page: Page, path: string) =>
+  panelOf(page).getByRole('button').filter({ has: page.getByText(path.split('/').pop()!, { exact: true }) });
 
 test.describe('Agents workspace changes', () => {
   test.use({ viewport: { width: 1440, height: 900 } });

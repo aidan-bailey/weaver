@@ -438,7 +438,7 @@ func mapSymbolsError(ctx context.Context, err error, name string) error {
 	case errors.Is(err, serenaclient.ErrWarming):
 		return model.NewKeyedError(model.ErrUnavailable, "code_intelligence_warming",
 			"code intelligence is still working on an earlier query for this repository (the first one after an update reads the whole repository); try again in a minute, or use search_code", nil)
-	case errors.As(err, &notReady):
+	case errors.As(err, &notReady) && notReady.State != "":
 		return model.NewKeyedError(model.ErrConflict, "code_intelligence_not_ready",
 			"code intelligence for this repository is not ready yet ("+notReady.State+")", map[string]string{"state": notReady.State})
 	case errors.Is(err, serenaclient.ErrNotReady):
@@ -464,8 +464,14 @@ func mapSymbolsError(ctx context.Context, err error, name string) error {
 		return model.NewKeyedError(model.ErrValidation, "symbol_file_unsupported", "no language server reads this file", nil)
 	case errors.Is(err, serenaclient.ErrTooLarge):
 		return model.NewKeyedError(model.ErrValidation, "symbol_answer_too_large", "the answer is too large; narrow it with a path, or leave out bodies", nil)
-	case errors.As(err, &query):
-		return model.NewKeyedError(model.ErrValidation, "symbol_query_failed", query.Text, nil)
+	case errors.Is(err, serenaclient.ErrQuery):
+		// A bare sentinel, or a QueryError with no text, has nothing to say
+		// beyond the sentinel's own message.
+		text := serenaclient.ErrQuery.Error()
+		if errors.As(err, &query) && query.Text != "" {
+			text = query.Text
+		}
+		return model.NewKeyedError(model.ErrValidation, "symbol_query_failed", text, nil)
 	}
 	return err
 }

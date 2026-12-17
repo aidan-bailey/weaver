@@ -269,6 +269,9 @@ func TestRepoCodeSymbols_ErrorMapping(t *testing.T) {
 		{"file unsupported", serenaclient.ErrFileUnsupported, model.ErrValidation, "symbol_file_unsupported", nil, "no language server"},
 		{"too large", serenaclient.ErrTooLarge, model.ErrValidation, "symbol_answer_too_large", nil, "too large"},
 		{"query failed", &serenaclient.QueryError{Text: "boom"}, model.ErrValidation, "symbol_query_failed", nil, "boom"},
+		{"not ready, empty state", &serenaclient.NotReadyError{}, model.ErrConflict, "code_intelligence_not_ready", nil, "not ready yet: "},
+		{"query failed, empty text", &serenaclient.QueryError{}, model.ErrValidation, "symbol_query_failed", nil, "query failed: "},
+		{"query failed, bare sentinel", serenaclient.ErrQuery, model.ErrValidation, "symbol_query_failed", nil, "query failed: "},
 	}
 	for method, call := range rcSymbolCalls(context.Background()) {
 		for _, tt := range tests {

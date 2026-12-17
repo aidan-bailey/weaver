@@ -89,6 +89,8 @@ test.describe('Item checks card', () => {
       () => api.setSystemSetting(request, adminToken, 'feature_semantic_search', false),
       () => api.setSystemSetting(request, adminToken, 'ollama_available', false),
       () => api.deleteModelProvider(request, adminToken),
+      // The last check's outcome, which the card shows to whoever opens it next.
+      () => api.deleteSystemSetting(request, adminToken, 'item_checks_status'),
       // The admin directory lists projects by name, 20 to a page: this one is not left behind.
       () => (projectKey ? api.deleteProject(request, adminToken, projectKey) : Promise.resolve()),
     ];

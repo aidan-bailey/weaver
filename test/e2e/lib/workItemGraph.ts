@@ -48,6 +48,8 @@ export interface GraphHandle {
   selectedNode(): string | null;
   /** Display IDs of the nodes with a card (zoomed in), sorted; [] while dots show. */
   cards(): string[];
+  /** Whether Sigma draws node labels: off while cards show. */
+  labels(): boolean;
 }
 
 type Handle = { workItemGraph?: GraphHandle };
@@ -92,6 +94,11 @@ export function selectedNode(page: Page) {
 /** Display IDs of the nodes drawn as cards, sorted; [] while dots show. */
 export function cardIds(page: Page) {
   return canvas(page).evaluate((el) => (el as unknown as Handle).workItemGraph!.cards());
+}
+
+/** Whether Sigma draws node labels (its renderLabels setting); cards replace them. */
+export function labelsDrawn(page: Page) {
+  return canvas(page).evaluate((el) => (el as unknown as Handle).workItemGraph!.labels());
 }
 
 /** The pointer is over a node: Sigma resolves the hover asynchronously and shows it through the canvas's cursor. */

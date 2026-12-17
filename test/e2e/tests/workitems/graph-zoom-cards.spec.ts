@@ -7,12 +7,17 @@ import {
   completeWorkItem,
   createBlockedPair,
   DOUBLE_CLICK_WINDOW_MS,
+  emptyCanvasPoint,
   findNode,
   graphCard,
+  highlightedNodes,
+  hoverNode,
   itemIn,
+  labelsDrawn,
   layoutCount,
   nodePagePoint,
   nodeState,
+  pointerOnNode,
   relate,
   selectedNode,
   selectionCard,
@@ -183,6 +188,45 @@ test.describe('Graph cards by zoom', () => {
     await expect(ring).toBeHidden();
     await zoomOutOfCards(page, ids);
     await expect(ring).toBeVisible();
+  });
+
+  test("cards take the place of Sigma's labels and of its hover, and the dots get both back", async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    const a = await itemIn(request, testUser, testProject.key, 'Label A', []);
+    const b = await itemIn(request, testUser, testProject.key, 'Label B', []);
+    await relate(request, testUser, testProject.key, a, b);
+    const ids = [a.display_id, b.display_id];
+    // The canvas's tooltip names the node; a card's type badge has a tooltip of its own.
+    const tooltip = page.getByRole('tooltip').filter({ hasText: a.display_id });
+
+    await page.goto(`/d/projects/${testProject.key}/graph`);
+    await waitReady(page);
+    expect(await labelsDrawn(page)).toBe(true);
+    // The dot's own hover, as the cursor shows it once Sigma has resolved it.
+    await hoverNode(page, a.display_id);
+    await expect.poll(() => pointerOnNode(page)).toBe(true);
+    await expect(tooltip).toBeVisible();
+    const empty = await emptyCanvasPoint(page, ids);
+    await page.mouse.move(empty.x, empty.y);
+    await expect.poll(() => pointerOnNode(page)).toBe(false);
+
+    await zoomIntoCardsOf(page, [a.display_id]);
+    expect(await labelsDrawn(page)).toBe(false);
+    // The pointer on the node is on its card: the canvas never hears of it, so no hover, tooltip or highlight,
+    // for a bounded wait longer than Sigma takes to resolve a hover.
+    await hoverNode(page, a.display_id);
+    await expect(zoomCard(page, a.display_id)).toBeVisible();
+    await page.waitForTimeout(1000);
+    expect(await pointerOnNode(page)).toBe(false);
+    await expect(tooltip).toHaveCount(0);
+    expect(await highlightedNodes(page)).toEqual([]);
+
+    await zoomOutOfCards(page, ids);
+    expect(await labelsDrawn(page)).toBe(true);
   });
 
   test('a card shows what its dot shows', async ({ request, testUser, testProject, page }) => {

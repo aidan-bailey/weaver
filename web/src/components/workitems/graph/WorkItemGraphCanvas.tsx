@@ -129,6 +129,8 @@ export interface WorkItemGraphTestHandle {
   selectedNode(): string | null
   /** Display IDs of the nodes with a card (the last set `onCards` reported), sorted; [] while dots show. */
   cards(): string[]
+  /** Whether Sigma draws node labels (its `renderLabels` setting): off while cards show. */
+  labels(): boolean
 }
 
 // Graphology's attribute types need index-signature-compatible object types, which interfaces are not.
@@ -919,6 +921,7 @@ export default function WorkItemGraphCanvas({
         return id !== null && g.hasNode(id) ? g.getNodeAttribute(id, 'displayId') : null
       },
       cards: () => reportedCards.flatMap((id) => (g.hasNode(id) ? [g.getNodeAttribute(id, 'displayId')] : [])).sort(),
+      labels: () => renderer.getSetting('renderLabels'),
     }
     const host = container as HTMLDivElement & { workItemGraph?: WorkItemGraphTestHandle }
     host.workItemGraph = handle

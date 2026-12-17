@@ -104,7 +104,7 @@ export function ItemProblems({ projectKey, itemNumber, readOnly }: ItemProblemsP
         {statements.map(([key, text]) =>
           text ? (
             <p key={key} className="text-xs text-gray-600 dark:text-gray-400 pl-6">
-              <span className="font-medium">{t(key)}:</span> “{text}”
+              {t('itemChecks.problems.quoted', { label: t(key), text })}
             </p>
           ) : null,
         )}

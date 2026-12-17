@@ -20,6 +20,7 @@ const enKeys = Object.keys(en).sort()
 const SAME_VALUE_ALLOWED = new Set([
   // Brand / proper nouns / loanwords identical across languages
   'loom.title',
+  'itemChecks.problems.quoted', // pt, ko: the same curly quotes and colon as English
   'assistant.version', // "Claude Code {{version}}": a product name and a number
   'agent.turns.claude',
   'memories.author.claude', // the product name

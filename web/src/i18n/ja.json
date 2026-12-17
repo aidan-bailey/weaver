@@ -2696,6 +2696,7 @@
   "itemChecks.problems.hide": "非表示",
   "itemChecks.problems.loadFailed": "考えられる問題を読み込めませんでした。",
   "itemChecks.problems.changeFailed": "検出結果を変更できませんでした。",
+  "itemChecks.problems.quoted": "{{label}}：「{{text}}」",
   "subItems.title": "サブアイテム",
   "subItems.create": "作成",
   "subItems.linkExisting": "既存をリンク",

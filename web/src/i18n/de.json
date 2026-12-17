@@ -2696,6 +2696,7 @@
   "itemChecks.problems.hide": "Ausblenden",
   "itemChecks.problems.loadFailed": "Mögliche Probleme konnten nicht geladen werden.",
   "itemChecks.problems.changeFailed": "Der Befund konnte nicht geändert werden.",
+  "itemChecks.problems.quoted": "{{label}}: „{{text}}“",
   "subItems.title": "Unterelemente",
   "subItems.create": "Erstellen",
   "subItems.linkExisting": "Vorhandenes verknüpfen",

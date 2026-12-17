@@ -2696,6 +2696,7 @@
   "itemChecks.problems.hide": "隐藏",
   "itemChecks.problems.loadFailed": "无法加载可能的问题。",
   "itemChecks.problems.changeFailed": "无法更改该发现。",
+  "itemChecks.problems.quoted": "{{label}}：「{{text}}」",
   "subItems.title": "子工作项",
   "subItems.create": "创建",
   "subItems.linkExisting": "关联现有项",

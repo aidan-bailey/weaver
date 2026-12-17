@@ -2696,6 +2696,7 @@
   "itemChecks.problems.hide": "إخفاء",
   "itemChecks.problems.loadFailed": "تعذّر تحميل المشكلات المحتملة.",
   "itemChecks.problems.changeFailed": "تعذّر تغيير النتيجة.",
+  "itemChecks.problems.quoted": "{{label}}: «{{text}}»",
   "subItems.title": "العناصر الفرعية",
   "subItems.create": "إنشاء",
   "subItems.linkExisting": "ربط عنصر حالي",

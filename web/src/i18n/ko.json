@@ -2696,6 +2696,7 @@
   "itemChecks.problems.hide": "숨기기",
   "itemChecks.problems.loadFailed": "가능한 문제를 불러오지 못했습니다.",
   "itemChecks.problems.changeFailed": "검사 결과를 변경하지 못했습니다.",
+  "itemChecks.problems.quoted": "{{label}}: “{{text}}”",
   "subItems.title": "하위 항목",
   "subItems.create": "생성",
   "subItems.linkExisting": "기존 항목 연결",

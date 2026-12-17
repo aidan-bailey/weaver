@@ -2696,6 +2696,7 @@
   "itemChecks.problems.hide": "Ocultar",
   "itemChecks.problems.loadFailed": "No se pudieron cargar los posibles problemas.",
   "itemChecks.problems.changeFailed": "No se pudo cambiar el hallazgo.",
+  "itemChecks.problems.quoted": "{{label}}: «{{text}}»",
   "subItems.title": "Subelementos",
   "subItems.create": "Crear",
   "subItems.linkExisting": "Vincular existente",

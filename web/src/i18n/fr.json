@@ -2696,6 +2696,7 @@
   "itemChecks.problems.hide": "Masquer",
   "itemChecks.problems.loadFailed": "Impossible de charger les problèmes possibles.",
   "itemChecks.problems.changeFailed": "Impossible de modifier le constat.",
+  "itemChecks.problems.quoted": "{{label}} : « {{text}} »",
   "subItems.title": "Sous-éléments",
   "subItems.create": "Créer",
   "subItems.linkExisting": "Lier un élément existant",

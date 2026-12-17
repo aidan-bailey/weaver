@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { loginUrlFor } from '../utils/loginRedirect'
 
 const TOKEN_KEY = 'weaver_token'
 
@@ -49,7 +50,7 @@ api.interceptors.response.use(
       const isAuthEndpoint = url.startsWith('/auth/login') || url.startsWith('/auth/discord')
       if (!isAuthEndpoint) {
         localStorage.removeItem(TOKEN_KEY)
-        window.location.href = '/login'
+        window.location.href = loginUrlFor(window.location)
       }
     }
     return Promise.reject(error)

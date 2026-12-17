@@ -399,15 +399,61 @@ func (r *LoomSessionRepository) SetLoomSessionID(ctx context.Context, id uuid.UU
 		`UPDATE loom_sessions SET loom_session_id = $2, updated_at = now() WHERE id = $1`, id, loomID)
 }
 
-// UpdateState stores loom's state as read at `at` (its since as loom wrote it) and clears sync_error.
-// An ended row is left alone.
+// updateLoomSessionStateQuery stores loom's state and maintains the wait columns. `$6` is loom's
+// since as loom wrote it, stored as text in status_since; `$7` is when it was read; `$8` is the
+// same since parsed (NULL when none or unparseable, parseLoomSince). A session "waits" by the
+// Feed's predicate on group and verdict (needs_you, or your_turn with verdict done). Every
+// right-hand side reads the row as it was before the statement, under its row lock, so two
+// callers storing the same change agree: the first starts the wait, the second leaves it
+// unchanged. A new wait starts at the later of `$8` and the row's previous synced_at, or at `$7`
+// when loom sent none. The start is deliberately not capped at `$7`: a since slightly ahead of
+// this host's clock must still compare equal to itself at the next store, or `$8 > wait_since`
+// would read one wait as two and clear its mark.
+//
+// The waits predicate appears three times in this repository: twice here, once for each
+// column, and in loomSessionWaitsSQL. They change together. Every bare parameter inside a CASE
+// carries a cast, for Postgres cannot infer its type there (TestUpdateLoomSessionStateQuery_Shape).
+const updateLoomSessionStateQuery = `UPDATE loom_sessions
+	SET status = $2, session_group = NULLIF($3, ''), verdict = NULLIF($4, ''), wait_reason = NULLIF($5, ''),
+	    status_since = NULLIF($6, ''), synced_at = $7, sync_error = NULL, updated_at = now(),
+	    wait_since = CASE
+	        WHEN NOT ($3 = 'needs_you' OR ($3 = 'your_turn' AND $4 = 'done')) THEN NULL
+	        WHEN wait_since IS NULL
+	          OR NOT COALESCE(session_group = 'needs_you' OR (session_group = 'your_turn' AND verdict = 'done'), false)
+	          OR $8::timestamptz > wait_since
+	        THEN CASE WHEN $8::timestamptz IS NULL THEN $7::timestamptz
+	                  ELSE GREATEST($8::timestamptz, synced_at) END
+	        ELSE wait_since END,
+	    wait_notified_at = CASE
+	        WHEN NOT ($3 = 'needs_you' OR ($3 = 'your_turn' AND $4 = 'done')) THEN NULL
+	        WHEN wait_since IS NULL
+	          OR NOT COALESCE(session_group = 'needs_you' OR (session_group = 'your_turn' AND verdict = 'done'), false)
+	          OR $8::timestamptz > wait_since
+	        THEN NULL
+	        ELSE wait_notified_at END
+	WHERE id = $1 AND ended_at IS NULL`
+
+// parseLoomSince reads loom's since (RFC 3339, fractional seconds and offsets included) as a
+// time in UTC, or nil when it is blank or does not parse.
+func parseLoomSince(s string) *time.Time {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return nil
+	}
+	t = t.UTC()
+	return &t
+}
+
+// UpdateState stores loom's state as read at `at` (its since as loom wrote it), clears
+// sync_error and records when the current wait began (loom's since is its own start of it). An
+// ended row is left alone.
 func (r *LoomSessionRepository) UpdateState(ctx context.Context, id uuid.UUID, st model.LoomSessionState, at time.Time) error {
-	return r.exec(ctx, "updating loom session state",
-		`UPDATE loom_sessions
-		 SET status = $2, session_group = NULLIF($3, ''), verdict = NULLIF($4, ''), wait_reason = NULLIF($5, ''),
-		     status_since = NULLIF($6, ''), synced_at = $7, sync_error = NULL, updated_at = now()
-		 WHERE id = $1 AND ended_at IS NULL`,
-		id, st.Status, st.Group, st.Verdict, st.WaitReason, st.Since, at.UTC())
+	var since any // SQL NULL when loom sent no since, or one that does not parse
+	if t := parseLoomSince(st.Since); t != nil {
+		since = *t
+	}
+	return r.exec(ctx, "updating loom session state", updateLoomSessionStateQuery,
+		id, st.Status, st.Group, st.Verdict, st.WaitReason, st.Since, at.UTC(), since)
 }
 
 // SetSyncError records why loom could not be read at `at`.
@@ -1028,8 +1074,56 @@ var assignedActiveSessionsSelect = `SELECT ` + qualifiedLoomSessionColumns + `, 
 // sessions come first, then newest first. Sessions being closed are left out.
 var needsYouForUserQuery = assignedActiveSessionsSelect + `
 	  AND ls.close_requested_at IS NULL
-	  AND (ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done'))
+	  AND ` + loomSessionWaitsSQL + `
 	ORDER BY (ls.session_group = 'needs_you') DESC, ls.created_at DESC`
+
+// loomSessionWaitsSQL is the Feed's rule for which sessions wait on a person: needs-you, or
+// done and awaiting review. The Feed (needsYouForUserQuery) and the check's claim
+// (claimDueWaitsQuery) are built from it; updateLoomSessionStateQuery holds it twice more, in
+// the shape its CASE expressions need, and changes with it.
+const loomSessionWaitsSQL = `(ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done'))`
+
+// claimDueWaitsQuery is the Feed's own rule (needsYouForUserQuery) for every user at once, and
+// one UPDATE that marks what it finds: `$1` is the latest start of a wait that is due, `$2` is
+// now. A wait is claimed whether or not its assignee has a device, so a device added later is
+// not buzzed about an old wait. The mark is what makes the check send each wait at most once; a
+// new wait clears it in updateLoomSessionStateQuery.
+const claimDueWaitsQuery = `UPDATE loom_sessions ls
+	SET wait_notified_at = $2
+	FROM work_items w, projects p, namespaces ns, project_members pm, users u
+	WHERE w.id = ls.work_item_id AND p.id = w.project_id AND ns.id = p.namespace_id
+	  AND pm.project_id = p.id AND pm.user_id = w.assignee_id AND pm.role IN ('owner', 'admin', 'member', 'viewer')
+	  AND u.id = w.assignee_id AND u.is_active
+	  AND ls.ended_at IS NULL AND ls.close_requested_at IS NULL
+	  AND ` + loomSessionWaitsSQL + `
+	  AND w.deleted_at IS NULL AND p.deleted_at IS NULL
+	  AND ls.wait_since <= $1 AND ls.wait_notified_at IS NULL
+	RETURNING ls.id, w.assignee_id, ns.slug, p.key, w.item_number, w.title, ls.session_group, COALESCE(ls.wait_reason, ''), ls.wait_since`
+
+// ClaimDueWaits marks every session wait that began at or before startedBy, and that the Feed
+// shows its assignee, as told at now, and returns them. Each wait is returned by one call only,
+// even across processes: the one UPDATE decides, under the rows' locks.
+func (r *LoomSessionRepository) ClaimDueWaits(ctx context.Context, startedBy, now time.Time) ([]model.DueSessionWait, error) {
+	rows, err := r.db.QueryContext(ctx, claimDueWaitsQuery, startedBy.UTC(), now.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("claiming due session waits: %w", err)
+	}
+	defer rows.Close()
+	var out []model.DueSessionWait
+	for rows.Next() {
+		var w model.DueSessionWait
+		if err := rows.Scan(&w.SessionID, &w.UserID, &w.Namespace, &w.ProjectKey, &w.ItemNumber,
+			&w.ItemTitle, &w.Group, &w.WaitReason, &w.WaitSince); err != nil {
+			return nil, fmt.Errorf("scanning a due session wait: %w", err)
+		}
+		w.WaitSince = w.WaitSince.UTC()
+		out = append(out, w)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("claiming due session waits: %w", err)
+	}
+	return out, nil
+}
 
 // activeForUserQuery lists every active session on the user's assigned items
 // (see assignedActiveSessionsSelect), the ones being closed kept, for the Agents

@@ -40,5 +40,11 @@
   "email.invite.subject": "プロジェクト{{projectName}}に招待されました",
   "email.invite.intro": "<strong>{{inviterName}}</strong>があなたをプロジェクト<strong>{{projectName}}</strong>に<strong>{{role}}</strong>として参加するよう招待しました。",
   "email.invite.cta": "招待を承諾",
-  "email.invite.footer": "このメールは、Weaverプロジェクトに招待されたために送信されました。この招待に心当たりがない場合は、このメールを無視してください。"
+  "email.invite.footer": "このメールは、Weaverプロジェクトに招待されたために送信されました。この招待に心当たりがない場合は、このメールを無視してください。",
+
+  "push.session.needs_you": "エージェントがあなたを待っています。",
+  "push.session.done": "エージェントが作業を終え、あなたのレビューを待っています。",
+  "push.chat.reply": "{{agent}} があなたの返信を待っています。",
+  "push.chat.approval": "{{agent}} があなたの承認を待っています。",
+  "push.test.body": "このデバイスの通知はオンになっています。"
 }

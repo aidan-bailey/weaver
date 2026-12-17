@@ -24,6 +24,7 @@ var (
 	ErrUnavailable             = errors.New("dependency unavailable")
 	ErrUnprocessable           = errors.New("unprocessable request")
 	ErrTooManyLoginAttempts    = errors.New("too many login attempts")
+	ErrTooManyRequests         = errors.New("too many requests")
 )
 
 // KeyedError wraps an error with a stable error key and interpolation params

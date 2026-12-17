@@ -40,5 +40,11 @@
   "email.invite.subject": "您已被邀请加入项目 {{projectName}}",
   "email.invite.intro": "<strong>{{inviterName}}</strong> 邀请您以 <strong>{{role}}</strong> 身份加入项目 <strong>{{projectName}}</strong>。",
   "email.invite.cta": "接受邀请",
-  "email.invite.footer": "您收到此邮件是因为有人邀请您加入 Weaver 项目。如果您不认识此邀请，可以安全地忽略此邮件。"
+  "email.invite.footer": "您收到此邮件是因为有人邀请您加入 Weaver 项目。如果您不认识此邀请，可以安全地忽略此邮件。",
+
+  "push.session.needs_you": "有一个智能体正在等你。",
+  "push.session.done": "有一个智能体已完成工作，正在等待你的审核。",
+  "push.chat.reply": "{{agent}} 正在等待你的回复。",
+  "push.chat.approval": "{{agent}} 正在等待你的批准。",
+  "push.test.body": "此设备已开启通知。"
 }

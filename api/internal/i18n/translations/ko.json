@@ -40,5 +40,11 @@
   "email.invite.subject": "프로젝트 {{projectName}}에 초대되었습니다",
   "email.invite.intro": "<strong>{{inviterName}}</strong>님이 프로젝트 <strong>{{projectName}}</strong>에 <strong>{{role}}</strong>(으)로 참여하도록 초대했습니다.",
   "email.invite.cta": "초대 수락",
-  "email.invite.footer": "이 이메일은 누군가가 Weaver 프로젝트에 초대하여 발송되었습니다. 이 초대를 인식하지 못하시면 이 이메일을 무시하셔도 됩니다."
+  "email.invite.footer": "이 이메일은 누군가가 Weaver 프로젝트에 초대하여 발송되었습니다. 이 초대를 인식하지 못하시면 이 이메일을 무시하셔도 됩니다.",
+
+  "push.session.needs_you": "에이전트가 당신을 기다리고 있습니다.",
+  "push.session.done": "에이전트가 작업을 마치고 검토를 기다리고 있습니다.",
+  "push.chat.reply": "{{agent}}이(가) 답장을 기다리고 있습니다.",
+  "push.chat.approval": "{{agent}}이(가) 승인을 기다리고 있습니다.",
+  "push.test.body": "이 기기의 알림이 켜져 있습니다."
 }

@@ -40,5 +40,11 @@
   "email.invite.subject": "تمت دعوتك إلى مشروع {{projectName}}",
   "email.invite.intro": "قام <strong>{{inviterName}}</strong> بدعوتك للانضمام إلى مشروع <strong>{{projectName}}</strong> بصفة <strong>{{role}}</strong>.",
   "email.invite.cta": "قبول الدعوة",
-  "email.invite.footer": "لقد تلقيت هذا البريد الإلكتروني لأن شخصًا ما دعاك إلى مشروع في Weaver. إذا لم تتعرف على هذه الدعوة، يمكنك تجاهل هذا البريد الإلكتروني."
+  "email.invite.footer": "لقد تلقيت هذا البريد الإلكتروني لأن شخصًا ما دعاك إلى مشروع في Weaver. إذا لم تتعرف على هذه الدعوة، يمكنك تجاهل هذا البريد الإلكتروني.",
+
+  "push.session.needs_you": "هناك وكيل ينتظرك.",
+  "push.session.done": "أنهى أحد الوكلاء عمله وينتظر مراجعتك.",
+  "push.chat.reply": "{{agent}} ينتظر ردك.",
+  "push.chat.approval": "{{agent}} ينتظر موافقتك.",
+  "push.test.body": "الإشعارات مفعّلة على هذا الجهاز."
 }

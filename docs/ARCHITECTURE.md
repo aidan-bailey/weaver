@@ -49,7 +49,9 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror`, `repository.sends` and
   `pull_requests.heads` when `MIRROR_DIR` is set, `loom.merges` when loom and `MIRROR_DIR` are both
   set, `loom.workspaces` when loom is configured, `repository.issues` and `repository.ci` (always scheduled; each asks its sync setting before
-  every claim), `item_check.run` (always scheduled; it asks the item checks switch before every claim), and
+  every claim), `item_check.run` (always scheduled; it asks the item checks switch before every claim),
+  `push.feed` (always scheduled; it claims every due wait, whether or not its user has a device, and
+  reads `feature_assistant_waiting` before claiming chat verdicts), and
   `memory.ingest` and `memory.curate` when Graphiti is configured, plus `memory.embed` when
   `OLLAMA_URL` is also set).
 
@@ -2307,6 +2309,68 @@ the switch on and each call is skipped.
   (`{"verdict", "gist", "at"}`), or `null` with none, on General and temp chats, and while the switch is off.
   Turning the switch off clears nothing; a verdict outlives only a chat in which nothing has happened since.
   Each tab also carries `created_at`, when its conversation was created (UTC).
+
+### Phone notifications
+
+A phone buzzes when an entry has been on a user's Feed for one minute, once per wait, on each of the user's
+devices. The web app is installable (a manifest, icons and a service worker) because an iPhone delivers Web
+Push only to a site on the Home Screen. Migration `000123_feed_push` adds the schema; rules for changing it are
+in [`docs/claude/feed-push-notifications.md`](claude/feed-push-notifications.md).
+
+- **Tables and columns.** `push_subscriptions` holds one row per device (`user_id`, a unique `endpoint`, the
+  browser's `p256dh` and `auth` keys, `user_agent`, `created_at`, `updated_at`, `last_success_at`).
+  `push_vapid_keys` holds the instance's one VAPID key pair, the private half encrypted by `crypto.Encryptor`;
+  the API and the worker may both need it first, so `PushRepository.EnsureKeys` inserts if absent and both read
+  what the table holds. `loom_sessions` gains `wait_since` (when the current wait began; null while not
+  waiting) and `wait_notified_at` (when the check claimed it), and `assistant_conversations` gains
+  `attention_notified_at`. The migration marks every wait and verdict that exists when it runs as told.
+- **The wait rule.** `LoomSessionRepository.UpdateState` (`api/internal/repository/loom_session.go`), the one
+  method that stores a session's state, sets both session columns in its one `UPDATE`, from the row's old values
+  and the state being stored. Its callers, all through `AgentSessionService.applyState` (the API's live feed, `Get`, the worker's `loom.sync`, the
+  close machine, and `readPromptState`, which a prompt send reads first) differ in which runs when, so the rule cannot live in any one of them; the statement reads the old
+  row under its row lock, so two callers storing the same change agree. A session waits by the Feed's
+  predicate (`needs_you`, or `your_turn` with verdict `done`). Not waiting clears both columns. A wait that
+  begins sets `wait_since` and clears the mark; so does a stored loom `since` later than `wait_since`, which
+  tells a new wait from the one before when nobody saw the session working in between. The start is loom's
+  `since` when given (loom's text, stored as `status_since` and parsed by `parseLoomSince`), never before the
+  row's previous `synced_at`, else the time of the read; it is not capped at now, so loom's clock and Weaver's
+  must agree. An ended row is left alone. A chat verdict's wait starts at the stored `attention_at`, and
+  `setAttentionQuery` and `clearAttentionQuery` clear `attention_notified_at`.
+- **The check.** The worker's `push.feed` task (`api/cmd/worker/main.go`, every `PushCheckInterval`, 15 s,
+  bounded by `PushCheckBudget`) runs `FeedPushService.Check` (`api/internal/service/push_feed.go`). It claims
+  every session wait at least `PushWaitDelay` (60 s) old that the Feed shows its assignee
+  (`LoomSessionRepository.ClaimDueWaits`, one `UPDATE ... RETURNING`), then every chat verdict
+  (`AssistantRepository.ClaimDueAttention`, only while `feature_assistant_waiting` is on and the owner is still
+  an active admin), and only then sends: a crash in between loses that buzz rather than repeating it. A wait is
+  claimed whether or not its assignee has a device, so a device added later gets no backlog.
+- **Approvals.** A chat's pending approval is not stored; it lives in `AssistantService`'s memory in the API
+  process. `AssistantService` starts a `PushWaitDelay` timer per approval, and the timer, if that approval is
+  still pending and its stretch of pending approvals has not told yet, calls `FeedPushService.ApprovalWaiting`.
+  The stretch ends when the pending list empties. An API restart loses the timers and the approvals together.
+- **The sender.** `PushService` (`api/internal/service/push.go`) owns subscriptions, keys and sending, and both
+  processes build one. `Notify` encrypts the payload per device (RFC 8291, `aes128gcm`) and `webpush.Sender`
+  (`api/internal/webpush/sender.go`) posts it with a VAPID header, a 12-hour TTL and high urgency, 10 seconds
+  per attempt, and retries a 429, a 5xx or a transport error twice. 404 and 410 delete the subscription; any
+  other refusal is logged and the subscription kept. The payload is Declarative Web Push JSON
+  (`{"web_push": 8030, "notification": {...}}`), which Safari 18.4 and later can show without the service
+  worker; `ellipsize` (`api/internal/service/push_text.go`) cuts titles at 100 characters and bodies at 200.
+  Links are absolute, built from `BASE_URL` by `api/internal/weburl`.
+- **The host rule.** An endpoint is accepted, and sent to, only when it is an `https` URL on one of
+  `webpush.DefaultHosts` (`push.apple.com` and subdomains, `fcm.googleapis.com`,
+  `updates.push.services.mozilla.com`, `notify.windows.com` and subdomains). `EndpointAllowed` runs when a
+  subscription is stored and again before each send, and the sender follows no redirects. The list is a
+  constructor input, not a setting.
+- **The routes** (signed in, under `/api/v1/user/push`): `GET /` returns the public key; `POST /subscriptions`
+  upserts a device by endpoint, moving the row to the caller (a device belongs to whoever is signed in on it),
+  and keeps the caller's 20 most recently updated; `DELETE /subscriptions?endpoint=` removes the caller's
+  device; `POST /test` sends the test notification to one of the caller's devices and reports the push
+  service's answer, at most once every 10 seconds per user (429 `push_test_too_soon`).
+- **The service worker.** `web/public/sw.js` is plain JavaScript at a fixed address so its scope is the whole
+  site. It shows the notification a push describes (a generic one when the payload cannot be read), opens the
+  link on a tap (a link to another origin opens the Feed on its own origin instead), and takes over at once on install. It has no `fetch`
+  handler and caches nothing. `docker/nginx.conf` serves it and `manifest.webmanifest` with
+  `Cache-Control: no-cache` and `/icons/` for a day. `registerServiceWorker` and the device section
+  (`web/src/utils/pushDevice.ts`, `web/src/components/preferences/PushDeviceSection.tsx`) are the client.
 
 ### Blocking dependencies
 

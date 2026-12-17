@@ -65,5 +65,11 @@
 
   "email.oncall.cta": "View on-call schedule",
   "email.oncall.rotation.footer": "This is an automated on-call rotation notification from Weaver.",
-  "email.oncall.override.footer": "This is an automated on-call override notification from Weaver."
+  "email.oncall.override.footer": "This is an automated on-call override notification from Weaver.",
+
+  "push.session.needs_you": "An agent is waiting on you.",
+  "push.session.done": "An agent finished and is waiting for your review.",
+  "push.chat.reply": "{{agent}} is waiting on your reply.",
+  "push.chat.approval": "{{agent}} is waiting for your approval.",
+  "push.test.body": "Notifications are on for this device."
 }

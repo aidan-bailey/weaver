@@ -619,8 +619,8 @@ func (h *PullRequestHandler) LinkItem(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// The link is stored, so the caller is not told it failed: a retry
 		// would answer that the item is already linked. It gets the pull
-		// request as it was loaded before the link, whose item list may lack
-		// the new link.
+		// request as loaded before the link, with no items and no session:
+		// the read that fills them is the one that failed.
 		log.Ctx(r.Context()).Warn().Err(err).Str("pull_request_id", pr.ID.String()).
 			Msg("link item: could not re-read the pull request after linking")
 		detail = &service.PullRequestDetail{PullRequest: *pr}

@@ -269,6 +269,14 @@ test.describe('Send to GitHub', () => {
       expect(refresh.status()).toBe(403);
       expect(await refresh.text()).not.toContain('"token"');
 
+      // Nor can it set a password, which answers with a session token.
+      const change = await request.post(`${BASE_URL}/api/v1/auth/change-password`, {
+        headers: { Authorization: `Bearer ${repo.key}` },
+        data: { old_password: '', new_password: 'a-password-the-key-chose' },
+      });
+      expect(change.status()).toBe(403);
+      expect(await change.text()).not.toContain('"token"');
+
       // Nothing reached GitHub.
       expect(await api.getGitHubStubRefs(request, repo.name)).toEqual(refsBefore);
     });

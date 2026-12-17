@@ -587,11 +587,18 @@ type changePasswordRequest struct {
 	NewPassword string `json:"new_password"`
 }
 
-// ChangePassword handles POST /api/v1/auth/change-password.
+// ChangePassword handles POST /api/v1/auth/change-password. Only a session may
+// change a password: a user with no password (an OAuth-only account) sets a
+// first one without proving an old one, and the answer carries a session
+// token, so a key allowed here could sign itself in as a browser session.
 func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	info := model.AuthInfoFromContext(r.Context())
 	if info == nil {
 		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	if info.KeyType != "" {
+		writeError(w, http.StatusForbidden, CodeForbidden, "a password can be changed only after signing in, not with an API key")
 		return
 	}
 

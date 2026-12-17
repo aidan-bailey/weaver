@@ -47,6 +47,21 @@ func (f *fakeLookups) record(name string, keys ...string) {
 	f.asked[name] = append(f.asked[name], keys...)
 }
 
+func uuidStrings(ids []uuid.UUID) []string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = id.String()
+	}
+	return out
+}
+
+// askedFor is every key the named lookup was asked for, over all its calls.
+func (f *fakeLookups) askedFor(name string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.asked[name]...)
+}
+
 func (f *fakeLookups) callCount(name string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -56,7 +71,7 @@ func (f *fakeLookups) callCount(name string) int {
 func (f *fakeLookups) KeyOwners(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]KeyOwner, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.record("KeyOwners")
+	f.record("KeyOwners", uuidStrings(ids)...)
 	out := map[uuid.UUID]KeyOwner{}
 	for _, id := range ids {
 		if o, ok := f.owners[id]; ok {
@@ -69,7 +84,7 @@ func (f *fakeLookups) KeyOwners(_ context.Context, ids []uuid.UUID) (map[uuid.UU
 func (f *fakeLookups) Items(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]ItemRef, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.record("Items")
+	f.record("Items", uuidStrings(ids)...)
 	out := map[uuid.UUID]ItemRef{}
 	for _, id := range ids {
 		if v, ok := f.items[id]; ok {
@@ -82,7 +97,7 @@ func (f *fakeLookups) Items(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]I
 func (f *fakeLookups) ProjectNamespaces(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]NamespaceRef, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.record("ProjectNamespaces")
+	f.record("ProjectNamespaces", uuidStrings(ids)...)
 	out := map[uuid.UUID]NamespaceRef{}
 	for _, id := range ids {
 		if v, ok := f.projects[id]; ok {
@@ -111,7 +126,7 @@ func (f *fakeLookups) NamespacesBySlug(_ context.Context, slugs []string) (map[s
 func (f *fakeLookups) UserEmails(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.record("UserEmails")
+	f.record("UserEmails", uuidStrings(ids)...)
 	out := map[uuid.UUID]string{}
 	for _, id := range ids {
 		if v, ok := f.emails[id]; ok {
@@ -488,32 +503,78 @@ func TestResolver_SkipsKeysItMustNotLookUp(t *testing.T) {
 	}
 }
 
-// One lookup per kind for a batch, with each ID asked for once, and a repeat
-// batch served from the cache.
+// One lookup per kind for a batch, with each distinct ID asked for once, and a
+// repeat batch served from the cache.
 func TestResolver_BatchesDistinctIDs(t *testing.T) {
 	f := newFakeLookups()
-	user, ns := uuid.New(), uuid.New()
+	user, ns, key, item, project := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	f.emails[user] = "a@example.com"
 	f.namespaces["acme"] = NamespaceRef{ID: ns, Slug: "acme"}
 	r, _ := newTestResolver(f)
 
+	// Five request entries share a user, a slug, a key and an item; five task
+	// entries share a project, which only an entry with no namespace and no
+	// item asks for.
 	var entries []model.ServerLogEntry
 	for range 5 {
-		e := apiEntry()
-		e.UserID, e.NamespaceSlug = ptr(user), "acme"
+		e := keyEntry(key)
+		e.UserID, e.NamespaceSlug, e.WorkItemID = ptr(user), "acme", ptr(item)
 		entries = append(entries, e)
 	}
-	r.Resolve(context.Background(), entries)
-	if f.callCount("UserEmails") != 1 || f.callCount("NamespacesBySlug") != 1 {
-		t.Errorf("calls = %v, want one of each", f.calls)
+	for range 5 {
+		entries = append(entries, model.ServerLogEntry{ID: uuid.Must(uuid.NewV7()), Kind: model.ServerLogKindTask, ProjectID: ptr(project)})
 	}
-	if got := f.asked["NamespacesBySlug"]; len(got) != 1 {
-		t.Errorf("slugs asked for = %v, want one", got)
+	r.Resolve(context.Background(), entries)
+	for name, want := range map[string]string{
+		"UserEmails": user.String(), "NamespacesBySlug": "acme", "KeyOwners": key.String(),
+		"Items": item.String(), "ProjectNamespaces": project.String(),
+	} {
+		if got := f.callCount(name); got != 1 {
+			t.Errorf("%s called %d times, want 1", name, got)
+		}
+		if got := f.askedFor(name); len(got) != 1 || got[0] != want {
+			t.Errorf("%s asked for %v, want [%s] once", name, got, want)
+		}
 	}
 
-	r.Resolve(context.Background(), []model.ServerLogEntry{entries[0]})
-	if f.callCount("UserEmails") != 1 || f.callCount("NamespacesBySlug") != 1 {
-		t.Errorf("a repeat batch looked up again: %v", f.calls)
+	r.Resolve(context.Background(), []model.ServerLogEntry{entries[0], entries[5]})
+	for _, name := range []string{"UserEmails", "NamespacesBySlug", "KeyOwners", "Items", "ProjectNamespaces"} {
+		if got := f.callCount(name); got != 1 {
+			t.Errorf("a repeat batch called %s again: %d calls", name, got)
+		}
+	}
+}
+
+// A full lookup cache is emptied for the next new key, without a scan for
+// what has expired: afterwards it holds that key alone, though half of what
+// it held was still live.
+func TestTTLCache_FullCacheIsEmptiedForANewKey(t *testing.T) {
+	c := newTTLCache[int, string](time.Minute)
+	t0 := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	for i := range lookupCacheCap {
+		at := t0
+		if i%2 == 1 {
+			at = t0.Add(30 * time.Second)
+		}
+		c.put(i, "v", true, at)
+	}
+	// Past the first half's expiry, inside the second half's.
+	now := t0.Add(time.Minute + time.Second)
+	c.put(lookupCacheCap, "new", true, now)
+	if len(c.m) != 1 {
+		t.Fatalf("cache holds %d entries after a put at the cap, want 1", len(c.m))
+	}
+	if v, found, hit := c.get(lookupCacheCap, now); !hit || !found || v != "new" {
+		t.Errorf("the new key reads %q found=%v hit=%v, want it held", v, found, hit)
+	}
+	// A key already held is updated in place, at the cap too.
+	full := newTTLCache[int, string](time.Minute)
+	for i := range lookupCacheCap {
+		full.put(i, "v", true, t0)
+	}
+	full.put(0, "again", true, t0)
+	if len(full.m) != lookupCacheCap {
+		t.Errorf("updating a held key at the cap left %d entries, want %d", len(full.m), lookupCacheCap)
 	}
 }
 

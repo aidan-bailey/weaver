@@ -339,15 +339,11 @@ func (c *ttlCache[K, V]) get(k K, now time.Time) (V, bool, bool) {
 }
 
 func (c *ttlCache[K, V]) put(k K, v V, found bool, now time.Time) {
+	// A full cache is emptied without a scan for expired entries: the scan
+	// would run on every insert while the cache stays near its cap, and
+	// nothing in it is worth more than a lookup.
 	if _, ok := c.m[k]; !ok && len(c.m) >= lookupCacheCap {
-		for key, e := range c.m {
-			if !now.Before(e.expires) {
-				delete(c.m, key)
-			}
-		}
-		if len(c.m) >= lookupCacheCap {
-			clear(c.m)
-		}
+		clear(c.m)
 	}
 	c.m[k] = ttlEntry[V]{v: v, found: found, expires: now.Add(c.ttl)}
 }

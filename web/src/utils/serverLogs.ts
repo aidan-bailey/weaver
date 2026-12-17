@@ -32,7 +32,8 @@ const RANGE_MS: Record<ServerLogRange, number> = {
 /** The API rejects a `q` longer than this, in characters. */
 const QUERY_MAX = 200
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const RFC3339_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i
+// Case-sensitive like Go's time.Parse(time.RFC3339, …), which the API uses: a lower-case `t` or `z` is refused there.
+const RFC3339_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:Z|([+-])(\d{2}):(\d{2}))$/
 const METHOD_RE = /^[A-Za-z]{1,10}$/
 
 /** URL params this module owns; a caller keeps every other param (e.g. tab). `entry` is the open detail's ID: the view reads and writes it, and it is not part of the filter. */
@@ -65,22 +66,51 @@ function uuidParam(raw: string | null): string | undefined {
   return v && UUID_RE.test(v) ? v : undefined
 }
 
-function timeParam(raw: string | null): string | undefined {
-  const v = raw?.trim()
-  return v && RFC3339_RE.test(v) && !Number.isNaN(Date.parse(v)) ? v : undefined
+interface ParsedTime {
+  text: string
+  /** Whole seconds since the epoch. */
+  seconds: number
+  /** The fraction of a second as nine digits, so equal-length strings compare as the instants do. */
+  nanos: string
 }
 
-/** Reads the filter from the URL. A value the API would refuse is dropped, and `range` wins over `from` and `to`. */
+/** A time the API accepts (RFC 3339, real calendar and clock fields, no leap second) as text and instant; undefined for anything else. */
+function parseTime(raw: string | null): ParsedTime | undefined {
+  const text = raw?.trim()
+  const m = text?.match(RFC3339_RE)
+  if (!text || !m) return undefined
+  const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number)
+  const offsetHours = Number(m[9] ?? 0)
+  const offsetMinutes = Number(m[10] ?? 0)
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const monthDays = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  if (month < 1 || month > 12 || day < 1 || day > monthDays[month - 1]) return undefined
+  if (hour > 23 || minute > 59 || second > 59 || offsetHours > 23 || offsetMinutes > 59) return undefined
+  // setUTCFullYear, since Date.UTC reads a year below 100 as 19xx.
+  const at = new Date(0)
+  at.setUTCFullYear(year, month - 1, day)
+  at.setUTCHours(hour, minute, second, 0)
+  const offsetSeconds = (offsetHours * 60 + offsetMinutes) * 60 * (m[8] === '-' ? -1 : 1)
+  return { text, seconds: at.getTime() / 1000 - offsetSeconds, nanos: (m[7] ?? '').slice(0, 9).padEnd(9, '0') }
+}
+
+function isAfter(a: ParsedTime, b: ParsedTime): boolean {
+  return a.seconds !== b.seconds ? a.seconds > b.seconds : a.nanos > b.nanos
+}
+
+/** Reads the filter from the URL. A value the API would refuse is dropped, and `range` wins over `from` and `to`. A `from` after `to` drops both. */
 export function serverLogFilterFromParams(params: URLSearchParams): ServerLogFilter {
   const filter: ServerLogFilter = {}
   const rangeRaw = params.get('range')
   if (rangeRaw && Object.hasOwn(RANGE_MS, rangeRaw)) {
     filter.range = rangeRaw as ServerLogRange
   } else {
-    const from = timeParam(params.get('from'))
-    const to = timeParam(params.get('to'))
-    if (from) filter.from = from
-    if (to) filter.to = to
+    const from = parseTime(params.get('from'))
+    const to = parseTime(params.get('to'))
+    if (!(from && to && isAfter(from, to))) {
+      if (from) filter.from = from.text
+      if (to) filter.to = to.text
+    }
   }
   const kind = listParam(params.get('kind'), KINDS)
   if (kind) filter.kind = kind

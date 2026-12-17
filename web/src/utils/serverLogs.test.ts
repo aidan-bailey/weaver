@@ -81,6 +81,53 @@ describe('serverLogFilterFromParams', () => {
     expect(bad.to).toBeUndefined()
   })
 
+  it('drops a time with an impossible date or clock, or in the wrong case', () => {
+    const dropped = [
+      '2026-02-30T10:00:00Z',
+      '2026-02-29T10:00:00Z',
+      '2026-04-31T10:00:00Z',
+      '2026-13-01T10:00:00Z',
+      '2026-00-10T10:00:00Z',
+      '2026-01-00T10:00:00Z',
+      '2026-12-13t10:00:00Z',
+      '2026-12-13T10:00:00z',
+      '2026-12-13T24:00:00Z',
+      '2026-12-13T10:60:00Z',
+      '2026-12-13T10:00:60Z',
+      '2026-12-13T10:00:00+24:00',
+      '2026-12-13T10:00:00+01:60',
+    ]
+    for (const from of dropped) {
+      expect(serverLogFilterFromParams(new URLSearchParams({ from })).from, from).toBeUndefined()
+      expect(serverLogFilterFromParams(new URLSearchParams({ to: from })).to, from).toBeUndefined()
+    }
+  })
+
+  it('keeps a leap day, a numeric offset and fractional seconds', () => {
+    for (const from of ['2028-02-29T10:00:00Z', '2026-12-13T10:00:00+05:30', '2026-12-13T10:00:00-23:59', '2026-12-13T23:59:59.123456789Z']) {
+      expect(serverLogFilterFromParams(new URLSearchParams({ from })).from, from).toBe(from)
+    }
+  })
+
+  it('drops both bounds when from is after to, comparing instants', () => {
+    expect(serverLogFilterFromParams(new URLSearchParams({ from: '2026-12-13T11:00:01Z', to: '2026-12-13T11:00:00Z' }))).toEqual({})
+    // 12:00+02:00 is 10:00Z, so this from is before the to even though the text sorts after it.
+    expect(
+      serverLogFilterFromParams(new URLSearchParams({ from: '2026-12-13T12:00:00+02:00', to: '2026-12-13T10:30:00Z' })),
+    ).toEqual({ from: '2026-12-13T12:00:00+02:00', to: '2026-12-13T10:30:00Z' })
+    expect(
+      serverLogFilterFromParams(new URLSearchParams({ from: '2026-12-13T10:00:00.5Z', to: '2026-12-13T10:00:00.25Z' })),
+    ).toEqual({})
+  })
+
+  it('keeps equal from and to, and keeps the other bound when one is dropped', () => {
+    const same = { from: '2026-12-13T10:00:00Z', to: '2026-12-13T12:00:00+02:00' }
+    expect(serverLogFilterFromParams(new URLSearchParams(same))).toEqual(same)
+    expect(serverLogFilterFromParams(new URLSearchParams({ from: '2026-02-30T10:00:00Z', to: '2026-12-13T10:00:00Z' }))).toEqual({
+      to: '2026-12-13T10:00:00Z',
+    })
+  })
+
   it('prefers range over from and to', () => {
     const params = new URLSearchParams({ range: '1h', from: '2026-12-13T10:00:00Z', to: '2026-12-13T11:00:00Z' })
     expect(serverLogFilterFromParams(params)).toEqual({ range: '1h' })

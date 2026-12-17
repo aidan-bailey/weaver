@@ -450,6 +450,73 @@ func TestSend_HostBlocked(t *testing.T) {
 	f.wantUpstream("main", f.a)
 }
 
+// secondUpstream is a bare copy of the fixture's upstream: where a rewritten
+// push would go.
+func (f *sendFixture) secondUpstream() string {
+	f.t.Helper()
+	second := filepath.Join(f.t.TempDir(), "second.git")
+	gitT(f.t, f.up, "clone", "--quiet", "--bare", fileURL(f.up), second)
+	return second
+}
+
+func TestSend_PushInsteadOfIsRefused(t *testing.T) {
+	f := newSendFixture(t)
+	c := f.commit("main", f.a)
+	second := f.secondUpstream()
+	// git reads the variable name in any case, so the check must too.
+	gitT(t, f.dir, "config", "url."+fileURL(second)+".PushInsteadOf", fileURL(f.up))
+	err := f.send(SendRequest{Branch: "main", Commit: c, ExpectedUpstream: f.a})
+	if !errors.Is(err, ErrHostBlocked) {
+		t.Fatalf("Send error = %v, want ErrHostBlocked", err)
+	}
+	if !strings.Contains(err.Error(), "pushInsteadOf") {
+		t.Errorf("error = %v, want it to say why", err)
+	}
+	if f.pushes() != 0 {
+		t.Errorf("pushes = %d, want none", f.pushes())
+	}
+	f.wantUpstream("main", f.a)
+	if got := refT(t, second, "refs/heads/main"); got != f.a {
+		t.Errorf("second upstream main = %q, want %q (unchanged)", got, f.a)
+	}
+}
+
+func TestSend_UnstableRewriteIsRefused(t *testing.T) {
+	f := newSendFixture(t)
+	c := f.commit("main", f.a)
+	second, third := f.secondUpstream(), f.secondUpstream()
+	// up -> second, and second -> third: the effective URL (second) rewrites
+	// again, so a push to it would connect to third.
+	gitT(t, f.dir, "config", "url."+fileURL(second)+".insteadOf", fileURL(f.up))
+	gitT(t, f.dir, "config", "url."+fileURL(third)+".insteadOf", fileURL(second))
+	err := f.send(SendRequest{Branch: "main", Commit: c, ExpectedUpstream: f.a})
+	if !errors.Is(err, ErrHostBlocked) {
+		t.Fatalf("Send error = %v, want ErrHostBlocked", err)
+	}
+	if !strings.Contains(err.Error(), "rewrites again") {
+		t.Errorf("error = %v, want it to say why", err)
+	}
+	if f.pushes() != 0 {
+		t.Errorf("pushes = %d, want none", f.pushes())
+	}
+	for name, dir := range map[string]string{"upstream": f.up, "second": second, "third": third} {
+		if got := refT(t, dir, "refs/heads/main"); got != f.a {
+			t.Errorf("%s main = %q, want %q (unchanged)", name, got, f.a)
+		}
+	}
+}
+
+func TestSend_SingleInsteadOfStillSends(t *testing.T) {
+	f := newSendFixture(t)
+	c := f.commit("main", f.a)
+	gitT(t, f.dir, "config", "remote.origin.url", "weaver-alias://up")
+	gitT(t, f.dir, "config", "url."+fileURL(f.up)+".insteadOf", "weaver-alias://up")
+	if err := f.send(SendRequest{Branch: "main", Commit: c, ExpectedUpstream: f.a}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	f.wantUpstream("main", c)
+}
+
 func TestSend_TokenNeverInArgvOrError(t *testing.T) {
 	const token = "s3cr3t-token"
 	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))

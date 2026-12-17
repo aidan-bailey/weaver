@@ -248,6 +248,9 @@ func (m *Mirror) remoteTarget(ctx context.Context, dir, token string) (string, r
 		return "", runOpts{}, fmt.Errorf("reading mirror url: %w", err)
 	}
 	url := strings.TrimSpace(out)
+	if err := m.checkNoRewrite(ctx, dir, url); err != nil {
+		return "", runOpts{}, err
+	}
 	pin := ""
 	if !(m.r.allowFile && strings.HasPrefix(url, "file://")) {
 		if pin, err = m.hostCheck(ctx, url, m.resolve); err != nil {
@@ -255,6 +258,37 @@ func (m *Mirror) remoteTarget(ctx context.Context, dir, token string) (string, r
 		}
 	}
 	return url, runOpts{dir: dir, token: token, pin: pin}, nil
+}
+
+// checkNoRewrite refuses a send whose push could connect to a host other than
+// the one checked and pinned. git rewrites a URL through config files, which
+// include an operator's /etc/gitconfig (E2E's insteadOf), in two ways the
+// check on url would miss: a url.<base>.pushInsteadOf rule rewrites the URL
+// handed to git push, and an insteadOf rule applies again to url, which is
+// already the result of one rewrite. Both come back as ErrHostBlocked, before
+// anything connects.
+func (m *Mirror) checkNoRewrite(ctx context.Context, dir, url string) error {
+	if url == "" || url[0] == '-' {
+		return fmt.Errorf("refusing to push to %q", url)
+	}
+	// --get-regexp matches the key with its section and variable names
+	// lowercased (a subsection keeps its case), so pushinsteadof finds
+	// pushInsteadOf in any spelling.
+	out, err := m.r.run(ctx, runOpts{dir: dir}, "config", "--get-regexp", `^url\..*\.pushinsteadof$`)
+	switch {
+	case err == nil && strings.TrimSpace(out) != "":
+		return fmt.Errorf("%w: push URL rewriting (pushInsteadOf) is configured", ErrHostBlocked)
+	case err != nil && exitCode(err) != 1:
+		return fmt.Errorf("reading pushInsteadOf rules: %w", err)
+	}
+	again, err := m.r.run(ctx, runOpts{dir: dir}, "ls-remote", "--get-url", url)
+	if err != nil {
+		return fmt.Errorf("reading the upstream URL again: %w", err)
+	}
+	if strings.TrimSpace(again) != url {
+		return fmt.Errorf("%w: the upstream URL rewrites again", ErrHostBlocked)
+	}
+	return nil
 }
 
 // upstreamTip asks the upstream where branch is now, "" when it has none.

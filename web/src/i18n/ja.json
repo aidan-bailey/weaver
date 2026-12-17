@@ -2677,6 +2677,7 @@
   "inlineComments.prevComment": "前のコメント",
   "inlineComments.nextComment": "次のコメント",
   "itemChecks.problems.title": "考えられる問題 ({{n}})",
+  "itemChecks.problems.noneOpen": "未対応の問題はありません",
   "itemChecks.problems.source": "Weaver の自動チェックで見つかりました。誤りの可能性があります。",
   "itemChecks.problems.kind.duplicate": "次の項目と重複",
   "itemChecks.problems.kind.overlap": "次の項目と重なっています",

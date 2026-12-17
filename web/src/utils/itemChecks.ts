@@ -52,6 +52,15 @@ export function splitFindings(findings: ItemFinding[]): { open: ItemFinding[]; d
   return { open, dismissed }
 }
 
+/**
+ * The i18n key of the Possible problems heading: the open count, or "No open
+ * problems" when every finding the item has is dismissed. With no findings at
+ * all (a failed load shows the section), the counted heading stays.
+ */
+export function problemsHeadingKey(openCount: number, dismissedCount: number): string {
+  return openCount === 0 && dismissedCount > 0 ? 'itemChecks.problems.noneOpen' : 'itemChecks.problems.title'
+}
+
 /** The i18n key of the phrase that introduces a finding's other item. */
 export function findingKindKey(kind: FindingKind): string {
   return `itemChecks.problems.kind.${kind}`

@@ -2677,6 +2677,7 @@
   "inlineComments.prevComment": "Comentario anterior",
   "inlineComments.nextComment": "Comentario siguiente",
   "itemChecks.problems.title": "Posibles problemas ({{n}})",
+  "itemChecks.problems.noneOpen": "Sin problemas abiertos",
   "itemChecks.problems.source": "Detectado por la comprobación automática de Weaver, que puede equivocarse.",
   "itemChecks.problems.kind.duplicate": "Duplicado de",
   "itemChecks.problems.kind.overlap": "Se solapa con",

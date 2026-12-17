@@ -2677,6 +2677,7 @@
   "inlineComments.prevComment": "التعليق السابق",
   "inlineComments.nextComment": "التعليق التالي",
   "itemChecks.problems.title": "مشكلات محتملة ({{n}})",
+  "itemChecks.problems.noneOpen": "لا توجد مشكلات مفتوحة",
   "itemChecks.problems.source": "اكتشفها فحص Weaver التلقائي، وقد يكون مخطئًا.",
   "itemChecks.problems.kind.duplicate": "نسخة مكررة من",
   "itemChecks.problems.kind.overlap": "يتداخل مع",

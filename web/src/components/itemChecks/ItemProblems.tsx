@@ -8,7 +8,7 @@ import type { ItemFinding } from '@/api/itemChecks'
 import { useDismissFinding, useItemChecksOn, useItemFindings, useRestoreFinding } from '@/hooks/useItemChecks'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { getLocalizedError } from '@/utils/apiError'
-import { findingKindKey, findingStatementKeys, splitFindings } from '@/utils/itemChecks'
+import { findingKindKey, findingStatementKeys, problemsHeadingKey, splitFindings } from '@/utils/itemChecks'
 
 interface ItemProblemsProps {
   projectKey: string
@@ -120,7 +120,7 @@ export function ItemProblems({ projectKey, itemNumber, readOnly }: ItemProblemsP
     >
       <div className="px-3 py-2">
         <h2 className="text-sm font-medium text-gray-700 dark:text-gray-200">
-          {t('itemChecks.problems.title', { n: open.length })}
+          {t(problemsHeadingKey(open.length, dismissed.length), { n: open.length })}
         </h2>
         <p className="text-xs text-gray-500 dark:text-gray-400">{t('itemChecks.problems.source')}</p>
       </div>

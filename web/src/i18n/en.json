@@ -930,6 +930,7 @@
   "relations.otherRelations": "Other Relations",
 
   "itemChecks.problems.title": "Possible problems ({{n}})",
+  "itemChecks.problems.noneOpen": "No open problems",
   "itemChecks.problems.source": "Found by Weaver's automatic check, which can be wrong.",
   "itemChecks.problems.kind.duplicate": "Duplicate of",
   "itemChecks.problems.kind.overlap": "Overlaps with",

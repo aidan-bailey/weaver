@@ -2677,6 +2677,7 @@
   "inlineComments.prevComment": "上一条评论",
   "inlineComments.nextComment": "下一条评论",
   "itemChecks.problems.title": "可能的问题 ({{n}})",
+  "itemChecks.problems.noneOpen": "没有未处理的问题",
   "itemChecks.problems.source": "由 Weaver 的自动检查发现，可能有误。",
   "itemChecks.problems.kind.duplicate": "与以下工作项重复",
   "itemChecks.problems.kind.overlap": "与以下工作项重叠",

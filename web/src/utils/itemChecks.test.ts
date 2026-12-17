@@ -9,6 +9,7 @@ import {
   findingStatementKeys,
   itemChecksBlocker,
   pausedReasonKey,
+  problemsHeadingKey,
   splitFindings,
 } from './itemChecks'
 
@@ -153,5 +154,25 @@ describe('findingStatementKeys', () => {
     for (const kind of FINDING_KINDS) {
       for (const key of findingStatementKeys(kind)) expect(enKeys[key], key).toBeTruthy()
     }
+  })
+})
+
+describe('problemsHeadingKey', () => {
+  it('counts the open problems while there are any', () => {
+    expect(problemsHeadingKey(2, 0)).toBe('itemChecks.problems.title')
+    expect(problemsHeadingKey(1, 3)).toBe('itemChecks.problems.title')
+  })
+
+  it('reads "No open problems" when only dismissed ones are left', () => {
+    expect(problemsHeadingKey(0, 1)).toBe('itemChecks.problems.noneOpen')
+  })
+
+  it('keeps the counted heading with no findings at all, as a failed load shows it', () => {
+    expect(problemsHeadingKey(0, 0)).toBe('itemChecks.problems.title')
+  })
+
+  it('names keys that exist in en.json', () => {
+    expect(enKeys[problemsHeadingKey(0, 1)]).toBe('No open problems')
+    expect(enKeys[problemsHeadingKey(1, 0)]).toContain('{{n}}')
   })
 })

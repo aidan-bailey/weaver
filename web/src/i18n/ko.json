@@ -2677,6 +2677,7 @@
   "inlineComments.prevComment": "이전 댓글",
   "inlineComments.nextComment": "다음 댓글",
   "itemChecks.problems.title": "가능한 문제 ({{n}})",
+  "itemChecks.problems.noneOpen": "열린 문제 없음",
   "itemChecks.problems.source": "Weaver의 자동 검사로 발견했으며, 틀릴 수 있습니다.",
   "itemChecks.problems.kind.duplicate": "다음 항목과 중복",
   "itemChecks.problems.kind.overlap": "다음 항목과 겹침",

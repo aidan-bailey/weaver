@@ -61,8 +61,14 @@ func TestDB_AssistantAgents_ChatsPerAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetByKey(planner): %v", err)
 	}
-	if len(list) != 4 || list[0].ID != builtin.ID || list[1].ID != designer.ID || list[2].ID != planner.ID || list[3].ID != custom.ID {
-		t.Fatalf("List = %+v, want [Assistant, Designer, Planner, Reader]", list)
+	// The Epic Runner is the session agent migration 000121 seeds: a migrated
+	// database has it, in the list by name with the rest.
+	runner, err := agents.GetByKey(ctx, "epic-runner")
+	if err != nil {
+		t.Fatalf("GetByKey(epic-runner): %v", err)
+	}
+	if len(list) != 5 || list[0].ID != builtin.ID || list[1].ID != designer.ID || list[2].ID != runner.ID || list[3].ID != planner.ID || list[4].ID != custom.ID {
+		t.Fatalf("List = %+v, want [Assistant, Designer, Epic Runner, Planner, Reader]", list)
 	}
 
 	edited, modelName, effort := "Read carefully.", "sonnet", "high"

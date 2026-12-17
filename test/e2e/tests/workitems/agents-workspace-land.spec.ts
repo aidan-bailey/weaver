@@ -1,4 +1,4 @@
-import type { APIRequestContext, Page, Request } from '@playwright/test';
+import type { APIRequestContext, Page, Request, Route } from '@playwright/test';
 import { randomUUID } from 'crypto';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
@@ -56,6 +56,27 @@ function landTimeline(page: Page) {
   };
 }
 
+/**
+ * Holds at the network every agent-session read `matches` picks from now on, until the returned function releases
+ * them, so a check can run while the reads a land starts are still pending.
+ */
+async function holdReads(page: Page, matches: (r: Request) => boolean): Promise<() => Promise<void>> {
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  const url = (u: URL) => u.pathname.includes('/agent-session');
+  const hold = async (route: Route) => {
+    if (!matches(route.request())) return route.fallback();
+    await gate;
+    // A read the page cancelled while it was held (a refetch replaces a poll in flight) has nothing to continue.
+    await route.continue().catch(() => {});
+  };
+  await page.route(url, hold);
+  return async () => {
+    open();
+    await page.unroute(url, hold);
+  };
+}
+
 /** Resolves once the page has painted two more frames, after what an answer that just arrived renders. */
 const nextPaint = (page: Page) =>
   page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
@@ -107,15 +128,23 @@ test.describe('Agents workspace land', () => {
       await expect(dialog.getByRole('heading', { name: 'Land this branch?', exact: true })).toBeVisible();
       await expect(dialog).toContainText(`Only the commit you reviewed, ${SHORT_HEAD}, lands.`);
       await expect(dialog).not.toContainText("can't check");
-      await confirmButtonOf(page).click();
+      // The dialog and the outcome wait for the land's answer only, not for the session read it starts after.
+      const timeline = landTimeline(page);
+      const release = await holdReads(page, isSessionGet);
+      try {
+        await confirmButtonOf(page).click();
+        await expect.poll(() => timeline.readsAfterLand('session').length, { timeout: 15000 }).toBeGreaterThan(0);
 
-      await expect(dialog).toHaveCount(0, { timeout: 15000 });
-      const status = page.getByRole('status').filter({ hasText: 'Landed on main' });
-      await expect(status).toContainText(`Landed on main at ${SHORT_HEAD}. Nothing was pushed.`);
-      await expect(status).toContainText('post-merge: rebuilt');
-      await expect(status).toContainText('the index');
-      // The dialog closes with the outcome, not behind it with Land enabled again.
-      await expect(page.getByRole('dialog')).toHaveCount(0);
+        await expect(dialog).toHaveCount(0, { timeout: 15000 });
+        const status = page.getByRole('status').filter({ hasText: 'Landed on main' });
+        await expect(status).toContainText(`Landed on main at ${SHORT_HEAD}. Nothing was pushed.`);
+        await expect(status).toContainText('post-merge: rebuilt');
+        await expect(status).toContainText('the index');
+        // The dialog closes with the outcome, not behind it with Land enabled again.
+        await expect(page.getByRole('dialog')).toHaveCount(0);
+      } finally {
+        await release();
+      }
       expect(await stubLandCalls(request, sessionId)).toEqual([{ head: STUB_HEAD }]);
 
       await landButtonOf(page).click();
@@ -136,14 +165,20 @@ test.describe('Agents workspace land', () => {
 
       await landButtonOf(page).click();
       const timeline = landTimeline(page);
-      const landed = page.waitForResponse((r) => isLandPost(r.request()));
-      await confirmButtonOf(page).click();
-      expect((await landed).status()).toBe(409);
-      // The diff is not polled, so a read that starts after the refusal has answered is the one the refusal asked for.
-      await expect.poll(() => timeline.readsAfterLand('diff').length, { timeout: 15000 }).toBeGreaterThan(0);
+      // The refusal and the dialog wait for the land's answer only, not for the diff read it starts after.
+      const release = await holdReads(page, isDiffGet);
+      try {
+        const landed = page.waitForResponse((r) => isLandPost(r.request()));
+        await confirmButtonOf(page).click();
+        expect((await landed).status()).toBe(409);
+        // The diff is not polled, so a read that starts after the refusal has answered is the one the refusal asked for.
+        await expect.poll(() => timeline.readsAfterLand('diff').length, { timeout: 15000 }).toBeGreaterThan(0);
 
-      await expect(page.getByRole('alert').filter({ hasText: REFUSAL })).toContainText(`Loom refused the request: ${REFUSAL}`, { timeout: 15000 });
-      await expect(page.getByRole('dialog')).toHaveCount(0);
+        await expect(page.getByRole('alert').filter({ hasText: REFUSAL })).toContainText(`Loom refused the request: ${REFUSAL}`, { timeout: 15000 });
+        await expect(page.getByRole('dialog')).toHaveCount(0);
+      } finally {
+        await release();
+      }
       expect(await stubLandCalls(request, sessionId)).toEqual([{ head: STUB_HEAD }]);
     });
   });

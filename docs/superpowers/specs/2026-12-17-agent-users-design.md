@@ -711,30 +711,30 @@ Each surface is designed with its build item. What each must show:
 Eight build items under ADEVT-1608, in this order. Each is designed on its own before it is
 planned.
 
-1. **Agent users: the identity.** The user kind, a user for each session agent, the fence, adding
-   an agent to a project, and the agent mark in pickers and lists. No key is minted for an agent
-   user yet, and an item can't yet be assigned to one.
-2. **Walls.** The list of routes an agent user's key may reach, with its router test; the four
-   switches; `agent_moves_items` enforced for the kind. It lands before any agent can be started
-   by assignment.
-3. **Hand-offs from a person.** Assigning starts an instance: the brief, the hand-off record, the
-   person behind, the key minted for the agent's user and resolved to its instance, the queue and
-   the agent's cap, the instance's frame, ending, hand-over and starting again, stopping and
-   resuming one instance, the dock's list by the person behind, and no transition actions for
-   an item an agent holds.
-4. **Comments reach instances.** Replies on any comment, mentions, the instance stored on a
-   comment, the push with its envelope, questions to a person and "needs you" for them, and the
+1. **Agent users: the identity (ADEVT-1609).** The user kind, a user for each session agent, the
+   fence, adding an agent to a project, and the agent mark in pickers and lists. No key is minted
+   for an agent user yet, and an item can't yet be assigned to one.
+2. **Walls (ADEVT-1610).** The list of routes an agent user's key may reach, with its router test;
+   the four switches; `agent_moves_items` enforced for the kind. It lands before any agent can be
+   started by assignment.
+3. **Hand-offs from a person (ADEVT-1611).** Assigning starts an instance: the brief, the hand-off
+   record, the person behind, the key minted for the agent's user and resolved to its instance, the
+   queue and the agent's cap, the instance's frame, ending, hand-over and starting again, stopping
+   and resuming one instance, the dock's list by the person behind, and no transition actions for an
+   item an agent holds.
+4. **Comments reach instances (ADEVT-1612).** Replies on any comment, mentions, the instance stored
+   on a comment, the push with its envelope, questions to a person and "needs you" for them, and the
    direct-message trace.
-5. **Agents hand off to agents.** The two hand-off walls, the tree, a manager's notices, the
-   tree's limits and the thread limit, and stopping a tree or an agent.
-6. **The graph and the Agents page.** Assigning an agent from the graph, the holder and state on
-   the canvas, the tree view, and each agent's load.
-7. **The first agents.** An Implementer, a Reviewer and a manager for epics, seeded as ordinary
-   agents an admin can edit or delete. ADEVT-1555, ADEVT-1556 and ADEVT-1607 are rewritten
+5. **Agents hand off to agents (ADEVT-1613).** The two hand-off walls, the tree, a manager's
+   notices, the tree's limits and the thread limit, and stopping a tree or an agent.
+6. **The graph and the Agents page (ADEVT-1614).** Assigning an agent from the graph, the holder and
+   state on the canvas, the tree view, and each agent's load.
+7. **The first agents (ADEVT-1615).** An Implementer, a Reviewer and a manager for epics, seeded as
+   ordinary agents an admin can edit or delete. ADEVT-1555, ADEVT-1556 and ADEVT-1607 are rewritten
    against this spec.
-8. **Walls at the git server.** Loom gives each session its own git credential, and Weaver's git
-   server holds an agent user's key to its own branch. It needs a change in loom, so it is
-   planned with a loom item and can land at any point after item 2.
+8. **Walls at the git server (ADEVT-1616).** Loom gives each session its own git credential, and
+   Weaver's git server holds an agent user's key to its own branch. It needs a change in loom, so it
+   is planned with a loom item and can land at any point after item 2.
 
 Item 6 can start once item 3 has landed, with the tree view following item 5. ADEVT-1554
 (instructions for the whole session) matters for item 7: a manager's instance runs long, and the

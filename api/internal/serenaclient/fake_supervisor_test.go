@@ -50,6 +50,12 @@ type fakeSupervisor struct {
 	// status answers a repository's requests with a code and body instead of
 	// proxying them.
 	status map[uuid.UUID]statusAnswer
+	// callStatus and closeStatus answer a repository's tool calls and DELETEs
+	// with a code and body, as the supervisor does once the session exists. Only
+	// a request that carries Mcp-Session-Id is answered, so opening the session
+	// still works.
+	callStatus  map[uuid.UUID]statusAnswer
+	closeStatus map[uuid.UUID]statusAnswer
 	// hook runs before proxying; it answers the request itself when it
 	// returns true.
 	hook func(w http.ResponseWriter, r *http.Request) bool
@@ -151,6 +157,12 @@ func (f *fakeSupervisor) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.count(id, r)
+	if ans, ok := f.sessionAnswer(id, r); ok {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(ans.code)
+		_, _ = io.WriteString(w, ans.body)
+		return
+	}
 	if !f.noCommit {
 		w.Header().Set(commitHeader, fakeCommit)
 	}
@@ -168,17 +180,41 @@ func (f *fakeSupervisor) count(id uuid.UUID, r *http.Request) {
 		f.deletes[id]++
 		f.mu.Unlock()
 	case http.MethodPost:
-		body, _ := io.ReadAll(r.Body)
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		var msg struct {
-			Method string `json:"method"`
-		}
-		if json.Unmarshal(body, &msg) == nil && msg.Method == "initialize" {
+		if requestMethod(r) == "initialize" {
 			f.mu.Lock()
 			f.inits[id]++
 			f.mu.Unlock()
 		}
 	}
+}
+
+// sessionAnswer is the callStatus or closeStatus answer for a request of an
+// open session, when there is one.
+func (f *fakeSupervisor) sessionAnswer(id uuid.UUID, r *http.Request) (statusAnswer, bool) {
+	if r.Header.Get("Mcp-Session-Id") == "" {
+		return statusAnswer{}, false
+	}
+	switch {
+	case r.Method == http.MethodPost && requestMethod(r) == "tools/call":
+		ans, ok := f.callStatus[id]
+		return ans, ok
+	case r.Method == http.MethodDelete:
+		ans, ok := f.closeStatus[id]
+		return ans, ok
+	}
+	return statusAnswer{}, false
+}
+
+// requestMethod reads the JSON-RPC method of a request's body and leaves the
+// body readable.
+func requestMethod(r *http.Request) string {
+	body, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	var msg struct {
+		Method string `json:"method"`
+	}
+	_ = json.Unmarshal(body, &msg)
+	return msg.Method
 }
 
 func (f *fakeSupervisor) initializations(id uuid.UUID) int {

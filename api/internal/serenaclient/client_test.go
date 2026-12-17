@@ -107,37 +107,88 @@ func TestClient_BadAnswerNamesTheTool(t *testing.T) {
 	isTrue(t, !strings.Contains(err.Error(), strings.Repeat("x", 501)), "cut to 500 bytes")
 }
 
-func TestClient_SupervisorStatuses(t *testing.T) {
-	tests := []struct {
-		name   string
-		code   int
-		body   string
-		state  string // the NotReadyError state, when it is one
-		target error
-	}{
-		{"not listed", 404, `{"error":"not found"}`, "not_listed", ErrNotReady},
-		{"preparing", 503, `{"error":"preparing"}`, "preparing", ErrNotReady},
-		{"starting", 503, `{"error":"starting"}`, "starting", ErrNotReady},
-		{"error", 503, `{"error":"error"}`, "error", ErrNotReady},
-		{"unsupported", 503, `{"error":"unsupported"}`, "", ErrUnsupported},
-		{"another 503", 503, `{"error":"other"}`, "", ErrUnavailable},
-		{"another 404", 404, `{"error":"somewhere else"}`, "", ErrUnavailable},
-		{"bad gateway", 502, `{"error":"the code intelligence instance did not answer"}`, "", ErrUnavailable},
-		{"unauthorized", 401, `{"error":"unauthorized"}`, "", ErrUnavailable},
-		{"server error", 500, `oops`, "", ErrUnavailable},
+// supervisorStatusCases are the statuses the supervisor answers with and what
+// each becomes, whether it comes before the session opens or after.
+var supervisorStatusCases = []struct {
+	name   string
+	code   int
+	body   string
+	state  string // the NotReadyError state, when it is one
+	target error
+}{
+	{"not listed", 404, `{"error":"not found"}`, "not_listed", ErrNotReady},
+	{"preparing", 503, `{"error":"preparing"}`, "preparing", ErrNotReady},
+	{"starting", 503, `{"error":"starting"}`, "starting", ErrNotReady},
+	{"error", 503, `{"error":"error"}`, "error", ErrNotReady},
+	{"unsupported", 503, `{"error":"unsupported"}`, "", ErrUnsupported},
+	{"another 503", 503, `{"error":"other"}`, "", ErrUnavailable},
+	{"another 404", 404, `{"error":"somewhere else"}`, "", ErrUnavailable},
+	{"bad gateway", 502, `{"error":"the code intelligence instance did not answer"}`, "", ErrUnavailable},
+	{"unauthorized", 401, `{"error":"unauthorized"}`, "", ErrUnavailable},
+	{"server error", 500, `oops`, "", ErrUnavailable},
+}
+
+// checkSupervisorStatus asserts err is what the case's status becomes.
+func checkSupervisorStatus(t *testing.T, err error, state string, target error) {
+	t.Helper()
+	errorIs(t, err, target)
+	if state != "" {
+		var nr *NotReadyError
+		asErr(t, err, &nr)
+		equal(t, state, nr.State)
 	}
-	for _, tt := range tests {
+}
+
+func TestClient_SupervisorStatuses(t *testing.T) {
+	for _, tt := range supervisorStatusCases {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFakeSupervisor(t)
 			id := uuid.New()
 			f.status[id] = statusAnswer{code: tt.code, body: tt.body}
 			_, err := newClientFor(f).Overview(context.Background(), id, shapesPath)
-			errorIs(t, err, tt.target)
-			if tt.state != "" {
-				var nr *NotReadyError
-				asErr(t, err, &nr)
-				equal(t, tt.state, nr.State)
+			checkSupervisorStatus(t, err, tt.state, tt.target)
+		})
+	}
+}
+
+func TestClient_SupervisorStatusesOnTheToolCall(t *testing.T) {
+	for _, tt := range supervisorStatusCases {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeSupervisor(t)
+			id := uuid.New()
+			f.callStatus = map[uuid.UUID]statusAnswer{id: {code: tt.code, body: tt.body}}
+			c := newClientFor(f)
+			_, err := c.Overview(context.Background(), id, shapesPath)
+			checkSupervisorStatus(t, err, tt.state, tt.target)
+			equal(t, 1, f.initializations(id))
+			equal(t, 0, f.toolCallCount())
+
+			// The failed call freed the slot: the next call reaches the supervisor.
+			f.callStatus = nil
+			_, err = c.Overview(context.Background(), id, shapesPath)
+			noErr(t, err)
+		})
+	}
+}
+
+// A status on the DELETE comes after the answer was read, so the call keeps its
+// result and frees the slot.
+func TestClient_SupervisorStatusesOnTheDelete(t *testing.T) {
+	for _, tt := range supervisorStatusCases {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeSupervisor(t)
+			id := uuid.New()
+			f.closeStatus = map[uuid.UUID]statusAnswer{id: {code: tt.code, body: tt.body}}
+			c := newClientFor(f)
+			_, err := c.Overview(context.Background(), id, shapesPath)
+			noErr(t, err)
+			for deadline := time.Now().Add(2 * time.Second); f.deleteCount(id) == 0 && time.Now().Before(deadline); {
+				time.Sleep(10 * time.Millisecond)
 			}
+			equal(t, 1, f.deleteCount(id))
+
+			_, err = c.Overview(context.Background(), id, shapesPath)
+			noErr(t, err)
 		})
 	}
 }
@@ -339,6 +390,27 @@ func TestClient_DeadlineAfterTheSessionOpens(t *testing.T) {
 	c.afterInitialize = nil
 	_, err = c.Overview(context.Background(), id, shapesPath)
 	noErr(t, err)
+}
+
+func TestClient_CallerCancelsBeforeTheCall(t *testing.T) {
+	f := newFakeSupervisor(t)
+	c := newClientFor(f)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// The caller goes away between the session opening and the tool call.
+	c.afterInitialize = cancel
+	id := uuid.New()
+
+	err := callOverview(c, ctx, id)
+	errorIs(t, err, ErrBusy)
+	errorIs(t, err, context.Canceled)
+	isTrue(t, !errors.Is(err, ErrWarming), "no tool call was sent, so none is held")
+	equal(t, 0, f.toolCallCount())
+
+	// The slot is free: the next call is not turned away as warming.
+	c.afterInitialize = nil
+	noErr(t, callOverview(c, context.Background(), id))
+	equal(t, 1, f.toolCallCount())
 }
 
 func TestClient_DeadlineDuringTheCall(t *testing.T) {

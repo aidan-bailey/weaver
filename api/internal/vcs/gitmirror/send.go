@@ -3,7 +3,6 @@ package gitmirror
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -63,12 +62,27 @@ type pushRunner struct {
 	base runner // the git path and whether file:// is allowed
 }
 
-// pushConfig is what the push's environment adds to the fetcher's: no hook of
-// the upstream's (a file:// upstream runs receive-pack as this process) and the
-// pack memory bounds the serving runner uses.
+// pushConfig is what the push's environment adds to the fetcher's. GIT_CONFIG_*
+// outranks every config file, including the mirror's own and an operator's
+// /etc/gitconfig, so each setting that could widen the one pushed ref is
+// pinned here: push.followTags would add annotated tags the mirror holds,
+// push.pushOption (an empty value clears every inherited one) and
+// push.gpgSign would add an option or a signature, and push.recurseSubmodules
+// a push of submodules. The rest are no hook of the upstream's (a file://
+// upstream runs receive-pack as this process) and the pack memory bounds the
+// serving runner uses. push.default, push.autoSetupRemote and
+// remote.pushDefault act only without a refspec or a remote, push.negotiate,
+// push.useBitmaps and push.useForceIfIncludes change how the pack is built
+// or only guard a force, and remote.<name>.* applies only to the remote of
+// that name: a URL names one only as remote.<url>.*, which checkNoRewrite
+// refuses.
 var pushConfig = [][2]string{
 	{"core.hooksPath", "/dev/null"},
 	{"pack.windowMemory", "32m"},
+	{"push.followTags", "false"},
+	{"push.recurseSubmodules", "no"},
+	{"push.gpgSign", "false"},
+	{"push.pushOption", ""},
 }
 
 // pushArgs builds the one argv a send may run, or refuses the input. The
@@ -262,11 +276,12 @@ func (m *Mirror) remoteTarget(ctx context.Context, dir, token string) (string, r
 
 // checkNoRewrite refuses a send whose push could connect to a host other than
 // the one checked and pinned. git rewrites a URL through config files, which
-// include an operator's /etc/gitconfig (E2E's insteadOf), in two ways the
+// include an operator's /etc/gitconfig (E2E's insteadOf), in three ways the
 // check on url would miss: a url.<base>.pushInsteadOf rule rewrites the URL
-// handed to git push, and an insteadOf rule applies again to url, which is
-// already the result of one rewrite. Both come back as ErrHostBlocked, before
-// anything connects.
+// handed to git push, an insteadOf rule applies again to url, which is
+// already the result of one rewrite, and remote.<url>.pushurl, read because
+// git treats a URL as a remote named by it, replaces it. All come back as
+// ErrHostBlocked, before anything connects.
 func (m *Mirror) checkNoRewrite(ctx context.Context, dir, url string) error {
 	if url == "" || url[0] == '-' {
 		return fmt.Errorf("refusing to push to %q", url)
@@ -280,6 +295,19 @@ func (m *Mirror) checkNoRewrite(ctx context.Context, dir, url string) error {
 		return fmt.Errorf("%w: push URL rewriting (pushInsteadOf) is configured", ErrHostBlocked)
 	case err != nil && exitCode(err) != 1:
 		return fmt.Errorf("reading pushInsteadOf rules: %w", err)
+	}
+	// git reads remote.<name>.* for a URL given as the remote, with the URL as
+	// the name: its pushurl would send the push elsewhere, its receivepack
+	// would start another program. Section and variable names come back
+	// lowercased, a subsection as written.
+	keys, err := m.r.run(ctx, runOpts{dir: dir}, "config", "--name-only", "--get-regexp", `^remote\.`)
+	if err != nil && exitCode(err) != 1 {
+		return fmt.Errorf("reading remote settings: %w", err)
+	}
+	for _, key := range strings.Split(keys, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(key), "remote."+url+".") {
+			return fmt.Errorf("%w: the upstream URL has remote settings of its own (remote.<url>.*)", ErrHostBlocked)
+		}
 	}
 	again, err := m.r.run(ctx, runOpts{dir: dir}, "ls-remote", "--get-url", url)
 	if err != nil {
@@ -368,9 +396,6 @@ func classifyPush(stdout, stderr string, runErr error, token string) error {
 // at most MaxSendDetail characters.
 func sendDetail(stderr, token string) string {
 	stderr = scrub(stderr, token)
-	if token != "" {
-		stderr = strings.ReplaceAll(stderr, base64.StdEncoding.EncodeToString([]byte(token)), "***")
-	}
 	var lines []string
 	for _, line := range strings.FieldsFunc(stderr, func(r rune) bool { return r == '\n' || r == '\r' }) {
 		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "remote:")

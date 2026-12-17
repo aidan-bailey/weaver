@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -144,13 +145,20 @@ func basicAuth(token string) string {
 	return base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 }
 
-// scrub replaces the token, raw or as its Basic credential, with ***.
+// scrub replaces the token with *** in every form it can take in git's
+// output: raw, as its Basic credential, as bare base64 and percent-encoded.
+// Every text that leaves the package in an error or a detail goes through it.
 func scrub(s, token string) string {
 	if token == "" {
 		return s
 	}
 	s = strings.ReplaceAll(s, basicAuth(token), "***")
-	return strings.ReplaceAll(s, token, "***")
+	s = strings.ReplaceAll(s, base64.StdEncoding.EncodeToString([]byte(token)), "***")
+	s = strings.ReplaceAll(s, token, "***")
+	if esc := url.QueryEscape(token); esc != token {
+		s = strings.ReplaceAll(s, esc, "***")
+	}
+	return s
 }
 
 var dumbNotFound = regexp.MustCompile(`repository '[^']*' not found`)

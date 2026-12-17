@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -503,6 +504,103 @@ func TestSend_UnstableRewriteIsRefused(t *testing.T) {
 		if got := refT(t, dir, "refs/heads/main"); got != f.a {
 			t.Errorf("%s main = %q, want %q (unchanged)", name, got, f.a)
 		}
+	}
+}
+
+func TestSend_RemoteSettingsOfTheURLAreRefused(t *testing.T) {
+	// git reads remote.<url>.pushurl for a push to that URL, which would
+	// connect to a host nobody checked.
+	f := newSendFixture(t)
+	c := f.commit("main", f.a)
+	second := f.secondUpstream()
+	gitT(t, f.dir, "config", "remote."+fileURL(f.up)+".pushurl", fileURL(second))
+	err := f.send(SendRequest{Branch: "main", Commit: c, ExpectedUpstream: f.a})
+	if !errors.Is(err, ErrHostBlocked) {
+		t.Fatalf("Send error = %v, want ErrHostBlocked", err)
+	}
+	if f.pushes() != 0 {
+		t.Errorf("pushes = %d, want none", f.pushes())
+	}
+	f.wantUpstream("main", f.a)
+	if got := refT(t, second, "refs/heads/main"); got != f.a {
+		t.Errorf("second upstream main = %q, want %q (unchanged)", got, f.a)
+	}
+}
+
+func TestSend_ConfigCannotWidenThePush(t *testing.T) {
+	// Each of these, set in the mirror's own config (an operator's
+	// /etc/gitconfig reads the same), would add to the one pushed ref: the
+	// annotated tag on Commit, a push option, a signature. The file:// server
+	// refuses the last two outright, so a push that is not pinned fails here.
+	f := newSendFixture(t)
+	c := f.commit("main", f.a)
+	gitT(t, f.clone, "tag", "-a", "-m", "release", "v-send", c)
+	gitT(t, f.clone, "push", "--quiet", fileURL(f.dir), "refs/tags/v-send")
+	for k, v := range map[string]string{
+		"push.followTags":        "true",
+		"push.pushOption":        "x=1",
+		"push.gpgSign":           "true",
+		"push.recurseSubmodules": "on-demand",
+		"remote.origin.push":     "refs/tags/*",
+		"remote.origin.mirror":   "true",
+		"remote.pushDefault":     "origin",
+		"push.default":           "matching",
+	} {
+		gitT(t, f.dir, "config", k, v)
+	}
+	if got := refT(t, f.dir, "refs/tags/v-send"); got == "" {
+		t.Fatal("setup: the mirror has no tag on the commit")
+	}
+	if err := f.send(SendRequest{Branch: "main", Commit: c, ExpectedUpstream: f.a}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	f.wantUpstream("main", c)
+	if got := gitT(t, f.up, "for-each-ref", "--format=%(refname)", "refs/tags"); strings.Contains(got, "v-send") {
+		t.Errorf("upstream tags = %q, want no v-send: a send never pushes a tag", got)
+	}
+	if got := gitT(t, f.up, "for-each-ref", "--format=%(refname)", "refs/heads"); strings.Count(got, "\n") != 1 {
+		t.Errorf("upstream branches = %q, want main and feature only", got)
+	}
+}
+
+func TestSend_TokenFormsNeverInErrorOrDetail(t *testing.T) {
+	// A token with characters that change under base64 and percent-encoding.
+	const token = "s3cr3t/to+ken?"
+	forms := []string{token, basicAuth(token), base64.StdEncoding.EncodeToString([]byte(token)), url.QueryEscape(token)}
+	leak := strings.Join(forms, " | ")
+	check := func(t *testing.T, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("Send: want an error")
+		}
+		texts := []string{err.Error()}
+		var rej *SendRejectedError
+		if errors.As(err, &rej) {
+			texts = append(texts, rej.Detail)
+		}
+		for _, text := range texts {
+			for _, form := range forms {
+				if strings.Contains(text, form) {
+					t.Errorf("%q leaks %q", text, form)
+				}
+			}
+		}
+	}
+	for name, body := range map[string]string{
+		"a push that fails": `if [ "$1" = push ]; then echo "fatal: ` + leak + `" >&2; exit 128; fi`,
+		"a push refused": `if [ "$1" = push ]; then printf '!\t%s:refs/heads/main\t[remote rejected] (hook declined)\n' ` + sendHex + `
+  echo "remote: error: ` + leak + `" >&2; exit 1; fi`,
+		"a push without access":    `if [ "$1" = push ]; then echo "fatal: unable to access: The requested URL returned error: 403 ` + leak + `" >&2; exit 128; fi`,
+		"the read of the upstream": `if [ "$1" = ls-remote ] && [ "$2" != --get-url ] && [ "$2" != --symref ]; then echo "fatal: ` + leak + `" >&2; exit 128; fi`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSendFixture(t)
+			c := f.commit("main", f.a)
+			git := fakeGit(t, body+"\nexec git \"$@\"")
+			f.m.r.gitPath = git
+			f.m.push.base.gitPath = git
+			check(t, f.m.Send(context.Background(), f.dir, token, SendRequest{Branch: "main", Commit: c, ExpectedUpstream: f.a}))
+		})
 	}
 }
 

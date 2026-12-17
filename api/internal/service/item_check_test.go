@@ -619,7 +619,7 @@ func TestItemCheck_Advance_ProviderFailurePauses(t *testing.T) {
 			}
 			p := h.pause(t)
 			want := model.ItemChecksPause{Reason: string(kind), Message: "msg for " + string(kind), Since: icNow, RetryAt: icNow.Add(2 * time.Minute)}
-			if p == nil || *p != want {
+			if p == nil || !pauseEqual(*p, want) {
 				t.Fatalf("pause = %+v, want %+v", p, want)
 			}
 		})
@@ -702,7 +702,7 @@ func factoryFailurePauses(t *testing.T, ferr error) *model.ItemChecksPause {
 func TestItemCheck_Advance_NotConfiguredPauses(t *testing.T) {
 	p := factoryFailurePauses(t, fmt.Errorf("reading the setting: %w", modelprovider.ErrNotConfigured))
 	want := model.ItemChecksPause{Reason: "not_configured", Message: "No model provider is configured.", Since: icNow, RetryAt: icNow.Add(2 * time.Minute)}
-	if p == nil || *p != want {
+	if p == nil || !pauseEqual(*p, want) {
 		t.Fatalf("pause = %+v, want %+v", p, want)
 	}
 }
@@ -710,7 +710,7 @@ func TestItemCheck_Advance_NotConfiguredPauses(t *testing.T) {
 func TestItemCheck_Advance_KeyUnreadablePauses(t *testing.T) {
 	p := factoryFailurePauses(t, fmt.Errorf("reading the key: %w", modelprovider.ErrKeyUnreadable))
 	want := model.ItemChecksPause{Reason: "key_unreadable", Message: "The stored model provider key cannot be decrypted.", Since: icNow, RetryAt: icNow.Add(2 * time.Minute)}
-	if p == nil || *p != want {
+	if p == nil || !pauseEqual(*p, want) {
 		t.Fatalf("pause = %+v, want %+v", p, want)
 	}
 }
@@ -1249,4 +1249,9 @@ func TestItemChecksEnabled(t *testing.T) {
 			t.Fatalf("%s: got %t", raw, got)
 		}
 	}
+}
+
+// pauseEqual compares two pauses, their times by instant.
+func pauseEqual(a, b model.ItemChecksPause) bool {
+	return a.Reason == b.Reason && a.Message == b.Message && a.Since.Equal(b.Since) && a.RetryAt.Equal(b.RetryAt)
 }

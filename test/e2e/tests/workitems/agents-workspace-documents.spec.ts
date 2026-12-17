@@ -83,6 +83,8 @@ test.describe('Agents workspace documents', () => {
       await expect(column.getByRole('heading', { name: 'The e2e design', exact: true })).toBeVisible({ timeout: 15000 });
       await expect(column.getByText('Design text one.')).toBeVisible();
       await expect(column.getByText('2026-12-13-e2e-design.md', { exact: true })).toBeVisible();
+      // The live tab says how long ago the document changed.
+      await expect(column.getByText(/^updated (< 1m|\d+(m|h|d|w|mo)) ago$/)).toBeVisible();
       await expect(page.getByRole('textbox', { name: 'Reply', exact: true })).toBeVisible();
     });
   });
@@ -170,6 +172,10 @@ test.describe('Item page documents', () => {
       const documents = page.getByRole('region', { name: 'Documents', exact: true });
       await expect(documents.getByRole('heading', { name: 'The e2e design', exact: true })).toBeVisible({ timeout: 15000 });
       await expect(documents.getByText("live: the copy is refreshed as the agent's turns end")).toBeVisible();
+      // The item page gives the document's last update as a date and a time, not as an age.
+      const stamp = documents.getByText(/^updated /);
+      await expect(stamp).toHaveText(/^updated .*\d{1,2}[:.]\d{2}/);
+      await expect(stamp).not.toHaveText(/ago/);
       await documents.getByRole('button', { name: 'Plan', exact: true }).click();
       await expect(documents.getByText('Plan text one.')).toBeVisible({ timeout: 15000 });
 

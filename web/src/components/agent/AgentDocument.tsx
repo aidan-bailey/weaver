@@ -10,12 +10,16 @@ import { documentLabel, fileName, type SessionDocument } from '@/utils/agentDocu
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
 import { getLocalizedError } from '@/utils/apiError'
 import { formatRelativeTime } from '@/utils/duration'
+import { localTimeFormatter } from '@/utils/localTime'
 import { LoomMarkdown } from './LoomMarkdown'
 import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
 
 interface AgentDocumentViewProps {
   path: string
+  /** When the document was last updated; `null` leaves the stamp out. */
   updated: string | null
+  /** How the stamp reads: its age (the default), or the date and time in the user's locale and timezone. */
+  format?: 'relative' | 'absolute'
   /** The text was cut to fit; a muted line says so. */
   cut: boolean
   /** `null` or `undefined` (a document with no text) draws an empty document. */
@@ -26,15 +30,16 @@ interface AgentDocumentViewProps {
  * A document's facts line (its file name, the full path in a tooltip, and when it was updated) over its text,
  * drawn through `LoomMarkdown` as elements and text nodes. Used by the side panel and the item page.
  */
-export function AgentDocumentView({ path, updated, cut, blocks }: AgentDocumentViewProps): ReactElement {
-  const { t } = useTranslation()
+export function AgentDocumentView({ path, updated, format = 'relative', cut, blocks }: AgentDocumentViewProps): ReactElement {
+  const { t, i18n } = useTranslation()
+  const when = updated ? (format === 'absolute' ? localTimeFormatter(i18n.language)(updated) : formatRelativeTime(updated)) : null
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className={`mb-2 flex items-center gap-2 border-b pb-2 text-sm ${BORDER}`}>
         <Tooltip content={path} className="min-w-0">
           <span className={`block truncate ${MUTED}`}>{fileName(path)}</span>
         </Tooltip>
-        {updated && <span className={`shrink-0 text-xs ${MUTED}`}>{t('agentDocuments.updated', { when: formatRelativeTime(updated) })}</span>}
+        {when && <span className={`shrink-0 text-xs ${MUTED}`}>{t('agentDocuments.updated', { when })}</span>}
       </div>
       {cut && <p className={`mb-2 text-xs ${MUTED}`}>{t('agentDocuments.cut')}</p>}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain text-sm text-gray-800 dark:text-gray-200">

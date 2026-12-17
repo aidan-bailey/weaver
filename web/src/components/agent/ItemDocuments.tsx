@@ -95,7 +95,7 @@ export function ItemDocuments({ projectKey, itemNumber, sessions }: ItemDocument
 
       {chosen &&
         (data ? (
-          <AgentDocumentView path={data.path} updated={chosen.loom_updated_at} cut={data.cut} blocks={data.blocks} />
+          <AgentDocumentView path={data.path} updated={chosen.loom_updated_at} format="absolute" cut={data.cut} blocks={data.blocks} />
         ) : isFetching ? (
           <div className="flex justify-center py-8">
             <Spinner />

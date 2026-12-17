@@ -29,6 +29,7 @@ import {
   onSelect,
   onTabsListed,
   onViewChosen,
+  showChatPlan,
   type DockView,
   type TabState,
 } from '@/utils/assistantTabs'
@@ -443,9 +444,9 @@ export function DockProvider({ children }: { children: ReactNode }) {
         chooseView('assistant')
         commit(onChooseChat(stateRef.current, ref, agentKey, chatId).state)
       }
-      const open = agent === undefined ? undefined : findChat(tabsRef.current, ref, agent)
-      if (agent !== undefined && open) {
-        showAgentChat(agent, open.id)
+      const plan = showChatPlan(tabsRef.current, ref, agent, tabsAnsweredRef.current)
+      if (plan.kind === 'open' && agent !== undefined) {
+        showAgentChat(agent, plan.chatId)
         setListOpenLocal(false)
         setOpen(true)
         return
@@ -455,7 +456,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
       setListOpenLocal(false)
       setOpen(true)
       if (step.lookup) lookUp(step.lookup).catch(() => {})
-      if (agent === undefined || tabsAnsweredRef.current) return
+      if (plan.kind !== 'pickThenSwitch' || agent === undefined) return
       // A visit made before the list answered can't tell whether the agent has a chat; the list can.
       qc.ensureQueryData({ queryKey: ASSISTANT_TABS_KEY, queryFn: listAssistantTabs })
         .then((listed) => {

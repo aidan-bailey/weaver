@@ -209,6 +209,22 @@ export function onChooseChat(s: TabState, item: AssistantItemRef, agent: string,
   return { state: draftOf(s, { item, agent }), lookup: null }
 }
 
+/** What a link to an item's chat does: show an open chat, pick the item, or pick it and switch once the list answers. */
+export type ShowChatPlan = { kind: 'open'; chatId: string } | { kind: 'pick' } | { kind: 'pickThenSwitch' }
+
+/**
+ * A link to `item`'s chat, naming `agent` or not. The agent's open chat shows at once. Without one, a
+ * list that has answered (`answered`) has no such chat, so the link picks the item as a Chats row does
+ * (an agent never becomes a draft); a list that has not answered can't tell, so it picks and then
+ * switches to the agent's chat if the list, once it arrives, holds one.
+ */
+export function showChatPlan(tabs: AssistantTab[], item: AssistantItemRef, agent: string | undefined, answered: boolean): ShowChatPlan {
+  if (agent === undefined) return { kind: 'pick' }
+  const open = findChat(tabs, item, agent)
+  if (open) return { kind: 'open', chatId: open.id }
+  return answered ? { kind: 'pick' } : { kind: 'pickThenSwitch' }
+}
+
 /**
  * The assistant view shows a bare item: with its chat open (`chatId`) that chat shows, else ask for
  * the Assistant's, as a pick does. Any other state is left alone. The override stays either way.

@@ -21,6 +21,7 @@ import {
   routeItem,
   shownConversation,
   shownRef,
+  showChatPlan,
   type TabState,
 } from './assistantTabs'
 
@@ -528,5 +529,28 @@ describe('shownConversation', () => {
     expect(shownConversation({ ...base, draft: { item: refA, agent: 'assistant' } }, 'gen')).toBeNull()
     expect(shownConversation({ ...base, want: refA }, 'gen')).toBeNull()
     expect(shownConversation({ ...base, bare: refA }, 'gen')).toBeNull()
+  })
+})
+
+describe('showChatPlan', () => {
+  const tabs = [general(), tabA, readerA]
+
+  it('shows the agent\'s open chat at once, on an answered list or not', () => {
+    expect(showChatPlan(tabs, refA, 'reader', true)).toEqual({ kind: 'open', chatId: 'ra' })
+    expect(showChatPlan(tabs, refA, 'reader', false)).toEqual({ kind: 'open', chatId: 'ra' })
+  })
+
+  it('falls back to a pick for an agent with no open chat on an answered list', () => {
+    expect(showChatPlan(tabs, refA, 'editor', true)).toEqual({ kind: 'pick' })
+    expect(showChatPlan(tabs, refB, 'reader', true)).toEqual({ kind: 'pick' })
+  })
+
+  it('picks, then waits for the list, when it has not answered and the link names an agent', () => {
+    expect(showChatPlan([], refA, 'reader', false)).toEqual({ kind: 'pickThenSwitch' })
+  })
+
+  it('picks with no agent named, whether the list answered or not', () => {
+    expect(showChatPlan(tabs, refA, undefined, true)).toEqual({ kind: 'pick' })
+    expect(showChatPlan(tabs, refA, undefined, false)).toEqual({ kind: 'pick' })
   })
 })

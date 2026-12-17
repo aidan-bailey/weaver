@@ -123,6 +123,18 @@ function tabsOf(panel: Panel) {
   };
 }
 
+/** Opens the + menu, expects the agents named in `present` on offer and those in `absent` not, and closes it with Escape. */
+async function expectPlusOffers(panel: Panel, offers: { present: string[]; absent?: string[] }): Promise<void> {
+  const page = panel.page();
+  await tabsOf(panel).plus.click();
+  const menu = page.getByRole('menu', { name: 'Agents to chat with', exact: true });
+  const item = (name: string) => menu.getByRole('menuitem', { name: new RegExp(`^${name}`) });
+  for (const name of offers.present) await expect(item(name)).toBeVisible();
+  for (const name of offers.absent ?? []) await expect(item(name)).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+}
+
 /** Starts a chat with the Reader from the + menu: its tab is chosen and shows an empty draft. */
 async function startReader(page: Page, panel: Panel): Promise<void> {
   const tabs = tabsOf(panel);
@@ -208,11 +220,7 @@ test.describe('AI assistant: the dock with two agents', () => {
 
       await expect(tabs.closeReader).toBeVisible();
       // The Reader is off the + menu now it has a chat; the built-in Designer stays on offer (ADEVT-877).
-      await tabs.plus.click();
-      const left = page.getByRole('menu', { name: 'Agents to chat with', exact: true });
-      await expect(left.getByRole('menuitem', { name: /^Designer/ })).toBeVisible();
-      await expect(left.getByRole('menuitem', { name: /^Reader/ })).toHaveCount(0);
-      await page.keyboard.press('Escape');
+      await expectPlusOffers(panel, { present: ['Designer'], absent: [READER.name] });
     } finally {
       await api.deleteAssistantAgent(request, getAdminToken(), key);
     }
@@ -243,11 +251,7 @@ test.describe('AI assistant: the dock with two agents', () => {
       // The pick takes the Reader off the + menu, which still offers the built-in Designer; focus lands on the tab the pick chose.
       await expect(tabs.reader).toHaveAttribute('aria-pressed', 'true');
       await expect(tabs.reader).toBeFocused();
-      await tabs.plus.click();
-      const left = page.getByRole('menu', { name: 'Agents to chat with', exact: true });
-      await expect(left.getByRole('menuitem', { name: /^Designer/ })).toBeVisible();
-      await expect(left.getByRole('menuitem', { name: /^Reader/ })).toHaveCount(0);
-      await page.keyboard.press('Escape');
+      await expectPlusOffers(panel, { present: ['Designer'], absent: [READER.name] });
     } finally {
       await api.deleteAssistantAgent(request, getAdminToken(), key);
     }
@@ -428,9 +432,7 @@ test.describe('AI assistant: the dock with two agents', () => {
       await expect(tabs.reader).toHaveCount(0);
       await expect(tabs.assistant).toHaveAttribute('aria-pressed', 'true');
       await expect(panel.getByTestId('assistant-user-message')).toHaveText(['about a']);
-      await tabs.plus.click();
-      await expect(page.getByRole('menu', { name: 'Agents to chat with', exact: true }).getByRole('menuitem', { name: /^Reader/ })).toBeVisible();
-      await page.keyboard.press('Escape');
+      await expectPlusOffers(panel, { present: [READER.name] });
 
       // The Reader again: + reopens its chat with its history, and the item's row in the list shows a mark
       // per chat and closes both.
@@ -514,11 +516,7 @@ test.describe('AI assistant: the dock with two agents', () => {
     await expect(tabs.agent).toBeVisible();
     // The built-in Designer and Planner are always on offer, so the row has the + beside the Assistant and loom's Agent tab.
     await expect(tabs.group.getByRole('button')).toHaveCount(3);
-    await tabs.plus.click();
-    const offered = page.getByRole('menu', { name: 'Agents to chat with', exact: true });
-    await expect(offered.getByRole('menuitem', { name: /^Designer/ })).toBeVisible();
-    await expect(offered.getByRole('menuitem', { name: /^Planner/ })).toBeVisible();
-    await page.keyboard.press('Escape');
+    await expectPlusOffers(panel, { present: ['Designer', 'Planner'] });
     await expect(panel.getByTestId('assistant-input')).toHaveAttribute('placeholder', 'Ask about Weaver, or ask for a change…');
   });
 

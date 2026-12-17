@@ -935,6 +935,73 @@ func TestTransitionTrigger_AssistantSkillEnqueueErrorBecomesReason(t *testing.T)
 	}
 }
 
+// eventsOfType is the item's events of the given type.
+func (tt *triggerTest) eventsOfType(eventType string) []model.WorkItemEvent {
+	var out []model.WorkItemEvent
+	for _, e := range tt.itemEvents() {
+		if e.EventType == eventType {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// A run already queued for the item comes back with no run ID: the move
+// succeeds, and neither its event nor its server-log entry names a run.
+func TestTransitionTrigger_AssistantSkillAlreadyQueued(t *testing.T) {
+	tt := newTriggerTest()
+	act := &fakeActivity{}
+	tt.rebuild(func(d *TransitionTriggerDeps) { d.Log = act })
+	tt.svc.SetAssistantRuns(&fakeTriggerRuns{outcome: model.AssistantRunOutcomeAlreadyQueued})
+	tt.setActions(trigSkill(""))
+	if ws := tt.run(context.Background()); len(ws) != 0 {
+		t.Fatalf("warnings = %+v, want none", ws)
+	}
+	runs := tt.eventsOfType(transitionActionRunEvent)
+	if len(runs) != 1 || len(tt.eventsOfType(transitionActionFailedEvent)) != 0 {
+		t.Fatalf("events = %+v, want one run event", tt.itemEvents())
+	}
+	if runs[0].Metadata["outcome"] != model.AssistantRunOutcomeAlreadyQueued {
+		t.Fatalf("event metadata = %+v", runs[0].Metadata)
+	}
+	if _, ok := runs[0].Metadata["run_id"]; ok {
+		t.Fatalf("event metadata = %+v, want no run_id", runs[0].Metadata)
+	}
+	e := act.only(t, "transition.run_agent")
+	if _, ok := e.Metadata["run_id"]; ok || e.Outcome != model.ServerLogOutcomeOK {
+		t.Fatalf("entry = %+v, want an ok entry with no run_id", e)
+	}
+}
+
+// An Enqueue failure with no key is a dispatch failure, and one that is the
+// deadline is a timeout; either way the action has a failed event and no run
+// event.
+func TestTransitionTrigger_AssistantSkillUnkeyedEnqueueErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		err    error
+		reason string
+	}{
+		{"an unkeyed error", errors.New("boom"), "transition_action_dispatch_failed"},
+		{"the deadline", context.DeadlineExceeded, "transition_action_timeout"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := newTriggerTest()
+			tt.svc.SetAssistantRuns(&fakeTriggerRuns{err: tc.err})
+			tt.setActions(trigSkill(""))
+			wantReason(t, tt.run(context.Background()), tc.reason)
+			failed := tt.eventsOfType(transitionActionFailedEvent)
+			if len(failed) != 1 || failed[0].Metadata["reason"] != tc.reason {
+				t.Fatalf("failed events = %+v, want one with reason %q", failed, tc.reason)
+			}
+			if n := len(tt.eventsOfType(transitionActionRunEvent)); n != 0 {
+				t.Fatalf("run events = %d, want none", n)
+			}
+		})
+	}
+}
+
 // recordingRecorder passes each run to the real recorder and keeps the input.
 type recordingRecorder struct {
 	inner  TriggerRecorder

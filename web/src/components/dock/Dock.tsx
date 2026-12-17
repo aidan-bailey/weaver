@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Bot } from 'lucide-react'
 import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
 import { CloseAgentModal } from '@/components/agent/CloseAgentModal'
 import { CloseFinishedModal } from '@/components/agent/CloseFinished'
@@ -20,12 +21,14 @@ import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { useWorkItem } from '@/hooks/useWorkItems'
 import { paneNamespace } from '@/utils/agentDock'
 import { finishedAgents, isCloseFailed } from '@/utils/agentSession'
+import { agentIcon, agentLabel } from '@/utils/agentIcons'
+import { chatWord, sessionWord } from '@/utils/agentStatus'
 import { workspacePath } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
 import type { MyAgentSession } from '@/api/agentSessions'
 import type { AssistantScreen } from '@/api/assistantTypes'
 import { listModel, shownItem, type ListRow, type LiveTabState } from '@/utils/assistantList'
-import { activeAgentRow, agentsAnswered, dockItemOf, dockLabelKeys, DOCK_WIDTH_PREF, pinShown } from '@/utils/dock'
+import { activeAgentRow, agentsAnswered, dockItemOf, dockLabelKeys, dockWho, DOCK_WIDTH_PREF, pinShown } from '@/utils/dock'
 import { shownConversation } from '@/utils/assistantTabs'
 import { dockTabs } from '@/utils/dockTabs'
 import { itemPath } from '@/utils/globalView'
@@ -35,7 +38,7 @@ import { DockList } from './DockList'
 import { DockPin } from './DockPin'
 import { DockTabs } from './DockTabs'
 import { ScreenPanel } from './ScreenPanel'
-import { DockTopLine, type DockTopLineShown } from './DockTopLine'
+import { DockTopLine, type DockTopLineShown, type DockTopLineWho } from './DockTopLine'
 
 const NO_SCREENS: AssistantScreen[] = []
 
@@ -178,6 +181,22 @@ export function Dock(): ReactElement {
         ? { kind: 'general' }
         : { kind: 'agents' }
 
+  // Who the dock is with and what they are doing, from what the tabs read: the shown chat (with the open
+  // transcript's busy state laid over it, as the tab markers have it) or a draft's agent, else the item's session.
+  const shownChat = tabs.find((x) => x.id === conv) ?? null
+  const chatNow = shownChat && liveBusy?.id === shownChat.id ? { ...shownChat, turn_in_flight: liveBusy.turnInFlight, awaiting_approval: liveBusy.awaitingApproval } : shownChat
+  const draft = tabState.draft
+  const draftAgent = draft ? (assistantAgents?.find((a) => a.key === draft.agent) ?? { key: draft.agent, name: draft.agent }) : null
+  const who = dockWho(display, chatNow, draftAgent, agentRow ?? null)
+  const topWho: DockTopLineWho | null = !who
+    ? null
+    : {
+        icon: who.agent ? agentIcon(who.agent.icon) : Bot,
+        name: who.agent ? agentLabel(who.agent, t('assistant.title')) : t('dock.tabs.agent'),
+        word: who.kind === 'chat' ? (chatNow && who.state !== 'idle' ? chatWord(chatNow, t) : null) : agentRow ? sessionWord(agentRow, t) : null,
+        meaning: who.meaning,
+      }
+
   const general = !halves.assistant ? 'none' : display.shown.kind === 'general' ? 'shown' : 'listed'
   const list = useMemo(
     () => listModel(tabs, agents, tabState, unread, { live: liveBusy, general, agents: assistantAgents }),
@@ -305,6 +324,7 @@ export function Dock(): ReactElement {
       />
       <DockTopLine
         shown={topLine}
+        who={topWho}
         listId={listId}
         listOpen={listOpen}
         onToggleList={() => setListOpen(!listOpen)}

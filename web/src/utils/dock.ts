@@ -1,9 +1,10 @@
 import type { AgentSession, AgentSessionView, MyAgentSession, NeedsYouSession } from '@/api/agentSessions'
-import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
+import type { AssistantAgentRef, AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
 import type { PageItemReport } from '@/contexts/dockContext'
 import type { Session } from '@/api/loomTypes'
 import { dockAvailable, type DockItem } from '@/utils/agentDock'
 import { agentBadge } from '@/utils/agentSession'
+import { chatMeaning, chatState, sessionMeaning, type AgentMeaning, type ChatState } from '@/utils/agentStatus'
 import { itemKey, shownRef, type DockView, type TabState } from '@/utils/assistantTabs'
 import { entryReason, isWaitingOnUser, stillWaiting, waitKind } from '@/utils/needsYou'
 import { isSystemAdmin, type NavUser } from '@/utils/sidebarNav'
@@ -266,4 +267,27 @@ export function pageMismatch(shown: DockShown, pageItem: AssistantItemRef | null
 export function shownPullRequest(shown: DockShown, pathItem: AssistantItemRef | null, report: PageItemReport | null): number | null {
   if (!report || report.pullRequest === null || pathItem !== null || shown.kind !== 'item') return null
   return itemKey(shown.item) === itemKey(refOfDockItem(report.item)) ? report.pullRequest : null
+}
+
+/** Who the dock's top line says the dock is with, and what they are doing; null when the view shows neither a chat nor a session. */
+export type DockWho =
+  | { kind: 'chat'; agent: AssistantAgentRef; state: ChatState; meaning: AgentMeaning }
+  | { kind: 'session'; agent: AssistantAgentRef | null; meaning: AgentMeaning }
+  | null
+
+/**
+ * dockWho: on the assistant view, the shown chat, or for a draft with no chat yet the draft's agent
+ * at rest; on the agent view, the shown item's active session, with its agent when it runs as one.
+ * Null when the view has neither: a lookup still in flight, the agents-only dock with nothing
+ * picked, the agent view of an item with no session.
+ */
+export function dockWho(
+  display: DockDisplay,
+  chat: AssistantTab | null,
+  draftAgent: AssistantAgentRef | null,
+  session: AgentSession | null,
+): DockWho {
+  if (display.view === 'agent') return session ? { kind: 'session', agent: session.agent ?? null, meaning: sessionMeaning(session) } : null
+  if (chat) return { kind: 'chat', agent: chat.agent, state: chatState(chat), meaning: chatMeaning(chat) }
+  return draftAgent ? { kind: 'chat', agent: draftAgent, state: 'idle', meaning: 'idle' } : null
 }

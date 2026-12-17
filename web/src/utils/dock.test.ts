@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentSessionView, MyAgentSession } from '@/api/agentSessions'
-import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
+import type { AssistantAgentRef, AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
 import type { Session } from '@/api/loomTypes'
 import { initialTabState, itemKey, type TabState } from './assistantTabs'
 import {
@@ -16,6 +16,7 @@ import {
   dockLabelKeys,
   dockPrefs,
   dockRendered,
+  dockWho,
   draftShown,
   pinFoldedLabelKey,
   pinQuestion,
@@ -555,5 +556,63 @@ describe('agentsAnswered: a close\'s end waits for the agents list', () => {
     expect(agentsAnswered([agent(ref(1), 'working')], null)).toBe(true)
     expect(agentsAnswered([], null)).toBe(true)
     expect(agentsAnswered(undefined, new Error('down'))).toBe(true)
+  })
+})
+
+describe('dockWho: who the top line says the dock is with', () => {
+  const assistantRef: AssistantAgentRef = { key: 'assistant', name: 'Assistant', icon: 'sparkles' }
+  const designer: AssistantAgentRef = { key: 'designer', name: 'Designer', icon: 'palette' }
+  const planner: AssistantAgentRef = { key: 'planner', name: 'Planner', icon: 'clipboard-list' }
+  const onItem = (view: 'assistant' | 'agent'): DockDisplay => ({ view, shown: { kind: 'item', item: ref(1) }, loomTabShown: true })
+  const agents: DockDisplay = { view: 'agent', shown: { kind: 'agents' }, loomTabShown: false }
+  const general: DockDisplay = { view: 'assistant', shown: { kind: 'general' }, loomTabShown: false }
+
+  it("names the Assistant's chat, at rest, on General", () => {
+    expect(dockWho(general, chat('g1', ref(1)), null, null)).toEqual({ kind: 'chat', agent: assistantRef, state: 'idle', meaning: 'idle' })
+  })
+
+  it("names a Designer's chat with a turn in flight as working", () => {
+    const c = { ...chat('c2', ref(1)), agent: designer, turn_in_flight: true }
+    expect(dockWho(onItem('assistant'), c, null, null)).toEqual({ kind: 'chat', agent: designer, state: 'working', meaning: 'working' })
+  })
+
+  it("names a chat that waits on an approval as needing an answer", () => {
+    const c = { ...chat('c2', ref(1)), awaiting_approval: true }
+    expect(dockWho(onItem('assistant'), c, null, null)).toMatchObject({ kind: 'chat', state: 'approval', meaning: 'answer' })
+  })
+
+  it("names a draft's agent, idle, when the item has no chat with it yet", () => {
+    expect(dockWho(onItem('assistant'), null, planner, null)).toEqual({ kind: 'chat', agent: planner, state: 'idle', meaning: 'idle' })
+  })
+
+  it('names the shown chat over a draft agent, which only stands in for a missing chat', () => {
+    expect(dockWho(onItem('assistant'), chat('c1', ref(1)), planner, null)).toMatchObject({ kind: 'chat', agent: assistantRef })
+  })
+
+  it('says nothing on the assistant view while no chat or draft shows (a lookup in flight)', () => {
+    expect(dockWho(onItem('assistant'), null, null, null)).toBeNull()
+  })
+
+  it('names the session that runs as an agent, on the agent view', () => {
+    const s = agent(ref(1), 'needs_you', { agent: designer })
+    expect(dockWho(onItem('agent'), null, null, s)).toEqual({ kind: 'session', agent: designer, meaning: 'answer' })
+  })
+
+  it('names a plain session with no agent', () => {
+    const s = agent(ref(1), 'working', { agent: null })
+    expect(dockWho(onItem('agent'), null, null, s)).toEqual({ kind: 'session', agent: null, meaning: 'working' })
+  })
+
+  it("reads the session on the agent view, not the chat the assistant view's state still holds", () => {
+    const s = agent(ref(1), 'working', { agent: null })
+    expect(dockWho(onItem('agent'), chat('c1', ref(1)), planner, s)).toMatchObject({ kind: 'session' })
+  })
+
+  it('says nothing on the agent view of an item with no session', () => {
+    expect(dockWho(onItem('agent'), null, null, null)).toBeNull()
+  })
+
+  it('says nothing on the agents-only dock with nothing picked', () => {
+    expect(dockWho(agents, null, null, null)).toBeNull()
   })
 })

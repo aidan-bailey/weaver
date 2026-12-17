@@ -262,6 +262,55 @@ test.describe('Agents dock', () => {
       }
     });
 
+    test('at its narrowest the who line stays one row', async ({ page, request, testUser, testProject }) => {
+      const { repo, item } = await setUpAgentItem(request, testUser, testProject);
+      try {
+        await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+        await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        const who = dock.getByTestId('dock-who');
+        await expect(who.getByTestId('dock-who-name')).toHaveText('Agent', { timeout: 15000 });
+        await expect(who.getByTestId('dock-who-word')).toHaveText('Needs you');
+
+        const oneRow = async () => {
+          const row = await who.evaluate((el) => {
+            const style = getComputedStyle(el);
+            return {
+              scrollHeight: el.scrollHeight,
+              clientHeight: el.clientHeight,
+              height: el.getBoundingClientRect().height,
+              // One line of text with the row's own padding; the line's height comes from its style.
+              oneLine: parseFloat(style.lineHeight) + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom),
+            };
+          });
+          expect(row.scrollHeight).toBe(row.clientHeight);
+          expect(row.height).toBeLessThanOrEqual(row.oneLine);
+          const word = who.getByTestId('dock-who-word');
+          expect(await word.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+          await expect(word).toBeInViewport({ ratio: 1 });
+        };
+
+        // Drag the dock's left edge far to the right: it stops at its minimum width.
+        const handle = page.getByRole('separator', { name: 'Resize the Agents panel', exact: true });
+        const box = (await handle.boundingBox())!;
+        const y = box.y + box.height / 2;
+        await page.mouse.move(box.x + box.width / 2, y);
+        await page.mouse.down();
+        await page.mouse.move(box.x + box.width / 2 + 600, y, { steps: 10 });
+        await page.mouse.up();
+        await expect.poll(async () => (await dock.boundingBox())!.width).toBeCloseTo(320, 0);
+        await oneRow();
+
+        // A phone's narrowest screen.
+        await page.setViewportSize({ width: 320, height: 700 });
+        await expect.poll(async () => (await dock.boundingBox())!.width).toBeLessThanOrEqual(320);
+        await oneRow();
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
     test('no line while the dock and the page agree', async ({ page, request, testUser, testProject }) => {
       const { repo, b, idA, idB } = await twoAgentItems(request, testUser, testProject);
       try {

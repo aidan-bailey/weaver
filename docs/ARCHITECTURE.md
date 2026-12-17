@@ -1837,6 +1837,12 @@ a turn finds on the other value.
   named "Hide the …" (`dock.hide`, `assistant.hide`, `agentDock.hide`), `data-testid` `dock-hide`, its
   tooltip the shortcut that hides the view shown (`Ctrl+.` on the assistant view, `Ctrl+;` on the
   agent view); ✕ stays on the controls that close a chat or an agent.
+  Under the top line's row, inside the same `<header>`, one more line (`data-testid` `dock-who`, `dockWho` in
+  `web/src/utils/dock.ts`) says who the dock is with and what they are doing: on the assistant view the shown
+  chat's agent (or a draft's), on the agent view the item's active session (its agent, else the robot icon and
+  "Agent"), then the status as a word (`chatWord`, `sessionWord`) with a dot in the meaning's colour
+  (`data-agent-meaning`). The name truncates; the word never does and sits in an `aria-live="polite"` span that stays
+  mounted, so a change is announced; a chat at rest has no word, and the line is not drawn with no chat and no session.
 - One dock (`web/src/contexts/DockContext.tsx`, `web/src/components/dock/Dock.tsx`) holds the
   assistant and the agents. Under an item's top line a tab row (`DockTabs`,
   `web/src/components/dock/DockTabs.tsx`; its model is `dockTabs` in `web/src/utils/dockTabs.ts`)

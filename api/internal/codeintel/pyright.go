@@ -124,9 +124,12 @@ var toolPyrightText = regexp.MustCompile(`\btool["']?[ \t]*\.[ \t]*["']?pyright[
 // ones), as a dotted key under the root or under [tool], and as a key of an
 // inline `tool = {...}`; so does the text `tool.pyright` on any line that is not a
 // comment. A dependency named pyright, or a pyright key of another table
-// (poetry's dependencies), does not.
+// (poetry's dependencies), does not. A line inside a value that spans lines,
+// such as an element of a multi-line array, is neither a header nor a key, and
+// brackets left open at the end count as settings.
 func pyprojectConfiguresPyright(text string) bool {
 	table := ""
+	depth := 0
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -134,6 +137,10 @@ func pyprojectConfiguresPyright(text string) bool {
 		}
 		if toolPyrightText.MatchString(line) {
 			return true
+		}
+		if depth > 0 {
+			depth = valueDepth(depth, line)
+			continue
 		}
 		if strings.HasPrefix(line, "[") {
 			header := strings.TrimSpace(line)
@@ -151,6 +158,7 @@ func pyprojectConfiguresPyright(text string) bool {
 		if !found {
 			continue
 		}
+		depth = valueDepth(0, value)
 		full := normalizeKey(key)
 		if table != "" {
 			full = table + "." + full
@@ -162,7 +170,35 @@ func pyprojectConfiguresPyright(text string) bool {
 			return true
 		}
 	}
-	return false
+	return depth > 0
+}
+
+// valueDepth returns how many arrays and inline tables are open after the
+// TOML value text s, given depth open before it. A bracket in a quoted string
+// or after a comment's # does not count. It reads one line at a time, so a
+// multi-line string can miscount it.
+func valueDepth(depth int, s string) int {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote == '"' && c == '\\':
+			i++ // the escaped character
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == '#':
+			return depth
+		case c == '[' || c == '{':
+			depth++
+		case (c == ']' || c == '}') && depth > 0:
+			depth--
+		}
+	}
+	return depth
 }
 
 // normalizeKey removes the spaces and quotes of a TOML key path.

@@ -92,6 +92,12 @@ func TestWritePyrightConfig_WritesNothingWhenItWouldNotHelpOrWouldOverride(t *te
 		"the pyproject is a link, which is not read": {python: true, tracked: []string{"pyproject.toml"}, setup: func(t *testing.T, dir string) {
 			check(t, os.Symlink("/etc/hostname", filepath.Join(dir, "pyproject.toml")))
 		}},
+		"the pyproject has a pyright table under [tool] after a multi-line array of arrays": {python: true, tracked: []string{"pyproject.toml"},
+			setup: pyproject("[tool]\nx = [\n  [\"a\", \"b\"],\n]\npyright = { typeCheckingMode = \"off\" }\n")},
+		"the pyproject has a pyright table under [tool] after an array whose string holds a bracket": {python: true, tracked: []string{"pyproject.toml"},
+			setup: pyproject("[tool]\nx = [\"]\",\n  [\"a\"],\n]\npyright = { typeCheckingMode = \"off\" }\n")},
+		"the pyproject leaves an array open, so the scan cannot tell": {python: true, tracked: []string{"pyproject.toml"},
+			setup: pyproject("[tool]\nx = [\n  \"a\",\npyright = { typeCheckingMode = \"off\" }\n")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := venvCheckout(t)
@@ -111,6 +117,7 @@ func TestWritePyrightConfig_WritesNothingWhenItWouldNotHelpOrWouldOverride(t *te
 		"pyright as a dependency":                         "[project]\ndependencies = [\"flask\"]\n[dependency-groups]\ndev = [\"pyright>=1.1\", \"pytest\"]\n",
 		"pyright in poetry's dependencies":                "[tool.poetry.group.dev.dependencies]\npyright = \"^1.1\"\n",
 		"a table named tool.pyrightx":                     "[tool.pyrightx]\na = 1\n",
+		"a multi-line array before another tool's table":  "[tool]\nx = [\n  [\"a\"],\n]\n[tool.black]\npyright = true\n",
 	} {
 		t.Run("a pyproject with "+name+" does not stop it", func(t *testing.T) {
 			dir := venvCheckout(t)

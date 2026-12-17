@@ -64,7 +64,7 @@ func TestRenderAssistantPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkGolden(t, "testdata/assistant_prompt.golden", got)
-	for _, s := range []string{"Ada Admin (ada@example.test)", "https://weaver.example/<namespace>/projects/<KEY>/items/<n>", "The delete tool asks every time"} {
+	for _, s := range []string{"Ada Admin (ada@example.test)", "https://weaver.example/<namespace>/projects/<KEY>/items/<n>", "The `delete` tool asks every time"} {
 		if !strings.Contains(got, s) {
 			t.Errorf("prompt lacks %q", s)
 		}
@@ -181,7 +181,7 @@ func TestRenderAssistantPrompt_ReaderHasNoApprovalLines(t *testing.T) {
 			t.Errorf("prompt lacks %q", s)
 		}
 	}
-	for _, s := range []string{"approval card", "approve everything", "The delete tool", "Before changing more than", "After changing anything"} {
+	for _, s := range []string{"approval card", "approve everything", "The `delete` tool", "Before changing more than", "After changing anything"} {
 		if strings.Contains(got, s) {
 			t.Errorf("prompt has %q", s)
 		}
@@ -203,7 +203,7 @@ func TestRenderAssistantPrompt_WriteSetWithoutDelete(t *testing.T) {
 			t.Errorf("prompt lacks %q", s)
 		}
 	}
-	if strings.Contains(got, "The delete tool asks every time") {
+	if strings.Contains(got, "The `delete` tool asks every time") {
 		t.Error("a set without a delete tool names the delete tool")
 	}
 }

@@ -679,7 +679,7 @@ test.describe('AI assistant: the dock with two agents', () => {
       expect(turn.system_prompt).toContain('Marker 7c2e.');
       // It asks before an upload or a comment, and has no delete tool.
       expect(turn.system_prompt).toContain('approval card');
-      expect(turn.system_prompt).not.toContain('The delete tool asks every time');
+      expect(turn.system_prompt).not.toContain('The `delete` tool asks every time');
     } finally {
       await api.deleteAssistantAgent(request, token, key);
     }

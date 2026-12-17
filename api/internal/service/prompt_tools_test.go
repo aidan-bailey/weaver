@@ -191,10 +191,7 @@ var screensGated = regexp.MustCompile(`(?s)\{\{if \.Screens\}\}.*?\{\{end\}\}`)
 func TestPromptTools_AssistantTextsNameAssistantTools(t *testing.T) {
 	ts := loadToolSets(t)
 	checkPromptTools(t, ts, "assistant", []promptText{
-		// Outside its screens parts the frame names a tool only in prose ("the
-		// delete tool"), which the named guard does not count; the texts below
-		// keep the scan honest.
-		{name: "assistant_prompt.tmpl without its screens parts", text: screensGated.ReplaceAllString(assistantPromptSource, "")},
+		{name: "assistant_prompt.tmpl without its screens parts", text: screensGated.ReplaceAllString(assistantPromptSource, ""), named: true},
 		{name: "assistant_tags_render.go", text: goStrings(t, "assistant_tags_render.go"), named: true},
 		{name: "assistant_preamble.go", text: goStrings(t, "assistant_preamble.go")},
 		{name: "the /agentic-workflow skill of " + toolSetSwitchMigration, text: skillBody(t, toolSetSwitchMigration), named: true},

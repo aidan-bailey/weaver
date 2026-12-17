@@ -166,6 +166,30 @@ func TestDB_RepoSend_Claim(t *testing.T) {
 		mustCreateSend(t, r, newSend(repoID, userID, "three"))
 	})
 
+	t.Run("the claim alone never takes a row past the last attempt", func(t *testing.T) {
+		// The abandon statement and the claim are two statements: a lease can
+		// expire between them. Run the claim by itself on a row at the cap,
+		// with no other row to claim.
+		if _, err := db.Exec(`UPDATE repository_sends SET state = 'failed', finished_at = now(), lease_until = NULL
+			WHERE state IN ('pending', 'sending')`); err != nil {
+			t.Fatal(err)
+		}
+		s := newSend(repoID, userID, "capped")
+		mustCreateSend(t, r, s)
+		if _, err := db.Exec(`UPDATE repository_sends SET state = 'sending', attempts = $2, started_at = now(),
+			lease_until = now() - interval '1 minute' WHERE id = $1`, s.ID, model.RepoSendMaxAttempts); err != nil {
+			t.Fatal(err)
+		}
+		var id uuid.UUID
+		err := db.QueryRowContext(ctx, `WITH c AS (`+claimRepoSendQuery+`) SELECT c.id FROM c`, 60.0, model.RepoSendMaxAttempts).Scan(&id)
+		if !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("claim of a row at %d attempts with an expired lease: id = %s, err = %v; want no row", model.RepoSendMaxAttempts, id, err)
+		}
+		if row := readSendRow(t, db, s.ID); row.Attempts != model.RepoSendMaxAttempts {
+			t.Errorf("attempts = %d, want it untouched at %d", row.Attempts, model.RepoSendMaxAttempts)
+		}
+	})
+
 	t.Run("the oldest pending row is claimed first", func(t *testing.T) {
 		if _, err := db.Exec(`UPDATE repository_sends SET state = 'failed', finished_at = now(), lease_until = NULL
 			WHERE state IN ('pending', 'sending')`); err != nil {

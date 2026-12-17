@@ -13,7 +13,7 @@ func TestRepoSendQueries_Shape(t *testing.T) {
 	requireAll(t, "claimRepoSendQuery", claimRepoSendQuery,
 		"FOR UPDATE SKIP LOCKED",
 		"state = 'pending'",
-		"state = 'sending' AND lease_until < now()",
+		"state = 'sending' AND lease_until < now() AND attempts < $2::int",
 		"ORDER BY requested_at",
 		"attempts = attempts + 1",
 		"state = 'sending'",

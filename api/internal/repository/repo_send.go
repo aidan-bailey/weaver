@@ -40,13 +40,17 @@ const abandonRepoSendsQuery = `UPDATE repository_sends
 	WHERE state = 'sending' AND lease_until < now() AND attempts >= $1`
 
 // claimRepoSendQuery takes the oldest send that is pending, or sending with an
-// expired lease, for $1 seconds. SKIP LOCKED keeps two workers off the same
-// row, and the locking select names only the row's id.
+// expired lease and fewer than $2 claims behind it, for $1 seconds. The cap is
+// here as well as in abandonRepoSendsQuery: a lease can expire between the two
+// statements, and the claim alone must still keep a row to $2 attempts. SKIP
+// LOCKED keeps two workers off the same row, and the locking select names
+// only the row's id.
 const claimRepoSendQuery = `UPDATE repository_sends s
 	SET state = 'sending', started_at = now(), attempts = attempts + 1,
 	    lease_until = now() + make_interval(secs => $1::float8)
 	WHERE s.id = (SELECT id FROM repository_sends
-		WHERE state = 'pending' OR (state = 'sending' AND lease_until < now())
+		WHERE state = 'pending'
+			OR (state = 'sending' AND lease_until < now() AND attempts < $2::int)
 		ORDER BY requested_at, id
 		LIMIT 1
 		FOR UPDATE SKIP LOCKED)
@@ -109,7 +113,7 @@ func (r *RepoSendRepository) Claim(ctx context.Context, lease time.Duration) (*m
 	if _, err := r.db.ExecContext(ctx, abandonRepoSendsQuery, model.RepoSendMaxAttempts); err != nil {
 		return nil, fmt.Errorf("abandoning sends: %w", err)
 	}
-	s, err := scanRepoSend(r.db.QueryRowContext(ctx, claimRepoSendQuery, lease.Seconds()))
+	s, err := scanRepoSend(r.db.QueryRowContext(ctx, claimRepoSendQuery, lease.Seconds(), model.RepoSendMaxAttempts))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

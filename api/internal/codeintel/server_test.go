@@ -409,3 +409,67 @@ func TestHandler_ProxyAnswers502WhenTheInstanceIsGone(t *testing.T) {
 		t.Errorf("body = %q", body)
 	}
 }
+
+// An instance that stops between the lookup and the call is a repository that
+// is not ready, as at the lookup itself, not a gateway failure: the caller
+// retries.
+func TestHandler_ProxyAnswers503WhenTheInstanceStopsDuringTheCall(t *testing.T) {
+	f := newSupFixture(t, allowedConfig())
+	var id uuid.UUID
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// What stopInstance does before it stops the process, then the process going.
+		f.sup.update(func() { f.sup.repos[id].state = statePreparing })
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			conn.Close()
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	id = injectUpstream(f, portOf(t, upstream.URL), "abc123")
+	a := newAPI(t, f)
+
+	resp, body := a.do("POST", "/repos/"+id.String()+"/mcp", bearer, initializeBody)
+	wantEqual(t, "status", resp.StatusCode, http.StatusServiceUnavailable)
+	wantEqual(t, "body", body, `{"error":"preparing"}`+"\n")
+	wantEqual(t, "Retry-After", resp.Header.Get("Retry-After"), "10")
+}
+
+// proxyFailure answers from the repository's record at the moment of the
+// failure: 502 only when the instance that refused is still the one served.
+func TestProxyFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change     func(f *supFixture, id uuid.UUID)
+		portOffset int
+		status     int
+		retryAfter string
+		body       string
+	}{
+		"the instance is still served": {status: http.StatusBadGateway},
+		"the repository left ready": {status: http.StatusServiceUnavailable, retryAfter: "10", body: `{"error":"preparing"}`,
+			change: func(f *supFixture, id uuid.UUID) {
+				f.sup.update(func() { f.sup.repos[id].state = statePreparing })
+			}},
+		"another instance serves it": {portOffset: 1, status: http.StatusServiceUnavailable, retryAfter: "10", body: `{"error":"starting"}`},
+		"the repository is no longer listed": {status: http.StatusNotFound,
+			change: func(f *supFixture, id uuid.UUID) {
+				f.sup.update(func() { delete(f.sup.repos, id) })
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSupFixture(t, allowedConfig())
+			const port = 1
+			id := injectUpstream(f, port, "abc123")
+			if tc.change != nil {
+				tc.change(f, id)
+			}
+			rec := httptest.NewRecorder()
+			f.sup.proxyFailure(rec, id, port+tc.portOffset)
+			wantEqual(t, "status", rec.Code, tc.status)
+			wantEqual(t, "Retry-After", rec.Header().Get("Retry-After"), tc.retryAfter)
+			wantEqual(t, "content type", rec.Header().Get("Content-Type"), "application/json")
+			if tc.body != "" {
+				wantEqual(t, "body", rec.Body.String(), tc.body+"\n")
+			}
+		})
+	}
+}

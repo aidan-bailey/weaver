@@ -128,8 +128,32 @@ func (s *Supervisor) handleProxy(w http.ResponseWriter, r *http.Request) {
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			log := s.repoLogger(id)
 			log.Warn().Err(err).Msg("proxying to serena")
-			writeError(w, http.StatusBadGateway, "the code intelligence instance did not answer")
+			s.proxyFailure(w, id, up.port)
 		},
 	}
 	proxy.ServeHTTP(w, r)
+}
+
+// proxyFailure answers a call the instance on port did not answer, from the
+// repository's record now rather than at the lookup. A stop changes the state
+// or drops the instance before it stops the process, so a repository stopped
+// in between answers as the lookup would have: 404, or 503 to retry; only an
+// instance still served on that port is a 502.
+func (s *Supervisor) proxyFailure(w http.ResponseWriter, id uuid.UUID, port int) {
+	up := s.lookup(id)
+	switch {
+	case !up.found:
+		writeError(w, http.StatusNotFound, "not found")
+	case up.state != stateReady:
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
+		writeError(w, http.StatusServiceUnavailable, up.state)
+	case up.port != port:
+		// The instance now served started after this call's lookup. A 503
+		// never names ready: the API reads only a not-ready state as one to
+		// wait out.
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
+		writeError(w, http.StatusServiceUnavailable, stateStarting)
+	default:
+		writeError(w, http.StatusBadGateway, "the code intelligence instance did not answer")
+	}
 }

@@ -30,6 +30,16 @@ func NewServerLogLookupRepository(db *sql.DB) *ServerLogLookupRepository {
 // loom has not confirmed in pending_key_ids; unnest returns the key that
 // matched. An ended session has no key left, so it matches nothing. If two
 // rows claim a key, the newest wins in the caller's map.
+//
+// The session arm scans loom_sessions: the partial idx_loom_sessions_api_key
+// (WHERE ended_at IS NULL) does not cover this predicate, and pending_key_ids
+// has no index, so the OR could not use an index even if it did. That is kept
+// on purpose: the table holds one row per agent session, and serverlog.Resolver
+// caches a key with no owner for missedKeyTTL, so a key is asked about at most
+// that often. When loom_sessions grows large enough for the scan to show in
+// the server log's write time, add a GIN index on pending_key_ids and
+// "AND s.ended_at IS NULL" here (every end clears both key columns, so it drops
+// no owner); one without the other still scans.
 const serverLogKeyOwnersQuery = `
 SELECT key_id, session_id, conversation_id, work_item_id FROM (
 	SELECT k AS key_id, s.id AS session_id, NULL::uuid AS conversation_id, s.work_item_id, s.created_at

@@ -1,5 +1,5 @@
 ---
-status: approved
+status: implemented
 item: ADEVT-1418
 ---
 
@@ -158,7 +158,10 @@ The dialog has a tick per kind, each with what it costs:
 **Call:** both are ticked for a finished agent (`done`); otherwise only the chats are, so closing a
 working agent is always a tick the user made. Confirm is disabled with nothing ticked.
 
-Confirming runs the ticked parts together and waits for both. A part that succeeded leaves the
+Confirming runs the chats part to its end, then the agent part, and waits for both; a chats part
+that fails does not stop the agent's close. The order matters: closing the chat of the item the
+dock shows moves the dock to that item's agent view, and the dock keeps an ask (section 3) only
+for a session it already shows when the close answers. A part that succeeded leaves the
 dialog; a part that failed stays, ticked, with its error under it, and Confirm tries it again. With
 nothing failed the dialog closes. The busy-close confirm is not shown from this dialog: its chats
 line already says a reply stops.
@@ -169,13 +172,15 @@ an item's close, the close of all finished), so two can never be open.
 ### 5. Close after merging (ADEVT-1424)
 
 `MergePullRequestModal` shows a tick box "Close the agent session after merging" when the pull
-request's session is live (`pr.session` with no `ended_at`). The page already shows Merge only to
+request's session is live (`pr.session` with no `ended_at`) and the page knows the session's item
+among the pull request's linked items, since that item is what it closes through. The page already shows Merge only to
 someone who may write, which is who may close.
 
 - **Call:** on by default, except when loom reports a head for the session that is not the commit
   the dialog lands: then it is off, with a line saying the session has newer commits the merge does
   not land and that closing deletes them unless they are pushed. A session whose head loom has
-  not reported counts as no difference.
+  not reported counts as no difference. The box follows this default until the user touches it,
+  so a session found to be ahead while the dialog is open unticks it.
 - The dialog hands the tick to the page with the confirm (`onConfirm(closeAfter)`): the dialog can
   be dismissed while the merge runs and the pull request refetched, so the page never reads the
   choice back from either.

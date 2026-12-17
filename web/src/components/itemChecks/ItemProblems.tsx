@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { AlertTriangle } from 'lucide-react'
@@ -38,6 +38,12 @@ export function ItemProblems({ projectKey, itemNumber, readOnly }: ItemProblemsP
   const restore = useRestoreFinding(projectKey, itemNumber)
   const [showDismissed, setShowDismissed] = useState(false)
   const [failure, setFailure] = useState<FindingChangeFailure | null>(null)
+  // The findings' latest load time, for a failure that comes back after a refetch landed mid-request: dated by the
+  // click's render, that refetch would hide it at once.
+  const updatedAt = useRef(findings.dataUpdatedAt)
+  useEffect(() => {
+    updatedAt.current = findings.dataUpdatedAt
+  }, [findings.dataUpdatedAt])
 
   if (!on) return null
   if (!findings.isError && (findings.isLoading || !findings.data || findings.data.length === 0)) return null
@@ -51,7 +57,7 @@ export function ItemProblems({ projectKey, itemNumber, readOnly }: ItemProblemsP
     try {
       await run()
     } catch (error) {
-      setFailure({ findingId, error, updatedAt: findings.dataUpdatedAt })
+      setFailure({ findingId, error, updatedAt: updatedAt.current })
     }
   }
 

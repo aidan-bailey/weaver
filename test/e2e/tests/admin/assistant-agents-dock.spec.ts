@@ -3,6 +3,7 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { createAssistantAdmin, resetDock, resetStub, setAssistantEnabled, stubTurns } from '../../lib/assistant';
+import { reloadReadingPreferences } from '../../lib/preferences';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -365,9 +366,10 @@ test.describe('AI assistant: the dock with two agents', () => {
       await say(panel, 'read it');
       await expect(tabs.reader).toHaveAttribute('aria-pressed', 'true');
 
-      // The reload comes back with the dock open.
+      // The reload comes back with the dock open: the save is stored before the reload, and the new page reads it.
       await expect.poll(() => api.getPreference(request, specAdmin().token, 'dock_open'), { timeout: 10000 }).toBe(true);
-      await page.reload();
+      const prefs = await reloadReadingPreferences(page);
+      expect(prefs.find((p) => p.key === 'dock_open')?.value).toBe(true);
       await expect(panel).toBeVisible({ timeout: 15000 });
       await expect(tabs.reader).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
       await expect(tabs.assistant).toHaveAttribute('aria-pressed', 'false');
@@ -396,7 +398,8 @@ test.describe('AI assistant: the dock with two agents', () => {
       await expect(tabs.reader).toHaveAttribute('aria-pressed', 'true');
 
       await expect.poll(() => api.getPreference(request, specAdmin().token, 'dock_open'), { timeout: 10000 }).toBe(true);
-      await page.reload();
+      const prefs = await reloadReadingPreferences(page);
+      expect(prefs.find((p) => p.key === 'dock_open')?.value).toBe(true);
       await expect(panel).toBeVisible({ timeout: 15000 });
       await expect(tabs.reader).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
       await expect(tabs.assistant).toHaveAttribute('aria-pressed', 'false');
@@ -442,7 +445,7 @@ test.describe('AI assistant: the dock with two agents', () => {
       await expect(panel.getByTestId('assistant-user-message')).toHaveText(['about b', 'about b again']);
       const list = await openList(panel);
       const itemRow = row(list, a.displayId);
-      await expect(itemRow.locator('svg')).toHaveCount(2);
+      await expect(itemRow.getByTestId('dock-chat-mark')).toHaveCount(2);
       await expect(itemRow.getByText('Reader', { exact: true })).toBeAttached();
       await list.getByRole('button', { name: `Close the ${a.displayId} chats`, exact: true }).click();
       await expect(row(list, a.displayId)).toHaveCount(0);

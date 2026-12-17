@@ -50,7 +50,7 @@ function ChatMark({ chat }: { chat: RowChat }): ReactElement {
   const { t } = useTranslation()
   const Icon = agentIcon(chat.agent.icon)
   return (
-    <span className="flex shrink-0 items-center gap-0.5">
+    <span data-testid="dock-chat-mark" className="flex shrink-0 items-center gap-0.5">
       <Icon className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" aria-hidden />
       {chat.agent.key !== ASSISTANT_AGENT_KEY && <span className="sr-only">{agentLabel(chat.agent, t('assistant.title'))}</span>}
       {chat.marker && (

@@ -518,7 +518,9 @@ export function DockProvider({ children }: { children: ReactNode }) {
       const before = tabsRef.current
       const results = await Promise.allSettled(ids.map((id) => closeAssistantConversation(id)))
       const closed = ids.filter((_, i) => results[i].status === 'fulfilled')
-      const remaining = before.filter((t) => !closed.includes(t.id))
+      // The list as it is now: a poll during the closes may have dropped chats `before` still holds,
+      // which must not be picked as the next chat. `before` still names the closed chats' items.
+      const remaining = tabsRef.current.filter((t) => !closed.includes(t.id))
       for (const id of closed) {
         const tab = before.find((t) => t.id === id)
         const item = refOfChat(tab)

@@ -2751,8 +2751,25 @@ func TestAgentSessionHandler_Land_BadBody(t *testing.T) {
 	}
 }
 
+// A body over the relay's cap is refused before loom is asked, even one that is
+// a valid land once its padding is trimmed.
+func TestAgentSessionHandler_Land_BodyTooLarge(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.startAgent(t)
+	body := `{"head":"` + ashHead + `"}` + strings.Repeat(" ", agentRelayMaxBody)
+
+	w := e.serve(http.MethodPost, ashBase+"/land", body, member)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request body") {
+		t.Fatalf("land: %d %s", w.Code, w.Body.String())
+	}
+	if len(e.loom.landHeads) != 0 {
+		t.Fatalf("a refused body reached loom: %q", e.loom.landHeads)
+	}
+}
+
 func TestAgentSessionHandler_Land_LoomErrors(t *testing.T) {
 	rejected := &loom.RejectedError{Status: 409, Message: "land x: the branch is behind main: merge main into the session first"}
+	refused := &loom.RejectedError{Status: 400, Message: "land x: head is not a commit of the session's branch"}
 	tests := []struct {
 		name       string
 		err        error
@@ -2760,6 +2777,7 @@ func TestAgentSessionHandler_Land_LoomErrors(t *testing.T) {
 		wantKey    string
 	}{
 		{"rejected", rejected, http.StatusConflict, "loom_rejected"},
+		{"refused", refused, http.StatusBadRequest, "loom_rejected"},
 		{"no answer", loom.ErrUnreachable, http.StatusServiceUnavailable, "agent_land_unconfirmed"},
 		{"unreadable answer", fmt.Errorf("%w: POST /sessions/1/land", loom.ErrInvalidBody), http.StatusServiceUnavailable, "agent_land_unconfirmed"},
 		{"not sent", loom.ErrNotSent, http.StatusServiceUnavailable, "loom_unreachable"},
@@ -2783,7 +2801,8 @@ func TestAgentSessionHandler_Land_LoomErrors(t *testing.T) {
 			if w.Code != tc.wantStatus || ashErrorKey(t, w) != tc.wantKey {
 				t.Fatalf("land: %d %s, want %d %s", w.Code, w.Body.String(), tc.wantStatus, tc.wantKey)
 			}
-			if tc.err == rejected && !strings.Contains(w.Body.String(), rejected.Message) {
+			var rej *loom.RejectedError
+			if errors.As(tc.err, &rej) && !strings.Contains(w.Body.String(), rej.Message) {
 				t.Fatalf("body lacks loom's reason: %s", w.Body.String())
 			}
 		})

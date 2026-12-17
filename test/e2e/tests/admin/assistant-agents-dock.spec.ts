@@ -350,6 +350,44 @@ test.describe('AI assistant: the dock with two agents', () => {
     }
   });
 
+  test('an item left before the chat list answers is never asked for its chat', async ({ page, request }) => {
+    test.setTimeout(60_000);
+    await freshChat(request);
+    const a = await itemIn(request, 'Left at once');
+    // The page's first chat list read is held, then fails: a visit with no list asks the server for the item's
+    // chat, which reopens a closed one, so the ask must not outlive the visit.
+    const isList = (url: URL) => url.pathname === '/api/v1/assistant/conversations';
+    let arrived!: () => void;
+    const listArrived = new Promise<void>((resolve) => (arrived = resolve));
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    await page.route(isList, async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      arrived();
+      await released;
+      await route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":{"code":"internal","message":"x"}}' });
+    });
+    const asked: string[] = [];
+    page.on('request', (r) => {
+      if (r.method() === 'POST' && new URL(r.url()).pathname === '/api/v1/assistant/conversations/items/open') asked.push(r.url());
+    });
+    try {
+      await page.goto(a.url);
+      await listArrived;
+      // Leave inside the app, so the page that made the visit is still the one that hears the list's answer.
+      await page.getByRole('link', { name: 'Inbox', exact: true }).click();
+      await expect(page).toHaveURL(/\/user\/inbox$/);
+      const failed = page.waitForResponse((r) => isList(new URL(r.url())) && r.status() === 500);
+      release();
+      await failed;
+      await page.waitForTimeout(2000);
+      expect(asked).toEqual([]);
+    } finally {
+      release();
+      await page.unroute(isList);
+    }
+  });
+
   test('the item keeps the chat last chosen on it', async ({ page, request }) => {
     test.setTimeout(120_000);
     await freshChat(request);

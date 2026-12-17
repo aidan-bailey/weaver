@@ -2,12 +2,11 @@ import type { Page } from '@playwright/test';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import {
-  loomSessionId, pushStubTurn, sendAgentReply, setStubState, setUpAgentItem, startAgentAndWait,
+  loomSession, loomSessionId, pushStubTurn, sendAgentReply, setStubState, setUpAgentItem, startAgentAndWait,
 } from '../../lib/loom';
 
 const FIRST_TURN = 'I read the item and have a question before I start.';
 const QUESTION = 'Which approach should I take?';
-const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
 const dockOf = (page: Page) => page.getByRole('complementary', { name: 'Agents', exact: true });
 
@@ -50,11 +49,7 @@ test.describe('The open agent chat follows its session live', () => {
     try {
       await startAgentAndWait(request, testUser, testProject.key, item.item_number);
       await sendAgentReply(request, testUser.token, testProject.key, item.item_number, 'hello');
-      const id = await loomSessionId(request, testUser, testProject.key, item.item_number);
-      const res = await request.get(`${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/agent-session`, {
-        headers: { Authorization: `Bearer ${testUser.token}` },
-      });
-      const title: string = (await res.json()).data.session.title;
+      const { id, title } = await loomSession(request, testUser, testProject.key, item.item_number);
 
       const opened = streamOpened(page);
       await openChat(page, testProject.key, item.item_number);

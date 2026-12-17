@@ -176,13 +176,24 @@ export async function loomSessionId(
   itemNumber: number,
   namespace = 'default',
 ): Promise<number> {
+  return (await loomSession(request, testUser, projectKey, itemNumber, namespace)).id;
+}
+
+/** The loom session behind the item's agent session and the session's title, from one read of .../agent-session as testUser. */
+export async function loomSession(
+  request: APIRequestContext,
+  testUser: TestUser,
+  projectKey: string,
+  itemNumber: number,
+  namespace = 'default',
+): Promise<{ id: number; title: string }> {
   const res = await request.get(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/agent-session`, {
     headers: { Authorization: `Bearer ${testUser.token}` },
   });
   if (!res.ok()) throw new Error(`Agent session read failed (${res.status()}): ${await res.text()}`);
-  const id = (await res.json()).data.session.loom_session_id;
-  if (!id) throw new Error(`${projectKey}-${itemNumber} has no loom session`);
-  return id;
+  const session = (await res.json()).data.session;
+  if (!session?.loom_session_id) throw new Error(`${projectKey}-${itemNumber} has no loom session`);
+  return { id: session.loom_session_id, title: session.title };
 }
 
 /** Gives the stub's session a brainstorm companion screen, changed now; `refuse` makes loom refuse to serve its page (409). */

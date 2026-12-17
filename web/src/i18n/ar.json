@@ -710,7 +710,7 @@
   "errors.agent_land_unconfirmed": "لم يؤكد loom عملية الدمج. حاول مرة أخرى: التكرار آمن.",
   "errors.agent_push_unavailable": "لا يستطيع loom دفع هذه الجلسة.",
   "errors.agent_push_unconfirmed": "لم يؤكد loom عملية الدفع. قد تكون لا تزال قيد التنفيذ: حاول مرة أخرى بعد دقيقة.",
-  "errors.agent_diff_unreadable": "تغييرات هذه الجلسة أكبر من أن يقرأها Weaver.",
+  "errors.agent_diff_unreadable": "تعذّر على Weaver قراءة تغييرات هذه الجلسة؛ ربما تكون أكبر من اللازم.",
   "errors.agent_document_unavailable": "لا يستطيع loom تقديم مستندات هذه الجلسة.",
   "errors.agent_document_unreadable": "هذا المستند أكبر من أن يقرأه Weaver.",
   "errors.agent_document_invalid": "هذا ليس مستندًا من هذه الجلسة.",

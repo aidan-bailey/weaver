@@ -710,7 +710,7 @@
   "errors.agent_land_unconfirmed": "Loom hat die Übernahme nicht bestätigt. Versuche es erneut: Eine Wiederholung ist sicher.",
   "errors.agent_push_unavailable": "Loom kann diese Sitzung nicht pushen.",
   "errors.agent_push_unconfirmed": "Loom hat den Push nicht bestätigt. Er läuft möglicherweise noch: Versuche es in einer Minute erneut.",
-  "errors.agent_diff_unreadable": "Die Änderungen dieser Sitzung sind für Weaver zu groß, um sie zu lesen.",
+  "errors.agent_diff_unreadable": "Weaver konnte die Änderungen dieser Sitzung nicht lesen; sie sind möglicherweise zu groß.",
   "errors.agent_document_unavailable": "Loom kann die Dokumente dieser Sitzung nicht bereitstellen.",
   "errors.agent_document_unreadable": "Dieses Dokument ist für Weaver zu groß, um es zu lesen.",
   "errors.agent_document_invalid": "Das ist kein Dokument dieser Sitzung.",

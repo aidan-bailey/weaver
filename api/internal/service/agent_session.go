@@ -535,9 +535,10 @@ func errAgentDiffAgainstInvalid() error {
 	return model.NewKeyedError(model.ErrValidation, "agent_diff_against_invalid", "changes can be read against base or head only", nil)
 }
 
-// errAgentDiffUnreadable is loom's diff arriving cut short or malformed.
+// errAgentDiffUnreadable is loom's diff arriving cut short or malformed: too
+// large for the relay, or not JSON at all.
 func errAgentDiffUnreadable() error {
-	return model.NewKeyedError(model.ErrUnavailable, "agent_diff_unreadable", "loom's diff is too large to read", nil)
+	return model.NewKeyedError(model.ErrUnavailable, "agent_diff_unreadable", "loom's diff could not be read (it may be too large)", nil)
 }
 
 // errAgentDocumentUnavailable is loom answering 404 to the flow-document read.

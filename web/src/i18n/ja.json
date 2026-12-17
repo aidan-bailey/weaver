@@ -710,7 +710,7 @@
   "errors.agent_land_unconfirmed": "loom から取り込みの確認が取れませんでした。もう一度お試しください。繰り返しても安全です。",
   "errors.agent_push_unavailable": "loom はこのセッションをプッシュできません。",
   "errors.agent_push_unconfirmed": "loom からプッシュの確認が取れませんでした。まだ実行中の可能性があります。1 分後にもう一度お試しください。",
-  "errors.agent_diff_unreadable": "このセッションの変更は大きすぎて、Weaver が読み取れません。",
+  "errors.agent_diff_unreadable": "Weaver はこのセッションの変更を読み取れませんでした。変更が大きすぎる可能性があります。",
   "errors.agent_document_unavailable": "loom はこのセッションのドキュメントを提供できません。",
   "errors.agent_document_unreadable": "このドキュメントは大きすぎて、Weaver が読み取れません。",
   "errors.agent_document_invalid": "これはこのセッションのドキュメントではありません。",

@@ -710,7 +710,7 @@
   "errors.agent_land_unconfirmed": "loom 未确认合入。请重试：重复操作是安全的。",
   "errors.agent_push_unavailable": "loom 无法推送此会话。",
   "errors.agent_push_unconfirmed": "loom 未确认推送。它可能仍在进行:请一分钟后重试。",
-  "errors.agent_diff_unreadable": "此会话的更改过大，Weaver 无法读取。",
+  "errors.agent_diff_unreadable": "Weaver 无法读取此会话的更改；更改可能过大。",
   "errors.agent_document_unavailable": "loom 无法提供此会话的文档。",
   "errors.agent_document_unreadable": "此文档过大，Weaver 无法读取。",
   "errors.agent_document_invalid": "这不是此会话的文档。",

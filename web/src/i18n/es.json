@@ -710,7 +710,7 @@
   "errors.agent_land_unconfirmed": "Loom no confirmó la integración. Inténtalo de nuevo: repetirla es seguro.",
   "errors.agent_push_unavailable": "Loom no puede hacer push de esta sesión.",
   "errors.agent_push_unconfirmed": "Loom no confirmó el push. Puede que siga en curso: inténtalo de nuevo en un minuto.",
-  "errors.agent_diff_unreadable": "Los cambios de esta sesión son demasiado grandes para que Weaver los lea.",
+  "errors.agent_diff_unreadable": "Weaver no pudo leer los cambios de esta sesión; puede que sean demasiado grandes.",
   "errors.agent_document_unavailable": "Loom no puede servir los documentos de esta sesión.",
   "errors.agent_document_unreadable": "Este documento es demasiado grande para que Weaver lo lea.",
   "errors.agent_document_invalid": "Ese no es un documento de esta sesión.",

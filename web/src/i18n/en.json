@@ -216,7 +216,7 @@
   "errors.agent_land_unconfirmed": "Loom didn't confirm the land. Try again: a repeat is safe.",
   "errors.agent_push_unavailable": "Loom can't push this session.",
   "errors.agent_push_unconfirmed": "Loom didn't confirm the push. It may still be running: try again in a minute.",
-  "errors.agent_diff_unreadable": "This session's changes are too large for Weaver to read.",
+  "errors.agent_diff_unreadable": "Weaver couldn't read this session's changes; they may be too large.",
   "errors.agent_document_unavailable": "Loom can't serve this session's documents.",
   "errors.agent_document_unreadable": "This document is too large for Weaver to read.",
   "errors.agent_document_invalid": "That isn't a document of this session.",

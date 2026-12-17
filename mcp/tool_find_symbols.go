@@ -191,8 +191,17 @@ func handleFindSymbols(_ context.Context, request mcp.CallToolRequest) (*mcp.Cal
 	for _, n := range run.stops {
 		out.left(n)
 	}
-	if call := findSymbolsRestCall(args, names, repos, &run, restCallRoom(run.stops...)); call != "" {
-		out.left("the call that returns the rest: find_symbols " + call)
+	room := restCallRoom(run.stops...)
+	rest := findSymbolsRestCall(args, names, repos, &run, room)
+	switch {
+	case rest.call != "":
+		out.left("the call that returns the rest: find_symbols " + rest.call)
+		if len(rest.more) > 0 {
+			out.left(fmt.Sprintf("%d more names were left out of that call: %s; ask for them next", len(rest.more), capList(rest.more, 250)))
+		}
+	case len(rest.names) > 0 && len(rest.repos) > 0:
+		out.left("names not reached, in " + capList(rest.repos, 150) + ": " + capList(rest.names, max(room-restCallFixedText-150, 150)))
+		out.left("call find_symbols again with the names not reached, in the order named above")
 	}
 	if run.dropped > 0 {
 		noun := "bodies of " + fmt.Sprint(run.dropped) + " symbols"
@@ -231,10 +240,26 @@ type findSymbolsCall struct {
 	Substring    bool     `json:"substring,omitempty"`
 }
 
+// findSymbolsRest is what a result left out, as a call.
+type findSymbolsRest struct {
+	// call is the call for the names left out, over the repositories they were
+	// left out of, in as many names as fit the room: "" when nothing was left
+	// out, no repository could be asked again, or not even one name fits.
+	call string
+	// more are the names left out of call to make it fit, in order.
+	more []string
+	// names and repos are everything left out, for a list when there is no call.
+	names, repos []string
+}
+
+// findSymbolsMoreRoom is what the line naming the names left out of a
+// shortened call takes of its room.
+const findSymbolsMoreRoom = 380
+
 // findSymbolsRestCall renders the call for the names left out, over the
-// repositories they were left out of, or "" when nothing was left out, no
-// repository could be asked again, or the call is over limit bytes.
-func findSymbolsRestCall(args findSymbolsArgs, names []string, repos []findSymbolsRepo, run *findSymbolsRun, limit int) string {
+// repositories they were left out of. A call over limit bytes is cut to the
+// names that fit, whole, within limit less the line that names the others.
+func findSymbolsRestCall(args findSymbolsArgs, names []string, repos []findSymbolsRepo, run *findSymbolsRun, limit int) findSymbolsRest {
 	call := findSymbolsCall{Path: cleanSymbolPath(args.Path), Body: args.Body, Substring: args.Substring}
 	for _, n := range names {
 		if run.restNames[n] {
@@ -247,13 +272,24 @@ func findSymbolsRestCall(args findSymbolsArgs, names []string, repos []findSymbo
 		}
 	}
 	if len(call.Names) == 0 || len(call.Repositories) == 0 {
-		return ""
+		return findSymbolsRest{}
 	}
+	rest := findSymbolsRest{names: call.Names, repos: call.Repositories}
 	raw, _ := json.Marshal(call)
-	if len(raw) > limit {
-		return ""
+	if len(raw) <= limit {
+		rest.call = string(raw)
+		return rest
 	}
-	return string(raw)
+	for k := len(call.Names) - 1; k > 0; k-- {
+		cut := call
+		cut.Names = call.Names[:k]
+		raw, _ := json.Marshal(cut)
+		if len(raw) <= limit-findSymbolsMoreRoom {
+			rest.call, rest.more = string(raw), call.Names[k:]
+			break
+		}
+	}
+	return rest
 }
 
 // findSymbolsSection is one name's symbols in a repository, printed with

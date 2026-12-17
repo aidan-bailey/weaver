@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1513,41 +1515,142 @@ func TestFindReferences_AStopNoteSurvivesALongCallToTheRest(t *testing.T) {
 }
 
 // A repository that stopped with no room for its note in the result gets the
-// note in the trailer ahead of the call to the rest, and the call, when both
-// do not fit, gives way.
+// note in the trailer ahead of the call to the rest. When both do not fit the
+// call shrinks to the names that fit, whole, and a line names the others; when
+// not even one name fits, the names are listed and the model asked to call again.
 func TestFindSymbols_AStopNoteSurvivesALongCallToTheRest(t *testing.T) {
-	var names []string
-	for i := 0; i < 10; i++ { // two repositories: 20 pairs, the most a call takes
-		names = append(names, fmt.Sprintf("AVeryLongDescriptiveSymbolNameForTheTestNumber%02dWithPlentyOfLetters", i)+strings.Repeat("L", 27))
+	stopLine := "- acme/loom: Code intelligence stopped answering for this repository: code intelligence is warming up " +
+		"(HTTP 503, error_key code_intelligence_warming). Use search_code now, or retry in a minute. Not answered: "
+	// trailerOf runs the tool over weaver, which fills the result, and loom,
+	// which is warming, with n names of size bytes each.
+	trailerOf := func(t *testing.T, n, size int) (names []string, trailer string) {
+		t.Helper()
+		for i := 0; i < n; i++ {
+			name := fmt.Sprintf("Name%02d", i)
+			names = append(names, name+strings.Repeat("L", size-len(name)))
+		}
+		run := func(pad int, repos ...string) string {
+			api := newFakeAPI(t)
+			serveCodeRepos(api)
+			serveFindSymbols(api, codeRepoWeaverID, map[string]any{
+				names[0]: findAnswer(foundSymbol("Function", "F"+strings.Repeat("x", pad), "f.go", 1, 2, nil)),
+			})
+			api.on(codeRoute(codeRepoLoomID, "symbols/find"), func(w http.ResponseWriter, _ *http.Request) {
+				writeKeyedError(w, http.StatusServiceUnavailable, "code_intelligence_warming", "code intelligence is warming up")
+			})
+			text, _ := runTool(t, handleFindSymbols, map[string]any{"names": names, "repositories": repos})
+			return text
+		}
+		pad := fillTo(t, 5, func(pad int) string { return run(pad, "weaver") })
+		text := run(pad, "weaver", "loom")
+		return names, text[strings.LastIndex(text, "\n---\n"):]
 	}
-	run := func(pad int, repos ...string) string {
+	wantStop := func(t *testing.T, trailer string, first string) int {
+		t.Helper()
+		if strings.Contains(trailer, "(more was left out)") {
+			t.Errorf("the trailer overflowed:\n%s", trailer)
+		}
+		stop := strings.Index(trailer, stopLine+first)
+		if stop < 0 {
+			t.Fatalf("trailer lacks the stop's note:\n%s", trailer)
+		}
+		line, _, _ := strings.Cut(trailer[stop:], "\n")
+		if !strings.HasSuffix(line, ".") {
+			t.Errorf("the stop's note is cut: %s", line)
+		}
+		return stop
+	}
+
+	t.Run("a call over the names that fit", func(t *testing.T) {
+		names, trailer := trailerOf(t, 10, 100) // the whole call is about 1,100 bytes
+		stop := wantStop(t, trailer, names[0]+", ")
+		const prefix = "- the call that returns the rest: find_symbols "
+		at := strings.Index(trailer, prefix)
+		if at < 0 {
+			t.Fatalf("a cut result must end with a call that returns the rest:\n%s", trailer)
+		}
+		if at < stop {
+			t.Errorf("the call to the rest must follow the stop's note:\n%s", trailer)
+		}
+		raw, _, _ := strings.Cut(trailer[at+len(prefix):], "\n")
+		var call findSymbolsCall
+		if err := json.Unmarshal([]byte(raw), &call); err != nil {
+			t.Fatalf("the call is not valid JSON (%v): %s", err, raw)
+		}
+		k := len(call.Names)
+		if k == 0 || k >= len(names) || !slices.Equal(call.Names, names[:k]) || !slices.Equal(call.Repositories, []string{"acme/loom"}) {
+			t.Errorf("the call must ask the first names, in order, of loom: %+v", call)
+		}
+		want := fmt.Sprintf("- %d more names were left out of that call: ", len(names)-k)
+		if !strings.Contains(trailer, want) || !strings.Contains(trailer, names[k]) {
+			t.Errorf("trailer lacks %q naming %s:\n%s", want, names[k], trailer)
+		}
+	})
+
+	t.Run("not one name fits", func(t *testing.T) {
+		names, trailer := trailerOf(t, 2, 600)
+		stop := wantStop(t, trailer, names[0]+" and 1 more.")
+		for _, want := range []string{"- names not reached, in acme/loom: " + names[0], "- call find_symbols again with the names not reached, in the order named above"} {
+			at := strings.Index(trailer, want)
+			if at < 0 || at < stop {
+				t.Errorf("trailer lacks %q after the stop's note:\n%s", want, trailer)
+			}
+		}
+		if strings.Contains(trailer, "the call that returns the rest") {
+			t.Errorf("a call that does not fit was printed:\n%s", trailer)
+		}
+	})
+}
+
+// A cut get_symbols result with a stop keeps the stop's note whole in the
+// trailer, ahead of the paths not reached.
+func TestGetSymbols_AStopNoteSurvivesALongCallToTheRest(t *testing.T) {
+	path := func(i int) string {
+		return fmt.Sprintf("internal/some/deeply/nested/package/with/long/directory/names/for/tests/dir%02d/file%02d.go", i, i)
+	}
+	run := func(pad int, n int) string {
 		api := newFakeAPI(t)
 		serveCodeRepos(api)
-		serveFindSymbols(api, codeRepoWeaverID, map[string]any{
-			names[0]: findAnswer(foundSymbol("Function", "F"+strings.Repeat("x", pad), "f.go", 1, 2, nil)),
+		api.on(codeRoute(codeRepoWeaverID, "symbols"), func(w http.ResponseWriter, r *http.Request) {
+			switch p := r.URL.Query().Get("path"); p {
+			case path(0):
+				name := "A" + strings.Repeat("x", pad)
+				writeAPIData(w, symbolsAnswer(p, symbolJSON("Function", name, name, 1, 3)), nil)
+			case path(11):
+				writeKeyedError(w, http.StatusServiceUnavailable, "code_intelligence_busy", "code intelligence is busy")
+			default:
+				writeAPIData(w, symbolsAnswer(p, symbolJSON("Function", "B", "B", 1, 3)), nil)
+			}
 		})
-		api.on(codeRoute(codeRepoLoomID, "symbols/find"), func(w http.ResponseWriter, _ *http.Request) {
-			writeKeyedError(w, http.StatusServiceUnavailable, "code_intelligence_warming", "code intelligence is warming up")
-		})
-		text, _ := runTool(t, handleFindSymbols, map[string]any{"names": names, "repositories": repos})
+		var paths []string
+		for i := 0; i < n; i++ {
+			paths = append(paths, path(i))
+		}
+		text, _ := runTool(t, handleGetSymbols, map[string]any{"repository": "weaver", "paths": paths})
 		return text
 	}
-	pad := fillTo(t, 5, func(pad int) string { return run(pad, "weaver") })
-	text := run(pad, "weaver", "loom")
+	// The first file fills the result, files 1 to 10 answer but are not
+	// reached, file 11 refuses and files 12 to 19 are never asked.
+	pad := fillTo(t, 5, func(pad int) string { return run(pad, 1) })
+	text := run(pad, 20)
+	if len(text) > maxResultChars {
+		t.Errorf("result is %d bytes, over the %d limit", len(text), maxResultChars)
+	}
 	trailer := text[strings.LastIndex(text, "\n---\n"):]
 	if strings.Contains(trailer, "(more was left out)") {
 		t.Errorf("the trailer overflowed:\n%s", trailer)
 	}
-	stop := strings.Index(trailer, "- acme/loom: Code intelligence stopped answering for this repository: code intelligence is warming up "+
-		"(HTTP 503, error_key code_intelligence_warming). Use search_code now, or retry in a minute. Not answered: "+names[0]+", ")
+	stop := strings.Index(trailer, "- Code intelligence stopped answering for this repository: code intelligence is busy "+
+		"(HTTP 503, error_key code_intelligence_busy). Use search_code now, or retry in a minute. Not answered: "+path(11)+", ")
 	if stop < 0 {
 		t.Fatalf("trailer lacks the stop's note:\n%s", trailer)
 	}
 	line, _, _ := strings.Cut(trailer[stop:], "\n")
-	if !strings.HasSuffix(line, " more.") {
-		t.Errorf("the stop's note must end with the count of the names it leaves unlisted: %s", line)
+	if !strings.HasSuffix(line, ".") || !strings.Contains(line, " more.") {
+		t.Errorf("the stop's note is cut: %s", line)
 	}
-	if call := strings.Index(trailer, "the call that returns the rest"); call >= 0 && call < stop {
-		t.Errorf("the call to the rest must follow the stop's note:\n%s", trailer)
+	rest := strings.Index(trailer, "- paths not reached: "+path(1))
+	if rest < stop || !strings.Contains(trailer, "- call get_symbols again with the paths not reached, in the order named above") {
+		t.Errorf("the paths not reached must follow the stop's note:\n%s", trailer)
 	}
 }

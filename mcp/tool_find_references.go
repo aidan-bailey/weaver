@@ -170,8 +170,7 @@ func handleFindReferences(_ context.Context, request mcp.CallToolRequest) (*mcp.
 		if len(call) <= room {
 			out.left("the call that returns the rest: find_references " + string(call))
 		} else {
-			// The second line below is about 100 bytes.
-			out.left("symbols not reached: " + capList(labels, max(room-100, 200)))
+			out.left("symbols not reached: " + capList(labels, max(room-restCallFixedText, 200)))
 			out.left("call find_references again with the symbols not reached, in the order named above")
 		}
 	}

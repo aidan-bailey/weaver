@@ -130,6 +130,10 @@ const (
 	// trailerNotesRoom is what the trailer's notes may take of trailerReserve:
 	// the rest is its heading, the line separators and the short advice lines.
 	trailerNotesRoom = trailerReserve - 400
+	// restCallFixedText is what the two lines of a list of targets not reached
+	// ("... not reached: " and "call ... again with the ... in the order named
+	// above") take apart from the list, with their separators.
+	restCallFixedText = 120
 )
 
 // restCallRoom is how many bytes the trailer can give the call that returns

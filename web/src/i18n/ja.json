@@ -798,6 +798,7 @@
   "errors.push_subscription_gone": "このデバイスはすでに購読されていません。通知をもう一度オンにしてください。",
   "errors.push_test_too_soon": "別のテストを送信する前に、数秒待ってください。",
   "errors.push_send_failed": "通知サービスがメッセージを拒否しました（{{status}}）。",
+  "errors.push_send_unreachable": "Weaver は通知サービスに接続できませんでした。サーバーが外向きの HTTPS リクエストを送信できることを確認してください。",
   "errors.workflow_merged_status_unknown": "「{{status}}」はこのワークフローのステータスではありません。マージされたプルリクエストの移動先に別のステータスを選ぶか、「なし」を選んでください。",
   "errors.project_ref_ambiguous": "プロジェクトキー「{{key}}」は複数の名前空間に存在します。<namespace>/{{key}} の形式で指定してください。",
   "errors.parent_needs_project": "parent:<id> での絞り込みはプロジェクト内でのみ使用できます。プロジェクトを開いて親アイテムで絞り込んでください。",

@@ -67,8 +67,7 @@ type asFakeSessions struct {
 	setPushedErr                     error        // returned by SetPushed when set
 	whereaboutsReads                 []model.LoomWhereaboutsRead
 	whereaboutsAts                   []time.Time
-	branchedErr                      error                  // returned by ListBranchedForItem when set
-	lastState                        model.LoomSessionState // the state UpdateState was last given
+	branchedErr                      error // returned by ListBranchedForItem when set
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -105,7 +104,6 @@ func (f *asFakeSessions) SetLoomSessionID(_ context.Context, id uuid.UUID, loomI
 	return nil
 }
 func (f *asFakeSessions) UpdateState(_ context.Context, id uuid.UUID, st model.LoomSessionState, at time.Time) error {
-	f.lastState = st
 	r := f.rows[id]
 	if r.EndedAt != nil {
 		return nil

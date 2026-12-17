@@ -601,6 +601,33 @@ func TestPush_SendTest_Failed(t *testing.T) {
 	}
 }
 
+func TestPush_TrailingSlashBaseURLGivesSingleSlashLinks(t *testing.T) {
+	f := newPshFixture(t)
+	svc := NewPushService(PushDeps{
+		Repo: f.repo, Sender: f.sender, Cipher: pshCipher{},
+		UserSettings: f.settings, SystemSettings: pshSystemSettings{f.settings},
+		BaseURL: pshBase + "/",
+		Now:     func() time.Time { return f.now },
+		GenerateKeys: func() (webpush.Keys, error) {
+			return webpush.Keys{Public: "PUB", Private: "PRIV"}, nil
+		},
+	})
+	info := pshInfo()
+	if err := svc.Subscribe(context.Background(), info, pshInput(pshEndpoint(1))); err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	f.sender.answer(webpush.Delivered, 201)
+	if err := svc.SendTest(context.Background(), info, pshEndpoint(1)); err != nil {
+		t.Fatalf("SendTest: %v", err)
+	}
+	want, _ := webpush.Payload(webpush.Notification{
+		Title: "Weaver", Body: "Notifications are on for this device.", Navigate: pshBase + "/user/feed", Tag: "test",
+	})
+	if got := f.sender.calls[0].payload; string(got) != string(want) {
+		t.Errorf("payload = %s, want %s", got, want)
+	}
+}
+
 func TestPush_SendTest_NoAnswer(t *testing.T) {
 	f := newPshFixture(t)
 	info := pshInfo()
@@ -609,9 +636,9 @@ func TestPush_SendTest_NoAnswer(t *testing.T) {
 		res: webpush.Result{Outcome: webpush.Failed}, err: errors.New("sending push to web.push.apple.com: timeout"),
 	})
 	err := f.svc.SendTest(context.Background(), info, pshEndpoint(1))
-	params := wantPushKeyed(t, err, "push_send_failed", model.ErrUnavailable)
-	if params["status"] != "0" {
-		t.Errorf("params = %v, want status 0", params)
+	params := wantPushKeyed(t, err, "push_send_unreachable", model.ErrUnavailable)
+	if len(params) != 0 {
+		t.Errorf("params = %v, want none", params)
 	}
 	if f.repo.row(pshEndpoint(1)) == nil {
 		t.Error("a device is kept when no answer came")

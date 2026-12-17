@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -56,6 +57,7 @@ func NewFeedPushService(d FeedPushDeps) *FeedPushService {
 	if d.Budget <= 0 {
 		d.Budget = PushCheckBudget
 	}
+	d.BaseURL = strings.TrimRight(d.BaseURL, "/")
 	return &FeedPushService{d: d}
 }
 
@@ -79,35 +81,35 @@ func (s *FeedPushService) Check(ctx context.Context) error {
 	if s.d.Sessions != nil {
 		var err error
 		if sessions, err = s.d.Sessions.ClaimDueWaits(ctx, startedBy, now); err != nil {
-			errs = append(errs, fmt.Errorf("claiming due session waits: %w", err))
+			errs = append(errs, err) // the repository names the claim
 		}
 	}
 	var chats []model.DueChatWait
 	if s.d.Chats != nil && s.waitingOn(ctx) {
 		var err error
 		if chats, err = s.d.Chats.ClaimDueAttention(ctx, startedBy, now); err != nil {
-			errs = append(errs, fmt.Errorf("claiming due chat verdicts: %w", err))
+			errs = append(errs, err) // the repository names the claim
 		}
 	}
 
 	dropped := 0
-	send := func(id string, kind string, userID uuid.UUID, notification func(lang string) webpush.Notification) {
+	send := func(idKey, id string, kind string, userID uuid.UUID, notification func(lang string) webpush.Notification) {
 		if ctx.Err() != nil {
 			dropped++
 			return
 		}
 		n := notification(pushLanguage(ctx, s.d.UserSettings, userID))
 		if s.d.Push.Notify(ctx, userID, n) == 0 {
-			log.Ctx(ctx).Debug().Str("id", id).Msgf("a %s wait reached no device", kind)
+			log.Ctx(ctx).Debug().Str(idKey, id).Msgf("a %s wait reached no device", kind)
 		}
 	}
 	for _, w := range sessions {
-		send(w.SessionID.String(), "session", w.UserID, func(lang string) webpush.Notification {
+		send("session_id", w.SessionID.String(), "session", w.UserID, func(lang string) webpush.Notification {
 			return sessionWaitNotification(lang, s.d.BaseURL, w)
 		})
 	}
 	for _, w := range chats {
-		send(w.ConversationID.String(), "chat", w.UserID, func(lang string) webpush.Notification {
+		send("conversation_id", w.ConversationID.String(), "chat", w.UserID, func(lang string) webpush.Notification {
 			return chatWaitNotification(lang, s.d.BaseURL, w)
 		})
 	}
@@ -156,6 +158,6 @@ func (s *FeedPushService) ApprovalWaiting(ctx context.Context, conversationID uu
 	}
 	n := approvalNotification(pushLanguage(ctx, s.d.UserSettings, target.UserID), s.d.BaseURL, *target, conversationID, s.d.Now().UTC())
 	if s.d.Push.Notify(ctx, target.UserID, n) == 0 {
-		log.Ctx(ctx).Debug().Str("id", conversationID.String()).Msg("an approval wait reached no device")
+		log.Ctx(ctx).Debug().Str("conversation_id", conversationID.String()).Msg("an approval wait reached no device")
 	}
 }

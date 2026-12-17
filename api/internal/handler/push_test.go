@@ -298,8 +298,6 @@ func TestPushHandler_Subscribe_UnlistedHostHasItsOwnKey(t *testing.T) {
 
 func TestPushHandler_Subscribe_BadKeysRefused(t *testing.T) {
 	good := phSubscribeBody(phEndpoint("device-1"))
-	var base map[string]any
-	_ = json.Unmarshal([]byte(good), &base)
 	with := func(mutate func(m map[string]any, keys map[string]any)) string {
 		var m map[string]any
 		_ = json.Unmarshal([]byte(good), &m)
@@ -416,6 +414,17 @@ func TestPushHandler_Test_Answers(t *testing.T) {
 		e := wantPushError(t, rec, http.StatusServiceUnavailable, CodeUnavailable, "push_send_failed")
 		if e.Error.Params["status"] != "403" {
 			t.Fatalf("params = %v, want status 403", e.Error.Params)
+		}
+	})
+	t.Run("no answer", func(t *testing.T) {
+		f := newPushFixture(t)
+		f.sender.res = webpush.Result{Outcome: webpush.Failed} // status 0: the push service never answered
+		info := phUser()
+		f.do(info, http.MethodPost, "/api/v1/user/push/subscriptions", phSubscribeBody(phEndpoint("d")))
+		rec := f.do(info, http.MethodPost, "/api/v1/user/push/test", phTestBody(phEndpoint("d")))
+		e := wantPushError(t, rec, http.StatusServiceUnavailable, CodeUnavailable, "push_send_unreachable")
+		if len(e.Error.Params) != 0 {
+			t.Fatalf("params = %v, want none", e.Error.Params)
 		}
 	})
 	t.Run("no endpoint", func(t *testing.T) {

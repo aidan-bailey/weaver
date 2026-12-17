@@ -108,6 +108,7 @@ func NewPushService(d PushDeps) *PushService {
 	if d.GenerateKeys == nil {
 		d.GenerateKeys = webpush.GenerateKeys
 	}
+	d.BaseURL = strings.TrimRight(d.BaseURL, "/")
 	return &PushService{d: d, lastTest: make(map[uuid.UUID]time.Time)}
 }
 
@@ -256,6 +257,12 @@ func (s *PushService) SendTest(ctx context.Context, info *model.AuthInfo, endpoi
 		return model.NewKeyedError(model.ErrNotFound, "push_subscription_gone",
 			"the push service no longer knows this device; subscribe again", nil)
 	default:
+		if res.Status == 0 {
+			// No HTTP answer at all: a timeout or no outbound HTTPS, which a new
+			// install is most likely to get wrong.
+			return model.NewKeyedError(model.ErrUnavailable, "push_send_unreachable",
+				"the push service could not be reached", nil)
+		}
 		return model.NewKeyedError(model.ErrUnavailable, "push_send_failed",
 			fmt.Sprintf("the push service did not accept the notification (status %d)", res.Status),
 			map[string]string{"status": strconv.Itoa(res.Status)})

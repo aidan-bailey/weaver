@@ -798,6 +798,7 @@
   "errors.push_subscription_gone": "Este dispositivo não está mais inscrito. Ative as notificações novamente.",
   "errors.push_test_too_soon": "Aguarde alguns segundos antes de enviar outro teste.",
   "errors.push_send_failed": "O serviço de notificações recusou a mensagem ({{status}}).",
+  "errors.push_send_unreachable": "O Weaver não conseguiu alcançar o serviço de notificações. Verifique se o servidor consegue fazer requisições HTTPS de saída.",
   "errors.workflow_merged_status_unknown": "\"{{status}}\" não é um dos status deste fluxo de trabalho. Escolha outro status para pull requests mescladas, ou Nenhum.",
   "errors.project_ref_ambiguous": "A chave de projeto \"{{key}}\" existe em mais de um namespace. Use <namespace>/{{key}}.",
   "errors.parent_needs_project": "Filtrar por parent:<id> só funciona dentro de um projeto. Abra o projeto para filtrar por item pai.",

@@ -147,6 +147,42 @@ func TestFeedPush_Check_NoDeviceIsNotAnError(t *testing.T) {
 	}
 }
 
+func TestFeedPush_Check_ClaimErrorKeepsItsOwnPrefixOnly(t *testing.T) {
+	boom := errors.New("db down")
+	// The repository names the claim; Check must not name it a second time.
+	sessions := &fpSessions{err: fmt.Errorf("claiming due session waits: %w", boom)}
+	chats := &fpChats{err: fmt.Errorf("claiming due chat verdicts: %w", boom)}
+	err := newFeedPushWithChats(sessions, chats, &fpPusher{}, json.RawMessage(`true`)).Check(context.Background())
+	if !errors.Is(err, boom) {
+		t.Fatalf("Check = %v, want it to wrap %v", err, boom)
+	}
+	for _, prefix := range []string{"claiming due session waits", "claiming due chat verdicts"} {
+		if n := strings.Count(err.Error(), prefix); n != 1 {
+			t.Errorf("%q appears %d times in %q, want once", prefix, n, err)
+		}
+	}
+}
+
+func TestFeedPush_TrailingSlashBaseURLGivesSingleSlashLinks(t *testing.T) {
+	w := fpWait("Which database?")
+	pusher := &fpPusher{accepted: 1}
+	settings := &pshSettings{lang: map[uuid.UUID]json.RawMessage{}, system: map[string]json.RawMessage{}}
+	svc := NewFeedPushService(FeedPushDeps{
+		Sessions: &fpSessions{due: []model.DueSessionWait{w}}, Push: pusher,
+		UserSettings: settings, SystemSettings: pshSystemSettings{settings},
+		BaseURL: pshBase + "/", Now: func() time.Time { return fpNow },
+	})
+	if err := svc.Check(context.Background()); err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if len(pusher.sent) != 1 {
+		t.Fatalf("sent %d, want 1", len(pusher.sent))
+	}
+	if want := sessionWaitNotification("en", pshBase, w).Navigate; pusher.sent[0].n.Navigate != want {
+		t.Errorf("navigate = %q, want %q", pusher.sent[0].n.Navigate, want)
+	}
+}
+
 func TestFeedPush_Check_ClaimErrorIsReturned(t *testing.T) {
 	boom := errors.New("db down")
 	sessions := &fpSessions{err: boom}

@@ -74,6 +74,8 @@ func TestSubject(t *testing.T) {
 		{"https://weaver.example.com", "https://weaver.example.com"},
 		{"http://weaver.example.com/app", "https://weaver.example.com"},
 		{"localhost:5173", "https://localhost"},
+		{"HTTPS://Weaver.example/", "https://Weaver.example"},
+		{"HTTPS://weaver.example.com/app/", "https://weaver.example.com/app"},
 	}
 	for _, tt := range tests {
 		if got := Subject(tt.baseURL); got != tt.want {

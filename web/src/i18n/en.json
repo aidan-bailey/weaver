@@ -308,6 +308,7 @@
   "errors.push_subscription_gone": "This device isn't subscribed any more. Turn notifications on again.",
   "errors.push_test_too_soon": "Wait a few seconds before sending another test.",
   "errors.push_send_failed": "The notification service refused the message ({{status}}).",
+  "errors.push_send_unreachable": "Weaver could not reach the notification service. Check that the server can make outbound HTTPS requests.",
   "errors.workflow_merged_status_unknown": "\"{{status}}\" is not one of this workflow's statuses. Choose another status for merged pull requests, or None.",
   "errors.project_ref_ambiguous": "Project key \"{{key}}\" exists in more than one namespace. Use <namespace>/{{key}}.",
   "errors.parent_needs_project": "Filtering by parent:<id> only works inside a project. Open the project to filter by parent.",

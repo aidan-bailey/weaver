@@ -47,7 +47,10 @@ func Subject(baseURL string) string {
 		return "https://localhost"
 	}
 	if u.Scheme == "https" {
-		return strings.TrimRight(baseURL, "/")
+		// Built from the parsed URL: url.Parse lower-cases the scheme, but the
+		// webpush library's own prefix check is case-sensitive and would turn
+		// "HTTPS://host" into "mailto:HTTPS://host", which Apple refuses.
+		return "https://" + u.Host + strings.TrimRight(u.Path, "/")
 	}
 	return "https://" + u.Host
 }

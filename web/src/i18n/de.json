@@ -798,6 +798,7 @@
   "errors.push_subscription_gone": "Dieses Gerät ist nicht mehr abonniert. Aktiviere die Benachrichtigungen erneut.",
   "errors.push_test_too_soon": "Warte einige Sekunden, bevor du einen weiteren Test sendest.",
   "errors.push_send_failed": "Der Benachrichtigungsdienst hat die Nachricht abgelehnt ({{status}}).",
+  "errors.push_send_unreachable": "Weaver konnte den Benachrichtigungsdienst nicht erreichen. Prüfe, ob der Server ausgehende HTTPS-Anfragen senden kann.",
   "errors.workflow_merged_status_unknown": "„{{status}}“ ist kein Status dieses Workflows. Wähle einen anderen Status für zusammengeführte Pull Requests oder „Keiner“.",
   "errors.project_ref_ambiguous": "Der Projektschlüssel \"{{key}}\" existiert in mehr als einem Namespace. Verwende <namespace>/{{key}}.",
   "errors.parent_needs_project": "Die Filterung nach parent:<id> funktioniert nur innerhalb eines Projekts. Öffne das Projekt, um nach dem übergeordneten Element zu filtern.",

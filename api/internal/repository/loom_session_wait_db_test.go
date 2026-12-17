@@ -169,6 +169,28 @@ func TestDB_UpdateState_TwoCallersStoringTheSameChangeAgree(t *testing.T) {
 	wantWait(t, db, id, "second caller", waitPtr(waitAt(10, 0, 20)), waitPtr(waitAt(10, 1, 25)))
 }
 
+// A loom read that failed moves synced_at, and the floor of a new wait is the previous synced_at,
+// so a wait found after an outage starts at the last failed read, not at loom's older since.
+func TestDB_UpdateState_FailedReadsMoveTheFloor(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLoomSessionRepository(db)
+	ctx := context.Background()
+	id := seedLoomSession(t, db, w.I1)
+	runSQL(t, db, `UPDATE loom_sessions SET synced_at = $2 WHERE id = $1`, id, waitAt(10, 0, 0))
+
+	if err := r.SetSyncError(ctx, id, "loom_unreachable", waitAt(10, 10, 0)); err != nil {
+		t.Fatalf("SetSyncError: %v", err)
+	}
+	wantWait(t, db, id, "after the failed read", nil, nil)
+
+	st := model.LoomSessionState{Status: "Prompting", Group: "needs_you", Verdict: "needs_you", Since: loomSince(waitAt(10, 1, 0))}
+	if err := r.UpdateState(ctx, id, st, waitAt(10, 10, 30)); err != nil {
+		t.Fatalf("UpdateState: %v", err)
+	}
+	wantWait(t, db, id, "a wait found after the outage", waitPtr(waitAt(10, 10, 0)), nil)
+}
+
 func TestDB_UpdateState_EndedRowLeftAlone(t *testing.T) {
 	db := dbtest.Migrated(t)
 	w := seedLabelWorld(t, db)
@@ -294,6 +316,23 @@ func TestDB_ClaimDueWaits_OnlyWhatTheFeedShows(t *testing.T) {
 			}
 			wantWait(t, c.db, c.session, "unclaimed", &c.since, nil)
 		})
+	}
+}
+
+// The Feed lists a wait only for an assignee who is a non-customer member of the project.
+func TestDB_ClaimDueWaits_CustomerRoleIsNotClaimed(t *testing.T) {
+	c := seedClaimWorld(t)
+	now := c.since.Add(time.Hour)
+	runSQL(t, c.db, `UPDATE project_members SET role = 'customer' WHERE project_id = $1 AND user_id = $2`, c.P1, c.User)
+	if got := c.claim(t, now.Add(-time.Minute), now); len(got) != 0 {
+		t.Fatalf("a wait of a customer-role assignee was claimed: %+v", got)
+	}
+	wantWait(t, c.db, c.session, "customer", &c.since, nil)
+
+	runSQL(t, c.db, `UPDATE project_members SET role = 'member' WHERE project_id = $1 AND user_id = $2`, c.P1, c.User)
+	got := c.claim(t, now.Add(-time.Minute), now.Add(time.Second))
+	if len(got) != 1 || got[0].UserID != c.User {
+		t.Errorf("after the role became member, claimed %+v, want the one wait for the user", got)
 	}
 }
 

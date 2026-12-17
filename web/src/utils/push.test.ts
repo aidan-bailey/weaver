@@ -83,6 +83,7 @@ describe('isPushGoneError', () => {
     expect(isPushGoneError(apiError('push_subscription_gone', 404))).toBe(true)
     expect(isPushGoneError(apiError('push_subscription_not_found', 404))).toBe(true)
     expect(isPushGoneError(apiError('push_send_failed', 503))).toBe(false)
+    expect(isPushGoneError(apiError('push_send_unreachable', 503))).toBe(false)
     expect(isPushGoneError(new Error('push_subscription_gone'))).toBe(false)
     expect(isPushGoneError(null)).toBe(false)
   })

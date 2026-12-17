@@ -329,8 +329,7 @@ test.describe('Graph view', () => {
   });
 
   test('in a short canvas the hover tooltip lies inside the stage, at a node near the top and one near the bottom', async ({ request, testUser, testProject, page }) => {
-    // The Items page's canvas is 60% of the window's height: about 260 px here, shorter than twice a tooltip.
-    await page.setViewportSize({ width: 1280, height: 440 });
+    await page.setViewportSize({ width: 1280, height: 600 });
     const key = testProject.key;
     const hub = await api.createWorkItem(request, testUser.token, key, { title: 'Short stage hub', type: 'task' });
     const items = [{ item: hub, title: 'Short stage hub' }];
@@ -341,13 +340,18 @@ test.describe('Graph view', () => {
       items.push({ item: spoke, title });
     }
 
-    await page.goto(`/d/projects/${key}/items?view=graph`);
+    // The Graph page's stage fills the window below the page's header (the Items page's canvas keeps a 20rem
+    // minimum): size the window so the stage is about 260 px tall, shorter than twice a tooltip, and fit again.
+    await page.goto(`/d/projects/${key}/graph`);
     await waitReady(page);
     const stage = page.getByTestId('work-item-graph-stage');
-    await stage.scrollIntoViewIfNeeded();
+    const chrome = 600 - (await stage.boundingBox())!.height;
+    await page.setViewportSize({ width: 1280, height: Math.round(260 + chrome) });
+    await expect.poll(async () => (await stage.boundingBox())!.height).toBeLessThan(300);
+    await page.getByRole('button', { name: 'Fit', exact: true }).click();
+    await waitReady(page);
     const stageBox = (await stage.boundingBox())!;
     expect(stageBox.height).toBeGreaterThan(200);
-    expect(stageBox.height).toBeLessThan(320);
 
     // The highest and the lowest node the fitted view draws.
     const placed = await Promise.all(items.map(async (it) => ({ ...it, at: (await viewportPoint(page, it.item.display_id))! })));

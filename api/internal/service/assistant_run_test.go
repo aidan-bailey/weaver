@@ -388,15 +388,23 @@ func (e *runSvcEnv) queueFor(t *testing.T, agent ResolvedAgent, item, user uuid.
 
 // notes lists the failure notes left so far, read from the failure events
 // (reason, params, run) and the comments (whether the body says the chat shows
-// how far the run got), oldest first.
+// how far the run got), oldest first. An event is paired with the first
+// comment of its mover not yet paired, since each run the helpers build has a
+// mover of its own; a note whose comment was never posted (the mover or item
+// unreadable, or CreateComment failing) has none, and started stays false.
 func (e *runSvcEnv) notes() []runSvcNote {
 	var out []runSvcNote
-	for i, ev := range e.events.events {
+	paired := make([]bool, len(e.comments.posted))
+	for _, ev := range e.events.events {
 		n := runSvcNote{key: ev.Metadata["reason"].(string)}
 		n.run, _ = uuid.Parse(ev.Metadata["run_id"].(string))
 		n.params, _ = ev.Metadata["reason_params"].(map[string]string)
-		if i < len(e.comments.posted) {
-			n.started = strings.HasSuffix(e.comments.posted[i].input.Body, "The chat shows how far it got.")
+		for i, c := range e.comments.posted {
+			if !paired[i] && ev.ActorID != nil && c.info.UserID == *ev.ActorID {
+				paired[i] = true
+				n.started = strings.HasSuffix(c.input.Body, "The chat shows how far it got.")
+				break
+			}
 		}
 		out = append(out, n)
 	}

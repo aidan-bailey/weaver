@@ -97,30 +97,47 @@ func shutdown(t *testing.T, p *Pipeline) {
 	p.Shutdown(ctx)
 }
 
+// Record neither waits on the sink nor makes a lookup: a sink and a resolver
+// that never return leave it as fast, and the full buffer drops.
 func TestPipeline_RecordNeverBlocks(t *testing.T) {
 	sink := &fakeSink{block: make(chan struct{})} // Write never returns
+	unblockResolver := make(chan struct{})
+	resolver := resolverFunc(func(context.Context, []model.ServerLogEntry) { <-unblockResolver })
 	var dropped atomic.Int64
-	p := NewPipeline(Options{Source: "api", Sink: sink, BufferSize: 16,
+	p := NewPipeline(Options{Source: "api", Sink: sink, Resolver: resolver, BufferSize: 16,
 		OnDrop: func(reason string, n int) {
 			if reason == DropBufferFull {
 				dropped.Add(int64(n))
 			}
 		}})
 	wait := startPipeline(p)
+	// Release the stuck resolve and write, and stop the goroutine, on every
+	// way out: a Record that waited is freed to finish too.
+	defer func() {
+		close(unblockResolver)
+		close(sink.block)
+		shutdown(t, p)
+		wait()
+	}()
 	start := time.Now()
-	for i := 0; i < 10000; i++ {
-		p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "x"})
+	recorded := make(chan struct{})
+	go func() {
+		defer close(recorded)
+		for i := 0; i < 10000; i++ {
+			p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "x"})
+		}
+	}()
+	select {
+	case <-recorded:
+	case <-time.After(waitFor):
+		t.Fatal("Record blocked on the sink or the resolver")
 	}
 	if d := time.Since(start); d > time.Second {
-		t.Fatalf("10000 Records took %v with a blocked sink", d)
+		t.Fatalf("10000 Records took %v with a blocked sink and resolver", d)
 	}
 	if dropped.Load() < 9000 {
 		t.Fatalf("dropped = %d, want most of 10000", dropped.Load())
 	}
-	// Release the stuck write and stop the goroutine.
-	close(sink.block)
-	shutdown(t, p)
-	wait()
 }
 
 func TestPipeline_FillsIDTimeSourceAndRequestID(t *testing.T) {

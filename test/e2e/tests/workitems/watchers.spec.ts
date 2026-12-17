@@ -1,5 +1,6 @@
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
+import { withCleanup } from '../../lib/cleanup';
 import { randomUUID } from 'crypto';
 
 const TEST_PASSWORD = 'TestPass123!';
@@ -712,5 +713,67 @@ test.describe('Watchers', () => {
 
     // Item should still be visible — preferences persisted
     await expect(page.getByText('Persist filter test item').first()).toBeVisible({ timeout: 10000 });
+  });
+
+  test('a stored sort the watchlist does not offer shows and sends the default, and stays stored until a pick', async ({ request, testUser, testProject, page }) => {
+    // On a phone the sort is a menu that marks the sort shown.
+    await page.setViewportSize({ width: 390, height: 844 });
+    const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Stored sort item', type: 'task' });
+    await api.toggleWatch(request, testUser.token, testProject.key, item.item_number);
+    // Complexity is a sort the project lists offer and the watchlist does not.
+    await api.setPreference(request, testUser.token, 'watchlistFilters', { projects: [testProject.key], sort: 'complexity', order: 'asc' });
+
+    await withCleanup(
+      'stored watchlist sort',
+      async () => {
+        const isSave = (req: { method(): string; url(): string }) =>
+          req.method() === 'PUT' && new URL(req.url()).pathname.endsWith('/user/preferences/watchlistFilters');
+        const saves: string[] = [];
+        page.on('request', (req) => {
+          if (isSave(req)) saves.push(req.url());
+        });
+        // Only a list request the stored prefs shaped names the project: the one before they load has none.
+        const listsWith = (req: { method(): string; url(): string }, sort?: string) => {
+          const url = new URL(req.url());
+          return (
+            req.method() === 'GET' &&
+            url.pathname.endsWith('/user/watchlist') &&
+            url.searchParams.get('mode') === 'list' &&
+            url.searchParams.get('project') === testProject.key &&
+            (sort === undefined || url.searchParams.get('sort') === sort)
+          );
+        };
+        const listed = page.waitForRequest((req) => listsWith(req));
+        await page.goto('/user/watchlist');
+        const params = new URL((await listed).url()).searchParams;
+        expect({ sort: params.get('sort'), order: params.get('order') }).toEqual({ sort: 'created_at', order: 'desc' });
+        await expect(page.getByText('Stored sort item', { exact: true }).filter({ visible: true })).toBeVisible({ timeout: 10000 });
+
+        // The sort button marks no change from the default, and its menu marks the default as the sort shown: only
+        // the shown sort has the order buttons beside it.
+        const sortButton = page.getByRole('button', { name: 'Sort by', exact: true });
+        await expect(sortButton.getByText('!', { exact: true })).toHaveCount(0);
+        await sortButton.click();
+        const menu = page.getByRole('dialog');
+        await expect(menu.getByRole('heading', { name: 'Sort by', exact: true })).toBeVisible();
+        const descending = menu.getByRole('button', { name: '\u2193', exact: true });
+        await expect(descending).toHaveCount(1);
+        await expect(menu.getByRole('button', { name: 'Date created', exact: true }).locator('..').getByRole('button', { name: '\u2193', exact: true })).toBeVisible();
+
+        // Showing the default saved nothing: the stored sort is still the one the user had.
+        await page.waitForTimeout(2000);
+        expect(saves, 'showing the default sort saved the prefs').toEqual([]);
+        expect(await api.getPreference(request, testUser.token, 'watchlistFilters')).toMatchObject({ sort: 'complexity', order: 'asc' });
+
+        // A pick stores and sends the sort picked.
+        const saved = page.waitForResponse((res) => isSave(res.request()));
+        const relisted = page.waitForRequest((req) => listsWith(req, 'updated_at'));
+        await menu.getByRole('button', { name: 'Date updated', exact: true }).click();
+        expect((await saved).ok()).toBe(true);
+        await relisted;
+        expect(await api.getPreference(request, testUser.token, 'watchlistFilters')).toMatchObject({ sort: 'updated_at', order: 'desc' });
+      },
+      () => api.deletePreference(request, testUser.token, 'watchlistFilters'),
+    );
   });
 });

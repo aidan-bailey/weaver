@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -16,11 +17,11 @@ import (
 	"github.com/aidan-bailey/weaver/internal/vcs"
 )
 
-// allowedSubcommands is every git subcommand the runner will start. Some
+// allowedSubcommands is every git subcommand the fetcher will start. Some
 // write to the mirror's own refs (update-ref) but none writes to a remote;
 // push, send-pack and anything else is refused before a process starts. Keep
-// it that way: a mirror that can push to its upstream breaks Weaver's promise
-// never to write to one.
+// it that way: a write to an upstream starts in one place only, the push-only
+// runner behind Mirror.Send (send.go), which a person's confirmation reaches.
 var allowedSubcommands = map[string]bool{
 	"init":          true,
 	"config":        true,
@@ -98,7 +99,10 @@ func (r *runner) run(ctx context.Context, o runOpts, args ...string) (string, er
 // through GIT_CONFIG_COUNT, which outranks every config file, and never
 // touches the repository's config on disk. GIT_CONFIG_NOSYSTEM stays unset:
 // an operator's /etc/gitconfig (E2E's insteadOf rewrite) still applies.
-func (r *runner) env(o runOpts) []string {
+func (r *runner) env(o runOpts) []string { return r.envWith(o, nil) }
+
+// envWith is env with extra config entries after the fetcher's own.
+func (r *runner) envWith(o runOpts, extra [][2]string) []string {
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + os.TempDir(),
@@ -128,6 +132,7 @@ func (r *runner) env(o runOpts) []string {
 	if o.pin != "" {
 		cfg = append(cfg, [2]string{"http.curloptResolve", o.pin})
 	}
+	cfg = append(cfg, extra...)
 	env = append(env, "GIT_CONFIG_COUNT="+strconv.Itoa(len(cfg)))
 	for i, kv := range cfg {
 		n := strconv.Itoa(i)
@@ -140,14 +145,30 @@ func basicAuth(token string) string {
 	return base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 }
 
-// scrub replaces the token, raw or as its Basic credential, with ***.
+// scrub replaces the token with *** in every form it can take in git's
+// output: raw, as its Basic credential, as bare base64 and percent-encoded.
+// Every text that leaves the package in an error or a detail goes through it.
 func scrub(s, token string) string {
 	if token == "" {
 		return s
 	}
 	s = strings.ReplaceAll(s, basicAuth(token), "***")
-	return strings.ReplaceAll(s, token, "***")
+	s = strings.ReplaceAll(s, base64.StdEncoding.EncodeToString([]byte(token)), "***")
+	s = strings.ReplaceAll(s, token, "***")
+	// The two escapes differ for a space (+ or %20) and some punctuation.
+	for _, esc := range []string{url.QueryEscape(token), url.PathEscape(token)} {
+		if esc != token {
+			s = strings.ReplaceAll(s, esc, "***")
+		}
+	}
+	return s
 }
+
+// Scrub is scrub for a caller outside the package that logs or stores an
+// error holding text that did not come through the runners (a credential
+// lookup, the database): it replaces the token in every form git's output can
+// show it.
+func Scrub(s, token string) string { return scrub(s, token) }
 
 var dumbNotFound = regexp.MustCompile(`repository '[^']*' not found`)
 

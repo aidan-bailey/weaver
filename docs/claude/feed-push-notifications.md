@@ -25,7 +25,7 @@
 - **`DELETE /api/v1/user/push/subscriptions?endpoint=…` carries the endpoint in the query string,** so a reverse proxy's access log records it. An endpoint alone cannot send a push: that needs the server's private key and the device's own keys.
 - **A chat that asked in the minute before the assistant is switched off still buzzes.** The check reads only `feature_assistant_waiting` for chat verdicts, while the Feed's chat list also hides chats when the assistant itself is switched off.
 - **Approvals pending when the API restarts never buzz.** Their timers live in the API process's memory and go with the pending approvals, as the Feed's entry does.
-- **A wait that was already there when migration `000121_feed_push` ran is marked as told and never buzzes.** The migration sets `wait_since` and `wait_notified_at` (and `attention_notified_at`) to now, so a deploy does not buzz about old waits.
+- **A wait that was already there when migration `000122_feed_push` ran is marked as told and never buzzes.** The migration sets `wait_since` and `wait_notified_at` (and `attention_notified_at`) to now, so a deploy does not buzz about old waits.
 - **A possible later change:** tell a new wait by comparing loom's stored `status_since` text instead of parsed times, which would not depend on the two clocks agreeing.
 
 ## Checking on a real iPhone, after a deploy

@@ -10,6 +10,7 @@ import { RepoCodeState } from '@/components/repositories/code/RepoCodeState'
 import { RepoBreadcrumbs } from '@/components/repositories/code/RepoBreadcrumbs'
 import { RefSwitcher } from '@/components/repositories/code/RefSwitcher'
 import { RepoHeader } from '@/components/repositories/code/RepoHeader'
+import { SendToGitHubButton } from '@/components/repositories/SendToGitHubButton'
 import { RepoTreeSidebar } from '@/components/repositories/code/RepoTreeSidebar'
 import { useProjectRepos } from '@/hooks/useRepositories'
 import { useRepoFile, useRepoRefs, useRepoTree } from '@/hooks/useRepoCode'
@@ -17,6 +18,7 @@ import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { getErrorKey } from '@/utils/apiError'
 import { parseLineHash, parseViewerSplat, repoViewerPath, wrongModeTarget } from '@/utils/repoCode'
 import type { ViewerMode } from '@/utils/repoCode'
+import { shownBranch } from '@/utils/repoSend'
 
 /**
  * Whether the address names the wrong kind of thing (a file in tree mode, a folder in blob mode), and so
@@ -117,6 +119,8 @@ export function RepositoryPage() {
 
   const refList = refs.data
   const showTree = !(refs.data && refs.data.branches.length === 0) && !refs.error
+  // Only a branch can be sent: never a tag or a commit.
+  const sendBranch = refList && showTree ? shownBranch(refParam, refList) : null
 
   return (
     <div className="space-y-4">
@@ -129,6 +133,7 @@ export function RepositoryPage() {
             onSelect={(ref) => navigate(repoViewerPath(base, mode, path, ref === refList.default_branch ? undefined : ref))}
           />
         )}
+        {sendBranch && <SendToGitHubButton repoId={repoId} branch={sendBranch} />}
         {showTree && (
           <Button
             size="sm"

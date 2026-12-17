@@ -324,6 +324,16 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid GitHub App configuration")
 	}
+	// Send to GitHub reads the same mirrors as the code routes. Its Reader and
+	// Installations stay nil interfaces, never typed nils, until mirroring is on
+	// and the GitHub App is configured.
+	repoSendDeps := service.RepoSendDeps{
+		Repos:            sourceRepoRepo,
+		NamespaceMembers: namespaceMemberRepo,
+		ProjectAccess:    projectSourceRepoRepo,
+		Mirrors:          repository.NewRepoMirrorRepository(db),
+		Sends:            repository.NewRepoSendRepository(db),
+	}
 	githubAppDeps := service.GitHubAppDeps{
 		Installations: repository.NewGitHubInstallationRepository(db),
 		Repos:         sourceRepoRepo,
@@ -335,6 +345,7 @@ func main() {
 		// interface would not be nil.
 		githubAppDeps.Client = ghapp.New(cfg.GitHubAPIURL, ghAppCfg.ClientID, ghAppCfg.Key, &http.Client{Timeout: 15 * time.Second})
 		githubAppDeps.Slug = ghAppCfg.Slug
+		repoSendDeps.Installations = repository.NewGitHubInstallationRepository(db)
 		log.Info().Str("slug", ghAppCfg.Slug).Msg("GitHub App configured")
 	}
 	githubAppService := service.NewGitHubAppService(githubAppDeps)
@@ -390,6 +401,7 @@ func main() {
 		sourceRepoService.SetCloneURLBase(cfg.BaseURL)
 		mirrorReader := gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
 		repoCodeDeps.Reader = mirrorReader
+		repoSendDeps.Reader = mirrorReader
 		pullRequestDeps.Mirror = mirrorReader
 
 		gitServer := gitmirror.NewServer(gitmirror.ServerOptions{
@@ -409,6 +421,7 @@ func main() {
 	repoCodeService := service.NewRepoCodeService(repoCodeDeps)
 	pullRequestDeps.Code = repoCodeService
 	repoCodeHandler := handler.NewRepoCodeHandler(repoCodeService)
+	repoSendHandler := handler.NewRepoSendHandler(service.NewRepoSendService(repoSendDeps))
 
 	// Clone, fetch and push over HTTP. GitService authenticates and
 	// authorizes; the handler lifts the server's deadlines for a long
@@ -1081,6 +1094,8 @@ func main() {
 				r.Get("/symbols", repoCodeHandler.Symbols)
 				r.Get("/symbols/find", repoCodeHandler.FindSymbols)
 				r.Get("/symbols/references", repoCodeHandler.SymbolReferences)
+				r.Get("/send", repoSendHandler.State)
+				r.Post("/send", repoSendHandler.Send)
 				r.Route("/"+handler.PathMemories, func(r chi.Router) {
 					r.Get("/", memories.List)
 					r.Get("/file", memories.GetFile)

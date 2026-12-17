@@ -46,7 +46,7 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   registered `Task` to `weaver.<Task.Name()>`: manual ack, 30 s ack wait, at most 3
   deliveries. A task that returns an error is nak'd and redelivered.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
-  `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` and
+  `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror`, `repository.sends` and
   `pull_requests.heads` when `MIRROR_DIR` is set, `loom.merges` when loom and `MIRROR_DIR` are both
   set, `loom.workspaces` when loom is configured, `repository.issues` and `repository.ci` (always scheduled; each asks its sync setting before
   every claim), `item_check.run` (always scheduled; it asks the item checks switch before every claim), and
@@ -119,11 +119,15 @@ and stay.
   repository's own namespace (`mirrorWantedSQL`, `api/internal/repository/repo_mirror.go`).
   `repository_mirrors` holds one row per mirror: status, error key, last sync and attempt, head
   facts, and a lease.
-- `api/internal/vcs/gitmirror` is the only code that runs `git`, through three runners, each with
+- `api/internal/vcs/gitmirror` is the only code that runs `git`, through four runners, each with
   its own subcommand allowlist. The fetcher's allows only `init`, `config`, `fetch`, `ls-remote`,
   `symbolic-ref`, `for-each-ref`, `rev-parse`, `count-objects`, `update-ref`, `merge-base` and
   `rev-list`: the last three only move or compare the copy's own refs, and none writes to a
-  remote, so Weaver never writes to an upstream. Each mirror's push URL is also unusable. Tokens
+  remote. Weaver writes to an upstream only when a namespace owner or admin presses Send to GitHub:
+  one branch, the commit they confirmed, as a fast-forward or a new branch, never a force, a
+  deletion or a tag. The fourth runner, whose allowlist holds only `push`, does that (see Send to
+  GitHub below), and the fetcher never can. Each mirror's push URL stays unusable (`no-push://`):
+  a send names the upstream's URL itself, so that URL is never read or changed. Tokens
   travel only in `GIT_CONFIG_*` environment variables (an `http.extraHeader`), and are scrubbed
   from errors. Before git connects, the upstream host (after `insteadOf`) must not resolve to a
   loopback, link-local or unspecified address, and the checked address is pinned with
@@ -229,8 +233,99 @@ and stay.
   copy and GitHub: Weaver's half is built (design:
   `docs/superpowers/specs/2026-12-16-loom-clones-from-weaver-design.md`; it is under
   Loom agent sessions below), and loom's half is ADEVT-1552 in loom's repository, not yet built. **Not built
-  yet** (the hosting design's section 7 and its order): sending a branch to GitHub; ahead and
-  diverged shown in the UI.
+  yet** (the hosting design's section 7 and its order): ahead and diverged shown on lists, and
+  refusing to unlink or delete a repository that holds unsent work.
+- **Send to GitHub** (design: `docs/superpowers/specs/2026-12-17-send-to-github-design.md`).
+  Weaver's branch can hold commits GitHub lacks, and a namespace owner or admin sends one branch
+  at a time. The press only records a request; the worker pushes it. The steps and traps are in
+  `docs/claude/changing-the-hosted-copy.md`.
+  - **A branch's state.** For a branch `b`, Weaver's tip is `refs/heads/b` and GitHub's, as last
+    synced, is `refs/upstream/heads/b`. The relation is `new` (GitHub has no `b`), `ahead`
+    (GitHub's tip is an ancestor of Weaver's: a send fast-forwards it), `same`, `behind` (Weaver's
+    tip is an ancestor of GitHub's: the next sync moves it) or `diverged` (each holds commits the
+    other lacks: refused; a session merges GitHub's branch in first).
+  - **Who may send.** A system admin, or an owner or admin of the repository's namespace
+    (`model.NamespaceRoleOwner`, `model.NamespaceRoleAdmin`), signed in with a browser session
+    (`AuthInfo.KeyType` is empty). A user's `wvk_` key and a system key are refused with 403
+    `send_requires_sign_in`, which is what keeps an agent, whose key is often its owner's, from
+    sending; that holds only because `POST /api/v1/auth/refresh` and `POST /api/v1/auth/change-password`
+    (both answer with a session token) answer 403 to a key, so no route turns a key into its own
+    user's session token. A system admin's read-write key is the exception: it can still create or
+    reset an account through the admin API and sign in as it
+    ([guide](claude/changing-the-hosted-copy.md)). Anyone who may read the repository's code may
+    read the state.
+  - **Routes** (`api/internal/handler/repo_send.go`, `api/internal/service/repo_send.go`), beside
+    the code routes, keyed by repository ID and outside the namespace middleware.
+    `GET /api/v1/repositories/{repoId}/send?branch=<name>` answers the state: `branch`, `commit`,
+    `upstream_commit` (null for `new`), `relation`, `ahead`, `behind`, `commits` (the commits a
+    send would add, newest first, at most 50, with `commits_truncated`), `synced_at` (the copy's
+    last successful sync), `may_send`, `blocked` and `send` (the branch's latest send). `blocked`
+    is null when a send can be requested now, else the first applying key of
+    `send_provider_unsupported`, `send_not_synced`, `send_no_credential`, `send_in_progress`,
+    `send_diverged` and `send_nothing_to_send`. A repository that is not a GitHub one, or whose
+    copy is not synced, answers 200 with `blocked` set and the branch echoed (`commit`,
+    `upstream_commit` and `relation` null, `ahead` and `behind` 0, `commits` empty); `may_send`
+    is still the caller's real answer. A branch Weaver lacks is 404
+    `send_branch_not_found`, and with `MIRROR_DIR` unset both routes answer 503
+    `mirror_unavailable`. `send.detail` (GitHub's own words for a refusal) is returned only to a
+    caller who may send.
+    `POST /api/v1/repositories/{repoId}/send` takes `{branch, commit, upstream_commit}`, the
+    commits the caller saw (`upstream_commit` null when GitHub had no such branch), and answers
+    202 with the send, its `requested_by` read back after the row is created. It refuses, in this
+    order: an API key (403 `send_requires_sign_in`), a caller who is not an owner or admin (the
+    existing 403 or 404), a repository that is not GitHub's (409 `send_provider_unsupported`), a
+    copy that is missing, not in the fork layout or never synced (409 `send_not_synced`), no token
+    and no active granted App installation (409 `send_no_credential`), a send of the branch
+    already pending or sending (409 `send_in_progress`), a branch that moved
+    (409 `send_branch_moved`), a GitHub branch that differs from `upstream_commit`
+    (409 `send_upstream_moved`), and a relation other than `ahead` or `new` (409 `send_diverged`
+    or `send_nothing_to_send`). The state and the request share one computation
+    (`RepoSendService.compute`), so they cannot disagree about a relation or a block. The reads
+    the state needs (`BranchTips`, `AheadBehind`, `NewBranchCommits`) are in
+    `api/internal/vcs/gitmirror/reader_send.go`.
+  - **The record** (migration `000121_repository_sends`, `api/internal/repository/repo_send.go`):
+    `repository_sends` holds one row per request: repository (`ON DELETE CASCADE`), branch, the
+    commit confirmed, `expected_upstream` (GitHub's tip as confirmed, null for a new branch),
+    `state` (`pending`, `sending`, `sent` or `failed`), `error_key`, `detail`, `requested_by`
+    (`SET NULL`), the request, start and finish times (UTC), `attempts` and `lease_until`. A
+    partial unique index (`repository_sends_one_active`) on repository and branch where the state
+    is `pending` or `sending` makes one send of a branch at a time a database fact: two presses
+    that race are one 202 and one 409 `send_in_progress`. Rows are never deleted except with their
+    repository; the page shows only a branch's latest.
+  - **The worker task** `repository.sends` (`workers.SendTask`, `api/internal/workers/repo_send.go`)
+    is a `PeriodicTask` that runs every 15 s when `MIRROR_DIR` is set. Its `Fn` claims and returns;
+    the pushes run in the task's own pool of two, apart from the sync's pool, so a backlog of syncs
+    cannot hold up a press, and `Shutdown` cancels them and records nothing. A claim is one
+    statement with `FOR UPDATE SKIP LOCKED` that takes the oldest row that is `pending`, or
+    `sending` with an expired lease, and sets `attempts + 1` and a lease of the push timeout plus a
+    minute. The row's `attempts` value identifies the claim: a result is written only where the row
+    is still `sending` with the `attempts` the claim returned, so the table has no token column.
+    One push's timeout is `MIRROR_FETCH_TIMEOUT`. A send whose worker died is claimed again
+    after its lease expires, at most three claims in all, and a row found expired after the third
+    is failed with `send_failed`. No other failure is retried: the owner presses again.
+  - **The failure keys** a send ends in (`failed`, with `error_key`; texts in `errors.<key>` in
+    every locale file): `send_no_credential`, `send_provider_unsupported` (the repository
+    stopped being a GitHub one after the press), `repo_auth_failed` (GitHub refused the credential
+    on the read that precedes the push, or a stored token fails to decrypt,
+    `api/internal/workers/repo_credentials.go`), `send_no_write_access` (GitHub refused it on the push),
+    `send_upstream_moved`, `send_branch_moved`, `send_branch_protected` and `send_refused`
+    (GitHub rejected the ref; `detail` holds its `remote:` lines), `send_timeout`,
+    `mirror_host_blocked`, `repo_not_found` (also a repository that is gone), `repo_rate_limited` and
+    `repo_app_unavailable` (as the sync names them, from minting an App installation's token) and
+    `send_failed` (anything else, a row abandoned after three claims, and a failure to mint that
+    token that the sync would call `repo_fetch_failed`, whose text promises a retry a send never
+    gets).
+  - **The code page and pull request page** (`web/src/components/repositories/SendToGitHubButton.tsx`,
+    `web/src/components/repositories/SendToGitHubDialog.tsx`,
+    `web/src/components/pullRequests/PullRequestSendNotice.tsx`; the
+    dialog's logic is in `web/src/utils/repoSend.ts`, the state and the request in
+    `web/src/hooks/useRepoSend.ts`). The button sits beside the branch switcher when the repository
+    is a GitHub one, a branch (not a tag or a commit) is shown and `may_send` is true, and it
+    always opens the dialog, which says what can happen. While a send is pending or sending the
+    dialog re-reads the state every 2 s. A branch that is `same`, `behind` or `diverged` shows that
+    relation's text even when another reason, such as a missing credential, also blocks it. A
+    merged pull request shows a notice with the same button for its base branch only once its
+    merge is in Weaver's base (`landed_in_base`) and the base is `ahead` or `new`.
 - `repository.mirror` (`workers.MirrorTask`) is a `PeriodicTask` that runs every
   `MIRROR_POLL_INTERVAL`, not a NATS task, because a clone outlasts the dispatcher's 30 s ack wait.
   Each run prunes unwanted, unleased mirrors and orphan directories. It then claims due mirrors
@@ -569,7 +664,7 @@ queries it for symbols (the routes below; design:
 
 The worker keeps a read-only copy of the issues and comments of every wanted GitHub repository
 (the same "wanted" test as the mirrors; design:
-`docs/superpowers/specs/2026-12-09-github-issues-design.md`). Weaver never writes to GitHub:
+`docs/superpowers/specs/2026-12-09-github-issues-design.md`). The sync only reads:
 `api/internal/vcs/github/issues.go` sends only `GET`.
 
 - **Tables** (migration `000085_create_github_issues`): `github_issues` (one row per repository
@@ -697,8 +792,8 @@ The worker keeps a read-only copy of the GitHub Actions runs of every wanted Git
 (the same "wanted" test as the mirrors and issue sync), with the jobs of the runs it sees
 unfinished or failed and the end of each failed job's log (original design:
 `docs/superpowers/specs/2026-12-16-github-ci-design.md`, which the build amended; this section is
-current). Weaver
-never writes to GitHub: `api/internal/vcs/github/actions.go` sends only `GET`
+current). The
+sync only reads: `api/internal/vcs/github/actions.go` sends only `GET`
 (`TestActionsClient_OnlySendsGET`).
 
 - **Tables** (migration `000113_github_ci`): `github_ci_runs` (one row per repository and GitHub
@@ -2170,7 +2265,7 @@ the switch on and each call is skipped.
 
 A phone buzzes when an entry has been on a user's Feed for one minute, once per wait, on each of the user's
 devices. The web app is installable (a manifest, icons and a service worker) because an iPhone delivers Web
-Push only to a site on the Home Screen. Migration `000121_feed_push` adds the schema; rules for changing it are
+Push only to a site on the Home Screen. Migration `000122_feed_push` adds the schema; rules for changing it are
 in [`docs/claude/feed-push-notifications.md`](claude/feed-push-notifications.md).
 
 - **Tables and columns.** `push_subscriptions` holds one row per device (`user_id`, a unique `endpoint`, the

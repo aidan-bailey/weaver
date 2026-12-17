@@ -188,6 +188,9 @@ func (s *AgentSessionService) createAgain(ctx context.Context, row *model.LoomSe
 	if err != nil {
 		return false, err
 	}
+	// The row keeps the model and effort its first try sent; the re-plan may
+	// see an agent edited since, and the row must stay true to the session.
+	plan.model, plan.effort = deref(row.Model), deref(row.Effort)
 	key, secret, err := s.mintAgentKey(ctx, plan)
 	if err != nil {
 		return false, err

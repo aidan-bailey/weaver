@@ -48,6 +48,42 @@ test.describe('Agents dock across namespaces', () => {
     }
   });
 
+  test('closing an agent of another namespace from the dock\'s list sends the close to its namespace', async ({ page, request, testUser }) => {
+    const adminToken = getAdminToken();
+    const slug = `ns-row-${Date.now().toString(36)}`;
+    const key = `XR${Date.now().toString(36).slice(-3).toUpperCase()}`;
+
+    await api.enableNamespaces(request, adminToken);
+    await api.createNamespace(request, adminToken, slug, 'Agents Row Close NS');
+    await api.addNamespaceMember(request, adminToken, slug, testUser.id, 'member');
+    await api.createProject(request, testUser.token, key, 'Agents Row Close Project', slug);
+    const { repo, item, displayId } = await setUpAgentItem(request, testUser, { key }, slug);
+    try {
+      await startAgentAndWait(request, testUser, key, item.item_number, slug);
+
+      await page.goto('/d/projects');
+      await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+      const dock = page.getByRole('complementary', { name: 'Agents', exact: true });
+      await dock.getByTestId('dock-top-line').click();
+      const list = dock.getByTestId('dock-list');
+      const row = list.locator(`[data-row-key="${slug}/${displayId}"]`);
+      await expect(row).toBeVisible({ timeout: 15000 });
+
+      const closed = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/agent-session/close'));
+      await list.locator('li').filter({ has: page.locator(`[data-row-key="${slug}/${displayId}"]`) }).hover();
+      await list.getByRole('button', { name: `Close the agent session for ${displayId}`, exact: true }).click();
+      const confirm = page.getByRole('dialog');
+      await expect(confirm.getByRole('heading', { name: 'Close this agent session?', exact: true })).toBeVisible();
+      await confirm.getByRole('button', { name: 'Close session', exact: true }).click();
+      expect(new URL((await closed).url()).pathname).toBe(`/api/v1/${slug}/projects/${key}/items/${item.item_number}/agent-session/close`);
+      await expect(row.getByTestId('dock-row-status')).toHaveText('Closing', { timeout: 15000 });
+    } finally {
+      await api.deleteProject(request, adminToken, key, slug).catch(() => {});
+      await api.deleteNamespaceRepository(request, adminToken, slug, repo.id).catch(() => {});
+      await api.deleteNamespace(request, adminToken, slug).catch(() => {});
+    }
+  });
+
   test('a pane of another namespace\'s item streams that item', async ({ page, request, testUser }) => {
     test.setTimeout(60_000);
     const adminToken = getAdminToken();

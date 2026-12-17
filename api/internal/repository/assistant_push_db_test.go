@@ -229,7 +229,7 @@ func TestDB_FeedPushBackfill_LeavesNothingDue(t *testing.T) {
 	// The migration's backfill must leave what already waits at deploy time marked as told.
 	// Both of its UPDATE statements are run as the migration wrote them, on rows in the state
 	// before it: new columns null.
-	raw, err := os.ReadFile("../database/migrations/000117_feed_push.up.sql")
+	raw, err := os.ReadFile("../database/migrations/000121_feed_push.up.sql")
 	if err != nil {
 		t.Fatalf("reading the migration: %v", err)
 	}

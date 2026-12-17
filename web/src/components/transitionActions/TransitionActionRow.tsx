@@ -8,7 +8,7 @@ import { promptSummary, usesSession } from '@/utils/transitionActions'
 
 interface TransitionActionRowProps {
   action: TransitionAction
-  /** The agent's display name for a run_agent action; the row falls back to the agent's key. */
+  /** The agent's display name for a run_agent or start_session action; the row falls back to the agent's key. */
   agentName?: string
   index: number
   saved: boolean
@@ -58,6 +58,7 @@ export function TransitionActionRow({
           ) : (
             <Badge>{agentName ?? action.agent}</Badge>
           )}
+          {action.action_type === 'start_session' && action.agent && <Badge>{agentName ?? action.agent}</Badge>}
           {action.skill_name && (
             <Badge>
               <span className="font-mono">/{action.skill_name}</span>

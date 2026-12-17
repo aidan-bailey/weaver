@@ -109,6 +109,37 @@ test.describe('Work item graph: agent marks', () => {
     }
   });
 
+  test("a selection in the graph is the page's: the dock shows no mark for it, and a pick of another item brings the mark back", async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { repo, items } = await agentItems(request, testUser, testProject, 2);
+    const [first, second] = items;
+    try {
+      for (const item of items) await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      await page.goto(`/d/projects/${testProject.key}/graph`);
+      await waitReady(page);
+      await selectNode(page, first.display_id);
+      const dock = page.getByTestId('dock');
+      await expect(dock).toBeVisible({ timeout: 15000 });
+      await expect(dock.getByTestId('dock-top-line')).toHaveText(new RegExp(`^${first.display_id}( |$)`), { timeout: 15000 });
+      // The graph has no item of its own, but the user just picked this one on it.
+      await expect(dock.getByTestId('dock-mismatch')).toHaveCount(0);
+      await expect(dock.getByTestId('dock-elsewhere')).toHaveCount(0);
+
+      // Another item picked from the dock's list is not what the page selected.
+      await dock.getByTestId('dock-top-line').click();
+      await dock.getByTestId('dock-list').locator(`[data-row-key="default/${second.display_id}"]`).click();
+      await expect(dock.getByTestId('dock-top-line')).toHaveText(new RegExp(`^${second.display_id}( |$)`));
+      await expect(dock.getByTestId('dock-elsewhere')).toBeVisible();
+
+      // Selecting a node again takes the mark off.
+      await selectNode(page, first.display_id);
+      await expect(dock.getByTestId('dock-top-line')).toHaveText(new RegExp(`^${first.display_id}( |$)`));
+      await expect(dock.getByTestId('dock-elsewhere')).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
   test("a session's change restyles its node without a new layout", async ({ page, request, testUser, testProject }) => {
     test.setTimeout(120_000);
     const { repo, items } = await agentItems(request, testUser, testProject, 2);

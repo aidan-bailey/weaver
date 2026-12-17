@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -2442,5 +2443,98 @@ func TestQueuedStart_FailedDropRecordsNothing(t *testing.T) {
 	x.advance()
 	if got := act.all(); len(got) != 0 {
 		t.Fatalf("entries = %+v, want none", got)
+	}
+}
+
+// qsSessionAgent is a session agent that sets every setting.
+func qsSessionAgent(key string) model.AssistantAgent {
+	instructions, mdl, effort, account, mode := "Build it.", "opus", "high", "work", "auto"
+	return model.AssistantAgent{
+		ID: uuid.New(), Key: key, Name: key, Instructions: &instructions, ToolSet: assistant.ToolSetAgent,
+		UnattendedRule: assistant.UnattendedOff, Model: &mdl, Effort: &effort, Account: &account,
+		PermissionMode: &mode, Place: assistant.PlaceSession,
+	}
+}
+
+// runQueuedAgentStart queues a start_session action's start behind the item's
+// closing session, as the transition does, names agentID on it (what a later
+// task's action will do), then lets the close end and the worker's queue run
+// it through the real session service, with the given agents. It leaves in
+// loom's created only what the worker's start sent, and returns the queued
+// start's row as the queue holds it, nil once it is gone.
+func (e *asEnv) runQueuedAgentStart(t *testing.T, agents []model.AssistantAgent, agentID uuid.UUID) *model.AgentQueuedStart {
+	t.Helper()
+	ctx := context.Background()
+	d := e.deps(e.loom)
+	d.Agents = NewAssistantAgentService(AssistantAgentDeps{Repo: newAagRepo(agents...)}).In(assistant.PlaceSession)
+	e.svc = NewAgentSessionService(d)
+
+	old := e.seed(t, "closing")
+	e.linkRepos(0)
+	e.home.repo = e.homeRepo(true)
+	e.item.Status = testMove.To
+	mover := e.starter(model.ProjectRoleMember)
+	e.users.byEmail[mover.Email] = &model.User{ID: mover.UserID, Email: mover.Email, GlobalRole: mover.GlobalRole, IsActive: true}
+	start, err := e.svc.ApplyTransitionAction(ctx, mover, "PROJ", 23,
+		model.TransitionAction{ActionType: model.TransitionActionStartSession, SessionPolicy: model.SessionPolicyNew, AllowHomeRepo: true},
+		startPrompt, testMove)
+	if err != nil || start.Outcome != DispatchQueued {
+		t.Fatalf("start: %+v %v", start, err)
+	}
+	e.queue.rows[e.item.ID].AgentID = &agentID
+	ended, step := e.now, model.LoomCloseStepClosed
+	old.EndedAt, old.CloseStep = &ended, &step
+	created := len(e.loom.created)
+
+	qs := NewQueuedStartService(QueuedStartDeps{
+		Queue: e.queue, Sessions: e.sessions, Starter: e.svc,
+		Items:    &asFakeItems{byNumber: map[int]*model.WorkItem{23: e.item}},
+		Projects: &asFakeProjects{byKey: map[string]*model.Project{"PROJ": e.project}},
+		Users:    e.users, Recorder: &fakeTriggerRecorder{}, Events: newMockWorkItemEventRepo(), Now: func() time.Time { return e.now },
+	})
+	if err := qs.Advance(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.loom.created = e.loom.created[created:] // what the worker's start sent
+	return e.queue.rows[e.item.ID]
+}
+
+// The worker's start resolves the agent the queued start names, as it is when
+// the session starts.
+func TestQueuedStart_KeepsItsAgent(t *testing.T) {
+	e := newASEnv(t)
+	agent := qsSessionAgent("implementer")
+	if q := e.runQueuedAgentStart(t, []model.AssistantAgent{agent}, agent.ID); q != nil {
+		t.Fatalf("the queued start is still stored after its session started: %+v", q)
+	}
+	if len(e.loom.created) != 1 {
+		t.Fatalf("loom creates = %d, want 1", len(e.loom.created))
+	}
+	req := e.loom.created[0]
+	if req.Model != "opus" || req.Effort != "high" || req.Account != "work" || req.PermissionMode != "auto" ||
+		req.MCPServers["weaver"].Env["WEAVER_TOOLSET"] != assistant.ToolSetAgent {
+		t.Fatalf("create = %+v, want the agent's settings", req)
+	}
+	var started *model.LoomSession
+	for _, r := range e.sessions.rows {
+		if r.QueuedStartID != nil {
+			started = r
+		}
+	}
+	if started == nil || started.AgentID == nil || *started.AgentID != agent.ID {
+		t.Fatalf("the started session = %+v, want AgentID %s", started, agent.ID)
+	}
+}
+
+// An agent deleted between the queueing and the start fails the queued start
+// with its key, and loom is never asked.
+func TestQueuedStart_AgentGoneFails(t *testing.T) {
+	e := newASEnv(t)
+	q := e.runQueuedAgentStart(t, nil, uuid.New())
+	if q == nil || q.State != model.AgentQueuedStartFailed || strVal(q.Error) != "agent_session_agent_unknown" {
+		t.Fatalf("queued start %+v, want failed with agent_session_agent_unknown", q)
+	}
+	if len(e.loom.created) != 0 {
+		t.Fatalf("loom creates = %d, want 0", len(e.loom.created))
 	}
 }

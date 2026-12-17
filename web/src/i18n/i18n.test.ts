@@ -56,7 +56,10 @@ const SAME_VALUE_ALLOWED = new Set([
   'agentEnv.form.name', // de: "Name" is the word there too, as in labels.form.name
   'workflows.newStatus.name', // de: "Name" is the word there too, as in labels.form.name
   'agent.indicator.label', // "Agent: {{status}}": "Agent" is the German word too
+  'agent.indicator.named', // "{{name}}: {{status}}": format only, the words are the agent's name and the status
+  'agent.runAs.plain', // de, fr: "Agent" is the word there too, as in agent.indicator.label
   'sidebar.agents', // "Agents" is the French word too
+  'admin.sidebar.assistantAgents', // fr: "Agents" is the French word too, as in sidebar.agents
   'sidebar.ci', // the abbreviation, the same in every locale
   'ci.title', // as in sidebar.ci
   'ci.settings.title', // the product name "GitHub CI", the same in every locale
@@ -89,6 +92,8 @@ const SAME_VALUE_ALLOWED = new Set([
   'pullRequests.sidebar.sessionItem', // fr: "session" is the French word too
   'agentDock.title', // "Agents" is the French word too
   'agents.title',
+  'agents.column.actions', // fr: "Actions" is the French word too
+  'dock.topLine.pullRequest', // "PR #{{number}}": the abbreviation developers use in every locale but Arabic
   'agents.column.repository', // "Repository" in German
   'agents.column.status', // "Status" in German and Portuguese
   'admin.authentication.discord.title',

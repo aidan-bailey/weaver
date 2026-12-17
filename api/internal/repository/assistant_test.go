@@ -109,21 +109,38 @@ func TestGetItemRefQuery_Shape(t *testing.T) {
 	}
 }
 
-// TestAgentByAPIKeyQuery_Shape pins the lookup from a key to its chat's agent:
-// the agent's id, key, name and icon, by the conversation holding the key. It
-// has no deleted_at filter on the agent: a deleted agent's chats are closed and
-// their keys revoked, so its keys never validate, and a request in the moment
-// between is still that agent's.
+// TestAgentByAPIKeyQuery_Shape pins the lookup from a key to its holder's
+// agent: the agent's id, key, name and icon, from three arms (the chat that
+// holds the key, a live session whose current key it is, a live session with
+// it pending). A session arm reads only a live session (ended_at IS NULL, the
+// predicate of the partial indexes that serve it), and the pending arm matches
+// with @> so the GIN index applies. No arm filters the agent's deleted_at: a
+// deleted agent's chats are closed and their keys revoked, so its keys never
+// validate, and a request in the moment between is still that agent's.
 func TestAgentByAPIKeyQuery_Shape(t *testing.T) {
-	for _, want := range []string{
-		"a.id, a.key, a.name, a.icon",
-		"JOIN assistant_agents a ON a.id = c.agent_id",
-		"c.api_key_id = $1",
-		"LIMIT 1",
+	if n := strings.Count(agentByAPIKeyQuery, "SELECT a.id, a.key, a.name, a.icon"); n != 3 {
+		t.Errorf("agentByAPIKeyQuery has %d arms selecting the agent's columns, want 3", n)
+	}
+	if n := strings.Count(agentByAPIKeyQuery, "UNION ALL"); n != 2 {
+		t.Errorf("agentByAPIKeyQuery has %d UNION ALLs, want 2", n)
+	}
+	arms := strings.Split(agentByAPIKeyQuery, "UNION ALL")
+	if len(arms) != 3 {
+		t.Fatalf("agentByAPIKeyQuery splits into %d arms, want 3", len(arms))
+	}
+	for i, want := range [][]string{
+		{"FROM assistant_conversations c", "JOIN assistant_agents a ON a.id = c.agent_id", "c.api_key_id = $1"},
+		{"FROM loom_sessions s", "JOIN assistant_agents a ON a.id = s.agent_id", "s.ended_at IS NULL", "s.api_key_id = $1"},
+		{"FROM loom_sessions s", "JOIN assistant_agents a ON a.id = s.agent_id", "s.ended_at IS NULL", "s.pending_key_ids @> ARRAY[$1]::uuid[]"},
 	} {
-		if !strings.Contains(agentByAPIKeyQuery, want) {
-			t.Errorf("agentByAPIKeyQuery lacks %q", want)
+		for _, w := range want {
+			if !strings.Contains(arms[i], w) {
+				t.Errorf("agentByAPIKeyQuery arm %d lacks %q", i+1, w)
+			}
 		}
+	}
+	if !strings.HasSuffix(strings.TrimSpace(agentByAPIKeyQuery), "LIMIT 1") {
+		t.Errorf("agentByAPIKeyQuery does not end in LIMIT 1")
 	}
 	if strings.Contains(agentByAPIKeyQuery, "deleted_at") {
 		t.Errorf("agentByAPIKeyQuery filters deleted_at; a deleted agent's in-flight request is still its own")

@@ -3,7 +3,7 @@ import type { APIRequestContext } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { createAssistantAdmin } from '../../lib/assistant';
-import { LOOM_WORKSPACE, ensureLoomAgent, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
+import { LOOM_WORKSPACE, answerAgentQuestion, driveAgent, ensureLoomAgent, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -107,6 +107,168 @@ test.describe('Feed Need yous', () => {
       const dock = page.getByRole('complementary', { name: 'Agents', exact: true });
       await expect(dock).toBeVisible({ timeout: 15000 });
       await expect(dock.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
+    }
+  });
+
+  test('the Feed lists agents that need an answer apart from finished ones', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120000);
+    const { repo, item: asking, displayId: idAsking } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      const finished = await api.createWorkItem(request, testUser.token, testProject.key, {
+        title: 'Finished agent item', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+      });
+      const idFinished = `${testProject.key}-${finished.item_number}`;
+      await startAgentAndWait(request, testUser, testProject.key, asking.item_number);
+      await startAgentAndWait(request, testUser, testProject.key, finished.item_number);
+      await driveAgent(request, testUser, testProject.key, finished.item_number, 'finished');
+
+      await page.goto('/user/feed');
+      const answer = page.getByTestId('feed-answer');
+      const review = page.getByTestId('feed-review');
+      await expect(answer.getByRole('heading', { name: 'Needs your answer', exact: true })).toBeVisible({ timeout: 45000 });
+      await expect(answer.getByTestId('feed-count')).toHaveText('1');
+      await expect(answer.getByTestId('needs-you-entry')).toHaveCount(1);
+      await expect(answer.getByTestId('needs-you-entry')).toContainText(idAsking);
+      await expect(answer.getByTestId('needs-you-entry')).toContainText(/Waiting (< 1m|\d+m)/);
+      await expect(review.getByRole('heading', { name: 'Finished, to review', exact: true })).toBeVisible();
+      await expect(review.getByTestId('feed-count')).toHaveText('1');
+      await expect(review.getByTestId('needs-you-entry')).toHaveCount(1);
+      await expect(review.getByTestId('needs-you-entry')).toContainText(idFinished);
+      await expect(review.getByTestId('needs-you-entry')).toContainText(/Finished (< 1m|\d+m) ago/);
+      await expect(page.getByRole('heading', { name: 'Need yous' })).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
+    }
+  });
+
+  test('a finished agent is closed from its Feed entry', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120000);
+    const { repo, item, displayId } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      // A finished agent with its question still open shows the question, not Approve: answer it first.
+      await answerAgentQuestion(request, testUser.token, testProject.key, item.item_number);
+      await driveAgent(request, testUser, testProject.key, item.item_number, 'finished');
+
+      await page.goto('/user/feed');
+      const entry = page.getByTestId('feed-review').getByTestId('needs-you-entry');
+      await expect(entry).toContainText(displayId, { timeout: 45000 });
+      const close = entry.getByRole('button', { name: 'Close session', exact: true });
+      await expect(entry.getByRole('button', { name: 'Approve', exact: true })).toBeVisible();
+      await expect(close).toBeVisible();
+      const url = page.url();
+
+      const closed = page.waitForRequest(
+        (r) => r.method() === 'POST' && r.url().includes(`/projects/${testProject.key}/items/${item.item_number}/agent-session/close`),
+      );
+      await close.click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: 'Close this agent session?', exact: true })).toBeVisible();
+      await dialog.getByRole('button', { name: 'Close session', exact: true }).click();
+      await closed;
+
+      // A closing agent waits on no one: its entry leaves the Feed, and the page never moved.
+      await expect(page.getByTestId('needs-you-entry')).toHaveCount(0, { timeout: 20000 });
+      await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 15000 });
+      expect(page.url()).toBe(url);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
+    }
+  });
+
+  test('an agent that asks a question offers no close in the Feed', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120000);
+    const { repo, item, displayId } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      const read = page.waitForResponse(
+        (r) => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith(`/projects/${testProject.key}/items/${item.item_number}/agent-session`) && r.ok(),
+        { timeout: 45000 },
+      );
+      await page.goto('/user/feed');
+      const entry = page.getByTestId('feed-answer').getByTestId('needs-you-entry');
+      await expect(entry).toContainText(displayId, { timeout: 45000 });
+      await read;
+      // The entry has its asks, so its view has loaded: still no control.
+      await expect(entry.getByRole('button', { name: 'Answer', exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(entry.getByTestId('close-agent')).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
+    }
+  });
+
+  test('a failed close shows in the entry, with a retry', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120000);
+    const { repo, item, displayId } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      // A finished agent with its question still open shows the question, not Approve: answer it first.
+      await answerAgentQuestion(request, testUser.token, testProject.key, item.item_number);
+      await driveAgent(request, testUser, testProject.key, item.item_number, 'finished');
+
+      // Only this item's session read is changed: it answers as though the last close failed.
+      await page.route(new RegExp(`/projects/${testProject.key}/items/${item.item_number}/agent-session(\\?.*)?$`), async (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        const response = await route.fetch();
+        const body = await response.json();
+        body.data.session = { ...body.data.session, close_step: 'failed', close_error: 'loom_unreachable', close_requested_at: null };
+        return route.fulfill({ response, json: body });
+      });
+
+      await page.goto('/user/feed');
+      const entry = page.getByTestId('feed-review').getByTestId('needs-you-entry');
+      await expect(entry).toContainText(displayId, { timeout: 45000 });
+      await expect(entry).toContainText("Closing failed: Loom can't be reached right now.", { timeout: 15000 });
+      await expect(entry.getByRole('button', { name: 'Close session', exact: true })).toHaveCount(0);
+      const retry = entry.getByRole('button', { name: 'Retry close', exact: true });
+      await expect(retry).toBeVisible();
+
+      const closed = page.waitForRequest(
+        (r) => r.method() === 'POST' && r.url().includes(`/projects/${testProject.key}/items/${item.item_number}/agent-session/close`),
+      );
+      await retry.click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: 'Close this agent session?', exact: true })).toBeVisible();
+      await dialog.getByRole('button', { name: 'Close session', exact: true }).click();
+      await closed;
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
+    }
+  });
+
+  test('the sidebar and the top bar count only agents that need an answer', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120000);
+    const { repo, item: first } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      const second = await api.createWorkItem(request, testUser.token, testProject.key, {
+        title: 'Second agent item', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+      });
+      await startAgentAndWait(request, testUser, testProject.key, first.item_number);
+      await driveAgent(request, testUser, testProject.key, first.item_number, 'finished');
+
+      const needsYouListed = () =>
+        page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/user/agent-sessions/needs-you' && r.ok(), { timeout: 45000 });
+      const feedLink = page.getByRole('link', { name: /Feed/ }).filter({ visible: true }).first();
+      const topBar = page.getByTestId('agent-dock-toggle');
+
+      // One finished agent and none asking: no count, in either place, once the list has answered.
+      const listed = needsYouListed();
+      await page.goto('/user/feed');
+      await listed;
+      await expect(page.getByTestId('feed-review')).toBeVisible({ timeout: 15000 });
+      await expect(feedLink).not.toContainText(/\d/);
+      await expect(topBar).toBeVisible();
+      await expect(topBar).not.toContainText(/\d/);
+
+      // A second agent that asks (the stub's sessions start on a question) is the one the counts show.
+      await startAgentAndWait(request, testUser, testProject.key, second.item_number);
+      const relisted = needsYouListed();
+      await page.reload();
+      await relisted;
+      await expect(feedLink).toContainText('1', { timeout: 15000 });
+      await expect(topBar).toHaveText('1');
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
     }

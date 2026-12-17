@@ -4,15 +4,21 @@ import type { AssistantTab } from '@/api/assistantTypes'
 import type { Session } from '@/api/loomTypes'
 import {
   APPROVE_TEXT,
+  chatWait,
+  chatWaitKind,
   chatWaitsOnYou,
   entryBody,
   entryReason,
+  finishedChats,
   isWaitingOnUser,
   itemAgentTabPath,
   itemChatPath,
   needsYouBadge,
   stillWaiting,
+  sessionWait,
   sumBadge,
+  waitKind,
+  waitedFor,
   waitingChats,
 } from './needsYou'
 
@@ -22,7 +28,7 @@ const session = (over: Partial<AgentSession> = {}): AgentSession => ({
   wait_reason: null, synced_at: null, sync_error: null, ended_at: null, created_at: '', updated_at: '',
   close_requested_at: null, close_step: null, close_error: null, close_skip_jobs: false, close_wrap_up_sent_at: null, close_skip_wrap_up: false, archived_at: null,
   model: null, effort: null, usage: null, branch: null, merged_at: null, merge_commit: null,
-  head: null, ahead: null, pr: null, landed: null, pushed: null,
+  head: null, ahead: null, pr: null, landed: null, pushed: null, agent: null,
   ...over,
 })
 
@@ -57,6 +63,44 @@ describe('isWaitingOnUser', () => {
   it('is false once the session ended', () => {
     expect(isWaitingOnUser({ session_group: 'needs_you', verdict: null, ended_at: '2026-12-03T00:00:00Z' })).toBe(false)
   })
+  it('is false while the session is closing', () => {
+    expect(isWaitingOnUser({ session_group: 'needs_you', verdict: null, close_requested_at: '2026-12-16T08:00:00Z' })).toBe(false)
+  })
+})
+
+describe('waitKind', () => {
+  it('is answer for needs_you', () => expect(waitKind({ session_group: 'needs_you', verdict: null })).toBe('answer'))
+  it('is review for your_turn judged done', () => expect(waitKind({ session_group: 'your_turn', verdict: 'done' })).toBe('review'))
+  it('is null for your_turn with another verdict', () => expect(waitKind({ session_group: 'your_turn', verdict: 'stopped' })).toBeNull())
+  it('is null for working and paused', () => {
+    expect(waitKind({ session_group: 'working', verdict: null })).toBeNull()
+    expect(waitKind({ session_group: 'paused', verdict: null })).toBeNull()
+  })
+  it('is null once ended', () => expect(waitKind({ session_group: 'needs_you', verdict: null, ended_at: '2026-12-16T08:00:00Z' })).toBeNull())
+  it('is null while closing', () => expect(waitKind({ session_group: 'needs_you', verdict: null, close_requested_at: '2026-12-16T08:00:00Z' })).toBeNull())
+  it('is null for a session that was closing and has ended', () => {
+    expect(waitKind({ session_group: 'needs_you', verdict: null, close_requested_at: '2026-12-16T08:00:00Z', ended_at: '2026-12-16T08:05:00Z' })).toBeNull()
+  })
+})
+
+describe('sessionWait', () => {
+  it('describes a needs_you row', () => {
+    expect(sessionWait({ session_group: 'needs_you', verdict: null, wait_reason: 'Which port?', status_since: '2026-12-16T08:00:00Z' })).toEqual({
+      kind: 'answer', reason: 'Which port?', approval: false, since: '2026-12-16T08:00:00Z',
+    })
+  })
+  it('has an empty reason for a null wait_reason', () => {
+    expect(sessionWait({ session_group: 'needs_you', verdict: null, wait_reason: null })?.reason).toBe('')
+  })
+  it('has no time when status_since is absent', () => {
+    expect(sessionWait({ session_group: 'needs_you', verdict: null, wait_reason: 'x' })?.since).toBeNull()
+  })
+  it('is review for a done row', () => {
+    expect(sessionWait({ session_group: 'your_turn', verdict: 'done', wait_reason: null })?.kind).toBe('review')
+  })
+  it('is null for a working row', () => {
+    expect(sessionWait({ session_group: 'working', verdict: null, wait_reason: null })).toBeNull()
+  })
 })
 
 describe('stillWaiting', () => {
@@ -78,6 +122,10 @@ describe('stillWaiting', () => {
   })
   it('is false when the row ended', () => {
     expect(stillWaiting(view({ session: session({ ended_at: '2026-12-03T00:00:00Z' }) }))).toBe(false)
+  })
+  it('is false while the row is closing, whatever loom says', () => {
+    expect(stillWaiting(view({ session: session({ close_requested_at: '2026-12-16T08:00:00Z' }) }))).toBe(false)
+    expect(stillWaiting(view({ session: session({ close_requested_at: '2026-12-16T08:00:00Z' }), loom: null }))).toBe(false)
   })
 })
 
@@ -141,8 +189,15 @@ describe('needsYouBadge', () => {
     expect(needsYouBadge(undefined)).toBeUndefined()
     expect(needsYouBadge([])).toBeUndefined()
   })
-  it('is the count otherwise', () => {
-    expect(needsYouBadge([{}, {}])).toBe(2)
+  it('counts the rows that need an answer, not the finished or the closing ones', () => {
+    const asking = needsYouRow()
+    const done = needsYouRow({ session_group: 'your_turn', verdict: 'done' })
+    const closing = needsYouRow({ close_requested_at: '2026-12-16T10:00:00Z' })
+    expect(needsYouBadge([asking, done, closing])).toBe(1)
+    expect(needsYouBadge([asking, needsYouRow()])).toBe(2)
+  })
+  it('is undefined when only finished rows wait', () => {
+    expect(needsYouBadge([needsYouRow({ session_group: 'your_turn', verdict: 'done' })])).toBeUndefined()
   })
 })
 
@@ -204,6 +259,45 @@ describe('waitingChats', () => {
   })
 })
 
+describe('finishedChats', () => {
+  const done = (at: string) => ({ verdict: 'done' as const, gist: 'g', at })
+  it('is empty for undefined', () => {
+    expect(finishedChats(undefined)).toEqual([])
+  })
+  it('keeps only idle item chats judged done, newest first', () => {
+    const tabs = [
+      tab({ id: 'idle' }),
+      tab({ id: 'old', attention: done('2026-12-13T10:00:00Z') }),
+      tab({ id: 'asks', attention: needs('2026-12-13T11:00:00Z') }),
+      tab({ id: 'busy', turn_in_flight: true, attention: done('2026-12-13T12:00:00Z') }),
+      tab({ id: 'gen', kind: 'general', item: undefined, attention: done('2026-12-13T12:30:00Z') }),
+      tab({ id: 'new', attention: done('2026-12-13T12:00:00Z') }),
+      tab({ id: 'stopped', attention: { verdict: 'stopped', gist: '', at: '2026-12-13T13:00:00Z' } }),
+    ]
+    expect(finishedChats(tabs).map((t) => t.id)).toEqual(['new', 'old'])
+  })
+  it('puts a chat whose time is missing or unreadable last, keeping the list order among them', () => {
+    const tabs = [
+      tab({ id: 'bad1', attention: done('not a date') }),
+      tab({ id: 'old', attention: done('2026-12-13T10:00:00Z') }),
+      tab({ id: 'empty', attention: done('') }),
+      tab({ id: 'new', attention: done('2026-12-13T12:00:00Z') }),
+      tab({ id: 'bad2', attention: done('soon') }),
+    ]
+    expect(finishedChats(tabs).map((t) => t.id)).toEqual(['new', 'old', 'bad1', 'empty', 'bad2'])
+  })
+  it('never holds a chat that waitingChats returns', () => {
+    const tabs = [
+      tab({ id: 'approval', awaiting_approval: true, attention: done('2026-12-13T10:00:00Z') }),
+      tab({ id: 'asks', attention: needs('2026-12-13T11:00:00Z') }),
+      tab({ id: 'fin', attention: done('2026-12-13T12:00:00Z') }),
+    ]
+    const waiting = new Set(waitingChats(tabs).map((t) => t.id))
+    expect(finishedChats(tabs).map((t) => t.id)).toEqual(['fin'])
+    for (const t of finishedChats(tabs)) expect(waiting.has(t.id)).toBe(false)
+  })
+})
+
 describe('sumBadge', () => {
   it('is undefined when nothing counts', () => {
     expect(sumBadge(undefined, undefined)).toBeUndefined()
@@ -227,5 +321,64 @@ describe('itemChatPath', () => {
   })
   it('encodes the agent key', () => {
     expect(itemChatPath('acme', 'WEB', 3, 'a b')).toBe('/acme/projects/WEB/items/3?tab=assistant&agent=a%20b')
+  })
+})
+
+describe('chatWaitKind', () => {
+  const done = { verdict: 'done' as const, gist: 'Opened PR', at: '2026-12-13T10:00:00Z' }
+  it('is answer for a pending approval', () => {
+    expect(chatWaitKind(tab({ awaiting_approval: true }))).toBe('answer')
+    expect(chatWaitKind(tab({ awaiting_approval: true, turn_in_flight: true }))).toBe('answer')
+  })
+  it('is answer for an idle chat judged needs_you', () => {
+    expect(chatWaitKind(tab({ attention: needs('2026-12-13T10:00:00Z') }))).toBe('answer')
+  })
+  it('is review for an idle item chat judged done', () => {
+    expect(chatWaitKind(tab({ attention: done }))).toBe('review')
+  })
+  it('is null for a done verdict with a turn in flight', () => {
+    expect(chatWaitKind(tab({ turn_in_flight: true, attention: done }))).toBeNull()
+  })
+  it('is null for a general chat and for no attention', () => {
+    expect(chatWaitKind(tab({ kind: 'general', item: undefined, attention: done }))).toBeNull()
+    expect(chatWaitKind(tab())).toBeNull()
+    expect(chatWaitKind(tab({ attention: { verdict: 'stopped', gist: '', at: '2026-12-13T10:00:00Z' } }))).toBeNull()
+  })
+})
+
+describe('chatWait', () => {
+  it('describes a pending approval', () => {
+    expect(chatWait(tab({ awaiting_approval: true }))).toEqual({ kind: 'answer', reason: '', approval: true, since: null })
+  })
+  it('describes a needs_you verdict by its gist and time', () => {
+    expect(chatWait(tab({ attention: needs('2026-12-13T10:00:00Z') }))).toEqual({
+      kind: 'answer', reason: 'g', approval: false, since: '2026-12-13T10:00:00Z',
+    })
+  })
+  it('is review for a done verdict', () => {
+    expect(chatWait(tab({ attention: { verdict: 'done', gist: 'Opened PR', at: '2026-12-13T10:00:00Z' } }))).toEqual({
+      kind: 'review', reason: 'Opened PR', approval: false, since: '2026-12-13T10:00:00Z',
+    })
+  })
+  it('is null for a busy chat', () => {
+    expect(chatWait(tab({ turn_in_flight: true, attention: needs('2026-12-13T10:00:00Z') }))).toBeNull()
+  })
+})
+
+describe('waitedFor', () => {
+  const since = '2026-12-16T08:00:00Z'
+  it('is under a minute for a short wait', () => expect(waitedFor(since, Date.parse('2026-12-16T08:00:30Z'))).toBe('< 1m'))
+  it('is a bare duration for a longer wait', () => {
+    expect(waitedFor(since, Date.parse('2026-12-16T09:30:00Z'))).toBe('1h 30m')
+    expect(waitedFor(since, Date.parse('2026-12-16T08:05:00Z'))).toBe('5m')
+  })
+  it('is under a minute for a time in the future (a clock ahead)', () => {
+    expect(waitedFor('2026-12-16T09:00:00Z', Date.parse('2026-12-16T08:00:00Z'))).toBe('< 1m')
+  })
+  it('is null with no usable time', () => {
+    const now = Date.parse('2026-12-16T08:00:00Z')
+    expect(waitedFor(null, now)).toBeNull()
+    expect(waitedFor(undefined, now)).toBeNull()
+    expect(waitedFor('not a date', now)).toBeNull()
   })
 })

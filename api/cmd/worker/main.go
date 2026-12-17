@@ -574,6 +574,11 @@ func main() {
 			agentMirrors = repository.NewRepoMirrorRepository(db)
 			agentBranchMirror = gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
 		}
+		// A queued start that names a session agent resolves it when it starts: the
+		// service only resolves here, so it needs no action counter or chats.
+		sessionAgents := service.NewAssistantAgentService(service.AssistantAgentDeps{
+			Repo: repository.NewAssistantAgentRepository(db),
+		}).In(assistant.PlaceSession)
 		agentSessions := service.NewAgentSessionService(service.AgentSessionDeps{
 			TrackMerges:       mirrorCfg.Enabled(),
 			Mirrors:           agentMirrors,
@@ -602,6 +607,7 @@ func main() {
 			AgentWeaverURL:  loomCfg.AgentWeaverURL,
 			AgentMCPCommand: loomCfg.AgentMCPCommand,
 			Env:             agentEnv,
+			Agents:          sessionAgents,
 			Milestones:      milestoneService,
 			WrapUpItems:     workItemRepo,
 			WrapUpProjects:  projectRepo,

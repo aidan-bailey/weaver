@@ -5,6 +5,7 @@ import { createSSEParser, type SSEFrame } from '@/utils/sseParser'
 import type { AnswerBody, JobLog, Landed, MdNode, Patch, Pushed, Session, Turn, Turns, TurnsParams } from './loomTypes'
 import type { DocumentKind } from '@/utils/agentDocuments'
 import type { AgentEnvOption } from './agentEnvTypes'
+import type { AssistantAgentRef } from './assistantTypes'
 import type { PullRequestState } from './pullRequests'
 
 interface DataResponse<T> {
@@ -25,6 +26,8 @@ export interface AgentSession {
   session_group: 'needs_you' | 'your_turn' | 'working' | 'paused' | null
   verdict: 'needs_you' | 'done' | 'waiting' | 'stopped' | null
   wait_reason: string | null
+  /** Loom's `since` for the status, as last synced; absent from an older API, null before loom sent one. */
+  status_since?: string | null
   synced_at: string | null
   /** An error key (translate as `errors.<key>`) when loom could not be read. */
   sync_error: string | null
@@ -60,6 +63,8 @@ export interface AgentSession {
   landed: AgentSessionLanded | null
   /** The last Push through Weaver; its `head` is null until the push's head is read. */
   pushed: AgentSessionPushed | null
+  /** The session agent the session runs as; null for a plain session. An API older than agents sends none: read it as null. */
+  agent: AssistantAgentRef | null
 }
 
 /** The session's pull request; `url` is null when loom sent none. */
@@ -229,6 +234,8 @@ export interface StartAgentInput {
   effort?: string
   /** The variable names to give the session; left out, the repository's defaults. An empty list gives none. */
   env?: string[]
+  /** A session agent's key: the start runs as that agent. Left out (not sent), a plain session. */
+  agent?: string
 }
 
 /** One plan window: the share used, 0 to 100, and when it resets (RFC 3339, '' when loom gave none). */
@@ -260,6 +267,18 @@ export interface AgentLaunchRepo {
   home: boolean
 }
 
+/** A session agent the Start dialog offers; model, effort, account and permission_mode are null where it sets none. */
+export interface AgentLaunchAgent {
+  key: string
+  name: string
+  description: string
+  icon: string
+  model: string | null
+  effort: string | null
+  account: string | null
+  permission_mode: string | null
+}
+
 /**
  * What the Start dialog's account, model and effort pickers offer: loom's default account, its accounts and
  * their usage, and its default model and effort with the values it takes for each.
@@ -278,6 +297,8 @@ export interface AgentLaunchOptions {
   env: AgentEnvOption[]
   /** The repository a start would run in: the one asked for, else the one the item resolves to (the home repository). */
   repository: AgentLaunchRepo
+  /** The session agents a start may run as; an API older than agents leaves it out, so read it as `[]`. */
+  agents: AgentLaunchAgent[]
 }
 
 const sessionPath = (projectKey: string, itemNumber: number, namespace?: string) =>

@@ -247,3 +247,64 @@ func TestGetWorkflows_PrintsAgentSettings(t *testing.T) {
 		}
 	})
 }
+
+func TestFormatTransitionAction_StartSessionWithAgent(t *testing.T) {
+	format := func(agent, skill *string) string {
+		var sb strings.Builder
+		formatTransitionAction(&sb, TransitionAction{
+			ID: "a1", ActionType: "start_session", SessionPolicy: "new_session",
+			Agent: agent, SkillName: skill, Enabled: true,
+		})
+		return sb.String()
+	}
+	key, skill := "reviewer", "implement"
+	if got, want := format(&key, nil), "- Action a1: start_session, session policy new_session, agent reviewer, enabled,"; !strings.HasPrefix(got, want) {
+		t.Errorf("a start with an agent prints %q, want a prefix %q", got, want)
+	}
+	if got, want := format(&key, &skill), "- Action a1: start_session, session policy new_session, agent reviewer, skill /implement, enabled,"; !strings.HasPrefix(got, want) {
+		t.Errorf("a start with an agent and a skill prints %q, want a prefix %q", got, want)
+	}
+	// A start with no agent prints as it did before agents could be named.
+	if got, want := format(nil, nil), "- Action a1: start_session, session policy new_session, enabled,"; !strings.HasPrefix(got, want) {
+		t.Errorf("a start with no agent prints %q, want a prefix %q", got, want)
+	}
+	if got, want := format(nil, &skill), "- Action a1: start_session, session policy new_session, skill /implement, enabled,"; !strings.HasPrefix(got, want) {
+		t.Errorf("a start with a skill prints %q, want a prefix %q", got, want)
+	}
+}
+
+func TestFormatActionRules_SessionAgents(t *testing.T) {
+	rules := func(o TransitionActionOptions) string {
+		var sb strings.Builder
+		formatActionRules(&sb, &o)
+		return sb.String()
+	}
+	types := []TransitionActionTypeRule{
+		{Type: "start_session", SessionPolicies: []string{"new_session"}, AgentOptional: true},
+		{Type: "run_agent", SessionPolicies: []string{"item_chat"}, AgentRequired: true},
+	}
+	got := rules(TransitionActionOptions{
+		ActionTypes:   types,
+		Agents:        []TransitionActionAgent{{Key: "designer", Name: "Designer", UnattendedRule: "allow"}},
+		SessionAgents: []TransitionActionAgent{{Key: "reviewer", Name: "Reviewer"}, {Key: "builder", Name: "Builder"}},
+	})
+	for _, want := range []string{
+		"- start_session: new_session (prompt optional) (agent optional)\n",
+		"- run_agent: item_chat (prompt optional) (agent required)\n",
+		"\nAgents a move may run: designer (Designer, allow)\nAgents a start may run as: reviewer (Reviewer), builder (Builder)\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the rules lack %q:\n%s", want, got)
+		}
+	}
+
+	// An API that predates session agents prints what it always did.
+	old := rules(TransitionActionOptions{
+		ActionTypes: []TransitionActionTypeRule{{Type: "start_session", SessionPolicies: []string{"new_session"}}},
+	})
+	for _, bad := range []string{"agent optional", "Agents a start may run as"} {
+		if strings.Contains(old, bad) {
+			t.Errorf("rules from an API with no session agents print %q:\n%s", bad, old)
+		}
+	}
+}

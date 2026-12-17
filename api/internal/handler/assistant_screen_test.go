@@ -156,7 +156,7 @@ func newHscEnvTags(t *testing.T, tags service.AssistantTags) *hscEnv {
 		Repo: repo, Runner: runner, Settings: ahtSettings{on: true},
 		Namespaces: ahtNamespaces{}, Projects: ahtProjects{}, WorkItems: ahtWorkItems{}, KeyMinter: keys, KeyRevoker: keys,
 		BaseURL: "https://weaver.example",
-		Agents:  hscScreenAgents{service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: agents})},
+		Agents:  hscScreenAgents{service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: agents}).In(assistant.PlaceChat)},
 		Screens: store, Tags: tags,
 	})
 	t.Cleanup(svc.Close)

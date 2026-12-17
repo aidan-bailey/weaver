@@ -26,6 +26,9 @@ func waitAt(hh, mm, ss int) time.Time {
 
 func waitPtr(t time.Time) *time.Time { return &t }
 
+// loomSince is t as loom writes a since: RFC 3339, in UTC.
+func loomSince(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
 // waitColumns reads wait_since and wait_notified_at of a session row, in UTC.
 func waitColumns(t *testing.T, db *sql.DB, id uuid.UUID) (since, notified *time.Time) {
 	t.Helper()
@@ -82,56 +85,56 @@ func TestDB_UpdateState_WaitRule(t *testing.T) {
 			t.Fatalf("%s: UpdateState: %v", step, err)
 		}
 	}
-	needsYou := func(since *time.Time) model.LoomSessionState {
+	needsYou := func(since string) model.LoomSessionState {
 		return model.LoomSessionState{Status: "Prompting", Group: "needs_you", Verdict: "needs_you", Since: since}
 	}
 
 	// 1. The first wait starts at the floor: the previous synced_at, later than loom's old since.
-	store("1", needsYou(waitPtr(waitAt(9, 0, 0))), waitAt(10, 0, 30))
+	store("1", needsYou(loomSince(waitAt(9, 0, 0))), waitAt(10, 0, 30))
 	wantWait(t, db, id, "1 needs_you", waitPtr(waitAt(10, 0, 0)), nil)
 
 	// 2. The same wait stored again keeps its start and the mark the check set.
 	runSQL(t, db, `UPDATE loom_sessions SET wait_notified_at = $2 WHERE id = $1`, id, waitAt(10, 1, 0))
-	store("2", needsYou(waitPtr(waitAt(9, 0, 0))), waitAt(10, 1, 30))
+	store("2", needsYou(loomSince(waitAt(9, 0, 0))), waitAt(10, 1, 30))
 	wantWait(t, db, id, "2 needs_you again", waitPtr(waitAt(10, 0, 0)), waitPtr(waitAt(10, 1, 0)))
 
 	// 3. Asking, then finished, with the same since, is one wait.
-	store("3", model.LoomSessionState{Status: "Done", Group: "your_turn", Verdict: "done", Since: waitPtr(waitAt(9, 0, 0))}, waitAt(10, 1, 40))
+	store("3", model.LoomSessionState{Status: "Done", Group: "your_turn", Verdict: "done", Since: loomSince(waitAt(9, 0, 0))}, waitAt(10, 1, 40))
 	wantWait(t, db, id, "3 your_turn done", waitPtr(waitAt(10, 0, 0)), waitPtr(waitAt(10, 1, 0)))
 
 	// 4. A later since on a session that still waits is a new wait: new start, mark cleared.
-	store("4", needsYou(waitPtr(waitAt(10, 2, 0))), waitAt(10, 2, 10))
+	store("4", needsYou(loomSince(waitAt(10, 2, 0))), waitAt(10, 2, 10))
 	wantWait(t, db, id, "4 later since", waitPtr(waitAt(10, 2, 0)), nil)
 
 	// 5. Working is not waiting.
 	runSQL(t, db, `UPDATE loom_sessions SET wait_notified_at = $2 WHERE id = $1`, id, waitAt(10, 2, 40))
-	store("5", model.LoomSessionState{Status: "Running", Group: "working", Since: waitPtr(waitAt(10, 2, 30))}, waitAt(10, 3, 0))
+	store("5", model.LoomSessionState{Status: "Running", Group: "working", Since: loomSince(waitAt(10, 2, 30))}, waitAt(10, 3, 0))
 	wantWait(t, db, id, "5 working", nil, nil)
 
 	// 6. A wait with no since starts when it is stored.
-	store("6", needsYou(nil), waitAt(10, 4, 0))
+	store("6", needsYou(""), waitAt(10, 4, 0))
 	wantWait(t, db, id, "6 no since", waitPtr(waitAt(10, 4, 0)), nil)
 
 	// 7. The same again, no since: unchanged.
-	store("7", needsYou(nil), waitAt(10, 4, 30))
+	store("7", needsYou(""), waitAt(10, 4, 30))
 	wantWait(t, db, id, "7 no since again", waitPtr(waitAt(10, 4, 0)), nil)
 
 	// 8. Working, then a wait whose since is ahead of the clock: the start is loom's since, not
 	// capped at this store.
 	store("8a", model.LoomSessionState{Status: "Running", Group: "working"}, waitAt(10, 5, 0))
 	wantWait(t, db, id, "8a working", nil, nil)
-	store("8b", needsYou(waitPtr(waitAt(10, 6, 0))), waitAt(10, 5, 10))
+	store("8b", needsYou(loomSince(waitAt(10, 6, 0))), waitAt(10, 5, 10))
 	wantWait(t, db, id, "8b future since", waitPtr(waitAt(10, 6, 0)), nil)
 
 	// The same since stored again is the same wait: nothing moves and the mark survives.
 	runSQL(t, db, `UPDATE loom_sessions SET wait_notified_at = $2 WHERE id = $1`, id, waitAt(10, 5, 20))
-	store("8c", needsYou(waitPtr(waitAt(10, 6, 0))), waitAt(10, 5, 40))
+	store("8c", needsYou(loomSince(waitAt(10, 6, 0))), waitAt(10, 5, 40))
 	wantWait(t, db, id, "8c same future since", waitPtr(waitAt(10, 6, 0)), waitPtr(waitAt(10, 5, 20)))
-	store("8d", needsYou(waitPtr(waitAt(10, 6, 0))), waitAt(10, 6, 30))
+	store("8d", needsYou(loomSince(waitAt(10, 6, 0))), waitAt(10, 6, 30))
 	wantWait(t, db, id, "8d the clock has passed it", waitPtr(waitAt(10, 6, 0)), waitPtr(waitAt(10, 5, 20)))
 
 	// 9. A your_turn with no verdict is not on the Feed.
-	store("9", model.LoomSessionState{Status: "Idle", Group: "your_turn", Since: waitPtr(waitAt(10, 5, 15))}, waitAt(10, 5, 20))
+	store("9", model.LoomSessionState{Status: "Idle", Group: "your_turn", Since: loomSince(waitAt(10, 5, 15))}, waitAt(10, 5, 20))
 	wantWait(t, db, id, "9 your_turn without verdict", nil, nil)
 }
 
@@ -143,7 +146,7 @@ func TestDB_UpdateState_TwoCallersStoringTheSameChangeAgree(t *testing.T) {
 	id := seedLoomSession(t, db, w.I1)
 	runSQL(t, db, `UPDATE loom_sessions SET synced_at = $2 WHERE id = $1`, id, waitAt(10, 0, 0))
 
-	st := model.LoomSessionState{Status: "Prompting", Group: "needs_you", Verdict: "needs_you", Since: waitPtr(waitAt(10, 0, 20))}
+	st := model.LoomSessionState{Status: "Prompting", Group: "needs_you", Verdict: "needs_you", Since: loomSince(waitAt(10, 0, 20))}
 	if err := r.UpdateState(ctx, id, st, waitAt(10, 0, 30)); err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +171,7 @@ func TestDB_UpdateState_EndedRowLeftAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	st := model.LoomSessionState{Status: "Prompting", Group: "needs_you", Verdict: "needs_you", Since: waitPtr(waitAt(9, 0, 0))}
+	st := model.LoomSessionState{Status: "Prompting", Group: "needs_you", Verdict: "needs_you", Since: loomSince(waitAt(9, 0, 0))}
 	if err := r.UpdateState(ctx, id, st, waitAt(10, 1, 0)); err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +310,7 @@ func TestDB_ClaimDueWaits_NewWaitAfterAClaim(t *testing.T) {
 	}
 	// A new wait: loom's later since, a different reason.
 	later := waitAt(10, 5, 0)
-	c.store(t, model.LoomSessionState{Status: "Prompting", Group: "needs_you", Verdict: "needs_you", WaitReason: "Which port?", Since: &later}, waitAt(10, 5, 10))
+	c.store(t, model.LoomSessionState{Status: "Prompting", Group: "needs_you", Verdict: "needs_you", WaitReason: "Which port?", Since: loomSince(later)}, waitAt(10, 5, 10))
 	wantWait(t, c.db, c.session, "new wait", &later, nil)
 
 	if got := c.claim(t, later.Add(-time.Second), waitAt(10, 5, 30)); len(got) != 0 {

@@ -91,9 +91,21 @@ describe('listModel: the merge', () => {
     })
   })
 
+  it('carries the agent a session runs as, null for a plain session or an API that sends none', () => {
+    const named = { key: 'implementer', name: 'Implementer', icon: 'wrench' }
+    const m = listModel(
+      [general()],
+      [agent('s1', ref(1), 'working', null, { agent: named }), agent('s2', ref(2), 'working', null, { agent: null }), agent('s3', ref(3), 'working')],
+      st(),
+      NONE,
+      LISTED,
+    )
+    expect(m.groups[0].rows.map((r) => r.agent)).toEqual([named, null, null])
+  })
+
   it('makes one row of an item with both a chat and an agent, in the agent group', () => {
     const m = listModel([general(), chat('c1', ref(1), { turn_in_flight: true })], [agent('s1', ref(1), 'needs_you', 'needs_you')], st(), NONE, LISTED)
-    expect(shape(m)).toEqual([['waiting', ['PROJ-1']]])
+    expect(shape(m)).toEqual([['answer', ['PROJ-1']]])
     expect(m.groups[0].rows[0]).toMatchObject({ chats: [{ id: 'c1', agent: ASSISTANT, marker: 'busy' }], badge: 'needs_you' })
   })
 
@@ -168,7 +180,7 @@ describe('listModel: an item with several chats', () => {
       chat('a3', ref(3)),
     ]
     expect(shape(listModel(tabs, [agent('s2', ref(2), 'working')], st(), NONE, LISTED))).toEqual([
-      ['waiting', ['PROJ-2', 'PROJ-1']],
+      ['answer', ['PROJ-1', 'PROJ-2']],
       ['chats', ['PROJ-3']],
     ])
   })
@@ -203,10 +215,11 @@ describe('listModel: groups and order', () => {
     ]
     const m = listModel([general()], agents, st(), NONE, LISTED)
     expect(shape(m)).toEqual([
-      ['waiting', ['PROJ-1', 'PROJ-2']],
+      ['answer', ['PROJ-1']],
+      ['review', ['PROJ-2']],
       ['agents', ['PROJ-3', 'PROJ-4', 'PROJ-5', 'PROJ-6', 'PROJ-7', 'PROJ-8']],
     ])
-    expect(m.groups[1].rows.map((r) => r.badge)).toEqual(['your_turn', 'working', 'paused', 'starting', 'closing', 'sync_error'])
+    expect(m.groups[2].rows.map((r) => r.badge)).toEqual(['your_turn', 'working', 'paused', 'starting', 'closing', 'sync_error'])
   })
 
   it("keeps the server's order inside each group and never sorts by anything else", () => {
@@ -218,13 +231,14 @@ describe('listModel: groups and order', () => {
     ]
     const tabs = [general(), chat('c8', ref(8)), chat('c4', ref(4)), chat('c6', ref(6))]
     expect(shape(listModel(tabs, agents, st(), NONE, LISTED))).toEqual([
-      ['waiting', ['PROJ-3', 'PROJ-7']],
+      ['answer', ['PROJ-3']],
+      ['review', ['PROJ-7']],
       ['agents', ['PROJ-9', 'PROJ-1']],
       ['chats', ['PROJ-8', 'PROJ-4', 'PROJ-6']],
     ])
   })
 
-  it('puts a waiting chat in Waiting on you, after the agents\' waiting rows and a non-waiting agent\'s row', () => {
+  it('puts a waiting chat in Needs your answer, a timed one before an untimed one', () => {
     const at = '2026-12-13T10:00:00Z'
     const agents = [agent('s1', ref(1), 'needs_you', 'needs_you'), agent('s2', ref(2), 'working')]
     const tabs = [
@@ -234,7 +248,7 @@ describe('listModel: groups and order', () => {
       chat('c4', ref(4)),
     ]
     expect(shape(listModel(tabs, agents, st(), NONE, LISTED))).toEqual([
-      ['waiting', ['PROJ-1', 'PROJ-2', 'PROJ-3']],
+      ['answer', ['PROJ-3', 'PROJ-1', 'PROJ-2']],
       ['chats', ['PROJ-4']],
     ])
   })
@@ -316,9 +330,9 @@ describe('listModel: markers', () => {
     ]
     const m = listModel(tabs, [], st(), new Set(['a', 'b', 'c']), LISTED)
     expect(m.general?.marker).toBe('busy')
-    // The approval chat waits on the user, so it leads the Waiting group; the rest are Chats.
+    // The approval chat waits on the user, so it leads the Needs your answer group; the rest are Chats.
     expect(m.groups.map((g) => [g.group, g.rows.map((r) => r.chats.map((c) => c.marker))])).toEqual([
-      ['waiting', [['approval']]],
+      ['answer', [['approval']]],
       ['chats', [['busy'], ['unread'], [null]]],
     ])
   })
@@ -343,7 +357,7 @@ describe('filterList', () => {
   })
 
   it('matches the display ID and the title, ignoring case, and drops groups left empty', () => {
-    expect(shape(filterList(model, 'web-3', 'General'))).toEqual([['waiting', ['WEB-3']]])
+    expect(shape(filterList(model, 'web-3', 'General'))).toEqual([['answer', ['WEB-3']]])
     expect(shape(filterList(model, ' chat TITLE 2 ', 'General'))).toEqual([['chats', ['PROJ-2']]])
     expect(shape(filterList(model, 'proj', 'General'))).toEqual([['chats', ['PROJ-1', 'PROJ-2']]])
   })
@@ -397,6 +411,119 @@ describe('markerOf', () => {
 
 it("listModel marks only the waiting chat of a row's chats", () => {
   const m = listModel([general(), chat('a', ref(1)), chat('r', ref(1), { agent: READER, attention: { verdict: 'needs_you', gist: '', at: '2026-12-15T12:40:00Z' } })], [], st(), NONE, LISTED)
-  expect(m.groups[0].group).toBe('waiting')
+  expect(m.groups[0].group).toBe('answer')
   expect(m.groups[0].rows[0].chats.map((c) => [c.id, c.marker])).toEqual([['a', null], ['r', 'waiting']])
+})
+
+describe('listModel: the four groups and their waits', () => {
+  const t1 = '2026-12-16T09:00:00Z'
+  const t2 = '2026-12-16T09:30:00Z'
+  const asks = (at: string, gist = 'g') => ({ verdict: 'needs_you' as const, gist, at })
+  const done = (at: string) => ({ verdict: 'done' as const, gist: 'finished', at })
+
+  it('files answers, finished work, live agents and idle chats apart', () => {
+    const agents = [
+      agent('s1', ref(1), 'needs_you', 'needs_you', { status_since: t1 }),
+      agent('s2', ref(2), 'your_turn', 'done'),
+      agent('s3', ref(3), 'working'),
+    ]
+    const tabs = [
+      general(),
+      chat('c4', ref(4), { attention: asks(t2) }),
+      chat('c5', ref(5), { attention: done(t1) }),
+      chat('c6', ref(6)),
+    ]
+    const m = listModel(tabs, agents, st(), NONE, LISTED)
+    expect(shape(m)).toEqual([
+      ['answer', ['PROJ-1', 'PROJ-4']],
+      ['review', ['PROJ-2', 'PROJ-5']],
+      ['agents', ['PROJ-3']],
+      ['chats', ['PROJ-6']],
+    ])
+  })
+
+  it('files a working agent whose chat waits for an approval under answer', () => {
+    const m = listModel([general(), chat('c1', ref(1), { awaiting_approval: true })], [agent('s1', ref(1), 'working')], st(), NONE, LISTED)
+    expect(shape(m)).toEqual([['answer', ['PROJ-1']]])
+    expect(m.groups[0].rows[0].wait).toEqual({ kind: 'answer', reason: '', approval: true, since: null })
+  })
+
+  it('lets an answer beat a review on one row, and takes the wait of the kind that won', () => {
+    const tabs = [general(), chat('c1', ref(1), { attention: asks(t1, 'which one?') })]
+    const m = listModel(tabs, [agent('s1', ref(1), 'your_turn', 'done', { wait_reason: 'all done', status_since: t2 })], st(), NONE, LISTED)
+    expect(shape(m)).toEqual([['answer', ['PROJ-1']]])
+    expect(m.groups[0].rows[0].wait).toEqual({ kind: 'answer', reason: 'which one?', approval: false, since: t1 })
+  })
+
+  it('keeps a closing agent that loom still groups needs_you under agents', () => {
+    const closing = agent('s1', ref(1), 'needs_you', 'needs_you', { close_requested_at: '2026-12-16T09:00:00Z' })
+    const m = listModel([general()], [closing], st(), NONE, LISTED)
+    expect(shape(m)).toEqual([['agents', ['PROJ-1']]])
+    expect(m.groups[0].rows[0].wait).toBeNull()
+  })
+
+  it('orders answers by the time they began to wait, agents and chats together, untimed last in input order', () => {
+    const agents = [
+      agent('s1', ref(1), 'needs_you', 'needs_you', { status_since: t2 }),
+      agent('s2', ref(2), 'needs_you', 'needs_you'),
+      agent('s3', ref(3), 'needs_you', 'needs_you', { status_since: 'not a date' }),
+    ]
+    const tabs = [
+      general(),
+      chat('c4', ref(4), { attention: asks(t1) }),
+      chat('c5', ref(5), { awaiting_approval: true }),
+    ]
+    expect(shape(listModel(tabs, agents, st(), NONE, LISTED))).toEqual([['answer', ['PROJ-4', 'PROJ-1', 'PROJ-2', 'PROJ-3', 'PROJ-5']]])
+  })
+
+  it("gives an answer agent's row its reason and time, and a row outside answer and review none", () => {
+    const agents = [
+      agent('s1', ref(1), 'needs_you', 'needs_you', { wait_reason: 'Claude asked a question', status_since: t1 }),
+      agent('s2', ref(2), 'your_turn', 'done', { wait_reason: 'Done: all tests pass', status_since: t2 }),
+      agent('s3', ref(3), 'working'),
+    ]
+    const m = listModel([general(), chat('c4', ref(4))], agents, st(), NONE, LISTED)
+    const rows = Object.fromEntries(m.groups.flatMap((g) => g.rows).map((r) => [r.displayId, r.wait]))
+    expect(rows['PROJ-1']).toEqual({ kind: 'answer', reason: 'Claude asked a question', approval: false, since: t1 })
+    expect(rows['PROJ-2']).toEqual({ kind: 'review', reason: 'Done: all tests pass', approval: false, since: t2 })
+    expect(rows['PROJ-3']).toBeNull()
+    expect(rows['PROJ-4']).toBeNull()
+  })
+
+  it("gives a working agent's row the wait of its chat that waits", () => {
+    const tabs = [general(), chat('a', ref(1)), chat('r', ref(1), { agent: READER, attention: asks(t1, 'pick A or B') })]
+    const m = listModel(tabs, [agent('s1', ref(1), 'working')], st(), NONE, LISTED)
+    expect(m.groups[0].rows[0].wait).toEqual({ kind: 'answer', reason: 'pick A or B', approval: false, since: t1 })
+  })
+
+  it('keeps wait and the group order through filterList', () => {
+    const agents = [
+      agent('s1', ref(1), 'your_turn', 'done', { wait_reason: 'x', status_since: t1 }),
+      agent('s2', ref(2), 'needs_you', 'needs_you', { wait_reason: 'y', status_since: t2 }),
+    ]
+    const m = filterList(listModel([general()], agents, st(), NONE, LISTED), 'proj', 'General')
+    expect(shape(m)).toEqual([['answer', ['PROJ-2']], ['review', ['PROJ-1']]])
+    expect(m.groups[0].rows[0].wait).toMatchObject({ kind: 'answer', reason: 'y' })
+  })
+})
+
+describe('listModel: closable', () => {
+  const rowOf = (m: ListModel, displayId: string) => m.groups.flatMap((g) => g.rows).find((r) => r.displayId === displayId)!
+  it('is true for a live agent whose viewer may answer it', () => {
+    const m = listModel([general()], [agent('s1', ref(1), 'working', null, { can_answer: true })], st(), NONE, LISTED)
+    expect(rowOf(m, 'PROJ-1').closable).toBe(true)
+  })
+  it('is false without can_answer', () => {
+    const m = listModel([general()], [agent('s1', ref(1), 'working', null, { can_answer: false })], st(), NONE, LISTED)
+    expect(rowOf(m, 'PROJ-1').closable).toBe(false)
+  })
+  it('is false while the agent is closing', () => {
+    const closing = agent('s1', ref(1), 'working', null, { can_answer: true, close_requested_at: '2026-12-03T00:00:00Z' })
+    const m = listModel([general()], [closing], st(), NONE, LISTED)
+    expect(rowOf(m, 'PROJ-1').closable).toBe(false)
+  })
+  it('is false for a row with chats and no live agent', () => {
+    const m = listModel([general(), chat('c1', ref(2))], [agent('s1', ref(1), 'working', null, { can_answer: true })], st(), NONE, LISTED)
+    expect(rowOf(m, 'PROJ-2').closable).toBe(false)
+  })
 })

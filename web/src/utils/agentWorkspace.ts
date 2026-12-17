@@ -1,10 +1,9 @@
 import type { MyAgentSession } from '@/api/agentSessions'
 import type { AssistantTab } from '@/api/assistantTypes'
-import { agentChatStatus } from '@/utils/agentChats'
 import { dockItemFromPath, dockItemOfRow, sameDockItem, type DockItem } from '@/utils/agentDock'
 import { dockItemOf } from '@/utils/dock'
 import { fromUrlSegment, toUrlSegment } from '@/utils/namespaceUrl'
-import { isWaitingOnUser } from '@/utils/needsYou'
+import { chatWaitKind, waitKind } from '@/utils/needsYou'
 
 // The Agents workspace's URL and the agent it shows, pure so Vitest can run them without a DOM. Keep this module
 // free of `@/api/client` (type imports only from `@/api/*`): the client touches localStorage on import.
@@ -56,20 +55,35 @@ export function keptWorkspaceItem(
   return rows?.[0] ? dockItemOfRow(rows[0]) : null
 }
 
-/** One row of the workspace rail: a loom session or an agent chat. */
-export type RailEntry =
-  | { kind: 'loom'; key: `loom:${string}`; item: DockItem; row: MyAgentSession }
-  | { kind: 'chat'; key: `chat:${string}`; item: DockItem; tab: AssistantTab }
+/** The rail's groups, in the order they show: what needs an answer, what finished and awaits review, then the rest. */
+export type RailGroup = 'answer' | 'review' | 'other'
 
-/** railEntries: waiting loom rows (isWaitingOnUser), then needs_you chats, then the other loom rows, then the other chats; each part keeps its input order (`chats` comes from agentChats, already sorted). */
+const RAIL_GROUPS: RailGroup[] = ['answer', 'review', 'other']
+
+/** One row of the workspace rail: a loom session or an agent chat, with the group it shows in. */
+export type RailEntry =
+  | { kind: 'loom'; key: `loom:${string}`; group: RailGroup; item: DockItem; row: MyAgentSession }
+  | { kind: 'chat'; key: `chat:${string}`; group: RailGroup; item: DockItem; tab: AssistantTab }
+
+/**
+ * railEntries: the answer group's loom rows then chats, the review group's, then the other group's; each part
+ * keeps its input order (`chats` comes from agentChats, already sorted). A loom row's group is its waitKind, a
+ * chat's its chatWaitKind; none is 'other'.
+ */
 export function railEntries(rows: MyAgentSession[], chats: AssistantTab[]): RailEntry[] {
-  const loom = (row: MyAgentSession): RailEntry => ({ kind: 'loom', key: `loom:${row.id}`, item: dockItemOfRow(row), row })
-  const chat = (tab: AssistantTab): RailEntry => ({ kind: 'chat', key: `chat:${tab.id}`, item: dockItemOf(tab.item!), tab })
-  const waitingRows = rows.filter((r) => isWaitingOnUser(r))
-  const otherRows = rows.filter((r) => !isWaitingOnUser(r))
-  const waitingChats = chats.filter((c) => agentChatStatus(c) === 'needs_you')
-  const otherChats = chats.filter((c) => agentChatStatus(c) !== 'needs_you')
-  return [...waitingRows.map(loom), ...waitingChats.map(chat), ...otherRows.map(loom), ...otherChats.map(chat)]
+  const loom = (row: MyAgentSession): RailEntry => ({
+    kind: 'loom', key: `loom:${row.id}`, group: waitKind(row) ?? 'other', item: dockItemOfRow(row), row,
+  })
+  const chat = (tab: AssistantTab): RailEntry => ({
+    kind: 'chat', key: `chat:${tab.id}`, group: chatWaitKind(tab) ?? 'other', item: dockItemOf(tab.item!), tab,
+  })
+  const entries = [...rows.map(loom), ...chats.map(chat)]
+  return RAIL_GROUPS.flatMap((group) => entries.filter((e) => e.group === group))
+}
+
+/** railGroups: the entries (as railEntries orders them) split into their groups, only the groups that have entries, in the rail's order. */
+export function railGroups(entries: RailEntry[]): { group: RailGroup; entries: RailEntry[] }[] {
+  return RAIL_GROUPS.map((group) => ({ group, entries: entries.filter((e) => e.group === group) })).filter((g) => g.entries.length > 0)
 }
 
 /** currentEntryKey: the key of the row marked current: the current item's loom row, else its first chat row, else null. */

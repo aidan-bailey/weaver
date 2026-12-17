@@ -93,6 +93,7 @@ type TransitionActionTypeRule struct {
 	PromptRequired  bool     `json:"prompt_required"`
 	SkillRequired   bool     `json:"skill_required"`
 	AgentRequired   bool     `json:"agent_required"`
+	AgentOptional   bool     `json:"agent_optional"`
 }
 
 // TransitionActionAgent is an agent a move may run: one whose unattended rule
@@ -110,6 +111,9 @@ type TransitionActionOptions struct {
 	Placeholders    []string                   `json:"placeholders"`
 	PromptMaxLength int                        `json:"prompt_max_length"`
 	Agents          []TransitionActionAgent    `json:"agents"`
+	// SessionAgents are the agents a start_session may run as; their
+	// UnattendedRule is empty.
+	SessionAgents []TransitionActionAgent `json:"session_agents"`
 }
 
 func transitionActionsPath(workflowID, transitionID string) string {
@@ -303,6 +307,11 @@ func formatTransitionAction(sb *strings.Builder, a TransitionAction) {
 	session := "session policy " + a.SessionPolicy
 	hasSkill := a.SkillName != nil && *a.SkillName != ""
 	switch {
+	case a.ActionType == "start_session" && a.Agent != nil && *a.Agent != "":
+		session += ", agent " + *a.Agent
+		if hasSkill {
+			session += ", skill /" + *a.SkillName
+		}
 	case a.Agent != nil && *a.Agent != "":
 		session = "agent " + *a.Agent
 		if hasSkill {
@@ -365,6 +374,9 @@ func formatActionRules(sb *strings.Builder, o *TransitionActionOptions) {
 		if r.AgentRequired {
 			suffix += " (agent required)"
 		}
+		if r.AgentOptional {
+			suffix += " (agent optional)"
+		}
 		fmt.Fprintf(sb, "- %s: %s%s\n", r.Type, strings.Join(r.SessionPolicies, ", "), suffix)
 	}
 	if len(o.Agents) > 0 {
@@ -375,6 +387,17 @@ func formatActionRules(sb *strings.Builder, o *TransitionActionOptions) {
 		fmt.Fprintf(sb, "\nAgents a move may run: %s\n", strings.Join(agents, ", "))
 	} else if agentRequired {
 		sb.WriteString("\nAgents a move may run: none\n")
+	}
+	if len(o.SessionAgents) > 0 {
+		agents := make([]string, len(o.SessionAgents))
+		for i, ag := range o.SessionAgents {
+			agents[i] = fmt.Sprintf("%s (%s)", ag.Key, ag.Name)
+		}
+		prefix := "\n"
+		if len(o.Agents) > 0 || agentRequired {
+			prefix = "" // follows the run agents' line
+		}
+		fmt.Fprintf(sb, "%sAgents a start may run as: %s\n", prefix, strings.Join(agents, ", "))
 	}
 	fmt.Fprintf(sb, "\nContext fields: %s\n", strings.Join(o.ContextFields, ", "))
 	fmt.Fprintf(sb, "Placeholders: %s\n", strings.Join(o.Placeholders, ", "))

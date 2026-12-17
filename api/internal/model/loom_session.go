@@ -30,7 +30,7 @@ const (
 )
 
 // LoomSession is a loom agent session Weaver started for a work item. Status,
-// SessionGroup, Verdict and WaitReason are loom's values as last seen.
+// SessionGroup, Verdict, WaitReason and StatusSince are loom's values as last seen.
 // Handlers map it to a response DTO.
 type LoomSession struct {
 	ID                 uuid.UUID
@@ -54,6 +54,7 @@ type LoomSession struct {
 	SessionGroup     *string
 	Verdict          *string
 	WaitReason       *string
+	StatusSince      *string // loom's since for the status as last synced, as loom wrote it
 	SyncedAt         *time.Time
 	SyncError        *string // an error key: loom_unreachable or loom_unauthorized
 	EndedAt          *time.Time
@@ -92,8 +93,13 @@ type LoomSession struct {
 	LandedHead *string
 	LandedAt   *time.Time
 	PushedAt   *time.Time
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// AgentID is the assistant agent the session runs as; nil for none. Agent is
+	// its name and icon, which no repository query reads: the service fills it
+	// (AssistantAgentRepository.RefsByID) when a response needs it.
+	AgentID   *uuid.UUID
+	Agent     *AssistantAgentRef `json:"-"`
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // LoomWhereaboutsRead is what one read of loom's session said about where its work is.
@@ -241,9 +247,7 @@ type LoomSessionState struct {
 	Group      string
 	Verdict    string
 	WaitReason string
-	// Since is when loom last changed the session's status; nil when loom sent
-	// none or it does not parse.
-	Since *time.Time
+	Since      string // loom's since, as loom wrote it
 }
 
 // ActiveLoomSession is an active session with the fields the Agents page shows
@@ -311,6 +315,7 @@ type AgentQueuedStart struct {
 	FromStatus, ToStatus         string
 	FromName, ToName             string
 	RequestedBy                  uuid.UUID
+	AgentID                      *uuid.UUID // the assistant agent the session will run as; nil for none
 	State                        string
 	Error                        *string // an error key, when State is failed
 	FailedAt                     *time.Time

@@ -3,6 +3,7 @@ import {
   ACTION_TYPES, CONTEXT_FIELDS, PLACEHOLDERS, MAX_PROMPT_LENGTH, POLICIES_BY_TYPE,
   defaultPolicy, policyAfterTypeChange, usesSession, skillNameError, actionContinuesBranch, actionTakesSkill, agentError, runContentError, SKILL_NAME_PATTERN, promptRequired, promptLength, tokenizePrompt, validatePrompt, promptError,
   placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary, postOutputTaken, actionAllowsHomeRepo,
+  actionTakesAgent, agentToSend, agentPatch, startAgentOptions, defaultAgentFor, actionAgentsFor, agentOfType, agentBody,
 } from './transitionActions'
 
 describe('rule tables', () => {
@@ -75,6 +76,153 @@ describe('agentError', () => {
     expect(agentError('run_agent', '')).toBe('errors.transition_action_agent_required')
     expect(agentError('run_agent', 'assistant')).toBeNull()
     expect(agentError('start_session', '')).toBeNull()
+  })
+})
+
+describe('actionTakesAgent', () => {
+  it('requires an agent on run_agent, allows one on start_session and takes none elsewhere', () => {
+    expect(actionTakesAgent('run_agent')).toBe('required')
+    expect(actionTakesAgent('start_session')).toBe('optional')
+    expect(actionTakesAgent('prompt_session')).toBe('none')
+    expect(actionTakesAgent('end_session')).toBe('none')
+  })
+})
+
+describe('agentToSend', () => {
+  it('sends the chosen agent for run_agent, the chosen agent or null for start_session, and null otherwise', () => {
+    expect(agentToSend('run_agent', 'assistant')).toBe('assistant')
+    expect(agentToSend('start_session', '')).toBeNull()
+    expect(agentToSend('start_session', 'implementer')).toBe('implementer')
+    expect(agentToSend('prompt_session', 'implementer')).toBeNull()
+    expect(agentToSend('end_session', 'implementer')).toBeNull()
+  })
+})
+
+describe('agentPatch', () => {
+  it('sends an empty string to clear the agent a start_session had, since null leaves it unchanged', () => {
+    expect(agentPatch('start_session', 'implementer', '')).toBe('')
+  })
+
+  it('sends null for a start_session that had no agent and has none', () => {
+    expect(agentPatch('start_session', null, '')).toBeNull()
+  })
+
+  it('sends the chosen key for a start_session, changed or not', () => {
+    expect(agentPatch('start_session', 'implementer', 'reviewer')).toBe('reviewer')
+    expect(agentPatch('start_session', null, 'reviewer')).toBe('reviewer')
+  })
+
+  it('follows agentToSend on the other types', () => {
+    expect(agentPatch('run_agent', 'assistant', 'planner')).toBe('planner')
+    expect(agentPatch('end_session', 'implementer', '')).toBeNull()
+    expect(agentPatch('prompt_session', 'implementer', 'implementer')).toBeNull()
+  })
+})
+
+describe('startAgentOptions', () => {
+  const agents = [{ key: 'implementer', name: 'Implementer' }, { key: 'reviewer', name: 'Reviewer' }]
+
+  it('lists the no-agent choice, then the session agents', () => {
+    expect(startAgentOptions(agents, '', 'No agent')).toEqual([
+      { key: '', name: 'No agent' },
+      { key: 'implementer', name: 'Implementer' },
+      { key: 'reviewer', name: 'Reviewer' },
+    ])
+  })
+
+  it('has only the no-agent choice without session agents', () => {
+    expect(startAgentOptions([], '', 'No agent')).toEqual([{ key: '', name: 'No agent' }])
+  })
+
+  it('keeps an action\'s own agent the list lacks, last, under its key', () => {
+    expect(startAgentOptions(agents, 'gone', 'No agent').map((o) => o.key)).toEqual(['', 'implementer', 'reviewer', 'gone'])
+    expect(startAgentOptions(agents, 'gone', 'No agent')[3]).toEqual({ key: 'gone', name: 'gone' })
+  })
+
+  it('does not repeat an agent the list has', () => {
+    expect(startAgentOptions(agents, 'reviewer', 'No agent')).toHaveLength(3)
+  })
+})
+
+describe('defaultAgentFor', () => {
+  it('is the Assistant for run_agent and none for every other type', () => {
+    expect(defaultAgentFor('run_agent')).toBe('assistant')
+    expect(defaultAgentFor('start_session')).toBe('')
+    expect(defaultAgentFor('prompt_session')).toBe('')
+    expect(defaultAgentFor('end_session')).toBe('')
+  })
+
+  it('makes a create form of the default start_session send no agent', () => {
+    expect(agentToSend('start_session', defaultAgentFor('start_session'))).toBeNull()
+    expect(startAgentOptions([], defaultAgentFor('start_session'), 'No agent').map((o) => o.key)).toEqual([''])
+  })
+})
+
+// The form keeps a run agent and a start agent and changes neither on a type change, so what a type's
+// select shows and a save sends is agentOfType / agentBody of the form's two fields.
+describe('the form\'s agents across type changes', () => {
+  it('starts an edited action with its agent in its own type\'s field and the other at its default', () => {
+    expect(actionAgentsFor('run_agent', 'planner')).toEqual({ runAgent: 'planner', startAgent: '' })
+    expect(actionAgentsFor('start_session', 'implementer')).toEqual({ runAgent: 'assistant', startAgent: 'implementer' })
+    expect(actionAgentsFor('start_session', null)).toEqual({ runAgent: 'assistant', startAgent: '' })
+    expect(actionAgentsFor('prompt_session', null)).toEqual({ runAgent: 'assistant', startAgent: '' })
+    expect(actionAgentsFor('run_agent', null).runAgent).toBe('assistant')
+  })
+
+  it('keeps a run action\'s agent through a prompt_session and back', () => {
+    const agents = actionAgentsFor('run_agent', 'planner')
+    expect(agentOfType('prompt_session', agents)).toBe('')
+    expect(agentOfType('run_agent', agents)).toBe('planner')
+  })
+
+  it('keeps a start action\'s agent through a run_agent and back, and shows the run select the Assistant meanwhile', () => {
+    const agents = actionAgentsFor('start_session', 'implementer')
+    expect(agentOfType('run_agent', agents)).toBe('assistant')
+    expect(agentOfType('start_session', agents)).toBe('implementer')
+  })
+
+  it('shows a new action (a start with no agent) the Assistant when it becomes a run_agent', () => {
+    const agents = actionAgentsFor('start_session', null)
+    expect(agentOfType('start_session', agents)).toBe('')
+    expect(agentOfType('run_agent', agents)).toBe('assistant')
+  })
+
+  it('carries neither kind of agent into the other kind\'s select', () => {
+    const agents = { runAgent: 'planner', startAgent: 'implementer' }
+    expect(agentOfType('run_agent', agents)).toBe('planner')
+    expect(agentOfType('start_session', agents)).toBe('implementer')
+  })
+})
+
+describe('agentBody', () => {
+  const both = { runAgent: 'planner', startAgent: 'implementer' }
+
+  it('sends each type\'s own agent on a create, and none for a prompt or end', () => {
+    expect(agentBody('run_agent', both, null)).toBe('planner')
+    expect(agentBody('start_session', both, null)).toBe('implementer')
+    expect(agentBody('start_session', { ...both, startAgent: '' }, null)).toBeNull()
+    expect(agentBody('prompt_session', both, null)).toBeNull()
+    expect(agentBody('end_session', both, null)).toBeNull()
+  })
+
+  it('sends no agent for a prompt_session or end_session on an update, whatever the form holds', () => {
+    expect(agentBody('prompt_session', both, { previous: 'planner' })).toBeNull()
+    expect(agentBody('end_session', both, { previous: null })).toBeNull()
+  })
+
+  it('sends \'\' for an edited start that had an agent and now has none, null if it had none', () => {
+    const none = { ...both, startAgent: '' }
+    expect(agentBody('start_session', none, { previous: 'implementer' })).toBe('')
+    expect(agentBody('start_session', none, { previous: null })).toBeNull()
+  })
+
+  it('sends the run agent for an edited run_agent and the start agent for an edited start', () => {
+    expect(agentBody('run_agent', both, { previous: 'assistant' })).toBe('planner')
+    expect(agentBody('start_session', both, { previous: 'reviewer' })).toBe('implementer')
+  })
+
+  it('does not send a start action\'s agent when it becomes a run_agent', () => {
+    expect(agentBody('run_agent', actionAgentsFor('start_session', 'implementer'), { previous: 'implementer' })).toBe('assistant')
   })
 })
 

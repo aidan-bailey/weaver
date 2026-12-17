@@ -11,7 +11,8 @@ import { useAgentLiveStream } from '@/hooks/useAgentLive'
 import { useDockActions } from '@/hooks/useDock'
 import { useWorkItem } from '@/hooks/useWorkItems'
 import { paneNamespace } from '@/utils/agentDock'
-import { agentLaunchValueLabel, agentStartableBy, isCloseFailed, isClosing, isLive, loomSessionUrl } from '@/utils/agentSession'
+import { AgentMark } from '@/components/agent/AgentMark'
+import { agentLaunchValueLabel, agentStartableBy, canCloseAgent, isClosing, isLive, loomSessionUrl } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { toUrlSegment } from '@/utils/namespaceUrl'
 import { AgentCost } from './AgentCost'
@@ -126,6 +127,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <AgentStatusBadge session={session} />
+        {session.agent && <AgentMark agent={session.agent} className="text-xs text-gray-500 dark:text-gray-400" />}
         <span className="text-sm font-medium text-gray-900 dark:text-gray-100">{session.title}</span>
         <AgentBranchHead branch={session.branch || loom?.branch || null} head={session.head} />
         {session.pr && <AgentPR pr={session.pr} />}
@@ -135,7 +137,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
         {session.model && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.sessionModel', { model: agentLaunchValueLabel(session.model, t) })}</span>}
         {session.effort && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.sessionEffort', { effort: agentLaunchValueLabel(session.effort, t) })}</span>}
         {session.usage && <span className={`text-xs ${MUTED}`}><AgentCost usage={session.usage} /></span>}
-        {live && !closingNow && !isCloseFailed(session) && canManage && (
+        {canCloseAgent(session, canManage) && (
           <Button variant="secondary" size="sm" onClick={() => setClosing(true)}>{t('agent.close.button')}</Button>
         )}
         {live && archiveCount > 0 && !covered && (

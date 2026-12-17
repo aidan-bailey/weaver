@@ -17,7 +17,8 @@ func TestQueuedStartQueries_Shape(t *testing.T) {
 		upsertQueuedStartQuery: {"ON CONFLICT (work_item_id)", "state <> 'starting'", "allow_home_repo = EXCLUDED.allow_home_repo",
 			"continue_branch = EXCLUDED.continue_branch",
 			"wait_for = EXCLUDED.wait_for", "attempts = EXCLUDED.attempts", "next_attempt_at = EXCLUDED.next_attempt_at",
-			"retry_until = EXCLUDED.retry_until", "retry_error = EXCLUDED.retry_error"},
+			"retry_until = EXCLUDED.retry_until", "retry_error = EXCLUDED.retry_error",
+			"continue_branch, agent_id)", "$22, $22, $23, $24)", "agent_id = EXCLUDED.agent_id"},
 		listDueQueuedStartsQuery: {"state = 'queued'", "next_attempt_at IS NULL OR next_attempt_at <= $1", "updated_at < $2",
 			"ORDER BY created_at, id", "LIMIT $3"},
 		retryQueuedStartQuery: {"WHERE id = $1 AND state <> 'failed'", "state = 'queued'", "attempts = attempts + 1",
@@ -33,5 +34,14 @@ func TestQueuedStartQueries_Shape(t *testing.T) {
 				t.Errorf("query lacks %q:\n%s", w, q)
 			}
 		}
+	}
+}
+
+// TestQueuedStartColumns_ReadTheAgent pins that every queued-start read carries
+// the agent the start will run as, after the retry columns and before the
+// timestamps (scanAgentQueuedStart reads them in that order).
+func TestQueuedStartColumns_ReadTheAgent(t *testing.T) {
+	if !strings.Contains(agentQueuedStartColumns, "retry_error, agent_id, created_at, updated_at") {
+		t.Errorf("agentQueuedStartColumns lacks agent_id between retry_error and created_at: %s", agentQueuedStartColumns)
 	}
 }

@@ -138,6 +138,19 @@ export function openConflictKind(errorKey: string | undefined, params: Record<st
   return params?.number ? 'branch' : 'session'
 }
 
+/** A group of a project's pull request queries: the one pull request's detail, events or compare, the lists, the items' tabs, the Open dialog's sessions. */
+export type PullRequestScope = 'detail' | 'events' | 'compare' | 'lists' | 'item' | 'sessions'
+
+/**
+ * The queries a change to one pull request refreshes. An edit changes the title and description, which the compare
+ * (it re-runs git on the mirror) does not read; a close or reopen changes what the compare reports, and whether a
+ * session still has an open pull request for the Open dialog.
+ */
+export function pullRequestRefreshScopes(change: 'edit' | 'close' | 'reopen'): PullRequestScope[] {
+  const scopes: PullRequestScope[] = ['detail', 'events', 'lists', 'item']
+  return change === 'edit' ? scopes : [...scopes, 'compare', 'sessions']
+}
+
 /** The first seven characters of a commit hash, or '' for none. */
 export function shortHash(hash: string | null): string {
   return hash ? hash.slice(0, 7) : ''

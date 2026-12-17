@@ -24,7 +24,7 @@ import {
 import { agentSessionQueryKey } from '@/utils/agentSession'
 import { getErrorKey, getErrorParams, isNotFound } from '@/utils/apiError'
 import { namespacedKey } from '@/utils/namespacedKey'
-import { openConflictKind } from '@/utils/pullRequests'
+import { openConflictKind, pullRequestRefreshScopes, type PullRequestScope } from '@/utils/pullRequests'
 
 export const pullRequestKeys = {
   all: (projectKey: string) => ['projects', projectKey, 'pull-requests'] as const,
@@ -122,6 +122,27 @@ function invalidatePullRequests(qc: QueryClient, projectKey: string, namespace?:
   return qc.invalidateQueries({ queryKey: namespacedKey(pullRequestKeys.all(projectKey), namespace) })
 }
 
+/** Refreshes the groups of queries a change to one pull request touches (`pullRequestRefreshScopes` picks them). */
+function invalidatePullRequestScopes(qc: QueryClient, projectKey: string, repoId: string, number: number, scopes: PullRequestScope[]) {
+  const key = (scope: PullRequestScope): readonly unknown[] => {
+    switch (scope) {
+      case 'detail':
+        return pullRequestKeys.detail(projectKey, repoId, number)
+      case 'events':
+        return pullRequestKeys.events(projectKey, repoId, number)
+      case 'compare':
+        return pullRequestKeys.compare(projectKey, repoId, number)
+      case 'lists':
+        return pullRequestKeys.lists(projectKey)
+      case 'item':
+        return [...pullRequestKeys.all(projectKey), 'item']
+      case 'sessions':
+        return [...pullRequestKeys.all(projectKey), 'sessions']
+    }
+  }
+  return Promise.all(scopes.map((scope) => qc.invalidateQueries({ queryKey: key(scope) })))
+}
+
 /**
  * Refreshes what a comment changes: the pull request's comments and the lists' comment counts (the project's and
  * repositories' lists, and the items' tabs). Never the compare, which re-runs git on the mirror, nor the detail,
@@ -167,7 +188,7 @@ export function useUpdatePullRequest(projectKey: string, repoId: string, number:
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (body: UpdatePullRequestInput) => updatePullRequest(projectKey, repoId, number, body),
-    onSuccess: () => invalidatePullRequests(qc, projectKey),
+    onSuccess: () => invalidatePullRequestScopes(qc, projectKey, repoId, number, pullRequestRefreshScopes('edit')),
   })
 }
 
@@ -175,7 +196,7 @@ export function useClosePullRequest(projectKey: string, repoId: string, number: 
   const qc = useQueryClient()
   return useMutation({
     mutationFn: () => closePullRequest(projectKey, repoId, number),
-    onSuccess: () => invalidatePullRequests(qc, projectKey),
+    onSuccess: () => invalidatePullRequestScopes(qc, projectKey, repoId, number, pullRequestRefreshScopes('close')),
   })
 }
 
@@ -183,7 +204,7 @@ export function useReopenPullRequest(projectKey: string, repoId: string, number:
   const qc = useQueryClient()
   return useMutation({
     mutationFn: () => reopenPullRequest(projectKey, repoId, number),
-    onSuccess: () => invalidatePullRequests(qc, projectKey),
+    onSuccess: () => invalidatePullRequestScopes(qc, projectKey, repoId, number, pullRequestRefreshScopes('reopen')),
   })
 }
 

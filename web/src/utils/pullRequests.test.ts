@@ -11,6 +11,7 @@ import {
   pullFilterFromParams,
   pullFilterToParams,
   pullRef,
+  pullRequestRefreshScopes,
   pullRequestNotices,
   pullRequestPath,
   newestFreeSession,
@@ -401,5 +402,18 @@ describe('openConflictKind', () => {
   it('is null for any other error', () => {
     expect(openConflictKind('pull_request_no_branch', undefined)).toBeNull()
     expect(openConflictKind(undefined, { number: '5' })).toBeNull()
+  })
+})
+
+describe('pullRequestRefreshScopes', () => {
+  it('leaves the compare alone for an edit, which runs no git on the mirror', () => {
+    const scopes = pullRequestRefreshScopes('edit')
+    expect(scopes).not.toContain('compare')
+    expect(scopes).toEqual(expect.arrayContaining(['detail', 'events', 'lists', 'item']))
+  })
+  it.each(['close', 'reopen'] as const)('includes the compare for a %s', (change) => {
+    const scopes = pullRequestRefreshScopes(change)
+    expect(scopes).toContain('compare')
+    expect(scopes).toEqual(expect.arrayContaining(['detail', 'events', 'lists', 'item', 'sessions']))
   })
 })

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { Notice, Session, SessionPush } from '@/api/loomTypes'
-import { NO_PUSH, branchFacts, pushFailureShown, pushNowOffered, pushOutcome, pushStatus, pushStatusParts, pushWaitsForTurn, pushedText, pushedWhen, type PushStatus } from './agentPush'
+import { NO_PUSH, branchFacts, pushFailureShown, pushNowOffered, pushOutcome, pushSeen, pushStatus, pushStatusParts, pushWaitsForTurn, pushedText, pushedWhen, type PushStatus } from './agentPush'
 
 const notice: Notice = { text: 'pushed', error: false, at: 't' }
 
@@ -12,12 +12,12 @@ describe('NO_PUSH', () => {
 
 describe('pushOutcome', () => {
   it('is pushed with the notices passed through', () => {
-    expect(pushOutcome({ notices: [notice] }, 0)).toEqual({ kind: 'pushed', notices: [notice] })
+    expect(pushOutcome({ notices: [notice] }, null)).toEqual({ kind: 'pushed', notices: [notice] })
   })
 
   it('turns null and missing notices into an empty list', () => {
-    expect(pushOutcome({ notices: null }, 0)).toEqual({ kind: 'pushed', notices: [] })
-    expect(pushOutcome({}, 0)).toEqual({ kind: 'pushed', notices: [] })
+    expect(pushOutcome({ notices: null }, null)).toEqual({ kind: 'pushed', notices: [] })
+    expect(pushOutcome({}, null)).toEqual({ kind: 'pushed', notices: [] })
   })
 
   it.each([
@@ -25,10 +25,11 @@ describe('pushOutcome', () => {
     ['a string', 'x'],
     ['an array', []],
   ])('is a failure for %s', (_name, answer) => {
-    const outcome = pushOutcome(answer, 1234)
+    const seen = { at: 'x', error_at: '', kind: 'behind' as const }
+    const outcome = pushOutcome(answer, seen)
     expect(outcome.kind).toBe('failed')
     expect(outcome.kind === 'failed' && outcome.error).toBeInstanceOf(Error)
-    expect(outcome.kind === 'failed' && outcome.at).toBe(1234)
+    expect(outcome.kind === 'failed' && outcome.seen).toBe(seen)
   })
 })
 
@@ -194,39 +195,68 @@ describe('branchFacts', () => {
   })
 })
 
-describe('pushFailureShown', () => {
-  const FAILED_AT = Date.parse('2026-12-15T10:00:00Z')
-  const failed = { kind: 'failed' as const, error: new Error('x'), at: FAILED_AT }
+describe('pushSeen', () => {
   const facts = (p: SessionPush | null, head = A, ahead: number | null = 2) => ({ head, ahead, push: p })
-  const before = '2026-12-15T09:59:00Z'
-  const after = '2026-12-15T10:01:00Z'
 
-  it('shows the failure of a loom without push state, which has no other report of it', () => {
-    expect(pushFailureShown(failed, facts(null))).toBe(true)
+  it("records loom's last push time, its latest failure time and the status kind", () => {
+    expect(pushSeen(facts(push({ head: B, at: 't1', error_at: 't0' })))).toEqual({ at: 't1', error_at: 't0', kind: 'behind' })
+    expect(pushSeen(facts(push({ head: A, at: 't1' })))).toEqual({ at: 't1', error_at: '', kind: 'pushed' })
   })
 
-  it('shows it while loom has pushed nothing since, or only before it', () => {
-    expect(pushFailureShown(failed, facts(push({ head: B, at: before })))).toBe(true)
-    expect(pushFailureShown(failed, facts(push()))).toBe(true)
+  it('is null without push state or without facts', () => {
+    expect(pushSeen(facts(null))).toBeNull()
+    expect(pushSeen(null)).toBeNull()
+  })
+})
+
+describe('pushFailureShown', () => {
+  const facts = (p: SessionPush | null, head = A, ahead: number | null = 2) => ({ head, ahead, push: p })
+  const failedSeeing = (p: SessionPush | null, head = A) => ({ kind: 'failed' as const, error: new Error('x'), seen: pushSeen(facts(p, head)) })
+  const earlier = push({ head: B, at: '2026-12-15T09:59:00Z' })
+
+  it('shows the failure of a loom without push state, which has no other report of it', () => {
+    expect(pushFailureShown(failedSeeing(null), facts(null))).toBe(true)
+  })
+
+  it("shows it while loom's push state is as it was when the failure was recorded", () => {
+    expect(pushFailureShown(failedSeeing(earlier), facts(earlier))).toBe(true)
+    expect(pushFailureShown(failedSeeing(push()), facts(push()))).toBe(true)
   })
 
   it('drops it once loom pushed after it', () => {
-    expect(pushFailureShown(failed, facts(push({ head: B, at: after })))).toBe(false)
+    expect(pushFailureShown(failedSeeing(earlier), facts(push({ head: B, at: '2026-12-15T10:01:00Z' })))).toBe(false)
   })
 
-  it('drops it once loom reports a newer failure of its own, which its status line then says', () => {
-    expect(pushFailureShown(failed, facts(push({ error: 'rejected', error_at: after })))).toBe(false)
+  it('drops it once loom reports a later failure of its own, which its status line then says', () => {
+    const failing = push({ head: B, at: earlier.at, error: 'rejected', error_at: '2026-12-15T10:00:00Z' })
+    expect(pushFailureShown(failedSeeing(earlier), facts(failing))).toBe(false)
+    expect(pushFailureShown(failedSeeing(failing), facts({ ...failing, error_at: '2026-12-15T10:02:00Z' }))).toBe(false)
   })
 
-  it('keeps it beside an older failure of loom', () => {
-    expect(pushFailureShown(failed, facts(push({ error: 'rejected', error_at: before })))).toBe(true)
+  it('keeps it beside a failure of loom that was already there', () => {
+    const failing = push({ head: B, at: earlier.at, error: 'rejected', error_at: '2026-12-15T09:58:00Z' })
+    expect(pushFailureShown(failedSeeing(failing), facts(failing))).toBe(true)
   })
 
-  it('drops it once the status is pushed, whatever the times say', () => {
-    expect(pushFailureShown(failed, facts(push({ head: A, at: before })))).toBe(false)
+  it('drops it once the status turns pushed', () => {
+    expect(pushFailureShown(failedSeeing(earlier, B + 'x'), facts(earlier, B))).toBe(false)
   })
 
-  it('reads a time that does not parse as no push', () => {
-    expect(pushFailureShown(failed, facts(push({ head: B, at: 'soon', error_at: 'later' })))).toBe(true)
+  it('keeps a failure recorded while the status already read pushed', () => {
+    const pushed = push({ head: A, at: '2026-12-15T09:59:00Z' })
+    expect(pushFailureShown(failedSeeing(pushed), facts(pushed))).toBe(true)
+  })
+
+  it("compares loom's times only with loom's own, so a skewed clock on either side changes nothing", () => {
+    const future = push({ head: B, at: '2099-01-01T00:00:00Z', error_at: '2098-01-01T00:00:00Z' })
+    expect(pushFailureShown(failedSeeing(future), facts(future))).toBe(true)
+    const past = push({ head: B, at: '1999-01-01T00:00:00Z' })
+    expect(pushFailureShown(failedSeeing(future), facts(past))).toBe(false)
+  })
+
+  it('keeps a failure recorded with no push state known until the status reads pushed', () => {
+    const unseen = { kind: 'failed' as const, error: new Error('x'), seen: null }
+    expect(pushFailureShown(unseen, facts(earlier))).toBe(true)
+    expect(pushFailureShown(unseen, facts(push({ head: A, at: 't' })))).toBe(false)
   })
 })

@@ -9,10 +9,20 @@ import { relativeTime } from './relativeTime'
  */
 
 /**
- * What a push came to: it was pushed (loom's notices say what it did), or it failed (the error is shown through
- * `getLocalizedError`; `at` is when the failure came back, epoch ms by the browser's clock).
+ * What loom's push state said when a push failed: its last push's time, its latest failure's time and the status
+ * kind. The failure's alert is judged against it, so loom's times are compared only with loom's own.
  */
-export type PushOutcome = { kind: 'pushed'; notices: Notice[] } | { kind: 'failed'; error: unknown; at: number }
+export interface PushSeen {
+  at: string
+  error_at: string
+  kind: PushStatus['kind']
+}
+
+/**
+ * What a push came to: it was pushed (loom's notices say what it did), or it failed (the error is shown through
+ * `getLocalizedError`; `seen` is loom's push state when the failure came back, null when none was known).
+ */
+export type PushOutcome = { kind: 'pushed'; notices: Notice[] } | { kind: 'failed'; error: unknown; seen: PushSeen | null }
 
 /** PushState is one agent's push: whether a request is in flight, and how the last one ended (null: none yet). */
 export type PushState = ActionState<PushOutcome>
@@ -22,11 +32,11 @@ export const NO_PUSH: PushState = IDLE_ACTION
 
 /**
  * pushOutcome reads loom's answer: pushed, with its notices (none sent reads as an empty list). An answer that is
- * not an object (a 200 loom should never send) is a failure, not a throw; `now` (epoch ms) dates that failure.
+ * not an object (a 200 loom should never send) is a failure, not a throw, recorded with `seen`.
  */
-export function pushOutcome(answer: unknown, now: number): PushOutcome {
+export function pushOutcome(answer: unknown, seen: PushSeen | null): PushOutcome {
   if (typeof answer !== 'object' || answer === null || Array.isArray(answer)) {
-    return { kind: 'failed', error: new Error('loom sent an unreadable push answer'), at: now }
+    return { kind: 'failed', error: new Error('loom sent an unreadable push answer'), seen }
   }
   const { notices } = answer as { notices?: unknown }
   return { kind: 'pushed', notices: Array.isArray(notices) ? (notices as Notice[]) : [] }
@@ -85,16 +95,25 @@ export function pushStatus(push: SessionPush, head: string, ahead: number | null
   return { kind: 'behind', last }
 }
 
+/** pushSeen is what a failure records of loom's push state (`facts.push`); null without it. */
+export function pushSeen(facts: BranchFacts | null): PushSeen | null {
+  if (!facts?.push) return null
+  return { at: facts.push.at, error_at: facts.push.error_at, kind: pushStatus(facts.push, facts.head, facts.ahead).kind }
+}
+
 /**
  * pushFailureShown: whether a failed push's own alert still shows. A loom with push state (`facts.push`) reports the
- * branch itself, in a status line, so the alert goes once the status is pushed or loom has pushed or failed since the
- * request failed (loom's `at` and `error_at` are newer than the outcome); without push state the alert is the only report.
+ * branch itself, in a status line, so the alert goes once that state has moved on from what the failure recorded: a
+ * later push, a later failure, or another status. Only loom's values are compared, never the browser's clock, and a
+ * status that already read pushed when the failure came back does not hide it. A failure that recorded no push
+ * state goes once the status reads pushed. Without push state the alert is the only report.
  */
-export function pushFailureShown(outcome: { at: number }, facts: BranchFacts): boolean {
-  if (facts.push === null) return true
-  if (pushStatus(facts.push, facts.head, facts.ahead).kind === 'pushed') return false
-  const newer = (iso: string) => Date.parse(iso) > outcome.at
-  return !newer(facts.push.at) && !newer(facts.push.error_at)
+export function pushFailureShown(outcome: { seen: PushSeen | null }, facts: BranchFacts): boolean {
+  const now = pushSeen(facts)
+  if (now === null) return true
+  const { seen } = outcome
+  if (seen === null) return now.kind !== 'pushed'
+  return now.at === seen.at && now.error_at === seen.error_at && now.kind === seen.kind
 }
 
 /** pushNowOffered: "Push now" shows after a failure, with push on commit off, and while commits wait; never once pushed or with nothing to push. */

@@ -1,10 +1,10 @@
 import { useCallback } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { pushAgentSession } from '@/api/agentSessions'
+import { pushAgentSession, type AgentSessionView } from '@/api/agentSessions'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { agentDiffQueryKey } from '@/utils/agentChanges'
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
-import { pushOutcome, type PushOutcome, type PushState } from '@/utils/agentPush'
+import { branchFacts, pushOutcome, pushSeen, type PushOutcome, type PushState } from '@/utils/agentPush'
 import { agentSessionQueryKey } from '@/utils/agentSession'
 import { useAgentActions } from './useAgentActions'
 
@@ -32,16 +32,21 @@ export function useAgentPush(): AgentPush {
         // have moved the branch's head: read the change again, or a Land would send the head reviewed before it.
         void qc.refetchQueries({ queryKey: agentDiffQueryKey(item.projectKey, item.itemNumber, ns), exact: true }).catch(() => undefined)
       }
+      // A failure records loom's push state as the page holds it then, so its alert goes once that state moves on.
+      const seenNow = () => {
+        const loom = qc.getQueryData<AgentSessionView | null>(agentSessionQueryKey(item.projectKey, item.itemNumber, ns))?.loom
+        return pushSeen(loom ? branchFacts(loom) : null)
+      }
       return run(itemKey, async (): Promise<PushOutcome> => {
         try {
           const pushed = await pushAgentSession(item.projectKey, item.itemNumber, ns)
           // The push has answered; the session's notices changed, so re-read it without making the caller wait.
           void qc.invalidateQueries({ queryKey: agentSessionQueryKey(item.projectKey, item.itemNumber, ns) }).catch(() => undefined)
           rereadDiff()
-          return pushOutcome(pushed, Date.now())
+          return pushOutcome(pushed, seenNow())
         } catch (error) {
           rereadDiff()
-          return { kind: 'failed', error, at: Date.now() }
+          return { kind: 'failed', error, seen: seenNow() }
         }
       })
     },

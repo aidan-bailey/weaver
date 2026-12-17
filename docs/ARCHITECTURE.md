@@ -2574,11 +2574,15 @@ Design: [server activity log](superpowers/specs/2026-12-13-server-activity-log-d
   internal, as it already must for events. How it writes and acknowledges a batch, and how it tells
   a poison entry from an outage, is in `Consumer`'s doc comment.
 - **Drops.** Three reasons, the fixed values of `serverlog.DropBufferFull`, `DropPublishFailed` and
-  `DropWriteFailed`: the buffer was full, the NATS publish failed after its attempts, the Postgres
-  write failed (or the consumer terminated a poison entry). The API server counts them in the
-  Prometheus counter `weaver_server_log_dropped_total{reason}` (`api/internal/metrics/metrics.go`). The
-  worker serves no `/metrics`: `serverlog.DropReporter` logs one stderr warning a minute and records a
-  `task` entry named `serverlog.dropped` carrying the counts.
+  `DropWriteFailed`: the buffer was full; the NATS publish failed after its attempts, or
+  `NATSSink.Write` could not encode an entry and skipped it (counted once, when the write that skipped
+  it succeeds); the Postgres write failed (or the consumer terminated a poison entry). The API server
+  counts them in the Prometheus counter `weaver_server_log_dropped_total{reason}`
+  (`api/internal/metrics/metrics.go`). The worker serves no `/metrics`: each minute that counted drops,
+  `serverlog.DropReporter` logs one stderr warning and records a `task` entry named
+  `serverlog.dropped` carrying the counts. At shutdown, after the final flush and the consumer's stop,
+  it logs one last warning for what those dropped (`DropReporter.FinalReport`) and records no entry,
+  since the pipeline has shut.
 - **Retention.** The system setting `server_log_retention` (`max_age_days` 1 to 3650, `max_size_mb`
   16 to 1,048,576), read and written through `GET`, `PUT` and `DELETE`
   `/api/v1/admin/settings/server_log_retention`, overrides the environment's defaults,
@@ -2588,8 +2592,8 @@ Design: [server activity log](superpowers/specs/2026-12-13-server-activity-log-d
   than the age in batches of 5000, then, while `SUM(size_bytes)` is over the limit, deletes the oldest;
   a size batch frees only the excess. A run stops at its 20 s budget and the next carries on. The
   worker runs it as the periodic task `serverlog.retention` every five minutes. Only an API server that
-  writes to Postgres itself runs its own five-minute ticker (`runServerLogTrim`), recording each run as
-  a `task` entry.
+  writes to Postgres itself trims on its own, once at start and then on a five-minute ticker
+  (`runServerLogTrim`), recording each run as a `task` entry.
 - **The read API.** `ServerLogService` (`api/internal/service/server_log.go`) owns who may read what.
   `GET /api/v1/admin/logs`, `/admin/logs/{logId}` and `/admin/logs/stats` are for system admins.
   `GET /api/v1/namespaces/{slug}/logs` and `/logs/{logId}` are for that namespace's owners and admins

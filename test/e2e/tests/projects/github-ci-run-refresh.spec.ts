@@ -82,9 +82,11 @@ test.describe('GitHub CI run page', () => {
       await expect
         .poll(
           async () => {
-            await request.post(`${BASE_URL}/api/v1/ci-runs/sync?project=default/${testProject.key}`, {
+            const sync = await request.post(`${BASE_URL}/api/v1/ci-runs/sync?project=default/${testProject.key}`, {
               headers: { Authorization: `Bearer ${testUser.token}` },
             });
+            // A refused sync fails here with its answer, not as a poll that times out on the old state.
+            expect(sync.ok(), `the sync answered ${sync.status()}: ${await sync.text()}`).toBe(true);
             const { status, data } = await api.getCIRun(request, testUser.token, repo.id, RUN_RERUN);
             return status === 200 ? data.state : `status ${status}`;
           },

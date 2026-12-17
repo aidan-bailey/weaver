@@ -169,12 +169,38 @@ describe('rowOutOfDate', () => {
   it('is true when the row works and loom says done', () => {
     expect(rowOutOfDate(row({ session_group: 'working' }), view({ id: 's1' }, { group: 'your_turn', verdict: 'done' }))).toBe(true)
   })
-  it('is false while the session closes, whatever loom says of it: neither side waits on the user then', () => {
+  it('is false while the session closes and neither side waits on the user, whatever loom says of it', () => {
     const closing = '2026-12-16T10:00:00Z'
     const r = row({ session_group: 'needs_you', close_requested_at: closing })
     expect(rowOutOfDate(r, view({ id: 's1', close_requested_at: closing }, { group: 'needs_you' }))).toBe(false)
     const done = row({ session_group: 'your_turn', verdict: 'done', close_requested_at: closing })
     expect(rowOutOfDate(done, view({ id: 's1', close_requested_at: closing }, { group: 'your_turn', verdict: 'done' }))).toBe(false)
+  })
+  describe('a close that waits on a question', () => {
+    // The close's columns, as the row and the view's session both carry them.
+    const close = {
+      close_requested_at: '2026-12-16T10:00:00Z', close_step: 'wrapping_up' as const, close_skip_wrap_up: false,
+      close_wrap_up_sent_at: '2026-12-16T10:01:00Z',
+    }
+    const waiting = () => row({ session_group: 'needs_you', status: 'Prompting', ...close })
+
+    it('is false when the live view agrees: loom Prompting at the same step', () => {
+      expect(rowOutOfDate(waiting(), view({ id: 's1', status: 'Prompting', ...close }, { group: 'needs_you', status: 'Prompting' }))).toBe(false)
+    })
+    it('is true when loom is Running: the row waits and the live view does not', () => {
+      expect(rowOutOfDate(waiting(), view({ id: 's1', status: 'Prompting', ...close }, { group: 'working', status: 'Running' }))).toBe(true)
+    })
+    it('is true when the live close was skipped', () => {
+      expect(rowOutOfDate(waiting(), view({ id: 's1', ...close, close_skip_wrap_up: true }, { group: 'needs_you', status: 'Prompting' }))).toBe(true)
+    })
+    it('is true when the row is a closing one that does not wait and the live view is at wrapping_up, wrap-up sent, loom Prompting', () => {
+      const plain = row({ session_group: 'working', status: 'Running', ...close })
+      expect(rowOutOfDate(plain, view({ id: 's1', ...close }, { group: 'needs_you', status: 'Prompting' }))).toBe(true)
+    })
+    it('is false for a plain closing row and a plain closing view', () => {
+      const plain = row({ session_group: 'working', status: 'Running', ...close })
+      expect(rowOutOfDate(plain, view({ id: 's1', ...close }, { group: 'working', status: 'Running' }))).toBe(false)
+    })
   })
   it('is true when the view closes and the row does not know yet', () => {
     const r = row({ session_group: 'needs_you', close_requested_at: null })

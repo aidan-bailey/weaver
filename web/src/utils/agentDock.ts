@@ -56,17 +56,18 @@ export function agentRoleCanManage(role: string | null | undefined, globalAdmin:
 
 /**
  * rowOutOfDate: the live view disagrees with its row in the agents list, so the list is stale and refetches
- * ("Polling"). A view with no session (only a pending start) disagrees with any row.
+ * ("Polling"). A view with no session (only a pending start) disagrees with any row. With loom read, the row and
+ * the live view disagree when exactly one of them waits on the user (`isWaitingOnUser`, a close that waits on a
+ * question included).
  */
 export function rowOutOfDate(row: MyAgentSession | undefined, view: AgentSessionView | null | undefined): boolean {
   if (!row || !view) return false
   if (!view.session || view.session.ended_at || view.session.id !== row.id) return true
   if (!view.loom) return false
-  // Both sides know about closing: a closing session waits on no one, whatever loom last said of it.
-  return (
-    isWaitingOnUser(row) !==
-    isWaitingOnUser({ session_group: view.loom.group, verdict: view.loom.verdict ?? null, close_requested_at: view.session.close_requested_at })
-  )
+  // Both sides are judged by the same facts: the view's own session (its close columns) with loom's live group,
+  // verdict and status laid over it, so a close that waits on a question is seen on the live side too.
+  const live = { ...view.session, session_group: view.loom.group, verdict: view.loom.verdict ?? null, status: view.loom.status }
+  return isWaitingOnUser(row) !== isWaitingOnUser(live)
 }
 
 /** spansNamespaces: the agent rows come from more than one namespace, so it labels them ("The dock"). */

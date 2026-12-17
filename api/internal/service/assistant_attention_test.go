@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -294,5 +295,29 @@ func TestAttentionJudge_SlotWaitCountsAgainstTheTimeout(t *testing.T) {
 	}
 	if d := time.Since(start); d > time.Second {
 		t.Errorf("took %v", d)
+	}
+}
+
+func TestJudgeErrorKind(t *testing.T) {
+	_, badAnswer := attention.ParseAnswer([]byte(`{"verdict":"waiting"}`))
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"provider kind", fmt.Errorf("judging a chat turn: %w", &modelprovider.Error{Kind: modelprovider.KindRateLimited}), "rate_limited"},
+		{"provider error without a kind", &modelprovider.Error{Status: 500}, ""},
+		{"provider kind wins over a deadline", fmt.Errorf("%w: %w", context.DeadlineExceeded, &modelprovider.Error{Kind: modelprovider.KindUnavailable}), "unavailable"},
+		{"slot wait timed out", fmt.Errorf("waiting to judge a chat turn: %w", context.DeadlineExceeded), "timeout"},
+		{"answer not a verdict", fmt.Errorf("judging a chat turn: %w", badAnswer), "bad_answer"},
+		{"cancelled", fmt.Errorf("waiting to judge a chat turn: %w", context.Canceled), "other"},
+		{"anything else", errors.New("loading the model provider: boom"), "other"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := judgeErrorKind(tc.err); got != tc.want {
+				t.Fatalf("judgeErrorKind = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

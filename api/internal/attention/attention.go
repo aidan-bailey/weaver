@@ -6,6 +6,7 @@ package attention
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -117,6 +118,10 @@ func Schema() map[string]any {
 	}
 }
 
+// ErrBadAnswer marks an answer ParseAnswer refuses: not JSON, or a verdict
+// outside the three.
+var ErrBadAnswer = errors.New("attention answer")
+
 // Answer is the model's checked verdict and gist.
 type Answer struct{ Verdict, Gist string }
 
@@ -128,12 +133,12 @@ func ParseAnswer(raw json.RawMessage) (Answer, error) {
 		Gist    string `json:"gist"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
-		return Answer{}, fmt.Errorf("attention answer: %w", err)
+		return Answer{}, fmt.Errorf("%w: %w", ErrBadAnswer, err)
 	}
 	switch in.Verdict {
 	case NeedsYou, Done, Stopped:
 	default:
-		return Answer{}, fmt.Errorf("attention answer: unknown verdict %q", in.Verdict)
+		return Answer{}, fmt.Errorf("%w: unknown verdict %q", ErrBadAnswer, in.Verdict)
 	}
 	return Answer{Verdict: in.Verdict, Gist: oneLine(in.Gist)}, nil
 }

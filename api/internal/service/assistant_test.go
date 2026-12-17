@@ -4014,6 +4014,44 @@ func TestAssistantService_TurnStart_RetriesAFailedClearOnce(t *testing.T) {
 	}
 }
 
+// A judgement that fails for a reason that is not the provider's logs and
+// records a coarse kind: bad_answer for an answer that is no verdict, timeout
+// for a call that ran out of time, other for the rest. The text of the failure
+// is not recorded.
+func TestAssistantService_TurnEnd_FailedJudgementCarriesACoarseKind(t *testing.T) {
+	_, badAnswer := attention.ParseAnswer([]byte(`{"verdict":"waiting","gist":"x"}`))
+	cases := []struct {
+		name string
+		err  error
+		kind string
+	}{
+		{"bad answer", fmt.Errorf("judging a chat turn: %w", badAnswer), "bad_answer"},
+		{"timeout", fmt.Errorf("waiting to judge a chat turn: %w", context.DeadlineExceeded), "timeout"},
+		{"other", errors.New("SECRET loading the model provider"), "other"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out logBuffer
+			e := newAsvEnvLogging(t, zerolog.New(&out))
+			act := &fakeActivity{}
+			e.svc.log = act
+			e.withJudge().err = tc.err
+			conv := e.itemConv(t, e.admin.UserID, 1)
+			e.playTurn(t, conv, "hello", replyTurn("Which one?")...)
+			e.svc.judging.Wait()
+
+			if got := out.String(); !strings.Contains(got, `"kind":"`+tc.kind+`"`) || !strings.Contains(got, `"level":"warn"`) {
+				t.Fatalf("log = %s, want a warning with kind %q", got, tc.kind)
+			}
+			entry := act.only(t, "assistant.judge")
+			if entry.ErrorKey != assistantJudgeFailed || entry.Metadata["kind"] != tc.kind {
+				t.Fatalf("entry = %+v, want %s with kind %q", entry, assistantJudgeFailed, tc.kind)
+			}
+			assertEntryHasNoText(t, entry, "SECRET")
+		})
+	}
+}
+
 // attnFailRepo fails every SetAttention, as a database that is down does.
 type attnFailRepo struct{ *asvRepo }
 

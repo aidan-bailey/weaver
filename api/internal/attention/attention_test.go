@@ -1,6 +1,7 @@
 package attention
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -137,14 +138,16 @@ func TestParseAnswer_EveryVerdict(t *testing.T) {
 }
 
 func TestParseAnswer_UnknownVerdict(t *testing.T) {
-	if _, err := ParseAnswer([]byte(`{"verdict":"waiting","gist":"x"}`)); err == nil {
-		t.Fatal("want an error")
+	_, err := ParseAnswer([]byte(`{"verdict":"waiting","gist":"x"}`))
+	if !errors.Is(err, ErrBadAnswer) {
+		t.Fatalf("err = %v, want ErrBadAnswer", err)
 	}
 }
 
 func TestParseAnswer_NotJSON(t *testing.T) {
-	if _, err := ParseAnswer([]byte(`not json`)); err == nil {
-		t.Fatal("want an error")
+	_, err := ParseAnswer([]byte(`not json`))
+	if !errors.Is(err, ErrBadAnswer) {
+		t.Fatalf("err = %v, want ErrBadAnswer", err)
 	}
 }
 

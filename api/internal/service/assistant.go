@@ -1188,7 +1188,6 @@ func (s *AssistantService) judgeTurn(j attentionJob) {
 	ans, usage, err := s.judge.Judge(ctx, attention.Turn{ItemDisplayID: ref.DisplayID(), ItemTitle: ref.Title,
 		From: j.from, Prompt: j.prompt, Reply: j.reply})
 	took := time.Since(start)
-	var perr *modelprovider.Error
 	switch {
 	case errors.Is(err, modelprovider.ErrNotConfigured), errors.Is(err, modelprovider.ErrKeyUnreadable):
 		log.Ctx(ctx).Debug().Err(err).Msg("no usable model provider key; assistant chat turn not judged")
@@ -1196,14 +1195,12 @@ func (s *AssistantService) judgeTurn(j attentionJob) {
 	case err != nil:
 		ev := log.Ctx(ctx).Warn().Err(err).Dur("duration", took).
 			Int64("input_tokens", usage.InputTokens).Int64("output_tokens", usage.OutputTokens)
-		// The key is always judge_failed: the provider's kind is a fixed set
-		// of words that has no translation of its own, so it goes in metadata.
+		// The key is always judge_failed: the kind is a fixed set of words that
+		// has no translation of its own, so it goes in metadata.
 		var meta map[string]any
-		if errors.As(err, &perr) {
-			ev = ev.Str("kind", string(perr.Kind))
-			if perr.Kind != "" {
-				meta = map[string]any{"kind": string(perr.Kind)}
-			}
+		if kind := judgeErrorKind(err); kind != "" {
+			ev = ev.Str("kind", kind)
+			meta = map[string]any{"kind": kind}
 		}
 		ev.Msg("judging an assistant chat turn")
 		s.recordJudged(ctx, j.conv, ref.WorkItemID, took, usage, assistantJudgeFailed, meta)
@@ -1221,9 +1218,9 @@ func (s *AssistantService) judgeTurn(j attentionJob) {
 	s.recordJudged(ctx, j.conv, ref.WorkItemID, took, usage, "", map[string]any{"verdict": ans.Verdict, "stored": landed})
 }
 
-// The error keys of an assistant.judge entry: a judgement that failed (a
-// provider error adds its modelprovider.Kind as metadata "kind"), and a
-// verdict that could not be stored.
+// The error keys of an assistant.judge entry: a judgement that failed (it adds
+// the failure's judgeErrorKind as metadata "kind"), and a verdict that could
+// not be stored.
 const (
 	assistantJudgeFailed   = "judge_failed"
 	assistantJudgeUnstored = "attention_store_failed"

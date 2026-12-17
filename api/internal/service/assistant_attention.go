@@ -120,3 +120,28 @@ func (j *AttentionJudge) markRefusesEffort(model string) {
 	defer j.mu.Unlock()
 	j.noEffort[model] = true
 }
+
+// The kinds judgeErrorKind gives an error that is not the provider's.
+const (
+	judgeKindTimeout   = "timeout"    // the call or its wait for a slot ran out of time
+	judgeKindBadAnswer = "bad_answer" // the model answered, but not with a verdict
+	judgeKindOther     = "other"
+)
+
+// judgeErrorKind is the kind a failed judgement logs and records: the
+// provider's own kind for a *modelprovider.Error (empty when it has none), else
+// a coarse one, so an operator can tell a slow provider from a model that does
+// not follow the schema.
+func judgeErrorKind(err error) string {
+	var perr *modelprovider.Error
+	switch {
+	case errors.As(err, &perr):
+		return string(perr.Kind)
+	case errors.Is(err, context.DeadlineExceeded):
+		return judgeKindTimeout
+	case errors.Is(err, attention.ErrBadAnswer):
+		return judgeKindBadAnswer
+	default:
+		return judgeKindOther
+	}
+}

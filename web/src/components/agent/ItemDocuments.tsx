@@ -36,7 +36,7 @@ export function ItemDocuments({ projectKey, itemNumber, sessions }: ItemDocument
   const kind = pickedKind !== null && kinds.includes(pickedKind) ? pickedKind : kinds[0]
   const ofKind = entry ? entry.documents.filter((d) => d.kind === kind) : []
   const chosen = ofKind.find((d) => d.id === pickedDoc) ?? ofKind[0] ?? null
-  const { data, error, isFetching } = useStoredAgentDocument(projectKey, itemNumber, chosen)
+  const { data, error, isFetching, isPlaceholderData } = useStoredAgentDocument(projectKey, itemNumber, chosen)
 
   if (!entry) return null
 
@@ -95,7 +95,14 @@ export function ItemDocuments({ projectKey, itemNumber, sessions }: ItemDocument
 
       {chosen &&
         (data ? (
-          <AgentDocumentView path={data.path} updated={chosen.loom_updated_at} format="absolute" cut={data.cut} blocks={data.blocks} />
+          <AgentDocumentView
+            path={data.path}
+            updated={isPlaceholderData ? null : chosen.loom_updated_at}
+            format="absolute"
+            busy={isPlaceholderData}
+            cut={data.cut}
+            blocks={data.blocks}
+          />
         ) : isFetching ? (
           <div className="flex justify-center py-8">
             <Spinner />

@@ -16,10 +16,12 @@ import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
 
 interface AgentDocumentViewProps {
   path: string
-  /** When the document was last updated; `null` leaves the stamp out. */
+  /** When the document was last updated; `null` leaves the stamp out, as while a newer copy loads. */
   updated: string | null
   /** How the stamp reads: its age (the default), or the date and time in the user's locale and timezone. */
   format?: 'relative' | 'absolute'
+  /** A newer copy is loading: the old one shows dimmed and `aria-busy`. */
+  busy?: boolean
   /** The text was cut to fit; a muted line says so. */
   cut: boolean
   /** `null` or `undefined` (a document with no text) draws an empty document. */
@@ -30,11 +32,11 @@ interface AgentDocumentViewProps {
  * A document's facts line (its file name, the full path in a tooltip, and when it was updated) over its text,
  * drawn through `LoomMarkdown` as elements and text nodes. Used by the side panel and the item page.
  */
-export function AgentDocumentView({ path, updated, format = 'relative', cut, blocks }: AgentDocumentViewProps): ReactElement {
+export function AgentDocumentView({ path, updated, format = 'relative', busy = false, cut, blocks }: AgentDocumentViewProps): ReactElement {
   const { t, i18n } = useTranslation()
   const when = updated ? (format === 'absolute' ? localTimeFormatter(i18n.language)(updated) : formatRelativeTime(updated)) : null
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div aria-busy={busy || undefined} className={`flex h-full min-h-0 flex-col transition-opacity ${busy ? 'opacity-60' : ''}`}>
       <div className={`mb-2 flex items-center gap-2 border-b pb-2 text-sm ${BORDER}`}>
         <Tooltip content={path} className="min-w-0">
           <span className={`block truncate ${MUTED}`}>{fileName(path)}</span>
@@ -67,7 +69,7 @@ export function AgentDocumentBody({ item, documents }: AgentDocumentBodyProps): 
   const [picked, setPicked] = useState<string | null>(null)
   // A pick no longer among the documents falls back to the first.
   const doc = documents.find((d) => d.path === picked) ?? documents[0]
-  const { data, error, isFetching } = useAgentDocument(item.projectKey, item.itemNumber, doc, ns)
+  const { data, error, isFetching, isPlaceholderData } = useAgentDocument(item.projectKey, item.itemNumber, doc, ns)
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -84,7 +86,13 @@ export function AgentDocumentBody({ item, documents }: AgentDocumentBodyProps): 
       )}
       <div className="min-h-0 flex-1">
         {data ? (
-          <AgentDocumentView path={data.path} updated={doc.updated} cut={data.cut} blocks={data.blocks} />
+          <AgentDocumentView
+            path={data.path}
+            updated={isPlaceholderData ? null : doc.updated}
+            busy={isPlaceholderData}
+            cut={data.cut}
+            blocks={data.blocks}
+          />
         ) : isFetching ? (
           <div className="flex justify-center py-8">
             <Spinner />

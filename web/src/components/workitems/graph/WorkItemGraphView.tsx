@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import type { AgentSession } from '@/api/agentSessions'
 import type { WorkflowStatus } from '@/api/workflows'
@@ -42,7 +42,7 @@ import {
   readyRule,
   type NodeAgent,
 } from '@/utils/workItemGraphAgents'
-import { clearCurrent, closePinned, NO_CARDS, selectCard, syncCards, type GraphCards } from '@/utils/workItemGraphCards'
+import { clearCurrent, closePinned, NO_CARDS, placeTooltip, selectCard, syncCards, type GraphCards, type Size } from '@/utils/workItemGraphCards'
 import type { GraphData, GraphItem } from '@/utils/workItemGraphData'
 import {
   agentInk,
@@ -94,14 +94,15 @@ export interface WorkItemGraphViewProps {
 /** The root of a page whose graph fills the window from `lg` up; the view must be a direct child. */
 export const GRAPH_PAGE_CLASS = 'space-y-4 lg:flex lg:h-(--app-fill-h) lg:flex-col'
 
-/** The hovered node, where to put its tooltip and which side of that point the tooltip hangs on. */
+/** The hovered node and the pointer's point in the stage, where its tooltip hangs from. */
 interface Hover {
   layoutKey: string
   node: GraphNode
   point: Point
-  left: boolean
-  above: boolean
 }
+
+/** px between the pointer and the tooltip's near corner. */
+const TOOLTIP_GAP = 14
 
 /**
  * A combobox that finds one of the graph's nodes (hidden unlinked ones included) by display ID or
@@ -346,7 +347,17 @@ function progressLine(t: TFunction, rollup: GraphNode['subItems']): string | nul
  * The hovered node's tooltip: its identity, state, its agent's state (as the List's agent indicator
  * words it) and neighbours by kind. It never takes the pointer.
  */
-function NodeTooltip({ hover, graph, agent }: { hover: Hover; graph: WorkItemGraph; agent: NodeAgent | undefined }) {
+function NodeTooltip({
+  hover,
+  graph,
+  agent,
+  stageRef,
+}: {
+  hover: Hover
+  graph: WorkItemGraph
+  agent: NodeAgent | undefined
+  stageRef: RefObject<HTMLElement | null>
+}) {
   const { t } = useTranslation()
   const { node, point } = hover
   const links = useMemo(() => nodeLinks(graph, node.id), [graph, node.id])
@@ -356,15 +367,37 @@ function NodeTooltip({ hover, graph, agent }: { hover: Hover; graph: WorkItemGra
   const rule = readyRule(node, agent)
   const formatDate = useLocalDateFormatter()
   const branch = agent ? branchLine(agent.session, t, formatDate) : null
+
+  // Placed by measurement, so it keeps inside a stage shorter than itself. It stays hidden until it has been
+  // measured: the first measure runs in the layout effect, before the first paint. A resize observer
+  // re-measures when the tooltip's content or the stage changes size.
+  const ref = useRef<HTMLDivElement>(null)
+  const [measured, setMeasured] = useState<{ tip: Size; stage: Size } | null>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    const stage = stageRef.current
+    if (!el || !stage) return
+    const measure = () => {
+      const next = { tip: { w: el.offsetWidth, h: el.offsetHeight }, stage: { w: stage.clientWidth, h: stage.clientHeight } }
+      setMeasured((prev) =>
+        prev && prev.tip.w === next.tip.w && prev.tip.h === next.tip.h && prev.stage.w === next.stage.w && prev.stage.h === next.stage.h
+          ? prev
+          : next,
+      )
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    observer.observe(stage)
+    return () => observer.disconnect()
+  }, [stageRef])
+  const at = measured ? placeTooltip(point, measured.tip, measured.stage, TOOLTIP_GAP) : { x: 0, y: 0 }
   return (
     <div
+      ref={ref}
       role="tooltip"
-      className="pointer-events-none absolute z-10 max-w-xs space-y-1 rounded bg-gray-900 px-2.5 py-2 text-xs text-white shadow-lg dark:bg-gray-700"
-      style={{
-        left: point.x,
-        top: point.y,
-        transform: `translate(${hover.left ? 'calc(-100% - 14px)' : '14px'}, ${hover.above ? 'calc(-100% - 14px)' : '14px'})`,
-      }}
+      className="pointer-events-none absolute z-10 w-max max-w-xs space-y-1 rounded bg-gray-900 px-2.5 py-2 text-xs text-white shadow-lg dark:bg-gray-700"
+      style={{ left: at.x, top: at.y, visibility: measured ? undefined : 'hidden' }}
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="font-mono font-semibold">{node.displayId}</span>
@@ -603,14 +636,7 @@ export function WorkItemGraphView({
                   setHover(null)
                   return
                 }
-                // Hang the tooltip toward the middle of the canvas, so it stays inside it.
-                const stage = stageRef.current
-                setHover({
-                  layoutKey,
-                  ...h,
-                  left: !!stage && h.point.x > stage.clientWidth / 2,
-                  above: !!stage && h.point.y > stage.clientHeight / 2,
-                })
+                setHover({ layoutKey, ...h })
               }}
               onOpen={onOpen}
               selectedId={shown.current}
@@ -645,7 +671,7 @@ export function WorkItemGraphView({
           onDetailsChange={rememberDetails}
         />
         {hovered && hoveredNode && hoveredNode.id !== shown.current && (
-          <NodeTooltip hover={{ ...hovered, node: hoveredNode }} graph={graph} agent={agents.get(hoveredNode.id)} />
+          <NodeTooltip hover={{ ...hovered, node: hoveredNode }} graph={graph} agent={agents.get(hoveredNode.id)} stageRef={stageRef} />
         )}
       </div>
     )

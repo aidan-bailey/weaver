@@ -11,6 +11,7 @@ import {
   moveCard,
   nearestOnRect,
   pinCard,
+  placeTooltip,
   raiseCard,
   selectCard,
   setCardDetails,
@@ -198,5 +199,48 @@ describe('geometry', () => {
     expect(nearestOnRect({ x: 0, y: 50 }, rect)).toEqual({ x: 10, y: 50 })
     expect(nearestOnRect({ x: 500, y: 500 }, rect)).toEqual({ x: 110, y: 120 })
     expect(nearestOnRect({ x: 50, y: 60 }, rect)).toEqual({ x: 50, y: 60 })
+  })
+})
+
+describe('placeTooltip', () => {
+  const gap = 14
+  const inside = (at: Point, tip: { w: number; h: number }, stage: { w: number; h: number }) => {
+    expect(at.x).toBeGreaterThanOrEqual(0)
+    expect(at.y).toBeGreaterThanOrEqual(0)
+    expect(at.x + tip.w).toBeLessThanOrEqual(stage.w)
+    expect(at.y + tip.h).toBeLessThanOrEqual(stage.h)
+  }
+
+  it('hangs below and right of the pointer when there is room', () => {
+    expect(placeTooltip({ x: 100, y: 100 }, { w: 200, h: 120 }, { w: 1000, h: 600 }, gap)).toEqual({ x: 114, y: 114 })
+  })
+  it('goes above the pointer when there is more room above', () => {
+    expect(placeTooltip({ x: 100, y: 500 }, { w: 200, h: 120 }, { w: 1000, h: 600 }, gap)).toEqual({ x: 114, y: 366 })
+  })
+  it('goes left of the pointer when there is more room to the left', () => {
+    expect(placeTooltip({ x: 900, y: 100 }, { w: 200, h: 120 }, { w: 1000, h: 600 }, gap)).toEqual({ x: 686, y: 114 })
+  })
+  it('keeps the tooltip inside a 260 px stage', () => {
+    const stage = { w: 600, h: 260 }
+    const tip = { w: 240, h: 200 }
+    for (const y of [0, 20, 130, 240, 260]) {
+      for (const x of [0, 300, 600]) inside(placeTooltip({ x, y }, tip, stage, gap), tip, stage)
+    }
+  })
+  it('flips below when there is no room above', () => {
+    const at = placeTooltip({ x: 100, y: 20 }, { w: 200, h: 100 }, { w: 600, h: 260 }, gap)
+    expect(at.y).toBe(34)
+  })
+  it('flips above when there is no room below', () => {
+    const at = placeTooltip({ x: 100, y: 240 }, { w: 200, h: 100 }, { w: 600, h: 260 }, gap)
+    expect(at.y).toBe(126)
+  })
+  it('hangs right and below when the pointer is exactly in the middle', () => {
+    expect(placeTooltip({ x: 300, y: 130 }, { w: 100, h: 50 }, { w: 600, h: 260 }, gap)).toEqual({ x: 314, y: 144 })
+  })
+  it('pins a tooltip wider and taller than either side to the stage', () => {
+    const stage = { w: 300, h: 120 }
+    const tip = { w: 250, h: 100 }
+    expect(placeTooltip({ x: 50, y: 50 }, tip, stage, gap)).toEqual({ x: 50, y: 20 })
   })
 })

@@ -197,6 +197,24 @@ export function hangPosition(node: NodeAt, card: Size, stage: Size): Point {
   )
 }
 
+/**
+ * Where a hover tooltip's top-left sits: `gap` px from the pointer on the side of each axis that has
+ * more room (right and below when the two are equal), then clamped into the stage, so a tooltip too
+ * big for either side still lies inside it.
+ */
+export function placeTooltip(point: Point, size: Size, stage: Size, gap: number): Point {
+  const left = point.x > stage.w - point.x
+  const above = point.y > stage.h - point.y
+  return clampPosition(
+    {
+      x: left ? point.x - gap - size.w : point.x + gap,
+      y: above ? point.y - gap - size.h : point.y + gap,
+    },
+    size,
+    stage,
+  )
+}
+
 /** `p` clamped into `rect`. */
 export function nearestOnRect(p: Point, rect: Rect): Point {
   return {

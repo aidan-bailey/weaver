@@ -1,4 +1,4 @@
-import type { APIRequestContext, Page, Response } from '@playwright/test';
+import type { APIRequestContext, Page, Request, Response } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import {
@@ -30,6 +30,34 @@ const isDiffGet = (r: { method(): string; url(): string }) =>
   r.method() === 'GET' && new URL(r.url()).pathname.endsWith('/agent-session/diff');
 const isSessionGet = (r: { method(): string; url(): string }, itemNumber: number) =>
   r.method() === 'GET' && new URL(r.url()).pathname.endsWith(`/items/${itemNumber}/agent-session`);
+const isSendPost = (r: { method(): string; url(): string }) =>
+  r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/agent-session/send');
+
+/**
+ * Records, in the order the page sends and hears them, its sends' answers and its reads of the item's session with
+ * their answers, from the call on. `answeredReadsAfterSend` counts the session reads the page started once the latest
+ * send had answered, and that have answered too: the refetch a send starts, and not a poll already on its way.
+ */
+function sendTimeline(page: Page, itemNumber: number) {
+  const events: { kind: 'send answered' | 'session' | 'session answered'; request: Request }[] = [];
+  page.on('request', (request) => {
+    if (isSessionGet(request, itemNumber)) events.push({ kind: 'session', request });
+  });
+  page.on('response', (response) => {
+    const request = response.request();
+    if (isSendPost(request)) events.push({ kind: 'send answered', request });
+    else if (isSessionGet(request, itemNumber)) events.push({ kind: 'session answered', request });
+  });
+  return {
+    answeredReadsAfterSend(): number {
+      const answered = events.map((e) => e.kind).lastIndexOf('send answered');
+      if (answered < 0) return 0;
+      const after = events.slice(answered + 1);
+      const started = new Set(after.filter((e) => e.kind === 'session').map((e) => e.request));
+      return after.filter((e) => e.kind === 'session answered' && started.has(e.request)).length;
+    },
+  };
+}
 
 interface HunkIn {
   header: string;
@@ -392,10 +420,11 @@ test.describe('Agents workspace changes', () => {
 
       const text = 'Go with the first layout';
       await replyOf(page).fill(text);
-      const session = page.waitForResponse((r) => isSessionGet(r.request(), itemNumber), { timeout: 20000 });
+      const timeline = sendTimeline(page, itemNumber);
       await page.getByRole('button', { name: 'Send', exact: true }).click();
       await expect(page.getByText(text, { exact: true })).toBeVisible({ timeout: 15000 });
-      await session;
+      // The send's own refetch has answered: a session read the page started after the send answered.
+      await expect.poll(() => timeline.answeredReadsAfterSend(), { timeout: 20000 }).toBeGreaterThan(0);
       // A short bounded settle: a read would have started by now.
       await page.waitForTimeout(2000);
       expect(reads).toHaveLength(before);

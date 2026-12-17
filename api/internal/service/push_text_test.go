@@ -9,7 +9,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/webpush"
 )
 
-func TestCutRunes_NeverSplitsACharacter(t *testing.T) {
+func TestEllipsize_NeverSplitsACharacter(t *testing.T) {
 	tests := []struct {
 		name string
 		in   string
@@ -20,7 +20,7 @@ func TestCutRunes_NeverSplitsACharacter(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := cutRunes(tt.in, tt.max)
+			got := ellipsize(tt.in, tt.max)
 			if n := utf8.RuneCountInString(got); n != tt.max {
 				t.Errorf("cut to %d characters, got %d", tt.max, n)
 			}
@@ -38,15 +38,15 @@ func TestCutRunes_NeverSplitsACharacter(t *testing.T) {
 	}
 
 	exact := strings.Repeat("é", 100)
-	if got := cutRunes(exact, 100); got != exact {
+	if got := ellipsize(exact, 100); got != exact {
 		t.Errorf("exactly 100 characters changed: %q", got)
 	}
 	over := strings.Repeat("é", 101)
-	got := cutRunes(over, 100)
+	got := ellipsize(over, 100)
 	if utf8.RuneCountInString(got) != 100 || got != strings.Repeat("é", 99)+"…" {
 		t.Errorf("101 characters cut to %q", got)
 	}
-	if got := cutRunes("", 100); got != "" {
+	if got := ellipsize("", 100); got != "" {
 		t.Errorf("empty text became %q", got)
 	}
 }

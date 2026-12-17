@@ -121,7 +121,7 @@ func renderItemCheckItem(it model.ItemCheckItem, descCap, commentCap int) string
 	}
 	b.WriteString("\nRelations: " + relations)
 
-	b.WriteString("\n\nDescription:\n" + clipRunes(neutraliseItemCheckTags(it.Description), descCap))
+	b.WriteString("\n\nDescription:\n" + cutRunes(neutraliseItemCheckTags(it.Description), descCap))
 
 	if len(it.Comments) > 0 {
 		blocks := keepNewestItemCheckComments(it.Comments, commentCap)
@@ -150,7 +150,7 @@ func keepNewestItemCheckComments(comments []model.ItemCheckComment, commentCap i
 		body := neutraliseItemCheckTags(c.Body)
 		size := utf8.RuneCountInString(head) + utf8.RuneCountInString(body) + 1
 		if i == len(comments)-1 && size > commentCap {
-			body = clipRunes(body, commentCap)
+			body = cutRunes(body, commentCap)
 			size = commentCap
 		}
 		if total+size > commentCap {
@@ -225,7 +225,7 @@ func itemCheckConfidenceRank(c string) int {
 // to the text cap.
 func itemCheckText(s string) string {
 	s = strings.ReplaceAll(s, "\x00", "")
-	return strings.TrimSpace(clipRunes(strings.TrimSpace(s), itemCheckTextCap))
+	return strings.TrimSpace(cutRunes(strings.TrimSpace(s), itemCheckTextCap))
 }
 
 // parseItemCheckFindings validates the model's answer against what it was

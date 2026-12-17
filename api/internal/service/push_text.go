@@ -14,10 +14,11 @@ const (
 	pushBodyMax  = 200
 )
 
-// cutRunes returns s when it has at most max characters, else its first max-1
+// ellipsize returns s when it has at most max characters, else its first max-1
 // characters and "…". It counts characters, never bytes, so it can not split
 // one: a title of emoji or Arabic stays valid UTF-8 and so valid JSON.
-func cutRunes(s string, max int) string {
+// It differs from cutRunes, which cuts hard at max characters and adds no ellipsis.
+func ellipsize(s string, max int) string {
 	r := []rune(s)
 	if len(r) <= max {
 		return s
@@ -28,8 +29,8 @@ func cutRunes(s string, max int) string {
 // testNotification is what the test button sends: the brand as the title.
 func testNotification(lang, brand, baseURL string) webpush.Notification {
 	return webpush.Notification{
-		Title:    cutRunes(brand, pushTitleMax),
-		Body:     cutRunes(i18n.T(lang, "push.test.body"), pushBodyMax),
+		Title:    ellipsize(brand, pushTitleMax),
+		Body:     ellipsize(i18n.T(lang, "push.test.body"), pushBodyMax),
 		Navigate: weburl.Feed(baseURL),
 		Tag:      "test",
 	}

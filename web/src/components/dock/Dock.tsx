@@ -18,7 +18,7 @@ import { usePageScrollLock } from '@/hooks/usePageScrollLock'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { useWorkItem } from '@/hooks/useWorkItems'
 import { paneNamespace } from '@/utils/agentDock'
-import { agentBadge } from '@/utils/agentSession'
+import { agentBadge, isCloseFailed } from '@/utils/agentSession'
 import { workspacePath } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
 import type { AssistantScreen } from '@/api/assistantTypes'
@@ -48,7 +48,7 @@ export function Dock(): ReactElement {
   const halves = useDockHalves()
   const { open, listOpen, savedWidth, assistantAgents } = useDockFrame()
   const { display, tabs, tabState, unread, agents, agentsError, generalId, mismatch, pagePullRequest } = useDockLists()
-  const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, showPageItem, chooseChat, closeChats } = useDockActions()
+  const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, showPageItem, chooseChat, closeChats, agentCloseSeen } = useDockActions()
   const { activeNamespace, namespaces } = useNamespaceContext()
   const labels = dockLabelKeys(halves)
   const { width, onResize, onCommit, onReset } = useDockWidth(DOCK_WIDTH_PREF, savedWidth)
@@ -121,6 +121,18 @@ export function Dock(): ReactElement {
   // while the item has an active agent, since the pin reads it. When it disagrees with its row, the
   // agents list is stale and refetches.
   const liveView = useRefreshStaleAgentRows(display.view === 'agent' || (display.loomTabShown && agentRow) ? agentItem : null, agents)
+  // A session this dock asked to close that its view shows ended (or its close failed) is told to the provider,
+  // which holds the ask and moves the dock on. Keyed on what is read, not the view's identity, so a poll that
+  // changes nothing says nothing twice; a dock shown after the session ended says it on mount.
+  const liveSession = liveView?.session
+  const liveSessionId = liveSession?.id
+  const liveEnded = !!liveSession?.ended_at
+  const liveCloseFailed = isCloseFailed(liveSession)
+  useEffect(() => {
+    if (display.view !== 'agent' || !agentItem || !liveSessionId) return
+    if (liveEnded) agentCloseSeen(agentItem, liveSessionId, 'ended')
+    else if (liveCloseFailed) agentCloseSeen(agentItem, liveSessionId, 'failed')
+  }, [display.view, agentItem, liveSessionId, liveEnded, liveCloseFailed, agentCloseSeen])
   // The pin shows while the Inbox would list the item's agent, and only on the assistant view, so the
   // hidden pane never holds one: its reply box mounts afresh from the shared draft on each switch.
   const pin =

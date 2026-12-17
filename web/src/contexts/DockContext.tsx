@@ -38,9 +38,11 @@ import {
   AGENT_DOCK_OPEN_PREF,
   AGENT_DOCK_WIDTH_PREF,
   agentFallback,
+  afterAgentClose,
   agentFallbackDue,
   ASSISTANT_OPEN_PREF,
   ASSISTANT_WIDTH_PREF,
+  closeAskKept,
   DOCK_OPEN_PREF,
   DOCK_PIN_FOLDED_PREF,
   DOCK_VIEW_PREF,
@@ -665,12 +667,48 @@ export function DockProvider({ children }: { children: ReactNode }) {
   }, [])
 
   // The close each item's user last asked for, itemKey -> Weaver session ID; a ref, so a close re-renders nothing.
+  // An ask lives only while the dock shows its item on the agent view ("The dock moves on after a close the
+  // user asked for"): noteAgentClose records none the dock is not showing then, and the effect below forgets an
+  // ask once the dock shows anything else, so a user who goes elsewhere and comes back to the ended session
+  // is not sent away.
   const closeAsks = useRef(new Map<string, string>())
   const noteAgentClose = useCallback((item: DockItem, sessionId: string) => {
-    closeAsks.current.set(itemKey(refOfDockItem(item)), sessionId)
+    const key = itemKey(refOfDockItem(item))
+    if (closeAskKept(key, displayRef.current)) closeAsks.current.set(key, sessionId)
   }, [])
-  // Nothing reads the asks yet, so seeing a close end does nothing.
-  const agentCloseSeen = useCallback(() => {}, [])
+  useEffect(() => {
+    for (const key of closeAsks.current.keys()) {
+      if (!closeAskKept(key, displayRef.current)) closeAsks.current.delete(key)
+    }
+  }, [shownItemKey, shownView])
+  // The dock saw the session of an ask end or fail its close. Either way the ask is spent; only an end moves
+  // the dock, and a failure leaves the pane, whose error and Retry close are what the user needs. A session
+  // with no ask moves nothing. Reads state through refs, so it is stable for the provider's life.
+  const agentCloseSeen = useCallback(
+    (item: DockItem, sessionId: string, outcome: 'ended' | 'failed') => {
+      const ref = refOfDockItem(item)
+      const key = itemKey(ref)
+      if (closeAsks.current.get(key) !== sessionId) return
+      closeAsks.current.delete(key)
+      if (outcome === 'failed') return
+      const next = afterAgentClose(agentsRef.current, ref, route.current.item, halvesRef.current)
+      switch (next.to) {
+        case 'agent':
+          commit(onPick(stateRef.current, next.item, chatIdFor(next.item), { ask: false, override: null }).state)
+          break
+        case 'page':
+          showPageItem().catch(() => {})
+          break
+        case 'assistant':
+          chooseView('assistant')
+          break
+        case 'hide':
+          setOpen(false)
+          break
+      }
+    },
+    [commit, chatIdFor, showPageItem, chooseView, setOpen],
+  )
 
   const setPinFolded = useCallback(
     (v: boolean) => {

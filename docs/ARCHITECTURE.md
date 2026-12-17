@@ -1699,7 +1699,16 @@ never passes through a page with no item) beside the shown one, set in the same 
   page's item on the view the dock shows now. A page with no item (a list, the graph) marks the top
   line instead, except while the dock shows the item that page's own selection put there
   (`showItem`, remembered until the pathname changes); on the Agents workspace the shown item is
-  the page's subject, so it is never marked. Both chats type into one message box,
+  the page's subject, so it is never marked. The provider also keeps the closes asked in this tab
+  (`closeAsks`, item key to session id; `noteAgentClose`, called by `useCloseAgents`), only while
+  the dock shows that item on the agent view (`closeAskKept`): an ask made while it shows anything
+  else is never kept, and one is forgotten as soon as the dock shows anything else. The dock
+  reads the shown item's live session view; when it is an asked session that has ended, or whose
+  close failed, it calls `agentCloseSeen`, which forgets the ask. An end then moves the dock on
+  (`afterAgentClose`, `web/src/utils/dock.ts`): to the first of the user's agents that needs an
+  answer, else the first that finished, the closed item excepted; else to the page's item when it
+  is another (`showPageItem`); else to the assistant view with that half, or hiding the dock
+  without. A failed close moves nothing, and a session that ends with no ask moves nothing. Both chats type into one message box,
   `MessageBox` (`web/src/components/chat/MessageBox.tsx`): the assistant's `AssistantInput` (the panel and the
   temp chat) turns on its `/` and `@` pickers, and the agent's `ReplyBox` sets loom's byte limit and
   the kept draft; its text field sits behind `MessageField`, the one place a richer editor would

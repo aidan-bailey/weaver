@@ -5,7 +5,7 @@ import type { Session } from '@/api/loomTypes'
 import { dockAvailable, type DockItem } from '@/utils/agentDock'
 import { agentBadge } from '@/utils/agentSession'
 import { itemKey, shownRef, type DockView, type TabState } from '@/utils/assistantTabs'
-import { entryReason, isWaitingOnUser, stillWaiting } from '@/utils/needsYou'
+import { entryReason, isWaitingOnUser, stillWaiting, waitKind } from '@/utils/needsYou'
 import { isSystemAdmin, type NavUser } from '@/utils/sidebarNav'
 
 // The one dock's rules (design: docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md,
@@ -119,6 +119,34 @@ export function agentFallback(last: AssistantItemRef | null, rows: MyAgentSessio
   const active = rows.filter((r) => !r.ended_at)
   const pick = active.find((r) => isWaitingOnUser(r)) ?? active[0]
   return pick ? refOfAgentRow(pick) : null
+}
+
+/** Where the dock goes when a session closed from it has ended ("The dock moves on after a close the user asked for"). */
+export type AfterClose = { to: 'agent'; item: AssistantItemRef } | { to: 'page' } | { to: 'assistant' } | { to: 'hide' }
+
+/**
+ * afterAgentClose: where the dock goes once the session of `closed` has ended: the first of the user's
+ * agents that needs an answer, else the first that finished and awaits review (the closed item never,
+ * even while its row still looks live; a closing row waits on nobody, by `waitKind`), else the page's
+ * item when it is another than the closed one, else the assistant view with that half, else the dock hides.
+ */
+export function afterAgentClose(
+  rows: MyAgentSession[] | undefined,
+  closed: AssistantItemRef,
+  pageItem: AssistantItemRef | null,
+  halves: DockHalves,
+): AfterClose {
+  const closedKey = itemKey(closed)
+  const others = (rows ?? []).filter((r) => itemKey(refOfAgentRow(r)) !== closedKey)
+  const pick = others.find((r) => waitKind(r) === 'answer') ?? others.find((r) => waitKind(r) === 'review')
+  if (pick) return { to: 'agent', item: refOfAgentRow(pick) }
+  if (pageItem && itemKey(pageItem) !== closedKey) return { to: 'page' }
+  return halves.assistant ? { to: 'assistant' } : { to: 'hide' }
+}
+
+/** closeAskKept: a close asked here stays remembered only while the dock shows its item (by key) on the agent view. */
+export function closeAskKept(askKey: string, display: DockDisplay): boolean {
+  return display.view === 'agent' && display.shown.kind === 'item' && itemKey(display.shown.item) === askKey
 }
 
 /** The saved values the dock reads, as the preference store holds them (any JSON). */

@@ -1,7 +1,7 @@
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { test, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { driveAgent, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
+import { driveAgent, killStubSession, loomSessionId, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
 import { reloadReadingPreferences } from '../../lib/preferences';
 
 const FIRST_TURN = 'I read the item and have a question before I start.';
@@ -19,6 +19,22 @@ const topLineOf = (dock: Locator) => dock.getByTestId('dock-top-line');
 
 /** The top line names the item `displayId` (its ID, then its title). */
 const names = (displayId: string) => new RegExp(`^${displayId}( |$)`);
+
+/** Closes the session the dock shows, with the wrap-up skipped so the worker's next ticks end it. */
+async function closeShownSession(page: Page, dock: Locator): Promise<void> {
+  await dock.getByRole('button', { name: 'Close session', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByTestId('skip-wrap-up').check();
+  await dialog.getByRole('button', { name: 'Close session', exact: true }).click();
+  await expect(dialog).toHaveCount(0, { timeout: 15000 });
+}
+
+/** Waits until loom's session `id` is deleted, which the worker's close does last but for ending the row. */
+async function untilLoomSessionKilled(request: APIRequestContext, id: number): Promise<void> {
+  await expect
+    .poll(async () => (await stubSessions(request)).find((x) => x.id === id)?.killed ?? false, { timeout: 150_000, intervals: [2000] })
+    .toBe(true);
+}
 
 /** Picks a default-namespace item's row from the dock's list, opening the list first; a pick never navigates. */
 async function pickAgent(dock: Locator, displayId: string): Promise<void> {
@@ -500,6 +516,78 @@ test.describe('Agents dock', () => {
         await saved;
         await page.reload();
         await expect(dock).toBeVisible({ timeout: 15000 });
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('after a close asked here the dock leaves the ended session for the next agent waiting', async ({ page, request, testUser, testProject }) => {
+      // The worker's close task ticks every 30 s, and the row ends on a tick after the loom session is deleted.
+      test.setTimeout(240_000);
+      const { repo, a, idA, idB } = await twoAgentItems(request, testUser, testProject);
+      try {
+        const loomId = await loomSessionId(request, testUser, testProject.key, a.item_number);
+        await page.goto(`/d/projects/${testProject.key}/items/${a.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await expect(topLineOf(dock)).toHaveText(names(idA), { timeout: 15000 });
+        await expect(dock.getByText(FIRST_TURN)).toBeVisible({ timeout: 15000 });
+
+        await closeShownSession(page, dock);
+        await untilLoomSessionKilled(request, loomId);
+
+        await expect(topLineOf(dock)).toHaveText(names(idB), { timeout: 60_000 });
+        await expect(dock.getByText('This agent session has ended.')).toHaveCount(0);
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('a session that ends without an ask keeps its pane', async ({ page, request, testUser, testProject }) => {
+      const { repo, a, idA } = await twoAgentItems(request, testUser, testProject);
+      try {
+        const loomId = await loomSessionId(request, testUser, testProject.key, a.item_number);
+        await page.goto(`/d/projects/${testProject.key}/items/${a.item_number}`);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await expect(topLineOf(dock)).toHaveText(names(idA), { timeout: 15000 });
+        await expect(dock.getByText(FIRST_TURN)).toBeVisible({ timeout: 15000 });
+
+        // Loom reports the session gone, and a read of the item's session (the one that sees loom's 404) ends the row.
+        await killStubSession(request, loomId);
+        const url = `/api/v1/default/projects/${testProject.key}/items/${a.item_number}/agent-session`;
+        await expect
+          .poll(async () => (await (await page.request.get(url, { headers: { Authorization: `Bearer ${testUser.token}` } })).json()).data.session.ended_at, {
+            timeout: 30_000,
+          })
+          .toEqual(expect.any(String));
+
+        await expect(dock.getByText('This agent session has ended.')).toBeVisible({ timeout: 30_000 });
+        // B, which waits on an answer, is not where the dock went.
+        await page.waitForTimeout(1500);
+        await expect(topLineOf(dock)).toHaveText(names(idA));
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('the dock hides when nothing else waits', async ({ page, request, testUser, testProject }) => {
+      test.setTimeout(240_000);
+      const { repo, item, displayId } = await setUpAgentItem(request, testUser, testProject);
+      try {
+        await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+        const loomId = await loomSessionId(request, testUser, testProject.key, item.item_number);
+        // A page with no item: the agent view shows the only agent by its fallback.
+        await page.goto('/d/projects');
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await expect(topLineOf(dock)).toHaveText(names(displayId), { timeout: 15000 });
+        await expect(dock.getByText(FIRST_TURN)).toBeVisible({ timeout: 15000 });
+
+        await closeShownSession(page, dock);
+        await untilLoomSessionKilled(request, loomId);
+
+        await expect(page.getByTestId('dock')).toHaveCount(0, { timeout: 60_000 });
       } finally {
         await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
       }

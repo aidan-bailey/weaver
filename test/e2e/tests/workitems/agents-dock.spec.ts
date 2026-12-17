@@ -592,6 +592,35 @@ test.describe('Agents dock', () => {
         await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
       }
     });
+
+    test('a dock shown again after the session ended, with the page left in between, moves on to the next agent waiting', async ({ page, request, testUser, testProject }) => {
+      test.setTimeout(240_000);
+      const { repo, a, idA, idB } = await twoAgentItems(request, testUser, testProject);
+      try {
+        const loomId = await loomSessionId(request, testUser, testProject.key, a.item_number);
+        // The Agents workspace draws the agent itself, so the dock never opens here and its agents list is never read.
+        await page.goto(`/user/agents/d/${idA}`);
+        const rail = page.getByRole('navigation', { name: 'Your agents', exact: true });
+        await expect(rail.getByTestId('agent-workspace-row')).toHaveCount(2, { timeout: 15000 });
+        await rail.getByRole('button', { name: `Close the agent session for ${idA}`, exact: true }).click();
+        const dialog = page.getByRole('dialog');
+        await dialog.getByTestId('skip-wrap-up').check();
+        await dialog.getByRole('button', { name: 'Close session', exact: true }).click();
+        await expect(dialog).toHaveCount(0, { timeout: 15000 });
+        await untilLoomSessionKilled(request, loomId);
+
+        // Leave the workspace by a link (a reload would forget the ask), then show the dock: the ended session
+        // sends it to B, which waits on an answer; an agents list not yet read must not send it nowhere.
+        await page.getByRole('link', { name: 'Projects', exact: true }).first().click();
+        await expect(page).toHaveURL(/\/d\/projects/);
+        await toggleOf(page).click();
+        const dock = dockOf(page);
+        await expect(topLineOf(dock)).toHaveText(names(idB), { timeout: 60_000 });
+        await expect(dock.getByText('This agent session has ended.')).toHaveCount(0);
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
   });
 
   test.describe('on a phone', () => {

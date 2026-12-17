@@ -8,6 +8,7 @@ import {
   afterAgentClose,
   agentFallback,
   agentFallbackDue,
+  agentsAnswered,
   closeAskKept,
   dockDisplay,
   dockHalves,
@@ -541,5 +542,18 @@ describe('closeAskKept: an ask lives while the dock shows its item on the agent 
     expect(closeAskKept(key, disp('agent', { kind: 'item', item: ref(1, 'other') }))).toBe(false)
     expect(closeAskKept(key, disp('assistant', { kind: 'general' }))).toBe(false)
     expect(closeAskKept(key, disp('agent', { kind: 'agents' }))).toBe(false)
+  })
+})
+
+describe('agentsAnswered: a close\'s end waits for the agents list', () => {
+  it('is false while the list has neither rows nor an error', () => {
+    expect(agentsAnswered(undefined, null)).toBe(false)
+    expect(agentsAnswered(undefined, undefined)).toBe(false)
+  })
+
+  it('is true with rows, an empty list, or an error', () => {
+    expect(agentsAnswered([agent(ref(1), 'working')], null)).toBe(true)
+    expect(agentsAnswered([], null)).toBe(true)
+    expect(agentsAnswered(undefined, new Error('down'))).toBe(true)
   })
 })

@@ -144,6 +144,15 @@ export function afterAgentClose(
   return halves.assistant ? { to: 'assistant' } : { to: 'hide' }
 }
 
+/**
+ * agentsAnswered: the user's agents list has answered, with rows or an error. A close's end is acted on only
+ * then: `afterAgentClose` picks the next agent from the list, and a dock just shown has not loaded it yet,
+ * where "no rows" would read as "no agents waiting".
+ */
+export function agentsAnswered(rows: MyAgentSession[] | undefined, error: unknown): boolean {
+  return rows !== undefined || !!error
+}
+
 /** closeAskKept: a close asked here stays remembered only while the dock shows its item (by key) on the agent view. */
 export function closeAskKept(askKey: string, display: DockDisplay): boolean {
   return display.view === 'agent' && display.shown.kind === 'item' && itemKey(display.shown.item) === askKey

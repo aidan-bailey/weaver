@@ -23,7 +23,7 @@ import { workspacePath } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
 import type { AssistantScreen } from '@/api/assistantTypes'
 import { listModel, shownItem, type ListRow, type LiveTabState } from '@/utils/assistantList'
-import { activeAgentRow, dockItemOf, dockLabelKeys, DOCK_WIDTH_PREF, pinShown } from '@/utils/dock'
+import { activeAgentRow, agentsAnswered, dockItemOf, dockLabelKeys, DOCK_WIDTH_PREF, pinShown } from '@/utils/dock'
 import { shownConversation } from '@/utils/assistantTabs'
 import { dockTabs } from '@/utils/dockTabs'
 import { itemPath } from '@/utils/globalView'
@@ -123,16 +123,20 @@ export function Dock(): ReactElement {
   const liveView = useRefreshStaleAgentRows(display.view === 'agent' || (display.loomTabShown && agentRow) ? agentItem : null, agents)
   // A session this dock asked to close that its view shows ended (or its close failed) is told to the provider,
   // which holds the ask and moves the dock on. Keyed on what is read, not the view's identity, so a poll that
-  // changes nothing says nothing twice; a dock shown after the session ended says it on mount.
+  // changes nothing says nothing twice; a dock shown after the session ended says it on mount. An end waits for
+  // the agents list to answer (data or an error): the provider picks the next agent from it, and a dock just
+  // shown has not loaded it yet. A failure needs no list.
   const liveSession = liveView?.session
   const liveSessionId = liveSession?.id
   const liveEnded = !!liveSession?.ended_at
   const liveCloseFailed = isCloseFailed(liveSession)
+  const listAnswered = agentsAnswered(agents, agentsError)
   useEffect(() => {
     if (display.view !== 'agent' || !agentItem || !liveSessionId) return
-    if (liveEnded) agentCloseSeen(agentItem, liveSessionId, 'ended')
-    else if (liveCloseFailed) agentCloseSeen(agentItem, liveSessionId, 'failed')
-  }, [display.view, agentItem, liveSessionId, liveEnded, liveCloseFailed, agentCloseSeen])
+    if (liveEnded) {
+      if (listAnswered) agentCloseSeen(agentItem, liveSessionId, 'ended')
+    } else if (liveCloseFailed) agentCloseSeen(agentItem, liveSessionId, 'failed')
+  }, [display.view, agentItem, liveSessionId, liveEnded, liveCloseFailed, listAnswered, agentCloseSeen])
   // The pin shows while the Inbox would list the item's agent, and only on the assistant view, so the
   // hidden pane never holds one: its reply box mounts afresh from the shared draft on each switch.
   const pin =

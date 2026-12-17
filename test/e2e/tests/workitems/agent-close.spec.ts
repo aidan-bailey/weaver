@@ -21,6 +21,18 @@ async function confirmClose(page: Page): Promise<void> {
   await dialog.getByRole('button', { name: 'Close session', exact: true }).click();
 }
 
+/**
+ * The dock leaves a session whose close was asked in it once the session ends (agents only: it hides). Asserts that,
+ * then goes back to the ended session on purpose, as a user would, and asserts the dock stays on it.
+ */
+async function returnToEndedSession(page: Page): Promise<void> {
+  await expect(page.getByTestId('dock')).toHaveCount(0, { timeout: 150000 });
+  await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+  await expect(dockOf(page)).toBeVisible();
+  await expect(dockOf(page).getByText('This agent session has ended.')).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId('dock')).toHaveCount(1);
+}
+
 test.describe('Closing an agent session', () => {
   test('close a session, then read its archived chats and download the zip', async ({ page, request, testUser, testProject }) => {
     // The worker's loom.close ticks every 30 s: one tick sends the wrap-up, the next sees the finished turn and runs the rest.
@@ -53,6 +65,7 @@ test.describe('Closing an agent session', () => {
       await expect(closingOrArchived.filter({ visible: true }).first()).toBeVisible({ timeout: 15000 });
 
       // The worker asks for the wrap-up, waits for the turn, then pauses, copies the chats, archives the zip and deletes the loom session.
+      await returnToEndedSession(page);
       const archives = page.getByRole('region', { name: 'Archived chats', exact: true });
       await expect(archives.getByRole('heading', { name: 'Archived chats', exact: true })).toBeVisible({ timeout: 120000 });
       await expect(page.getByRole('button', { name: 'Close session', exact: true })).toHaveCount(0);
@@ -129,6 +142,7 @@ test.describe('Closing an agent session', () => {
       await page.getByRole('button', { name: 'Skip wrap-up', exact: true }).click();
       await page.getByRole('button', { name: 'Confirm', exact: true }).click();
 
+      await returnToEndedSession(page);
       const archives = page.getByRole('region', { name: 'Archived chats', exact: true });
       await expect(archives.getByRole('heading', { name: 'Archived chats', exact: true })).toBeVisible({ timeout: 90000 });
 

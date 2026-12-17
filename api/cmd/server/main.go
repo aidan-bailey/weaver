@@ -42,6 +42,14 @@ import (
 // commitSHA is set at build time via -ldflags.
 var commitSHA = "dev"
 
+// Docker's default stop grace period is 10 s before it kills the process, so
+// the whole shutdown stays inside it: the HTTP drain may take httpDrainBudget,
+// and the activity log's flush gets what is left of shutdownBudget.
+const (
+	shutdownBudget  = 10 * time.Second
+	httpDrainBudget = 7 * time.Second
+)
+
 // minTransitionActionTimeout is the floor under which LOOM_TRANSITION_ACTION_TIMEOUT
 // warns: loom's Create takes up to 60 s, plus a margin.
 const minTransitionActionTimeout = 65 * time.Second
@@ -1589,13 +1597,16 @@ func main() {
 		}
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(baseCtx, 10*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(baseCtx, shutdownBudget)
 	defer cancel()
 
 	// Flush the activity log after the HTTP server has stopped taking requests,
 	// whether or not it stopped cleanly, and before the NATS connection and the
-	// database close.
-	shutdownErr := srv.Shutdown(shutdownCtx)
+	// database close. The drain has its own share of the budget, so a slow one
+	// leaves the flush the rest rather than an expired context.
+	drainCtx, cancelDrain := context.WithTimeout(shutdownCtx, httpDrainBudget)
+	shutdownErr := srv.Shutdown(drainCtx)
+	cancelDrain()
 	activityLog.Shutdown(shutdownCtx)
 	if shutdownErr != nil {
 		log.Fatal().Err(shutdownErr).Msg("server shutdown error")

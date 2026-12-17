@@ -177,10 +177,10 @@ export function useOpenPullRequest(projectKey: string, itemNumber: number, names
   return useMutation({
     mutationFn: (body: OpenPullRequestInput) => openPullRequest(projectKey, body, namespace),
     onSuccess: () => invalidateItemPullRequests(qc, projectKey, itemNumber, namespace),
-    onError: (err) =>
-      openConflictKind(getErrorKey(err), getErrorParams(err)) === 'session'
-        ? invalidateItemPullRequests(qc, projectKey, itemNumber, namespace)
-        : undefined,
+    // Not awaited: the caller hears of the refusal at once, and the refetches land behind it.
+    onError: (err) => {
+      if (openConflictKind(getErrorKey(err), getErrorParams(err)) === 'session') void invalidateItemPullRequests(qc, projectKey, itemNumber, namespace)
+    },
   })
 }
 

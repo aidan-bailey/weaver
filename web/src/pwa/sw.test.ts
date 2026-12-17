@@ -207,19 +207,23 @@ describe('the service worker', () => {
     expect(openWindow).toHaveBeenCalledWith('https://weaver.example/user/feed')
   })
 
-  it('ignores a link to another origin', async () => {
-    const client: FakeClient = {
-      navigate: vi.fn(() => Promise.resolve(null)),
-      focus: vi.fn(() => Promise.resolve(null)),
-    }
+  it('opens the Feed on its own origin for a link to another origin, never the foreign one', async () => {
+    const navigate = vi.fn(() => Promise.resolve(null))
+    const client: FakeClient = { navigate, focus: vi.fn(() => Promise.resolve(null)) }
     matchAll.mockResolvedValue([client])
 
     const notification = await click('https://evil.example/x')
 
     expect(notification.close).toHaveBeenCalled()
-    expect(client.navigate).not.toHaveBeenCalled()
-    expect(client.focus).not.toHaveBeenCalled()
+    expect(navigate.mock.calls).toEqual([['https://weaver.example/user/feed']])
+    expect(client.focus).toHaveBeenCalled()
     expect(openWindow).not.toHaveBeenCalled()
+
+    // With no window open the Feed opens in a new one.
+    matchAll.mockResolvedValue([])
+    await click('https://evil.example/x')
+    expect(openWindow).toHaveBeenCalledWith('https://weaver.example/user/feed')
+    expect(openWindow).not.toHaveBeenCalledWith(expect.stringContaining('evil.example'))
   })
 
   it('resolves a relative link against its own origin', async () => {

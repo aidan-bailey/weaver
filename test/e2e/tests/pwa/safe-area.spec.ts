@@ -152,6 +152,19 @@ test('a wide modal taller than the screen stays between the island and the home 
   await expectPanelClearsBothInsets(page, page.getByRole('dialog'));
 });
 
+test('a wide modal keeps clear of the side insets in landscape', async ({ page, testProject }) => {
+  await open(page, `/d/projects/${testProject.key}/items`);
+  await insets(page, '--safe-left:59px;--safe-right:59px');
+  await page.getByRole('button', { name: 'New', exact: true }).click();
+  const panel = page.getByRole('dialog');
+  await expect(panel).toBeVisible();
+  // The panel is inside the insets, not the 1rem a browser tab leaves: a label near its edge would sit
+  // under the island's band.
+  const box = (await panel.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(59 - 0.5);
+  expect(box.x + box.width).toBeLessThanOrEqual(PHONE.width - 59 + 0.5);
+});
+
 test('a default-size modal taller than the screen stays between the island and the home indicator', async ({ page, testProject }) => {
   await open(page, `/d/projects/${testProject.key}/items`);
   await insets(page, `--safe-top:${TOP}px;--safe-bottom:${BOTTOM}px`);

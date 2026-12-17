@@ -46,7 +46,8 @@ self.addEventListener('notificationclick', (event) => {
   event.waitUntil(openLink(event.notification.data && event.notification.data.navigate))
 })
 
-// Sends an open window to the link, or opens one. A link to another origin is ignored.
+// Sends an open window to the link, or opens one. A link to another origin (a BASE_URL that is not the
+// address the app was installed from) opens the Feed on this worker's own origin: never the foreign one.
 async function openLink(link) {
   let url
   try {
@@ -54,7 +55,7 @@ async function openLink(link) {
   } catch {
     return
   }
-  if (url.origin !== self.location.origin) return
+  if (url.origin !== self.location.origin) url = new URL(FEED_LINK, self.location.origin)
   const target = url.href
 
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })

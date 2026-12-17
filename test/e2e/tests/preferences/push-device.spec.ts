@@ -1,4 +1,6 @@
-import { test, expect } from '../../lib/fixtures';
+import { test, expect, getAdminToken } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+import { createLoggedInUser } from '../../lib/loom';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { randomUUID } from 'crypto';
 
@@ -223,5 +225,55 @@ test.describe('This device (Web Push)', () => {
     await expect(section(page).getByText("This device isn't subscribed any more. Turn notifications on again.")).toBeVisible();
     await expect(page.getByRole('button', { name: 'Send a test' })).toHaveCount(0);
     expect(sent).toHaveLength(2);
+  });
+
+  // Whose device it is (ADEVT-1568): the browser's subscription belongs to whoever is signed in. The
+  // Preferences section restores it too, so these tests open other pages.
+  test('signing in anywhere stores the device the browser holds', async ({ page }) => {
+    stored = await stubPush(page, { permission: 'granted', subscribed: true });
+    const restores = page.waitForResponse(isStore('POST'));
+    await page.goto('/d/projects');
+    const restored = await restores;
+    expect(restored.status()).toBe(204);
+    expect(JSON.parse(restored.request().postData() ?? '{}').endpoint).toBe(stored);
+  });
+
+  test('signing out removes the device, then shows the login page', async ({ page, testUser }) => {
+    stored = await stubPush(page, { permission: 'granted', subscribed: true });
+    const restores = page.waitForResponse(isStore('POST'));
+    await page.goto('/d/projects');
+    await restores;
+
+    const deletes = page.waitForResponse(isStore('DELETE'));
+    // The user menu in the top bar (the first nav).
+    await page.locator('nav').first().getByRole('button', { name: testUser.displayName }).click();
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    const deleted = await deletes;
+    expect(deleted.status()).toBe(204);
+    expect(new URL(deleted.url()).searchParams.get('endpoint')).toBe(stored);
+    await expect(page).toHaveURL(/\/login/, { timeout: 10000 });
+  });
+
+  test('a customer-only user has no device section', async ({ browser, request, testUser, testProject }) => {
+    const customer = await createLoggedInUser(request, getAdminToken(), `e2e-customer-${randomUUID().slice(0, 8)}@test.local`, 'E2E Customer');
+    try {
+      await api.addMember(request, testUser.token, testProject.key, customer.id, 'customer');
+      const context = await browser.newContext({
+        storageState: { cookies: [], origins: [{ origin: BASE_URL, localStorage: [{ name: 'weaver_token', value: customer.token }] }] },
+      });
+      try {
+        const page = await context.newPage();
+        await stubPush(page, { permission: 'granted', subscribed: true });
+        await page.goto('/preferences/notifications');
+        // The page is drawn (its Email block shows) and has no "This device" section, so the absence is real.
+        await expect(page.getByRole('heading', { name: 'Email', exact: true })).toBeVisible({ timeout: 15000 });
+        await expect(section(page)).toHaveCount(0);
+        await expect(page.getByRole('heading', { name: 'This device', exact: true })).toHaveCount(0);
+      } finally {
+        await context.close();
+      }
+    } finally {
+      await api.deactivateUser(request, getAdminToken(), customer.id).catch(() => {});
+    }
   });
 });

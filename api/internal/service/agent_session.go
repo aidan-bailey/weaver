@@ -1936,6 +1936,9 @@ func (s *AgentSessionService) endGone(ctx context.Context, row *model.LoomSessio
 // recordGone records that row's session, which loom no longer has, was ended,
 // on behalf of by. closeStep is the step a close ended in (closed or failed,
 // by whether its chats were stored), or "" for a session that was not closing.
+// It is the in-memory row's view: EndGone decides the stored step from the
+// store's own archived_at, so this one may be a step behind it. The stored row
+// and the session.close.* entries carry the stored step.
 func (s *AgentSessionService) recordGone(ctx context.Context, row *model.LoomSession, by *uuid.UUID, closeStep string) {
 	e := withErrorKey(sessionEntry("session.gone", model.ServerLogTriggerSchedule, row, by), "agent_session_gone")
 	if closeStep != "" {

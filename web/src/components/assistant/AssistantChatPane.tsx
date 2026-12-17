@@ -65,7 +65,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
   const { adoptDraft, retryTabs, clearPrefill } = useDockActions()
   const { assistantAgents } = useDockFrame()
   const queryClient = useQueryClient()
-  const { picks: heldPicks, dropPickFor, dropSentFor, forgetChat, setPanel } = useScreens()
+  const { picks: heldPicks, dropPickFor, sendingFor, sendEndedFor, dropSentFor, forgetChat, setPanel } = useScreens()
   const location = useLocation()
   const status = useAssistantStatus(active)
 
@@ -230,12 +230,14 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
     // send was accepted; a failed send keeps them held.
     const sentPicks = withPicks ? held : NO_PICKS
     const key = beginSend(conversationId, text, tagged, storedPicks(sentPicks))
+    sendingFor(conversationId, sentPicks)
     try {
       const m = await send.mutateAsync({ conversationId, text, context, tags, picks: picksForSend(sentPicks) })
       confirmSend(key, m.id)
       dropSentFor(conversationId, sentPicks)
       return true
     } catch (err) {
+      sendEndedFor(conversationId, sentPicks)
       dropSend(key)
       reportSendError(err)
       reload() // shows the real turn state, or the turn already running

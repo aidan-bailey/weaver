@@ -31,6 +31,29 @@ export function holdPick(held: HeldPick[], p: HeldPick, inFlight: readonly HeldP
   return [...held, p].slice(-MAX_HELD_PICKS)
 }
 
+/** The picks each chat's running send carries, which holdPick takes as its `inFlight`. */
+export interface InFlightPicks {
+  /** A send of `sent` began on `conv`. */
+  begin(conv: string, sent: readonly HeldPick[]): void
+  /** The send of `sent` ended; a later send's list, which replaced it, stays. */
+  end(conv: string, sent: readonly HeldPick[]): void
+  /** The chat's list goes, whatever send began it. */
+  clear(conv: string): void
+  of(conv: string): readonly HeldPick[]
+}
+
+export function createInFlightPicks(): InFlightPicks {
+  const lists = new Map<string, readonly HeldPick[]>()
+  return {
+    begin: (conv, sent) => void lists.set(conv, sent),
+    end: (conv, sent) => {
+      if (lists.get(conv) === sent) lists.delete(conv)
+    },
+    clear: (conv) => void lists.delete(conv),
+    of: (conv) => lists.get(conv) ?? [],
+  }
+}
+
 /** Removes the pick at `index`; an index outside the list leaves it. */
 export function dropPick(held: HeldPick[], index: number): HeldPick[] {
   return index < 0 || index >= held.length ? held : held.filter((_, i) => i !== index)

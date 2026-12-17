@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_HELD_PICKS, dropPick, dropSent, holdPick, pickLabel, picksForSend, storedPicks, type HeldPick } from '@/utils/screenPicks'
+import { MAX_HELD_PICKS, createInFlightPicks, dropPick, dropSent, holdPick, pickLabel, picksForSend, storedPicks, type HeldPick } from '@/utils/screenPicks'
 
 function pick(choice: string, over: Partial<HeldPick> = {}): HeldPick {
   return { screen: 'id-3', screenNumber: 3, title: 'Where?', choice, text: `Text ${choice}`, id: null, ...over }
@@ -140,5 +140,36 @@ describe('storedPicks', () => {
       { screen_number: 3, title: 'Where?', choice: 'b', text: 'Text b', id: 'el-1' },
     ])
     expect('id' in out[0]).toBe(false)
+  })
+})
+
+describe('createInFlightPicks', () => {
+  it('holds a chat\'s sending picks until its send ends, and keeps chats apart', () => {
+    const f = createInFlightPicks()
+    const sent = [pick('a')]
+    f.begin('c1', sent)
+    expect(f.of('c1')).toBe(sent)
+    expect(f.of('c2')).toEqual([])
+    f.end('c1', sent)
+    expect(f.of('c1')).toEqual([])
+  })
+
+  it('lets only the send that began the list end it: an earlier send settling late leaves a later one in flight', () => {
+    const f = createInFlightPicks()
+    const first = [pick('a')]
+    const second = [pick('b')]
+    f.begin('c1', first)
+    f.begin('c1', second)
+    f.end('c1', first)
+    expect(f.of('c1')).toBe(second)
+    f.end('c1', second)
+    expect(f.of('c1')).toEqual([])
+  })
+
+  it('clear drops a chat\'s list whatever send began it', () => {
+    const f = createInFlightPicks()
+    f.begin('c1', [pick('a')])
+    f.clear('c1')
+    expect(f.of('c1')).toEqual([])
   })
 })

@@ -231,8 +231,9 @@ type ConsumerOptions struct {
 	Logger     zerolog.Logger
 
 	// WriteTimeout bounds each Write to the sink, the batch and each entry on
-	// its own; default 10s. A write that ends because it ran out of time is an
-	// outage signal, never evidence of poison, and ends the pass.
+	// its own; default 10s. A write that ends because it ran out of time is
+	// never evidence of poison and ends the pass; the pass waits out an outage
+	// before the next fetch only when it wrote nothing.
 	WriteTimeout time.Duration
 
 	outageWait time.Duration // tests only: how long a pass that wrote nothing waits; default fetchRetryWait
@@ -257,9 +258,10 @@ type ConsumerOptions struct {
 // DropWriteFailed. Every other refused entry is negatively acknowledged with a
 // delay and nothing is counted, and a pass that wrote nothing and holds such an
 // entry (an outage) waits before it fetches again. Each write has its own
-// timeout (WriteTimeout), and one that runs out is an outage signal, never
-// poison: a batch that times out skips the single writes, and a single that
-// times out ends the pass, leaving it and the entries after it unattempted.
+// timeout (WriteTimeout), and one that runs out is never poison: a batch that
+// times out skips the single writes, and a single that times out ends the
+// pass, leaving it and the entries after it unattempted; that pass waits out an
+// outage only when it wrote nothing.
 // Suspects are kept in memory, so a restart forgives them. A poison entry that
 // only ever arrives alone, never beside an entry that is written, is never
 // suspected: it stays in the stream until the stream's age limit removes it.
@@ -361,10 +363,12 @@ func (c *Consumer) subscribe(ctx context.Context) (*nats.Subscription, context.C
 		AckPolicy:     nats.AckExplicitPolicy,
 		MaxDeliver:    -1, // an outage may redeliver a good entry many times
 		MaxAckPending: maxAckPending,
-		// Above the worst pass of one batch timeout plus one single timeout,
-		// so the server does not deliver a batch again while its pass is still
-		// writing it one entry at a time.
-		AckWait: 3 * c.o.WriteTimeout,
+		// At least three write timeouts, and never under 30 s, so a pass's
+		// batch and its first single writes are not delivered again while the
+		// pass still writes them. A refused batch written one entry at a time
+		// can outlast it; a redelivery is harmless, since the store ignores an
+		// ID it already holds.
+		AckWait: max(3*c.o.WriteTimeout, 30*time.Second),
 	}, nats.Context(setupCtx)); err != nil {
 		return nil, nil, fmt.Errorf("creating consumer %s: %w", ConsumerName, err)
 	}

@@ -1148,19 +1148,32 @@ func TestConsumer_UndecodableMessageIsTerminated(t *testing.T) {
 // single's: a message the server redelivers within that time would be written
 // twice and its poison count raised twice in one pass.
 func TestConsumer_AckWaitOutlastsAPass(t *testing.T) {
-	_, url := startTestNATS(t)
-	js := newTestJS(t, url)
-	const writeTimeout = 20 * time.Second // over half the server's default 30 s ack wait
-	startConsumer(t, js, &recordingSink{}, ConsumerOptions{MaxWait: 100 * time.Millisecond, WriteTimeout: writeTimeout})
+	for _, tc := range []struct {
+		name         string
+		writeTimeout time.Duration
+		want         time.Duration
+	}{
+		// Over half the server's default 30 s ack wait: three write timeouts.
+		{"long write timeout", 20 * time.Second, 60 * time.Second},
+		// A short write timeout keeps the 30 s floor, so a loaded host's
+		// fetch-to-ack gap does not redeliver what a pass is still writing.
+		{"short write timeout", 50 * time.Millisecond, 30 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, url := startTestNATS(t)
+			js := newTestJS(t, url)
+			startConsumer(t, js, &recordingSink{}, ConsumerOptions{MaxWait: 100 * time.Millisecond, WriteTimeout: tc.writeTimeout})
 
-	var info *nats.ConsumerInfo
-	eventually(t, "the consumer to be created", func() bool {
-		var err error
-		info, err = js.ConsumerInfo(StreamName, ConsumerName)
-		return err == nil
-	})
-	if info.Config.AckWait < 2*writeTimeout {
-		t.Errorf("ack wait = %s, want at least %s (a batch timeout and a single's)", info.Config.AckWait, 2*writeTimeout)
+			var info *nats.ConsumerInfo
+			eventually(t, "the consumer to be created", func() bool {
+				var err error
+				info, err = js.ConsumerInfo(StreamName, ConsumerName)
+				return err == nil
+			})
+			if info.Config.AckWait != tc.want {
+				t.Errorf("ack wait = %s, want %s (the larger of three write timeouts and 30 s)", info.Config.AckWait, tc.want)
+			}
+		})
 	}
 }
 

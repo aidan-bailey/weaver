@@ -1,8 +1,18 @@
+import type { Locator, Page } from '@playwright/test';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { sendAgentReply, setUpAgentItem } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+
+/** Presses Tab until the focus is on the tooltip trigger that wraps `content` (its parent), as a keyboard user gets there. */
+async function tabTo(page: Page, content: Locator, max = 150): Promise<void> {
+  for (let i = 0; i < max; i++) {
+    await page.keyboard.press('Tab');
+    if (await content.evaluate((el) => el.parentElement !== null && el.parentElement === document.activeElement)) return;
+  }
+  throw new Error(`${max} presses of Tab never reached the trigger around ${content}`);
+}
 
 test.describe('Agent session cost', () => {
   test("shows a running session's cost and plan usage, its details on hover, and the update after a reply", async ({ page, request, testUser, testProject }) => {
@@ -31,6 +41,18 @@ test.describe('Agent session cost', () => {
       await expect(bar).toContainText('default · 5h 42% · 7d 18%');
       await expect(bar).toContainText('work · 5h 91% · 7d 64% · stale');
 
+      // The keyboard reaches both hovers: Tab stops on an account's usage (its As-of) and on the row's cost (its
+      // details), and Tab away hides the details again.
+      const listPriceNote = page.getByRole('tooltip').filter({ hasText: 'at API list prices, not a bill' });
+      const asOfNote = page.getByRole('tooltip').filter({ hasText: /^As of / });
+      await tabTo(page, bar.getByText('default · 5h 42% · 7d 18%', { exact: true }));
+      await expect(asOfNote).toBeVisible();
+      await tabTo(page, rowCost);
+      await expect(listPriceNote).toBeVisible();
+      await expect(asOfNote).toHaveCount(0);
+      await page.keyboard.press('Tab');
+      await expect(listPriceNote).toHaveCount(0);
+
       // Hovering the cost opens the details.
       await rowCost.hover();
       const tooltip = page.getByRole('tooltip');
@@ -39,6 +61,16 @@ test.describe('Agent session cost', () => {
       await expect(tooltip).toContainText('Account: default');
       await expect(tooltip).toContainText('claude-opus-5-5: $1.25');
       await page.screenshot({ path: test.info().outputPath('cost-hover.png') });
+
+      // A click on the cost arms the details twice, by the pointer and by the focus it takes; leaving before they show
+      // must leave them hidden.
+      await page.mouse.move(1, 1);
+      await expect(listPriceNote).toHaveCount(0);
+      await rowCost.click();
+      await page.mouse.move(1, 1);
+      // Past the show delay (300 ms): a timer the leave missed would have shown them by now.
+      await page.waitForTimeout(1000);
+      await expect(listPriceNote).toHaveCount(0);
 
       // A reply grows the stub's usage; the worker's sync stores it and the page's poll shows it.
       await sendAgentReply(request, testUser.token, testProject.key, item.item_number, 'go on');

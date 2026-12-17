@@ -30,6 +30,7 @@ import {
   onTabsListed,
   onViewChosen,
   showChatPlan,
+  stillWanted,
   type DockView,
   type TabState,
 } from '@/utils/assistantTabs'
@@ -241,8 +242,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
       if (!tabsAnsweredRef.current) {
         try {
           const listed = await qc.ensureQueryData({ queryKey: ASSISTANT_TABS_KEY, queryFn: listAssistantTabs })
-          const want = stateRef.current.want
-          if (!want || itemKey(want) !== itemKey(requested)) return
+          if (!stillWanted(stateRef.current, requested)) return
           const shownId = chatToShow(requested, listed, chosenChats().get(itemKey(requested)))
           const tab = shownId ? listed.find((t) => t.id === shownId) : undefined
           if (tab) {
@@ -253,12 +253,14 @@ export function DockProvider({ children }: { children: ReactNode }) {
           // No list: ask the server for the item's chat, as without one.
         }
       }
+      // The wait for the list, or a list with no chat for the item, may have outlasted the user's
+      // stay: the server call reopens a closed chat, so it is made only for an item still wanted.
+      if (!stillWanted(stateRef.current, requested)) return
       let found: AssistantTab | null
       try {
         found = await openItemConversation(requested)
       } catch (err) {
-        const want = stateRef.current.want
-        if (!want || itemKey(want) !== itemKey(requested)) return
+        if (!stillWanted(stateRef.current, requested)) return
         commit(onLookupFailed(stateRef.current, requested, displayRef.current.view))
         throw err
       }

@@ -84,6 +84,11 @@ export function routeItem(pc: AssistantPageContext | null): AssistantItemRef | n
   return { namespace: pc.namespace, project_key: pc.project_key, number: pc.item_number }
 }
 
+/** Whether the state still waits on `requested`'s chat: false once the user left it (an answer, a failure or a server call for it is then dropped). */
+export function stillWanted(s: TabState, requested: AssistantItemRef): boolean {
+  return sameItem(s.want, requested)
+}
+
 /** shownRef: the item the state shows (a want, a draft, a bare item, else the active chat's item); null for none. */
 export function shownRef(s: TabState, tabs: AssistantTab[]): AssistantItemRef | null {
   const ref = s.want ?? s.draft?.item ?? s.bare

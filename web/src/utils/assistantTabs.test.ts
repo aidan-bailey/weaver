@@ -22,6 +22,7 @@ import {
   shownConversation,
   shownRef,
   showChatPlan,
+  stillWanted,
   type TabState,
 } from './assistantTabs'
 
@@ -552,5 +553,21 @@ describe('showChatPlan', () => {
   it('picks with no agent named, whether the list answered or not', () => {
     expect(showChatPlan(tabs, refA, undefined, true)).toEqual({ kind: 'pick' })
     expect(showChatPlan(tabs, refA, undefined, false)).toEqual({ kind: 'pick' })
+  })
+})
+
+describe('stillWanted', () => {
+  it('holds only while the state waits on that item', () => {
+    expect(stillWanted(st({ want: refA }), refA)).toBe(true)
+    expect(stillWanted(st({ want: refB }), refA)).toBe(false)
+    expect(stillWanted(st(), refA)).toBe(false)
+  })
+
+  it('is false once the user left the item for another state', () => {
+    const asked = onRouteChange(st(), refA, null, VISIT)
+    expect(stillWanted(asked.state, refA)).toBe(true)
+    expect(stillWanted(onGeneral(), refA)).toBe(false)
+    expect(stillWanted(onPick(asked.state, refB, 'b', PICK).state, refA)).toBe(false)
+    expect(stillWanted(onRouteChange(asked.state, null, null, VISIT).state, refA)).toBe(false)
   })
 })

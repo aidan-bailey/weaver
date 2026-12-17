@@ -1206,7 +1206,7 @@ own dialog open whatever its agents become because a table's header does not unm
 session button beside Approve, labelled Retry close with the pane's failure line above it after a failed close; an
 agent that asks shows none there (its pane has one), and a closing one leaves the Feed and the pin, but for a close that
 waits on a question (`closeWaitsOnYou`, below), whose entry shows the step's text and a Skip wrap-up button (the pane's
-mutation, with no confirm) in place of the reply, and only with `can_answer`.
+mutation, asking to confirm first as the pane does) in place of the reply, and only with `can_answer`.
 
 - `AgentSessionService` (`api/internal/service/agent_session.go`) owns the rules. A start
   inserts the `loom_sessions` row first (the partial unique index `loom_sessions_active` allows

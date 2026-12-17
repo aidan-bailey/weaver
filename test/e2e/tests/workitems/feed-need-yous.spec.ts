@@ -259,11 +259,26 @@ test.describe('Feed Need yous', () => {
       await expect(entry.getByRole('button', { name: 'Answer', exact: true })).toHaveCount(0);
       await expect(entry.getByRole('link', { name: 'Open session' })).toBeVisible();
 
+      // Skipping loses what the agent has not recorded, so the button asks first, and nothing is sent until Confirm.
+      let posted = 0;
+      page.on('request', (r) => {
+        if (r.method() === 'POST' && r.url().includes(`/projects/${testProject.key}/items/${item.item_number}/agent-session/close/skip-wrap-up`)) posted++;
+      });
+      await skip.click();
+      await expect(entry.getByText("Close without waiting? Anything the agent hasn't recorded yet stays only in the archived chat.")).toBeVisible();
+      expect(posted).toBe(0);
+      await entry.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(skip).toBeVisible();
+      await expect(entry.getByRole('button', { name: 'Confirm', exact: true })).toHaveCount(0);
+      expect(posted).toBe(0);
+
       const skipped = page.waitForRequest(
         (r) => r.method() === 'POST' && r.url().includes(`/projects/${testProject.key}/items/${item.item_number}/agent-session/close/skip-wrap-up`),
       );
       await skip.click();
+      await entry.getByRole('button', { name: 'Confirm', exact: true }).click();
       await skipped;
+      expect(posted).toBe(1);
       // The wrap-up is skipped, so the close waits on no one: the entry leaves the Feed.
       await expect(page.getByTestId('needs-you-entry')).toHaveCount(0, { timeout: 20000 });
     } finally {

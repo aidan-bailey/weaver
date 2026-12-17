@@ -781,7 +781,7 @@ func (s *AssistantRunService) recordFailureEvent(ctx context.Context, info *mode
 // server log, as createTransitionActionEvent does for the other action types.
 // It takes no params: an error's params can hold its text, which an entry never carries.
 func (s *AssistantRunService) recordFailureEntry(ctx context.Context, info *model.AuthInfo, r *model.AssistantRun, key string) {
-	e := actorFromInfo(actionEntry("transition."+model.TransitionActionRunAgent, model.ServerLogTriggerTransition), info)
+	e := actorFromInfo(actionEntry("transition."+model.TransitionActionRunAgent, runTrigger(key)), info)
 	itemID := r.WorkItemID
 	e.WorkItemID = &itemID
 	e.Outcome, e.ErrorKey = model.ServerLogOutcomeError, key
@@ -832,6 +832,15 @@ func runResult(state, reason string) string {
 	return state
 }
 
+// runTrigger is what set off the end of a run that ended for reason: the API's
+// start for a run it found interrupted, otherwise the move that queued it.
+func runTrigger(reason string) string {
+	if reason == assistantRunInterrupted {
+		return model.ServerLogTriggerStartup
+	}
+	return model.ServerLogTriggerTransition
+}
+
 // finishedEntry fills in what every assistant_run.finished entry carries after
 // its run's identity: the outcome, the result and, for a failed turn, its code.
 func finishedEntry(e model.ServerLogEntry, state, reason string, params map[string]string) model.ServerLogEntry {
@@ -844,9 +853,7 @@ func finishedEntry(e model.ServerLogEntry, state, reason string, params map[stri
 		e.Metadata["code"] = code
 	}
 	e.Metadata["result"] = runResult(state, reason)
-	if reason == assistantRunInterrupted {
-		e.Trigger = model.ServerLogTriggerStartup
-	}
+	e.Trigger = runTrigger(reason)
 	return e
 }
 

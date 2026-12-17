@@ -1443,6 +1443,11 @@ func TestAssistantRun_TimeoutAndInterruptResults(t *testing.T) {
 		got[0].ErrorKey != assistantRunTimedOut || got[0].Trigger != model.ServerLogTriggerTransition {
 		t.Fatalf("timeout entries = %+v", got)
 	}
+	// The failed action's entry is triggered as the run's end is.
+	if got := act.named("transition." + model.TransitionActionRunAgent); len(got) != 1 ||
+		got[0].ErrorKey != assistantRunTimedOut || got[0].Trigger != model.ServerLogTriggerTransition {
+		t.Fatalf("timeout action entries = %+v", got)
+	}
 
 	act2 := &fakeActivity{}
 	e2 := newRunSvcEnv(t, 2, withRunLog(act2))
@@ -1455,6 +1460,10 @@ func TestAssistantRun_TimeoutAndInterruptResults(t *testing.T) {
 	if len(got) != 1 || got[0].Metadata["result"] != "interrupted" || got[0].Trigger != model.ServerLogTriggerStartup ||
 		got[0].ErrorKey != assistantRunInterrupted || got[0].Metadata["run_id"] != r.ID.String() {
 		t.Fatalf("interrupt entries = %+v", got)
+	}
+	if got := act2.named("transition." + model.TransitionActionRunAgent); len(got) != 1 ||
+		got[0].ErrorKey != assistantRunInterrupted || got[0].Trigger != model.ServerLogTriggerStartup {
+		t.Fatalf("interrupt action entries = %+v", got)
 	}
 }
 

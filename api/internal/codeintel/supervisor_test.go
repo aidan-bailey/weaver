@@ -894,8 +894,8 @@ func TestReason(t *testing.T) {
 	}
 }
 
-// checkReadyInvariant fails unless every repository is ready exactly when an
-// instance is recorded for it.
+// readyInvariantBroken describes the first repository that is not ready
+// exactly when an instance is recorded for it, or returns "" when none is.
 func (f *supFixture) readyInvariantBroken() string {
 	f.sup.mu.Lock()
 	defer f.sup.mu.Unlock()

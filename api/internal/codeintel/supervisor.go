@@ -309,7 +309,7 @@ func (s *Supervisor) remove(id uuid.UUID) {
 }
 
 // update changes a repository's record under the mutex.
-func (s *Supervisor) update(st *repoState, f func()) {
+func (s *Supervisor) update(f func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f()
@@ -318,7 +318,7 @@ func (s *Supervisor) update(st *repoState, f func()) {
 // setState moves a repository to a new state, which starts its Since.
 func (s *Supervisor) setState(st *repoState, state, reason string) {
 	now := s.now().UTC()
-	s.update(st, func() {
+	s.update(func() {
 		st.state, st.reason, st.since = state, reason, now
 	})
 }
@@ -360,7 +360,7 @@ func (s *Supervisor) reconcileRepo(ctx context.Context, r manifest.Repository) {
 		case <-st.inst.Done():
 			inst := st.inst
 			now := s.now().UTC()
-			s.update(st, func() {
+			s.update(func() {
 				st.inst = nil
 				st.state, st.reason, st.since = stateError, "serena exited unexpectedly", now
 			})
@@ -386,7 +386,7 @@ func (s *Supervisor) reconcileRepo(ctx context.Context, r manifest.Repository) {
 
 	switch {
 	case head.Commit != st.commit:
-		s.update(st, func() { st.failures, st.retryAt = 0, time.Time{} })
+		s.update(func() { st.failures, st.retryAt = 0, time.Time{} })
 		s.stopInstance(st)
 	case st.state == stateReady:
 		s.maybeLogRSS(st)
@@ -406,7 +406,7 @@ func (s *Supervisor) reconcileRepo(ctx context.Context, r manifest.Repository) {
 func (s *Supervisor) stopInstance(st *repoState) {
 	var inst *Instance
 	now := s.now().UTC()
-	s.update(st, func() {
+	s.update(func() {
 		if inst, st.inst = st.inst, nil; inst != nil {
 			st.state, st.reason, st.since = statePreparing, "", now
 		}
@@ -426,7 +426,7 @@ func (s *Supervisor) fail(ctx context.Context, st *repoState, err error, what st
 	log := s.repoLogger(st.id)
 	log.Warn().Err(err).Str("commit", st.commit).Msgf("%s", what)
 	now := s.now().UTC()
-	s.update(st, func() {
+	s.update(func() {
 		st.failures++
 		st.retryAt = now.Add(backoff(st.failures))
 		st.state, st.reason, st.since = stateError, reason(err), now
@@ -453,7 +453,7 @@ func (s *Supervisor) prepare(ctx context.Context, st *repoState, head Head) {
 	checkout := s.checkoutDir(id)
 	instDir := s.instanceDir(id)
 	now := s.now().UTC()
-	s.update(st, func() {
+	s.update(func() {
 		st.state, st.reason, st.since = statePreparing, "", now
 		st.branch, st.commit = head.Branch, head.Commit
 		st.languages, st.dropped, st.deps = []string{}, []string{}, DepResult{}
@@ -519,13 +519,13 @@ func (s *Supervisor) prepare(ctx context.Context, st *repoState, head Head) {
 	}
 
 	if len(langs) == 0 {
-		s.update(st, func() { st.deps = deps })
+		s.update(func() { st.deps = deps })
 		s.setState(st, stateUnsupported, "")
 		log.Info().Msg("no supported language")
 		return
 	}
 
-	s.update(st, func() { st.deps, st.languages = deps, langs })
+	s.update(func() { st.deps, st.languages = deps, langs })
 	// Tracked files that .gitignore matches are files Serena refuses.
 	ignored, err := s.git.IgnoredTracked(ctx, checkout)
 	if err != nil {
@@ -545,7 +545,7 @@ func (s *Supervisor) prepare(ctx context.Context, st *repoState, head Head) {
 		return
 	}
 	now = s.now().UTC()
-	s.update(st, func() {
+	s.update(func() {
 		st.inst = inst
 		st.languages, st.dropped = inst.Languages(), inst.Dropped()
 		st.failures, st.retryAt = 0, time.Time{}
@@ -562,7 +562,7 @@ func (s *Supervisor) maybeLogRSS(st *repoState) {
 }
 
 func (s *Supervisor) logRSS(st *repoState, inst *Instance) {
-	s.update(st, func() { st.lastRSSLog = s.now() })
+	s.update(func() { st.lastRSSLog = s.now() })
 	log := s.repoLogger(st.id)
 	log.Info().Str("name", st.name).Int64("rss_bytes", inst.RSS()).Msg("serena memory")
 }

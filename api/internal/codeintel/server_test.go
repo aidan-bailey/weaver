@@ -70,6 +70,8 @@ func TestHandler_Auth(t *testing.T) {
 		"empty token":         "Bearer ",
 		"a prefix":            "Bearer secre",
 		"a longer token":      "Bearer secretsecret",
+		// The scheme is matched case-sensitively; the API always sends "Bearer".
+		"lowercase scheme": "bearer secret",
 	}
 	for _, path := range paths {
 		for name, auth := range headers {

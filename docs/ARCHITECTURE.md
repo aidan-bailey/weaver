@@ -1093,7 +1093,19 @@ the chats and, for a finished agent only, the agent, closes the ticked parts tog
 `useCloseAgents`), drops a part that succeeded and keeps a failed one, ticked, with its error. The list and the
 rail read the permission from the row's `can_answer`, the tables from the project's members
 (`useAgentCanManage`); all of them gate on `canCloseAgent` (`web/src/utils/agentSession.ts`), so a closing
-session or one whose close failed (the pane's Retry close) shows none. A finished agent (`agentBadge` `done`, body
+session or one whose close failed (the pane's Retry close) shows none. Closing every finished agent at once is one
+text button, "Close finished agents", which shows from two such agents. The set is the user's own agents
+(`finishedAgents`, `web/src/utils/agentSession.ts`: badge `done` and `canCloseAgent`, so never one that asks a
+question). It sits at the end of the Finished, to review heading in the dock's list (only the rows the filter box
+leaves) and in the rail, and in the header of both Agents tables beside the workspace link, where it is still only
+the user's own agents, read from `useMyAgentSessions` and narrowed to the project and its namespace or, on the global
+page, to the selected scope (`agentsInScope`, `web/src/utils/agentChats.ts`): a table lists other people's agents too,
+and a header never closes those. `CloseFinishedModal` (`web/src/components/agent/CloseFinished.tsx`) takes a snapshot of
+the agents, lists them ticked with an amber "Work not pushed or merged" on one that `hasUnsavedWork`, sends one close per
+ticked row together (`useCloseAgents`, each with its item's real namespace slug, one Skip the wrap-up for all), drops a
+row that succeeded and keeps a failed one ticked with its error. Who owns the dialog: the dock for its list (a
+`finished` kind of the one `DockDialog` state), and `CloseFinishedButton` for the rail and the tables, which keeps its
+own dialog open whatever its agents become. A finished agent (`agentBadge` `done`, body
 `reply`) is closed from its Feed entry and from the dock's pin, which both render `NeedsYouAnswer`: a text Close
 session button beside Approve, labelled Retry close with the pane's failure line above it after a failed close; an
 agent that asks shows none there (its pane has one), and a closing one leaves the Feed and the pin.

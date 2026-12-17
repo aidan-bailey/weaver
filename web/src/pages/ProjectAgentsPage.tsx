@@ -6,15 +6,18 @@ import { AgentChatRow } from '@/components/agent/AgentChatRow'
 import { AgentAccountBar } from '@/components/agent/AgentAccountBar'
 import { AgentCost } from '@/components/agent/AgentCost'
 import { AgentRowClose } from '@/components/agent/AgentRowClose'
+import { CloseFinishedButton } from '@/components/agent/CloseFinished'
+import { CLOSE_FINISHED_BUTTON_CLASS } from '@/components/agent/styles'
 import { AgentWorkspaceLink } from '@/components/agent/AgentWorkspaceLink'
 import { AgentStatusBadge } from '@/components/agent/AgentStatusBadge'
 import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
-import { useActiveAgentSessions, useLoomSettings } from '@/hooks/useAgentSession'
+import { useActiveAgentSessions, useLoomSettings, useMyAgentSessions } from '@/hooks/useAgentSession'
 import { useAgentChats } from '@/hooks/useAssistant'
 import { useDockHalves } from '@/hooks/useDock'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
-import { chatsInProject } from '@/utils/agentChats'
+import { agentsInScope, chatsInProject } from '@/utils/agentChats'
+import { finishedAgents } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { formatRelativeTime } from '@/utils/duration'
 
@@ -33,6 +36,9 @@ export function ProjectAgentsPage() {
   const namespaceSlug = activeNamespace?.slug ?? 'default'
   const chatRows = useMemo(() => chatsInProject(chats ?? [], namespaceSlug, projectKey), [chats, namespaceSlug, projectKey])
   const loomRows = sessions ?? []
+  // The user's own finished agents in this project, for "Close finished agents": the table's rows carry no permission to close.
+  const { data: mine } = useMyAgentSessions(enabled)
+  const finished = useMemo(() => finishedAgents(agentsInScope(mine ?? [], { project: [`${namespaceSlug}/${projectKey}`] })), [mine, namespaceSlug, projectKey])
   const errorLine = error ? (
     <p className="text-sm text-red-600 dark:text-red-400">{getLocalizedError(error, t, 'agents.loadFailed')}</p>
   ) : null
@@ -44,7 +50,8 @@ export function ProjectAgentsPage() {
           <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">{t('agents.title')}</h2>
           <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('agents.pageDescription')}</p>
         </div>
-        <div className="shrink-0">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+          <CloseFinishedButton agents={finished} className={CLOSE_FINISHED_BUTTON_CLASS} />
           <AgentWorkspaceLink />
         </div>
       </div>

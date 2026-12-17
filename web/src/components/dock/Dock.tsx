@@ -3,6 +3,7 @@ import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
 import { CloseAgentModal } from '@/components/agent/CloseAgentModal'
+import { CloseFinishedModal } from '@/components/agent/CloseFinished'
 import { AssistantChatPane } from '@/components/assistant/AssistantChatPane'
 import { AssistantResizeHandle } from '@/components/assistant/AssistantResizeHandle'
 import { DOCK_ASIDE_CLASS, dockWidthStyle } from '@/components/ui/dockFrame'
@@ -18,9 +19,10 @@ import { usePageScrollLock } from '@/hooks/usePageScrollLock'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { useWorkItem } from '@/hooks/useWorkItems'
 import { paneNamespace } from '@/utils/agentDock'
-import { agentBadge, isCloseFailed } from '@/utils/agentSession'
+import { agentBadge, finishedAgents, isCloseFailed } from '@/utils/agentSession'
 import { workspacePath } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
+import type { MyAgentSession } from '@/api/agentSessions'
 import type { AssistantScreen } from '@/api/assistantTypes'
 import { listModel, shownItem, type ListRow, type LiveTabState } from '@/utils/assistantList'
 import { activeAgentRow, agentsAnswered, dockItemOf, dockLabelKeys, DOCK_WIDTH_PREF, pinShown } from '@/utils/dock'
@@ -46,6 +48,7 @@ type DockDialog =
   | { kind: 'chats'; ids: string[] } // the busy-close confirm: these chats are still replying
   | { kind: 'agent'; row: ListRow } // an agent's close, from a row with no chats
   | { kind: 'item'; row: ListRow } // an item's chats and its agent, from a row with both
+  | { kind: 'finished'; agents: MyAgentSession[] } // the finished agents the list's Finished, to review heading offers to close
   | null
 
 /**
@@ -245,6 +248,10 @@ export function Dock(): ReactElement {
   const onCloseChat = (row: ListRow) => closeChatsById(row.chats.map((c) => c.id))
   const onCloseAgent = (row: ListRow) => setDialog({ kind: 'agent', row })
   const onCloseItem = (row: ListRow) => setDialog({ kind: 'item', row })
+  const onCloseFinished = (rows: ListRow[]) => {
+    const found = rows.map((r) => activeAgentRow(agents, r.item)).filter((a): a is MyAgentSession => !!a)
+    setDialog({ kind: 'finished', agents: finishedAgents(found) })
+  }
 
   // The tab row's chat side picks: a failed lookup shows under the top line, as a list pick's does.
   const onChooseChat = async (agent: string) => {
@@ -363,6 +370,7 @@ export function Dock(): ReactElement {
             onCloseChat={onCloseChat}
             onCloseAgent={onCloseAgent}
             onCloseItem={onCloseItem}
+            onCloseFinished={onCloseFinished}
             onDismiss={closeList}
           />
         )}
@@ -426,6 +434,7 @@ export function Dock(): ReactElement {
           onClose={() => setDialog(null)}
         />
       )}
+      {dialog?.kind === 'finished' && <CloseFinishedModal agents={dialog.agents} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'item' && (
         <CloseItemModal
           item={dialog.row.item}

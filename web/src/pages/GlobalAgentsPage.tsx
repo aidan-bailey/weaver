@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { useLoomSettings } from '@/hooks/useAgentSession'
+import { useLoomSettings, useMyAgentSessions } from '@/hooks/useAgentSession'
 import { useAgentChats } from '@/hooks/useAssistant'
 import { useDockHalves } from '@/hooks/useDock'
 import { useGlobalAgentSessions } from '@/hooks/useGlobal'
@@ -10,12 +10,15 @@ import { AgentChatRow } from '@/components/agent/AgentChatRow'
 import { AgentAccountBar } from '@/components/agent/AgentAccountBar'
 import { AgentCost } from '@/components/agent/AgentCost'
 import { AgentRowClose } from '@/components/agent/AgentRowClose'
+import { CloseFinishedButton } from '@/components/agent/CloseFinished'
+import { CLOSE_FINISHED_BUTTON_CLASS } from '@/components/agent/styles'
 import { AgentWorkspaceLink } from '@/components/agent/AgentWorkspaceLink'
 import { AgentStatusBadge } from '@/components/agent/AgentStatusBadge'
 import { GlobalPageBody, GlobalPageHeader } from '@/components/GlobalPage'
 import { NamespaceBadge } from '@/components/NamespaceBadge'
 import { Tooltip } from '@/components/ui/Tooltip'
-import { chatsInScope } from '@/utils/agentChats'
+import { agentsInScope, chatsInScope } from '@/utils/agentChats'
+import { finishedAgents } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { itemPath } from '@/utils/globalView'
 import { formatRelativeTime } from '@/utils/duration'
@@ -31,6 +34,9 @@ export function GlobalAgentsPage() {
 
   const query = useGlobalAgentSessions(scope, enabled)
   const sessions = useMemo(() => query.data?.pages.flatMap((page) => page.data) ?? [], [query.data])
+  // The user's own agents, for "Close finished agents": the table's rows carry no permission to close.
+  const { data: mine } = useMyAgentSessions(enabled)
+  const finished = useMemo(() => finishedAgents(agentsInScope(mine ?? [], scope)), [mine, scope])
   const { assistant } = useDockHalves()
   const { data: chats, isLoading: chatsLoading, error: chatsError } = useAgentChats(assistant)
   const chatRows = useMemo(() => chatsInScope(chats ?? [], scope), [chats, scope])
@@ -47,6 +53,7 @@ export function GlobalAgentsPage() {
         selected={selected}
         onSelectedChange={setSelected}
       >
+        <CloseFinishedButton agents={finished} className={CLOSE_FINISHED_BUTTON_CLASS} />
         <AgentWorkspaceLink />
       </GlobalPageHeader>
 

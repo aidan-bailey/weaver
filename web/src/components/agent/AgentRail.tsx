@@ -6,6 +6,7 @@ import type { AssistantTab } from '@/api/assistantTypes'
 import { AgentMark } from '@/components/agent/AgentMark'
 import { CloseAgentIcon } from '@/components/agent/CloseAgentButton'
 import { CloseAgentModal } from '@/components/agent/CloseAgentModal'
+import { CloseFinishedButton } from '@/components/agent/CloseFinished'
 import { NamespaceBadge } from '@/components/NamespaceBadge'
 import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
@@ -13,11 +14,11 @@ import { useDockActions } from '@/hooks/useDock'
 import { useNow } from '@/hooks/useNow'
 import { AGENT_CHAT_COLOR, AGENT_CHAT_LABEL, agentChatStatus } from '@/utils/agentChats'
 import { paneNamespace, spansNamespaces, type DockItem } from '@/utils/agentDock'
-import { AGENT_BADGE_COLOR, agentBadge, canCloseAgent } from '@/utils/agentSession'
+import { AGENT_BADGE_COLOR, agentBadge, canCloseAgent, finishedAgents } from '@/utils/agentSession'
 import { currentEntryKey, railEntries, railGroups, workspacePath, type RailEntry, type RailGroup } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
 import { chatWait, sessionWait, waitedFor, type Wait } from '@/utils/needsYou'
-import { AGENT_DOT, BORDER, ERROR_TEXT, MUTED } from './styles'
+import { AGENT_DOT, BORDER, CLOSE_FINISHED_TEXT_CLASS, ERROR_TEXT, MUTED } from './styles'
 
 /** The heading of each group of rows. */
 const GROUP_LABEL: Record<RailGroup, string> = {
@@ -183,9 +184,14 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
               const labelId = `agent-rail-${group}`
               return (
                 <div key={group} role="group" aria-labelledby={labelId} data-testid="agent-rail-group">
-                  <h3 id={labelId} className={`px-3 pb-1 text-[11px] font-semibold uppercase tracking-wide ${MUTED}`}>
-                    {t(GROUP_LABEL[group])}
-                  </h3>
+                  {/* Wraps rather than widens: in a narrow rail the button goes under the name. */}
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-3 pb-1">
+                    <h3 id={labelId} className={`text-[11px] font-semibold uppercase tracking-wide ${MUTED}`}>
+                      {t(GROUP_LABEL[group])}
+                    </h3>
+                    {/* The button owns its dialog: a Modal covers the rail, so a row's own close dialog cannot open over it. */}
+                    {group === 'review' && <CloseFinishedButton agents={finishedAgents(rows)} className={`ml-auto ${CLOSE_FINISHED_TEXT_CLASS}`} />}
+                  </div>
                   <ul className="space-y-1">{inGroup.map((entry) => renderEntry(entry))}</ul>
                 </div>
               )

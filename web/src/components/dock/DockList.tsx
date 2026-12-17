@@ -5,7 +5,7 @@ import { Sparkles, X } from 'lucide-react'
 import { ASSISTANT_AGENT_KEY } from '@/api/assistantTypes'
 import { agentIcon, agentLabel } from '@/utils/agentIcons'
 import { CloseAgentIcon } from '@/components/agent/CloseAgentButton'
-import { AGENT_DOT } from '@/components/agent/styles'
+import { AGENT_DOT, CLOSE_FINISHED_TEXT_CLASS } from '@/components/agent/styles'
 import { useNow } from '@/hooks/useNow'
 import { AGENT_BADGE_COLOR } from '@/utils/agentSession'
 import { filterList, type ListGroup, type ListModel, type ListRow } from '@/utils/assistantList'
@@ -31,6 +31,8 @@ interface DockListProps {
   onCloseAgent: (row: ListRow) => void
   /** The row's one ✕ was used (the row has chats and an agent the user may close); the owner draws the dialog. */
   onCloseItem: (row: ListRow) => void
+  /** "Close finished agents" was used: the rows of the Finished, to review group the filter leaves, finished and closable; the owner draws the dialog. */
+  onCloseFinished: (rows: ListRow[]) => void
   /** Escape: close the list without picking. */
   onDismiss: () => void
 }
@@ -78,7 +80,7 @@ function WaitLine({ wait, now }: { wait: Wait; now: number }): ReactElement | nu
  * dock and never navigate; ArrowUp and ArrowDown walk them, Enter in the filter picks the first,
  * Escape closes.
  */
-export function DockList({ id, model, label, filterLabel, emptyText, namespaceName, onPickGeneral, onPick, onCloseChat, onCloseAgent, onCloseItem, onDismiss }: DockListProps): ReactElement {
+export function DockList({ id, model, label, filterLabel, emptyText, namespaceName, onPickGeneral, onPick, onCloseChat, onCloseAgent, onCloseItem, onCloseFinished, onDismiss }: DockListProps): ReactElement {
   const { t } = useTranslation()
   const [query, setQuery] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
@@ -163,12 +165,25 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
         )}
         {shown.groups.map((g) => {
           const labelId = `${id}-${g.group}`
+          // The rows "Close finished agents" covers: the group as the filter leaves it, so it never closes an agent the list is not showing.
+          const finished = g.group === 'review' ? g.rows.filter((r) => r.badge === 'done' && r.closable) : []
           return (
             <div key={g.group} role="group" aria-labelledby={labelId} className="mt-2">
-              <div className="flex items-center gap-1 px-2 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+              {/* Wraps rather than widens: at the dock's smallest width the button goes under the name. */}
+              <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5 px-2 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
                 <span id={labelId}>{t(GROUP_LABEL[g.group])}</span>
                 <span aria-hidden>·</span>
                 <span data-testid="dock-group-count">{g.rows.length}</span>
+                {finished.length >= 2 && (
+                  <button
+                    type="button"
+                    data-testid="close-finished"
+                    onClick={() => onCloseFinished(finished)}
+                    className={`ml-auto ${CLOSE_FINISHED_TEXT_CLASS}`}
+                  >
+                    {t('agent.closeFinished.button')}
+                  </button>
+                )}
               </div>
               <ul>
                 {g.rows.map((row) => {

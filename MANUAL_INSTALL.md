@@ -144,8 +144,10 @@ WantedBy=multi-user.target
 The worker keeps a git copy of every repository linked to a project, as a fork of its upstream:
 upstream's branches as last fetched, beside Weaver's own branches. It needs `git` on `PATH` and a
 writable directory in `MIRROR_DIR`. Leave `MIRROR_DIR` empty or unset to turn mirroring off.
-Weaver never pushes to an upstream. Copies refuse hosts that resolve to loopback or link-local
-addresses, and allow private networks, so internal git servers work.
+Weaver writes to an upstream only when a namespace owner or admin presses **Send to GitHub**: one
+branch, the commit they confirmed, as a fast-forward or a new branch, never a force, a deletion or a
+tag (see below). Copies refuse hosts that resolve to loopback or link-local addresses, and allow
+private networks, so internal git servers work.
 
 The API serves the copies' code to project members and to the AI assistant, and serves git itself
 at `<BASE_URL>/git/<repository uuid>/<name>.git` (only the UUID identifies the repository; the name is not checked, so renaming a repository breaks no clone): `git clone`, `fetch` and `push` work with any
@@ -160,18 +162,37 @@ answers code requests with `mirror_unavailable` and serves no git.
 |---|---|---|
 | `MIRROR_DIR` | unset (Compose: `/var/lib/weaver/mirrors` on the `repomirrors` volume) | where mirrors live; unset or empty turns mirroring off |
 | `MIRROR_SYNC_INTERVAL` | `15m` | how old a mirror's last attempt must be before it is fetched again |
-| `MIRROR_FETCH_TIMEOUT` | `10m` | the limit on one repository's sync |
+| `MIRROR_FETCH_TIMEOUT` | `10m` | the limit on one repository's sync, and on one push of a send to GitHub |
 | `MIRROR_CONCURRENCY` | `2` | concurrent fetches per worker |
 | `MIRROR_POLL_INTERVAL` | `1m` | how often the worker looks for due mirrors |
 | `MIRROR_SERVE_TIMEOUT` | `30m` | the limit on one clone, fetch or push over HTTP (API) |
 | `MIRROR_SERVE_CONCURRENCY` | `2` | git processes serving clones, fetches and pushes at once per API |
 | `MIRROR_PUSH_MAX_BYTES` | `1073741824` | the largest push the API accepts; the included `nginx.conf` sets no body cap on `/git/`, so this is the only one (a proxy of your own must not set a lower one) |
 
+**Send to GitHub.** On a GitHub repository's code page, and on a merged pull request, a namespace
+owner or admin (or a system admin) who is signed in to Weaver can send one branch of Weaver's copy to
+GitHub, as a fast-forward of GitHub's branch or as a new branch. An API key cannot send, whoever owns
+it; but a system admin's API key is as powerful as the admin (it can create or reset an account through the admin API and sign in as it), so do not give one to an agent that must not send. The worker does the push, within about 15 seconds of the press, with the credential it already
+syncs the repository with, so that credential needs write access:
+
+- a repository's own **fine-grained token** needs read and write access to **Contents**, and a
+  **classic token** needs the `repo` scope;
+- a **GitHub App** (section 8) needs the **Contents** repository permission set to **Read and
+  write**, and each installation must accept the new permission on GitHub after it is added;
+- a repository's own token is used before an App installation, so a read-only token hides an
+  installation that could write.
+
+Until a credential can write, a send ends in `send_no_write_access`. GitHub shows the push as the
+token's owner or the App; commits keep their authors. A send that GitHub refuses (a protected branch,
+a ruleset) shows GitHub's own words to the person who pressed it. A send is refused (`mirror_host_blocked`)
+when git is configured to rewrite push URLs (a `url.<base>.pushInsteadOf` rule in the worker's
+git configuration, such as `/etc/gitconfig`), so an install that relies on `pushInsteadOf` cannot send.
+
 ### GitHub issues
 
 The worker keeps a read-only copy of the issues and comments of every GitHub repository linked
 to a project, and the API serves it to the project's members. It needs neither `git` nor
-`MIRROR_DIR`. Weaver never writes to GitHub. `ISSUE_SYNC_INTERVAL=0` turns the copy off, and
+`MIRROR_DIR`. The sync only reads. `ISSUE_SYNC_INTERVAL=0` turns the copy off, and
 `ISSUE_SYNC_INTERVAL` and `ISSUE_SYNC_ANON_INTERVAL` are only the defaults: once an administrator
 saves the issue sync card under Admin → Integrations, the saved switch and intervals win, even
 when `ISSUE_SYNC_INTERVAL=0`, take effect within a minute, and need no restart; resetting the card
@@ -200,7 +221,7 @@ first sync is slow; a repository token or a GitHub App (below) lifts that.
 The worker keeps a read-only copy of the GitHub Actions runs of every GitHub repository linked to
 a project, with the jobs of the runs it sees running or failed and the end of each failed job's log, and the API serves it to the
 projects' non-customer members (project, namespace and Global CI pages, and the MCP tool
-`find_ci_runs`). It needs neither `git` nor `MIRROR_DIR`. Weaver never writes to GitHub.
+`find_ci_runs`). It needs neither `git` nor `MIRROR_DIR`. The sync only reads.
 `CI_SYNC_INTERVAL=0` turns the copy off, and `CI_SYNC_INTERVAL`, `CI_SYNC_ACTIVE_INTERVAL` and
 `CI_SYNC_ANON_INTERVAL` are only the defaults: once an administrator saves the GitHub CI card under
 Admin → Integrations, the saved switch and intervals win, even when `CI_SYNC_INTERVAL=0`, take
@@ -291,7 +312,7 @@ Without a GitHub App, a private GitHub repository needs its own access token in 
    - **Homepage URL:** your `BASE_URL`.
    - **Setup URL:** `<BASE_URL>/admin/integrations?github_app=installed`, with **Redirect on update** ticked.
    - **Webhook:** untick **Active**.
-   - **Repository permissions:** **Metadata: Read-only** (the default). To copy the issues of private repositories, also set **Issues: Read-only**; each installation must then accept the new permission on GitHub after it is added, or its private repositories' issue syncs fail with `repo_issues_forbidden`. To copy the CI runs of private repositories, also set **Actions: Read-only**; each installation must accept it the same way, or its private repositories' CI syncs fail with `repo_actions_forbidden` (the CI page shows that error). A fine-grained access token needs read access to Actions as well. Public repositories need nothing more.
+   - **Repository permissions:** **Metadata: Read-only** (the default). To copy the issues of private repositories, also set **Issues: Read-only**; each installation must then accept the new permission on GitHub after it is added, or its private repositories' issue syncs fail with `repo_issues_forbidden`. To copy the CI runs of private repositories, also set **Actions: Read-only**; each installation must accept it the same way, or its private repositories' CI syncs fail with `repo_actions_forbidden` (the CI page shows that error). A fine-grained access token needs read access to Actions as well. To let owners and admins send branches to GitHub (Repository mirrors, section 5), set **Contents: Read and write**; each installation must accept it the same way, or a send through it ends in `send_no_write_access`. Public repositories need nothing more to be read.
    - **Where can this GitHub App be installed?** "Only on this account", or "Any account" to let other organizations install it.
 2. On the App's settings page, note the **Client ID** and the slug (the last part of its public page, `https://github.com/apps/<slug>`), and **Generate a private key** (a `.pem` file).
 3. Configure the API **and** the worker, then restart both:
@@ -504,3 +525,16 @@ The worker does the checking, so it must be running. A change to an item or one 
 | `ITEM_CHECK_DELAY` | `2m` | how long after an item's latest change it is due a check |
 
 **Cost.** In the design's trial a check averaged about 9,700 input and 2,900 output tokens, about $0.0025 on `claude-haiku-5-5`, and took about 14 seconds. Turning the switch on checks every open item once: 500 open items cost about $1.25 and take about half an hour. After that only items that change, and their neighbours, are checked again, and an item whose input is unchanged makes no call.
+
+## 14. Phone notifications (optional)
+
+Weaver can be added to a phone's Home Screen, where it opens like an app, and it can buzz the phone when something on a person's Feed (an agent session or an item chat waiting on them) has waited for a minute. Nothing is configured in Weaver for this: each person turns it on for their own phone. What your installation must provide:
+
+- **HTTPS.** A phone installs the app and receives notifications only from a site served over HTTPS. A notification takes 60 to 75 seconds to arrive after the wait starts, and never later than about 105 seconds.
+- **Outbound HTTPS from the API and the worker** to the phones' push services: `*.push.apple.com` (iPhone and iPad), `fcm.googleapis.com` (Chrome and Android), `updates.push.services.mozilla.com` (Firefox) and `*.notify.windows.com` (Edge). Weaver sends only to those hosts, so a browser whose push service is not on the list cannot turn notifications on and says so. Weaver makes its own key pair the first time it is needed and keeps it in the database, its private half encrypted with `ENCRYPTION_KEY` (or, without one, a key derived from `JWT_SECRET`), as with other stored secrets: a database restored under another key, or a changed `JWT_SECRET`, makes the pair unreadable and every notification route fails until the `push_vapid_keys` row is deleted and the API and worker restarted, after which each phone must turn notifications off and on again (the exact steps are in `docs/claude/feed-push-notifications.md`).
+- **`BASE_URL` is the address phones open.** A tap on a notification opens a link built from it.
+- **A longer sign-in.** The installed app keeps its own sign-in, and a sign-in lasts `JWT_EXPIRY` (24 hours by default), so the app asks for a password every day. People who answer from a phone are better served by `JWT_EXPIRY=720h` in `.env` (restart the API after changing it). After a sign-in expires, a tap on a notification asks for the password and then opens the item.
+- **A proxy of your own must not cache `/sw.js` or `/manifest.webmanifest`.** The included `nginx.conf` sends them with `Cache-Control: no-cache` so an upgrade reaches phones at once; a one-year cache on them keeps phones on the old version.
+- **Clocks that agree.** The minute is counted from the time loom reports for the wait. If the loom host's clock runs ahead of the Weaver server's by some seconds, notifications arrive that much later; if it runs behind, two waits of one session that follow each other closely can count as one and the second never buzzes. Keep both hosts on network time.
+
+To install on an iPhone (iOS 16.4 or later): open Weaver in Safari, tap Share, then **Add to Home Screen**, open Weaver from its new icon (it starts signed out, with its own storage; sign in with your password), then go to **Preferences → Notifications → Turn on notifications** and allow them. **Send a test** checks the whole path. Other browsers with push support get the same section without installing anything. Notifications are limited to the Feed: nothing else Weaver emails about buzzes the phone.

@@ -46,10 +46,12 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   registered `Task` to `weaver.<Task.Name()>`: manual ack, 30 s ack wait, at most 3
   deliveries. A task that returns an error is nak'd and redelivered.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
-  `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` and
+  `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror`, `repository.sends` and
   `pull_requests.heads` when `MIRROR_DIR` is set, `loom.merges` when loom and `MIRROR_DIR` are both
   set, `loom.workspaces` when loom is configured, `repository.issues` and `repository.ci` (always scheduled; each asks its sync setting before
-  every claim), `item_check.run` (always scheduled; it asks the item checks switch before every claim), and
+  every claim), `item_check.run` (always scheduled; it asks the item checks switch before every claim),
+  `push.feed` (always scheduled; it claims every due wait, whether or not its user has a device, and
+  reads `feature_assistant_waiting` before claiming chat verdicts), and
   `memory.ingest` and `memory.curate` when Graphiti is configured, plus `memory.embed` when
   `OLLAMA_URL` is also set).
 
@@ -119,11 +121,15 @@ and stay.
   repository's own namespace (`mirrorWantedSQL`, `api/internal/repository/repo_mirror.go`).
   `repository_mirrors` holds one row per mirror: status, error key, last sync and attempt, head
   facts, and a lease.
-- `api/internal/vcs/gitmirror` is the only code that runs `git`, through three runners, each with
+- `api/internal/vcs/gitmirror` is the only code that runs `git`, through four runners, each with
   its own subcommand allowlist. The fetcher's allows only `init`, `config`, `fetch`, `ls-remote`,
   `symbolic-ref`, `for-each-ref`, `rev-parse`, `count-objects`, `update-ref`, `merge-base` and
   `rev-list`: the last three only move or compare the copy's own refs, and none writes to a
-  remote, so Weaver never writes to an upstream. Each mirror's push URL is also unusable. Tokens
+  remote. Weaver writes to an upstream only when a namespace owner or admin presses Send to GitHub:
+  one branch, the commit they confirmed, as a fast-forward or a new branch, never a force, a
+  deletion or a tag. The fourth runner, whose allowlist holds only `push`, does that (see Send to
+  GitHub below), and the fetcher never can. Each mirror's push URL stays unusable (`no-push://`):
+  a send names the upstream's URL itself, so that URL is never read or changed. Tokens
   travel only in `GIT_CONFIG_*` environment variables (an `http.extraHeader`), and are scrubbed
   from errors. Before git connects, the upstream host (after `insteadOf`) must not resolve to a
   loopback, link-local or unspecified address, and the checked address is pinned with
@@ -234,8 +240,99 @@ and stay.
   copy and GitHub: Weaver's half is built (design:
   `docs/superpowers/specs/2026-12-16-loom-clones-from-weaver-design.md`; it is under
   Loom agent sessions below), and loom's half is ADEVT-1552 in loom's repository, not yet built. **Not built
-  yet** (the hosting design's section 7 and its order): sending a branch to GitHub; ahead and
-  diverged shown in the UI.
+  yet** (the hosting design's section 7 and its order): ahead and diverged shown on lists, and
+  refusing to unlink or delete a repository that holds unsent work.
+- **Send to GitHub** (design: `docs/superpowers/specs/2026-12-17-send-to-github-design.md`).
+  Weaver's branch can hold commits GitHub lacks, and a namespace owner or admin sends one branch
+  at a time. The press only records a request; the worker pushes it. The steps and traps are in
+  `docs/claude/changing-the-hosted-copy.md`.
+  - **A branch's state.** For a branch `b`, Weaver's tip is `refs/heads/b` and GitHub's, as last
+    synced, is `refs/upstream/heads/b`. The relation is `new` (GitHub has no `b`), `ahead`
+    (GitHub's tip is an ancestor of Weaver's: a send fast-forwards it), `same`, `behind` (Weaver's
+    tip is an ancestor of GitHub's: the next sync moves it) or `diverged` (each holds commits the
+    other lacks: refused; a session merges GitHub's branch in first).
+  - **Who may send.** A system admin, or an owner or admin of the repository's namespace
+    (`model.NamespaceRoleOwner`, `model.NamespaceRoleAdmin`), signed in with a browser session
+    (`AuthInfo.KeyType` is empty). A user's `wvk_` key and a system key are refused with 403
+    `send_requires_sign_in`, which is what keeps an agent, whose key is often its owner's, from
+    sending; that holds only because `POST /api/v1/auth/refresh` and `POST /api/v1/auth/change-password`
+    (both answer with a session token) answer 403 to a key, so no route turns a key into its own
+    user's session token. A system admin's read-write key is the exception: it can still create or
+    reset an account through the admin API and sign in as it
+    ([guide](claude/changing-the-hosted-copy.md)). Anyone who may read the repository's code may
+    read the state.
+  - **Routes** (`api/internal/handler/repo_send.go`, `api/internal/service/repo_send.go`), beside
+    the code routes, keyed by repository ID and outside the namespace middleware.
+    `GET /api/v1/repositories/{repoId}/send?branch=<name>` answers the state: `branch`, `commit`,
+    `upstream_commit` (null for `new`), `relation`, `ahead`, `behind`, `commits` (the commits a
+    send would add, newest first, at most 50, with `commits_truncated`), `synced_at` (the copy's
+    last successful sync), `may_send`, `blocked` and `send` (the branch's latest send). `blocked`
+    is null when a send can be requested now, else the first applying key of
+    `send_provider_unsupported`, `send_not_synced`, `send_no_credential`, `send_in_progress`,
+    `send_diverged` and `send_nothing_to_send`. A repository that is not a GitHub one, or whose
+    copy is not synced, answers 200 with `blocked` set and the branch echoed (`commit`,
+    `upstream_commit` and `relation` null, `ahead` and `behind` 0, `commits` empty); `may_send`
+    is still the caller's real answer. A branch Weaver lacks is 404
+    `send_branch_not_found`, and with `MIRROR_DIR` unset both routes answer 503
+    `mirror_unavailable`. `send.detail` (GitHub's own words for a refusal) is returned only to a
+    caller who may send.
+    `POST /api/v1/repositories/{repoId}/send` takes `{branch, commit, upstream_commit}`, the
+    commits the caller saw (`upstream_commit` null when GitHub had no such branch), and answers
+    202 with the send, its `requested_by` read back after the row is created. It refuses, in this
+    order: an API key (403 `send_requires_sign_in`), a caller who is not an owner or admin (the
+    existing 403 or 404), a repository that is not GitHub's (409 `send_provider_unsupported`), a
+    copy that is missing, not in the fork layout or never synced (409 `send_not_synced`), no token
+    and no active granted App installation (409 `send_no_credential`), a send of the branch
+    already pending or sending (409 `send_in_progress`), a branch that moved
+    (409 `send_branch_moved`), a GitHub branch that differs from `upstream_commit`
+    (409 `send_upstream_moved`), and a relation other than `ahead` or `new` (409 `send_diverged`
+    or `send_nothing_to_send`). The state and the request share one computation
+    (`RepoSendService.compute`), so they cannot disagree about a relation or a block. The reads
+    the state needs (`BranchTips`, `AheadBehind`, `NewBranchCommits`) are in
+    `api/internal/vcs/gitmirror/reader_send.go`.
+  - **The record** (migration `000121_repository_sends`, `api/internal/repository/repo_send.go`):
+    `repository_sends` holds one row per request: repository (`ON DELETE CASCADE`), branch, the
+    commit confirmed, `expected_upstream` (GitHub's tip as confirmed, null for a new branch),
+    `state` (`pending`, `sending`, `sent` or `failed`), `error_key`, `detail`, `requested_by`
+    (`SET NULL`), the request, start and finish times (UTC), `attempts` and `lease_until`. A
+    partial unique index (`repository_sends_one_active`) on repository and branch where the state
+    is `pending` or `sending` makes one send of a branch at a time a database fact: two presses
+    that race are one 202 and one 409 `send_in_progress`. Rows are never deleted except with their
+    repository; the page shows only a branch's latest.
+  - **The worker task** `repository.sends` (`workers.SendTask`, `api/internal/workers/repo_send.go`)
+    is a `PeriodicTask` that runs every 15 s when `MIRROR_DIR` is set. Its `Fn` claims and returns;
+    the pushes run in the task's own pool of two, apart from the sync's pool, so a backlog of syncs
+    cannot hold up a press, and `Shutdown` cancels them and records nothing. A claim is one
+    statement with `FOR UPDATE SKIP LOCKED` that takes the oldest row that is `pending`, or
+    `sending` with an expired lease, and sets `attempts + 1` and a lease of the push timeout plus a
+    minute. The row's `attempts` value identifies the claim: a result is written only where the row
+    is still `sending` with the `attempts` the claim returned, so the table has no token column.
+    One push's timeout is `MIRROR_FETCH_TIMEOUT`. A send whose worker died is claimed again
+    after its lease expires, at most three claims in all, and a row found expired after the third
+    is failed with `send_failed`. No other failure is retried: the owner presses again.
+  - **The failure keys** a send ends in (`failed`, with `error_key`; texts in `errors.<key>` in
+    every locale file): `send_no_credential`, `send_provider_unsupported` (the repository
+    stopped being a GitHub one after the press), `repo_auth_failed` (GitHub refused the credential
+    on the read that precedes the push, or a stored token fails to decrypt,
+    `api/internal/workers/repo_credentials.go`), `send_no_write_access` (GitHub refused it on the push),
+    `send_upstream_moved`, `send_branch_moved`, `send_branch_protected` and `send_refused`
+    (GitHub rejected the ref; `detail` holds its `remote:` lines), `send_timeout`,
+    `mirror_host_blocked`, `repo_not_found` (also a repository that is gone), `repo_rate_limited` and
+    `repo_app_unavailable` (as the sync names them, from minting an App installation's token) and
+    `send_failed` (anything else, a row abandoned after three claims, and a failure to mint that
+    token that the sync would call `repo_fetch_failed`, whose text promises a retry a send never
+    gets).
+  - **The code page and pull request page** (`web/src/components/repositories/SendToGitHubButton.tsx`,
+    `web/src/components/repositories/SendToGitHubDialog.tsx`,
+    `web/src/components/pullRequests/PullRequestSendNotice.tsx`; the
+    dialog's logic is in `web/src/utils/repoSend.ts`, the state and the request in
+    `web/src/hooks/useRepoSend.ts`). The button sits beside the branch switcher when the repository
+    is a GitHub one, a branch (not a tag or a commit) is shown and `may_send` is true, and it
+    always opens the dialog, which says what can happen. While a send is pending or sending the
+    dialog re-reads the state every 2 s. A branch that is `same`, `behind` or `diverged` shows that
+    relation's text even when another reason, such as a missing credential, also blocks it. A
+    merged pull request shows a notice with the same button for its base branch only once its
+    merge is in Weaver's base (`landed_in_base`) and the base is `ahead` or `new`.
 - `repository.mirror` (`workers.MirrorTask`) is a `PeriodicTask` that runs every
   `MIRROR_POLL_INTERVAL`, not a NATS task, because a clone outlasts the dispatcher's 30 s ack wait.
   Each run prunes unwanted, unleased mirrors and orphan directories. It then claims due mirrors
@@ -351,6 +448,17 @@ its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-reques
   error key (`sub_items_incomplete` for a done status over open sub-items) or `failed`, and
   `warnings` is the move's `WorkItemWarning`s. Each move or failure also files a
   `pull_request.item_move` server log entry (ids, the status and the error key, no item text).
+- **The page's merge can close the session** (`MergePullRequestModal`, `PullRequestPage.merge`). The
+  dialog offers a tick, "Close the agent session after merging", while the pull request's session is
+  live (`mergeCloseChoice` in `web/src/utils/pullRequests.ts`): on, unless loom reports a head for the
+  session other than the commit the dialog lands, when it is off and says closing deletes those commits
+  unless pushed. The dialog hands the tick to the page with the confirm. The page awaits the merge,
+  and only after it succeeds, with the tick on, closes the session item's session through
+  `useCloseAgents` (the one close every control uses, so a dock showing the session moves on when it
+  ends), reading the item before the merge is awaited. A close that fails shows "Merged. Couldn't close
+  the agent session: ...", except `agent_session_gone` and `agent_session_not_found`, which mean the
+  merge's own transition already ended it; a merge that fails closes nothing. This is a web-side
+  sequence of two requests: the API's merge does not close the session.
 - **Open** stores the session's branch as the head branch and the mirror's default branch (else the
   catalog's) as the base, and requests a mirror sync. If the mirror already has the branch it stores
   the tip as `opened_commit` and `head_commit`, with the merge base; otherwise those stay null and the
@@ -578,7 +686,7 @@ queries it for symbols (the routes below; design:
 
 The worker keeps a read-only copy of the issues and comments of every wanted GitHub repository
 (the same "wanted" test as the mirrors; design:
-`docs/superpowers/specs/2026-12-09-github-issues-design.md`). Weaver never writes to GitHub:
+`docs/superpowers/specs/2026-12-09-github-issues-design.md`). The sync only reads:
 `api/internal/vcs/github/issues.go` sends only `GET`.
 
 - **Tables** (migration `000085_create_github_issues`): `github_issues` (one row per repository
@@ -706,7 +814,7 @@ The worker keeps a read-only copy of the GitHub Actions runs of every wanted Git
 (the same "wanted" test as the mirrors and issue sync), with the jobs of the runs it sees
 unfinished or failed and the end of each failed job's log (original design:
 `docs/superpowers/specs/2026-12-16-github-ci-design.md`, which the build amended; this section is
-current). Weaver never writes to GitHub: `api/internal/vcs/github/actions.go` sends only `GET`
+current). The sync only reads: `api/internal/vcs/github/actions.go` sends only `GET`
 (`TestActionsClient_OnlySendsGET`).
 
 - **Tables** (migration `000113_github_ci`): `github_ci_runs` (one row per repository and GitHub
@@ -1078,13 +1186,33 @@ holding its loom rows before its chats (`railEntries`, `railGroups` in
 against a 30-second clock (`useNow`, `web/src/hooks/useNow.ts`).
 A live session can be closed from its row as well as from its pane: the dock list's rows (`ListRow.closable`),
 the rail's loom rows and both Agents tables carry a Close session control that asks first
-(`CloseAgentModal`). A table's row draws `CloseAgentButton` (through `AgentRowClose`, both in
+(`CloseAgentModal`, whose Skip the wrap-up tick, `SkipWrapUpOption`, sends `skip_wrap_up` with the close). Every close request goes through `useCloseAgents` (`web/src/hooks/useAgentSession.ts`), which refetches what a close changes and tells the dock (`noteAgentClose`) which session was asked to close. A table's row draws `CloseAgentButton` (through `AgentRowClose`, both in
 `web/src/components/agent/`), which owns its confirm; the dock list's and the rail's rows draw only the icon
 (`CloseAgentIcon`), and the dock and the rail each own one dialog for whichever row is being closed, so a row
-that re-renders, or moves to another group, never takes an open confirm with it. The list and the
+that re-renders, or moves to another group, never takes an open confirm with it. A dock-list row draws one close
+control, never two: a ✕ that closes its chats (a busy one asks first), the circled ✕ for an agent with no chats, and,
+when the row has chats and an agent the user may close, one ✕ named "Close {{item}}…" (`data-testid` `close-item`)
+that opens `CloseItemModal` (`web/src/components/dock/`). `Dock` holds a single `DockDialog` state for the busy-close
+confirm, an agent's close and an item's close, so no two are open; the item dialog takes a snapshot of the row and
+keeps its own record of which parts are done, because the close's refetch re-renders or removes the row. It ticks
+the chats and, for a finished agent only, the agent, closes the ticked parts together (`closeChats` and
+`useCloseAgents`), drops a part that succeeded and keeps a failed one, ticked, with its error. The list and the
 rail read the permission from the row's `can_answer`, the tables from the project's members
 (`useAgentCanManage`); all of them gate on `canCloseAgent` (`web/src/utils/agentSession.ts`), so a closing
-session or one whose close failed (the pane's Retry close) shows none. A finished agent (`agentBadge` `done`, body
+session or one whose close failed (the pane's Retry close) shows none. Closing every finished agent at once is one
+text button, "Close finished agents", which shows from two such agents. The set is the user's own agents
+(`finishedAgents`, `web/src/utils/agentSession.ts`: badge `done` and `canCloseAgent`, so never one that asks a
+question). It sits at the end of the Finished, to review heading in the dock's list (only the rows the filter box
+leaves) and in the rail, and in the header of both Agents tables beside the workspace link, where it is still only
+the user's own agents, read from `useMyAgentSessions` and narrowed to the project and its namespace or, on the global
+page, to the selected scope (`agentsInScope`, `web/src/utils/agentChats.ts`): a table lists other people's agents too,
+and a header never closes those. `CloseFinishedModal` (`web/src/components/agent/CloseFinished.tsx`) takes a snapshot of
+the agents, lists them ticked with an amber "Work not pushed or merged" on one that `hasUnsavedWork`, sends one close per
+ticked row together (`useCloseAgents`, each with its item's real namespace slug, one Skip the wrap-up for all), drops a
+row that succeeded and keeps a failed one ticked with its error. Who owns the dialog: the dock for its list (a
+`finished` kind of the one `DockDialog` state), the rail for its own (one state with the row's close confirm, held
+outside the groups, so a group that empties never takes it), and `CloseFinishedButton` for the tables, which keeps its
+own dialog open whatever its agents become because a table's header does not unmount with the list. A finished agent (`agentBadge` `done`, body
 `reply`) is closed from its Feed entry and from the dock's pin, which both render `NeedsYouAnswer`: a text Close
 session button beside Approve, labelled Retry close with the pane's failure line above it after a failed close; an
 agent that asks shows none there (its pane has one), and a closing one leaves the Feed and the pin.
@@ -1411,7 +1539,11 @@ agent that asks shows none there (its pane has one), and a closing one leaves th
   conversation and subagent transcript from loom's `/turns?of=` pages, stores loom's chats zip,
   and kills the loom session; the `killing` step reads loom once more first, so the row keeps the last
   head, ahead count and pull request (and the branch, if none was stored yet and merge tracking is on).
-  Each step is safe to re-run. The files live in object storage under
+  Each step is safe to re-run. The request takes an optional body `{"skip_wrap_up": true}` (one
+  JSON object with no other field; no body means `false`): `RequestClose` writes `close_skip_wrap_up`
+  in the same statement as the close, so the row never shows `wrapping_up` waiting. On a session
+  already closing at `wrapping_up` the flag is set as `…/close/skip-wrap-up` sets it, and at any later
+  step the request changes nothing. The files live in object storage under
   `loom-archives/<loom_sessions row id>/` (`session.json`, `conversations/<id>.json`,
   `agents/<conversation>/<agent>.json`, `chats.zip`), and one `loom_session_chats` row per copied
   chat records its kind, loom id, agent type, turn count and storage key. The archived chats are
@@ -1686,7 +1818,10 @@ a turn finds on the other value.
   navigating, and a draft, which is an item and an agent, becomes a conversation on its first
   message. While the open dock shows a draft it polls the chat list, and a chat that appears for the
   draft's item and agent (an assistant run's) replaces the draft (`onTabsListed`); another agent's
-  chat on the item leaves it.
+  chat on the item leaves it. The top line's last button only hides the panel: `PanelRightClose`,
+  named "Hide the …" (`dock.hide`, `assistant.hide`, `agentDock.hide`), `data-testid` `dock-hide`, its
+  tooltip the shortcut that hides the view shown (`Ctrl+.` on the assistant view, `Ctrl+;` on the
+  agent view); ✕ stays on the controls that close a chat or an agent.
 - One dock (`web/src/contexts/DockContext.tsx`, `web/src/components/dock/Dock.tsx`) holds the
   assistant and the agents. Under an item's top line a tab row (`DockTabs`,
   `web/src/components/dock/DockTabs.tsx`; its model is `dockTabs` in `web/src/utils/dockTabs.ts`)
@@ -1725,7 +1860,16 @@ never passes through a page with no item) beside the shown one, set in the same 
   page's item on the view the dock shows now. A page with no item (a list, the graph) marks the top
   line instead, except while the dock shows the item that page's own selection put there
   (`showItem`, remembered until the pathname changes); on the Agents workspace the shown item is
-  the page's subject, so it is never marked. Both chats type into one message box,
+  the page's subject, so it is never marked. The provider also keeps the closes asked in this tab
+  (`closeAsks`, item key to session id; `noteAgentClose`, called by `useCloseAgents`), only while
+  the dock shows that item on the agent view (`closeAskKept`): an ask made while it shows anything
+  else is never kept, and one is forgotten as soon as the dock shows anything else. The dock
+  reads the shown item's live session view; when it is an asked session that has ended, or whose
+  close failed, it calls `agentCloseSeen`, which forgets the ask. An end then moves the dock on
+  (`afterAgentClose`, `web/src/utils/dock.ts`): to the first of the user's agents that needs an
+  answer, else the first that finished, the closed item excepted; else to the page's item when it
+  is another (`showPageItem`); else to the assistant view with that half, or hiding the dock
+  without. A failed close moves nothing, and a session that ends with no ask moves nothing. Both chats type into one message box,
   `MessageBox` (`web/src/components/chat/MessageBox.tsx`): the assistant's `AssistantInput` (the panel and the
   temp chat) turns on its `/` and `@` pickers, and the agent's `ReplyBox` sets loom's byte limit and
   the kept draft; its text field sits behind `MessageField`, the one place a richer editor would
@@ -2181,6 +2325,68 @@ the switch on and each call is skipped.
   Turning the switch off clears nothing; a verdict outlives only a chat in which nothing has happened since.
   Each tab also carries `created_at`, when its conversation was created (UTC).
 
+### Phone notifications
+
+A phone buzzes when an entry has been on a user's Feed for one minute, once per wait, on each of the user's
+devices. The web app is installable (a manifest, icons and a service worker) because an iPhone delivers Web
+Push only to a site on the Home Screen. Migration `000123_feed_push` adds the schema; rules for changing it are
+in [`docs/claude/feed-push-notifications.md`](claude/feed-push-notifications.md).
+
+- **Tables and columns.** `push_subscriptions` holds one row per device (`user_id`, a unique `endpoint`, the
+  browser's `p256dh` and `auth` keys, `user_agent`, `created_at`, `updated_at`, `last_success_at`).
+  `push_vapid_keys` holds the instance's one VAPID key pair, the private half encrypted by `crypto.Encryptor`;
+  the API and the worker may both need it first, so `PushRepository.EnsureKeys` inserts if absent and both read
+  what the table holds. `loom_sessions` gains `wait_since` (when the current wait began; null while not
+  waiting) and `wait_notified_at` (when the check claimed it), and `assistant_conversations` gains
+  `attention_notified_at`. The migration marks every wait and verdict that exists when it runs as told.
+- **The wait rule.** `LoomSessionRepository.UpdateState` (`api/internal/repository/loom_session.go`), the one
+  method that stores a session's state, sets both session columns in its one `UPDATE`, from the row's old values
+  and the state being stored. Its callers, all through `AgentSessionService.applyState` (the API's live feed, `Get`, the worker's `loom.sync`, the
+  close machine, and `readPromptState`, which a prompt send reads first) differ in which runs when, so the rule cannot live in any one of them; the statement reads the old
+  row under its row lock, so two callers storing the same change agree. A session waits by the Feed's
+  predicate (`needs_you`, or `your_turn` with verdict `done`). Not waiting clears both columns. A wait that
+  begins sets `wait_since` and clears the mark; so does a stored loom `since` later than `wait_since`, which
+  tells a new wait from the one before when nobody saw the session working in between. The start is loom's
+  `since` when given (loom's text, stored as `status_since` and parsed by `parseLoomSince`), never before the
+  row's previous `synced_at`, else the time of the read; it is not capped at now, so loom's clock and Weaver's
+  must agree. An ended row is left alone. A chat verdict's wait starts at the stored `attention_at`, and
+  `setAttentionQuery` and `clearAttentionQuery` clear `attention_notified_at`.
+- **The check.** The worker's `push.feed` task (`api/cmd/worker/main.go`, every `PushCheckInterval`, 15 s,
+  bounded by `PushCheckBudget`) runs `FeedPushService.Check` (`api/internal/service/push_feed.go`). It claims
+  every session wait at least `PushWaitDelay` (60 s) old that the Feed shows its assignee
+  (`LoomSessionRepository.ClaimDueWaits`, one `UPDATE ... RETURNING`), then every chat verdict
+  (`AssistantRepository.ClaimDueAttention`, only while `feature_assistant_waiting` is on and the owner is still
+  an active admin), and only then sends: a crash in between loses that buzz rather than repeating it. A wait is
+  claimed whether or not its assignee has a device, so a device added later gets no backlog.
+- **Approvals.** A chat's pending approval is not stored; it lives in `AssistantService`'s memory in the API
+  process. `AssistantService` starts a `PushWaitDelay` timer per approval, and the timer, if that approval is
+  still pending and its stretch of pending approvals has not told yet, calls `FeedPushService.ApprovalWaiting`.
+  The stretch ends when the pending list empties. An API restart loses the timers and the approvals together.
+- **The sender.** `PushService` (`api/internal/service/push.go`) owns subscriptions, keys and sending, and both
+  processes build one. `Notify` encrypts the payload per device (RFC 8291, `aes128gcm`) and `webpush.Sender`
+  (`api/internal/webpush/sender.go`) posts it with a VAPID header, a 12-hour TTL and high urgency, 10 seconds
+  per attempt, and retries a 429, a 5xx or a transport error twice. 404 and 410 delete the subscription; any
+  other refusal is logged and the subscription kept. The payload is Declarative Web Push JSON
+  (`{"web_push": 8030, "notification": {...}}`), which Safari 18.4 and later can show without the service
+  worker; `ellipsize` (`api/internal/service/push_text.go`) cuts titles at 100 characters and bodies at 200.
+  Links are absolute, built from `BASE_URL` by `api/internal/weburl`.
+- **The host rule.** An endpoint is accepted, and sent to, only when it is an `https` URL on one of
+  `webpush.DefaultHosts` (`push.apple.com` and subdomains, `fcm.googleapis.com`,
+  `updates.push.services.mozilla.com`, `notify.windows.com` and subdomains). `EndpointAllowed` runs when a
+  subscription is stored and again before each send, and the sender follows no redirects. The list is a
+  constructor input, not a setting.
+- **The routes** (signed in, under `/api/v1/user/push`): `GET /` returns the public key; `POST /subscriptions`
+  upserts a device by endpoint, moving the row to the caller (a device belongs to whoever is signed in on it),
+  and keeps the caller's 20 most recently updated; `DELETE /subscriptions?endpoint=` removes the caller's
+  device; `POST /test` sends the test notification to one of the caller's devices and reports the push
+  service's answer, at most once every 10 seconds per user (429 `push_test_too_soon`).
+- **The service worker.** `web/public/sw.js` is plain JavaScript at a fixed address so its scope is the whole
+  site. It shows the notification a push describes (a generic one when the payload cannot be read), opens the
+  link on a tap (a link to another origin opens the Feed on its own origin instead), and takes over at once on install. It has no `fetch`
+  handler and caches nothing. `docker/nginx.conf` serves it and `manifest.webmanifest` with
+  `Cache-Control: no-cache` and `/icons/` for a day. `registerServiceWorker` and the device section
+  (`web/src/utils/pushDevice.ts`, `web/src/components/preferences/PushDeviceSection.tsx`) are the client.
+
 ### Blocking dependencies
 
 `blocks` and `blocked_by` relations are two spellings of one edge, kept apart from the
@@ -2460,6 +2666,19 @@ case (below). Either way a restart never rewrites one an admin edited.
   assistant chat. An admin edits it at `/admin/assistant-skills`, and the migration never rewrites a live
   global skill of that name, so a later change to the shipped text needs a new migration (the old one has
   run once on every install). `TestDB_SuperpowersWorkflowSkillMigration` pins it (`make test-db`).
+- **The Epic Runner** (migration `000122_seed_epic_runner_agent`) is an ordinary session agent, seeded once
+  under a fixed id and never a built-in, so an admin edits or deletes it on the Agents page. A person starts
+  it by hand on an epic they hold (the Start dialog's "Run as"): one session, on one branch, that triages
+  the epic's sub-items into batches, waits for the person's approval of the batch plan and of each batch's
+  design, builds each batch with subagents, merges it into the local default branch without pushing, and
+  moves the batch's sub-items along Superpowers Workflow's statuses. It does that with its session key,
+  whose moves run no transition actions, so no second session starts. Its instructions travel in the first
+  prompt only, so the session saves them on the epic as an attachment (epic-runner-role.md) and keeps a run
+  log comment there to find its place after a compaction. Nothing in the API, the web app or the MCP server
+  knows the agent: the method is its text. The design is
+  `docs/superpowers/specs/2026-12-17-epic-runner-design.md`; the manager that is an agent user, and hands
+  sub-items to other agents, is ADEVT-1615's. `TestDB_EpicRunnerAgentMigration` pins the row
+  (`make test-db`), and `TestEpicRunnerAgent_InstructionsFitASessionAgent` its text.
 - **The actions are seeded once, with the workflow**, through `WorkflowRepository.CreateWithActions`: one
   transaction inserts the workflow, its statuses, its transitions and the actions, and an action naming a
   transition outside the workflow fails the call with no workflow row left. Nothing re-adds an action or

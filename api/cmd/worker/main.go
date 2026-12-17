@@ -30,6 +30,7 @@ import (
 	vcsgithub "github.com/aidan-bailey/weaver/internal/vcs/github"
 	ghapp "github.com/aidan-bailey/weaver/internal/vcs/github/app"
 	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
+	"github.com/aidan-bailey/weaver/internal/webpush"
 	"github.com/aidan-bailey/weaver/internal/workers"
 )
 
@@ -412,6 +413,7 @@ func main() {
 	// Weaver's copies of repositories (optional): keep a bare git repository of
 	// every repository linked to a project, in MIRROR_DIR.
 	var mirrorTask *workers.MirrorTask
+	var sendTask *workers.SendTask
 	mirrorCfg := config.LoadMirror(os.Getenv)
 	if mirrorCfg.Enabled() {
 		if err := os.MkdirAll(mirrorCfg.Dir, 0o750); err != nil {
@@ -427,6 +429,17 @@ func main() {
 			Name:     "repository.mirror",
 			Interval: mirrorCfg.PollInterval,
 			Fn:       mirrorTask.Run,
+		})
+		// Push the sends that owners and admins requested (Send to GitHub), in a
+		// pool apart from the sync's.
+		sendTask = workers.NewSendTask(
+			repository.NewRepoSendRepository(db), sourceRepoRepo, gitmirror.New(gitmirror.Options{}), repoSyncer.Credentials(),
+			repository.NewRepoMirrorRepository(db),
+			workers.SendConfig{Dir: mirrorCfg.Dir, Timeout: mirrorCfg.FetchTimeout, Concurrency: 2}, log.Logger)
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "repository.sends",
+			Interval: 15 * time.Second,
+			Fn:       sendTask.Run,
 		})
 		// Follow each open pull request's branch in the mirrors.
 		prHeads := service.NewPullRequestHeadsService(
@@ -497,6 +510,23 @@ func main() {
 		Name:     "serverlog.retention",
 		Interval: service.ServerLogTrimInterval,
 		Fn:       logTrimmer.Trim,
+	})
+
+	// Buzz a user's devices for an entry that has waited on their Feed for a
+	// minute. Its own task with a time budget (service.PushCheckBudget), outside
+	// the loom block: it only reads the database. The scheduler records each run.
+	pushService := service.NewPushService(service.PushDeps{
+		Repo: repository.NewPushRepository(db), Cipher: encryptor, UserSettings: userSettingRepo, SystemSettings: systemSettingRepo,
+		Sender: webpush.NewSender(webpush.Config{Subject: webpush.Subject(cfg.BaseURL)}), BaseURL: cfg.BaseURL,
+	})
+	feedPush := service.NewFeedPushService(service.FeedPushDeps{
+		Sessions: repository.NewLoomSessionRepository(db), Chats: repository.NewAssistantRepository(db), Push: pushService,
+		UserSettings: userSettingRepo, SystemSettings: systemSettingRepo, BaseURL: cfg.BaseURL,
+	})
+	scheduler.Add(workers.PeriodicTask{
+		Name:     "push.feed",
+		Interval: service.PushCheckInterval,
+		Fn:       feedPush.Check,
 	})
 	if now, err := issueSettings.Effective(ctx); err != nil {
 		log.Warn().Err(err).Msg("GitHub issue sync scheduled; could not read whether it is on")
@@ -799,6 +829,9 @@ func main() {
 	scheduler.Shutdown()
 	if mirrorTask != nil {
 		mirrorTask.Shutdown()
+	}
+	if sendTask != nil {
+		sendTask.Shutdown()
 	}
 	issueTask.Shutdown()
 	ciTask.Shutdown()

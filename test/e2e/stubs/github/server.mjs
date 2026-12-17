@@ -15,6 +15,8 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
+import { spawn, execFile } from 'node:child_process'
+import zlib from 'node:zlib'
 
 const PORT = Number(process.env.PORT || 8090)
 const KEY_FILE = process.env.KEY_FILE || '/keys/app.pem'
@@ -100,6 +102,104 @@ function serveGit(res, owner, repo, rest) {
     if (err) return send(res, 404, notFound)
     res.writeHead(200, { 'Content-Type': 'application/octet-stream' })
     res.end(data)
+  })
+}
+
+// Writable repositories, for the specs of Send to GitHub (repo-send.spec.ts).
+// A repository of OWNER whose name starts with "send-" is served over git's smart
+// HTTP protocol (git-upload-pack and git-receive-pack, by spawning git) from a
+// copy of a fixture the stub makes on first use under SEND_DIR: fixture.git, or
+// pulls.git for a name starting with "send-pulls-" (branch e2e/pull-work one
+// commit ahead of main). A push needs a Basic credential, any value (401
+// without one). A name starting with "send-denied-" answers 403 to
+// git-receive-pack, its info/refs included, and still serves fetches.
+// GET /__stub/git/<owner>/<name>/refs answers { "<refname>": "<commit>" } for
+// the copy, so a spec reads what a push left there.
+const SEND_REPO = /^send-/
+const SEND_DENIED = /^send-denied-/
+const SEND_NAME = /^send-[a-z0-9-]+$/
+const SEND_DIR = process.env.SEND_DIR || '/tmp/send'
+const SEND_SERVICES = new Set(['git-upload-pack', 'git-receive-pack'])
+
+// The copy's directory, made on first use; null for a name that is not a safe
+// send- repository of OWNER. A trailing ".git" is dropped, as a mirror that
+// retries with the suffix asks for it.
+function sendCopy(owner, repo) {
+  const name = repo.toLowerCase().replace(/\.git$/, '')
+  if (owner.toLowerCase() !== OWNER || !SEND_NAME.test(name)) return null
+  const dir = path.join(SEND_DIR, `${name}.git`)
+  if (!fs.existsSync(dir)) {
+    const bare = name.startsWith('send-pulls-') ? 'pulls.git' : 'fixture.git'
+    fs.mkdirSync(SEND_DIR, { recursive: true })
+    const partial = `${dir}.${process.pid}.${Date.now()}.tmp`
+    fs.cpSync(path.join(FIXTURE_DIR, OWNER, bare), partial, { recursive: true })
+    try {
+      fs.renameSync(partial, dir)
+    } catch {
+      fs.rmSync(partial, { recursive: true, force: true })
+    }
+  }
+  return { name, dir }
+}
+
+const pktLine = (text) => Buffer.from((text.length + 4).toString(16).padStart(4, '0') + text)
+const gitEnv = (protocol) => ({
+  PATH: process.env.PATH,
+  HOME: '/tmp',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_TERMINAL_PROMPT: '0',
+  ...(protocol ? { GIT_PROTOCOL: protocol } : {}),
+})
+
+// Answers 401 for a push without a credential and 403 for a denied repository;
+// returns true when it answered.
+function refusePush(req, res, name, service) {
+  if (service !== 'git-receive-pack') return false
+  if (!/^Basic \S+/.test(req.headers.authorization || '')) {
+    res.writeHead(401, { 'Content-Type': 'application/json', 'WWW-Authenticate': 'Basic realm="GitHub"' })
+    res.end(JSON.stringify({ message: 'Requires authentication' }))
+    return true
+  }
+  if (SEND_DENIED.test(name)) {
+    send(res, 403, { message: 'Permission denied: the credential cannot write to this repository.' })
+    return true
+  }
+  return false
+}
+
+function serveSendRefs(req, res, copy, service) {
+  const protocol = String(req.headers['git-protocol'] || '')
+  const v2 = /(^|:)version=2(:|$)/.test(protocol)
+  const child = spawn('git', [service.slice(4), '--stateless-rpc', '--advertise-refs', copy.dir], { env: gitEnv(protocol) })
+  res.writeHead(200, { 'Content-Type': `application/x-${service}-advertisement`, 'Cache-Control': 'no-cache' })
+  if (!v2) res.write(Buffer.concat([pktLine(`# service=${service}\n`), Buffer.from('0000')]))
+  child.stdout.pipe(res)
+  child.stderr.on('data', (d) => console.error(`git ${service} ${copy.name}: ${d}`))
+  child.on('error', () => res.end())
+}
+
+function serveSendRPC(req, res, copy, service) {
+  const protocol = String(req.headers['git-protocol'] || '')
+  const child = spawn('git', [service.slice(4), '--stateless-rpc', copy.dir], { env: gitEnv(protocol) })
+  res.writeHead(200, { 'Content-Type': `application/x-${service}-result`, 'Cache-Control': 'no-cache' })
+  child.stdout.pipe(res)
+  child.stderr.on('data', (d) => console.error(`git ${service} ${copy.name}: ${d}`))
+  child.on('error', () => res.end())
+  const body = req.headers['content-encoding'] === 'gzip' ? req.pipe(zlib.createGunzip()) : req
+  body.pipe(child.stdin)
+  child.stdin.on('error', () => {})
+}
+
+function serveSendList(res, copy) {
+  execFile('git', ['for-each-ref', '--format=%(refname) %(objectname)'], { cwd: copy.dir, env: gitEnv('') }, (err, out) => {
+    if (err) return send(res, 500, { message: String(err) })
+    const refs = {}
+    for (const line of out.split('\n')) {
+      const [ref, oid] = line.split(' ')
+      if (ref && oid) refs[ref] = oid
+    }
+    send(res, 200, refs)
   })
 }
 
@@ -468,6 +568,27 @@ const server = http.createServer((req, res) => {
 
   if (req.method === 'GET' && pathname === '/health') return send(res, 200, { ok: true })
 
+  // A send- repository over smart HTTP, before the dumb routes below.
+  const sendGit = pathname.match(/^\/git\/([^/]+)\/(send-[^/]+)\/(info\/refs|git-upload-pack|git-receive-pack)$/)
+  if (sendGit && SEND_REPO.test(sendGit[2])) {
+    const copy = sendCopy(sendGit[1], sendGit[2])
+    if (!copy) return send(res, 404, notFound)
+    if (sendGit[3] === 'info/refs') {
+      const service = new URL(req.url, 'http://stub').searchParams.get('service')
+      if (req.method !== 'GET' || !SEND_SERVICES.has(service)) return send(res, 403, { message: 'Dumb HTTP is not served here' })
+      if (refusePush(req, res, copy.name, service)) return
+      return serveSendRefs(req, res, copy, service)
+    }
+    if (req.method !== 'POST') return send(res, 404, notFound)
+    if (refusePush(req, res, copy.name, sendGit[3])) return
+    return serveSendRPC(req, res, copy, sendGit[3])
+  }
+  const sendList = pathname.match(/^\/__stub\/git\/([^/]+)\/([^/]+)\/refs$/)
+  if (req.method === 'GET' && sendList) {
+    const copy = SEND_REPO.test(sendList[2]) ? sendCopy(sendList[1], sendList[2]) : null
+    return copy ? serveSendList(res, copy) : send(res, 404, notFound)
+  }
+
   // Dumb HTTP ignores ?service=git-upload-pack, so git falls back to it.
   const gitPath = pathname.match(/^\/git\/([^/]+)\/([^/]+)\/(.+)$/)
   if (req.method === 'GET' && gitPath) return serveGit(res, gitPath[1], gitPath[2], gitPath[3])
@@ -521,7 +642,11 @@ const server = http.createServer((req, res) => {
 
   const repoPath = pathname.match(/^\/repos\/([^/]+)\/([^/]+)$/)
   if (req.method === 'GET' && repoPath) {
-    const ciRepo = CI_REPO.test(repoPath[2]) ? { name: repoPath[2], description: 'E2E CI fixtures', private: false } : undefined
+    const ciRepo = CI_REPO.test(repoPath[2])
+      ? { name: repoPath[2], description: 'E2E CI fixtures', private: false }
+      : SEND_REPO.test(repoPath[2])
+        ? { name: repoPath[2], description: 'E2E send fixtures', private: false }
+        : undefined
     const repo = repoPath[1].toLowerCase() === OWNER ? REPOS.find((r) => r.name === repoPath[2]) ?? ciRepo : undefined
     if (!repo || (repo.private && !validInstallationToken(req))) return send(res, 404, notFound)
     return send(res, 200, {

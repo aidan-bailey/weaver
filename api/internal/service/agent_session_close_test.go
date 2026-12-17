@@ -75,11 +75,11 @@ func TestAgentClose_Roles(t *testing.T) {
 	ctx := context.Background()
 	e := newASEnv(t)
 	row := e.sessions.rows[e.start(t).ID]
-	if _, err := e.svc.Close(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23); !errors.Is(err, model.ErrForbidden) {
+	if _, err := e.svc.Close(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23, AgentCloseOptions{}); !errors.Is(err, model.ErrForbidden) {
 		t.Fatalf("viewer: %v", err)
 	}
 	member := e.user(model.ProjectRoleMember)
-	view, err := e.svc.Close(ctx, member, "PROJ", 23)
+	view, err := e.svc.Close(ctx, member, "PROJ", 23, AgentCloseOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,11 +95,73 @@ func TestAgentClose_Roles(t *testing.T) {
 func TestAgentClose_PassesNoClosePrompt(t *testing.T) {
 	e := newASEnv(t)
 	e.start(t)
-	if _, err := e.svc.Close(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23); err != nil {
+	if _, err := e.svc.Close(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23, AgentCloseOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(e.sessions.requestClosePrompts) != 1 || e.sessions.requestClosePrompts[0] != nil {
 		t.Errorf("RequestClose prompts %v, want [nil]", e.sessions.requestClosePrompts)
+	}
+}
+
+// A close that skips the wrap-up writes the skip with the close request and
+// shows it on the returned session.
+func TestAgentClose_SkipWrapUpReachesTheRow(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	view, err := e.svc.Close(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23, AgentCloseOptions{SkipWrapUp: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(e.sessions.requestCloseSkips, []bool{true}) {
+		t.Errorf("RequestClose skips = %v, want [true]", e.sessions.requestCloseSkips)
+	}
+	if !row.CloseSkipWrapUp || !view.Session.CloseSkipWrapUp {
+		t.Errorf("close_skip_wrap_up: stored %v, view %v; want both true", row.CloseSkipWrapUp, view.Session.CloseSkipWrapUp)
+	}
+}
+
+// Closing a session that is already closing never requests a second close. At
+// wrapping_up the skip joins the close through SetCloseSkipWrapUp; at any other
+// step, or without the skip, the row comes back as it is.
+func TestAgentClose_SkipOnAClosingSession(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name      string
+		step      string
+		skip      bool
+		wantCalls int
+		wantFlag  bool
+	}{
+		{"skip at wrapping_up", model.LoomCloseStepWrappingUp, true, 1, true},
+		{"skip at pausing", model.LoomCloseStepPausing, true, 0, false},
+		{"no skip at wrapping_up", model.LoomCloseStepWrappingUp, false, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASEnv(t)
+			row := e.sessions.rows[e.start(t).ID]
+			member := e.user(model.ProjectRoleMember)
+			if _, err := e.svc.Close(ctx, member, "PROJ", 23, AgentCloseOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			step := tc.step
+			row.CloseStep = &step
+			view, err := e.svc.Close(ctx, member, "PROJ", 23, AgentCloseOptions{SkipWrapUp: tc.skip})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e.sessions.requestCloseCalls != 1 {
+				t.Errorf("RequestClose called %d times, want 1 (the first close)", e.sessions.requestCloseCalls)
+			}
+			if e.sessions.setSkipWrapUpCalls != tc.wantCalls {
+				t.Errorf("SetCloseSkipWrapUp called %d times, want %d", e.sessions.setSkipWrapUpCalls, tc.wantCalls)
+			}
+			if view.Session.CloseSkipWrapUp != tc.wantFlag || row.CloseSkipWrapUp != tc.wantFlag {
+				t.Errorf("close_skip_wrap_up: view %v, stored %v; want %v", view.Session.CloseSkipWrapUp, row.CloseSkipWrapUp, tc.wantFlag)
+			}
+			if strVal(view.Session.CloseStep) != tc.step {
+				t.Errorf("view step %q, want %q", strVal(view.Session.CloseStep), tc.step)
+			}
+		})
 	}
 }
 
@@ -108,11 +170,11 @@ func TestAgentClose_Idempotent(t *testing.T) {
 	e := newASEnv(t)
 	e.start(t)
 	member := e.user(model.ProjectRoleMember)
-	first, err := e.svc.Close(ctx, member, "PROJ", 23)
+	first, err := e.svc.Close(ctx, member, "PROJ", 23, AgentCloseOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := e.svc.Close(ctx, member, "PROJ", 23)
+	second, err := e.svc.Close(ctx, member, "PROJ", 23, AgentCloseOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +191,7 @@ func TestAgentClose_RetryAfterFailure(t *testing.T) {
 	row := e.sessions.rows[e.start(t).ID]
 	failed, key := model.LoomCloseStepFailed, "loom_chats_unreadable"
 	row.CloseStep, row.CloseError, row.CloseSkipWrapUp = &failed, &key, true
-	view, err := e.svc.Close(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23)
+	view, err := e.svc.Close(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23, AgentCloseOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,18 +208,18 @@ func TestAgentClose_NotConfiguredAndNoSession(t *testing.T) {
 	e := newASEnv(t)
 	row := e.sessions.rows[e.start(t).ID]
 	member := e.user(model.ProjectRoleMember)
-	if _, err := NewAgentSessionService(e.deps(nil)).Close(ctx, member, "PROJ", 23); asKey(err) != "loom_not_configured" {
+	if _, err := NewAgentSessionService(e.deps(nil)).Close(ctx, member, "PROJ", 23, AgentCloseOptions{}); asKey(err) != "loom_not_configured" {
 		t.Errorf("disabled: %v", err)
 	}
 	ended := e.now
 	row.EndedAt = &ended
-	if _, err := e.svc.Close(ctx, member, "PROJ", 23); asKey(err) != "agent_session_gone" {
+	if _, err := e.svc.Close(ctx, member, "PROJ", 23, AgentCloseOptions{}); asKey(err) != "agent_session_gone" {
 		t.Errorf("ended: %v", err)
 	}
 	if e.sessions.requestCloseCalls != 0 {
 		t.Error("RequestClose must not be called")
 	}
-	if _, err := e.svc.Close(ctx, member, "PROJ", 99); err == nil {
+	if _, err := e.svc.Close(ctx, member, "PROJ", 99, AgentCloseOptions{}); err == nil {
 		t.Error("an unknown item must fail")
 	}
 }
@@ -510,7 +572,7 @@ func TestAgentClose_StoreErrorBranches(t *testing.T) {
 		e := newASEnv(t)
 		e.start(t)
 		e.sessions.requestCloseErr = errors.New("db down")
-		if _, err := e.svc.Close(ctx, e.user(model.ProjectRoleMember), "PROJ", 23); err == nil || errors.Is(err, model.ErrNotFound) {
+		if _, err := e.svc.Close(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, AgentCloseOptions{}); err == nil || errors.Is(err, model.ErrNotFound) {
 			t.Errorf("err %v, want the wrapped store error", err)
 		}
 	})
@@ -518,7 +580,7 @@ func TestAgentClose_StoreErrorBranches(t *testing.T) {
 		e := newASEnv(t)
 		e.start(t)
 		e.sessions.requestCloseErr = model.ErrNotFound
-		if _, err := e.svc.Close(ctx, e.user(model.ProjectRoleMember), "PROJ", 23); asKey(err) != "agent_session_gone" {
+		if _, err := e.svc.Close(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, AgentCloseOptions{}); asKey(err) != "agent_session_gone" {
 			t.Errorf("err %v", err)
 		}
 	})
@@ -1215,7 +1277,7 @@ func TestAgentSession_RecordsCloseRequested(t *testing.T) {
 	act := e.logged()
 	row := e.start(t)
 	member := e.starter(model.ProjectRoleMember)
-	if _, err := e.svc.Close(context.Background(), member, "PROJ", 23); err != nil {
+	if _, err := e.svc.Close(context.Background(), member, "PROJ", 23, AgentCloseOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	en := act.only(t, "session.close_requested")
@@ -1224,7 +1286,7 @@ func TestAgentSession_RecordsCloseRequested(t *testing.T) {
 		t.Fatalf("actor = %s %v, want the requester", en.ActorType, en.UserID)
 	}
 	// A close already under way is returned as it is: no second request.
-	if _, err := e.svc.Close(context.Background(), member, "PROJ", 23); err != nil {
+	if _, err := e.svc.Close(context.Background(), member, "PROJ", 23, AgentCloseOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(act.named("session.close_requested")); n != 1 {
@@ -1237,7 +1299,7 @@ func TestAgentSession_CloseRequestRefusedRecordsNothing(t *testing.T) {
 	act := e.logged()
 	e.start(t)
 	e.sessions.requestCloseErr = errors.New("db down")
-	if _, err := e.svc.Close(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23); err == nil {
+	if _, err := e.svc.Close(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, AgentCloseOptions{}); err == nil {
 		t.Fatal("Close succeeded")
 	}
 	if got := act.named("session.close_requested"); len(got) != 0 {
@@ -1484,12 +1546,12 @@ func TestAgentSessionService_Close_CarriesThePullRequest(t *testing.T) {
 	e.pulls.bySession[row.ID] = &model.PullRequest{Number: 9, State: model.PullRequestOpen}
 	member := e.user(model.ProjectRoleMember)
 
-	view, err := e.svc.Close(context.Background(), member, "PROJ", 23)
+	view, err := e.svc.Close(context.Background(), member, "PROJ", 23, AgentCloseOptions{})
 	if err != nil || view.PullRequest == nil || view.PullRequest.Number != 9 {
 		t.Fatalf("close view %+v, %v", view, err)
 	}
 	// The same session already closing takes the other return.
-	view, err = e.svc.Close(context.Background(), member, "PROJ", 23)
+	view, err = e.svc.Close(context.Background(), member, "PROJ", 23, AgentCloseOptions{})
 	if err != nil || view.PullRequest == nil || view.PullRequest.Number != 9 {
 		t.Fatalf("repeated close view %+v, %v", view, err)
 	}

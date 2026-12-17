@@ -3,6 +3,7 @@ import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
 import { CloseAgentModal } from '@/components/agent/CloseAgentModal'
+import { CloseFinishedModal } from '@/components/agent/CloseFinished'
 import { AssistantChatPane } from '@/components/assistant/AssistantChatPane'
 import { AssistantResizeHandle } from '@/components/assistant/AssistantResizeHandle'
 import { DOCK_ASIDE_CLASS, dockWidthStyle } from '@/components/ui/dockFrame'
@@ -18,17 +19,19 @@ import { usePageScrollLock } from '@/hooks/usePageScrollLock'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { useWorkItem } from '@/hooks/useWorkItems'
 import { paneNamespace } from '@/utils/agentDock'
-import { agentBadge } from '@/utils/agentSession'
+import { agentBadge, finishedAgents, isCloseFailed } from '@/utils/agentSession'
 import { workspacePath } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
+import type { MyAgentSession } from '@/api/agentSessions'
 import type { AssistantScreen } from '@/api/assistantTypes'
 import { listModel, shownItem, type ListRow, type LiveTabState } from '@/utils/assistantList'
-import { activeAgentRow, dockItemOf, dockLabelKeys, DOCK_WIDTH_PREF, pinShown } from '@/utils/dock'
+import { activeAgentRow, agentsAnswered, dockItemOf, dockLabelKeys, DOCK_WIDTH_PREF, pinShown } from '@/utils/dock'
 import { shownConversation } from '@/utils/assistantTabs'
 import { busyAgentNames, closeBusyCopy } from '@/utils/dockClose'
 import { dockTabs } from '@/utils/dockTabs'
 import { itemPath } from '@/utils/globalView'
 import { closePanel, onScreensRead, openNewest } from '@/utils/screenPanel'
+import { CloseItemModal } from './CloseItemModal'
 import { DockList } from './DockList'
 import { DockPin } from './DockPin'
 import { DockTabs } from './DockTabs'
@@ -36,6 +39,18 @@ import { ScreenPanel } from './ScreenPanel'
 import { DockTopLine, type DockTopLineShown } from './DockTopLine'
 
 const NO_SCREENS: AssistantScreen[] = []
+
+/**
+ * The dock's one open dialog, so two can never be open at once; opening one replaces any other. The dock owns it, not
+ * the list or a row: a close's refetch re-renders the row (or removes it) and the list can be dismissed, and a
+ * dialog must outlive both. A `row` is the row as it was when the user used its control.
+ */
+type DockDialog =
+  | { kind: 'chats'; ids: string[]; busyAgents: string[] } // the busy-close confirm: these chats, and the agent of each that is busy
+  | { kind: 'agent'; row: ListRow } // an agent's close, from a row with no chats
+  | { kind: 'item'; row: ListRow } // an item's chats and its agent, from a row with both
+  | { kind: 'finished'; agents: MyAgentSession[] } // the finished agents the list's Finished, to review heading offers to close
+  | null
 
 /**
  * The one right-hand dock (design: docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md):
@@ -49,7 +64,7 @@ export function Dock(): ReactElement {
   const halves = useDockHalves()
   const { open, listOpen, savedWidth, assistantAgents } = useDockFrame()
   const { display, tabs, tabState, unread, agents, agentsError, generalId, mismatch, pagePullRequest } = useDockLists()
-  const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, showPageItem, chooseChat, closeChats } = useDockActions()
+  const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, showPageItem, chooseChat, closeChats, agentCloseSeen } = useDockActions()
   const { activeNamespace, namespaces } = useNamespaceContext()
   const labels = dockLabelKeys(halves)
   const { width, onResize, onCommit, onReset } = useDockWidth(DOCK_WIDTH_PREF, savedWidth)
@@ -59,11 +74,7 @@ export function Dock(): ReactElement {
   const topLineRef = useRef<HTMLButtonElement>(null)
   // A failed pick or close shows under the top line, whichever view is open.
   const [error, setError] = useState<string | null>(null)
-  // The chats a busy-close modal waits to close, and the agent of each of them that is busy.
-  const [closing, setClosing] = useState<{ ids: string[]; busyAgents: string[] } | null>(null)
-  // The row whose agent session a confirm waits to close. The dock owns it, not the list or the row: the close's
-  // refetch re-renders the row (or removes it) and the list can be dismissed, and the dialog must outlive both.
-  const [closingAgent, setClosingAgent] = useState<ListRow | null>(null)
+  const [dialog, setDialog] = useState<DockDialog>(null)
   // What the open transcript knows about its chat being busy, sooner than the polled chat list.
   const [liveBusy, setLiveBusy] = useState<LiveTabState | null>(null)
 
@@ -122,6 +133,22 @@ export function Dock(): ReactElement {
   // while the item has an active agent, since the pin reads it. When it disagrees with its row, the
   // agents list is stale and refetches.
   const liveView = useRefreshStaleAgentRows(display.view === 'agent' || (display.loomTabShown && agentRow) ? agentItem : null, agents)
+  // A session this dock asked to close that its view shows ended (or its close failed) is told to the provider,
+  // which holds the ask and moves the dock on. Keyed on what is read, not the view's identity, so a poll that
+  // changes nothing says nothing twice; a dock shown after the session ended says it on mount. An end waits for
+  // the agents list to answer (data or an error): the provider picks the next agent from it, and a dock just
+  // shown has not loaded it yet. A failure needs no list.
+  const liveSession = liveView?.session
+  const liveSessionId = liveSession?.id
+  const liveEnded = !!liveSession?.ended_at
+  const liveCloseFailed = isCloseFailed(liveSession)
+  const listAnswered = agentsAnswered(agents, agentsError)
+  useEffect(() => {
+    if (display.view !== 'agent' || !agentItem || !liveSessionId) return
+    if (liveEnded) {
+      if (listAnswered) agentCloseSeen(agentItem, liveSessionId, 'ended')
+    } else if (liveCloseFailed) agentCloseSeen(agentItem, liveSessionId, 'failed')
+  }, [display.view, agentItem, liveSessionId, liveEnded, liveCloseFailed, listAnswered, agentCloseSeen])
   // The pin shows while the Inbox would list the item's agent, and only on the assistant view, so the
   // hidden pane never holds one: its reply box mounts afresh from the shared draft on each switch.
   const pin =
@@ -198,7 +225,7 @@ export function Dock(): ReactElement {
   }
 
   const closeNow = async (ids: string[]) => {
-    setClosing(null)
+    setDialog((d) => (d?.kind === 'chats' ? null : d))
     setError(null)
     try {
       await closeChats(ids)
@@ -216,16 +243,17 @@ export function Dock(): ReactElement {
       liveBusy?.id === x.id ? liveBusy.turnInFlight || liveBusy.awaitingApproval : x.turn_in_flight || x.awaiting_approval,
     )
     const openIds = open.map((x) => x.id)
-    if (busy.length > 0) {
-      // One dialog at a time.
-      setClosingAgent(null)
-      setClosing({ ids: openIds, busyAgents: busyAgentNames(busy, t('assistant.title')) })
-    } else void closeNow(openIds)
+    if (busy.length > 0) setDialog({ kind: 'chats', ids: openIds, busyAgents: busyAgentNames(busy, t('assistant.title')) })
+    else void closeNow(openIds)
   }
   const onCloseChat = (row: ListRow) => closeChatsById(row.chats.map((c) => c.id))
-  const onCloseAgent = (row: ListRow) => {
-    setClosing(null)
-    setClosingAgent(row)
+  const onCloseAgent = (row: ListRow) => setDialog({ kind: 'agent', row })
+  const onCloseItem = (row: ListRow) => setDialog({ kind: 'item', row })
+  const onCloseFinished = (rows: ListRow[]) => {
+    const found = rows.map((r) => activeAgentRow(agents, r.item)).filter((a): a is MyAgentSession => !!a)
+    const finished = finishedAgents(found)
+    // The button shows for two or more, but the list can change between render and click.
+    if (finished.length >= 2) setDialog({ kind: 'finished', agents: finished })
   }
 
   // The tab row's chat side picks: a failed lookup shows under the top line, as a list pick's does.
@@ -255,7 +283,7 @@ export function Dock(): ReactElement {
     [shownRef, tabs, assistantAgents, tabState, display.view, display.loomTabShown, agentRow?.agent, unread, liveBusy],
   )
 
-  const closeCopy = closing && closeBusyCopy(closing.busyAgents)
+  const closeCopy = dialog?.kind === 'chats' ? closeBusyCopy(dialog.busyAgents) : null
 
   const hasActiveAgent = agents?.some((r) => !r.ended_at) ?? false
   // With nothing to list, the agents-only list says why: none running, still loading, or the load
@@ -283,8 +311,9 @@ export function Dock(): ReactElement {
         listId={listId}
         listOpen={listOpen}
         onToggleList={() => setListOpen(!listOpen)}
-        closeLabel={t(labels.close)}
-        onClose={() => setOpen(false)}
+        hideLabel={t(labels.hide)}
+        hideKeys={display.view === 'agent' ? 'Ctrl+;' : 'Ctrl+.'}
+        onHide={() => setOpen(false)}
         expandPath={display.view === 'agent' ? workspacePath(agentItem) : null}
         elsewhere={mismatch.kind === 'elsewhere'}
         buttonRef={topLineRef}
@@ -346,6 +375,8 @@ export function Dock(): ReactElement {
             onPick={(row) => void onPickRow(row)}
             onCloseChat={onCloseChat}
             onCloseAgent={onCloseAgent}
+            onCloseItem={onCloseItem}
+            onCloseFinished={onCloseFinished}
             onDismiss={closeList}
           />
         )}
@@ -401,27 +432,37 @@ export function Dock(): ReactElement {
         )}
       </div>
 
-      {closingAgent && (
+      {dialog?.kind === 'agent' && (
         <CloseAgentModal
-          projectKey={closingAgent.item.project_key}
-          itemNumber={closingAgent.item.number}
-          namespace={paneNamespace(closingAgent.item.namespace, activeNamespace?.slug)}
-          onClose={() => setClosingAgent(null)}
+          projectKey={dialog.row.item.project_key}
+          itemNumber={dialog.row.item.number}
+          namespace={paneNamespace(dialog.row.item.namespace, activeNamespace?.slug)}
+          onClose={() => setDialog(null)}
         />
       )}
-      <Modal open={closing !== null} onClose={() => setClosing(null)} title={t('assistant.closeBusyTitle')}>
+      {dialog?.kind === 'finished' && <CloseFinishedModal agents={dialog.agents} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'item' && (
+        <CloseItemModal
+          item={dialog.row.item}
+          displayId={dialog.row.displayId}
+          chatIds={dialog.row.chats.map((c) => c.id)}
+          finished={dialog.row.badge === 'done'}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      <Modal open={dialog?.kind === 'chats'} onClose={() => setDialog(null)} title={t('assistant.closeBusyTitle')}>
         {closeCopy && <p className="text-sm text-gray-700 dark:text-gray-300">{t(closeCopy.key, closeCopy.params)}</p>}
         <div className="mt-4 flex justify-end gap-2">
           <button
             type="button"
-            onClick={() => setClosing(null)}
+            onClick={() => setDialog(null)}
             className="rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800"
           >
             {t('common.cancel')}
           </button>
           <button
             type="button"
-            onClick={() => closing && void closeNow(closing.ids)}
+            onClick={() => dialog?.kind === 'chats' && void closeNow(dialog.ids)}
             className="rounded-md bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-700"
           >
             {t('assistant.closeAndStop')}

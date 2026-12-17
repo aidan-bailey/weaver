@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { AssistantTab } from '@/api/assistantTypes'
-import { agentChats, agentChatStatus, chatsInProject, chatsInScope, isAgentChat, waitingAgentChatCount } from './agentChats'
+import type { MyAgentSession } from '@/api/agentSessions'
+import { agentChats, agentsInScope, agentChatStatus, chatsInProject, chatsInScope, isAgentChat, waitingAgentChatCount } from './agentChats'
 import { ASSISTANT_AGENT } from './testFixtures/assistantAgent'
 
 const tab = (id: string, over: Partial<AssistantTab> = {}): AssistantTab => ({
@@ -72,5 +73,19 @@ describe('agentChats', () => {
     expect(chatsInScope([mine, other, web], {})).toEqual([mine, other, web])
     expect(chatsInScope([mine, other, web], { namespace: ['acme'] })).toEqual([other, web])
     expect(chatsInScope([mine, other, web], { project: ['acme/WEB'] })).toEqual([web])
+  })
+})
+
+describe('agentsInScope', () => {
+  const agent = (namespace_slug: string, project_key: string) => ({ namespace_slug, project_key }) as MyAgentSession
+  const mine = agent('default', 'ADEVT')
+  const other = agent('acme', 'API')
+  const web = agent('acme', 'WEB')
+
+  it('narrows by namespace, by namespace/project, and keeps all for an empty scope', () => {
+    expect(agentsInScope([mine, other, web], {})).toEqual([mine, other, web])
+    expect(agentsInScope([mine, other, web], { namespace: [], project: [] })).toEqual([mine, other, web])
+    expect(agentsInScope([mine, other, web], { namespace: ['acme'] })).toEqual([other, web])
+    expect(agentsInScope([mine, other, web], { project: ['acme/WEB'] })).toEqual([web])
   })
 })

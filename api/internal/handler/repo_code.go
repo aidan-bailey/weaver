@@ -261,6 +261,11 @@ func handleRepoCodeError(w http.ResponseWriter, r *http.Request, err error, logM
 // already answered, and returns false, when either is missing: a malformed
 // repository ID is a 404, the same as an unknown one.
 func (h *RepoCodeHandler) begin(w http.ResponseWriter, r *http.Request) (*model.AuthInfo, uuid.UUID, bool) {
+	return beginRepoRequest(w, r)
+}
+
+// beginRepoRequest is begin for any handler under /repositories/{repoId}.
+func beginRepoRequest(w http.ResponseWriter, r *http.Request) (*model.AuthInfo, uuid.UUID, bool) {
 	info := model.AuthInfoFromContext(r.Context())
 	if info == nil {
 		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")

@@ -1,5 +1,5 @@
 import type { TFunction } from 'i18next'
-import type { AgentAccountUsage, AgentChat, AgentLaunchAgent, AgentLaunchOptions, AgentLaunchRepo, AgentQueuedStart, AgentSession, AgentSessionView, AgentUsageWindow, StartAgentInput } from '@/api/agentSessions'
+import type { AgentAccountUsage, AgentChat, AgentLaunchAgent, AgentLaunchOptions, AgentLaunchRepo, AgentQueuedStart, AgentSession, AgentSessionView, AgentUsageWindow, MyAgentSession, StartAgentInput } from '@/api/agentSessions'
 import type { WorkItemRepo } from '@/api/repositories'
 import type { Session } from '@/api/loomTypes'
 import { isLiveJob } from '@/utils/agentJobs'
@@ -63,6 +63,20 @@ export function isCloseFailed(s: AgentSession | null | undefined): boolean {
 /** canCloseAgent: a live session that is not closing, has no failed close, and whose viewer may manage it. */
 export function canCloseAgent(s: AgentSession | null | undefined, canManage: boolean): boolean {
   return canManage && isLive(s) && !isClosing(s) && !isCloseFailed(s)
+}
+
+/** finishedAgents: the user's agents that finished and that they may close, in list order: what "Close finished agents" covers. An agent that asks a question is never one. */
+export function finishedAgents(rows: MyAgentSession[] | undefined): MyAgentSession[] {
+  return (rows ?? []).filter((r) => agentBadge(r) === 'done' && canCloseAgent(r, r.can_answer))
+}
+
+/**
+ * hasUnsavedWork: the branch has commits the base lacks, is not merged, and either was never pushed through Weaver or
+ * its last push is known to be of another head. An unknown `ahead`, or a push whose head is not read yet, is not.
+ */
+export function hasUnsavedWork(s: Pick<AgentSession, 'head' | 'ahead' | 'merged_at' | 'pushed'>): boolean {
+  if (s.ahead === null || s.ahead <= 0 || s.merged_at) return false
+  return !s.pushed || (s.pushed.head !== null && s.pushed.head !== s.head)
 }
 
 /**

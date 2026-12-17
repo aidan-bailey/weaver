@@ -2621,6 +2621,25 @@ export function codeGet(request: APIRequestContext, token: string, repoId: strin
   });
 }
 
+const GITHUB_STUB_URL = process.env.GITHUB_STUB_URL || 'http://localhost:8090';
+
+/** Creates an API key for the user (POST /user/api-keys) and returns the key itself, shown only once. */
+export async function createUserAPIKey(request: APIRequestContext, token: string, name: string): Promise<string> {
+  const res = await request.post(`${BASE_URL}/api/v1/user/api-keys`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { name },
+  });
+  if (res.status() !== 201) throw new Error(`Create API key failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data.key;
+}
+
+/** The refs of the GitHub stand-in's copy of weaver-e2e/<name> (a `send-` repository): { refname: commit }. */
+export async function getGitHubStubRefs(request: APIRequestContext, name: string): Promise<Record<string, string>> {
+  const res = await request.get(`${GITHUB_STUB_URL}/__stub/git/weaver-e2e/${name}/refs`);
+  if (!res.ok()) throw new Error(`GitHub stub refs of ${name} failed (${res.status()}): ${await res.text()}`);
+  return res.json();
+}
+
 // --- GitHub CI (/api/v1/ci-runs) ---
 
 export interface CIRepoE2E {

@@ -24,12 +24,20 @@ interface ModalProps {
   children: ReactNode
 }
 
+// Each size's height limit is also capped to the room the overlay's padding leaves,
+// calc(100dvh - var(--safe-top) - var(--safe-bottom) - var(--modal-gap, 0px)), so a tall modal
+// ends below the Dynamic Island and above the home indicator. --modal-gap is the padding above a
+// position="top" modal's panel besides the inset (1rem), and 0 for a centred one. With both
+// insets zero that room is 100dvh, or 100dvh - 1rem for a top modal, which no limit here
+// exceeds on a window taller than 160px, so a browser tab sees the plain 90dvh and 96dvh.
+// The overlay also pads its sides by --safe-left and --safe-right, so in landscape a wide or full panel
+// stays clear of the island's band (zero in a browser tab).
 const sizeClasses: Record<NonNullable<ModalProps['size']>, string> = {
-  default: 'max-w-lg w-full mx-4 p-6 max-h-[90dvh] overflow-y-auto overscroll-contain',
-  full: 'w-[96vw] h-[96dvh] p-0 flex flex-col overflow-hidden',
+  default: 'max-w-lg w-full mx-4 p-6 max-h-[min(90dvh,calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--modal-gap,0px)))] overflow-y-auto overscroll-contain',
+  full: 'w-[96vw] h-[min(96dvh,calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--modal-gap,0px)))] p-0 flex flex-col overflow-hidden',
   // A definite height (not just a cap) so the body can divide the space between
   // a scrolling fields column and a description that fills what is left.
-  wide: 'max-w-[67.2rem] w-full mx-4 p-0 max-h-[90dvh] md:h-[min(90dvh,56rem)] flex flex-col overflow-hidden',
+  wide: 'max-w-[67.2rem] w-full mx-4 p-0 max-h-[min(90dvh,calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--modal-gap,0px)))] md:h-[min(90dvh,56rem,calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--modal-gap,0px)))] flex flex-col overflow-hidden',
 }
 
 export function Modal({ open, onClose, title, position = 'center', size = 'default', headerRight, dismissable = true, onEscape, className, containerClassName, children }: ModalProps) {
@@ -59,7 +67,7 @@ export function Modal({ open, onClose, title, position = 'center', size = 'defau
   if (!open) return null
 
   return createPortal(
-    <div className={`fixed inset-0 z-50 flex justify-center ${position === 'top' ? 'items-start pt-4' : 'items-center'} ${containerClassName ?? ''}`}>
+    <div className={`fixed inset-0 z-50 flex justify-center pb-(--safe-bottom) pl-(--safe-left) pr-(--safe-right) ${position === 'top' ? 'items-start pt-[calc(1rem+var(--safe-top))] [--modal-gap:1rem]' : 'items-center pt-(--safe-top)'} ${containerClassName ?? ''}`}>
       <div className="fixed inset-0 bg-black/50" onClick={dismissable ? onClose : undefined} />
       <div role="dialog" aria-modal="true" className={`relative bg-white dark:bg-gray-800/40 dark:backdrop-blur-sm rounded-lg shadow-xl ${sizeClasses[size]} ${className ?? ''}`}>
         {title && (

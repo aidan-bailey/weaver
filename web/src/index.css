@@ -14,8 +14,13 @@
   }
 }
 
-/* The app shell's top bar is sticky: h-14 plus its 1px bottom border. Anchor
-   jumps and scrollIntoView stop below it rather than under it.
+/* The --safe-* variables are the device's safe-area insets (the Dynamic Island,
+   the home indicator, a landscape phone's sides): zero in a browser tab, set
+   when the app is installed on a Home Screen and the page covers the whole
+   screen (viewport-fit=cover). Read every inset through them, never through
+   env() directly, so one place says where the screen's edges are.
+   The app shell's top bar is sticky: h-14 plus its 1px bottom border plus the
+   top inset. Anchor jumps and scrollIntoView stop below it rather than under it.
    --app-footer-h is the height of the footer under every page.
    --app-fill-h is the room a page has when it must not scroll the window: the
    window less the top bar, the page container's py-6 and the footer. Size
@@ -23,8 +28,12 @@
    never with a calc of its own that leaves the footer out: the footer then
    adds its height to the page and the window scrolls by it. */
 :root {
-  --app-header-h: calc(3.5rem + 1px);
-  --app-footer-h: 2.5rem;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --app-header-h: calc(3.5rem + 1px + var(--safe-top));
+  --app-footer-h: calc(2.5rem + var(--safe-bottom));
   --app-fill-h: calc(100dvh - var(--app-header-h) - var(--app-footer-h) - 3rem);
 }
 

@@ -13,6 +13,7 @@ import { NotificationProvider } from '@/contexts/NotificationContext'
 import { BrandProvider } from '@/contexts/BrandContext'
 import { NamespaceProvider } from '@/contexts/NamespaceContext'
 import '@/i18n'
+import { registerServiceWorker } from '@/utils/pushDevice'
 import App from '@/App'
 import '@/index.css'
 
@@ -24,6 +25,8 @@ const queryClient = new QueryClient({
     },
   },
 })
+
+registerServiceWorker()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

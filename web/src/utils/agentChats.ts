@@ -1,3 +1,4 @@
+import type { MyAgentSession } from '@/api/agentSessions'
 import type { AssistantTab } from '@/api/assistantTypes'
 import { ASSISTANT_AGENT_KEY } from '@/api/assistantTypes'
 import type { GlobalScope } from '@/api/global'
@@ -66,6 +67,15 @@ export function chatsInScope(chats: AssistantTab[], scope: GlobalScope): Assista
     if (!c.item) return false
     if (scope.namespace?.length && !scope.namespace.includes(c.item.namespace)) return false
     if (scope.project?.length && !scope.project.includes(`${c.item.namespace}/${c.item.project_key}`)) return false
+    return true
+  })
+}
+
+/** agentsInScope keeps the agents a global scope covers, as `chatsInScope` does the chats. */
+export function agentsInScope(rows: MyAgentSession[], scope: GlobalScope): MyAgentSession[] {
+  return rows.filter((r) => {
+    if (scope.namespace?.length && !scope.namespace.includes(r.namespace_slug)) return false
+    if (scope.project?.length && !scope.project.includes(`${r.namespace_slug}/${r.project_key}`)) return false
     return true
   })
 }

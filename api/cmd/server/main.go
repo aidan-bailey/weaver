@@ -36,6 +36,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/storage"
 	ghapp "github.com/aidan-bailey/weaver/internal/vcs/github/app"
 	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
+	"github.com/aidan-bailey/weaver/internal/webpush"
 	"github.com/aidan-bailey/weaver/internal/workers"
 )
 
@@ -290,6 +291,12 @@ func main() {
 		log.Fatal().Err(err).Msg("failed to create encryptor")
 	}
 
+	pushRepo := repository.NewPushRepository(db)
+	pushService := service.NewPushService(service.PushDeps{
+		Repo: pushRepo, Cipher: encryptor, UserSettings: userSettingRepo, SystemSettings: systemSettingRepo,
+		Sender: webpush.NewSender(webpush.Config{Subject: webpush.Subject(cfg.BaseURL)}), BaseURL: cfg.BaseURL,
+	})
+
 	systemSettingService.SetModelProviderCheck(func(ctx context.Context) error {
 		_, err := modelprovider.LoadConfig(ctx, systemSettingRepo, encryptor)
 		return err
@@ -326,6 +333,16 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid GitHub App configuration")
 	}
+	// Send to GitHub reads the same mirrors as the code routes. Its Reader and
+	// Installations stay nil interfaces, never typed nils, until mirroring is on
+	// and the GitHub App is configured.
+	repoSendDeps := service.RepoSendDeps{
+		Repos:            sourceRepoRepo,
+		NamespaceMembers: namespaceMemberRepo,
+		ProjectAccess:    projectSourceRepoRepo,
+		Mirrors:          repository.NewRepoMirrorRepository(db),
+		Sends:            repository.NewRepoSendRepository(db),
+	}
 	githubAppDeps := service.GitHubAppDeps{
 		Installations: repository.NewGitHubInstallationRepository(db),
 		Repos:         sourceRepoRepo,
@@ -337,6 +354,7 @@ func main() {
 		// interface would not be nil.
 		githubAppDeps.Client = ghapp.New(cfg.GitHubAPIURL, ghAppCfg.ClientID, ghAppCfg.Key, &http.Client{Timeout: 15 * time.Second})
 		githubAppDeps.Slug = ghAppCfg.Slug
+		repoSendDeps.Installations = repository.NewGitHubInstallationRepository(db)
 		log.Info().Str("slug", ghAppCfg.Slug).Msg("GitHub App configured")
 	}
 	githubAppService := service.NewGitHubAppService(githubAppDeps)
@@ -392,6 +410,7 @@ func main() {
 		sourceRepoService.SetCloneURLBase(cfg.BaseURL)
 		mirrorReader := gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
 		repoCodeDeps.Reader = mirrorReader
+		repoSendDeps.Reader = mirrorReader
 		pullRequestDeps.Mirror = mirrorReader
 
 		gitServer := gitmirror.NewServer(gitmirror.ServerOptions{
@@ -409,6 +428,7 @@ func main() {
 	repoCodeService := service.NewRepoCodeService(repoCodeDeps)
 	pullRequestDeps.Code = repoCodeService
 	repoCodeHandler := handler.NewRepoCodeHandler(repoCodeService)
+	repoSendHandler := handler.NewRepoSendHandler(service.NewRepoSendService(repoSendDeps))
 
 	// Clone, fetch and push over HTTP. GitService authenticates and
 	// authorizes; the handler lifts the server's deadlines for a long
@@ -659,8 +679,14 @@ func main() {
 	}
 	assistantRepo := repository.NewAssistantRepository(db)
 	authService.SetAgentLookup(assistantRepo) // sets the "via <agent>" mark on requests made with a chat's key
+	// An approval an item chat waits on lives in this process's memory, so this process's
+	// timer buzzes the owner's devices for it; the worker's check handles the other waits.
+	feedPush := service.NewFeedPushService(service.FeedPushDeps{
+		Chats: assistantRepo, Push: pushService, UserSettings: userSettingRepo, SystemSettings: systemSettingRepo, BaseURL: cfg.BaseURL,
+	})
 	assistantDeps := service.AssistantDeps{
 		Repo:          assistantRepo,
+		Push:          feedPush,
 		Settings:      systemSettingRepo,
 		KeyMinter:     authService,
 		KeyRevoker:    apiKeyRepo,
@@ -883,6 +909,7 @@ func main() {
 	items := handler.NewWorkItemHandler(workItemService, slaService, cfg.MaxUploadSize, cfg.BaseURL)
 	globalHandler := handler.NewGlobalHandler(projectService, workItemService, milestoneService, sourceRepoService, agentSessionService, slaService, cfg.BaseURL)
 	userSettings := handler.NewUserSettingHandler(userSettingService)
+	pushHandler := handler.NewPushHandler(pushService)
 	systemSettings := handler.NewSystemSettingHandler(systemSettingService, encryptor, emailSender, cfg.MaxUploadSize)
 	systemSettings.SetLoomEnabled(agentSessionService.Enabled())
 	if loomCfg != nil {
@@ -998,6 +1025,14 @@ func main() {
 				})
 			})
 
+			// Web Push: this device's subscription and a test notification
+			r.Route("/user/push", func(r chi.Router) {
+				r.Get("/", pushHandler.Config)
+				r.Post("/subscriptions", pushHandler.Subscribe)
+				r.Delete("/subscriptions", pushHandler.Unsubscribe)
+				r.Post("/test", pushHandler.Test)
+			})
+
 			// Assistant skills: the caller's personal collection, and every
 			// skill by ID (the service hides what the caller can't read).
 			r.Route("/user/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeUser))
@@ -1053,6 +1088,8 @@ func main() {
 				r.Get("/symbols", repoCodeHandler.Symbols)
 				r.Get("/symbols/find", repoCodeHandler.FindSymbols)
 				r.Get("/symbols/references", repoCodeHandler.SymbolReferences)
+				r.Get("/send", repoSendHandler.State)
+				r.Post("/send", repoSendHandler.Send)
 				r.Route("/"+handler.PathMemories, func(r chi.Router) {
 					r.Get("/", memories.List)
 					r.Get("/file", memories.GetFile)

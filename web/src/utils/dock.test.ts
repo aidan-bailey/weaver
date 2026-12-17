@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest'
 import type { AgentSessionView, MyAgentSession } from '@/api/agentSessions'
 import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
 import type { Session } from '@/api/loomTypes'
-import { initialTabState, type TabState } from './assistantTabs'
+import { initialTabState, itemKey, type TabState } from './assistantTabs'
 import {
   activeAgentRow,
+  afterAgentClose,
   agentFallback,
   agentFallbackDue,
+  agentsAnswered,
+  closeAskKept,
   dockDisplay,
   dockHalves,
   dockItemOf,
@@ -297,21 +300,21 @@ describe('dockLabelKeys', () => {
   it('names the dock for what the user has', () => {
     expect(dockLabelKeys(BOTH)).toEqual({
       title: 'dock.title',
-      close: 'dock.close',
+      hide: 'dock.hide',
       resize: 'dock.resize',
       list: 'assistant.list.label',
       filter: 'assistant.list.filter',
     })
     expect(dockLabelKeys(ASSISTANT)).toEqual({
       title: 'assistant.title',
-      close: 'assistant.close',
+      hide: 'assistant.hide',
       resize: 'assistant.resize',
       list: 'assistant.list.label',
       filter: 'assistant.list.filter',
     })
     expect(dockLabelKeys(AGENTS)).toEqual({
       title: 'agentDock.title',
-      close: 'agentDock.close',
+      hide: 'agentDock.hide',
       resize: 'agentDock.resize',
       list: 'agentDock.yourAgents',
       filter: 'dock.list.filterAgents',
@@ -469,5 +472,89 @@ describe('shownPullRequest: the pull request the top line names', () => {
   it('is null with no report, and when the report names no pull request', () => {
     expect(shownPullRequest(item(ref(1)), null, null)).toBeNull()
     expect(shownPullRequest(item(ref(1)), null, report(ref(1), null))).toBeNull()
+  })
+})
+
+describe('afterAgentClose: where the dock goes when a session closed here has ended', () => {
+  const done = (r: AssistantItemRef, extra: Partial<MyAgentSession> = {}) =>
+    agent(r, 'your_turn', { verdict: 'done', ...extra })
+
+  it('picks an agent that needs an answer over a finished one listed before it', () => {
+    const rows = [done(ref(2)), agent(ref(3), 'needs_you')]
+    expect(afterAgentClose(rows, ref(1), null, BOTH)).toEqual({ to: 'agent', item: ref(3) })
+  })
+
+  it('picks the first finished agent when none needs an answer', () => {
+    const rows = [agent(ref(2), 'working'), done(ref(3)), done(ref(4))]
+    expect(afterAgentClose(rows, ref(1), null, AGENTS)).toEqual({ to: 'agent', item: ref(3) })
+  })
+
+  it('never picks the closed item, even while its row still looks live', () => {
+    const rows = [agent(ref(1), 'needs_you'), done(ref(1, 'other'))]
+    expect(afterAgentClose(rows, ref(1), null, AGENTS)).toEqual({ to: 'agent', item: ref(1, 'other') })
+    expect(afterAgentClose([agent(ref(1), 'needs_you')], ref(1), null, AGENTS)).toEqual({ to: 'hide' })
+  })
+
+  it('never picks a closing row', () => {
+    const rows = [agent(ref(2), 'needs_you', { close_requested_at: '2026-12-17T10:00:00Z' })]
+    expect(afterAgentClose(rows, ref(1), null, AGENTS)).toEqual({ to: 'hide' })
+  })
+
+  it('goes to the page item when no agent waits and the page item is another one', () => {
+    expect(afterAgentClose([agent(ref(2), 'working')], ref(1), ref(5), BOTH)).toEqual({ to: 'page' })
+    expect(afterAgentClose([], ref(1), ref(5), AGENTS)).toEqual({ to: 'page' })
+  })
+
+  it('prefers a waiting agent to the page item', () => {
+    expect(afterAgentClose([agent(ref(2), 'needs_you')], ref(1), ref(5), BOTH)).toEqual({ to: 'agent', item: ref(2) })
+  })
+
+  it('goes to the assistant view with both halves, and hides with agents only, when the page item is the closed one', () => {
+    expect(afterAgentClose([], ref(1), ref(1), BOTH)).toEqual({ to: 'assistant' })
+    expect(afterAgentClose([], ref(1), ref(1), AGENTS)).toEqual({ to: 'hide' })
+  })
+
+  it('does the same with no page item', () => {
+    expect(afterAgentClose([], ref(1), null, BOTH)).toEqual({ to: 'assistant' })
+    expect(afterAgentClose([], ref(1), null, AGENTS)).toEqual({ to: 'hide' })
+  })
+
+  it('treats a list that has not loaded as no agents', () => {
+    expect(afterAgentClose(undefined, ref(1), null, BOTH)).toEqual({ to: 'assistant' })
+    expect(afterAgentClose(undefined, ref(1), ref(2), AGENTS)).toEqual({ to: 'page' })
+    expect(afterAgentClose(undefined, ref(1), null, AGENTS)).toEqual({ to: 'hide' })
+  })
+})
+
+describe('closeAskKept: an ask lives while the dock shows its item on the agent view', () => {
+  const key = itemKey(ref(1))
+  const disp = (view: DockDisplay['view'], shown: DockDisplay['shown']): DockDisplay => ({ view, shown, loomTabShown: false })
+
+  it('is kept on the agent view showing the item', () => {
+    expect(closeAskKept(key, disp('agent', { kind: 'item', item: ref(1) }))).toBe(true)
+  })
+
+  it('is not kept on the assistant view of the same item', () => {
+    expect(closeAskKept(key, disp('assistant', { kind: 'item', item: ref(1) }))).toBe(false)
+  })
+
+  it('is not kept on another item, another namespace, General or the agents fallback', () => {
+    expect(closeAskKept(key, disp('agent', { kind: 'item', item: ref(2) }))).toBe(false)
+    expect(closeAskKept(key, disp('agent', { kind: 'item', item: ref(1, 'other') }))).toBe(false)
+    expect(closeAskKept(key, disp('assistant', { kind: 'general' }))).toBe(false)
+    expect(closeAskKept(key, disp('agent', { kind: 'agents' }))).toBe(false)
+  })
+})
+
+describe('agentsAnswered: a close\'s end waits for the agents list', () => {
+  it('is false while the list has neither rows nor an error', () => {
+    expect(agentsAnswered(undefined, null)).toBe(false)
+    expect(agentsAnswered(undefined, undefined)).toBe(false)
+  })
+
+  it('is true with rows, an empty list, or an error', () => {
+    expect(agentsAnswered([agent(ref(1), 'working')], null)).toBe(true)
+    expect(agentsAnswered([], null)).toBe(true)
+    expect(agentsAnswered(undefined, new Error('down'))).toBe(true)
   })
 })

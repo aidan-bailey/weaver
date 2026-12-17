@@ -1,6 +1,6 @@
-# Adding a tool set, a built-in assistant agent, an unattended rule or a session agent's setting
+# Adding a tool set, a built-in assistant agent, an unattended rule, a session agent's setting or a seeded session agent
 
-**Symptom:** an agent whose process starts on the wrong tools; a runner that answers a turn on the assistant's tools when the agent named another set; an agent's edited instructions that a running chat ignores; an upsert on `assistant_conversations` that fails with "there is no unique or exclusion constraint matching the ON CONFLICT specification"; a General or temp chat that shows another agent; a session agent offered as a chat, or a chat agent started as a session; a loom session that shows as plain though it runs as an agent.
+**Symptom:** an agent whose process starts on the wrong tools; a runner that answers a turn on the assistant's tools when the agent named another set; an agent's edited instructions that a running chat ignores; an upsert on `assistant_conversations` that fails with "there is no unique or exclusion constraint matching the ON CONFLICT specification"; a General or temp chat that shows another agent; a session agent offered as a chat, or a chat agent started as a session; a loom session that shows as plain though it runs as an agent; a seeded agent whose rollback fails on a foreign key; a session that refuses to move an item its role tells it to.
 
 **Cause:** an agent is stored (`assistant_agents`), but what it may do is code: its tool set names a Weaver MCP server's tools in `mcp/toolset.json`, the runner's table (`api/internal/assistant/toolsets.go`), the E2E stub and the prompts, and none of them share a compiler. A built-in agent is a row and a `BuiltinAgents` entry that must agree.
 
@@ -68,6 +68,17 @@ No built-in session agent ships today. To add one:
 2. **Two tests assume chat agents** and fail on the entry. `TestBuiltinAgents_AreChatAgents` says no built-in has a place but chat or a permission mode: change it to hold the new entry. `TestBuiltinAgents_AreWellFormed` looks the tool set up in the runner's table (`ToolSetByName`), which a session set isn't in, and holds every built-in's instructions to the chat cap `MaxAgentInstructionsBytes`: branch it on the place for the tool set and for the cap.
 3. **A migration** that inserts the row with the same name, description and icon as the entry and `place = 'session'` (models in "Adding a built-in agent"; the columns come from `000118_assistant_agent_place`). The `assistant_agents_session_fields` CHECK allows `account` and `permission_mode` only on a session row.
 4. **`RESERVED_AGENT_KEYS`** (`web/src/utils/assistantAgents.ts`), as for a chat agent.
+
+### Seeding an ordinary session agent
+
+The model is the Epic Runner (migration `000122_seed_epic_runner_agent`, ADEVT-1607): a session agent that ships with Weaver and is not a built-in. Its row has `builtin` false and a fixed id; there is no `BuiltinAgents` entry and no reserved key, so an admin can edit or delete it and nothing in code looks it up.
+
+- **The up migration skips when a live agent holds the key, and revives its own soft-deleted row only while that row still has the key.** `uq_assistant_agents_key` covers live rows, so a seed or a revival over a key an admin took fails the migration, and the API stops at startup. **Enforced** by `TestDB_EpicRunnerAgentMigration`, which runs only under `make test-db`.
+- **The down migration acts on the fixed id alone: it removes the row, or soft-deletes it when anything references it.** Comments, chats, runs, sessions, queued starts and transition actions reference an agent with no delete action, so a plain `DELETE` aborts the rollback once a session has run as the agent; and a down that went by key would take an admin's own agent of that key. **Enforced** by the same test.
+- **Change the shipped text only with a new migration, one that updates the row only where its instructions still equal the text the old migration wrote.** Migrations run once, so an edit of the old file reaches fresh installs only, and an unconditional update overwrites an admin's edit. **Convention** — installs on one version with different instructions, or an admin's text lost on upgrade.
+- **Keep the instructions within `MaxSessionAgentInstructionsBytes` and to the `agent` set's tools; the bare word `delete` is a tool of another set.** The admin form refuses to save a longer text, and a session told to use a tool it lacks stalls on it. **Enforced** by `TestEpicRunnerAgent_InstructionsFitASessionAgent`, and for the row's other values by `TestEpicRunnerAgent_RowPassesTheServicesRules`.
+- **Instructions that act on items other than the session's own say so outright.** A role may differ from the frame's "How to work" steps and never lifts a line that begins "Never" (`api/internal/service/agent_prompt.tmpl`). Those lines name the session's item, and a session reads them as every item unless its role says whom they are about. **Convention** — a session that refuses to move a sub-item.
+- **A seeded session agent is in every database, the E2E one included.** The Start dialog shows "Run as" once any session agent exists, and the Agents page lists it. **Convention** — a spec that takes the dialog's fields or the page's rows by position or count.
 
 ### Traps
 

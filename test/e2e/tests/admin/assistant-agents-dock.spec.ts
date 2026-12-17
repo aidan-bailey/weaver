@@ -3,11 +3,13 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import {
-  createAssistantAdmin, holdStubReply, releaseStubRuns, resetDock, resetStub, setAssistantEnabled, stubTurns,
+  ASSISTANT_STUB_URL, createAssistantAdmin, holdStubReply, releaseStubRuns, resetDock, resetStub, setAssistantEnabled, stubTurns,
 } from '../../lib/assistant';
 import { reloadReadingPreferences } from '../../lib/preferences';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+// The token the API sends the assistant stub (ASSISTANT_TOKEN in docker-compose.e2e.yml), for a call straight to it.
+const ASSISTANT_TOKEN = process.env.ASSISTANT_TOKEN || 'e2e-assistant-token';
 
 // The dock with two agents (ADEVT-916): an item's chats with different assistant agents are tabs in the
 // dock's tab row, and + starts a chat with an agent that has none. An agent is global, so while a test holds a
@@ -739,5 +741,24 @@ test.describe('AI assistant: the dock with two agents', () => {
     } finally {
       await api.deleteAssistantAgent(request, token, key);
     }
+  });
+
+  test('the stub refuses a turn on a tool set the runner does not run, before it checks for a key', async ({ request }) => {
+    const conversation = randomUUID();
+    const turnOn = (toolset: string) =>
+      request.post(`${ASSISTANT_STUB_URL}/v1/conversations/${conversation}/turns`, {
+        headers: { Authorization: `Bearer ${ASSISTANT_TOKEN}` },
+        data: { text: 'hello', toolset },
+      });
+    const unknown = await turnOn('full');
+    expect(unknown.status()).toBe(400);
+    expect(await unknown.json()).toEqual({ error: 'unknown_toolset' });
+    // A set the runner runs gets past that check, to the missing key, and so does none (it reads as assistant).
+    for (const toolset of ['reader', '']) {
+      const known = await turnOn(toolset);
+      expect(known.status(), toolset).toBe(409);
+      expect(await known.json(), toolset).toEqual({ error: 'key_required' });
+    }
+    expect((await stubTurns(request)).filter((t) => t.conversation_id === conversation)).toEqual([]);
   });
 });

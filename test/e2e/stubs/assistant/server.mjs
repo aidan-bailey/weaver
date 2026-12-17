@@ -67,7 +67,8 @@
 // a process; POST /__stub/reset forgets it (and a queued next-screen or reply hold); GET /__stub/live lists the
 // conversations with a running process; POST /__stub/release ends every held turn (stub-run-hold runs, a held reply). /v1/status reports an
 // API key set, so the card's switch can be turned on, and lists the tool sets of
-// api/internal/assistant/toolsets.go; each recorded turn carries its `toolset`.
+// api/internal/assistant/toolsets.go; each recorded turn carries its `toolset`. A turn naming a set outside
+// them gets 400 {"error":"unknown_toolset"} before the conversation is looked at, as the runner's manager answers.
 import http from 'node:http'
 
 const PORT = Number(process.env.PORT || 7431)
@@ -78,6 +79,8 @@ const SESSION_ID = 'stub-session-1'
 // The page context block's opening and closing lines (BuildPreamble in api/internal/service/assistant_preamble.go).
 const PREAMBLE_START = '[Weaver page context: what the user is looking at]'
 const PREAMBLE_END = '[End page context]'
+// The runner's tool sets (api/internal/assistant/toolsets.go); a turn with none runs on `assistant`.
+const TOOL_SETS = ['assistant', 'reader', 'author']
 // The opening and closing lines of the blocks the API writes ahead of the person's words (tagBlockStart and
 // picksBlockStart in api/internal/service/assistant_tags.go and assistant_picks.go).
 const TAGS_START = '[Weaver tagged context: entities the user tagged in this message]'
@@ -500,6 +503,7 @@ async function playTurn(c, proc, record) {
 
 async function turn(res, id, body) {
   if (!body || typeof body.text !== 'string') return send(res, 400, { error: 'bad_body' })
+  if (!TOOL_SETS.includes(body.toolset || 'assistant')) return send(res, 400, { error: 'unknown_toolset' })
   const c = conv(id)
   if (c.inFlight) return send(res, 409, { error: 'turn_in_flight' })
   const started = !c.proc
@@ -612,7 +616,7 @@ const server = http.createServer(async (req, res) => {
         effort: process.env.ASSISTANT_EFFORT || 'medium',
         api_key_set: true,
         context7_key_set: true,
-        tool_sets: ['assistant', 'reader', 'author'],
+        tool_sets: TOOL_SETS,
       })
     }
     if (req.method === 'GET' && path === '/v1/conversations') {

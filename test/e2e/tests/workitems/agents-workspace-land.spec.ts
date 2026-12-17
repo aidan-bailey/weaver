@@ -1,4 +1,4 @@
-import type { APIRequestContext, Page } from '@playwright/test';
+import type { APIRequestContext, Page, Request } from '@playwright/test';
 import { randomUUID } from 'crypto';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
@@ -31,6 +31,30 @@ const isDiffGet = (r: { method(): string; url(): string }) =>
   r.method() === 'GET' && new URL(r.url()).pathname.endsWith('/agent-session/diff');
 const isLandPost = (r: { method(): string; url(): string }) =>
   r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/agent-session/land');
+const isSessionGet = (r: { method(): string; url(): string }) =>
+  r.method() === 'GET' && new URL(r.url()).pathname.endsWith('/agent-session');
+
+/**
+ * Records, in the order the page sends and hears them, its land requests, their answers and its session and diff
+ * reads, from the call on. `readsAfterLand` gives the reads of one kind the page started once the latest land had
+ * answered: the follow-ups a land starts, and not a poll already on its way.
+ */
+function landTimeline(page: Page) {
+  const events: { kind: 'land' | 'land answered' | 'diff' | 'session'; request: Request }[] = [];
+  page.on('request', (request) => {
+    const kind = isLandPost(request) ? 'land' : isDiffGet(request) ? 'diff' : isSessionGet(request) ? 'session' : null;
+    if (kind) events.push({ kind, request });
+  });
+  page.on('response', (response) => {
+    if (isLandPost(response.request())) events.push({ kind: 'land answered', request: response.request() });
+  });
+  return {
+    readsAfterLand(kind: 'diff' | 'session'): Request[] {
+      const answered = events.map((e) => e.kind).lastIndexOf('land answered');
+      return answered < 0 ? [] : events.slice(answered + 1).filter((e) => e.kind === kind).map((e) => e.request);
+    },
+  };
+}
 
 /** One of loom's file objects: a modified file with one added line. */
 const oneFile = () => ({
@@ -107,11 +131,12 @@ test.describe('Agents workspace land', () => {
       await expect(panelOf(page).getByText('1 file')).toBeVisible({ timeout: 15000 });
 
       await landButtonOf(page).click();
+      const timeline = landTimeline(page);
       const landed = page.waitForResponse((r) => isLandPost(r.request()));
-      const rereadAfter = landed.then(() => page.waitForResponse((r) => isDiffGet(r.request()), { timeout: 15000 }));
       await confirmButtonOf(page).click();
       expect((await landed).status()).toBe(409);
-      await rereadAfter;
+      // The diff is not polled, so a read that starts after the refusal has answered is the one the refusal asked for.
+      await expect.poll(() => timeline.readsAfterLand('diff').length, { timeout: 15000 }).toBeGreaterThan(0);
 
       await expect(page.getByRole('alert').filter({ hasText: REFUSAL })).toContainText(`Loom refused the request: ${REFUSAL}`, { timeout: 15000 });
       await expect(page.getByRole('dialog')).toHaveCount(0);

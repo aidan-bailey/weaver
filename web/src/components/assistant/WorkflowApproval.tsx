@@ -1,33 +1,10 @@
 import type { ReactElement, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { TFunction } from 'i18next'
-import type { StatusChange, TransitionChange, WorkflowSave } from '@/utils/workflowApproval'
+import { changedStatusLabel, changedTransitionLabel, type WorkflowSave } from '@/utils/workflowApproval'
 
 const RED = 'text-red-700 dark:text-red-400'
 const MUTED = 'text-gray-500 dark:text-gray-400'
 const BODY = 'text-xs text-gray-700 dark:text-gray-300 break-words'
-
-// A category the app has no label for shows as the model sent it: the server
-// judges validity, not the card.
-const categoryLabel = (t: TFunction, c: string) => t(`global.categories.${c}`, { defaultValue: c })
-
-// "display name (name, category)", from the fields the entry gives. An entry
-// that gives only its name shows only that.
-function statusLabel(t: TFunction, s: StatusChange): string {
-  const details: string[] = []
-  if (s.display_name !== undefined && s.display_name !== s.name) details.push(s.name)
-  if (s.category !== undefined) details.push(categoryLabel(t, s.category))
-  const head = s.display_name || s.name
-  const label = details.length > 0 ? `${head} (${details.join(', ')})` : head
-  // Shown 1-based; the tool's position is 0-based.
-  return s.position !== undefined ? `${label}, ${t('assistant.workflowCard.position', { n: s.position + 1 })}` : label
-}
-
-function transitionLabel(t: TFunction, tr: TransitionChange): string {
-  const label = `${tr.from} → ${tr.to}`
-  if (tr.name === undefined) return label
-  return tr.name === '' ? `${label} (${t('assistant.workflowCard.cleared')})` : `${label} “${tr.name}”`
-}
 
 function Heading({ children }: { children: ReactNode }): ReactElement {
   return <p className="pt-1 text-xs font-semibold text-gray-900 dark:text-gray-100">{children}</p>
@@ -134,9 +111,9 @@ export function WorkflowApproval({ save }: { save: WorkflowSave }): ReactElement
         <div data-testid="assistant-workflow-statuses">
           <Heading>{t('assistant.workflowCard.statuses')}</Heading>
           {creating ? (
-            <Items ordered items={kept.map((s) => statusLabel(t, s))} />
+            <Items ordered items={kept.map((s) => changedStatusLabel(t, s))} />
           ) : (
-            <EditLists changes={kept.map((s) => statusLabel(t, s))} removals={removedStatuses.map((s) => statusLabel(t, s))} />
+            <EditLists changes={kept.map((s) => changedStatusLabel(t, s))} removals={removedStatuses.map((s) => changedStatusLabel(t, s))} />
           )}
         </div>
       )}
@@ -144,11 +121,11 @@ export function WorkflowApproval({ save }: { save: WorkflowSave }): ReactElement
         <div data-testid="assistant-workflow-transitions">
           <Heading>{t('assistant.workflowCard.transitions')}</Heading>
           {creating ? (
-            <Items items={keptTransitions.map((tr) => transitionLabel(t, tr))} />
+            <Items items={keptTransitions.map((tr) => changedTransitionLabel(t, tr))} />
           ) : (
             <EditLists
-              changes={keptTransitions.map((tr) => transitionLabel(t, tr))}
-              removals={removedTransitions.map((tr) => transitionLabel(t, tr))}
+              changes={keptTransitions.map((tr) => changedTransitionLabel(t, tr))}
+              removals={removedTransitions.map((tr) => changedTransitionLabel(t, tr))}
             />
           )}
         </div>

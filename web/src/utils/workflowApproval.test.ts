@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { SAVE_KEYS, SAVE_WORKFLOW, dropsOf, parseWorkflowSave } from './workflowApproval'
+import type { TFunction } from 'i18next'
+import { SAVE_KEYS, SAVE_WORKFLOW, changedStatusLabel, changedTransitionLabel, dropsOf, parseWorkflowSave } from './workflowApproval'
 
 const parse = (input: unknown) => parseWorkflowSave(SAVE_WORKFLOW, input)
 
@@ -245,5 +246,54 @@ describe('dropsOf', () => {
     for (const input of [null, 'x', ['a -> b'], {}, { drops_actions_on: null }, { drops_actions_on: 'a -> b' }, { drops_actions_on: ['a -> b', 1] }]) {
       expect(dropsOf(SAVE_WORKFLOW, input)).toEqual([])
     }
+  })
+})
+
+// A `t` over the card's own keys: a key with no entry gives its defaultValue, as i18next does.
+const TEXT: Record<string, string> = {
+  'global.categories.todo': 'To do',
+  'assistant.workflowCard.position': 'position {{n}}',
+  'assistant.workflowCard.cleared': 'cleared',
+}
+const t = ((key: string, opts?: { defaultValue?: string; n?: number }) =>
+  (TEXT[key] ?? opts?.defaultValue ?? key).replace('{{n}}', String(opts?.n))) as unknown as TFunction
+
+describe('changedStatusLabel', () => {
+  it('shows a name given alone as it is', () => {
+    expect(changedStatusLabel(t, { name: 'open', remove: false })).toBe('open')
+  })
+
+  it('puts the name beside a display name that differs from it', () => {
+    expect(changedStatusLabel(t, { name: 'in_progress', display_name: 'In Progress', remove: false })).toBe('In Progress (in_progress)')
+  })
+
+  it('leaves the name out when the display name is the same', () => {
+    expect(changedStatusLabel(t, { name: 'open', display_name: 'open', remove: false })).toBe('open')
+  })
+
+  it('adds the category, by its label when the app has one and as sent when not', () => {
+    expect(changedStatusLabel(t, { name: 'open', display_name: 'Open', category: 'todo', remove: false })).toBe('Open (open, To do)')
+    expect(changedStatusLabel(t, { name: 'open', category: 'limbo', remove: false })).toBe('open (limbo)')
+  })
+
+  it('shows the position 1-based, after the rest', () => {
+    expect(changedStatusLabel(t, { name: 'open', position: 0, remove: false })).toBe('open, position 1')
+    expect(changedStatusLabel(t, { name: 'open', display_name: 'Open', category: 'todo', position: 2, remove: false })).toBe(
+      'Open (open, To do), position 3',
+    )
+  })
+})
+
+describe('changedTransitionLabel', () => {
+  it('shows from and to', () => {
+    expect(changedTransitionLabel(t, { from: 'Open', to: 'done', remove: false })).toBe('Open → done')
+  })
+
+  it('quotes a name', () => {
+    expect(changedTransitionLabel(t, { from: 'Open', to: 'done', name: 'Finish', remove: false })).toBe('Open → done “Finish”')
+  })
+
+  it('says cleared for an empty name', () => {
+    expect(changedTransitionLabel(t, { from: 'Open', to: 'done', name: '', remove: false })).toBe('Open → done (cleared)')
   })
 })

@@ -10,6 +10,7 @@
 // (Go binds it as a nil pointer, false or a nil slice), and a key the tool
 // doesn't take, in any case, makes the input unreadable (the tool refuses it,
 // and encoding/json would otherwise bind `Statuses` as `statuses`).
+import type { TFunction } from 'i18next'
 import { bareToolName } from './assistantRefresh'
 
 /** The one tool that creates or edits a system workflow. Deleting one is `delete`'s, drawn by the batch list. */
@@ -166,4 +167,29 @@ export function dropsOf(tool: string, input: unknown): string[] {
   if (bareToolName(tool) !== SAVE_WORKFLOW || !isRecord(input) || !isName(input.workflow)) return []
   const drops = input.drops_actions_on
   return Array.isArray(drops) && drops.every(isString) ? (drops as string[]) : []
+}
+
+// A category the app has no label for shows as the model sent it: the server
+// judges validity, not the card.
+const categoryLabel = (t: TFunction, c: string) => t(`global.categories.${c}`, { defaultValue: c })
+
+/**
+ * A status entry as the card lists it: "display name (name, category)", from the
+ * fields the entry gives, and the position after it, shown 1-based (the tool's
+ * is 0-based). An entry that gives only its name shows only that.
+ */
+export function changedStatusLabel(t: TFunction, s: StatusChange): string {
+  const details: string[] = []
+  if (s.display_name !== undefined && s.display_name !== s.name) details.push(s.name)
+  if (s.category !== undefined) details.push(categoryLabel(t, s.category))
+  const head = s.display_name || s.name
+  const label = details.length > 0 ? `${head} (${details.join(', ')})` : head
+  return s.position !== undefined ? `${label}, ${t('assistant.workflowCard.position', { n: s.position + 1 })}` : label
+}
+
+/** A transition entry as the card lists it: "from → to", then its name in quotes, or "(cleared)" for an empty one. */
+export function changedTransitionLabel(t: TFunction, tr: TransitionChange): string {
+  const label = `${tr.from} → ${tr.to}`
+  if (tr.name === undefined) return label
+  return tr.name === '' ? `${label} (${t('assistant.workflowCard.cleared')})` : `${label} “${tr.name}”`
 }

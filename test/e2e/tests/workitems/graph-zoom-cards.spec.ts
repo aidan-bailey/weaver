@@ -241,6 +241,32 @@ test.describe('Graph cards by zoom', () => {
     expect(chip.x + chip.width).toBeLessThanOrEqual(cardBox.x + cardBox.width);
   });
 
+  test("a card's type badge tooltip goes when a wheel turn zooms the card out from under the pointer", async ({ request, testUser, testProject, page }) => {
+    const key = testProject.key;
+    const a = await itemIn(request, testUser, key, 'Badge tip A', []);
+    const b = await itemIn(request, testUser, key, 'Badge tip B', []);
+    await relate(request, testUser, key, a, b);
+
+    await page.goto(`/d/projects/${key}/items?view=graph`);
+    await waitReady(page);
+    await zoomIntoCards(page, a.display_id);
+
+    const badge = zoomCard(page, a.display_id).getByText('Task', { exact: true });
+    await badge.hover();
+    const tooltip = page.getByRole('tooltip').filter({ hasText: /^Type$/ });
+    await expect(tooltip).toBeVisible();
+    const before = (await badge.boundingBox())!;
+
+    // The wheel zooms in about the pointer, so the badge moves away from it with no mouse move, which
+    // fires no mouseleave.
+    await page.mouse.wheel(0, -100);
+    await waitReady(page);
+    await expect(zoomCard(page, a.display_id)).toBeVisible();
+    const after = (await badge.boundingBox())!;
+    expect(Math.hypot(after.x - before.x, after.y - before.y), 'the wheel never moved the badge').toBeGreaterThan(5);
+    await expect(tooltip).toHaveCount(0);
+  });
+
   test('a click on a card opens its full card in place, and its Mark done moves the item', async ({
     request,
     testUser,

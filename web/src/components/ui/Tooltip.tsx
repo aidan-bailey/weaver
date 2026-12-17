@@ -89,6 +89,20 @@ export function Tooltip({ content, children, position = 'top', className, style:
     }
   }, [])
 
+  // A wheel or a scroll can move the trigger out from under a still pointer, which fires
+  // no mouseleave, and the fixed tooltip would stay where the trigger was.
+  useEffect(() => {
+    if (!visible) return
+    const dismiss = () => setVisible(false)
+    const options = { capture: true, passive: true }
+    window.addEventListener('wheel', dismiss, options)
+    window.addEventListener('scroll', dismiss, options)
+    return () => {
+      window.removeEventListener('wheel', dismiss, options)
+      window.removeEventListener('scroll', dismiss, options)
+    }
+  }, [visible])
+
   if (!content) return <>{children}</>
 
   function show() {

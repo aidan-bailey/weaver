@@ -48,12 +48,13 @@ func Logging(logger zerolog.Logger, rec ActivityRecorder, trustedProxies []netip
 
 			wrapped := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
 			next.ServeHTTP(wrapped, r.WithContext(ctx))
+			elapsed := time.Since(start)
 
 			log.Ctx(ctx).Info().
 				Str("method", r.Method).
 				Str("path", r.URL.Path).
 				Int("status", wrapped.statusCode).
-				Int64("duration_ms", time.Since(start).Milliseconds()).
+				Int64("duration_ms", elapsed.Milliseconds()).
 				Str("remote_addr", r.RemoteAddr).
 				Msg("http request")
 
@@ -65,7 +66,7 @@ func Logging(logger zerolog.Logger, rec ActivityRecorder, trustedProxies []netip
 			if rctx != nil && skipActivity(rctx.RoutePattern(), wrapped.statusCode) {
 				return
 			}
-			rec.Record(ctx, requestEntry(r, rctx, holder.auth.Load(), wrapped.statusCode, time.Since(start), trustedProxies))
+			rec.Record(ctx, requestEntry(r, rctx, holder.auth.Load(), wrapped.statusCode, elapsed, trustedProxies))
 		})
 	}
 }

@@ -772,6 +772,10 @@ test.describe('AI assistant (admin)', () => {
     await closeChatButton(list, a.displayId).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('heading', { name: 'Stop and close?', exact: true })).toBeVisible();
+    // One busy chat: the text names the agent working in it.
+    await expect(
+      dialog.getByText('Assistant is still working in this chat. Closing it stops the reply; the history is kept.', { exact: true }),
+    ).toBeVisible();
     await dialog.getByRole('button', { name: 'Stop and close', exact: true }).click();
     await expect(dialog).toHaveCount(0);
     await expect(row(list, a.displayId)).toHaveCount(0);

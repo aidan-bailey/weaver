@@ -57,3 +57,10 @@ func TestItemFindingRestoreQueries_Shape(t *testing.T) {
 	requireShape(t, "itemFindingRestoreDeleteQuery", itemFindingRestoreDeleteQuery,
 		[]string{"DELETE FROM item_findings", "dismissed_at IS NOT NULL", "NOT reported_by_a", "NOT reported_by_b"})
 }
+
+// The backfill locks the queue rows in item order, as the first statement of
+// its transaction, so it holds no finding row while it waits for a check.
+func TestItemCheckBackfillLockQuery_Shape(t *testing.T) {
+	requireShape(t, "itemCheckBackfillLockQuery", itemCheckBackfillLockQuery,
+		[]string{"FROM item_check_queue", "ORDER BY work_item_id FOR UPDATE"})
+}

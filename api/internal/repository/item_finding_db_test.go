@@ -891,6 +891,62 @@ func TestDB_ItemCheck_MarkAllOpenDue(t *testing.T) {
 	}
 }
 
+// The backfill takes the queue-row locks before it touches a finding, in the
+// order ApplyCheck takes them: while a check holds an open item's queue row,
+// the backfill waits without holding any finding row, so neither can wait for
+// the other in a cycle.
+func TestDB_ItemCheck_MarkAllOpenDueLocksQueueRowsFirst(t *testing.T) {
+	e := newFindingEnv(t)
+	ctx := context.Background()
+	ids := e.items(2)
+	x, gone := ids[0], ids[1]
+	e.apply(x, finding(model.FindingStale, gone, "x", "g", "about gone"))
+	findingID := e.onlyRow().ID
+	if _, err := e.db.ExecContext(ctx, `UPDATE work_items SET deleted_at = now() WHERE id = $1`, gone); err != nil {
+		t.Fatal(err)
+	}
+	held := e.holdQueueLock(x)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.r.MarkAllOpenDue(ctx, e.now.Add(time.Hour))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("MarkAllOpenDue returned while x's queue row was locked: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	probe, err := e.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var locked uuid.UUID
+	err = probe.QueryRowContext(ctx, `SELECT id FROM item_findings WHERE id = $1 FOR UPDATE NOWAIT`, findingID).Scan(&locked)
+	if rbErr := probe.Rollback(); rbErr != nil {
+		t.Fatal(rbErr)
+	}
+	if err != nil {
+		t.Errorf("locking the finding the backfill deletes, while the backfill waits: %v; want it not yet locked", err)
+	}
+
+	if err := held.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("MarkAllOpenDue after the lock was released: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("MarkAllOpenDue still waiting 10s after the lock was released")
+	}
+	if rows := e.rows(); len(rows) != 0 {
+		t.Errorf("rows = %+v, want the finding naming the deleted item deleted", rows)
+	}
+}
+
 // The has_problems list filter and the open count are two queries for one rule;
 // a finding shown by one and not the other would show a row with no badge, or a
 // badge the filter never finds.

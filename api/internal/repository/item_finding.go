@@ -108,6 +108,12 @@ const (
 	WHERE p.id <> $1::uuid
 	ORDER BY p.id`
 
+	// itemCheckBackfillLockQuery is the backfill's first statement: it locks
+	// every queue row, which the stop and the mark between them update, in
+	// item order, before any finding row. A check locks its subject's queue row
+	// before its findings too, so the two wait for each other in one order.
+	itemCheckBackfillLockQuery = `SELECT work_item_id FROM item_check_queue ORDER BY work_item_id FOR UPDATE`
+
 	// The backfill. Findings naming an item that is deleted, or in a deleted
 	// project, are deleted; an item that is no longer open loses its marks, and
 	// the findings nobody reports are deleted with them; its row stops being
@@ -399,10 +405,10 @@ func (r *ItemCheckRepository) FindingPartners(ctx context.Context, itemID uuid.U
 	return ids, nil
 }
 
-// MarkAllOpenDue is the backfill, in one transaction: it forgets findings
-// naming deleted items, stops the reporting of items no longer open (as
-// StopReporting does, input_hash included), and marks every open item due at
-// now. It returns the number of open items.
+// MarkAllOpenDue is the backfill, in one transaction: it locks every queue
+// row, forgets findings naming deleted items, stops the reporting of items no
+// longer open (as StopReporting does, input_hash included), and marks every
+// open item due at now. It returns the number of open items.
 func (r *ItemCheckRepository) MarkAllOpenDue(ctx context.Context, now time.Time) (int64, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -410,6 +416,7 @@ func (r *ItemCheckRepository) MarkAllOpenDue(ctx context.Context, now time.Time)
 	}
 	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
 	for _, step := range []struct{ what, query string }{
+		{"locking the queue rows", itemCheckBackfillLockQuery},
 		{"deleting findings that name deleted items", itemFindingBackfillGoneQuery},
 		{"clearing the marks of items that are not open", itemFindingBackfillUnmarkQuery},
 		{"deleting the unreported findings", itemFindingBackfillOrphansQuery},

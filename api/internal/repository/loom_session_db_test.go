@@ -503,3 +503,63 @@ func TestDB_LoomSession_SetUsage_KeepsTheNewerBlock(t *testing.T) {
 		t.Errorf("over an impossible at: usd = %v, want 9", got)
 	}
 }
+
+// An at Postgres cannot cast never fails a write. A stored one (a row written
+// before every at was stored in UTC) is replaced by the next block, and an
+// incoming offset past Postgres' 15:59 stores as the same instant in UTC, so
+// the write after it compares with it.
+func TestDB_LoomSession_SetUsage_AnAtPostgresCannotCastNeverFailsAWrite(t *testing.T) {
+	db := dbtest.Migrated(t)
+	id, itemID := seedWhereaboutsSession(t, db)
+	r := NewLoomSessionRepository(db)
+	ctx := context.Background()
+	t1 := "2026-12-14T10:00:00Z"
+
+	read := func(step string) *model.LoomSessionUsage {
+		t.Helper()
+		s, err := r.GetForItem(ctx, id, itemID)
+		if err != nil || s == nil || s.Usage == nil {
+			t.Fatalf("%s: GetForItem: %v, %v", step, s, err)
+		}
+		return s.Usage
+	}
+	set := func(step string, usd float64, at string) {
+		t.Helper()
+		if err := r.SetUsage(ctx, id, &model.LoomSessionUsage{USD: usd, At: at}); err != nil {
+			t.Fatalf("%s: SetUsage: %v", step, err)
+		}
+	}
+	// runSQL stores a block with this at as an older build could have.
+	runSQL := func(at string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `UPDATE loom_sessions SET usage = jsonb_build_object('usd', 0, 'at', $2::text) WHERE id = $1`, id, at); err != nil {
+			t.Fatalf("storing at %q: %v", at, err)
+		}
+	}
+	for i, stored := range []string{"2026-02-30T00:00:00Z", "2026-02-29T00:00:00Z", "0000-01-01T00:00:00Z", "2026-12-14T10:00:00+20:00"} {
+		runSQL(stored)
+		usd := float64(i + 1)
+		set("over "+stored, usd, t1)
+		if got := read("over " + stored); got.USD != usd || got.At != t1 {
+			t.Errorf("over a stored %s: usage = %+v, want usd %v at %s", stored, got, usd, t1)
+		}
+	}
+
+	// 2026-12-15T10:00+20:00 is 2026-12-14T14:00Z, after t1.
+	set("an offset past 15:59", 10, "2026-12-15T10:00:00+20:00")
+	if got := read("an offset past 15:59"); got.USD != 10 || got.At != "2026-12-14T14:00:00Z" {
+		t.Errorf("an offset past 15:59: usage = %+v, want usd 10 at 2026-12-14T14:00:00Z", got)
+	}
+	set("older than it", 11, "2026-12-14T13:00:00Z")
+	if got := read("older than it"); got.USD != 10 {
+		t.Errorf("an older block replaced it: usd = %v, want 10", got.USD)
+	}
+	set("newer than it", 12, "2026-12-14T15:00:00Z")
+	if got := read("newer than it"); got.USD != 12 {
+		t.Errorf("newer than it: usd = %v, want 12", got.USD)
+	}
+	set("year 0", 13, "0000-01-01T00:00:00Z")
+	if got := read("year 0"); got.USD != 13 || got.At != "" {
+		t.Errorf("year 0: usage = %+v, want usd 13 and no at", got)
+	}
+}

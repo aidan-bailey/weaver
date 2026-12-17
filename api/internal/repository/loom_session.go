@@ -229,15 +229,18 @@ func (r *LoomSessionRepository) SetAPIKey(ctx context.Context, id, keyID uuid.UU
 // ended row's figures are the final ones. It keeps a newer stored block: $3 is
 // the new block's at (NULL when it has none a time can be read from, which
 // stores unconditionally), and a stored block with no readable at is replaced.
-// The CASE keeps Postgres from casting a stored at that is not an RFC 3339 time
-// (a cast of one fails the whole write), as far as a pattern can tell: it does
-// not know a 30th of February.
+// SetUsage stores every at in UTC, which Postgres always casts, or as ""; the
+// CASE keeps Postgres from casting a stored at an older build wrote that it
+// cannot read (a cast of one fails the whole write): one that is not an RFC
+// 3339 time of years 1 to 9999 with an offset Postgres takes (up to 15:59),
+// or names a day its month lacks.
 const setUsageQuery = `UPDATE loom_sessions SET usage = $2::jsonb, updated_at = now()
 	WHERE id = $1 AND ended_at IS NULL
 	AND CASE
 		WHEN $3::timestamptz IS NULL THEN true
 		WHEN usage IS NULL OR coalesce(usage->>'at', '') = '' THEN true
-		WHEN usage->>'at' !~ '^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$' THEN true
+		WHEN usage->>'at' !~ '^(000[1-9]|00[1-9]\d|0[1-9]\d\d|[1-9]\d{3})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?(Z|[+-](0\d|1[0-5]):[0-5]\d)$' THEN true
+		WHEN substr(usage->>'at', 9, 2)::int > extract(day FROM make_date(substr(usage->>'at', 1, 4)::int, substr(usage->>'at', 6, 2)::int, 1) + interval '1 month - 1 day') THEN true
 		ELSE (usage->>'at')::timestamptz <= $3::timestamptz
 	END`
 
@@ -250,15 +253,32 @@ func (r *LoomSessionRepository) SetUsage(ctx context.Context, id uuid.UUID, u *m
 	if u == nil {
 		return nil
 	}
-	b, err := json.Marshal(u)
+	stored, at := usageForStore(u)
+	b, err := json.Marshal(stored)
 	if err != nil {
 		return fmt.Errorf("encoding loom session usage: %w", err)
 	}
-	var at *time.Time
-	if t, err := time.Parse(time.RFC3339, u.At); err == nil {
-		at = &t
-	}
 	return r.exec(ctx, "storing loom session usage", setUsageQuery, id, string(b), at)
+}
+
+// usageForStore is the block as SetUsage stores it and the at setUsageQuery
+// compares, so no at reaches Postgres that it could fail to cast: an at Go
+// reads as an RFC 3339 time of years 1 to 9999 in UTC is stored and compared
+// in UTC (Postgres refuses an offset past 15:59 that Go takes); any other is
+// stored as "", which the next block replaces, and compared as none.
+func usageForStore(u *model.LoomSessionUsage) (model.LoomSessionUsage, *time.Time) {
+	stored := *u
+	stored.At = ""
+	t, err := time.Parse(time.RFC3339, u.At)
+	if err != nil {
+		return stored, nil
+	}
+	utc := t.UTC()
+	if utc.Year() < 1 || utc.Year() > 9999 {
+		return stored, nil
+	}
+	stored.At = utc.Format(time.RFC3339Nano)
+	return stored, &utc
 }
 
 // setBranchQuery keeps the first branch stored: a row that has one is left alone.

@@ -166,7 +166,7 @@ type LoomSessionUsage struct {
 	Tokens      LoomTokens       `json:"tokens"`
 	ByModel     []LoomModelUsage `json:"by_model"`
 	Plan        *LoomPlanShare   `json:"plan"`
-	At          string           `json:"at"` // RFC 3339, as loom wrote it
+	At          string           `json:"at"` // RFC 3339; stored in UTC, or "" when it is not a time
 }
 
 // LoomTokens is a token count by kind.

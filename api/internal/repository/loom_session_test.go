@@ -6,8 +6,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // latestForProjectQuery runs only against Postgres, which no Go test here
@@ -434,10 +437,47 @@ func TestSetMergedQuery_Shape(t *testing.T) {
 // SetUsage runs only against Postgres; this pins that it writes JSONB to an
 // active row and never touches an ended one.
 func TestSetUsageQuery_Shape(t *testing.T) {
-	for _, want := range []string{"SET usage = $2::jsonb", "WHERE id = $1 AND ended_at IS NULL", "updated_at = now()", "$3::timestamptz IS NULL", "<= $3::timestamptz"} {
+	for _, want := range []string{"SET usage = $2::jsonb", "WHERE id = $1 AND ended_at IS NULL", "updated_at = now()", "$3::timestamptz IS NULL", "<= $3::timestamptz",
+		// A stored at of year 0, an offset past 15:59 or a day its month lacks
+		// is replaced, never cast.
+		`^(000[1-9]|00[1-9]\d|0[1-9]\d\d|[1-9]\d{3})-`, `(Z|[+-](0\d|1[0-5]):[0-5]\d)$`, "make_date("} {
 		if !strings.Contains(setUsageQuery, want) {
 			t.Errorf("setUsageQuery lacks %q", want)
 		}
+	}
+}
+
+// An at Postgres could fail to cast never reaches the query or the store: an
+// at Go reads as a time of years 1 to 9999 in UTC is stored and compared in
+// UTC, and any other is stored as "" and compared as none.
+func TestUsageForStore(t *testing.T) {
+	for _, tc := range []struct{ name, at, wantAt string }{
+		{"Z", "2026-12-14T10:00:00Z", "2026-12-14T10:00:00Z"},
+		{"zero offset", "2026-12-14T10:10:00+00:00", "2026-12-14T10:10:00Z"},
+		{"fraction", "2026-12-14T10:00:00.5Z", "2026-12-14T10:00:00.5Z"},
+		{"an offset past Postgres' 15:59", "2026-12-14T10:00:00+20:00", "2026-12-13T14:00:00Z"},
+		{"year 0", "0000-01-01T00:00:00Z", ""},
+		{"year 0 in UTC", "0001-01-01T00:00:00+01:00", ""},
+		{"no such day", "2026-02-30T00:00:00Z", ""},
+		{"not a time", "yesterday", ""},
+		{"empty", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := &model.LoomSessionUsage{USD: 1.5, At: tc.at}
+			stored, at := usageForStore(u)
+			if stored.At != tc.wantAt || stored.USD != 1.5 {
+				t.Errorf("stored = %+v, want at %q and usd 1.5", stored, tc.wantAt)
+			}
+			if u.At != tc.at {
+				t.Errorf("the block given was changed: at = %q", u.At)
+			}
+			switch {
+			case tc.wantAt == "" && at != nil:
+				t.Errorf("at = %v, want none", at)
+			case tc.wantAt != "" && (at == nil || at.Location() != time.UTC || at.Format(time.RFC3339Nano) != tc.wantAt):
+				t.Errorf("at = %v, want %s in UTC", at, tc.wantAt)
+			}
+		})
 	}
 }
 

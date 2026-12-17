@@ -57,7 +57,8 @@ func NewAttentionJudge(settings modelprovider.SettingsReader, dec modelprovider.
 // Judge waits for one of attentionSlots and makes the call, the wait included,
 // within the timeout. A model whose API refuses the effort parameter is asked
 // again without it, and remembered. The usage is what the calls made spent,
-// summed over a retry, and is returned with an error too.
+// and is returned with an error too. A refused call reports no usage, so after
+// a retry it is the retry's; the sum is kept for a provider that reports some.
 func (j *AttentionJudge) Judge(ctx context.Context, t attention.Turn) (attention.Answer, modelprovider.Usage, error) {
 	ctx, cancel := context.WithTimeout(ctx, j.timeout)
 	defer cancel()

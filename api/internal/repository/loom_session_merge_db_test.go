@@ -151,12 +151,18 @@ func TestDB_LatestAcross(t *testing.T) {
 		t.Fatalf("seeding a deleted item: %v", err)
 	}
 
-	seed(w.I1, true, 5*day)            // item A: an older ended session ...
-	aLatest := seed(w.I1, true, 2*day) // ... and a later one
+	aOlder := seed(w.I1, true, 5*day)  // item A: an older ended session ...
+	aLatest := seed(w.I1, true, 2*day) // ... and a later one, merged
 	bLive := seed(w.I2, false, 4*day)  // item B: a live session ...
-	seed(w.I2, true, 1*day)            // ... and an ended one created after it
+	bEnded := seed(w.I2, true, 1*day)  // ... and an ended one created after it
 	seed(w.I3, true, 3*day)            // item C: a project outside the scope
 	seed(deletedItem, true, 3*day)     // item D: soft-deleted
+
+	mergedAt := now.Add(-time.Hour)
+	if _, err := db.Exec(`UPDATE loom_sessions SET branch = 'agent/a', merged_at = $2, merge_commit = 'c0ffee' WHERE id = $1`,
+		aLatest, mergedAt); err != nil {
+		t.Fatalf("seeding the merge columns: %v", err)
+	}
 
 	scope := []uuid.UUID{w.P1, w.P2}
 	got, hasMore, err := r.LatestAcross(ctx, scope, nil, 10)
@@ -173,6 +179,13 @@ func TestDB_LatestAcross(t *testing.T) {
 	if got[0].ProjectID != w.P1 || got[0].ItemNumber != 1 || got[0].ItemTitle != "seed" {
 		t.Errorf("first row's joined columns = project %v number %d title %q, want item A's", got[0].ProjectID, got[0].ItemNumber, got[0].ItemTitle)
 	}
+	if a := got[0]; a.Branch == nil || *a.Branch != "agent/a" || a.MergedAt == nil || !a.MergedAt.Equal(mergedAt) ||
+		a.MergeCommit == nil || *a.MergeCommit != "c0ffee" {
+		t.Errorf("A's merge columns = branch %v merged %v commit %v, want agent/a, %v and c0ffee", a.Branch, a.MergedAt, a.MergeCommit, mergedAt)
+	}
+	if b := got[1]; b.Branch != nil || b.MergedAt != nil || b.MergeCommit != nil {
+		t.Errorf("B's merge columns = branch %v merged %v commit %v, want all nil", b.Branch, b.MergedAt, b.MergeCommit)
+	}
 
 	page, hasMore, err := r.LatestAcross(ctx, scope, nil, 1)
 	if err != nil || len(page) != 1 || page[0].ID != aLatest || !hasMore {
@@ -181,5 +194,21 @@ func TestDB_LatestAcross(t *testing.T) {
 	page, hasMore, err = r.LatestAcross(ctx, scope, &page[0].ID, 1)
 	if err != nil || len(page) != 1 || page[0].ID != bLive || hasMore {
 		t.Fatalf("second page = %+v, hasMore %v, err %v, want B's live session and no more", page, hasMore, err)
+	}
+
+	// A cursor that is no longer an item's latest session (B's ended one,
+	// superseded by its live one) still pages: the rows older than it follow.
+	page, hasMore, err = r.LatestAcross(ctx, scope, &bEnded, 10)
+	ids = ids[:0]
+	for _, s := range page {
+		ids = append(ids, s.ID)
+	}
+	if want := []uuid.UUID{aLatest, bLive}; err != nil || !slices.Equal(ids, want) || hasMore {
+		t.Fatalf("page after B's ended session = %v, hasMore %v, err %v, want %v and no more", ids, hasMore, err, want)
+	}
+	// A's older session is older than every latest row, so nothing follows it.
+	page, hasMore, err = r.LatestAcross(ctx, scope, &aOlder, 10)
+	if err != nil || len(page) != 0 || hasMore {
+		t.Fatalf("page after A's older session = %+v, hasMore %v, err %v, want none", page, hasMore, err)
 	}
 }

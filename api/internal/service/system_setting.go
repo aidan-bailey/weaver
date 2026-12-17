@@ -213,13 +213,14 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 	}
 
 	// Item checks is a JSON boolean, and turning it on has prerequisites.
-	turningOnItemChecks := false
+	turningOnItemChecks, itemChecksOn := false, false
 	if key == model.SettingFeatureItemChecks {
-		on, err := s.checkItemChecksValue(ctx, value)
+		var err error
+		itemChecksOn, err = s.checkItemChecksValue(ctx, value)
 		if err != nil {
 			return nil, err
 		}
-		if on {
+		if itemChecksOn {
 			wasOn, err := itemChecksStored(ctx, s.settings)
 			if err != nil {
 				return nil, fmt.Errorf("checking whether item checks is already on: %w", err)
@@ -268,6 +269,15 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 	// Item checks needs semantic search: it goes off with it.
 	if itemChecksFollowSearch {
 		if err := s.turnItemChecksOffWithSemanticSearch(ctx); err != nil {
+			return nil, err
+		}
+	}
+
+	// Semantic search may have gone off between the prerequisite check and the
+	// write above. Its own cascade reads the switch after its write, so
+	// whichever of the two writes lands last sees the other.
+	if itemChecksOn {
+		if err := s.keepItemChecksOnlyWithSemanticSearch(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -331,18 +341,11 @@ func (s *SystemSettingService) Delete(ctx context.Context, info *model.AuthInfo,
 	}
 	// A delete reaches the change hook only for the two keys item checks
 	// follows: the hook otherwise runs on Set only.
-	switch key {
-	case model.SettingFeatureItemChecks:
-		if s.onChange != nil {
-			s.onChange(ctx, key, nil)
-		}
-	case model.SettingFeatureSemanticSearch:
-		if s.onChange != nil {
-			s.onChange(ctx, key, nil)
-		}
-		if itemChecksFollowSearch {
-			return s.turnItemChecksOffWithSemanticSearch(ctx)
-		}
+	if s.onChange != nil && (key == model.SettingFeatureItemChecks || key == model.SettingFeatureSemanticSearch) {
+		s.onChange(ctx, key, nil)
+	}
+	if itemChecksFollowSearch {
+		return s.turnItemChecksOffWithSemanticSearch(ctx)
 	}
 	return nil
 }
@@ -421,6 +424,21 @@ func (s *SystemSettingService) turnItemChecksOffWithSemanticSearch(ctx context.C
 		return fmt.Errorf("turning item checks off with semantic search: %w", err)
 	}
 	return nil
+}
+
+// keepItemChecksOnlyWithSemanticSearch runs after item checks was stored on:
+// if semantic search is no longer on, it stores item checks off again and
+// refuses the change. A failed read counts as off, which is the safe side
+// here: the switch only stays on when semantic search is seen on.
+func (s *SystemSettingService) keepItemChecksOnlyWithSemanticSearch(ctx context.Context) error {
+	if s.storedTrue(ctx, model.SettingFeatureSemanticSearch) {
+		return nil
+	}
+	if err := s.storeItemChecksOff(ctx); err != nil {
+		return fmt.Errorf("turning item checks off after semantic search went off: %w", err)
+	}
+	return model.NewKeyedError(model.ErrValidation, "item_checks_needs_semantic_search",
+		"Turn on semantic search before turning on item checks.", nil)
 }
 
 // storeItemChecksOff stores item checks as off and tells the change hook.

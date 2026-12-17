@@ -259,6 +259,27 @@ func (r icFailingReadRepo) Get(ctx context.Context, key string) (*model.SystemSe
 	return r.mockSystemSettingRepo.Get(ctx, key)
 }
 
+// icFlippingRepo answers the read of one key as stored until it has been read
+// afterAnswers times, and with false from then on: an admin turning semantic
+// search off in the middle of another admin's request.
+type icFlippingRepo struct {
+	*mockSystemSettingRepo
+	key          string
+	afterAnswers int
+	reads        *int
+}
+
+func (r icFlippingRepo) Get(ctx context.Context, key string) (*model.SystemSetting, error) {
+	if key != r.key {
+		return r.mockSystemSettingRepo.Get(ctx, key)
+	}
+	*r.reads++
+	if *r.reads > r.afterAnswers {
+		return &model.SystemSetting{Key: key, Value: json.RawMessage(`false`)}, nil
+	}
+	return r.mockSystemSettingRepo.Get(ctx, key)
+}
+
 const icSemanticSearchPath = "/api/v1/admin/settings/feature_semantic_search"
 
 func TestItemChecks_SemanticSearchOffWithUnreadableSwitchStoresNothing(t *testing.T) {
@@ -282,5 +303,21 @@ func TestItemChecks_SemanticSearchOffWithUnreadableSwitchStoresNothing(t *testin
 				}
 			}
 		})
+	}
+}
+
+func TestItemChecks_TurnOnLosesToSemanticSearchTurnedOffMeanwhile(t *testing.T) {
+	mock := newMockSystemSettingRepo()
+	reads := 0
+	// The first read is the prerequisite check; the second is the check after the write.
+	r, _ := itemChecksRouterOver(t, icFlippingRepo{mockSystemSettingRepo: mock, key: model.SettingFeatureSemanticSearch, afterAnswers: 1, reads: &reads})
+	icSeedPrerequisites(mock)
+
+	w := icDo(r, sysAdminCtx(), http.MethodPut, icSwitchPath, `{"value": true}`)
+	if got := mpErrorKey(t, w, http.StatusBadRequest); got != "item_checks_needs_semantic_search" {
+		t.Fatalf("error_key = %q", got)
+	}
+	if got := icStored(mock, model.SettingFeatureItemChecks); got != "false" {
+		t.Fatalf("item checks is stored as %s", got)
 	}
 }

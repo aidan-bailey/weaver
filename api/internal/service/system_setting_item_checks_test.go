@@ -466,6 +466,57 @@ func TestSetItemChecks_OnWithUnreadableSwitchIsAnError(t *testing.T) {
 	}
 }
 
+// semanticSearchFlipRepo reads semantic search as stored until it has been read
+// readsBeforeFlip times, and as off after.
+type semanticSearchFlipRepo struct {
+	*mockSystemSettingRepo
+	readsBeforeFlip int
+	reads           int
+}
+
+func (r *semanticSearchFlipRepo) Get(ctx context.Context, key string) (*model.SystemSetting, error) {
+	if key == model.SettingFeatureSemanticSearch {
+		r.reads++
+		if r.reads > r.readsBeforeFlip {
+			return &model.SystemSetting{Key: key, Value: json.RawMessage(`false`)}, nil
+		}
+	}
+	return r.mockSystemSettingRepo.Get(ctx, key)
+}
+
+func TestSetItemChecks_OnLosesToSemanticSearchTurnedOffMeanwhile(t *testing.T) {
+	repo := &semanticSearchFlipRepo{mockSystemSettingRepo: newMockSystemSettingRepo(), readsBeforeFlip: 1}
+	svc := NewSystemSettingService(repo)
+	changes := &changeRecorder{}
+	svc.SetOnChange(changes.record)
+	repo.settings[model.SettingFeatureSemanticSearch] = &model.SystemSetting{Key: model.SettingFeatureSemanticSearch, Value: json.RawMessage(`true`)}
+	repo.settings[model.SettingModelProvider] = &model.SystemSetting{Key: model.SettingModelProvider, Value: json.RawMessage(`{"api_key":"c"}`)}
+
+	_, err := svc.Set(context.Background(), adminInfo(), model.SettingFeatureItemChecks, json.RawMessage(`true`))
+	requireKeyedError(t, err, "item_checks_needs_semantic_search")
+	if got := string(repo.settings[model.SettingFeatureItemChecks].Value); got != "false" {
+		t.Fatalf("item checks stored as %s", got)
+	}
+	// The hook hears the write that landed and the one that undid it, in order.
+	if changes.saw(model.SettingFeatureItemChecks) != 2 {
+		t.Fatalf("onChange keys = %v", changes.keys)
+	}
+}
+
+func TestSetItemChecks_OnKeepsItWhenSemanticSearchStaysOn(t *testing.T) {
+	repo := &semanticSearchFlipRepo{mockSystemSettingRepo: newMockSystemSettingRepo(), readsBeforeFlip: 2}
+	svc := NewSystemSettingService(repo)
+	repo.settings[model.SettingFeatureSemanticSearch] = &model.SystemSetting{Key: model.SettingFeatureSemanticSearch, Value: json.RawMessage(`true`)}
+	repo.settings[model.SettingModelProvider] = &model.SystemSetting{Key: model.SettingModelProvider, Value: json.RawMessage(`{"api_key":"c"}`)}
+
+	if _, err := svc.Set(context.Background(), adminInfo(), model.SettingFeatureItemChecks, json.RawMessage(`true`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(repo.settings[model.SettingFeatureItemChecks].Value); got != "true" {
+		t.Fatalf("item checks stored as %s", got)
+	}
+}
+
 func TestItemChecksStored(t *testing.T) {
 	ctx := context.Background()
 	repo := newMockSystemSettingRepo()

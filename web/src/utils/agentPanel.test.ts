@@ -54,17 +54,17 @@ describe('holdView', () => {
     expect(holdView(held(v()), null, v())).toBeNull()
   })
 
-  it('holds a view that carries loom', () => {
+  it('holds the first view of an item when it carries loom', () => {
     const view = v()
     expect(holdView(null, 'd/A-1', view)).toEqual({ itemKey: 'd/A-1', view })
   })
 
-  it('returns prev itself for the same view object', () => {
+  it('returns the held view itself when given the view it holds', () => {
     const prev = held(v())
     expect(holdView(prev, 'd/A-1', prev.view)).toBe(prev)
   })
 
-  it('keeps prev through a blip or a load of the same item', () => {
+  it('keeps the held view through a view without loom or a load of the same item', () => {
     const prev = held(v({ mockup: M }))
     expect(holdView(prev, 'd/A-1', v({ noLoom: true }))).toBe(prev)
     expect(holdView(prev, 'd/A-1', undefined)).toBe(prev)
@@ -85,7 +85,7 @@ describe('holdView', () => {
     expect(holdView(prev, 'd/A-2', v({ noLoom: true }))).toBeNull()
   })
 
-  it('replaces prev with a newer view that carries loom', () => {
+  it('replaces the held view of the same item with a newer one that carries loom', () => {
     const prev = held(v())
     const view = v({ mockup: M })
     expect(holdView(prev, 'd/A-1', view)).toEqual({ itemKey: 'd/A-1', view })
@@ -100,7 +100,7 @@ describe('holdView', () => {
 })
 
 describe('panelFacts', () => {
-  it('is empty without a held view', () => {
+  it('reads nothing when no view is held', () => {
     expect(panelFacts(null)).toEqual(NONE)
   })
 
@@ -154,10 +154,10 @@ describe('mockupAppeared', () => {
   it('is true when the same item goes from no mockup to one', () => {
     expect(mockupAppeared(held(v()), held(v({ mockup: M })))).toBe(true)
   })
-  it('is false for an item first view', () => {
+  it('is false for the first view of an item, so coming back to an agent reopens nothing', () => {
     expect(mockupAppeared(null, held(v({ mockup: M })))).toBe(false)
   })
-  it('is false when prev is another item', () => {
+  it('is false when the earlier view is another item\'s', () => {
     expect(mockupAppeared(held(v(), 'd/A-2'), held(v({ mockup: M })))).toBe(false)
   })
   it('is false for a mockup that only changed', () => {
@@ -190,13 +190,13 @@ describe('mockupWent', () => {
 })
 
 describe('panelTabs', () => {
-  it('is empty without loom', () => {
+  it('has no tabs without loom', () => {
     expect(panelTabs(facts({ loom: null }))).toEqual([])
   })
   it('has Mockup, Changes and Jobs while there is a mockup', () => {
     expect(panelTabs(facts({ mockup: M }))).toEqual(['mockup', 'changes', 'jobs'])
   })
-  it('has Changes and Jobs otherwise', () => {
+  it('has only Changes and Jobs while there is no mockup', () => {
     expect(panelTabs(facts())).toEqual(['changes', 'jobs'])
   })
 })

@@ -1204,7 +1204,9 @@ outside the groups, so a group that empties never takes it), and `CloseFinishedB
 own dialog open whatever its agents become because a table's header does not unmount with the list. A finished agent (`agentBadge` `done`, body
 `reply`) is closed from its Feed entry and from the dock's pin, which both render `NeedsYouAnswer`: a text Close
 session button beside Approve, labelled Retry close with the pane's failure line above it after a failed close; an
-agent that asks shows none there (its pane has one), and a closing one leaves the Feed and the pin.
+agent that asks shows none there (its pane has one), and a closing one leaves the Feed and the pin, but for a close that
+waits on a question (`closeWaitsOnYou`, below), whose entry shows the step's text and a Skip wrap-up button (the pane's
+mutation, with no confirm) in place of the reply, and only with `can_answer`.
 
 - `AgentSessionService` (`api/internal/service/agent_session.go`) owns the rules. A start
   inserts the `loom_sessions` row first (the partial unique index `loom_sessions_active` allows
@@ -1248,7 +1250,12 @@ agent that asks shows none there (its pane has one), and a closing one leaves th
   for a verdict of `waiting`). The badge, the board and list pill, the dock list's row, the loom tab, the rail, the
   pin, the feed and the tooltips read it, and carry `data-agent-meaning` where a spec compares one agent across
   surfaces (`AgentStatusBadge`, `AgentIndicator`, the dock list's `dock-row-status`). `agentBadge` keeps the nine
-  states that the close rules and `data-agent-status` read. "Your turn" reads "Idle" in every locale.
+  states that the close rules and `data-agent-status` read. A closing session is `closing` (gray) with the word
+  "Closing", but for the one whose close waits on a question: `closeWaitsOnYou` (`web/src/utils/agentSession.ts`) holds
+  when the close is at `wrapping_up`, not skipped, its wrap-up sent at or after the close was requested, and the
+  row's loom `status` is `Prompting`. That one is `answer` (yellow), with the word still "Closing" and the step's
+  text `agent.close.step.wrapping_up_prompting`; `waitKind` calls it `answer`, so it joins "Needs your answer" in the
+  dock's list, the rail and the Feed, and `closeStepKey` reads the same facts. "Your turn" reads "Idle" in every locale.
   The same module holds the chat half: `chatState` reads an agent chat (`approval`, `needs_you`, `working`,
   `done`, `idle`, an approval tested first because `chatWaitsOnYou` holds for it too), `chatMeaning` maps it to the
   same meanings (an approval and a question are `answer`) and `chatWord` words it. The Agents pages' chat status, the
@@ -1503,16 +1510,19 @@ agent that asks shows none there (its pane has one), and a closing one leaves th
   admin qualifies. A system key, and anyone without a write role in such a project, get 403 whether
   or not loom is on; with loom off a qualifying caller gets an empty list and nothing is asked.
 - `GET /user/agent-sessions/needs-you` (`AgentSessionService.ListNeedsYou`) returns the active
-  sessions waiting on the user (`needs_you`, or `your_turn` with verdict `done`) on items assigned
+  sessions waiting on the user (`needs_you`, or `your_turn` with verdict `done`, and not closing; or a
+  closing one at `wrapping_up`, not skipped, its wrap-up sent at or after the close was requested and
+  `status = 'Prompting'`, ordered with the needs-you rows: `needsYouForUserQuery`) on items assigned
   to them, in projects where they hold a read role, across namespaces. It never calls loom. The
   Feed polls it every 30 s and the nav badge shares the query. The Feed lists them in two sections
   (`NeedsYouFeed`): "Needs your answer" (`feed-answer`: the `answer` rows, then the item chats that
   need an answer, `useWaitingChats`) and "Finished, to review" (`feed-review`: the `review` rows,
   then the chats judged done, `useFinishedChats`), each left out when empty; a closing row is in
-  neither, and each entry's time reads from the one 30 s clock `useNow`. The sidebar's Feed badge
+  neither, but for the close that waits on a question, which is in the first, and each entry's time reads from the one 30 s clock `useNow`. The sidebar's Feed badge
   and the top bar's Agents count (`useNeedsYouCount`, `useWaitingChatCount`) count only the agents
   and chats that need an answer (`needsYouBadge`), never a finished one. Each Feed entry reads its item's
-  session live (5 s) and refreshes the list once loom shows it no longer waiting, because `Send`
+  session live (5 s) and refreshes the list once loom shows it no longer waiting (for a closing
+  session: once its close no longer waits on a question, or loom says it is no longer `Prompting`), because `Send`
   and `Answer` don't store state. While namespaces are disabled, sessions in non-default
   namespaces are still listed (as the Inbox lists them) but their per-item reads 404 until
   namespaces are re-enabled.

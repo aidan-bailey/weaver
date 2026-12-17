@@ -1629,6 +1629,37 @@ func TestAgentSessionHandler_ListNeedsYou(t *testing.T) {
 	}
 }
 
+// A close that waits on a question is a row of the needs-you list, and the row says so: the web
+// app tells it from a plain needs-you row by its close_requested_at and close_step.
+func TestAgentSessionHandler_ListNeedsYou_CarriesAClosingRowsCloseState(t *testing.T) {
+	e := newASHEnv(t, true)
+	requested := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	sent := requested.Add(time.Minute)
+	group, step := "needs_you", model.LoomCloseStepWrappingUp
+	e.sessions.needsYou = []model.NeedsYouLoomSession{{
+		ActiveLoomSession: model.ActiveLoomSession{
+			LoomSession: model.LoomSession{
+				ID: uuid.New(), WorkItemID: uuid.New(), Status: "Prompting", SessionGroup: &group,
+				CloseRequestedAt: &requested, CloseStep: &step, CloseWrapUpSentAt: &sent,
+			},
+			ItemNumber: 23, ItemTitle: "Fix login redirect",
+		},
+		ProjectKey: "PROJ", ProjectName: "Project", NamespaceSlug: "acme", NamespaceName: "Acme", Role: "member",
+	}}
+
+	w := e.serve(http.MethodGet, "/user/agent-sessions/needs-you", "", e.user(""))
+	var rows []map[string]any
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || len(rows) != 1 {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	r := rows[0]
+	if r["close_requested_at"] != "2026-12-17T09:00:00Z" || r["close_step"] != "wrapping_up" ||
+		r["close_wrap_up_sent_at"] != "2026-12-17T09:01:00Z" || r["close_skip_wrap_up"] != false || r["status"] != "Prompting" {
+		t.Fatalf("closing row: %v", r)
+	}
+}
+
 func TestAgentSessionHandler_ListMine(t *testing.T) {
 	const path = "/user/agent-sessions"
 	e := newASHEnv(t, true)

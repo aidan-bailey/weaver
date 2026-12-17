@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Check } from 'lucide-react'
 import type { AgentSessionView, NeedsYouSession } from '@/api/agentSessions'
 import { Button } from '@/components/ui/Button'
-import { useSendAgentReply } from '@/hooks/useAgentSession'
+import { useSendAgentReply, useSkipAgentWrapUp } from '@/hooks/useAgentSession'
 import { agentBadge, isCloseFailed, isClosing, isLive } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { APPROVE_TEXT, entryBody, entryReason } from '@/utils/needsYou'
@@ -35,10 +35,13 @@ interface NeedsYouAnswerProps {
  * why it waits and the way to answer, as `entryBody` picks. The asks with their controls; or the
  * reason, Approve and a reply box; or the reason with the read-only or can't-reach-loom line. A finished
  * agent's Approve row also holds its Close session button (Retry close after a failed one, with the failure above).
+ * A close that waits on a question shows the step's text and Skip wrap-up in place of any reply: a closing
+ * session takes no reply or answer.
  */
 export function NeedsYouAnswer({ row, view, readFailed, namespace, replyDraft }: NeedsYouAnswerProps): ReactElement {
   const { t } = useTranslation()
   const send = useSendAgentReply(row.project_key, row.item_number, namespace)
+  const skipWrapUp = useSkipAgentWrapUp(row.project_key, row.item_number, namespace)
   const [approved, setApproved] = useState(false)
   const approvedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
@@ -65,6 +68,19 @@ export function NeedsYouAnswer({ row, view, readFailed, namespace, replyDraft }:
   return (
     <>
       {body === 'loading' && reasonLine}
+      {body === 'closing' && (
+        <div className="flex flex-col gap-2">
+          <p className={REASON_TEXT}>{t('agent.close.step.wrapping_up_prompting')}</p>
+          {row.can_answer && (
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="secondary" disabled={skipWrapUp.isPending} onClick={() => skipWrapUp.mutate()}>
+                {t('agent.close.skipWrapUp')}
+              </Button>
+            </div>
+          )}
+          {skipWrapUp.isError && <p className={ERROR_TEXT}>{getLocalizedError(skipWrapUp.error, t, 'agent.close.requestFailed')}</p>}
+        </div>
+      )}
       {body === 'unreachable' && (
         <>
           {reasonLine}

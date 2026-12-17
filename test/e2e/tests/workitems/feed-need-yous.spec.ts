@@ -3,7 +3,7 @@ import type { APIRequestContext } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { createAssistantAdmin } from '../../lib/assistant';
-import { LOOM_WORKSPACE, answerAgentQuestion, driveAgent, ensureLoomAgent, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
+import { LOOM_WORKSPACE, answerAgentQuestion, closeWaitingOnQuestion, driveAgent, ensureLoomAgent, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -233,6 +233,39 @@ test.describe('Feed Need yous', () => {
       await expect(dialog.getByRole('heading', { name: 'Close this agent session?', exact: true })).toBeVisible();
       await dialog.getByRole('button', { name: 'Close session', exact: true }).click();
       await closed;
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
+    }
+  });
+
+  test('a close waiting on a question shows on the Feed with Skip wrap-up and no reply box', async ({ page, request, testUser, testProject }) => {
+    // The worker's loom.close ticks every 30 s: one tick sends the wrap-up, which the test then holds on a question.
+    test.setTimeout(150000);
+    const { repo, item, displayId } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      await closeWaitingOnQuestion(request, testUser, testProject.key, item.item_number);
+
+      await page.goto('/user/feed');
+      const entry = page.getByTestId('feed-answer').getByTestId('needs-you-entry');
+      await expect(entry).toHaveCount(1, { timeout: 45000 });
+      await expect(entry).toContainText(displayId);
+      await expect(entry).toContainText('The agent is waiting on a question or permission. Answer it in loom, or skip the wrap-up.');
+      // A closing session takes no reply or answer: only Skip wrap-up, and the link to the session.
+      const skip = entry.getByRole('button', { name: 'Skip wrap-up', exact: true });
+      await expect(skip).toBeVisible();
+      await expect(entry.getByRole('textbox')).toHaveCount(0);
+      await expect(entry.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
+      await expect(entry.getByRole('button', { name: 'Answer', exact: true })).toHaveCount(0);
+      await expect(entry.getByRole('link', { name: 'Open session' })).toBeVisible();
+
+      const skipped = page.waitForRequest(
+        (r) => r.method() === 'POST' && r.url().includes(`/projects/${testProject.key}/items/${item.item_number}/agent-session/close/skip-wrap-up`),
+      );
+      await skip.click();
+      await skipped;
+      // The wrap-up is skipped, so the close waits on no one: the entry leaves the Feed.
+      await expect(page.getByTestId('needs-you-entry')).toHaveCount(0, { timeout: 20000 });
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
     }

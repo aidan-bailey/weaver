@@ -22,6 +22,21 @@ describe('sessionMeaning', () => {
     ['an ended session that also has a sync error', { ended_at: 'x', sync_error: 'loom_unreachable' }, 'ended'],
     ['a closing session', { close_requested_at: '2026-12-01T00:00:00Z', close_step: 'copying' }, 'closing'],
     ['a closing session that asks', { close_requested_at: 'x', session_group: 'needs_you' }, 'closing'],
+    [
+      'a close that waits on a question',
+      { status: 'Prompting', close_requested_at: '2026-12-01T00:00:00Z', close_step: 'wrapping_up', close_wrap_up_sent_at: '2026-12-01T00:01:00Z' },
+      'answer',
+    ],
+    [
+      'a close at wrapping_up that has not sent its wrap-up',
+      { status: 'Prompting', close_requested_at: '2026-12-01T00:00:00Z', close_step: 'wrapping_up' },
+      'closing',
+    ],
+    [
+      'a skipped wrap-up',
+      { status: 'Prompting', close_requested_at: '2026-12-01T00:00:00Z', close_step: 'wrapping_up', close_wrap_up_sent_at: '2026-12-01T00:01:00Z', close_skip_wrap_up: true },
+      'closing',
+    ],
     ['a sync error', { sync_error: 'loom_unreachable' }, 'unreachable'],
     ['a session loom has not read yet', { status: 'starting', session_group: null }, 'working'],
     ['a session with no group', { session_group: null }, 'working'],
@@ -97,6 +112,14 @@ describe('sessionWord', () => {
     expect(sessionWord(row({ ...stored, close_requested_at: 'x', close_step: 'copying' }), t)).toBe('agent.status.closing')
     expect(sessionWord(row({ ...stored, status: 'starting', session_group: null }), t)).toBe('agent.status.starting')
     expect(sessionWord(row({ ...stored, sync_error: 'loom_unreachable' }), t)).toBe('agent.status.sync_error')
+  })
+  it('says Closing for a close that waits on a question, though its meaning is answer', () => {
+    const waiting = row({
+      status: 'Prompting', status_label: 'Asks you', close_requested_at: '2026-12-01T00:00:00Z', close_step: 'wrapping_up',
+      close_wrap_up_sent_at: '2026-12-01T00:01:00Z',
+    })
+    expect(sessionMeaning(waiting)).toBe('answer')
+    expect(sessionWord(waiting, t)).toBe('agent.status.closing')
   })
 })
 

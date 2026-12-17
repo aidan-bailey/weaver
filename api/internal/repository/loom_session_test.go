@@ -119,7 +119,7 @@ func TestNeedsYouForUserQuery_Shape(t *testing.T) {
 		"JOIN namespaces ns ON ns.id = p.namespace_id",
 		"LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL",
 		"(ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done'))",
-		"ORDER BY (ls.session_group = 'needs_you') DESC, ls.created_at DESC",
+		"ORDER BY (ls.session_group = 'needs_you' OR ls.close_requested_at IS NOT NULL) DESC, ls.created_at DESC",
 	} {
 		if !strings.Contains(needsYouForUserQuery, want) {
 			t.Errorf("needsYouForUserQuery lacks %q", want)
@@ -186,10 +186,19 @@ func TestListBranchedForItemQuery_Shape(t *testing.T) {
 	}
 }
 
-// A session being closed is already on its way out, so the Feed leaves it out.
-func TestNeedsYouQuery_SkipsClosing(t *testing.T) {
-	if want := "ls.close_requested_at IS NULL"; !strings.Contains(needsYouForUserQuery, want) {
-		t.Errorf("needsYouForUserQuery lacks %q", want)
+// A session being closed is already on its way out, so the Feed leaves it out, but for the one
+// close that waits on a person: at wrapping_up, not skipped, its wrap-up sent by this close, and
+// loom's status Prompting. This pins both branches of the exclusion and the order.
+func TestNeedsYouQuery_ClosingTakenOnlyWhenWaitingOnAQuestion(t *testing.T) {
+	for _, want := range []string{
+		"(ls.close_requested_at IS NULL AND (ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done')))",
+		"(ls.close_requested_at IS NOT NULL AND ls.close_step = 'wrapping_up' AND NOT ls.close_skip_wrap_up",
+		"ls.close_wrap_up_sent_at >= ls.close_requested_at AND ls.status = 'Prompting')",
+		"ORDER BY (ls.session_group = 'needs_you' OR ls.close_requested_at IS NOT NULL) DESC, ls.created_at DESC",
+	} {
+		if !strings.Contains(needsYouForUserQuery, want) {
+			t.Errorf("needsYouForUserQuery lacks %q", want)
+		}
 	}
 }
 

@@ -1026,12 +1026,18 @@ var assignedActiveSessionsSelect = `SELECT ` + qualifiedLoomSessionColumns + `, 
 
 // needsYouForUserQuery lists the active sessions waiting on the user across
 // their projects: the session is needs-you, or done and awaiting review, and
-// its item is assigned to the user (see assignedActiveSessionsSelect). Needs-you
-// sessions come first, then newest first. Sessions being closed are left out.
+// its item is assigned to the user (see assignedActiveSessionsSelect). A session
+// being closed is left out, but for the one close that waits on a person: at
+// wrapping_up, not skipped, its wrap-up sent by this close (at or after the close
+// was requested) and loom's status Prompting, a question the agent asks. Needs-you
+// sessions, that close among them, come first, then newest first.
 var needsYouForUserQuery = assignedActiveSessionsSelect + `
-	  AND ls.close_requested_at IS NULL
-	  AND (ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done'))
-	ORDER BY (ls.session_group = 'needs_you') DESC, ls.created_at DESC`
+	  AND (
+	    (ls.close_requested_at IS NULL AND (ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done')))
+	    OR (ls.close_requested_at IS NOT NULL AND ls.close_step = 'wrapping_up' AND NOT ls.close_skip_wrap_up
+	        AND ls.close_wrap_up_sent_at >= ls.close_requested_at AND ls.status = 'Prompting')
+	  )
+	ORDER BY (ls.session_group = 'needs_you' OR ls.close_requested_at IS NOT NULL) DESC, ls.created_at DESC`
 
 // activeForUserQuery lists every active session on the user's assigned items
 // (see assignedActiveSessionsSelect), the ones being closed kept, for the Agents

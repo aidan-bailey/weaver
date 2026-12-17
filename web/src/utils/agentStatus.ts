@@ -1,6 +1,6 @@
 import type { AgentSession } from '@/api/agentSessions'
 import type { AssistantTab } from '@/api/assistantTypes'
-import { agentBadge } from '@/utils/agentSession'
+import { agentBadge, closeWaitsOnYou } from '@/utils/agentSession'
 import { chatWaitsOnYou } from '@/utils/needsYou'
 
 /**
@@ -29,14 +29,15 @@ type Translate = (key: string) => string
 
 /**
  * sessionMeaning maps a session to its meaning, in agentBadge's order of checks (ended, closing, sync
- * error, starting, then loom's group). Every closing session is `closing` here.
+ * error, starting, then loom's group). A closing session is `closing` (gray), but for the one whose close
+ * waits on a question (closeWaitsOnYou), which is `answer` like any session that needs the user.
  */
 export function sessionMeaning(s: AgentSession): AgentMeaning {
   switch (agentBadge(s)) {
     case 'ended':
       return 'ended'
     case 'closing':
-      return 'closing'
+      return closeWaitsOnYou(s) ? 'answer' : 'closing'
     case 'sync_error':
       return 'unreachable'
     case 'starting':

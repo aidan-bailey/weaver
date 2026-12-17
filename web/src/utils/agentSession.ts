@@ -66,6 +66,38 @@ export function hasUnsavedWork(s: Pick<AgentSession, 'head' | 'ahead' | 'merged_
   return !s.pushed || (s.pushed.head !== null && s.pushed.head !== s.head)
 }
 
+/** The columns of a session row that decide whether its close waits on a person; a list row may carry only some. */
+export interface CloseWaitFacts {
+  status?: string
+  ended_at?: string | null
+  close_requested_at?: string | null
+  close_step?: string | null
+  close_skip_wrap_up?: boolean
+  close_wrap_up_sent_at?: string | null
+}
+
+/** wrapUpSentByThisClose: the wrap-up message was sent at or after the close was requested, so not by an earlier close (the dates compared, not the text). */
+function wrapUpSentByThisClose(s: CloseWaitFacts): boolean {
+  if (!s.close_wrap_up_sent_at || !s.close_requested_at) return false
+  return Date.parse(s.close_wrap_up_sent_at) >= Date.parse(s.close_requested_at)
+}
+
+/**
+ * closeWaitsOnYou: the one closing session that waits on a person: its close is at wrapping_up, not
+ * skipped, has sent its wrap-up, and loom's status (the row's own, as last synced) is Prompting, a
+ * question or permission the agent waits on. Every other closing step moves on by itself.
+ */
+export function closeWaitsOnYou(s: CloseWaitFacts): boolean {
+  return (
+    !s.ended_at &&
+    !!s.close_requested_at &&
+    s.close_step === 'wrapping_up' &&
+    !s.close_skip_wrap_up &&
+    wrapUpSentByThisClose(s) &&
+    s.status === 'Prompting'
+  )
+}
+
 /**
  * closeStepKey is the i18n key of the close step's progress text. wrapping_up splits on what is
  * being waited for: a skip in progress; the agent's busy turn, then Weaver asking it (the message
@@ -75,9 +107,7 @@ export function hasUnsavedWork(s: Pick<AgentSession, 'head' | 'ahead' | 'merged_
 export function closeStepKey(session: AgentSession, loomStatus?: Session['status']): string {
   if (session.close_step !== 'wrapping_up') return `agent.close.step.${session.close_step}`
   if (session.close_skip_wrap_up) return 'agent.close.step.wrapping_up_skipping'
-  const sent = session.close_wrap_up_sent_at
-  const sentByThisClose = !!sent && !!session.close_requested_at && new Date(sent) >= new Date(session.close_requested_at)
-  if (!sentByThisClose) {
+  if (!wrapUpSentByThisClose(session)) {
     return loomStatus === 'Running' || loomStatus === 'Loading' ? 'agent.close.step.wrapping_up_busy' : 'agent.close.step.wrapping_up_asking'
   }
   return loomStatus === 'Prompting' ? 'agent.close.step.wrapping_up_prompting' : 'agent.close.step.wrapping_up_waiting'

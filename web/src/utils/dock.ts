@@ -127,7 +127,7 @@ export type AfterClose = { to: 'agent'; item: AssistantItemRef } | { to: 'page' 
 /**
  * afterAgentClose: where the dock goes once the session of `closed` has ended: the first of the user's
  * agents that needs an answer, else the first that finished and awaits review (the closed item never,
- * even while its row still looks live; a closing row waits on nobody, by `waitKind`), else the page's
+ * even while its row still looks live; another item's closing row waits on nobody, by `waitKind`, unless its close waits on a question), else the page's
  * item when it is another than the closed one, else the assistant view with that half, else the dock hides.
  */
 export function afterAgentClose(

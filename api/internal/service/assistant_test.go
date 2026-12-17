@@ -787,9 +787,14 @@ var (
 
 func newAsvEnv(t *testing.T) *asvEnv {
 	t.Helper()
+	return newAsvEnvLogging(t, zerolog.Nop())
+}
+
+// newAsvEnvLogging is newAsvEnv with the service logging to logger.
+func newAsvEnvLogging(t *testing.T, logger zerolog.Logger) *asvEnv {
+	t.Helper()
 	on := true
 	acme := asvAcmeID
-	quiet := zerolog.Nop()
 	e := &asvEnv{
 		repo: newAsvRepo(), runner: newAsvRunner(), keys: &asvKeys{}, agents: newAagRepo(aagBuiltinAssistant(asvAssistantAgentID)),
 		saved: asvSaved{}, workflows: asvWorkflows{},
@@ -808,11 +813,29 @@ func newAsvEnv(t *testing.T) *asvEnv {
 		Namespaces: asvNamespaces{"acme": {ID: asvAcmeID, Slug: "acme"}}, WorkItems: e.items, Users: asvUsers{},
 		Skills:  e.skills,
 		Agents:  NewAssistantAgentService(AssistantAgentDeps{Repo: e.agents}).In(assistant.PlaceChat),
-		BaseURL: "https://weaver.example", Now: func() time.Time { return e.now }, Logger: &quiet,
+		BaseURL: "https://weaver.example", Now: func() time.Time { return e.now }, Logger: &logger,
 	})
 	e.svc.retryBase = time.Millisecond
 	t.Cleanup(e.svc.close)
 	return e
+}
+
+// logBuffer is a log sink the service's goroutines write while a test reads it.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // workItem adds ADEVT-n in namespace acme and returns its ID.
@@ -3907,6 +3930,35 @@ type attnFailRepo struct{ *asvRepo }
 
 func (attnFailRepo) SetAttention(context.Context, uuid.UUID, int64, model.AssistantAttention) (bool, error) {
 	return false, errors.New("SECRET database down")
+}
+
+// appendFailRepo fails the AppendMessage of every message but a person's, as a
+// database that goes down after a turn starts does.
+type appendFailRepo struct{ *asvRepo }
+
+func (r appendFailRepo) AppendMessage(ctx context.Context, m *model.AssistantMessage) error {
+	if m.Role == model.AssistantRoleUser {
+		return r.asvRepo.AppendMessage(ctx, m)
+	}
+	return errors.New("database down")
+}
+
+// The stream consumer runs on the service's background context, which carries
+// the service's logger: a failure it meets reaches the log, not a nil logger.
+func TestAssistantService_Consumer_LogsThroughTheServicesLogger(t *testing.T) {
+	var out logBuffer
+	e := newAsvEnvLogging(t, zerolog.New(&out))
+	e.svc.repo = appendFailRepo{e.repo}
+	if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	e.runner.stream <- assistant.Event{Seq: 1, Type: assistant.EventTextDone, Text: "hello"}
+	eventually(t, "the consumer's error in the log", func() bool {
+		return strings.Contains(out.String(), "storing assistant message")
+	})
+	if got := out.String(); !strings.Contains(got, `"level":"error"`) || !strings.Contains(got, "database down") {
+		t.Fatalf("log = %s", got)
+	}
 }
 
 // Each judged turn records one assistant.judge entry: the chat, the item, the

@@ -279,7 +279,9 @@ func NewAssistantService(d AssistantDeps) *AssistantService {
 	if d.Logger != nil {
 		logger = *d.Logger
 	}
-	bg, stop := context.WithCancel(context.Background())
+	// bg carries the service's logger: nothing sets zerolog's default context
+	// logger, so a log.Ctx(bg) line would otherwise be dropped.
+	bg, stop := context.WithCancel(logger.WithContext(context.Background()))
 	return &AssistantService{
 		repo: d.Repo, runner: d.Runner, settings: d.Settings, keys: d.KeyMinter, revoker: d.KeyRevoker,
 		savedSearches: d.SavedSearches, projects: d.Projects, workflows: d.Workflows, namespaces: d.Namespaces, workItems: d.WorkItems,

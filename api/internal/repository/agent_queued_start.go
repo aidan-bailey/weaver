@@ -220,12 +220,18 @@ const failQueuedStartQuery = `UPDATE agent_session_queued_starts
 
 // Fail marks the row failed with the error key and the time. It fails a queued
 // or a starting row (the worker's error path fails the row it claimed), and a
-// row already failed keeps its first reason. It returns nil when no row matched.
-func (r *AgentQueuedStartRepository) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) error {
-	if _, err := r.db.ExecContext(ctx, failQueuedStartQuery, id, key, at.UTC()); err != nil {
-		return fmt.Errorf("failing queued agent session start: %w", err)
+// row already failed keeps its first reason. It reports whether it marked the
+// row: false means it is gone, replaced under a new ID, or already failed.
+func (r *AgentQueuedStartRepository) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) (bool, error) {
+	res, err := r.db.ExecContext(ctx, failQueuedStartQuery, id, key, at.UTC())
+	if err != nil {
+		return false, fmt.Errorf("failing queued agent session start: %w", err)
 	}
-	return nil
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("failing queued agent session start: %w", err)
+	}
+	return n > 0, nil
 }
 
 const retryQueuedStartQuery = `UPDATE agent_session_queued_starts
@@ -259,10 +265,16 @@ func (r *AgentQueuedStartRepository) Release(ctx context.Context, id uuid.UUID, 
 
 const deleteQueuedStartQuery = `DELETE FROM agent_session_queued_starts WHERE id = $1`
 
-// Delete removes the row (a started session, a superseded start).
-func (r *AgentQueuedStartRepository) Delete(ctx context.Context, id uuid.UUID) error {
-	if _, err := r.db.ExecContext(ctx, deleteQueuedStartQuery, id); err != nil {
-		return fmt.Errorf("deleting queued agent session start: %w", err)
+// Delete removes the row (a started session, a superseded start). It reports
+// whether it did: false means the row is gone or replaced under a new ID.
+func (r *AgentQueuedStartRepository) Delete(ctx context.Context, id uuid.UUID) (bool, error) {
+	res, err := r.db.ExecContext(ctx, deleteQueuedStartQuery, id)
+	if err != nil {
+		return false, fmt.Errorf("deleting queued agent session start: %w", err)
 	}
-	return nil
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("deleting queued agent session start: %w", err)
+	}
+	return n > 0, nil
 }

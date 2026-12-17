@@ -59,7 +59,7 @@ func TestDB_AgentQueuedStart_UpsertReplaces(t *testing.T) {
 		t.Errorf("snapshot columns lost: %+v", got)
 	}
 
-	if err := r.Fail(ctx, b.ID, "some_key", time.Now()); err != nil {
+	if _, err := r.Fail(ctx, b.ID, "some_key", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ = r.GetForItem(ctx, w.I1); got.State != model.AgentQueuedStartFailed || got.Error == nil || *got.Error != "some_key" || got.FailedAt == nil {
@@ -132,7 +132,7 @@ func TestDB_AgentQueuedStart_CancelOnlyQueued(t *testing.T) {
 	if err := r.Upsert(ctx, a); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Fail(ctx, a.ID, "k", time.Now()); err != nil {
+	if _, err := r.Fail(ctx, a.ID, "k", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.CancelQueued(ctx, w.I1); err != nil {
@@ -215,7 +215,7 @@ func TestDB_FailClose_FailsQueuedStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	failedAt := time.Now().Add(-time.Hour)
-	if err := starts.Fail(ctx, otherStart.ID, "earlier_key", failedAt); err != nil {
+	if _, err := starts.Fail(ctx, otherStart.ID, "earlier_key", failedAt); err != nil {
 		t.Fatal(err)
 	}
 
@@ -416,7 +416,7 @@ func TestDB_AgentQueuedStart_Retry(t *testing.T) {
 			got.Attempts, got.NextAttemptAt, got.RetryUntil, next2, until1)
 	}
 
-	if err := r.Fail(ctx, q.ID, "k", now); err != nil {
+	if _, err := r.Fail(ctx, q.ID, "k", now); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Retry(ctx, q.ID, "loom_unreachable", next1, until1, now); err != nil {
@@ -451,7 +451,7 @@ func TestDB_AgentQueuedStart_Release(t *testing.T) {
 		t.Fatalf("after Release = %+v, want queued with the retry state kept", got)
 	}
 
-	if err := r.Fail(ctx, q.ID, "k", now); err != nil {
+	if _, err := r.Fail(ctx, q.ID, "k", now); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Release(ctx, q.ID, now); err != nil {

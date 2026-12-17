@@ -1291,12 +1291,15 @@ func (f *asFakeQueue) Claim(_ context.Context, id uuid.UUID, at time.Time) (bool
 	return true, nil
 }
 
-// Fail fails a queued or starting row and leaves a failed one alone.
-func (f *asFakeQueue) Fail(_ context.Context, id uuid.UUID, key string, at time.Time) error {
-	if r := f.byID(id); r != nil && r.State != model.AgentQueuedStartFailed {
-		r.State, r.Error, r.FailedAt, r.UpdatedAt = model.AgentQueuedStartFailed, &key, &at, at
+// Fail fails a queued or starting row and leaves a failed one alone, and
+// reports whether it failed one, as the repository does.
+func (f *asFakeQueue) Fail(_ context.Context, id uuid.UUID, key string, at time.Time) (bool, error) {
+	r := f.byID(id)
+	if r == nil || r.State == model.AgentQueuedStartFailed {
+		return false, nil
 	}
-	return nil
+	r.State, r.Error, r.FailedAt, r.UpdatedAt = model.AgentQueuedStartFailed, &key, &at, at
+	return true, nil
 }
 
 // Retry puts a row back to queued after a transient failure, as the repository
@@ -1325,17 +1328,21 @@ func (f *asFakeQueue) failWaitingOn(id uuid.UUID) error {
 	for _, r := range f.rows {
 		if r.AfterSessionID != nil && *r.AfterSessionID == id && r.State == model.AgentQueuedStartQueued &&
 			r.WaitFor != model.AgentQueuedStartWaitReady {
-			return f.Fail(context.Background(), r.ID, queuedStartCloseFailed, time.Time{})
+			_, err := f.Fail(context.Background(), r.ID, queuedStartCloseFailed, time.Time{})
+			return err
 		}
 	}
 	return nil
 }
 
-func (f *asFakeQueue) Delete(_ context.Context, id uuid.UUID) error {
-	if r := f.byID(id); r != nil {
-		delete(f.rows, r.WorkItemID)
+// Delete removes the row and reports whether there was one.
+func (f *asFakeQueue) Delete(_ context.Context, id uuid.UUID) (bool, error) {
+	r := f.byID(id)
+	if r == nil {
+		return false, nil
 	}
-	return nil
+	delete(f.rows, r.WorkItemID)
+	return true, nil
 }
 
 func asKey(err error) string {

@@ -27,14 +27,18 @@ type AgentQueuedStartRepository interface {
 	// oldest first.
 	ListDue(ctx context.Context, now, staleBefore time.Time, limit int) ([]model.AgentQueuedStart, error)
 	Claim(ctx context.Context, id uuid.UUID, at time.Time) (bool, error)
-	Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) error
+	// Fail marks a queued or starting row failed with key, and reports whether
+	// it did: false when the row is gone, replaced or already failed.
+	Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) (bool, error)
 	// Retry puts a row back to queued after a transient failure: one more
 	// attempt, due at next, error key stored, give-up time set to until unless
 	// already set. A failed row is skipped.
 	Retry(ctx context.Context, id uuid.UUID, key string, next, until, at time.Time) error
 	// Release puts a starting row back to queued, nothing else changed.
 	Release(ctx context.Context, id uuid.UUID, at time.Time) error
-	Delete(ctx context.Context, id uuid.UUID) error
+	// Delete removes the row and reports whether it did: false when it is gone
+	// or replaced.
+	Delete(ctx context.Context, id uuid.UUID) (bool, error)
 }
 
 // The error keys a queued start fails with, as the Activity tab shows them.
@@ -535,9 +539,11 @@ func (s *QueuedStartService) finish(ctx context.Context, q *model.AgentQueuedSta
 
 // complete ends a start whose action worked as d says (a started session, or a
 // prompted one): the delete first, then the run and the event, as finish does.
+// It records them even when the delete found no row: the session did start or
+// get the prompt, and a claimed row can be neither cancelled nor replaced.
 func (s *QueuedStartService) complete(ctx context.Context, q *model.AgentQueuedStart, d *SessionDispatch) {
 	logger := log.Ctx(ctx)
-	if err := s.d.Queue.Delete(ctx, q.ID); err != nil {
+	if _, err := s.d.Queue.Delete(ctx, q.ID); err != nil {
 		logger.Error().Err(err).Msg("queued agent start: deleting the started row")
 		return
 	}
@@ -699,23 +705,30 @@ func (s *QueuedStartService) drop(ctx context.Context, q *model.AgentQueuedStart
 	return true
 }
 
-// deleteRow deletes the row and reports whether it did.
+// deleteRow deletes the row and reports whether it did. A row that is gone
+// was cancelled or replaced since the worker listed it (the API's CancelQueued
+// or a new move's Upsert), so this start ends nothing and records nothing.
 func (s *QueuedStartService) deleteRow(ctx context.Context, q *model.AgentQueuedStart) bool {
-	if err := s.d.Queue.Delete(ctx, q.ID); err != nil {
+	deleted, err := s.d.Queue.Delete(ctx, q.ID)
+	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Msg("queued agent start: deleting the row")
 		return false
 	}
-	return true
+	return deleted
 }
 
 // fail marks the row failed with key and records the failed event, as the
-// mover, and reports whether it marked it. The event follows a Fail call that
-// did not error, so a retry of a row that could not be marked does not repeat
-// it. Fail also returns nil when no row matched; with one worker that cannot
-// happen, so the event is not guarded against it.
+// mover, and reports whether it marked it. The event follows only a Fail that
+// marked the row: one that errored is retried by a later run, which records
+// it then, and one that matched nothing found the row cancelled, replaced or
+// already failed, which this start does not end.
 func (s *QueuedStartService) fail(ctx context.Context, q *model.AgentQueuedStart, key string, params map[string]string) bool {
-	if err := s.d.Queue.Fail(ctx, q.ID, key, s.d.Now().UTC()); err != nil {
+	failed, err := s.d.Queue.Fail(ctx, q.ID, key, s.d.Now().UTC())
+	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("reason", key).Msg("queued agent start: marking the row failed")
+		return false
+	}
+	if !failed {
 		return false
 	}
 	s.recordFailed(ctx, q, moverInfo(q), key, params)

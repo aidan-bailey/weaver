@@ -155,16 +155,16 @@ type qsFaults struct {
 	deleteErr, failErr error
 }
 
-func (f *qsFaults) Delete(ctx context.Context, id uuid.UUID) error {
+func (f *qsFaults) Delete(ctx context.Context, id uuid.UUID) (bool, error) {
 	if f.deleteErr != nil {
-		return f.deleteErr
+		return false, f.deleteErr
 	}
 	return f.asFakeQueue.Delete(ctx, id)
 }
 
-func (f *qsFaults) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) error {
+func (f *qsFaults) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) (bool, error) {
 	if f.failErr != nil {
-		return f.failErr
+		return false, f.failErr
 	}
 	return f.asFakeQueue.Fail(ctx, id, key, at)
 }
@@ -484,6 +484,80 @@ func TestQueuedStart_StoreErrorsRecordNoEvent(t *testing.T) {
 			t.Errorf("events %v", got)
 		}
 	})
+}
+
+// qsChangedAfterList is a queue whose row changes just after ListDue read it,
+// as the API's CancelQueued or a new move's Upsert can between the worker's
+// list and its fail or delete.
+type qsChangedAfterList struct {
+	*asFakeQueue
+	then func()
+}
+
+func (f qsChangedAfterList) ListDue(ctx context.Context, now, staleBefore time.Time, limit int) ([]model.AgentQueuedStart, error) {
+	rows, err := f.asFakeQueue.ListDue(ctx, now, staleBefore, limit)
+	f.then()
+	return rows, err
+}
+
+// A fail or a delete that finds the row cancelled or replaced since the list
+// ends nothing, so it records no event and no server log entry; a replacing
+// row is left as the new move queued it.
+func TestQueuedStart_CancelledOrReplacedAfterTheListRecordsNothing(t *testing.T) {
+	ends := []struct {
+		name  string
+		setup func(x *qsTest)
+	}{
+		{name: "close failed", setup: func(x *qsTest) {
+			step := model.LoomCloseStepFailed
+			x.old.EndedAt, x.old.CloseRequestedAt, x.old.CloseStep = nil, nil, &step
+		}},
+		{name: "give up", setup: func(x *qsTest) {
+			key, until := "loom_unreachable", x.now
+			x.q.RetryUntil, x.q.Attempts, x.q.RetryError = &until, 12, &key
+		}},
+		{name: "item moved", setup: func(x *qsTest) { x.item.Status = "done" }},
+		{name: "item gone", setup: func(x *qsTest) { delete(x.items.byID, x.item.ID) }},
+	}
+	for _, end := range ends {
+		for _, replaced := range []bool{false, true} {
+			name := end.name + ", cancelled"
+			if replaced {
+				name = end.name + ", replaced"
+			}
+			t.Run(name, func(t *testing.T) {
+				x := newQSTest(t)
+				act := &fakeActivity{}
+				x.log = act
+				end.setup(x)
+				var replacement *model.AgentQueuedStart
+				x.queueDep = qsChangedAfterList{asFakeQueue: x.queue, then: func() {
+					delete(x.queue.rows, x.item.ID)
+					if replaced {
+						replacement = &model.AgentQueuedStart{ID: uuid.New(), WorkItemID: x.item.ID,
+							State: model.AgentQueuedStartQueued, CreatedAt: x.now, UpdatedAt: x.now}
+						x.queue.rows[x.item.ID] = replacement
+					}
+				}}
+				x.advance()
+
+				if got := x.eventNames(x.item.ID); len(got) != 0 {
+					t.Errorf("events %v, want none", got)
+				}
+				if got := act.all(); len(got) != 0 {
+					t.Errorf("entries %+v, want none", got)
+				}
+				if len(x.starter.discards) != 0 {
+					t.Errorf("discards %v, want none", x.starter.discards)
+				}
+				if replaced {
+					if r := x.state(); r != replacement || r.State != model.AgentQueuedStartQueued || r.Error != nil {
+						t.Errorf("row %+v, want the replacement still queued", r)
+					}
+				}
+			})
+		}
+	}
 }
 
 // A started session is recorded for its output and its event, both as the
@@ -1122,7 +1196,7 @@ type qsFails struct {
 	n int
 }
 
-func (f *qsFails) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) error {
+func (f *qsFails) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) (bool, error) {
 	f.n++
 	return f.asFakeQueue.Fail(ctx, id, key, at)
 }
@@ -1745,7 +1819,7 @@ type qsCounted struct {
 	fails *qsFails
 }
 
-func (f qsCounted) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) error {
+func (f qsCounted) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) (bool, error) {
 	return f.fails.Fail(ctx, id, key, at)
 }
 
@@ -2187,7 +2261,7 @@ func (f qsClaimThenCancel) Claim(ctx context.Context, id uuid.UUID, at time.Time
 	return ok, err
 }
 
-func (f qsClaimThenCancel) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) error {
+func (f qsClaimThenCancel) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) (bool, error) {
 	*f.fails++
 	return f.asFakeQueue.Fail(ctx, id, key, at)
 }

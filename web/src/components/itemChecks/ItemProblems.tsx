@@ -70,15 +70,14 @@ export function ItemProblems({ projectKey, itemNumber, readOnly }: ItemProblemsP
             <>
               <Link
                 to={p(`/projects/${f.other.project_key}/items/${f.other.item_number}`)}
-                className="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-bold transition-colors shrink-0 bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-200 dark:hover:bg-indigo-900/60"
+                className="group inline-flex items-center gap-2 min-w-0"
               >
-                {f.other.display_id}
-              </Link>
-              <Link
-                to={p(`/projects/${f.other.project_key}/items/${f.other.item_number}`)}
-                className="truncate min-w-0 text-gray-700 dark:text-gray-300 hover:text-indigo-600 dark:hover:text-indigo-400"
-              >
-                {f.other.title}
+                <span className="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-bold transition-colors shrink-0 bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 group-hover:bg-indigo-200 dark:group-hover:bg-indigo-900/60">
+                  {f.other.display_id}
+                </span>
+                <span className="truncate min-w-0 text-gray-700 dark:text-gray-300 group-hover:text-indigo-600 dark:group-hover:text-indigo-400">
+                  {f.other.title}
+                </span>
               </Link>
               <StatusBadge status={f.other.status} category={f.other.status_category} />
             </>

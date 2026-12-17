@@ -54,6 +54,18 @@ describe('sendDialogView', () => {
     expect(view.body).toEqual({ kind: 'blocked', errorKey: blocked })
   })
 
+  // Where Weaver has nothing to send, the relation's row is shown over a missing credential; a branch that could be sent shows the block.
+  it.each(['diverged', 'same'] as const)('shows the %s row, not the block, when no credential also blocks it', (relation) => {
+    expect(sendDialogView(state({ relation, blocked: 'send_no_credential' })).body).toEqual({ kind: relation })
+  })
+
+  it('shows a missing credential as the block when the relation is new', () => {
+    expect(sendDialogView(state({ relation: 'new', upstream_commit: null, blocked: 'send_no_credential' })).body).toEqual({
+      kind: 'blocked',
+      errorKey: 'send_no_credential',
+    })
+  })
+
   it('reads a relation of null with nothing blocked as not synced', () => {
     expect(sendDialogView(state({ relation: null, blocked: null })).body).toEqual({ kind: 'blocked', errorKey: 'send_not_synced' })
   })

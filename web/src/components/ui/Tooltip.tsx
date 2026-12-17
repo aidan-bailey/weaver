@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback, useId, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { tooltipPlacement } from '@/utils/tooltipPlacement'
 
 interface TooltipProps {
   content: string | undefined
@@ -18,44 +19,9 @@ interface TooltipProps {
 
 const FOCUS_RING = 'rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500'
 
-const GAP = 6
-
-function getTooltipStyle(
-  triggerRect: DOMRect,
-  tooltipEl: HTMLElement,
-  position: 'top' | 'bottom' | 'left' | 'right',
-): React.CSSProperties {
-  const tw = tooltipEl.offsetWidth
-  const th = tooltipEl.offsetHeight
-
-  let top = 0
-  let left = 0
-
-  switch (position) {
-    case 'top':
-      top = triggerRect.top - th - GAP
-      left = triggerRect.left + triggerRect.width / 2 - tw / 2
-      break
-    case 'bottom':
-      top = triggerRect.bottom + GAP
-      left = triggerRect.left + triggerRect.width / 2 - tw / 2
-      break
-    case 'left':
-      top = triggerRect.top + triggerRect.height / 2 - th / 2
-      left = triggerRect.left - tw - GAP
-      break
-    case 'right':
-      top = triggerRect.top + triggerRect.height / 2 - th / 2
-      left = triggerRect.right + GAP
-      break
-  }
-
-  // Clamp to viewport
-  left = Math.max(4, Math.min(left, window.innerWidth - tw - 4))
-  top = Math.max(4, Math.min(top, window.innerHeight - th - 4))
-
-  return { position: 'fixed', top, left }
-}
+// Until it is placed, the tooltip is drawn fixed, capped and hidden at the window's corner, so it is measured at the
+// size it draws: an unplaced inline box ignores maxWidth and measures its unwrapped width.
+const UNPLACED: React.CSSProperties = { position: 'fixed', top: 0, left: 0, visibility: 'hidden' }
 
 const arrowStyle: Record<string, React.CSSProperties> = {
   top: { position: 'absolute', top: '100%', left: '50%', transform: 'translateX(-50%)' },
@@ -78,15 +44,18 @@ export function Tooltip({ content, children, position = 'top', className, style:
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const triggerRef = useRef<HTMLSpanElement>(null)
   const tooltipRef = useRef<HTMLSpanElement>(null)
-  const [style, setStyle] = useState<React.CSSProperties>({})
+  const [style, setStyle] = useState<React.CSSProperties | null>(null)
   // The shown tooltip describes its trigger, so a screen reader on a focused trigger reads it too.
   const tooltipId = useId()
 
   const updatePosition = useCallback(() => {
     if (!triggerRef.current || !tooltipRef.current) return
     const rect = triggerRef.current.getBoundingClientRect()
-    setStyle(getTooltipStyle(rect, tooltipRef.current, position))
-  }, [position])
+    const box = tooltipRef.current
+    const at = tooltipPlacement(rect, { width: box.offsetWidth, height: box.offsetHeight }, position,
+      { width: window.innerWidth, height: window.innerHeight }, maxWidth)
+    setStyle({ position: 'fixed', ...at })
+  }, [position, maxWidth])
 
   useEffect(() => {
     if (visible) {
@@ -113,6 +82,7 @@ export function Tooltip({ content, children, position = 'top', className, style:
       timerRef.current = null
       setVisible(false)
       setArmed(false)
+      setStyle(null)
     }
     const options = { capture: true, passive: true }
     window.addEventListener('wheel', dismiss, options)
@@ -133,6 +103,7 @@ export function Tooltip({ content, children, position = 'top', className, style:
     timerRef.current = null
     setVisible(false)
     setArmed(false)
+    setStyle(null)
   }
 
   return (
@@ -154,7 +125,7 @@ export function Tooltip({ content, children, position = 'top', className, style:
           id={tooltipId}
           className={`z-50 pointer-events-none rounded bg-gray-600 dark:bg-gray-600 px-2 py-1 text-xs text-white shadow-lg animate-in fade-in duration-100 ${maxWidth ? 'whitespace-pre-line' : 'whitespace-nowrap'}`}
           role="tooltip"
-          style={{ ...style, ...(maxWidth ? { maxWidth } : {}) }}
+          style={{ ...(style ?? UNPLACED), ...(maxWidth ? { maxWidth } : {}) }}
         >
           {content}
           <span className={`absolute border-4 ${arrowClasses[position]}`} style={arrowStyle[position]} />

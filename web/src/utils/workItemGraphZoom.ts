@@ -1,19 +1,24 @@
 import type { Point } from '@/utils/memoryGraphModel'
 import { clampPosition, type Size } from '@/utils/workItemGraphCards'
 
-/** The box a small card takes on the canvas, in pixels. The rule measures node distances against it. */
+/**
+ * The cards-show rule's nominal card box, in pixels: `spread` and `inView` measure node distances against it.
+ * It is not the drawn card's size, which is in rem and follows the root font size (`zoomCardSize`).
+ */
 export const ZOOM_CARD: Size = { w: 224, h: 64 }
 
 /**
- * What the agent row adds to a small card's height, in pixels: its `text-xs` line (16) and the 2 of `space-y-0.5`
- * above it, as `GraphZoomCard` draws them. A constant read off that markup, not measured per frame; the card's
- * other rows are already in `ZOOM_CARD.h`.
+ * The small card's drawn size in rem, as `GraphZoomCard`'s markup comes out (`w-56`; its header, title, padding and
+ * border; the agent row's `text-xs` line and the `space-y-0.5` above it). Rem, so they scale with the root font size
+ * the font-size setting writes.
  */
-export const ZOOM_CARD_AGENT_ROW_H = 18
+const ZOOM_CARD_W_REM = 14
+const ZOOM_CARD_H_REM = 3.5
+const ZOOM_CARD_AGENT_ROW_REM = 1.125
 
-/** The box a small card takes on the canvas: `ZOOM_CARD`, taller by the agent row when its node has one. */
-export function zoomCardSize(hasAgentRow: boolean): Size {
-  return hasAgentRow ? { w: ZOOM_CARD.w, h: ZOOM_CARD.h + ZOOM_CARD_AGENT_ROW_H } : ZOOM_CARD
+/** The box a small card is drawn in, in pixels, at a root font size of `remPx`: taller by the agent row when its node has one. */
+export function zoomCardSize(hasAgentRow: boolean, remPx: number): Size {
+  return { w: ZOOM_CARD_W_REM * remPx, h: (ZOOM_CARD_H_REM + (hasAgentRow ? ZOOM_CARD_AGENT_ROW_REM : 0)) * remPx }
 }
 
 /** Zoom is the fit ratio over the camera ratio: cards enter at 1.5× past the fit and leave below 1.25×. */
@@ -106,7 +111,7 @@ export function inView(point: Point, stage: Size, card: Size = ZOOM_CARD): boole
  * across the node, its top where the small card's top is, then clamped into the stage with its height capped at the
  * stage's.
  */
-export function inPlacePosition(node: Point, card: Size, stage: Size, small: Size = ZOOM_CARD): Point {
+export function inPlacePosition(node: Point, card: Size, stage: Size, small: Size): Point {
   return clampPosition(
     { x: node.x - card.w / 2, y: node.y - small.h / 2 },
     { w: card.w, h: Math.min(card.h, stage.h) },

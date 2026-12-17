@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Point } from '@/utils/memoryGraphModel'
-import { cardsShow, inPlacePosition, inView, needsInView, spread, ZOOM_CARD, ZOOM_CARD_AGENT_ROW_H, zoomCardSize } from './workItemGraphZoom'
+import { cardsShow, inPlacePosition, inView, needsInView, spread, zoomCardSize } from './workItemGraphZoom'
 
 const pair = (d: number): Point[] => [
   { x: 0, y: 0 },
@@ -98,21 +98,24 @@ describe('inView', () => {
 describe('inPlacePosition', () => {
   const stage = { w: 1000, h: 600 }
   const card = { w: 320, h: 180 }
+  const small = { w: 224, h: 64 }
   it('centres the card across its node and keeps it inside', () => {
-    expect(inPlacePosition({ x: 500, y: 300 }, card, stage)).toEqual({ x: 340, y: 268 })
-    expect(inPlacePosition({ x: 950, y: 300 }, card, stage)).toEqual({ x: 680, y: 268 })
-    expect(inPlacePosition({ x: 500, y: 590 }, card, stage)).toEqual({ x: 340, y: 420 })
-    expect(inPlacePosition({ x: 500, y: 300 }, { w: 320, h: 900 }, stage)).toEqual({ x: 340, y: 0 })
+    expect(inPlacePosition({ x: 500, y: 300 }, card, stage, small)).toEqual({ x: 340, y: 268 })
+    expect(inPlacePosition({ x: 950, y: 300 }, card, stage, small)).toEqual({ x: 680, y: 268 })
+    expect(inPlacePosition({ x: 500, y: 590 }, card, stage, small)).toEqual({ x: 340, y: 420 })
+    expect(inPlacePosition({ x: 500, y: 300 }, { w: 320, h: 900 }, stage, small)).toEqual({ x: 340, y: 0 })
   })
 })
 
 describe('zoomCardSize', () => {
-  it('is the fixed card box for a node with no agent row', () => {
-    expect(zoomCardSize(false)).toEqual(ZOOM_CARD)
+  it('is the drawn small card at a 16 px root: 56 tall, 74 with the agent row, 224 wide', () => {
+    expect(zoomCardSize(false, 16)).toEqual({ w: 224, h: 56 })
+    expect(zoomCardSize(true, 16)).toEqual({ w: 224, h: 74 })
   })
-  it('is the agent row taller for a node with one, and as wide', () => {
-    expect(zoomCardSize(true)).toEqual({ w: ZOOM_CARD.w, h: ZOOM_CARD.h + ZOOM_CARD_AGENT_ROW_H })
-    expect(ZOOM_CARD_AGENT_ROW_H).toBeGreaterThan(0)
+  it('scales with the root font size: 61.6 and 81.4 at the default 17.6 px', () => {
+    expect(zoomCardSize(false, 17.6).h).toBeCloseTo(61.6, 6)
+    expect(zoomCardSize(true, 17.6).h).toBeCloseTo(81.4, 6)
+    expect(zoomCardSize(false, 17.6).w).toBeCloseTo(246.4, 6)
   })
 })
 
@@ -121,15 +124,17 @@ describe('inPlacePosition against the small card it replaces', () => {
   const card = { w: 320, h: 180 }
   const node = { x: 500, y: 300 }
   // The layer centres a small card on its node, so its top is the node's y less half its own height.
-  const smallTop = (hasAgent: boolean) => node.y - zoomCardSize(hasAgent).h / 2
+  const smallTop = (hasAgent: boolean, remPx: number) => node.y - zoomCardSize(hasAgent, remPx).h / 2
 
-  it.each([false, true])('puts the full card top where the small card top is (agent row: %s)', (hasAgent) => {
-    expect(inPlacePosition(node, card, stage, zoomCardSize(hasAgent)).y).toBe(smallTop(hasAgent))
+  it.each([
+    [false, 16],
+    [true, 16],
+    [false, 17.6],
+    [true, 17.6],
+  ])('puts the full card top where the small card top is (agent row: %s, root %s px)', (hasAgent, remPx) => {
+    expect(inPlacePosition(node, card, stage, zoomCardSize(hasAgent, remPx)).y).toBeCloseTo(smallTop(hasAgent, remPx), 6)
   })
   it('puts the card of a node with an agent row higher than one without', () => {
-    expect(inPlacePosition(node, card, stage, zoomCardSize(true)).y).toBeLessThan(inPlacePosition(node, card, stage, zoomCardSize(false)).y)
-  })
-  it('assumes the fixed card box when no small card size is given', () => {
-    expect(inPlacePosition(node, card, stage)).toEqual(inPlacePosition(node, card, stage, ZOOM_CARD))
+    expect(inPlacePosition(node, card, stage, zoomCardSize(true, 16)).y).toBeLessThan(inPlacePosition(node, card, stage, zoomCardSize(false, 16)).y)
   })
 })

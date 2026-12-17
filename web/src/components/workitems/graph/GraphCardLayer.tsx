@@ -186,6 +186,8 @@ export function GraphCardLayer({
   const cardsRef = useRef(cards)
   // The nodes' agents as last committed: whether a small card has an agent row sets its height.
   const agentsRef = useRef(agents)
+  // The root font size in pixels, which the small cards' rem sizes follow; read at each layout, not each frame.
+  const remPx = useRef(16)
   // The zoomed set as last committed.
   const zoomedRef = useRef<ReadonlySet<string>>(new Set())
   const observerRef = useRef<ResizeObserver | null>(null)
@@ -226,7 +228,7 @@ export function GraphCardLayer({
       if (el) {
         if (at && size) {
           const p = zoomedRef.current.has(current.id)
-            ? inPlacePosition(at.point, size, stage, zoomCardSize(agentsRef.current.has(current.id)))
+            ? inPlacePosition(at.point, size, stage, zoomCardSize(agentsRef.current.has(current.id), remPx.current))
             : hangPosition(at, size, stage)
           drawnAt.current.set(current.id, p)
           el.style.transform = translate(p)
@@ -295,6 +297,7 @@ export function GraphCardLayer({
 
   /** Writes every pinned card's transform, kept inside the stage, then places the rest. */
   const layout = useCallback(() => {
+    remPx.current = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
     const stage = stageSize.current
     rootRef.current?.style.setProperty('--card-max-h', `${stage.h}px`)
     const drag = dragRef.current

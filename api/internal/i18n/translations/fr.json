@@ -40,5 +40,11 @@
   "email.invite.subject": "Vous avez été invité au projet {{projectName}}",
   "email.invite.intro": "<strong>{{inviterName}}</strong> vous a invité à rejoindre le projet <strong>{{projectName}}</strong> en tant que <strong>{{role}}</strong>.",
   "email.invite.cta": "Accepter l'invitation",
-  "email.invite.footer": "Vous avez reçu cet e-mail parce que quelqu'un vous a invité à un projet Weaver. Si vous ne reconnaissez pas cette invitation, vous pouvez ignorer cet e-mail."
+  "email.invite.footer": "Vous avez reçu cet e-mail parce que quelqu'un vous a invité à un projet Weaver. Si vous ne reconnaissez pas cette invitation, vous pouvez ignorer cet e-mail.",
+
+  "push.session.needs_you": "Un agent vous attend.",
+  "push.session.done": "Un agent a terminé et attend votre relecture.",
+  "push.chat.reply": "{{agent}} attend votre réponse.",
+  "push.chat.approval": "{{agent}} attend votre approbation.",
+  "push.test.body": "Les notifications sont activées sur cet appareil."
 }

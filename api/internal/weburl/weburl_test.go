@@ -90,3 +90,36 @@ func TestPullRequest(t *testing.T) {
 		t.Errorf("acme: got %q, want %q", got, want)
 	}
 }
+
+func TestFeed(t *testing.T) {
+	if got, want := Feed("https://w.example"), "https://w.example/user/feed"; got != want {
+		t.Errorf("Feed = %q, want %q", got, want)
+	}
+}
+
+func TestWorkItemAgentTab(t *testing.T) {
+	got := WorkItemAgentTab("https://w.example", "default", "ADEVT", 1568)
+	if want := "https://w.example/d/projects/ADEVT/items/1568?tab=agent"; got != want {
+		t.Errorf("WorkItemAgentTab = %q, want %q", got, want)
+	}
+	got = WorkItemAgentTab("https://w.example", "acme", "ADEVT", 1568)
+	if want := "https://w.example/acme/projects/ADEVT/items/1568?tab=agent"; got != want {
+		t.Errorf("WorkItemAgentTab = %q, want %q", got, want)
+	}
+}
+
+func TestWorkItemChat(t *testing.T) {
+	const base = "https://w.example/d/projects/ADEVT/items/1568?tab=assistant"
+	tests := []struct{ name, key, want string }{
+		{"with a key", "assistant", base + "&agent=assistant"},
+		{"a key that needs escaping", "my agent", base + "&agent=my+agent"},
+		{"no key", "", base},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := WorkItemChat("https://w.example", "default", "ADEVT", 1568, tt.key); got != tt.want {
+				t.Errorf("WorkItemChat = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

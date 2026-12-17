@@ -326,7 +326,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
             {/* No taller than the screen below the top bar: the list of pages scrolls inside it, under the
                 scope dropdowns, which a scrolling box would clip. */}
             <nav
-              className="absolute right-4 top-14 flex max-h-[calc(100dvh-4.5rem)] w-72 max-w-[calc(100vw-2rem)] flex-col bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-2"
+              className="absolute right-[max(1rem,var(--safe-right))] top-(--app-header-h) flex max-h-[calc(100dvh-var(--app-header-h)-1rem-var(--safe-bottom))] w-72 max-w-[calc(100vw-2rem)] flex-col bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-2"
               onClick={(e) => e.stopPropagation()}
             >
               <ScopeSwitcher showLabels />

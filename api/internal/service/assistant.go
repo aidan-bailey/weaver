@@ -153,6 +153,13 @@ type AssistantTags interface {
 	Render(ctx context.Context, info *model.AuthInfo, refs []model.AssistantTagRef, c model.AssistantTagContext) (string, []model.AssistantStoredTag, error)
 }
 
+// AssistantPush hears that an approval an item chat's agent asks for has waited
+// on its owner (FeedPushService).
+type AssistantPush interface {
+	// ApprovalWaiting says an approval on this conversation has been pending for PushWaitDelay.
+	ApprovalWaiting(ctx context.Context, conversationID uuid.UUID)
+}
+
 // AssistantDeps groups AssistantService's dependencies. Leave Runner unset
 // when the assistant is not configured: a nil *assistant.Client stored in the
 // interface would not compare equal to nil.
@@ -177,7 +184,13 @@ type AssistantDeps struct {
 	// Screens stores the screens agents show; nil makes every screen method
 	// answer model.ErrUnavailable.
 	Screens AssistantScreenStore
-	BaseURL string
+	// Push buzzes the owner's devices when an approval has waited PushWaitDelay;
+	// nil: approvals never notify (the worker, which never sees one).
+	Push AssistantPush
+	// AfterFunc runs f in its own goroutine after d, for the approval timers;
+	// nil: time.AfterFunc. A timer is never stopped, f checks the state when it fires.
+	AfterFunc func(d time.Duration, f func())
+	BaseURL   string
 	// RunConcurrency is ASSISTANT_RUN_CONCURRENCY, the run limit's default
 	// that Status reports; zero means 2.
 	RunConcurrency int
@@ -208,6 +221,8 @@ type AssistantService struct {
 	agents        AssistantAgentResolver
 	judge         AssistantJudge
 	screens       AssistantScreenStore
+	push          AssistantPush
+	afterFunc     func(d time.Duration, f func())
 	logger        zerolog.Logger
 	baseURL       string
 	runDefault    int
@@ -254,6 +269,11 @@ type assistantState struct {
 	gen          int               // the running consumer's generation
 	restart      bool              // a Send wants the ending consumer to keep reading
 	run          *assistantRunMark // the run whose turn this is, if any
+
+	// approvalNotified says this stretch of pending approvals (from the first
+	// request to the list emptying) has already buzzed the owner.
+	approvalNotified bool
+
 	// The turn's judgement. attnTurn is the conversation's attention turn the
 	// turn's send got from ClearAttention, 0 when the turn isn't judged;
 	// turnFrom and turnPrompt say who started the turn and with what (the
@@ -276,11 +296,15 @@ func NewAssistantService(d AssistantDeps) *AssistantService {
 	if d.Logger != nil {
 		logger = *d.Logger
 	}
+	afterFunc := d.AfterFunc
+	if afterFunc == nil {
+		afterFunc = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
+	}
 	bg, stop := context.WithCancel(context.Background())
 	return &AssistantService{
 		repo: d.Repo, runner: d.Runner, settings: d.Settings, keys: d.KeyMinter, revoker: d.KeyRevoker,
 		savedSearches: d.SavedSearches, projects: d.Projects, workflows: d.Workflows, namespaces: d.Namespaces, workItems: d.WorkItems,
-		users: d.Users, skills: d.Skills, tags: d.Tags, agents: d.Agents, judge: d.Judge, screens: d.Screens, logger: logger, baseURL: strings.TrimRight(d.BaseURL, "/"), runDefault: runConcurrencyDefault(d.RunConcurrency), now: now, retryBase: time.Second,
+		users: d.Users, skills: d.Skills, tags: d.Tags, agents: d.Agents, judge: d.Judge, screens: d.Screens, push: d.Push, afterFunc: afterFunc, logger: logger, baseURL: strings.TrimRight(d.BaseURL, "/"), runDefault: runConcurrencyDefault(d.RunConcurrency), now: now, retryBase: time.Second,
 		hub: newAssistantHub(), bg: bg, stopBg: stop, states: map[uuid.UUID]*assistantState{},
 		convLocks: map[uuid.UUID]*sync.Mutex{}, capLocks: map[uuid.UUID]*sync.Mutex{},
 		views: map[uuid.UUID]*sync.RWMutex{},
@@ -1078,6 +1102,7 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 	s.mu.Lock()
 	st.partial.Reset()
 	st.pending = nil
+	st.pendingChanged()
 	newEpoch := row.RunnerEpoch == nil || *row.RunnerEpoch != acc.Epoch
 	if newEpoch || (st.consumer == nil && st.lastSeq < acc.After) {
 		st.lastSeq = acc.After
@@ -2116,6 +2141,8 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 	var refusal *model.AssistantRunRefusal
 	// judge is the finished turn to judge, if any; judging counts it already.
 	var judge *attentionJob
+	// approval is the pending approval to start the push timer of, if any.
+	var approval string
 	defer func() {
 		s.runTurnEnded(conv, ended, "")
 		if refusal != nil {
@@ -2222,9 +2249,13 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 	case assistant.EventApprovalRequested:
 		if !autoApproval { // an auto approval is never pending
 			st.pending = append(st.pending, ev)
+			if s.push != nil {
+				approval = ev.ApprovalID
+			}
 		}
 	case assistant.EventApprovalResolved:
 		st.pending = removeApproval(st.pending, ev.ApprovalID)
+		st.pendingChanged()
 	case assistant.EventError:
 		st.turnErr = true
 		if r := st.run; r != nil && r.turnGen == st.turnGen && r.errCode == "" {
@@ -2234,6 +2265,7 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		st.turnInFlight = false
 		st.partial.Reset()
 		st.pending = nil
+		st.pendingChanged()
 		// A turn that ended cleanly with a reply is judged, once.
 		if st.attnTurn > 0 && !st.turnErr && st.lastReply != "" {
 			judge = &attentionJob{conv: conv, turn: st.attnTurn, from: st.turnFrom, prompt: st.turnPrompt,
@@ -2247,6 +2279,11 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		st.run = nil
 	}
 	s.mu.Unlock()
+	if approval != "" {
+		// Not under the lock: a timer function may run at once. A timer is never
+		// stopped; when it fires it checks that the approval is still pending.
+		s.afterFunc(PushWaitDelay, func() { s.approvalWaited(conv, approval) })
+	}
 	s.hub.publish(conv, ev)
 
 	if persist {
@@ -2284,6 +2321,7 @@ func (s *AssistantService) processGone(ctx context.Context, conv uuid.UUID, cras
 		st.turnInFlight = false
 		st.partial.Reset()
 		st.pending = nil
+		st.pendingChanged()
 		user = st.user
 		if r := st.run; r != nil && r.turnGen == turnGen {
 			ended = r
@@ -2307,6 +2345,41 @@ func (s *AssistantService) processGone(ctx context.Context, conv uuid.UUID, cras
 		return
 	}
 	s.revokeStored(ctx, conv)
+}
+
+// pendingChanged ends the stretch of pending approvals when the list has emptied, so
+// the next approval can buzz the owner again. Call it, under s.mu, after each change to
+// st.pending that can empty it.
+func (st *assistantState) pendingChanged() {
+	if len(st.pending) == 0 {
+		st.approvalNotified = false
+	}
+}
+
+// approvalWaited is a push timer firing: approvalID was requested PushWaitDelay ago. It
+// tells AssistantPush when that approval is still pending and the stretch of pending
+// approvals it belongs to has not told yet, so a chat asking for several approvals in a row
+// buzzes once. The call is made outside the lock: it sends over the network.
+func (s *AssistantService) approvalWaited(conv uuid.UUID, approvalID string) {
+	s.mu.Lock()
+	st := s.states[conv]
+	if st == nil || s.push == nil || st.approvalNotified ||
+		!slices.ContainsFunc(st.pending, func(ev assistant.Event) bool { return ev.ApprovalID == approvalID }) {
+		s.mu.Unlock()
+		return
+	}
+	st.approvalNotified = true
+	push := s.push
+	s.mu.Unlock()
+
+	// A timer runs on its own goroutine: a panic there would end the API.
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.Error().Interface("panic", r).Str("conversation_id", conv.String()).Msg("telling that an approval waited")
+		}
+	}()
+	ctx := s.logger.With().Str("conversation_id", conv.String()).Logger().WithContext(s.bg)
+	push.ApprovalWaiting(ctx, conv)
 }
 
 func removeApproval(evs []assistant.Event, id string) []assistant.Event {

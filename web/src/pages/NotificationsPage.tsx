@@ -4,6 +4,9 @@ import { ChevronDown, ChevronRight, Check } from 'lucide-react'
 import { useProjects } from '@/hooks/useProjects'
 import { useUserSetting, useSetUserSetting, useGlobalPreference, useSetGlobalPreference } from '@/hooks/useUserSettings'
 import { Spinner } from '@/components/ui/Spinner'
+import { PushDeviceSection } from '@/components/preferences/PushDeviceSection'
+import { useAuth } from '@/contexts/AuthContext'
+import { isCustomerOnly } from '@/utils/sidebarNav'
 import { type NotificationPreferences, withNotificationDefaults } from '@/utils/notificationPreferences'
 
 interface GlobalNotificationPreferences {
@@ -46,6 +49,7 @@ const globalNotificationOptions: GlobalNotificationOption[] = [
 
 export function NotificationsPage() {
   const { t } = useTranslation()
+  const { user } = useAuth()
   const { data: projects, isLoading } = useProjects()
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
 
@@ -72,8 +76,15 @@ export function NotificationsPage() {
         </p>
       </div>
 
+      {/* This device: Web Push. A customer-only user has no Feed to be told about. */}
+      {!isCustomerOnly(user) && <PushDeviceSection />}
+
+      <h2 className="mt-8 text-base font-semibold text-gray-900 dark:text-gray-100">
+        {t('preferences.notifications.email.title')}
+      </h2>
+
       {/* Global notifications section */}
-      <div className="mt-6">
+      <div className="mt-2">
         <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
           {t('preferences.notifications.globalSection')}
         </h3>

@@ -239,8 +239,12 @@ func TestLoomSessionColumns_IncludeStatusLabel(t *testing.T) {
 }
 
 // UpdateState writes loom's label in its one statement, empty as NULL, so a loom that sends
-// none leaves nothing stale. The statement runs only against Postgres, so this pins its shape.
+// none leaves nothing stale. The statement runs only against Postgres, so this pins its shape:
+// the label is the statement's ninth parameter and UpdateState's last argument.
 func TestUpdateState_WritesStatusLabel(t *testing.T) {
+	if want := "status_label = NULLIF($9, '')"; !strings.Contains(updateLoomSessionStateQuery, want) {
+		t.Errorf("updateLoomSessionStateQuery lacks %q:\n%s", want, updateLoomSessionStateQuery)
+	}
 	src, err := os.ReadFile("loom_session.go")
 	if err != nil {
 		t.Fatal(err)
@@ -254,10 +258,8 @@ func TestUpdateState_WritesStatusLabel(t *testing.T) {
 	if end := strings.Index(body, "\n}\n"); end >= 0 {
 		body = body[:end]
 	}
-	for _, want := range []string{"status_label = NULLIF($7, '')", "synced_at = $8", "st.Label"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("UpdateState lacks %q:\n%s", want, body)
-		}
+	if want := "at.UTC(), since, st.Label)"; !strings.Contains(body, want) {
+		t.Errorf("UpdateState lacks %q:\n%s", want, body)
 	}
 }
 

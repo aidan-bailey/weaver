@@ -39,6 +39,8 @@ function applyTheme(theme: Theme) {
   } else {
     document.documentElement.classList.remove('dark')
   }
+  // The browser's and the installed app's top strip match the top bar's two backgrounds.
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', resolved === 'dark' ? '#101828' : '#ffffff')
 }
 
 function applyFontSize(size: FontSize) {

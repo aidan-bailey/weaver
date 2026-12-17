@@ -3,6 +3,10 @@ import type { ReactNode } from 'react'
 import type { User } from '@/api/auth'
 import * as authApi from '@/api/auth'
 import { setToken, clearToken, getToken } from '@/api/client'
+import { restorePushSubscription, turnOffPush } from '@/utils/pushDevice'
+
+/** How long signing out waits for this device's push subscription to be removed. */
+const PUSH_OFF_WAIT_MS = 2000
 
 interface AuthContextValue {
   user: User | null
@@ -12,7 +16,7 @@ interface AuthContextValue {
   loginWithToken: (token: string, user: User) => void
   clearForcePasswordChange: (newToken: string) => void
   updateUser: (user: User) => void
-  logout: () => void
+  logout: () => Promise<void>
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -34,6 +38,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .catch(() => clearToken())
       .finally(() => setIsLoading(false))
   }, [])
+
+  // Whoever is signed in owns this device's notifications: store the browser's subscription
+  // again for them, wherever they are in the app (a no-op without permission or a subscription).
+  const userId = user?.id
+  useEffect(() => {
+    if (userId) void restorePushSubscription()
+  }, [userId])
 
   const login = useCallback(async (email: string, password: string) => {
     const result = await authApi.login(email, password)
@@ -58,7 +69,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(updatedUser)
   }, [])
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    // Best effort, and never a reason to stay signed in: whatever happens, the lines below run.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        turnOffPush(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, PUSH_OFF_WAIT_MS)
+        }),
+      ])
+    } catch {
+      // Ignored: see above.
+    }
+    clearTimeout(timer)
     clearToken()
     setUser(null)
     setForcePasswordChange(false)

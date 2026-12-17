@@ -173,14 +173,15 @@ function AppShellContent() {
   useKeyboardShortcut({ key: ';', ctrlKey: true, allowInInput: true }, dockActions.toggleAgents, dockHalves.agents)
   useKeyboardShortcut({ key: '/', ctrlKey: true, allowInInput: true }, dockActions.toggleList, dockHalves.assistant || dockHalves.agents)
 
-  const handleLogout = () => {
-    logout()
+  // Wait for logout before leaving: while the user is still set, the login page sends them back.
+  const handleLogout = async () => {
+    await logout()
     navigate('/login')
   }
 
   return (
     <div className="min-h-dvh flex flex-col bg-gray-50 dark:bg-gray-900">
-      <nav className="sticky top-0 z-40 bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700">
+      <nav className="sticky top-0 z-40 pt-(--safe-top) bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700">
         <div className={containerClass(true)}>
           <div className="flex justify-between h-14 relative">
             <div className="flex items-center gap-6 min-w-0">

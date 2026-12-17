@@ -1,4 +1,5 @@
 import { test, expect } from '../../lib/fixtures';
+import * as api from '../../lib/api';
 import type { Locator, Page } from '@playwright/test';
 
 // Installed on an iPhone's Home Screen the page covers the whole screen, so the Dynamic Island sits over
@@ -124,17 +125,55 @@ test('landscape keeps controls clear of the island at the side', async ({ page }
   expect(Math.max(...controls.map((c) => c.right))).toBeLessThanOrEqual(PHONE.width - 59);
 });
 
-test('a modal clears the bottom inset', async ({ page, testProject }) => {
-  await open(page, `/d/projects/${testProject.key}/items`);
-  await insets(page, `--safe-bottom:${BOTTOM}px`);
-  await page.getByRole('button', { name: 'New', exact: true }).click();
+/**
+ * Makes a modal's panel taller than the screen the way a long form or a large file is, by putting a tall
+ * block inside it, and checks the panel still sits between the island and the home indicator. A panel
+ * whose height limit ignores the insets stands under one of them.
+ */
+async function expectPanelClearsBothInsets(page: Page, panel: Locator) {
+  await expect(panel).toBeVisible();
+  await panel.evaluate((el) => {
+    const filler = document.createElement('div');
+    filler.style.height = '3000px';
+    el.appendChild(filler);
+  });
+  // The panel fills the room the insets leave (a 90dvh or 96dvh limit would not).
+  await expect.poll(async () => (await panel.boundingBox())!.height).toBeGreaterThan(PHONE.height - TOP - BOTTOM - 1);
+  const box = (await panel.boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(TOP - 0.5);
+  expect(box.y + box.height).toBeLessThanOrEqual(PHONE.height - BOTTOM + 0.5);
+}
 
-  const dialog = page.getByRole('dialog');
-  await expect(dialog).toBeVisible();
-  // The dialog is as tall as the room its container leaves it, as a long form's is: its edge is the
-  // container's padding, so it ends above the home indicator rather than under it.
-  await dialog.evaluate((el) => { el.style.height = '100%'; el.style.maxHeight = 'none'; });
-  const box = (await dialog.boundingBox())!;
-  expect(box.height).toBeGreaterThan(300);
-  expect(box.y + box.height).toBeLessThanOrEqual(PHONE.height - BOTTOM);
+test('a wide modal taller than the screen stays between the island and the home indicator', async ({ page, testProject }) => {
+  await open(page, `/d/projects/${testProject.key}/items`);
+  await insets(page, `--safe-top:${TOP}px;--safe-bottom:${BOTTOM}px`);
+  await page.getByRole('button', { name: 'New', exact: true }).click();
+  await expectPanelClearsBothInsets(page, page.getByRole('dialog'));
+});
+
+test('a default-size modal taller than the screen stays between the island and the home indicator', async ({ page, testProject }) => {
+  await open(page, `/d/projects/${testProject.key}/items`);
+  await insets(page, `--safe-top:${TOP}px;--safe-bottom:${BOTTOM}px`);
+  // The discard prompt a typed-in New item form asks is a default-size modal.
+  await page.getByRole('button', { name: 'New', exact: true }).click();
+  await page.locator('input#title').fill('Something typed');
+  // A chosen type counts as content too, so the form asks before it closes.
+  await page.locator('select#type').selectOption('task');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { name: 'Discard this work item?' })).toBeVisible();
+  await expectPanelClearsBothInsets(page, page.getByRole('dialog').last());
+});
+
+test('a full-size modal stays between the island and the home indicator', async ({ page, request, testUser, testProject }) => {
+  const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Preview item', type: 'task' });
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  await api.uploadAttachment(request, testUser.token, testProject.key, item.item_number, 'pixel.png', png, 'image/png');
+  await open(page, `/d/projects/${testProject.key}/items/${item.item_number}`);
+  await insets(page, `--safe-top:${TOP}px;--safe-bottom:${BOTTOM}px`);
+  await page.getByRole('button', { name: 'Attachments', exact: false }).click();
+  await page.getByText('pixel.png').click();
+  await expectPanelClearsBothInsets(page, page.getByRole('dialog'));
 });

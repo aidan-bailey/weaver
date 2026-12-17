@@ -24,12 +24,16 @@ interface ModalProps {
   children: ReactNode
 }
 
+// Each size's height limit is also capped to the room the overlay's padding leaves,
+// calc(100dvh - var(--safe-top) - var(--safe-bottom)), so a tall modal ends below the
+// Dynamic Island and above the home indicator. With both insets zero that room is 100dvh,
+// which no limit here exceeds, so a browser tab sees the plain 90dvh and 96dvh.
 const sizeClasses: Record<NonNullable<ModalProps['size']>, string> = {
-  default: 'max-w-lg w-full mx-4 p-6 max-h-[90dvh] overflow-y-auto overscroll-contain',
-  full: 'w-[96vw] h-[96dvh] p-0 flex flex-col overflow-hidden',
+  default: 'max-w-lg w-full mx-4 p-6 max-h-[min(90dvh,calc(100dvh-var(--safe-top)-var(--safe-bottom)))] overflow-y-auto overscroll-contain',
+  full: 'w-[96vw] h-[min(96dvh,calc(100dvh-var(--safe-top)-var(--safe-bottom)))] p-0 flex flex-col overflow-hidden',
   // A definite height (not just a cap) so the body can divide the space between
   // a scrolling fields column and a description that fills what is left.
-  wide: 'max-w-[67.2rem] w-full mx-4 p-0 max-h-[90dvh] md:h-[min(90dvh,56rem)] flex flex-col overflow-hidden',
+  wide: 'max-w-[67.2rem] w-full mx-4 p-0 max-h-[min(90dvh,calc(100dvh-var(--safe-top)-var(--safe-bottom)))] md:h-[min(90dvh,56rem,calc(100dvh-var(--safe-top)-var(--safe-bottom)))] flex flex-col overflow-hidden',
 }
 
 export function Modal({ open, onClose, title, position = 'center', size = 'default', headerRight, dismissable = true, onEscape, className, containerClassName, children }: ModalProps) {

@@ -671,7 +671,7 @@ export function WorkItemGraphView({
           onDetailsChange={rememberDetails}
         />
         {hovered && hoveredNode && hoveredNode.id !== shown.current && (
-          <NodeTooltip hover={{ ...hovered, node: hoveredNode }} graph={graph} agent={agents.get(hoveredNode.id)} stageRef={stageRef} />
+          <NodeTooltip key={hoveredNode.id} hover={{ ...hovered, node: hoveredNode }} graph={graph} agent={agents.get(hoveredNode.id)} stageRef={stageRef} />
         )}
       </div>
     )

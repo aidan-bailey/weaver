@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/Badge'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useDockActions } from '@/hooks/useDock'
+import { isPlainClick } from '@/utils/agentDock'
 import { chatMeaning, chatState, chatWord, MEANING_COLOR } from '@/utils/agentStatus'
 import { formatRelativeTime } from '@/utils/duration'
 import { workspacePath } from '@/utils/agentWorkspace'
@@ -35,7 +36,7 @@ export function AgentChatRow({ tab, global }: { tab: AssistantTab; global: boole
         <div className="flex min-w-0 items-start gap-1">
           <Link
             to={workspacePath(dockItem)}
-            onClick={() => showChat(dockItem, tab.agent.key)}
+            onClick={(e) => { if (isPlainClick(e)) showChat(dockItem, tab.agent.key) }}
             className="block min-w-0 space-y-0.5 text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
           >
             {global ? (

@@ -249,6 +249,11 @@ describe('needsYouBadge', () => {
     expect(needsYouBadge([asking, done, closing])).toBe(1)
     expect(needsYouBadge([asking, needsYouRow()])).toBe(2)
   })
+  it('counts a close that waits on a question', () => {
+    const waiting = needsYouRow(closeWaiting())
+    const plain = needsYouRow({ close_requested_at: '2026-12-16T10:00:00Z', status: 'Running', session_group: 'working' })
+    expect(needsYouBadge([waiting, plain])).toBe(1)
+  })
   it('is undefined when only finished rows wait', () => {
     expect(needsYouBadge([needsYouRow({ session_group: 'your_turn', verdict: 'done' })])).toBeUndefined()
   })

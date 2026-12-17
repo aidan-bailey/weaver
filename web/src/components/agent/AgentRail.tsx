@@ -12,7 +12,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useDockActions } from '@/hooks/useDock'
 import { useNow } from '@/hooks/useNow'
-import { paneNamespace, spansNamespaces, type DockItem } from '@/utils/agentDock'
+import { isPlainClick, paneNamespace, spansNamespaces, type DockItem } from '@/utils/agentDock'
 import { canCloseAgent, finishedAgents } from '@/utils/agentSession'
 import { chatMeaning, chatWord, MEANING_COLOR, sessionMeaning, sessionWord } from '@/utils/agentStatus'
 import { currentEntryKey, railEntries, railGroups, workspacePath, type RailEntry, type RailGroup } from '@/utils/agentWorkspace'
@@ -101,7 +101,7 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
         <li key={entry.key}>
           <Link
             to={workspacePath(entry.item)}
-            onClick={() => showChat(entry.item, tab.agent.key)}
+            onClick={(e) => { if (isPlainClick(e)) showChat(entry.item, tab.agent.key) }}
             aria-current={isCurrent ? 'true' : undefined}
             data-testid="agent-workspace-chat-row"
             className={linkClass(false)}

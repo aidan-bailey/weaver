@@ -7,6 +7,7 @@ import {
   dockItemOfRow,
   paneNamespace,
   resolveDockItem,
+  isPlainClick,
   rowOutOfDate,
   sameDockItem,
   spansNamespaces,
@@ -202,9 +203,49 @@ describe('rowOutOfDate', () => {
       expect(rowOutOfDate(plain, view({ id: 's1', ...close }, { group: 'working', status: 'Running' }))).toBe(false)
     })
   })
+  describe('a change of status that does not flip the wait', () => {
+    it('is true when the row works and loom says it waits on a job (verdict waiting)', () => {
+      const r = row({ session_group: 'working', verdict: null })
+      expect(rowOutOfDate(r, view({ id: 's1' }, { group: 'working', verdict: 'waiting', status: 'Running' }))).toBe(true)
+    })
+    it('is true when the row works and loom says your turn without a verdict (idle)', () => {
+      const r = row({ session_group: 'working', verdict: null })
+      expect(rowOutOfDate(r, view({ id: 's1' }, { group: 'your_turn', verdict: null, status: 'Idle' }))).toBe(true)
+    })
+    it('is true when the row works and loom says paused', () => {
+      const r = row({ session_group: 'working' })
+      expect(rowOutOfDate(r, view({ id: 's1' }, { group: 'paused', verdict: null, status: 'Paused' }))).toBe(true)
+    })
+    it('is true when only the status label differs (a Needs you row, an Asks you view)', () => {
+      const r = row({ session_group: 'needs_you', status_label: 'Needs you' })
+      expect(rowOutOfDate(r, view({ id: 's1', status_label: 'Asks you' }, { group: 'needs_you', status: 'Prompting' }))).toBe(true)
+    })
+    it('is false when the meaning and the label agree', () => {
+      const r = row({ session_group: 'needs_you', status_label: 'Asks you' })
+      expect(rowOutOfDate(r, view({ id: 's1', status_label: 'Asks you' }, { group: 'needs_you', status: 'Prompting' }))).toBe(false)
+    })
+    it('counts a null label and an absent one as equal', () => {
+      const r = row({ session_group: 'working', status_label: null })
+      expect(rowOutOfDate(r, view({ id: 's1' }, { group: 'working', status: 'Running' }))).toBe(false)
+      expect(rowOutOfDate(row({ session_group: 'working' }), view({ id: 's1', status_label: null }, { group: 'working', status: 'Running' }))).toBe(false)
+    })
+  })
   it('is true when the view closes and the row does not know yet', () => {
     const r = row({ session_group: 'needs_you', close_requested_at: null })
     expect(rowOutOfDate(r, view({ id: 's1', close_requested_at: '2026-12-16T10:00:00Z' }, { group: 'needs_you' }))).toBe(true)
+  })
+})
+
+describe('isPlainClick', () => {
+  const click = { button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false }
+  it('is true for a primary click with no modifier', () => {
+    expect(isPlainClick(click)).toBe(true)
+  })
+  it.each(['metaKey', 'ctrlKey', 'shiftKey', 'altKey'] as const)('is false with %s held', (key) => {
+    expect(isPlainClick({ ...click, [key]: true })).toBe(false)
+  })
+  it.each([1, 2])('is false for button %i', (button) => {
+    expect(isPlainClick({ ...click, button })).toBe(false)
   })
 })
 

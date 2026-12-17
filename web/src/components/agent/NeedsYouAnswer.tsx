@@ -84,7 +84,7 @@ export function NeedsYouAnswer({ row, view, readFailed, namespace, replyDraft }:
                   >
                     {t('common.confirm')}
                   </Button>
-                  <Button size="sm" variant="secondary" onClick={() => setConfirmingSkip(false)}>
+                  <Button size="sm" variant="secondary" onClick={() => { setConfirmingSkip(false); skipWrapUp.reset() }}>
                     {t('common.cancel')}
                   </Button>
                 </div>

@@ -812,6 +812,48 @@ test.describe('Agents dock', () => {
       }
     });
 
+    test('on the agent view the who line follows the pane within its poll, not the lists\'', async ({ page, request, testUser, testProject }) => {
+      test.setTimeout(120_000);
+      const { repo, item } = await setUpAgentItem(request, testUser, testProject);
+      try {
+        await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+        const id = await loomSessionId(request, testUser, testProject.key, item.item_number);
+        await api.setPreference(request, testUser.token, 'dock_open', true);
+        await api.setPreference(request, testUser.token, 'dock_view', 'agent');
+        // A loom without a stream: the stream's signals refetch the lists with the view, so only the poll is left to tell them apart.
+        await page.route('**/agent-session/stream', (route) =>
+          route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'event: ready\ndata: {"live":false}\n\n' }),
+        );
+        await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+        const dock = dockOf(page);
+        const word = dock.getByTestId('dock-who-word');
+        const dot = word.locator('[data-agent-meaning]');
+        const badge = dock.getByTestId('agent-status-badge').first();
+        await expect(word).toHaveText('Needs you', { timeout: 30000 });
+
+        // The agent works: the wait on the user ends, so the lists refetch (the one change the old rule saw).
+        await setStubState(request, id, { status: 'Running', group: 'working', verdict: 'stopped' });
+        await expect(word).toHaveText('Working', { timeout: 45000 });
+        await expect(badge).toHaveAttribute('data-agent-meaning', 'working', { timeout: 15000 });
+
+        // Then it changes to another state that does not wait on the user, with no read of the item's session
+        // by the test: only the pane's poll (or its stream) sees it, and the lists poll every 30 s. The who line
+        // and its dot must follow the pane within 15 s.
+        const states = [
+          { state: { status: 'Ready', group: 'your_turn', verdict: 'stopped' }, word: 'Idle', meaning: 'idle' },
+          { state: { status: 'Ready', group: 'working', verdict: 'waiting' }, word: 'Waiting on a job', meaning: 'waiting' },
+        ];
+        for (const next of states) {
+          await setStubState(request, id, next.state);
+          await expect(badge).toHaveAttribute('data-agent-meaning', next.meaning, { timeout: 15000 });
+          await expect(word).toHaveText(next.word, { timeout: 15000 });
+          await expect(dot).toHaveAttribute('data-agent-meaning', next.meaning, { timeout: 15000 });
+        }
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
     test('with a loom that sends no label the words are today\'s, and "Your turn" reads "Idle"', async ({ page, request, testUser, testProject }) => {
       test.setTimeout(120_000);
       const { repo, item: idle, displayId: idIdle } = await setUpAgentItem(request, testUser, testProject);

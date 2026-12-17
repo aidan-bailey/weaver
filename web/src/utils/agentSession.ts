@@ -84,7 +84,7 @@ function wrapUpSentByThisClose(s: CloseWaitFacts): boolean {
 
 /**
  * closeWaitsOnYou: the one closing session that waits on a person: its close is at wrapping_up, not
- * skipped, has sent its wrap-up, and loom's status (the row's own, as last synced) is Prompting, a
+ * skipped, has sent its wrap-up, and loom's status (the one the caller hands it: a list row's stored status, or loom's live one laid over the view's session) is Prompting, a
  * question or permission the agent waits on. Every other closing step moves on by itself.
  */
 export function closeWaitsOnYou(s: CloseWaitFacts): boolean {

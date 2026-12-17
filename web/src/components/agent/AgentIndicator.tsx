@@ -34,7 +34,7 @@ export function AgentIndicator({ session }: { session?: AgentSession }): ReactEl
         data-agent-meaning={meaning}
         className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-xs font-medium shrink-0 ${PILL[MEANING_COLOR[meaning]]}`}
       >
-        <Bot className={`h-3 w-3 ${badge === 'working' ? 'animate-pulse' : ''}`} aria-hidden="true" />
+        <Bot className={`h-3 w-3 ${meaning === 'working' ? 'animate-pulse' : ''}`} aria-hidden="true" />
         {sessionWord(session, t)}
       </span>
     </Tooltip>

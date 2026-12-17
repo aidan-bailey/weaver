@@ -432,12 +432,28 @@ func supersededBy(q *model.AgentQueuedStart, own, latest *model.LoomSession) boo
 	return latest.ID != *q.AfterSessionID
 }
 
-// giveUp fails q at its give-up time with its last transient reason (for a
-// start waiting for its session to be ready and never failed transiently, the
-// session's state), then discards its own row if loom never confirmed it. The
-// order matters: a crash between the two leaves a row nothing wants, which the
-// unconfirmed sweep handles.
+// giveUp ends q at its give-up time. A start with an own row loom never
+// confirmed asks loom once more, a lookup that never creates: retry caps the
+// last try at the give-up time, so without it a session loom made late would
+// lose its keys unasked. A session found is adopted and the start finishes.
+// Otherwise (nothing found, a failed lookup, a loom too old to look up) q fails
+// with its last transient reason (for a start waiting for its session to be
+// ready and never failed transiently, the session's state), then its own row
+// is discarded, never waiting past the limit. This narrows the window and does
+// not close it: a session loom creates after this lookup still loses its keys.
+// The order matters: a crash between the fail and the discard leaves a row
+// nothing wants, which the unconfirmed sweep handles.
 func (s *QueuedStartService) giveUp(ctx context.Context, q *model.AgentQueuedStart, own *model.LoomSession) {
+	if own != nil && own.LoomSessionID == nil {
+		adopted, err := s.d.Starter.ConfirmStart(ctx, own, nil)
+		if err == nil && adopted {
+			s.finish(ctx, q, own.ID, own.CreatedAt)
+			return
+		}
+		if err != nil {
+			log.Ctx(ctx).Warn().Err(err).Msg("queued agent start: the last lookup before giving up failed")
+		}
+	}
 	key := "loom_unreachable"
 	switch {
 	case q.RetryError != nil && *q.RetryError != "":
@@ -648,8 +664,9 @@ func (s *QueuedStartService) release(ctx context.Context, q *model.AgentQueuedSt
 // discarded. A row whose queued start names it and has not failed is skipped:
 // advanceOne drives it, and this pass may have just confirmed it. A row
 // younger than agentStaleStart is skipped whole: its create may still be under
-// way, with no queued start yet. A failed lookup is logged, and nothing is
-// recorded on the item. A dropped or failed start leaves its row alone, for
+// way, with no queued start yet. A row at the hour is looked up once more
+// before its discard, as giveUp does. A failed lookup is logged, and nothing
+// is recorded on the item. A dropped or failed start leaves its row alone, for
 // this pass to look up and discard. It stops when stopped says so.
 func (s *QueuedStartService) sweepUnwanted(ctx context.Context, stopped func() bool) {
 	if stopped() {
@@ -689,16 +706,22 @@ func (s *QueuedStartService) sweepOne(ctx context.Context, row *model.LoomSessio
 		return
 	}
 
-	if !s.d.Now().UTC().Before(row.CreatedAt.Add(s.d.RetryLimit)) {
-		s.d.Starter.DiscardUnconfirmed(ctx, row)
+	atLimit := !s.d.Now().UTC().Before(row.CreatedAt.Add(s.d.RetryLimit))
+	adopted, err := s.d.Starter.ConfirmStart(ctx, row, nil)
+	switch {
+	case err == nil && adopted:
 		return
-	}
-	switch _, err := s.d.Starter.ConfirmStart(ctx, row, nil); {
 	case errors.Is(err, errLookupUnsupported):
-		s.d.Starter.DiscardUnconfirmed(ctx, row)
+		// Loom can never confirm it: discard now.
 	case err != nil:
 		logger.Warn().Err(err).Msg("queued agent start: looking an unwanted session up")
+		if !atLimit {
+			return
+		}
+	case !atLimit:
+		return
 	}
+	s.d.Starter.DiscardUnconfirmed(ctx, row)
 }
 
 // drop ends q as superseded or moot, deleting the row and recording

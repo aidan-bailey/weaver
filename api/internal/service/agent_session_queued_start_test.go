@@ -1430,8 +1430,54 @@ func TestQueuedStart_GiveUpFailsBeforeItDiscards(t *testing.T) {
 	if want := "failed transition_action_failed:loom_unreachable"; *seen != want {
 		t.Errorf("at the discard %q, want %q", *seen, want)
 	}
-	if len(x.starter.calls) != 0 || len(x.starter.confirmCalls) != 0 {
-		t.Errorf("%d starts and %d confirms at the limit, want none", len(x.starter.calls), len(x.starter.confirmCalls))
+	if len(x.starter.calls) != 0 || len(x.starter.confirmCalls) != 1 || x.starter.confirmCalls[0].create != nil {
+		t.Errorf("starts %d, confirms %+v at the limit, want no start and one lookup that creates nothing",
+			len(x.starter.calls), x.starter.confirmCalls)
+	}
+}
+
+// At its limit a start with an unconfirmed own row asks loom once more: a
+// session found is adopted and the start finishes; nothing found, or a lookup
+// that fails, fails the start and discards the row.
+func TestQueuedStart_GiveUpLooksUpOnceMore(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		confirm qsResult
+		adopted bool
+	}{
+		{name: "adopted", confirm: qsResult{adopted: true}, adopted: true},
+		{name: "nothing found", confirm: qsResult{}},
+		{name: "lookup failed", confirm: qsResult{err: qsLookupFailed(errLoomUnreachable())}},
+		{name: "an older loom", confirm: qsResult{err: fmt.Errorf("%w: %w", errLookupUnsupported, errLoomUnreachable())}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newQSTest(t)
+			fails := &qsFails{asFakeQueue: x.queue}
+			x.queueDep = fails
+			own := x.addOwn(x.now.Add(-time.Hour))
+			until, key := x.now, "loom_unreachable"
+			x.q.RetryUntil, x.q.Attempts, x.q.RetryError = &until, 12, &key
+			x.starter.confirms = []qsResult{tc.confirm}
+			x.advance()
+
+			if len(x.starter.confirmCalls) != 1 || x.starter.confirmCalls[0].create != nil || x.starter.confirmCalls[0].row.ID != own.ID {
+				t.Fatalf("confirms %+v, want one lookup of the own row that creates nothing", x.starter.confirmCalls)
+			}
+			if len(x.starter.calls) != 0 {
+				t.Errorf("%d starts, want none", len(x.starter.calls))
+			}
+			if !tc.adopted {
+				x.failedThenDiscarded("loom_unreachable", own)
+				return
+			}
+			if x.state() != nil || fails.n != 0 || len(x.starter.discards) != 0 {
+				t.Fatalf("row %+v, %d fails, discards %v; want the row deleted, never failed, nothing discarded",
+					x.state(), fails.n, x.starter.discards)
+			}
+			if got := strings.Join(x.eventNames(x.item.ID), ","); got != "transition_action_run:started" {
+				t.Errorf("events %q, want the start recorded", got)
+			}
+		})
 	}
 }
 
@@ -2213,8 +2259,30 @@ func TestQueuedStart_SweepDiscardsAtTheLimitAndOnAnOlderLoom(t *testing.T) {
 		own.CreatedAt = x.now.Add(-time.Hour)
 		x.advance()
 
-		if len(x.starter.confirmCalls) != 0 || fmt.Sprint(x.starter.discards) != fmt.Sprint([]uuid.UUID{own.ID}) {
-			t.Errorf("%d confirms, discards %v, want only a discard of the row", len(x.starter.confirmCalls), x.starter.discards)
+		if len(x.starter.confirmCalls) != 1 || fmt.Sprint(x.starter.discards) != fmt.Sprint([]uuid.UUID{own.ID}) {
+			t.Errorf("%d confirms, discards %v, want one last lookup, then a discard of the row", len(x.starter.confirmCalls), x.starter.discards)
+		}
+	})
+	t.Run("at the limit, a lookup that fails", func(t *testing.T) {
+		x := newQSTest(t)
+		own := x.unwanted()
+		own.CreatedAt = x.now.Add(-time.Hour)
+		x.starter.confirms = []qsResult{{err: qsLookupFailed(errLoomUnreachable())}}
+		x.advance()
+
+		if fmt.Sprint(x.starter.discards) != fmt.Sprint([]uuid.UUID{own.ID}) {
+			t.Errorf("discards %v, want the row", x.starter.discards)
+		}
+	})
+	t.Run("at the limit, found", func(t *testing.T) {
+		x := newQSTest(t)
+		own := x.unwanted()
+		own.CreatedAt = x.now.Add(-time.Hour)
+		x.starter.confirms = []qsResult{{adopted: true}}
+		x.advance()
+
+		if len(x.starter.confirmCalls) != 1 || len(x.starter.discards) != 0 || x.sessions.rows[own.ID].LoomSessionID == nil {
+			t.Errorf("%d confirms, discards %v, want the row adopted and kept", len(x.starter.confirmCalls), x.starter.discards)
 		}
 	})
 	t.Run("just before it", func(t *testing.T) {

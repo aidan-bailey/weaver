@@ -298,12 +298,15 @@ and stay.
     after its lease expires, at most three claims in all, and a row found expired after the third
     is failed with `send_failed`. No other failure is retried: the owner presses again.
   - **The failure keys** a send ends in (`failed`, with `error_key`; texts in `errors.<key>` in
-    every locale file): `send_no_credential`, `repo_auth_failed` (GitHub refused the credential on
-    the read that precedes the push), `send_no_write_access` (GitHub refused it on the push),
+    every locale file): `send_no_credential`, `send_provider_unsupported` (the repository
+    stopped being a GitHub one after the press), `repo_auth_failed` (GitHub refused the credential
+    on the read that precedes the push), `send_no_write_access` (GitHub refused it on the push),
     `send_upstream_moved`, `send_branch_moved`, `send_branch_protected` and `send_refused`
     (GitHub rejected the ref; `detail` holds its `remote:` lines), `send_timeout`,
-    `mirror_host_blocked`, `repo_not_found`, `repo_rate_limited`, `repo_app_unavailable` (as the
-    sync names them) and `send_failed` (anything else).
+    `mirror_host_blocked`, `repo_not_found` (also a repository that is gone), `repo_rate_limited`,
+    `repo_app_unavailable` and `repo_fetch_failed` (the last three as the sync names them, from
+    minting an App installation's token) and `send_failed` (anything else, and a row abandoned
+    after three claims).
   - **The code page and pull request page** (`web/src/components/repositories/SendToGitHubButton.tsx`,
     `web/src/components/repositories/SendToGitHubDialog.tsx`,
     `web/src/components/pullRequests/PullRequestSendNotice.tsx`; the

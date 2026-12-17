@@ -378,12 +378,12 @@ Send main to GitHub
 | `diverged` | "GitHub's `b` has N commits Weaver's doesn't. Merge GitHub's branch into it first, then send." | no |
 | blocked otherwise | the text of the `blocked` key | no |
 
-A branch whose relation is `same`, `behind` or `diverged` shows that relation's row even when
-another reason (no credential) also blocks it: the relation says more than the block does.
-
 | a send pending or sending | "Sending a1b2c3d to GitHub…" | no |
 | the latest send `sent`, and still `same` | "Sent a1b2c3d to GitHub 2 minutes ago, by Aidan." | no |
 | the latest send `failed` | the text of its key, GitHub's `detail` beneath it when there is one, then the current state's row | as that row |
+
+A branch whose relation is `same`, `behind` or `diverged` shows that relation's row even when
+another reason (no credential) also blocks it: the relation says more than the block does.
 
 While a send is pending or sending the dialog re-reads the state every 2 seconds. It may be
 closed and reopened; the result is still there. A POST the API refuses shows the refusal's text

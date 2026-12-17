@@ -166,10 +166,10 @@ func (s *RepoSendService) Request(ctx context.Context, info *model.AuthInfo, rep
 		return nil, err
 	}
 	if !fullCommitPattern.MatchString(in.Commit) {
-		return nil, model.NewKeyedError(model.ErrValidation, "invalid_commit", "commit must be a full 40-character commit hash", nil)
+		return nil, fmt.Errorf("commit must be a full 40-character commit hash: %w", model.ErrValidation)
 	}
 	if in.UpstreamCommit != nil && !fullCommitPattern.MatchString(*in.UpstreamCommit) {
-		return nil, model.NewKeyedError(model.ErrValidation, "invalid_commit", "upstream_commit must be a full 40-character commit hash", nil)
+		return nil, fmt.Errorf("upstream_commit must be a full 40-character commit hash: %w", model.ErrValidation)
 	}
 
 	st, err := s.compute(ctx, repo, in.Branch, false)

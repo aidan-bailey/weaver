@@ -218,8 +218,20 @@ test.describe('Graph view', () => {
     for (const type of Object.keys(want)) {
       items[type] = await api.createWorkItem(request, testUser.token, key, { title: `A ${type}`, type });
     }
-    // Every item is linked to the task, so all five are drawn.
-    for (const type of ['bug', 'epic', 'ticket', 'feedback']) await relate(request, testUser, key, items.task, items[type]);
+    // A type the page has no shape for: the API knows only the five, so the graph's load is rewritten to give one
+    // item another.
+    const unknown = await api.createWorkItem(request, testUser.token, key, { title: 'An unknown type', type: 'task' });
+    // Every item is linked to the task, so all six are drawn.
+    for (const other of [items.bug, items.epic, items.ticket, items.feedback, unknown]) await relate(request, testUser, key, items.task, other);
+    await page.route(
+      (url) => url.pathname.endsWith(`/projects/${key}/items`) && url.searchParams.get('include') === 'relations',
+      async (route) => {
+        const res = await route.fetch();
+        const body = await res.json();
+        for (const it of body.data) if (it.display_id === unknown.display_id) it.type = 'spike';
+        await route.fulfill({ response: res, json: body });
+      },
+    );
 
     await page.goto(`/d/projects/${key}/items?view=graph`);
     await waitReady(page);
@@ -227,6 +239,10 @@ test.describe('Graph view', () => {
     for (const [type, shape] of Object.entries(want)) {
       expect(await nodeState(page, items[type].display_id), type).toMatchObject({ shape });
     }
+    // The unknown type is a circle as big as the task's (neither has sub-items), not scaled as another shape is.
+    const taskSize = (await nodeState(page, items.task.display_id))!.size;
+    expect(await nodeState(page, unknown.display_id)).toMatchObject({ shape: 'circle', size: taskSize });
+    expect((await nodeState(page, items.bug.display_id))!.size).toBeCloseTo(taskSize * Math.SQRT2, 3);
 
     // The legend names every type, and a node's tooltip names its own.
     const legend = page.getByTestId('work-item-graph-legend');
@@ -245,6 +261,18 @@ test.describe('Graph view', () => {
     // Straight below, at the same distance, is outside the pill (half as tall as it is wide over 1.6) but
     // inside a circle of its size: the pointer is on no node there.
     await page.mouse.move(centre.x, centre.y + 0.8 * size);
+    await expect.poll(() => pointerOnNode(page)).toBe(false);
+    await expect(tooltip).toBeHidden();
+
+    // The diamond takes the pointer out to its tips, its size from the centre (its circumradius), but not on its
+    // diagonal at the same distance, which is outside it and inside a circle of its size.
+    const bug = items.bug.display_id;
+    const tip = (await nodeState(page, bug))!.size;
+    const bugCentre = await nodePagePoint(page, bug);
+    await page.mouse.move(bugCentre.x + 0.85 * tip, bugCentre.y);
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText(bug);
+    await page.mouse.move(bugCentre.x + 0.6 * tip, bugCentre.y - 0.6 * tip);
     await expect.poll(() => pointerOnNode(page)).toBe(false);
     await expect(tooltip).toBeHidden();
 

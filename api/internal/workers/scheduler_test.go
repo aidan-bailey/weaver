@@ -1,8 +1,10 @@
 package workers
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -150,5 +152,44 @@ func TestScheduler_RecordsEveryRun(t *testing.T) {
 		if e.ErrorKey != "" || e.Attempt != 0 || e.DurationMS < 0 {
 			t.Errorf("entry %d error_key %q attempt %d duration %d, want none, 0, >= 0", i, e.ErrorKey, e.Attempt, e.DurationMS)
 		}
+	}
+}
+
+// A run that the shutdown cancels is not a failure: it records no entry and
+// logs no error.
+func TestScheduler_ShutdownCancelRecordsNothing(t *testing.T) {
+	var logs bytes.Buffer
+	// The loop's goroutine and Start both log, so the buffer needs a lock.
+	s := NewScheduler(zerolog.New(zerolog.SyncWriter(&logs)))
+	rec := newActivityLog()
+	s.SetRecorder(rec)
+
+	started := make(chan struct{})
+	s.Add(PeriodicTask{
+		Name:     "test.blocks",
+		Interval: time.Hour,
+		Fn: func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			return fmt.Errorf("waiting for work: %w", ctx.Err())
+		},
+	})
+
+	s.Start(context.Background())
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the task did not start within 3s")
+	}
+	s.Shutdown()
+
+	rec.mu.Lock()
+	got := append([]model.ServerLogEntry(nil), rec.entries...)
+	rec.mu.Unlock()
+	if len(got) != 0 {
+		t.Errorf("recorded %+v, want nothing for a run the shutdown cancelled", got)
+	}
+	if strings.Contains(logs.String(), `"level":"error"`) {
+		t.Errorf("log = %s, want no error line", logs.String())
 	}
 }

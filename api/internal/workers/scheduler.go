@@ -77,6 +77,12 @@ func (s *Scheduler) execute(ctx context.Context, task PeriodicTask) {
 	s.logger.Info().Str("task", task.Name).Msg("running periodic task")
 	start := time.Now()
 	err := task.Fn(ctx)
+	if err != nil && ctx.Err() != nil {
+		// The shutdown cancelled the run: nothing failed, so nothing is
+		// recorded and nothing is logged as an error.
+		s.logger.Info().Err(err).Str("task", task.Name).Msg("periodic task stopped by shutdown")
+		return
+	}
 	if s.rec != nil {
 		s.rec.Record(ctx, taskEntry(task.Name, model.ServerLogTriggerSchedule, time.Since(start).Milliseconds(), err))
 	}

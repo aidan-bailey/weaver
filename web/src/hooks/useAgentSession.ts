@@ -36,6 +36,7 @@ import {
   agentSessionQueryKey,
   agentStreamCovers,
   agentStreamPollMs,
+  turnsPollOn,
   sessionsByItem,
 } from '@/utils/agentSession'
 import { agentDiffQueryKey } from '@/utils/agentChanges'
@@ -439,8 +440,8 @@ export interface AgentTurns {
 
 /**
  * useAgentTurns holds the session's conversation pages: the newest on mount, earlier pages on
- * request, and a refresh every 5 s while `live` (every 30 s while the item's stream is open, which also
- * refreshes on each transcript signal). One read is in flight at a time, and a signal's refresh that
+ * request, and a refresh every 5 s while `live`, or while no turn is held, whatever the stored status says (every
+ * 30 s while the item's stream is open, which also refreshes on each transcript signal). One read is in flight at a time, and a signal's refresh that
  * arrives mid-read runs when it ends. Mount it under a `key` of the loom session ID, so a new session
  * starts from nothing.
  */
@@ -483,13 +484,15 @@ export function useAgentTurns(projectKey: string, itemNumber: number, live: bool
     load('newest')
   }, [load])
 
+  // A boolean, so the timer restarts when polling turns on or off and not at every page that lands.
+  const polling = turnsPollOn(live, state.held)
   useEffect(() => {
-    if (!live) return
+    if (!polling) return
     const ms = agentStreamPollMs(AGENT_POLL_OPEN_MS, streamLive)
     if (ms === false) return
     const id = setInterval(() => load('refresh'), ms)
     return () => clearInterval(id)
-  }, [live, streamLive, load])
+  }, [polling, streamLive, load])
 
   // A transcript signal from the stream refreshes the pages, but not on mount (the first load does).
   const seenTurns = useRef(turns)

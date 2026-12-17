@@ -4,6 +4,7 @@ import type { WorkItemRepo } from '@/api/repositories'
 import type { Session } from '@/api/loomTypes'
 import { isLiveJob } from '@/utils/agentJobs'
 import { getErrorKey } from '@/utils/apiError'
+import type { HeldTurns } from '@/utils/loomTurns'
 import { namespacedKey } from '@/utils/namespacedKey'
 
 /** What the header badge and the Agents dock show for a session. */
@@ -145,6 +146,15 @@ export function agentPollMs(view: AgentSessionView | null | undefined, tabOpen: 
 export function agentStreamPollMs(ms: number | false, streamLive: boolean): number | false {
   if (!streamLive || ms === false) return ms
   return Math.max(ms, AGENT_POLL_IDLE_MS)
+}
+
+/**
+ * turnsPollOn says whether the conversation pages are read on a timer: while the session is `live`, and while no turn is
+ * held (none read yet, or an empty page), since the stored status can lag a session that has just started and a live
+ * stream is the only other thing that would bring its first turns.
+ */
+export function turnsPollOn(live: boolean, held: Pick<HeldTurns, 'turns'> | undefined): boolean {
+  return live || held === undefined || held.turns.length === 0
 }
 
 /**

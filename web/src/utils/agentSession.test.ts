@@ -3,7 +3,7 @@ import { AxiosError, AxiosHeaders } from 'axios'
 import type { TFunction } from 'i18next'
 import type { AgentAccountUsage, AgentChat, AgentLaunchAgent, AgentLaunchOptions, AgentQueuedStart, AgentSession, AgentSessionView } from '@/api/agentSessions'
 import type { WorkItemRepo } from '@/api/repositories'
-import type { Job, Session } from '@/api/loomTypes'
+import type { Job, Session, Turn } from '@/api/loomTypes'
 import {
   AGENT_BADGE_COLOR,
   AGENT_POLL_IDLE_MS,
@@ -21,6 +21,7 @@ import {
   agentPollMs,
   agentStreamCovers,
   agentStreamPollMs,
+  turnsPollOn,
   queuedStartLine,
   agentSessionQueryKey,
   agentStartableBy,
@@ -155,6 +156,22 @@ describe('agentStreamPollMs', () => {
   it('never speeds a poll that is already slower', () => {
     expect(agentStreamPollMs(AGENT_POLL_IDLE_MS, true)).toBe(AGENT_POLL_IDLE_MS)
     expect(agentStreamPollMs(60000, true)).toBe(60000)
+  })
+})
+
+describe('turnsPollOn', () => {
+  const turn = {} as Turn
+  it('polls while the session is live, whatever is held', () => {
+    expect(turnsPollOn(true, undefined)).toBe(true)
+    expect(turnsPollOn(true, { turns: [] })).toBe(true)
+    expect(turnsPollOn(true, { turns: [turn] })).toBe(true)
+  })
+  it('polls while nothing is held yet, or the held turns are empty, whatever the stored status says', () => {
+    expect(turnsPollOn(false, undefined)).toBe(true)
+    expect(turnsPollOn(false, { turns: [] })).toBe(true)
+  })
+  it('stops polling a session that is not live once it holds turns', () => {
+    expect(turnsPollOn(false, { turns: [turn] })).toBe(false)
   })
 })
 

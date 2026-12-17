@@ -347,9 +347,9 @@ test.describe('Agents workspace changes', () => {
 
   test('below xl a button opens the panel', async ({ page, request, testUser, testProject }) => {
     test.setTimeout(90_000);
-    await page.setViewportSize({ width: 1024, height: 768 });
     await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
       await setStubDiff(request, sessionId, { files: [goFile(['+only'])] });
+      await page.setViewportSize({ width: 1024, height: 768 });
       await page.goto(path);
       const button = page.getByRole('button', { name: /^Changes/ });
       await expect(button).toBeVisible({ timeout: 15000 });

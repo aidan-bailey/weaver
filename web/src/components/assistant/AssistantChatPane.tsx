@@ -83,16 +83,13 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
   const shownRef = want ?? draft?.item ?? bare
   // The agent on screen: the draft's, the Assistant for an item asked for or shown bare, else the
   // shown tab's. Its ref comes from the tab, else the agents list, else the key alone.
-  const agentKey = draft ? draft.agent : want || bare ? ASSISTANT_AGENT_KEY : (shownTab?.agent.key ?? ASSISTANT_AGENT_KEY)
+  const agentKey = draft ? draft.agent : (want || bare ? ASSISTANT_AGENT_KEY : (shownTab?.agent.key ?? ASSISTANT_AGENT_KEY))
   const agentRef: AssistantAgentRef =
     (shownTab?.agent.key === agentKey ? shownTab.agent : undefined) ??
     assistantAgents?.find((a) => a.key === agentKey) ?? { key: agentKey, name: agentKey }
   const agentName = agentKey === ASSISTANT_AGENT_KEY ? undefined : agentLabel(agentRef, t('assistant.title'))
-  const pinnedItem = shownRef
-    ? `${shownRef.project_key}-${shownRef.number}`
-    : shownTab?.kind === 'item'
-      ? shownTab.item?.display_id
-      : undefined
+  // Only an item tab carries an item, so General and the temp chat pin nothing.
+  const pinnedItem = shownRef ? `${shownRef.project_key}-${shownRef.number}` : shownTab?.item?.display_id
   const { state: loadedState, error: loadError, reload, loadOlder, olderStatus, beginSend, confirmSend, dropSend } =
     useAssistantConversation(active, conversationId)
   // The draft's first message is on screen from the send until its real tab

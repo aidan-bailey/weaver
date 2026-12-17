@@ -6,7 +6,7 @@ import { ASSISTANT_AGENT_KEY } from '@/api/assistantTypes'
 import { agentIcon, agentLabel } from '@/utils/agentIcons'
 import { AGENT_DOT } from '@/components/agent/styles'
 import { AGENT_BADGE_COLOR } from '@/utils/agentSession'
-import { filterList, type ListGroup, type ListModel, type ListRow } from '@/utils/assistantList'
+import { filterList, type ListGroup, type ListModel, type ListRow, type RowChat } from '@/utils/assistantList'
 import { MARKER_CLASS, MARKER_LABEL } from './chatMarkers'
 
 interface DockListProps {
@@ -40,6 +40,27 @@ function rowClass(active: boolean): string {
   return active
     ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300'
     : 'text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-800'
+}
+
+/**
+ * One open chat's mark in an item's row: its agent's icon and the chat's marker. A non-Assistant agent is named for
+ * screen readers.
+ */
+function ChatMark({ chat }: { chat: RowChat }): ReactElement {
+  const { t } = useTranslation()
+  const Icon = agentIcon(chat.agent.icon)
+  return (
+    <span className="flex shrink-0 items-center gap-0.5">
+      <Icon className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" aria-hidden />
+      {chat.agent.key !== ASSISTANT_AGENT_KEY && <span className="sr-only">{agentLabel(chat.agent, t('assistant.title'))}</span>}
+      {chat.marker && (
+        <>
+          <span className={`h-2 w-2 rounded-full ${MARKER_CLASS[chat.marker]}`} aria-hidden />
+          <span className="sr-only">{t(MARKER_LABEL[chat.marker])}</span>
+        </>
+      )}
+    </span>
+  )
 }
 
 /**
@@ -169,27 +190,12 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
                           <span className="sr-only">{t('agent.indicator.label', { status: t(`agent.status.${row.badge}`) })}</span>{' '}
                         </>
                       )}
-                      {row.chats.length > 0 && (
+                      {row.chats.length === 1 && <ChatMark chat={row.chats[0]} />}
+                      {row.chats.length > 1 && (
                         <span className="flex shrink-0 items-center gap-1">
-                          {row.chats.map((chat) => {
-                            // One mark per open chat of the item: its agent's icon and the chat's marker.
-                            // A non-Assistant agent is named for screen readers.
-                            const Icon = agentIcon(chat.agent.icon)
-                            return (
-                              <span key={chat.id} className="flex shrink-0 items-center gap-0.5">
-                                <Icon className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" aria-hidden />
-                                {chat.agent.key !== ASSISTANT_AGENT_KEY && (
-                                  <span className="sr-only">{agentLabel(chat.agent, t('assistant.title'))}</span>
-                                )}
-                                {chat.marker && (
-                                  <>
-                                    <span className={`h-2 w-2 rounded-full ${MARKER_CLASS[chat.marker]}`} aria-hidden />
-                                    <span className="sr-only">{t(MARKER_LABEL[chat.marker])}</span>
-                                  </>
-                                )}
-                              </span>
-                            )
-                          })}
+                          {row.chats.map((chat) => (
+                            <ChatMark key={chat.id} chat={chat} />
+                          ))}
                         </span>
                       )}
                     </button>

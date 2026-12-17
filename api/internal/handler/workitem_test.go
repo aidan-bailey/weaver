@@ -951,6 +951,56 @@ func (m *mockCommentRepo) Delete(_ context.Context, id uuid.UUID) error {
 	return nil
 }
 
+// --- Fake description revision repository ---
+
+// fakeDescriptionRevisions keeps each item's description revisions in memory,
+// numbered from 1 in the order they are created, so inline comments work.
+type fakeDescriptionRevisions struct {
+	byItem map[uuid.UUID][]model.DescriptionRevision // oldest first
+}
+
+func newFakeDescriptionRevisions() *fakeDescriptionRevisions {
+	return &fakeDescriptionRevisions{byItem: make(map[uuid.UUID][]model.DescriptionRevision)}
+}
+
+func (f *fakeDescriptionRevisions) Create(_ context.Context, rev *model.DescriptionRevision) error {
+	rev.RevisionNumber = len(f.byItem[rev.WorkItemID]) + 1
+	rev.CreatedAt = time.Now()
+	f.byItem[rev.WorkItemID] = append(f.byItem[rev.WorkItemID], *rev)
+	return nil
+}
+
+func (f *fakeDescriptionRevisions) GetByID(_ context.Context, id uuid.UUID) (*model.DescriptionRevision, error) {
+	for _, revs := range f.byItem {
+		for i := range revs {
+			if revs[i].ID == id {
+				rev := revs[i]
+				return &rev, nil
+			}
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+func (f *fakeDescriptionRevisions) GetLatest(_ context.Context, workItemID uuid.UUID) (*model.DescriptionRevision, error) {
+	revs := f.byItem[workItemID]
+	if len(revs) == 0 {
+		return nil, model.ErrNotFound
+	}
+	rev := revs[len(revs)-1]
+	return &rev, nil
+}
+
+// ListByWorkItem returns the newest revision first, as the query orders them.
+func (f *fakeDescriptionRevisions) ListByWorkItem(_ context.Context, workItemID uuid.UUID) ([]model.DescriptionRevision, error) {
+	revs := f.byItem[workItemID]
+	out := make([]model.DescriptionRevision, 0, len(revs))
+	for i := len(revs) - 1; i >= 0; i-- {
+		out = append(out, revs[i])
+	}
+	return out, nil
+}
+
 // --- Mock relation repository ---
 
 type mockRelationRepo struct {
@@ -1706,6 +1756,7 @@ func newWorkItemTestEnv(t *testing.T, itemRepo *mockWorkItemRepo) *workItemTestE
 		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo),
 		service.WithSLA(slaRepo, slaSvc),
 		service.WithStorage(store, 50*1024*1024),
+		service.WithDescriptionRevisions(newFakeDescriptionRevisions()),
 	)
 	h := NewWorkItemHandler(svc, slaSvc, 50*1024*1024, "https://weaver.test")
 

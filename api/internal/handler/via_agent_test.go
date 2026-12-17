@@ -378,3 +378,67 @@ func TestUpdateItem_BodyCannotSetTheMark(t *testing.T) {
 	}
 	assertEventMark(t, changed[0], false)
 }
+
+// inlineThread gives the item a description, then posts with token an inline
+// comment anchored to its second line and a reply to it, and returns both
+// responses' data.
+func (v *viaAgentEnv) inlineThread(token string) (root, reply map[string]any) {
+	v.t.Helper()
+	v.data(v.do(http.MethodPatch, v.itemPath("/"), v.jwt, `{"description":"First line\nSecond line"}`), http.StatusOK)
+	anchor := `{"start_line":2,"start_col":0,"end_line":2,"end_col":0,"snippet":"Second line"}`
+	root = v.data(v.do(http.MethodPost, v.itemPath("/comments"), token, `{"body":"on line two","anchor":`+anchor+`}`), http.StatusCreated)
+	if a, _ := root["anchor"].(map[string]any); a == nil || a["status"] != model.AnchorStatusActive {
+		v.t.Fatalf("anchor = %v, want an active anchor", root["anchor"])
+	}
+	id := root["id"].(string)
+	reply = v.data(v.do(http.MethodPost, v.itemPath("/comments"), token, `{"body":"a reply","parent_comment_id":"`+id+`"}`), http.StatusCreated)
+	if reply["parent_comment_id"] != id {
+		v.t.Fatalf("reply's parent_comment_id = %v, want %s", reply["parent_comment_id"], id)
+	}
+	return root, reply
+}
+
+func TestCreateInlineComment_ChatKeyCarriesItsAgent(t *testing.T) {
+	v := newViaAgentEnv(t)
+
+	root, reply := v.inlineThread(v.chatKey)
+
+	for name, d := range map[string]map[string]any{"anchored comment": root, "reply": reply} {
+		assertViaAgent(t, d, true)
+		if got := v.stored(d["id"].(string)).ViaAgentID; got == nil || *got != v.agent.ID {
+			t.Errorf("%s: stored ViaAgentID = %v, want %s", name, got, v.agent.ID)
+		}
+	}
+	for _, eventType := range []string{"inline_comment_added", "inline_comment_replied"} {
+		events := v.eventsOfType(v.chatKey, eventType)
+		if len(events) != 1 {
+			t.Fatalf("%d %s events, want 1", len(events), eventType)
+		}
+		assertEventMark(t, events[0], true)
+	}
+}
+
+func TestCreateInlineComment_PersonalKeyCarriesNoMark(t *testing.T) {
+	for _, name := range []string{"personal key", "loom session key", "jwt"} {
+		t.Run(name, func(t *testing.T) {
+			v := newViaAgentEnv(t)
+			token := map[string]string{"personal key": v.personalKey, "loom session key": v.loomKey, "jwt": v.jwt}[name]
+
+			root, reply := v.inlineThread(token)
+
+			for which, d := range map[string]map[string]any{"anchored comment": root, "reply": reply} {
+				assertViaAgent(t, d, false)
+				if got := v.stored(d["id"].(string)).ViaAgentID; got != nil {
+					t.Errorf("%s: stored ViaAgentID = %v, want nil", which, got)
+				}
+			}
+			for _, eventType := range []string{"inline_comment_added", "inline_comment_replied"} {
+				events := v.eventsOfType(token, eventType)
+				if len(events) != 1 {
+					t.Fatalf("%d %s events, want 1", len(events), eventType)
+				}
+				assertEventMark(t, events[0], false)
+			}
+		})
+	}
+}

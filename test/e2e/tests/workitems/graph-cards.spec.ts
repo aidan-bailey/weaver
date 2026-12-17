@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { setUpAgentItem, startAgentAndWait } from '../../lib/loom';
@@ -14,6 +14,7 @@ import {
   relate,
   selectNode,
   selectedNode,
+  selectionCard,
   shiftClickNode,
   stage,
   viewportPoint,
@@ -116,6 +117,27 @@ async function uncover(page: Page, dotId: string, pinnedId: string) {
   if (!covered) return;
   const s = (await stage(page).boundingBox())!;
   await dragCard(page, pinnedId, dot.x < s.x + s.width / 2 ? 3000 : -3000);
+}
+
+/** Whether the control's centre is its own, not under another card. */
+function controlReachable(control: Locator) {
+  return control.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+  });
+}
+
+/**
+ * When another card covers a control of the pinned card, drags the pinned card to the stage's far side from
+ * the current item's card, as `uncover` does for a dot, and checks the control is reachable after.
+ */
+async function uncoverControl(page: Page, control: Locator, pinnedId: string) {
+  if (await controlReachable(control)) return;
+  const over = (await selectionCard(page).boundingBox())!;
+  const s = (await stage(page).boundingBox())!;
+  await dragCard(page, pinnedId, over.x + over.width / 2 < s.x + s.width / 2 ? 3000 : -3000);
+  const boxes = { pinned: await graphCard(page, pinnedId).boundingBox(), current: await selectionCard(page).boundingBox() };
+  expect(await controlReachable(control), `still covered after the drag: ${JSON.stringify(boxes)}`).toBe(true);
 }
 
 /** The tie line's end at the dot, as the SVG holds it, or null while the line is hidden. */
@@ -345,8 +367,13 @@ test.describe('Graph cards', () => {
     await clickNode(page, a.display_id);
     await expect.poll(() => selectedNode(page)).toBe(a.display_id);
 
+    // A's card opens beside A and can hang over B's Mark done: drag B's card clear of it first.
     const card = graphCard(page, b.display_id);
-    await card.getByRole('button', { name: 'Mark done', exact: true }).click();
+    const markDone = card.getByRole('button', { name: 'Mark done', exact: true });
+    await expect(selectionCard(page)).toContainText(a.display_id);
+    await uncoverControl(page, markDone, b.display_id);
+    expect(await selectedNode(page), "dragging B's card made it current").toBe(a.display_id);
+    await markDone.click();
     await expect.poll(async () => (await api.getWorkItem(request, testUser.token, testProject.key, b.item_number)).status).toBe('done');
     await expect(card.getByTestId('work-item-graph-card-status')).toHaveText('Done', { timeout: 10000 });
     expect(await selectedNode(page)).toBe(b.display_id);

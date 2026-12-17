@@ -7,7 +7,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/service"
 )
@@ -74,13 +73,8 @@ func toAssistantAgentSummary(a *service.ResolvedAgent) assistantAgentSummary {
 }
 
 func toAssistantAgentResponse(a *service.ResolvedAgent) assistantAgentResponse {
-	out := assistantAgentResponse{assistantAgentSummary: toAssistantAgentSummary(a), Instructions: a.Text}
-	if a.Builtin {
-		if b, ok := assistant.BuiltinAgentByKey(a.Key); ok {
-			out.DefaultInstructions = &b.Instructions
-		}
-	}
-	return out
+	return assistantAgentResponse{assistantAgentSummary: toAssistantAgentSummary(a), Instructions: a.Text,
+		DefaultInstructions: a.BuiltinText}
 }
 
 // assistantAgentRequest is a create or a patch body. A create needs every

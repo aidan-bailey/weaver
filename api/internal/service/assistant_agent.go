@@ -37,6 +37,9 @@ type ResolvedAgent struct {
 	// InstructionsDefault is whether Text is a built-in agent's default from
 	// code (no edit stored).
 	InstructionsDefault bool
+	// BuiltinText is a built-in agent's default instructions from code, kept
+	// when an edit overrides them; nil for a custom agent.
+	BuiltinText *string
 }
 
 // Ref is the agent as other things show it.
@@ -167,7 +170,7 @@ func resolveAgent(row *model.AssistantAgent) (*ResolvedAgent, error) {
 		if !ok {
 			return nil, errAssistantAgentUnknown
 		}
-		a.ToolSet, a.UnattendedRule = b.ToolSet, b.UnattendedRule
+		a.ToolSet, a.UnattendedRule, a.BuiltinText = b.ToolSet, b.UnattendedRule, &b.Instructions
 		if row.Instructions != nil {
 			a.Text = *row.Instructions
 		} else {

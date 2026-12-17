@@ -104,7 +104,8 @@ func TestSaveWorkflow_RefusesBadCallsBeforeAnyRequest(t *testing.T) {
 		want string // a part of the refusal this case must get
 	}{
 		{"nothing at all", map[string]any{}, "give the new workflow a name"},
-		{"create without name", map[string]any{"statuses": one(open)}, "give the new workflow a name"},
+		{"create without name", map[string]any{"statuses": one(open)}, "give the new workflow a name, or give workflow to change an existing one"},
+		{"create with a blank name", map[string]any{"name": " ", "statuses": one(open)}, "give the new workflow a name, or give workflow to change an existing one"},
 		{"create without statuses", map[string]any{"name": "Dev"}, "needs statuses"},
 		{"create with drops_actions_on", with(map[string]any{"drops_actions_on": []any{"open -> done"}}), "drops_actions_on is for edits"},
 		{"create with a status remove", with(map[string]any{"statuses": []any{open, map[string]any{"name": "done", "display_name": "Done", "category": "done", "remove": true}}}), "no status to remove"},

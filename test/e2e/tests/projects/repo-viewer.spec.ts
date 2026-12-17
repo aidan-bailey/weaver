@@ -2,18 +2,7 @@ import { test as base, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { randomUUID } from 'crypto';
 
-const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
-
-type APIRequestContext = import('@playwright/test').APIRequestContext;
 type Page = import('@playwright/test').Page;
-
-async function mirrorStatus(request: APIRequestContext, id: string): Promise<string> {
-  const res = await request.get(`${BASE_URL}/api/v1/namespaces/default/repositories`, {
-    headers: { Authorization: `Bearer ${getAdminToken()}` },
-  });
-  const body = await res.json();
-  return body.data.find((r: { id: string }) => r.id === id).mirror.status;
-}
 
 // Each test gets a repository assigned to its own project, mirrored from the
 // GitHub stub's git fixture (see repo-code.spec.ts): branches main and feature
@@ -29,7 +18,7 @@ const test = base.extend<{ repo: { id: string; name: string } }>({
     });
     try {
       await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
-      await expect.poll(() => mirrorStatus(request, repo.id), { timeout: 30000 }).toBe('ok');
+      await expect.poll(() => api.mirrorStatus(request, getAdminToken(), repo.id), { timeout: 30000 }).toBe('ok');
       await use({ id: repo.id, name });
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);

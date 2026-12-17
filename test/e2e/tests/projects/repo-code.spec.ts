@@ -4,22 +4,6 @@ import { randomUUID } from 'crypto';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
-type APIRequestContext = import('@playwright/test').APIRequestContext;
-
-async function mirrorStatus(request: APIRequestContext, id: string): Promise<string> {
-  const res = await request.get(`${BASE_URL}/api/v1/namespaces/default/repositories`, {
-    headers: { Authorization: `Bearer ${getAdminToken()}` },
-  });
-  const body = await res.json();
-  return body.data.find((r: { id: string }) => r.id === id).mirror.status;
-}
-
-function codeGet(request: APIRequestContext, token: string, repoId: string, route: string) {
-  return request.get(`${BASE_URL}/api/v1/repositories/${repoId}/${route}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-}
-
 // The E2E worker's /etc/gitconfig rewrites weaver-e2e/<name> to the GitHub
 // stub's git fixture (branches main and feature, tag v1; README.md ("mirrored
 // by Weaver"), src/hello.go and docs/guide.md only on main). The API reads the
@@ -33,7 +17,7 @@ test.describe('Repository code', () => {
     });
     try {
       await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
-      await expect.poll(() => mirrorStatus(request, repo.id), { timeout: 30000 }).toBe('ok');
+      await expect.poll(() => api.mirrorStatus(request, getAdminToken(), repo.id), { timeout: 30000 }).toBe('ok');
 
       // testUser only owns a project in the default namespace; project
       // creation does not make them a namespace member, so this exercises the
@@ -44,7 +28,7 @@ test.describe('Repository code', () => {
       });
       expect(catalog.status()).toBe(404);
 
-      const branches = await codeGet(request, testUser.token, repo.id, 'branches');
+      const branches = await api.codeGet(request, testUser.token, repo.id, 'branches');
       expect(branches.status()).toBe(200);
       const branchesBody = (await branches.json()).data;
       expect(branchesBody.default_branch).toBe('main');
@@ -52,20 +36,20 @@ test.describe('Repository code', () => {
       expect(branchesBody.tags.map((t: { name: string }) => t.name)).toEqual(['v1']);
       expect(branchesBody.synced_at).toEqual(expect.any(String));
 
-      const file = await codeGet(request, testUser.token, repo.id, 'file?path=README.md');
+      const file = await api.codeGet(request, testUser.token, repo.id, 'file?path=README.md');
       expect(file.status()).toBe(200);
       const fileBody = (await file.json()).data;
       expect(fileBody.content).toBe('mirrored by Weaver\n\nSee [the source](src).\n');
       expect(fileBody.ref).toBe('main');
 
-      const search = await codeGet(request, testUser.token, repo.id, 'search?q=mirrored');
+      const search = await api.codeGet(request, testUser.token, repo.id, 'search?q=mirrored');
       expect(search.status()).toBe(200);
       const matches = (await search.json()).data.matches;
       expect(matches).toHaveLength(1);
       expect(matches[0]).toMatchObject({ path: 'README.md', line: 1 });
 
       // README.md exists only on main.
-      const onFeature = await codeGet(request, testUser.token, repo.id, 'file?path=README.md&ref=feature');
+      const onFeature = await api.codeGet(request, testUser.token, repo.id, 'file?path=README.md&ref=feature');
       expect(onFeature.status()).toBe(404);
       expect((await onFeature.json()).error.error_key).toBe('path_not_found');
     } finally {
@@ -84,7 +68,7 @@ test.describe('Repository code', () => {
     const stranger = await api.createUser(request, getAdminToken(), `e2e-stranger-${suffix}@test.local`, `E2E Stranger ${suffix}`);
     try {
       await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
-      await expect.poll(() => mirrorStatus(request, repo.id), { timeout: 30000 }).toBe('ok');
+      await expect.poll(() => api.mirrorStatus(request, getAdminToken(), repo.id), { timeout: 30000 }).toBe('ok');
       await api.addMember(request, testUser.token, testProject.key, customer.user.id, 'customer');
 
       for (const [label, email, password] of [
@@ -95,7 +79,7 @@ test.describe('Repository code', () => {
         const temp = await api.login(request, email, password);
         await api.changePassword(request, temp.token, password, 'E2eTestPass123!');
         const { token } = await api.login(request, email, 'E2eTestPass123!');
-        const res = await codeGet(request, token, repo.id, 'file?path=README.md');
+        const res = await api.codeGet(request, token, repo.id, 'file?path=README.md');
         expect(res.status(), label).toBe(404);
       }
     } finally {

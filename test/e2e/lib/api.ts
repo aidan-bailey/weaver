@@ -2605,6 +2605,22 @@ export async function assignProjectRepository(
   if (!res.ok()) throw new Error(`Assign repository failed (${res.status()}): ${await res.text()}`);
 }
 
+/** The mirror status of a repository in the default namespace, read as a namespace admin with `token`. */
+export async function mirrorStatus(request: APIRequestContext, token: string, id: string): Promise<string> {
+  const res = await request.get(`${BASE_URL}/api/v1/namespaces/default/repositories`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const body = await res.json();
+  return body.data.find((r: { id: string }) => r.id === id).mirror.status;
+}
+
+/** A GET of one of a repository's code routes (`route` is the path after the repository, with its query), unchecked. */
+export function codeGet(request: APIRequestContext, token: string, repoId: string, route: string): Promise<APIResponse> {
+  return request.get(`${BASE_URL}/api/v1/repositories/${repoId}/${route}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
 // --- GitHub CI (/api/v1/ci-runs) ---
 
 export interface CIRepoE2E {

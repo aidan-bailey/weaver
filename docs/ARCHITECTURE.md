@@ -1903,8 +1903,8 @@ never passes through a page with no item) beside the shown one, set in the same 
   makes the route effect record the page's item and skip its step and lookup, and `showItem` does nothing. The line then
   reads "Kept on ADEVT-12. This page is ADEVT-40." with "Follow the page" for its button, and a page with no item draws
   no mark. The dock's own controls (a list pick, a tab, General, a close and the move after it) still change what it
-  shows, and the pin stays on; `showAgent`, `showChat` and `openWithPrefill` (a `?tab=` link, a header button, a rail or
-  table row, an "ask the assistant" button) turn it off before they act; "Follow the page" or pressing the pin again
+  shows, and the pin stays on; `showAgent`, `showChat` and `openWithPrefill` (a `?tab=` link, a header button, a chat's row in the rail or an Agents
+  table, an "ask the assistant" button) turn it off before they act (a loom session's row only links to the workspace and leaves the pin on); "Follow the page" or pressing the pin again
   turns it off and shows the page's item as "Show this page's chat" does (`followNeeded`). The kept chat is stored for the
   tab in sessionStorage (`DOCK_KEEP_KEY`, `weaver.dock.keep`, `KeepRecord`: the item or General, and the view, stored with
   the id of the user who kept it; `parseKeep` and `serializeKeep` in `web/src/utils/dock.ts`), rewritten as the shown chat

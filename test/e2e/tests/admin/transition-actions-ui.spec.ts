@@ -508,3 +508,42 @@ adminTest('the home-repository switch shows for a start-session action only, and
     await api.deleteWorkflow(request, adminToken, wf.id);
   }
 });
+
+const ACTION_OPTIONS_PATH = '/api/v1/admin/workflows/transition-action-options';
+
+adminTest("with the agent options failing, the Agent select is disabled and says why, and another type still saves", async ({ page, request }) => {
+  const adminToken = getAdminToken();
+  const wf = await createExampleWorkflow(request);
+  try {
+    await page.route(
+      (url) => url.pathname === ACTION_OPTIONS_PATH,
+      (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }),
+    );
+    await page.goto(`${BASE_URL}/admin/workflows/${wf.id}/actions`);
+    const s = section(page, 'Open', 'In Progress');
+    await expand(s);
+    await s.getByRole('button', { name: 'Add action' }).click();
+    const dialog = page.getByRole('dialog');
+    const type = dialog.getByLabel('Action type', { exact: true });
+    await type.selectOption('run_agent');
+
+    // The options query and its one retry both fail before the select gives up.
+    const agent = dialog.getByRole('combobox', { name: 'Agent', exact: true });
+    await expect(agent).toBeDisabled({ timeout: 15_000 });
+    // The load error sits in the select's own field, under it.
+    await expect(agent.locator('xpath=../..').getByText("Couldn't load the agents.", { exact: true })).toBeVisible();
+
+    await type.selectOption('start_session');
+    await dialog.getByRole('textbox', { name: 'Prompt', exact: true }).fill('Start {{display_id}}');
+    const saved = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/actions'));
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    expect((await saved).ok()).toBe(true);
+    await expect(dialog).toBeHidden();
+    await expect(s).toContainText('1 action');
+    const actions = await api.listTransitionActions(request, adminToken, wf.id, tid(wf, 'open', 'in_progress'));
+    expect(actions).toHaveLength(1);
+    expect(actions[0]).toMatchObject({ action_type: 'start_session', agent: null, prompt: 'Start {{display_id}}' });
+  } finally {
+    await api.deleteWorkflow(request, adminToken, wf.id);
+  }
+});

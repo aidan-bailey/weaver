@@ -38,10 +38,10 @@ export function useAgentPush(): AgentPush {
           // The push has answered; the session's notices changed, so re-read it without making the caller wait.
           void qc.invalidateQueries({ queryKey: agentSessionQueryKey(item.projectKey, item.itemNumber, ns) }).catch(() => undefined)
           rereadDiff()
-          return pushOutcome(pushed)
+          return pushOutcome(pushed, Date.now())
         } catch (error) {
           rereadDiff()
-          return { kind: 'failed', error }
+          return { kind: 'failed', error, at: Date.now() }
         }
       })
     },

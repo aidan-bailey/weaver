@@ -120,7 +120,7 @@ export function AgentChanges({
   const outcome = (
     <>
       {land.outcome && <AgentLandOutcome outcome={land.outcome} />}
-      {push.outcome && <AgentPushOutcome outcome={push.outcome} branch={branch} quiet={facts.push !== null} />}
+      {push.outcome && <AgentPushOutcome outcome={push.outcome} branch={branch} facts={facts} />}
     </>
   )
 

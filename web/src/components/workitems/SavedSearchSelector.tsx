@@ -252,8 +252,10 @@ export function SavedSearchSelector({
           </Modal>
         </>
       ) : (
-        <div className="relative" ref={dropdownRef}>
+        <div className="relative" ref={dropdownRef} role="group" aria-label={t('savedSearches.placeholder')}>
           <button
+            aria-haspopup="true"
+            aria-expanded={open}
             onClick={() => {
               if (!open) {
                 const rect = dropdownRef.current?.getBoundingClientRect()

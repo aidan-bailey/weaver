@@ -134,3 +134,47 @@ test.describe('Feature Toggle — Activity Graph', () => {
     await attach(page, testInfo, '06-chart-visible-after-re-enable');
   });
 });
+
+test.describe('Feature toggles: a refused save', () => {
+  test('the switch snaps back and its card says why', async ({ page }) => {
+    // The page reads a ready model provider and the waiting chats off, and the API refuses the switch with
+    // its key, all at the network: no instance-wide setting changes.
+    await page.route('**/api/v1/admin/settings/model_provider', (route) =>
+      route.request().method() === 'GET'
+        ? route.fulfill({ json: { data: { provider: 'anthropic', model: 'claude-e2e', base_url: '', api_key: '••••••••', key_unreadable: false } } })
+        : route.fallback(),
+    );
+    await page.route('**/api/v1/settings/public', async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      await route.fulfill({ response, json: { ...body, data: { ...body.data, feature_assistant_waiting: false } } });
+    });
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    await page.route('**/api/v1/admin/settings/feature_assistant_waiting', async (route) => {
+      if (route.request().method() !== 'PUT') return route.fallback();
+      await released;
+      await route.fulfill({
+        status: 400,
+        json: { error: { code: 'BAD_REQUEST', message: 'feature_assistant_waiting needs a model provider', error_key: 'feature_assistant_waiting_needs_provider' } },
+      });
+    });
+
+    await page.goto('/admin/features');
+    const card = page.getByTestId('assistant-waiting-card');
+    const toggle = card.getByRole('switch');
+    await expect(toggle).toBeEnabled();
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+
+    const put = page.waitForRequest((r) => r.method() === 'PUT' && r.url().endsWith('/admin/settings/feature_assistant_waiting'));
+    await toggle.click();
+    expect((await put).postDataJSON()).toEqual({ value: true });
+    // On while the save is out, then back off when it is refused.
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    release();
+    await expect(card.getByTestId('feature-error-feature_assistant_waiting')).toHaveText(
+      'Save a model provider key under Integrations before turning this on.',
+    );
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  });
+});

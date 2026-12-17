@@ -1,4 +1,4 @@
-.PHONY: build push help setup setup-shell dev dev-stop dev-db dev-api dev-web dev-worker dev-seed up down logs logs-api migrate migrate-new test test-api test-db test-mcp test-graphiti test-web test-e2e test-e2e-dev test-e2e-report test-storage-migration check-env check-tools check-tools-api check-tools-web check-toolchain check-air release build-mcp build-mcp-linux build-mcp-darwin build-mcp-windows build-mcpb build-worker lint-ci lint-docs
+.PHONY: build push help setup setup-shell dev dev-stop dev-db dev-api dev-web dev-worker dev-seed up down logs logs-api migrate migrate-new test test-api test-db test-mcp test-graphiti test-web test-e2e test-e2e-dev test-e2e-report test-storage-migration check-env check-tools check-tools-api check-tools-web check-toolchain check-gofmt check-air release build-mcp build-mcp-linux build-mcp-darwin build-mcp-windows build-mcpb build-worker lint-ci lint-docs
 
 # Required environment variables (checked by sourcing .env)
 REQUIRED_VARS := POSTGRES_USER POSTGRES_PASSWORD MINIO_ROOT_USER MINIO_ROOT_PASSWORD JWT_SECRET DATABASE_URL STORAGE_ACCESS_KEY STORAGE_SECRET_KEY
@@ -381,9 +381,17 @@ LIGHT_BLUE := \033[94m
 
 test: test-api test-mcp test-graphiti test-web lint-docs lint-ci ## Run all tests (API + MCP + Graphiti service + frontend + docs lint + CI lint)
 
+# gofmt -l exits 0 whatever it finds, so the target fails on its output.
+check-gofmt: check-tools-api ## Fail if gofmt would change a Go file under api/, mcp/ or tools/
+	@unformatted=$$(gofmt -l api mcp tools); \
+	if [ -n "$$unformatted" ]; then \
+		printf "\033[31mError: gofmt would change these files (run: gofmt -w <file>):\033[0m\n%s\n" "$$unformatted"; \
+		exit 1; \
+	fi
+
 # The tee pipeline runs under bash -o pipefail: under make's /bin/sh it exits
 # with tee's status, so a failing Go test passed the target (and CI's Go job).
-test-api: check-tools-api ## Run Go API tests
+test-api: check-tools-api check-gofmt ## Run Go API tests
 	@echo ""
 	@printf "$(CYAN)## Running Go tests...$(RESET)\n"
 	cd api && bash -o pipefail -c 'go test ./... -v -race -cover 2>&1 | tee /tmp/weaver-test-output.txt'

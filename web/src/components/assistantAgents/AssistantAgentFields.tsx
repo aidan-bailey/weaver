@@ -1,8 +1,9 @@
-import { useId } from 'react'
+import { useId, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AssistantToolSetOption } from '@/api/assistantAgents'
 import { agentIcon } from '@/utils/agentIcons'
 import { ruleLabelKeys, toolSetSplit } from '@/utils/assistantAgents'
+import { radioKeyTarget, tabbableRadioIndex } from '@/utils/radioGroupKeys'
 
 const legendClass = 'block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1'
 const hintClass = 'text-xs text-gray-500 dark:text-gray-400'
@@ -10,7 +11,9 @@ const hintClass = 'text-xs text-gray-500 dark:text-gray-400'
 /**
  * The agent's icon, one of the names code offers (`icons`). An icon a newer
  * server stored and this build can't draw stays selected and shows the
- * fallback icon, so a save never changes it unasked.
+ * fallback icon, so a save never changes it unasked. The icons are one Tab stop (the
+ * selected one, else the first): the arrow keys move the selection and the focus, Home and
+ * End go to the ends.
  */
 export function AgentIconPicker({
   icons,
@@ -24,13 +27,23 @@ export function AgentIconPicker({
   const { t } = useTranslation()
   const labelId = useId()
   const names = value && !icons.includes(value) ? [...icons, value] : icons
+  const tabbable = tabbableRadioIndex(names.length, names.indexOf(value))
+  const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+    const target = radioKeyTarget(e.key, index, names.length)
+    if (target === null) return
+    e.preventDefault()
+    onChange(names[target])
+    const radios = e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')
+    radios?.[target]?.focus()
+  }
   return (
     <div>
       <span id={labelId} className={legendClass}>
         {t('assistantAgents.form.icon')}
       </span>
       <div role="radiogroup" aria-labelledby={labelId} className="flex flex-wrap gap-2">
-        {names.map((name) => {
+        {names.map((name, index) => {
           const Icon = agentIcon(name)
           const selected = name === value
           return (
@@ -40,7 +53,9 @@ export function AgentIconPicker({
               role="radio"
               aria-checked={selected}
               aria-label={name}
+              tabIndex={index === tabbable ? 0 : -1}
               onClick={() => onChange(name)}
+              onKeyDown={(e) => onKeyDown(e, index)}
               className={`flex h-9 w-9 items-center justify-center rounded-md border focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
                 selected
                   ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300'

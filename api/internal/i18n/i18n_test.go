@@ -59,3 +59,22 @@ func TestT_AllLanguagesLoaded(t *testing.T) {
 		}
 	}
 }
+
+func TestPushKeys_InEveryLanguage(t *testing.T) {
+	keys := []string{"push.session.needs_you", "push.session.done", "push.chat.reply", "push.chat.approval", "push.test.body"}
+	for lang, m := range translations {
+		for _, key := range keys {
+			v, ok := m[key]
+			if !ok || v == "" {
+				t.Errorf("%s: key %q is missing", lang, key)
+				continue
+			}
+			if lang != "en" && v == translations["en"][key] {
+				t.Errorf("%s: key %q is the English text", lang, key)
+			}
+		}
+	}
+	if len(translations) != 9 {
+		t.Errorf("%d languages loaded, want 9", len(translations))
+	}
+}

@@ -636,7 +636,7 @@ func (t *itemCheckTick) providerFailed(reason, message string) {
 func (t *itemCheckTick) spendAttempt(ctx context.Context, c model.ItemCheckClaim, usage modelprovider.Usage, cause error) (string, modelprovider.Usage, error) {
 	s := t.s
 	attempts := c.Attempts + 1
-	lastErr := cutRunes(strings.ReplaceAll(cause.Error(), "\x00", ""), itemCheckLastErrorRunes)
+	lastErr := clipRunes(strings.ReplaceAll(cause.Error(), "\x00", ""), itemCheckLastErrorRunes)
 	delay, giveUp := retryDelay(attempts)
 	if giveUp {
 		if err := s.store.GiveUp(ctx, c.WorkItemID, c.Seq, attempts, lastErr); err != nil {

@@ -126,7 +126,7 @@ func agentPromptStatusFor(wf *model.Workflow, current string) *agentPromptStatus
 	}
 	clean := func(s string) string {
 		// Neutralise first, so the caps bound what is written.
-		return cutUTF8(cutRunes(neutralizeDataTags(oneLine(s)), agentPromptNameCap), agentPromptNameBytes)
+		return cutUTF8(clipRunes(neutralizeDataTags(oneLine(s)), agentPromptNameCap), agentPromptNameBytes)
 	}
 	statuses := slices.Clone(wf.Statuses)
 	slices.SortStableFunc(statuses, func(a, b model.WorkflowStatus) int { return a.Position - b.Position })
@@ -191,7 +191,7 @@ func agentPromptFindingLines(findings []model.ItemFinding) []string {
 		case model.FindingSelfStale:
 			subject = "self_stale (its own comments contradict its description)"
 		default:
-			title := neutralizeDataTags(oneLine(cutRunes(f.Other.Title, agentPromptFindingTitleCap)))
+			title := neutralizeDataTags(oneLine(clipRunes(f.Other.Title, agentPromptFindingTitleCap)))
 			verb := f.Kind + " with"
 			if f.Kind == model.FindingStale {
 				verb = "stale since"

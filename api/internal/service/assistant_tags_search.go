@@ -30,7 +30,8 @@ func tagWordPrefix(s, q string) bool {
 	return false
 }
 
-func cutRunes(s string, max int) string {
+// clipRunes returns the first max characters of s, with no ellipsis; cutRunes (push_text.go) marks a cut.
+func clipRunes(s string, max int) string {
 	if utf8.RuneCountInString(s) <= max {
 		return s
 	}
@@ -103,7 +104,7 @@ func (pq tagQuery) exactLabel(label string) bool {
 // results to a namespace, "KEY:name" adds that project's milestones whose name
 // starts with name, and "repo:mem" adds that repository's memories.
 func (s *AssistantTagService) Search(ctx context.Context, info *model.AuthInfo, q string, c model.AssistantTagContext) ([]model.AssistantTagResult, error) {
-	q = cutRunes(strings.TrimSpace(q), tagQueryMaxRunes)
+	q = clipRunes(strings.TrimSpace(q), tagQueryMaxRunes)
 
 	scope, err := s.scope.ResolveScope(ctx, info, model.ScopeQuery{})
 	if err != nil {

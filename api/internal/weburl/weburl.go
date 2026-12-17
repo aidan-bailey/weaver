@@ -6,6 +6,7 @@ package weburl
 
 import (
 	"fmt"
+	"net/url"
 
 	"github.com/google/uuid"
 
@@ -45,4 +46,26 @@ func PullRequest(baseURL, namespaceSlug, projectKey string, repoID uuid.UUID, nu
 // project's customers open instead of the staff item page.
 func SupportTicket(baseURL, namespaceSlug, projectKey string, itemNumber int) string {
 	return fmt.Sprintf("%s/support/%d", Project(baseURL, namespaceSlug, projectKey), itemNumber)
+}
+
+// Feed returns the absolute URL to the user's Feed page.
+func Feed(baseURL string) string {
+	return baseURL + "/user/feed"
+}
+
+// WorkItemAgentTab returns the work item page with ?tab=agent, which opens the
+// Agents dock on it. It mirrors itemAgentTabPath in web/src/utils/needsYou.ts.
+func WorkItemAgentTab(baseURL, namespaceSlug, projectKey string, itemNumber int) string {
+	return WorkItem(baseURL, namespaceSlug, projectKey, itemNumber) + "?tab=agent"
+}
+
+// WorkItemChat returns the work item page with ?tab=assistant, which opens the
+// dock on the item's chat; with a non-empty agentKey, on that agent's chat. It
+// mirrors itemChatPath in web/src/utils/needsYou.ts.
+func WorkItemChat(baseURL, namespaceSlug, projectKey string, itemNumber int, agentKey string) string {
+	u := WorkItem(baseURL, namespaceSlug, projectKey, itemNumber) + "?tab=assistant"
+	if agentKey != "" {
+		u += "&agent=" + url.QueryEscape(agentKey)
+	}
+	return u
 }

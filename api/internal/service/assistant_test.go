@@ -3925,6 +3925,95 @@ func TestAssistantService_TurnEnd_FailedJudgementStoresNothing(t *testing.T) {
 	}
 }
 
+// clearFailRepo fails its first fails ClearAttention calls and counts them all.
+type clearFailRepo struct {
+	*asvRepo
+	mu    sync.Mutex
+	fails int
+	calls int
+}
+
+func (r *clearFailRepo) ClearAttention(ctx context.Context, id uuid.UUID) (int64, error) {
+	r.mu.Lock()
+	r.calls++
+	fail := r.calls <= r.fails
+	r.mu.Unlock()
+	if fail {
+		return 0, errors.New("database down")
+	}
+	return r.asvRepo.ClearAttention(ctx, id)
+}
+
+func (r *clearFailRepo) clearCalls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+// A clear that fails as a turn starts is retried once at once: if the retry
+// gets through the turn is judged against the turn it returns, and if it fails
+// too the turn stays unjudged and the error is logged. Either way no verdict
+// of an earlier turn can be stored for this one.
+func TestAssistantService_TurnStart_RetriesAFailedClearOnce(t *testing.T) {
+	cases := []struct {
+		name   string
+		fails  int
+		judged bool
+	}{
+		{name: "fails once", fails: 1, judged: true},
+		{name: "fails twice", fails: 2, judged: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out logBuffer
+			logger := zerolog.New(&out)
+			e := newAsvEnvLogging(t, logger)
+			j := e.withJudge()
+			repo := &clearFailRepo{asvRepo: e.repo, fails: tc.fails}
+			e.svc.repo = repo
+			conv := e.itemConv(t, e.admin.UserID, 1)
+			ctx := logger.WithContext(context.Background())
+			if _, err := e.svc.Send(ctx, e.admin, conv, "hello", nil); err != nil {
+				t.Fatal(err)
+			}
+			for _, ev := range replyTurn("Which one?") {
+				e.streamOf(conv) <- ev
+			}
+			e.waitIdle(t, conv)
+			e.svc.judging.Wait()
+
+			if got := repo.clearCalls(); got != 2 {
+				t.Fatalf("ClearAttention called %d times, want 2", got)
+			}
+			if !tc.judged {
+				if got := j.turnsCopy(); len(got) != 0 {
+					t.Fatalf("judged %+v", got)
+				}
+				if sets := e.repo.attnSetsCopy(); len(sets) != 0 {
+					t.Fatalf("SetAttention %+v", sets)
+				}
+				if got := out.String(); !strings.Contains(got, "clearing an assistant chat's verdict") || !strings.Contains(got, `"level":"error"`) {
+					t.Fatalf("the failed clear is not logged: %s", got)
+				}
+				return
+			}
+			if got := j.turnsCopy(); len(got) != 1 {
+				t.Fatalf("judged %+v", got)
+			}
+			sets := e.repo.attnSetsCopy()
+			if len(sets) != 1 || sets[0].turn != 1 || !sets[0].landed {
+				t.Fatalf("SetAttention %+v, want one that landed for turn 1", sets)
+			}
+			if a := e.repo.conv(conv).Attention; a == nil || a.Verdict != attention.NeedsYou {
+				t.Fatalf("attention = %+v", a)
+			}
+			if got := out.String(); strings.Contains(got, "clearing an assistant chat's verdict") {
+				t.Fatalf("a clear that the retry fixed is logged: %s", got)
+			}
+		})
+	}
+}
+
 // attnFailRepo fails every SetAttention, as a database that is down does.
 type attnFailRepo struct{ *asvRepo }
 

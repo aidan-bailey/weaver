@@ -1124,13 +1124,17 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 // bumps the row's counter, and SetAttention writes only while the row is still
 // at the turn it judged, so the answer of a judgement still running for an
 // earlier turn matches no row. Call it after claiming the turn and before
-// SendTurn, holding the conv lock but not s.mu. A failed clear leaves the turn
-// unjudged.
+// SendTurn, holding the conv lock but not s.mu. A failed clear is retried once
+// at once; if that fails too the turn stays unjudged (attnTurn 0), and a
+// judgement still out for an earlier turn can store its verdict.
 func (s *AssistantService) startJudgedTurn(ctx context.Context, row *model.AssistantConversation, st *assistantState, gen int) {
 	if s.judge == nil || row.WorkItemID == nil || row.Temporary {
 		return
 	}
 	turn, err := s.repo.ClearAttention(ctx, row.ID)
+	if err != nil {
+		turn, err = s.repo.ClearAttention(ctx, row.ID)
+	}
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("conversation_id", row.ID.String()).Msg("clearing an assistant chat's verdict")
 		return

@@ -157,7 +157,7 @@ func (t *SendTask) process(send *model.RepoSend) {
 	ctx, cancel := context.WithTimeout(t.baseCtx, t.cfg.Timeout)
 	defer cancel()
 
-	err := t.sendOne(ctx, send)
+	token, err := t.sendOne(ctx, send)
 	if t.baseCtx.Err() != nil {
 		log.Info().Msg("send cancelled by shutdown; its lease will expire")
 		return
@@ -167,9 +167,10 @@ func (t *SendTask) process(send *model.RepoSend) {
 	if err != nil {
 		k, d := sendErrorKey(err)
 		state, key, detail = model.RepoSendFailed, &k, d
-		// err comes from gitmirror, which scrubs the credential from every
-		// text it keeps, so the reason is safe to log.
-		log.Warn().Err(err).Str("error_key", k).Msg("send failed")
+		// An error from gitmirror is already scrubbed; one from the credential
+		// resolver or the database never passed through it. Scrub them all
+		// against the token this send resolved before logging.
+		log.Warn().Str(zerolog.ErrorFieldName, gitmirror.Scrub(err.Error(), token)).Str("error_key", k).Msg("send failed")
 		if k == model.SendErrUpstreamMoved {
 			// Look again at once, so the next press sees GitHub's branch as it is.
 			t.requestSync(send.RepositoryID, log)
@@ -193,32 +194,38 @@ func (t *SendTask) requestSync(repoID uuid.UUID, log zerolog.Logger) {
 }
 
 // sendOne does a send's work: it loads the repository, resolves a
-// credential and pushes. It returns the first failure.
-func (t *SendTask) sendOne(ctx context.Context, send *model.RepoSend) error {
+// credential and pushes. It returns the first failure and the token it
+// resolved ("" before one was), so the caller can scrub what it logs.
+func (t *SendTask) sendOne(ctx context.Context, send *model.RepoSend) (token string, err error) {
 	repo, err := t.repos.GetByID(ctx, send.RepositoryID)
+	if errors.Is(err, model.ErrNotFound) {
+		// The only place model.ErrNotFound means the repository is gone.
+		return "", fmt.Errorf("loading repository: %w", errSendRepoNotFound)
+	}
 	if err != nil {
-		return fmt.Errorf("loading repository: %w", err)
+		return "", fmt.Errorf("loading repository: %w", err)
 	}
 	if repo.Provider != model.SourceRepoProviderGitHub {
-		return errSendProviderUnsupported
+		return "", errSendProviderUnsupported
 	}
-	token, err := t.creds.Resolve(ctx, repo)
+	token, err = t.creds.Resolve(ctx, repo)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if token == "" {
-		return errSendNoCredential
+		return "", errSendNoCredential
 	}
 	req := gitmirror.SendRequest{Branch: send.Branch, Commit: send.Commit}
 	if send.ExpectedUpstream != nil {
 		req.ExpectedUpstream = *send.ExpectedUpstream
 	}
-	return t.git.Send(ctx, filepath.Join(t.cfg.Dir, send.RepositoryID.String()+".git"), token, req)
+	return token, t.git.Send(ctx, filepath.Join(t.cfg.Dir, send.RepositoryID.String()+".git"), token, req)
 }
 
 var (
 	errSendProviderUnsupported = errors.New("the repository is not a GitHub repository")
 	errSendNoCredential        = errors.New("the repository has no token and no GitHub App installation")
+	errSendRepoNotFound        = errors.New("the repository is gone")
 )
 
 // sendErrorKey names a failed send: the key to store and, for a refusal by
@@ -228,6 +235,10 @@ func sendErrorKey(err error) (key, detail string) {
 	var rejected *gitmirror.SendRejectedError
 	switch {
 	case errors.As(err, &ce):
+		if ce.Key == model.SourceRepoErrFetchFailed {
+			// That key's text promises a retry, which a send never gets.
+			return model.SendErrFailed, ""
+		}
 		return ce.Key, ""
 	case errors.Is(err, errSendNoCredential):
 		return model.SendErrNoCredential, ""
@@ -250,7 +261,7 @@ func sendErrorKey(err error) (key, detail string) {
 		return model.SendErrTimeout, ""
 	case errors.Is(err, gitmirror.ErrHostBlocked):
 		return model.SourceRepoErrMirrorHostBlocked, ""
-	case errors.Is(err, vcs.ErrNotFound), errors.Is(err, model.ErrNotFound):
+	case errors.Is(err, vcs.ErrNotFound), errors.Is(err, errSendRepoNotFound):
 		return model.SourceRepoErrNotFound, ""
 	case errors.Is(err, vcs.ErrRateLimited):
 		return model.SourceRepoErrRateLimited, ""

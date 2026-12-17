@@ -155,11 +155,20 @@ func scrub(s, token string) string {
 	s = strings.ReplaceAll(s, basicAuth(token), "***")
 	s = strings.ReplaceAll(s, base64.StdEncoding.EncodeToString([]byte(token)), "***")
 	s = strings.ReplaceAll(s, token, "***")
-	if esc := url.QueryEscape(token); esc != token {
-		s = strings.ReplaceAll(s, esc, "***")
+	// The two escapes differ for a space (+ or %20) and some punctuation.
+	for _, esc := range []string{url.QueryEscape(token), url.PathEscape(token)} {
+		if esc != token {
+			s = strings.ReplaceAll(s, esc, "***")
+		}
 	}
 	return s
 }
+
+// Scrub is scrub for a caller outside the package that logs or stores an
+// error holding text that did not come through the runners (a credential
+// lookup, the database): it replaces the token in every form git's output can
+// show it.
+func Scrub(s, token string) string { return scrub(s, token) }
 
 var dumbNotFound = regexp.MustCompile(`repository '[^']*' not found`)
 

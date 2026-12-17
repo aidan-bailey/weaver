@@ -3,8 +3,10 @@ package workers
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -214,7 +216,10 @@ func TestSendErrorKey(t *testing.T) {
 		{"deadline", context.DeadlineExceeded, "send_timeout", ""},
 		{"host blocked", gitmirror.ErrHostBlocked, "mirror_host_blocked", ""},
 		{"not found", vcs.ErrNotFound, "repo_not_found", ""},
-		{"repository row gone", model.ErrNotFound, "repo_not_found", ""},
+		{"repository row gone", fmt.Errorf("loading repository: %w", errSendRepoNotFound), "repo_not_found", ""},
+		{"a not found that is not the repository's", fmt.Errorf("loading: %w", model.ErrNotFound), "send_failed", ""},
+		{"installation token could not be minted", &CredentialError{Key: "repo_fetch_failed", Err: errors.New("x")}, "send_failed", ""},
+		{"rate limited while minting a token", &CredentialError{Key: "repo_rate_limited", Err: vcs.ErrRateLimited}, "repo_rate_limited", ""},
 		{"rate limited", vcs.ErrRateLimited, "repo_rate_limited", ""},
 		{"anything else", errors.New("boom"), "send_failed", ""},
 	}
@@ -586,16 +591,57 @@ func TestSendTask_NothingDue(t *testing.T) {
 }
 
 func TestSendTask_NeverLogsTheToken(t *testing.T) {
+	// An error that holds the token in each form gitmirror scrubs: the task
+	// scrubs what it logs itself, as an error from Resolve or the database
+	// never passed through gitmirror.
+	const token = "ghs_tok"
 	h := newSendHarness(t, sendRow("feature", nil))
 	h.git.fn = func(context.Context, string, string, gitmirror.SendRequest) error {
-		return errors.New("git push failed")
+		return fmt.Errorf("git push failed: %s / %s / %s", token,
+			base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token)), url.QueryEscape(token))
 	}
 	task := h.task()
 	if err := task.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	task.wait()
-	if strings.Contains(h.logbuf.String(), "ghs_tok") {
-		t.Errorf("the log holds the token: %s", h.logbuf.String())
+	logged := h.logbuf.String()
+	if !strings.Contains(logged, "send failed") || !strings.Contains(logged, "***") {
+		t.Errorf("the log should hold the failure with the token as ***: %s", logged)
 	}
+	for _, form := range []string{token, base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))} {
+		if strings.Contains(logged, form) {
+			t.Errorf("the log holds %q: %s", form, logged)
+		}
+	}
+}
+
+func TestSendTask_ANotFoundThatIsNotTheRepositoryIsSendFailed(t *testing.T) {
+	// model.ErrNotFound is the repository's only where the repository is loaded.
+	t.Run("from the credential", func(t *testing.T) {
+		h := newSendHarness(t, sendRow("feature", nil))
+		h.creds = fakeCreds{err: model.ErrNotFound}
+		task := h.task()
+		if err := task.Run(context.Background()); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		task.wait()
+		if got := h.store.finished(); len(got) != 1 || got[0].errorKey != "send_failed" {
+			t.Errorf("finishes = %+v, want failed send_failed", got)
+		}
+	})
+	t.Run("from the push", func(t *testing.T) {
+		h := newSendHarness(t, sendRow("feature", nil))
+		h.git.fn = func(context.Context, string, string, gitmirror.SendRequest) error {
+			return fmt.Errorf("reading the copy: %w", model.ErrNotFound)
+		}
+		task := h.task()
+		if err := task.Run(context.Background()); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		task.wait()
+		if got := h.store.finished(); len(got) != 1 || got[0].errorKey != "send_failed" {
+			t.Errorf("finishes = %+v, want failed send_failed", got)
+		}
+	})
 }

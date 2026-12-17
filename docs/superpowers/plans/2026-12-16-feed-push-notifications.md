@@ -48,7 +48,7 @@ Found by the builders and reviewers on 2026-12-17, and applied in the task texts
 - **`AssistantDeps.AfterFunc` returns nothing** (Task 14): no timer is ever stopped.
 - **A modal's height limit leaves room for the insets** (Task 3), for every size and for top-placed modals.
 - **Task 10 added a guide of its own**, `docs/claude/web-push-on-iphone.md`; Task 15's guide links it.
-- **The migration is 000121, and `main` was merged before Task 14** (a task added while building, "13M"). While this branch was built, `main` took 000117 to 000120, so the pair was renamed inside the merge of `main` (`[ADEVT-1568] Merge main`), with the versions in its data test (120 before, 121 after) and the file name Task 13's backfill test reads. Task 1 below still tells the numbers as they stood that day.
+- **The migration is 000122, and `main` was merged twice more while building** (two tasks added along the way, "13M" before Task 14 and "16M" before the last gates). `main` first took 000117 to 000120, then 000121, so the pair was renamed inside each merge of `main` (`[ADEVT-1568] Merge main`): to 000121, then to 000122, each time with the versions in its data test (now 121 before, 122 after) and the file name Task 13's backfill test reads. Task 1 below still tells the numbers as they stood that day.
 - **Loom's `since` is `main`'s text** (the same merge). `main` gave `model.LoomSessionState` a `Since string` of its own and stores it as `loom_sessions.status_since`, so this branch's `*time.Time` field and its parsing in `applyState` went. `UpdateState` now binds `main`'s `$6` (the text) and `$7` (the sync time) and a new `$8`, the text parsed by `parseLoomSince` (RFC 3339 to UTC, NULL when blank or unparseable), and the wait rule reads `$7` and `$8` where Task 11's text below shows `$6` and `$7`. The rule is the same and was proven again against Postgres. Not taken: telling a new wait by comparing the stored `status_since` text, which would not depend on the two hosts' clocks; left as a follow-up.
 - **The check reads only `feature_assistant_waiting`** (Task 13), as the spec says. The Feed's chat list also hides chats while the assistant is switched off, so a chat that asked in the minute before an admin switches it off still buzzes. Left as a known limit.
 - **The whole-branch review ran before Task 16's gates**, in two halves (backend, web), followed by one wave of fixes, so that `make test`, `make test-db` and `make test-e2e` run once, on the tree that ships.
@@ -90,7 +90,7 @@ loom job run -d "<what>" --mem 3 -- nix develop -c sh -c '<command>'
 | `web/src/utils/pushDevice.ts` | Browser side effects: register, subscribe, turn off, re-store |
 | `web/src/api/push.ts`, `web/src/hooks/usePush.ts` | The four routes, and the public-key query |
 | `web/src/components/preferences/PushDeviceSection.tsx` | The "This device" section |
-| `api/internal/database/migrations/000121_feed_push.{up,down}.sql` | Tables, columns, backfills |
+| `api/internal/database/migrations/000122_feed_push.{up,down}.sql` | Tables, columns, backfills |
 | `api/internal/model/push.go` | `PushSubscription`, `DueSessionWait`, `DueChatWait`, `PushChatTarget` |
 | `api/internal/webpush/` | Endpoint rule, VAPID subject, payload, sender |
 | `api/internal/repository/push.go` | Subscriptions and the key pair |
@@ -408,7 +408,7 @@ git commit -m "[ADEVT-1568] An expired sign-in returns to the page it was on"
 ### Task 5: The migration and the models
 
 **Files:**
-- Create: `api/internal/database/migrations/000121_feed_push.up.sql`, `.down.sql` (through `make migrate-new name=feed_push`)
+- Create: `api/internal/database/migrations/000122_feed_push.up.sql`, `.down.sql` (through `make migrate-new name=feed_push`)
 - Create: `api/internal/model/push.go`
 - Modify: `api/internal/model/errors.go`, `api/internal/model/loom_session.go:239-244`
 
@@ -470,7 +470,7 @@ var ErrTooManyRequests = errors.New("too many requests") // errors.go
 
 `LoomSessionState` gains `Since *time.Time` ("when loom last changed the session's status; nil when loom sent none or it does not parse").
 
-- [ ] **Step 1: Create the pair** — `make migrate-new name=feed_push`. Expected: `000121_feed_push.up.sql` and `.down.sql`.
+- [ ] **Step 1: Create the pair** — `make migrate-new name=feed_push`. Expected: `000122_feed_push.up.sql` and `.down.sql`.
 
 - [ ] **Step 2: Write the up migration**
 
@@ -522,7 +522,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add api/internal/database/migrations/000121_feed_push.up.sql api/internal/database/migrations/000121_feed_push.down.sql api/internal/model/push.go api/internal/model/errors.go api/internal/model/loom_session.go
+git add api/internal/database/migrations/000122_feed_push.up.sql api/internal/database/migrations/000122_feed_push.down.sql api/internal/model/push.go api/internal/model/errors.go api/internal/model/loom_session.go
 git commit -m "[ADEVT-1568] Tables and columns for devices, the server's key pair and waits"
 ```
 
@@ -1348,7 +1348,7 @@ func TestDB_Attention_ANewTurnOrVerdictClearsTheMark(t *testing.T)
 // claimed; ClearAttention → attention_notified_at is null; SetAttention again → null, and due again a minute after it
 func TestDB_FeedPushBackfill_LeavesNothingDue(t *testing.T)
 // a waiting session and a chat with a verdict, their new columns set to null as before the migration; run the UPDATE
-// statements of migrations/000121_feed_push.up.sql (read the file from disk, drop its "--" comment lines, split on ";", keep those starting "UPDATE", and require exactly two)
+// statements of migrations/000122_feed_push.up.sql (read the file from disk, drop its "--" comment lines, split on ";", keep those starting "UPDATE", and require exactly two)
 // with runSQL; ClaimDueWaits and ClaimDueAttention with startedBy an hour ahead → none
 ```
 
@@ -1522,7 +1522,7 @@ git commit -m "[ADEVT-1568] Docs: phone notifications, installing on an iPhone, 
 
 **Files:** none of your own.
 
-- [ ] **Step 1: Merge `main` again** — `git merge -m "[ADEVT-1568] Merge main" main` (never git's own merge message: every commit carries the prefix). If it brought a migration numbered 000121 or above, renumber this branch's pair to the next free number (`git mv`), and run `make lint-docs` again.
+- [ ] **Step 1: Merge `main` again** — `git merge -m "[ADEVT-1568] Merge main" main` (never git's own merge message: every commit carries the prefix). If it brought a migration numbered 000122 or above, renumber this branch's pair to the next free number (`git mv`), and run `make lint-docs` again.
 
 - [ ] **Step 2: Unit gates** — `GOFLAGS=-p=2 make test` (submit with `--mem 4`). Expected: Go, MCP, web (lint, Vitest, build), docs lint and CI lint all pass; `api/internal/webpush` shows coverage ≥ 80%, and `service`, `handler` and `repository` are no lower than on `main`.
 

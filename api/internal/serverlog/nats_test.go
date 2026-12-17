@@ -1144,6 +1144,26 @@ func TestConsumer_UndecodableMessageIsTerminated(t *testing.T) {
 	}
 }
 
+// A refused batch's pass can take the batch's write timeout and then a
+// single's: a message the server redelivers within that time would be written
+// twice and its poison count raised twice in one pass.
+func TestConsumer_AckWaitOutlastsAPass(t *testing.T) {
+	_, url := startTestNATS(t)
+	js := newTestJS(t, url)
+	const writeTimeout = 20 * time.Second // over half the server's default 30 s ack wait
+	startConsumer(t, js, &recordingSink{}, ConsumerOptions{MaxWait: 100 * time.Millisecond, WriteTimeout: writeTimeout})
+
+	var info *nats.ConsumerInfo
+	eventually(t, "the consumer to be created", func() bool {
+		var err error
+		info, err = js.ConsumerInfo(StreamName, ConsumerName)
+		return err == nil
+	})
+	if info.Config.AckWait < 2*writeTimeout {
+		t.Errorf("ack wait = %s, want at least %s (a batch timeout and a single's)", info.Config.AckWait, 2*writeTimeout)
+	}
+}
+
 func TestConsumer_RunReturnsPromptlyWhileWaitingInFetch(t *testing.T) {
 	_, url := startTestNATS(t)
 	js := newTestJS(t, url)

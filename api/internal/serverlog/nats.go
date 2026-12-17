@@ -355,6 +355,10 @@ func (c *Consumer) subscribe(ctx context.Context) (*nats.Subscription, context.C
 		AckPolicy:     nats.AckExplicitPolicy,
 		MaxDeliver:    -1, // an outage may redeliver a good entry many times
 		MaxAckPending: maxAckPending,
+		// Above the worst pass of one batch timeout plus one single timeout,
+		// so the server does not deliver a batch again while its pass is still
+		// writing it one entry at a time.
+		AckWait: 3 * c.o.WriteTimeout,
 	}, nats.Context(setupCtx)); err != nil {
 		return nil, nil, fmt.Errorf("creating consumer %s: %w", ConsumerName, err)
 	}

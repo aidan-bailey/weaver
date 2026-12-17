@@ -465,6 +465,24 @@ func TestClassifyToolError(t *testing.T) {
 	equal(t, "OSError: bad a.go in (.)", qe.Text)
 }
 
+func TestClassifyToolError_OtherRepositoryPathIsKept(t *testing.T) {
+	id := uuid.MustParse("6f1b8f0e-7a64-4d59-9c0e-3a1d6c1f2b11")
+	other := "/var/lib/serena/checkouts/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+	var qe *QueryError
+	err := classifyToolError("Error executing tool find_symbol: OSError: bad "+other+"/a.go in ("+other+")", id)
+	asErr(t, err, &qe)
+	equal(t, "OSError: bad "+other+"/a.go in ("+other+")", qe.Text)
+}
+
+func TestClassifyToolError_KeepsWhatIsGluedToThePath(t *testing.T) {
+	id := uuid.MustParse("6f1b8f0e-7a64-4d59-9c0e-3a1d6c1f2b11")
+	root := "/var/lib/serena/checkouts/" + id.String()
+	var qe *QueryError
+	err := classifyToolError("Error executing tool find_symbol: OSError: path="+root+"/a.go root="+root, id)
+	asErr(t, err, &qe)
+	equal(t, "OSError: path=a.go root=.", qe.Text)
+}
+
 func TestClassifyToolError_AmbiguousWithoutAList(t *testing.T) {
 	var amb *AmbiguousError
 	err := classifyToolError("Error executing tool find_referencing_symbols: ValueError: Found multiple 2 symbols matching 'x'. They are: not json", uuid.New())

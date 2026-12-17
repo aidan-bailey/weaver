@@ -310,14 +310,28 @@ var toolErrorPrefix = regexp.MustCompile(`^Error executing tool \S+: `)
 
 var multipleSymbols = regexp.MustCompile(`Found multiple \d+ symbols matching`)
 
+// checkoutPath matches an absolute path to a checkout's root or to a file in it,
+// whichever repository's: the path starts at a slash, so a prefix glued to it
+// (path=/…) stays. Group 1 is the checkout's ID, group 2 the slash that ends
+// the root, empty when the path stops there.
+var checkoutPath = regexp.MustCompile(`/[^\s'"(]*/checkouts/([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})(/?)`)
+
 // classifyToolError turns the text of an isError answer into one of the
 // package's errors. repoID names the checkout whose absolute path Serena put in
-// the text; it is rewritten as a repository path.
+// the text; it is rewritten as a repository path, and another repository's
+// path is left as it is.
 func classifyToolError(text string, repoID uuid.UUID) error {
 	text = toolErrorPrefix.ReplaceAllString(strings.TrimSpace(text), "")
-	id := regexp.QuoteMeta(repoID.String())
-	text = regexp.MustCompile(`[^\s'"(]+/checkouts/`+id+`/`).ReplaceAllString(text, "")
-	text = regexp.MustCompile(`[^\s'"(]+/checkouts/`+id).ReplaceAllString(text, ".")
+	text = checkoutPath.ReplaceAllStringFunc(text, func(match string) string {
+		m := checkoutPath.FindStringSubmatch(match)
+		switch {
+		case m[1] != repoID.String():
+			return match
+		case m[2] == "/":
+			return ""
+		}
+		return "."
+	})
 
 	switch {
 	case strings.HasPrefix(text, "FileNotFoundError:"):

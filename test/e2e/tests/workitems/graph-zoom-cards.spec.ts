@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
-import { test, expect } from '../../lib/fixtures';
+import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
+import { setUpAgentItem, startAgentAndWait } from '../../lib/loom';
 import {
   canvas,
   cardIds,
@@ -369,6 +370,63 @@ test.describe('Graph cards by zoom', () => {
     await page.keyboard.press('Escape');
     await expect(zoomCard(page, id)).toBeVisible();
     await expect(zoomCard(page, id)).toHaveAttribute('data-faded', 'true');
+  });
+
+  test("a full card opens with its top on its small card's top, with and without an agent row", async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    // The start's set-up, the session's first sync and two passes outrun Playwright's 30 s default.
+    test.setTimeout(120_000);
+    const { repo, item, displayId: agentId } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      const plain = await itemIn(request, testUser, testProject.key, 'No agent here', []);
+      await relate(request, testUser, testProject.key, plain, { display_id: agentId });
+      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+
+      // The dock open from the start, so a selection moves nothing on the canvas.
+      await api.setPreference(request, testUser.token, 'dock_open', true);
+      // The small card is sized in rem: at the default root font size, then at the large one (the test user's own
+      // preference, gone with the user).
+      for (const [fontSize, rootPx] of [[null, '17.6px'], ['large', '19.4px']] as const) {
+        if (fontSize) await api.setPreference(request, testUser.token, 'fontSize', fontSize);
+        await page.goto(`/d/projects/${testProject.key}/graph`);
+        await waitReady(page);
+        await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe(rootPx);
+        await expect(page.getByTestId('dock')).toBeVisible();
+        await expect.poll(() => nodeState(page, agentId).then((n) => n?.agentMark ?? null), { timeout: 15_000 }).not.toBeNull();
+
+        const heights: Record<string, number> = {};
+        for (const [id, hasAgentRow] of [[plain.display_id, false], [agentId, true]] as const) {
+          await zoomIntoCardsOf(page, [id]);
+          const small = zoomCard(page, id);
+          // The header and the title, and the agent's line under them when it has one.
+          await expect.poll(() => small.evaluate((el) => el.firstElementChild!.children.length)).toBe(hasAgentRow ? 3 : 2);
+          const before = (await small.boundingBox())!;
+          heights[id] = before.height;
+          const hit = (await cardHitPoint(page, id))!;
+          await page.waitForTimeout(DOUBLE_CLICK_WINDOW_MS);
+          await page.mouse.click(hit.x, hit.y);
+          await expect.poll(() => selectedNode(page)).toBe(id);
+          const card = selectionCard(page);
+          await expect(card).toContainText(id);
+          await expect
+            .poll(async () => Math.abs((await card.boundingBox())!.y - before.y), {
+              message: `${id}'s full card is not level with its small card at a ${rootPx} root`,
+            })
+            .toBeLessThanOrEqual(1);
+          await page.keyboard.press('Escape');
+          await expect(selectionCard(page)).toHaveCount(0);
+          await fit(page);
+        }
+        // The agent row adds one line to the card.
+        expect(heights[agentId]).toBeGreaterThan(heights[plain.display_id]);
+      }
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
   });
 
   test('a node hidden by the unlinked toggle has no card', async ({ request, testUser, testProject, page }) => {

@@ -48,14 +48,14 @@ export function useAssistantAgentOptions() {
 
 /**
  * What an agent change refreshes: the admin list, and the dock's agents and tabs, which show an
- * agent's name and icon (and lose a deleted agent's chats).
+ * agent's name and icon (and lose a deleted agent's chats). It starts the refetches and returns
+ * nothing: a mutation's onSettled that returned them would keep `mutateAsync` pending, and Save
+ * disabled, until the list, the dock's agents and the tabs had all answered.
  */
 function invalidateAfterChange(qc: QueryClient) {
-  return Promise.all([
-    qc.invalidateQueries({ queryKey: LIST_KEY }),
-    qc.invalidateQueries({ queryKey: ASSISTANT_AGENTS_KEY }), // the dock's list of agents
-    qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY }),
-  ])
+  void qc.invalidateQueries({ queryKey: LIST_KEY })
+  void qc.invalidateQueries({ queryKey: ASSISTANT_AGENTS_KEY }) // the dock's list of agents
+  void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
 }
 
 export function useCreateAssistantAgent() {
@@ -63,7 +63,9 @@ export function useCreateAssistantAgent() {
   return useMutation({
     mutationFn: (body: AssistantAgentCreate) => assistantAgentsAdminApi.create(body),
     onSuccess: (agent: AssistantAgentDetail) => qc.setQueryData(agentKey(agent.key), agent),
-    onSettled: () => invalidateAfterChange(qc),
+    onSettled: () => {
+      invalidateAfterChange(qc)
+    },
   })
 }
 
@@ -72,7 +74,9 @@ export function useUpdateAssistantAgent() {
   return useMutation({
     mutationFn: ({ key, patch }: { key: string; patch: AssistantAgentPatch }) => assistantAgentsAdminApi.update(key, patch),
     onSuccess: (agent: AssistantAgentDetail) => qc.setQueryData(agentKey(agent.key), agent),
-    onSettled: () => invalidateAfterChange(qc),
+    onSettled: () => {
+      invalidateAfterChange(qc)
+    },
   })
 }
 
@@ -81,7 +85,9 @@ export function useResetAssistantAgentInstructions() {
   return useMutation({
     mutationFn: (key: string) => assistantAgentsAdminApi.resetInstructions(key),
     onSuccess: (agent: AssistantAgentDetail) => qc.setQueryData(agentKey(agent.key), agent),
-    onSettled: () => invalidateAfterChange(qc),
+    onSettled: () => {
+      invalidateAfterChange(qc)
+    },
   })
 }
 
@@ -91,10 +97,11 @@ export function useDeleteAssistantAgent() {
   return useMutation({
     mutationFn: (key: string) => assistantAgentsAdminApi.remove(key),
     // The deleted agent's own query goes too, or browser Back within gcTime shows its old editor until
-    // the refetch answers 404. It goes last, so the caller's navigation follows at once: the page still
-    // observes the query here, and a render in between would ask for the agent again.
-    onSettled: async (_data, err, key) => {
-      await invalidateAfterChange(qc)
+    // the refetch answers 404. It goes after the invalidations start, with nothing awaited, so the
+    // caller's navigation follows at once: the page still observes the query here, and a render in
+    // between would ask for the agent again.
+    onSettled: (_data, err, key) => {
+      invalidateAfterChange(qc)
       if (!err) qc.removeQueries({ queryKey: agentKey(key) })
     },
   })

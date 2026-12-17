@@ -3,6 +3,7 @@ import en from '@/i18n/en.json'
 import type { ItemFinding } from '@/api/itemChecks'
 import {
   FINDING_KINDS,
+  failedChangeFor,
   PAUSED_REASONS,
   clipPausedMessage,
   findingKindKey,
@@ -174,5 +175,30 @@ describe('problemsHeadingKey', () => {
   it('names keys that exist in en.json', () => {
     expect(enKeys[problemsHeadingKey(0, 1)]).toBe('No open problems')
     expect(enKeys[problemsHeadingKey(1, 0)]).toContain('{{n}}')
+  })
+})
+
+describe('failedChangeFor', () => {
+  const failure = { findingId: 'a', error: new Error('boom'), updatedAt: 100 }
+
+  it('shows a failure under the finding it names while the findings are the ones it saw', () => {
+    expect(failedChangeFor(failure, 'a', 100)).toBe(failure)
+  })
+
+  it('shows nothing under another finding', () => {
+    expect(failedChangeFor(failure, 'b', 100)).toBeNull()
+  })
+
+  it('shows nothing once the findings were refetched', () => {
+    expect(failedChangeFor(failure, 'a', 101)).toBeNull()
+  })
+
+  it('shows nothing without a failure', () => {
+    expect(failedChangeFor(null, 'a', 100)).toBeNull()
+  })
+
+  it('keeps a failure whose error is not truthy', () => {
+    const empty = { findingId: 'a', error: undefined, updatedAt: 5 }
+    expect(failedChangeFor(empty, 'a', 5)).toBe(empty)
   })
 })

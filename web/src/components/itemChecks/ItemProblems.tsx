@@ -8,7 +8,14 @@ import type { ItemFinding } from '@/api/itemChecks'
 import { useDismissFinding, useItemChecksOn, useItemFindings, useRestoreFinding } from '@/hooks/useItemChecks'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { getLocalizedError } from '@/utils/apiError'
-import { findingKindKey, findingStatementKeys, problemsHeadingKey, splitFindings } from '@/utils/itemChecks'
+import {
+  failedChangeFor,
+  findingKindKey,
+  findingStatementKeys,
+  problemsHeadingKey,
+  splitFindings,
+  type FindingChangeFailure,
+} from '@/utils/itemChecks'
 
 interface ItemProblemsProps {
   projectKey: string
@@ -30,7 +37,7 @@ export function ItemProblems({ projectKey, itemNumber, readOnly }: ItemProblemsP
   const dismiss = useDismissFinding(projectKey, itemNumber)
   const restore = useRestoreFinding(projectKey, itemNumber)
   const [showDismissed, setShowDismissed] = useState(false)
-  const [changeError, setChangeError] = useState<unknown>(null)
+  const [failure, setFailure] = useState<FindingChangeFailure | null>(null)
 
   if (!on) return null
   if (!findings.isError && (findings.isLoading || !findings.data || findings.data.length === 0)) return null
@@ -38,17 +45,19 @@ export function ItemProblems({ projectKey, itemNumber, readOnly }: ItemProblemsP
   const { open, dismissed } = splitFindings(findings.data ?? [])
   const busy = dismiss.isPending || restore.isPending
 
-  async function change(run: () => Promise<void>) {
-    setChangeError(null)
+  // The failure shows under its finding's row until the findings are refetched or the toggle changes.
+  async function change(findingId: string, run: () => Promise<void>) {
+    setFailure(null)
     try {
       await run()
-    } catch (err) {
-      setChangeError(err)
+    } catch (error) {
+      setFailure({ findingId, error, updatedAt: findings.dataUpdatedAt })
     }
   }
 
   function renderRow(f: ItemFinding, isDismissed: boolean) {
     const [hereKey, thereKey] = findingStatementKeys(f.kind)
+    const rowFailure = failedChangeFor(failure, f.id, findings.dataUpdatedAt)
     const statements: [string, string][] = [
       [hereKey, f.statement],
       [thereKey, f.other_statement],
@@ -95,7 +104,7 @@ export function ItemProblems({ projectKey, itemNumber, readOnly }: ItemProblemsP
               className="ml-auto"
               disabled={busy}
               data-testid={isDismissed ? 'item-problem-restore' : 'item-problem-dismiss'}
-              onClick={() => change(() => (isDismissed ? restore : dismiss).mutateAsync(f.id))}
+              onClick={() => change(f.id, () => (isDismissed ? restore : dismiss).mutateAsync(f.id))}
             >
               {t(isDismissed ? 'itemChecks.problems.restore' : 'itemChecks.problems.dismiss')}
             </Button>
@@ -109,6 +118,11 @@ export function ItemProblems({ projectKey, itemNumber, readOnly }: ItemProblemsP
           ) : null,
         )}
         {f.explanation && <p className="text-xs text-gray-600 dark:text-gray-400 pl-6">{f.explanation}</p>}
+        {rowFailure && (
+          <p role="alert" className="text-xs text-red-600 dark:text-red-400 pl-6">
+            {getLocalizedError(rowFailure.error, t, 'itemChecks.problems.changeFailed')}
+          </p>
+        )}
       </li>
     )
   }
@@ -134,18 +148,16 @@ export function ItemProblems({ projectKey, itemNumber, readOnly }: ItemProblemsP
           {open.map((f) => renderRow(f, false))}
         </ul>
       )}
-      {changeError != null && (
-        <p role="alert" className="px-3 py-2 text-sm text-red-600 dark:text-red-400">
-          {getLocalizedError(changeError, t, 'itemChecks.problems.changeFailed')}
-        </p>
-      )}
       {dismissed.length > 0 && (
         <div className="border-t border-gray-100 dark:border-gray-700/60">
           <button
             type="button"
             data-testid="item-problems-dismissed-toggle"
             aria-expanded={showDismissed}
-            onClick={() => setShowDismissed((v) => !v)}
+            onClick={() => {
+              setShowDismissed((v) => !v)
+              setFailure(null)
+            }}
             className="px-3 py-2 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
           >
             {t('itemChecks.problems.dismissed', { count: dismissed.length })} ·{' '}

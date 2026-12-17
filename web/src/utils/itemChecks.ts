@@ -75,3 +75,23 @@ export function findingStatementKeys(kind: FindingKind): [string, string] {
     ? ['itemChecks.problems.description', 'itemChecks.problems.comments']
     : ['itemChecks.problems.here', 'itemChecks.problems.there']
 }
+
+/** A failed Dismiss or Restore: which finding it was for, what failed, and the findings' fetch time it saw. */
+export interface FindingChangeFailure {
+  findingId: string
+  error: unknown
+  updatedAt: number
+}
+
+/**
+ * The failure to show under a finding's row: the one that names it, while the
+ * findings are still the fetch it saw. A refetch (a later fetch time) makes the
+ * failure stale, and a failure for another finding is not this row's.
+ */
+export function failedChangeFor(
+  failure: FindingChangeFailure | null,
+  findingId: string,
+  updatedAt: number,
+): FindingChangeFailure | null {
+  return failure !== null && failure.findingId === findingId && failure.updatedAt === updatedAt ? failure : null
+}

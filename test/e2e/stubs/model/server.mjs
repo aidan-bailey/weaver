@@ -56,7 +56,8 @@ function itemCheck(res, body, text) {
     const m = FINDING_LINE.exec(line)
     if (!m) continue
     const [, kind, otherID, confidence] = m
-    const candidate = candidates.find((c) => c.startsWith(otherID))
+    // A block opens `<DISPLAY-ID> (<type>, ...`, so compare the whole ID: `X-1` is a prefix of `X-12`.
+    const candidate = candidates.find((c) => c.split(' ')[0] === otherID)
     findings.push({
       other: Number(otherID.slice(otherID.lastIndexOf('-') + 1)),
       kind,

@@ -47,3 +47,30 @@ func TestConfig_ItemCheckDurations(t *testing.T) {
 		})
 	}
 }
+
+func TestEnvDuration(t *testing.T) {
+	const def = 45 * time.Second
+	tests := []struct {
+		name, value string
+		want        time.Duration
+	}{
+		{"unset keeps the default", "", def},
+		{"a duration is read", "5s", 5 * time.Second},
+		{"unparsable keeps the default", "nope", def},
+		{"zero keeps the default", "0s", def},
+		{"negative keeps the default", "-5s", def},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			getenv := func(name string) string {
+				if name != "SOME_INTERVAL" {
+					t.Errorf("read %s, want SOME_INTERVAL", name)
+				}
+				return tt.value
+			}
+			if got := envDuration(getenv, "SOME_INTERVAL", def); got != tt.want {
+				t.Errorf("envDuration = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}

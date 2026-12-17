@@ -150,12 +150,7 @@ func Load() (*Config, error) {
 		}
 	}
 
-	loginFailureWindow := DefaultLoginFailureWindow
-	if v := os.Getenv("LOGIN_FAILURE_WINDOW"); v != "" {
-		if parsed, err := time.ParseDuration(v); err == nil && parsed > 0 {
-			loginFailureWindow = parsed
-		}
-	}
+	loginFailureWindow := envDuration(os.Getenv, "LOGIN_FAILURE_WINDOW", DefaultLoginFailureWindow)
 
 	jwtSecret := os.Getenv("JWT_SECRET")
 	if jwtSecret == "" {
@@ -194,40 +189,11 @@ func Load() (*Config, error) {
 		}
 	}
 
-	slaMonitorInterval := 60 * time.Second
-	if v := os.Getenv("SLA_MONITOR_INTERVAL"); v != "" {
-		if parsed, err := time.ParseDuration(v); err == nil && parsed > 0 {
-			slaMonitorInterval = parsed
-		}
-	}
-
-	itemCheckInterval := 30 * time.Second
-	if v := os.Getenv("ITEM_CHECK_INTERVAL"); v != "" {
-		if parsed, err := time.ParseDuration(v); err == nil && parsed > 0 {
-			itemCheckInterval = parsed
-		}
-	}
-
-	itemCheckDelay := 2 * time.Minute
-	if v := os.Getenv("ITEM_CHECK_DELAY"); v != "" {
-		if parsed, err := time.ParseDuration(v); err == nil && parsed > 0 {
-			itemCheckDelay = parsed
-		}
-	}
-
-	tokenCleanupInterval := 1 * time.Hour
-	if v := os.Getenv("TOKEN_CLEANUP_INTERVAL"); v != "" {
-		if parsed, err := time.ParseDuration(v); err == nil && parsed > 0 {
-			tokenCleanupInterval = parsed
-		}
-	}
-
-	repoSyncInterval := 1 * time.Hour
-	if v := os.Getenv("REPO_SYNC_INTERVAL"); v != "" {
-		if parsed, err := time.ParseDuration(v); err == nil && parsed > 0 {
-			repoSyncInterval = parsed
-		}
-	}
+	slaMonitorInterval := envDuration(os.Getenv, "SLA_MONITOR_INTERVAL", 60*time.Second)
+	itemCheckInterval := envDuration(os.Getenv, "ITEM_CHECK_INTERVAL", 30*time.Second)
+	itemCheckDelay := envDuration(os.Getenv, "ITEM_CHECK_DELAY", 2*time.Minute)
+	tokenCleanupInterval := envDuration(os.Getenv, "TOKEN_CLEANUP_INTERVAL", time.Hour)
+	repoSyncInterval := envDuration(os.Getenv, "REPO_SYNC_INTERVAL", time.Hour)
 
 	cfg := &Config{
 		DatabaseURL:           databaseURL,
@@ -281,6 +247,15 @@ func Load() (*Config, error) {
 // ListenAddr returns the host:port string for the HTTP server.
 func (c *Config) ListenAddr() string {
 	return c.APIHost + ":" + c.APIPort
+}
+
+// envDuration reads a positive duration from the variable name; an unset,
+// unparsable or non-positive value keeps def.
+func envDuration(getenv func(string) string, name string, def time.Duration) time.Duration {
+	if d, err := time.ParseDuration(getenv(name)); err == nil && d > 0 {
+		return d
+	}
+	return def
 }
 
 func envOrDefault(key, fallback string) string {

@@ -94,13 +94,31 @@ async function withMergedStatusWorkflow(request: APIRequestContext, testUser: Te
   }
 }
 
-/** Presses Merge on the pull request's page and confirms, with the stub's session given the head the page names. */
-async function mergeThroughPage(page: Page, request: APIRequestContext, testUser: TestUser, testProject: TestProject, item: Item, pr: { repoId: string; number: number; path: string }) {
+/**
+ * Presses Merge on the pull request's page and confirms, with the stub's session given the head the page names. The
+ * dialog's tick for closing the session is left as it starts (on), or with `closeSession: false` checked to be on and
+ * turned off.
+ */
+async function mergeThroughPage(
+  page: Page,
+  request: APIRequestContext,
+  testUser: TestUser,
+  testProject: TestProject,
+  item: Item,
+  pr: { repoId: string; number: number; path: string },
+  { closeSession = true }: { closeSession?: boolean } = {},
+) {
   const head = await pullHead(request, testUser, testProject.key, pr.repoId, pr.number);
   await setStubDiff(request, await loomSessionId(request, testUser, testProject.key, item.item_number), { head });
   await page.goto(pr.path);
   await page.getByTestId('pull-request-merge').click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Merge', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  if (!closeSession) {
+    const tick = dialog.getByTestId('merge-close-session');
+    await expect(tick).toBeChecked();
+    await tick.uncheck();
+  }
+  await dialog.getByRole('button', { name: 'Merge', exact: true }).click();
   await expect(page.getByText('Merged', { exact: true })).toBeVisible();
 }
 
@@ -531,11 +549,20 @@ test.describe('Pull requests', () => {
         });
         try {
           const teammatePage = await context.newPage();
-          await mergeThroughPage(teammatePage, request, testUser, testProject, item, pr);
+          // A member may close the session, so the teammate's dialog offers the tick, on. It goes off here: the page's
+          // own close after the merge would end the session too, and the live session below would no longer show that
+          // the refused End session action did not run.
+          const closes: string[] = [];
+          teammatePage.on('request', (r) => isCloseOf(testProject.key, item.item_number)(r) && closes.push(r.url()));
+          await mergeThroughPage(teammatePage, request, testUser, testProject, item, pr, { closeSession: false });
           // The move is made, and its Review -> Done action is refused for want of the assignee.
           await expect(teammatePage.getByTestId('pull-request-item-move-notices')).toContainText(
             `${displayId}: Moved from Review to Done, but action 1 of 1 (End session) failed: Assign the item to yourself to run its transition actions.`,
           );
+          // The page asks for its close as soon as the merge answers, before this notice shows; 2 s more lets a close
+          // already started reach the record.
+          await teammatePage.waitForTimeout(2000);
+          expect(closes).toEqual([]);
         } finally {
           await context.close();
         }

@@ -355,13 +355,15 @@ describe('createRefetchThrottle', () => {
       expect(run).toHaveBeenCalledTimes(3)
     })
 
-    it('does not time out a run that settled in time', async () => {
+    it('does not time out a run that settled in time, and leaves no timer behind it', async () => {
       const { run, settle } = runs()
       const th = createRefetchThrottle(run, gap)
       th.signal()
       await vi.advanceTimersByTimeAsync(1000)
       settle[0].resolve()
       await vi.advanceTimersByTimeAsync(gap)
+      // Idle again: the settled run's timeout was cleared, not left pending to fire later.
+      expect(vi.getTimerCount()).toBe(0)
       th.signal()
       expect(run).toHaveBeenCalledTimes(2)
       th.signal() // owed, to run once the second run ends; the first run's timeout must not end it

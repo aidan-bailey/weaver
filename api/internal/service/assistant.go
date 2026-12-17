@@ -210,7 +210,6 @@ type AssistantService struct {
 	agents        AssistantAgentResolver
 	judge         AssistantJudge
 	screens       AssistantScreenStore
-	logger        zerolog.Logger
 	log           ActivityRecorder
 	baseURL       string
 	runDefault    int
@@ -287,7 +286,7 @@ func NewAssistantService(d AssistantDeps) *AssistantService {
 	return &AssistantService{
 		repo: d.Repo, runner: d.Runner, settings: d.Settings, keys: d.KeyMinter, revoker: d.KeyRevoker,
 		savedSearches: d.SavedSearches, projects: d.Projects, workflows: d.Workflows, namespaces: d.Namespaces, workItems: d.WorkItems,
-		users: d.Users, skills: d.Skills, tags: d.Tags, agents: d.Agents, judge: d.Judge, screens: d.Screens, logger: logger, log: d.Log, baseURL: strings.TrimRight(d.BaseURL, "/"), runDefault: runConcurrencyDefault(d.RunConcurrency), now: now, retryBase: time.Second,
+		users: d.Users, skills: d.Skills, tags: d.Tags, agents: d.Agents, judge: d.Judge, screens: d.Screens, log: d.Log, baseURL: strings.TrimRight(d.BaseURL, "/"), runDefault: runConcurrencyDefault(d.RunConcurrency), now: now, retryBase: time.Second,
 		hub: newAssistantHub(), bg: bg, stopBg: stop, states: map[uuid.UUID]*assistantState{},
 		convLocks: map[uuid.UUID]*sync.Mutex{}, capLocks: map[uuid.UUID]*sync.Mutex{},
 		views: map[uuid.UUID]*sync.RWMutex{},

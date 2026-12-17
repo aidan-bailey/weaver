@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -844,16 +845,27 @@ func TestAssistantAgentDelete(t *testing.T) {
 	}
 }
 
+// A close that fails once the agent is deleted is logged with the agent's key
+// and not returned: the delete stands, and a retry would answer that the agent
+// is unknown.
 func TestAssistantAgentDelete_CloseErrorAfterDelete(t *testing.T) {
 	custom := aagCustom("Critic", assistant.ToolSetReader, assistant.UnattendedOff, "x")
 	s, _, chats := newAagManaged(custom)
 	chats.err = errors.New("runner down")
-	ctx := context.Background()
-	if err := s.Delete(ctx, aagAdmin, "critic"); err == nil || !errors.Is(err, chats.err) {
-		t.Fatalf("err = %v, want the close error", err)
+	var out logBuffer
+	ctx := zerolog.New(&out).WithContext(context.Background())
+	if err := s.Delete(ctx, aagAdmin, "critic"); err != nil {
+		t.Fatalf("err = %v, want the delete to answer success", err)
+	}
+	if _, closes := chats.calls(); !slices.Equal(closes, []uuid.UUID{custom.ID}) {
+		t.Fatalf("closes %v, want [%s]", closes, custom.ID)
 	}
 	if _, err := s.ResolveByKey(ctx, "critic"); errKey(err) != "assistant_agent_unknown" {
 		t.Fatalf("the delete did not stand: %v", err)
+	}
+	got := out.String()
+	if !strings.Contains(got, `"level":"warn"`) || !strings.Contains(got, `"agent_key":"critic"`) || !strings.Contains(got, "runner down") {
+		t.Fatalf("log = %s, want a warning with the agent key and the error", got)
 	}
 }
 

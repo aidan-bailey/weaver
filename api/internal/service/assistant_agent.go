@@ -641,7 +641,9 @@ func (s *AssistantAgentService) Update(ctx context.Context, info *model.AuthInfo
 }
 
 // Delete deletes a custom agent and closes its open chats. A close that fails
-// is returned after the delete stands.
+// is logged and not returned: the delete stands, so the caller is answered
+// success, and a chat left open refuses its next send because its agent is
+// gone.
 func (s *AssistantAgentService) Delete(ctx context.Context, info *model.AuthInfo, key string) error {
 	if err := requireAdmin(info); err != nil {
 		return err
@@ -663,7 +665,7 @@ func (s *AssistantAgentService) Delete(ctx context.Context, info *model.AuthInfo
 	}
 	if s.chats != nil && rowPlace(row) == assistant.PlaceChat { // a session agent has no chats
 		if err := s.chats.CloseAgentChats(ctx, row.ID); err != nil {
-			return fmt.Errorf("closing the chats of deleted assistant agent %q: %w", key, err)
+			log.Ctx(ctx).Warn().Err(err).Str("agent_key", key).Msg("closing the chats of a deleted assistant agent")
 		}
 	}
 	return nil

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -125,6 +126,7 @@ func (r *aahRepo) SoftDelete(_ context.Context, id uuid.UUID) error {
 type aahChats struct {
 	mu            sync.Mutex
 	stopped, shut []uuid.UUID
+	closeErr      error // returned by CloseAgentChats when set
 }
 
 func (c *aahChats) StopAgentChats(_ context.Context, id uuid.UUID) error {
@@ -138,7 +140,7 @@ func (c *aahChats) CloseAgentChats(_ context.Context, id uuid.UUID) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.shut = append(c.shut, id)
-	return nil
+	return c.closeErr
 }
 
 // counts reads how many agents' chats were stopped and closed, under the
@@ -359,6 +361,23 @@ func TestAssistantAgentHandler_CreateReadUpdateDelete(t *testing.T) {
 	aahRefusal(t, e.do(e.admin, "GET", aahPath+"/explainer", ""), http.StatusNotFound, CodeNotFound, "assistant_agent_unknown")
 	aahRefusal(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"name":"X"}`), http.StatusNotFound, CodeNotFound, "assistant_agent_unknown")
 	aahRefusal(t, e.do(e.admin, "DELETE", aahPath+"/explainer", ""), http.StatusNotFound, CodeNotFound, "assistant_agent_unknown")
+}
+
+// The delete stands once the agent row is gone: a runner that cannot close the
+// chats is not the admin's failure, and a retry would only answer that the
+// agent is unknown.
+func TestAssistantAgentHandler_Delete_ClosingTheChatsFailsAfterTheDelete(t *testing.T) {
+	e := newAahEnv(t)
+	aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, nil)), http.StatusCreated)
+	e.chats.closeErr = errors.New("runner down")
+
+	if w := e.do(e.admin, "DELETE", aahPath+"/explainer", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s, want 204", w.Code, w.Body)
+	}
+	if _, shut := e.chats.counts(); shut != 1 {
+		t.Errorf("delete tried to close the chats of %d agents, want 1", shut)
+	}
+	aahRefusal(t, e.do(e.admin, "GET", aahPath+"/explainer", ""), http.StatusNotFound, CodeNotFound, "assistant_agent_unknown")
 }
 
 func TestAssistantAgentHandler_ToolSetChangeStopsChats(t *testing.T) {

@@ -1894,6 +1894,7 @@
   "assistant.autoApproval.reasons.comment_edit": "ein unbeaufsichtigter Lauf darf bestehende Kommentare nicht bearbeiten",
   "assistant.autoApproval.reasons.tool": "ein unbeaufsichtigter Lauf darf {{tool}} nicht verwenden",
   "assistant.autoApproval.reasons.input": "der Aufruf war zu groß, um geprüft zu werden",
+  "assistant.autoApproval.reasons.malformed": "die Eingabe von {{tool}} hat keine Form, die ein unbeaufsichtigter Lauf prüfen kann",
   "assistant.autoApproval.reasons.read_only": "dieser Agent darf nur lesen und deshalb {{tool}} nicht verwenden",
   "assistant.autoApproval.reasons.other_item": "dieser Lauf darf nur in sein eigenes Element schreiben, {{item}}, und deshalb {{tool}} nicht auf einem anderen verwenden",
   "assistant.run.badge": "Lauf durch Verschieben von {{from}} → {{to}}",

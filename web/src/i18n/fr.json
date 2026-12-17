@@ -1894,6 +1894,7 @@
   "assistant.autoApproval.reasons.comment_edit": "une exécution sans surveillance ne peut pas modifier les commentaires existants",
   "assistant.autoApproval.reasons.tool": "une exécution sans surveillance ne peut pas utiliser {{tool}}",
   "assistant.autoApproval.reasons.input": "l'appel était trop volumineux pour être vérifié",
+  "assistant.autoApproval.reasons.malformed": "l'entrée de {{tool}} n'a pas une forme qu'une exécution sans surveillance peut vérifier",
   "assistant.autoApproval.reasons.read_only": "cet agent peut seulement lire, il ne peut donc pas utiliser {{tool}}",
   "assistant.autoApproval.reasons.other_item": "cette exécution ne peut écrire que dans son propre élément, {{item}}, elle ne peut donc pas utiliser {{tool}} sur un autre",
   "assistant.run.badge": "Exécution par le déplacement de {{from}} → {{to}}",

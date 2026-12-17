@@ -24,16 +24,16 @@ func TestDecideUnattended(t *testing.T) {
 		{"update_items forbidden status", "update_items", `{"updates":[{"items":["A-1"],"status":"done"}]}`, false, RunRefusedFields},
 		{"update_items forbidden due_date", "update_items", `{"updates":[{"items":["A-1"],"due_date":"none"}]}`, false, RunRefusedFields},
 		{"update_items unknown field", "update_items", `{"updates":[{"items":["A-1"],"colour":"red"}]}`, false, RunRefusedUnknownField},
-		{"update_items without updates", "update_items", `{}`, false, RunRefusedInput},
+		{"update_items without updates", "update_items", `{}`, false, RunRefusedMalformed},
 		// A null list decodes to an empty one: the MCP server changes nothing for it.
 		{"update_items null updates", "update_items", `{"updates":null}`, true, ""},
 		{"create_items null items", "create_items", `{"items":null}`, true, ""},
 		{"add_comments null edits", "add_comments", `{"comments":[{"item":"A-1","body":"x"}],"edits":null}`, true, ""},
-		{"add_comments edits not an array", "add_comments", `{"comments":[],"edits":{"item":"A-1"}}`, false, RunRefusedInput},
+		{"add_comments edits not an array", "add_comments", `{"comments":[],"edits":{"item":"A-1"}}`, false, RunRefusedMalformed},
 		{"update_items second-cased updates key", "update_items",
 			`{"updates":[{"items":["A-1"],"priority":"high"}],"Updates":[{"items":["A-1"],"status":"Done"}]}`, false, RunRefusedUnknownField},
 		{"update_items unknown top-level key", "update_items", `{"updates":[{"items":["A-1"],"title":"t"}],"dry_run":true}`, false, RunRefusedUnknownField},
-		{"update_items element not an object", "update_items", `{"updates":["A-1"]}`, false, RunRefusedInput},
+		{"update_items element not an object", "update_items", `{"updates":["A-1"]}`, false, RunRefusedMalformed},
 		{"create_items allowed fields", "create_items",
 			`{"items":[{"project":"A","title":"t","type":"bug","relations":[{"type":"blocks","target":"A-1"}],"ref":"r"}]}`, true, ""},
 		{"create_items forbidden assignee", "create_items", `{"items":[{"project":"A","title":"t","assignee":"me"}]}`, false, RunRefusedFields},
@@ -52,9 +52,10 @@ func TestDecideUnattended(t *testing.T) {
 		{"log_time refused", "log_time", `{}`, false, RunRefusedTool},
 		{"delete refused", "delete", `{}`, false, RunRefusedTool},
 		{"unknown tool refused", "query-docs", `{}`, false, RunRefusedTool},
-		{"input not an object", "update_items", `[]`, false, RunRefusedInput},
-		{"input null", "create_items", `null`, false, RunRefusedInput},
+		{"input not an object", "update_items", `[]`, false, RunRefusedMalformed},
+		{"input null", "create_items", `null`, false, RunRefusedMalformed},
 		{"input empty", "add_comments", ``, false, RunRefusedInput},
+		{"input not JSON", "update_items", `{"updates":`, false, RunRefusedMalformed},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -126,6 +127,36 @@ func TestDecideUnattended_MissingInputRefused(t *testing.T) {
 	got := DecideUnattended(UnattendedStandard, RunItem{}, "update_items", nil)
 	if got.Allow || got.Reason != RunRefusedInput || got.Params["tool"] != "update_items" {
 		t.Fatalf("got %+v, want an %q refusal", got, RunRefusedInput)
+	}
+}
+
+// Each reason has its own text for the model, naming the tool where it has one.
+func TestUnattendedDecision_MessagePerReason(t *testing.T) {
+	reasons := map[string]string{
+		RunRefusedFields:       "status",
+		RunRefusedUnknownField: "colour",
+		RunRefusedCommentEdit:  "edit existing",
+		RunRefusedTool:         "update_items",
+		RunRefusedInput:        "missing or too large",
+		RunRefusedMalformed:    "not in a form",
+		RunRefusedReadOnly:     "only read",
+		RunRefusedOtherItem:    "A-1",
+	}
+	fallback := UnattendedDecision{Reason: "no such reason"}.Message()
+	seen := map[string]string{}
+	for reason, part := range reasons {
+		d := refuseUnattended(reason, "tool", "update_items", "fields", "status", "field", "colour", "item", "A-1")
+		msg := d.Message()
+		if msg == fallback || !strings.Contains(msg, part) || !strings.HasSuffix(msg, handOffSentence) {
+			t.Errorf("%s: Message() = %q, want its own text with %q and the hand-off sentence", reason, msg, part)
+		}
+		if other, ok := seen[msg]; ok {
+			t.Errorf("%s and %s share the message %q", reason, other, msg)
+		}
+		seen[msg] = reason
+	}
+	if got := (UnattendedDecision{Reason: RunRefusedMalformed, Params: map[string]string{"tool": "add_comments"}}).Message(); !strings.Contains(got, "add_comments") {
+		t.Errorf("malformed: Message() = %q, want it to name the tool", got)
 	}
 }
 
@@ -291,12 +322,12 @@ func TestDecideUnattended_OwnItem(t *testing.T) {
 		{"unknown field outranks another item", "add_comments", `{"comments":[{"item":"A-2","body":"x"},{"item":"A-1","body":"x","colour":"red"}]}`, false, RunRefusedUnknownField},
 
 		{"comments without input", "add_comments", ``, false, RunRefusedInput},
-		{"comments input an array", "add_comments", `[]`, false, RunRefusedInput},
-		{"comments not an array", "add_comments", `{"comments":"x"}`, false, RunRefusedInput},
-		{"comment item not a string", "add_comments", `{"comments":[{"item":5,"body":"x"}]}`, false, RunRefusedInput},
-		{"edits not an array", "add_comments", `{"edits":"x"}`, false, RunRefusedInput},
-		{"comment not an object", "add_comments", `{"comments":["A-1"]}`, false, RunRefusedInput},
-		{"attachments without a list", "add_attachments", `{}`, false, RunRefusedInput},
+		{"comments input an array", "add_comments", `[]`, false, RunRefusedMalformed},
+		{"comments not an array", "add_comments", `{"comments":"x"}`, false, RunRefusedMalformed},
+		{"comment item not a string", "add_comments", `{"comments":[{"item":5,"body":"x"}]}`, false, RunRefusedMalformed},
+		{"edits not an array", "add_comments", `{"edits":"x"}`, false, RunRefusedMalformed},
+		{"comment not an object", "add_comments", `{"comments":["A-1"]}`, false, RunRefusedMalformed},
+		{"attachments without a list", "add_attachments", `{}`, false, RunRefusedMalformed},
 
 		{"update_items", "update_items", `{"updates":[{"items":["A-1"],"title":"t"}]}`, false, RunRefusedTool},
 		{"create_items", "create_items", `{"items":[{"project":"A","title":"t"}]}`, false, RunRefusedTool},

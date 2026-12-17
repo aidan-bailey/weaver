@@ -1894,6 +1894,7 @@
   "assistant.autoApproval.reasons.comment_edit": "uma execução sem supervisão não pode editar comentários existentes",
   "assistant.autoApproval.reasons.tool": "uma execução sem supervisão não pode usar {{tool}}",
   "assistant.autoApproval.reasons.input": "a chamada era grande demais para ser verificada",
+  "assistant.autoApproval.reasons.malformed": "a entrada de {{tool}} não está numa forma que uma execução sem supervisão possa verificar",
   "assistant.autoApproval.reasons.read_only": "este agente só pode ler, então não pode usar {{tool}}",
   "assistant.autoApproval.reasons.other_item": "esta execução só pode escrever no seu próprio item, {{item}}, então não pode usar {{tool}} em outro",
   "assistant.run.badge": "Execução ao mover {{from}} → {{to}}",

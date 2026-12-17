@@ -1894,6 +1894,7 @@
   "assistant.autoApproval.reasons.comment_edit": "una ejecución desatendida no puede editar comentarios existentes",
   "assistant.autoApproval.reasons.tool": "una ejecución desatendida no puede usar {{tool}}",
   "assistant.autoApproval.reasons.input": "la llamada era demasiado grande para comprobarla",
+  "assistant.autoApproval.reasons.malformed": "la entrada de {{tool}} no tiene una forma que una ejecución desatendida pueda comprobar",
   "assistant.autoApproval.reasons.read_only": "este agente solo puede leer, así que no puede usar {{tool}}",
   "assistant.autoApproval.reasons.other_item": "esta ejecución solo puede escribir en su propio elemento, {{item}}, así que no puede usar {{tool}} en otro",
   "assistant.run.badge": "Ejecución al mover {{from}} → {{to}}",

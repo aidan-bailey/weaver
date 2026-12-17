@@ -1894,6 +1894,7 @@
   "assistant.autoApproval.reasons.comment_edit": "無人実行では既存のコメントを編集できません",
   "assistant.autoApproval.reasons.tool": "無人実行では {{tool}} を使用できません",
   "assistant.autoApproval.reasons.input": "呼び出しが大きすぎて確認できませんでした",
+  "assistant.autoApproval.reasons.malformed": "{{tool}} の入力は、無人実行が確認できる形式ではありません",
   "assistant.autoApproval.reasons.read_only": "このエージェントは読み取り専用のため、{{tool}} を使用できません",
   "assistant.autoApproval.reasons.other_item": "この実行は自身のアイテム {{item}} にしか書き込めないため、別のアイテムに {{tool}} を使用できません",
   "assistant.run.badge": "{{from}} → {{to}} への移動による実行",

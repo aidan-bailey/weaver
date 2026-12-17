@@ -19,8 +19,13 @@ const (
 	RunRefusedCommentEdit = "comment_edit"
 	// RunRefusedTool: a run never uses this tool. Params: tool.
 	RunRefusedTool = "tool"
-	// RunRefusedInput: the input is missing or not the shape the rule checks. Params: tool.
+	// RunRefusedInput: the call has no input to check: the runner sends none
+	// for an empty, oversized or invalid one. Params: tool.
 	RunRefusedInput = "input"
+	// RunRefusedMalformed: the input is not the shape the rule checks (the top
+	// not an object, a list missing or not an array, an element not an object,
+	// an item not a string). Params: tool.
+	RunRefusedMalformed = "malformed"
 	// RunRefusedReadOnly: the run's agent may only read. Params: tool.
 	RunRefusedReadOnly = "read_only"
 	// RunRefusedOtherItem: the run's rule lets it write to its own item only. Params: tool, item
@@ -114,9 +119,12 @@ func decideStandard(tool string, input json.RawMessage) UnattendedDecision {
 		return refuseUnattended(RunRefusedTool, "tool", tool)
 	}
 
+	if len(input) == 0 {
+		return refuseUnattended(RunRefusedInput, "tool", tool)
+	}
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(input, &top); err != nil || top == nil {
-		return refuseUnattended(RunRefusedInput, "tool", tool)
+		return refuseUnattended(RunRefusedMalformed, "tool", tool)
 	}
 
 	switch tool {
@@ -142,13 +150,13 @@ func decideElements(tool string, top map[string]json.RawMessage, key string, all
 	}
 	var elements []map[string]json.RawMessage
 	if err := json.Unmarshal(top[key], &elements); err != nil {
-		return refuseUnattended(RunRefusedInput, "tool", tool)
+		return refuseUnattended(RunRefusedMalformed, "tool", tool)
 	}
 	forbidden := map[string]bool{}
 	firstUnknown := ""
 	for _, element := range elements {
 		if element == nil {
-			return refuseUnattended(RunRefusedInput, "tool", tool)
+			return refuseUnattended(RunRefusedMalformed, "tool", tool)
 		}
 		for _, field := range sortedKeys(element) {
 			switch {
@@ -178,7 +186,7 @@ func decideComments(tool string, top map[string]json.RawMessage) UnattendedDecis
 	if raw, ok := top["edits"]; ok {
 		var edits []json.RawMessage
 		if err := json.Unmarshal(raw, &edits); err != nil {
-			return refuseUnattended(RunRefusedInput, "tool", tool)
+			return refuseUnattended(RunRefusedMalformed, "tool", tool)
 		}
 		if len(edits) > 0 {
 			return refuseUnattended(RunRefusedCommentEdit)
@@ -218,9 +226,12 @@ func decideOwnItem(item RunItem, tool string, input json.RawMessage) UnattendedD
 		return refuseUnattended(RunRefusedTool, "tool", tool)
 	}
 
+	if len(input) == 0 {
+		return refuseUnattended(RunRefusedInput, "tool", tool)
+	}
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(input, &top); err != nil || top == nil {
-		return refuseUnattended(RunRefusedInput, "tool", tool)
+		return refuseUnattended(RunRefusedMalformed, "tool", tool)
 	}
 	listKey := "comments"
 	if tool == "add_attachments" {
@@ -234,7 +245,7 @@ func decideOwnItem(item RunItem, tool string, input json.RawMessage) UnattendedD
 	if raw, ok := top["edits"]; ok {
 		var edits []json.RawMessage
 		if err := json.Unmarshal(raw, &edits); err != nil {
-			return refuseUnattended(RunRefusedInput, "tool", tool)
+			return refuseUnattended(RunRefusedMalformed, "tool", tool)
 		}
 		if len(edits) > 0 {
 			return refuseUnattended(RunRefusedCommentEdit)
@@ -246,15 +257,15 @@ func decideOwnItem(item RunItem, tool string, input json.RawMessage) UnattendedD
 		if tool == "add_comments" {
 			return UnattendedDecision{Allow: true}
 		}
-		return refuseUnattended(RunRefusedInput, "tool", tool)
+		return refuseUnattended(RunRefusedMalformed, "tool", tool)
 	}
 	var elements []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &elements); err != nil {
-		return refuseUnattended(RunRefusedInput, "tool", tool)
+		return refuseUnattended(RunRefusedMalformed, "tool", tool)
 	}
 	for _, element := range elements {
 		if element == nil {
-			return refuseUnattended(RunRefusedInput, "tool", tool)
+			return refuseUnattended(RunRefusedMalformed, "tool", tool)
 		}
 		for _, field := range sortedKeys(element) {
 			if !slices.Contains(ownItemElementFields[tool], field) {
@@ -269,7 +280,7 @@ func decideOwnItem(item RunItem, tool string, input json.RawMessage) UnattendedD
 		}
 		var ref string
 		if err := json.Unmarshal(raw, &ref); err != nil {
-			return refuseUnattended(RunRefusedInput, "tool", tool)
+			return refuseUnattended(RunRefusedMalformed, "tool", tool)
 		}
 		if !item.Matches(ref) {
 			return refuseUnattended(RunRefusedOtherItem, "tool", tool, "item", item.DisplayID())
@@ -315,6 +326,9 @@ func (d UnattendedDecision) Message() string {
 			d.Params["item"], d.Params["tool"], handOff)
 	case RunRefusedInput:
 		return fmt.Sprintf("The input of %s is missing or too large to check, so an unattended run may not make this call.%s",
+			d.Params["tool"], handOff)
+	case RunRefusedMalformed:
+		return fmt.Sprintf("The input of %s is not in a form an unattended run can check, so it may not make this call.%s",
 			d.Params["tool"], handOff)
 	}
 	return "An unattended run may not make this call." + handOff

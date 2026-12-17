@@ -549,21 +549,28 @@ test.describe('Graph selection card', () => {
     await selectNode(page, item.display_id);
     const card = selectionCard(page);
     const assign = card.getByRole('button', { name: 'Assign to me', exact: true });
+    const isPatch = (r: { method(): string; url(): string }) =>
+      r.method() === 'PATCH' && new URL(r.url()).pathname.endsWith(`/projects/${testProject.key}/items/${item.item_number}`);
+    const patches: string[] = [];
+    page.on('request', (r) => {
+      if (isPatch(r)) patches.push(r.url());
+    });
 
-    // Held at the network, the save keeps the button disabled, so a second click sends nothing.
-    const patch = page.waitForRequest(
-      (r) => r.method() === 'PATCH' && new URL(r.url()).pathname.endsWith(`/projects/${testProject.key}/items/${item.item_number}`),
-    );
+    // Held at the network, the save keeps the button disabled, so a second click, even one forced past
+    // the disabled state, sends nothing.
+    const patch = page.waitForRequest(isPatch);
     const held = await holdPatch(page, testProject.key, item.item_number);
     await assign.click();
     await held.arrived;
     await expect(assign).toBeDisabled();
+    await assign.dispatchEvent('click');
     expect((await patch).postDataJSON()).toEqual({ assignee_id: testUser.id });
     held.release((route) => route.continue());
 
     // Once the graph has refetched the card says so for a moment, then offers nothing more.
     const assigned = card.getByTestId('work-item-graph-card-assigned');
     await expect(assigned).toHaveText('Assigned to you');
+    expect(patches).toHaveLength(1);
     await expect(assigned).toHaveCount(0, { timeout: 5000 });
     await expect(assign).toHaveCount(0);
     await card.getByRole('button', { name: 'Details', exact: true }).click();

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { IDLE_ACTION, actionSettled, actionStarted, type ActionState } from './agentAction'
+import { IDLE_ACTION, actionSettled, actionStarted, settleAction, type ActionState } from './agentAction'
 
 type Out = { kind: 'done' } | { kind: 'failed'; error: unknown }
 
@@ -40,5 +40,49 @@ describe('action states', () => {
       expect(next.b).toBe(running)
       expect(next.c).toBe(holding)
     })
+  })
+})
+
+describe('settleAction', () => {
+  const out: Out = { kind: 'done' }
+
+  it('hands the outcome of a resolved perform to onSettled', async () => {
+    const settled: (Out | null)[] = []
+    await settleAction(async () => out, (o) => settled.push(o))
+    expect(settled).toEqual([out])
+  })
+
+  it('returns the agent to idle when perform rejects, and the promise resolves', async () => {
+    const settled: (Out | null)[] = []
+    await expect(
+      settleAction<Out>(
+        () => Promise.reject(new Error('boom')),
+        (o) => settled.push(o),
+      ),
+    ).resolves.toBeUndefined()
+    expect(settled).toEqual([null])
+    expect(actionSettled<Out>({ a: { running: true, outcome: null } }, 'a', settled[0])).toEqual({ a: { running: false, outcome: null } })
+  })
+
+  it('stores the failure outcome the caller gives for a rejection', async () => {
+    const error = new Error('boom')
+    const settled: (Out | null)[] = []
+    await settleAction<Out>(
+      () => Promise.reject(error),
+      (o) => settled.push(o),
+      (e) => ({ kind: 'failed', error: e }),
+    )
+    expect(settled).toEqual([{ kind: 'failed', error }])
+  })
+
+  it('settles once when perform throws before it returns a promise', async () => {
+    const settled: (Out | null)[] = []
+    await settleAction<Out>(
+      () => {
+        throw new Error('sync')
+      },
+      (o) => settled.push(o),
+    )
+    expect(settled).toEqual([null])
   })
 })

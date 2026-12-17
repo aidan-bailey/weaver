@@ -29,11 +29,9 @@ export function useAgentLand(): AgentLand {
     (item: DockItem, itemKey: string, head: string | null): Promise<void> => {
       const ns = paneNamespace(item.namespace, activeNamespace?.slug)
       return run(itemKey, async (): Promise<LandOutcome> => {
+        let landed
         try {
-          const landed = await landAgentSession(item.projectKey, item.itemNumber, head, ns)
-          // The request has answered; what follows only refreshes what the page shows, so the caller does not wait for it.
-          void qc.invalidateQueries({ queryKey: agentSessionQueryKey(item.projectKey, item.itemNumber, ns) }).catch(() => undefined)
-          return landOutcome(landed)
+          landed = await landAgentSession(item.projectKey, item.itemNumber, head, ns)
         } catch (error) {
           if (isAxiosError(error) && error.response?.status === 409) {
             // Loom refused: the change may have moved since it was reviewed, so show it as it is now.
@@ -41,6 +39,9 @@ export function useAgentLand(): AgentLand {
           }
           return { kind: 'failed', error }
         }
+        // The request has answered; what follows only refreshes what the page shows, so the caller does not wait for it.
+        void qc.invalidateQueries({ queryKey: agentSessionQueryKey(item.projectKey, item.itemNumber, ns) }).catch(() => undefined)
+        return landOutcome(landed)
       })
     },
     [qc, activeNamespace?.slug, run],

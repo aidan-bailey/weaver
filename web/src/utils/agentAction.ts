@@ -18,7 +18,26 @@ export function actionStarted<O>(states: Record<string, ActionState<O>>, itemKey
   return { ...states, [itemKey]: { running: true, outcome: null } }
 }
 
-/** actionSettled ends an agent's action with its outcome and leaves every other agent's state as it was. */
-export function actionSettled<O>(states: Record<string, ActionState<O>>, itemKey: string, outcome: O): Record<string, ActionState<O>> {
+/** actionSettled ends an agent's action with its outcome (null: back to idle) and leaves every other agent's state as it was. */
+export function actionSettled<O>(states: Record<string, ActionState<O>>, itemKey: string, outcome: O | null): Record<string, ActionState<O>> {
   return { ...states, [itemKey]: { running: false, outcome } }
+}
+
+/**
+ * settleAction runs `perform` and hands what it ended with to `onSettled`: its outcome, or for a rejection (or a
+ * throw) the `failureOutcome` the caller builds from the error, or null without one, which puts the agent back to
+ * idle. It never rejects, so an agent whose action failed in a way nobody planned is not left `running`.
+ */
+export async function settleAction<O>(
+  perform: () => Promise<O>,
+  onSettled: (outcome: O | null) => void,
+  failureOutcome?: (error: unknown) => O,
+): Promise<void> {
+  let outcome: O | null
+  try {
+    outcome = await perform()
+  } catch (error) {
+    outcome = failureOutcome ? failureOutcome(error) : null
+  }
+  onSettled(outcome)
 }

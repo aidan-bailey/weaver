@@ -38,16 +38,17 @@ export function useAgentPush(): AgentPush {
         return pushSeen(loom ? branchFacts(loom) : null)
       }
       return run(itemKey, async (): Promise<PushOutcome> => {
+        let pushed
         try {
-          const pushed = await pushAgentSession(item.projectKey, item.itemNumber, ns)
-          // The push has answered; the session's notices changed, so re-read it without making the caller wait.
-          void qc.invalidateQueries({ queryKey: agentSessionQueryKey(item.projectKey, item.itemNumber, ns) }).catch(() => undefined)
-          rereadDiff()
-          return pushOutcome(pushed, seenNow())
+          pushed = await pushAgentSession(item.projectKey, item.itemNumber, ns)
         } catch (error) {
           rereadDiff()
           return { kind: 'failed', error, seen: seenNow() }
         }
+        // The push has answered; the session's notices changed, so re-read it without making the caller wait.
+        void qc.invalidateQueries({ queryKey: agentSessionQueryKey(item.projectKey, item.itemNumber, ns) }).catch(() => undefined)
+        rereadDiff()
+        return pushOutcome(pushed, seenNow())
       })
     },
     [qc, activeNamespace?.slug, run],

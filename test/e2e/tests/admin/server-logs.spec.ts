@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import type { Page } from '@playwright/test';
+import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 
@@ -21,6 +21,23 @@ test.describe.configure({ mode: 'serial' });
 // Entries reach Postgres through NATS and the worker, so each test waits for what it needs through the API first.
 const ENTRY_WAIT = { timeout: 15000 };
 
+/**
+ * Makes a request that 404s, whose path holds a marker no other entry has, and waits until the log lists it.
+ * Its entry's `time` is the server's clock, which a `from` filter compares with.
+ */
+async function markerEntry(request: APIRequestContext, token: string) {
+  const marker = randomUUID();
+  const res = await request.get(`${BASE_URL}/api/v1/default/projects/NOPE-${marker}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  expect(res.status()).toBe(404);
+  await expect
+    .poll(async () => (await api.listServerLogs(request, token, { q: marker })).data.length, ENTRY_WAIT)
+    .toBe(1);
+  const entry = (await api.listServerLogs(request, token, { q: marker })).data[0];
+  return { marker, entry };
+}
+
 test.describe('Server log (System Settings → Logs)', () => {
   // Back to the defaults (30 days, 1024 MB), even after a failure.
   test.afterEach(async ({ request }) => {
@@ -32,16 +49,8 @@ test.describe('Server log (System Settings → Logs)', () => {
   test('lists, filters and shows detail', async ({ page, request }) => {
     test.setTimeout(60000);
     const token = getAdminToken();
-    // A request that 404s is still logged, and its path holds a marker no other entry has.
-    const marker = randomUUID();
-    const res = await request.get(`${BASE_URL}/api/v1/default/projects/NOPE-${marker}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    expect(res.status()).toBe(404);
-    await expect
-      .poll(async () => (await api.listServerLogs(request, token, { q: marker })).data.length, ENTRY_WAIT)
-      .toBe(1);
-    const entry = (await api.listServerLogs(request, token, { q: marker })).data[0];
+    // A request that 404s is still logged.
+    const { marker, entry } = await markerEntry(request, token);
     expect(entry.request_id).toBeTruthy();
 
     await page.goto(`/admin/logs?q=${marker}`);
@@ -74,7 +83,8 @@ test.describe('Server log (System Settings → Logs)', () => {
   test('does not record its own reads', async ({ page, request }) => {
     test.setTimeout(60000);
     const token = getAdminToken();
-    const since = new Date().toISOString();
+    // The server's clock, not the runner's: the marker's entry is stamped before the page's first read.
+    const since = (await markerEntry(request, token)).entry.time as string;
     await page.goto('/admin/logs');
     await expect(page.getByRole('heading', { name: 'Server log', exact: true })).toBeVisible();
 

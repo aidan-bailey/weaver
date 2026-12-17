@@ -394,6 +394,7 @@
   "admin.workflowActions.promptOptionalRun": "プロンプト(任意)",
   "admin.workflowActions.runPromptHelp": "スキルがある場合はその後に送信されます。スキルがない場合は、これがメッセージのすべてになります。",
   "admin.workflowActions.agent": "エージェント",
+  "admin.workflowActions.chooseAgent": "エージェントを選択",
   "admin.workflowActions.agentHelp": "無人実行ルールがオフのエージェントは表示されません。",
   "admin.workflowActions.skillOptional": "スキル(任意)",
   "admin.workflowActions.skillNameHelp": "共有スキルの名前です。先頭のスラッシュは付けません(例: triage)。個人用スキルは使えません。",

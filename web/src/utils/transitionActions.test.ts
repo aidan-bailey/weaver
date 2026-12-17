@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   ACTION_TYPES, CONTEXT_FIELDS, PLACEHOLDERS, MAX_PROMPT_LENGTH, POLICIES_BY_TYPE,
   defaultPolicy, policyAfterTypeChange, usesSession, skillNameError, actionContinuesBranch, actionTakesSkill, agentError, runContentError, SKILL_NAME_PATTERN, promptRequired, promptLength, tokenizePrompt, validatePrompt, promptError,
-  placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary, postOutputTaken, actionAllowsHomeRepo, agentPayload,
+  placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary, postOutputTaken, actionAllowsHomeRepo, agentPayload, defaultAgentKey, selectedAgent,
 } from './transitionActions'
 
 describe('rule tables', () => {
@@ -331,5 +331,39 @@ describe('agentPayload', () => {
   it('sends the agent of a new run_agent action and none for another type', () => {
     expect(agentPayload(null, 'run_agent', 'assistant')).toBe('assistant')
     expect(agentPayload(null, 'start_session', 'assistant')).toBeUndefined()
+  })
+})
+
+describe('defaultAgentKey', () => {
+  it('takes the first agent the options list, the Assistant when it is listed first', () => {
+    expect(defaultAgentKey([{ key: 'assistant' }, { key: 'reviewer' }])).toBe('assistant')
+    expect(defaultAgentKey([{ key: 'reviewer' }, { key: 'assistant' }])).toBe('reviewer')
+  })
+
+  it('does not name the Assistant when its unattended rule is off and it is not listed', () => {
+    expect(defaultAgentKey([{ key: 'reviewer' }])).toBe('reviewer')
+  })
+
+  it('names no agent when the options list none or have not loaded', () => {
+    expect(defaultAgentKey([])).toBe('')
+    expect(defaultAgentKey(undefined)).toBe('')
+  })
+})
+
+describe('selectedAgent', () => {
+  const options = [{ key: 'assistant' }, { key: 'reviewer' }]
+
+  it('keeps a chosen agent, even one the options no longer list', () => {
+    expect(selectedAgent('reviewer', options)).toBe('reviewer')
+    expect(selectedAgent('gone', options)).toBe('gone')
+  })
+
+  it('falls back to the default while none is chosen, and to none with no options', () => {
+    expect(selectedAgent('', options)).toBe('assistant')
+    expect(selectedAgent('', undefined)).toBe('')
+  })
+
+  it('leaves a blocked save for a run_agent action with no agent', () => {
+    expect(agentError('run_agent', selectedAgent('', []))).toBe('errors.transition_action_agent_required')
   })
 })

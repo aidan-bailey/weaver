@@ -113,6 +113,16 @@ export function agentPayload(
   return wasRun && stored.agent === agent ? undefined : agent
 }
 
+/** The agent a new run_agent action starts with: the first one the options list (the Assistant sorts first), or '' when none is listed or the options are not loaded. */
+export function defaultAgentKey(agents: readonly { key: string }[] | undefined): string {
+  return agents?.[0]?.key ?? ''
+}
+
+/** The agent the form acts on: the one chosen (or stored), else the default; '' leaves a run_agent save blocked. */
+export function selectedAgent(chosen: string, agents: readonly { key: string }[] | undefined): string {
+  return chosen !== '' ? chosen : defaultAgentKey(agents)
+}
+
 /** The i18n key for a run_agent action with neither a skill nor a prompt, or null; mirrors the server's transition_action_run_needs_skill_or_prompt. */
 export function runContentError(type: TransitionActionType, skill: string, prompt: string): string | null {
   if (type !== 'run_agent') return null

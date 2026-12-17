@@ -26,11 +26,11 @@ import {
   postOutputTaken,
   promptError,
   runContentError,
+  selectedAgent,
   skillNameError,
   usesSession,
 } from '@/utils/transitionActions'
 import { getLocalizedError } from '@/utils/apiError'
-import { ASSISTANT_AGENT_KEY } from '@/api/assistantTypes'
 import {
   useCreateTransitionAction,
   useTransitionActionOptions,
@@ -55,6 +55,7 @@ interface FormState {
   action_type: TransitionActionType
   session_policy: SessionPolicy
   prompt: string
+  /** The chosen agent's key; '' until one is chosen, when the options' default stands in (see selectedAgent). */
   agent: string
   skill_name: string
   context_fields: ContextField[]
@@ -70,7 +71,7 @@ function initialState(action: TransitionAction | null, postTaken: boolean): Form
       action_type: 'start_session',
       session_policy: 'reuse_or_new',
       prompt: '',
-      agent: ASSISTANT_AGENT_KEY,
+      agent: '',
       skill_name: '',
       context_fields: [],
       post_output_as_comment: !postTaken,
@@ -83,7 +84,7 @@ function initialState(action: TransitionAction | null, postTaken: boolean): Form
     action_type: action.action_type,
     session_policy: action.session_policy,
     prompt: action.prompt ?? '',
-    agent: action.agent ?? ASSISTANT_AGENT_KEY,
+    agent: action.agent ?? '',
     skill_name: action.skill_name ?? '',
     context_fields: action.context_fields,
     // A row from before the one-per-transition rule may post alongside another; saving it clears the flag.
@@ -131,13 +132,15 @@ export function TransitionActionFormModal({
   const dirty = !sameState(form, initial)
   const isRun = !usesSession(form.action_type)
   const agentOptions = useTransitionActionOptions().data?.agents
+  const agent = selectedAgent(form.agent, agentOptions)
   // The list holds only agents a move may run; an action's own agent stays selectable when it is missing (turned off or deleted).
   const agentChoices = [
     ...(agentOptions ?? []).map((a) => ({ key: a.key, name: a.name })),
-    ...(form.agent !== '' && !agentOptions?.some((a) => a.key === form.agent)
-      ? [{ key: form.agent, name: form.agent }]
-      : []),
+    ...(agent !== '' && !agentOptions?.some((a) => a.key === agent) ? [{ key: agent, name: agent }] : []),
   ]
+  // A run_agent action with no agent to run waits for the first save attempt, as the skill-or-prompt check does.
+  const agentKey = agentError(form.action_type, agent)
+  const agentErrorText = agentKey && showRequired ? t(agentKey) : undefined
   const skillKey = skillNameError(form.action_type, form.skill_name)
   // A malformed name shows as soon as there is one.
   const skillError = skillKey ? t(skillKey) : undefined
@@ -168,7 +171,7 @@ export function TransitionActionFormModal({
     setShowRequired(true)
     setSaveError(null)
     if (
-      agentError(form.action_type, form.agent) ||
+      agentKey ||
       skillNameError(form.action_type, form.skill_name) ||
       runContentError(form.action_type, form.skill_name, form.prompt) ||
       promptError(form.action_type, form.prompt)
@@ -180,7 +183,7 @@ export function TransitionActionFormModal({
       action_type: form.action_type,
       session_policy: form.session_policy,
       prompt: form.prompt,
-      agent: agentPayload(action, form.action_type, form.agent),
+      agent: agentPayload(action, form.action_type, agent),
       // An empty skill clears one left by a type change; the server refuses a skill on a type that takes none.
       skill_name: actionTakesSkill(form.action_type) ? form.skill_name : '',
       context_fields: isRun ? [] : CONTEXT_FIELDS.filter((f) => form.context_fields.includes(f)),
@@ -236,9 +239,15 @@ export function TransitionActionFormModal({
             <Select
               label={t('admin.workflowActions.agent')}
               requiredMarker
-              value={form.agent}
+              value={agent}
               onChange={(e) => patch({ agent: e.target.value })}
+              error={agentErrorText}
             >
+              {agent === '' && (
+                <option value="" disabled>
+                  {t('admin.workflowActions.chooseAgent')}
+                </option>
+              )}
               {agentChoices.map((a) => (
                 <option key={a.key} value={a.key}>
                   {a.name}

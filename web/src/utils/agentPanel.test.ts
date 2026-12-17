@@ -165,6 +165,17 @@ describe('mockupAppeared', () => {
   })
 })
 
+describe('a mockup swapped for another while loom stays', () => {
+  const other: Mockup = { screen: 'other.html', changed: 't2', fresh: true }
+  it('neither appears nor goes, and panelTabs keeps Mockup', () => {
+    const before = held(v({ mockup: M }))
+    const after = held(v({ mockup: other }))
+    expect(mockupAppeared(before, after)).toBe(false)
+    expect(mockupWent(before, after)).toBe(false)
+    expect(panelTabs(panelFacts(after))).toEqual(['mockup', 'changes', 'jobs'])
+  })
+})
+
 describe('mockupWent', () => {
   it('is true when the same item goes from a mockup to none', () => {
     expect(mockupWent(held(v({ mockup: M })), held(v()))).toBe(true)

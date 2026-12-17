@@ -304,9 +304,10 @@ func TestQueuedStartSessionQueries_Shape(t *testing.T) {
 	}
 }
 
-// RequestClose restarts the wrap-up's skip flag but keeps what was sent, so a
-// retried close does not ask the agent to wrap up twice.
-func TestRequestClose_ResetsSkipWrapUpKeepsSent(t *testing.T) {
+// RequestClose writes the wrap-up's skip flag from its argument, in the same
+// statement that starts the close, and keeps what was sent, so a retried close
+// does not ask the agent to wrap up twice.
+func TestRequestClose_WritesSkipWrapUpKeepsSent(t *testing.T) {
 	src, err := os.ReadFile("loom_session.go")
 	if err != nil {
 		t.Fatal(err)
@@ -320,8 +321,11 @@ func TestRequestClose_ResetsSkipWrapUpKeepsSent(t *testing.T) {
 	if end := strings.Index(body[1:], "\n}\n"); end >= 0 {
 		body = body[:end+1]
 	}
-	if !strings.Contains(body, "close_skip_wrap_up = false") {
-		t.Error("RequestClose does not clear close_skip_wrap_up")
+	if !strings.Contains(body, "close_skip_wrap_up = $7") || !strings.Contains(body, "skipWrapUp") {
+		t.Error("RequestClose must assign close_skip_wrap_up from its skipWrapUp parameter")
+	}
+	if strings.Contains(body, "close_skip_wrap_up = false") {
+		t.Error("RequestClose must not hard-code close_skip_wrap_up")
 	}
 	if !strings.Contains(body, "model.LoomCloseStepWrappingUp") {
 		t.Error("RequestClose must start the close at the wrapping_up step")

@@ -60,22 +60,37 @@ func agentChatKey(rowID uuid.UUID, conv, agent string) string {
 
 // --- Close and Copy now ---
 
+// AgentCloseOptions are what a close request may ask for beyond the close.
+type AgentCloseOptions struct {
+	// SkipWrapUp closes without waiting for the agent's wrap-up: the close
+	// starts with the wrap-up already skipped.
+	SkipWrapUp bool
+}
+
 // Close starts closing the work item's active session: Weaver asks the agent
 // to record its rulings and deferred minors, pauses it in loom, copies its
 // chats into storage and kills it, step by step in the worker's loom.close
-// task. A session already closing is returned as it is;
-// one whose last close failed is an ordinary active session, so Close on it
-// is the retry. Requires project owner/admin/member.
-func (s *AgentSessionService) Close(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (*AgentSessionView, error) {
+// task. With opts.SkipWrapUp the wrap-up is skipped from the start. A session
+// already closing is returned as it is, except that opts.SkipWrapUp skips the
+// wrap-up of one still at that step; one whose last close failed is an
+// ordinary active session, so Close on it is the retry. Requires project
+// owner/admin/member.
+func (s *AgentSessionService) Close(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, opts AgentCloseOptions) (*AgentSessionView, error) {
 	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
 	if err != nil {
 		return nil, err
 	}
 	if row.Closing() {
+		if opts.SkipWrapUp && row.CloseStep != nil && *row.CloseStep == model.LoomCloseStepWrappingUp && !row.CloseSkipWrapUp {
+			if err := s.sessions.SetCloseSkipWrapUp(ctx, row.ID, s.now().UTC()); err != nil {
+				return nil, fmt.Errorf("skipping the agent's wrap-up: %w", err)
+			}
+			row.CloseSkipWrapUp = true
+		}
 		return s.withPullRequest(ctx, &AgentSessionView{Session: row}), nil
 	}
 	at := s.now().UTC()
-	if err := s.sessions.RequestClose(ctx, row.ID, info.UserID, at, nil); err != nil {
+	if err := s.sessions.RequestClose(ctx, row.ID, info.UserID, at, nil, opts.SkipWrapUp); err != nil {
 		if errors.Is(err, model.ErrNotFound) {
 			return nil, errAgentSessionGone()
 		}
@@ -84,7 +99,7 @@ func (s *AgentSessionService) Close(ctx context.Context, info *model.AuthInfo, p
 	step := model.LoomCloseStepWrappingUp
 	by := info.UserID
 	row.CloseRequestedAt, row.CloseRequestedBy, row.CloseStep = &at, &by, &step
-	row.CloseError, row.CloseSkipJobs, row.CloseSkipWrapUp = nil, false, false
+	row.CloseError, row.CloseSkipJobs, row.CloseSkipWrapUp = nil, false, opts.SkipWrapUp
 	row.ClosePrompt = nil
 	s.record(ctx, actorFromInfo(sessionEntry("session.close_requested", model.ServerLogTriggerRequest, row, nil), info))
 	return s.withPullRequest(ctx, &AgentSessionView{Session: row}), nil

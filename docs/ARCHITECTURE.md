@@ -1381,7 +1381,11 @@ agent that asks shows none there (its pane has one), and a closing one leaves th
   conversation and subagent transcript from loom's `/turns?of=` pages, stores loom's chats zip,
   and kills the loom session; the `killing` step reads loom once more first, so the row keeps the last
   head, ahead count and pull request (and the branch, if none was stored yet and merge tracking is on).
-  Each step is safe to re-run. The files live in object storage under
+  Each step is safe to re-run. The request takes an optional body `{"skip_wrap_up": true}` (one
+  JSON object with no other field; no body means `false`): `RequestClose` writes `close_skip_wrap_up`
+  in the same statement as the close, so the row never shows `wrapping_up` waiting. On a session
+  already closing at `wrapping_up` the flag is set as `…/close/skip-wrap-up` sets it, and at any later
+  step the request changes nothing. The files live in object storage under
   `loom-archives/<loom_sessions row id>/` (`session.json`, `conversations/<id>.json`,
   `agents/<conversation>/<agent>.json`, `chats.zip`), and one `loom_session_chats` row per copied
   chat records its kind, loom id, agent type, turn count and storage key. The archived chats are

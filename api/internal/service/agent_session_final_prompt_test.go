@@ -272,7 +272,7 @@ func TestFinalPrompt_PersonRetryNeverSendsStoredPrompt(t *testing.T) {
 			}
 			failed := model.LoomCloseStepFailed
 			row.CloseRequestedAt, row.CloseStep = nil, &failed
-			if _, err := e.svc.Close(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23); err != nil {
+			if _, err := e.svc.Close(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23, AgentCloseOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			if row.ClosePrompt != nil {
@@ -303,7 +303,7 @@ func TestFinalPrompt_NewPromptOnOldSendIsSent(t *testing.T) {
 	e.loom.raw[closeLoomID] = `{"id":7001}`
 
 	p := "A new prompt."
-	if err := e.sessions.RequestClose(context.Background(), row.ID, e.user(model.ProjectRoleMember).UserID, e.now, &p); err != nil {
+	if err := e.sessions.RequestClose(context.Background(), row.ID, e.user(model.ProjectRoleMember).UserID, e.now, &p, false); err != nil {
 		t.Fatal(err)
 	}
 	if row.ClosePromptSentAt != nil || row.ClosePromptSince != nil {

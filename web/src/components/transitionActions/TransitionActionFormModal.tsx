@@ -131,7 +131,8 @@ export function TransitionActionFormModal({
   const pending = create.isPending || update.isPending
   const dirty = !sameState(form, initial)
   const isRun = !usesSession(form.action_type)
-  const agentOptions = useTransitionActionOptions().data?.agents
+  const options = useTransitionActionOptions()
+  const agentOptions = options.data?.agents
   const agent = selectedAgent(form.agent, agentOptions)
   // The list holds only agents a move may run; an action's own agent stays selectable when it is missing (turned off or deleted).
   const agentChoices = [
@@ -140,7 +141,11 @@ export function TransitionActionFormModal({
   ]
   // A run_agent action with no agent to run waits for the first save attempt, as the skill-or-prompt check does.
   const agentKey = agentError(form.action_type, agent)
-  const agentErrorText = agentKey && showRequired ? t(agentKey) : undefined
+  const agentErrorText = options.isError
+    ? getLocalizedError(options.error, t, 'admin.workflowActions.agentOptionsError')
+    : agentKey && showRequired
+      ? t(agentKey)
+      : undefined
   const skillKey = skillNameError(form.action_type, form.skill_name)
   // A malformed name shows as soon as there is one.
   const skillError = skillKey ? t(skillKey) : undefined
@@ -242,6 +247,8 @@ export function TransitionActionFormModal({
               value={agent}
               onChange={(e) => patch({ agent: e.target.value })}
               error={agentErrorText}
+              // Without the options there is nothing to pick from; the current value stays, and Save stays possible for another type.
+              disabled={options.isError}
             >
               {agent === '' && (
                 <option value="" disabled>

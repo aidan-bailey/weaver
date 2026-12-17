@@ -2020,6 +2020,7 @@
   "admin.workflowActions.runPromptHelp": "Sent after the skill when there is one; without a skill it is the whole message.",
   "admin.workflowActions.agent": "Agent",
   "admin.workflowActions.chooseAgent": "Choose an agent",
+  "admin.workflowActions.agentOptionsError": "Couldn't load the agents.",
   "admin.workflowActions.agentHelp": "Agents whose unattended rule is off aren't listed.",
   "admin.workflowActions.skillOptional": "Skill (optional)",
   "admin.workflowActions.skillNameHelp": "The name of a shared skill, without the leading slash, for example triage. Personal skills can't be used.",

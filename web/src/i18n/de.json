@@ -395,6 +395,7 @@
   "admin.workflowActions.runPromptHelp": "Wird nach dem Skill gesendet, falls es einen gibt; ohne Skill ist er die gesamte Nachricht.",
   "admin.workflowActions.agent": "Agent",
   "admin.workflowActions.chooseAgent": "Agent auswählen",
+  "admin.workflowActions.agentOptionsError": "Die Agents konnten nicht geladen werden.",
   "admin.workflowActions.agentHelp": "Agenten, deren Regel für unbeaufsichtigte Läufe „aus“ ist, werden nicht aufgeführt.",
   "admin.workflowActions.skillOptional": "Skill (optional)",
   "admin.workflowActions.skillNameHelp": "Der Name eines geteilten Skills ohne führenden Schrägstrich, zum Beispiel triage. Persönliche Skills können nicht verwendet werden.",

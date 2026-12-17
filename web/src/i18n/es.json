@@ -395,6 +395,7 @@
   "admin.workflowActions.runPromptHelp": "Se envía después de la habilidad, si la hay; sin habilidad, es el mensaje completo.",
   "admin.workflowActions.agent": "Agente",
   "admin.workflowActions.chooseAgent": "Elige un agente",
+  "admin.workflowActions.agentOptionsError": "No se pudieron cargar los agentes.",
   "admin.workflowActions.agentHelp": "Los agentes cuya regla sin supervisión está desactivada no aparecen en la lista.",
   "admin.workflowActions.skillOptional": "Habilidad (opcional)",
   "admin.workflowActions.skillNameHelp": "El nombre de una habilidad compartida, sin la barra inicial, por ejemplo triage. No se pueden usar habilidades personales.",

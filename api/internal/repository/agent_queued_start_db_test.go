@@ -291,6 +291,95 @@ func TestDB_FailClose_FailsQueuedStart(t *testing.T) {
 	}
 }
 
+// A failed close fails only the start waiting on that session: another item's
+// queued start, waiting on its own closing session, stays queued.
+func TestDB_FailClose_LeavesAnotherSessionsStartQueued(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	starts := NewAgentQueuedStartRepository(db)
+	sessions := NewLoomSessionRepository(db)
+	ctx := context.Background()
+
+	closing := func(item uuid.UUID) uuid.UUID {
+		t.Helper()
+		id := seedLoomSession(t, db, item)
+		if _, err := db.Exec(`UPDATE loom_sessions SET close_requested_at = now(), close_step = 'archiving' WHERE id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	first, second := closing(w.I1), closing(w.I2)
+	for _, q := range []*model.AgentQueuedStart{newQueuedStart(w, w.I1, first, "first"), newQueuedStart(w, w.I2, second, "second")} {
+		if err := starts.Upsert(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := sessions.FailClose(ctx, first, "archive_failed", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := starts.GetForItem(ctx, w.I1); err != nil || got.State != model.AgentQueuedStartFailed {
+		t.Fatalf("the start waiting on the failed close = %+v, %v; want failed", got, err)
+	}
+	got, err := starts.GetForItem(ctx, w.I2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != model.AgentQueuedStartQueued || got.Error != nil || got.FailedAt != nil {
+		t.Errorf("the start waiting on another session = %+v, want it still queued", got)
+	}
+}
+
+// A second Fail leaves the first reason and its time: it reports false and
+// changes nothing.
+func TestDB_AgentQueuedStart_FailKeepsFirstReason(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewAgentQueuedStartRepository(db)
+	ctx := context.Background()
+	q := newQueuedStart(w, w.I1, seedLoomSession(t, db, w.I1), "A")
+	if err := r.Upsert(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	first := time.Now().UTC().Add(-time.Hour)
+	if ok, err := r.Fail(ctx, q.ID, "a", map[string]string{"count": "2"}, first); err != nil || !ok {
+		t.Fatalf("first Fail = %v, %v; want true", ok, err)
+	}
+	if ok, err := r.Fail(ctx, q.ID, "b", map[string]string{"max": "9"}, time.Now()); err != nil || ok {
+		t.Fatalf("second Fail = %v, %v; want false", ok, err)
+	}
+	got, err := r.GetForItem(ctx, w.I1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != model.AgentQueuedStartFailed || got.Error == nil || *got.Error != "a" ||
+		got.ErrorParams["count"] != "2" || len(got.ErrorParams) != 1 ||
+		got.FailedAt == nil || got.FailedAt.Sub(first).Abs() > time.Millisecond {
+		t.Errorf("after a second Fail = %+v, want the first reason, its params and its time", got)
+	}
+}
+
+// Delete removes the row and reports it; a second Delete finds none.
+func TestDB_AgentQueuedStart_Delete(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewAgentQueuedStartRepository(db)
+	ctx := context.Background()
+	q := newQueuedStart(w, w.I1, seedLoomSession(t, db, w.I1), "A")
+	if err := r.Upsert(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.Delete(ctx, q.ID); err != nil || !ok {
+		t.Fatalf("Delete = %v, %v; want true", ok, err)
+	}
+	if _, err := r.GetForItem(ctx, w.I1); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("GetForItem after Delete = %v, want ErrNotFound", err)
+	}
+	if ok, err := r.Delete(ctx, q.ID); err != nil || ok {
+		t.Fatalf("second Delete = %v, %v; want false", ok, err)
+	}
+}
+
 // The home-repository switch survives the upsert, a replace and both reads.
 func TestDB_AgentQueuedStart_KeepsAllowHomeRepo(t *testing.T) {
 	db := dbtest.Migrated(t)

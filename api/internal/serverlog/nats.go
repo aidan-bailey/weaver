@@ -490,7 +490,11 @@ func (c *Consumer) process(ctx context.Context, msgs []*nats.Msg) (outage bool) 
 			continue
 		}
 		c.nak(live[i])
-		outage = true
+		// A pass that wrote something proves the sink is up: the nak's delay
+		// paces this entry's return, and there is no outage to wait out.
+		if !anyWritten {
+			outage = true
+		}
 	}
 	if outage {
 		c.o.Logger.Warn().Err(err).Msg("server log sink is refusing entries, waiting for it to recover")

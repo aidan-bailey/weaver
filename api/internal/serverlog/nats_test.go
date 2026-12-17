@@ -498,48 +498,89 @@ func TestConsumer_RedeliveryWritesOnce(t *testing.T) {
 	}
 }
 
-func TestConsumer_PoisonEntryDoesNotBlockBatch(t *testing.T) {
-	_, url := startTestNATS(t)
-	js := newTestJS(t, url)
-	entries := natsEntries(5)
-	entries[2].Name = "poison"
-	if err := NewNATSSink(js, testLimits, zerolog.Nop()).Write(context.Background(), entries); err != nil {
-		t.Fatalf("Write: %v", err)
-	}
-
-	got := &recordingSink{refuse: func(_ int, batch []model.ServerLogEntry) bool {
-		for _, e := range batch {
-			if e.Name == "poison" {
-				return true
-			}
+// holdsPoison reports whether batch holds an entry named "poison".
+func holdsPoison(batch []model.ServerLogEntry) bool {
+	for _, e := range batch {
+		if e.Name == "poison" {
+			return true
 		}
-		return false
-	}}
-	drops := &dropLog{}
-	startConsumer(t, js, got, ConsumerOptions{
-		MaxWait:    100 * time.Millisecond,
-		MaxDeliver: 2,
-		RetryDelay: 20 * time.Millisecond,
-		OnDrop:     drops.onDrop,
+	}
+	return false
+}
+
+func TestConsumer_PoisonEntryDoesNotBlockBatch(t *testing.T) {
+	t.Run("poison in the middle is dropped", func(t *testing.T) {
+		_, url := startTestNATS(t)
+		js := newTestJS(t, url)
+		entries := natsEntries(5)
+		entries[2].Name = "poison"
+		if err := NewNATSSink(js, testLimits, zerolog.Nop()).Write(context.Background(), entries); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+
+		got := &recordingSink{refuse: func(_ int, batch []model.ServerLogEntry) bool { return holdsPoison(batch) }}
+		drops := &dropLog{}
+		startConsumer(t, js, got, ConsumerOptions{
+			MaxWait:    100 * time.Millisecond,
+			MaxDeliver: 2,
+			RetryDelay: 20 * time.Millisecond,
+			OnDrop:     drops.onDrop,
+		})
+
+		eventually(t, "the poison entry to be dropped", func() bool { return len(drops.snapshot()) >= 1 })
+		eventually(t, "the stream to drain", pendingIs(NewQueue(js), 0))
+
+		if d := drops.snapshot(); len(d) != 1 || d[0] != DropWriteFailed+":1" {
+			t.Errorf("drops = %v, want [%s:1]", d, DropWriteFailed)
+		}
+		want := idSet(append(append([]model.ServerLogEntry(nil), entries[:2]...), entries[3:]...))
+		ids := got.ids()
+		if len(ids) != 4 {
+			t.Fatalf("sink holds %d entries, want the 4 good ones", len(ids))
+		}
+		for _, id := range ids {
+			if !want[id] {
+				t.Errorf("sink holds %s, which is not one of the 4 good entries (or twice)", id)
+			}
+			delete(want, id)
+		}
 	})
 
-	eventually(t, "the poison entry to be dropped", func() bool { return len(drops.snapshot()) >= 1 })
-	eventually(t, "the stream to drain", pendingIs(NewQueue(js), 0))
-
-	if d := drops.snapshot(); len(d) != 1 || d[0] != DropWriteFailed+":1" {
-		t.Errorf("drops = %v, want [%s:1]", d, DropWriteFailed)
-	}
-	want := idSet(append(append([]model.ServerLogEntry(nil), entries[:2]...), entries[3:]...))
-	ids := got.ids()
-	if len(ids) != 4 {
-		t.Fatalf("sink holds %d entries, want the 4 good ones", len(ids))
-	}
-	for _, id := range ids {
-		if !want[id] {
-			t.Errorf("sink holds %s, which is not one of the 4 good entries (or twice)", id)
+	// A pass that wrote entries proves the sink is up, so a poison entry last
+	// in it, with no evidence against it yet, is sent back with its nak delay
+	// and the consumer fetches again without waiting out an outage.
+	t.Run("poison last does not wait out an outage", func(t *testing.T) {
+		_, url := startTestNATS(t)
+		js := newTestJS(t, url)
+		entries := natsEntries(5)
+		entries[4].Name = "poison"
+		if err := NewNATSSink(js, testLimits, zerolog.Nop()).Write(context.Background(), entries); err != nil {
+			t.Fatalf("Write: %v", err)
 		}
-		delete(want, id)
-	}
+
+		var calledAt []time.Time // guarded by got.mu, which Write holds while it calls refuse
+		got := &recordingSink{}
+		got.refuse = func(_ int, batch []model.ServerLogEntry) bool {
+			calledAt = append(calledAt, time.Now())
+			return holdsPoison(batch)
+		}
+		o := outageOptions(&dropLog{})
+		o.outageWait = 30 * time.Second
+		startConsumer(t, js, got, o)
+
+		// The first pass is the batch of 5 and its 5 singles; the poison entry,
+		// sent back with a 20 ms delay, is the next pass's first write.
+		eventually(t, "the poison entry to be written again", func() bool { return got.callCount() >= 7 })
+		got.mu.Lock()
+		gap := calledAt[6].Sub(calledAt[5])
+		got.mu.Unlock()
+		if gap > time.Second {
+			t.Errorf("the next pass came %s after a pass that wrote 4 entries, want well under the 30 s outage wait", gap)
+		}
+		if n := len(got.ids()); n != 4 {
+			t.Errorf("sink holds %d entries, want the 4 good ones", n)
+		}
+	})
 }
 
 // outageOptions make a consumer retry fast: MaxDeliver 2 is what the old

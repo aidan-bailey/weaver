@@ -195,7 +195,11 @@ in order:
 | the relation is `ahead` or `new` | 409 `send_diverged`, or `send_nothing_to_send` for `same` and `behind` |
 
 A malformed `branch` or `commit` is a 400 with the existing validation key. With hosting off
-(`MIRROR_DIR` unset) both routes answer as the code routes do for a repository with no copy.
+(`MIRROR_DIR` unset) both routes answer as the code routes do (503 `mirror_unavailable`).
+
+When the repository is not a GitHub one, or its copy is not synced, the GET still answers 200,
+with `blocked` set and nothing about the branch: `commit`, `upstream_commit` and `relation` are
+null, `ahead` and `behind` 0, `commits` empty. (Added while planning.)
 
 The API-key refusal is what keeps an agent from sending: sessions and scripts hold `wvk_` keys,
 often their owner's. `AuthInfo.KeyType` is empty for a browser session.
@@ -260,15 +264,18 @@ server.
 
 ### 5. The worker
 
-A new `PeriodicTask`, `repository.sends`, runs every 5 seconds and is registered only when
-hosting is on. Its `Fn` claims and returns; pushes run in the task's own pool of two, apart
+A new `PeriodicTask`, `repository.sends`, runs every 15 seconds and is registered only when
+hosting is on. (It was 5 seconds as approved; the scheduler logs and records every run of every
+task, so the interval was raised to that of the fastest existing tasks while planning.) Its `Fn` claims and returns; pushes run in the task's own pool of two, apart
 from the sync's pool so a backlog of syncs can't hold up a press. Shutdown cancels the running
 pushes and waits for them, as `MirrorTask.Shutdown` does.
 
 **Claiming.** One statement with `FOR UPDATE SKIP LOCKED` takes the oldest row that is `pending`,
 or `sending` with an expired lease. It sets `sending`, `started_at`, `attempts + 1` and
 `lease_until` (the push timeout plus a minute). A row found `sending` with an expired lease and
-three attempts behind it is marked `failed` with `send_failed` instead. The push timeout is the
+three attempts behind it is marked `failed` with `send_failed` instead. The row's `attempts`
+value identifies a claim: a result is recorded only where the row is still `sending` with the
+`attempts` the claim returned. The push timeout is the
 sync's `MIRROR_FETCH_TIMEOUT`; there is no new setting.
 
 **Sending one row.** In order, stopping at the first failure:
@@ -502,4 +509,4 @@ English, in `web/src/i18n/en.json`, with the other eight locales translated. Err
    to send; the dialog says so. Project 4's ahead marks will make that visible without a click.
 7. **The pull request notice shows only once Weaver's base holds the merge.**
 8. **Every send is kept as a row for good**, and only the latest per branch is shown.
-9. **The worker checks for sends every 5 seconds**, with its own pool of two pushes.
+9. **The worker checks for sends every 15 seconds**, with its own pool of two pushes.

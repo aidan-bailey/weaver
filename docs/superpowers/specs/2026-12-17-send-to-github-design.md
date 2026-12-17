@@ -377,7 +377,6 @@ Send main to GitHub
 | `behind` | "GitHub's `b` is ahead of Weaver's. The next sync brings Weaver's up to date." | no |
 | `diverged` | "GitHub's `b` has N commits Weaver's doesn't. Merge GitHub's branch into it first, then send." | no |
 | blocked otherwise | the text of the `blocked` key | no |
-
 | a send pending or sending | "Sending a1b2c3d to GitHub…" | no |
 | the latest send `sent`, and still `same` | "Sent a1b2c3d to GitHub 2 minutes ago, by Aidan." | no |
 | the latest send `failed` | the text of its key, GitHub's `detail` beneath it when there is one, then the current state's row | as that row |

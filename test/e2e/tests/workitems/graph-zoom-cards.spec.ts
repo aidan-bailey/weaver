@@ -249,9 +249,18 @@ test.describe('Graph cards by zoom', () => {
 
     await page.goto(`/d/projects/${key}/items?view=graph`);
     await waitReady(page);
-    await zoomIntoCards(page, a.display_id);
+    // Zooming about the node keeps it where the fitted view drew it, often at the canvas's edge, where the
+    // stage clips the card and the badge's centre lies outside it: centre the card wholly on the canvas first.
+    await zoomIntoCardsOf(page, [a.display_id]);
 
     const badge = zoomCard(page, a.display_id).getByText('Task', { exact: true });
+    const stageBox = (await canvas(page).boundingBox())!;
+    const badgeBox = (await badge.boundingBox())!;
+    expect(
+      badgeBox.x >= stageBox.x && badgeBox.y >= stageBox.y &&
+        badgeBox.x + badgeBox.width <= stageBox.x + stageBox.width && badgeBox.y + badgeBox.height <= stageBox.y + stageBox.height,
+      'the badge is not wholly on the canvas',
+    ).toBe(true);
     await badge.hover();
     const tooltip = page.getByRole('tooltip').filter({ hasText: /^Type$/ });
     await expect(tooltip).toBeVisible();

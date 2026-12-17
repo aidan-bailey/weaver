@@ -1,6 +1,7 @@
 import { test as base, expect } from '../../lib/fixtures';
 import { getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
+import { withCleanup } from '../../lib/cleanup';
 import { randomUUID } from 'crypto';
 
 // Admin context — workflow management requires admin role
@@ -199,6 +200,44 @@ test.describe('Admin workflow editor: agent settings', () => {
       await dialog.getByRole('button', { name: 'Remove done', exact: true }).click();
       await expect(merged).toHaveValue('');
       await expect(merged.locator('option')).toHaveCount(2); // None and Open
+    });
+  });
+
+  test('a stored merged status the workflow lacks shows as an unknown option, and a real one saves over it', async ({ page, request }) => {
+    await withWorkflow(request, { merged_status: 'done' }, async (wf) => {
+      // The API refuses every write that leaves the merged status naming none of the workflow's statuses, so no
+      // route stores one: the editor's read of the workflow is rewritten to name a status it lacks.
+      const isWorkflow = (url: URL) => url.pathname === `/api/v1/admin/workflows/${wf.id}`;
+      await page.route(isWorkflow, async (route) => {
+        if (route.request().method() !== 'GET') return route.continue();
+        const response = await route.fetch();
+        const body = await response.json();
+        body.data.merged_status = 'shipped';
+        await route.fulfill({ response, json: body });
+      });
+      await withCleanup(
+        'unknown merged status',
+        async () => {
+          await page.goto(`${BASE_URL}/admin/workflows`);
+          await page.getByRole('button', { name: `Edit ${wf.name}`, exact: true }).click();
+          const dialog = page.getByRole('dialog');
+          await expect(dialog.getByRole('heading', { name: 'Edit Workflow', exact: true })).toBeVisible();
+          const merged = dialog.getByRole('combobox', { name: MERGED_LABEL, exact: true });
+          await expect(merged).toHaveValue('shipped');
+          await expect(merged.locator('option:checked')).toHaveText('shipped (unknown status)');
+          await expect(merged.locator('option')).toHaveCount(5); // None, the unknown one, Open, Review and Done
+
+          await merged.selectOption({ label: 'Review' });
+          await expect(merged).toHaveValue('review');
+          const saved = page.waitForResponse((r) => r.request().method() === 'PATCH' && isWorkflow(new URL(r.url())));
+          await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+          expect((await saved).ok()).toBe(true);
+          await expect(dialog).toBeHidden();
+          expect(await api.getWorkflow(request, getAdminToken(), wf.id)).toMatchObject({ merged_status: 'review' });
+        },
+        // The save's refetch can still be in the handler: waiting for it keeps its fulfil from landing on a closed page.
+        () => page.unrouteAll({ behavior: 'wait' }),
+      );
     });
   });
 });

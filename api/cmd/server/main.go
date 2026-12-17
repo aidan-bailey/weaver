@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/nats-io/nats.go"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"golang.org/x/time/rate"
 
@@ -458,36 +459,22 @@ func main() {
 	// they run after the shutdown block).
 	serverLogRepo := repository.NewServerLogRepository(db)
 	serverLogResolver := serverlog.NewResolver(repository.NewServerLogLookupRepository(db), time.Now, log.Logger)
-	serverLogOpts := serverlog.Options{
+	serverLogOnDrop := func(reason string, n int) {
+		metrics.ServerLogDroppedTotal.WithLabelValues(reason).Add(float64(n))
+	}
+	serverLogSink, serverLogDropReason, logQueue, logWrittenDirectly := chooseServerLogSink(
+		natsConn, openServerLogJetStream, serverLogRepo,
+		serverlog.StreamLimits{MaxBytes: serverLogCfg.QueueMaxBytes(), MaxAge: 24 * time.Hour},
+		serverLogOnDrop, log.Logger)
+	activityLog := serverlog.NewPipeline(serverlog.Options{
 		Source:         model.ServerLogSourceAPI,
-		Sink:           serverLogRepo,
-		SinkDropReason: serverlog.DropWriteFailed,
+		Sink:           serverLogSink,
+		SinkDropReason: serverLogDropReason,
 		Resolver:       serverLogResolver,
 		RequestID:      middleware.GetRequestID,
-		OnDrop: func(reason string, n int) {
-			metrics.ServerLogDroppedTotal.WithLabelValues(reason).Add(float64(n))
-		},
-		Logger: log.Logger,
-	}
-	// logQueue is read by the log's stats for the stream's backlog; it stays a
-	// nil interface when there is no NATS.
-	var logQueue service.ServerLogQueue
-	// logWrittenDirectly is true when this process writes the log to Postgres
-	// itself, so no worker consumer is there to trim it and this process does.
-	logWrittenDirectly := true
-	if natsConn != nil {
-		js, err := natsConn.JetStream(nats.PublishAsyncTimeout(10 * time.Second))
-		if err != nil {
-			log.Warn().Err(err).Msg("failed to open JetStream, the activity log writes directly to Postgres for this process's life")
-		} else {
-			limits := serverlog.StreamLimits{MaxBytes: serverLogCfg.QueueMaxBytes(), MaxAge: 24 * time.Hour}
-			serverLogOpts.Sink = serverlog.NewNATSSink(js, limits, log.Logger).WithConnection(natsConn).WithOnDrop(serverLogOpts.OnDrop)
-			serverLogOpts.SinkDropReason = serverlog.DropPublishFailed
-			logQueue = serverlog.NewQueue(js)
-			logWrittenDirectly = false
-		}
-	}
-	activityLog := serverlog.NewPipeline(serverLogOpts)
+		OnDrop:         serverLogOnDrop,
+		Logger:         log.Logger,
+	})
 	go activityLog.Run(baseCtx)
 	if logWrittenDirectly {
 		trimmer := service.NewServerLogTrimmer(serverLogRepo, serverLogRetention, time.Now, service.ServerLogTrimBudget)
@@ -1615,6 +1602,39 @@ func main() {
 	}
 
 	log.Info().Msg("server stopped")
+}
+
+// openServerLogJetStream opens the activity log's JetStream context on nc,
+// with an ack timeout so an ack that never arrives does not stay registered.
+func openServerLogJetStream(nc *nats.Conn) (nats.JetStreamContext, error) {
+	return nc.JetStream(nats.PublishAsyncTimeout(10 * time.Second))
+}
+
+// chooseServerLogSink picks the activity log's sink. With a NATS connection
+// whose JetStream context opens, entries go to the log stream for the worker's
+// consumer, a refused batch is dropped as publish_failed, and queue reports
+// the stream's backlog to the log's stats. Without a connection, or when
+// JetStream does not open, entries go to repo, a refused batch is dropped as
+// write_failed, queue is a nil interface, and direct is true: no worker
+// consumer is there to trim the log, so this process does.
+func chooseServerLogSink(
+	conn *nats.Conn,
+	openJS func(*nats.Conn) (nats.JetStreamContext, error),
+	repo serverlog.LogSink,
+	limits serverlog.StreamLimits,
+	onDrop func(reason string, n int),
+	logger zerolog.Logger,
+) (sink serverlog.LogSink, dropReason string, queue service.ServerLogQueue, direct bool) {
+	if conn == nil {
+		return repo, serverlog.DropWriteFailed, nil, true
+	}
+	js, err := openJS(conn)
+	if err != nil {
+		logger.Warn().Err(err).Msg("failed to open JetStream, the activity log writes directly to Postgres for this process's life")
+		return repo, serverlog.DropWriteFailed, nil, true
+	}
+	sink = serverlog.NewNATSSink(js, limits, logger).WithConnection(conn).WithOnDrop(onDrop)
+	return sink, serverlog.DropPublishFailed, serverlog.NewQueue(js), false
 }
 
 // runServerLogTrim trims the server log at start and then every interval

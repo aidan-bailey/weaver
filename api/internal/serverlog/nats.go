@@ -139,6 +139,12 @@ func (s *NATSSink) WithOnDrop(onDrop func(reason string, n int)) *NATSSink {
 // It ensures the stream on first use and again after a failure. It encodes
 // every entry before it returns and keeps neither entries nor their backing
 // array, as LogSink requires.
+//
+// A Write that ctx ends leaves the publishes it has not seen acked behind, and
+// the pipeline counts the batch as failed even if the server stores some of
+// them later: once the deadline has passed nothing tells which, so the count
+// cannot be exact. Each message carries its entry's ID as nats.MsgId, so the
+// stream ignores the copy a retry publishes within its duplicate window.
 func (s *NATSSink) Write(ctx context.Context, entries []model.ServerLogEntry) error {
 	if len(entries) == 0 {
 		return nil

@@ -6,6 +6,10 @@ describe('eventViaAgentName', () => {
     expect(eventViaAgentName({ via_agent_name: 'Designer' })).toBe('Designer')
   })
 
+  it('trims the name, as the MCP server prints it', () => {
+    expect(eventViaAgentName({ via_agent_name: ' Designer ' })).toBe('Designer')
+  })
+
   it.each([
     ['empty metadata', {}],
     ['undefined', undefined],
@@ -21,6 +25,10 @@ describe('eventViaAgentName', () => {
 describe('commentViaAgentName', () => {
   it('returns the name of the agent a comment came through', () => {
     expect(commentViaAgentName({ key: 'designer', name: 'Designer' })).toBe('Designer')
+  })
+
+  it('trims the name, as the MCP server prints it', () => {
+    expect(commentViaAgentName({ key: 'designer', name: ' Designer ' })).toBe('Designer')
   })
 
   it.each([

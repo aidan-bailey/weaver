@@ -1959,6 +1959,10 @@ func (s *AgentSessionService) relayError(ctx context.Context, row *model.LoomSes
 func (s *AgentSessionService) applyState(ctx context.Context, row *model.LoomSession, st loom.SessionState) {
 	at := s.now().UTC()
 	state := model.LoomSessionState{Status: st.Status, Group: st.Group, Verdict: st.Verdict, WaitReason: st.WaitReason}
+	if since, err := time.Parse(time.RFC3339, st.Since); err == nil {
+		since = since.UTC()
+		state.Since = &since
+	}
 	if err := s.sessions.UpdateState(ctx, row.ID, state, at); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("storing loom session state")
 		return

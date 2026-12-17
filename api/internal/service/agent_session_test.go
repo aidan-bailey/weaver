@@ -66,7 +66,8 @@ type asFakeSessions struct {
 	setPushedErr                     error        // returned by SetPushed when set
 	whereaboutsReads                 []model.LoomWhereaboutsRead
 	whereaboutsAts                   []time.Time
-	branchedErr                      error // returned by ListBranchedForItem when set
+	branchedErr                      error                  // returned by ListBranchedForItem when set
+	lastState                        model.LoomSessionState // the state UpdateState was last given
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -103,6 +104,7 @@ func (f *asFakeSessions) SetLoomSessionID(_ context.Context, id uuid.UUID, loomI
 	return nil
 }
 func (f *asFakeSessions) UpdateState(_ context.Context, id uuid.UUID, st model.LoomSessionState, at time.Time) error {
+	f.lastState = st
 	r := f.rows[id]
 	if r.EndedAt != nil {
 		return nil
@@ -1976,6 +1978,41 @@ func TestAgentGet(t *testing.T) {
 	calls := e.loom.sessionCalls
 	if _, err := e.svc.Get(ctx, viewer, "PROJ", 23); err != nil || e.loom.sessionCalls != calls {
 		t.Fatalf("an ended session must not be read from loom: %v, calls %d→%d", err, calls, e.loom.sessionCalls)
+	}
+}
+
+// loom's since reaches the store as a UTC time; blank or unparseable becomes nil.
+func TestAgentGet_PassesLoomsSince(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		since string
+		want  *time.Time
+	}{
+		{"offset with fractional seconds", "2026-12-03T12:00:05.5+02:00", func() *time.Time {
+			v := time.Date(2026, 12, 3, 10, 0, 5, 500_000_000, time.UTC)
+			return &v
+		}()},
+		{"blank", "", nil},
+		{"unparseable", "yesterday", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASEnv(t)
+			viewer := e.user(model.ProjectRoleViewer)
+			e.start(t)
+			e.loom.raw[7001] = `{"id":7001,"status":"Prompting"}`
+			e.loom.states[7001] = loom.SessionState{Status: "Prompting", Group: "needs_you", Since: tc.since}
+			if _, err := e.svc.Get(ctx, viewer, "PROJ", 23); err != nil {
+				t.Fatal(err)
+			}
+			got := e.sessions.lastState.Since
+			switch {
+			case tc.want == nil && got != nil:
+				t.Fatalf("Since = %v, want nil", got)
+			case tc.want != nil && (got == nil || !got.Equal(*tc.want) || got.Location() != time.UTC):
+				t.Fatalf("Since = %v, want %v in UTC", got, tc.want)
+			}
+		})
 	}
 }
 

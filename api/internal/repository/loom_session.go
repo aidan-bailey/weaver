@@ -394,15 +394,45 @@ func (r *LoomSessionRepository) SetLoomSessionID(ctx context.Context, id uuid.UU
 		`UPDATE loom_sessions SET loom_session_id = $2, updated_at = now() WHERE id = $1`, id, loomID)
 }
 
-// UpdateState stores loom's state as read at `at` and clears sync_error.
-// An ended row is left alone.
+// updateLoomSessionStateQuery stores loom's state and maintains the wait columns. A session
+// "waits" by the Feed's predicate on group and verdict (needs_you, or your_turn with verdict
+// done). Every right-hand side reads the row as it was before the statement, under its row
+// lock, so two callers storing the same change agree: the first starts the wait, the second
+// leaves it unchanged. `$7` is loom's since (NULL when none); a new wait starts at the later of
+// `$7` and the previous synced_at, never after `$6`, or at `$6` when loom sent none.
+//
+// The waits predicate appears three times in this repository: twice here, once for each
+// column, and in loomSessionWaitsSQL. They change together. Every bare parameter inside a CASE
+// carries a cast, for Postgres cannot infer its type there (TestUpdateLoomSessionStateQuery_Shape).
+const updateLoomSessionStateQuery = `UPDATE loom_sessions
+	SET status = $2, session_group = NULLIF($3, ''), verdict = NULLIF($4, ''), wait_reason = NULLIF($5, ''),
+	    synced_at = $6, sync_error = NULL, updated_at = now(),
+	    wait_since = CASE
+	        WHEN NOT ($3 = 'needs_you' OR ($3 = 'your_turn' AND $4 = 'done')) THEN NULL
+	        WHEN wait_since IS NULL
+	          OR NOT COALESCE(session_group = 'needs_you' OR (session_group = 'your_turn' AND verdict = 'done'), false)
+	          OR $7::timestamptz > wait_since
+	        THEN CASE WHEN $7::timestamptz IS NULL THEN $6::timestamptz
+	                  ELSE LEAST(GREATEST($7::timestamptz, synced_at), $6::timestamptz) END
+	        ELSE wait_since END,
+	    wait_notified_at = CASE
+	        WHEN NOT ($3 = 'needs_you' OR ($3 = 'your_turn' AND $4 = 'done')) THEN NULL
+	        WHEN wait_since IS NULL
+	          OR NOT COALESCE(session_group = 'needs_you' OR (session_group = 'your_turn' AND verdict = 'done'), false)
+	          OR $7::timestamptz > wait_since
+	        THEN NULL
+	        ELSE wait_notified_at END
+	WHERE id = $1 AND ended_at IS NULL`
+
+// UpdateState stores loom's state as read at `at`, clears sync_error and records when the
+// current wait began (st.Since is loom's own start of it). An ended row is left alone.
 func (r *LoomSessionRepository) UpdateState(ctx context.Context, id uuid.UUID, st model.LoomSessionState, at time.Time) error {
-	return r.exec(ctx, "updating loom session state",
-		`UPDATE loom_sessions
-		 SET status = $2, session_group = NULLIF($3, ''), verdict = NULLIF($4, ''), wait_reason = NULLIF($5, ''),
-		     synced_at = $6, sync_error = NULL, updated_at = now()
-		 WHERE id = $1 AND ended_at IS NULL`,
-		id, st.Status, st.Group, st.Verdict, st.WaitReason, at.UTC())
+	var since any // SQL NULL when loom sent no since
+	if st.Since != nil {
+		since = st.Since.UTC()
+	}
+	return r.exec(ctx, "updating loom session state", updateLoomSessionStateQuery,
+		id, st.Status, st.Group, st.Verdict, st.WaitReason, at.UTC(), since)
 }
 
 // SetSyncError records why loom could not be read at `at`.

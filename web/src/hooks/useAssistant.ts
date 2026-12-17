@@ -83,16 +83,26 @@ export function useAssistantAgents(enabled: boolean): UseQueryResult<AssistantAg
 }
 
 /**
+ * The chat list read at the loom lists' idle rate: the options every derived view of the list shares,
+ * so that they share one cache entry and one poll.
+ */
+function idleTabsQuery(enabled: boolean) {
+  return {
+    queryKey: ASSISTANT_TABS_KEY,
+    queryFn: listAssistantTabs,
+    enabled,
+    refetchInterval: AGENT_POLL_IDLE_MS,
+  }
+}
+
+/**
  * The item chats that wait on the user (approval pending, or a `needs_you` verdict), the longest
  * waiting first. It shares the chat list's cache entry and polls it at the loom lists' idle rate, so
  * a closed dock still keeps the Feed current.
  */
 export function useWaitingChats(enabled: boolean): UseQueryResult<AssistantTab[]> {
   return useQuery({
-    queryKey: ASSISTANT_TABS_KEY,
-    queryFn: listAssistantTabs,
-    enabled,
-    refetchInterval: AGENT_POLL_IDLE_MS,
+    ...idleTabsQuery(enabled),
     select: waitingChats,
   })
 }
@@ -103,10 +113,7 @@ export function useWaitingChats(enabled: boolean): UseQueryResult<AssistantTab[]
  */
 export function useFinishedChats(enabled: boolean): UseQueryResult<AssistantTab[]> {
   return useQuery({
-    queryKey: ASSISTANT_TABS_KEY,
-    queryFn: listAssistantTabs,
-    enabled,
-    refetchInterval: AGENT_POLL_IDLE_MS,
+    ...idleTabsQuery(enabled),
     select: finishedChats,
   })
 }
@@ -114,10 +121,7 @@ export function useFinishedChats(enabled: boolean): UseQueryResult<AssistantTab[
 /** The number of chats that need an answer (a finished chat does not count), undefined when none or before the list loads. */
 export function useWaitingChatCount(enabled: boolean): number | undefined {
   return useQuery({
-    queryKey: ASSISTANT_TABS_KEY,
-    queryFn: listAssistantTabs,
-    enabled,
-    refetchInterval: AGENT_POLL_IDLE_MS,
+    ...idleTabsQuery(enabled),
     select: (tabs: AssistantTab[]) => waitingChats(tabs).length || undefined,
   }).data
 }
@@ -125,10 +129,7 @@ export function useWaitingChatCount(enabled: boolean): number | undefined {
 /** The number of agent chats that need an answer (the Assistant's own chats do not count), undefined when none or before the list loads. */
 export function useWaitingAgentChatCount(enabled: boolean): number | undefined {
   return useQuery({
-    queryKey: ASSISTANT_TABS_KEY,
-    queryFn: listAssistantTabs,
-    enabled,
-    refetchInterval: AGENT_POLL_IDLE_MS,
+    ...idleTabsQuery(enabled),
     select: waitingAgentChatCount,
   }).data
 }
@@ -139,10 +140,7 @@ export function useWaitingAgentChatCount(enabled: boolean): number | undefined {
  */
 export function useAgentChats(enabled: boolean): UseQueryResult<AssistantTab[]> {
   return useQuery({
-    queryKey: ASSISTANT_TABS_KEY,
-    queryFn: listAssistantTabs,
-    enabled,
-    refetchInterval: AGENT_POLL_IDLE_MS,
+    ...idleTabsQuery(enabled),
     select: agentChats,
   })
 }

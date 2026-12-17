@@ -119,14 +119,14 @@ export function needsYouBadge(rows: WaitingSession[] | undefined): number | unde
   return n > 0 ? n : undefined
 }
 
-/** chatWaitsOnYou: an item chat's approval is pending, or its last turn asked something of the user. */
-export function chatWaitsOnYou(tab: AssistantTab): boolean {
-  return tab.kind === 'item' && (tab.awaiting_approval || (!tab.turn_in_flight && tab.attention?.verdict === 'needs_you'))
+/** chatVerdictWaits: an item chat's last turn ended and its judge said `needs_you`; never while a turn runs. */
+export function chatVerdictWaits(tab: AssistantTab): boolean {
+  return !tab.turn_in_flight && tab.attention?.verdict === 'needs_you'
 }
 
-/** A waiting chat whose judge said `needs_you`; its time orders the Feed. */
-function verdictWait(tab: AssistantTab): boolean {
-  return !tab.turn_in_flight && tab.attention?.verdict === 'needs_you'
+/** chatWaitsOnYou: an item chat's approval is pending, or its last turn asked something of the user. */
+export function chatWaitsOnYou(tab: AssistantTab): boolean {
+  return tab.kind === 'item' && (tab.awaiting_approval || chatVerdictWaits(tab))
 }
 
 /**
@@ -136,9 +136,9 @@ function verdictWait(tab: AssistantTab): boolean {
 export function waitingChats(tabs: AssistantTab[] | undefined): AssistantTab[] {
   const waiting = (tabs ?? []).filter(chatWaitsOnYou)
   const byVerdict = waiting
-    .filter((t) => t.kind === 'item' && verdictWait(t))
+    .filter((t) => t.kind === 'item' && chatVerdictWaits(t))
     .sort((a, b) => Date.parse(a.attention!.at) - Date.parse(b.attention!.at))
-  const approvalOnly = waiting.filter((t) => !verdictWait(t))
+  const approvalOnly = waiting.filter((t) => !chatVerdictWaits(t))
   return [...byVerdict, ...approvalOnly]
 }
 

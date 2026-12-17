@@ -4,6 +4,7 @@ import type { AssistantTab } from '@/api/assistantTypes'
 import type { Session } from '@/api/loomTypes'
 import {
   APPROVE_TEXT,
+  chatVerdictWaits,
   chatWait,
   chatWaitKind,
   chatWaitsOnYou,
@@ -221,6 +222,21 @@ const tab = (over: Partial<AssistantTab> = {}): AssistantTab => ({
   ...over,
 })
 const needs = (at: string) => ({ verdict: 'needs_you' as const, gist: 'g', at })
+
+describe('chatVerdictWaits', () => {
+  it('is true for a needs_you verdict with no turn in flight', () => {
+    expect(chatVerdictWaits(tab({ attention: needs('2026-12-13T10:00:00Z') }))).toBe(true)
+  })
+  it('is false while a turn is in flight, and for a pending approval alone', () => {
+    expect(chatVerdictWaits(tab({ turn_in_flight: true, attention: needs('2026-12-13T10:00:00Z') }))).toBe(false)
+    expect(chatVerdictWaits(tab({ awaiting_approval: true }))).toBe(false)
+  })
+  it('is false for done, stopped and no verdict', () => {
+    expect(chatVerdictWaits(tab({ attention: { verdict: 'done', gist: '', at: '2026-12-13T10:00:00Z' } }))).toBe(false)
+    expect(chatVerdictWaits(tab({ attention: { verdict: 'stopped', gist: '', at: '2026-12-13T10:00:00Z' } }))).toBe(false)
+    expect(chatVerdictWaits(tab({ attention: null }))).toBe(false)
+  })
+})
 
 describe('chatWaitsOnYou', () => {
   it('is true for a pending approval, even with a turn in flight', () => {

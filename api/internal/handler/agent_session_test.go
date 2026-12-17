@@ -4054,6 +4054,24 @@ func TestAgentSessionHandler_Start_UnknownAgent(t *testing.T) {
 	e.nothingCreated(t)
 }
 
+// A session agent whose stored tool set is not a session tool set is refused
+// as an unknown agent, the start's input, before loom is called.
+func TestAgentSessionHandler_Start_UnknownToolSetIsUnknown(t *testing.T) {
+	e := newASHEnv(t, true)
+	agent := ashSessionAgent("odd-tools", "Odd Tools")
+	agent.ToolSet = "no-such-set"
+	e.withAgents(agent)
+
+	w := e.serve(http.MethodPost, ashBase+"/", `{"agent":"odd-tools"}`, e.starter(model.ProjectRoleMember))
+	if w.Code != http.StatusBadRequest || ashErrorKey(t, w) != "agent_session_agent_unknown" {
+		t.Fatalf("agent with an unknown tool set: %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"agent":"odd-tools"`) {
+		t.Fatalf("the error should carry the key as its agent param: %s", w.Body.String())
+	}
+	e.nothingCreated(t)
+}
+
 func TestAgentSessionHandler_Start_NoAgentServiceIsUnknown(t *testing.T) {
 	e := newASHEnv(t, true) // no Agents dep
 	w := e.serve(http.MethodPost, ashBase+"/", `{"agent":"implementer"}`, e.starter(model.ProjectRoleMember))

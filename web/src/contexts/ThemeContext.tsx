@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, useCallback } from 'react'
+import { createContext, useContext, useState, useEffect, useCallback, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import { useAuth } from '@/contexts/AuthContext'
@@ -26,6 +26,15 @@ const FONT_SIZE_KEY = 'weaver_font_size'
 const ThemeContext = createContext<ThemeContextValue | null>(null)
 
 const darkMediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
+
+function subscribeSystemDark(onChange: () => void) {
+  darkMediaQuery.addEventListener('change', onChange)
+  return () => darkMediaQuery.removeEventListener('change', onChange)
+}
+
+function getSystemDark() {
+  return darkMediaQuery.matches
+}
 
 function resolveTheme(theme: Theme): 'light' | 'dark' {
   if (theme === 'system') return darkMediaQuery.matches ? 'dark' : 'light'
@@ -69,7 +78,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth()
   const [theme, setThemeState] = useState<Theme>(getStoredTheme)
   const [fontSize, setFontSizeState] = useState<FontSize>(getStoredFontSize)
-  const [systemDark, setSystemDark] = useState(darkMediaQuery.matches)
+  // Read live, not kept in state: a state that follows the query only while the theme is `system` is stale
+  // when the theme switches to it, and the first render after the switch would resolve the old value.
+  const systemDark = useSyncExternalStore(subscribeSystemDark, getSystemDark)
 
   // Fetch preferences from API when logged in
   const { data: apiTheme } = usePreference<string>(user ? 'theme' : '')
@@ -100,11 +111,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // Listen for OS color scheme changes when theme is 'system'
   useEffect(() => {
     if (theme !== 'system') return
-    setSystemDark(darkMediaQuery.matches)
-    const handler = () => {
-      applyTheme('system')
-      setSystemDark(darkMediaQuery.matches)
-    }
+    const handler = () => applyTheme('system')
     darkMediaQuery.addEventListener('change', handler)
     return () => darkMediaQuery.removeEventListener('change', handler)
   }, [theme])

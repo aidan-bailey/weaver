@@ -387,10 +387,11 @@ A new pair from `make migrate-new name=seed_epic_runner_agent`.
 
 - **Up:** insert the row of section 1 with a fixed id, unless a live agent already holds the
   key `epic-runner`. An admin's agent of that key is never renamed or touched: the row is not a
-  built-in, so nothing in code looks the key up.
+  built-in, so nothing in code looks the key up. A second up, after a down that soft-deleted
+  the row, revives it while it still has the key and no live agent holds that key.
 - **Down:** act only on the row with the fixed id, so an admin's agent of that key survives a
-  rollback. Delete it when no session and no queued start references it; otherwise soft-delete
-  it, since those references have no delete action.
+  rollback. Delete it when nothing references it; otherwise soft-delete it, since the
+  references (comments, sessions, queued starts, actions) have no delete action.
 - The instructions are a dollar-quoted string in the migration, as the skill's body is in
   `000115`.
 

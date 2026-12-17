@@ -15,6 +15,7 @@ import {
   stubLandCalls,
 } from '../../lib/loom';
 import { openThroughApi, pullsUrl } from '../../lib/pullRequests';
+import { withCleanup } from '../../lib/cleanup';
 
 // A pull request over a session's branch, read from the git mirror. The repository mirrors pulls.git
 // (test/e2e/fixtures/git/make-fixture.sh), whose branch e2e/pull-work is one commit ("pull work", adding
@@ -299,6 +300,43 @@ test.describe('Pull requests', () => {
     await expect(page).toHaveURL(new RegExp(`${path}$`));
     await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}?tab=activity`);
     await expect(page.getByText('linked pull request').first()).toBeVisible();
+  });
+
+  test('a list opened on one repository keeps it selected while the repositories load', async ({ page, request, testUser, testProject }) => {
+    const adminToken = getAdminToken();
+    const name = `pulls-${randomUUID().slice(0, 8)}`;
+    const repo = await api.createNamespaceRepository(request, adminToken, 'default', { url: `weaver-e2e/${name}`, name });
+    // The project's repositories are held until the checks below are done.
+    const isRepos = (url: URL) => url.pathname.endsWith(`/projects/${testProject.key}/repositories`);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await withCleanup(
+      'repository filter',
+      async () => {
+        await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
+        await page.route(isRepos, async (route) => {
+          await held;
+          await route.continue();
+        });
+        const asked = page.waitForRequest((req) => isRepos(new URL(req.url())));
+        await page.goto(`/d/projects/${testProject.key}/pull-requests?repository=${repo.id}`);
+        await asked;
+
+        // The repository the address names stays the select's value, not "All repositories", while its name is not known.
+        const repoFilter = page.getByRole('combobox', { name: 'Repository', exact: true });
+        await expect(repoFilter).toHaveValue(repo.id);
+        await expect(repoFilter.locator('option', { hasText: name })).toHaveCount(0);
+
+        release();
+        await expect(repoFilter.locator('option:checked')).toHaveText(name);
+        await expect(repoFilter).toHaveValue(repo.id);
+      },
+      async () => {
+        release();
+        await page.unrouteAll({ behavior: 'wait' });
+        await api.deleteNamespaceRepository(request, adminToken, 'default', repo.id);
+      },
+    );
   });
 
   test('commits and files outlast the session', async ({ page, request, testUser, testProject }) => {

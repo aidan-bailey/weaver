@@ -1222,7 +1222,7 @@ func TestItemChecksPause_ReadAndClear(t *testing.T) {
 	if err := writeItemChecksPause(ctx, settings, want); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := readItemChecksPause(ctx, settings); err != nil || got == nil || *got != want {
+	if got, err := readItemChecksPause(ctx, settings); err != nil || got == nil || !pauseEqual(*got, want) {
 		t.Fatalf("round trip: %+v, %v", got, err)
 	}
 	if err := clearItemChecksPause(ctx, settings); err != nil {

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import type { AgentSession, AgentSessionPullRequest, AgentSessionView } from '@/api/agentSessions'
 import type { FlowSummary, Job, Mockup, Session } from '@/api/loomTypes'
 import {
-  NO_CHOICE, afterMockupAppeared, holdView, jobsButton, keepWidened, mockupAppeared, mockupWent, panelFacts, panelForm, panelOpen, panelTabs, selectedTab,
+  NO_CHOICE, afterMockupAppeared, effectiveChoice, holdView, jobsButton, keepWidened, mockupAppeared, mockupWent, panelFacts, panelForm, panelOpen, panelTabs, selectedTab,
   type HeldView, type PanelFacts,
 } from './agentPanel'
 
@@ -311,6 +311,23 @@ describe('afterMockupAppeared', () => {
   })
   it('leaves no choice as it is', () => {
     expect(afterMockupAppeared(NO_CHOICE)).toEqual(NO_CHOICE)
+  })
+})
+
+describe('effectiveChoice', () => {
+  const picked = { open: 'hidden', pick: 'changes' } as const
+  it('applies the appearance of a mockup in the render that brings it', () => {
+    expect(effectiveChoice(held(v()), held(v({ mockup: M })), picked)).toEqual({ open: null, pick: null })
+  })
+  it('is the stored choice when no mockup appears', () => {
+    expect(effectiveChoice(held(v({ mockup: M })), held(v({ mockup: { ...M, changed: 't2' } })), picked)).toBe(picked)
+    expect(effectiveChoice(null, held(v({ mockup: M })), picked)).toBe(picked)
+    expect(effectiveChoice(held(v()), held(v()), picked)).toBe(picked)
+  })
+  it('gives the same choice once the appearance is stored, so the next render shows no change', () => {
+    const appeared = held(v({ mockup: M }))
+    const stored = effectiveChoice(held(v()), appeared, picked)
+    expect(effectiveChoice(appeared, appeared, stored)).toBe(stored)
   })
 })
 

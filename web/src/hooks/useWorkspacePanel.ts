@@ -3,6 +3,7 @@ import type { AgentSessionView } from '@/api/agentSessions'
 import {
   NO_CHOICE,
   afterMockupAppeared,
+  effectiveChoice,
   holdView,
   keepWidened,
   mockupAppeared,
@@ -65,12 +66,13 @@ export function useWorkspacePanel(itemKey: string | null, view: AgentSessionView
   const [jobSelections, setJobSelections] = useState<Record<string, JobSelection>>({})
   const [openFiles, setOpenFiles] = useState<{ itemKey: string; open: Set<string> } | null>(null)
 
-  // The held view of this render. The rules below read it at once, so the render that brings a view shows no stale
-  // panel; the effect stores it and applies what an appearing mockup means (it takes the tab, one commit later).
+  // The held view of this render, and the choice the rules read with what an appearing mockup means for it (the
+  // mockup takes the tab). The rules below read both at once, so the render that brings a view shows no stale
+  // panel; the effect stores them.
   const next = holdView(held, itemKey, view)
   const facts = panelFacts(next)
   const tabs = panelTabs(facts)
-  const choice = (itemKey && choices[itemKey]) || NO_CHOICE
+  const choice = effectiveChoice(held, next, (itemKey && choices[itemKey]) || NO_CHOICE)
   useEffect(() => {
     if (next === held) return
     if (itemKey && mockupAppeared(held, next)) setChoices((c) => ({ ...c, [itemKey]: afterMockupAppeared(c[itemKey] ?? NO_CHOICE) }))

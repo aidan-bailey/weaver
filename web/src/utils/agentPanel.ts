@@ -152,6 +152,15 @@ export function afterMockupAppeared(choice: PanelChoice): PanelChoice {
   return { open: choice.open === 'hidden' ? null : choice.open, pick: null }
 }
 
+/**
+ * effectiveChoice is the choice the rules read in a render: the stored one, or what an appearing mockup makes of it
+ * (`prev` is the held view, `next` the view of this render). Reading it in the render that brings the mockup shows
+ * the Mockup tab at once; the hook then stores the same value.
+ */
+export function effectiveChoice(prev: HeldView | null, next: HeldView | null, choice: PanelChoice): PanelChoice {
+  return mockupAppeared(prev, next) ? afterMockupAppeared(choice) : choice
+}
+
 /** How the workspace lays the panel out: none, beside the chat, widened over it, or behind the header's buttons. */
 export type PanelForm = 'none' | 'beside' | 'widened' | 'buttons'
 

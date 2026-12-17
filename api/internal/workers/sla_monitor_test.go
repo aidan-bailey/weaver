@@ -635,7 +635,7 @@ func TestSLAMonitor_Run_SkipsRetroactiveNotifications(t *testing.T) {
 		}},
 		&mockSLAInfoComputer{info: map[uuid.UUID]*model.SLAInfo{
 			workItemID: {
-				TargetSeconds:  86400, // 1 day
+				TargetSeconds:  86400,  // 1 day
 				ElapsedSeconds: 734400, // 8.5 days
 				Percentage:     850,
 				Status:         model.SLAStatusBreached,

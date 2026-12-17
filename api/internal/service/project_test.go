@@ -341,9 +341,9 @@ func (m *mockProjectInviteRepo) DeleteByProject(_ context.Context, projectID uui
 // noopInboxRepo is a minimal InboxRepository for project tests (only RemoveByProjectID needed).
 type noopInboxRepo struct{}
 
-func (noopInboxRepo) Add(context.Context, *model.InboxItem) error                  { return nil }
-func (noopInboxRepo) Remove(context.Context, uuid.UUID, uuid.UUID) error           { return nil }
-func (noopInboxRepo) RemoveByID(context.Context, uuid.UUID, uuid.UUID) error       { return nil }
+func (noopInboxRepo) Add(context.Context, *model.InboxItem) error            { return nil }
+func (noopInboxRepo) Remove(context.Context, uuid.UUID, uuid.UUID) error     { return nil }
+func (noopInboxRepo) RemoveByID(context.Context, uuid.UUID, uuid.UUID) error { return nil }
 func (noopInboxRepo) List(context.Context, uuid.UUID, bool, string, []string, *uuid.UUID, *uuid.UUID, int) (*model.InboxItemList, error) {
 	return &model.InboxItemList{}, nil
 }
@@ -352,8 +352,8 @@ func (noopInboxRepo) CountAllByUser(context.Context, uuid.UUID) (int, error) { r
 func (noopInboxRepo) UpdatePosition(context.Context, uuid.UUID, uuid.UUID, int) error {
 	return nil
 }
-func (noopInboxRepo) MaxPosition(context.Context, uuid.UUID) (int, error)       { return 0, nil }
-func (noopInboxRepo) RemoveCompleted(context.Context, uuid.UUID) (int, error)   { return 0, nil }
+func (noopInboxRepo) MaxPosition(context.Context, uuid.UUID) (int, error)        { return 0, nil }
+func (noopInboxRepo) RemoveCompleted(context.Context, uuid.UUID) (int, error)    { return 0, nil }
 func (noopInboxRepo) Exists(context.Context, uuid.UUID, uuid.UUID) (bool, error) { return false, nil }
 func (noopInboxRepo) GetWorkItemProjectID(context.Context, uuid.UUID) (uuid.UUID, error) {
 	return uuid.Nil, nil
@@ -368,8 +368,10 @@ func (noopWatcherRepo) Delete(context.Context, uuid.UUID, uuid.UUID) error   { r
 func (noopWatcherRepo) ListByWorkItem(context.Context, uuid.UUID) ([]model.WorkItemWatcherWithUser, error) {
 	return nil, nil
 }
-func (noopWatcherRepo) CountByWorkItem(context.Context, uuid.UUID) (int, error)      { return 0, nil }
-func (noopWatcherRepo) IsWatching(context.Context, uuid.UUID, uuid.UUID) (bool, error) { return false, nil }
+func (noopWatcherRepo) CountByWorkItem(context.Context, uuid.UUID) (int, error) { return 0, nil }
+func (noopWatcherRepo) IsWatching(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return false, nil
+}
 func (noopWatcherRepo) ListWatchedItemIDs(context.Context, uuid.UUID, *uuid.UUID) ([]uuid.UUID, error) {
 	return nil, nil
 }
@@ -1881,7 +1883,6 @@ func TestCreateProject_DeletedProjectsDoNotCountTowardLimit(t *testing.T) {
 		t.Fatalf("expected creation to succeed after deleting a project, got %v", err)
 	}
 }
-
 
 func TestCreateProject_PerUserLimitOverridesGlobal(t *testing.T) {
 	s := newTestProjectSetup()

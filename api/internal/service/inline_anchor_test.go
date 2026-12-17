@@ -158,9 +158,9 @@ func TestFindAnchor_AmbiguousExactFallsToFuzzy(t *testing.T) {
 func TestExtractSnippet(t *testing.T) {
 	content := "a\nb\nc\nd\ne"
 	tests := []struct {
-		name             string
-		start, end       int
-		want             string
+		name       string
+		start, end int
+		want       string
 	}{
 		{"single line", 2, 2, "b"},
 		{"range", 2, 4, "b\nc\nd"},

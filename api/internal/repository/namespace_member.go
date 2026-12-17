@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 
-	"github.com/google/uuid"
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/google/uuid"
 )
 
 // NamespaceMemberRepository handles namespace membership persistence.

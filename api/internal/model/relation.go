@@ -19,18 +19,18 @@ type WorkItemRelation struct {
 // WorkItemRelationWithDetails is a relation enriched with display info from JOINed work items and projects.
 type WorkItemRelationWithDetails struct {
 	WorkItemRelation
-	SourceProjectKey      string
-	SourceItemNumber      int
-	SourceTitle           string
-	SourceStatus          string
-	SourceStatusCategory  string
-	SourcePriority        string
-	TargetProjectKey      string
-	TargetItemNumber      int
-	TargetTitle           string
-	TargetStatus          string
-	TargetStatusCategory  string
-	TargetPriority        string
+	SourceProjectKey     string
+	SourceItemNumber     int
+	SourceTitle          string
+	SourceStatus         string
+	SourceStatusCategory string
+	SourcePriority       string
+	TargetProjectKey     string
+	TargetItemNumber     int
+	TargetTitle          string
+	TargetStatus         string
+	TargetStatusCategory string
+	TargetPriority       string
 }
 
 // RelationItem is one end of a relation: the item's display fields, its

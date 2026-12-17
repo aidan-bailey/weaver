@@ -93,9 +93,9 @@ func TestNotificationMemberAdded_Execute_SkipsWhenDisabled(t *testing.T) {
 
 func TestNotificationMemberAdded_Execute_InvalidPayload(t *testing.T) {
 	task := &NotificationMemberAddedTask{
-		users: &mockUserRepo{users: map[uuid.UUID]*model.User{}},
+		users:    &mockUserRepo{users: map[uuid.UUID]*model.User{}},
 		settings: &mockUserSettingRepo{settings: map[string]*model.UserSetting{}},
-		sender: &mockEmailSender{}, urls: newTestURLBuilder(), logger: zerolog.Nop(),
+		sender:   &mockEmailSender{}, urls: newTestURLBuilder(), logger: zerolog.Nop(),
 	}
 
 	if err := task.Execute(context.Background(), []byte("not json")); err != nil {

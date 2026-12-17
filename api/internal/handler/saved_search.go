@@ -27,10 +27,10 @@ func NewSavedSearchHandler(savedSearches *service.SavedSearchService) *SavedSear
 // --- Request DTOs ---
 
 type createSavedSearchRequest struct {
-	Name     string                    `json:"name"`
-	Filters  model.SavedSearchFilters  `json:"filters"`
-	ViewMode string                    `json:"view_mode"`
-	Shared   bool                      `json:"shared"`
+	Name     string                   `json:"name"`
+	Filters  model.SavedSearchFilters `json:"filters"`
+	ViewMode string                   `json:"view_mode"`
+	Shared   bool                     `json:"shared"`
 }
 
 type updateSavedSearchRequest struct {

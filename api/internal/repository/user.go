@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"fmt"
 
+	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
-	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // UserRepository handles user persistence.

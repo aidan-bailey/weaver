@@ -311,6 +311,7 @@ func TestSourceRepoHandler_ProjectAssignment(t *testing.T) {
 		t.Fatalf("invalid id: %d", w.Code)
 	}
 }
+
 type srHFakeAuthSources map[string]bool
 
 func (f srHFakeAuthSources) AuthSources(context.Context, uuid.UUID) (map[string]bool, error) {

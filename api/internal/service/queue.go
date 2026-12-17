@@ -52,16 +52,16 @@ type CreateQueueInput struct {
 
 // UpdateQueueInput holds the input for updating a queue.
 type UpdateQueueInput struct {
-	Name              *string
-	Description       *string
-	ClearDescription  bool
-	QueueType         *string
-	IsPublic          *bool
-	DefaultPriority   *string
-	DefaultAssigneeID *uuid.UUID
+	Name                 *string
+	Description          *string
+	ClearDescription     bool
+	QueueType            *string
+	IsPublic             *bool
+	DefaultPriority      *string
+	DefaultAssigneeID    *uuid.UUID
 	ClearDefaultAssignee bool
-	WorkflowID        *uuid.UUID
-	ClearWorkflow     bool
+	WorkflowID           *uuid.UUID
+	ClearWorkflow        bool
 }
 
 // CreateCategoryInput holds the input for creating a queue category.

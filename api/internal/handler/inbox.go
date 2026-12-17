@@ -40,20 +40,20 @@ type reorderInboxItemRequest struct {
 // --- Response DTOs ---
 
 type inboxItemResponse struct {
-	ID             uuid.UUID  `json:"id"`
-	WorkItemID     uuid.UUID  `json:"work_item_id"`
-	Position       int        `json:"position"`
-	CreatedAt      time.Time  `json:"created_at"`
-	DisplayID      string     `json:"display_id"`
-	Title          string     `json:"title"`
-	Type           string     `json:"type"`
-	Status         string     `json:"status"`
-	StatusCategory string     `json:"status_category"`
-	Priority       string     `json:"priority"`
-	ProjectKey     string     `json:"project_key"`
-	ProjectName    string     `json:"project_name"`
-	NamespaceSlug  string     `json:"namespace_slug"`
-	NamespaceName  string     `json:"namespace_name"`
+	ID                  uuid.UUID      `json:"id"`
+	WorkItemID          uuid.UUID      `json:"work_item_id"`
+	Position            int            `json:"position"`
+	CreatedAt           time.Time      `json:"created_at"`
+	DisplayID           string         `json:"display_id"`
+	Title               string         `json:"title"`
+	Type                string         `json:"type"`
+	Status              string         `json:"status"`
+	StatusCategory      string         `json:"status_category"`
+	Priority            string         `json:"priority"`
+	ProjectKey          string         `json:"project_key"`
+	ProjectName         string         `json:"project_name"`
+	NamespaceSlug       string         `json:"namespace_slug"`
+	NamespaceName       string         `json:"namespace_name"`
 	AssigneeID          *uuid.UUID     `json:"assignee_id,omitempty"`
 	AssigneeDisplayName string         `json:"assignee_display_name,omitempty"`
 	Description         string         `json:"description,omitempty"`
@@ -80,20 +80,20 @@ type clearCompletedResponse struct {
 
 func toInboxItemResponse(item model.InboxItemWithWorkItem) inboxItemResponse {
 	return inboxItemResponse{
-		ID:             item.ID,
-		WorkItemID:     item.WorkItemID,
-		Position:       item.Position,
-		CreatedAt:      item.CreatedAt,
-		DisplayID:      item.DisplayID,
-		Title:          item.Title,
-		Type:           item.Type,
-		Status:         item.Status,
-		StatusCategory: item.StatusCategory,
-		Priority:       item.Priority,
-		ProjectKey:     item.ProjectKey,
-		ProjectName:    item.ProjectName,
-		NamespaceSlug:  item.NamespaceSlug,
-		NamespaceName:  item.NamespaceName,
+		ID:                  item.ID,
+		WorkItemID:          item.WorkItemID,
+		Position:            item.Position,
+		CreatedAt:           item.CreatedAt,
+		DisplayID:           item.DisplayID,
+		Title:               item.Title,
+		Type:                item.Type,
+		Status:              item.Status,
+		StatusCategory:      item.StatusCategory,
+		Priority:            item.Priority,
+		ProjectKey:          item.ProjectKey,
+		ProjectName:         item.ProjectName,
+		NamespaceSlug:       item.NamespaceSlug,
+		NamespaceName:       item.NamespaceName,
 		AssigneeID:          item.AssigneeID,
 		AssigneeDisplayName: item.AssigneeDisplayName,
 		Description:         item.Description,

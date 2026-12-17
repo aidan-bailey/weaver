@@ -1179,7 +1179,12 @@ func (r *mockNamespaceUserSettingsRepo) setHideNonMember(userID uuid.UUID, hide 
 	r.settings[userID.String()+":hide_non_member_projects"] = &model.UserSetting{
 		UserID: userID,
 		Key:    "hide_non_member_projects",
-		Value:  json.RawMessage(func() string { if hide { return "true" }; return "false" }()),
+		Value: json.RawMessage(func() string {
+			if hide {
+				return "true"
+			}
+			return "false"
+		}()),
 	}
 }
 
@@ -1251,6 +1256,7 @@ func TestListUserNamespaces_AdminHideDisabledSeesAll(t *testing.T) {
 		t.Fatalf("expected 2 namespaces (hide disabled), got %d", len(namespaces))
 	}
 }
+
 // fakeProjectMover is a ProjectMover that sets the project's namespace in the
 // mock project repository, or returns what the test set.
 type fakeProjectMover struct {

@@ -255,24 +255,24 @@ func (m *mockWorkflowRepo) IsInUse(_ context.Context, _ uuid.UUID) (bool, error)
 // --- Mock work item repository ---
 
 type mockWorkItemRepo struct {
-	blockerSummaries map[uuid.UUID]model.BlockerSummary
+	blockerSummaries    map[uuid.UUID]model.BlockerSummary
 	blockerSummariesErr error // when set, GetBlockerSummaries fails with it
-	items             map[uuid.UUID]*model.WorkItem
-	byProjectNum      map[string]*model.WorkItem // key: "projectID:itemNumber"
-	counters          map[uuid.UUID]int          // project item counters
-	projectKeys       map[uuid.UUID]string       // projectID -> project key
-	statusCategoryFn  func(projectID uuid.UUID, itemType, status string) string
-	categories        map[uuid.UUID]string // CategoriesFor's answer, by item ID
-	categoriesErr     error                // when set, CategoriesFor fails with it
-	projectDeletedFn   func(projectID uuid.UUID) bool
-	countIncompleteFn  func(itemID uuid.UUID) (int, error)
-	beforeCheckboxTxFn func()
-	creates            int    // calls to Create
-	createErrOn        int    // when > 0, the createErrOn-th Create (from 1) fails
-	afterCreate        func() // when set, runs after each successful Create
-	honorCtx           bool   // when set, GetByProjectAndNumber fails on a cancelled context
-	labels             *itemLabelFake // when set, reads fill each item's label fields from it
-	listFilters        []model.WorkItemFilter // the filter of each List call, in order
+	items               map[uuid.UUID]*model.WorkItem
+	byProjectNum        map[string]*model.WorkItem // key: "projectID:itemNumber"
+	counters            map[uuid.UUID]int          // project item counters
+	projectKeys         map[uuid.UUID]string       // projectID -> project key
+	statusCategoryFn    func(projectID uuid.UUID, itemType, status string) string
+	categories          map[uuid.UUID]string // CategoriesFor's answer, by item ID
+	categoriesErr       error                // when set, CategoriesFor fails with it
+	projectDeletedFn    func(projectID uuid.UUID) bool
+	countIncompleteFn   func(itemID uuid.UUID) (int, error)
+	beforeCheckboxTxFn  func()
+	creates             int                    // calls to Create
+	createErrOn         int                    // when > 0, the createErrOn-th Create (from 1) fails
+	afterCreate         func()                 // when set, runs after each successful Create
+	honorCtx            bool                   // when set, GetByProjectAndNumber fails on a cancelled context
+	labels              *itemLabelFake         // when set, reads fill each item's label fields from it
+	listFilters         []model.WorkItemFilter // the filter of each List call, in order
 }
 
 // fillLabels sets an item's label fields from the label fake, as the real

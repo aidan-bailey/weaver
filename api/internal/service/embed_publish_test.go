@@ -107,9 +107,9 @@ func TestFeatureFlagCache_TTLExpiry(t *testing.T) {
 }
 
 type mockPublisher struct {
-	mu       sync.Mutex
-	events   []publishedEvent
-	err      error
+	mu     sync.Mutex
+	events []publishedEvent
+	err    error
 }
 
 type publishedEvent struct {

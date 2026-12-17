@@ -13,12 +13,12 @@ import (
 )
 
 type mockIndexer struct {
-	indexCalls  int
-	deleteCalls int
+	indexCalls    int
+	deleteCalls   int
 	backfillCalls int
-	indexErr    error
-	deleteErr   error
-	backfillErr error
+	indexErr      error
+	deleteErr     error
+	backfillErr   error
 }
 
 func (m *mockIndexer) IndexEntity(_ context.Context, _ string, _ uuid.UUID, _ *uuid.UUID) error {

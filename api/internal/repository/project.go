@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
-	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // ProjectRepository handles project persistence.

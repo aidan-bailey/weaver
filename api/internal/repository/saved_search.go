@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/google/uuid"
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/google/uuid"
 )
 
 // SavedSearchRepository handles saved search persistence.

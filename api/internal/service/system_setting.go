@@ -729,7 +729,7 @@ func (s *SystemSettingService) SeedDefaultLimits(ctx context.Context) error {
 func (s *SystemSettingService) SeedDefaultDenyLists(ctx context.Context) error {
 	defaults := map[string][]string{
 		model.SettingReservedNamespaceSlugs: {"admin", "weaver"},
-		model.SettingReservedProjectKeys:   {},
+		model.SettingReservedProjectKeys:    {},
 	}
 	for key, value := range defaults {
 		if _, err := s.settings.Get(ctx, key); err == nil {

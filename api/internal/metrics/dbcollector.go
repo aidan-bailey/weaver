@@ -10,11 +10,11 @@ import (
 type DBCollector struct {
 	db *sql.DB
 
-	openDesc     *prometheus.Desc
-	idleDesc     *prometheus.Desc
-	inUseDesc    *prometheus.Desc
-	waitDesc     *prometheus.Desc
-	waitDurDesc  *prometheus.Desc
+	openDesc    *prometheus.Desc
+	idleDesc    *prometheus.Desc
+	inUseDesc   *prometheus.Desc
+	waitDesc    *prometheus.Desc
+	waitDurDesc *prometheus.Desc
 }
 
 // NewDBCollector creates a collector that reads sql.DB.Stats() on each scrape.

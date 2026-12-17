@@ -14,8 +14,8 @@ const (
 
 // SLA status constants.
 const (
-	SLAStatusOnTrack = "on_track"
-	SLAStatusWarning = "warning"
+	SLAStatusOnTrack  = "on_track"
+	SLAStatusWarning  = "warning"
 	SLAStatusBreached = "breached"
 )
 
@@ -61,4 +61,3 @@ type BusinessHoursConfig struct {
 	EndHour   int    `json:"end_hour"`   // 0-23
 	Timezone  string `json:"timezone"`   // IANA timezone name
 }
-

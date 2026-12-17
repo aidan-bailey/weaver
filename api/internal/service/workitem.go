@@ -136,21 +136,21 @@ type EventPublisher interface {
 
 // CreateWorkItemInput holds the input for creating a work item.
 type CreateWorkItemInput struct {
-	Type         string
-	Title        string
-	Description  *string
-	Priority     string
-	Status       string // optional initial status; must be an open status of the item's workflow
-	AssigneeID   *uuid.UUID
-	Labels       []string
-	Complexity   *string
-	ParentID     *uuid.UUID
-	QueueID      *uuid.UUID
-	MilestoneID  *uuid.UUID
-	Visibility   string
-	DueDate      *time.Time
-	CustomFields map[string]interface{}
-	WatcherIDs   []uuid.UUID
+	Type          string
+	Title         string
+	Description   *string
+	Priority      string
+	Status        string // optional initial status; must be an open status of the item's workflow
+	AssigneeID    *uuid.UUID
+	Labels        []string
+	Complexity    *string
+	ParentID      *uuid.UUID
+	QueueID       *uuid.UUID
+	MilestoneID   *uuid.UUID
+	Visibility    string
+	DueDate       *time.Time
+	CustomFields  map[string]interface{}
+	WatcherIDs    []uuid.UUID
 	RepositoryIDs []uuid.UUID // source repositories to link; each must be assigned to the project
 }
 
@@ -193,9 +193,9 @@ type CreateTimeEntryInput struct {
 
 // UpdateTimeEntryInput holds the input for updating a time entry.
 type UpdateTimeEntryInput struct {
-	StartedAt       *time.Time
-	DurationSeconds *int
-	Description     *string
+	StartedAt        *time.Time
+	DurationSeconds  *int
+	Description      *string
 	ClearDescription bool
 }
 
@@ -248,33 +248,33 @@ type AgentSessionEnder interface {
 }
 
 type WorkItemService struct {
-	items         WorkItemRepository
-	events        WorkItemEventRepository
-	comments      CommentRepository
-	revisions     DescriptionRevisionRepository
-	relations     WorkItemRelationRepository
-	attachments   AttachmentRepository
-	timeEntries   TimeEntryRepository
-	watchers      WatcherRepository
-	projects      ProjectRepository
-	members       ProjectMemberRepository
-	workflows     WorkflowRepository
-	typeWorkflows ProjectTypeWorkflowRepository
-	queues        QueueRepository
-	milestones    MilestoneRepository
+	items            WorkItemRepository
+	events           WorkItemEventRepository
+	comments         CommentRepository
+	revisions        DescriptionRevisionRepository
+	relations        WorkItemRelationRepository
+	attachments      AttachmentRepository
+	timeEntries      TimeEntryRepository
+	watchers         WatcherRepository
+	projects         ProjectRepository
+	members          ProjectMemberRepository
+	workflows        WorkflowRepository
+	typeWorkflows    ProjectTypeWorkflowRepository
+	queues           QueueRepository
+	milestones       MilestoneRepository
 	sla              SLARepository
 	slaService       *SLAService
 	slaNotifications SLANotificationRepository
 	fileStorage      storage.Storage
-	maxUploadSize int64
-	publisher     EventPublisher
-	embedCache    *FeatureFlagCache
-	agentSessions AgentSessionEnder
-	trigger       TransitionTrigger
-	repoLinks       WorkItemSourceRepoRepository
-	repoCatalog     WorkItemSourceRepoCatalog
-	repoAssignments WorkItemSourceRepoAssignments
-	labels          WorkItemLabelStore
+	maxUploadSize    int64
+	publisher        EventPublisher
+	embedCache       *FeatureFlagCache
+	agentSessions    AgentSessionEnder
+	trigger          TransitionTrigger
+	repoLinks        WorkItemSourceRepoRepository
+	repoCatalog      WorkItemSourceRepoCatalog
+	repoAssignments  WorkItemSourceRepoAssignments
+	labels           WorkItemLabelStore
 
 	// itemCheckCache gates the item_check.mark events of relation and parent changes.
 	itemCheckCache *FeatureFlagCache
@@ -880,8 +880,8 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	}
 	var watcherChanges []fieldChange
 	var statusOld, statusNew, statusCategory string // for status change notification
-	var statusOldCategory string                     // category before the status change
-	var statusWorkflowID uuid.UUID                   // workflow that validated the status change
+	var statusOldCategory string                    // category before the status change
+	var statusWorkflowID uuid.UUID                  // workflow that validated the status change
 
 	// Apply changes and record events
 	if input.Title != nil && *input.Title != item.Title {
@@ -1532,19 +1532,19 @@ func (s *WorkItemService) CreatePortalTicket(ctx context.Context, info *model.Au
 
 	queueID := input.QueueID
 	item := &model.WorkItem{
-		ID:          uuid.Must(uuid.NewV7()),
-		ProjectID:   project.ID,
-		QueueID:     &queueID,
-		Type:        model.WorkItemTypeTicket,
-		Title:       strings.TrimSpace(input.Title),
-		Description: input.Description,
-		Status:      initialStatus,
-		Priority:    input.Priority,
-		ReporterID:  info.UserID,
-		Visibility:  model.VisibilityPortal,
-		Labels:      []string{},
+		ID:           uuid.Must(uuid.NewV7()),
+		ProjectID:    project.ID,
+		QueueID:      &queueID,
+		Type:         model.WorkItemTypeTicket,
+		Title:        strings.TrimSpace(input.Title),
+		Description:  input.Description,
+		Status:       initialStatus,
+		Priority:     input.Priority,
+		ReporterID:   info.UserID,
+		Visibility:   model.VisibilityPortal,
+		Labels:       []string{},
 		CustomFields: map[string]interface{}{},
-		SLATargetAt: slaTargetAt,
+		SLATargetAt:  slaTargetAt,
 	}
 
 	if err := s.items.Create(ctx, item); err != nil {

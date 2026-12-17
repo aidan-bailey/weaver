@@ -11,9 +11,9 @@ import (
 )
 
 type mockAuthenticator struct {
-	jwtInfo       *model.AuthInfo
-	apiKeyInfo    *model.AuthInfo
-	sysKeyInfo    *model.AuthInfo
+	jwtInfo    *model.AuthInfo
+	apiKeyInfo *model.AuthInfo
+	sysKeyInfo *model.AuthInfo
 }
 
 func (m *mockAuthenticator) ValidateJWT(_ string) (*model.AuthInfo, error) {

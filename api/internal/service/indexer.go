@@ -62,15 +62,15 @@ type IndexerEmbeddingRepository interface {
 
 // IndexerService handles text extraction per entity type and embedding orchestration.
 type IndexerService struct {
-	embedding    *EmbeddingService
-	embeddings   IndexerEmbeddingRepository
-	workItems    IndexerWorkItemRepository
-	comments     IndexerCommentRepository
-	projects     IndexerProjectRepository
-	milestones   IndexerMilestoneRepository
-	queues       IndexerQueueRepository
-	attachments  IndexerAttachmentRepository
-	teams        IndexerTeamRepository
+	embedding   *EmbeddingService
+	embeddings  IndexerEmbeddingRepository
+	workItems   IndexerWorkItemRepository
+	comments    IndexerCommentRepository
+	projects    IndexerProjectRepository
+	milestones  IndexerMilestoneRepository
+	queues      IndexerQueueRepository
+	attachments IndexerAttachmentRepository
+	teams       IndexerTeamRepository
 }
 
 // NewIndexerService creates a new IndexerService.

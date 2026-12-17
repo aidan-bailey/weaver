@@ -4,13 +4,13 @@ import "github.com/google/uuid"
 
 // AssignmentEvent is published when a work item is assigned or reassigned.
 type AssignmentEvent struct {
-	WorkItemID uuid.UUID  `json:"work_item_id"`
-	ProjectKey string     `json:"project_key"`
-	ItemNumber int        `json:"item_number"`
-	Title      string     `json:"title"`
-	AssigneeID uuid.UUID  `json:"assignee_id"`
-	AssignerID uuid.UUID  `json:"assigner_id"`
-	ProjectID  uuid.UUID  `json:"project_id"`
+	WorkItemID uuid.UUID `json:"work_item_id"`
+	ProjectKey string    `json:"project_key"`
+	ItemNumber int       `json:"item_number"`
+	Title      string    `json:"title"`
+	AssigneeID uuid.UUID `json:"assignee_id"`
+	AssignerID uuid.UUID `json:"assigner_id"`
+	ProjectID  uuid.UUID `json:"project_id"`
 }
 
 // NotificationPreferences holds per-project notification toggles stored in user_settings.
@@ -157,9 +157,9 @@ type WatcherEvent struct {
 	ItemNumber int       `json:"item_number"`
 	Title      string    `json:"title"`
 	ActorID    uuid.UUID `json:"actor_id"`
-	EventType  string    `json:"event_type"`            // "field_change", "comment_added"
-	FieldName  string    `json:"field_name,omitempty"`   // e.g. "status", "priority"
+	EventType  string    `json:"event_type"`           // "field_change", "comment_added"
+	FieldName  string    `json:"field_name,omitempty"` // e.g. "status", "priority"
 	OldValue   string    `json:"old_value,omitempty"`
 	NewValue   string    `json:"new_value,omitempty"`
-	Summary    string    `json:"summary,omitempty"`      // human-readable change summary
+	Summary    string    `json:"summary,omitempty"` // human-readable change summary
 }

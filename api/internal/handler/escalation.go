@@ -27,8 +27,8 @@ func NewEscalationHandler(escalations *service.EscalationService) *EscalationHan
 // --- Request DTOs ---
 
 type createEscalationListRequest struct {
-	Name   string                    `json:"name"`
-	Levels []escalationLevelRequest  `json:"levels"`
+	Name   string                   `json:"name"`
+	Levels []escalationLevelRequest `json:"levels"`
 }
 
 type escalationLevelRequest struct {
@@ -44,11 +44,11 @@ type updateMappingRequest struct {
 // --- Response DTOs ---
 
 type escalationListResponse struct {
-	ID        uuid.UUID                  `json:"id"`
-	Name      string                     `json:"name"`
-	Levels    []escalationLevelResponse  `json:"levels"`
-	CreatedAt time.Time                  `json:"created_at"`
-	UpdatedAt time.Time                  `json:"updated_at"`
+	ID        uuid.UUID                 `json:"id"`
+	Name      string                    `json:"name"`
+	Levels    []escalationLevelResponse `json:"levels"`
+	CreatedAt time.Time                 `json:"created_at"`
+	UpdatedAt time.Time                 `json:"updated_at"`
 }
 
 type escalationLevelResponse struct {

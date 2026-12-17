@@ -129,7 +129,9 @@ func insertWorkflow(ctx context.Context, tx *sql.Tx, wf *model.Workflow) error {
 const workflowColumns = `id, project_id, name, description, is_default, agent_moves_items, merged_status, created_at, updated_at`
 
 // scanWorkflow scans a workflow row including project_id.
-func scanWorkflow(row interface{ Scan(dest ...interface{}) error }) (*model.Workflow, error) {
+func scanWorkflow(row interface {
+	Scan(dest ...interface{}) error
+}) (*model.Workflow, error) {
 	var wf model.Workflow
 	var description sql.NullString
 	var projectID sql.NullString

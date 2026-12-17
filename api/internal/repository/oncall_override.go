@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/google/uuid"
 )
 
 // OncallOverrideRepository handles on-call override persistence.

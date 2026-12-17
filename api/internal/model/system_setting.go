@@ -8,7 +8,7 @@ import (
 
 // Well-known system setting keys.
 const (
-	SettingMaxProjectsPerUser    = "max_projects_per_user"
+	SettingMaxProjectsPerUser   = "max_projects_per_user"
 	SettingMaxNamespacesPerUser = "max_namespaces_per_user"
 	SettingDefaultTypeWorkflows = "default_type_workflows"
 	SettingSMTPConfig           = "smtp_config"
@@ -32,14 +32,14 @@ const (
 	SettingOAuthProviderOrder = "oauth_provider_order"
 
 	// OAuth provider configuration
-	SettingOAuthDiscordConfig = "oauth_discord_config"
-	SettingOAuthGoogleConfig  = "oauth_google_config"
-	SettingOAuthGitHubConfig     = "oauth_github_config"
-	SettingOAuthMicrosoftConfig  = "oauth_microsoft_config"
+	SettingOAuthDiscordConfig   = "oauth_discord_config"
+	SettingOAuthGoogleConfig    = "oauth_google_config"
+	SettingOAuthGitHubConfig    = "oauth_github_config"
+	SettingOAuthMicrosoftConfig = "oauth_microsoft_config"
 
 	// Deny lists (JSON arrays of strings)
 	SettingReservedNamespaceSlugs = "reserved_namespace_slugs"
-	SettingReservedProjectKeys   = "reserved_project_keys"
+	SettingReservedProjectKeys    = "reserved_project_keys"
 
 	// Feature flags
 	SettingFeatureStatsTimeline  = "feature_stats_timeline"
@@ -47,9 +47,9 @@ const (
 	// SettingFeatureAssistantWaiting turns on the model provider's judgement of
 	// agent chats (waiting on you, done, stopped). It needs a provider key.
 	SettingFeatureAssistantWaiting = "feature_assistant_waiting"
-	SettingOllamaAvailable      = "ollama_available"
-	SettingGraphitiAvailable    = "graphiti_available"
-	SettingNamespacesEnabled     = "namespaces_enabled"
+	SettingOllamaAvailable         = "ollama_available"
+	SettingGraphitiAvailable       = "graphiti_available"
+	SettingNamespacesEnabled       = "namespaces_enabled"
 	// SettingAssistantEnabled turns the AI assistant panel on (with ASSISTANT_URL set).
 	SettingAssistantEnabled = "assistant_enabled"
 	// SettingAssistantModel and SettingAssistantEffort (JSON strings) are the

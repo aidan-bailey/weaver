@@ -238,16 +238,16 @@ func renderCallbackPage(theme, brand, status, msg string) string {
 	// Colors matching the app's Tailwind theme
 	var bgColor, cardBg, cardBorder, titleColor, subtitleColor, iconColor, iconBg string
 	if isDark {
-		bgColor = "#111827"    // gray-900
-		cardBg = "#1f2937"     // gray-800
-		cardBorder = "#374151" // gray-700
-		titleColor = "#f3f4f6" // gray-100
+		bgColor = "#111827"       // gray-900
+		cardBg = "#1f2937"        // gray-800
+		cardBorder = "#374151"    // gray-700
+		titleColor = "#f3f4f6"    // gray-100
 		subtitleColor = "#9ca3af" // gray-400
 	} else {
-		bgColor = "#f9fafb"    // gray-50
+		bgColor = "#f9fafb" // gray-50
 		cardBg = "#ffffff"
-		cardBorder = "#e5e7eb" // gray-200
-		titleColor = "#111827" // gray-900
+		cardBorder = "#e5e7eb"    // gray-200
+		titleColor = "#111827"    // gray-900
 		subtitleColor = "#6b7280" // gray-500
 	}
 

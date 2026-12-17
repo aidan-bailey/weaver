@@ -658,8 +658,8 @@ func TestCalculateBusinessSeconds_FullDay(t *testing.T) {
 	}
 
 	// Monday 9:00 to Monday 17:00 = 8 hours = 28800 seconds
-	from := time.Date(2024, 1, 8, 9, 0, 0, 0, time.UTC)  // Monday
-	to := time.Date(2024, 1, 8, 17, 0, 0, 0, time.UTC)    // Monday
+	from := time.Date(2024, 1, 8, 9, 0, 0, 0, time.UTC) // Monday
+	to := time.Date(2024, 1, 8, 17, 0, 0, 0, time.UTC)  // Monday
 	result := CalculateBusinessSeconds(from, to, config)
 
 	if result != 28800 {
@@ -694,8 +694,8 @@ func TestCalculateBusinessSeconds_SkipWeekend(t *testing.T) {
 	}
 
 	// Friday 9:00 to Monday 17:00 = 2 business days (Fri + Mon) = 57600 seconds
-	from := time.Date(2024, 1, 5, 9, 0, 0, 0, time.UTC)  // Friday
-	to := time.Date(2024, 1, 8, 17, 0, 0, 0, time.UTC)    // Monday
+	from := time.Date(2024, 1, 5, 9, 0, 0, 0, time.UTC) // Friday
+	to := time.Date(2024, 1, 8, 17, 0, 0, 0, time.UTC)  // Monday
 	result := CalculateBusinessSeconds(from, to, config)
 
 	if result != 57600 {
@@ -730,8 +730,8 @@ func TestCalculateBusinessSeconds_AfterBusinessHours(t *testing.T) {
 	}
 
 	// Monday 19:00 to Tuesday 10:00 = 1 hour of business time (Tue 9:00-10:00) = 3600
-	from := time.Date(2024, 1, 8, 19, 0, 0, 0, time.UTC)  // Monday evening
-	to := time.Date(2024, 1, 9, 10, 0, 0, 0, time.UTC)     // Tuesday morning
+	from := time.Date(2024, 1, 8, 19, 0, 0, 0, time.UTC) // Monday evening
+	to := time.Date(2024, 1, 9, 10, 0, 0, 0, time.UTC)   // Tuesday morning
 	result := CalculateBusinessSeconds(from, to, config)
 
 	if result != 3600 {

@@ -24,16 +24,16 @@ type InboxItem struct {
 // InboxItemWithWorkItem is an InboxItem enriched with joined work item and project data.
 type InboxItemWithWorkItem struct {
 	InboxItem
-	DisplayID      string     `json:"display_id"`
-	Title          string     `json:"title"`
-	Type           string     `json:"type"`
-	Status         string     `json:"status"`
-	StatusCategory string     `json:"status_category"`
-	Priority       string     `json:"priority"`
-	ProjectKey     string     `json:"project_key"`
-	ProjectName    string     `json:"project_name"`
-	NamespaceSlug  string     `json:"namespace_slug"`
-	NamespaceName  string     `json:"namespace_name"`
+	DisplayID           string     `json:"display_id"`
+	Title               string     `json:"title"`
+	Type                string     `json:"type"`
+	Status              string     `json:"status"`
+	StatusCategory      string     `json:"status_category"`
+	Priority            string     `json:"priority"`
+	ProjectKey          string     `json:"project_key"`
+	ProjectName         string     `json:"project_name"`
+	NamespaceSlug       string     `json:"namespace_slug"`
+	NamespaceName       string     `json:"namespace_name"`
 	AssigneeID          *uuid.UUID `json:"assignee_id,omitempty"`
 	AssigneeDisplayName string     `json:"assignee_display_name,omitempty"`
 	Description         string     `json:"description,omitempty"`
@@ -45,7 +45,7 @@ type InboxItemWithWorkItem struct {
 // InboxItemList is the paginated result for inbox item listings.
 type InboxItemList struct {
 	Items   []InboxItemWithWorkItem `json:"items"`
-	Cursor  string                 `json:"cursor"`
-	HasMore bool                   `json:"has_more"`
-	Total   int                    `json:"total"`
+	Cursor  string                  `json:"cursor"`
+	HasMore bool                    `json:"has_more"`
+	Total   int                     `json:"total"`
 }

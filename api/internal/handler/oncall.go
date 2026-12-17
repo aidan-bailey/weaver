@@ -46,21 +46,21 @@ type updateOncallRotationRequest struct {
 // --- Response DTOs ---
 
 type oncallRotationResponse struct {
-	ID              uuid.UUID                      `json:"id"`
-	TeamID          uuid.UUID                      `json:"team_id"`
-	PeriodDays      int                            `json:"period_days"`
-	RotationTime    string                         `json:"rotation_time"`
-	Timezone        string                         `json:"timezone"`
-	StartDate       string                         `json:"start_date"`
-	CurrentUserID   *uuid.UUID                     `json:"current_user_id"`
-	CurrentPosition int                            `json:"current_position"`
-	IsOverride      bool                           `json:"is_override"`
-	NextRotationAt  *time.Time                     `json:"next_rotation_at"`
-	Members         []oncallRotationMemberResp     `json:"members"`
-	Overrides       []oncallOverrideResponse       `json:"overrides"`
-	Shifts          []oncallScheduleShiftResponse  `json:"shifts,omitempty"`
-	CreatedAt       time.Time                      `json:"created_at"`
-	UpdatedAt       time.Time                      `json:"updated_at"`
+	ID              uuid.UUID                     `json:"id"`
+	TeamID          uuid.UUID                     `json:"team_id"`
+	PeriodDays      int                           `json:"period_days"`
+	RotationTime    string                        `json:"rotation_time"`
+	Timezone        string                        `json:"timezone"`
+	StartDate       string                        `json:"start_date"`
+	CurrentUserID   *uuid.UUID                    `json:"current_user_id"`
+	CurrentPosition int                           `json:"current_position"`
+	IsOverride      bool                          `json:"is_override"`
+	NextRotationAt  *time.Time                    `json:"next_rotation_at"`
+	Members         []oncallRotationMemberResp    `json:"members"`
+	Overrides       []oncallOverrideResponse      `json:"overrides"`
+	Shifts          []oncallScheduleShiftResponse `json:"shifts,omitempty"`
+	CreatedAt       time.Time                     `json:"created_at"`
+	UpdatedAt       time.Time                     `json:"updated_at"`
 }
 
 type oncallRotationMemberResp struct {
@@ -107,17 +107,17 @@ type updateOncallOverrideRequest struct {
 }
 
 type oncallOverrideResponse struct {
-	ID               uuid.UUID  `json:"id"`
-	RotationID       uuid.UUID  `json:"rotation_id"`
-	OverrideUserID   uuid.UUID  `json:"override_user_id"`
-	OverrideUserName string     `json:"override_user_name"`
-	OverrideAvatar   *string    `json:"override_avatar_url,omitempty"`
-	StartAt          time.Time  `json:"start_at"`
-	EndAt            time.Time  `json:"end_at"`
-	Reason           *string    `json:"reason,omitempty"`
-	CreatedBy        uuid.UUID  `json:"created_by"`
-	CreatedByName    string     `json:"created_by_name"`
-	CreatedAt        time.Time  `json:"created_at"`
+	ID               uuid.UUID `json:"id"`
+	RotationID       uuid.UUID `json:"rotation_id"`
+	OverrideUserID   uuid.UUID `json:"override_user_id"`
+	OverrideUserName string    `json:"override_user_name"`
+	OverrideAvatar   *string   `json:"override_avatar_url,omitempty"`
+	StartAt          time.Time `json:"start_at"`
+	EndAt            time.Time `json:"end_at"`
+	Reason           *string   `json:"reason,omitempty"`
+	CreatedBy        uuid.UUID `json:"created_by"`
+	CreatedByName    string    `json:"created_by_name"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 func toOncallOverrideResponse(o *model.OncallOverrideWithUser) oncallOverrideResponse {
@@ -601,7 +601,6 @@ type oncallScheduleShiftResponse struct {
 	IsOverride bool       `json:"is_override"`
 	OverrideID *uuid.UUID `json:"override_id,omitempty"`
 }
-
 
 // --- Helpers ---
 

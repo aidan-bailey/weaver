@@ -539,24 +539,33 @@ async function setUpMirroredAgentItem(
     url: `weaver-e2e/${prefix}-${suffix}`,
     name: `${prefix}-${suffix}`,
   });
-  await api.updateNamespaceRepository(request, adminToken, 'default', repo.id, { loom_workspace: LOOM_WORKSPACE });
-  await api.assignProjectRepository(request, testUser.token, project.key, repo.id, 'default');
-  const deadline = Date.now() + 30000;
-  for (;;) {
-    const res = await request.get(`${BASE_URL}/api/v1/namespaces/default/repositories`, {
-      headers: { Authorization: `Bearer ${adminToken}` },
+  // The callers delete the repository only once this returns, so a step that throws deletes it here.
+  try {
+    await api.updateNamespaceRepository(request, adminToken, 'default', repo.id, { loom_workspace: LOOM_WORKSPACE });
+    await api.assignProjectRepository(request, testUser.token, project.key, repo.id, 'default');
+    const deadline = Date.now() + 30000;
+    for (;;) {
+      const res = await request.get(`${BASE_URL}/api/v1/namespaces/default/repositories`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const status = res.ok() ? (await res.json()).data.find((r: { id: string }) => r.id === repo.id)?.mirror?.status : null;
+      if (status === 'ok') break;
+      if (Date.now() > deadline) throw new Error(`The mirror of ${repo.id} never reached ok (last: ${status})`);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    const item = await api.createWorkItem(request, testUser.token, project.key, {
+      title: 'Fix login redirect', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
     });
-    const status = res.ok() ? (await res.json()).data.find((r: { id: string }) => r.id === repo.id)?.mirror?.status : null;
-    if (status === 'ok') break;
-    if (Date.now() > deadline) throw new Error(`The mirror of ${repo.id} never reached ok (last: ${status})`);
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    const displayId = `${project.key}-${item.item_number}`;
+    await setStubBranch(request, `[${displayId}]`, branch);
+    return { repo, item, displayId, suffix };
+  } catch (err) {
+    // The step's error is the one reported; a failed delete is only logged.
+    await api.deleteNamespaceRepository(request, adminToken, 'default', repo.id).catch((cleanupErr) => {
+      console.error(`setUpMirroredAgentItem: deleting ${repo.id} failed after a set-up step had failed: ${cleanupErr}`);
+    });
+    throw err;
   }
-  const item = await api.createWorkItem(request, testUser.token, project.key, {
-    title: 'Fix login redirect', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
-  });
-  const displayId = `${project.key}-${item.item_number}`;
-  await setStubBranch(request, `[${displayId}]`, branch);
-  return { repo, item, displayId, suffix };
 }
 
 /**

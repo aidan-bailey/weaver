@@ -8,7 +8,15 @@ interface TooltipProps {
   className?: string
   style?: React.CSSProperties
   maxWidth?: number
+  /**
+   * Makes the trigger a tab stop, so the tooltip shows for keyboard focus as it does for hover. Leave it off when the
+   * children are focusable themselves (a button): their focus already bubbles to the trigger, and a second stop around
+   * them would double every tab.
+   */
+  focusable?: boolean
 }
+
+const FOCUS_RING = 'rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500'
 
 const GAP = 6
 
@@ -63,7 +71,7 @@ const arrowClasses = {
   right: 'border-r-gray-600 dark:border-r-gray-600 border-y-transparent border-l-transparent',
 }
 
-export function Tooltip({ content, children, position = 'top', className, style: wrapperStyle, maxWidth }: TooltipProps) {
+export function Tooltip({ content, children, position = 'top', className, style: wrapperStyle, maxWidth, focusable }: TooltipProps) {
   const [visible, setVisible] = useState(false)
   // From the pointer or focus arriving to it leaving: the show delay, then the tooltip itself.
   const [armed, setArmed] = useState(false)
@@ -112,6 +120,8 @@ export function Tooltip({ content, children, position = 'top', className, style:
   if (!content) return <>{children}</>
 
   function show() {
+    // Hover and focus can both arm it; the later arming replaces the earlier timer, which would otherwise outlive hide().
+    if (timerRef.current) clearTimeout(timerRef.current)
     setArmed(true)
     timerRef.current = setTimeout(() => setVisible(true), 300)
   }
@@ -126,7 +136,8 @@ export function Tooltip({ content, children, position = 'top', className, style:
   return (
     <span
       ref={triggerRef}
-      className={className ?? 'relative inline-flex'}
+      className={`${className ?? 'relative inline-flex'}${focusable ? ` ${FOCUS_RING}` : ''}`}
+      tabIndex={focusable ? 0 : undefined}
       style={wrapperStyle}
       onMouseEnter={show}
       onMouseLeave={hide}

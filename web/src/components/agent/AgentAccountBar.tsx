@@ -25,7 +25,7 @@ export function AgentAccountBar({ scope }: { scope: GlobalScope }): ReactElement
         const sampled = new Date(u.at)
         const asOf = Number.isNaN(sampled.getTime()) ? undefined : t('agents.accounts.at', { when: sampled.toLocaleString(i18n.language) })
         return (
-          <Tooltip key={u.account} content={asOf}>
+          <Tooltip key={u.account} content={asOf} focusable>
             <span className={stale ? 'opacity-60' : undefined}>
               {agentAccountLabel({ name: u.account, isDefault: false, usage: u, stale }, t, now)}
             </span>

@@ -18,7 +18,7 @@ export function AgentCost({ usage, label }: AgentCostProps): ReactElement {
   if (!usage) return cost
   const details = agentCostDetails(usage, t, i18n.language, (iso) => new Date(iso).toLocaleString(i18n.language))
   return (
-    <Tooltip content={details} maxWidth={420}>
+    <Tooltip content={details} maxWidth={420} focusable>
       {cost}
     </Tooltip>
   )

@@ -86,7 +86,8 @@ function joinParts(parts: string[]): string {
 
 /** How a finished job ended and, once it is known, how long ago; `ran` (how long it ran) goes between them when given. */
 function endedParts(job: Job, now: number, t: Translate, language: string, ran = ''): string[] {
-  return [jobEnd(job, t), ran, job.ended === '' ? '' : relativeTime(job.ended, now, language)]
+  // `now` is the clock's last tick, so a job that ended since is read against its own end: just now, never in the future.
+  return [jobEnd(job, t), ran, job.ended === '' ? '' : relativeTime(job.ended, Math.max(now, Date.parse(job.ended)), language)]
 }
 
 function waitingParts(job: Job, t: Translate): string[] {

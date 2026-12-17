@@ -140,6 +140,17 @@ describe('jobStateText', () => {
   })
 })
 
+describe('a job that ended just after the clock was read', () => {
+  // The clock ticks every second or five, so a job can end after the `now` a list was drawn with.
+  const justEnded = job({ state: 'done', exit: { code: 0 }, ended: new Date(NOW + 3 * SEC).toISOString() })
+  it('reads as now in the line, not in the future', () => {
+    expect(jobLine(justEnded, NOW, t, 'en')).toBe('job 7 · exit 0 · now')
+  })
+  it('reads as now in the facts line', () => {
+    expect(jobStateText(justEnded, NOW, t, 'en')).toBe('exit 0 · now')
+  })
+})
+
 describe('jobLine', () => {
   it('words a running job by how long it has run', () => {
     expect(jobLine(job({ state: 'running', started: ago(72 * SEC) }), NOW, t, 'en')).toBe('job 7 · 1m 12s')

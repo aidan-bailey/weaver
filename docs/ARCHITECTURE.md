@@ -2620,13 +2620,17 @@ Design: [server activity log](superpowers/specs/2026-12-13-server-activity-log-d
   returns, so a stream is one entry when it ends. A NATS task delivery: `Dispatcher.record` (event
   trigger, with the attempt, and the `project_id` and `work_item_id` the payload carries at its top
   level, nothing else of it). A periodic task run: `Scheduler.execute` (schedule trigger, no namespace,
-  since every task scans all namespaces). An action: the services call `recordActivity`
-  (`api/internal/service/server_log_recorder.go`) through an optional `Log ActivityRecorder` field of
-  their `Deps`: `createTransitionActionEvent` (one entry per transition action outcome, carrying the
-  request ID of the `PATCH` that ran it), the agent session steps (start, prompt, answer, close request,
-  each close step, close finished or failed, gone, abandoned, ended with its item), the queued start
-  service, `TransitionOutputService.Advance`, and the assistant run's events (started, requeued,
-  finished, call refused). With no recorder set a service records nothing.
+  since every task scans all namespaces; a run the shutdown cancels records nothing). An action: the
+  services call `recordActivity` (`api/internal/service/server_log_recorder.go`) through an optional
+  `Log ActivityRecorder` field of their `Deps`: `createTransitionActionEvent` (one entry per transition
+  action outcome, carrying the request ID of the `PATCH` that ran it), the agent session steps (start,
+  prompt, answer, close request, each close step, close finished or failed, gone, abandoned, ended with
+  its item, and `session.document_copied` from `copyDocuments`: ok, or the error key
+  `agent_document_copy_failed`), the queued start service, `TransitionOutputService.Advance`, the
+  assistant run's events (started, requeued, finished, call refused), and `assistant.judge` from
+  `judgeTurn` (the verdict, whether it was stored, the token counts; a failed judgement has the error
+  key `judge_failed`, with the provider's error kind as metadata `kind`). With no recorder set a
+  service records nothing.
 - **What is left out.** Request and response bodies, every header but `User-Agent`, query strings,
   credentials, the value of a path parameter not named in `safePathParams`
   (`api/internal/middleware/activity.go`; a value such as an invite code shows as `…`), the whole path
@@ -2669,7 +2673,8 @@ Design: [server activity log](superpowers/specs/2026-12-13-server-activity-log-d
   worker as its own goroutine in `api/cmd/worker/main.go`, never as a `workers.Task`. It trusts what
   is on the log subject, including each entry's `namespace_id`, so the NATS server must stay
   internal, as it already must for events. How it writes and acknowledges a batch, and how it tells
-  a poison entry from an outage, is in `Consumer`'s doc comment.
+  a poison entry from an outage, is in the doc comments of `Consumer` and `Consumer.process` (the
+  durable consumer `server-logs`, `ConsumerName`).
 - **Drops.** Three reasons, the fixed values of `serverlog.DropBufferFull`, `DropPublishFailed` and
   `DropWriteFailed`: the buffer was full; the NATS publish failed after its attempts, or
   `NATSSink.Write` could not encode an entry and skipped it (counted once, when the write that skipped
@@ -2834,7 +2839,8 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   `workflow` (a system workflow, by name or ID; the API refuses a default workflow, one a project
   uses and a project workflow), whose card adds that it deletes the workflow's statuses,
   transitions and every action on them.
-- **`save_workflow`** (`mcp/tool_save_workflow.go`, kind `write`, sets `full` and `assistant`)
+- **`save_workflow`** (`mcp/tool_save_workflow.go`, with the edit body and its change summary in
+  `mcp/tool_save_workflow_edit.go`; kind `write`, sets `full` and `assistant`)
   creates or edits one system workflow per call (`workflow` omitted creates). An edit lists only
   what changes (statuses and transitions to add, change or remove), and the tool reads the
   workflow, applies the list and sends the full lists to `PATCH /api/v1/admin/workflows/{id}`.

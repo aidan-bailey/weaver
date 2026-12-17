@@ -314,8 +314,7 @@ width the panel or the page gives it. Still elements and text nodes only, never 
 One component, `AgentDocumentView`, draws a document for both places from `{path, blocks, cut}`
 plus a line of facts: the path (the file name, with the full path in the repository's tooltip
 component), when `updated` was (its age on the live tab; its date and time, in the user's locale
-and timezone, on the item page, as the sketch below shows), and, when `cut`, a notice that the
-document was cut to fit.
+and timezone, on the item page), and, when `cut`, a notice that the document was cut to fit.
 
 ### The web: beside the chat
 

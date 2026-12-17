@@ -6,6 +6,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { useAssistantStatus } from '@/hooks/useAssistant'
 import { useAdminAssistantAgent, useAssistantAgentOptions } from '@/hooks/useAssistantAgentAdmin'
 import { getLocalizedError } from '@/utils/apiError'
+import { isServerRouteKey } from '@/utils/assistantAgents'
 import { effectiveModelSettings } from '@/utils/assistantModel'
 
 /**
@@ -18,17 +19,20 @@ export function SystemAssistantAgentPage() {
   const { t } = useTranslation()
   const { agentKey } = useParams<{ agentKey: string }>()
   const options = useAssistantAgentOptions()
-  const agent = useAdminAssistantAgent(agentKey)
+  // /admin/assistant-agents/options is the options route, not an agent: don't load it as one.
+  const unknownKey = agentKey !== undefined && isServerRouteKey(agentKey)
+  const agent = useAdminAssistantAgent(unknownKey ? undefined : agentKey)
   // The agents' default model and effort, as the Features card shows them.
   const { data: status } = useAssistantStatus(true)
   const defaults = status ? effectiveModelSettings(status) : undefined
 
-  const loading = options.isLoading || (agentKey !== undefined && agent.isLoading)
+  const loading = !unknownKey && (options.isLoading || (agentKey !== undefined && agent.isLoading))
   // A refetch that fails (a window focus while the API is away) keeps the data it had: show the
   // error only when nothing loaded, or the editor unmounts and drops the draft without asking.
   const optionsError = options.data ? null : options.error
   const agentError = agentKey !== undefined && !agent.data ? agent.error : null
   const error = optionsError ?? agentError
+  const message = unknownKey ? t('errors.assistant_agent_unknown') : getLocalizedError(error, t, 'assistantAgents.form.loadFailed')
 
   if (loading) {
     return (
@@ -37,7 +41,7 @@ export function SystemAssistantAgentPage() {
       </div>
     )
   }
-  if (error || !options.data || (agentKey !== undefined && !agent.data)) {
+  if (unknownKey || error || !options.data || (agentKey !== undefined && !agent.data)) {
     return (
       <div className="max-w-3xl mx-auto space-y-4">
         <Link
@@ -48,7 +52,7 @@ export function SystemAssistantAgentPage() {
           {t('admin.sidebar.assistantAgents')}
         </Link>
         <p role="alert" className="text-sm text-red-600 dark:text-red-400">
-          {getLocalizedError(error, t, 'assistantAgents.form.loadFailed')}
+          {message}
         </p>
       </div>
     )

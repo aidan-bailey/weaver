@@ -35,6 +35,15 @@ export function agentKeyOk(key: string): boolean {
   return AGENT_KEY_PATTERN.test(key) && !RESERVED_AGENT_KEYS.includes(key)
 }
 
+/**
+ * Whether key is a path the API serves under /admin/assistant-agents/ and that the page's /:agentKey route also
+ * matches, so it is no agent: the page must not ask for it as one. Only `options`: `new` has its own route, and the
+ * other reserved keys (`designer`, `planner`) are real built-in agents.
+ */
+export function isServerRouteKey(key: string): boolean {
+  return key === 'options'
+}
+
 /** A key for a name: its letters and digits, lowercased and unaccented, runs of anything else as one hyphen. */
 export function suggestAgentKey(name: string): string {
   return name

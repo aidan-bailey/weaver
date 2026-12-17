@@ -10,6 +10,7 @@ import {
   draftProblems,
   draftsEqual,
   effortOptions,
+  isServerRouteKey,
   newAgentDraft,
   ruleLabelKeys,
   suggestAgentKey,
@@ -264,5 +265,16 @@ describe('ruleLabelKeys', () => {
 
   it('knows nothing of a rule a newer server added', () => {
     expect(ruleLabelKeys('designer')).toBeNull()
+  })
+})
+
+describe('isServerRouteKey', () => {
+  it('is true for the admin route that the API serves under the agent path', () => {
+    expect(isServerRouteKey('options')).toBe(true)
+  })
+  it('is false for a real agent, built-in or custom, and for a key that is only reserved for creating', () => {
+    for (const k of ['designer', 'planner', 'assistant', 'code-reviewer', 'new', 'Options', '']) {
+      expect(isServerRouteKey(k)).toBe(false)
+    }
   })
 })

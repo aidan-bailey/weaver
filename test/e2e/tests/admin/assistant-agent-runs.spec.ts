@@ -281,8 +281,15 @@ test.describe('AI assistant: transition action runs a second agent', () => {
       const others = await api.listComments(request, specAdmin().token, proj().key, other.item_number);
       expect(others.map((c) => c.body)).not.toContain('Stub run hand-off.');
     } finally {
-      await api.updateTransitionAction(request, getAdminToken(), wf().id, transitionId!, actionId!, { prompt: RUN_PROMPT });
-      await api.updateAssistantAgent(request, getAdminToken(), AGENT_KEY, { unattended_rule: 'read_only' });
+      // Each restore runs whether or not the other fails; the first failure is thrown once both have run.
+      const failures: unknown[] = [];
+      await api.updateTransitionAction(request, getAdminToken(), wf().id, transitionId!, actionId!, { prompt: RUN_PROMPT }).catch((e: unknown) => {
+        failures.push(e);
+      });
+      await api.updateAssistantAgent(request, getAdminToken(), AGENT_KEY, { unattended_rule: 'read_only' }).catch((e: unknown) => {
+        failures.push(e);
+      });
+      if (failures.length > 0) throw failures[0];
     }
   });
 

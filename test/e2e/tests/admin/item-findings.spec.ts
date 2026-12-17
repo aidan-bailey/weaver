@@ -236,11 +236,20 @@ test.describe('Item check findings', () => {
       await expect(section.getByRole('alert')).toHaveCount(0);
       await expect(conflict).toHaveCount(1);
     } finally {
-      // The next tests expect both of this item's findings open.
-      const all = await api.listFindings(request, adminToken, projectKey, itemB.item_number, { includeDismissed: true });
-      for (const f of all.filter((x) => x.dismissed_at)) {
-        await api.restoreFinding(request, adminToken, projectKey, itemB.item_number, f.id);
+      // The next tests expect both of this item's findings open. Each restore runs whether or not another fails; the
+      // first failure, the listing's included, is thrown once they have all run.
+      const failures: unknown[] = [];
+      try {
+        const all = await api.listFindings(request, adminToken, projectKey, itemB.item_number, { includeDismissed: true });
+        for (const f of all.filter((x) => x.dismissed_at)) {
+          await api.restoreFinding(request, adminToken, projectKey, itemB.item_number, f.id).catch((e: unknown) => {
+            failures.push(e);
+          });
+        }
+      } catch (e) {
+        failures.push(e);
       }
+      if (failures.length > 0) throw failures[0];
     }
   });
 

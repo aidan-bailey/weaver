@@ -199,6 +199,11 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
                             <span data-testid="dock-row-status" className="shrink-0 text-xs text-gray-500 dark:text-gray-400">
                               {t(`agent.status.${row.badge}`)}
                             </span>{' '}
+                            {row.agent && (
+                              <>
+                                <span className="sr-only">{row.agent.name}</span>{' '}
+                              </>
+                            )}
                           </>
                         )}
                         {row.chats.length > 0 && (

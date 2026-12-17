@@ -1094,6 +1094,25 @@ agent that asks shows none there (its pane has one), and a closing one leaves th
   effort on the row (`loom_sessions.model`, `.effort`), since loom's session reports neither;
   workflow starts set none of the three, so they run on the workspace's settings. A start, by hand
   or by a transition, leaves the item's status as it is.
+- A session may run as a session agent (`loom_sessions.agent_id`, migration `000119`): a hand
+  start names it by key (`StartAgentInput.Agent`), a queued start by id (`agent_id`, as
+  `StartAgentInput.AgentID`), and `resolveStartAgent` refuses a gone one, or one of another place,
+  with `agent_session_agent_unknown`. The agent bot may not name one (`planStartFor` refuses it
+  with `agent_session_agent_refused`): a session could then start another under a looser
+  permission mode than its own. Each setting is resolved in order: account, model and effort are
+  the start's value, else the agent's, else the workspace's; the permission mode is the agent's
+  (none leaves it to the workspace); the tool set the session's MCP server gets as `WEAVER_TOOLSET`
+  is the agent's, else `agent`. What the session writes with its key is marked "via <agent>" (see
+  below). The agent's instructions travel in the first prompt as a `## Your role: <Name>` section
+  between the Environment block and `## Task`; a start whose agent instructions plus task text pass
+  `agentMaxTransitionPrompt` fails with `agent_session_agent_too_large`, before loom is called.
+  Every session object the API returns carries `agent` (`key`, `name`, `icon`, or `null`), filled
+  by `attachAgents` with one lookup per response, and a deleted agent still names its sessions.
+  The web app shows a session that runs as an agent by its icon and name on the dock's loom tab
+  (`web/src/components/dock/DockTabs.tsx`, from `dockTabs`' `loomAgent`), the session pane's header, the Agents pages' rows,
+  the workspace rail and the needs-you feed (`web/src/components/agent/AgentMark.tsx`), and in the status label
+  `agentStatusLabel` words, "<name>: <status>" (`web/src/utils/agentSession.ts`); an API older than
+  agents sends none, which reads as a plain session, drawn as before.
 - The prompt gains a "Status" section when the item's workflow has `agent_moves_items` on
   (`ItemWorkflowResolver`, `api/internal/service/item_workflow.go`, finds the workflow: the type's
   mapping in the project, else the project's default; `agentPromptStatusFor`,
@@ -1717,10 +1736,29 @@ never passes through a page with no item) beside the shown one, set in the same 
   chat on an item names its agent in `POST /assistant/conversations/items` (none means the
   Assistant); General and temp chats are always the Assistant's. Guide:
   [`docs/claude/assistant-agents.md`](claude/assistant-agents.md).
+- An agent has a place (`chat` or `session`; migration `000118`, `assistant.Places`). A chat agent
+  is the one above: a tool set from `assistant.ToolSets`, an unattended rule, optional model and
+  effort. A session agent is the instructions of a loom agent session that Weaver starts: its tool
+  set is one of `assistant.SessionToolSets`, its rule is always `off`, it may name a loom account
+  and a permission mode (`assistant.PermissionModes`), and its instructions are required and at
+  most `assistant.MaxSessionAgentInstructionsBytes` (16,384 bytes). The chat runner never starts a
+  session agent, so `resolveAgent` gives it an empty `Set`. Everything on the chat side reads
+  agents through `AssistantAgentService.In(assistant.PlaceChat)` (`PlacedAgents`): an agent of
+  another place answers `assistant_agent_unknown`, as a key that was never stored does, and
+  `ListResolved` holds that place only. `api/cmd/server/main.go` gives `AssistantService` and
+  `AssistantRunService` that view, and keeps the whole service for `TransitionActionService`,
+  which names agents of both places: a `run_agent` action naming a session agent is refused with
+  `transition_action_agent_place` (`agent`, `type` and the `place` the type needs), and the options'
+  `agents` list holds chat agents only.
 - What an agent writes is marked "via <agent>" (migration `000102_via_agent`). `ValidateAPIKey`
   looks up the chat key it authenticated (`AssistantRepository.AgentByAPIKey`, an indexed read
   through `AgentKeyLookup`) and sets `AuthInfo.ViaAgent`; nothing in a request body can set it,
-  and a failed lookup logs a warning and carries no mark. A comment stores `comments.via_agent_id`
+  and a failed lookup logs a warning and carries no mark. The key's agent has two sources: the
+  chat that holds the key, and a live loom session (`ended_at IS NULL`) that runs as a session
+  agent whose current key (`api_key_id`) or in-flight keys (`pending_key_ids`) it is, the
+  partial indexes `idx_loom_sessions_api_key` and `idx_loom_sessions_pending_keys` serving the
+  two. A plain session's key, and any key of an ended session, name no agent
+  (`TestDB_ViaAgent_SessionKeys`). A comment stores `comments.via_agent_id`
   (the agent's row id) and responses read back the agent's current key and name as `via_agent`; an
   event stores `via_agent_key` and `via_agent_name` in its metadata as they were then
   (`eventActorFromAuthInfo`). `get_items` prints `via <name>` on comment and history lines, and
@@ -2452,10 +2490,10 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   every reference to an agent is) and carries a shared skill in `skill_name`, a `prompt`, or both. A
   CHECK requires an agent and at least one of skill and prompt, `context_fields` empty (the item
   chat's own preamble describes the item) and `post_output_as_comment` false (the agent posts its own
-  hand-off), and forbids an agent on every other type, and a skill on every type but `start_session`. A write names the agent by `agent`,
+  hand-off), and forbids an agent on `prompt_session` and `end_session`, and a skill on every type but `start_session`. A write names the agent by `agent`,
   its key, and every read returns the key in `agent`. The service rejects a missing or unknown agent
   (`transition_action_agent_required`, `transition_action_agent_unknown`), one whose unattended rule
-  is `off` (`transition_action_agent_not_unattended`), an agent on another type
+  is `off` (`transition_action_agent_not_unattended`), an agent on `prompt_session` or `end_session`
   (`transition_action_agent_unsupported`), neither skill nor prompt
   (`transition_action_run_needs_skill_or_prompt`) and the context-fields and post-output cases
   (`transition_action_context_fields_unsupported`, `transition_action_post_output_unsupported`).
@@ -2467,6 +2505,22 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   move's action with `transition_action_prompt_empty`. Deleting an agent, or turning its rule `off`,
   is refused while any action, disabled ones too, names it (`assistant_agent_in_use`).
   `ApplyTransitionAction` refuses the type, since a run never goes through an agent session.
+- A `start_session` action may name a session agent (migration `000120_start_session_agent` dropped
+  `agent_id IS NULL` from its arm of the CHECK `workflow_transition_actions_type_policy`; the down
+  migration clears those agents first). The agent is optional, and a write names it by `agent`, its key, as
+  `run_agent`'s is: `""` on an update clears it, and a type change clears a kept one unless the request
+  names one. `resolveActionAgent` refuses a key that names no agent (`transition_action_agent_unknown`) and a
+  chat agent (`transition_action_agent_place`, `place` `session`), as it refuses a session agent on a
+  `run_agent`; the unattended rule is `run_agent`'s alone, and a save checks no sizes (the start checks
+  the agent's instructions and the prompt against `agentMaxTransitionPrompt`). `startForTransition` and
+  `newQueuedStart` pass the action's `AgentID` on, so the session, or the queued start the worker later
+  runs, is started as that agent (see "Loom agent sessions"); with `reuse_or_new` a live session is
+  prompted as it is, whatever agent the action names. Deleting an agent is refused while any action names it
+  (`assistant_agent_in_use`), so only a start already waiting in the queue can name a deleted one,
+  and the worker then fails that start with `agent_session_agent_unknown`. The options list the choices: `session_agents` (`key` and `name`,
+  never null) beside `agents`, which stays the chat agents a `run_agent` may name, and each type's rule
+  has `agent_optional` (true for `start_session`) beside `agent_required`, which stays true for
+  `run_agent` only.
 - A `start_session` action may also carry a `skill_name`: the skill's body follows the rendered
   prompt (`RenderTransitionPrompt`), resolved as the mover in the item's project and never a
   personal skill, and a missing one fails the action with `transition_action_skill_not_found`.

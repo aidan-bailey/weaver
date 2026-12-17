@@ -249,6 +249,7 @@ func newQueuedStart(info *model.AuthInfo, itemID uuid.UUID, action model.Transit
 		PostOutput:     action.PostOutputAsComment,
 		AllowHomeRepo:  action.AllowHomeRepo,
 		ContinueBranch: action.ContinueBranch,
+		AgentID:        action.AgentID,
 		ActionID:       nilIfZero(action.ID),
 		ActionType:     action.ActionType,
 		ActionPosition: action.Position,
@@ -375,14 +376,15 @@ func postOutputNote(displayID string) string {
 // action says. With its PostOutputAsComment the session's prompt tells the
 // agent that Weaver posts the reply. With its AllowHomeRepo an item linked to
 // no repository or several runs in the project's home repository. With its
-// ContinueBranch the session continues the item's earlier branch. A non-nil
+// ContinueBranch the session continues the item's earlier branch. With its
+// AgentID the session runs as that session agent. A non-nil
 // queuedStartID marks the start for a queued start to retry (see
 // StartAgentInput.QueuedStartID).
 func (s *AgentSessionService) startForTransition(ctx context.Context, info *model.AuthInfo,
 	projectKey string, itemNumber int, prompt string, action model.TransitionAction, queuedStartID *uuid.UUID) (*SessionDispatch, error) {
 	sentAt := s.now().UTC()
 	in := StartAgentInput{TransitionPrompt: prompt, PostOutput: action.PostOutputAsComment, AllowHomeRepo: action.AllowHomeRepo,
-		ContinueBranch: action.ContinueBranch, QueuedStartID: queuedStartID}
+		ContinueBranch: action.ContinueBranch, AgentID: action.AgentID, QueuedStartID: queuedStartID}
 	row, err := s.start(ctx, info, projectKey, itemNumber, in, startTrigger(in, true))
 	if err != nil {
 		return nil, err

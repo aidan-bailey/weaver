@@ -5,7 +5,7 @@ import { navRows, openPaletteAndType } from '../../lib/palette';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
-// Admin › Assistant agents (ADEVT-917): the list and the form an admin creates, edits, resets and deletes
+// Admin › Agents (ADEVT-917; named Assistant agents until ADEVT-950): the list and the form an admin creates, edits, resets and deletes
 // agents on. Agents are global and the spec edits the built-in Assistant, so playwright.config.ts runs it in
 // its own project (admin-assistant-agents), after the assistant chain, one test at a time.
 const test = base.extend({
@@ -63,7 +63,7 @@ test.afterEach(async ({ request }) => {
   await api.resetAssistantAgentInstructions(request, getAdminToken(), 'assistant');
 });
 
-test.describe('Admin › Assistant agents', () => {
+test.describe('Admin › Agents', () => {
   test('an admin creates an agent, edits it and deletes it from the page', async ({ page, request }) => {
     const n = uniq();
     const name = `Explainer ${n}`;
@@ -71,7 +71,7 @@ test.describe('Admin › Assistant agents', () => {
     made.push(key); // deleted after the test even if the page never gets that far
 
     await page.goto(LIST);
-    await expect(page.getByRole('heading', { name: 'Assistant agents', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Agents', exact: true })).toBeVisible();
     await page.getByRole('link', { name: 'New agent', exact: true }).click();
     await expect(page).toHaveURL(/\/admin\/assistant-agents\/new$/);
 
@@ -86,7 +86,7 @@ test.describe('Admin › Assistant agents', () => {
     await page.getByRole('button', { name: 'Create agent', exact: true }).click();
 
     await expect(page).toHaveURL(/\/admin\/assistant-agents$/);
-    const row = page.getByRole('list', { name: 'Assistant agents', exact: true }).getByRole('link').filter({ hasText: name });
+    const row = page.getByRole('list', { name: 'Agents', exact: true }).getByRole('link').filter({ hasText: name });
     await expect(row).toHaveCount(1);
     await expect(row).toContainText('reader');
     await expect(row).toContainText("Can't run from a move");
@@ -131,7 +131,7 @@ test.describe('Admin › Assistant agents', () => {
   test('the Designer is listed as a built-in', async ({ page }) => {
     await page.goto(LIST);
     const row = page
-      .getByRole('list', { name: 'Assistant agents', exact: true })
+      .getByRole('list', { name: 'Agents', exact: true })
       .getByRole('link')
       .filter({ has: page.getByText('Designer', { exact: true }) });
     await expect(row).toHaveCount(1);
@@ -144,7 +144,7 @@ test.describe('Admin › Assistant agents', () => {
   test('the Planner is listed as a built-in', async ({ page }) => {
     await page.goto(LIST);
     const row = page
-      .getByRole('list', { name: 'Assistant agents', exact: true })
+      .getByRole('list', { name: 'Agents', exact: true })
       .getByRole('link')
       .filter({ has: page.getByText('Planner', { exact: true }) });
     await expect(row).toHaveCount(1);
@@ -216,7 +216,7 @@ test.describe('Admin › Assistant agents', () => {
     await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
     await field(page, 'Name').fill(`${name} edited`);
 
-    const back = page.getByRole('link', { name: 'Back to Assistant agents', exact: true });
+    const back = page.getByRole('link', { name: 'Back to Agents', exact: true });
     await back.click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('heading', { name: 'Discard unsaved changes?', exact: true })).toBeVisible();
@@ -266,13 +266,16 @@ test.describe('Admin › Assistant agents', () => {
   test("the page is reachable from the palette, and a non-admin can't open it", async ({ page, browser, request, testUser }) => {
     await page.goto('/admin/general');
     // The shortcut listens only once the app has mounted, after /me: wait for the admin sidebar's entry.
-    await expect(page.getByRole('link', { name: 'Assistant agents', exact: true })).toBeVisible();
-    await openPaletteAndType(page, 'Assistant agents');
-    const rowInPalette = navRows(page).filter({ hasText: 'Assistant agents' });
+    await expect(page.locator('nav[data-app-sidebar]').getByRole('link', { name: 'Agents', exact: true })).toBeVisible();
+    await openPaletteAndType(page, 'Agents');
+    // The scope's Agents page and the Agents workspace match too: take the System Settings group's row.
+    const rowInPalette = navRows(page).and(
+      page.locator('xpath=//div[div/span[normalize-space()="System Settings"]]/button[normalize-space()="Agents"]'),
+    );
     await expect(rowInPalette).toHaveCount(1);
     await rowInPalette.click();
     await expect(page).toHaveURL(/\/admin\/assistant-agents$/);
-    await expect(page.getByRole('heading', { name: 'Assistant agents', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Agents', exact: true })).toBeVisible();
 
     const context = await browser.newContext({
       storageState: { cookies: [], origins: [{ origin: BASE_URL, localStorage: [{ name: 'weaver_token', value: testUser.token }] }] },
@@ -281,7 +284,7 @@ test.describe('Admin › Assistant agents', () => {
       const member = await context.newPage();
       await member.goto(LIST);
       await expect(member).toHaveURL(/\/projects/);
-      await expect(member.getByRole('heading', { name: 'Assistant agents', exact: true })).toHaveCount(0);
+      await expect(member.getByRole('heading', { name: 'Agents', exact: true })).toHaveCount(0);
     } finally {
       await context.close();
     }

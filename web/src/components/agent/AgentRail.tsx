@@ -141,6 +141,7 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
             <span className={MUTED}>{t(`agent.status.${badge}`)}</span>
           </span>
           <span className="line-clamp-2 block break-words font-medium">{row.item_title}</span>
+          {row.agent && <AgentMark agent={row.agent} className={`text-xs ${MUTED}`} />}
           {wait && <WaitLines wait={wait} now={now} />}
           {labelled &&
             (namespace ? (

@@ -204,7 +204,7 @@ func TestLoomSessionColumns_IncludeModelEffort(t *testing.T) {
 // Create runs only against Postgres; this pins that the insert writes the
 // start's model, effort and env names beside the row's other fields.
 func TestCreateLoomSessionQuery_WritesModelEffort(t *testing.T) {
-	for _, want := range []string{"model, effort, env_names,", "queued_start_id)", "$10, $11)"} {
+	for _, want := range []string{"model, effort, env_names,", "queued_start_id, agent_id)", "$10, $11, $12)"} {
 		if !strings.Contains(createLoomSessionQuery, want) {
 			t.Errorf("createLoomSessionQuery lacks %q", want)
 		}
@@ -379,8 +379,8 @@ func TestLoomSessionColumns_IncludeUsage(t *testing.T) {
 	if !strings.Contains(loomSessionColumns, "pending_key_ids, usage, branch, merged_at, merge_commit,") {
 		t.Errorf("loomSessionColumns lacks usage, then the merge columns, after pending_key_ids: %s", loomSessionColumns)
 	}
-	if !strings.Contains(loomSessionColumns, "pushed_at, pushed_head,\n\tloom_push_head, loom_push_at, loom_push_error, loom_push_error_at, created_at") {
-		t.Errorf("loomSessionColumns lacks the whereabouts columns, then loom's push columns, before created_at: %s", loomSessionColumns)
+	if !strings.Contains(loomSessionColumns, "pushed_at, pushed_head,\n\tloom_push_head, loom_push_at, loom_push_error, loom_push_error_at, agent_id, created_at") {
+		t.Errorf("loomSessionColumns lacks the whereabouts columns, then loom's push columns, then agent_id, before created_at: %s", loomSessionColumns)
 	}
 }
 
@@ -502,5 +502,21 @@ func TestSetLandedQuery_GuardsEnded(t *testing.T) {
 func TestSetPushedQuery_GuardsEnded(t *testing.T) {
 	if !strings.Contains(setPushedQuery, "ended_at IS NULL") {
 		t.Errorf("setPushedQuery lacks the ended_at guard: %s", setPushedQuery)
+	}
+}
+
+// TestLoomSessionAgentColumn_Shape pins that the session's agent is read last
+// among its own columns (the joined queries append theirs after them) and
+// written by the insert. A read of the column anywhere else breaks every
+// scanner that appends joined columns.
+func TestLoomSessionAgentColumn_Shape(t *testing.T) {
+	if !strings.HasSuffix(loomSessionColumns, "agent_id, created_at, updated_at") {
+		t.Errorf("loomSessionColumns does not end with agent_id, created_at, updated_at: %s", loomSessionColumns)
+	}
+	if !strings.Contains(qualifiedLoomSessionColumns, "ls.agent_id, ls.created_at") {
+		t.Errorf("qualifiedLoomSessionColumns lacks ls.agent_id before ls.created_at: %s", qualifiedLoomSessionColumns)
+	}
+	if !strings.Contains(createLoomSessionQuery, "queued_start_id, agent_id)") {
+		t.Errorf("createLoomSessionQuery does not insert agent_id: %s", createLoomSessionQuery)
 	}
 }

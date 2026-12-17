@@ -6,6 +6,7 @@ import { useAgentChats } from '@/hooks/useAssistant'
 import { useDockHalves } from '@/hooks/useDock'
 import { useGlobalAgentSessions } from '@/hooks/useGlobal'
 import { useGlobalScope } from '@/hooks/useGlobalScope'
+import { AgentMark } from '@/components/agent/AgentMark'
 import { AgentChatRow } from '@/components/agent/AgentChatRow'
 import { AgentAccountBar } from '@/components/agent/AgentAccountBar'
 import { AgentCost } from '@/components/agent/AgentCost'
@@ -98,6 +99,7 @@ export function GlobalAgentsPage() {
                         >
                           <NamespaceBadge slug={s.namespace_slug} name={s.namespace_name} icon={s.namespace_icon} color={s.namespace_color} displayId={s.display_id} />
                           <span className="block truncate">{s.item_title}</span>
+                          {s.agent && <AgentMark agent={s.agent} className="text-xs text-gray-500 dark:text-gray-400" />}
                         </Link>
                       </td>
                       <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300 break-all`}>{s.repository_name ?? '—'}</td>

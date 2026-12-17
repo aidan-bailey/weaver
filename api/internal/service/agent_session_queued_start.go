@@ -299,6 +299,7 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 		AllowHomeRepo:    q.AllowHomeRepo,
 		ContinueBranch:   q.ContinueBranch,
 		QueuedStartID:    &queuedID,
+		AgentID:          q.AgentID,
 	}
 
 	if target != nil && own == nil {

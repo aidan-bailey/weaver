@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -197,4 +198,130 @@ func TestDB_AssistantAgents_ChatsPerAgent(t *testing.T) {
 	if c := ensure(reborn.ID); c.ID == readerChat.ID || c.ID == asstChat.ID {
 		t.Fatalf("the new agent's item chat %s reuses an old chat", c.ID)
 	}
+}
+
+// TestDB_AssistantAgent_Place runs the place, account and permission mode
+// columns (000118) through every query: the built-in reads back as a chat
+// agent, a session agent round-trips and keeps its place through an update,
+// a chat agent cannot hold a session's fields, and no other place exists.
+func TestDB_AssistantAgent_Place(t *testing.T) {
+	db := dbtest.Migrated(t)
+	agents := NewAssistantAgentRepository(db)
+	ctx := context.Background()
+
+	builtin, err := agents.GetByKey(ctx, "assistant")
+	if err != nil {
+		t.Fatalf("GetByKey(assistant): %v", err)
+	}
+	if builtin.Place != "chat" || builtin.Account != nil || builtin.PermissionMode != nil {
+		t.Fatalf("the built-in = place %q, account %v, permission mode %v; want a chat agent with neither", builtin.Place, builtin.Account, builtin.PermissionMode)
+	}
+
+	text := "Work in a session."
+	account, mode := "work", "acceptEdits"
+	session := &model.AssistantAgent{Key: "sessioner", Name: "Sessioner", Description: "Runs a session", Icon: "terminal",
+		Instructions: &text, ToolSet: "assistant", UnattendedRule: "off", Place: "session", Account: &account, PermissionMode: &mode}
+	if err := agents.Create(ctx, session); err != nil {
+		t.Fatalf("Create(session agent): %v", err)
+	}
+	got, err := agents.GetByID(ctx, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Place != "session" || got.Account == nil || *got.Account != "work" || got.PermissionMode == nil || *got.PermissionMode != "acceptEdits" {
+		t.Fatalf("the session agent read back as place %q, account %v, permission mode %v", got.Place, got.Account, got.PermissionMode)
+	}
+
+	// An update writes the account and permission mode, and never the place.
+	other := "personal"
+	session.Account, session.PermissionMode, session.Place = &other, nil, "chat"
+	if err := agents.Update(ctx, session); err != nil {
+		t.Fatalf("Update(session agent): %v", err)
+	}
+	got, err = agents.GetByKey(ctx, "sessioner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Place != "session" || got.Account == nil || *got.Account != "personal" || got.PermissionMode != nil {
+		t.Fatalf("after Update the session agent = place %q, account %v, permission mode %v; want session, personal, none", got.Place, got.Account, got.PermissionMode)
+	}
+
+	// An agent with no place is a chat agent, and List reads the columns too.
+	plain := &model.AssistantAgent{Key: "plain", Name: "Plain", Description: "Chats", Icon: "book-open",
+		Instructions: &text, ToolSet: "assistant", UnattendedRule: "off"}
+	if err := agents.Create(ctx, plain); err != nil {
+		t.Fatalf("Create(no place): %v", err)
+	}
+	if plain.Place != "chat" {
+		t.Errorf("Create left Place %q on an agent with none, want chat", plain.Place)
+	}
+	list, err := agents.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	places := map[string]string{}
+	for _, a := range list {
+		places[a.Key] = a.Place
+	}
+	if places["assistant"] != "chat" || places["plain"] != "chat" || places["sessioner"] != "session" {
+		t.Errorf("List places = %v", places)
+	}
+
+	// The database refuses what the service must not send.
+	chatWithAccount := &model.AssistantAgent{Key: "mixed", Name: "Mixed", Description: "d", Icon: "x",
+		Instructions: &text, ToolSet: "assistant", UnattendedRule: "off", Account: &account}
+	if err := agents.Create(ctx, chatWithAccount); !isCheckViolation(err) {
+		t.Errorf("Create(a chat agent with an account): err = %v, want a check violation", err)
+	}
+	bogus := &model.AssistantAgent{Key: "bogus", Name: "Bogus", Description: "d", Icon: "x",
+		Instructions: &text, ToolSet: "assistant", UnattendedRule: "off", Place: "bogus"}
+	if err := agents.Create(ctx, bogus); !isCheckViolation(err) {
+		t.Errorf("Create(place bogus): err = %v, want a check violation", err)
+	}
+	if _, err := db.Exec(`INSERT INTO assistant_agents (key, name, description, icon, instructions, tool_set, place)
+		VALUES ('raw', 'Raw', 'd', 'x', 'i', 'assistant', 'bogus')`); !isCheckViolation(err) {
+		t.Errorf("INSERT place = 'bogus': err = %v, want a check violation", err)
+	}
+}
+
+// TestDB_AssistantAgents_RefsByID reads the key, name and icon of a live agent
+// and of a soft-deleted one, and finds nothing for an id no agent has: the one
+// read that sees a deleted agent, so a session it ran still names it.
+func TestDB_AssistantAgents_RefsByID(t *testing.T) {
+	db := dbtest.Migrated(t)
+	agents := NewAssistantAgentRepository(db)
+	ctx := context.Background()
+
+	text := "Read and summarise."
+	live := &model.AssistantAgent{Key: "live", Name: "Live", Description: "d", Icon: "book-open", Instructions: &text, ToolSet: "reader", UnattendedRule: "off"}
+	gone := &model.AssistantAgent{Key: "gone", Name: "Gone", Description: "d", Icon: "search", Instructions: &text, ToolSet: "reader", UnattendedRule: "off"}
+	for _, a := range []*model.AssistantAgent{live, gone} {
+		if err := agents.Create(ctx, a); err != nil {
+			t.Fatalf("Create(%s): %v", a.Key, err)
+		}
+	}
+	if err := agents.SoftDelete(ctx, gone.ID); err != nil {
+		t.Fatalf("SoftDelete(gone): %v", err)
+	}
+	unknown := uuid.New()
+
+	got, err := agents.RefsByID(ctx, []uuid.UUID{live.ID, gone.ID, unknown})
+	if err != nil {
+		t.Fatalf("RefsByID: %v", err)
+	}
+	want := map[uuid.UUID]model.AssistantAgentRef{
+		live.ID: {ID: live.ID, Key: "live", Name: "Live", Icon: "book-open"},
+		gone.ID: {ID: gone.ID, Key: "gone", Name: "Gone", Icon: "search"},
+	}
+	if len(got) != len(want) || got[live.ID] != want[live.ID] || got[gone.ID] != want[gone.ID] {
+		t.Fatalf("RefsByID = %+v, want the live and the deleted agent and not the unknown id", got)
+	}
+	if _, ok := got[unknown]; ok {
+		t.Fatalf("RefsByID holds the unknown id: %+v", got)
+	}
+}
+
+func isCheckViolation(err error) bool {
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) && pqErr.Code == "23514"
 }

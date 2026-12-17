@@ -41,6 +41,8 @@ export interface ListRow {
   chats: RowChat[]
   /** The agent's status; null with no active agent. */
   badge: AgentBadge | null
+  /** The agent the item's active session runs as; null for a plain session and with no active session. */
+  agent: AssistantAgentRef | null
   /** The dock shows this item. */
   active: boolean
   /** Why and since when the row waits on the user, of the kind of its group; null in the agents and chats groups. */
@@ -176,6 +178,7 @@ export function listModel(
       namespaceName: a.namespace_name,
       chats: rowChats(of),
       badge: agentBadge(a),
+      agent: a.agent ?? null,
       active: key === shown,
       wait: group === 'answer' || group === 'review' ? rowWait(group, a, of) : null,
       closable: canCloseAgent(a, a.can_answer),
@@ -195,6 +198,7 @@ export function listModel(
       namespaceName: null,
       chats: rowChats(of),
       badge: null,
+      agent: null,
       active: key === shown,
       wait: group === 'answer' || group === 'review' ? rowWait(group, null, of) : null,
       closable: false,

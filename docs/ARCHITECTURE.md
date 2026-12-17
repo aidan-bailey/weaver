@@ -259,8 +259,9 @@ and stay.
     is null when a send can be requested now, else the first applying key of
     `send_provider_unsupported`, `send_not_synced`, `send_no_credential`, `send_in_progress`,
     `send_diverged` and `send_nothing_to_send`. A repository that is not a GitHub one, or whose
-    copy is not synced, answers 200 with only `blocked` set (`commit`, `upstream_commit` and
-    `relation` null, `ahead` and `behind` 0, `commits` empty). A branch Weaver lacks is 404
+    copy is not synced, answers 200 with `blocked` set and the branch echoed (`commit`,
+    `upstream_commit` and `relation` null, `ahead` and `behind` 0, `commits` empty); `may_send`
+    is still the caller's real answer. A branch Weaver lacks is 404
     `send_branch_not_found`, and with `MIRROR_DIR` unset both routes answer 503
     `mirror_unavailable`. `send.detail` (GitHub's own words for a refusal) is returned only to a
     caller who may send.
@@ -301,13 +302,15 @@ and stay.
   - **The failure keys** a send ends in (`failed`, with `error_key`; texts in `errors.<key>` in
     every locale file): `send_no_credential`, `send_provider_unsupported` (the repository
     stopped being a GitHub one after the press), `repo_auth_failed` (GitHub refused the credential
-    on the read that precedes the push), `send_no_write_access` (GitHub refused it on the push),
+    on the read that precedes the push, or a stored token fails to decrypt,
+    `api/internal/workers/repo_credentials.go`), `send_no_write_access` (GitHub refused it on the push),
     `send_upstream_moved`, `send_branch_moved`, `send_branch_protected` and `send_refused`
     (GitHub rejected the ref; `detail` holds its `remote:` lines), `send_timeout`,
-    `mirror_host_blocked`, `repo_not_found` (also a repository that is gone), `repo_rate_limited`,
-    `repo_app_unavailable` and `repo_fetch_failed` (the last three as the sync names them, from
-    minting an App installation's token) and `send_failed` (anything else, and a row abandoned
-    after three claims).
+    `mirror_host_blocked`, `repo_not_found` (also a repository that is gone), `repo_rate_limited` and
+    `repo_app_unavailable` (as the sync names them, from minting an App installation's token) and
+    `send_failed` (anything else, a row abandoned after three claims, and a failure to mint that
+    token that the sync would call `repo_fetch_failed`, whose text promises a retry a send never
+    gets).
   - **The code page and pull request page** (`web/src/components/repositories/SendToGitHubButton.tsx`,
     `web/src/components/repositories/SendToGitHubDialog.tsx`,
     `web/src/components/pullRequests/PullRequestSendNotice.tsx`; the

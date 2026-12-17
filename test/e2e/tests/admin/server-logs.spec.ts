@@ -82,7 +82,7 @@ test.describe('Server log (System Settings → Logs)', () => {
       .toEqual(['DELETE', 'GET']);
 
     await page.goto(`/admin/logs?q=${marker}`);
-    const rows = page.getByRole('row').filter({ hasText: /\b(GET|DELETE)\b/ });
+    const rows = page.getByRole('row').filter({ hasText: /GET|DELETE/ });
     await expect(rows).toHaveCount(2);
     const method = page.getByRole('combobox', { name: 'Method', exact: true });
     await expect(method).toHaveValue('');

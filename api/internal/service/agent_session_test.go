@@ -3070,6 +3070,28 @@ func TestStart_HomeRepoFallback(t *testing.T) {
 	}
 }
 
+// A start in the home repository lists the item's linked repositories in the
+// prompt, in link order: each by its full name, else its name, with its
+// default branch when it has one.
+func TestStart_HomeRepoListsLinkedRepos(t *testing.T) {
+	e := newASEnv(t)
+	full, branch := "acme/a", "main"
+	e.links.links = []model.WorkItemSourceRepo{
+		{SourceRepo: model.SourceRepo{ID: uuid.New(), NamespaceID: e.ns.ID, Name: "a", FullName: &full, DefaultBranch: &branch}, Assigned: true},
+		{SourceRepo: model.SourceRepo{ID: uuid.New(), NamespaceID: e.ns.ID, Name: "b"}, Assigned: true},
+	}
+	e.home.repo = e.homeRepo(true)
+	if _, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{AllowHomeRepo: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.loom.created) != 1 {
+		t.Fatalf("loom creates %+v, want one", e.loom.created)
+	}
+	if p := e.loom.created[0].Prompt; !strings.Contains(p, "- acme/a (default branch: main)\n- b\n") {
+		t.Errorf("prompt lacks the linked repositories:\n%s", p)
+	}
+}
+
 func TestAgentLaunchOptions_ReportsRepository(t *testing.T) {
 	ctx := context.Background()
 	e := newASEnv(t)

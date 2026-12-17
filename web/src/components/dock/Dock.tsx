@@ -298,8 +298,9 @@ export function Dock(): ReactElement {
         listId={listId}
         listOpen={listOpen}
         onToggleList={() => setListOpen(!listOpen)}
-        closeLabel={t(labels.close)}
-        onClose={() => setOpen(false)}
+        hideLabel={t(labels.hide)}
+        hideKeys={display.view === 'agent' ? 'Ctrl+;' : 'Ctrl+.'}
+        onHide={() => setOpen(false)}
         expandPath={display.view === 'agent' ? workspacePath(agentItem) : null}
         elsewhere={mismatch.kind === 'elsewhere'}
         buttonRef={topLineRef}

@@ -197,7 +197,7 @@ export function dockPrefs(saved: SavedDockPrefs): DockPrefs {
 /** The i18n keys naming the dock and its list, for what the user has. */
 export interface DockLabelKeys {
   title: string
-  close: string
+  hide: string
   resize: string
   list: string
   filter: string
@@ -206,11 +206,11 @@ export interface DockLabelKeys {
 /** dockLabelKeys: a user with one half keeps that dock's names; one with both gets the one dock's. */
 export function dockLabelKeys(halves: DockHalves): DockLabelKeys {
   if (!halves.assistant) {
-    return { title: 'agentDock.title', close: 'agentDock.close', resize: 'agentDock.resize', list: 'agentDock.yourAgents', filter: 'dock.list.filterAgents' }
+    return { title: 'agentDock.title', hide: 'agentDock.hide', resize: 'agentDock.resize', list: 'agentDock.yourAgents', filter: 'dock.list.filterAgents' }
   }
   const list = { list: 'assistant.list.label', filter: 'assistant.list.filter' }
-  if (!halves.agents) return { title: 'assistant.title', close: 'assistant.close', resize: 'assistant.resize', ...list }
-  return { title: 'dock.title', close: 'dock.close', resize: 'dock.resize', ...list }
+  if (!halves.agents) return { title: 'assistant.title', hide: 'assistant.hide', resize: 'assistant.resize', ...list }
+  return { title: 'dock.title', hide: 'dock.hide', resize: 'dock.resize', ...list }
 }
 
 /**

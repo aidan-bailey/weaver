@@ -1667,7 +1667,10 @@ a turn finds on the other value.
   navigating, and a draft, which is an item and an agent, becomes a conversation on its first
   message. While the open dock shows a draft it polls the chat list, and a chat that appears for the
   draft's item and agent (an assistant run's) replaces the draft (`onTabsListed`); another agent's
-  chat on the item leaves it.
+  chat on the item leaves it. The top line's last button only hides the panel: `PanelRightClose`,
+  named "Hide the …" (`dock.hide`, `assistant.hide`, `agentDock.hide`), `data-testid` `dock-hide`, its
+  tooltip the shortcut that hides the view shown (`Ctrl+.` on the assistant view, `Ctrl+;` on the
+  agent view); ✕ stays on the controls that close a chat or an agent.
 - One dock (`web/src/contexts/DockContext.tsx`, `web/src/components/dock/Dock.tsx`) holds the
   assistant and the agents. Under an item's top line a tab row (`DockTabs`,
   `web/src/components/dock/DockTabs.tsx`; its model is `dockTabs` in `web/src/utils/dockTabs.ts`)

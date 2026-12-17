@@ -299,21 +299,21 @@ describe('dockLabelKeys', () => {
   it('names the dock for what the user has', () => {
     expect(dockLabelKeys(BOTH)).toEqual({
       title: 'dock.title',
-      close: 'dock.close',
+      hide: 'dock.hide',
       resize: 'dock.resize',
       list: 'assistant.list.label',
       filter: 'assistant.list.filter',
     })
     expect(dockLabelKeys(ASSISTANT)).toEqual({
       title: 'assistant.title',
-      close: 'assistant.close',
+      hide: 'assistant.hide',
       resize: 'assistant.resize',
       list: 'assistant.list.label',
       filter: 'assistant.list.filter',
     })
     expect(dockLabelKeys(AGENTS)).toEqual({
       title: 'agentDock.title',
-      close: 'agentDock.close',
+      hide: 'agentDock.hide',
       resize: 'agentDock.resize',
       list: 'agentDock.yourAgents',
       filter: 'dock.list.filterAgents',

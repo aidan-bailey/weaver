@@ -1639,7 +1639,7 @@ test.describe('AI assistant (admin)', () => {
       await expect(dock.getByTestId('agent-view')).toBeVisible();
       await expect(dock.getByTestId('assistant-view')).toBeHidden();
       await pressed(false, true);
-      await dock.getByRole('button', { name: 'Close the assistant and agents panel', exact: true }).click();
+      await dock.getByRole('button', { name: 'Hide the assistant and agents panel', exact: true }).click();
       await expect(dock).toBeHidden();
       await pressed(false, false);
 

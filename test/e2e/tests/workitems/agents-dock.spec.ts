@@ -423,7 +423,7 @@ test.describe('Agents dock', () => {
         await toggle.click();
         await expect(dock).toBeVisible();
         await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-        await dock.getByRole('button', { name: 'Close the Agents panel', exact: true }).click();
+        await dock.getByRole('button', { name: 'Hide the Agents panel', exact: true }).click();
         await expect(dock).toBeHidden();
         await expect(toggle).toHaveAttribute('aria-pressed', 'false');
 
@@ -436,6 +436,30 @@ test.describe('Agents dock', () => {
         await reply.focus();
         await page.keyboard.press('Control+;');
         await expect(dock).toBeHidden();
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
+    test('the hide control says Hide and hides the dock', async ({ page, request, testUser, testProject }) => {
+      const { repo, item } = await setUpAgentItem(request, testUser, testProject);
+      try {
+        await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+        await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+        const dock = dockOf(page);
+        await toggleOf(page).click();
+        await expect(dock).toBeVisible();
+
+        const hide = dock.getByRole('button', { name: 'Hide the Agents panel', exact: true });
+        await expect(hide).toBeVisible();
+        // The top line's ✕ is for closing a chat or an agent, never for hiding the panel.
+        await expect(dock.getByRole('button', { name: 'Close the Agents panel', exact: true })).toHaveCount(0);
+        await hide.hover();
+        const tip = dock.getByText('Hide (Ctrl+;)', { exact: true });
+        await expect(tip).toHaveCSS('opacity', '1');
+
+        await hide.click();
+        await expect(page.getByTestId('dock')).toHaveCount(0);
       } finally {
         await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
       }
@@ -501,7 +525,7 @@ test.describe('Agents dock', () => {
 
         // Closed, it stays closed across a reload.
         saved = dockSaved(page);
-        await dock.getByRole('button', { name: 'Close the Agents panel', exact: true }).click();
+        await dock.getByRole('button', { name: 'Hide the Agents panel', exact: true }).click();
         await saved;
         // The dock is closed before the preferences arrive, too: wait for the read, and check it holds the saved value.
         const prefs = await reloadReadingPreferences(page);
@@ -651,7 +675,7 @@ test.describe('Agents dock', () => {
         await expect(dock).toBeVisible();
         await expect(dock.getByText(FIRST_TURN)).toBeVisible({ timeout: 15000 });
 
-        await dock.getByRole('button', { name: 'Close the Agents panel', exact: true }).click();
+        await dock.getByRole('button', { name: 'Hide the Agents panel', exact: true }).click();
         await expect(dock).toBeHidden();
         await expect(page.getByRole('heading', { name: 'Fix login redirect', exact: true }).filter({ visible: true })).toBeVisible();
       } finally {

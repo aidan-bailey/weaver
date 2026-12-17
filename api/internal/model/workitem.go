@@ -161,8 +161,9 @@ type WorkItem struct {
 	SubItemSummary *SubItemSummary `json:"sub_item_summary,omitempty"`
 	BlockerSummary BlockerSummary  `json:"blocker_summary"`
 	// OpenFindingsCount is the number of undismissed item-check findings the
-	// item shows. It is 0 with item checks off, and on a read that does not
-	// enrich the item with its hierarchy.
+	// item shows. Only the item reads and lists that enrich the item set it:
+	// it is 0 with item checks off, and wherever the item is embedded
+	// unenriched, as in an event's payload.
 	OpenFindingsCount int                    `json:"open_findings_count"`
 	ItemNumber        int                    `json:"item_number"`
 	DisplayID         string                 `json:"display_id"`

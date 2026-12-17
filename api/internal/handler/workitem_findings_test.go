@@ -237,8 +237,8 @@ func TestFindings_List_FeatureOff(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body)
 	}
-	if got := w.Body.String(); got != "{\"data\":[]}\n" && got != "{\"data\":[]}" {
-		t.Fatalf("body = %q, want {\"data\":[]}", got)
+	if got := w.Body.String(); got != "{\"data\":[]}\n" {
+		t.Fatalf("body = %q, want {\"data\":[]} and the encoder's newline", got)
 	}
 }
 

@@ -236,6 +236,23 @@ func TestDismissFinding_SelfStaleNamesTheItself(t *testing.T) {
 	}
 }
 
+// A finding whose other item comes without a display ID names it as KEY-N,
+// built from its project key and number.
+func TestDismissFinding_EmptyDisplayIDNamesKeyAndNumber(t *testing.T) {
+	s, info, item, store := findingsSetup(t, model.ProjectRoleMember, true)
+	f := testFinding("OTHER", 7)
+	f.Other.DisplayID = ""
+	store.findings = []model.ItemFinding{f}
+
+	if err := s.svc.DismissFinding(context.Background(), info, "TEST", item.ItemNumber, f.ID); err != nil {
+		t.Fatal(err)
+	}
+	evs := findingEvents(s, item.ID, "finding_dismissed")
+	if len(evs) != 1 || evs[0].Metadata["other"] != "OTHER-7" {
+		t.Fatalf("events = %#v, want one with other = OTHER-7", evs)
+	}
+}
+
 func TestDismissFinding_ViewerForbidden(t *testing.T) {
 	s, info, item, store := findingsSetup(t, model.ProjectRoleViewer, true)
 	err := s.svc.DismissFinding(context.Background(), info, "TEST", item.ItemNumber, store.findings[0].ID)

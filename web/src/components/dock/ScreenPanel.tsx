@@ -98,7 +98,7 @@ export function ScreenPanel({ conv, screens, state, onState, onPick, dockWidth, 
       className={
         inline
           ? 'flex min-h-0 flex-1 flex-col bg-white dark:bg-gray-900'
-          : 'fixed bottom-0 z-35 flex flex-col border-r border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900'
+          : 'fixed bottom-0 z-35 flex flex-col pb-(--safe-bottom) border-r border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900'
       }
       style={inline ? undefined : { top: 'var(--app-header-h)', left: sidebarEdge, right: widened ? 0 : `min(${dockWidth}px, max(60vw, 420px))` }}
     >

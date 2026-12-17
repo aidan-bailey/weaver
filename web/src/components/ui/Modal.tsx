@@ -59,7 +59,7 @@ export function Modal({ open, onClose, title, position = 'center', size = 'defau
   if (!open) return null
 
   return createPortal(
-    <div className={`fixed inset-0 z-50 flex justify-center ${position === 'top' ? 'items-start pt-4' : 'items-center'} ${containerClassName ?? ''}`}>
+    <div className={`fixed inset-0 z-50 flex justify-center pb-(--safe-bottom) ${position === 'top' ? 'items-start pt-[calc(1rem+var(--safe-top))]' : 'items-center pt-(--safe-top)'} ${containerClassName ?? ''}`}>
       <div className="fixed inset-0 bg-black/50" onClick={dismissable ? onClose : undefined} />
       <div role="dialog" aria-modal="true" className={`relative bg-white dark:bg-gray-800/40 dark:backdrop-blur-sm rounded-lg shadow-xl ${sizeClasses[size]} ${className ?? ''}`}>
         {title && (

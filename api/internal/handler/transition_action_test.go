@@ -621,6 +621,27 @@ func TestTransitionActionHandler_StartSession_UnknownAgentRefused(t *testing.T) 
 	}
 }
 
+// A session agent's tool set lives in Weaver's code, not the assistant
+// container, so a start_session save naming an agent whose tool set is
+// unknown answers as an unknown agent, as a session start does; the run_agent
+// place keeps 409 assistant_toolset_unknown (TestTransitionActionHandler_CreateRunAgent).
+func TestTransitionActionHandler_StartSession_UnknownToolSetIsUnknownAgent(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"start_session","agent":"`+oddToolsAgent+`","prompt":"x"}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_agent_unknown" {
+		t.Fatalf("expected 400 transition_action_agent_unknown, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(e.repo.actions) != 0 {
+		t.Error("a refused action was stored")
+	}
+
+	a := e.create(t, `{"action_type":"start_session","agent":"implementer","prompt":"x"}`)
+	w = e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(), `{"agent":"`+oddToolsAgent+`"}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_agent_unknown" {
+		t.Fatalf("update: expected 400 transition_action_agent_unknown, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
 func TestTransitionActionHandler_StartSession_NoAgentField(t *testing.T) {
 	e := newTransitionActionEnv(t)
 	w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"start_session","prompt":"x"}`)

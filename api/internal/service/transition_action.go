@@ -349,6 +349,11 @@ func (s *TransitionActionService) resolveActionAgent(ctx context.Context, a *mod
 			return errTransitionActionAgentUnknown(key)
 		}
 		if isToolSetUnknown(err) {
+			// A session agent's tool sets are Weaver's own, so updating the
+			// assistant container is no remedy: the agent is unknown, as at a start.
+			if place == assistant.PlaceSession {
+				return errTransitionActionAgentUnknown(key)
+			}
 			return errAssistantToolSetUnknown
 		}
 		return fmt.Errorf("resolving the action's agent: %w", err)

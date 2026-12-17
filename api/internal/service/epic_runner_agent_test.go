@@ -69,6 +69,9 @@ func TestEpicRunnerAgent_InstructionsFitASessionAgent(t *testing.T) {
 		"**Design.**", "**Plan.**", "**Execution.**", "**Review and checks.**", "**Merge.**", "**Close-out.**",
 		"batch-1-spec.md", "batch-1-plan.md", "epic-runner-role.md", `"Epic run"`,
 		"[Instructions]", "--no-ff", "Never push the base",
+		// The merge's guards: the checks ran on a tree that holds the base as
+		// it is now, and a merge that stops on a conflict is undone.
+		"merge-base --is-ancestor", "merge --abort",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the instructions lack %q", want)

@@ -295,11 +295,15 @@ the base into its branch so the batch builds on what has landed since.
    describes, and fix what it finds. Merge the base into the branch. Run the checks the
    repository's `CLAUDE.md` and guides name, on that merged tree, and fix failures until they
    pass.
-5. **Merge.** In the repository's main checkout (the first entry of `git worktree list`),
-   merge the branch into the base with `--no-ff` and a message that carries the epic's ID and
-   names the batch. Never push the base. The runner makes no other change there: no checkout,
-   stash, reset or commit. If the main checkout is not on the base, or git refuses the merge,
-   the runner changes nothing and asks the person. If its own permission mode or sandbox
+5. **Merge.** First the runner makes sure the base has not moved since its checks ran
+   (`git merge-base --is-ancestor <base> HEAD`); if it has, another session merged meanwhile
+   and the runner goes back to step 4, so no tree lands that no check ran on. Then, in the
+   repository's main checkout (the first entry of `git worktree list`), it merges the branch
+   into the base with `--no-ff` and a message that carries the epic's ID and names the batch.
+   Never push the base. The runner makes no other change there: no checkout, stash, reset or
+   commit. If the main checkout is not on the base, or git refuses the merge, the runner
+   changes nothing and asks the person. If the merge stops on a conflict, it undoes it with
+   `git merge --abort` there and asks. If its own permission mode or sandbox
    refuses the write outside its worktree, it gives the person the one command to run, waits,
    and checks the merge commit before the close-out.
 6. **Close-out.** Comment on each item of the batch: the merge commit and the commits merged
@@ -514,6 +518,13 @@ Made after the builder check:
     there, the person runs the merge command and the runner checks the result.
 27. The permission mode stays unset even so: a refused merge costs one message for each batch,
     and a seeded row that loosens every install's sessions costs more.
+
+Made after the whole-branch review:
+
+28. Before the merge the runner checks that the base is an ancestor of its branch, and goes
+    back to the checks when it is not. A merge that stops on a conflict is aborted. The review
+    found that another session's merge, between the checks and the merge, could land an
+    unchecked tree or leave the main checkout mid-merge.
 
 ## Left to the builder
 

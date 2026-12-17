@@ -17,6 +17,7 @@ import { PullRequestSidebar } from '@/components/pullRequests/PullRequestSidebar
 import { useAuth } from '@/contexts/AuthContext'
 import { useConfirmFeedback } from '@/hooks/useConfirmFeedback'
 import { useDirtyGuard } from '@/hooks/useDirtyGuard'
+import { useCloseAgents } from '@/hooks/useAgentSession'
 import { useDockPageItem } from '@/hooks/useDock'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
@@ -96,6 +97,9 @@ export function PullRequestPage() {
   // Loom's own lines after the last merge, and the lines for the linked items the merge did not move.
   const [landNotices, setLandNotices] = useState<Notice[]>([])
   const [moveNotices, setMoveNotices] = useState<Notice[]>([])
+  // The line that says the merge's close was asked.
+  const [closeNotices, setCloseNotices] = useState<Notice[]>([])
+  const close = useCloseAgents()
   const [draft, setDraft] = useState('')
   const [editing, setEditing] = useState<CommentEdit | null>(null)
   // The files open once the first compare answer arrives, then are the reader's.
@@ -151,18 +155,34 @@ export function PullRequestPage() {
     }
   }
 
-  async function merge(head: string) {
+  async function merge(head: string, closeAfter: boolean) {
     setStateError('')
     setLandNotices([])
     setMoveNotices([])
+    setCloseNotices([])
+    // The session item is read before the merge is awaited: the refetch after it may no longer name it.
+    const target = sessionItem
+      ? { projectKey, itemNumber: sessionItem.item_number, namespace: activeNamespace?.slug ?? 'default' }
+      : null
     try {
       const merged = await mergeMutation.mutateAsync(head)
       setLandNotices(merged.land?.notices ?? [])
       setMoveNotices(itemMoveNotices(merged.item_moves ?? [], t, localTimeFormatter(i18n.language)))
     } catch (err) {
       setStateError(getLocalizedError(err, t, 'pullRequests.merge.failed'))
-    } finally {
       setMergeHead(null)
+      return
+    }
+    setMergeHead(null)
+    if (!closeAfter || !target) return
+    try {
+      await close(target)
+      setCloseNotices([{ text: t('pullRequests.merge.sessionClosing'), error: false, at: new Date().toISOString() }])
+    } catch (err) {
+      // The session is already gone (the merge's own transition may have closed it): nothing to report.
+      const key = getErrorKey(err)
+      if (key === 'agent_session_gone' || key === 'agent_session_not_found') return
+      setStateError(t('pullRequests.merge.closeFailed', { reason: getLocalizedError(err, t, 'agent.close.requestFailed') }))
     }
   }
 
@@ -231,6 +251,11 @@ export function PullRequestPage() {
           <AgentNotices notices={moveNotices} />
         </div>
       )}
+      {closeNotices.length > 0 && (
+        <div data-testid="pull-request-close-notices" className="space-y-1">
+          <AgentNotices notices={closeNotices} />
+        </div>
+      )}
       <PullRequestNotices pr={pr} notices={notices} />
       <PullRequestSendNotice repoId={pr.repository.id} base={pr.base_branch} prState={pr.state} landedInBase={compare.data?.landed_in_base} />
       <Tabs tabs={tabs} activeTab={tab} onTabChange={switchTab} />
@@ -266,8 +291,9 @@ export function PullRequestPage() {
         <MergePullRequestModal
           pr={pr}
           head={mergeHead}
+          canClose={!!sessionItem}
           pending={mergeMutation.isPending}
-          onConfirm={() => void merge(mergeHead)}
+          onConfirm={(closeAfter) => void merge(mergeHead, closeAfter)}
           onClose={() => setMergeHead(null)}
         />
       )}

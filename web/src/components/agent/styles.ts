@@ -20,3 +20,11 @@ export const AGENT_DOT: Record<(typeof AGENT_BADGE_COLOR)[keyof typeof AGENT_BAD
   red: 'bg-red-500',
   indigo: 'bg-indigo-500',
 }
+
+/** "Close finished agents" as a heading's text button; the heading's uppercase and tracking are switched off for it. */
+export const CLOSE_FINISHED_TEXT_CLASS =
+  'text-[11px] font-medium normal-case tracking-normal text-indigo-600 hover:underline focus:outline-none focus:ring-2 focus:ring-indigo-500 rounded dark:text-indigo-400'
+
+/** "Close finished agents" in a table's header, looking like the workspace link beside it (Button's `secondary` variant at size `sm`). */
+export const CLOSE_FINISHED_BUTTON_CLASS =
+  'inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md focus:outline-none focus:ring-2 focus:ring-offset-2 dark:focus:ring-offset-gray-900 bg-white text-gray-700 border border-gray-300 hover:bg-gray-50 focus:ring-indigo-500 dark:bg-gray-800 dark:text-gray-200 dark:border-gray-600 dark:hover:bg-gray-700'

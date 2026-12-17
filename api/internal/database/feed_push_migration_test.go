@@ -12,7 +12,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 )
 
-// TestDB_FeedPushMigration_BackfillMarksWhatAlreadyWaits pins 000122: a live
+// TestDB_FeedPushMigration_BackfillMarksWhatAlreadyWaits pins 000123: a live
 // session already waiting on the user (needs_you, or your_turn with verdict
 // done) and a chat that already holds a verdict are marked as notified when
 // the migration runs, so nothing buzzes on deploy; every other row is left
@@ -22,8 +22,8 @@ func TestDB_FeedPushMigration_BackfillMarksWhatAlreadyWaits(t *testing.T) {
 	ctx := context.Background()
 	db := dbtest.Open(t)
 
-	if err := database.MigrateTo(ctx, db, 121); err != nil {
-		t.Fatalf("migrating to 121: %v", err)
+	if err := database.MigrateTo(ctx, db, 122); err != nil {
+		t.Fatalf("migrating to 122: %v", err)
 	}
 
 	scan := func(query string, args ...any) string {
@@ -107,8 +107,8 @@ func TestDB_FeedPushMigration_BackfillMarksWhatAlreadyWaits(t *testing.T) {
 		return b
 	}
 
-	if err := database.MigrateTo(ctx, db, 122); err != nil {
-		t.Fatalf("migrating to 122: %v", err)
+	if err := database.MigrateTo(ctx, db, 123); err != nil {
+		t.Fatalf("migrating to 123: %v", err)
 	}
 
 	for name, id := range map[string]string{"needs_you": needsYou, "your_turn with verdict done": yourTurnDone} {
@@ -139,8 +139,8 @@ func TestDB_FeedPushMigration_BackfillMarksWhatAlreadyWaits(t *testing.T) {
 		t.Errorf("chat verdict = %q, want needs_you", got)
 	}
 
-	if err := database.MigrateTo(ctx, db, 121); err != nil {
-		t.Fatalf("migrating down to 121: %v", err)
+	if err := database.MigrateTo(ctx, db, 122); err != nil {
+		t.Fatalf("migrating down to 122: %v", err)
 	}
 
 	for _, c := range []struct{ table, column string }{
@@ -177,7 +177,7 @@ func TestDB_FeedPushMigration_BackfillMarksWhatAlreadyWaits(t *testing.T) {
 		t.Errorf("chats after down = %d, want 2", n)
 	}
 
-	if err := database.MigrateTo(ctx, db, 122); err != nil {
+	if err := database.MigrateTo(ctx, db, 123); err != nil {
 		t.Fatalf("migrating up again: %v", err)
 	}
 }

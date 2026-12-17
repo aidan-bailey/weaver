@@ -433,3 +433,36 @@ func TestDB_LoomSession_UpdateState_StoresStatusSince(t *testing.T) {
 		t.Errorf("StatusSince = %s after a read with no since, want nil", str(got))
 	}
 }
+
+// RequestClose writes the wrap-up skip with the close itself: one read right
+// after it shows the close started at wrapping_up with the flag as asked, and a
+// later request without the flag clears it.
+func TestDB_LoomSession_RequestClose_WritesTheSkipInOneWrite(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	id, by := seedLoomSession(t, db, w.I1), w.User
+	r := NewLoomSessionRepository(db)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+
+	read := func(step string) (closeStep string, skip bool) {
+		t.Helper()
+		var cs sql.NullString
+		if err := db.QueryRow(`SELECT close_step, close_skip_wrap_up FROM loom_sessions WHERE id = $1`, id).Scan(&cs, &skip); err != nil {
+			t.Fatalf("%s: reading the row: %v", step, err)
+		}
+		return cs.String, skip
+	}
+	if err := r.RequestClose(ctx, id, by, at, nil, true); err != nil {
+		t.Fatalf("RequestClose with the skip: %v", err)
+	}
+	if step, skip := read("with the skip"); step != model.LoomCloseStepWrappingUp || !skip {
+		t.Errorf("after RequestClose(skip): close_step = %q, close_skip_wrap_up = %v; want wrapping_up, true", step, skip)
+	}
+	if err := r.RequestClose(ctx, id, by, at, nil, false); err != nil {
+		t.Fatalf("RequestClose without the skip: %v", err)
+	}
+	if step, skip := read("without the skip"); step != model.LoomCloseStepWrappingUp || skip {
+		t.Errorf("after RequestClose(no skip): close_step = %q, close_skip_wrap_up = %v; want wrapping_up, false", step, skip)
+	}
+}

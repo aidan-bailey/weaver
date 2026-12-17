@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/Button'
 import { useCloseAgentSession } from '@/hooks/useAgentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { ERROR_TEXT } from './styles'
+import { SkipWrapUpOption } from './SkipWrapUpOption'
 
 interface CloseAgentModalProps {
   projectKey: string
@@ -20,6 +21,7 @@ interface CloseAgentModalProps {
 export function CloseAgentModal({ projectKey, itemNumber, namespace, onClose }: CloseAgentModalProps): ReactElement {
   const { t } = useTranslation()
   const [error, setError] = useState('')
+  const [skipWrapUp, setSkipWrapUp] = useState(false)
   const close = useCloseAgentSession(projectKey, itemNumber, namespace)
 
   // mutateAsync, not mutate's callbacks: the refetch that follows turns the session to closing and can unmount the
@@ -27,7 +29,7 @@ export function CloseAgentModal({ projectKey, itemNumber, namespace, onClose }: 
   async function confirm() {
     setError('')
     try {
-      await close.mutateAsync()
+      await close.mutateAsync({ skipWrapUp })
       onClose()
     } catch (err) {
       setError(getLocalizedError(err, t, 'agent.close.requestFailed'))
@@ -38,6 +40,7 @@ export function CloseAgentModal({ projectKey, itemNumber, namespace, onClose }: 
     <Modal open onClose={onClose} title={t('agent.close.title')}>
       <div className="space-y-4">
         <p className="text-sm text-gray-700 dark:text-gray-300">{t('agent.close.body')}</p>
+        <SkipWrapUpOption checked={skipWrapUp} onChange={setSkipWrapUp} disabled={close.isPending} />
         {error && <p className={`text-sm ${ERROR_TEXT}`}>{error}</p>}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>

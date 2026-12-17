@@ -1,10 +1,11 @@
 import { randomUUID } from 'crypto';
-import type { APIRequestContext, Page } from '@playwright/test';
+import type { APIRequestContext, Page, Route } from '@playwright/test';
 import { test as base, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import {
   answerAgentQuestion,
   createLoggedInUser,
+  driveAgent,
   sendAgentReply,
   setUpAgentItem,
   setUpPullRequestItem,
@@ -142,6 +143,11 @@ async function openList(panel: Panel): Promise<Panel> {
 /** A row of the list: 'general', or a default-namespace item by its display ID. */
 function row(list: Panel, displayId: string) {
   return list.locator(`[data-row-key="${displayId === 'general' ? 'general' : `default/${displayId}`}"]`);
+}
+
+/** A row's whole entry: its pick button and the close control beside it. */
+function entry(list: Panel, displayId: string) {
+  return row(list, displayId).locator('xpath=..');
 }
 
 /** Picks a row of the list (opening it first), which switches the panel without navigating. */
@@ -852,8 +858,12 @@ test.describe('AI assistant (admin)', () => {
       // Every title shows without a hover, and the shown chat is marked.
       await expect(row(list, needs.displayId).getByText('Fix login redirect', { exact: true })).toBeVisible();
       await expect(row(list, chatOne.displayId)).toHaveAttribute('aria-current', 'true');
-      // Only a row with a chat can close it: the waiting agent has none yet.
-      await expect(closeChatButton(list, done.displayId)).toHaveCount(1);
+      // Only a row with a chat can close it: the waiting agent has none yet. A row with a chat and an agent the
+      // user may close draws one control for both.
+      await expect(entry(list, done.displayId).getByTestId('close-item')).toHaveCount(1);
+      await expect(entry(list, done.displayId).getByTestId('close-agent')).toHaveCount(0);
+      await expect(closeChatButton(list, done.displayId)).toHaveCount(0);
+      await expect(closeChatButton(list, chatOne.displayId)).toHaveCount(1);
       await expect(closeChatButton(list, needs.displayId)).toHaveCount(0);
       // A title too long for the row is cut, and the list never scrolls sideways.
       const nav = list.getByRole('navigation', { name: 'Chats and agents', exact: true });
@@ -919,13 +929,165 @@ test.describe('AI assistant (admin)', () => {
       await expect(page).toHaveURL(new RegExp(`/items/${needs.number}$`));
 
       // Closing an agent's chat keeps its row, without the chat; picking it reopens the chat with its history.
+      // The agent's tick is turned off, so the dialog closes the chat alone.
       const reopenedList = await openList(panel);
-      await closeChatButton(reopenedList, done.displayId).click();
-      await expect(closeChatButton(reopenedList, done.displayId)).toHaveCount(0);
+      await entry(reopenedList, done.displayId).getByTestId('close-item').click();
+      const closeItem = page.getByRole('dialog');
+      await closeItem.getByRole('checkbox', { name: 'Its agent session', exact: true }).uncheck();
+      await closeItem.getByRole('button', { name: 'Close', exact: true }).click();
+      await expect(closeItem).toHaveCount(0);
+      await expect(entry(reopenedList, done.displayId).getByTestId('close-item')).toHaveCount(0);
       await expect(row(reopenedList, done.displayId)).toBeVisible();
       await pick(panel, done.displayId);
       await expect(topLine(panel)).toHaveText(`${done.displayId} Ship the export`);
       await expect(panel.getByTestId('assistant-user-message')).toHaveText('about the export', { timeout: 15000 });
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  /** An item with an open chat and a started agent that `driveAgent` moves to `to`; the dock's list is open on it. */
+  async function itemWithChatAndAgent(page: Page, request: APIRequestContext, to: 'working' | 'finished') {
+    await freshChat(request);
+    const item = await adminAgentItem(request);
+    const number = Number(item.displayId.split('-').pop());
+    const me = { ...specAdmin(), displayName: 'Assistant Admin', password: '' } as TestUser;
+    await driveAgent(request, me, item.key, number, to);
+    await openItemChat(request, item.key, number);
+    await page.goto(item.url);
+    const list = await openList(await openPanel(page));
+    const itemRow = entry(list, item.displayId);
+    await expect(row(list, item.displayId)).toBeVisible();
+    return { ...item, number, list, itemRow };
+  }
+
+  const isChatClose = (r: { method(): string; url(): string }) =>
+    r.method() === 'POST' && /\/assistant\/conversations\/[^/]+\/close$/.test(r.url());
+  const isAgentClose = (key: string, n: number) => (r: { method(): string; url(): string }) =>
+    r.method() === 'POST' && r.url().includes(`/projects/${key}/items/${n}/agent-session/close`);
+
+  test("one dialog closes an item's chat and its finished agent", async ({ page, request }) => {
+    test.setTimeout(120000);
+    const { key, repo, number, displayId, itemRow } = await itemWithChatAndAgent(page, request, 'finished');
+    try {
+      // One control on the row, for both: not a chat ✕ beside an agent ✕.
+      await expect(itemRow.getByTestId('close-item')).toHaveCount(1);
+      await expect(itemRow.getByTestId('close-agent')).toHaveCount(0);
+      await expect(itemRow.getByRole('button', { name: `Close the ${displayId} chat`, exact: true })).toHaveCount(0);
+      await itemRow.getByTestId('close-item').click();
+
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: `Close ${displayId}?`, exact: true })).toBeVisible();
+      const chatTick = dialog.getByRole('checkbox', { name: 'Its chat', exact: true });
+      const agentTick = dialog.getByRole('checkbox', { name: 'Its agent session', exact: true });
+      await expect(chatTick).toBeChecked();
+      await expect(agentTick).toBeChecked();
+
+      const chatClosed = page.waitForRequest(isChatClose);
+      const agentClosed = page.waitForRequest(isAgentClose(key, number));
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+      await Promise.all([chatClosed, agentClosed]);
+      await expect(dialog).toHaveCount(0, { timeout: 15000 });
+      await expect(itemRow.getByTestId('close-item')).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('for a working agent only the chats are ticked', async ({ page, request }) => {
+    test.setTimeout(120000);
+    const { key, repo, number, displayId, itemRow } = await itemWithChatAndAgent(page, request, 'working');
+    try {
+      await itemRow.getByTestId('close-item').click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: `Close ${displayId}?`, exact: true })).toBeVisible();
+      await expect(dialog.getByRole('checkbox', { name: 'Its chat', exact: true })).toBeChecked();
+      await expect(dialog.getByRole('checkbox', { name: 'Its agent session', exact: true })).not.toBeChecked();
+      // The wrap-up option belongs to the agent: it waits for the agent's tick.
+      await expect(dialog.getByTestId('skip-wrap-up')).toBeDisabled();
+
+      let agentCloses = 0;
+      page.on('request', (r) => {
+        if (isAgentClose(key, number)(r)) agentCloses++;
+      });
+      const chatClosed = page.waitForRequest(isChatClose);
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+      await chatClosed;
+      await expect(dialog).toHaveCount(0, { timeout: 15000 });
+      expect(agentCloses).toBe(0);
+      // The agent's own control is what is left on the row.
+      await expect(itemRow.getByTestId('close-agent')).toBeVisible();
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('a refused part stays in the dialog and the other is closed', async ({ page, request }) => {
+    test.setTimeout(120000);
+    const { key, repo, number, displayId, itemRow } = await itemWithChatAndAgent(page, request, 'finished');
+    try {
+      const refuse = (route: Route) => route.fulfill({ status: 500, json: { error: 'boom' } });
+      await page.route(`**/projects/${key}/items/${number}/agent-session/close`, refuse);
+      await itemRow.getByTestId('close-item').click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: `Close ${displayId}?`, exact: true })).toBeVisible();
+
+      const chatClosed = page.waitForRequest(isChatClose);
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+      await chatClosed;
+      // The chat is closed and leaves the dialog; the agent's part stays, ticked, with its error under it.
+      await expect(dialog.getByText("Couldn't close the session.", { exact: true })).toBeVisible();
+      await expect(dialog.getByRole('checkbox', { name: 'Its chat', exact: true })).toHaveCount(0);
+      await expect(dialog.getByRole('checkbox', { name: 'Its agent session', exact: true })).toBeChecked();
+
+      await page.unroute(`**/projects/${key}/items/${number}/agent-session/close`, refuse);
+      const agentClosed = page.waitForRequest(isAgentClose(key, number));
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+      await agentClosed;
+      await expect(dialog).toHaveCount(0, { timeout: 15000 });
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test("closing both parts of the shown item's row leaves the dock off the ended session", async ({ page, request }) => {
+    // The worker's close task ticks every 30 s, and the row ends on a tick after the loom session is deleted.
+    test.setTimeout(240000);
+    const { key, repo, number, displayId, itemRow } = await itemWithChatAndAgent(page, request, 'finished');
+    try {
+      const panel = page.getByTestId('dock');
+      // The dock shows this item's chat, on the assistant view.
+      await pick(panel, displayId);
+      await switchOf(panel).assistant.click();
+      await expect(switchOf(panel).assistant).toHaveAttribute('aria-pressed', 'true');
+      await expect(topLine(panel)).toHaveText(new RegExp(`^${displayId}( |$)`));
+
+      const list = await openList(panel);
+      await itemRow.getByTestId('close-item').click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('checkbox', { name: 'Its chat', exact: true })).toBeChecked();
+      await expect(dialog.getByRole('checkbox', { name: 'Its agent session', exact: true })).toBeChecked();
+      // Skip the wrap-up so the worker's next ticks end the session.
+      await dialog.getByTestId('skip-wrap-up').check();
+      const chatClosed = page.waitForRequest(isChatClose);
+      const agentClosed = page.waitForRequest(isAgentClose(key, number));
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+      await Promise.all([chatClosed, agentClosed]);
+      await expect(dialog).toHaveCount(0, { timeout: 15000 });
+
+      // Once the session has ended the dock is not left on it: with nothing else waiting and both halves on, it is
+      // on the assistant view. Waiting for that view is what fails when the dock was left on the ended session.
+      const url = `/api/v1/default/projects/${key}/items/${number}/agent-session`;
+      await expect
+        .poll(
+          async () =>
+            (await (await page.request.get(url, { headers: { Authorization: `Bearer ${specAdmin().token}` } })).json()).data.session
+              ?.ended_at ?? null,
+          { timeout: 150000, intervals: [2000] },
+        )
+        .toEqual(expect.any(String));
+      await expect(switchOf(panel).assistant).toHaveAttribute('aria-pressed', 'true', { timeout: 60000 });
+      await expect(panel.getByText('This agent session has ended.')).toHaveCount(0);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }
@@ -1520,7 +1682,7 @@ test.describe('AI assistant (admin)', () => {
       await expect(dock.getByTestId('agent-view')).toBeVisible();
       await expect(dock.getByTestId('assistant-view')).toBeHidden();
       await pressed(false, true);
-      await dock.getByRole('button', { name: 'Close the assistant and agents panel', exact: true }).click();
+      await dock.getByRole('button', { name: 'Hide the assistant and agents panel', exact: true }).click();
       await expect(dock).toBeHidden();
       await pressed(false, false);
 

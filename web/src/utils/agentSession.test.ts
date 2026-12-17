@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { AxiosError, AxiosHeaders } from 'axios'
 import type { TFunction } from 'i18next'
-import type { AgentAccountUsage, AgentChat, AgentLaunchAgent, AgentLaunchOptions, AgentQueuedStart, AgentSession, AgentSessionView } from '@/api/agentSessions'
+import type { AgentAccountUsage, AgentChat, AgentLaunchAgent, AgentLaunchOptions, AgentQueuedStart, AgentSession, AgentSessionView, MyAgentSession } from '@/api/agentSessions'
 import type { WorkItemRepo } from '@/api/repositories'
 import type { Job, Session } from '@/api/loomTypes'
 import {
@@ -27,6 +27,8 @@ import {
   agentRepoChoices,
   groupArchiveChats,
   canCloseAgent,
+  finishedAgents,
+  hasUnsavedWork,
   isClosing,
   liveJobCount,
   canReply,
@@ -780,5 +782,53 @@ describe('canCloseAgent', () => {
   })
   it('is not after a failed close that nothing retries, where the pane offers Retry close instead', () => {
     expect(canCloseAgent(row({ close_step: 'failed' }), true)).toBe(false)
+  })
+})
+
+const mine = (over: Partial<MyAgentSession> = {}): MyAgentSession => ({
+  ...row({ session_group: 'your_turn', verdict: 'done', ...over }),
+  project_key: 'P', project_name: 'P', namespace_slug: 'default', namespace_name: 'Default', can_answer: true,
+  ...over,
+} as MyAgentSession)
+
+describe('finishedAgents', () => {
+  it('keeps a finished agent the user may answer, in list order', () => {
+    const a = mine({ id: 'a' })
+    const b = mine({ id: 'b' })
+    expect(finishedAgents([a, b])).toEqual([a, b])
+  })
+  it('drops one that asks a question, one that is closing, and one whose close failed', () => {
+    expect(finishedAgents([mine({ verdict: 'needs_you' })])).toEqual([])
+    expect(finishedAgents([mine({ close_requested_at: '2026-12-03T00:00:00Z', close_step: 'pausing' })])).toEqual([])
+    expect(finishedAgents([mine({ close_step: 'failed' })])).toEqual([])
+  })
+  it('drops one the user may not answer, and one that ended', () => {
+    expect(finishedAgents([mine({ can_answer: false })])).toEqual([])
+    expect(finishedAgents([mine({ ended_at: '2026-12-03T00:01:00Z' })])).toEqual([])
+  })
+  it('is empty before the list loads', () => {
+    expect(finishedAgents(undefined)).toEqual([])
+  })
+})
+
+describe('hasUnsavedWork', () => {
+  const work = (over: Partial<AgentSession> = {}) => hasUnsavedWork(row({ head: 'h1', ahead: 3, ...over }))
+  it('needs commits ahead of the base', () => {
+    expect(work({ ahead: 0 })).toBe(false)
+    expect(work({ ahead: null })).toBe(false)
+    expect(work({ ahead: 3 })).toBe(true)
+  })
+  it('is not once the branch is merged', () => {
+    expect(work({ merged_at: '2026-12-03T00:00:00Z' })).toBe(false)
+  })
+  it('is not when the last push was of the head', () => {
+    expect(work({ pushed: { at: '2026-12-03T00:00:00Z', head: 'h1' } })).toBe(false)
+  })
+  it('is when the last push was of another head, or was never made', () => {
+    expect(work({ pushed: { at: '2026-12-03T00:00:00Z', head: 'h0' } })).toBe(true)
+    expect(work({ pushed: null })).toBe(true)
+  })
+  it('is not when the push head is not read yet', () => {
+    expect(work({ pushed: { at: '2026-12-03T00:00:00Z', head: null } })).toBe(false)
   })
 })

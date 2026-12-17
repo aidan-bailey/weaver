@@ -553,7 +553,7 @@ func (s *AgentSessionService) requestTransitionClose(ctx context.Context, info *
 		return &SessionDispatch{RowID: row.ID, Outcome: DispatchNoop}, nil
 	}
 	final := nilIfBlank(prompt)
-	if err := s.sessions.RequestClose(ctx, row.ID, info.UserID, s.now().UTC(), final); err != nil {
+	if err := s.sessions.RequestClose(ctx, row.ID, info.UserID, s.now().UTC(), final, false); err != nil {
 		if errors.Is(err, model.ErrNotFound) {
 			return &SessionDispatch{RowID: row.ID, Outcome: DispatchNoop}, nil
 		}

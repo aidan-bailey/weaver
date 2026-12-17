@@ -256,18 +256,18 @@ func TestRepoCodeSymbols_ErrorMapping(t *testing.T) {
 		wantParams map[string]string
 		wantMsg    string
 	}{
-		{"unavailable", serenaclient.ErrUnavailable, model.ErrUnavailable, "code_intelligence_unavailable", nil, ""},
-		{"busy", serenaclient.ErrBusy, model.ErrUnavailable, "code_intelligence_busy", nil, ""},
+		{"unavailable", serenaclient.ErrUnavailable, model.ErrUnavailable, "code_intelligence_unavailable", nil, "not available"},
+		{"busy", serenaclient.ErrBusy, model.ErrUnavailable, "code_intelligence_busy", nil, "busy"},
 		{"warming", serenaclient.ErrWarming, model.ErrUnavailable, "code_intelligence_warming", nil, "search_code"},
 		{"not ready", &serenaclient.NotReadyError{State: "starting"}, model.ErrConflict, "code_intelligence_not_ready", map[string]string{"state": "starting"}, "(starting)"},
-		{"not ready, no state", serenaclient.ErrNotReady, model.ErrConflict, "code_intelligence_not_ready", nil, ""},
-		{"unsupported", serenaclient.ErrUnsupported, model.ErrConflict, "code_intelligence_unsupported", nil, ""},
-		{"path not found", serenaclient.ErrPathNotFound, model.ErrNotFound, "path_not_found", nil, ""},
-		{"symbol not found", serenaclient.ErrSymbolNotFound, model.ErrNotFound, "symbol_not_found", nil, ""},
+		{"not ready, no state", serenaclient.ErrNotReady, model.ErrConflict, "code_intelligence_not_ready", nil, "not ready yet"},
+		{"unsupported", serenaclient.ErrUnsupported, model.ErrConflict, "code_intelligence_unsupported", nil, "no supported language"},
+		{"path not found", serenaclient.ErrPathNotFound, model.ErrNotFound, "path_not_found", nil, "path not found"},
+		{"symbol not found", serenaclient.ErrSymbolNotFound, model.ErrNotFound, "symbol_not_found", nil, "symbol not found"},
 		{"ambiguous", &serenaclient.AmbiguousError{Candidates: []string{"A[0]", "A[1]"}}, model.ErrConflict, "symbol_ambiguous", map[string]string{"candidates": "A[0], A[1]"}, "A[0], A[1]"},
-		{"ambiguous, no candidates", serenaclient.ErrAmbiguous, model.ErrConflict, "symbol_ambiguous", nil, ""},
-		{"file unsupported", serenaclient.ErrFileUnsupported, model.ErrValidation, "symbol_file_unsupported", nil, ""},
-		{"too large", serenaclient.ErrTooLarge, model.ErrValidation, "symbol_answer_too_large", nil, ""},
+		{"ambiguous, no candidates", serenaclient.ErrAmbiguous, model.ErrConflict, "symbol_ambiguous", nil, "several symbols match"},
+		{"file unsupported", serenaclient.ErrFileUnsupported, model.ErrValidation, "symbol_file_unsupported", nil, "no language server"},
+		{"too large", serenaclient.ErrTooLarge, model.ErrValidation, "symbol_answer_too_large", nil, "too large"},
 		{"query failed", &serenaclient.QueryError{Text: "boom"}, model.ErrValidation, "symbol_query_failed", nil, "boom"},
 	}
 	for method, call := range rcSymbolCalls(context.Background()) {

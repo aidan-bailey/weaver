@@ -24,6 +24,7 @@ import type { AssistantScreen } from '@/api/assistantTypes'
 import { listModel, shownItem, type ListRow, type LiveTabState } from '@/utils/assistantList'
 import { activeAgentRow, dockItemOf, dockLabelKeys, DOCK_WIDTH_PREF, pinShown } from '@/utils/dock'
 import { shownConversation } from '@/utils/assistantTabs'
+import { closeBusyCopy } from '@/utils/dockClose'
 import { dockTabs } from '@/utils/dockTabs'
 import { itemPath } from '@/utils/globalView'
 import { closePanel, onScreensRead, openNewest } from '@/utils/screenPanel'
@@ -57,8 +58,8 @@ export function Dock(): ReactElement {
   const topLineRef = useRef<HTMLButtonElement>(null)
   // A failed pick or close shows under the top line, whichever view is open.
   const [error, setError] = useState<string | null>(null)
-  // The chats a busy-close modal waits to close.
-  const [closing, setClosing] = useState<string[] | null>(null)
+  // The chats a busy-close modal waits to close, and the agent of each of them that is busy.
+  const [closing, setClosing] = useState<{ ids: string[]; busyAgents: string[] } | null>(null)
   // What the open transcript knows about its chat being busy, sooner than the polled chat list.
   const [liveBusy, setLiveBusy] = useState<LiveTabState | null>(null)
 
@@ -194,11 +195,11 @@ export function Dock(): ReactElement {
   const closeChatsById = (ids: string[]) => {
     const open = tabs.filter((x) => ids.includes(x.id))
     if (open.length === 0) return
-    const busy = open.some((x) =>
+    const busy = open.filter((x) =>
       liveBusy?.id === x.id ? liveBusy.turnInFlight || liveBusy.awaitingApproval : x.turn_in_flight || x.awaiting_approval,
     )
     const openIds = open.map((x) => x.id)
-    if (busy) setClosing(openIds)
+    if (busy.length > 0) setClosing({ ids: openIds, busyAgents: busy.map((x) => x.agent.name) })
     else void closeNow(openIds)
   }
   const onCloseChat = (row: ListRow) => closeChatsById(row.chats.map((c) => c.id))
@@ -228,6 +229,8 @@ export function Dock(): ReactElement {
         : null,
     [shownRef, tabs, assistantAgents, tabState, display.view, display.loomTabShown, unread, liveBusy],
   )
+
+  const closeCopy = closing && closeBusyCopy(closing.busyAgents)
 
   const hasActiveAgent = agents?.some((r) => !r.ended_at) ?? false
   // With nothing to list, the agents-only list says why: none running, still loading, or the load
@@ -349,7 +352,7 @@ export function Dock(): ReactElement {
       </div>
 
       <Modal open={closing !== null} onClose={() => setClosing(null)} title={t('assistant.closeBusyTitle')}>
-        <p className="text-sm text-gray-700 dark:text-gray-300">{t('assistant.closeBusyConfirm')}</p>
+        {closeCopy && <p className="text-sm text-gray-700 dark:text-gray-300">{t(closeCopy.key, closeCopy.params)}</p>}
         <div className="mt-4 flex justify-end gap-2">
           <button
             type="button"
@@ -360,7 +363,7 @@ export function Dock(): ReactElement {
           </button>
           <button
             type="button"
-            onClick={() => closing && void closeNow(closing)}
+            onClick={() => closing && void closeNow(closing.ids)}
             className="rounded-md bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-700"
           >
             {t('assistant.closeAndStop')}

@@ -1,3 +1,5 @@
+import { randomUUID } from 'crypto';
+import type { APIRequestContext, Page, Response } from '@playwright/test';
 import { test as base, expect } from '../../lib/fixtures';
 import { getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
@@ -20,6 +22,27 @@ const test = base.extend({
 });
 
 test.describe.configure({ mode: 'serial' });
+
+// A project under a fresh key: the key rule allows five characters, so a random key can still meet one an
+// earlier run left, and the API's 409 for a taken key means try another.
+async function createFreshProject(request: APIRequestContext, adminToken: string, name: string) {
+  for (let attempt = 1; ; attempt++) {
+    const key = 'F' + randomUUID().slice(0, 4).toUpperCase();
+    try {
+      return await api.createProject(request, adminToken, key, name);
+    } catch (error) {
+      if (attempt === 5 || !String(error).includes('(409)')) throw error;
+    }
+  }
+}
+
+// The stats timeline switch's save, armed before the click: the switch flips before the save returns, and a
+// page left before it lands may never save or may load the old setting.
+function statsTimelineSaved(page: Page): Promise<Response> {
+  return page.waitForResponse(
+    (r) => r.request().method() === 'PUT' && r.url().endsWith('/admin/settings/feature_stats_timeline'),
+  );
+}
 
 async function attach(page: any, testInfo: any, name: string) {
   const screenshot = await page.screenshot();
@@ -50,7 +73,7 @@ test.describe('Feature Toggle — Activity Graph', () => {
     await api.setSystemSetting(request, adminToken, 'feature_stats_timeline', true);
 
     // Create a project to visit its overview
-    const project = await api.createProject(request, adminToken, 'FT' + Date.now().toString(36).slice(-3).toUpperCase(), 'Feature Toggle Test');
+    const project = await createFreshProject(request, adminToken, 'Feature Toggle Test');
 
     await page.goto(`/d/projects/${project.key}`);
     await page.waitForLoadState('networkidle');
@@ -68,7 +91,7 @@ test.describe('Feature Toggle — Activity Graph', () => {
     await api.setSystemSetting(request, adminToken, 'feature_stats_timeline', false);
 
     // Create a project to visit its overview
-    const project = await api.createProject(request, adminToken, 'FT' + Date.now().toString(36).slice(-3).toUpperCase(), 'Feature Toggle Test 2');
+    const project = await createFreshProject(request, adminToken, 'Feature Toggle Test 2');
 
     await page.goto(`/d/projects/${project.key}`);
     await page.waitForLoadState('networkidle');
@@ -90,7 +113,7 @@ test.describe('Feature Toggle — Activity Graph', () => {
     const adminToken = getAdminToken();
 
     // Create a project first
-    const project = await api.createProject(request, adminToken, 'FT' + Date.now().toString(36).slice(-3).toUpperCase(), 'Feature Toggle Test 3');
+    const project = await createFreshProject(request, adminToken, 'Feature Toggle Test 3');
 
     // 1. Go to admin features page and disable via UI toggle
     await page.goto('/admin/features');
@@ -103,8 +126,10 @@ test.describe('Feature Toggle — Activity Graph', () => {
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
 
     // Click to disable
+    const disabled = statsTimelineSaved(page);
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect((await disabled).ok()).toBe(true);
 
     await attach(page, testInfo, '04-toggle-off');
 
@@ -122,8 +147,10 @@ test.describe('Feature Toggle — Activity Graph', () => {
     await page.goto('/admin/features');
     await page.waitForLoadState('networkidle');
 
+    const enabled = statsTimelineSaved(page);
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    expect((await enabled).ok()).toBe(true);
 
     // 4. Navigate back — chart should be visible again
     await page.goto(`/d/projects/${project.key}`);

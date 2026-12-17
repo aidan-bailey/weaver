@@ -98,7 +98,10 @@ function isAfter(a: ParsedTime, b: ParsedTime): boolean {
   return a.seconds !== b.seconds ? a.seconds > b.seconds : a.nanos > b.nanos
 }
 
-/** Reads the filter from the URL. A value the API would refuse is dropped, and `range` wins over `from` and `to`. A `from` after `to` drops both. */
+/**
+ * Reads the filter from the URL. A value the API would refuse is dropped, and `range` wins over `from` and `to`.
+ * Each bound is checked alone: an out-of-order pair stays, for the range inputs to show (`serverLogApiParams` keeps it out of the request).
+ */
 export function serverLogFilterFromParams(params: URLSearchParams): ServerLogFilter {
   const filter: ServerLogFilter = {}
   const rangeRaw = params.get('range')
@@ -107,10 +110,8 @@ export function serverLogFilterFromParams(params: URLSearchParams): ServerLogFil
   } else {
     const from = parseTime(params.get('from'))
     const to = parseTime(params.get('to'))
-    if (!(from && to && isAfter(from, to))) {
-      if (from) filter.from = from.text
-      if (to) filter.to = to.text
-    }
+    if (from) filter.from = from.text
+    if (to) filter.to = to.text
   }
   const kind = listParam(params.get('kind'), KINDS)
   if (kind) filter.kind = kind
@@ -171,14 +172,21 @@ export function mergeServerLogParams(current: URLSearchParams, filter: ServerLog
   return next
 }
 
-/** The API's query params: a range becomes `from` relative to `now`; the namespace is dropped for a namespace scope. */
+/**
+ * The API's query params: a range becomes `from` relative to `now`; the namespace is dropped for a namespace scope.
+ * A `from` after `to` sends neither, since the API refuses such a pair.
+ */
 export function serverLogApiParams(filter: ServerLogFilter, scope: ServerLogScope, now: Date): Record<string, string> {
   const params: Record<string, string> = {}
   if (filter.range) {
     params.from = new Date(now.getTime() - RANGE_MS[filter.range]).toISOString()
   } else {
-    if (filter.from) params.from = filter.from
-    if (filter.to) params.to = filter.to
+    const from = parseTime(filter.from ?? null)
+    const to = parseTime(filter.to ?? null)
+    if (!(from && to && isAfter(from, to))) {
+      if (filter.from) params.from = filter.from
+      if (filter.to) params.to = filter.to
+    }
   }
   if (filter.kind?.length) params.kind = filter.kind.join(',')
   if (filter.actor?.length) params.actor_type = filter.actor.join(',')

@@ -111,15 +111,9 @@ describe('serverLogFilterFromParams', () => {
     }
   })
 
-  it('drops both bounds when from is after to, comparing instants', () => {
-    expect(serverLogFilterFromParams(new URLSearchParams({ from: '2026-12-13T11:00:01Z', to: '2026-12-13T11:00:00Z' }))).toEqual({})
-    // 12:00+02:00 is 10:00Z, so this from is before the to even though the text sorts after it.
-    expect(
-      serverLogFilterFromParams(new URLSearchParams({ from: '2026-12-13T12:00:00+02:00', to: '2026-12-13T10:30:00Z' })),
-    ).toEqual({ from: '2026-12-13T12:00:00+02:00', to: '2026-12-13T10:30:00Z' })
-    expect(
-      serverLogFilterFromParams(new URLSearchParams({ from: '2026-12-13T10:00:00.5Z', to: '2026-12-13T10:00:00.25Z' })),
-    ).toEqual({})
+  it('keeps an out-of-order pair, so the custom range inputs keep what was typed', () => {
+    const reversed = { from: '2026-12-13T11:00:01Z', to: '2026-12-13T11:00:00Z' }
+    expect(serverLogFilterFromParams(new URLSearchParams(reversed))).toEqual(reversed)
   })
 
   it('keeps equal from and to, and keeps the other bound when one is dropped', () => {
@@ -190,6 +184,18 @@ describe('mergeServerLogParams', () => {
     expect(next.toString()).toBe('tab=members')
   })
 
+  it('keeps both bounds when a patch sets to earlier than the existing from', () => {
+    const current = new URLSearchParams('tab=logs&from=2026-12-13T10:00:00Z&to=2026-12-13T12:00:00Z&kind=api')
+    const merged = mergeServerLogParams(current, { ...serverLogFilterFromParams(current), to: '2026-12-13T09:00:00.000Z' })
+    expect(merged.get('from')).toBe('2026-12-13T10:00:00Z')
+    expect(merged.get('to')).toBe('2026-12-13T09:00:00.000Z')
+    expect(merged.get('kind')).toBe('api')
+    // The next edit starts from both values, so the other bound is not lost.
+    const next = mergeServerLogParams(merged, { ...serverLogFilterFromParams(merged), kind: undefined })
+    expect(next.get('from')).toBe('2026-12-13T10:00:00Z')
+    expect(next.get('to')).toBe('2026-12-13T09:00:00.000Z')
+  })
+
   it('does not change the params it was given', () => {
     const current = new URLSearchParams('tab=logs&kind=api')
     mergeServerLogParams(current, {})
@@ -208,6 +214,24 @@ describe('serverLogApiParams', () => {
     expect(serverLogApiParams({ range: '15m' }, system, now).from).toBe('2026-12-13T13:45:00.000Z')
     expect(serverLogApiParams({ range: '24h' }, system, now).from).toBe('2026-12-12T14:00:00.000Z')
     expect(serverLogApiParams({ range: '7d' }, system, now).from).toBe('2026-12-06T14:00:00.000Z')
+  })
+
+  it('leaves out both bounds when from is after to, comparing instants', () => {
+    expect(serverLogApiParams({ from: '2026-12-13T11:00:01Z', to: '2026-12-13T11:00:00Z' }, system, now)).toEqual({})
+    // 12:00+02:00 is 10:00Z, so this from is before the to even though the text sorts after it.
+    const sameDay = { from: '2026-12-13T12:00:00+02:00', to: '2026-12-13T10:30:00Z' }
+    expect(serverLogApiParams(sameDay, system, now)).toEqual(sameDay)
+    expect(serverLogApiParams({ from: '2026-12-13T10:00:00.5Z', to: '2026-12-13T10:00:00.25Z' }, system, now)).toEqual({})
+    // The year the custom range input shows while a year is being typed.
+    expect(serverLogApiParams({ from: '2026-12-13T10:00:00.000Z', to: '0002-12-13T10:00:00.000Z' }, system, now)).toEqual({})
+  })
+
+  it('keeps equal bounds and a lone bound, and still sends the other filters when the pair is dropped', () => {
+    const equal = { from: '2026-12-13T10:00:00Z', to: '2026-12-13T12:00:00+02:00' }
+    expect(serverLogApiParams(equal, system, now)).toEqual(equal)
+    expect(serverLogApiParams({ from: '2026-12-13T10:00:00Z' }, system, now)).toEqual({ from: '2026-12-13T10:00:00Z' })
+    expect(serverLogApiParams({ to: '2026-12-13T10:00:00Z' }, system, now)).toEqual({ to: '2026-12-13T10:00:00Z' })
+    expect(serverLogApiParams({ from: '2026-12-13T11:00:00Z', to: '2026-12-13T10:00:00Z', kind: ['api'] }, system, now)).toEqual({ kind: 'api' })
   })
 
   it('passes an absolute from and to through', () => {

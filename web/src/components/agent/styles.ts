@@ -1,4 +1,4 @@
-import type { AGENT_BADGE_COLOR } from '@/utils/agentSession'
+import type { MeaningColor } from '@/utils/agentStatus'
 
 // Class strings shared by the agent session components (loom's theme mapped to Weaver's palette).
 export const MUTED = 'text-gray-500 dark:text-gray-400'
@@ -12,7 +12,7 @@ export const ATTENTION =
   'border-yellow-300 bg-yellow-50 text-yellow-800 dark:border-yellow-700 dark:bg-yellow-900/20 dark:text-yellow-300'
 
 /** A Badge colour (components/ui/Badge.tsx) to the dot's background. */
-export const AGENT_DOT: Record<(typeof AGENT_BADGE_COLOR)[keyof typeof AGENT_BADGE_COLOR], string> = {
+export const AGENT_DOT: Record<MeaningColor, string> = {
   gray: 'bg-gray-400',
   blue: 'bg-blue-500',
   green: 'bg-green-500',

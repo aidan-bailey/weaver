@@ -14,7 +14,8 @@ import { useDockActions } from '@/hooks/useDock'
 import { useNow } from '@/hooks/useNow'
 import { AGENT_CHAT_COLOR, AGENT_CHAT_LABEL, agentChatStatus } from '@/utils/agentChats'
 import { paneNamespace, spansNamespaces, type DockItem } from '@/utils/agentDock'
-import { AGENT_BADGE_COLOR, agentBadge, canCloseAgent, finishedAgents } from '@/utils/agentSession'
+import { canCloseAgent, finishedAgents } from '@/utils/agentSession'
+import { MEANING_COLOR, sessionMeaning, sessionWord } from '@/utils/agentStatus'
 import { currentEntryKey, railEntries, railGroups, workspacePath, type RailEntry, type RailGroup } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
 import { chatWait, sessionWait, waitedFor, type Wait } from '@/utils/needsYou'
@@ -126,7 +127,6 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
       )
     }
     const { row } = entry
-    const badge = agentBadge(row)
     const wait = sessionWait(row)
     const namespace = namespaces.find((ns) => ns.slug === row.namespace_slug)
     const displayId = `${row.project_key}-${row.item_number}`
@@ -140,9 +140,9 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
           className={linkClass(closable)}
         >
           <span className="flex items-center gap-1.5 text-xs">
-            <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${AGENT_DOT[AGENT_BADGE_COLOR[badge]]}`} />
+            <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${AGENT_DOT[MEANING_COLOR[sessionMeaning(row)]]}`} />
             <span className="font-mono font-medium">{displayId}</span>
-            <span className={MUTED}>{t(`agent.status.${badge}`)}</span>
+            <span className={MUTED}>{sessionWord(row, t)}</span>
           </span>
           <span className="line-clamp-2 block break-words font-medium">{row.item_title}</span>
           {row.agent && <AgentMark agent={row.agent} className={`text-xs ${MUTED}`} />}

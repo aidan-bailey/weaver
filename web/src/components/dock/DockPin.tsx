@@ -7,7 +7,8 @@ import { AGENT_DOT } from '@/components/agent/styles'
 import { Button } from '@/components/ui/Button'
 import { useAgentSession } from '@/hooks/useAgentSession'
 import { useDockActions, useDockFrame } from '@/hooks/useDock'
-import { AGENT_BADGE_COLOR, AGENT_POLL_OPEN_MS, agentBadge } from '@/utils/agentSession'
+import { AGENT_POLL_OPEN_MS } from '@/utils/agentSession'
+import { MEANING_COLOR, sessionMeaning } from '@/utils/agentStatus'
 import { pinFoldedLabelKey, pinQuestion } from '@/utils/dock'
 import { stillWaiting } from '@/utils/needsYou'
 
@@ -48,7 +49,7 @@ export function DockPin({ row, namespace }: DockPinProps): ReactElement | null {
     >
       {pinFolded ? (
         <div className="flex items-center gap-2 text-sm">
-          <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${AGENT_DOT[AGENT_BADGE_COLOR[agentBadge(session)]]}`} />
+          <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${AGENT_DOT[MEANING_COLOR[sessionMeaning(session)]]}`} />
           <span className="shrink-0 font-medium text-gray-900 dark:text-gray-100">{t(pinFoldedLabelKey(session))}</span>
           <span className="min-w-0 flex-1 truncate text-gray-700 dark:text-gray-300">{pinQuestion(row, view?.loom ?? null)}</span>
           <Button variant="ghost" size="sm" aria-expanded={false} onClick={() => setPinFolded(false)}>

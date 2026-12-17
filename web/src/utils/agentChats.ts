@@ -2,7 +2,7 @@ import type { MyAgentSession } from '@/api/agentSessions'
 import type { AssistantTab } from '@/api/assistantTypes'
 import { ASSISTANT_AGENT_KEY } from '@/api/assistantTypes'
 import type { GlobalScope } from '@/api/global'
-import { AGENT_BADGE_COLOR, type AgentBadge } from '@/utils/agentSession'
+import type { MeaningColor } from '@/utils/agentStatus'
 import { chatWaitsOnYou } from '@/utils/needsYou'
 
 // The Agents pages and the Agents workspace list a user's agent chats beside loom's sessions.
@@ -11,11 +11,11 @@ import { chatWaitsOnYou } from '@/utils/needsYou'
 /** What an agent chat shows for its state. */
 export type AgentChatStatus = 'needs_you' | 'working' | 'done' | 'idle'
 
-/** A Badge colour per status: the loom badge's for the three it shares, gray for a chat at rest. */
-export const AGENT_CHAT_COLOR: Record<AgentChatStatus, (typeof AGENT_BADGE_COLOR)[AgentBadge]> = {
-  needs_you: AGENT_BADGE_COLOR.needs_you,
-  working: AGENT_BADGE_COLOR.working,
-  done: AGENT_BADGE_COLOR.done,
+/** A colour name per status: the colour of the meaning each shares with a session (answer, working, finished), gray for a chat at rest. */
+export const AGENT_CHAT_COLOR: Record<AgentChatStatus, MeaningColor> = {
+  needs_you: 'yellow',
+  working: 'blue',
+  done: 'green',
   idle: 'gray',
 }
 

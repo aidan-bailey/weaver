@@ -3,19 +3,17 @@ import { Bot } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { AgentSession } from '@/api/agentSessions'
 import { Tooltip } from '@/components/ui/Tooltip'
-import { agentBadge, agentIndicatorTooltip, type AgentBadge } from '@/utils/agentSession'
+import { agentBadge, agentIndicatorTooltip } from '@/utils/agentSession'
+import { MEANING_COLOR, sessionMeaning, sessionWord, type MeaningColor } from '@/utils/agentStatus'
 
-/** Pill colours per state, matching AGENT_BADGE_COLOR's Badge colours at the BlockedBadge size. */
-const PILL: Record<AgentBadge, string> = {
-  starting: 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300',
-  working: 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300',
-  needs_you: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/40 dark:text-yellow-300',
-  your_turn: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300',
-  done: 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300',
-  paused: 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300',
-  ended: 'bg-gray-100 text-gray-500 dark:bg-gray-700 dark:text-gray-400',
-  sync_error: 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300',
-  closing: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/40 dark:text-yellow-300',
+/** The pill's classes per colour name, at the BlockedBadge size (MEANING_COLOR names the colour of a meaning). */
+const PILL: Record<MeaningColor, string> = {
+  gray: 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300',
+  blue: 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300',
+  yellow: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/40 dark:text-yellow-300',
+  indigo: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300',
+  green: 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300',
+  red: 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300',
 }
 
 /**
@@ -26,16 +24,18 @@ export function AgentIndicator({ session }: { session?: AgentSession }): ReactEl
   const { t, i18n } = useTranslation()
   if (!session) return null
   const badge = agentBadge(session)
+  const meaning = sessionMeaning(session)
   const tooltip = agentIndicatorTooltip(session, t, (iso) => new Date(iso).toLocaleString(i18n.language))
   return (
     <Tooltip content={tooltip} maxWidth={280} className="relative inline-flex shrink-0">
       <span
         data-testid="agent-indicator"
         data-agent-status={badge}
-        className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-xs font-medium shrink-0 ${PILL[badge]}`}
+        data-agent-meaning={meaning}
+        className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-xs font-medium shrink-0 ${PILL[MEANING_COLOR[meaning]]}`}
       >
         <Bot className={`h-3 w-3 ${badge === 'working' ? 'animate-pulse' : ''}`} aria-hidden="true" />
-        {t(`agent.status.${badge}`)}
+        {sessionWord(session, t)}
       </span>
     </Tooltip>
   )

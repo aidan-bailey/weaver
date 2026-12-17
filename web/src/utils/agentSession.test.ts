@@ -5,7 +5,6 @@ import type { AgentAccountUsage, AgentChat, AgentLaunchAgent, AgentLaunchOptions
 import type { WorkItemRepo } from '@/api/repositories'
 import type { Job, Session } from '@/api/loomTypes'
 import {
-  AGENT_BADGE_COLOR,
   AGENT_POLL_IDLE_MS,
   AGENT_POLL_OPEN_MS,
   agentAccountChoicesFor,
@@ -85,11 +84,6 @@ describe('agentBadge', () => {
   })
   it('ends before it errors', () => {
     expect(agentBadge(row({ ended_at: 'x', sync_error: 'loom_unreachable' }))).toBe('ended')
-  })
-  it('has a colour for every badge', () => {
-    for (const b of ['starting', 'working', 'needs_you', 'your_turn', 'done', 'paused', 'ended', 'sync_error', 'closing'] as const) {
-      expect(AGENT_BADGE_COLOR[b]).toBeTruthy()
-    }
   })
 })
 
@@ -426,6 +420,16 @@ describe('agentStateLines', () => {
     expect(agentStateLines(s, t)).toEqual(['agent.indicator.named{"name":"Implementer","status":"agent.status.needs_you"}'])
   })
 
+  it('words the status as loom does where it sends a label, and by the verdict of waiting without one', () => {
+    expect(agentStateLines(row({ session_group: 'needs_you', status_label: 'Asks you' }), t)).toEqual(['agent.indicator.label{"status":"agent.label.asks_you"}'])
+    expect(agentStateLines(row({ verdict: 'waiting' }), t)).toEqual(['agent.indicator.label{"status":"agent.label.waiting"}'])
+  })
+
+  it('says Weaver\'s word for an ended session, not the label loom last sent', () => {
+    const s = row({ ended_at: '2026-12-02T00:00:00Z', status_label: 'Working' })
+    expect(agentStateLines(s, t)).toEqual(['agent.indicator.label{"status":"agent.status.ended"}'])
+  })
+
   it('words an ended session without its stale wait reason', () => {
     const s = row({ ended_at: '2026-12-02T00:00:00Z', wait_reason: 'Claude asked a question' })
     expect(agentStateLines(s, t)).toEqual(['agent.indicator.label{"status":"agent.status.ended"}'])
@@ -465,9 +469,6 @@ describe('agentBadge closing', () => {
   })
   it('still ends before it closes', () => {
     expect(agentBadge(row({ close_requested_at: 'x', ended_at: 'y' }))).toBe('ended')
-  })
-  it('colours closing yellow', () => {
-    expect(AGENT_BADGE_COLOR.closing).toBe('yellow')
   })
 })
 

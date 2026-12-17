@@ -19,7 +19,7 @@ import { usePageScrollLock } from '@/hooks/usePageScrollLock'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { useWorkItem } from '@/hooks/useWorkItems'
 import { paneNamespace } from '@/utils/agentDock'
-import { agentBadge, finishedAgents, isCloseFailed } from '@/utils/agentSession'
+import { finishedAgents, isCloseFailed } from '@/utils/agentSession'
 import { workspacePath } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
 import type { MyAgentSession } from '@/api/agentSessions'
@@ -341,7 +341,7 @@ export function Dock(): ReactElement {
       {halves.assistant && tabsModel?.shown && (
         <DockTabs
           model={tabsModel}
-          badge={agentRow ? agentBadge(agentRow) : null}
+          session={agentRow ?? null}
           onChooseChat={(agent) => void onChooseChat(agent)}
           onChooseLoom={() => chooseView('agent')}
           onCloseChat={(id) => closeChatsById([id])}

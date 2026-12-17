@@ -5,22 +5,10 @@ import type { Session } from '@/api/loomTypes'
 import { isLiveJob } from '@/utils/agentJobs'
 import { getErrorKey } from '@/utils/apiError'
 import { namespacedKey } from '@/utils/namespacedKey'
+import { sessionWord } from '@/utils/agentStatus'
 
 /** What the header badge and the Agents dock show for a session. */
 export type AgentBadge = 'starting' | 'working' | 'needs_you' | 'your_turn' | 'done' | 'paused' | 'ended' | 'sync_error' | 'closing'
-
-/** A Badge colour (components/ui/Badge.tsx) per state. */
-export const AGENT_BADGE_COLOR: Record<AgentBadge, 'gray' | 'blue' | 'green' | 'yellow' | 'red' | 'indigo'> = {
-  starting: 'gray',
-  working: 'blue',
-  needs_you: 'yellow',
-  your_turn: 'indigo',
-  done: 'green',
-  paused: 'gray',
-  ended: 'gray',
-  sync_error: 'red',
-  closing: 'yellow',
-}
 
 /** Poll intervals: the Agents dock open on a live session, and otherwise (the header badge). */
 export const AGENT_POLL_OPEN_MS = 5000
@@ -230,9 +218,9 @@ export function agentStatusLabel(s: Pick<AgentSession, 'agent'>, status: string,
   return agent ? t('agent.indicator.named', { name: agent.name, status }) : t('agent.indicator.label', { status })
 }
 
-/** agentStateLines is the session's state in words: its status, and what a live session waits on. */
+/** agentStateLines is the session's state in words: its status (sessionWord), and what a live session waits on. */
 export function agentStateLines(s: AgentSession, t: Translate): string[] {
-  const lines = [agentStatusLabel(s, t(`agent.status.${agentBadge(s)}`), t)]
+  const lines = [agentStatusLabel(s, sessionWord(s, t), t)]
   if (isLive(s) && s.wait_reason) lines.push(t('agent.indicator.waiting', { reason: s.wait_reason }))
   return lines
 }

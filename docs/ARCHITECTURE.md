@@ -1239,6 +1239,16 @@ agent that asks shows none there (its pane has one), and a closing one leaves th
   the workspace rail and the needs-you feed (`web/src/components/agent/AgentMark.tsx`), and in the status label
   `agentStatusLabel` words, "<name>: <status>" (`web/src/utils/agentSession.ts`); an API older than
   agents sends none, which reads as a plain session, drawn as before.
+- A session's status in the web app has one table, `web/src/utils/agentStatus.ts`, free of the API client.
+  `sessionMeaning` maps a session to a meaning (`answer`, `finished`, `working`, `waiting`, `idle`,
+  `stalled`, `unreachable`, `closing`, `ended`) in `agentBadge`'s order of checks, `MEANING_COLOR` gives each
+  meaning its one colour, and `sessionWord` gives the word: Weaver's own for an ended, closing, starting or
+  unreachable session (an ended row keeps the last label loom sent), else loom's `status_label` (`LOOM_LABEL_KEY`
+  translates its twelve known labels, an unknown one shows as sent), else the badge's word ("Waiting on a job"
+  for a verdict of `waiting`). The badge, the board and list pill, the dock list's row, the loom tab, the rail, the
+  pin, the feed and the tooltips read it, and carry `data-agent-meaning` where a spec compares one agent across
+  surfaces (`AgentStatusBadge`, `AgentIndicator`, the dock list's `dock-row-status`). `agentBadge` keeps the nine
+  states that the close rules and `data-agent-status` read. "Your turn" reads "Idle" in every locale.
 - The prompt gains a "Status" section when the item's workflow has `agent_moves_items` on
   (`ItemWorkflowResolver`, `api/internal/service/item_workflow.go`, finds the workflow: the type's
   mapping in the project, else the project's default; `agentPromptStatusFor`,

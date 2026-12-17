@@ -499,3 +499,16 @@ The worker does the checking, so it must be running. A change to an item or one 
 | `ITEM_CHECK_DELAY` | `2m` | how long after an item's latest change it is due a check |
 
 **Cost.** In the design's trial a check averaged about 9,700 input and 2,900 output tokens, about $0.0025 on `claude-haiku-5-5`, and took about 14 seconds. Turning the switch on checks every open item once: 500 open items cost about $1.25 and take about half an hour. After that only items that change, and their neighbours, are checked again, and an item whose input is unchanged makes no call.
+
+## 14. Phone notifications (optional)
+
+Weaver can be added to a phone's Home Screen, where it opens like an app, and it can buzz the phone when something on a person's Feed (an agent session or an item chat waiting on them) has waited for a minute. Nothing is configured in Weaver for this: each person turns it on for their own phone. What your installation must provide:
+
+- **HTTPS.** A phone installs the app and receives notifications only from a site served over HTTPS. A notification takes 60 to 75 seconds to arrive after the wait starts.
+- **Outbound HTTPS from the API and the worker** to the phones' push services: `*.push.apple.com` (iPhone and iPad), `fcm.googleapis.com` (Chrome and Android), `updates.push.services.mozilla.com` (Firefox) and `*.notify.windows.com` (Edge). Weaver sends only to those hosts, so a browser whose push service is not on the list cannot turn notifications on and says so. Weaver makes its own keys the first time they are needed; there is nothing to set up or back up beyond the database.
+- **`BASE_URL` is the address phones open.** A tap on a notification opens a link built from it.
+- **A longer sign-in.** The installed app keeps its own sign-in, and a sign-in lasts `JWT_EXPIRY` (24 hours by default), so the app asks for a password every day. People who answer from a phone are better served by `JWT_EXPIRY=720h` in `.env` (restart the API after changing it). After a sign-in expires, a tap on a notification asks for the password and then opens the item.
+- **A proxy of your own must not cache `/sw.js` or `/manifest.webmanifest`.** The included `nginx.conf` sends them with `Cache-Control: no-cache` so an upgrade reaches phones at once; a one-year cache on them keeps phones on the old version.
+- **Clocks that agree.** The minute is counted from the time loom reports for the wait. If the loom host's clock runs ahead of the Weaver server's by some seconds, notifications arrive that much later; if it runs behind, two waits of one session that follow each other closely can count as one and the second never buzzes. Keep both hosts on network time.
+
+To install on an iPhone (iOS 16.4 or later): open Weaver in Safari, tap Share, then **Add to Home Screen**, open Weaver from its new icon (it starts signed out, with its own storage; sign in with your password), then go to **Preferences → Notifications → Turn on notifications** and allow them. **Send a test** checks the whole path. Other browsers with push support get the same section without installing anything. Notifications are limited to the Feed: nothing else Weaver emails about buzzes the phone.

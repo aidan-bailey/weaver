@@ -58,6 +58,7 @@ See [more screenshots](docs/overview.md) for a full walkthrough of features.
 - **Relations** — blocks, relates to, duplicates — with cross-project support
 - **Watchers** with change notifications
 - **Email notifications** in the user's preferred language
+- **Phone notifications**: Weaver can be added to a phone's Home Screen and opens like an app, and buzzes the phone when something on your Feed (an agent session or an item chat waiting on you) has waited for a minute; answer within the minute and it stays quiet. Setup: [MANUAL_INSTALL.md § 14](MANUAL_INSTALL.md#14-phone-notifications-optional)
 - **Email-based project invites** with invite codes
 
 ### Files & Content

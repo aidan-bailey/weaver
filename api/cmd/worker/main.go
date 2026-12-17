@@ -810,6 +810,8 @@ func main() {
 	select {
 	case <-consumerDone:
 	case <-shutdownCtx.Done():
+		// The final report below may then miss drops the consumer still makes.
+		log.Warn().Msg("server log consumer did not stop before the shutdown deadline")
 	}
 	// The drop reporter's ticker stopped with ctx: report what the flush and
 	// the consumer's stop dropped, to stderr only, since the pipeline is shut.

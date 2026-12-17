@@ -1072,7 +1072,14 @@ the rail's loom rows and both Agents tables carry a Close session control that a
 (`CloseAgentModal`, whose Skip the wrap-up tick, `SkipWrapUpOption`, sends `skip_wrap_up` with the close). Every close request goes through `useCloseAgents` (`web/src/hooks/useAgentSession.ts`), which refetches what a close changes and tells the dock (`noteAgentClose`) which session was asked to close. A table's row draws `CloseAgentButton` (through `AgentRowClose`, both in
 `web/src/components/agent/`), which owns its confirm; the dock list's and the rail's rows draw only the icon
 (`CloseAgentIcon`), and the dock and the rail each own one dialog for whichever row is being closed, so a row
-that re-renders, or moves to another group, never takes an open confirm with it. The list and the
+that re-renders, or moves to another group, never takes an open confirm with it. A dock-list row draws one close
+control, never two: a ✕ that closes its chats (a busy one asks first), the circled ✕ for an agent with no chats, and,
+when the row has chats and an agent the user may close, one ✕ named "Close {{item}}…" (`data-testid` `close-item`)
+that opens `CloseItemModal` (`web/src/components/dock/`). `Dock` holds a single `DockDialog` state for the busy-close
+confirm, an agent's close and an item's close, so no two are open; the item dialog takes a snapshot of the row and
+keeps its own record of which parts are done, because the close's refetch re-renders or removes the row. It ticks
+the chats and, for a finished agent only, the agent, closes the ticked parts together (`closeChats` and
+`useCloseAgents`), drops a part that succeeded and keeps a failed one, ticked, with its error. The list and the
 rail read the permission from the row's `can_answer`, the tables from the project's members
 (`useAgentCanManage`); all of them gate on `canCloseAgent` (`web/src/utils/agentSession.ts`), so a closing
 session or one whose close failed (the pane's Retry close) shows none. A finished agent (`agentBadge` `done`, body

@@ -28,6 +28,7 @@ import { shownConversation } from '@/utils/assistantTabs'
 import { dockTabs } from '@/utils/dockTabs'
 import { itemPath } from '@/utils/globalView'
 import { closePanel, onScreensRead, openNewest } from '@/utils/screenPanel'
+import { CloseItemModal } from './CloseItemModal'
 import { DockList } from './DockList'
 import { DockPin } from './DockPin'
 import { DockTabs } from './DockTabs'
@@ -35,6 +36,17 @@ import { ScreenPanel } from './ScreenPanel'
 import { DockTopLine, type DockTopLineShown } from './DockTopLine'
 
 const NO_SCREENS: AssistantScreen[] = []
+
+/**
+ * The dock's one open dialog, so two can never be open at once; opening one replaces any other. The dock owns it, not
+ * the list or a row: a close's refetch re-renders the row (or removes it) and the list can be dismissed, and a
+ * dialog must outlive both. A `row` is the row as it was when the user used its control.
+ */
+type DockDialog =
+  | { kind: 'chats'; ids: string[] } // the busy-close confirm: these chats are still replying
+  | { kind: 'agent'; row: ListRow } // an agent's close, from a row with no chats
+  | { kind: 'item'; row: ListRow } // an item's chats and its agent, from a row with both
+  | null
 
 /**
  * The one right-hand dock (design: docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md):
@@ -58,11 +70,7 @@ export function Dock(): ReactElement {
   const topLineRef = useRef<HTMLButtonElement>(null)
   // A failed pick or close shows under the top line, whichever view is open.
   const [error, setError] = useState<string | null>(null)
-  // The chats a busy-close modal waits to close.
-  const [closing, setClosing] = useState<string[] | null>(null)
-  // The row whose agent session a confirm waits to close. The dock owns it, not the list or the row: the close's
-  // refetch re-renders the row (or removes it) and the list can be dismissed, and the dialog must outlive both.
-  const [closingAgent, setClosingAgent] = useState<ListRow | null>(null)
+  const [dialog, setDialog] = useState<DockDialog>(null)
   // What the open transcript knows about its chat being busy, sooner than the polled chat list.
   const [liveBusy, setLiveBusy] = useState<LiveTabState | null>(null)
 
@@ -213,7 +221,7 @@ export function Dock(): ReactElement {
   }
 
   const closeNow = async (ids: string[]) => {
-    setClosing(null)
+    setDialog((d) => (d?.kind === 'chats' ? null : d))
     setError(null)
     try {
       await closeChats(ids)
@@ -231,17 +239,12 @@ export function Dock(): ReactElement {
       liveBusy?.id === x.id ? liveBusy.turnInFlight || liveBusy.awaitingApproval : x.turn_in_flight || x.awaiting_approval,
     )
     const openIds = open.map((x) => x.id)
-    if (busy) {
-      // One dialog at a time.
-      setClosingAgent(null)
-      setClosing(openIds)
-    } else void closeNow(openIds)
+    if (busy) setDialog({ kind: 'chats', ids: openIds })
+    else void closeNow(openIds)
   }
   const onCloseChat = (row: ListRow) => closeChatsById(row.chats.map((c) => c.id))
-  const onCloseAgent = (row: ListRow) => {
-    setClosing(null)
-    setClosingAgent(row)
-  }
+  const onCloseAgent = (row: ListRow) => setDialog({ kind: 'agent', row })
+  const onCloseItem = (row: ListRow) => setDialog({ kind: 'item', row })
 
   // The tab row's chat side picks: a failed lookup shows under the top line, as a list pick's does.
   const onChooseChat = async (agent: string) => {
@@ -358,6 +361,7 @@ export function Dock(): ReactElement {
             onPick={(row) => void onPickRow(row)}
             onCloseChat={onCloseChat}
             onCloseAgent={onCloseAgent}
+            onCloseItem={onCloseItem}
             onDismiss={closeList}
           />
         )}
@@ -413,27 +417,36 @@ export function Dock(): ReactElement {
         )}
       </div>
 
-      {closingAgent && (
+      {dialog?.kind === 'agent' && (
         <CloseAgentModal
-          projectKey={closingAgent.item.project_key}
-          itemNumber={closingAgent.item.number}
-          namespace={paneNamespace(closingAgent.item.namespace, activeNamespace?.slug)}
-          onClose={() => setClosingAgent(null)}
+          projectKey={dialog.row.item.project_key}
+          itemNumber={dialog.row.item.number}
+          namespace={paneNamespace(dialog.row.item.namespace, activeNamespace?.slug)}
+          onClose={() => setDialog(null)}
         />
       )}
-      <Modal open={closing !== null} onClose={() => setClosing(null)} title={t('assistant.closeBusyTitle')}>
+      {dialog?.kind === 'item' && (
+        <CloseItemModal
+          item={dialog.row.item}
+          displayId={dialog.row.displayId}
+          chatIds={dialog.row.chats.map((c) => c.id)}
+          finished={dialog.row.badge === 'done'}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      <Modal open={dialog?.kind === 'chats'} onClose={() => setDialog(null)} title={t('assistant.closeBusyTitle')}>
         <p className="text-sm text-gray-700 dark:text-gray-300">{t('assistant.closeBusyConfirm')}</p>
         <div className="mt-4 flex justify-end gap-2">
           <button
             type="button"
-            onClick={() => setClosing(null)}
+            onClick={() => setDialog(null)}
             className="rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800"
           >
             {t('common.cancel')}
           </button>
           <button
             type="button"
-            onClick={() => closing && void closeNow(closing)}
+            onClick={() => dialog?.kind === 'chats' && void closeNow(dialog.ids)}
             className="rounded-md bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-700"
           >
             {t('assistant.closeAndStop')}

@@ -25,9 +25,12 @@ interface DockListProps {
   namespaceName: (slug: string) => string
   onPickGeneral: () => void
   onPick: (row: ListRow) => void
+  /** The row's chats' ✕ was used (the row has chats and no agent the user may close). */
   onCloseChat: (row: ListRow) => void
-  /** The row's agent session close control was used; the owner draws the confirm. */
+  /** The row's agent session close control was used (the row has no chats); the owner draws the confirm. */
   onCloseAgent: (row: ListRow) => void
+  /** The row's one ✕ was used (the row has chats and an agent the user may close); the owner draws the dialog. */
+  onCloseItem: (row: ListRow) => void
   /** Escape: close the list without picking. */
   onDismiss: () => void
 }
@@ -42,8 +45,8 @@ const GROUP_LABEL: Record<ListGroup, string> = {
 /** How often the waits' durations are read again. */
 const CLOCK_TICK_MS = 30_000
 
-/** The pick button's right padding by how many controls (the agent's close, the chats' ✕) sit over its end. */
-const PICK_PADDING = ['pr-2', 'pr-8', 'pr-14']
+/** The pick button's right padding without and with the row's one close control over its end. */
+const PICK_PADDING = ['pr-2', 'pr-8']
 
 /** Every row's pick button carries this, so the arrow keys can walk them in order. */
 const PICK_ATTR = 'data-list-pick'
@@ -75,7 +78,7 @@ function WaitLine({ wait, now }: { wait: Wait; now: number }): ReactElement | nu
  * dock and never navigate; ArrowUp and ArrowDown walk them, Enter in the filter picks the first,
  * Escape closes.
  */
-export function DockList({ id, model, label, filterLabel, emptyText, namespaceName, onPickGeneral, onPick, onCloseChat, onCloseAgent, onDismiss }: DockListProps): ReactElement {
+export function DockList({ id, model, label, filterLabel, emptyText, namespaceName, onPickGeneral, onPick, onCloseChat, onCloseAgent, onCloseItem, onDismiss }: DockListProps): ReactElement {
   const { t } = useTranslation()
   const [query, setQuery] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
@@ -168,7 +171,11 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
                 <span data-testid="dock-group-count">{g.rows.length}</span>
               </div>
               <ul>
-                {g.rows.map((row) => (
+                {g.rows.map((row) => {
+                  // One control per row, never two: both kinds open one dialog, and a row whose agent cannot be closed
+                  // closes its chats alone.
+                  const control = row.chats.length > 0 ? (row.closable ? 'item' : 'chats') : row.closable ? 'agent' : null
+                  return (
                   <li key={row.key} className="group/row relative flex min-w-0 items-center">
                     <button
                       type="button"
@@ -177,7 +184,7 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
                       aria-current={row.active ? 'true' : undefined}
                       data-testid="dock-row"
                       data-row-key={row.key}
-                      className={`flex w-full min-w-0 flex-col gap-0.5 rounded-md py-1.5 pl-2 text-left text-sm ${PICK_PADDING[(row.chats.length > 0 ? 1 : 0) + (row.closable ? 1 : 0)]} ${rowClass(row.active)}`}
+                      className={`flex w-full min-w-0 flex-col gap-0.5 rounded-md py-1.5 pl-2 text-left text-sm ${PICK_PADDING[control ? 1 : 0]} ${rowClass(row.active)}`}
                     >
                       {/* The ID and title lead the row's name; the status word follows them. */}
                       <span className="flex min-w-0 items-center gap-2">
@@ -227,27 +234,32 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
                       </span>
                       {row.wait && <WaitLine wait={row.wait} now={now} />}
                     </button>
-                    {row.closable && (
-                      // Left of the chats' ✕ when the row has both; shown on hover and on focus anywhere in the row (its
-                      // pick button included), and always for the active row.
+                    {/* Shown on hover and on focus anywhere in the row (its pick button included), and always for the active row. */}
+                    {control === 'agent' && (
                       <CloseAgentIcon
                         displayId={row.displayId}
                         onClick={() => onCloseAgent(row)}
-                        className={`absolute ${row.chats.length > 0 ? 'right-8' : 'right-1'} group-hover/row:opacity-100 group-focus-within/row:opacity-100 ${row.active ? 'opacity-100' : 'can-hover:opacity-0'}`}
+                        className={`absolute right-1 group-hover/row:opacity-100 group-focus-within/row:opacity-100 ${row.active ? 'opacity-100' : 'can-hover:opacity-0'}`}
                       />
                     )}
-                    {row.chats.length > 0 && (
+                    {(control === 'chats' || control === 'item') && (
                       <button
                         type="button"
-                        onClick={() => onCloseChat(row)}
-                        aria-label={t(row.chats.length > 1 ? 'assistant.list.closeChats' : 'assistant.list.closeChat', { item: row.displayId })}
+                        data-testid={control === 'item' ? 'close-item' : undefined}
+                        onClick={() => (control === 'item' ? onCloseItem(row) : onCloseChat(row))}
+                        aria-label={
+                          control === 'item'
+                            ? t('assistant.list.closeItem', { item: row.displayId })
+                            : t(row.chats.length > 1 ? 'assistant.list.closeChats' : 'assistant.list.closeChat', { item: row.displayId })
+                        }
                         className={`absolute right-1 rounded p-1 text-gray-500 hover:bg-gray-200 focus:opacity-100 group-hover/row:opacity-100 dark:text-gray-400 dark:hover:bg-gray-700 ${row.active ? 'opacity-100' : 'can-hover:opacity-0'}`}
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
                     )}
                   </li>
-                ))}
+                  )
+                })}
               </ul>
             </div>
           )

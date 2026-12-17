@@ -109,8 +109,9 @@
 // the session is Paused, as loom cannot count a paused session's branch) and `pr` ({number, state, checks, url?}, default
 // null); a `push` (any of loom's {auto, head, at, error, error_at}, ADEVT-1168; each defaults to false or '') is the
 // same push state the push hook's `state` sets, so the session then reports it. DELETE clears them all. A 200 land then
-// sets `ahead` to 0, and a 200 push without a push state moves a `head` that is set to STUB_PUSHED_HEAD. Without the
-// hook a session reports head '', ahead 0, pr null and no push block, as a loom older than push-on-commit.
+// sets `ahead` to 0, and a 200 push without a push state moves a `head` that is set to STUB_PUSHED_HEAD. A field of the
+// wrong type, or one the hook doesn't know, answers 400 and changes nothing. Without the hook a session reports head
+// '', ahead 0, parity_known true (false while Paused), pr null and no push block, as a loom older than push-on-commit.
 // PUT /__stub/sessions/{id}/jobs (no auth) with {jobs, focus?, logs?, refuse?, missing?} sets the session's loom jobs:
 // each job is filled with loom's defaults for the fields it leaves out (state queued, empty strings, exit null, falses,
 // control ''), `focus` (default 0) is the session's jobs_focus, `logs` maps a job id to its log text (merged into the
@@ -585,6 +586,26 @@ async function land(res, s, body) {
   send(res, 200, { base: cfg.base, head: s.diff?.head || STUB_HEAD, already, notices: cfg.notices })
 }
 
+// branchFactsError says what is wrong with the branch hook's body, or '' when each field it sets has loom's type.
+function branchFactsError(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return 'the body must be an object'
+  const isString = (v) => typeof v === 'string'
+  const checks = {
+    head: isString,
+    ahead: (v) => Number.isInteger(v) && v >= 0,
+    parity_known: (v) => typeof v === 'boolean',
+    pr: (v) =>
+      v === null ||
+      (typeof v === 'object' && Number.isInteger(v.number) && isString(v.state) && isString(v.checks) && (v.url === undefined || isString(v.url))),
+    push: (v) => typeof v === 'object' && v !== null && Object.entries(v).every(([k, f]) => k in PUSH_DEFAULTS && typeof f === typeof PUSH_DEFAULTS[k]),
+  }
+  for (const [field, value] of Object.entries(body)) {
+    if (!(field in checks)) return `unknown field ${JSON.stringify(field)}`
+    if (!checks[field](value)) return `${field} has the wrong type`
+  }
+  return ''
+}
+
 // stubBranch is the stub's own hook: PUT sets the branch facts the session reports, DELETE clears them.
 async function stubBranch(req, res, id) {
   const s = sessions.get(id)
@@ -600,9 +621,11 @@ async function stubBranch(req, res, id) {
   } catch {
     return send(res, 400, { error: 'invalid JSON' })
   }
-  const { push: pushFacts, ...facts } = body && typeof body === 'object' ? body : {}
+  const wrong = branchFactsError(body)
+  if (wrong) return send(res, 400, { error: wrong })
+  const { push: pushFacts, ...facts } = body
   s.branchFacts = facts
-  if (pushFacts && typeof pushFacts === 'object') s.pushState = { ...PUSH_DEFAULTS, ...pushFacts }
+  if (pushFacts) s.pushState = { ...PUSH_DEFAULTS, ...pushFacts }
   send(res, 200, {})
 }
 

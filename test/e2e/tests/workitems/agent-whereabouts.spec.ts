@@ -5,6 +5,10 @@ import { STUB_HEAD, STUB_PUSHED_HEAD, loomSessionId, setStubPush, setStubWhereab
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
+// Every test here closes its session and waits for the archive: the worker's loom.close ticks every 30 s (a close with
+// an unanswered question skips the wrap-up), and the archive wait alone may take 120 s.
+const CLOSE_TEST_TIMEOUT = 210_000;
+
 /**
  * An item with a started agent (its question left unanswered, which skips the wrap-up), whose loom session id and
  * agent-session URL `fn` gets; the repository goes afterwards.
@@ -46,8 +50,7 @@ async function closeAndWaitForArchives(
 
 test.describe('Where a closed agent session left its work', () => {
   test('a landed session says where it landed after the close', async ({ page, request, testUser, testProject }) => {
-    // The worker's loom.close ticks every 30 s, and a close with an unanswered question skips the wrap-up.
-    test.setTimeout(210000);
+    test.setTimeout(CLOSE_TEST_TIMEOUT);
     await withAgent(request, testUser, testProject, async (a) => {
       await setStubWhereabouts(request, a.sessionId, { head: STUB_HEAD, ahead: 2 });
       const landed = await request.post(`${a.url}/land`, { headers: a.headers, data: {} });
@@ -65,7 +68,7 @@ test.describe('Where a closed agent session left its work', () => {
   });
 
   test('a pushed session says which commit went to origin', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(210000);
+    test.setTimeout(CLOSE_TEST_TIMEOUT);
     await withAgent(request, testUser, testProject, async (a) => {
       await setStubWhereabouts(request, a.sessionId, { head: STUB_HEAD, ahead: 2 });
       const pushed = await request.post(`${a.url}/push`, { headers: a.headers });
@@ -83,7 +86,7 @@ test.describe('Where a closed agent session left its work', () => {
   });
 
   test('a session loom pushed by itself says which commit went to origin', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(210000);
+    test.setTimeout(CLOSE_TEST_TIMEOUT);
     await withAgent(request, testUser, testProject, async (a) => {
       // A loom with push-on-commit reports its own push on the session; Weaver never sends one.
       await setStubWhereabouts(request, a.sessionId, { head: STUB_HEAD, ahead: 2 });
@@ -100,7 +103,7 @@ test.describe('Where a closed agent session left its work', () => {
   });
 
   test('a session closed with commits nowhere says they went with the branch', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(210000);
+    test.setTimeout(CLOSE_TEST_TIMEOUT);
     await withAgent(request, testUser, testProject, async (a) => {
       await setStubWhereabouts(request, a.sessionId, { head: STUB_HEAD, ahead: 3 });
 

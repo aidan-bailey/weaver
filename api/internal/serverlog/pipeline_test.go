@@ -377,6 +377,34 @@ func TestPipeline_SinkFailureDefaultReasonAndRecovery(t *testing.T) {
 	}
 }
 
+// A drop reason is a Prometheus label value, so one outside the fixed set is
+// reported as write_failed and the set stays bounded.
+func TestPipeline_UnknownSinkDropReasonReportsWriteFailed(t *testing.T) {
+	for _, tc := range []struct{ given, want string }{
+		{"bogus", DropWriteFailed},
+		{DropWriteFailed, DropWriteFailed},
+		{DropPublishFailed, DropPublishFailed},
+		{DropBufferFull, DropBufferFull},
+	} {
+		t.Run(tc.given, func(t *testing.T) {
+			var mu sync.Mutex
+			var reasons []string
+			p := NewPipeline(Options{Source: "api", WriteAttempts: 1, SinkDropReason: tc.given,
+				Sink:   sinkFunc(func(context.Context, []model.ServerLogEntry) error { return errors.New("down") }),
+				OnDrop: func(reason string, _ int) { mu.Lock(); reasons = append(reasons, reason); mu.Unlock() }})
+			wait := startPipeline(p)
+			p.Record(context.Background(), model.ServerLogEntry{Kind: "api", Name: "a"})
+			shutdown(t, p)
+			wait()
+			mu.Lock()
+			defer mu.Unlock()
+			if len(reasons) != 1 || reasons[0] != tc.want {
+				t.Errorf("reasons = %v, want [%s]", reasons, tc.want)
+			}
+		})
+	}
+}
+
 type sinkFunc func(ctx context.Context, entries []model.ServerLogEntry) error
 
 func (f sinkFunc) Write(ctx context.Context, entries []model.ServerLogEntry) error {

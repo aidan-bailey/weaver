@@ -29,7 +29,7 @@ type Options struct {
 	Resolver       EntryResolver                // nil: no lookups
 	RequestID      func(context.Context) string // nil: none
 	OnDrop         func(reason string, n int)   // nil: drops are not counted
-	SinkDropReason string                       // reason for a batch the sink refused; default DropWriteFailed
+	SinkDropReason string                       // reason for a batch the sink refused, one of the Drop* reasons; default (and for any other value) DropWriteFailed
 	BufferSize     int                          // default 8192
 	BatchSize      int                          // default 500
 	FlushInterval  time.Duration                // default 1s
@@ -82,7 +82,11 @@ func NewPipeline(o Options) *Pipeline {
 	if o.WriteAttempts <= 0 {
 		o.WriteAttempts = defaultWriteAttempts
 	}
-	if o.SinkDropReason == "" {
+	switch o.SinkDropReason {
+	case DropWriteFailed, DropPublishFailed, DropBufferFull:
+	default:
+		// The reason becomes a Prometheus label value, which must come from
+		// the fixed set.
 		o.SinkDropReason = DropWriteFailed
 	}
 	if o.Now == nil {

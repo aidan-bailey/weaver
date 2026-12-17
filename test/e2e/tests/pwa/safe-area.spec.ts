@@ -130,7 +130,7 @@ test('landscape keeps controls clear of the island at the side', async ({ page }
  * block inside it, and checks the panel still sits between the island and the home indicator. A panel
  * whose height limit ignores the insets stands under one of them.
  */
-async function expectPanelClearsBothInsets(page: Page, panel: Locator) {
+async function expectPanelClearsBothInsets(page: Page, panel: Locator, gap = 0) {
   await expect(panel).toBeVisible();
   await panel.evaluate((el) => {
     const filler = document.createElement('div');
@@ -138,9 +138,10 @@ async function expectPanelClearsBothInsets(page: Page, panel: Locator) {
     el.appendChild(filler);
   });
   // The panel fills the room the insets leave (a 90dvh or 96dvh limit would not).
-  await expect.poll(async () => (await panel.boundingBox())!.height).toBeGreaterThan(PHONE.height - TOP - BOTTOM - 1);
+  // gap is the padding a top-placed modal keeps above its panel besides the inset.
+  await expect.poll(async () => (await panel.boundingBox())!.height).toBeGreaterThan(PHONE.height - TOP - BOTTOM - gap - 1);
   const box = (await panel.boundingBox())!;
-  expect(box.y).toBeGreaterThanOrEqual(TOP - 0.5);
+  expect(box.y).toBeGreaterThanOrEqual(TOP + gap - 0.5);
   expect(box.y + box.height).toBeLessThanOrEqual(PHONE.height - BOTTOM + 0.5);
 }
 
@@ -162,6 +163,15 @@ test('a default-size modal taller than the screen stays between the island and t
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { name: 'Discard this work item?' })).toBeVisible();
   await expectPanelClearsBothInsets(page, page.getByRole('dialog').last());
+});
+
+test('a top-placed modal taller than the screen stays between the island and the home indicator', async ({ page, testProject }) => {
+  await open(page, `/d/projects/${testProject.key}/items`);
+  await insets(page, `--safe-top:${TOP}px;--safe-bottom:${BOTTOM}px`);
+  // The search palette is placed at the top, a rem below the inset, rather than centred.
+  await page.getByRole('button', { name: /^search$/i }).click();
+  const panel = page.getByRole('dialog');
+  await expectPanelClearsBothInsets(page, panel, await remOf(page));
 });
 
 test('a full-size modal stays between the island and the home indicator', async ({ page, request, testUser, testProject }) => {

@@ -268,13 +268,17 @@ func (s *ItemCheckService) ItemChanged(ctx context.Context, itemID uuid.UUID) er
 			return fmt.Errorf("stopping item %s reporting: %w", itemID, err)
 		}
 		return s.markDue(ctx, append(near, partners...))
-	default:
+	case model.ItemCheckStateOpen:
 		partners, near, err := s.partnersAndNeighbours(ctx, itemID)
 		if err != nil {
 			return err
 		}
 		ids := append([]uuid.UUID{itemID}, near...)
 		return s.markDue(ctx, append(ids, partners...))
+	default:
+		// The store answers open, closed or gone; anything else is a bug that
+		// queueing or forgetting the item would hide.
+		return fmt.Errorf("item %s is in the unknown state %q", itemID, state)
 	}
 }
 
@@ -317,21 +321,21 @@ func (s *ItemCheckService) Advance(ctx context.Context) error {
 	if !itemChecksEnabled(ctx, s.settings) {
 		return nil
 	}
-	pause, err := readItemChecksPause(ctx, s.settings)
+	paused, err := readItemChecksPause(ctx, s.settings)
 	if err != nil {
 		return err
 	}
-	if pause != nil && s.now().Before(pause.RetryAt) {
+	if paused != nil && s.now().Before(paused.RetryAt) {
 		return nil
 	}
 
 	client, modelName, err := s.factory(ctx)
 	switch {
 	case errors.Is(err, modelprovider.ErrNotConfigured):
-		s.pause(ctx, pause, pauseReasonNotConfigured, "No model provider is configured.")
+		s.pause(ctx, paused, pauseReasonNotConfigured, "No model provider is configured.")
 		return nil
 	case errors.Is(err, modelprovider.ErrKeyUnreadable):
-		s.pause(ctx, pause, pauseReasonKeyUnreadable, "The stored model provider key cannot be decrypted.")
+		s.pause(ctx, paused, pauseReasonKeyUnreadable, "The stored model provider key cannot be decrypted.")
 		return nil
 	case err != nil:
 		return fmt.Errorf("building the item check model client: %w", err)
@@ -344,7 +348,7 @@ func (s *ItemCheckService) Advance(ctx context.Context) error {
 			break
 		}
 		limit := itemCheckConcurrency
-		if pause != nil {
+		if paused != nil {
 			limit = 1
 		}
 		claims, err := s.store.Claim(ctx, s.now(), s.now().Add(itemCheckLease), limit)
@@ -352,7 +356,7 @@ func (s *ItemCheckService) Advance(ctx context.Context) error {
 			return fmt.Errorf("claiming items to check: %w", err)
 		}
 		if len(claims) == 0 {
-			if pause != nil {
+			if paused != nil {
 				// Nothing waits on the provider.
 				s.clearPause(ctx)
 			}
@@ -360,12 +364,12 @@ func (s *ItemCheckService) Advance(ctx context.Context) error {
 		}
 		failure, succeeded := t.runBatch(ctx, claims)
 		if failure != nil {
-			s.pause(ctx, pause, failure.reason, failure.message)
+			s.pause(ctx, paused, failure.reason, failure.message)
 			break
 		}
-		if succeeded && pause != nil {
+		if succeeded && paused != nil {
 			s.clearPause(ctx)
-			pause = nil
+			paused = nil
 		}
 	}
 	return t.firstStoreErr

@@ -60,17 +60,22 @@ type fakeItemCheckStore struct {
 	onClaim          func(limit int)
 	claimLims        []int
 
-	marks         []icMarkCall
-	markAll       []time.Time
-	released      []uuid.UUID
-	deferred      []icDeferCall
-	retries       []icRetryCall
-	giveUps       []icRetryCall
-	applies       []model.ItemCheckApply
-	markedChecked []icRetryCall
-	stopped       []uuid.UUID
-	forgotten     []uuid.UUID
-	calls         []string // ordered record of the item-state-changing calls
+	marks    []icMarkCall
+	markAll  []time.Time
+	released []uuid.UUID
+	deferred []icDeferCall
+	// releasedDetached and deferredDetached record, per call, whether the
+	// context it got was made with context.WithoutCancel: a settled row must
+	// still be written when the tick's own context is cancelled.
+	releasedDetached map[uuid.UUID]bool
+	deferredDetached []bool
+	retries          []icRetryCall
+	giveUps          []icRetryCall
+	applies          []model.ItemCheckApply
+	markedChecked    []icRetryCall
+	stopped          []uuid.UUID
+	forgotten        []uuid.UUID
+	calls            []string // ordered record of the item-state-changing calls
 }
 
 func newFakeItemCheckStore() *fakeItemCheckStore {
@@ -106,9 +111,20 @@ func (f *fakeItemCheckStore) Claim(_ context.Context, _, _ time.Time, limit int)
 	return out, nil
 }
 
-func (f *fakeItemCheckStore) Release(_ context.Context, id uuid.UUID) error {
+// detached reports whether ctx can never be cancelled, which is what
+// context.WithoutCancel gives. A context passed through from a cancellable
+// parent is not, so a test that checks this runs the tick under one.
+func detached(ctx context.Context) bool {
+	return ctx.Done() == nil && ctx.Err() == nil
+}
+
+func (f *fakeItemCheckStore) Release(ctx context.Context, id uuid.UUID) error {
 	f.mu.Lock()
 	f.released = append(f.released, id)
+	if f.releasedDetached == nil {
+		f.releasedDetached = map[uuid.UUID]bool{}
+	}
+	f.releasedDetached[id] = detached(ctx)
 	hook := f.afterRelease
 	f.mu.Unlock()
 	if hook != nil {
@@ -117,10 +133,11 @@ func (f *fakeItemCheckStore) Release(_ context.Context, id uuid.UUID) error {
 	return nil
 }
 
-func (f *fakeItemCheckStore) Defer(_ context.Context, id uuid.UUID, next time.Time) error {
+func (f *fakeItemCheckStore) Defer(ctx context.Context, id uuid.UUID, next time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deferred = append(f.deferred, icDeferCall{id, next})
+	f.deferredDetached = append(f.deferredDetached, detached(ctx))
 	return nil
 }
 
@@ -640,7 +657,9 @@ func TestItemCheck_Advance_ProviderFailureReleasesRowsNotYetCalling(t *testing.T
 	h.model.fn = func(int) (json.RawMessage, modelprovider.Usage, error) {
 		return nil, modelprovider.Usage{}, providerErr(modelprovider.KindUnavailable)
 	}
-	if err := h.svc.Advance(context.Background()); err != nil {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := h.svc.Advance(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if n := h.model.callCount(); n != 1 {
@@ -659,28 +678,40 @@ func TestItemCheck_Advance_ProviderFailureReleasesRowsNotYetCalling(t *testing.T
 	if p := h.pause(t); p == nil || p.Reason != "unavailable" {
 		t.Fatalf("pause = %+v, want unavailable", p)
 	}
+	if !h.store.releasedDetached[first] {
+		t.Fatal("the row whose call failed was released with the tick's own context")
+	}
+}
+
+// factoryFailurePauses runs a tick whose model factory fails with ferr and
+// returns the pause it leaves.
+func factoryFailurePauses(t *testing.T, ferr error) *model.ItemChecksPause {
+	t.Helper()
+	h := newICHarness(t)
+	h.addDue(1, 0, model.ItemCheckClaim{})
+	h.factory = func(context.Context) (ItemCheckModel, string, error) { return nil, "", ferr }
+	if err := h.svc.Advance(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.store.claimLims) != 0 {
+		t.Fatalf("claims %v; want none", h.store.claimLims)
+	}
+	return h.pause(t)
 }
 
 func TestItemCheck_Advance_NotConfiguredPauses(t *testing.T) {
-	for reason, ferr := range map[string]error{
-		"not_configured": fmt.Errorf("reading the setting: %w", modelprovider.ErrNotConfigured),
-		"key_unreadable": fmt.Errorf("reading the key: %w", modelprovider.ErrKeyUnreadable),
-	} {
-		t.Run(reason, func(t *testing.T) {
-			h := newICHarness(t)
-			h.addDue(1, 0, model.ItemCheckClaim{})
-			h.factory = func(context.Context) (ItemCheckModel, string, error) { return nil, "", ferr }
-			if err := h.svc.Advance(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			if len(h.store.claimLims) != 0 {
-				t.Fatalf("claims %v; want none", h.store.claimLims)
-			}
-			p := h.pause(t)
-			if p == nil || p.Reason != reason || p.Message == "" || !p.RetryAt.Equal(icNow.Add(2*time.Minute)) || !p.Since.Equal(icNow) {
-				t.Fatalf("pause = %+v", p)
-			}
-		})
+	p := factoryFailurePauses(t, fmt.Errorf("reading the setting: %w", modelprovider.ErrNotConfigured))
+	want := model.ItemChecksPause{Reason: "not_configured", Message: "No model provider is configured.", Since: icNow, RetryAt: icNow.Add(2 * time.Minute)}
+	if p == nil || *p != want {
+		t.Fatalf("pause = %+v, want %+v", p, want)
+	}
+}
+
+func TestItemCheck_Advance_KeyUnreadablePauses(t *testing.T) {
+	p := factoryFailurePauses(t, fmt.Errorf("reading the key: %w", modelprovider.ErrKeyUnreadable))
+	want := model.ItemChecksPause{Reason: "key_unreadable", Message: "The stored model provider key cannot be decrypted.", Since: icNow, RetryAt: icNow.Add(2 * time.Minute)}
+	if p == nil || *p != want {
+		t.Fatalf("pause = %+v, want %+v", p, want)
 	}
 }
 
@@ -773,7 +804,14 @@ func TestItemCheck_Advance_ProbeFailureOtherThanProviderKeepsPause(t *testing.T)
 		return nil, modelprovider.Usage{}, providerErr(modelprovider.KindBadOutput)
 	}
 	var limits []int
-	h.store.onClaim = func(limit int) { limits = append(limits, limit) }
+	var storedAtEmptyClaim string
+	h.store.onClaim = func(limit int) {
+		limits = append(limits, limit)
+		if len(limits) == 3 {
+			// The third claim is the empty one, before the pause is cleared.
+			storedAtEmptyClaim = string(h.settings.settings[model.SettingItemChecksStatus].Value)
+		}
+	}
 	if err := h.svc.Advance(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -783,6 +821,14 @@ func TestItemCheck_Advance_ProbeFailureOtherThanProviderKeepsPause(t *testing.T)
 	// Both rows probed one at a time; the pause is only cleared by the empty claim.
 	if !reflect.DeepEqual(limits, []int{1, 1, 1}) {
 		t.Fatalf("claim limits = %v, want [1 1 1]", limits)
+	}
+	// A failure that is not the provider's leaves the stored pause as it was.
+	wantRaw, err := json.Marshal(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if storedAtEmptyClaim != string(wantRaw) {
+		t.Fatalf("stored pause before the empty claim = %s, want %s unchanged", storedAtEmptyClaim, wantRaw)
 	}
 }
 
@@ -858,6 +904,9 @@ func TestItemCheck_Advance_ShutdownReleases(t *testing.T) {
 	if len(h.store.released) != 1 || len(h.store.retries) != 0 || len(h.store.giveUps) != 0 || h.pause(t) != nil {
 		t.Fatalf("released %d, retries %d, giveUps %d, pause %+v", len(h.store.released), len(h.store.retries), len(h.store.giveUps), h.pause(t))
 	}
+	if !h.store.releasedDetached[h.store.released[0]] {
+		t.Fatal("the row was released with the cancelled tick's context; the release would fail")
+	}
 }
 
 func TestItemCheck_Advance_StopsWhenSwitchedOffMidTick(t *testing.T) {
@@ -897,7 +946,9 @@ func TestItemCheck_Advance_StoreErrorBeforeACallDefers(t *testing.T) {
 			}
 			subject, _ := h.addDue(candidates, 0, model.ItemCheckClaim{Attempts: 2})
 			_, want := setup(h)
-			err := h.svc.Advance(context.Background())
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			err := h.svc.Advance(ctx)
 			if err == nil || !errors.Is(err, want) {
 				t.Fatalf("err = %v, want the store error", err)
 			}
@@ -906,6 +957,9 @@ func TestItemCheck_Advance_StoreErrorBeforeACallDefers(t *testing.T) {
 			}
 			if len(h.store.deferred) != 1 || h.store.deferred[0].id != subject.ID || !h.store.deferred[0].next.Equal(icNow.Add(time.Minute)) {
 				t.Fatalf("deferred = %+v, want now+1m", h.store.deferred)
+			}
+			if !h.store.deferredDetached[0] {
+				t.Fatal("the row was deferred with the tick's own context")
 			}
 			if len(h.store.retries) != 0 || len(h.store.giveUps) != 0 {
 				t.Fatalf("an attempt was spent: retries %+v, give-ups %+v", h.store.retries, h.store.giveUps)
@@ -989,6 +1043,19 @@ func TestItemCheck_ItemChanged_Open(t *testing.T) {
 	}
 	if m.delay != DefaultItemCheckDelay || m.maxWait != 10*time.Minute || !m.now.Equal(icNow) {
 		t.Fatalf("mark = %+v", m)
+	}
+}
+
+func TestItemCheck_ItemChanged_UnknownStateIsAnError(t *testing.T) {
+	h := newICHarness(t)
+	item := uuid.New()
+	h.store.states[item] = "archived"
+	err := h.svc.ItemChanged(context.Background(), item)
+	if err == nil || !strings.Contains(err.Error(), `"archived"`) {
+		t.Fatalf("err = %v, want one naming the unknown state", err)
+	}
+	if len(h.store.marks) != 0 || len(h.store.stopped) != 0 || len(h.store.forgotten) != 0 {
+		t.Fatalf("an unknown state changed the queue: marks %v, stopped %v, forgotten %v", h.store.marks, h.store.stopped, h.store.forgotten)
 	}
 }
 

@@ -2,7 +2,6 @@ package workers
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -357,12 +356,19 @@ func TestDispatcher_PayloadWithoutIDs(t *testing.T) {
 	}
 }
 
+// Without a recorder a failing task still runs and is nak'd: the message is
+// delivered again and the second run succeeds.
 func TestDispatcher_NoRecorderStillRuns(t *testing.T) {
-	task := newTestTask("test.norecorder")
-	task.err = errors.New("fails once recorded or not")
+	task := &flakyTask{name: "test.norecorder"}
 	publish := startRecordingDispatcher(t, task, nil)
 
 	publish([]byte(`{}`))
 
-	waitExecuted(t, task)
+	deadline := time.Now().Add(10 * time.Second)
+	for task.runs.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("task ran %d times within 10s, want 2 (the nak's redelivery)", task.runs.Load())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }

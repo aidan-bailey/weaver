@@ -121,6 +121,7 @@ func TestScheduler_RecordsEveryRun(t *testing.T) {
 		Name:     "test.tick",
 		Interval: 10 * time.Millisecond,
 		Fn: func(_ context.Context) error {
+			time.Sleep(20 * time.Millisecond)
 			if runs.Add(1) == 2 {
 				return fmt.Errorf("second run fails: %w", model.ErrUnavailable)
 			}
@@ -149,8 +150,8 @@ func TestScheduler_RecordsEveryRun(t *testing.T) {
 		if e.NamespaceID != nil || e.NamespaceSlug != "" || e.ProjectID != nil || e.WorkItemID != nil {
 			t.Errorf("entry %d carries a namespace, project or item: %+v", i, e)
 		}
-		if e.ErrorKey != "" || e.Attempt != 0 || e.DurationMS < 0 {
-			t.Errorf("entry %d error_key %q attempt %d duration %d, want none, 0, >= 0", i, e.ErrorKey, e.Attempt, e.DurationMS)
+		if e.ErrorKey != "" || e.Attempt != 0 || e.DurationMS < 20 {
+			t.Errorf("entry %d error_key %q attempt %d duration %d, want none, 0, >= 20 (the run's sleep)", i, e.ErrorKey, e.Attempt, e.DurationMS)
 		}
 	}
 }

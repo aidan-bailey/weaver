@@ -584,9 +584,14 @@ test.describe('Agents dock', () => {
         await page.getByLabel('Email').fill(email);
         await page.getByLabel('Password').fill(password);
         await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-        // The sign-in returns to the page the tab was on: B's.
-        await expect(page).toHaveURL(new RegExp(`/items/${b.item_number}$`), { timeout: 15000 });
+        // A deliberate sign-out carries no page along, so user 2 lands on the projects page, where the dock's provider
+        // mounts and reads the tab's storage: a pin restored there would show on the landing page already.
+        await expect(page).toHaveURL(/\/d\/projects$/, { timeout: 15000 });
         await expect(dock).toBeVisible({ timeout: 15000 });
+        await expect(dock.locator('[data-testid="dock-keep"][aria-pressed="true"]')).toHaveCount(0);
+        // Then to B's page inside the app, which keeps the provider (and the observer above) alive.
+        await goWithinApp(page, `/d/projects/${testProject.key}/items/${b.item_number}`);
+        await expect(page).toHaveURL(new RegExp(`/items/${b.item_number}$`), { timeout: 15000 });
         await expect(topLineOf(dock)).toHaveText(names(idB), { timeout: 15000 });
         await expect(dock.getByTestId('dock-keep')).toHaveAttribute('aria-pressed', 'false');
         await expect(dock.getByTestId('dock-mismatch')).toHaveCount(0);

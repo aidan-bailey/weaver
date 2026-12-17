@@ -1338,3 +1338,71 @@ func TestFindSymbols_PairsAreCountedOverDistinctRepositories(t *testing.T) {
 		}
 	})
 }
+
+// A repository that will never answer (code intelligence off, no supported
+// language, a server without the routes) is not asked again by the call that
+// returns the rest of a cut result; one that was only busy is.
+func TestFindSymbols_TheRestCallLeavesOutARepositoryThatWillNeverAnswer(t *testing.T) {
+	var many []map[string]any
+	for i := 0; i < 1000; i++ { // the API cuts a find at 100; the fake need not
+		many = append(many, foundSymbol("Function", fmt.Sprintf("ASymbolWithAVeryLongDescriptiveNameNumber%03d", i), "pkg/some/deep/dir/file.go", i*10+1, i*10+9, nil))
+	}
+	cases := []struct {
+		name string
+		loom func(w http.ResponseWriter, r *http.Request)
+		// want is the rest call as the trailer prints it.
+		want string
+	}{
+		{"off", func(w http.ResponseWriter, _ *http.Request) {
+			writeKeyedError(w, http.StatusConflict, "code_intelligence_off", "code intelligence is off for this repository")
+		}, `{"names":["Many"],"repositories":["acme/weaver"],"substring":true}`},
+		{"unsupported", func(w http.ResponseWriter, _ *http.Request) {
+			writeKeyedError(w, http.StatusConflict, "code_intelligence_unsupported", "no supported language in this repository")
+		}, `{"names":["Many"],"repositories":["acme/weaver"],"substring":true}`},
+		{"routes missing", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) },
+			`{"names":["Many"],"repositories":["acme/weaver"],"substring":true}`},
+		{"warming", func(w http.ResponseWriter, _ *http.Request) {
+			writeKeyedError(w, http.StatusServiceUnavailable, "code_intelligence_warming", "code intelligence is warming up")
+		}, `{"names":["Many","Few"],"repositories":["acme/weaver","acme/loom"],"substring":true}`},
+		{"busy", func(w http.ResponseWriter, _ *http.Request) {
+			writeKeyedError(w, http.StatusServiceUnavailable, "code_intelligence_busy", "code intelligence is busy")
+		}, `{"names":["Many","Few"],"repositories":["acme/weaver","acme/loom"],"substring":true}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			serveCodeRepos(api)
+			serveFindSymbols(api, codeRepoWeaverID, map[string]any{
+				"Many": findAnswer(many...),
+				"Few":  findAnswer(foundSymbol("Function", "Few", "f.go", 1, 2, nil)),
+			})
+			api.on(codeRoute(codeRepoLoomID, "symbols/find"), tc.loom)
+			text, isErr := runTool(t, handleFindSymbols, map[string]any{
+				"names": []string{"Many", "Few"}, "repositories": []string{"weaver", "loom"}, "substring": true,
+			})
+			if isErr {
+				t.Fatalf("weaver answered, so the result is not an error: %.300s", text)
+			}
+			trailer := text[strings.LastIndex(text, "\n---\n"):]
+			if want := "- the call that returns the rest: find_symbols " + tc.want + "\n"; !strings.Contains(trailer+"\n", want) {
+				t.Errorf("trailer lacks %q:\n%s", want, trailer)
+			}
+		})
+	}
+
+	t.Run("nothing but a refusal left", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveCodeRepos(api)
+		serveFindSymbols(api, codeRepoWeaverID, map[string]any{"Fill": findAnswer(foundSymbol("Function", "Fill", "f.go", 1, 2, nil))})
+		api.on(codeRoute(codeRepoLoomID, "symbols/find"), func(w http.ResponseWriter, _ *http.Request) {
+			writeKeyedError(w, http.StatusConflict, "code_intelligence_off", "code intelligence is off for this repository")
+		})
+		text, isErr := runTool(t, handleFindSymbols, map[string]any{"names": []string{"Fill"}, "repositories": []string{"weaver", "loom"}})
+		if isErr {
+			t.Fatalf("weaver answered, so the result is not an error: %.300s", text)
+		}
+		if strings.Contains(text, "the call that returns the rest") {
+			t.Errorf("a call that asks only a repository that refused for good:\n%s", text)
+		}
+	})
+}

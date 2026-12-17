@@ -112,6 +112,18 @@ func symbolStopAdvice(stop error) string {
 	return ""
 }
 
+// symbolStopPermanent reports whether a repository's stop will not clear on
+// a retry: code intelligence switched off, no language in the repository that
+// a server reads, or a server without the routes. A warming, busy or
+// not-ready repository is worth asking again.
+func symbolStopPermanent(stop error) bool {
+	switch apiErrorKey(stop) {
+	case "code_intelligence_off", "code_intelligence_unsupported":
+		return true
+	}
+	return symbolRoutesMissing(stop)
+}
+
 // symbolStopNote is the text printed once under a repository that stopped.
 // unanswered names the target that met the refusal and those left unsent.
 func symbolStopNote(stop error, unanswered []string) string {

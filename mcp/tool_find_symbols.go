@@ -224,8 +224,8 @@ type findSymbolsCall struct {
 }
 
 // findSymbolsRestCall renders the call for the names left out, over the
-// repositories they were left out of, or "" when nothing was left out or the
-// call is over 1,200 bytes.
+// repositories they were left out of, or "" when nothing was left out, no
+// repository could be asked again, or the call is over 1,200 bytes.
 func findSymbolsRestCall(args findSymbolsArgs, names []string, repos []findSymbolsRepo, run *findSymbolsRun) string {
 	call := findSymbolsCall{Path: cleanSymbolPath(args.Path), Body: args.Body, Substring: args.Substring}
 	for _, n := range names {
@@ -238,7 +238,7 @@ func findSymbolsRestCall(args findSymbolsArgs, names []string, repos []findSymbo
 			call.Repositories = append(call.Repositories, r.label)
 		}
 	}
-	if len(call.Names) == 0 {
+	if len(call.Names) == 0 || len(call.Repositories) == 0 {
 		return ""
 	}
 	raw, _ := json.Marshal(call)
@@ -379,17 +379,24 @@ func findSymbolsReserve(room int, plans []findSymbolsPlan) [][]int {
 func findSymbolsPrint(out *output, run *findSymbolsRun, plans []findSymbolsPlan) {
 	reserve := findSymbolsReserve(out.room(), plans)
 	for i, p := range plans {
+		// A repository that will never answer is left out of the call to the
+		// rest, and so are the names only it left unanswered.
+		again := p.stop == nil || !symbolStopPermanent(p.stop)
 		if !out.add(p.head) {
 			run.cut = true
-			run.leaveRepo(p.label)
+			if again || len(p.sections) > 0 {
+				run.leaveRepo(p.label)
+			}
 			if len(p.answers) > 0 {
 				run.notes = append(run.notes, p.label+": heading and answers not shown: "+capList(p.answers, 600))
 			}
 			if p.stop != nil {
 				run.notes = append(run.notes, symbolStopLeft(p.label, p.stop, p.unsent))
 			}
-			for _, n := range p.unsent {
-				run.leaveName(n)
+			if again {
+				for _, n := range p.unsent {
+					run.leaveName(n)
+				}
 			}
 			for _, sec := range p.sections {
 				run.leaveName(sec.name)
@@ -397,11 +404,13 @@ func findSymbolsPrint(out *output, run *findSymbolsRun, plans []findSymbolsPlan)
 			continue
 		}
 		if p.stop != nil {
-			for _, n := range p.unsent {
-				run.leaveName(n)
-			}
-			if len(p.unsent) > 0 {
-				run.leaveRepo(p.label)
+			if again {
+				for _, n := range p.unsent {
+					run.leaveName(n)
+				}
+				if len(p.unsent) > 0 {
+					run.leaveRepo(p.label)
+				}
 			}
 			if !out.add(p.stopNote) {
 				run.notes = append(run.notes, symbolStopLeft(p.label, p.stop, p.unsent))

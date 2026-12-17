@@ -5,6 +5,7 @@ import * as api from '../../lib/api';
 import {
   STUB_HEAD,
   createLoggedInUser,
+  endAgentTurn,
   loomSessionId,
   setStubDiff,
   setStubLand,
@@ -55,6 +56,8 @@ test.describe('Agents workspace land', () => {
     const { repo, item } = await setUpAgentItem(request, testUser, testProject);
     try {
       await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      // The stub starts a session mid-turn (a question open), when Land is disabled: end the turn first.
+      await endAgentTurn(request, testUser, testProject.key, item.item_number);
       const sessionId = await loomSessionId(request, testUser, testProject.key, item.item_number);
       await fn({ path: `/user/agents/d/${testProject.key}-${item.item_number}`, sessionId });
     } finally {

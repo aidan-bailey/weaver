@@ -175,7 +175,8 @@ test.describe('Agents workspace push', () => {
       await page.keyboard.press('Escape');
       await expect(dialog).toHaveCount(0);
       await expect(pushButtonOf(page)).toBeDisabled();
-      await expect(landButtonOf(page)).toBeEnabled();
+      // Land waits for the turn too.
+      await expect(landButtonOf(page)).toBeDisabled();
       // The disabled button takes no pointer events: the tooltip belongs to its wrapper.
       await pushButtonOf(page).locator('..').hover();
       await expect(page.getByRole('tooltip')).toContainText(WAITS);

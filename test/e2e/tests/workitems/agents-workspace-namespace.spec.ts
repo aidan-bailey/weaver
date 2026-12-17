@@ -61,6 +61,8 @@ test.describe('Agents workspace across namespaces', () => {
       });
       const panel = page.getByRole('region', { name: 'Agent panel', exact: true });
       await expect(panel.getByText('1 file')).toBeVisible({ timeout: 20000 });
+      // The reply above ended the turn; Land is disabled until the page reads that.
+      await expect(panel.getByRole('button', { name: 'Land', exact: true })).toBeEnabled({ timeout: 20000 });
       await panel.getByRole('button', { name: 'Land', exact: true }).click();
       const landed = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === `${itemPath}/agent-session/land`);
       await page.getByRole('dialog').getByRole('button', { name: 'Land', exact: true }).click();

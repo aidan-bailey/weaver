@@ -434,6 +434,23 @@ export async function sendAgentReply(
   if (!res.ok()) throw new Error(`Agent reply failed (${res.status()}): ${await res.text()}`);
 }
 
+/**
+ * Ends a started agent's turn in the default namespace: the stub starts a session with a question open (status
+ * Prompting, group needs_you), and Weaver keeps Land and Push disabled mid-turn. A reply leaves it Ready; this reads
+ * the item's session until its row shows your_turn, so a page opened next finds Land and Push on offer.
+ */
+export async function endAgentTurn(request: APIRequestContext, testUser: TestUser, projectKey: string, itemNumber: number): Promise<void> {
+  await sendAgentReply(request, testUser.token, projectKey, itemNumber, 'go on');
+  const url = `${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/agent-session`;
+  const deadline = Date.now() + 15000;
+  for (;;) {
+    const res = await request.get(url, { headers: { Authorization: `Bearer ${testUser.token}` } });
+    if (res.ok() && (await res.json()).data.session.session_group === 'your_turn') return;
+    if (Date.now() > deadline) throw new Error(`Agent on ${projectKey}-${itemNumber} never reached your_turn`);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+
 /** Makes the loom agent bot a member of the project, so an agent can be started on its items. */
 export async function addAgentBot(
   request: APIRequestContext,

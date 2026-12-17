@@ -181,6 +181,8 @@ test.describe('Item check findings', () => {
     await dismissed;
     await expect(section.getByTestId('item-problems-dismissed-toggle')).toContainText('1 dismissed');
     await expect(section.getByTestId('item-problem')).toHaveCount(0);
+    // With only a dismissed finding left, the heading says none is open, and the toggle stays.
+    await expect(section.getByRole('heading', { name: 'No open problems', exact: true })).toBeVisible();
 
     // The finding is one record: its other item stops showing it too.
     await gotoItem(page, itemB.item_number);
@@ -191,6 +193,7 @@ test.describe('Item check findings', () => {
 
     await gotoItem(page, itemA.item_number);
     const back = page.getByTestId('item-problems');
+    await expect(back.getByRole('heading', { name: 'No open problems', exact: true })).toBeVisible();
     await back.getByTestId('item-problems-dismissed-toggle').click();
     const restored = findingsResponse(page);
     await back.getByTestId('item-problem-restore').click();

@@ -129,7 +129,7 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
   }
 
   const list = useServerLogList(scope, filter, { live })
-  // The rows of the previous filter stay up (dimmed) while the new list loads: they are not this list's, so nothing scrolls to or opens from them.
+  // The rows of the previous filter stay up (dimmed and inert, out of reach of the mouse, the keyboard and assistive tech) while the new list loads: they are not this list's, so nothing scrolls to or opens from them.
   const listStale = list.isPlaceholderData
   const entries = list.data?.pages.flatMap((page) => page.data) ?? []
   const activeRowIndex = entryId ? entries.findIndex((e) => e.id === entryId) : -1
@@ -310,7 +310,8 @@ export function ServerLogsView({ scope, showNamespaceFilter = false }: ServerLog
       <div className="flex flex-col gap-4 xl:flex-row">
         <div
           ref={tableBoxRef}
-          aria-busy={listStale}
+          aria-busy={listStale || undefined}
+          inert={listStale || undefined}
           className={`min-w-0 flex-1 transition-opacity ${listStale ? 'pointer-events-none opacity-50' : ''}`}
         >
           {renderBody()}

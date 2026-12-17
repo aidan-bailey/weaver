@@ -3928,11 +3928,22 @@ func TestAssistantService_TurnEnd_JudgementRecorded(t *testing.T) {
 		{name: "provider error", err: fmt.Errorf("judging a chat turn: %w",
 			&modelprovider.Error{Kind: modelprovider.KindRateLimited, Status: 429, Message: "SECRET provider message"}),
 			want: func(t *testing.T, e model.ServerLogEntry) {
-				if e.Outcome != model.ServerLogOutcomeError || e.ErrorKey != string(modelprovider.KindRateLimited) {
+				if e.Outcome != model.ServerLogOutcomeError || e.ErrorKey != assistantJudgeFailed ||
+					e.Metadata["kind"] != string(modelprovider.KindRateLimited) {
 					t.Fatalf("entry = %+v", e)
 				}
 				if _, has := e.Metadata["verdict"]; has {
 					t.Fatalf("a failed judgement has a verdict: %+v", e)
+				}
+			}},
+		{name: "provider error without a kind", err: fmt.Errorf("judging a chat turn: %w",
+			&modelprovider.Error{Status: 500, Message: "SECRET provider message"}),
+			want: func(t *testing.T, e model.ServerLogEntry) {
+				if e.Outcome != model.ServerLogOutcomeError || e.ErrorKey != assistantJudgeFailed {
+					t.Fatalf("entry = %+v", e)
+				}
+				if _, has := e.Metadata["kind"]; has {
+					t.Fatalf("an empty kind is recorded: %+v", e)
 				}
 			}},
 		{name: "other error", err: errors.New("SECRET bad answer"), want: func(t *testing.T, e model.ServerLogEntry) {

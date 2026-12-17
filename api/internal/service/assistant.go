@@ -1190,13 +1190,17 @@ func (s *AssistantService) judgeTurn(j attentionJob) {
 	case err != nil:
 		ev := log.Ctx(ctx).Warn().Err(err).Dur("duration", took).
 			Int64("input_tokens", usage.InputTokens).Int64("output_tokens", usage.OutputTokens)
-		key := assistantJudgeFailed
+		// The key is always judge_failed: the provider's kind is a fixed set
+		// of words that has no translation of its own, so it goes in metadata.
+		var meta map[string]any
 		if errors.As(err, &perr) {
 			ev = ev.Str("kind", string(perr.Kind))
-			key = string(perr.Kind)
+			if perr.Kind != "" {
+				meta = map[string]any{"kind": string(perr.Kind)}
+			}
 		}
 		ev.Msg("judging an assistant chat turn")
-		s.recordJudged(ctx, j.conv, ref.WorkItemID, took, usage, key, nil)
+		s.recordJudged(ctx, j.conv, ref.WorkItemID, took, usage, assistantJudgeFailed, meta)
 		return
 	}
 	landed, err := s.repo.SetAttention(ctx, j.conv, j.turn, model.AssistantAttention{Verdict: ans.Verdict, Gist: ans.Gist, At: j.at})
@@ -1211,8 +1215,9 @@ func (s *AssistantService) judgeTurn(j attentionJob) {
 	s.recordJudged(ctx, j.conv, ref.WorkItemID, took, usage, "", map[string]any{"verdict": ans.Verdict, "stored": landed})
 }
 
-// The error keys of an assistant.judge entry besides a modelprovider.Kind: a
-// failure that is not the provider's, and a verdict that could not be stored.
+// The error keys of an assistant.judge entry: a judgement that failed (a
+// provider error adds its modelprovider.Kind as metadata "kind"), and a
+// verdict that could not be stored.
 const (
 	assistantJudgeFailed   = "judge_failed"
 	assistantJudgeUnstored = "attention_store_failed"

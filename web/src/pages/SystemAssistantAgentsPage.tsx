@@ -8,10 +8,10 @@ import { Spinner } from '@/components/ui/Spinner'
 import { useAdminAssistantAgents } from '@/hooks/useAssistantAgentAdmin'
 import { agentIcon } from '@/utils/agentIcons'
 import { getLocalizedError } from '@/utils/apiError'
-import { ruleLabelKeys } from '@/utils/assistantAgents'
+import { placeKeys, ruleLabelKeys } from '@/utils/assistantAgents'
 
 /**
- * Admin › Assistant agents: every agent the assistant runs as, the built-in
+ * Admin › Agents: every agent, the chats' and the loom sessions', the built-in
  * Assistant first. The /admin route is limited to system admins, who manage
  * them; each row opens the agent's form.
  */
@@ -56,6 +56,7 @@ export function SystemAssistantAgentsPage() {
 
 function AgentRow({ agent, Icon }: { agent: AssistantAgentSummary; Icon: LucideIcon }) {
   const { t } = useTranslation()
+  const session = agent.place === 'session'
   const rule = ruleLabelKeys(agent.unattended_rule)
   const fallback = t('assistantAgents.list.default')
   const modelLine = agent.model || agent.effort ? `${agent.model || fallback} · ${agent.effort || fallback}` : fallback
@@ -70,12 +71,14 @@ function AgentRow({ agent, Icon }: { agent: AssistantAgentSummary; Icon: LucideI
         <div className="flex items-center gap-2">
           <span className="truncate font-medium text-gray-900 dark:text-gray-100">{agent.name}</span>
           {agent.builtin && <Badge color="indigo">{t('assistantAgents.builtin')}</Badge>}
+          <Badge color="gray">{t(placeKeys(agent.place ?? 'chat').label)}</Badge>
         </div>
         <p className="truncate text-sm text-gray-500 dark:text-gray-400">{agent.description}</p>
       </div>
       <div className="hidden shrink-0 text-right text-xs text-gray-500 dark:text-gray-400 sm:block">
         <p>
-          <span className="font-mono">{agent.tool_set}</span> · {rule ? t(rule.label) : agent.unattended_rule}
+          <span className="font-mono">{agent.tool_set}</span>
+          {!session && <> · {rule ? t(rule.label) : agent.unattended_rule}</>}
         </p>
         <p className="font-mono">{modelLine}</p>
       </div>

@@ -209,8 +209,8 @@ often their owner's. `AuthInfo.KeyType` is empty for a browser session.
 
 ### 3. The record
 
-A new table, `repository_sends`, in the next free migration (000117 as this is written; take the
-number after merging `main`).
+A new table, `repository_sends`, in migration 000121 (the next free number once `main` was
+merged).
 
 | Column | |
 |---|---|

@@ -25,7 +25,7 @@ func NewAgentQueuedStartRepository(db *sql.DB) *AgentQueuedStartRepository {
 
 const agentQueuedStartColumns = `id, work_item_id, after_session_id, wait_for, prompt, post_output, allow_home_repo, continue_branch, action_id,
 	action_type, action_position, action_number, workflow_id, from_status, to_status, from_name, to_name, requested_by,
-	state, error, failed_at, attempts, next_attempt_at, retry_until, retry_error, created_at, updated_at`
+	state, error, failed_at, attempts, next_attempt_at, retry_until, retry_error, agent_id, created_at, updated_at`
 
 type agentQueuedStartScanner interface {
 	Scan(dest ...any) error
@@ -44,14 +44,18 @@ func scanAgentQueuedStart(s agentQueuedStartScanner, q *model.AgentQueuedStart) 
 	var actionID, workflowID, afterID uuid.NullUUID
 	var qErr, retryErr sql.NullString
 	var failedAt, nextAt, retryUntil sql.NullTime
+	var agentID uuid.NullUUID
 	if err := s.Scan(&q.ID, &q.WorkItemID, &afterID, &q.WaitFor, &q.Prompt, &q.PostOutput, &q.AllowHomeRepo, &q.ContinueBranch, &actionID,
 		&q.ActionType, &q.ActionPosition, &q.ActionNumber, &workflowID, &q.FromStatus, &q.ToStatus, &q.FromName, &q.ToName,
-		&q.RequestedBy, &q.State, &qErr, &failedAt, &q.Attempts, &nextAt, &retryUntil, &retryErr,
+		&q.RequestedBy, &q.State, &qErr, &failedAt, &q.Attempts, &nextAt, &retryUntil, &retryErr, &agentID,
 		&q.CreatedAt, &q.UpdatedAt); err != nil {
 		return err
 	}
 	if afterID.Valid {
 		q.AfterSessionID = &afterID.UUID
+	}
+	if agentID.Valid {
+		q.AgentID = &agentID.UUID
 	}
 	if actionID.Valid {
 		q.ActionID = &actionID.UUID
@@ -84,9 +88,9 @@ func scanAgentQueuedStart(s agentQueuedStartScanner, q *model.AgentQueuedStart) 
 const upsertQueuedStartQuery = `INSERT INTO agent_session_queued_starts (id, work_item_id, after_session_id, wait_for, prompt,
 		post_output, allow_home_repo, action_id, action_type, action_position, action_number, workflow_id, from_status,
 		to_status, from_name, to_name, requested_by, attempts, next_attempt_at, retry_until, retry_error, state, error,
-		failed_at, created_at, updated_at, continue_branch)
+		failed_at, created_at, updated_at, continue_branch, agent_id)
 	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
-		'queued', NULL, NULL, $22, $22, $23)
+		'queued', NULL, NULL, $22, $22, $23, $24)
 	ON CONFLICT (work_item_id) DO UPDATE SET
 		id = EXCLUDED.id, after_session_id = EXCLUDED.after_session_id, wait_for = EXCLUDED.wait_for,
 		prompt = EXCLUDED.prompt,
@@ -96,7 +100,7 @@ const upsertQueuedStartQuery = `INSERT INTO agent_session_queued_starts (id, wor
 		workflow_id = EXCLUDED.workflow_id, from_status = EXCLUDED.from_status, to_status = EXCLUDED.to_status,
 		from_name = EXCLUDED.from_name, to_name = EXCLUDED.to_name, requested_by = EXCLUDED.requested_by,
 		attempts = EXCLUDED.attempts, next_attempt_at = EXCLUDED.next_attempt_at, retry_until = EXCLUDED.retry_until,
-		retry_error = EXCLUDED.retry_error,
+		retry_error = EXCLUDED.retry_error, agent_id = EXCLUDED.agent_id,
 		state = 'queued', error = NULL, failed_at = NULL,
 		created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at
 	WHERE agent_session_queued_starts.state <> 'starting'
@@ -115,7 +119,7 @@ func (r *AgentQueuedStartRepository) Upsert(ctx context.Context, q *model.AgentQ
 	err := r.db.QueryRowContext(ctx, upsertQueuedStartQuery,
 		q.ID, q.WorkItemID, q.AfterSessionID, waitFor, q.Prompt, q.PostOutput, q.AllowHomeRepo, q.ActionID, q.ActionType,
 		q.ActionPosition, q.ActionNumber, q.WorkflowID, q.FromStatus, q.ToStatus, q.FromName, q.ToName,
-		q.RequestedBy, q.Attempts, utcPtr(q.NextAttemptAt), utcPtr(q.RetryUntil), q.RetryError, time.Now().UTC(), q.ContinueBranch,
+		q.RequestedBy, q.Attempts, utcPtr(q.NextAttemptAt), utcPtr(q.RetryUntil), q.RetryError, time.Now().UTC(), q.ContinueBranch, q.AgentID,
 	).Scan(&q.CreatedAt, &q.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("queuing agent session start: %w", model.ErrConflict)

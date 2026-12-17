@@ -868,7 +868,7 @@ export interface TransitionAction {
   id: string;
   transition_id: string;
   action_type: 'start_session' | 'prompt_session' | 'end_session' | 'run_agent';
-  /** The assistant agent's key; set on a run_agent action only. */
+  /** The assistant agent's key: a chat agent on a run_agent action, a session agent on a start_session action (null for none). */
   agent: string | null;
   prompt: string | null;
   skill_name: string | null;
@@ -2955,6 +2955,12 @@ export interface AssistantAgentInput {
   unattended_rule?: string;
   model?: string;
   effort?: string;
+  /** Where the agent runs: 'chat' (the default) or 'session', a loom session's agent. */
+  place?: 'chat' | 'session';
+  /** A session agent's loom account; unset takes the workspace's. */
+  account?: string;
+  /** A session agent's loom permission mode; unset takes the workspace's. */
+  permission_mode?: string;
 }
 
 /** Creates an assistant agent through the admin API (POST /admin/assistant-agents). */
@@ -2993,6 +2999,29 @@ export async function deleteAssistantAgent(request: APIRequestContext, token: st
   if (!res.ok() && res.status() !== 404) throw new Error(`Delete assistant agent failed (${res.status()}): ${await res.text()}`);
 }
 
+/**
+ * Deletes every action naming the agent in the workflows whose name starts with `workflowNamePrefix`, then
+ * the agent: the API refuses to delete an agent an action names (409), so a run that died with an action
+ * saved leaves an agent no later run can delete. Scanning only a spec's own workflows keeps it cheap.
+ */
+export async function deleteAssistantAgentAndItsActions(
+  request: APIRequestContext,
+  token: string,
+  key: string,
+  workflowNamePrefix: string,
+): Promise<void> {
+  for (const listed of await listWorkflows(request, token)) {
+    if (!listed.name.startsWith(workflowNamePrefix)) continue;
+    const workflow = await getWorkflow(request, token, listed.id);
+    for (const transition of workflow.transitions) {
+      for (const action of await listTransitionActions(request, token, workflow.id, transition.id)) {
+        if (action.agent === key) await deleteTransitionAction(request, token, workflow.id, transition.id, action.id);
+      }
+    }
+  }
+  await deleteAssistantAgent(request, token, key);
+}
+
 /** One assistant agent as the admin API reads it (GET /admin/assistant-agents/{key}). */
 export interface AssistantAgentDetail {
   key: string;
@@ -3004,6 +3033,11 @@ export interface AssistantAgentDetail {
   unattended_rule: string;
   model: string | null;
   effort: string | null;
+  /** 'chat' or 'session'. */
+  place: string;
+  /** A session agent's loom account and permission mode; null where it sets none. */
+  account: string | null;
+  permission_mode: string | null;
   instructions: string;
   instructions_default: boolean;
   default_instructions?: string;

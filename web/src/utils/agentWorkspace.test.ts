@@ -7,6 +7,7 @@ import {
   isWorkspacePath,
   keptWorkspaceItem,
   railEntries,
+  railGroups,
   workspaceItemFromPath,
   workspaceMiddle,
   workspacePath,
@@ -101,10 +102,45 @@ describe('railEntries', () => {
     expect(railEntries([loomWorking('lk', 1), loomWaiting('lw', 2)], [chatAsks('cn', 3), chatIdle('ci', 4)]).map((e) => e.key))
       .toEqual(['loom:lw', 'chat:cn', 'loom:lk', 'chat:ci'])
   })
+  // A chat's verdict is what the judge said of its last turn; an approval pending is a wait for an answer too.
+  const chatJudged = (id: string, n: number, verdict: 'needs_you' | 'done') =>
+    chat(id, n, { attention: { verdict, gist: 'g', at: '2026-12-15T09:00:00Z' } })
+  const loomDone = (id: string, n: number) => ({ ...loom(id, n, 'your_turn'), verdict: 'done' }) as MyAgentSession
+  it('puts each entry in the group of how it waits on the user', () => {
+    const entries = railEntries(
+      [loomWorking('lk', 1), loomDone('ld', 2), loomWaiting('ln', 3)],
+      [chatIdle('ci', 4), chatJudged('cd', 5, 'done'), chatJudged('cn', 6, 'needs_you')],
+    )
+    expect(entries.map((e) => [e.group, e.key])).toEqual([
+      ['answer', 'loom:ln'], ['answer', 'chat:cn'],
+      ['review', 'loom:ld'], ['review', 'chat:cd'],
+      ['other', 'loom:lk'], ['other', 'chat:ci'],
+    ])
+  })
+  it('keeps each part in the order it was given', () => {
+    const entries = railEntries([loomWaiting('b', 2), loomWaiting('a', 1)], [chatAsks('d', 4), chatAsks('c', 3)])
+    expect(entries.map((e) => e.key)).toEqual(['loom:b', 'loom:a', 'chat:d', 'chat:c'])
+  })
+  it('puts a closing row that loom still groups needs_you in other', () => {
+    const closing = { ...loomWaiting('lc', 1), close_requested_at: '2026-12-15T09:00:00Z' } as MyAgentSession
+    const ended = { ...loomWaiting('le', 2), ended_at: '2026-12-15T09:00:00Z' } as MyAgentSession
+    expect(railEntries([closing, ended], []).map((e) => e.group)).toEqual(['other', 'other'])
+  })
   it('gives every chat on one item its own row', () => {
     const keys = railEntries([loomWorking('l1', 1)], [chatIdle('d', 1), chatIdle('p', 1, PLANNER)]).map((e) => e.key)
     expect(keys).toEqual(['loom:l1', 'chat:d', 'chat:p'])
   })
+})
+
+describe('railGroups', () => {
+  it('drops an empty group and keeps the order answer, review, other', () => {
+    const entries = railEntries([loomWorking('lk', 1), loomWaiting('ln', 2)], [chatIdle('ci', 3)])
+    expect(railGroups(entries).map((g) => [g.group, g.entries.map((e) => e.key)])).toEqual([
+      ['answer', ['loom:ln']],
+      ['other', ['loom:lk', 'chat:ci']],
+    ])
+  })
+  it('is empty for no entries', () => expect(railGroups([])).toEqual([]))
 })
 
 describe('currentEntryKey', () => {

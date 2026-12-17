@@ -62,7 +62,11 @@ export function rowOutOfDate(row: MyAgentSession | undefined, view: AgentSession
   if (!row || !view) return false
   if (!view.session || view.session.ended_at || view.session.id !== row.id) return true
   if (!view.loom) return false
-  return isWaitingOnUser(row) !== isWaitingOnUser({ session_group: view.loom.group, verdict: view.loom.verdict ?? null })
+  // Both sides know about closing: a closing session waits on no one, whatever loom last said of it.
+  return (
+    isWaitingOnUser(row) !==
+    isWaitingOnUser({ session_group: view.loom.group, verdict: view.loom.verdict ?? null, close_requested_at: view.session.close_requested_at })
+  )
 }
 
 /** spansNamespaces: the agent rows come from more than one namespace, so it labels them ("The dock"). */

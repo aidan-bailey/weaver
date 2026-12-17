@@ -4,11 +4,23 @@ import type { AssistantAgent, AssistantTab } from '@/api/assistantTypes'
 import type { DockItem } from '@/utils/agentDock'
 import type { ListRow } from '@/utils/assistantList'
 import type { DockView, TabState } from '@/utils/assistantTabs'
-import type { DockDisplay, DockHalves } from '@/utils/dock'
+import type { DockDisplay, DockHalves, PageMismatch } from '@/utils/dock'
 
 export interface AssistantPageExtras {
   savedSearchId?: string | null
 }
+
+/** What a page that names no item in its path says it is about: the item, and the pull request it shows (null for a page with no pull request). */
+export interface PageItemReport {
+  item: DockItem
+  pullRequest: number | null
+}
+
+/**
+ * What such a page reports about itself: its item, or that it is still finding out (the pull request page while
+ * its pull request loads), so the dock holds the route rather than pass through a page with no item.
+ */
+export type PageReport = PageItemReport | { pending: true }
 
 export interface AssistantPrefill {
   text: string
@@ -47,6 +59,8 @@ export interface DockActions {
    * kept view, and on the assistant view asks for the item's chat. Rejects when that lookup fails.
    */
   pickRow: (row: ListRow) => Promise<void>
+  /** The way back to the page's item: shows it as a visit to its page does (its open chat, else its chat asked for, or bare), on the view the dock shows now. Rejects when the lookup it starts fails, as pickRow does. */
+  showPageItem: () => Promise<void>
   /** A chat tab or a `+` pick on the shown item: shows the chat side with that agent's open chat, else the Assistant's (asked for) or a draft, and remembers the choice on the item for the browser session. No-op with no item shown. Rejects when the lookup it starts fails, with the previous view restored. */
   chooseChat: (agent: string) => Promise<void>
   /** Closes chats, keeping their history (a tab's close, or a list row's close of every chat on its item); closes what it can and rejects with the first refusal. */
@@ -55,6 +69,8 @@ export interface DockActions {
   adoptDraft: (tab: AssistantTab) => void
   /** Sets what pages add to General's context; pages call it through useAssistantPageExtras. */
   setExtras: (e: AssistantPageExtras) => void
+  /** Tells the dock which item a page that names none in its path is about (the pull request page), or that the page is still finding out; null clears it. Pages call it through useDockPageItem. */
+  reportPageItem: (report: PageReport | null) => void
   retryTabs: () => void
   /** Opens the dock on General and types `text` into its box; never sends. */
   openWithPrefill: (text: string) => void
@@ -107,6 +123,10 @@ export interface DockLists {
   agents: MyAgentSession[] | undefined
   /** The agents list's load error, while it has no data. */
   agentsError: unknown
+  /** How the shown item stands to the page: nothing to say, another item than the page's, or a page with no item. */
+  mismatch: PageMismatch
+  /** The pull request the top line names: the page's report, while the path names no item and the dock shows the reported item (shownPullRequest). */
+  pagePullRequest: number | null
 }
 
 /** Provided by DockProvider; read through the hooks in hooks/useDock.ts. */

@@ -1,19 +1,26 @@
 import { describe, expect, it } from 'vitest'
 import type { AssistantAgentDetail, AssistantAgentOptions } from '@/api/assistantAgentTypes'
 import {
+  PERMISSION_MODES,
   UNATTENDED_RULES,
   agentCreateBody,
   agentKeyOk,
   agentPatch,
+  agentPlaces,
   defaultToolSet,
   draftFromAgent,
   draftProblems,
   draftsEqual,
   effortOptions,
+  instructionsMaxBytes,
   newAgentDraft,
+  permissionModes,
+  placeKeys,
   ruleLabelKeys,
+  sessionToolSets,
   suggestAgentKey,
   toolSetSplit,
+  withPlace,
   type AgentDraft,
 } from './assistantAgents'
 
@@ -40,12 +47,27 @@ const OPTIONS: AssistantAgentOptions = {
   unattended_rules: ['off', 'read_only', 'standard'],
   icons: ['sparkles', 'pen-tool', 'search'],
   instructions_max_bytes: 65536,
+  places: ['chat', 'session'],
+  session_tool_sets: ['agent'],
+  permission_modes: ['default', 'manual', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions'],
+  session_instructions_max_bytes: 16384,
+}
+
+// What an API that predates session agents sends.
+const OLD_OPTIONS: AssistantAgentOptions = {
+  tool_sets: OPTIONS.tool_sets,
+  unattended_rules: OPTIONS.unattended_rules,
+  icons: OPTIONS.icons,
+  instructions_max_bytes: 65536,
 }
 
 const LIMITS = { creating: true, maxBytes: 65536 }
 
 function agent(over: Partial<AssistantAgentDetail> = {}): AssistantAgentDetail {
   return {
+    place: 'chat',
+    account: null,
+    permission_mode: null,
     key: 'explainer',
     name: 'Explainer',
     description: 'Answers questions',
@@ -86,7 +108,7 @@ describe('suggestAgentKey', () => {
 })
 
 describe('draftProblems', () => {
-  const ok: AgentDraft = { ...newAgentDraft(OPTIONS), key: 'k', name: 'N', description: 'D' }
+  const ok: AgentDraft = { ...newAgentDraft(OPTIONS, 'chat'), key: 'k', name: 'N', description: 'D' }
 
   it('passes a good draft', () => {
     expect(draftProblems(ok, LIMITS)).toEqual({})
@@ -119,6 +141,47 @@ describe('draftProblems', () => {
     })
   })
 
+  describe('a session agent', () => {
+    const session: AgentDraft = { ...newAgentDraft(OPTIONS, 'session'), key: 'k', name: 'N', description: 'D', instructions: 'Do it.' }
+
+    it('passes a good draft', () => {
+      expect(draftProblems(session, LIMITS)).toEqual({})
+    })
+
+    it('needs instructions, which white space is not, where a chat agent needs none', () => {
+      const required = { key: 'errors.assistant_agent_instructions_required' }
+      expect(draftProblems({ ...session, instructions: '' }, LIMITS).instructions).toEqual(required)
+      expect(draftProblems({ ...session, instructions: ' \n\t ' }, LIMITS).instructions).toEqual(required)
+      expect(draftProblems({ ...ok, instructions: '' }, LIMITS).instructions).toBeUndefined()
+    })
+
+    it('counts the instructions against its own limit: 16384 bytes pass, 16385 do not', () => {
+      expect(draftProblems({ ...session, instructions: 'a'.repeat(16384) }, LIMITS).instructions).toBeUndefined()
+      expect(draftProblems({ ...session, instructions: 'a'.repeat(16385) }, LIMITS).instructions).toEqual({
+        key: 'errors.assistant_agent_instructions_too_large',
+        params: { max: 16384 },
+      })
+      // a chat agent keeps the chat limit
+      expect(draftProblems({ ...ok, instructions: 'a'.repeat(16385) }, LIMITS).instructions).toBeUndefined()
+    })
+
+    it('takes the session limit the options carry', () => {
+      const limits = { ...LIMITS, sessionMaxBytes: 10 }
+      expect(draftProblems({ ...session, instructions: 'a'.repeat(11) }, limits).instructions?.params).toEqual({ max: 10 })
+      expect(draftProblems({ ...session, instructions: 'a'.repeat(10) }, limits).instructions).toBeUndefined()
+    })
+
+    it('limits the account to 64 bytes on one line', () => {
+      const bad = { key: 'errors.assistant_agent_account_invalid', params: { max: 64 } }
+      expect(draftProblems({ ...session, account: 'a'.repeat(64) }, LIMITS).account).toBeUndefined()
+      expect(draftProblems({ ...session, account: 'é'.repeat(32) }, LIMITS).account).toBeUndefined()
+      expect(draftProblems({ ...session, account: 'a'.repeat(65) }, LIMITS).account).toEqual(bad)
+      expect(draftProblems({ ...session, account: 'é'.repeat(33) }, LIMITS).account).toEqual(bad)
+      expect(draftProblems({ ...session, account: 'a\nb' }, LIMITS).account).toEqual(bad)
+      expect(draftProblems({ ...session, account: '' }, LIMITS).account).toBeUndefined()
+    })
+  })
+
   it('takes the limit it is given', () => {
     expect(draftProblems({ ...ok, instructions: 'abc' }, { ...LIMITS, maxBytes: 2 }).instructions?.params).toEqual({ max: 2 })
   })
@@ -126,7 +189,10 @@ describe('draftProblems', () => {
 
 describe('newAgentDraft and defaultToolSet', () => {
   it('starts off, on the first set that never asks, with the first icon', () => {
-    expect(newAgentDraft(OPTIONS)).toEqual({
+    expect(newAgentDraft(OPTIONS, 'chat')).toEqual({
+      place: 'chat',
+      account: '',
+      permission_mode: '',
       key: '',
       name: '',
       description: '',
@@ -142,13 +208,63 @@ describe('newAgentDraft and defaultToolSet', () => {
   it('falls back to the first set when every set asks, and to nothing with none', () => {
     expect(defaultToolSet({ ...OPTIONS, tool_sets: [OPTIONS.tool_sets[0]] })).toBe('assistant')
     expect(defaultToolSet({ ...OPTIONS, tool_sets: [] })).toBe('')
-    expect(newAgentDraft({ ...OPTIONS, icons: [] }).icon).toBe('')
+    expect(newAgentDraft({ ...OPTIONS, icons: [] }, 'chat').icon).toBe('')
+  })
+})
+
+describe('newAgentDraft for a session agent, withPlace and the places', () => {
+  it('takes the first session tool set, the rule off and no account or permission mode', () => {
+    const d = newAgentDraft(OPTIONS, 'session')
+    expect(d).toMatchObject({ place: 'session', tool_set: 'agent', unattended_rule: 'off', account: '', permission_mode: '' })
+    expect(newAgentDraft(OPTIONS, 'chat').place).toBe('chat')
+  })
+
+  it('moves a draft to another place, rebuilding the place-bound fields and keeping the typed ones', () => {
+    const typed: AgentDraft = {
+      ...newAgentDraft(OPTIONS, 'chat'),
+      key: 'k',
+      name: 'N',
+      description: 'D',
+      icon: 'search',
+      instructions: 'I',
+      model: 'opus',
+      effort: 'high',
+      tool_set: 'assistant',
+      unattended_rule: 'standard',
+    }
+    const session = withPlace(typed, 'session', OPTIONS)
+    expect(session).toEqual({
+      ...typed,
+      place: 'session',
+      tool_set: 'agent',
+      unattended_rule: 'off',
+      account: '',
+      permission_mode: '',
+    })
+    const back = withPlace({ ...session, account: 'work', permission_mode: 'auto' }, 'chat', OPTIONS)
+    expect(back).toMatchObject({ place: 'chat', tool_set: 'reader', unattended_rule: 'off', account: '', permission_mode: '', name: 'N' })
+    expect(withPlace(typed, 'chat', OPTIONS)).toBe(typed)
+  })
+
+  it('reads the options an older API lacks as the constants', () => {
+    expect(agentPlaces(OPTIONS)).toEqual(['chat', 'session'])
+    expect(agentPlaces(OLD_OPTIONS)).toEqual(['chat'])
+    expect(sessionToolSets(OLD_OPTIONS)).toEqual(['agent'])
+    expect(permissionModes(OLD_OPTIONS)).toBe(PERMISSION_MODES)
+    expect(PERMISSION_MODES).toEqual(OPTIONS.permission_modes)
+    expect(instructionsMaxBytes(OLD_OPTIONS, 'session')).toBe(16384)
+    expect(instructionsMaxBytes(OLD_OPTIONS, 'chat')).toBe(65536)
+    expect(instructionsMaxBytes({ ...OPTIONS, session_instructions_max_bytes: 100 }, 'session')).toBe(100)
+    expect(newAgentDraft(OLD_OPTIONS, 'session').tool_set).toBe('agent')
   })
 })
 
 describe('draftFromAgent', () => {
   it('reads an unset model and effort as empty', () => {
     expect(draftFromAgent(agent())).toEqual({
+      place: 'chat',
+      account: '',
+      permission_mode: '',
       key: 'explainer',
       name: 'Explainer',
       description: 'Answers questions',
@@ -161,6 +277,19 @@ describe('draftFromAgent', () => {
     })
     expect(draftFromAgent(agent({ model: 'opus', effort: 'high' }))).toMatchObject({ model: 'opus', effort: 'high' })
   })
+
+  it("reads a session agent's account and permission mode, and an old API's agent as a chat agent", () => {
+    expect(draftFromAgent(agent({ place: 'session', account: 'work', permission_mode: 'plan' }))).toMatchObject({
+      place: 'session',
+      account: 'work',
+      permission_mode: 'plan',
+    })
+    const old = agent() as Partial<AssistantAgentDetail>
+    delete old.place
+    delete old.account
+    delete old.permission_mode
+    expect(draftFromAgent(old as AssistantAgentDetail)).toMatchObject({ place: 'chat', account: '', permission_mode: '' })
+  })
 })
 
 describe('draftsEqual', () => {
@@ -169,6 +298,13 @@ describe('draftsEqual', () => {
     expect(draftsEqual(d, { ...d })).toBe(true)
     expect(draftsEqual(d, { ...d, effort: 'low' })).toBe(false)
     expect(draftsEqual(d, { ...d, instructions: d.instructions + ' ' })).toBe(false)
+  })
+  it('sees a changed account and permission mode', () => {
+    const d = draftFromAgent(agent({ place: 'session', account: 'work', permission_mode: 'plan' }))
+    expect(draftsEqual(d, { ...d, account: 'home' })).toBe(false)
+    expect(draftsEqual(d, { ...d, account: '' })).toBe(false)
+    expect(draftsEqual(d, { ...d, permission_mode: 'auto' })).toBe(false)
+    expect(draftsEqual(d, { ...d, account: 'work ', permission_mode: ' plan' })).toBe(true)
   })
   it('compares name, description and model trimmed, as a save sends them', () => {
     const d = draftFromAgent(agent())
@@ -191,8 +327,9 @@ describe('effortOptions', () => {
 
 describe('agentCreateBody', () => {
   it('trims the lines and leaves out an unset model and effort', () => {
-    const d: AgentDraft = { ...newAgentDraft(OPTIONS), key: 'k', name: ' N ', description: ' D ', instructions: ' I ' }
+    const d: AgentDraft = { ...newAgentDraft(OPTIONS, 'chat'), key: 'k', name: ' N ', description: ' D ', instructions: ' I ' }
     expect(agentCreateBody(d)).toEqual({
+      place: 'chat',
       key: 'k',
       name: 'N',
       description: 'D',
@@ -202,6 +339,23 @@ describe('agentCreateBody', () => {
       unattended_rule: 'off',
     })
     expect(agentCreateBody({ ...d, model: ' opus ', effort: 'high' })).toMatchObject({ model: 'opus', effort: 'high' })
+  })
+
+  it("sends a session draft's place, account and permission mode, and a chat draft's neither", () => {
+    const s = newAgentDraft(OPTIONS, 'session')
+    expect(agentCreateBody({ ...s, account: ' work ', permission_mode: 'auto' })).toMatchObject({
+      place: 'session',
+      tool_set: 'agent',
+      account: 'work',
+      permission_mode: 'auto',
+    })
+    const unset = agentCreateBody(s)
+    expect(unset).toMatchObject({ place: 'session' })
+    expect(unset).not.toHaveProperty('account')
+    expect(unset).not.toHaveProperty('permission_mode')
+    const chat = agentCreateBody({ ...newAgentDraft(OPTIONS, 'chat'), account: 'work', permission_mode: 'auto' })
+    expect(chat).not.toHaveProperty('account')
+    expect(chat).not.toHaveProperty('permission_mode')
   })
 })
 
@@ -228,6 +382,36 @@ describe('agentPatch', () => {
     const named = { ...base, name: 'Y' }
     expect(agentPatch(named, { ...named, name: ' X ' }, false)).toEqual({ name: 'X' })
     expect(agentPatch(named, { ...named, name: ' Y ' }, false)).toEqual({})
+  })
+
+  it('never sends the place', () => {
+    expect(agentPatch(base, { ...base, name: 'X' }, false)).not.toHaveProperty('place')
+    expect(agentPatch(base, { ...base, place: 'session' }, false)).not.toHaveProperty('place')
+  })
+
+  describe('a session agent', () => {
+    const session = draftFromAgent(agent({ place: 'session', tool_set: 'agent', account: 'work', permission_mode: 'plan' }))
+
+    it('sends nothing for an unchanged draft', () => {
+      expect(agentPatch(session, { ...session }, false)).toEqual({})
+    })
+
+    it('sends a changed account and permission mode, and an emptied one as empty', () => {
+      expect(agentPatch(session, { ...session, account: '' }, false)).toEqual({ account: '' })
+      expect(agentPatch(session, { ...session, account: ' home ', permission_mode: 'auto' }, false)).toEqual({
+        account: 'home',
+        permission_mode: 'auto',
+      })
+      expect(agentPatch(session, { ...session, permission_mode: '' }, false)).toEqual({ permission_mode: '' })
+    })
+
+    it('never sends the unattended rule', () => {
+      expect(agentPatch(session, { ...session, unattended_rule: 'standard', name: 'Y' }, false)).toEqual({ name: 'Y' })
+    })
+  })
+
+  it("sends a chat agent's draft no account or permission mode", () => {
+    expect(agentPatch(base, { ...base, account: 'work', permission_mode: 'auto' }, false)).toEqual({})
   })
 
   it("never sends a built-in's tool set or rule", () => {
@@ -264,5 +448,15 @@ describe('ruleLabelKeys', () => {
 
   it('knows nothing of a rule a newer server added', () => {
     expect(ruleLabelKeys('designer')).toBeNull()
+  })
+})
+
+describe('placeKeys', () => {
+  it('names the label and description keys of each place', () => {
+    expect(placeKeys('chat')).toEqual({ label: 'assistantAgents.place.chat', description: 'assistantAgents.place.chatDescription' })
+    expect(placeKeys('session')).toEqual({
+      label: 'assistantAgents.place.session',
+      description: 'assistantAgents.place.sessionDescription',
+    })
   })
 })

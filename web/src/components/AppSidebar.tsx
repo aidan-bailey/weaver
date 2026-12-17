@@ -9,12 +9,13 @@ import { useScope } from '@/hooks/useScope'
 import { ScopeSwitcher } from '@/components/ScopeSwitcher'
 import { useInboxCount } from '@/hooks/useInbox'
 import { useLoomSettings, useNeedsYouCount } from '@/hooks/useAgentSession'
-import { useWaitingChatCount } from '@/hooks/useAssistant'
+import { useWaitingAgentChatCount, useWaitingChatCount } from '@/hooks/useAssistant'
 import { useDockHalves } from '@/hooks/useDock'
 import { SM_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
 import { usePageScrollLock } from '@/hooks/usePageScrollLock'
 import { useRevealActiveNavRow } from '@/hooks/useRevealActiveNavRow'
 import { placeSidebarTooltip, SIDEBAR_COLUMN_CLASS, SIDEBAR_SCROLL_CLASS, SIDEBAR_TOOLTIP_CLASS } from '@/components/ui/sidebarFrame'
+import { AGENT_WORKSPACE_PATH } from '@/utils/agentWorkspace'
 import { sumBadge } from '@/utils/needsYou'
 import { isScopeSwitch } from '@/utils/scope'
 import { isCustomerOnly as isCustomerOnlyUser, scopedNavItems, userNavItems } from '@/utils/sidebarNav'
@@ -85,6 +86,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
   const needsYouCount = useNeedsYouCount()
   const { assistant } = useDockHalves()
   const waitingChatCount = useWaitingChatCount(assistant)
+  const waitingAgentChatCount = useWaitingAgentChatCount(assistant)
   const { user } = useAuth()
 
   // Hide inbox/watchlist/feed when user is a customer in ALL their projects
@@ -111,20 +113,22 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
   }, [location.pathname, closeMobile])
 
   // Nav definitions are shared with the command palette's navigation catalog —
-  // see @/utils/sidebarNav. Only the inbox and Feed badges are sidebar-specific.
-  const userNav: NavItem[] = userNavItems(t).map((item) => {
+  // see @/utils/sidebarNav. Only the badges are sidebar-specific.
+  const { enabled: agentsEnabled } = useLoomSettings()
+  const agentPages = agentsEnabled || assistant
+  const userNav: NavItem[] = userNavItems(t, { agentWorkspace: agentPages }).map((item) => {
     if (item.to === '/user/inbox') {
       return { ...item, badge: inboxCount && inboxCount > 0 ? inboxCount : undefined }
     }
     if (item.to === '/user/feed') return { ...item, badge: sumBadge(needsYouCount, waitingChatCount) }
+    // The agents that need an answer: loom's sessions and the agent chats, not the Assistant's own.
+    if (item.to === AGENT_WORKSPACE_PATH) return { ...item, badge: sumBadge(needsYouCount, waitingAgentChatCount) }
     return item
   })
 
-  const { enabled: agentsEnabled } = useLoomSettings()
-
   // One list for the current scope: a project's pages, or under Project = All
   // the namespace's; project-only pages are greyed out, in builder order.
-  const scopedNav = scopedNavItems(t, scope, user, agentsEnabled || assistant)
+  const scopedNav = scopedNavItems(t, scope, user, agentPages)
 
   function renderNavItem(item: NavItem, showLabels: boolean, key: string = item.to) {
     return (

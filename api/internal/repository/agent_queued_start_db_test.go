@@ -663,3 +663,46 @@ func TestDB_LoomSession_IDHeldAndPendingKeyWrites(t *testing.T) {
 		t.Errorf("PendingKeyIDs after RemovePendingKey = %v, want [%v %v]", got.PendingKeyIDs, k1, k3)
 	}
 }
+
+// The upsert writes the agent the start will run as, replaces it with the rest
+// of the snapshot, and every read returns it.
+func TestDB_AgentQueuedStart_CarriesTheAgent(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewAgentQueuedStartRepository(db)
+	ctx := context.Background()
+	s := seedLoomSession(t, db, w.I1)
+
+	var agentID uuid.UUID
+	if err := db.QueryRow(`SELECT id FROM assistant_agents WHERE key = 'assistant'`).Scan(&agentID); err != nil {
+		t.Fatal(err)
+	}
+	with := newQueuedStart(w, w.I1, s, "with")
+	with.AgentID = &agentID
+	if err := r.Upsert(ctx, with); err != nil {
+		t.Fatalf("Upsert with an agent: %v", err)
+	}
+	got, err := r.GetForItem(ctx, w.I1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AgentID == nil || *got.AgentID != agentID {
+		t.Fatalf("GetForItem: AgentID = %v, want %s", got.AgentID, agentID)
+	}
+	due, err := r.ListDue(ctx, time.Now().Add(time.Minute), time.Now(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 1 || due[0].AgentID == nil || *due[0].AgentID != agentID {
+		t.Errorf("ListDue = %+v, want the one start with its agent", due)
+	}
+
+	// A replacement with no agent clears it: the snapshot is replaced whole.
+	without := newQueuedStart(w, w.I1, s, "without")
+	if err := r.Upsert(ctx, without); err != nil {
+		t.Fatalf("Upsert without an agent: %v", err)
+	}
+	if got, err = r.GetForItem(ctx, w.I1); err != nil || got.AgentID != nil || got.Prompt != "without" {
+		t.Errorf("after a replacement with no agent: %+v, %v; want AgentID nil", got, err)
+	}
+}

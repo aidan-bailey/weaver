@@ -4,13 +4,16 @@ import { Check } from 'lucide-react'
 import type { AgentSessionView, NeedsYouSession } from '@/api/agentSessions'
 import { Button } from '@/components/ui/Button'
 import { useSendAgentReply } from '@/hooks/useAgentSession'
+import { agentBadge, isCloseFailed, isClosing, isLive } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { APPROVE_TEXT, entryBody, entryReason } from '@/utils/needsYou'
+import { CloseAgentButton } from './CloseAgentButton'
 import { NeedsYou } from './NeedsYou'
 import { ReplyBox } from './ReplyBox'
 
 const MUTED_TEXT = 'text-xs text-gray-500 dark:text-gray-400'
 const REASON_TEXT = 'text-sm text-gray-700 dark:text-gray-300'
+const ERROR_TEXT = 'text-sm text-red-600 dark:text-red-400'
 
 const SAVED_MS = 2000
 
@@ -30,7 +33,8 @@ interface NeedsYouAnswerProps {
 /**
  * NeedsYouAnswer is what a waiting session shows under its header, in the Inbox and in the dock's pin:
  * why it waits and the way to answer, as `entryBody` picks. The asks with their controls; or the
- * reason, Approve and a reply box; or the reason with the read-only or can't-reach-loom line.
+ * reason, Approve and a reply box; or the reason with the read-only or can't-reach-loom line. A finished
+ * agent's Approve row also holds its Close session button (Retry close after a failed one, with the failure above).
  */
 export function NeedsYouAnswer({ row, view, readFailed, namespace, replyDraft }: NeedsYouAnswerProps): ReactElement {
   const { t } = useTranslation()
@@ -43,6 +47,10 @@ export function NeedsYouAnswer({ row, view, readFailed, namespace, replyDraft }:
   const body = entryBody(view, row.can_answer, readFailed)
   const reason = entryReason(row, view?.loom ?? null)
   const reasonLine = reason !== '' && <p className={REASON_TEXT}>{reason}</p>
+  // A finished agent can be closed from here; the session that asks closes from its pane.
+  const session = view?.session ?? row
+  const finished = agentBadge(session) === 'done'
+  const closeFailed = isCloseFailed(session)
 
   function approve() {
     send.mutate(APPROVE_TEXT, {
@@ -76,14 +84,31 @@ export function NeedsYouAnswer({ row, view, readFailed, namespace, replyDraft }:
         <>
           {reasonLine}
           <div className="flex flex-col gap-2">
+            {finished && closeFailed && session.close_error && (
+              // A close_error's key may carry a {{message}} placeholder (loom_rejected) it has no value for.
+              <p className={ERROR_TEXT}>
+                {t('agent.close.failed', { reason: t(`errors.${session.close_error}`, { message: '' }) })}
+              </p>
+            )}
             <div className="flex items-center gap-2">
               <Button size="sm" disabled={send.isPending || approved} onClick={approve}>
                 {t('feed.needsYou.approve')}
               </Button>
               {approved && <Check className="h-4 w-4 text-green-600 dark:text-green-400" aria-hidden="true" />}
+              {finished && (
+                <CloseAgentButton
+                  projectKey={row.project_key}
+                  itemNumber={row.item_number}
+                  namespace={row.namespace_slug}
+                  displayId={`${row.project_key}-${row.item_number}`}
+                  show={row.can_answer && isLive(session) && !isClosing(session)}
+                  variant="text"
+                  label={closeFailed ? t('agent.close.retry') : undefined}
+                />
+              )}
             </div>
             {send.isError && (
-              <p className="text-sm text-red-600 dark:text-red-400">
+              <p className={ERROR_TEXT}>
                 {getLocalizedError(send.error, t, 'agent.reply.failed')}
               </p>
             )}

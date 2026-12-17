@@ -213,6 +213,18 @@ describe('buildNavigationCatalog — user pages', () => {
     expect(user.at(-1)!.target).toEqual({ kind: 'route', to: '/user/agents' })
   })
 
+  it("lists Agent workspace once, under the sidebar's id", () => {
+    for (const input of [{ agentsEnabled: true }, { user: ADMIN, assistant: true }]) {
+      const entries = build(input).filter((e) => e.target.kind === 'route' && e.target.to === '/user/agents')
+      expect(entries.map((e) => e.id)).toEqual(['user:/user/agents'])
+    }
+  })
+
+  it('has no Agent workspace entry with neither loom nor the assistant', () => {
+    const routes = build({ agentsEnabled: false, assistant: false }).map((e) => (e.target.kind === 'route' ? e.target.to : ''))
+    expect(routes).not.toContain('/user/agents')
+  })
+
   it('adds Agent workspace for a user with the assistant', () => {
     expect(labels(inGroup(build({ user: ADMIN, assistant: true }), 'user'))).toContain('agentWorkspace.title')
   })
@@ -385,7 +397,7 @@ describe('every shared sidebar builder is wired into the catalog', () => {
   const builderCalls: Record<string, () => SidebarNavItem[]> = {
     // A project scope disables nothing, so every destination is in the catalog.
     scopedNavItems: () => scopedNavItems(keyEcho, TF, ADMIN, true),
-    userNavItems: () => userNavItems(keyEcho),
+    userNavItems: () => userNavItems(keyEcho, { agentWorkspace: true }),
     preferencesNavItems: () => preferencesNavItems(keyEcho, { assistantSkills: true }),
     systemSettingsNavItems: () => systemSettingsNavItems(keyEcho, { agentEnv: true }),
   }

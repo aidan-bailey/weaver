@@ -17,6 +17,8 @@ type AssistantAgent struct {
 	Instructions                 *string // nil on a built-in that runs the default
 	ToolSet, UnattendedRule      string  // a built-in's come from code: read them through the service
 	Model, Effort                *string
+	Place                        string  // "chat" or "session": where the agent runs
+	Account, PermissionMode      *string // a session agent's loom account and permission mode; nil on a chat agent
 	Builtin                      bool
 	CreatedAt, UpdatedAt         time.Time
 	DeletedAt                    *time.Time

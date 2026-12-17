@@ -426,24 +426,26 @@ func (r *LoomSessionRepository) End(ctx context.Context, id uuid.UUID, at time.T
 }
 
 // RequestClose marks the session as closing from `at`, starting at the
-// wrapping_up step with no error and the skip-jobs and skip-wrap-up flags
-// cleared. A wrap-up message sent by an earlier close request stays recorded,
-// so a retried close never asks the agent twice. `prompt` is the close's final
-// prompt (nil for a person's Close): it is stored as given, and a non-nil one
-// clears what an earlier close sent, so it is always sent. A nil prompt keeps
-// the earlier sent time and since. It returns model.ErrNotFound when the row is
-// absent or already ended.
-func (r *LoomSessionRepository) RequestClose(ctx context.Context, id, by uuid.UUID, at time.Time, prompt *string) error {
+// wrapping_up step with no error and the skip-jobs flag cleared. The
+// skip-wrap-up flag is written from `skipWrapUp` in the same statement, so a
+// close that skips the wrap-up is never seen waiting for it. A wrap-up message
+// sent by an earlier close request stays recorded, so a retried close never
+// asks the agent twice. `prompt` is the close's final prompt (nil for a
+// person's Close): it is stored as given, and a non-nil one clears what an
+// earlier close sent, so it is always sent. A nil prompt keeps the earlier sent
+// time and since. It returns model.ErrNotFound when the row is absent or
+// already ended.
+func (r *LoomSessionRepository) RequestClose(ctx context.Context, id, by uuid.UUID, at time.Time, prompt *string, skipWrapUp bool) error {
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE loom_sessions
 		 SET close_requested_at = $2, close_requested_by = $3, close_step = $4, close_error = NULL,
-		     close_skip_jobs = false, close_skip_wrap_up = false,
+		     close_skip_jobs = false, close_skip_wrap_up = $7,
 		     close_prompt = $5,
 		     close_prompt_sent_at = CASE WHEN $6 THEN NULL ELSE close_prompt_sent_at END,
 		     close_prompt_since = CASE WHEN $6 THEN NULL ELSE close_prompt_since END,
 		     updated_at = now()
 		 WHERE id = $1 AND ended_at IS NULL`,
-		id, at.UTC(), by, model.LoomCloseStepWrappingUp, prompt, prompt != nil)
+		id, at.UTC(), by, model.LoomCloseStepWrappingUp, prompt, prompt != nil, skipWrapUp)
 	if err != nil {
 		return fmt.Errorf("requesting loom session close: %w", err)
 	}

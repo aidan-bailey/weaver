@@ -887,18 +887,48 @@ func (h *AgentSessionHandler) Answer(w http.ResponseWriter, r *http.Request) {
 }
 
 // Close handles POST …/agent-session/close: it marks the session closing and
-// the sync task carries the close out.
+// the sync task carries the close out. The body is optional; {"skip_wrap_up":
+// true} closes without waiting for the agent's wrap-up.
 func (h *AgentSessionHandler) Close(w http.ResponseWriter, r *http.Request) {
 	info, itemNumber, ok := agentRequest(w, r)
 	if !ok {
 		return
 	}
-	view, err := h.svc.Close(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	opts, ok := closeRequestOptions(w, r)
+	if !ok {
+		return
+	}
+	view, err := h.svc.Close(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, opts)
 	if err != nil {
 		handleAgentSessionError(w, r, err, "failed to close agent session")
 		return
 	}
 	writeData(w, http.StatusAccepted, toAgentSessionViewResponse(view))
+}
+
+// closeRequestOptions reads a close's optional body. It writes the 400 itself
+// when the body is not a single JSON object holding only a boolean
+// skip_wrap_up.
+func closeRequestOptions(w http.ResponseWriter, r *http.Request) (service.AgentCloseOptions, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, agentRelayMaxBody))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return service.AgentCloseOptions{}, false
+	}
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 {
+		return service.AgentCloseOptions{}, true
+	}
+	var req struct {
+		SkipWrapUp bool `json:"skip_wrap_up"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if body[0] != '{' || dec.Decode(&req) != nil || dec.Decode(&struct{}{}) != io.EOF {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return service.AgentCloseOptions{}, false
+	}
+	return service.AgentCloseOptions{SkipWrapUp: req.SkipWrapUp}, true
 }
 
 // CopyNow handles POST …/agent-session/close/copy-now: a closing session stops

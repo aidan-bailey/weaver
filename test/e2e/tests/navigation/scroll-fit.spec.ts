@@ -137,7 +137,7 @@ test.describe('A wheel over a pinned region', () => {
     expect(await scrollY(page)).toBe(0);
 
     // Closed, the page scrolls again.
-    await dock.getByRole('button', { name: 'Close the Agents panel', exact: true }).click();
+    await dock.getByRole('button', { name: 'Hide the Agents panel', exact: true }).click();
     await expect(dock).toHaveCount(0);
     await wheelOver(page, page.getByRole('heading', { level: 1, name: 'Dock wheel item' }), 600);
     await expect.poll(() => scrollY(page)).toBeGreaterThan(0);

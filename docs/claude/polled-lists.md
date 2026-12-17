@@ -11,7 +11,7 @@
 **Rule:**
 
 - A list that shows how long something has waited reads the time from `useNow(tickMs)` (`web/src/hooks/useNow.ts`), once in the list, and hands `now` down to `waitedFor(since, now)` (`web/src/utils/needsYou.ts`). Never one clock per row, and never a time with no `since`.
-- A dialog opened from a row is owned above every list the row can move between: `Dock` owns the dock list's `CloseAgentModal`, `AgentRail` the rail's, and the rows draw only `CloseAgentIcon`. `CloseAgentButton` (which owns its dialog) is for a row that cannot regroup: a table's row, the Feed's entry. Read the mutation with `await mutateAsync()` either way.
+- A dialog opened from a row is owned above every list the row can move between: `Dock` owns the dock list's `CloseAgentModal` and `CloseItemModal`, `AgentRail` the rail's, and the rows draw only `CloseAgentIcon`. A group heading's button reports and does not own its dialog (`CloseFinishedButton` with `onOpen`), because the group can empty and unmount it. `CloseAgentButton` (which owns its dialog) is for a row that cannot regroup: a table's row, the Feed's entry. Read the mutation with `await mutateAsync()` either way.
 - A page that reports its item to the dock reports itself pending while it loads (`useDockPageItem(item, pullRequest, pending)`, `web/src/hooks/useDock.ts`), and `pending` must turn false when the load fails or the path is malformed, or the dock holds its route for ever. The provider writes the report to a ref at once and its route effect holds (no commit, no page item change) while a page on the current pathname has reported.
 
 ## What the gates won't tell you

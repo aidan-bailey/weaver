@@ -82,6 +82,10 @@ export interface DockActions {
   saveDraft: (sessionId: string, text: string) => void
   /** Folds or unfolds the pin and saves dock_pin_folded. */
   setPinFolded: (folded: boolean) => void
+  /** A close request for `sessionId` was accepted on `item`: the dock keeps the ask, until the close is seen to end or fail. Every close goes through useCloseAgents, which calls it. */
+  noteAgentClose: (item: DockItem, sessionId: string) => void
+  /** A close of `sessionId` on `item` was seen to end or fail, by whoever watched the item's session. */
+  agentCloseSeen: (item: DockItem, sessionId: string, outcome: 'ended' | 'failed') => void
 }
 
 /** The dock's frame: plain values that change only with the user's clicks and preferences. */

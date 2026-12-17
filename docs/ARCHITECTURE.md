@@ -437,6 +437,17 @@ its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-reques
   service's error key (`sub_items_incomplete` for a done status over open sub-items) or `failed`, and
   `warnings` is the move's `WorkItemWarning`s. Each move or failure also files a `pull_request.item_move`
   server log entry (ids, the status and the error key, no item text).
+- **The page's merge can close the session** (`MergePullRequestModal`, `PullRequestPage.merge`). The
+  dialog offers a tick, "Close the agent session after merging", while the pull request's session is
+  live (`mergeCloseChoice` in `web/src/utils/pullRequests.ts`): on, unless loom reports a head for the
+  session other than the commit the dialog lands, when it is off and says closing deletes those commits
+  unless pushed. The dialog hands the tick to the page with the confirm. The page awaits the merge,
+  and only after it succeeds, with the tick on, closes the session item's session through
+  `useCloseAgents` (the one close every control uses, so a dock showing the session moves on when it
+  ends), reading the item before the merge is awaited. A close that fails shows "Merged. Couldn't close
+  the agent session: ...", except `agent_session_gone` and `agent_session_not_found`, which mean the
+  merge's own transition already ended it; a merge that fails closes nothing. This is a web-side
+  sequence of two requests: the API's merge does not close the session.
 - **Open** stores the session's branch as the head branch and the mirror's default branch (else the
   catalog's) as the base, and requests a mirror sync. If the mirror already has the branch it stores
   the tip as `opened_commit` and `head_commit`, with the merge base; otherwise those stay null and the
@@ -1164,13 +1175,33 @@ holding its loom rows before its chats (`railEntries`, `railGroups` in
 against a 30-second clock (`useNow`, `web/src/hooks/useNow.ts`).
 A live session can be closed from its row as well as from its pane: the dock list's rows (`ListRow.closable`),
 the rail's loom rows and both Agents tables carry a Close session control that asks first
-(`CloseAgentModal`). A table's row draws `CloseAgentButton` (through `AgentRowClose`, both in
+(`CloseAgentModal`, whose Skip the wrap-up tick, `SkipWrapUpOption`, sends `skip_wrap_up` with the close). Every close request goes through `useCloseAgents` (`web/src/hooks/useAgentSession.ts`), which refetches what a close changes and tells the dock (`noteAgentClose`) which session was asked to close. A table's row draws `CloseAgentButton` (through `AgentRowClose`, both in
 `web/src/components/agent/`), which owns its confirm; the dock list's and the rail's rows draw only the icon
 (`CloseAgentIcon`), and the dock and the rail each own one dialog for whichever row is being closed, so a row
-that re-renders, or moves to another group, never takes an open confirm with it. The list and the
+that re-renders, or moves to another group, never takes an open confirm with it. A dock-list row draws one close
+control, never two: a ✕ that closes its chats (a busy one asks first), the circled ✕ for an agent with no chats, and,
+when the row has chats and an agent the user may close, one ✕ named "Close {{item}}…" (`data-testid` `close-item`)
+that opens `CloseItemModal` (`web/src/components/dock/`). `Dock` holds a single `DockDialog` state for the busy-close
+confirm, an agent's close and an item's close, so no two are open; the item dialog takes a snapshot of the row and
+keeps its own record of which parts are done, because the close's refetch re-renders or removes the row. It ticks
+the chats and, for a finished agent only, the agent, closes the ticked parts together (`closeChats` and
+`useCloseAgents`), drops a part that succeeded and keeps a failed one, ticked, with its error. The list and the
 rail read the permission from the row's `can_answer`, the tables from the project's members
 (`useAgentCanManage`); all of them gate on `canCloseAgent` (`web/src/utils/agentSession.ts`), so a closing
-session or one whose close failed (the pane's Retry close) shows none. A finished agent (`agentBadge` `done`, body
+session or one whose close failed (the pane's Retry close) shows none. Closing every finished agent at once is one
+text button, "Close finished agents", which shows from two such agents. The set is the user's own agents
+(`finishedAgents`, `web/src/utils/agentSession.ts`: badge `done` and `canCloseAgent`, so never one that asks a
+question). It sits at the end of the Finished, to review heading in the dock's list (only the rows the filter box
+leaves) and in the rail, and in the header of both Agents tables beside the workspace link, where it is still only
+the user's own agents, read from `useMyAgentSessions` and narrowed to the project and its namespace or, on the global
+page, to the selected scope (`agentsInScope`, `web/src/utils/agentChats.ts`): a table lists other people's agents too,
+and a header never closes those. `CloseFinishedModal` (`web/src/components/agent/CloseFinished.tsx`) takes a snapshot of
+the agents, lists them ticked with an amber "Work not pushed or merged" on one that `hasUnsavedWork`, sends one close per
+ticked row together (`useCloseAgents`, each with its item's real namespace slug, one Skip the wrap-up for all), drops a
+row that succeeded and keeps a failed one ticked with its error. Who owns the dialog: the dock for its list (a
+`finished` kind of the one `DockDialog` state), the rail for its own (one state with the row's close confirm, held
+outside the groups, so a group that empties never takes it), and `CloseFinishedButton` for the tables, which keeps its
+own dialog open whatever its agents become because a table's header does not unmount with the list. A finished agent (`agentBadge` `done`, body
 `reply`) is closed from its Feed entry and from the dock's pin, which both render `NeedsYouAnswer`: a text Close
 session button beside Approve, labelled Retry close with the pane's failure line above it after a failed close; an
 agent that asks shows none there (its pane has one), and a closing one leaves the Feed and the pin.
@@ -1495,7 +1526,11 @@ agent that asks shows none there (its pane has one), and a closing one leaves th
   conversation and subagent transcript from loom's `/turns?of=` pages, stores loom's chats zip,
   and kills the loom session; the `killing` step reads loom once more first, so the row keeps the last
   head, ahead count and pull request (and the branch, if none was stored yet and merge tracking is on).
-  Each step is safe to re-run. The files live in object storage under
+  Each step is safe to re-run. The request takes an optional body `{"skip_wrap_up": true}` (one
+  JSON object with no other field; no body means `false`): `RequestClose` writes `close_skip_wrap_up`
+  in the same statement as the close, so the row never shows `wrapping_up` waiting. On a session
+  already closing at `wrapping_up` the flag is set as `…/close/skip-wrap-up` sets it, and at any later
+  step the request changes nothing. The files live in object storage under
   `loom-archives/<loom_sessions row id>/` (`session.json`, `conversations/<id>.json`,
   `agents/<conversation>/<agent>.json`, `chats.zip`), and one `loom_session_chats` row per copied
   chat records its kind, loom id, agent type, turn count and storage key. The archived chats are
@@ -1770,7 +1805,10 @@ a turn finds on the other value.
   navigating, and a draft, which is an item and an agent, becomes a conversation on its first
   message. While the open dock shows a draft it polls the chat list, and a chat that appears for the
   draft's item and agent (an assistant run's) replaces the draft (`onTabsListed`); another agent's
-  chat on the item leaves it.
+  chat on the item leaves it. The top line's last button only hides the panel: `PanelRightClose`,
+  named "Hide the …" (`dock.hide`, `assistant.hide`, `agentDock.hide`), `data-testid` `dock-hide`, its
+  tooltip the shortcut that hides the view shown (`Ctrl+.` on the assistant view, `Ctrl+;` on the
+  agent view); ✕ stays on the controls that close a chat or an agent.
 - One dock (`web/src/contexts/DockContext.tsx`, `web/src/components/dock/Dock.tsx`) holds the
   assistant and the agents. Under an item's top line a tab row (`DockTabs`,
   `web/src/components/dock/DockTabs.tsx`; its model is `dockTabs` in `web/src/utils/dockTabs.ts`)
@@ -1809,7 +1847,16 @@ never passes through a page with no item) beside the shown one, set in the same 
   page's item on the view the dock shows now. A page with no item (a list, the graph) marks the top
   line instead, except while the dock shows the item that page's own selection put there
   (`showItem`, remembered until the pathname changes); on the Agents workspace the shown item is
-  the page's subject, so it is never marked. Both chats type into one message box,
+  the page's subject, so it is never marked. The provider also keeps the closes asked in this tab
+  (`closeAsks`, item key to session id; `noteAgentClose`, called by `useCloseAgents`), only while
+  the dock shows that item on the agent view (`closeAskKept`): an ask made while it shows anything
+  else is never kept, and one is forgotten as soon as the dock shows anything else. The dock
+  reads the shown item's live session view; when it is an asked session that has ended, or whose
+  close failed, it calls `agentCloseSeen`, which forgets the ask. An end then moves the dock on
+  (`afterAgentClose`, `web/src/utils/dock.ts`): to the first of the user's agents that needs an
+  answer, else the first that finished, the closed item excepted; else to the page's item when it
+  is another (`showPageItem`); else to the assistant view with that half, or hiding the dock
+  without. A failed close moves nothing, and a session that ends with no ask moves nothing. Both chats type into one message box,
   `MessageBox` (`web/src/components/chat/MessageBox.tsx`): the assistant's `AssistantInput` (the panel and the
   temp chat) turns on its `/` and `@` pickers, and the agent's `ReplyBox` sets loom's byte limit and
   the kept draft; its text field sits behind `MessageField`, the one place a richer editor would

@@ -1,8 +1,10 @@
 import { randomUUID } from 'crypto';
-import type { Page } from '@playwright/test';
+import type { APIRequestContext, Page } from '@playwright/test';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { createLoggedInUser, driveAgent, sendAgentReply, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
+import {
+  STUB_HEAD, createLoggedInUser, driveAgent, loomSessionId, sendAgentReply, setStubWhereabouts, setUpAgentItem, startAgentAndWait, stubSessions,
+} from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -20,6 +22,51 @@ async function confirmClose(page: Page): Promise<void> {
   await expect(dialog.getByRole('heading', { name: 'Close this agent session?', exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: 'Close session', exact: true }).click();
 }
+
+/**
+ * The dock leaves a session whose close was asked in it once the session ends (agents only: it hides). Asserts that,
+ * then goes back to the ended session on purpose, as a user would, and asserts the dock stays on it.
+ */
+async function returnToEndedSession(page: Page): Promise<void> {
+  await expect(page.getByTestId('dock')).toHaveCount(0, { timeout: 150000 });
+  await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+  await expect(dockOf(page)).toBeVisible();
+  await expect(dockOf(page).getByText('This agent session has ended.')).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId('dock')).toHaveCount(1);
+}
+
+/**
+ * Three items on one repository, each with an agent: the first two finished (A, B), the third still asking its
+ * question (C). Returns the items' numbers and display IDs.
+ */
+async function threeAgents(request: APIRequestContext, testUser: Parameters<typeof setUpAgentItem>[1], project: { key: string }) {
+  const { repo, item: a, displayId: idA } = await setUpAgentItem(request, testUser, project);
+  const more = async (title: string) => {
+    const item = await api.createWorkItem(request, testUser.token, project.key, {
+      title, type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+    });
+    return { item, displayId: `${project.key}-${item.item_number}` };
+  };
+  const b = await more('Second agent item');
+  const c = await more('Third agent item');
+  for (const n of [a.item_number, b.item.item_number, c.item.item_number]) await startAgentAndWait(request, testUser, project.key, n);
+  await driveAgent(request, testUser, project.key, a.item_number, 'finished');
+  await driveAgent(request, testUser, project.key, b.item.item_number, 'finished');
+  return { repo, a: { number: a.item_number, id: idA }, b: { number: b.item.item_number, id: b.displayId }, c: { number: c.item.item_number, id: c.displayId } };
+}
+
+/** The dock on `item`'s page with its list open; the dock's width is left alone. */
+async function openDockList(page: Page, projectKey: string, itemNumber: number) {
+  await page.goto(`/d/projects/${projectKey}/items/${itemNumber}`);
+  await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+  const dock = dockOf(page);
+  await dock.getByTestId('dock-top-line').click();
+  const list = dock.getByTestId('dock-list');
+  await expect(list).toBeVisible();
+  return { dock, list };
+}
+
+const closeFinishedRows = (page: Page) => page.getByRole('dialog').getByTestId('close-finished-row');
 
 test.describe('Closing an agent session', () => {
   test('close a session, then read its archived chats and download the zip', async ({ page, request, testUser, testProject }) => {
@@ -53,6 +100,7 @@ test.describe('Closing an agent session', () => {
       await expect(closingOrArchived.filter({ visible: true }).first()).toBeVisible({ timeout: 15000 });
 
       // The worker asks for the wrap-up, waits for the turn, then pauses, copies the chats, archives the zip and deletes the loom session.
+      await returnToEndedSession(page);
       const archives = page.getByRole('region', { name: 'Archived chats', exact: true });
       await expect(archives.getByRole('heading', { name: 'Archived chats', exact: true })).toBeVisible({ timeout: 120000 });
       await expect(page.getByRole('button', { name: 'Close session', exact: true })).toHaveCount(0);
@@ -129,6 +177,7 @@ test.describe('Closing an agent session', () => {
       await page.getByRole('button', { name: 'Skip wrap-up', exact: true }).click();
       await page.getByRole('button', { name: 'Confirm', exact: true }).click();
 
+      await returnToEndedSession(page);
       const archives = page.getByRole('region', { name: 'Archived chats', exact: true });
       await expect(archives.getByRole('heading', { name: 'Archived chats', exact: true })).toBeVisible({ timeout: 90000 });
 
@@ -136,6 +185,50 @@ test.describe('Closing an agent session', () => {
       expect(sent).toBeTruthy();
       expect(sent!.killed).toBe(true);
       expect(sent!.replies).toEqual(['[e2e] busy']);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('a close with the wrap-up skipped is one confirm', async ({ page, request, testUser, testProject }) => {
+    const { repo, item } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+      await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+
+      await page.getByRole('button', { name: 'Close session', exact: true }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: 'Close this agent session?', exact: true })).toBeVisible();
+      await dialog.getByRole('checkbox', { name: 'Skip the wrap-up', exact: true }).check();
+      await expect(dialog.getByText("Anything the agent hasn't recorded yet stays only in the archived chat.", { exact: true })).toBeVisible();
+      const closed = page.waitForRequest(isCloseOf(testProject.key, item.item_number));
+      await dialog.getByRole('button', { name: 'Close session', exact: true }).click();
+      expect((await closed).postDataJSON()).toEqual({ skip_wrap_up: true });
+      await expect(dialog).not.toBeVisible({ timeout: 15000 });
+
+      // The wrap-up is already skipped: the pane offers no Skip wrap-up, and says the session is closing.
+      await expect(page.getByText('Closing', { exact: true }).filter({ visible: true }).first()).toBeVisible({ timeout: 15000 });
+      await expect(page.getByRole('button', { name: 'Skip wrap-up', exact: true })).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('a plain close sends no body', async ({ page, request, testUser, testProject }) => {
+    const { repo, item } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+      await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+
+      await page.getByRole('button', { name: 'Close session', exact: true }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('checkbox', { name: 'Skip the wrap-up', exact: true })).not.toBeChecked();
+      const closed = page.waitForRequest(isCloseOf(testProject.key, item.item_number));
+      await dialog.getByRole('button', { name: 'Close session', exact: true }).click();
+      expect((await closed).postData()).toBeNull();
+      await expect(dialog).not.toBeVisible({ timeout: 15000 });
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }
@@ -364,6 +457,222 @@ test.describe('Closing an agent session', () => {
       await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
       await expect(dialog).toHaveCount(0);
       await expect(closeControl(list, displayId)).toHaveCount(1);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+  test('close finished agents from the dock list, with a refusal shown for one', async ({ page, request, testUser, testProject }) => {
+    const { repo, a, b, c } = await threeAgents(request, testUser, testProject);
+    try {
+      // The dock is on C, the agent that still asks: the list's "Finished, to review" holds A and B.
+      const { list } = await openDockList(page, testProject.key, c.number);
+      const review = list.getByRole('group', { name: 'Finished, to review', exact: true });
+      await expect(review.locator('[data-testid="dock-row"]')).toHaveCount(2, { timeout: 15000 });
+      await expect(list.getByRole('group', { name: 'Needs your answer', exact: true }).getByTestId('close-finished')).toHaveCount(0);
+
+      let refuseB = true;
+      await page.route(new RegExp(`/projects/${testProject.key}/items/${b.number}/agent-session/close$`), (route) =>
+        refuseB && route.request().method() === 'POST' ? route.fulfill({ status: 500, json: { error: 'boom' } }) : route.fallback(),
+      );
+      await review.getByRole('button', { name: 'Close finished agents', exact: true }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: 'Close 2 finished agents?', exact: true })).toBeVisible();
+      await expect(dialog.getByText('Push anything you want to keep first', { exact: false })).toHaveCount(1);
+      await expect(closeFinishedRows(page)).toHaveCount(2);
+      await expect(closeFinishedRows(page).filter({ hasText: a.id })).toHaveCount(1);
+      await expect(closeFinishedRows(page).filter({ hasText: b.id })).toHaveCount(1);
+      await expect(closeFinishedRows(page).filter({ hasText: c.id })).toHaveCount(0);
+      await expect(closeFinishedRows(page).getByRole('checkbox', { checked: true })).toHaveCount(2);
+
+      // One list, one dialog: the dock's list owns it, and nothing else is open over it.
+      const closedA = page.waitForRequest(isCloseOf(testProject.key, a.number));
+      await dialog.getByRole('button', { name: 'Close 2 sessions', exact: true }).click();
+      expect((await closedA).postData()).toBeNull();
+      // A left the list; B stays ticked with its refusal under it, and the dialog counts what is left.
+      await expect(closeFinishedRows(page)).toHaveCount(1, { timeout: 15000 });
+      const rowB = closeFinishedRows(page).filter({ hasText: b.id });
+      await expect(rowB.getByText("Couldn't close the session.", { exact: true })).toBeVisible();
+      await expect(rowB.getByRole('checkbox')).toBeChecked();
+      await expect(dialog.getByRole('heading', { name: 'Close 1 finished agent?', exact: true })).toBeVisible();
+
+      // Confirm tries B again, and with none failed the dialog closes.
+      refuseB = false;
+      const closedB = page.waitForRequest(isCloseOf(testProject.key, b.number));
+      await dialog.getByRole('button', { name: 'Close 1 session', exact: true }).click();
+      await closedB;
+      await expect(dialog).toHaveCount(0, { timeout: 15000 });
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('the heading with its button never widens the dock list at its smallest width', async ({ page, request, testUser, testProject }) => {
+    const { repo, c } = await threeAgents(request, testUser, testProject);
+    try {
+      await page.goto(`/d/projects/${testProject.key}/items/${c.number}`);
+      await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+      const dock = dockOf(page);
+      // Drag the dock's left edge far to the right: it stops at its minimum width.
+      const handle = page.getByRole('separator', { name: 'Resize the Agents panel', exact: true });
+      const box = (await handle.boundingBox())!;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(box.x + box.width / 2, y);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2 + 600, y, { steps: 10 });
+      await page.mouse.up();
+      await expect.poll(async () => (await dock.boundingBox())!.width).toBeCloseTo(320, 0);
+
+      await dock.getByTestId('dock-top-line').click();
+      const list = dock.getByTestId('dock-list');
+      await expect(list.getByTestId('close-finished')).toBeVisible({ timeout: 15000 });
+      expect(await list.getByRole('navigation').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      // The button is inside the dock, whatever line it wrapped to.
+      const dockBox = (await dock.boundingBox())!;
+      const buttonBox = (await list.getByTestId('close-finished').boundingBox())!;
+      expect(buttonBox.x).toBeGreaterThanOrEqual(dockBox.x);
+      expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(dockBox.x + dockBox.width);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('a finished agent with unpushed commits is marked', async ({ page, request, testUser, testProject }) => {
+    const { repo, a, b, c } = await threeAgents(request, testUser, testProject);
+    try {
+      // Commits ahead of the base and no push: A's row says so once a read of the session stores them.
+      await setStubWhereabouts(request, await loomSessionId(request, testUser, testProject.key, a.number), { head: STUB_HEAD, ahead: 2 });
+      await expect
+        .poll(async () => {
+          const res = await request.get(`${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${a.number}/agent-session`, {
+            headers: { Authorization: `Bearer ${testUser.token}` },
+          });
+          return (await res.json()).data.session.ahead;
+        }, { timeout: 15000 })
+        .toBe(2);
+
+      const { list } = await openDockList(page, testProject.key, c.number);
+      await list.getByRole('button', { name: 'Close finished agents', exact: true }).click();
+      await expect(closeFinishedRows(page)).toHaveCount(2, { timeout: 15000 });
+      await expect(closeFinishedRows(page).filter({ hasText: a.id }).getByText('Work not pushed or merged', { exact: true })).toBeVisible();
+      await expect(closeFinishedRows(page).filter({ hasText: b.id }).getByText('Work not pushed or merged', { exact: true })).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('one finished agent shows no bulk button', async ({ page, request, testUser, testProject }) => {
+    // A finished, C still asking: one finished agent, whose row's own control is the same clicks.
+    const { repo, item: a, displayId: idA } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      const c = await api.createWorkItem(request, testUser.token, testProject.key, {
+        title: 'Third agent item', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+      });
+      await startAgentAndWait(request, testUser, testProject.key, a.item_number);
+      await startAgentAndWait(request, testUser, testProject.key, c.item_number);
+      await driveAgent(request, testUser, testProject.key, a.item_number, 'finished');
+
+      const { list } = await openDockList(page, testProject.key, c.item_number);
+      const review = list.getByRole('group', { name: 'Finished, to review', exact: true });
+      await expect(review.getByTestId('dock-row')).toHaveCount(1, { timeout: 15000 });
+      await expect(list.getByTestId('close-finished')).toHaveCount(0);
+      await expect(closeControl(review, idA)).toHaveCount(1);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('close finished agents from the project Agents table closes only mine in scope', async ({ page, request, testUser, testProject }) => {
+    // The table lists its rows on its poll, which a wait of 45 s allows for.
+    test.setTimeout(120_000);
+    const { repo, a, b, c } = await threeAgents(request, testUser, testProject);
+    try {
+      await page.goto(`/d/projects/${testProject.key}/agents`);
+      await expect(page.getByTestId('agent-row')).toHaveCount(3, { timeout: 45000 });
+      await page.getByRole('button', { name: 'Close finished agents', exact: true }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: 'Close 2 finished agents?', exact: true })).toBeVisible();
+      await expect(closeFinishedRows(page)).toHaveCount(2);
+      await expect(closeFinishedRows(page).filter({ hasText: c.id })).toHaveCount(0);
+
+      await dialog.getByRole('checkbox', { name: 'Skip the wrap-up', exact: true }).check();
+      const closedA = page.waitForRequest(isCloseOf(testProject.key, a.number));
+      const closedB = page.waitForRequest(isCloseOf(testProject.key, b.number));
+      await dialog.getByRole('button', { name: 'Close 2 sessions', exact: true }).click();
+      expect((await closedA).postDataJSON()).toEqual({ skip_wrap_up: true });
+      expect((await closedB).postDataJSON()).toEqual({ skip_wrap_up: true });
+      await expect(dialog).toHaveCount(0, { timeout: 15000 });
+      // The dialog went with the rows' refetch, and the button with the finished agents.
+      await expect(page.getByRole('button', { name: 'Close finished agents', exact: true })).toHaveCount(0, { timeout: 15000 });
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('the global Agents table has the same button', async ({ page, request, testUser, testProject }) => {
+    // The table lists its rows on its poll, which a wait of 45 s allows for.
+    test.setTimeout(120_000);
+    const { repo, a, b } = await threeAgents(request, testUser, testProject);
+    try {
+      await page.goto('/d/agents');
+      await expect(page.getByTestId('agent-row').filter({ hasText: a.id })).toBeVisible({ timeout: 45000 });
+      await page.getByRole('button', { name: 'Close finished agents', exact: true }).click();
+      await expect(closeFinishedRows(page).filter({ hasText: a.id })).toHaveCount(1);
+      await expect(closeFinishedRows(page).filter({ hasText: b.id })).toHaveCount(1);
+      await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('the rail has the same button', async ({ page, request, testUser, testProject }) => {
+    const { repo, a, b, c } = await threeAgents(request, testUser, testProject);
+    try {
+      await page.goto('/user/agents');
+      const rail = page.getByRole('navigation', { name: 'Your agents', exact: true });
+      await expect(rail.getByTestId('agent-workspace-row')).toHaveCount(3, { timeout: 15000 });
+      const review = rail.getByTestId('agent-rail-group').filter({ has: page.locator('h3', { hasText: 'Finished, to review' }) });
+      await expect(rail.getByTestId('close-finished')).toHaveCount(1);
+      // The heading's button wraps rather than widens the rail.
+      expect(await rail.getByTestId('agent-rail-scroll').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+
+      await review.getByTestId('close-finished').click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: 'Close 2 finished agents?', exact: true })).toBeVisible();
+      await expect(closeFinishedRows(page).filter({ hasText: a.id })).toHaveCount(1);
+      await expect(closeFinishedRows(page).filter({ hasText: b.id })).toHaveCount(1);
+      await expect(closeFinishedRows(page).filter({ hasText: c.id })).toHaveCount(0);
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test("the rail's bulk dialog stays open when the finished group empties under it", async ({ page, request, testUser, testProject }) => {
+    // The regrouping shows on the rail's next poll of the agents list, every 30 s.
+    test.setTimeout(150_000);
+    const { repo, a, b } = await threeAgents(request, testUser, testProject);
+    try {
+      await page.goto('/user/agents');
+      const rail = page.getByRole('navigation', { name: 'Your agents', exact: true });
+      // By test ID and heading text: an open dialog may hide the rail's roles.
+      const group = (name: string) => rail.getByTestId('agent-rail-group').filter({ has: page.locator('h3', { hasText: name }) });
+      await expect(group('Finished, to review').getByTestId('agent-workspace-row')).toHaveCount(2, { timeout: 15000 });
+      await group('Finished, to review').getByTestId('close-finished').click();
+      const dialog = page.getByRole('dialog');
+      const heading = dialog.getByRole('heading', { name: 'Close 2 finished agents?', exact: true });
+      await expect(heading).toBeVisible();
+
+      // Both agents go back to work: "Finished, to review" empties while the dialog is open.
+      await driveAgent(request, testUser, testProject.key, a.number, 'working');
+      await driveAgent(request, testUser, testProject.key, b.number, 'working');
+      await expect(group('Finished, to review')).toHaveCount(0, { timeout: 60000 });
+      await expect(group('Other agents').getByTestId('agent-workspace-row').filter({ hasText: a.id })).toHaveCount(1);
+      await expect(heading).toBeVisible();
+      await expect(closeFinishedRows(page)).toHaveCount(2);
+      await expect(closeFinishedRows(page).filter({ hasText: a.id })).toHaveCount(1);
+      await expect(closeFinishedRows(page).filter({ hasText: b.id })).toHaveCount(1);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

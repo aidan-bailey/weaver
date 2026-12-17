@@ -5,7 +5,7 @@ import type { Session } from '@/api/loomTypes'
 import { dockAvailable, type DockItem } from '@/utils/agentDock'
 import { agentBadge } from '@/utils/agentSession'
 import { itemKey, shownRef, type DockView, type TabState } from '@/utils/assistantTabs'
-import { entryReason, isWaitingOnUser, stillWaiting } from '@/utils/needsYou'
+import { entryReason, isWaitingOnUser, stillWaiting, waitKind } from '@/utils/needsYou'
 import { isSystemAdmin, type NavUser } from '@/utils/sidebarNav'
 
 // The one dock's rules (design: docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md,
@@ -121,6 +121,43 @@ export function agentFallback(last: AssistantItemRef | null, rows: MyAgentSessio
   return pick ? refOfAgentRow(pick) : null
 }
 
+/** Where the dock goes when a session closed from it has ended ("The dock moves on after a close the user asked for"). */
+export type AfterClose = { to: 'agent'; item: AssistantItemRef } | { to: 'page' } | { to: 'assistant' } | { to: 'hide' }
+
+/**
+ * afterAgentClose: where the dock goes once the session of `closed` has ended: the first of the user's
+ * agents that needs an answer, else the first that finished and awaits review (the closed item never,
+ * even while its row still looks live; a closing row waits on nobody, by `waitKind`), else the page's
+ * item when it is another than the closed one, else the assistant view with that half, else the dock hides.
+ */
+export function afterAgentClose(
+  rows: MyAgentSession[] | undefined,
+  closed: AssistantItemRef,
+  pageItem: AssistantItemRef | null,
+  halves: DockHalves,
+): AfterClose {
+  const closedKey = itemKey(closed)
+  const others = (rows ?? []).filter((r) => itemKey(refOfAgentRow(r)) !== closedKey)
+  const pick = others.find((r) => waitKind(r) === 'answer') ?? others.find((r) => waitKind(r) === 'review')
+  if (pick) return { to: 'agent', item: refOfAgentRow(pick) }
+  if (pageItem && itemKey(pageItem) !== closedKey) return { to: 'page' }
+  return halves.assistant ? { to: 'assistant' } : { to: 'hide' }
+}
+
+/**
+ * agentsAnswered: the user's agents list has answered, with rows or an error. A close's end is acted on only
+ * then: `afterAgentClose` picks the next agent from the list, and a dock just shown has not loaded it yet,
+ * where "no rows" would read as "no agents waiting".
+ */
+export function agentsAnswered(rows: MyAgentSession[] | undefined, error: unknown): boolean {
+  return rows !== undefined || !!error
+}
+
+/** closeAskKept: a close asked here stays remembered only while the dock shows its item (by key) on the agent view. */
+export function closeAskKept(askKey: string, display: DockDisplay): boolean {
+  return display.view === 'agent' && display.shown.kind === 'item' && itemKey(display.shown.item) === askKey
+}
+
 /** The saved values the dock reads, as the preference store holds them (any JSON). */
 export interface SavedDockPrefs {
   open: unknown
@@ -160,7 +197,7 @@ export function dockPrefs(saved: SavedDockPrefs): DockPrefs {
 /** The i18n keys naming the dock and its list, for what the user has. */
 export interface DockLabelKeys {
   title: string
-  close: string
+  hide: string
   resize: string
   list: string
   filter: string
@@ -169,11 +206,11 @@ export interface DockLabelKeys {
 /** dockLabelKeys: a user with one half keeps that dock's names; one with both gets the one dock's. */
 export function dockLabelKeys(halves: DockHalves): DockLabelKeys {
   if (!halves.assistant) {
-    return { title: 'agentDock.title', close: 'agentDock.close', resize: 'agentDock.resize', list: 'agentDock.yourAgents', filter: 'dock.list.filterAgents' }
+    return { title: 'agentDock.title', hide: 'agentDock.hide', resize: 'agentDock.resize', list: 'agentDock.yourAgents', filter: 'dock.list.filterAgents' }
   }
   const list = { list: 'assistant.list.label', filter: 'assistant.list.filter' }
-  if (!halves.agents) return { title: 'assistant.title', close: 'assistant.close', resize: 'assistant.resize', ...list }
-  return { title: 'dock.title', close: 'dock.close', resize: 'dock.resize', ...list }
+  if (!halves.agents) return { title: 'assistant.title', hide: 'assistant.hide', resize: 'assistant.resize', ...list }
+  return { title: 'dock.title', hide: 'dock.hide', resize: 'dock.resize', ...list }
 }
 
 /**

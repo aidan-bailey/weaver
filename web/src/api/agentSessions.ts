@@ -362,9 +362,18 @@ export async function startAgentSession(projectKey: string, itemNumber: number, 
   return res.data.data.session
 }
 
-/** Starts closing the item's session (202); the view then shows the close's progress. */
-export async function closeAgentSession(projectKey: string, itemNumber: number, namespace?: string) {
-  const res = await api.post<DataResponse<AgentSessionView>>(`${sessionPath(projectKey, itemNumber, namespace)}/close`)
+/** What a close request may ask: `skipWrapUp` closes without asking the agent for its wrap-up. */
+export interface CloseOptions {
+  skipWrapUp?: boolean
+}
+
+/**
+ * Starts closing the item's session (202); the view then shows the close's progress. The body is
+ * `{ skip_wrap_up: true }` only with `opts.skipWrapUp`, and there is none otherwise.
+ */
+export async function closeAgentSession(projectKey: string, itemNumber: number, namespace?: string, opts?: CloseOptions) {
+  const url = `${sessionPath(projectKey, itemNumber, namespace)}/close`
+  const res = await api.post<DataResponse<AgentSessionView>>(url, opts?.skipWrapUp ? { skip_wrap_up: true } : undefined)
   return res.data.data
 }
 

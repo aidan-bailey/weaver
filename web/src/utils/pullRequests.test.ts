@@ -7,6 +7,8 @@ import {
   countLabel,
   eventLine,
   mergeBlock,
+  mergeCloseChoice,
+  mergeCloseTicked,
   parsePullRoute,
   pullFilterFromParams,
   pullFilterToParams,
@@ -149,6 +151,50 @@ describe('mergeBlock', () => {
   it('is null for a live session, even while the mirror is behind loom', () => {
     expect(mergeBlock(detail({ session: session() }))).toBeNull()
     expect(mergeBlock(detail({ session: session({ head: OTHER }) }))).toBeNull()
+  })
+})
+
+describe('mergeCloseChoice', () => {
+  it('offers nothing without a session', () =>
+    expect(mergeCloseChoice(detail({ session: null }), HEAD, true)).toEqual({ offered: false, byDefault: false, ahead: false }))
+  it('offers nothing once the session ended', () =>
+    expect(mergeCloseChoice(detail({ session: session({ ended_at: '2026-12-15T11:00:00Z' }) }), HEAD, true)).toEqual({
+      offered: false,
+      byDefault: false,
+      ahead: false,
+    }))
+  it('is on for a live session whose head is unknown', () =>
+    expect(mergeCloseChoice(detail({ session: session({ head: null }) }), HEAD, true)).toEqual({ offered: true, byDefault: true, ahead: false }))
+  it('is on for a live session at the head the merge lands', () =>
+    expect(mergeCloseChoice(detail({ session: session({ head: HEAD }) }), HEAD, true)).toEqual({ offered: true, byDefault: true, ahead: false }))
+  it('is off and ahead for a live session at another head', () =>
+    expect(mergeCloseChoice(detail({ session: session({ head: OTHER }) }), HEAD, true)).toEqual({ offered: true, byDefault: false, ahead: true }))
+  it('offers nothing when the page cannot close the session, whatever its head', () => {
+    expect(mergeCloseChoice(detail({ session: session() }), HEAD, false)).toEqual({ offered: false, byDefault: false, ahead: false })
+    expect(mergeCloseChoice(detail({ session: session({ head: OTHER }) }), HEAD, false)).toEqual({
+      offered: false,
+      byDefault: false,
+      ahead: false,
+    })
+  })
+})
+
+describe('mergeCloseTicked', () => {
+  const on = { offered: true, byDefault: true, ahead: false }
+  const off = { offered: true, byDefault: false, ahead: true }
+  it('follows the default while untouched, both ways', () => {
+    expect(mergeCloseTicked(on, false, false)).toBe(true)
+    expect(mergeCloseTicked(off, false, true)).toBe(false)
+  })
+  it('keeps the pick once touched, even when the default flips', () => {
+    expect(mergeCloseTicked(off, true, true)).toBe(true)
+    expect(mergeCloseTicked(on, true, false)).toBe(false)
+  })
+  it('is never ticked when nothing is offered', () => {
+    const none = { offered: false, byDefault: false, ahead: false }
+    expect(mergeCloseTicked(none, false, true)).toBe(false)
+    expect(mergeCloseTicked(none, true, true)).toBe(false)
+    expect(mergeCloseTicked({ offered: false, byDefault: true, ahead: false }, false, true)).toBe(false)
   })
 })
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
   answerAgentAsk,
   closeAgentSession,
@@ -25,9 +25,11 @@ import {
   skipAgentWrapUp,
   startAgentSession,
 } from '@/api/agentSessions'
-import type { AgentSession, StartAgentInput } from '@/api/agentSessions'
+import type { AgentSession, AgentSessionView, CloseOptions, StartAgentInput } from '@/api/agentSessions'
 import type { AnswerBody } from '@/api/loomTypes'
+import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useAgentLiveState } from '@/hooks/agentLiveStore'
+import { useDockActions } from '@/hooks/useDock'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
 import {
   AGENT_POLL_IDLE_MS,
@@ -39,6 +41,7 @@ import {
   sessionsByItem,
 } from '@/utils/agentSession'
 import { agentDiffQueryKey } from '@/utils/agentChanges'
+import { paneNamespace } from '@/utils/agentDock'
 import { agentDocumentQueryKey, sameDocumentKey, storedDocumentQueryKey, type SessionDocument } from '@/utils/agentDocuments'
 import { isClientError } from '@/utils/apiError'
 import { agentJobLogQueryKey, appendLog, logAfter, logInterval, logStopped, readAgain, type HeldLog } from '@/utils/agentJobs'
@@ -179,24 +182,64 @@ export function useStartAgentSession(projectKey: string, itemNumber: number, nam
 }
 
 /** Invalidates what a start or a close request changes: the session view, the project's and the global Agents tables' rows, the Feed and the Agents dock. */
-function useInvalidateAgentSession(projectKey: string, itemNumber: number, namespace?: string) {
-  const qc = useQueryClient()
-  return () =>
-    Promise.all([
-      qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber, namespace) }),
-      qc.invalidateQueries({ queryKey: ['projects', projectKey, 'agent-sessions'] }),
-      qc.invalidateQueries({ queryKey: ['global', 'agent-sessions'] }),
-      qc.invalidateQueries({ queryKey: NEEDS_YOU_KEY }),
-      qc.invalidateQueries({ queryKey: MY_AGENTS_KEY }),
-    ])
+function invalidateAgentSession(qc: QueryClient, projectKey: string, itemNumber: number, namespace?: string) {
+  return Promise.all([
+    qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber, namespace) }),
+    qc.invalidateQueries({ queryKey: ['projects', projectKey, 'agent-sessions'] }),
+    qc.invalidateQueries({ queryKey: ['global', 'agent-sessions'] }),
+    qc.invalidateQueries({ queryKey: NEEDS_YOU_KEY }),
+    qc.invalidateQueries({ queryKey: MY_AGENTS_KEY }),
+  ])
 }
 
-/** Closes the item's session; also the retry of a failed close. */
+function useInvalidateAgentSession(projectKey: string, itemNumber: number, namespace?: string) {
+  const qc = useQueryClient()
+  return () => invalidateAgentSession(qc, projectKey, itemNumber, namespace)
+}
+
+/** The item a close request is for: `namespace` is its real slug (never the pane form, where undefined means the active namespace). */
+export interface CloseTarget {
+  projectKey: string
+  itemNumber: number
+  namespace: string
+}
+
+/**
+ * The one way a close request is sent: every control that closes a session goes through this function, so what
+ * follows a close is written once. It posts the close (through `paneNamespace`, so the request and the cache
+ * keys are the item's page's), refetches what a close changes whether it succeeded or failed, and on success
+ * tells the dock which session the user asked to close (`noteAgentClose`). The function is stable.
+ */
+export function useCloseAgents(): (target: CloseTarget, opts?: CloseOptions) => Promise<AgentSessionView> {
+  const qc = useQueryClient()
+  const { activeNamespace } = useNamespaceContext()
+  const { noteAgentClose } = useDockActions()
+  const active = activeNamespace?.slug
+  return useCallback(
+    async (target, opts) => {
+      const ns = paneNamespace(target.namespace, active)
+      try {
+        const view = await closeAgentSession(target.projectKey, target.itemNumber, ns, opts)
+        if (view.session) noteAgentClose(target, view.session.id)
+        return view
+      } finally {
+        await invalidateAgentSession(qc, target.projectKey, target.itemNumber, ns)
+      }
+    },
+    [qc, active, noteAgentClose],
+  )
+}
+
+/**
+ * Closes the item's session; also the retry of a failed close. `namespace` is the pane form: undefined means the
+ * active namespace's item. The mutation takes the close's options, or none.
+ */
 export function useCloseAgentSession(projectKey: string, itemNumber: number, namespace?: string) {
-  const invalidate = useInvalidateAgentSession(projectKey, itemNumber, namespace)
+  const { activeNamespace } = useNamespaceContext()
+  const closeAgents = useCloseAgents()
+  const real = namespace ?? activeNamespace?.slug ?? 'default'
   return useMutation({
-    mutationFn: () => closeAgentSession(projectKey, itemNumber, namespace),
-    onSettled: invalidate,
+    mutationFn: (opts: CloseOptions | void) => closeAgents({ projectKey, itemNumber, namespace: real }, opts || undefined),
   })
 }
 

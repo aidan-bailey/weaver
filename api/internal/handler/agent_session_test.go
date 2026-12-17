@@ -34,6 +34,8 @@ type ashSessions struct {
 	rows     map[uuid.UUID]*model.LoomSession
 	repoName *string
 
+	requestCloseSkips []bool // the skipWrapUp argument of each RequestClose call, in order
+
 	// ActiveAcross records its arguments and returns acrossRows.
 	acrossRows    []model.ActiveLoomSession
 	acrossHasMore bool
@@ -175,11 +177,12 @@ func (f *ashSessions) LatestForProject(context.Context, uuid.UUID) ([]model.Loom
 	return out, nil
 }
 
-func (f *ashSessions) RequestClose(_ context.Context, id, by uuid.UUID, at time.Time, _ *string) error {
+func (f *ashSessions) RequestClose(_ context.Context, id, by uuid.UUID, at time.Time, _ *string, skipWrapUp bool) error {
+	f.requestCloseSkips = append(f.requestCloseSkips, skipWrapUp)
 	r := f.rows[id]
 	step := model.LoomCloseStepWrappingUp
 	r.CloseRequestedAt, r.CloseRequestedBy, r.CloseStep = &at, &by, &step
-	r.CloseError, r.CloseSkipJobs, r.CloseSkipWrapUp = nil, false, false
+	r.CloseError, r.CloseSkipJobs, r.CloseSkipWrapUp = nil, false, skipWrapUp
 	return nil
 }
 func (f *ashSessions) SetWrapUpSent(_ context.Context, id uuid.UUID, sentAt time.Time, since string, _ time.Time) error {
@@ -1760,6 +1763,65 @@ func TestAgentSessionHandler_Close(t *testing.T) {
 	}
 	if w = e.serve(http.MethodPost, ashBase+"/close", "", nil); w.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated close: %d", w.Code)
+	}
+}
+
+// A close request may carry {"skip_wrap_up": true}: the row is written closing
+// with the wrap-up already skipped, and the 202 shows it.
+func TestAgentSessionHandler_Close_SkipWrapUp(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.startAgent(t)
+
+	w := e.serve(http.MethodPost, ashBase+"/close", `{"skip_wrap_up":true}`, member)
+	var view struct {
+		Session map[string]any `json:"session"`
+	}
+	srData(t, w, &view)
+	if w.Code != http.StatusAccepted || view.Session["close_skip_wrap_up"] != true || view.Session["close_step"] != "wrapping_up" {
+		t.Fatalf("close with the skip: %d %s", w.Code, w.Body.String())
+	}
+	if !reflect.DeepEqual(e.sessions.requestCloseSkips, []bool{true}) {
+		t.Errorf("RequestClose skips = %v, want [true]", e.sessions.requestCloseSkips)
+	}
+}
+
+// The close body is optional; anything but one JSON object holding only a
+// boolean skip_wrap_up is a 400 that closes nothing.
+func TestAgentSessionHandler_Close_BodyShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		code       int
+	}{
+		{"no body", "", http.StatusAccepted},
+		{"an empty object", `{}`, http.StatusAccepted},
+		{"the skip false", `{"skip_wrap_up":false}`, http.StatusAccepted},
+		{"an array", `[]`, http.StatusBadRequest},
+		{"a string skip", `{"skip_wrap_up":"yes"}`, http.StatusBadRequest},
+		{"an unknown field", `{"skip":true}`, http.StatusBadRequest},
+		{"two objects", `{"skip_wrap_up":true}{}`, http.StatusBadRequest},
+		{"not json", `not json`, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASHEnv(t, true)
+			member := e.startAgent(t)
+			w := e.serve(http.MethodPost, ashBase+"/close", tc.body, member)
+			if w.Code != tc.code {
+				t.Fatalf("close: %d %s, want %d", w.Code, w.Body.String(), tc.code)
+			}
+			if tc.code != http.StatusAccepted {
+				if len(e.sessions.requestCloseSkips) != 0 {
+					t.Errorf("RequestClose was called %d times on a refused body", len(e.sessions.requestCloseSkips))
+				}
+				return
+			}
+			var view struct {
+				Session map[string]any `json:"session"`
+			}
+			srData(t, w, &view)
+			if view.Session["close_skip_wrap_up"] != false {
+				t.Errorf("close_skip_wrap_up = %v, want false: %s", view.Session["close_skip_wrap_up"], w.Body.String())
+			}
+		})
 	}
 }
 

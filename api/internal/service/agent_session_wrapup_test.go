@@ -57,7 +57,7 @@ func TestAgentWrapUp_HappyPath(t *testing.T) {
 	ctx := context.Background()
 	e := newASEnv(t)
 	row := e.sessions.rows[e.start(t).ID]
-	if _, err := e.svc.Close(ctx, e.user(model.ProjectRoleMember), "PROJ", 23); err != nil {
+	if _, err := e.svc.Close(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, AgentCloseOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if strVal(row.CloseStep) != "wrapping_up" {
@@ -300,7 +300,7 @@ func TestAgentWrapUp_RetryNeverResends(t *testing.T) {
 	failed, key := model.LoomCloseStepFailed, "loom_chats_unreadable"
 	row.CloseWrapUpSentAt, row.CloseStep, row.CloseError = &sent, &failed, &key
 	e.now = e.now.Add(time.Hour)
-	if _, err := e.svc.Close(ctx, e.user(model.ProjectRoleMember), "PROJ", 23); err != nil {
+	if _, err := e.svc.Close(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, AgentCloseOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if row.CloseWrapUpSentAt == nil || !row.CloseWrapUpSentAt.Equal(sent) {

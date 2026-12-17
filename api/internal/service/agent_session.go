@@ -81,7 +81,7 @@ type AgentSessionRepository interface {
 	NeedsYouForUser(ctx context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error)
 	ActiveForUser(ctx context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error)
 	ListActive(ctx context.Context) ([]model.LoomSession, error)
-	RequestClose(ctx context.Context, id, by uuid.UUID, at time.Time, prompt *string) error
+	RequestClose(ctx context.Context, id, by uuid.UUID, at time.Time, prompt *string, skipWrapUp bool) error
 	SetCloseStep(ctx context.Context, id uuid.UUID, step string, at time.Time) error
 	SetCloseError(ctx context.Context, id uuid.UUID, key string, at time.Time) error
 	SetCloseSkipJobs(ctx context.Context, id uuid.UUID, at time.Time) error

@@ -276,7 +276,9 @@ and stay.
     (`files_truncated`).
 
   `Reader.Diff` reads the patch under an 8 MiB cap. When it hits the cap, the files the patch didn't
-  read whole come from `diff --raw --numstat -z`, with exact counts and `omitted: budget`. Two
+  read whole come from `diff --raw --numstat -z`, with exact counts and `omitted: budget`; when that
+  call times out or the reader is busy, the answer keeps only the files the patch read whole, with
+  `files_truncated`. Two
   revisions with no common history answer 409 `no_merge_base`; access and readiness are as for
   `/tree`.
 - The reader's allowlist (`readAllowed`, `api/internal/vcs/gitmirror/reader.go`) is `for-each-ref`,
@@ -1858,7 +1860,8 @@ a turn finds on the other value.
     a skill that no longer resolves (`assistant_skill_unknown`). An item that is deleted, or no
     longer in the run's target status, cancels it with no note. An agent that is gone
     (`transition_action_agent_unknown`) or turned `off` (`transition_action_agent_not_unattended`) fails
-    it, checked again here because it can change after the move queued the run. A chat with a turn in
+    it, checked again here because it can change after the move queued the run, and so does an agent
+    whose tool set the assistant container lacks (`assistant_toolset_unknown`). A chat with a turn in
     flight, another run of the same mover and agent on the item (the wait is per chat: item, mover and
     agent), a runner that is unreachable or a full live-chat cap
     (`assistant_too_many_chats`) leaves it queued for a later pass, and a busy chat never blocks the
@@ -2055,7 +2058,8 @@ mark is `ProblemsBadge` (`web/src/components/workitems/ProblemsBadge.tsx`), in t
 Items pages and on both graph pages, which share the Items pages' filter state and load through the same list
 endpoints, while item checks are on (`useItemChecksOn`) or the filter is already set; a project and global scope switch
 carries `has_problems` (`ALWAYS_CARRIED` in `web/src/utils/scope.ts`). The MCP `get_items` tool has a default `problems`
-section that calls the findings route only for an item whose `open_findings_count` is above zero, and `find_items`
+section that calls the findings route only for an item whose `open_findings_count` is above zero and lists at most 20
+open findings, then a line counting the rest, and `find_items`
 takes `has_problems`. An agent session's starting prompt lists at most five open findings, high confidence first, each
 line neutralised like other item text (`agentPromptFindingLines` in `api/internal/service/agent_prompt.go`); the
 session service reads them through `ItemFindingsReader` (`api/internal/service/item_findings_reader.go`), which

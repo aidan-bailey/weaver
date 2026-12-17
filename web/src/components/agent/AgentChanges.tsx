@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useQueryClient } from '@tanstack/react-query'
 import type { AgentSessionPullRequest } from '@/api/agentSessions'
 import { PatchFileList } from '@/components/diff/PatchFileList'
 import { OpenPullRequestModal } from '@/components/pullRequests/OpenPullRequestModal'
@@ -19,7 +18,6 @@ import {
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
 import { landable, landOffered, landWaitsFor, reviewedHead, type LandState } from '@/utils/agentLand'
 import { openPullOffered } from '@/utils/agentPullRequest'
-import { agentSessionQueryKey } from '@/utils/agentSession'
 import { toUrlSegment } from '@/utils/namespaceUrl'
 import { pushStatus, type BranchFacts, type PushState } from '@/utils/agentPush'
 import { getLocalizedError } from '@/utils/apiError'
@@ -87,7 +85,6 @@ export function AgentChanges({
   itemTitle: string
 }) {
   const { t } = useTranslation()
-  const queryClient = useQueryClient()
   const { activeNamespace } = useNamespaceContext()
   const ns = paneNamespace(item.namespace, activeNamespace?.slug)
   const { data, error, isFetching, refetch } = useAgentDiff(item.projectKey, item.itemNumber, ns)
@@ -258,7 +255,8 @@ export function AgentChanges({
           defaultTitle={itemTitle}
           namespace={ns}
           session={{ id: sessionId, label: branch }}
-          onOpened={() => void queryClient.invalidateQueries({ queryKey: agentSessionQueryKey(item.projectKey, item.itemNumber, ns) })}
+          // Stay on this page; opening a pull request refreshes the item's session view (`useOpenPullRequest`).
+          onOpened={() => undefined}
           onClose={() => setOpeningPull(false)}
         />
       )}

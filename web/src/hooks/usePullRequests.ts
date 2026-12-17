@@ -22,8 +22,9 @@ import {
   type UpdatePullRequestInput,
 } from '@/api/pullRequests'
 import { agentSessionQueryKey } from '@/utils/agentSession'
-import { isNotFound } from '@/utils/apiError'
+import { getErrorKey, getErrorParams, isNotFound } from '@/utils/apiError'
 import { namespacedKey } from '@/utils/namespacedKey'
+import { openConflictKind } from '@/utils/pullRequests'
 
 export const pullRequestKeys = {
   all: (projectKey: string) => ['projects', projectKey, 'pull-requests'] as const,
@@ -146,14 +147,19 @@ function invalidateItemPullRequests(qc: QueryClient, projectKey: string, itemNum
 }
 
 /**
- * Opens a pull request from one of the item's sessions; refreshes the project's pull requests and the item's queries.
- * `namespace` is the project's slug when it is not the active namespace; the request and the invalidations follow it.
+ * Opens a pull request from one of the item's sessions; refreshes the project's pull requests and the item's queries
+ * (the item's session view among them). A refusal because the session's own pull request was opened meanwhile
+ * refreshes the same, so the page shows it. `namespace` is the project's slug when it is not the active namespace; the request and the invalidations follow it.
  */
 export function useOpenPullRequest(projectKey: string, itemNumber: number, namespace?: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (body: OpenPullRequestInput) => openPullRequest(projectKey, body, namespace),
     onSuccess: () => invalidateItemPullRequests(qc, projectKey, itemNumber, namespace),
+    onError: (err) =>
+      openConflictKind(getErrorKey(err), getErrorParams(err)) === 'session'
+        ? invalidateItemPullRequests(qc, projectKey, itemNumber, namespace)
+        : undefined,
   })
 }
 

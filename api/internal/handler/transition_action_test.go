@@ -110,7 +110,9 @@ func (m *mockTransitionActionRepo) ActionsFor(context.Context, uuid.UUID, string
 
 // fakeActionAgents is the service.TransitionActionAgents of these tests: the
 // built-in Assistant (standard), reader-bot (read_only) and parked (off). A
-// deleted agent answers as the real service does, with assistant_agent_unknown.
+// deleted agent answers as the real service does, with assistant_agent_unknown,
+// and the key oddToolsAgent answers as an agent whose tool set the assistant
+// container lacks does, with assistant_toolset_unknown.
 type fakeActionAgents struct {
 	agents []service.ResolvedAgent
 }
@@ -144,7 +146,14 @@ func (f *fakeActionAgents) find(match func(service.ResolvedAgent) bool) (*servic
 	return nil, model.NewKeyedError(model.ErrNotFound, "assistant_agent_unknown", "no such assistant agent", nil)
 }
 
+// oddToolsAgent is the key of an agent whose tool set the assistant container
+// does not know.
+const oddToolsAgent = "odd-tools"
+
 func (f *fakeActionAgents) ResolveByKey(_ context.Context, key string) (*service.ResolvedAgent, error) {
+	if key == oddToolsAgent {
+		return nil, model.NewKeyedError(model.ErrConflict, "assistant_toolset_unknown", "the assistant runner does not know this agent's tool set", nil)
+	}
 	return f.find(func(a service.ResolvedAgent) bool { return a.Key == key })
 }
 
@@ -336,6 +345,26 @@ func TestTransitionActionHandler_CreateRunAgent(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("agent with an unknown tool set", func(t *testing.T) {
+		e := newTransitionActionEnv(t)
+		w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"run_agent","agent":"`+oddToolsAgent+`","skill_name":"triage"}`)
+		if w.Code != http.StatusConflict || errorKeyOf(t, w) != "assistant_toolset_unknown" {
+			t.Fatalf("expected 409 assistant_toolset_unknown, got %d: %s", w.Code, w.Body.String())
+		}
+		if len(e.repo.actions) != 0 {
+			t.Error("a refused action was stored")
+		}
+
+		a := e.create(t, `{"action_type":"run_agent","agent":"reader-bot","skill_name":"triage"}`)
+		w = e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(), `{"agent":"`+oddToolsAgent+`"}`)
+		if w.Code != http.StatusConflict || errorKeyOf(t, w) != "assistant_toolset_unknown" {
+			t.Fatalf("update: expected 409 assistant_toolset_unknown, got %d: %s", w.Code, w.Body.String())
+		}
+		if stored := e.repo.actions[a.ID]; stored.AgentID == nil || *stored.AgentID != e.agents.byKey("reader-bot").ID {
+			t.Errorf("stored agent id = %v, want reader-bot's row id kept", stored.AgentID)
+		}
+	})
 
 	t.Run("an unknown agent's error names it", func(t *testing.T) {
 		e := newTransitionActionEnv(t)

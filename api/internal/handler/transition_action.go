@@ -268,6 +268,10 @@ func handleTransitionActionError(w http.ResponseWriter, r *http.Request, err err
 		writeErrorFromService(w, http.StatusNotFound, CodeNotFound, err)
 	case errors.Is(err, model.ErrValidation):
 		writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
+	case errors.Is(err, model.ErrConflict):
+		// An agent whose tool set the assistant container lacks: the save
+		// answers as saving the agent itself does.
+		writeErrorFromService(w, http.StatusConflict, CodeConflict, err)
 	case errors.Is(err, model.ErrForbidden):
 		writeErrorFromService(w, http.StatusForbidden, CodeForbidden, err)
 	default:

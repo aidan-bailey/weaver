@@ -1,9 +1,12 @@
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test, expect, type TestProject, type TestUser } from '../../lib/fixtures';
+import * as api from '../../lib/api';
 import { withCleanup } from '../../lib/cleanup';
 import {
+  PULL_BRANCH,
   STUB_HEAD,
   loomSessionId,
+  setStubBranch,
   setStubDiff,
   setStubWhereabouts,
   setUpPullRequestItem,
@@ -170,6 +173,46 @@ test.describe('Agents workspace pull request', () => {
         await expect(panel.getByRole('link', { name: LINK, exact: true })).toBeVisible({ timeout: 10000 });
         await expect(headerLinkOf(page)).toHaveText(LINK);
         await expect(panel.getByRole('button', { name: 'Open pull request', exact: true })).toHaveCount(0);
+      },
+      () => closePull(request, testUser, testProject, pr),
+    );
+  });
+
+  test('a pull request another session holds on the branch keeps the dialog up and names it', async ({ page, request, testUser, testProject }) => {
+    // Two agent set-ups and the mirror's first sync.
+    test.setTimeout(180_000);
+    const { repo, item: first } = await setUpSession(request, testUser, testProject);
+    const pr = await openForItem(request, testUser, testProject, first.item_number);
+    await withCleanup(
+      'branch held',
+      async () => {
+        // A second item whose session works on the same branch of the same repository.
+        const second = await api.createWorkItem(request, testUser.token, testProject.key, {
+          title: 'Fix login redirect again', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+        });
+        await setStubBranch(request, `[${testProject.key}-${second.item_number}]`, PULL_BRANCH);
+        const { path } = await startSession(request, testUser, testProject, second);
+
+        await page.goto(path);
+        const panel = panelOf(page);
+        await expect(panel).toBeVisible({ timeout: 15000 });
+        await panel.getByRole('button', { name: 'Open pull request', exact: true }).click();
+        const dialog = page.getByRole('dialog');
+        await expect(dialog.getByRole('heading', { name: 'Open pull request', exact: true })).toBeVisible();
+
+        const refused = page.waitForResponse((r) => isOpenPost(r.request(), testProject.key));
+        await dialog.getByRole('button', { name: 'Open pull request', exact: true }).click();
+        const answer = await refused;
+        expect(answer.status()).toBe(409);
+        expect((await answer.json()).error).toMatchObject({ error_key: 'pull_request_already_open', params: { number: String(pr.number), branch: PULL_BRANCH } });
+
+        // The dialog stays up and says which pull request holds the branch.
+        await expect(dialog.getByText(`Branch ${PULL_BRANCH} already has an open pull request, #${pr.number}.`, { exact: true })).toBeVisible();
+        await page.waitForTimeout(1000);
+        await expect(dialog.getByRole('heading', { name: 'Open pull request', exact: true })).toBeVisible();
+        await expect(panel.getByRole('link', { name: LINK, exact: true })).toHaveCount(0);
+        await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+        await expect(dialog).toHaveCount(0);
       },
       () => closePull(request, testUser, testProject, pr),
     );

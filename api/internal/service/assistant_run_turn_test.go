@@ -627,7 +627,10 @@ func TestStartRun_GeneralConversationRefused(t *testing.T) {
 }
 
 // assertStoppedOnce waits for the run's one chat_stopped end, then checks
-// that the dropped turn's own late events cannot end it a second time.
+// that the dropped turn's own late events cannot end it a second time: the
+// dropped consumer reads none of them, and a crash the chat's next state sees
+// with a turn in flight closes that turn without the run, whose mark went with
+// the dropped state.
 func (e *runEnv) assertStoppedOnce(t *testing.T) {
 	t.Helper()
 	eventually(t, "hook", func() bool { return len(e.hooks.endedCopy()) == 1 })
@@ -636,7 +639,21 @@ func (e *runEnv) assertStoppedOnce(t *testing.T) {
 	}
 	e.feed(assistant.Event{Seq: 1, Type: assistant.EventTurnDone},
 		assistant.Event{Seq: 2, Type: assistant.EventProcessExited})
+	e.svc.mu.Lock()
+	st := e.svc.state(e.conv)
+	st.consumer = nil
+	st.turnInFlight, st.turnGen = true, 1
+	e.svc.mu.Unlock()
 	e.svc.processGone(context.Background(), e.conv, true, 2, true, 1)
+	crashed := false
+	for _, m := range e.repo.messages() {
+		if m.Role == model.AssistantRoleError && content(t, m)["code"] == assistant.ErrCodeClaudeCrashed {
+			crashed = true
+		}
+	}
+	if !crashed {
+		t.Fatal("processGone did not close the in-flight turn as crashed")
+	}
 	e.hooksDone()
 	if got := e.hooks.endedCopy(); len(got) != 1 {
 		t.Fatalf("hook called %d times: %+v", len(got), got)

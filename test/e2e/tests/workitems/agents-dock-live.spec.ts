@@ -60,7 +60,9 @@ test.describe('The open agent chat follows its session live', () => {
       await openChat(page, testProject.key, item.item_number);
       await opened;
       const dock = dockOf(page);
-      const paneBadge = dock.getByText(title, { exact: true }).locator('xpath=..').getByText(/^(Your turn|Working)$/);
+      // The pane shows this session: its title, and its status badge beside it.
+      await expect(dock.getByText(title, { exact: true })).toBeVisible();
+      const paneBadge = dock.getByTestId('agent-pane-status');
       await expect(paneBadge).toHaveText('Your turn');
 
       // your_turn -> working keeps the user waiting-on flag, so only the stream refreshes the list inside its 30 s poll.

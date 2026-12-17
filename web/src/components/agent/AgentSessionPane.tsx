@@ -125,7 +125,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <AgentStatusBadge session={session} />
+        <AgentStatusBadge session={session} testId="agent-pane-status" />
         <span className="text-sm font-medium text-gray-900 dark:text-gray-100">{session.title}</span>
         <AgentBranchHead branch={session.branch || loom?.branch || null} head={session.head} />
         {session.pr && <AgentPR pr={session.pr} />}

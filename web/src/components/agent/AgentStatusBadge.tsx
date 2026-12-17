@@ -4,8 +4,8 @@ import type { AgentSession } from '@/api/agentSessions'
 import { Badge } from '@/components/ui/Badge'
 import { AGENT_BADGE_COLOR, agentBadge } from '@/utils/agentSession'
 
-export function AgentStatusBadge({ session }: { session: AgentSession }): ReactElement {
+export function AgentStatusBadge({ session, testId }: { session: AgentSession; testId?: string }): ReactElement {
   const { t } = useTranslation()
   const badge = agentBadge(session)
-  return <Badge color={AGENT_BADGE_COLOR[badge]}>{t(`agent.status.${badge}`)}</Badge>
+  return <Badge color={AGENT_BADGE_COLOR[badge]} testId={testId}>{t(`agent.status.${badge}`)}</Badge>
 }

@@ -10,11 +10,12 @@ const colors = {
 interface BadgeProps {
   color?: keyof typeof colors
   children: React.ReactNode
+  testId?: string
 }
 
-export function Badge({ color = 'gray', children }: BadgeProps) {
+export function Badge({ color = 'gray', children, testId }: BadgeProps) {
   return (
-    <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${colors[color]}`}>
+    <span data-testid={testId} className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${colors[color]}`}>
       {children}
     </span>
   )

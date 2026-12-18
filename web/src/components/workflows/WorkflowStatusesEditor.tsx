@@ -14,6 +14,7 @@ import {
   nameFromDisplayName,
   removeStatus,
   renameStatus,
+  shownNewStatusError,
   togglePoolStatus,
   type DraftError,
   type StatusCategory,
@@ -50,6 +51,7 @@ export function WorkflowStatusesEditor({
   const [newCategory, setNewCategory] = useState<StatusCategory>('todo')
   const [nameEdited, setNameEdited] = useState(false)
   const [newError, setNewError] = useState<DraftError | null>(null)
+  const shownError = shownNewStatusError(newError, pool)
 
   function changeDisplayName(value: string) {
     setNewDisplayName(value)
@@ -176,8 +178,8 @@ export function WorkflowStatusesEditor({
             {t('workflows.newStatus.add')}
           </Button>
         </div>
-        {newError && (
-          <p className="mt-2 text-sm text-red-600 dark:text-red-400">{t(newError.key, newError.params)}</p>
+        {shownError && (
+          <p className="mt-2 text-sm text-red-600 dark:text-red-400">{t(shownError.key, shownError.params)}</p>
         )}
       </div>
     </div>

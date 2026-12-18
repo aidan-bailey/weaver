@@ -81,6 +81,19 @@ export function checkNewStatus(
   return null
 }
 
+/**
+ * The refusal to show under the new-status form: a pool-not-loaded refusal
+ * stops being true once the pool loads, so it is dropped then; any other
+ * stays until the next edit.
+ */
+export function shownNewStatusError(
+  error: DraftError | null,
+  pool: readonly { name: string }[] | undefined,
+): DraftError | null {
+  if (error?.key === 'workflows.newStatus.poolNotLoaded' && pool) return null
+  return error
+}
+
 export function addStatus(draft: WorkflowDraft, input: NewStatusInput): WorkflowDraft {
   return {
     statuses: [

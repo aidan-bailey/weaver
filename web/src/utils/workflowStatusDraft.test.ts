@@ -4,6 +4,7 @@ import {
   MAX_STATUS_NAME_LENGTH,
   nameFromDisplayName,
   checkNewStatus,
+  shownNewStatusError,
   addStatus,
   renameStatus,
   removeStatus,
@@ -109,6 +110,22 @@ describe('checkNewStatus', () => {
     it('accepts a name against an empty pool', () => {
       expect(checkNewStatus(input('design', 'Design'), selected, [], [])).toBeNull()
     })
+  })
+})
+
+describe('shownNewStatusError', () => {
+  const notLoaded = { key: 'workflows.newStatus.poolNotLoaded' }
+  const inPool = { key: 'workflows.newStatus.nameInPool', params: { name: 'open' } }
+  it('drops the pool-not-loaded refusal once the pool is loaded', () => {
+    expect(shownNewStatusError(notLoaded, [])).toBeNull()
+    expect(shownNewStatusError(notLoaded, [{ name: 'open' }])).toBeNull()
+  })
+  it('keeps it while the pool is not loaded', () => {
+    expect(shownNewStatusError(notLoaded, undefined)).toBe(notLoaded)
+  })
+  it('keeps every other refusal, and no refusal stays none', () => {
+    expect(shownNewStatusError(inPool, [{ name: 'open' }])).toBe(inPool)
+    expect(shownNewStatusError(null, [])).toBeNull()
   })
 })
 

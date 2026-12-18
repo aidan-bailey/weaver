@@ -183,7 +183,7 @@ test.describe('SMTP Configuration', () => {
     await attach(page, testInfo, '01-password-cleared-on-focus');
   });
 
-  test('a password field left blank shows the mask again and leaves Save off', async ({ request, page }) => {
+  test('a password field left blank shows the mask again and leaves the form as saved', async ({ request, page }) => {
     await api.setSMTPConfig(request, getAdminToken(), {
       enabled: true,
       smtp_host: 'smtp.example.com',
@@ -205,9 +205,12 @@ test.describe('SMTP Configuration', () => {
     await expect(passwordInput).toHaveValue('');
     await page.keyboard.press('Tab');
 
-    // The form is the saved one again, so there is nothing to save.
+    // The form is the saved one again: nothing to save or cancel, and the stored settings can be tested.
     await expect(passwordInput).toHaveValue('••••••••');
-    await expect(smtpCard(page).getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+    const card = smtpCard(page);
+    await expect(card.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+    await expect(card.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0);
+    await expect(card.getByRole('button', { name: 'Send test e-mail', exact: true })).toBeEnabled();
   });
 
   test('toggles form field interactivity', async ({ page }, testInfo) => {
